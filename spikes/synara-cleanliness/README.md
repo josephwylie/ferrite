@@ -2,11 +2,19 @@
 
 Throwaway. Not shippable.
 
-**Baseline is real Ferrite**, native GPUI screenshots from
-`docs/audits/2026-11-16-remote-connections/parity/native-7/`
-(copied under `real/`).
+## Baseline
 
-Earlier versions of this spike used design-canvas HTML
-(`docs/design/ui-refresh/mockups/before.html`, `solo.html`). Those were wrong.
+**Before** is reconstructed from live `main` tokens after the floating nav rail died:
 
-Open `index.html` or serve this folder. Keys `1` / `2` / `3` switch shots.
+- `NAV_INSET = 0`, `NAV_R = 0`, `NAV_BACKGROUND = #000`
+- plane `CARD`/`FRAME` `#1a1a1a`, hairline seams
+- composer placeholder from `ferrite-pane`: `Ask anything. @ files, $ skills, / commands`
+
+Nov 16 `parity/native-7` PNGs under `real/` are historical. They still show the inset floating rail (`#253`). Do not treat them as current.
+
+## Switcher
+
+| Key | View |
+| --- | --- |
+| `1` | Before · current Ferrite (flush) |
+| `2` | After · Synara taste on that shell |

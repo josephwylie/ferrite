@@ -2,123 +2,351 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Ferrite · Synara cleanliness (real baseline)</title>
+<title>Ferrite · Synara cleanliness</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;600&display=swap">
 <style>
+  /* Tokens from crates/ferrite-ui/src/theme.rs on main (post NAV_INSET=0). */
   :root {
-    --font: Geist, ui-sans-serif, system-ui, sans-serif;
+    --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
     --mono: "Geist Mono", ui-monospace, monospace;
+    --nav: #000000;
+    --plane: #1a1a1a;
+    --line: #303030;
+    --raised: #242424;
+    --selected: #2a2a2a;
+    --field: #303030;
+    --ink: #efefef;
+    --subtle: #9c9c9c;
+    --placeholder: #878787;
+    --ok: #6fbf8a;
+    --warn: #d4a85a;
+    --bad: #e07870;
+    --blue: #6ea8ff;
+    --r-control: 6px;
+    --r-card: 10px;
+    --r-composer: 16px;
+    --nav-w: 256px;
   }
   * { box-sizing: border-box; }
-  html, body { height: 100%; margin: 0; background: #050505; color: #ececec; font: 13px/1.45 var(--font); -webkit-font-smoothing: antialiased; }
-  button { font: inherit; color: inherit; background: transparent; border: 0; cursor: pointer; }
+  html, body { height: 100%; margin: 0; background: #000; color: var(--ink); font: 14px/20px var(--font); -webkit-font-smoothing: antialiased; }
+  button, input, textarea { font: inherit; color: inherit; background: transparent; border: 0; padding: 0; }
+  button { cursor: pointer; }
+  textarea { resize: none; outline: none; }
   .hide { display: none !important; }
 
   .top {
     display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-    padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,.08); background: #0a0a0a;
+    padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,.1); background: #050505; font-size: 13px;
   }
   .top h1 { margin: 0; font-size: 13px; font-weight: 600; }
   .chip {
     height: 28px; padding: 0 12px; border-radius: 999px;
-    border: 1px solid rgba(255,255,255,.12); color: #a3a3a3;
+    border: 1px solid rgba(255,255,255,.14); color: #a3a3a3;
   }
-  .chip[aria-pressed="true"] { background: #1c1c1c; color: #fff; border-color: rgba(255,255,255,.2); }
-  .src { margin-left: auto; max-width: 520px; color: #8a8a8a; font-size: 12px; text-align: right; }
+  .chip[aria-pressed="true"] { background: #1c1c1c; color: #fff; }
+  .src { margin-left: auto; max-width: 560px; color: #8a8a8a; font-size: 12px; text-align: right; }
   .src b { color: #e07870; font-weight: 500; }
-  .src code { color: #cfcfcf; }
+  .src code { color: #cfcfcf; font-size: 11px; }
 
-  .stage { height: calc(100vh - 49px); display: grid; grid-template-columns: 1fr 300px; }
-  .canvas { min-width: 0; min-height: 0; overflow: auto; background: #111; display: grid; place-items: start center; padding: 16px; }
-  .shot {
-    width: min(1470px, 100%);
-    height: auto;
-    border-radius: 8px;
-    box-shadow: 0 0 0 1px rgba(255,255,255,.08);
-    display: block;
-  }
-
+  .stage { height: calc(100vh - 49px); display: grid; grid-template-columns: 1fr 290px; }
+  .canvas { min-width: 0; min-height: 0; overflow: hidden; }
   .notes {
-    border-left: 1px solid rgba(255,255,255,.08);
-    padding: 16px; overflow: auto; background: #0a0a0a;
+    border-left: 1px solid rgba(255,255,255,.08); padding: 16px; overflow: auto;
+    background: #0a0a0a; font-size: 12.5px; color: #9a9a9a;
   }
-  .notes h2 { margin: 0 0 8px; font-size: 13px; }
-  .notes p { margin: 0 0 12px; color: #9a9a9a; font-size: 12.5px; }
+  .notes h2 { margin: 0 0 8px; font-size: 13px; color: #ececec; }
+  .notes p { margin: 0 0 12px; }
   .notes ol { margin: 0; padding-left: 18px; color: #cfcfcf; }
-  .notes li { margin: 0 0 10px; }
-  .notes li span { display: block; color: #7a7a7a; font-size: 12px; margin-top: 2px; }
-  .bad { color: #e07870; }
-  .ok { color: #6fbf8a; }
+  .notes li { margin: 0 0 8px; }
+  .notes .bad { color: #e07870; }
+
+  /* ========== CURRENT FERRITE (flush nav) ========== */
+  .app {
+    height: 100%; display: flex; flex-direction: column; background: var(--plane); color: var(--ink);
+  }
+  .body { flex: 1; min-height: 0; display: flex; }
+  .nav {
+    width: var(--nav-w); flex: none; background: var(--nav); display: flex; flex-direction: column;
+    border-right: 1px solid var(--line);
+  }
+  .nav-head {
+    height: 52px; display: flex; align-items: center; gap: 8px; padding: 0 10px;
+  }
+  .traffic { display: flex; gap: 7px; margin-right: 4px; }
+  .dot { width: 11px; height: 11px; border-radius: 50%; }
+  .dot.r { background: #ff5f57; } .dot.y { background: #febc2e; } .dot.g { background: #28c840; }
+  .hist { color: var(--subtle); font-size: 16px; padding: 4px; }
+  .search {
+    flex: 1; height: 30px; border-radius: var(--r-control); background: rgba(255,255,255,.04);
+    display: flex; align-items: center; gap: 8px; padding: 0 10px; color: var(--subtle); font-size: 13px;
+  }
+  .nav-pad { padding: 8px 8px 0; }
+  .row {
+    height: 30px; display: flex; align-items: center; gap: 10px; padding: 0 10px;
+    border-radius: var(--r-control); color: var(--subtle); margin-bottom: 4px;
+  }
+  .row:hover { background: rgba(255,255,255,.04); }
+  .row.on { background: var(--selected); color: var(--ink); }
+  .heading {
+    height: 26px; display: flex; align-items: center; padding: 0 10px; margin-top: 10px;
+    color: var(--subtle); font-size: 12px; font-weight: 500;
+  }
+  .thread {
+    min-height: 30px; display: flex; align-items: center; gap: 10px; padding: 0 10px;
+    border-radius: var(--r-control); color: var(--ink); margin-bottom: 4px; font-size: 14px;
+  }
+  .thread.on { background: var(--selected); }
+  .thread .mark { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: none; }
+  .thread .meta { margin-left: auto; color: var(--subtle); font-size: 12px; }
+  .nav-foot {
+    margin-top: auto; height: 44px; display: flex; align-items: center; gap: 12px;
+    padding: 0 14px; border-top: 1px solid var(--line); color: var(--subtle);
+  }
+
+  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; background: var(--plane); }
+  .head {
+    height: 44px; display: flex; align-items: center; gap: 10px; padding: 0 16px;
+    border-bottom: 1px solid var(--line);
+  }
+  .head h2 { margin: 0; font-size: 14px; font-weight: 500; }
+  .chip-origin {
+    height: 22px; padding: 0 8px; border-radius: 11px; background: rgba(110,168,255,.15);
+    color: var(--blue); font-size: 12px; display: inline-flex; align-items: center;
+  }
+  .head-spacer { flex: 1; }
+  .iconish { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--r-control); color: var(--subtle); }
+
+  .feed { flex: 1; min-height: 0; overflow: auto; padding: 24px 40px 120px; }
+  .hero {
+    max-width: 640px; margin: 12vh auto 0; text-align: center;
+  }
+  .hero .mark {
+    width: 48px; height: 48px; margin: 0 auto 18px; border-radius: 12px;
+    background: linear-gradient(135deg, #3a3a3a, #1f1f1f); box-shadow: inset 0 0 0 1px rgba(255,255,255,.06);
+  }
+  .hero h3 { margin: 0; font-size: 24px; font-weight: 500; letter-spacing: -0.02em; }
+  .bubble {
+    max-width: 720px; margin: 0 auto 14px; padding: 10px 14px; border-radius: var(--r-card);
+    background: var(--raised); display: flex; justify-content: space-between; gap: 12px;
+  }
+  .quiet { max-width: 720px; margin: 8px auto; color: var(--subtle); font-size: 13px; }
+  .agent { max-width: 720px; margin: 0 auto 12px; color: #d6d6d6; line-height: 1.5; }
+  .review {
+    max-width: 720px; margin: 12px auto; border: 1px solid var(--line); border-radius: var(--r-card); overflow: hidden;
+  }
+  .review-h { display: flex; gap: 8px; align-items: center; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  .file { display: flex; gap: 10px; padding: 8px 12px; font-family: var(--mono); font-size: 12px; color: var(--subtle); border-top: 1px solid rgba(255,255,255,.04); }
+
+  .composer-wrap {
+    position: absolute; left: 0; right: 0; bottom: 0; padding: 0 24px 18px;
+    background: linear-gradient(to top, var(--plane) 55%, transparent); pointer-events: none;
+  }
+  .composer {
+    pointer-events: auto; max-width: 720px; margin: 0 auto;
+    background: var(--field); border-radius: var(--r-composer);
+    box-shadow: 0 0 0 1px rgba(255,255,255,.08); padding: 12px 14px 10px;
+  }
+  .composer textarea { width: 100%; min-height: 24px; color: var(--ink); }
+  .composer textarea::placeholder { color: var(--placeholder); }
+  .composer-bar { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+  .pill {
+    height: 26px; padding: 0 8px; border-radius: var(--r-control); color: var(--subtle); font-size: 13px;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .pill.warn { color: var(--warn); }
+  .send {
+    margin-left: auto; width: 28px; height: 28px; border-radius: 50%;
+    background: var(--raised); color: var(--ink); display: grid; place-items: center;
+  }
+
+  .panel {
+    width: 320px; flex: none; border-left: 1px solid var(--line); display: flex; flex-direction: column;
+    background: var(--plane);
+  }
+  .panel .tabs {
+    height: 44px; display: flex; align-items: center; gap: 2px; padding: 0 8px;
+    border-bottom: 1px solid var(--line);
+  }
+  .ptab { height: 28px; padding: 0 10px; border-radius: var(--r-control); color: var(--subtle); font-size: 13px; }
+  .ptab.on { background: var(--selected); color: var(--ink); }
+  .panel-body { flex: 1; padding: 14px; color: var(--subtle); font-size: 13px; overflow: auto; }
+  .term {
+    flex: 1; padding: 14px; font-family: var(--mono); font-size: 12.5px; line-height: 1.55; color: #cfcfcf; overflow: auto;
+  }
+
+  /* ========== AFTER: Synara taste on the flush shell ========== */
+  [data-v="after"] .app { background: #0a0a0a; }
+  [data-v="after"] .nav { background: #050505; border-right-color: rgba(255,255,255,.06); }
+  [data-v="after"] .main, [data-v="after"] .panel { background: #0a0a0a; border-color: rgba(255,255,255,.06); }
+  [data-v="after"] .head, [data-v="after"] .panel .tabs, [data-v="after"] .nav-foot { border-color: rgba(255,255,255,.06); }
+  [data-v="after"] .composer {
+    background: #121212; border-radius: 14px;
+    box-shadow: 0 12px 40px rgba(0,0,0,.45), 0 0 0 1px rgba(255,255,255,.1);
+  }
+  [data-v="after"] .composer-wrap { background: linear-gradient(to top, #0a0a0a 55%, transparent); }
+  [data-v="after"] .review { border-color: rgba(255,255,255,.09); background: rgba(255,255,255,.015); }
+  [data-v="after"] .new-thread {
+    margin: 0 8px 8px; height: 32px; border-radius: 8px; background: #161616;
+    display: flex; align-items: center; justify-content: center; gap: 6px; font-weight: 500; color: var(--ink);
+  }
+  .p { color: var(--ok); } .m { color: var(--bad); }
 </style>
 </head>
-<body data-mode="before">
+<body data-mode="before" data-v="before">
   <div class="top">
     <h1>Synara cleanliness</h1>
-    <button class="chip" data-mode="before" aria-pressed="true">Real · empty</button>
-    <button class="chip" data-mode="after" aria-pressed="false">Real · chat</button>
-    <button class="chip" data-mode="changes" aria-pressed="false">Real · changes</button>
+    <button class="chip" data-mode="before" aria-pressed="true">Before · current Ferrite</button>
+    <button class="chip" data-mode="after" aria-pressed="false">After · Synara taste</button>
     <div class="src">
-      <b>Not a mockup.</b>
-      Source: native GPUI captures from
-      <code>docs/audits/2026-11-16-remote-connections/parity/native-7/</code>
-      (2026-11-16). Earlier “Before” files were wrong design-canvas HTML.
+      <b>Not the Nov 16 floating-rail screenshots.</b>
+      Rebuilt from live tokens: <code>NAV_INSET=0</code>, <code>NAV_R=0</code>, <code>NAV_BACKGROUND=#000</code>, plane <code>#1a1a1a</code>
+      (flush sidebar since #311, 2026-11-17).
     </div>
   </div>
 
   <div class="stage">
     <div class="canvas">
-      <img class="shot" id="shot" alt="Real Ferrite native screenshot" src="real/ferrite-now-empty.png">
+      <div class="app" id="app">
+        <div class="body">
+          <aside class="nav" aria-label="Threads">
+            <div class="nav-head">
+              <div class="traffic"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span></div>
+              <button class="hist" aria-label="Back">‹</button>
+              <button class="hist" aria-label="Forward">›</button>
+              <div class="search">⌕ Search</div>
+            </div>
+            <div class="nav-pad">
+              <button class="new-thread hide" id="new-thread">+ New thread</button>
+              <div class="heading">Projects</div>
+              <div class="thread"><span class="mark" style="background:var(--subtle)"></span>ferrite<span class="meta">main</span></div>
+              <div class="thread on"><span class="mark"></span>Ferrite idle memory usage<span class="meta">Done</span></div>
+              <div class="thread"><span class="mark" style="background:var(--warn)"></span>Implement recipes feature<span class="meta">needs you</span></div>
+            </div>
+            <div class="nav-foot">
+              <span>⚙</span><span>⑂</span><span>▦</span>
+              <span style="margin-left:auto;font-size:12px">0.8 GB free</span>
+            </div>
+          </aside>
+
+          <main class="main">
+            <div class="head">
+              <h2 id="title">Ferrite idle memory usage</h2>
+              <span class="chip-origin">ferrite</span>
+              <span class="head-spacer"></span>
+              <button class="iconish" aria-label="Panel">▣</button>
+              <button class="iconish" aria-label="Split">⧉</button>
+            </div>
+
+            <div class="feed" id="feed-empty">
+              <div class="hero">
+                <div class="mark" aria-hidden="true"></div>
+                <h3>What should we work on?</h3>
+              </div>
+            </div>
+
+            <div class="feed hide" id="feed-chat">
+              <div class="bubble"><span>Oamy ylou killed it again? it keeps dying</span><span style="color:var(--subtle);font-size:12px">12:26 pm</span></div>
+              <div class="quiet">Worked for 25s ▸</div>
+              <div class="agent">The scheduler was retaining pane snapshots after the last keyframe. Dropping them on idle clears the leak.</div>
+              <div class="review">
+                <div class="review-h"><strong style="font-weight:500;color:var(--ink)">Edited 4 files</strong> <span class="p">+372</span> <span class="m">−185</span></div>
+                <div class="file"><span style="flex:1">crates/ferrite-app/src/runtime/idle.rs</span><span class="p">+120</span> <span class="m">−40</span></div>
+                <div class="file"><span style="flex:1">crates/ferrite-pane/src/layout.rs</span><span class="p">+88</span> <span class="m">−61</span></div>
+              </div>
+            </div>
+
+            <div class="composer-wrap">
+              <div class="composer">
+                <textarea rows="1" placeholder="Ask anything. @ files, $ skills, / commands"></textarea>
+                <div class="composer-bar">
+                  <button class="pill">+</button>
+                  <span style="flex:1"></span>
+                  <button class="pill">Opus 4.6</button>
+                  <button class="pill">High</button>
+                  <button class="pill warn">Manual</button>
+                  <button class="send" aria-label="Send">↑</button>
+                </div>
+              </div>
+            </div>
+          </main>
+
+          <aside class="panel" id="panel" aria-label="Surfaces">
+            <div class="tabs">
+              <button class="ptab">Overview</button>
+              <button class="ptab">Files</button>
+              <button class="ptab on" id="ptab-changes">Changes</button>
+              <button class="ptab" id="ptab-term">Terminal</button>
+            </div>
+            <div class="panel-body" id="panel-changes">
+              Uncommitted changes
+              <div style="margin-top:12px;font-family:var(--mono);font-size:12px;line-height:1.6">
+                <div class="m">− retain_snapshots()</div>
+                <div class="p">+ drop_snapshots()</div>
+              </div>
+            </div>
+            <div class="term hide" id="panel-term">
+              <div style="color:var(--warn)">Claude Code</div>
+              <div style="color:var(--subtle);margin:8px 0">────────</div>
+              <div>❯ cargo test -p ferrite-app idle</div>
+              <div class="p" style="margin-top:8px">ok · 2 passed</div>
+            </div>
+          </aside>
+        </div>
+      </div>
     </div>
+
     <aside class="notes">
-      <h2>Where the wrong stuff came from</h2>
-      <p class="bad">I used <code>docs/design/ui-refresh/mockups/before.html</code> and then the unshipped <code>solo.html</code> refresh. Those are design-canvas boards, not the running app.</p>
-      <p class="ok">These PNGs are native Ferrite screenshots from the remote-connections audit (source <code>545742f1</code>, viewport 1470×923).</p>
-
-      <h2>What Ferrite already is</h2>
+      <h2>Provenance</h2>
+      <p class="bad">Nov 16 native-7 PNGs still show the floating inset nav rail (<code>NAV_INSET &gt; 0</code>). You said that floating panel is gone. Correct.</p>
+      <p>Current main: <code>NAV_INSET = 0</code>, <code>NAV_R = 0</code>, black flush sidebar, one plane <code>#1a1a1a</code> with hairlines. Asserted in <code>ferrite-nav</code> (“no exterior horizontal inset”).</p>
+      <p>This Before is reconstructed from those tokens + composer/hero copy in <code>ferrite-pane</code>. Not a live GPUI capture.</p>
+      <h2>What After changes</h2>
       <ol>
-        <li>Sans sidebar with search + project tree</li>
-        <li>Floating “Ask anything…” composer</li>
-        <li>“Worked for Xs” collapse in the feed</li>
-        <li>Right tabs Overview / Files / Changes</li>
-        <li>Model · effort · mode chips by the composer</li>
+        <li>Near-black ink plane over mid greys</li>
+        <li>Heavier floating composer presence</li>
+        <li>Review card in the feed</li>
+        <li>New thread affordance in the nav</li>
+        <li>Terminal as a first-class surface tab (same dock, Synara emphasis)</li>
       </ol>
-
-      <h2>What Synara still adds (honest leftovers)</h2>
-      <p>Against this real baseline, cleanliness is not “invent a new shell.” Leftovers are density and chrome taste:</p>
-      <ol>
-        <li>Near-black ink plane vs Ferrite’s mid greys</li>
-        <li>Quieter hairlines / less modal chrome</li>
-        <li>Review card as a file-list summary in the feed</li>
-        <li>Thread list time grouping (Recent / Today) without a second icon rail</li>
-        <li>Terminal as a first-class dock tab, Synara-style</li>
-      </ol>
-      <p>If your local build differs from these Nov 16 captures, say so and send a screenshot. I will rebuild from that, not from docs mockups.</p>
+      <p>If this flush shell still misses your build, send a screenshot. That beats another reconstruction.</p>
     </aside>
   </div>
 
 <script>
-  const shot = document.getElementById('shot');
+  const body = document.body;
   const chips = [...document.querySelectorAll('.chip[data-mode]')];
-  const map = {
-    before: 'real/ferrite-now-empty.png',
-    after: 'real/ferrite-now-chat.png',
-    changes: 'real/ferrite-now-changes.png',
-  };
+  const empty = document.getElementById('feed-empty');
+  const chat = document.getElementById('feed-chat');
+  const newThread = document.getElementById('new-thread');
+  const panelTerm = document.getElementById('panel-term');
+  const panelChanges = document.getElementById('panel-changes');
+  const ptabTerm = document.getElementById('ptab-term');
+  const ptabChanges = document.getElementById('ptab-changes');
+
   function setMode(mode) {
-    document.body.dataset.mode = mode;
-    shot.src = map[mode] || map.before;
+    body.dataset.mode = mode;
+    body.dataset.v = mode;
     chips.forEach(c => c.setAttribute('aria-pressed', String(c.dataset.mode === mode)));
+    const after = mode === 'after';
+    empty.classList.toggle('hide', after);
+    chat.classList.toggle('hide', !after);
+    newThread.classList.toggle('hide', !after);
+    panelTerm.classList.toggle('hide', !after);
+    panelChanges.classList.toggle('hide', after);
+    ptabTerm.classList.toggle('on', after);
+    ptabChanges.classList.toggle('on', !after);
+    document.getElementById('title').textContent = after ? 'Ferrite idle memory usage' : 'Ferrite idle memory usage';
   }
   chips.forEach(c => c.addEventListener('click', () => setMode(c.dataset.mode)));
   document.addEventListener('keydown', e => {
+    if (e.target.matches('textarea,input')) return;
     if (e.key === '1') setMode('before');
     if (e.key === '2') setMode('after');
-    if (e.key === '3') setMode('changes');
   });
   const q = new URLSearchParams(location.search).get('v');
-  if (q && map[q]) setMode(q);
+  setMode(q === 'after' ? 'after' : 'before');
 </script>
 </body>
 </html>
