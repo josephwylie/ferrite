@@ -2,13 +2,11 @@
 
 Throwaway. Not shippable.
 
-**Before** loads `ferrite-now.html`, a copy of
-`docs/design/ui-refresh/mockups/before.html` (the real current Ferrite UI).
-Not the unshipped sans-chrome refresh.
+**Baseline is real Ferrite**, native GPUI screenshots from
+`docs/audits/2026-11-16-remote-connections/parity/native-7/`
+(copied under `real/`).
 
-**After** is a Synara-shaped shell on Ferrite threads (single sidebar, no icon rail).
+Earlier versions of this spike used design-canvas HTML
+(`docs/design/ui-refresh/mockups/before.html`, `solo.html`). Those were wrong.
 
-| Key | View |
-| --- | --- |
-| `1` | Before · real Ferrite now |
-| `2` | After · Synara structure |
+Open `index.html` or serve this folder. Keys `1` / `2` / `3` switch shots.
