@@ -2,13 +2,13 @@
 
 Throwaway. Not shippable.
 
-**Decision:** which *structure* to take from Synara, with a single Ferrite sidebar (no icon rail).
+**Before** loads `ferrite-now.html`, a copy of
+`docs/design/ui-refresh/mockups/before.html` (the real current Ferrite UI).
+Not the unshipped sans-chrome refresh.
 
-Open `index.html` or serve this folder and hit `http://127.0.0.1:8765/`.
+**After** is a Synara-shaped shell on Ferrite threads (single sidebar, no icon rail).
 
 | Key | View |
 | --- | --- |
-| `1` | Before · Ferrite now |
+| `1` | Before · real Ferrite now |
 | `2` | After · Synara structure |
-
-The right column lists the layout deltas. Palette is incidental.
