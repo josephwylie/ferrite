@@ -3,6 +3,11 @@ import json
 import re
 import time
 
+# A navigated page must finish loading within this time. The budget is time, not
+# a poll count, because a fast Server answers polls faster than a page loads.
+LOADING_DEADLINE_SECONDS = 10
+LOADING_POLL_PAUSE_SECONDS = 0.02
+
 
 def plan(name, number=0):
     def click(label): return ('click', 'button', label, {})
@@ -46,7 +51,7 @@ class WorkOrder:
         self.steps = plan(name)
         self.index = 0
         self.trace = []
-        self.loading_polls = 0
+        self.loading_since = None
 
     def begin(self):
         self.task_started=time.monotonic()
@@ -69,12 +74,14 @@ class WorkOrder:
             if request == 'work-action':
                 self.index += 1
             if tab['loading'] or not tab['live']:
-                self.loading_polls += 1
-                if self.loading_polls > 20:
+                now = time.monotonic()
+                self.loading_since = self.loading_since or now
+                if now - self.loading_since > LOADING_DEADLINE_SECONDS:
                     raise ValueError('The public service did not acknowledge the navigated live page')
+                time.sleep(LOADING_POLL_PAUSE_SECONDS)
                 self.call('work-state', {'kind':'state'})
                 return
-            self.loading_polls = 0
+            self.loading_since = None
             if request == 'work-observe':
                 kind, role, label, fields = self.steps[self.index]
                 receipt = state['observation']
