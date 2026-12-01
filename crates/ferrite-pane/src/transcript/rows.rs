@@ -707,7 +707,12 @@ fn project(blocks: &[Block], shape: &RowShape, reading: f32) -> Vec<Rc<Transcrip
             if !left.is_empty() {
                 let mut cards = row(RowId::Outputs(block.id), &[], None, RowKind::Outputs);
                 cards.outputs = left.into();
-                rows.push(cards);
+                // The wrap-up's steps stay the turn's last row.
+                let at = match rows.last().map(|row| row.kind) {
+                    Some(RowKind::WrapUp) => rows.len() - 1,
+                    _ => rows.len(),
+                };
+                rows.insert(at, cards);
             }
             turn_start = index + 1;
         }
@@ -1196,6 +1201,29 @@ mod tests {
             .filter(|row| row.kind() == RowKind::Outputs)
             .count();
         assert_eq!(cards, 1);
+    }
+
+    /// A turn's wrap-up steps stand under everything the turn left, its
+    /// file cards included.
+    #[test]
+    fn a_wrap_up_stays_under_the_turns_cards() {
+        let mut transcript = Transcript::default();
+        prompt(&mut transcript, "go");
+        edit(&mut transcript, "e1", "src/lib.rs");
+        transcript.apply(Input::Event(SessionEvent::ToolStarted {
+            id: "w".into(),
+            name: ferrite_core::wrap_up::CLAUDE_NAME.into(),
+            input: serde_json::json!({"next": ["Commit it"]}),
+        }));
+        text(&mut transcript, "Edited lib.rs.");
+        complete(&mut transcript, 1_000);
+        let kinds: Vec<RowKind> = TranscriptRows::new(transcript.blocks(), &shape(), READING)
+            .rows()
+            .iter()
+            .map(|row| row.kind())
+            .filter(|kind| matches!(kind, RowKind::Outputs | RowKind::WrapUp))
+            .collect();
+        assert_eq!(kinds, [RowKind::Outputs, RowKind::WrapUp]);
     }
 
     fn folds(transcript: &Transcript, shape: &RowShape) -> Vec<String> {
