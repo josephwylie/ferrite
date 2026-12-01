@@ -141,7 +141,8 @@ pub struct ProjectRow {
     pub path: SharedString,
     /// `61 threads`, `1 thread`, `No threads`, or `3 running`.
     pub count: SharedString,
-    /// Some of its Threads work: the count is drawn in the attention ink.
+    /// Some of its Threads work: the count is drawn in the nav's working
+    /// ink.
     pub running: bool,
     pub action: ProjectAction,
 }

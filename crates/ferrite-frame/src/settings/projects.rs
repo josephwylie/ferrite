@@ -94,7 +94,7 @@ pub(super) fn row(title: SharedString, project: ProjectRow, cx: &App) -> Div {
                 .child(components::tabular(
                     components::text_ui()
                         .debug_selector(move || format!("project-count-{index}"))
-                        .text_color(rgb(if running { ATTENTION } else { INK_SUBTLE }))
+                        .text_color(rgb(if running { NAV_WORKING_INK } else { INK_SUBTLE }))
                         .child(count),
                 ))
                 .child(actions),
