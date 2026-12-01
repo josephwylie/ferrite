@@ -58,7 +58,7 @@ that happened to touch it, and nothing in the code said whose a field was.
   (`cockpit/project_editor_view.rs`) owns the open card, the one fading
   out, its focus, and on a machine the browser of its folders
   (`FolderBrowser`, ADR 0048). It emits `ProjectEditorEvent`. What changes the Projects
-  (create, rename, add or remove a directory, remove a Project) stays the
+  (create, rename, add or remove a directory) stays the
   root's, as do the closes that make the card modal, since they close other
   features' state.
 - **ADR 0042 moves part of the last two.** Whether Settings or the
