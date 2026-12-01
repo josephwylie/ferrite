@@ -1,0 +1,217 @@
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use ferrite_client::cockpit::{Attach, Cockpit, Endpoint, ServerState};
+use ferrite_core::protocol::Peer;
+use ferrite_core::provider::Provider;
+use ferrite_core::{MachineKey, SessionEvent, ThreadId};
+use gpui::{
+    AnyWindowHandle, AppContext as _, HeadlessAppContext, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PlatformInput, Styled as _,
+};
+
+use crate::fixture::{Feeds, Scripted};
+
+pub struct Served {
+    pub core: Cockpit,
+    pub feeds: Feeds,
+}
+
+impl Served {
+    pub fn start(store: &Path) -> Self {
+        let feeds = serve(store);
+        let core = attach(store);
+        Self { core, feeds }
+    }
+
+    pub fn feed(feeds: &Feeds, thread: ThreadId, event: SessionEvent) {
+        let feeds = feeds.lock().unwrap();
+        let session = feeds.get(&thread).expect("the Thread's Session is running");
+        session.send(event).expect("the Session's channel is open");
+    }
+
+    pub fn await_session(&mut self, thread: ThreadId) {
+        let feeds = self.feeds.clone();
+        ferrite_core::doorbell::until("the Thread's Session never started", || {
+            self.core.pump();
+            feeds.lock().unwrap().contains_key(&thread)
+        });
+    }
+}
+
+pub fn serve(store: &Path) -> Feeds {
+    let feeds = Feeds::default();
+    let _dial = ferrite_server::fixture_machine(store.to_path_buf(), Box::new(Scripted::fed(feeds.clone())))
+        .expect("start the Server");
+    feeds
+}
+
+pub fn attach(store: &Path) -> Cockpit {
+    let mut core = Cockpit::attach(Attach {
+        store: store.to_path_buf(),
+        server: Endpoint::Local {
+            executable: PathBuf::from("ferrite-bench-starts-no-server"),
+        },
+        saved_as: MachineKey(None),
+        client: Peer {
+            name: "ferrite-bench".into(),
+            version: "0".into(),
+        },
+        renderer: None,
+        browser: false,
+        driven: false,
+    });
+    ferrite_core::doorbell::until("the Server never welcomed the client", || {
+        core.pump();
+        matches!(core.server(core.first_machine()), Some(ServerState::Attached { .. }))
+    });
+    core
+}
+
+pub struct Window {
+    cx: HeadlessAppContext,
+    window: AnyWindowHandle,
+    synced: Instant,
+}
+
+/// gpui's test-support build draws a dirty window when the update that
+/// dirtied it flushes, so each part includes the draws it caused.
+#[derive(Clone, Copy, Default)]
+pub struct Step {
+    pub tasks: Duration,
+    pub frame: Duration,
+}
+
+impl Step {
+    pub fn busy(&self) -> Duration {
+        self.tasks + self.frame
+    }
+}
+
+impl Window {
+    pub fn open(core: Cockpit) -> Self {
+        ferrite_ui::frame::install(ferrite_frame::Frame { menus: Vec::new });
+        let keys = ferrite_ui::keymap::with_user_keys(ferrite_ui::keymap::PLATFORM, &Default::default()).0;
+        let mut cx = ferrite_cockpit::headless::app(keys);
+        let window = cx
+            .open_window(gpui::size(gpui::px(1440.), gpui::px(900.)), |window, cx| {
+                let cockpit = cx.new(|cx| {
+                    ferrite_cockpit::cockpit::CockpitView::new_with_provider(core, Provider::Claude, cx)
+                });
+                let content = cx.new(|cx| {
+                    ferrite_cockpit::cockpit_window::CockpitWindow::new(cockpit, window, cx)
+                });
+                cx.new(|cx| {
+                    gpui::component::Root::new(content, window, cx)
+                        .bordered(false)
+                        .bg(ferrite_ui::theme::paint::WINDOW)
+                })
+            })
+            .expect("open the off-screen window");
+        let mut this = Self {
+            cx,
+            window: window.into(),
+            synced: Instant::now(),
+        };
+        this.draw();
+        this
+    }
+
+    pub fn step(&mut self) -> Step {
+        let started = Instant::now();
+        self.cx.advance_clock(started - self.synced);
+        self.synced = started;
+        self.cx.run_until_parked();
+        let ran = Instant::now();
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.simulate_next_frame(cx);
+            })
+            .expect("the off-screen window stands");
+        Step {
+            tasks: ran - started,
+            frame: ran.elapsed(),
+        }
+    }
+
+    pub fn run_for(&mut self, span: Duration) {
+        let until = Instant::now() + span;
+        while Instant::now() < until {
+            self.step();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    pub fn draw(&mut self) {
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.draw(cx).clear(cx);
+            })
+            .expect("the off-screen window stands");
+    }
+
+    pub fn shot(&mut self, name: &str) {
+        let Some(dir) = std::env::var_os("BENCH_SHOTS").map(PathBuf::from) else {
+            return;
+        };
+        self.draw();
+        let image = self.cx.capture_screenshot(self.window).expect("capture the window");
+        let _ = std::fs::create_dir_all(&dir);
+        image.save(dir.join(format!("{name}.png"))).expect("save the picture");
+    }
+
+    pub fn text(&mut self, selector: &str) -> Vec<String> {
+        self.cx
+            .update_window(self.window, |_, window, _| window.debug_text(selector))
+            .ok()
+            .flatten()
+            .map(|lines| lines.into_iter().map(String::from).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn answer_shows(&mut self, words: &str) -> bool {
+        self.text("transcript-answer")
+            .iter()
+            .any(|line| line.contains(words))
+    }
+
+    pub fn click(&mut self, selector: &str) -> bool {
+        let Some(bounds) = self
+            .cx
+            .update_window(self.window, |_, window, _| window.debug_bounds(selector))
+            .ok()
+            .flatten()
+        else {
+            return false;
+        };
+        let at = bounds.center();
+        let modifiers = Modifiers::default();
+        for event in [
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: at,
+                pressed_button: None,
+                modifiers,
+            }),
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers,
+                click_count: 1,
+            }),
+        ] {
+            self.cx
+                .update_window(self.window, |_, window, cx| {
+                    window.dispatch_event(event, cx);
+                })
+                .expect("the off-screen window stands");
+        }
+        true
+    }
+}

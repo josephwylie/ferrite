@@ -2331,6 +2331,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrite-bench"
+version = "0.4.0"
+dependencies = [
+ "ferrite-client",
+ "ferrite-cockpit",
+ "ferrite-core",
+ "ferrite-engine",
+ "ferrite-frame",
+ "ferrite-server",
+ "ferrite-ui",
+ "gpui-kit",
+ "serde_json",
+]
+
+[[package]]
 name = "ferrite-client"
 version = "0.4.0"
 dependencies = [

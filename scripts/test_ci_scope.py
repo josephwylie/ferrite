@@ -19,14 +19,14 @@ class SelectionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.packages = workspace(ROOT)
-        cls.vendored = sorted(name for name, package in cls.packages.items() if package.directory.startswith("vendor/"))
-        cls.ferrite = sorted(set(cls.packages) - set(cls.vendored))
+        cls.vendored = sorted(name for name, package in cls.packages.items() if package.run == "vendored")
+        cls.ferrite = sorted(name for name, package in cls.packages.items() if package.run == "packages")
 
     def test_every_workspace_member_selects_its_tests(self):
         for name, package in self.packages.items():
             with self.subTest(package=name):
                 result = select(self.packages, [f"{package.directory}/src/lib.rs"])
-                self.assertIn(name, result["packages"] + result["vendored"])
+                self.assertIn(name, result[package.run])
                 self.assertEqual(set(result["decisions"]), set(self.packages))
 
     def test_app_change_does_not_select_dependencies(self):

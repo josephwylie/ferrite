@@ -1,0 +1,23 @@
+[package]
+name = "ferrite-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Ferrite's perf baseline: one command per metric, each driving the production code"
+
+[[bin]]
+name = "ferrite-bench"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+ferrite-core = { path = "../../../crates/ferrite-core", features = ["test-support"] }
+ferrite-engine = { path = "../../../crates/ferrite-engine", features = ["test-support"] }
+ferrite-client = { path = "../../../crates/ferrite-client", features = ["test-support"] }
+ferrite-server = { path = "../../../crates/ferrite-server", features = ["test-support"] }
+ferrite-cockpit = { path = "../../../crates/ferrite-cockpit", features = ["headless"] }
+ferrite-ui = { path = "../../../crates/ferrite-ui" }
+ferrite-frame = { path = "../../../crates/ferrite-frame" }
+gpui = { package = "gpui-kit", version = "=0.6.0", features = ["test-support"] }
+serde_json = { workspace = true }
