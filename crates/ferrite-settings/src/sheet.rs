@@ -1054,9 +1054,12 @@ mod tests {
         assert_eq!(page(&sheet, cx), PageKey::Permissions);
         assert!(shows(cx, "settings-codex-sandbox"));
         assert!(!shows(cx, "settings-provider-0"));
-        cx.simulate_keystrokes("down down down down down down");
+        cx.simulate_keystrokes("down down down down down down down");
         cx.run_until_parked();
         assert_eq!(page(&sheet, cx), PageKey::About, "held at the foot");
+        cx.simulate_keystrokes("up");
+        cx.run_until_parked();
+        assert_eq!(page(&sheet, cx), PageKey::Projects);
         cx.simulate_keystrokes("up");
         cx.run_until_parked();
         assert_eq!(page(&sheet, cx), PageKey::Labs);

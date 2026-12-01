@@ -42,6 +42,7 @@ mod tests {
             ("lib.rs", include_str!("lib.rs")),
             ("titlebar.rs", include_str!("titlebar.rs")),
             ("settings.rs", include_str!("settings.rs")),
+            ("settings/projects.rs", include_str!("settings/projects.rs")),
         ]);
     }
 }

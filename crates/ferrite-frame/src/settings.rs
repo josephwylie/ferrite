@@ -21,6 +21,7 @@ use ferrite_ui::sheet::{sheet, sheet_close, sheet_head, Drawn};
 use ferrite_ui::theme::*;
 
 mod connections;
+mod projects;
 
 /// The Settings sheet: the sheet recipe at `SETTINGS_W` × `SETTINGS_H`
 /// (capped to the window).
@@ -131,7 +132,14 @@ fn shown(pages: &[Page], selected: PageKey, query: &str) -> Shown {
                 .filter(|row| row.matches(query, page.key.title(), group.title))
                 .cloned()
                 .collect();
-            if rows.is_empty() {
+            // An empty list is found by its page and group, as its rows
+            // would be, and says that it is empty.
+            let empty_named = group.rows.is_empty()
+                && group.note.is_some()
+                && std::iter::once(page.key.title())
+                    .chain(group.title)
+                    .any(|name| name.to_lowercase().contains(&query.to_lowercase()));
+            if rows.is_empty() && !empty_named {
                 continue;
             }
             if !hit.contains(&page.key) {
@@ -210,6 +218,7 @@ fn body(
                         PageKey::Server,
                         PageKey::Connections,
                         PageKey::Labs,
+                        PageKey::Projects,
                     ]
                     .map(|key| nav_row(key, cx)),
                 ),
@@ -472,6 +481,9 @@ fn setting_row(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
         Control::ConnectionRow(connection) => {
             return connections::row(connection.clone(), cx).into_any_element()
         }
+        Control::Project(project) => {
+            return projects::row(row.title.clone(), project.clone(), cx).into_any_element()
+        }
         _ => {}
     }
     let hinted = !row.hint.is_empty();
@@ -549,6 +561,7 @@ fn control(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
     match row.control.clone() {
         Control::ConnectionForm(form) => connections::form(form, window, cx).into_any_element(),
         Control::ConnectionRow(connection) => connections::row(connection, cx).into_any_element(),
+        Control::Project(project) => projects::row(title, project, cx).into_any_element(),
         // Two options: a token each, the chosen one inverse.
         // A short choice: a segmented control, the chosen segment lit.
         Control::Tokens { id, options, pick } => controls::segments(false)
@@ -959,6 +972,19 @@ mod tests {
             found.groups[0].0.as_deref(),
             Some("Connections · Remote environments")
         );
+    }
+
+    #[test]
+    fn an_empty_projects_page_is_found_by_its_name() {
+        use ferrite_ui::frame::settings::page;
+        let pages = vec![page(
+            PageKey::Projects,
+            vec![Group::new(None).note("No projects")],
+        )];
+        let found = shown(&pages, PageKey::NewThreads, "projects");
+        assert_eq!(found.hit, vec![PageKey::Projects]);
+        assert_eq!(found.groups[0].1.note.as_deref(), Some("No projects"));
+        assert!(shown(&pages, PageKey::NewThreads, "labs").hit.is_empty());
     }
 
     #[gpui::test]

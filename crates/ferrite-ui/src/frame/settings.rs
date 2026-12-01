@@ -22,11 +22,13 @@ pub enum PageKey {
     Connections,
     /// What is still being tried, off until turned on (T3 Code's Labs).
     Labs,
+    /// Every Project of every Machine, each removable with its Threads.
+    Projects,
     About,
 }
 
 impl PageKey {
-    pub const ALL: [PageKey; 8] = [
+    pub const ALL: [PageKey; 9] = [
         PageKey::NewThreads,
         PageKey::Permissions,
         PageKey::Behaviour,
@@ -34,6 +36,7 @@ impl PageKey {
         PageKey::Server,
         PageKey::Connections,
         PageKey::Labs,
+        PageKey::Projects,
         PageKey::About,
     ];
 
@@ -46,6 +49,7 @@ impl PageKey {
             PageKey::Server => "Server",
             PageKey::Connections => "Connections",
             PageKey::Labs => "Labs",
+            PageKey::Projects => "Projects",
             PageKey::About => "About",
         }
     }
@@ -60,6 +64,7 @@ impl PageKey {
             PageKey::Server => "settings-page-server",
             PageKey::Connections => "settings-page-connections",
             PageKey::Labs => "settings-page-labs",
+            PageKey::Projects => "settings-page-projects",
             PageKey::About => "settings-page-about",
         }
     }
@@ -123,6 +128,34 @@ pub struct ProjectsFolder {
     pub input: Entity<InputState>,
     pub save: WindowAct,
     pub cancel: WindowAct,
+}
+
+/// A Project on Settings › Projects: where it lives, how many of its
+/// Threads there are, and what its row offers. The row's title is the
+/// Project's.
+#[derive(Clone)]
+pub struct ProjectRow {
+    /// Its place in the list, which names its controls.
+    pub index: usize,
+    /// Its main directory.
+    pub path: SharedString,
+    /// `61 threads`, `1 thread`, `No threads`, or `3 running`.
+    pub count: SharedString,
+    /// Some of its Threads work: the count is drawn in the attention ink.
+    pub running: bool,
+    pub action: ProjectAction,
+}
+
+#[derive(Clone)]
+pub enum ProjectAction {
+    /// Remove, which takes no press while a Thread of it works.
+    Remove { enabled: bool, ask: WindowAct },
+    /// Cancel, and the button that removes it with its Threads.
+    Confirm {
+        label: SharedString,
+        cancel: WindowAct,
+        confirm: WindowAct,
+    },
 }
 
 #[derive(Clone)]
@@ -197,6 +230,7 @@ pub enum ConnectionForm {
 pub enum Control {
     ConnectionForm(ConnectionForm),
     ConnectionRow(ConnectionRow),
+    Project(ProjectRow),
     /// Two options, a token each, the chosen one inverse.
     Tokens {
         id: &'static str,
@@ -704,8 +738,9 @@ mod tests {
         assert_eq!(PageKey::NewThreads.step(-1), PageKey::NewThreads);
         assert_eq!(PageKey::Server.step(1), PageKey::Connections);
         assert_eq!(PageKey::Connections.step(1), PageKey::Labs);
-        assert_eq!(PageKey::Labs.step(1), PageKey::About);
-        assert_eq!(PageKey::About.step(-7), PageKey::NewThreads);
+        assert_eq!(PageKey::Labs.step(1), PageKey::Projects);
+        assert_eq!(PageKey::Projects.step(1), PageKey::About);
+        assert_eq!(PageKey::About.step(-8), PageKey::NewThreads);
         assert_eq!(PageKey::default(), PageKey::NewThreads);
     }
 
