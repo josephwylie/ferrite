@@ -535,10 +535,9 @@ fn the_checks_card_grows_to_its_tally(cx: &mut TestAppContext) {
 }
 
 /// The Project card in the window (`ferrite_settings::project_editor` has
-/// the card's own tests): it draws the Project as the registry has it,
-/// and keeps Remove project shut while a Thread records it; its presses
-/// reach the window, which removes a directory and redraws the card,
-/// renames the Project on Done, and removes one no Thread records.
+/// the card's own tests): it draws the Project as the registry has it; its
+/// presses reach the window, which removes a directory and redraws the
+/// card, and renames the Project on Done.
 #[gpui::test]
 fn the_project_card_reads_and_answers_the_window(cx: &mut TestAppContext) {
     let (mut core, _fake) = cockpit("project-card-window", 1);
@@ -547,8 +546,6 @@ fn the_project_card_reads_and_answers_the_window(cx: &mut TestAppContext) {
     let extra = scratch("project-card-window-extra");
     std::fs::create_dir_all(&extra).unwrap();
     core.add_project_directories(busy, &[extra.clone()]).now().unwrap();
-    let idle = repo_in(&scratch("project-card-window-idle"));
-    let idle = core.register_project(core.first_machine(), &idle).now().unwrap();
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1200.), px(800.)));
     let press = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
@@ -561,14 +558,7 @@ fn the_project_card_reads_and_answers_the_window(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| view.open_project_editor(busy, cx));
     tick(cx);
     assert!(debug_bounds(cx, extra.clone()).is_some(), "drawn from the registry");
-    let card = view.read_with(cx, |view, cx| view.project_card(cx).expect("the card"));
-    let heard = ferrite_ui::testing::record(cx, &card, ferrite_settings::project_editor::ProjectEditorEvent::clone);
-    press(cx, "remove-project");
-    assert_eq!(heard.take(), [], "the window says it is in use, so the card takes no press");
-    view.read_with(cx, |view, cx| {
-        assert!(view.cockpit.read(cx).project(busy).is_some(), "a Thread records it");
-        assert!(view.project_card(cx).is_some(), "the sheet stays up");
-    });
+    assert!(cx.debug_bounds("remove-project").is_none(), "a Project goes from Settings");
     press(cx, "remove-project-directory-1");
     view.read_with(cx, |view, cx| {
         assert_eq!(view.cockpit.read(cx).project(busy).unwrap().additional_roots, Vec::<std::path::PathBuf>::new());
@@ -580,14 +570,6 @@ fn the_project_card_reads_and_answers_the_window(cx: &mut TestAppContext) {
     view.read_with(cx, |view, cx| {
         assert_eq!(view.cockpit.read(cx).project(busy).unwrap().title, "Renamed");
         assert!(view.project_card(cx).is_none(), "Done closes it");
-    });
-
-    view.update(cx, |view, cx| view.open_project_editor(idle, cx));
-    tick(cx);
-    press(cx, "remove-project");
-    view.read_with(cx, |view, cx| {
-        assert!(view.cockpit.read(cx).project(idle).is_none(), "no Thread records it");
-        assert!(view.project_card(cx).is_none());
     });
 }
 

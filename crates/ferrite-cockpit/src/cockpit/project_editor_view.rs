@@ -3,8 +3,10 @@
 //! host holds while it is up. It reads the Project it edits through a
 //! `Source` the root makes over itself (`project_editor_inputs`); what
 //! would change the Projects it says as a `ProjectEditorEvent`, which the
-//! root answers here: registering, naming and removing Projects and their
-//! directories on their Servers, and what the window shows after.
+//! root answers here: registering and naming Projects and adding and
+//! removing their directories on their Servers, and what the window shows
+//! after. A Project itself goes from Settings › Projects
+//! (`projects_view`).
 
 use super::*;
 use ferrite_settings::project_editor::{ProjectEditorEvent, ProjectEditorInputs, ProjectEditorView};
@@ -26,10 +28,7 @@ impl CockpitView {
                         .collect(),
                 )
             });
-        ProjectEditorInputs {
-            project,
-            in_use: target.is_some_and(|project| self.project_in_use(project, cx)),
-        }
+        ProjectEditorInputs { project }
     }
 
     pub(super) fn on_project_editor_event(
@@ -45,37 +44,6 @@ impl CockpitView {
                     .cockpit
                     .update(cx, |cockpit, _| cockpit.remove_project_directory(project, index));
                 self.directory_changed(card, removed, cx);
-            }
-            ProjectEditorEvent::RemoveProject(project) => {
-                if self.project_in_use(project, cx) {
-                    return;
-                }
-                let removed = self
-                    .cockpit
-                    .update(cx, |cockpit, _| cockpit.remove_project(project));
-                self.when_answered(
-                    removed,
-                    move |view, removed, cx| {
-                        match removed {
-                            Err(error) => {
-                                let error = Some(format!("not removed · {error}").into());
-                                card.update(cx, |card, cx| card.set_error(error, cx));
-                            }
-                            // Only the card that asked is closed.
-                            Ok(()) => {
-                                if view.nav_filter == Some(project) {
-                                    view.nav_filter = None;
-                                }
-                                view.nav_notice.clear();
-                                if view.project_card(cx).as_ref() == Some(&card) {
-                                    view.hide_sheet(cx);
-                                }
-                            }
-                        }
-                        cx.notify();
-                    },
-                    cx,
-                );
             }
             ProjectEditorEvent::Confirm => self.confirm_project_editor(cx),
             ProjectEditorEvent::Closed => {

@@ -608,18 +608,6 @@ impl CockpitView {
             .collect()
     }
 
-    /// Whether any Thread, open or parked, records this Project.
-    pub(super) fn project_in_use(&self, project: ProjectKey, cx: &gpui::App) -> bool {
-        self.cockpit
-            .read(cx)
-            .threads()
-            .into_iter()
-            .chain(self.facts.parked().iter().copied())
-            .any(|thread| {
-                self.cockpit.read(cx).project_of(thread) == Some(project)
-            })
-    }
-
     /// A Thread's effective cwd.
     pub(super) fn target_path(&self, target: MenuTarget, cx: &gpui::App) -> Option<std::path::PathBuf> {
         match target {
