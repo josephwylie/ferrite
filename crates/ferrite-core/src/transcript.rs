@@ -87,8 +87,9 @@ pub enum Body {
     /// Pane draws as the page itself, live while its input streams.
     Visual(crate::visual::Visual),
     /// An agent's `wrap_up` (see `crate::wrap_up`): a tool call the Pane
-    /// draws as the turn's closing box — its recap, its question, its next
-    /// steps to send with one press.
+    /// draws as the turn's closing box, its next steps to send with one
+    /// press. Always its turn's last Block before the turn's end, whenever
+    /// the agent called it.
     WrapUp(crate::wrap_up::WrapUp),
     /// A line the operator sent.
     Prompt(String),
@@ -1118,6 +1119,10 @@ pub struct Transcript {
     /// Results that arrived before their call's row (a denial can), oldest
     /// first, waiting for it within the turn.
     orphan_results: Vec<(String, SessionEvent)>,
+    /// The running turn's wrap-up, the latest the agent called, held until
+    /// the turn ends so it lands under the turn's whole answer
+    /// (`place_wrap_up`).
+    pending_wrap_up: Option<crate::wrap_up::WrapUp>,
     /// How many settled calls may have moved the workspace's git or forge
     /// state behind the agent's own edits (`published`).
     published: u64,
@@ -1439,6 +1444,7 @@ impl Transcript {
             latest_reasoning_part: None,
             reasoning_parts: Default::default(),
             orphan_results: Vec::new(),
+            pending_wrap_up: None,
             clock: None,
             earlier_dropped: false,
         }
@@ -1942,6 +1948,7 @@ impl Transcript {
         self.thought = None;
         self.latest_reasoning_part = None;
         self.orphan_results.clear();
+        self.pending_wrap_up = None;
         self.turn_diff = None;
         self.turn_outcome = None;
         self.forget_evicted();
@@ -2433,6 +2440,7 @@ impl Transcript {
                     self.progress.end_turn();
                     self.latest_reasoning_part = None;
                     self.turn_outcome = Some(TurnOutcome::Interrupted);
+                    dirty.extend(self.place_wrap_up());
                     dirty.push(self.push(Body::TurnEnd(TurnEnd {
                         outcome: TurnOutcome::Interrupted,
                         elapsed_ms: None,
@@ -2472,6 +2480,7 @@ impl Transcript {
             Input::Prompt(line) => {
                 self.turn_diff = None;
                 self.turn_outcome = None;
+                self.pending_wrap_up = None;
                 self.progress.begin_turn();
                 self.latest_reasoning_part = None;
                 self.progress.phase(Phase::Working);
@@ -2494,9 +2503,7 @@ impl Transcript {
                 }
             }
             // Its answer is ours (`wrap_up::ANSWER`): the box already says it.
-            Input::Event(SessionEvent::ToolCompleted { id, .. })
-                if self.wrap_up_index(&id).is_some() =>
-            {
+            Input::Event(SessionEvent::ToolCompleted { id, .. }) if self.wraps_up(&id) => {
                 self.progress.finish_tool(&id);
                 Update::default()
             }
@@ -2676,17 +2683,17 @@ impl Transcript {
                     ..Update::default()
                 }
             }
+            // Agents call it before their last words as often as after:
+            // held, it lands when the turn ends (`place_wrap_up`). A later
+            // call replaces it; a repeated start of the same call does not.
+            // Like any call, it ends the prose before it.
             Input::Event(SessionEvent::ToolStarted { id, name, input })
                 if crate::wrap_up::is_tool(&name) =>
             {
-                if self.wrap_up_index(&id).is_some() {
-                    return Update::default();
+                if !self.wraps_up(&id) {
+                    self.pending_wrap_up = Some(crate::wrap_up::WrapUp::from_input(id, &input));
                 }
-                let wrap = crate::wrap_up::WrapUp::from_input(id, &input);
-                Update {
-                    dirty: vec![self.push(Body::WrapUp(wrap))],
-                    ..Update::default()
-                }
+                self.fold(Input::Event(SessionEvent::ContentBoundary))
             }
             Input::Event(SessionEvent::ToolStarted { id, name, input })
                 if crate::visual::is_tool(&name) =>
@@ -2794,29 +2801,22 @@ impl Transcript {
                 } else {
                     Retire::Foreground
                 });
-                match &outcome {
-                    // The cost is kept (`last_cost`) but never rendered —
-                    // no dollar value appears anywhere (#22 operator
-                    // amendment); a completed turn ends without a row.
-                    TurnOutcome::Completed => {
-                        if self.progress.plan_touched && !self.progress.plan.is_empty() {
-                            dirty.push(self.push(Body::Plan(self.progress.plan.clone())));
-                        }
-                    }
-                    TurnOutcome::Interrupted => dirty.push(self.push(Body::TurnEnd(TurnEnd {
-                        outcome: TurnOutcome::Interrupted,
+                let completed = outcome == TurnOutcome::Completed;
+                if completed && self.progress.plan_touched && !self.progress.plan.is_empty() {
+                    dirty.push(self.push(Body::Plan(self.progress.plan.clone())));
+                }
+                dirty.extend(self.place_wrap_up());
+                // The cost is kept (`last_cost`) but never rendered — no
+                // dollar value appears anywhere (#22 operator amendment); a
+                // completed turn ends without a row.
+                if !completed {
+                    dirty.push(self.push(Body::TurnEnd(TurnEnd {
+                        outcome: outcome.clone(),
                         elapsed_ms: None,
                         completed_at: None,
                         input_tokens: None,
                         output_tokens: None,
-                    }))),
-                    TurnOutcome::Error(message) => dirty.push(self.push(Body::TurnEnd(TurnEnd {
-                        outcome: TurnOutcome::Error(message.clone()),
-                        elapsed_ms: None,
-                        completed_at: None,
-                        input_tokens: None,
-                        output_tokens: None,
-                    }))),
+                    })));
                 }
                 self.turn_outcome = Some(outcome);
                 Update {
@@ -2923,6 +2923,7 @@ impl Transcript {
                 if matches!(self.status, Status::Streaming | Status::Blocked) {
                     let outcome = TurnOutcome::Error(TurnEnd::UNFINISHED.into());
                     self.turn_outcome = Some(outcome.clone());
+                    dirty.extend(self.place_wrap_up());
                     dirty.push(self.push(Body::TurnEnd(TurnEnd {
                         outcome,
                         elapsed_ms: None,
@@ -3174,11 +3175,20 @@ impl Transcript {
             })
     }
 
-    /// Where the visual for call `id` is, newest first.
-    fn wrap_up_index(&self, id: &str) -> Option<usize> {
-        self.blocks
-            .iter()
-            .rposition(|block| matches!(&block.body, Body::WrapUp(wrap) if wrap.call == id))
+    /// Whether call `id` is a wrap-up, held or placed.
+    fn wraps_up(&self, id: &str) -> bool {
+        self.pending_wrap_up.as_ref().is_some_and(|wrap| wrap.call == id)
+            || self
+                .blocks
+                .iter()
+                .rev()
+                .any(|block| matches!(&block.body, Body::WrapUp(wrap) if wrap.call == id))
+    }
+
+    /// The running turn's held wrap-up, placed as it ends.
+    fn place_wrap_up(&mut self) -> Option<BlockId> {
+        let wrap = self.pending_wrap_up.take()?;
+        Some(self.push(Body::WrapUp(wrap)))
     }
 
     fn visual_index(&self, id: &str) -> Option<usize> {

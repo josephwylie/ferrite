@@ -101,11 +101,9 @@ pub(crate) enum RowKind {
     Compaction,
     /// A completed turn's kept plan, inside its open fold.
     Plan,
-    /// A turn's wrap-up box. `spent`: a later prompt (or wrap-up) follows
-    /// it, so its steps are no longer offered.
-    WrapUp {
-        spent: bool,
-    },
+    /// A turn's wrap-up box, while its steps are on offer
+    /// (`ferrite_core::wrap_up::offered`).
+    WrapUp,
     /// The line over the first row that says earlier history is not shown
     /// (`RowShape::earlier`): a divider's neighbour, like a compaction.
     Boundary,
@@ -122,7 +120,7 @@ impl RowKind {
             Body::Prompt(_) => Self::Prompt,
             Body::Tool(_) => Self::Activity,
             Body::Visual(_) => Self::Visual,
-            Body::WrapUp(_) => Self::WrapUp { spent: false },
+            Body::WrapUp(_) => Self::WrapUp,
             Body::Thinking(_) => Self::Reasoning,
             Body::Notice(_) => Self::Notice,
             Body::Meta(_) => Self::Meta,
@@ -463,8 +461,6 @@ fn draws_nothing(block: &Block, shape: &RowShape) -> bool {
         Body::Notice(text) => ferrite_core::transcript::is_opened_notice(text),
         Body::Tool(tool) => is_gated(tool, shape) || !tool.draws_row(),
         Body::TurnEnd(end) => end.completed(),
-        // A recap alone only updates the Thread's status.
-        Body::WrapUp(wrap) => !wrap.shows_box(),
         _ => false,
     }
 }
@@ -654,6 +650,16 @@ fn project(blocks: &[Block], shape: &RowShape, reading: f32) -> Vec<Rc<Transcrip
             .skipped
             .extend(blocks[live..].iter().map(|block| block.id));
     }
+    // A wrap-up draws only while its steps are on offer.
+    let offered = ferrite_core::wrap_up::offered(blocks).map(|wrap| wrap.call.as_str());
+    projection.skipped.extend(
+        blocks
+            .iter()
+            .filter(|block| {
+                matches!(&block.body, Body::WrapUp(wrap) if Some(wrap.call.as_str()) != offered)
+            })
+            .map(|block| block.id),
+    );
     let projection = &projection;
     // The running turn's prompt, its header under it.
     let running = shape.working.and(turns::open_turn(blocks));
@@ -825,20 +831,10 @@ fn project(blocks: &[Block], shape: &RowShape, reading: f32) -> Vec<Rc<Transcrip
     }
     // Prose with more work after it in its turn is narration.
     let mut work_after = false;
-    // Whether a later prompt or wrap-up has taken the operator past a box.
-    let mut moved_on = false;
     for row in rows.iter_mut().rev() {
         match row.kind {
-            RowKind::WrapUp { .. } => {
-                row.kind = RowKind::WrapUp { spent: moved_on };
-                moved_on = true;
-            }
             RowKind::Activity | RowKind::Group | RowKind::Visual => work_after = true,
-            RowKind::Prompt | RowKind::Wake => {
-                work_after = false;
-                moved_on = true;
-            }
-            RowKind::TurnEnd => work_after = false,
+            RowKind::Prompt | RowKind::Wake | RowKind::TurnEnd => work_after = false,
             RowKind::Answer { .. } => {
                 row.kind = RowKind::Answer {
                     narration: work_after,

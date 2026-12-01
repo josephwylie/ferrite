@@ -80,6 +80,13 @@ pub const COMPOSER_TEXT: &str = "Composer && !Popup";
 /// popup is up, beside it.
 pub const ROOT: &str = "Ferrite";
 
+/// The key context a Pane's Composer carries while the Thread's wrap-up box
+/// offers its steps and no Decision waits.
+pub const WRAP_UP: &str = "WrapUp";
+
+/// Where the wrap-up box's first step takes ⌘⏎: an empty line under it.
+pub const WRAP_UP_EMPTY: &str = "WrapUp > ComposerEmpty";
+
 /// The Cockpit's own key context: a row bound in it acts anywhere in the
 /// Cockpit, and every deeper context — a Composer, a float, the kit's menus,
 /// popovers and dialogs — outranks it. A popup (a context menu, the mode
@@ -245,6 +252,9 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         ),
         // Deny, the card's other button: ⌘. (stop this).
         (with_primary("."), "cockpit::DenyOnce", Some("Decision")),
+        // A wrap-up box's first step, from an empty line: deeper than the
+        // Cockpit's ⌘⏎, which still sends a line that holds text.
+        (with_primary("enter"), "cockpit::SendNextStep", Some(WRAP_UP_EMPTY)),
         // A Subagent's tab has no Composer; its cards' own fields still type.
         ("y".into(), "cockpit::Allow", Some(SUBAGENT_DECISION)),
         ("n".into(), "cockpit::Deny", Some(SUBAGENT_DECISION)),

@@ -758,7 +758,6 @@ pub(crate) fn collect_block_text(
 ) {
     match &block.body {
         Body::Visual(visual) => crate::visual::collect_text(block.id, visual, selection),
-        Body::WrapUp(wrap) => super::wrap_up::collect_text(block.id, wrap, selection),
         Body::Prompt(text) if block.wake.is_some() => {
             let summary = block.wake.as_ref().map(|wake| wake.summary.clone()).unwrap_or_default();
             let _ = selection.line(block.id, summary, Vec::new());
@@ -810,7 +809,7 @@ pub(crate) fn collect_block_text(
             }
         }
         // A divider, not the conversation: a sweep reads across it.
-        Body::Compaction(_) => {}
+        Body::Compaction(_) | Body::WrapUp(_) => {}
         Body::Plan(steps) => {
             for step in steps {
                 let _ = selection.line(block.id, step.text.clone(), Vec::new());

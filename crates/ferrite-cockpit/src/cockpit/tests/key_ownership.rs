@@ -81,6 +81,54 @@ fn approval_words_type_into_the_composer_and_answer_nothing(cx: &mut TestAppCont
     assert!(!pending(&view, cx), "the explicit chord still answers");
 }
 
+/// ⌘⏎ on an empty line presses a wrap-up box's first step, once, as a click
+/// does; a line with text still sends its text, and a spent box takes
+/// nothing.
+#[gpui::test]
+fn the_send_chord_presses_a_wrap_ups_first_step_from_an_empty_line(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("key-wrap-up", 1);
+    bind_production_keys(cx);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(1000.), px(700.)));
+    tick(cx);
+    let wrap_up = |call: &str, cx: &mut gpui::VisualTestContext| {
+        let send = |event: SessionEvent| fake.streams.borrow()[0].send(event).unwrap();
+        send(SessionEvent::ToolStarted {
+            id: call.into(),
+            name: ferrite_core::wrap_up::CLAUDE_NAME.into(),
+            input: serde_json::json!({"next": ["Commit it", "Leave it"]}),
+        });
+        send(SessionEvent::TurnEnded {
+            outcome: ferrite_core::TurnOutcome::Completed,
+            cost_usd: None,
+        });
+        tick(cx);
+    };
+    wrap_up("w1", cx);
+    view.update(cx, |view, cx| {
+        view.panes[0].composer(cx).update(cx, |composer, cx| composer.set("a note".into(), cx));
+    });
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(fake.sent.borrow().as_slice(), ["a note"], "text on the line is sent");
+    wrap_up("w2", cx);
+    assert!(
+        cx.debug_bounds("decision-key-caps").is_some(),
+        "the first step shows its keys"
+    );
+    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(fake.sent.borrow().as_slice(), ["a note", "Commit it"]);
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(
+        fake.sent.borrow().as_slice(),
+        ["a note", "Commit it"],
+        "a spent box takes nothing"
+    );
+}
+
 #[gpui::test]
 fn the_deny_chord_denies_an_approval_with_text_on_the_line(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("key-deny-chord", 1);

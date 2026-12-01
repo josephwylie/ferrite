@@ -177,6 +177,8 @@ actions!(
         AllowOnce,
         AlwaysAllow,
         DenyOnce,
+        // ⌘⏎ from an empty line: the wrap-up box's first step.
+        SendNextStep,
         // ⌘U: the `+` menu's `Add files or photos`, on the focused Pane.
         AttachFiles,
         // ⌘D: the next Thread waiting on the operator.
@@ -2037,6 +2039,15 @@ impl CockpitView {
                     }))
                     .on_action(cx.listener(|view, _: &AlwaysAllow, window, cx| {
                         view.answer_chorded(Answer::Always, window, cx)
+                    }))
+                    .on_action(cx.listener(|view, _: &SendNextStep, _, cx| {
+                        if let Some(transcript) = view
+                            .panes
+                            .get(view.focused(cx))
+                            .and_then(|pane| pane.read(cx).transcript())
+                        {
+                            transcript.update(cx, |transcript, cx| transcript.press_first_step(cx));
+                        }
                     }))
                     .on_action(cx.listener(Self::close_thread))
                     .on_action(cx.listener(|view, _: &TranscriptPageUp, window, cx| {

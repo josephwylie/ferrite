@@ -43,7 +43,7 @@ pub(super) const STATES: &[&str] = &[
     "mermaid",
     "toast-done",
     "wrap-up",
-    "wrap-up-spent",
+    "wrap-up-then-answer",
     "output-cards",
     "page-pane",
     "lightbox",
@@ -109,8 +109,8 @@ pub(super) fn build(state: &str) -> (Scene, Setup) {
         "nav-states" => nav_states(),
         "mermaid" => mermaid(),
         "toast-done" => toast_done(),
-        "wrap-up" => wrap_up(false),
-        "wrap-up-spent" => wrap_up(true),
+        "wrap-up" => wrap_up(),
+        "wrap-up-then-answer" => wrap_up_then_answer(),
         "output-cards" => {
             let (scene, _) = output_cards("output-cards");
             (scene, Box::new(|_, _, _| {}))
@@ -984,11 +984,11 @@ fn factory() -> (Scene, Setup) {
     (scene, setup)
 }
 
-/// A turn that did a little work and closed with its wrap-up box: recap, the
-/// question and two steps (`claude/parity/wrapup-question.png`); `spent`,
-/// the first step sent (`wrapup-used.png`).
-fn wrap_up(spent: bool) -> (Scene, Setup) {
-    let mut scene = Scene::new(if spent { "wrap-up-spent" } else { "wrap-up" });
+/// A turn that did a little work, asked its question in its answer and
+/// closed with its wrap-up box: two steps under the answer
+/// (`claude/parity/wrapup-question.png`).
+fn wrap_up() -> (Scene, Setup) {
+    let mut scene = Scene::new("wrap-up");
     let ferrite = scene.project("ferrite");
     let (thread, feed) = scene.open(Provider::Claude, &ferrite, "Append line to notes.txt");
     let _ = scene.core.send(
@@ -1003,24 +1003,52 @@ fn wrap_up(spent: bool) -> (Scene, Setup) {
             serde_json::json!({"file_path": "notes.txt", "old_string": "hello", "new_string": "hello\nsecond line"}),
         )
         .ok("edit", "Updated notes.txt")
-        .text("I added \u{201c}second line\u{201d} to the end of notes.txt, so it now has two lines. Nothing is committed yet.")
+        .text("I added \u{201c}second line\u{201d} to the end of notes.txt, so it now has two lines. Nothing is committed yet. Should I commit it?")
         .tool(
             "wrap",
             ferrite_core::wrap_up::CLAUDE_NAME,
-            serde_json::json!({
-                "recap": "Added \"second line\" to notes.txt, so the file now has two lines. The change hasn't been committed yet.",
-                "ask": "Commit the change to notes.txt?",
-                "next": ["Commit it", "Leave it uncommitted"],
-            }),
+            serde_json::json!({"next": ["Commit it", "Leave it uncommitted"]}),
         )
         .ev(SessionEvent::TurnEnded {
             outcome: TurnOutcome::Completed,
             cost_usd: Some(0.02),
         });
-    if spent {
-        scene.core.pump();
-        let _ = scene.core.send(thread, "Commit it".into());
-    }
+    (scene, Box::new(|_, _, _| {}))
+}
+
+/// The order agents use in practice: the wrap-up called first, its answer
+/// written after it, then the plan settled. The box still stands under the
+/// answer.
+fn wrap_up_then_answer() -> (Scene, Setup) {
+    let mut scene = Scene::new("wrap-up-then-answer");
+    let ferrite = scene.project("ferrite");
+    let (thread, feed) = scene.open(Provider::Claude, &ferrite, "Append line to notes.txt");
+    let _ = scene.core.send(thread, "Append \"second line\" to notes.txt.".into());
+    feed.boot(Provider::Claude, 76_000)
+        .text("Editing notes.txt now.")
+        .tool(
+            "edit",
+            "Edit",
+            serde_json::json!({"file_path": "notes.txt", "old_string": "hello", "new_string": "hello\nsecond line"}),
+        )
+        .ok("edit", "Updated notes.txt")
+        .tool(
+            "wrap",
+            ferrite_core::wrap_up::CLAUDE_NAME,
+            serde_json::json!({"next": ["Commit it", "Leave it uncommitted"]}),
+        )
+        .ok("wrap", ferrite_core::wrap_up::ANSWER)
+        .text("THE ANSWER: notes.txt now has two lines.\n\n- **Line 1:** hello\n- **Line 2:** second line\n\nNothing is committed yet.")
+        .tool(
+            "plan",
+            "mcp__ferrite__update_plan",
+            serde_json::json!({"advance": true}),
+        )
+        .ok("plan", "ok")
+        .ev(SessionEvent::TurnEnded {
+            outcome: TurnOutcome::Completed,
+            cost_usd: Some(0.02),
+        });
     (scene, Box::new(|_, _, _| {}))
 }
 
