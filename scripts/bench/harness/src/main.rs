@@ -152,12 +152,15 @@ fn main() {
         for run in 0..runs {
             for case in metric.cases {
                 eprintln!("bench: {} {case} run {}/{runs}", metric.name, run + 1);
-                let output = Command::new(&exe)
+                let child = Command::new(&exe)
                     .args([metric.name, "--case", case])
                     .stdout(Stdio::piped())
                     .stderr(Stdio::inherit())
-                    .output()
+                    .spawn()
                     .expect("start a run");
+                let pid = child.id();
+                let output = child.wait_with_output().expect("wait for a run");
+                fixture::forget(pid);
                 let sample = String::from_utf8_lossy(&output.stdout)
                     .lines()
                     .find_map(Sample::parse);

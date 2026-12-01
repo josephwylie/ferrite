@@ -35,6 +35,19 @@ pub fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+/// Drop what the run in process `pid` left: its scratch folders and its
+/// default Store. Asked once that process has exited, as Windows holds a
+/// file open until then.
+pub fn forget(pid: u32) {
+    let _ = std::fs::remove_dir_all(root().join("default-store").join(pid.to_string()));
+    let prefix = format!("{pid}-");
+    for entry in std::fs::read_dir(root().join("runs")).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 /// A fixture kept between runs: built by `build` into `name` once, and
 /// rebuilt only when it never finished.
 pub fn kept(name: &str, build: impl FnOnce(&Path)) -> PathBuf {

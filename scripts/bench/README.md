@@ -60,7 +60,7 @@ What differs from the shipped app:
 Set `BENCH_SHOTS=<folder>` to save PNGs of what a run drew.
 
 Isolation:
-- Every Store is the bench's own, under `%TEMP%/ferrite-bench`.
+- Every Store is the bench's own, under `%TEMP%/ferrite-bench`. A run's folders are removed once its process exits.
 - `FERRITE_SOCKET`, `FERRITE_THREAD_ID` and `FERRITE_BIN` are dropped.
 - `FERRITE_STORE` points at a scratch folder.
 
