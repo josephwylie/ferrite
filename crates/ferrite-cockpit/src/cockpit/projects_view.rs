@@ -14,31 +14,26 @@
 use super::*;
 use ferrite_settings::projects::{ListedProject, ProjectsEvent, ProjectsView, Refusal};
 use gpui::App;
-use std::collections::HashMap;
 
 impl CockpitView {
     /// Every Project of every machine, with how many Threads record it and
     /// how many of those work now.
     pub(super) fn projects_inputs(&self, cx: &App) -> Vec<ListedProject> {
         let cockpit = self.cockpit.read(cx);
-        let mut counts: HashMap<ProjectKey, (usize, usize)> = HashMap::new();
-        for thread in cockpit.known_threads() {
-            if let Some(project) = cockpit.project_of(thread) {
-                let (threads, working) = counts.entry(project).or_default();
-                *threads += 1;
-                *working += usize::from(cockpit.thread(thread).is_some_and(|open| open.at_work()));
-            }
-        }
+        let by_project = cockpit.threads_by_project();
         self.every_project(cx)
             .into_iter()
             .map(|(key, project, title)| {
-                let (threads, working) = counts.get(&key).copied().unwrap_or_default();
+                let threads = by_project.get(&key).map_or(&[][..], Vec::as_slice);
                 ListedProject {
                     key,
                     title: title.into(),
                     root: project.root.clone(),
-                    threads,
-                    working,
+                    threads: threads.len(),
+                    working: threads
+                        .iter()
+                        .filter(|thread| cockpit.thread(**thread).is_some_and(|open| open.at_work()))
+                        .count(),
                 }
             })
             .collect()
@@ -56,14 +51,12 @@ impl CockpitView {
     ) {
         let ProjectsEvent::Remove(project) = *event;
         let page = page.downgrade();
-        let threads: Vec<ThreadKey> = {
-            let cockpit = self.cockpit.read(cx);
-            cockpit
-                .known_threads()
-                .into_iter()
-                .filter(|thread| cockpit.project_of(*thread) == Some(project))
-                .collect()
-        };
+        let threads = self
+            .cockpit
+            .read(cx)
+            .threads_by_project()
+            .remove(&project)
+            .unwrap_or_default();
         let answer = move |refusal: Option<Refusal>, cx: &mut App| {
             let _ = page.update(cx, |page, cx| page.answered(project, refusal, cx));
         };

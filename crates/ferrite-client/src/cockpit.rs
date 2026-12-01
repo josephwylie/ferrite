@@ -1837,6 +1837,19 @@ impl Cockpit {
             .collect()
     }
 
+    /// Every Thread the Servers have, open or parked, owned ones included,
+    /// under the Project it records: what removing a Project takes with
+    /// it. A Thread whose Project its Server cannot read is under none.
+    pub fn threads_by_project(&self) -> std::collections::HashMap<ProjectKey, Vec<ThreadKey>> {
+        let mut by_project = std::collections::HashMap::<_, Vec<_>>::new();
+        for thread in self.known_threads() {
+            if let Some(project) = self.project_of(thread) {
+                by_project.entry(project).or_default().push(thread);
+            }
+        }
+        by_project
+    }
+
     /// Whether `thread`'s Server still has it, open or parked: `None`
     /// until it has said what it parked, or for a machine not held. A
     /// deleted Thread is neither.
