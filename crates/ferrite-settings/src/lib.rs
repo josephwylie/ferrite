@@ -7,6 +7,7 @@
 pub mod connections;
 pub mod folder_browser;
 pub mod project_editor;
+pub mod projects;
 pub mod sheet;
 pub mod sign_in;
 
@@ -19,6 +20,7 @@ mod tests {
             ("connections.rs", include_str!("connections.rs")),
             ("folder_browser.rs", include_str!("folder_browser.rs")),
             ("project_editor.rs", include_str!("project_editor.rs")),
+            ("projects.rs", include_str!("projects.rs")),
             ("sheet.rs", include_str!("sheet.rs")),
             ("sign_in.rs", include_str!("sign_in.rs")),
         ]);

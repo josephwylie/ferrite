@@ -1,7 +1,7 @@
 //! The Settings sheet (ADR 0041), made when it opens and dropped once it
 //! has gone (ADR 0042). It owns what only the sheet reads: the page shown,
 //! the search field, the path last copied, its focus, and the Connections
-//! page's own view. What it shows of the window it reads through a
+//! and Projects pages' own views. What it shows of the window it reads through a
 //! `Source` (`SettingsInputs`), asked for each frame, so the window's own
 //! notify still redraws it; what the operator asks of the window it says
 //! as a `SettingsEvent`, which the window answers once the sheet's own
@@ -24,6 +24,7 @@ use gpui::{
 };
 
 use crate::connections::{ConnectionsInputs, ConnectionsView, PageEvent};
+use crate::projects::{ListedProject, ProjectsView};
 
 pub struct SettingsView {
     /// What the window has, as the pages draw it.
@@ -37,6 +38,7 @@ pub struct SettingsView {
     copied: Option<&'static str>,
     focus: FocusHandle,
     connections: Entity<ConnectionsView>,
+    projects: Entity<ProjectsView>,
     /// What the Connections page asks of the sheet, heard from the first
     /// frame: answering needs the window.
     page_events: Option<Subscription>,
@@ -128,9 +130,11 @@ impl SettingsView {
     pub fn new(
         inputs: Source<SettingsInputs, ()>,
         connections: Source<ConnectionsInputs, ()>,
+        projects: Source<Vec<ListedProject>, ()>,
         cx: &mut Context<Self>,
     ) -> Self {
         let connections = cx.new(|_| ConnectionsView::new(connections));
+        let projects = cx.new(|_| ProjectsView::new(projects));
         Self {
             inputs,
             page: PageKey::default(),
@@ -138,6 +142,7 @@ impl SettingsView {
             copied: None,
             focus: cx.focus_handle(),
             connections,
+            projects,
             page_events: None,
         }
     }
@@ -155,6 +160,11 @@ impl SettingsView {
     /// The Connections page, which the window answers itself.
     pub fn connections(&self) -> &Entity<ConnectionsView> {
         &self.connections
+    }
+
+    /// The Projects page, which the window answers itself.
+    pub fn projects(&self) -> &Entity<ProjectsView> {
+        &self.projects
     }
 
     /// Show `page`, as the window opens Settings on it.
@@ -253,7 +263,8 @@ impl SettingsView {
         let connections = self
             .connections
             .update(cx, |connections, cx| connections.groups(window, cx));
-        let pages = self.pages(inputs, connections, cx);
+        let projects = self.projects.update(cx, |projects, cx| projects.groups(cx));
+        let pages = self.pages(inputs, connections, projects, cx);
         let select = {
             let view = cx.entity().downgrade();
             move |page: PageKey, window: &mut Window, cx: &mut App| {
@@ -311,6 +322,7 @@ impl SettingsView {
         &self,
         inputs: SettingsInputs,
         connections: Vec<settings::Group>,
+        projects: Vec<settings::Group>,
         cx: &Context<Self>,
     ) -> Vec<settings::Page> {
         let SettingsInputs {
@@ -606,6 +618,7 @@ impl SettingsView {
             // Where Open picks the machine, so where it is named first.
             settings::page(PageKey::Connections, connections).scope(scope.clone()),
             settings::page(PageKey::Labs, Self::labs_groups(&defaults, &unsaved, cx)).scope(scope),
+            settings::page(PageKey::Projects, projects),
             settings::page(PageKey::About, about),
         ]
     }
@@ -980,8 +993,9 @@ mod tests {
         let connections = Source::of(&kept, |kept: &Kept, _: &(), _| {
             kept.0.as_ref().map(|_| ConnectionsInputs::default())
         });
+        let projects = Source::of(&kept, |kept: &Kept, _: &(), _| kept.0.as_ref().map(|_| Vec::new()));
         let (host, cx) = mount(cx, move |_, cx| Host {
-            sheet: cx.new(|cx| SettingsView::new(source, connections, cx)),
+            sheet: cx.new(|cx| SettingsView::new(source, connections, projects, cx)),
         });
         cx.simulate_resize(gpui::size(px(1000.), px(700.)));
         cx.run_until_parked();

@@ -118,10 +118,13 @@ impl CockpitView {
     pub(crate) fn show_settings(&mut self, cx: &mut Context<Self>) -> Entity<SettingsView> {
         let inputs = Source::of(&cx.entity(), |root: &Self, _: &(), cx| Some(root.settings_inputs(cx)));
         let connections = Source::of(&cx.entity(), |root: &Self, _: &(), cx| Some(root.connections_inputs(cx)));
-        let view = cx.new(|cx| SettingsView::new(inputs, connections, cx));
+        let projects = Source::of(&cx.entity(), |root: &Self, _: &(), cx| Some(root.projects_inputs(cx)));
+        let view = cx.new(|cx| SettingsView::new(inputs, connections, projects, cx));
         cx.subscribe(&view, Self::on_settings_event).detach();
         let connections = view.read(cx).connections().clone();
         cx.subscribe(&connections, Self::on_connections_event).detach();
+        let projects = view.read(cx).projects().clone();
+        cx.subscribe(&projects, Self::on_projects_event).detach();
         self.show_sheet(sheets::Sheet::Settings(view.clone()), cx);
         if self.environment.cli_versions.is_none() {
             self.probe_cli_versions(cx);
