@@ -81,7 +81,8 @@ fn approval_words_type_into_the_composer_and_answer_nothing(cx: &mut TestAppCont
     assert!(!pending(&view, cx), "the explicit chord still answers");
 }
 
-/// ⌘⏎ on an empty line presses a wrap-up box's first step, once, as a click
+/// A wrap-up box stands under the answer written after its call, once the
+/// turn ends. ⌘⏎ on an empty line presses its first step, once, as a click
 /// does; a line with text still sends its text, and a spent box takes
 /// nothing.
 #[gpui::test]
@@ -98,6 +99,11 @@ fn the_send_chord_presses_a_wrap_ups_first_step_from_an_empty_line(cx: &mut Test
             name: ferrite_core::wrap_up::CLAUDE_NAME.into(),
             input: serde_json::json!({"next": ["Commit it", "Leave it"]}),
         });
+        send(SessionEvent::TextDelta {
+            text: "Fixed the parser.".into(),
+        });
+        tick(cx);
+        assert!(cx.debug_bounds("wrap-up").is_none(), "no box while the turn runs");
         send(SessionEvent::TurnEnded {
             outcome: ferrite_core::TurnOutcome::Completed,
             cost_usd: None,
@@ -105,6 +111,12 @@ fn the_send_chord_presses_a_wrap_ups_first_step_from_an_empty_line(cx: &mut Test
         tick(cx);
     };
     wrap_up("w1", cx);
+    let answer = cx.debug_bounds("transcript-answer").expect("the answer");
+    let card = cx.debug_bounds("wrap-up").expect("the box");
+    assert!(
+        card.top() >= answer.bottom(),
+        "the box stands under the answer written after the call"
+    );
     view.update(cx, |view, cx| {
         view.panes[0].composer(cx).update(cx, |composer, cx| composer.set("a note".into(), cx));
     });

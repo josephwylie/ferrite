@@ -519,6 +519,11 @@ fn box_composer(view: &PaneView, transcript: Option<&Transcript>, stack: Compose
         .line_height(px(theme::LH_UI))
         .text_color(rgb(INK_STRONG))
         .when_some(key_context, |field, context| field.key_context(context))
+        .when_some(view.transcript(), |field, transcript| {
+            field.on_action(move |_: &crate::composer::SendNextStep, _, cx| {
+                transcript.update(cx, |transcript, cx| transcript.press_first_step(cx));
+            })
+        })
         .child(ring(theme::paint::FIELD_RING.rgba()))
         .child(highlight);
     let mut field = components::on_bounds(field, move |bounds, _, _| {

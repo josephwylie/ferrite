@@ -89,7 +89,8 @@ actions!(
 // (`ferrite_ui::keymap`). A line that is not the Pane's own answers them
 // in the window's place: a Decision card's note sends on one and closes
 // on the other.
-actions!(cockpit, [Submit, Interrupt]);
+// `SendNextStep`: ⌘⏎ from an empty line, the wrap-up box's first step.
+actions!(cockpit, [Submit, Interrupt, SendNextStep]);
 
 /// How the caret was last drawn: the soft bar at an opacity (this line
 /// is lit), or not at all (it is not). `None` while a selection stands in

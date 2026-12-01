@@ -447,46 +447,6 @@ fn background_work_lives_in_its_row_the_rail_and_the_pane(cx: &mut TestAppContex
     assert!(cx.debug_bounds("panel-background-finished").is_some());
 }
 
-/// A turn's wrap-up (HD58) draws as its box under the turn's answer, and a
-/// next step's press sends its words as the next prompt.
-#[gpui::test]
-fn a_wrap_up_step_sends_its_words(cx: &mut TestAppContext) {
-    let (core, fake) = cockpit("wrap-up-step", 1);
-    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    cx.simulate_resize(gpui::size(px(1400.), px(800.)));
-    let send = |event: SessionEvent| fake.streams.borrow()[0].send(event).unwrap();
-    send(SessionEvent::ToolStarted {
-        id: "w".into(),
-        name: ferrite_core::wrap_up::CLAUDE_NAME.into(),
-        input: serde_json::json!({"next": ["Commit these changes", "Run the full suite"]}),
-    });
-    send(SessionEvent::TextDelta {
-        text: "Fixed the parser.".into(),
-    });
-    tick(cx);
-    assert!(
-        cx.debug_bounds("wrap-up").is_none(),
-        "no box while the turn runs"
-    );
-    send(SessionEvent::TurnEnded {
-        outcome: ferrite_core::TurnOutcome::Completed,
-        cost_usd: None,
-    });
-    tick(cx);
-    let answer = cx.debug_bounds("transcript-answer").expect("the answer");
-    let wrap_up = cx.debug_bounds("wrap-up").expect("the box");
-    assert!(
-        wrap_up.top() >= answer.bottom(),
-        "the box stands under the answer written after the call"
-    );
-    let step = cx
-        .debug_bounds("wrap-up-step-w-0")
-        .expect("the recommended step is a button");
-    cx.simulate_click(step.center(), gpui::Modifiers::none());
-    tick(cx);
-    assert_eq!(fake.sent.borrow().as_slice(), ["Commit these changes"]);
-}
-
 /// A wrap-up box is used once: a double-click sends once, and the used box
 /// draws nothing.
 #[gpui::test]
