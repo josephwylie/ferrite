@@ -535,8 +535,8 @@ impl TargetContext {
         }
         if let Some(known) = self.known.iter().find(|known| {
             known.as_str() == raw
-                || known.ends_with(&format!("/{raw}"))
-                || raw.ends_with(&format!("/{}", known.trim_start_matches("./")))
+                || ends_with_tail(known, raw)
+                || ends_with_tail(raw, known.trim_start_matches("./"))
         }) {
             let path = PathBuf::from(known);
             return Some(match (&self.workspace, path.is_absolute()) {
@@ -554,6 +554,83 @@ impl TargetContext {
     }
 }
 
+/// Whether `path` ends in `/` and then `tail`: `src/nav.rs` ends in `nav.rs`,
+/// `src/xnav.rs` does not.
+fn ends_with_tail(path: &str, tail: &str) -> bool {
+    path.strip_suffix(tail).is_some_and(|head| head.ends_with('/'))
+}
+
+/// A transcript's answers linked (`link_targets`), each kept with the source
+/// it was linked from. A linked answer depends on its source and the
+/// context alone, so an answer links again only when its source changes,
+/// and every answer when the context does (a call names another path, or
+/// the checkout moves).
+pub(crate) struct LinkedProse {
+    context: TargetContext,
+    answers: RefCell<HashMap<ferrite_core::transcript::BlockId, LinkedAnswer>>,
+}
+
+struct LinkedAnswer {
+    source: Box<str>,
+    linked: SharedString,
+    /// Asked for since the last `sweep`.
+    asked: Cell<bool>,
+}
+
+impl LinkedProse {
+    pub(crate) fn new(context: TargetContext) -> Self {
+        Self {
+            context,
+            answers: RefCell::default(),
+        }
+    }
+
+    /// Resolve against `context` from here: a different one links every
+    /// answer again.
+    pub(crate) fn resolve_against(&mut self, context: TargetContext) {
+        if self.context != context {
+            self.context = context;
+            self.answers.get_mut().clear();
+        }
+    }
+
+    /// The answer `id` reading `source`, linked.
+    pub(crate) fn answer(&self, id: ferrite_core::transcript::BlockId, source: &str) -> SharedString {
+        let mut answers = self.answers.borrow_mut();
+        if let Some(kept) = answers.get(&id).filter(|kept| *kept.source == *source) {
+            kept.asked.set(true);
+            return kept.linked.clone();
+        }
+        let linked = SharedString::from(link_targets(source, &self.context));
+        answers.insert(
+            id,
+            LinkedAnswer {
+                source: source.into(),
+                linked: linked.clone(),
+                asked: Cell::new(true),
+            },
+        );
+        linked
+    }
+
+    /// Forget the answers no one asked for since the last sweep: their rows
+    /// left the transcript.
+    pub(crate) fn sweep(&mut self) {
+        self.answers.get_mut().retain(|_, kept| kept.asked.take());
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static LINKED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How many answers `link_targets` has linked on this thread.
+#[cfg(test)]
+pub(crate) fn linked_count() -> usize {
+    LINKED.with(Cell::get)
+}
+
 /// An answer's Markdown with its path targets and issue refs made links,
 /// so the native renderer draws them as hit targets: inline code naming a
 /// file of this Thread's (`TargetContext::resolve`) becomes a file link
@@ -561,7 +638,9 @@ impl TargetContext {
 /// the checkout's origin remote). Fenced code, inline code that is not a
 /// file, and existing links are left as written; the copy reads the same
 /// words either way.
-pub(crate) fn link_targets(source: &str, context: &TargetContext) -> String {
+fn link_targets(source: &str, context: &TargetContext) -> String {
+    #[cfg(test)]
+    LINKED.with(|linked| linked.set(linked.get() + 1));
     let mut out = String::with_capacity(source.len() + 64);
     let mut fence: Option<&str> = None;
     for line in source.split_inclusive('\n') {
@@ -833,6 +912,28 @@ pub(crate) mod tests {
             known: Vec::new(),
         };
         assert_eq!(context.resolve(&named.to_string_lossy()), Some(named), "a file chip");
+    }
+
+    /// Inline code names a path a call named by the whole of it, by its tail
+    /// at a `/`, or by a longer path ending in it; never by a tail cut
+    /// mid-name.
+    #[test]
+    fn inline_code_resolves_to_a_known_path_at_a_slash() {
+        let context = TargetContext {
+            workspace: None,
+            known: vec!["crates/ferrite/src/nav.rs".into(), "./src/lib.rs".into()],
+        };
+        let nav = Some(PathBuf::from("crates/ferrite/src/nav.rs"));
+        assert_eq!(context.resolve("crates/ferrite/src/nav.rs"), nav);
+        assert_eq!(context.resolve("nav.rs"), nav);
+        assert_eq!(context.resolve("src/nav.rs:12"), nav);
+        assert_eq!(context.resolve("av.rs"), None, "mid-name");
+        assert_eq!(
+            context.resolve("repo/src/lib.rs"),
+            Some(PathBuf::from("./src/lib.rs")),
+            "a longer path ending in a known one"
+        );
+        assert_eq!(context.resolve("xsrc/lib.rs"), None, "mid-name");
     }
 
     #[test]
