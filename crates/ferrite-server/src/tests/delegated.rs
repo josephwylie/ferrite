@@ -48,19 +48,6 @@ fn started(answer: &serde_json::Value) -> ThreadId {
     ThreadId::new(thread)
 }
 
-/// Wait until the providers were sent `count` prompts.
-fn sent(harness: &Harness, count: usize) -> Vec<String> {
-    let deadline = Instant::now() + PATIENCE;
-    loop {
-        let prompts = harness.told.lock().unwrap().prompts.clone();
-        if prompts.len() >= count {
-            return prompts;
-        }
-        assert!(Instant::now() < deadline, "only {prompts:?} were sent");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
 /// The start carries its task: the Thread opens, is titled, and its
 /// agent is sent the task once. The same key again answers with that
 /// Thread and starts and sends nothing; the Thread keeps who delegated it.
@@ -81,7 +68,7 @@ fn a_repeated_start_answers_its_first_thread_and_sends_its_task_once() {
         delegated_from()
     );
     let _provider = harness.sessions.recv_timeout(PATIENCE).unwrap();
-    assert_eq!(sent(&harness, 1), vec!["Fix the flaky login test."]);
+    assert_eq!(told_prompts(&harness, 1), vec!["Fix the flaky login test."]);
 
     let again = caller.answer(
         "2",
@@ -603,7 +590,7 @@ fn a_ready_start_whose_prompt_meets_a_decision_answers_ready() {
         serde_json::json!({ "cwd": harness.dir, "ready": true, "prompt": "Write the file." }),
     );
     let provider = harness.sessions.recv_timeout(PATIENCE).unwrap();
-    sent(&harness, 1);
+    told_prompts(&harness, 1);
     provider.send(super::decision()).unwrap();
     let answer = caller.next();
     assert!(answer.get("result").is_some(), "{answer}");
@@ -623,7 +610,7 @@ fn delegate(harness: &Harness, caller: &mut Caller, key: &str) -> (ThreadId, doo
     let before = harness.told.lock().unwrap().prompts.len();
     let thread = started(&caller.answer("start", "thread.start", delegated(harness, key)));
     let provider = harness.sessions.recv_timeout(PATIENCE).unwrap();
-    sent(harness, before + 1);
+    told_prompts(harness, before + 1);
     (thread, provider)
 }
 

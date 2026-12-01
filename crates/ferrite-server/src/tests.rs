@@ -522,6 +522,21 @@ fn open(window: &mut Window, harness: &Harness) -> (ThreadId, doorbell::Sender<S
     (thread, provider)
 }
 
+/// Wait until the providers were told `count` prompts in all. A window's
+/// send does not wait for its Server, and an agent answers only a prompt it
+/// was told: a scripted provider waits here before it answers one.
+fn told_prompts(harness: &Harness, count: usize) -> Vec<String> {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let prompts = harness.told.lock().unwrap().prompts.clone();
+        if prompts.len() >= count {
+            return prompts;
+        }
+        assert!(Instant::now() < deadline, "only {prompts:?} were told");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 pub(super) fn decision() -> SessionEvent {
     SessionEvent::DecisionRequested {
         decision: Decision {
@@ -1556,6 +1571,7 @@ fn a_window_attached_over_the_socket_drives_the_servers_threads() {
         .visible()
         .contains(&ferrite_core::roster::PaneIdentity::Thread(thread)));
     let _ = window.send(thread, "go".into());
+    told_prompts(&harness, 1);
     provider.send(text("on it")).unwrap();
     pump_until(&mut window, |window| shows(window, thread, "on it"));
     let asked = window.register_project(window.first_machine(), &harness.dir);
@@ -3030,6 +3046,7 @@ fn a_window_on_a_machine_drives_its_threads_through_the_bridge() {
         .recv_timeout(PATIENCE)
         .unwrap();
     let _ = window.send(thread, "go".into());
+    told_prompts(&harness, 1);
     provider.send(text("on it")).unwrap();
     pump_until(&mut window, |window| shows(window, thread, "on it"));
     assert!(said(&sent).contains(&"watch".to_string()));
@@ -3098,10 +3115,12 @@ fn a_machine_streams_a_thread_whole_only_while_drawn() {
     window.draws_transcripts([drawn]);
 
     let _ = window.send(drawn, "go".into());
+    told_prompts(&harness, 1);
     drawn_provider.send(text("on it\n\n")).unwrap();
     pump_until(&mut window, |window| shows(window, drawn, "on it"));
 
     let _ = window.send(undrawn, "go".into());
+    told_prompts(&harness, 2);
     undrawn_provider.send(text("far off\n\n")).unwrap();
     turn_ends(&undrawn_provider);
     pump_until(&mut window, |window| {
@@ -3112,6 +3131,7 @@ fn a_machine_streams_a_thread_whole_only_while_drawn() {
             .any(|notice| notice.thread == undrawn.thread())
     });
     let _ = window.send(undrawn, "again".into());
+    told_prompts(&harness, 3);
     undrawn_provider.send(decision()).unwrap();
     pump_until(&mut window, |window| {
         window
@@ -4836,6 +4856,7 @@ fn a_window_mirrors_only_the_threads_it_draws() {
     let mut window = cockpit(&harness);
     let key = here(&window, thread);
     let _ = window.send(key, "go".into());
+    told_prompts(&harness, 1);
     provider.send(text("on it\n\n")).unwrap();
     turn_ends(&provider);
 
@@ -4881,6 +4902,7 @@ fn a_thread_at_work_stays_mirrored_off_screen() {
     let key = here(&window, thread);
     window.draws_transcripts([key]);
     let _ = window.send(key, "go".into());
+    told_prompts(&harness, 1);
     provider.send(text("on it\n\n")).unwrap();
     pump_until(&mut window, |window| shows(window, key, "on it"));
     pump_until(&mut window, |window| {
