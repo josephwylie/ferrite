@@ -1,8 +1,9 @@
 //! Settings › Projects (`ferrite_settings::projects`): about ten Projects,
 //! most with parked Threads, two with Threads at work and one with none;
-//! the page with one row asking for its confirm; and the page once that
-//! Project went with its Threads. Seeded like the rest: nothing of the
-//! operator's.
+//! the page with one row asking for its confirm; the page once that
+//! Project went with its Threads; and the page once its removal stopped
+//! short, one Thread's log unreadable. Seeded like the rest: nothing of
+//! the operator's.
 
 use ferrite_core::provider::Provider;
 use ferrite_settings::projects::ProjectsEvent;
@@ -15,6 +16,7 @@ pub(super) const STATES: &[&str] = &[
     "settings-projects",
     "settings-projects-confirm",
     "settings-projects-removed",
+    "settings-projects-refused",
 ];
 
 pub(super) fn handles(state: &str) -> bool {
@@ -26,6 +28,7 @@ const REMOVED: &str = "production-scheduling";
 
 pub(super) fn build(state: &str) -> (Scene, Setup) {
     let scene = projects();
+    let store = scene.root.join("store");
     let state = state.to_string();
     let setup: Setup = Box::new(move |view, window, cx| {
         // Seeded, so opening never probes the operator's CLIs.
@@ -55,14 +58,30 @@ pub(super) fn build(state: &str) -> (Scene, Setup) {
                     ask(window, cx);
                 }
             }),
-            "settings-projects-removed" => {
+            "settings-projects-removed" | "settings-projects-refused" => {
                 let removed = view
                     .projects_inputs(cx)
                     .into_iter()
                     .find(|listed| listed.title.as_ref() == REMOVED);
-                if let Some(listed) = removed {
-                    page.update(cx, |_, cx| cx.emit(ProjectsEvent::Remove(listed.key)));
+                let Some(listed) = removed else {
+                    return;
+                };
+                if state == "settings-projects-refused" {
+                    // One of its Threads' logs no longer reads, so its
+                    // Server will not delete that one.
+                    let cockpit = view.cockpit.read(cx);
+                    let unreadable = cockpit
+                        .known_threads()
+                        .into_iter()
+                        .filter(|thread| cockpit.project_of(*thread) == Some(listed.key))
+                        .min_by_key(|thread| thread.thread());
+                    if let Some(thread) = unreadable {
+                        let log = store.join(thread.thread().to_string()).join("log.jsonl");
+                        std::fs::write(log, "not a log
+").expect("spoil a fixture log");
+                    }
                 }
+                page.update(cx, |_, cx| cx.emit(ProjectsEvent::Remove(listed.key)));
             }
             _ => {}
         }
