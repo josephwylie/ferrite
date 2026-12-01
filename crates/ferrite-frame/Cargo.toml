@@ -9,7 +9,6 @@ description = "Ferrite's window frame: the titlebar, the bottom bar, Settings an
 doctest = false
 
 [dependencies]
-ferrite-core = { path = "../ferrite-core" }
 # The theme, components and the frame's seam (`ferrite_ui::frame`).
 ferrite-ui = { path = "../ferrite-ui" }
 # The kit facade keeps the renderer, native platform and components on one
