@@ -52,6 +52,7 @@ mod probe;
 mod launch_args;
 mod parked;
 mod queue;
+mod reopen;
 mod rewind;
 mod stop;
 mod threads;
@@ -60,6 +61,7 @@ mod windows;
 
 use threads::Threads;
 
+pub use reopen::{Reopen, Reopened};
 pub use windows::WindowId;
 
 /// How a Thread's first Session starts, beyond its provider and checkout
@@ -644,12 +646,10 @@ impl Thread {
         self.model.as_deref().or(self.transcript().model())
     }
 
-    /// A Thread ready to serve: its own Lexer, a fresh Transcript, and its
-    /// Session when it starts with one. Revival replays history into the
-    /// Transcript afterwards.
+    /// A Thread ready to serve from `start`, and its Session when it starts
+    /// with one.
     fn fresh(
-        boot: Instant,
-        limits: ActivityLimits,
+        start: Start,
         session: Option<SessionLifecycle>,
         writer: ThreadWriter,
         provider: Provider,
@@ -658,12 +658,14 @@ impl Thread {
         resume: Option<String>,
         workspace: Option<WorkspaceBinding>,
         session_project_root: Option<PathBuf>,
-        dir: PathBuf,
     ) -> Self {
-        let generation = next_generation();
-        let mut activity = Journaled::new(boot, limits);
-        activity.apply(ActivityInput::Connect { generation });
-        let mut state = Self {
+        let Start {
+            generation,
+            activity,
+            native_queue,
+            announced,
+        } = start;
+        Self {
             activity,
             generation,
             store_error: None,
@@ -690,7 +692,7 @@ impl Thread {
             scheduled_work: false,
             held: true,
             read_back_at: None,
-            native_queue: queue::Queue::open(dir.join("queue.json")),
+            native_queue,
             resend_held_on_turn_end: false,
             prompt_history: PromptHistory::new(Vec::new()),
             resume,
@@ -700,7 +702,7 @@ impl Thread {
             follow: Follow::default(),
             preface_pending: true,
             carry: None,
-            announced: announced::Announced::open(dir.join("announced.json")),
+            announced,
             first_prompt_sent: false,
             titling: titles::Titling::default(),
             suggestion: None,
@@ -712,11 +714,43 @@ impl Thread {
             resume_at: None,
             rewinding: None,
             reserved_worktree: None,
-        };
-        if let Some(notice) = state.native_queue.take_unreadable() {
-            state.apply(Input::Notice(notice));
         }
-        state
+    }
+}
+
+/// What a Thread starts from, before anything runs in it: a fresh Activity
+/// at a new generation, and the queue and announcements its directory
+/// keeps. Unlike a Thread it holds no Session, so a reopening makes it on
+/// any thread (`Reopen::read`).
+struct Start {
+    generation: u64,
+    activity: Journaled,
+    native_queue: queue::Queue,
+    announced: announced::Announced,
+}
+
+impl Start {
+    fn new(boot: Instant, limits: ActivityLimits, dir: &Path) -> Self {
+        let generation = next_generation();
+        let mut start = Self {
+            generation,
+            activity: Journaled::new(boot, limits),
+            native_queue: queue::Queue::open(dir.join("queue.json")),
+            announced: announced::Announced::open(dir.join("announced.json")),
+        };
+        start.activity.apply(ActivityInput::Connect { generation });
+        if let Some(notice) = start.native_queue.take_unreadable() {
+            start.say(notice);
+        }
+        start
+    }
+
+    /// Say `notice` in Main's transcript, as `Thread::apply` would.
+    fn say(&mut self, notice: String) {
+        self.activity.apply(ActivityInput::Main {
+            input: Input::Notice(notice),
+            at: ferrite_core::clock::instant(),
+        });
     }
 }
 
@@ -1728,8 +1762,11 @@ impl Engine {
         self.threads.insert(
             id,
             Thread::fresh(
-                self.boot,
-                self.store.activity_limits(),
+                Start::new(
+                    self.boot,
+                    self.store.activity_limits(),
+                    &self.store.dir().join(id.to_string()),
+                ),
                 Some(session),
                 writer,
                 provider,
@@ -1738,7 +1775,6 @@ impl Engine {
                 resume,
                 Some(binding),
                 None,
-                self.store.dir().join(id.to_string()),
             ),
         );
         if let Some(state) = self.threads.get_mut(&id) {
@@ -2328,17 +2364,6 @@ impl Engine {
         self.reopen(thread, None).map(drop)
     }
 
-    /// Revive a parked Thread with no window attached to watch it, as a
-    /// Server's start does: it is let go to its digest as soon as that is
-    /// published, so a start holds one Thread's history at a time.
-    pub fn revive_unwatched(&mut self, thread: ThreadId) -> Result<(), LoadError> {
-        self.revive(thread)?;
-        if let Some(state) = self.threads.get_mut(&thread) {
-            state.read_back_at = None;
-        }
-        Ok(())
-    }
-
     /// Reopen a parked Thread as `launch` says (`thread.revive`, ADR 0031):
     /// its arguments, environment and launcher replace the saved ones, and
     /// its Session carries on `launch.resume`'s conversation, or starts a
@@ -2352,156 +2377,6 @@ impl Engine {
             return Err(LoadError::Io(error));
         }
         Ok(())
-    }
-
-    /// Open a parked Thread with nothing running in it, answering the
-    /// arguments its first Session starts with.
-    fn reopen(
-        &mut self,
-        thread: ThreadId,
-        launch: Option<Launch>,
-    ) -> Result<Option<launch_args::LaunchArgs>, LoadError> {
-        // Reopened while open, a Thread would be replaced whole: its live
-        // Session killed mid-turn, the records its log had not taken yet
-        // lost, and a second CLI started on the conversation.
-        if self.threads.contains_key(&thread) {
-            return Err(LoadError::Io(io::Error::other("the Thread is open")));
-        }
-        // Bounded: what Activity retains, not the whole log (ADR 0009).
-        let mut revival = self.store.revive(thread)?;
-        let snapshot = revival.snapshot();
-        let provider = snapshot.provider();
-        // The board may still remember the Provider from before a handover.
-        // Its flags, launcher and resume id belong to that Provider alone;
-        // keep the Thread's current conversation and saved launch instead.
-        let launch = launch.filter(|launch| {
-            launch
-                .launch_provider
-                .is_none_or(|target| target == provider)
-        });
-        let mut workspace = snapshot.workspace();
-        let session_project_root = snapshot.session_project_root();
-        let project = snapshot.project_id();
-        let model = snapshot.model();
-        let effort = snapshot.effort();
-        let title = snapshot.title().map(str::to_string);
-        let snooze = snapshot.snooze();
-        let owner = snapshot.owner().cloned();
-        let delegated_from = snapshot.delegated_from().cloned();
-        let cap = snapshot.cap();
-        let pr_watch = snapshot.pr_watch().clone();
-        let delegates = snapshot.delegates().clone();
-        let resume = match &launch {
-            Some(launch) => launch.resume.clone(),
-            None => snapshot.resume_target().map(str::to_string),
-        };
-        // A worktree the agent made and the Thread followed into is the
-        // agent's, not Ferrite's: gone while parked, the Thread goes back
-        // to main rather than rebuilding somebody else's tree. Ferrite's
-        // own (registered, or pre-registry under the store) are recreated
-        // when its Session starts, as ever.
-        if let Some(WorkspaceBinding::Worktree { repo, path }) = &workspace {
-            if !path.exists()
-                && self.registry.branch_for(path).is_none()
-                && !path.starts_with(self.store.dir())
-            {
-                let main = WorkspaceBinding::Main {
-                    checkout: repo.clone(),
-                };
-                self.store
-                    .set_workspace(thread, &main, Some(revival.writer()))?;
-                workspace = Some(main);
-            }
-        }
-        let saved = launch_args::path(self.store.dir(), thread);
-        // A new launch's own arguments start this Session; every later one
-        // starts with what is saved of them. The model and effort a launch
-        // names are the Thread's, as at its start; those an earlier Ferrite
-        // saved among the arguments move to its header now.
-        let (mut first_args, unreadable_args) = match &launch {
-            Some(launch) => (launch_args::LaunchArgs::of(provider, launch), None),
-            None => match launch_args::load(&saved) {
-                Ok(saved) => (saved, None),
-                Err(error) => (None, Some(error)),
-            },
-        };
-        let named = first_args
-            .as_mut()
-            .map(launch_args::LaunchArgs::take_choice)
-            .unwrap_or_default();
-        let agent_args = first_args.clone().and_then(launch_args::LaunchArgs::later);
-        let retuned = named.names_any();
-        if launch.is_some() || retuned {
-            launch_args::save(&saved, agent_args.as_ref())?;
-        }
-        let model = named.model.or(model);
-        let effort = named.effort.or(effort);
-        if retuned {
-            self.store
-                .set_tuning(thread, model.clone(), effort.clone(), Some(revival.writer()))?;
-        }
-        let writer = revival.take_writer();
-
-        let mut state = Thread::fresh(
-            self.boot,
-            self.store.activity_limits(),
-            None,
-            writer,
-            provider,
-            model,
-            effort,
-            resume,
-            workspace,
-            session_project_root,
-            self.store.dir().join(thread.to_string()),
-        );
-        state.title = title;
-        state.snooze = snooze;
-        state.owner = owner;
-        state.delegated_from = delegated_from;
-        state.cap = cap;
-        state.pr_watch = pr_watch;
-        state.delegates = delegates;
-        state.project = project;
-        state.agent_args = agent_args;
-        if let Some(error) = unreadable_args {
-            state.apply(Input::Notice(format!(
-                "the launch arguments saved for this Thread could not be read ({error}); \
-                 its agent started without them"
-            )));
-        }
-        // A switch whose carry never went out (parked before the next
-        // prompt) still owes it: the new Provider has heard nothing yet.
-        if let Some(handover) = revival.owed_handover() {
-            state.carry = Some(carry_digest(handover.from, &handover.exchanges));
-        }
-        state.prompt_history = PromptHistory::new(revival.snapshot().prompt_texts());
-        state.resume_at = revival.snapshot().resume_at();
-        state.first_prompt_sent = revival.prompted();
-        state.read_back(revival.activity_inputs());
-        for kept in self.store.pending_records(thread) {
-            state.apply(Input::Notice(format!(
-                "history from before Ferrite last quit could not be saved in the log; \
-                 it is kept in {}",
-                kept.display()
-            )));
-        }
-        if let Some(notice) = state.native_queue.disconnect(provider == Provider::Codex) {
-            state.apply(Input::Notice(notice));
-        }
-        state.activity.apply(ActivityInput::Connect {
-            generation: state.generation,
-        });
-
-        let owes_delivery = state.native_queue.holds_unsent();
-        self.store.mark_open(thread)?;
-        self.threads.insert(thread, state);
-        self.note_open(thread);
-        // Queued prompts the provider keeps are sent only by a running agent.
-        if owes_delivery {
-            self.start_or_say(thread, "the queued prompts could not be sent");
-        }
-        Ok(first_args)
     }
 
     /// Adopt a CLI session file as a Thread of this cockpit (#11) — the
