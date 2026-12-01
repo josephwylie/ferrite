@@ -1,12 +1,14 @@
 //! Projects (ADR 0041): the Settings page that lists every Project on
 //! every Machine and removes one with its Threads. It lives with the
-//! Settings sheet and owns only which row asks for its confirm and why the
-//! last removal stopped short, so both go with the sheet. What it lists it
-//! reads through a `Source` (`ListedProject`, one per Project); a
-//! confirmed removal it says as a `ProjectsEvent`, which the window
-//! carries out: deleting each Thread that records the Project, then the
-//! Project. A refusal it hears back as `refused`.
+//! Settings sheet and owns which row asks for its confirm, the removals
+//! the window has not answered yet and why the last one stopped short, so
+//! all of it goes with the sheet. What it lists it reads through a
+//! `Source` (`ListedProject`, one per Project); a confirmed removal it
+//! says as a `ProjectsEvent`, which the window carries out: deleting each
+//! Thread that records the Project, then the Project. The window's answer
+//! it hears as `answered`.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -37,11 +39,37 @@ pub enum ProjectsEvent {
     Remove(ProjectKey),
 }
 
+/// Why the window's removal of a Project stopped short.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// Its Servers refused `count` of its Threads' deletes, the last for
+    /// `last`: the Project stays, with the Threads that went no longer
+    /// counted.
+    Threads { count: usize, last: String },
+    /// Its Server refused the Project itself.
+    Project(String),
+}
+
+impl Refusal {
+    /// The line said under the Project's row.
+    fn said(&self) -> SharedString {
+        match self {
+            Refusal::Threads { count: 1, last } => format!("1 thread not deleted: {last}"),
+            Refusal::Threads { count, last } => format!("{count} threads not deleted, last: {last}"),
+            Refusal::Project(error) => format!("Project not removed: {error}"),
+        }
+        .into()
+    }
+}
+
 pub struct ProjectsView {
     /// Every Project, as the window has them.
     inputs: Source<Vec<ListedProject>, ()>,
     /// The Project whose Remove waits for its confirm.
     asking: Option<ProjectKey>,
+    /// The Projects the window is removing, until it answers: a confirm
+    /// on one of them waits for the first.
+    removing: HashSet<ProjectKey>,
     /// The Project whose last removal stopped short, and why: said under
     /// its row until that row's Remove is pressed again.
     refused: Option<(ProjectKey, SharedString)>,
@@ -64,14 +92,30 @@ impl ProjectsView {
         Self {
             inputs,
             asking: None,
+            removing: HashSet::new(),
             refused: None,
         }
     }
 
-    /// The window's answer to a removal that stopped short: why.
-    pub fn refused(&mut self, project: ProjectKey, reason: SharedString, cx: &mut Context<Self>) {
-        self.refused = Some((project, reason));
+    /// The window's answer to `project`'s removal: it went, or why it
+    /// stopped short. Its Remove takes a confirm again.
+    pub fn answered(&mut self, project: ProjectKey, refusal: Option<Refusal>, cx: &mut Context<Self>) {
+        self.removing.remove(&project);
+        if let Some(refusal) = refusal {
+            self.refused = Some((project, refusal.said()));
+        }
         cx.notify();
+    }
+
+    /// Whether `project` can go now: none of its Threads works, as the
+    /// window has them at this press, not as the row was drawn, and no
+    /// removal of it waits for the window's answer.
+    fn removable(&self, project: ProjectKey, cx: &App) -> bool {
+        let projects = self.inputs.read(&(), cx).unwrap_or_default();
+        let working = projects
+            .iter()
+            .any(|listed| listed.key == project && listed.working > 0);
+        !working && !self.removing.contains(&project)
     }
 
     /// The page's one group, for the Settings sheet.
@@ -116,7 +160,10 @@ impl ProjectsView {
                 }),
                 confirm: action(cx, move |view, cx| {
                     view.asking = None;
-                    cx.emit(ProjectsEvent::Remove(key));
+                    if view.removable(key, cx) {
+                        view.removing.insert(key);
+                        cx.emit(ProjectsEvent::Remove(key));
+                    }
                     cx.notify();
                 }),
             }
@@ -321,6 +368,44 @@ mod tests {
         assert!(heard.take().is_empty());
     }
 
+    /// A Thread that starts working after its row was drawn stops the
+    /// confirm: the page reads the window at the press.
+    #[gpui::test]
+    fn a_confirm_after_a_thread_starts_working_tells_the_window_nothing(cx: &mut TestAppContext) {
+        let (host, kept, cx) = open(four(), cx);
+        let heard = heard(&host, cx);
+        click(cx, "project-remove-0");
+        // No redraw: the confirm still stands as the row was drawn.
+        kept.update(cx, |kept, _| kept.0[0].working = 1);
+        click(cx, "project-confirm-0");
+        assert!(heard.take().is_empty());
+        assert!(!shows(cx, "project-confirm-0"), "the ask ends");
+    }
+
+    /// A confirmed removal takes no second confirm until the window has
+    /// answered the first.
+    #[gpui::test]
+    fn a_removal_waits_for_the_windows_answer(cx: &mut TestAppContext) {
+        let (host, _kept, cx) = open(four(), cx);
+        let page = host.read_with(cx, |host, _| host.page.clone());
+        let heard = heard(&host, cx);
+        let empty = listed(3, "empty", 0, 0).key;
+        click(cx, "project-remove-2");
+        click(cx, "project-confirm-2");
+        assert_eq!(heard.take(), [ProjectsEvent::Remove(empty)]);
+
+        click(cx, "project-remove-2");
+        click(cx, "project-confirm-2");
+        assert!(heard.take().is_empty(), "the first is still being answered");
+
+        page.update(cx, |page, cx| page.answered(empty, None, cx));
+        cx.run_until_parked();
+        assert!(!shows(cx, "project-refusal-2"), "an answer with no refusal says nothing");
+        click(cx, "project-remove-2");
+        click(cx, "project-confirm-2");
+        assert_eq!(heard.take(), [ProjectsEvent::Remove(empty)]);
+    }
+
     /// A removal that stopped short says why under its own row, until that
     /// row's Remove is pressed again.
     #[gpui::test]
@@ -328,9 +413,23 @@ mod tests {
         let (host, _kept, cx) = open(four(), cx);
         let page = host.read_with(cx, |host, _| host.page.clone());
         let solo = listed(4, "solo", 1, 0).key;
-        page.update(cx, |page, cx| page.refused(solo, "1 thread not deleted: unreadable".into(), cx));
-        cx.run_until_parked();
-        assert_eq!(text(cx, "project-refusal-3"), "1 thread not deleted: unreadable");
+        let refuse = |refusal: Refusal, cx: &mut VisualTestContext| {
+            page.update(cx, |page, cx| page.answered(solo, Some(refusal), cx));
+            cx.run_until_parked();
+            text(cx, "project-refusal-3")
+        };
+        assert_eq!(
+            refuse(Refusal::Project("in use".into()), cx),
+            "Project not removed: in use"
+        );
+        assert_eq!(
+            refuse(Refusal::Threads { count: 3, last: "gone".into() }, cx),
+            "3 threads not deleted, last: gone"
+        );
+        assert_eq!(
+            refuse(Refusal::Threads { count: 1, last: "unreadable".into() }, cx),
+            "1 thread not deleted: unreadable"
+        );
         assert!(!shows(cx, "project-refusal-0"));
 
         click(cx, "project-remove-0");

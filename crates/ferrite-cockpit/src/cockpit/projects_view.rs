@@ -6,12 +6,14 @@
 //! records the Project is deleted as the nav's Delete deletes one, and
 //! once all have answered the Project goes. Its Server refuses a Project
 //! any Thread still records, so a refused delete leaves the Project, and
-//! the next press deletes what is left. Why a removal stopped short goes
-//! back to the page, which says it under the Project's row.
+//! the next press deletes what is left. How a removal went goes back to
+//! the page (`answered`), which says why one stopped short under the
+//! Project's row. Whether a Project can go now, and whether its last
+//! removal is still being answered, are the page's.
 
 use super::*;
-use ferrite_settings::projects::{ListedProject, ProjectsEvent, ProjectsView};
-use gpui::{App, WeakEntity};
+use ferrite_settings::projects::{ListedProject, ProjectsEvent, ProjectsView, Refusal};
+use gpui::App;
 use std::collections::HashMap;
 
 impl CockpitView {
@@ -24,7 +26,7 @@ impl CockpitView {
             if let Some(project) = cockpit.project_of(thread) {
                 let (threads, working) = counts.entry(project).or_default();
                 *threads += 1;
-                *working += usize::from(self.at_work(thread, cx));
+                *working += usize::from(cockpit.thread(thread).is_some_and(|open| open.at_work()));
             }
         }
         self.every_project(cx)
@@ -42,14 +44,10 @@ impl CockpitView {
             .collect()
     }
 
-    /// Whether `thread` is open and works (ADR 0015).
-    fn at_work(&self, thread: ThreadKey, cx: &App) -> bool {
-        self.cockpit
-            .read(cx)
-            .thread(thread)
-            .is_some_and(|open| open.at_work())
-    }
-
+    /// Delete every Thread, open or parked, owned ones too, that records
+    /// the Project, then the Project, and answer `page`. The page says it
+    /// only while none of them works and no removal of it is being
+    /// answered.
     pub(super) fn on_projects_event(
         &mut self,
         page: Entity<ProjectsView>,
@@ -57,19 +55,7 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) {
         let ProjectsEvent::Remove(project) = *event;
-        self.remove_project_with_threads(project, page.downgrade(), cx);
-    }
-
-    /// Delete every Thread, open or parked, owned ones too, that records
-    /// `project`, then `project`, and tell `page` why if it stops short.
-    /// A press while one is at work, or while the last press is still
-    /// being answered, does nothing.
-    fn remove_project_with_threads(
-        &mut self,
-        project: ProjectKey,
-        page: WeakEntity<ProjectsView>,
-        cx: &mut Context<Self>,
-    ) {
+        let page = page.downgrade();
         let threads: Vec<ThreadKey> = {
             let cockpit = self.cockpit.read(cx);
             cockpit
@@ -78,11 +64,9 @@ impl CockpitView {
                 .filter(|thread| cockpit.project_of(*thread) == Some(project))
                 .collect()
         };
-        if threads.iter().any(|thread| self.at_work(*thread, cx))
-            || !self.removing_projects.insert(project)
-        {
-            return;
-        }
+        let answer = move |refusal: Option<Refusal>, cx: &mut App| {
+            let _ = page.update(cx, |page, cx| page.answered(project, refusal, cx));
+        };
         self.delete_threads(
             threads,
             move |view, deleted, cx| {
@@ -93,13 +77,9 @@ impl CockpitView {
                     .filter_map(|(_, deleted)| deleted.err())
                     .map(|error| error.to_string())
                     .collect();
-                if let Some(reason) = refused.last() {
-                    view.removing_projects.remove(&project);
-                    let reason = match refused.len() {
-                        1 => format!("1 thread not deleted: {reason}"),
-                        count => format!("{count} threads not deleted, last: {reason}"),
-                    };
-                    let _ = page.update(cx, |page, cx| page.refused(project, reason.into(), cx));
+                if let Some(last) = refused.last() {
+                    let count = refused.len();
+                    answer(Some(Refusal::Threads { count, last: last.clone() }), cx);
                     cx.notify();
                     return;
                 }
@@ -109,18 +89,10 @@ impl CockpitView {
                 view.when_answered(
                     removed,
                     move |view, removed, cx| {
-                        view.removing_projects.remove(&project);
-                        match removed {
-                            Ok(()) => {
-                                if view.nav_filter == Some(project) {
-                                    view.nav_filter = None;
-                                }
-                            }
-                            Err(error) => {
-                                let reason = format!("Project not removed: {error}");
-                                let _ = page.update(cx, |page, cx| page.refused(project, reason.into(), cx));
-                            }
+                        if removed.is_ok() && view.nav_filter == Some(project) {
+                            view.nav_filter = None;
                         }
+                        answer(removed.err().map(|error| Refusal::Project(error.to_string())), cx);
                         cx.notify();
                     },
                     cx,

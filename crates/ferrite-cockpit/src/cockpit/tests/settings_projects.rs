@@ -1,11 +1,11 @@
 //! Settings › Projects in the window (`ferrite_settings::projects` has the
-//! page's own tests): a confirmed Remove deletes every Thread that records
-//! the Project, then the Project; one with a Thread at work takes no
-//! press; Cancel leaves everything; a refused Thread delete keeps the
-//! Project, says why on its row, and a later press removes what is left.
+//! page's own tests, with its confirm, Cancel, a Project with a Thread at
+//! work and a removal still being answered): a confirmed Remove deletes
+//! every Thread that records the Project, then the Project; a refused
+//! Thread delete keeps the Project, says why on its row, and a later press
+//! removes what is left.
 
 use super::*;
-use ferrite_settings::projects::ProjectsEvent;
 
 /// Where `name`'s Cockpit keeps its Threads (`cockpit`'s store).
 fn store(name: &str) -> std::path::PathBuf {
@@ -67,9 +67,9 @@ fn row(view: &Entity<CockpitView>, project: ProjectKey, cx: &mut gpui::VisualTes
     })
 }
 
-/// A Project with parked Threads: Cancel leaves it and them, and after the
-/// confirm it is gone and so are they, from the window and from the store.
-/// Another Project and its Thread stay.
+/// A Project with parked Threads: after the confirm it is gone and so are
+/// they, from the window and from the store. Another Project and its
+/// Thread stay.
 #[gpui::test]
 fn a_project_goes_with_its_parked_threads_after_the_confirm(cx: &mut TestAppContext) {
     let name = "projects-remove";
@@ -84,15 +84,6 @@ fn a_project_goes_with_its_parked_threads_after_the_confirm(cx: &mut TestAppCont
 
     press(cx, &format!("project-remove-{at}"));
     assert_eq!(text(cx, &format!("project-confirm-{at}")), "Delete 2 threads");
-    press(cx, &format!("project-cancel-{at}"));
-    view.read_with(cx, |view, cx| {
-        let cockpit = view.cockpit.read(cx);
-        assert!(cockpit.project(atlas).is_some(), "Cancel keeps the Project");
-        assert!(parked.iter().all(|thread| cockpit.known_threads().contains(thread)), "and its Threads");
-    });
-    assert_eq!(text(cx, &count), "2 threads");
-
-    press(cx, &format!("project-remove-{at}"));
     press(cx, &format!("project-confirm-{at}"));
     tick(cx);
     view.read_with(cx, |view, cx| {
@@ -109,41 +100,6 @@ fn a_project_goes_with_its_parked_threads_after_the_confirm(cx: &mut TestAppCont
     }
     assert_eq!(row(&view, atlas, cx), None);
     assert!(!text(cx, "settings-card").contains("atlas"), "the page no longer lists it");
-}
-
-/// A Project with a Thread at work takes no press on its row, and the
-/// window refuses a removal said while one works.
-#[gpui::test]
-fn a_project_with_a_working_thread_takes_no_press(cx: &mut TestAppContext) {
-    let (core, fake) = cockpit("projects-working", 1);
-    let thread = core.threads()[0];
-    let project = core.project_of(thread).unwrap();
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    let _ = view.update(cx, |view, cx| {
-        view.cockpit.update(cx, |cockpit, _| cockpit.send(thread, "Run the checks".into()))
-    });
-    fake.streams.borrow()[0]
-        .send(SessionEvent::TextDelta {
-            text: "Running them.".into(),
-        })
-        .unwrap();
-    tick(cx);
-    open_projects(&view, cx);
-    let at = row(&view, project, cx).expect("listed");
-    assert_eq!(text(cx, &format!("project-count-{at}")), "1 running");
-
-    press(cx, &format!("project-remove-{at}"));
-    assert!(debug_bounds(cx, format!("project-confirm-{at}")).is_none(), "no confirm");
-    let page = view.read_with(cx, |view, cx| {
-        view.settings_sheet(cx).unwrap().read(cx).projects().clone()
-    });
-    page.update(cx, |_, cx| cx.emit(ProjectsEvent::Remove(project)));
-    tick(cx);
-    view.read_with(cx, |view, cx| {
-        let cockpit = view.cockpit.read(cx);
-        assert!(cockpit.project(project).is_some());
-        assert_eq!(cockpit.threads(), vec![thread], "the Thread works on");
-    });
 }
 
 /// A Thread delete the Server refuses keeps the Project and its row, with

@@ -436,9 +436,6 @@ pub struct CockpitView {
     /// What the last nav act has to say (a failed Park, a refused
     /// rename).
     nav_notice: nav_view::Notice,
-    /// The Projects Settings › Projects is removing, until their Server
-    /// has answered: a second press waits for the first.
-    removing_projects: std::collections::HashSet<ProjectKey>,
     /// The chimes that would have played (`chime`).
     #[cfg(test)]
     pub(crate) chimed: Vec<Sound>,
@@ -860,7 +857,6 @@ impl CockpitView {
             user_commands: Default::default(),
             leave_asked: false,
             nav_notice: Default::default(),
-            removing_projects: Default::default(),
             #[cfg(test)]
             chimed: Vec::new(),
             pr_reads: Default::default(),
