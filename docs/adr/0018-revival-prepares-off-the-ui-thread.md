@@ -4,7 +4,8 @@ Status: accepted 2026-10-15 (Herdr benchmark, Hygiene). Amended
 2026-10-20 by ADR 0032: a revive starts no Session, so there is nothing
 to stagger; `revive_after` and `LAUNCH_STAGGER` are gone. The
 preparation still runs ahead of every start. Amended 2026-11-17: a first
-send's new Thread prepares its checkout this way too.
+send's new Thread prepares its checkout this way too. Amended 2026-12-02:
+a Server's launch reads its open Threads side by side (below).
 
 ## Context
 
@@ -76,3 +77,36 @@ the pump adopts it when ready or shows "could not start" in the Pane.
   unregistered worktree missing from git's list goes back to main) or hold
   its Factory Task in Working. Moving them off the loop needs a reply that
   waits for the start, as a first send's does.
+
+## Amendment (2026-12-02): a Server's launch reads its Threads side by side
+
+A Server's launch reopened its open Threads one after another on the pump
+thread before it served anyone, about 20 ms each. Every window and API
+caller waited for all of them, so the first reply took 39 ms with one open
+Thread and 439 ms with twenty.
+
+- A reopening splits in two (`engine::reopen`). `Reopen::read` does
+  everything that touches only the Thread's own files: the bounded read of
+  its log, the replay of its history into a fresh Activity, the amendments
+  reopening makes (a vanished agent worktree back to main, a model or
+  effort moved out of the saved arguments) and the open marker. The
+  Engine's half, taking the Thread in, puts it among the open Threads and
+  starts its agent when it owes a queued prompt. Its Session is the one
+  part of a Thread that cannot cross threads, so the read builds the rest.
+- The launch reads as many Threads at once as there are cores, each on a
+  thread of its own that asks for the operator's class (ADR 0034). It takes
+  them in in launch order, which is the roster's, whichever read finishes
+  first. Only the Threads being read are held whole. Each one is let go to
+  its digest once taken in, as before.
+- Nothing is answered before every open Thread is taken in. The Server
+  serves once the launch is done. Connections are accepted from the
+  start, and what they ask waits in arrival order. No reply can then omit
+  an open Thread, and nothing can act on one not yet open: a snapshot,
+  `thread.list`, the Factory, a PR watch or a Delegate would otherwise see
+  a Thread still being read as closed. The launch lasts about as long as
+  its slowest read while there are no more Threads than cores.
+- A launch's replay goes out to nobody. No window has attached and no ring
+  holds the Thread, so its journal is settled before it is taken in. The
+  pump no longer encodes every replayed input only to drop it.
+- Every other reopening (`revive`, `thread.revive`) reads and takes in on
+  the pump, in the order it always did.

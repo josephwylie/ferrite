@@ -11,7 +11,7 @@
 #[path = "../../ferrite-core/src/test_temp.rs"]
 mod test_temp;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -19,13 +19,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ferrite_engine::api::Api;
-use ferrite_engine::engine::Engine;
+use ferrite_engine::engine::{Engine, Reopened};
 use ferrite_engine::connection::{self, ClientId, Connection, Heard, Ring};
 use ferrite_core::link;
 use ferrite_core::protocol::{
     self, Capability, ClientMessage, ClosedBy, Command, Done, ErrorCode, Op, ServerInfo,
     ServerMessage, When, WireError, WireFile, WireHandle,
 };
+use ferrite_core::header::LoadError;
 use ferrite_core::provider::Provider;
 use ferrite_core::roster::DraftId;
 use ferrite_engine::providers::clis::{Clis, Host};
@@ -331,18 +332,52 @@ fn launch_threads(store: &Store) -> Vec<ThreadId> {
         .collect()
 }
 
-/// Reopen each Thread with nothing running in it (ADR 0032). No window is
-/// attached yet: each is let go to its digest as soon as it is read, so
-/// only one Thread's history is held at a time.
+/// Reopen each Thread with nothing running in it (ADR 0032, 0018). No
+/// window is attached yet. Each log is read and replayed on a thread of its
+/// own, as many at once as there are cores, and taken in in launch order,
+/// the roster's: only the Threads being read are held whole, and each is
+/// let go to its digest as soon as it is taken in. The Server serves once
+/// every one is, so whoever asks meanwhile waits and is answered about all
+/// of them.
 fn revive_launch(engine: &mut Engine, threads: Vec<ThreadId>) {
     engine.set_watched(BTreeSet::new());
-    for thread in threads {
-        if let Err(error) = engine.revive_unwatched(thread) {
-            ferrite_core::log!("thread {thread} could not be revived: {error:?}");
+    let at_once = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    let mut threads = threads.into_iter();
+    let mut reading = VecDeque::new();
+    loop {
+        let room = at_once - reading.len();
+        let next = threads.by_ref().take(room);
+        reading.extend(next.map(|thread| (thread, read_later(engine, thread))));
+        let Some((thread, read)) = reading.pop_front() else {
+            return;
+        };
+        let read = read
+            .recv()
+            .unwrap_or_else(|_| Err(LoadError::Io(io::Error::other("its read panicked"))));
+        match read {
+            Ok(reopened) => engine.take_unwatched(reopened),
+            Err(error) => ferrite_core::log!("thread {thread} could not be revived: {error:?}"),
         }
         // Nobody to tell: a window attaching reads the snapshot.
         drop(engine.take_messages());
     }
+}
+
+/// `thread`'s reopening, read on a thread of its own.
+fn read_later(engine: &Engine, thread: ThreadId) -> Receiver<Result<Reopened, LoadError>> {
+    let (read, reopened) = mpsc::sync_channel(1);
+    match engine.reopen_later(thread) {
+        Ok(reopen) => {
+            std::thread::spawn(move || {
+                ferrite_core::spawn::serve_the_operator();
+                let _ = read.send(reopen.read());
+            });
+        }
+        Err(error) => {
+            let _ = read.send(Err(error));
+        }
+    }
+    reopened
 }
 
 struct Client {

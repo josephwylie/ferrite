@@ -1,7 +1,8 @@
 //! Reopening a parked Thread (ADR 0018, 0032). The read (its log read from
 //! the bounded base, its history replayed, its own files amended and
 //! marked open) touches nothing of the Engine's, so it runs on whichever
-//! thread its caller likes.
+//! thread its caller likes. A Server's launch reads its open Threads side
+//! by side, and its pump only takes each one in.
 
 use super::*;
 use crate::store::Revival;
@@ -173,9 +174,12 @@ impl Engine {
         self.reopen_with(thread, None)
     }
 
-    /// Take in a Thread read with no window to watch it. It is let go to
-    /// its digest as soon as that is published.
+    /// Take in a Thread read with no window to watch it. Nobody holds any
+    /// of its history yet, so none of it goes out (`publish`), and it is
+    /// let go to its digest as soon as that is published: a launch holds
+    /// only the Threads it is reading.
     pub fn take_unwatched(&mut self, mut reopened: Reopened) {
+        reopened.start.activity.settle();
         reopened.read_at = None;
         self.take_in(reopened);
     }
