@@ -6,11 +6,12 @@
 //! records the Project is deleted as the nav's Delete deletes one, and
 //! once all have answered the Project goes. Its Server refuses a Project
 //! any Thread still records, so a refused delete leaves the Project, and
-//! the next press deletes what is left.
+//! the next press deletes what is left. Why a removal stopped short goes
+//! back to the page, which says it under the Project's row.
 
 use super::*;
 use ferrite_settings::projects::{ListedProject, ProjectsEvent, ProjectsView};
-use gpui::App;
+use gpui::{App, WeakEntity};
 use std::collections::HashMap;
 
 impl CockpitView {
@@ -51,18 +52,24 @@ impl CockpitView {
 
     pub(super) fn on_projects_event(
         &mut self,
-        _: Entity<ProjectsView>,
+        page: Entity<ProjectsView>,
         event: &ProjectsEvent,
         cx: &mut Context<Self>,
     ) {
         let ProjectsEvent::Remove(project) = *event;
-        self.remove_project_with_threads(project, cx);
+        self.remove_project_with_threads(project, page.downgrade(), cx);
     }
 
     /// Delete every Thread, open or parked, owned ones too, that records
-    /// `project`, then `project`. A press while one is at work, or while
-    /// the last press is still being answered, does nothing.
-    fn remove_project_with_threads(&mut self, project: ProjectKey, cx: &mut Context<Self>) {
+    /// `project`, then `project`, and tell `page` why if it stops short.
+    /// A press while one is at work, or while the last press is still
+    /// being answered, does nothing.
+    fn remove_project_with_threads(
+        &mut self,
+        project: ProjectKey,
+        page: WeakEntity<ProjectsView>,
+        cx: &mut Context<Self>,
+    ) {
         let threads: Vec<ThreadKey> = {
             let cockpit = self.cockpit.read(cx);
             cockpit
@@ -88,10 +95,11 @@ impl CockpitView {
                     .collect();
                 if let Some(reason) = refused.last() {
                     view.removing_projects.remove(&project);
-                    view.nav_notice.problem(match refused.len() {
+                    let reason = match refused.len() {
                         1 => format!("1 thread not deleted: {reason}"),
                         count => format!("{count} threads not deleted, last: {reason}"),
-                    });
+                    };
+                    let _ = page.update(cx, |page, cx| page.refused(project, reason.into(), cx));
                     cx.notify();
                     return;
                 }
@@ -107,11 +115,11 @@ impl CockpitView {
                                 if view.nav_filter == Some(project) {
                                     view.nav_filter = None;
                                 }
-                                view.nav_notice.clear();
                             }
-                            Err(error) => view
-                                .nav_notice
-                                .problem(format!("project not removed: {error}")),
+                            Err(error) => {
+                                let reason = format!("Project not removed: {error}");
+                                let _ = page.update(cx, |page, cx| page.refused(project, reason.into(), cx));
+                            }
                         }
                         cx.notify();
                     },

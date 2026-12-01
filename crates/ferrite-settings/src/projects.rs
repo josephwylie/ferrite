@@ -1,10 +1,11 @@
 //! Projects (ADR 0041): the Settings page that lists every Project on
 //! every Machine and removes one with its Threads. It lives with the
-//! Settings sheet and owns only which row asks for its confirm. What it
-//! lists it reads through a `Source` (`ListedProject`, one per Project);
-//! a confirmed removal it says as a `ProjectsEvent`, which the window
+//! Settings sheet and owns only which row asks for its confirm and why the
+//! last removal stopped short, so both go with the sheet. What it lists it
+//! reads through a `Source` (`ListedProject`, one per Project); a
+//! confirmed removal it says as a `ProjectsEvent`, which the window
 //! carries out: deleting each Thread that records the Project, then the
-//! Project.
+//! Project. A refusal it hears back as `refused`.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -41,6 +42,9 @@ pub struct ProjectsView {
     inputs: Source<Vec<ListedProject>, ()>,
     /// The Project whose Remove waits for its confirm.
     asking: Option<ProjectKey>,
+    /// The Project whose last removal stopped short, and why: said under
+    /// its row until that row's Remove is pressed again.
+    refused: Option<(ProjectKey, SharedString)>,
 }
 
 impl EventEmitter<ProjectsEvent> for ProjectsView {}
@@ -60,7 +64,14 @@ impl ProjectsView {
         Self {
             inputs,
             asking: None,
+            refused: None,
         }
+    }
+
+    /// The window's answer to a removal that stopped short: why.
+    pub fn refused(&mut self, project: ProjectKey, reason: SharedString, cx: &mut Context<Self>) {
+        self.refused = Some((project, reason));
+        cx.notify();
     }
 
     /// The page's one group, for the Settings sheet.
@@ -114,6 +125,9 @@ impl ProjectsView {
                 enabled: working == 0,
                 ask: action(cx, move |view, cx| {
                     view.asking = Some(key);
+                    if view.refused.as_ref().is_some_and(|(project, _)| *project == key) {
+                        view.refused = None;
+                    }
                     cx.notify();
                 }),
             }
@@ -134,6 +148,11 @@ impl ProjectsView {
                 count: count.into(),
                 running: working > 0,
                 action,
+                refusal: self
+                    .refused
+                    .as_ref()
+                    .filter(|(project, _)| *project == key)
+                    .map(|(_, reason)| reason.clone()),
             }),
         )
     }
@@ -300,6 +319,24 @@ mod tests {
         keep(&kept, cx, |projects| projects[0].working = 0);
         assert!(!shows(cx, "project-confirm-0"), "the ask does not come back");
         assert!(heard.take().is_empty());
+    }
+
+    /// A removal that stopped short says why under its own row, until that
+    /// row's Remove is pressed again.
+    #[gpui::test]
+    fn a_refusal_is_said_under_its_row_until_it_is_pressed_again(cx: &mut TestAppContext) {
+        let (host, _kept, cx) = open(four(), cx);
+        let page = host.read_with(cx, |host, _| host.page.clone());
+        let solo = listed(4, "solo", 1, 0).key;
+        page.update(cx, |page, cx| page.refused(solo, "1 thread not deleted: unreadable".into(), cx));
+        cx.run_until_parked();
+        assert_eq!(text(cx, "project-refusal-3"), "1 thread not deleted: unreadable");
+        assert!(!shows(cx, "project-refusal-0"));
+
+        click(cx, "project-remove-0");
+        assert!(shows(cx, "project-refusal-3"), "another row's press leaves it");
+        click(cx, "project-remove-3");
+        assert!(!shows(cx, "project-refusal-3"));
     }
 
     /// Search finds the page by its name, with Projects or without.

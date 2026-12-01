@@ -145,6 +145,8 @@ pub struct ProjectRow {
     /// ink.
     pub running: bool,
     pub action: ProjectAction,
+    /// Why its last removal stopped short, said under it.
+    pub refusal: Option<SharedString>,
 }
 
 #[derive(Clone)]

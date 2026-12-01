@@ -1,6 +1,7 @@
 //! Settings › Projects' rows: the Project's folder, its title over its
 //! main directory, how many Threads it has, then Remove, or Cancel and the
-//! button that removes it with them. The row keeps a setting row's air.
+//! button that removes it with them; under them, why its last removal
+//! stopped short. The row keeps a setting row's air.
 
 use super::*;
 use ferrite_ui::frame::settings::{ProjectAction, ProjectRow};
@@ -12,6 +13,7 @@ pub(super) fn row(title: SharedString, project: ProjectRow, cx: &App) -> Div {
         count,
         running,
         action,
+        refusal,
     } = project;
     let actions = div().flex().items_center().gap(px(SPACE_1_5));
     let actions = match action {
@@ -47,12 +49,10 @@ pub(super) fn row(title: SharedString, project: ProjectRow, cx: &App) -> Div {
                     }),
             ),
     };
-    div()
+    let line = div()
         .flex()
         .items_center()
         .gap(px(SETTINGS_ROW_GAP))
-        .px(px(SETTINGS_ROW_PAD_X))
-        .py(px(SETTINGS_ROW_PAD_Y))
         .child(
             div()
                 .flex()
@@ -98,7 +98,25 @@ pub(super) fn row(title: SharedString, project: ProjectRow, cx: &App) -> Div {
                         .child(count),
                 ))
                 .child(actions),
-        )
+        );
+    div()
+        .flex()
+        .flex_col()
+        .px(px(SETTINGS_ROW_PAD_X))
+        .py(px(SETTINGS_ROW_PAD_Y))
+        .child(line)
+        // Under the title, across the row: what the row's line says stays
+        // where it was.
+        .children(refusal.map(|refusal| {
+            components::text_ui()
+                .debug_selector(move || format!("project-refusal-{index}"))
+                .pl(px(ICON_BUTTON_GLYPH + SPACE_3))
+                .pt(px(SPACE_1))
+                .text_size(px(FS_META))
+                .line_height(px(LH_META))
+                .text_color(rgb(BLOCKED))
+                .child(refusal)
+        }))
 }
 
 /// The Project card's destructive face, at a Settings button's size.

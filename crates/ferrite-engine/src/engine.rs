@@ -2253,7 +2253,16 @@ impl Engine {
         if self.bootstraps.contains_key(&thread) {
             return self.park(thread).map_err(DeleteError::Io);
         }
-        let meta = self.store.peek(thread).map_err(DeleteError::Load)?;
+        let meta = match self.store.peek(thread) {
+            Ok(meta) => meta,
+            Err(error) => {
+                // Its parked row was read while the log could be: read it
+                // again, so no window goes on listing it under a Project
+                // that `remove_project` no longer sees it record.
+                self.parked_listing.reread(thread);
+                return Err(DeleteError::Load(error));
+            }
+        };
         let live = self
             .threads
             .get(&thread)
