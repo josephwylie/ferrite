@@ -1,19 +1,3 @@
-"""Where a sampled run spent its CPU, by function: the limiter behind a
-`ferrite-bench` number. Reads the text dump of a Windows Performance
-Recorder CPU trace and counts, per function, the samples whose stack holds
-it (inclusive) and the samples it was running (self).
-
-    wpr -start CPU -filemode
-    target/release/ferrite-bench.exe stream-delta --case heavy
-    wpr -stop trace.etl
-    _NT_SYMBOL_PATH=target/release xperf -i trace.etl -symbols -o trace.txt -a dumper
-    python -I scripts/bench/stacks.py trace.txt --process ferrite-bench.exe \
-        --within 'scenarios6stream' --exclude 'wait_for|run_for'
-
-Profile a run you do not report: the sampler slows the work it watches.
-Names are Rust v0 symbols, cut down to their identifiers.
-"""
-
 import argparse
 import collections
 import re
@@ -23,8 +7,7 @@ WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def demangle(symbol: str) -> str:
-    """`module::function` from a v0 symbol, roughly: its length-prefixed
-    identifiers, the last four. Other symbols are kept as given."""
+    """Rust v0 symbols (`_R`, RFC 2603) hold identifiers as `<length>[_]<name>`."""
     _, _, name = symbol.partition("!")
     if not name.startswith("_R"):
         return symbol
@@ -45,7 +28,6 @@ def demangle(symbol: str) -> str:
 
 
 def samples(path, process):
-    """Each sample of `process`: its thread and its stack, leaf first."""
     wanted = None
     stack = []
     with open(path, encoding="utf-8", errors="replace") as dump:

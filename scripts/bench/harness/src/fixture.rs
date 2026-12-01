@@ -1,9 +1,3 @@
-//! What every scenario stands on: Sessions the bench feeds by hand, a
-//! synthetic checkout whose files the turns name, realistic turns, and
-//! Stores built from them by the production Engine. Built fixtures are kept
-//! under the bench's temporary folder and copied for each run, so a run
-//! never writes to one another run reads.
-
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -22,12 +16,10 @@ use ferrite_engine::engine::{Engine, SpawnRequest, Spawner};
 use ferrite_engine::providers::Session;
 use ferrite_engine::store::Store;
 
-/// The bench's own folder: fixtures it keeps, and each run's scratch.
 pub fn root() -> PathBuf {
     std::env::temp_dir().join("ferrite-bench")
 }
 
-/// A fresh, empty folder for one run.
 pub fn scratch(name: &str) -> PathBuf {
     let dir = root().join("runs").join(format!("{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -35,9 +27,8 @@ pub fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// Drop what the run in process `pid` left: its scratch folders and its
-/// default Store. Asked once that process has exited, as Windows holds a
-/// file open until then.
+/// Only once process `pid` has exited: Windows will not delete a file a live
+/// process holds open.
 pub fn forget(pid: u32) {
     let _ = std::fs::remove_dir_all(root().join("default-store").join(pid.to_string()));
     let prefix = format!("{pid}-");
@@ -48,8 +39,6 @@ pub fn forget(pid: u32) {
     }
 }
 
-/// A fixture kept between runs: built by `build` into `name` once, and
-/// rebuilt only when it never finished.
 pub fn kept(name: &str, build: impl FnOnce(&Path)) -> PathBuf {
     let dir = root().join("fixtures").join(name);
     if dir.join(".complete").exists() {
@@ -65,7 +54,6 @@ pub fn kept(name: &str, build: impl FnOnce(&Path)) -> PathBuf {
     dir
 }
 
-/// Copy a kept Store into a run's own folder.
 pub fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).expect("make the copy's folder");
     for entry in std::fs::read_dir(from).expect("read the fixture") {
@@ -82,13 +70,8 @@ pub fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-/// Every Session the bench's spawner made, by Thread: what a scenario
-/// sends its events down.
 pub type Feeds = Arc<Mutex<HashMap<ThreadId, Sender<SessionEvent>>>>;
 
-/// The Sessions' agent: `Replying` plays a realistic turn for every prompt
-/// (what fixtures are built with); `Fed` says nothing on its own, and the
-/// scenario feeds it (what a measurement streams through).
 #[derive(Clone)]
 pub struct Scripted {
     pub feeds: Feeds,
@@ -159,8 +142,6 @@ impl Session for Fed {
     }
 }
 
-/// The synthetic checkout's files, relative: what turns read, edit and
-/// name in their prose. A real Rust workspace's shape.
 pub fn checkout_files() -> Vec<String> {
     let crates = ["core", "engine", "client", "server", "pane", "cockpit", "nav", "ui"];
     let modules = [
@@ -176,7 +157,6 @@ pub fn checkout_files() -> Vec<String> {
     files
 }
 
-/// Lines of plausible Rust, for the checkout's files and a Read's output.
 fn rust_lines(seed: usize, lines: usize) -> Vec<String> {
     (0..lines)
         .map(|line| match (seed + line) % 6 {
@@ -190,8 +170,6 @@ fn rust_lines(seed: usize, lines: usize) -> Vec<String> {
         .collect()
 }
 
-/// A git repository holding `checkout_files`, committed: a Thread's
-/// workspace, whose files the turns' prose names.
 pub fn build_checkout(dir: &Path) {
     for (index, file) in checkout_files().iter().enumerate() {
         let path = dir.join(file);
@@ -217,14 +195,10 @@ pub fn git(dir: &Path, args: &[&str]) {
     assert!(status.success(), "git {args:?} failed in {}", dir.display());
 }
 
-/// The checkout every Store fixture's Threads work in.
 pub fn checkout() -> PathBuf {
     kept("checkout", build_checkout)
 }
 
-/// One answer paragraph as an agent writes them when it reports on code:
-/// long, with many inline code spans, most of them paths in the checkout
-/// (`known` on disk), some identifiers, one file-like name that is not.
 pub fn answer_paragraph(seed: usize) -> String {
     let files = checkout_files();
     let mut text = String::new();
@@ -243,7 +217,6 @@ pub fn answer_paragraph(seed: usize) -> String {
     text.trim_end().to_string()
 }
 
-/// An answer's Markdown: a heading, paragraphs, bullets and a fence.
 fn answer(seed: usize, marker: &str) -> String {
     let files = checkout_files();
     let mut text = format!("## Step {seed}: what moved\n\n");
@@ -264,12 +237,10 @@ fn answer(seed: usize, marker: &str) -> String {
     text
 }
 
-/// What the turn's answer ends with: how a window shows it drew the turn.
 pub fn marker(turn: usize) -> String {
     format!("MARK{turn:05}")
 }
 
-/// `text` in deltas of about `size` bytes, cut on char boundaries.
 pub fn deltas(text: &str, size: usize) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = text;
@@ -284,9 +255,7 @@ pub fn deltas(text: &str, size: usize) -> Vec<String> {
     out
 }
 
-/// `event` as Claude's Session hands it over: Main's content, under the
-/// id of the message block it came in (`providers::claude::activity`).
-pub fn main(id: &str, event: ExecutionEvent) -> SessionEvent {
+pub fn main_content(id: &str, event: ExecutionEvent) -> SessionEvent {
     SessionEvent::Activity(ActivityEvent::MainContent {
         id: Some(id.to_string()),
         event,
@@ -302,7 +271,6 @@ fn phase(phase: Phase) -> SessionEvent {
     }
 }
 
-/// A tool call and its result, as Main's content.
 fn tool(
     events: &mut Vec<SessionEvent>,
     id: String,
@@ -311,7 +279,7 @@ fn tool(
     output: String,
     result: ToolResult,
 ) {
-    events.push(main(
+    events.push(main_content(
         &format!("{id}-use"),
         ExecutionEvent::ToolStarted {
             id: id.clone(),
@@ -320,7 +288,7 @@ fn tool(
         },
     ));
     events.push(phase(Phase::Working));
-    events.push(main(
+    events.push(main_content(
         &format!("{id}-result"),
         ExecutionEvent::ToolCompleted {
             id,
@@ -331,11 +299,6 @@ fn tool(
     ));
 }
 
-/// One realistic Claude turn, in the shape Claude's Session emits it (the
-/// Activity's Main content, deltas logged one by one, progress between):
-/// streamed thinking, six Reads, three Bash runs, an Edit with its diff,
-/// and a streamed Markdown answer naming the checkout's files. Its record
-/// count and bytes per record are near a real Claude log's.
 pub fn turn(n: usize, checkout: &Path) -> Vec<SessionEvent> {
     let files = checkout_files();
     let mut events = vec![phase(Phase::Thinking)];
@@ -347,7 +310,7 @@ pub fn turn(n: usize, checkout: &Path) -> Vec<SessionEvent> {
             .repeat(30)
     );
     for (at, delta) in deltas(&thinking, 120).into_iter().enumerate() {
-        events.push(main(&format!("msg-{n}-thinking"), ExecutionEvent::ThinkingDelta { text: delta }));
+        events.push(main_content(&format!("msg-{n}-thinking"), ExecutionEvent::ThinkingDelta { text: delta }));
         if at % 2 == 1 {
             events.push(phase(Phase::Thinking));
         }
@@ -423,7 +386,7 @@ pub fn turn(n: usize, checkout: &Path) -> Vec<SessionEvent> {
     events.push(SessionEvent::ContentBoundary);
     events.push(phase(Phase::Answering));
     for (at, delta) in deltas(&answer(n, &marker(n)), 70).into_iter().enumerate() {
-        events.push(main(&format!("msg-{n}-text"), ExecutionEvent::TextDelta { text: delta }));
+        events.push(main_content(&format!("msg-{n}-text"), ExecutionEvent::TextDelta { text: delta }));
         if at % 2 == 1 {
             events.push(phase(Phase::Answering));
         }
@@ -435,7 +398,6 @@ pub fn turn(n: usize, checkout: &Path) -> Vec<SessionEvent> {
     events
 }
 
-/// Pump `engine` until it has gone quiet: what was fed is applied.
 fn settle(engine: &mut Engine) {
     let started = Instant::now();
     let mut quiet = 0;
@@ -449,14 +411,11 @@ fn settle(engine: &mut Engine) {
     }
 }
 
-/// A Thread a Store fixture holds: how much log it has, and whether it is
-/// left parked or open.
 pub struct Planned {
     pub log_bytes: u64,
     pub parked: bool,
 }
 
-/// What a built Store holds: each Thread and its last turn's marker.
 pub struct Built {
     pub threads: Vec<(ThreadId, String, u64)>,
 }
@@ -493,9 +452,6 @@ fn log_len(store: &Path, thread: ThreadId) -> u64 {
         .unwrap_or(0)
 }
 
-/// A Store at `dir/threads` holding `plans`' Threads, each fed realistic
-/// turns by the production Engine until its log is at least as long as
-/// planned. Its manifest is saved beside it.
 pub fn build_store(dir: &Path, plans: &[Planned]) {
     let store_dir = dir.join("threads");
     let checkout = checkout();

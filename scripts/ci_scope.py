@@ -54,9 +54,11 @@ class Package:
 
 # Where a member's tests run, by its folder: Ferrite's crates on every
 # platform, the vendored framework crates on macOS only, in their own run
-# with test features. A member in no class fails, so a new kind of crate
-# is placed on purpose.
-CLASSES = {"crates/": "packages", "vendor/": "vendored"}
+# with test features. The perf harness is in a run ci.yml does not read: it
+# has no tests, and building it beside the crates would turn its features
+# (test support, the headless window) on in their test builds. A member in
+# no class fails, so a new kind of crate is placed on purpose.
+CLASSES = {"crates/": "packages", "vendor/": "vendored", "scripts/bench/": "bench"}
 
 # A file a Rust source embeds or takes as a module, by its literal path or a
 # `concat!`'s first piece. Each is relative to the source's folder.

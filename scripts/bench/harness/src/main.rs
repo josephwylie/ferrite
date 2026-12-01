@@ -1,13 +1,3 @@
-//! `ferrite-bench <metric>`: Ferrite's perf baseline, one command per
-//! metric. Each runs its heavy and its easy case in turn (A, B, A, B …),
-//! each run in a fresh process on a fresh Store unless the metric is
-//! measured in this process, and prints per case the median and range of
-//! the runs, the errors and the work done. See `scripts/bench/README.md`.
-//!
-//! Never the operator's Ferrite: every Store is the bench's own, under the
-//! temporary folder, and the variables that would reach a running one are
-//! dropped before anything starts.
-
 mod fixture;
 mod scenarios;
 mod window;
@@ -15,7 +5,6 @@ mod window;
 use std::collections::BTreeMap;
 use std::process::{Command, Stdio};
 
-/// One run's numbers, its errors and what it did.
 #[derive(Default)]
 pub struct Sample {
     pub values: BTreeMap<String, f64>,
@@ -51,7 +40,6 @@ impl Sample {
     }
 }
 
-/// The median of `values`, which must not be empty.
 pub fn median(values: &[f64]) -> f64 {
     let mut sorted = values.to_vec();
     sorted.sort_by(|a, b| a.total_cmp(b));
@@ -63,12 +51,10 @@ pub fn median(values: &[f64]) -> f64 {
     }
 }
 
-/// What a metric measures and its two cases, heavy first.
 struct Metric {
     name: &'static str,
     what: &'static str,
     cases: [&'static str; 2],
-    /// Measured in this process, alternating the cases itself.
     in_process: bool,
 }
 
@@ -110,8 +96,6 @@ fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.get(at + 1).map(String::as_str)
 }
 
-/// Drop what would reach the operator's Ferrite, and point every default
-/// Store lookup at the bench's own folder.
 fn isolate() {
     for name in ["FERRITE_SOCKET", "FERRITE_THREAD_ID", "FERRITE_BIN"] {
         std::env::remove_var(name);
@@ -130,7 +114,7 @@ fn main() {
         .get(1)
         .and_then(|name| METRICS.iter().find(|metric| metric.name == name))
     else {
-        eprintln!("usage: ferrite-bench <metric> [--runs N]\nmetrics:");
+        eprintln!("usage: ferrite-bench <metric> [--runs N] [--case <case>]\nmetrics:");
         for metric in METRICS {
             eprintln!("  {:<13} {}", metric.name, metric.what);
         }

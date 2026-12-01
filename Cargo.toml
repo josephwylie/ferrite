@@ -19,7 +19,8 @@ members = [
     "crates/ferrite-frame",
     "crates/ferrite-focus-notify",
     "crates/ferrite-reviewr",
-    # The perf harness (scripts/bench): built only when asked for, by name.
+    # Outside default-members (crates/*): built beside the app, cargo would
+    # unify the harness's test-support features into it.
     "scripts/bench/harness",
     # Members so their tests can resolve dev-dependencies and run in CI
     # against the patched tree; default-members keeps them out of plain builds.

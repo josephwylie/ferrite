@@ -6,8 +6,6 @@ license.workspace = true
 publish = false
 description = "Ferrite's perf baseline: one command per metric, each driving the production code"
 
-# Outside `crates/*`, so the workspace's default build never unifies
-# gpui's test support (the off-screen window's) into the app.
 [[bin]]
 name = "ferrite-bench"
 path = "src/main.rs"

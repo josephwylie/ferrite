@@ -20,19 +20,19 @@ target/release/ferrite-bench.exe stamp          # suspect 5
 
 Flags:
 - `--runs N` sets the runs per case (default 5).
-- `--case <case>` runs one case once and prints its `BENCH {json}` line.
+- `--case <case>` runs one case once and prints its `BENCH {json}` line. `stamp` has no `--case`.
 
 Every run except `stamp`'s starts in a fresh process with a fresh Store.
 
 ## Metrics
 
-| Metric | Heavy / easy | What it times |
+| Metric | Cases, heavy then easy | What it times |
 |---|---|---|
-| `stream-delta` | `heavy`: 200 Blocks (100 Reads, 100 long answer paragraphs, each with about 24 inline code spans, about 9 of them checkout paths) / `easy`: one short answer | 120 words streamed one at a time into the focused Pane, about 25 ms apart. Per delta: the window step that drew it (`carried_step_ms`), all window steps from the send until it was drawn, and the wall time from the agent's send to the frame (`send_to_drawn_wall_ms`). Also the window thread's busy share while streaming. |
-| `switch` | `4mb` / `50kb` of log | From a click on the Thread's nav row to the first frame that draws its last answer (`click_to_drawn_ms`), and the window's busy time in between. The Thread was revived by another client, so this window has never watched it. |
-| `server-start` | `n20` / `n1` open Threads, about 2 MB logs each | From spawning `ferrited server` to the window welcome and to the first API answer (`thread.list`). Then the same start in this process, timed in parts: Store opened, Engine made, each Thread revived. |
-| `nav-parked` | `parked500` / `parked0` parked Threads | The `stream-delta` measurement on the easy transcript. Work done once at window start is timed apart, as `settle_ms`. |
-| `stamp` | `files100k` / `files10` tracked files | One `git_read::checkout_stamp` on a warm cache. `git status` is timed alongside it for scale. |
+| `stream-delta` | `heavy`: 200 Blocks (100 Reads, 100 long answer paragraphs, each with about 24 inline code spans, about 9 of them checkout paths). `easy`: one short answer. | 120 words streamed one at a time into the focused Pane, about 25 ms apart. Per delta: the window step that drew it (`carried_step_ms`), all window steps from the send until it was drawn, and the wall time from the agent's send to the frame (`send_to_drawn_wall_ms`). Also the window thread's busy share while streaming. |
+| `switch` | `4mb` and `50kb` of log | From a click on the Thread's nav row to the first frame that draws its last answer (`click_to_drawn_ms`), and the window's busy time in between. The Thread was revived by another client, so this window has never watched it. |
+| `server-start` | `n20` and `n1` open Threads, about 2 MB logs each | From spawning `ferrited server` to the window welcome and to the first API answer (`thread.list`). Then the same start in this process, timed in parts: Store opened, Engine made, each Thread revived. |
+| `nav-parked` | `parked500` and `parked0` parked Threads | The `stream-delta` measurement on the easy transcript. Work done once at window start is timed apart, as `settle_ms`. |
+| `stamp` | `files100k` and `files10` tracked files | One `git_read::checkout_stamp` on a warm cache. `git status` is timed alongside it for scale. |
 
 How each metric checks that the work really ran:
 - `stream-delta` and `nav-parked`: every delta must be drawn (read from the frame's text).
@@ -52,10 +52,12 @@ A miss counts as an error.
 
 What differs from the shipped app:
 - The window's executor is gpui's test scheduler, so the window's background tasks run on the window thread inside a step.
+- The test clock moves only when the bench steps the window, every 0.5 to 1 ms. The Cockpit's 8 ms pump timer (`PUMP_MS`) fires on the first step after it is due, so a pump can run up to one step late.
 - A test-support build records each frame's debug bounds and text.
 - Nothing is presented to a GPU.
 - Provider JSON parsing is skipped.
 - The titlebar has no menus.
+- The fixture Stores are written by the production Engine in one sitting, turn after turn. The Store writes a mark, the log checkpoint that names where a revive starts reading, only when its worker has synced everything before it. In a fixture, where the marks fall depends on the worker's sync timing during the build, not on an agent's pace.
 
 Set `BENCH_SHOTS=<folder>` to save PNGs of what a run drew.
 

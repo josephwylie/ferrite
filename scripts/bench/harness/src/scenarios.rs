@@ -1,5 +1,3 @@
-//! Each metric's run: what it builds, what it times, what it counts.
-
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -17,7 +15,6 @@ fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1_000.0
 }
 
-/// One run of `metric`'s `case`, in this process.
 pub fn run(metric: &str, case: &str) -> Sample {
     match (metric, case) {
         ("stream-delta", "heavy") => stream(Transcript::Heavy, 0),
@@ -32,7 +29,6 @@ pub fn run(metric: &str, case: &str) -> Sample {
     }
 }
 
-/// `runs` of each of `cases`, alternating, in this process.
 pub fn alternate<'a>(metric: &str, cases: &[&'a str], runs: usize) -> Vec<(&'a str, Sample)> {
     match metric {
         "stamp" => stamp(cases, runs),
@@ -40,31 +36,20 @@ pub fn alternate<'a>(metric: &str, cases: &[&'a str], runs: usize) -> Vec<(&'a s
     }
 }
 
-// ---------------------------------------------------------------- streaming
-
 #[derive(Clone, Copy, PartialEq)]
 enum Transcript {
-    /// 200 Blocks: 100 Reads of the checkout's files and 100 long answer
-    /// paragraphs between them, each with ~24 inline code spans, ~9 of
-    /// them paths in the checkout.
     Heavy,
-    /// A prompt and one short answer.
     Easy,
 }
 
-/// How many deltas a run streams and times.
 const DELTAS: usize = 120;
 
-/// The message block the timed deltas stream into.
-const STREAM: &str = "msg-streaming";
+const STREAMED_ID: &str = "msg-streaming";
 
-/// Suspects 1 and 4. A Thread streams one word at a time into the focused
-/// Pane, after `transcript` and with `parked` parked Threads in its
-/// Server. For each delta: the cost of the window step that drew it (the
-/// pump applying it, the Panes synced, the frame drawn), every window step
-/// from its send until it was drawn, and the wall time from the agent's
-/// send to the frame that drew it. Also the cost of steps that drew no
-/// delta (animation frames, empty pumps).
+const AGENT_PACE: Duration = Duration::from_millis(25);
+
+const LONG_STEP_MS: f64 = 4.0;
+
 fn stream(transcript: Transcript, parked: usize) -> Sample {
     let dir = fixture::scratch("stream");
     let store = dir.join("threads");
@@ -89,7 +74,6 @@ fn stream(transcript: Transcript, parked: usize) -> Sample {
         .expect("open the streaming Thread");
     let thread = key.thread();
     served.await_session(thread);
-    // A turn runs, as it does while an agent streams.
     let _ = served.core.send(key, "Walk the reconcile path and report.".into());
     let feeds = served.feeds.clone();
     let mut window = Window::open(served.core);
@@ -99,7 +83,7 @@ fn stream(transcript: Transcript, parked: usize) -> Sample {
         let files = fixture::checkout_files();
         for block in 0..100 {
             let id = format!("toolu_seed_{block}");
-            events.push(fixture::main(
+            events.push(fixture::main_content(
                 &format!("{id}-use"),
                 ExecutionEvent::ToolStarted {
                     id: id.clone(),
@@ -109,7 +93,7 @@ fn stream(transcript: Transcript, parked: usize) -> Sample {
                     }),
                 },
             ));
-            events.push(fixture::main(
+            events.push(fixture::main_content(
                 &format!("{id}-result"),
                 ExecutionEvent::ToolCompleted {
                     id,
@@ -120,22 +104,22 @@ fn stream(transcript: Transcript, parked: usize) -> Sample {
             ));
             let paragraph = format!("{}\n\n", fixture::answer_paragraph(block));
             for delta in fixture::deltas(&paragraph, 400) {
-                events.push(fixture::main(
+                events.push(fixture::main_content(
                     &format!("msg-seed-{block}"),
                     ExecutionEvent::TextDelta { text: delta },
                 ));
             }
         }
     } else {
-        events.push(fixture::main(
+        events.push(fixture::main_content(
             "msg-seed",
             ExecutionEvent::TextDelta {
                 text: "Looking at the reconcile path now.\n\n".into(),
             },
         ));
     }
-    events.push(fixture::main(
-        STREAM,
+    events.push(fixture::main_content(
+        STREAMED_ID,
         ExecutionEvent::TextDelta {
             text: "SEEDEND streaming".into(),
         },
@@ -148,10 +132,6 @@ fn stream(transcript: Transcript, parked: usize) -> Sample {
         eprintln!("bench: the seeded transcript was never drawn");
         errors += 1;
     }
-    // What a window does once as it starts (with many parked Threads, a
-    // `git` per Thread for its branch: `facts::Lookups`) runs here, on the
-    // test scheduler's one thread; it is timed apart and kept out of the
-    // deltas' numbers.
     let (settled, settle_longest) = settle(&mut window);
     window.shot("stream-seeded");
 
@@ -162,7 +142,7 @@ fn stream(transcript: Transcript, parked: usize) -> Sample {
         let word = format!("w{delta:04}");
         let sent = Instant::now();
         let text = format!(" {word}");
-        Served::feed(&feeds, thread, fixture::main(STREAM, ExecutionEvent::TextDelta { text }));
+        Served::feed(&feeds, thread, fixture::main_content(STREAMED_ID, ExecutionEvent::TextDelta { text }));
         let mut busy = Duration::ZERO;
         loop {
             let step = window.step();
@@ -184,8 +164,7 @@ fn stream(transcript: Transcript, parked: usize) -> Sample {
             }
             std::thread::sleep(Duration::from_micros(500));
         }
-        // An agent's pace: the next word ~25 ms after this one.
-        while sent.elapsed() < Duration::from_millis(25) {
+        while sent.elapsed() < AGENT_PACE {
             let step = window.step();
             steps += step.busy();
             idle.push(ms(step.busy()));
@@ -204,13 +183,10 @@ fn stream(transcript: Transcript, parked: usize) -> Sample {
     if !idle.is_empty() {
         sample.set("idle_step_ms", median(&idle));
         sample.set("idle_step_max_ms", idle.iter().copied().fold(0.0, f64::max));
-        // Steps that drew no delta yet cost a frame's worth or more.
-        let long: Vec<f64> = idle.iter().copied().filter(|step| *step > 4.0).collect();
+        let long: Vec<f64> = idle.iter().copied().filter(|step| *step > LONG_STEP_MS).collect();
         sample.set("idle_long_steps_per_s", long.len() as f64 / wall.as_secs_f64());
         sample.set("idle_long_step_ms", if long.is_empty() { 0.0 } else { median(&long) });
     }
-    // Everything the window thread did while the deltas streamed, per
-    // delta, and as a share of the wall time: what a stream costs it.
     sample.set("window_ms_per_delta", ms(steps) / DELTAS as f64);
     sample.set("settle_ms", ms(settled));
     sample.set("settle_longest_step_ms", ms(settle_longest));
@@ -232,8 +208,6 @@ fn percentile(values: &[f64], at: f64) -> f64 {
     sorted[((sorted.len() - 1) as f64 * at).round() as usize]
 }
 
-/// Step the window until 1.5 s pass with no step over 50 ms: how long that
-/// took, and its longest step.
 fn settle(window: &mut Window) -> (Duration, Duration) {
     let started = Instant::now();
     let mut quiet_since = Instant::now();
@@ -251,7 +225,6 @@ fn settle(window: &mut Window) -> (Duration, Duration) {
     (started.elapsed(), longest)
 }
 
-/// Step the window until its newest answer shows `words`.
 fn wait_for(window: &mut Window, words: &str, patience: Duration) -> bool {
     let started = Instant::now();
     while started.elapsed() < patience {
@@ -264,11 +237,6 @@ fn wait_for(window: &mut Window, words: &str, patience: Duration) -> bool {
     false
 }
 
-// ---------------------------------------------------------------- switch
-
-/// Suspect 2. An open Thread with `bytes` of log, not drawn by the window,
-/// is clicked in the nav: from the click to the first frame that draws its
-/// last answer, and the window's own busy time in between.
 fn switch(bytes: u64) -> Sample {
     let kept = fixture::kept(&format!("history-{bytes}"), |dir| {
         fixture::build_store(
@@ -286,8 +254,6 @@ fn switch(bytes: u64) -> Sample {
     fixture::copy_dir(&kept.join("threads"), &store);
     let checkout = fixture::checkout();
     let feeds = window::serve(&store);
-    // Open on the Server as a launch leaves a Thread (`revive_launch`):
-    // revived by another client, so the window has never watched it.
     {
         let mut other = window::attach(&store);
         let key = ferrite_core::ThreadKey::new(other.first_machine(), long);
@@ -351,13 +317,6 @@ fn switch(bytes: u64) -> Sample {
     sample
 }
 
-// ---------------------------------------------------------------- server start
-
-/// Suspect 3. `ferrited server` (this build's, beside the bench) started on
-/// a Store holding `threads` open Threads with ~2 MB logs: from the spawn
-/// to the first window welcome and to the first API answer. Then the same
-/// start in this process, timed in parts: the Store opened, the Engine
-/// made, each Thread revived.
 fn server_start(threads: usize) -> Sample {
     let kept = fixture::kept(&format!("open-{threads}"), |dir| {
         let plans: Vec<Planned> = (0..threads)
@@ -425,7 +384,6 @@ fn server_start(threads: usize) -> Sample {
     let deadline = Instant::now() + Duration::from_secs(15);
     while child.try_wait().ok().flatten().is_none() {
         if Instant::now() > deadline {
-            // Our own child, by its handle: never anything by name.
             let _ = child.kill();
             sample.errors += 1;
             break;
@@ -433,7 +391,6 @@ fn server_start(threads: usize) -> Sample {
         std::thread::sleep(Duration::from_millis(10));
     }
 
-    // The same start in this process, in parts.
     let parts = fixture::scratch("server-parts");
     let store = parts.join("threads");
     fixture::copy_dir(&kept.join("threads"), &store);
@@ -472,7 +429,6 @@ fn server_start(threads: usize) -> Sample {
     sample
 }
 
-/// Connect as a window does until the Server welcomes it.
 fn window_welcome(
     store: &Path,
     started: Instant,
@@ -495,7 +451,6 @@ fn window_welcome(
     None
 }
 
-/// Ask the API for its Threads until it answers: when, and how many.
 fn api_first_answer(store: &Path, started: Instant) -> Option<(Duration, usize)> {
     use std::io::{BufRead, Write};
     let address = ferrite_engine::api::address(store);
@@ -528,9 +483,6 @@ fn api_first_answer(store: &Path, started: Instant) -> Option<(Duration, usize)>
     None
 }
 
-// ---------------------------------------------------------------- stamp
-
-/// A checkout of `files` small tracked files, 100 to a folder, committed.
 fn repo(files: usize) -> PathBuf {
     fixture::kept(&format!("repo-{files}"), |dir| {
         for file in 0..files {
@@ -550,9 +502,6 @@ fn repo(files: usize) -> PathBuf {
     })
 }
 
-/// Suspect 5. One `checkout_stamp` of each checkout per run, alternating,
-/// on a warm file cache (the cadence keeps it warm). Each case also checks
-/// that the stamp reads the work tree: a file's time moved back moves it.
 fn stamp<'a>(cases: &[&'a str], runs: usize) -> Vec<(&'a str, Sample)> {
     let repos: Vec<(&str, PathBuf, usize)> = cases
         .iter()
@@ -563,7 +512,6 @@ fn stamp<'a>(cases: &[&'a str], runs: usize) -> Vec<(&'a str, Sample)> {
         .collect();
     let mut out = Vec::new();
     for (_, dir, _) in &repos {
-        // Warm the cache as the cadence does: once before timing.
         ferrite_core::git_read::checkout_stamp(dir, &[]);
     }
     for _ in 0..runs {
@@ -582,7 +530,6 @@ fn stamp<'a>(cases: &[&'a str], runs: usize) -> Vec<(&'a str, Sample)> {
             if stamp.is_none() || !status.is_ok_and(|status| status.success()) {
                 sample.errors += 1;
             }
-            // The walk reads the files: one moved back moves the stamp.
             let file = dir.join("src/m0000/f000.rs");
             let then = std::fs::metadata(&file).and_then(|meta| meta.modified()).unwrap();
             let handle = std::fs::File::options().write(true).open(&file).unwrap();
@@ -598,4 +545,3 @@ fn stamp<'a>(cases: &[&'a str], runs: usize) -> Vec<(&'a str, Sample)> {
     }
     out
 }
-
