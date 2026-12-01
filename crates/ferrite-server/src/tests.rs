@@ -1929,6 +1929,103 @@ fn a_boot_starts_the_agent_of_a_thread_with_queued_prompts() {
     assert!(resumed.try_recv().is_err(), "and only that one");
 }
 
+/// What the `nth` Thread `left_open` leaves was asked.
+fn asked(nth: usize) -> String {
+    format!("question {nth}")
+}
+
+/// `count` Threads an earlier Server left open, each asked its own
+/// question. The first one's agent answered at length, so its log takes
+/// the longest to read. The Store, and the Threads in order.
+fn left_open(name: &str, count: usize) -> (PathBuf, Vec<ThreadId>) {
+    let dir = scratch(name);
+    let store = dir.join("threads");
+    let (spawner, agents) = spawn();
+    let mut first = engine(&store, spawner);
+    let threads: Vec<ThreadId> = (0..count).map(|_| open_in(&mut first, &dir)).collect();
+    for (nth, &thread) in threads.iter().enumerate() {
+        let _ = first.send(thread, asked(nth));
+    }
+    let longest = agents.recv_timeout(PATIENCE).unwrap();
+    let paragraph = "a long answer, ".repeat(1 << 10);
+    for _ in 0..32 {
+        longest.send(text(&paragraph)).unwrap();
+    }
+    turn_ends(&longest);
+    pump_engine_until(&mut first, "the long answer never ended", |engine| {
+        engine.ended_turn(threads[0]).is_some()
+    });
+    first.halt_sessions();
+    drop(first);
+    (store, threads)
+}
+
+/// A boot reads its open Threads side by side, the longest log finishing
+/// last, yet takes them in in the order the last Server left them, each
+/// with its own history.
+#[test]
+fn a_boot_keeps_the_roster_order_whatever_order_the_logs_are_read_in() {
+    let (store, threads) = left_open("open-order", 4);
+
+    let (spawner, _resumed) = spawn();
+    let mut next = engine(&store, spawner);
+    revive_launch(&mut next, launch_threads(&Store::open(&store).unwrap()));
+    assert_eq!(next.open_threads(), threads.as_slice());
+    let titles: BTreeMap<ThreadId, Option<String>> = next
+        .snapshot()
+        .digests
+        .unwrap_or_default()
+        .into_iter()
+        .map(|shown| (shown.thread, shown.digest.prompt_title))
+        .collect();
+    for (nth, thread) in threads.iter().enumerate() {
+        assert_eq!(titles[thread], Some(asked(nth)), "Thread {nth}");
+    }
+    assert_eq!(
+        next.ended_turn(threads[0]),
+        Some(ferrite_core::TurnOutcome::Completed),
+        "the long answer is the first Thread's"
+    );
+}
+
+/// A caller who asks while the launch is still reading the open Threads
+/// waits for it: the first answer names every one of them, in order.
+#[test]
+fn a_request_made_during_the_launch_is_answered_about_every_open_thread() {
+    let (store, threads) = left_open("launch-wait", 3);
+    let api = ferrite_engine::api::address(&store);
+    let (heard, hear) = mpsc::channel();
+    // As `run` does: callers are taken before the launch.
+    ferrite_engine::api::accept_all(link::listen(&api).unwrap(), heard.clone()).unwrap();
+    let mut caller = caller(&api);
+    caller.ask("1", "thread.list", serde_json::json!({}));
+
+    std::thread::spawn(move || {
+        let id = server_id::open(&store).unwrap();
+        let opened = Store::open(&store).unwrap();
+        let reopen = launch_threads(&opened);
+        let (spawner, _sessions) = spawn();
+        let mut engine = Engine::try_new(opened, spawner).unwrap();
+        revive_launch(&mut engine, reopen);
+        let info = ServerInfo {
+            version: "0.9.0".into(),
+            executable: "/bin/ferrite".into(),
+        };
+        let (_, renders) = render::remote();
+        let settings_dir = store.parent().unwrap().to_path_buf();
+        Server::new(engine, info, id, renders, Arc::default(), settings_dir, heard).serve(hear)
+    });
+    let listed = caller.next();
+    assert_eq!(listed["id"], "1", "{listed}");
+    let named: Vec<serde_json::Value> = listed["result"]["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|thread| thread["thread"].clone())
+        .collect();
+    assert_eq!(serde_json::Value::Array(named), serde_json::json!(threads));
+}
+
 /// What an agent was started with.
 #[derive(Debug, PartialEq)]
 struct Start {
@@ -3047,7 +3144,12 @@ struct Caller {
 }
 
 fn call(harness: &Harness) -> Caller {
-    let stream = link::connect(&harness.api).unwrap();
+    caller(&harness.api)
+}
+
+/// A caller of the API listening at `api`.
+fn caller(api: &Path) -> Caller {
+    let stream = link::connect(api).unwrap();
     let mut lines = link::Lines::new(link::TryClone::try_clone(&stream).unwrap());
     let (tell, heard) = mpsc::channel();
     std::thread::spawn(move || {
