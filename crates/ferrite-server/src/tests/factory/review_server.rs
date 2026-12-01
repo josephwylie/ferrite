@@ -47,7 +47,7 @@ fn one_off(
     caller: &mut Caller,
     repo: &Path,
     instructions: &str,
-) -> (String, ThreadId, Sender<SessionEvent>) {
+) -> (String, ThreadId, doorbell::Sender<SessionEvent>) {
     let started = ok_call(
         harness,
         "task.start",
@@ -63,7 +63,7 @@ fn one_off(
 }
 
 /// The Project's Coordinator, started by the operator's first word.
-fn coordinator_of(harness: &Harness, project: &str) -> (ThreadId, Sender<SessionEvent>) {
+fn coordinator_of(harness: &Harness, project: &str) -> (ThreadId, doorbell::Sender<SessionEvent>) {
     let said = ok_call(
         harness,
         "coordinator.say",

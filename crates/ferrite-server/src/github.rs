@@ -19,7 +19,7 @@ pub(super) type HeadReading = (String, mpsc::Receiver<Result<String, String>>);
 impl Server {
     /// Read a GitHub start on a thread of its own; the next pass hears it.
     pub(super) fn read_github(&mut self, workflow: String, version: u32, query: GitHubQuery) {
-        let (answer, answered) = mpsc::channel();
+        let (answer, answered) = ferrite_core::doorbell::channel();
         let github = Arc::clone(&self.github);
         std::thread::spawn(move || {
             ferrite_core::spawn::serve_the_operator();
@@ -31,7 +31,7 @@ impl Server {
     /// Read a Task's PR head on a thread of its own; the next pass hears
     /// it.
     pub(super) fn read_head(&mut self, task: String, repository: String, number: u64) {
-        let (answer, answered) = mpsc::channel();
+        let (answer, answered) = ferrite_core::doorbell::channel();
         let github = Arc::clone(&self.github);
         std::thread::spawn(move || {
             ferrite_core::spawn::serve_the_operator();

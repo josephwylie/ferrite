@@ -127,7 +127,7 @@ struct World {
     harness: Harness,
     window: Window,
     thread: ThreadId,
-    agent: Sender<SessionEvent>,
+    agent: doorbell::Sender<SessionEvent>,
     clock: Arc<AtomicI64>,
     forge: Arc<Forge>,
 }

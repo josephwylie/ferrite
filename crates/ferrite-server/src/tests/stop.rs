@@ -64,14 +64,14 @@ impl Session for Stoppable {
 }
 
 struct Stoppables {
-    providers: Sender<Sender<SessionEvent>>,
+    providers: Sender<doorbell::Sender<SessionEvent>>,
     asks: Asks,
     queued: Queued,
 }
 
 impl Spawner for Stoppables {
     fn spawn(&mut self, _: SpawnRequest) -> io::Result<Box<dyn Session>> {
-        let (provider, events) = mpsc::channel();
+        let (provider, events) = doorbell::channel();
         self.providers.send(provider).unwrap();
         Ok(Box::new(Stoppable {
             events,
@@ -87,7 +87,7 @@ struct Peer {
     answers: Receiver<Vec<u8>>,
     asks: Asks,
     queued: Queued,
-    providers: Receiver<Sender<SessionEvent>>,
+    providers: Receiver<doorbell::Sender<SessionEvent>>,
     dir: PathBuf,
 }
 
@@ -134,7 +134,7 @@ impl Peer {
     }
 
     /// A Thread whose agent is up, and the provider that plays it.
-    fn open(&mut self) -> (ThreadId, Sender<SessionEvent>) {
+    fn open(&mut self) -> (ThreadId, doorbell::Sender<SessionEvent>) {
         let thread = open_in(&mut self.server.engine, &self.dir);
         let provider = self.providers.recv_timeout(PATIENCE).unwrap();
         pump_engine_until(&mut self.server.engine, "the agent never came up", |engine| {
@@ -172,7 +172,7 @@ fn agent_is(state: AgentStatus) -> SessionEvent {
 /// A Thread at work on everything at once: Main's turn runs, a prompt
 /// waits in the provider's queue, a Subagent works and a command runs in
 /// the background.
-fn at_work(peer: &mut Peer) -> (ThreadId, Sender<SessionEvent>) {
+fn at_work(peer: &mut Peer) -> (ThreadId, doorbell::Sender<SessionEvent>) {
     let (thread, provider) = peer.open();
     let engine = &mut peer.server.engine;
     engine

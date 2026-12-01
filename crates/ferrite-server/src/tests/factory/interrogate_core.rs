@@ -21,7 +21,7 @@ fn one_off(
     caller: &mut Caller,
     repo: &Path,
     instructions: &str,
-) -> (String, ThreadId, Sender<SessionEvent>) {
+) -> (String, ThreadId, doorbell::Sender<SessionEvent>) {
     let started = ok_call(
         harness,
         "task.start",

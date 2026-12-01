@@ -21,7 +21,7 @@ mod start;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -31,6 +31,7 @@ use ferrite_engine::api::schema::{
     AgentWaitParams, DelegateCancelParams, DelegateListParams, DelegateParams,
     DelegateStartParams, ThreadParams, ThreadStartParams,
 };
+use ferrite_core::doorbell::Sender;
 use ferrite_core::settings::Settings;
 use ferrite_engine::api::{ApiError, CallerId, Code, Method, Outcome};
 use ferrite_core::delegate::{self, Cancel, Delegate, DelegateId, Delegates, Started};
@@ -108,7 +109,7 @@ impl Delegation {
 
     /// The same, retrying after `first_retry` at first.
     pub fn with(peers: Peers, first_retry: Duration) -> Self {
-        let (tell, heard) = mpsc::channel();
+        let (tell, heard) = ferrite_core::doorbell::channel();
         Self {
             peers: Arc::new(peers),
             first_retry,
@@ -252,7 +253,7 @@ impl Server {
             mode: Some(mode),
             delegated_from: Some(delegated_from),
         };
-        let (tell, answer) = mpsc::channel();
+        let (tell, answer) = ferrite_core::doorbell::channel();
         let peers = Arc::clone(&self.delegation.peers);
         std::thread::spawn(move || {
             ferrite_core::spawn::serve_the_operator();

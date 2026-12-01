@@ -3,11 +3,12 @@
 //! none attached the agent hears at once that nothing can draw it.
 
 use std::collections::BTreeMap;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::Receiver;
 use std::sync::Mutex;
 
 use base64::Engine as _;
 
+use ferrite_core::doorbell::{self, Sender};
 use ferrite_engine::connection::ClientId;
 use ferrite_core::protocol::{ServerMessage, WirePng};
 use ferrite_core::visual::{RenderRequest, Rendered, Renderer, Reply};
@@ -34,7 +35,7 @@ pub(super) struct Renders {
 }
 
 pub(super) fn remote() -> (Remote, Renders) {
-    let (send, incoming) = mpsc::channel();
+    let (send, incoming) = doorbell::channel();
     (
         Remote(Mutex::new(send)),
         Renders {

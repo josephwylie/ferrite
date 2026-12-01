@@ -619,7 +619,7 @@ fn wait_for_the_turn(caller: &mut Caller, id: &str, thread: ThreadId, timeout_ms
 }
 
 /// A delegated Thread started with its task, and its provider.
-fn delegate(harness: &Harness, caller: &mut Caller, key: &str) -> (ThreadId, Sender<SessionEvent>) {
+fn delegate(harness: &Harness, caller: &mut Caller, key: &str) -> (ThreadId, doorbell::Sender<SessionEvent>) {
     let before = harness.told.lock().unwrap().prompts.len();
     let thread = started(&caller.answer("start", "thread.start", delegated(harness, key)));
     let provider = harness.sessions.recv_timeout(PATIENCE).unwrap();
@@ -627,7 +627,7 @@ fn delegate(harness: &Harness, caller: &mut Caller, key: &str) -> (ThreadId, Sen
     (thread, provider)
 }
 
-fn turn_ended_with(provider: &Sender<SessionEvent>, outcome: ferrite_core::TurnOutcome) {
+fn turn_ended_with(provider: &doorbell::Sender<SessionEvent>, outcome: ferrite_core::TurnOutcome) {
     provider
         .send(SessionEvent::TurnEnded {
             outcome,

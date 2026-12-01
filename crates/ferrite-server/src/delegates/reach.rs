@@ -79,7 +79,7 @@ impl Server {
         id: &str,
         work: impl FnOnce() -> Result<Value, ApiError> + Send + 'static,
     ) {
-        let (tell, answer) = mpsc::channel();
+        let (tell, answer) = ferrite_core::doorbell::channel();
         std::thread::spawn(move || {
             ferrite_core::spawn::serve_the_operator();
             let _ = tell.send(work());

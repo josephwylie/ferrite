@@ -2,7 +2,7 @@
 use super::*;
 use ferrite_core::browser_annotations::Capture;
 
-type Answer = mpsc::Sender<Result<Option<Done>, WireError>>;
+type Answer = ferrite_core::doorbell::Sender<Result<Option<Done>, WireError>>;
 pub(super) enum Job {
     Save(Store, ferrite_core::browser::Saved, Answer),
     #[cfg(test)]
@@ -86,7 +86,7 @@ impl Disk {
         &self,
         job: impl FnOnce(Answer) -> Job,
     ) -> Receiver<Result<Option<Done>, WireError>> {
-        let (answer, answered) = mpsc::channel();
+        let (answer, answered) = ferrite_core::doorbell::channel();
         let _ = self.jobs.send(job(answer));
         answered
     }

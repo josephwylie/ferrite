@@ -84,7 +84,7 @@ struct OffLoop {
 
 fn off_loop() -> (
     Box<dyn Spawner>,
-    mpsc::Receiver<Sender<SessionEvent>>,
+    mpsc::Receiver<doorbell::Sender<SessionEvent>>,
     Sender<()>,
 ) {
     let (sessions, providers) = mpsc::channel();
