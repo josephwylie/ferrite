@@ -1,8 +1,8 @@
 # 0025 — Agents live in a headless Server; the window is its client
 
 Status: accepted 2026-10-15 (Herdr benchmark, Foundation #1). Amended
-2026-11-17 by the Groups amendment below, and 2026-11-21 by the
-`ferrite-server` amendment.
+2026-11-17 by the Groups amendment below, 2026-11-21 by the
+`ferrite-server` amendment, and 2026-12-02 by the pump's wake.
 
 ## Context
 
@@ -145,7 +145,8 @@ reconnect; there is no supervisor.
 
 **Running.** The pump loop owns `Engine` on one thread. It waits on the
 command channel with a 16 ms timeout while any Session is live, or
-indefinitely when none is. Each pass applies commands in arrival order,
+indefinitely when none is. (Amended 2026-12-02 below. It sleeps until a
+client speaks or the doorbell rings.) Each pass applies commands in arrival order,
 drains Session events exactly as `Cockpit::pump` does now, and pushes
 messages into outboxes. At boot it revives every Thread marked open (the
 existing `.open` markers, staggered as in ADR 0018), so after a crash or
@@ -598,3 +599,48 @@ in-process, a fixture behind `ferrite-client`'s `test-support`.
 
 The Layout table's `server` row is this crate's; `Options` and `run` are
 `ferrite_server::Options` and `ferrite_server::run`.
+
+## Amendment (2026-12-02): the pump wakes when something lands
+
+The pump waited on its clients' channel 16 ms at a time while any Thread
+was open, and nothing else ended the wait. A Session's event sat in its
+queue until the wait ran out, and an idle Server with an open Thread ran a
+pass every 16 ms. The pump now sleeps until something it reads lands, as
+the window's pump has since ADR 0041's amendment of 2026-11-21.
+
+- **One wake, on the clients' channel.** The pump registers one waker
+  with the doorbell (`Bell`). A ring past the count that the last pass saw
+  as it began posts `Heard::Rang` on the pump's own channel. One
+  `recv_timeout` then hears a client and a ring alike. A ring during a
+  pass is not lost. Rings that land during one pass make one more pass,
+  not one pass each.
+- **Who rings.** Every queue the pump reads. The Engine's queues already
+  rang for the window, and a provider's reader rings for each line it
+  reads. The Server's own queues now ring too. They hold an agent's render
+  and browser requests, API reads, the browser's disk answers, checkout
+  looks, GitHub and PR reads, and the Delegates' reports and launches.
+- **What still runs on a timer.** `Pace` says when the next pass is due if
+  nothing wakes the pump. After a pass that was woken or moved a Thread,
+  it is due a frame later (16 ms). The pump then finishes what one pass
+  leaves, such as a Thread's events past the 256 that one pass drains, or
+  a failed write's retry. After a pass that did nothing, it is due 250 ms
+  later, as a Server with no Thread open waited before. That wait is for a
+  Unix signal, since its handler cannot ring, and for clock work with no
+  bell. Windows' console and session-end handlers run on threads, and they
+  ring. The clock work is the sweep every 2 s, an API wait's timeout and
+  stall, a browser request's deadline, the PR watcher's and the Factory's
+  schedules, a snooze's end, and a turn's deferred finish. Each can now be
+  up to 250 ms late. None of them answers an operator's act.
+- **Batching.** A pass still takes at most 64 client messages and 256
+  events from each Thread. A burst of agent output wakes the pump once,
+  and the passes that follow drain it. The window draws at most once a
+  frame, whatever the Server sends.
+- **Idle cost.** At rest the pump runs a pass every 250 ms, and the passes
+  its sweep sets off every 2 s. Before, it ran one every 16 ms.
+- **Tests.** The tests' scripted Sessions ring, as a real provider's
+  reader does. `tests/wakes.rs` runs a Server on an hour-long `Pace`, so
+  only a wake runs a pass. An agent's event at rest reaches the window,
+  and an idle Server with an open, watched Thread runs no pass in half a
+  second. A test's window shares the process's bell, so each message the
+  Server sends it rings once as it lands. A window in its own process does
+  not.

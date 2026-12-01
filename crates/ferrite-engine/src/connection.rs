@@ -502,6 +502,9 @@ pub enum Heard {
     /// keep its channel open, so it hears this instead of the channel
     /// closing.
     Stopped,
+    /// The doorbell rang (ADR 0041): something landed on a queue the pump
+    /// reads, such as a Session's events.
+    Rang,
 }
 
 /// One client's end on the Server: its outbox, drained by a writer

@@ -2,8 +2,9 @@
 //! attach, a Server's message, a command's end. Each hands the window its
 //! result over a [`channel`] that rings as it does, and the window's pump
 //! sleeps until the bell rings ([`rung_past`]) instead of polling on a
-//! beat (ADR 0041). A test can wait for the next landing the same way
-//! instead of polling the wall clock.
+//! beat (ADR 0041). The Server's pump sleeps on it the same way (ADR
+//! 0025). A test can wait for the next landing the same way instead of
+//! polling the wall clock.
 //!
 //! A waiter says which rings wake it ([`Hears`]): gpui's test scheduler,
 //! which the tests and `ferrite --headless` run on, refuses a wake from
