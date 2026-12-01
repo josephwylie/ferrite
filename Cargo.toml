@@ -19,6 +19,8 @@ members = [
     "crates/ferrite-frame",
     "crates/ferrite-focus-notify",
     "crates/ferrite-reviewr",
+    # The perf harness (scripts/bench): built only when asked for, by name.
+    "scripts/bench/harness",
     # Members so their tests can resolve dev-dependencies and run in CI
     # against the patched tree; default-members keeps them out of plain builds.
     "vendor/gpui-base",
