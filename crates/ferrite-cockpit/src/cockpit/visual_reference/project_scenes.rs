@@ -97,7 +97,7 @@ fn projects() -> Scene {
         ("ferrite", 6, 3),
         (REMOVED, 12, 0),
         ("InvoiceMate", 8, 0),
-        ("routemate", 5, 0),
+        ("workmate", 5, 0),
         ("chess-coach", 2, 1),
         ("flavorlab-site", 3, 0),
         ("swarmdeck", 2, 0),
