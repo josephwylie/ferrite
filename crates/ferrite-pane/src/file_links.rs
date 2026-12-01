@@ -535,8 +535,8 @@ impl TargetContext {
         }
         if let Some(known) = self.known.iter().find(|known| {
             known.as_str() == raw
-                || known.ends_with(&format!("/{raw}"))
-                || raw.ends_with(&format!("/{}", known.trim_start_matches("./")))
+                || ends_with_tail(known, raw)
+                || ends_with_tail(raw, known.trim_start_matches("./"))
         }) {
             let path = PathBuf::from(known);
             return Some(match (&self.workspace, path.is_absolute()) {
@@ -552,6 +552,12 @@ impl TargetContext {
         };
         (inside_checkout(&path, root).is_some() && is_file(&path)).then_some(path)
     }
+}
+
+/// Whether `path` ends in `/` and then `tail`: `src/nav.rs` ends in `nav.rs`,
+/// `src/xnav.rs` does not.
+fn ends_with_tail(path: &str, tail: &str) -> bool {
+    path.strip_suffix(tail).is_some_and(|head| head.ends_with('/'))
 }
 
 /// A transcript's answers linked (`link_targets`), each kept with the source
@@ -906,6 +912,28 @@ pub(crate) mod tests {
             known: Vec::new(),
         };
         assert_eq!(context.resolve(&named.to_string_lossy()), Some(named), "a file chip");
+    }
+
+    /// Inline code names a path a call named by the whole of it, by its tail
+    /// at a `/`, or by a longer path ending in it; never by a tail cut
+    /// mid-name.
+    #[test]
+    fn inline_code_resolves_to_a_known_path_at_a_slash() {
+        let context = TargetContext {
+            workspace: None,
+            known: vec!["crates/ferrite/src/nav.rs".into(), "./src/lib.rs".into()],
+        };
+        let nav = Some(PathBuf::from("crates/ferrite/src/nav.rs"));
+        assert_eq!(context.resolve("crates/ferrite/src/nav.rs"), nav);
+        assert_eq!(context.resolve("nav.rs"), nav);
+        assert_eq!(context.resolve("src/nav.rs:12"), nav);
+        assert_eq!(context.resolve("av.rs"), None, "mid-name");
+        assert_eq!(
+            context.resolve("repo/src/lib.rs"),
+            Some(PathBuf::from("./src/lib.rs")),
+            "a longer path ending in a known one"
+        );
+        assert_eq!(context.resolve("xsrc/lib.rs"), None, "mid-name");
     }
 
     #[test]
