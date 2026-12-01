@@ -222,14 +222,14 @@ impl TextRuns {
         crate::find::marks(&find.query, active, &find.report)
     }
 
-    pub fn answer(&self, first: BlockId, source: String) -> crate::rich::Markdown {
+    pub fn answer(&self, first: BlockId, source: SharedString) -> crate::rich::Markdown {
         #[cfg(any(test, feature = "test-support"))]
         if self.members.borrow().is_some() {
             self.registry
                 .borrow_mut()
                 .entry(self.thread)
                 .or_default()
-                .push((first, 0, true, source.clone()));
+                .push((first, 0, true, source.to_string()));
         }
         let id: SharedString = format!("markdown-{}-{first:?}", self.namespace).into();
         self.collect(first, &id, &source, true, true);

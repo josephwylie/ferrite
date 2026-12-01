@@ -42,7 +42,7 @@ use self::{
 };
 pub use self::scroll::TranscriptScroll;
 use crate::{
-    file_links::TargetContext,
+    file_links::{LinkedProse, TargetContext},
     pane::{self, DisclosureId, DisclosureState, Grid},
     preview::Preview,
     rich::TextCache,
@@ -520,9 +520,9 @@ pub struct TranscriptView {
     cited: Option<reply::CitedPassage>,
     #[cfg(any(test, feature = "test-support"))]
     disclosure_bounds: Rc<std::cell::RefCell<HashMap<DisclosureId, gpui::Bounds<gpui::Pixels>>>>,
-    /// What prose path targets resolve against: the checkout and the paths
-    /// this window's calls named.
-    targets: TargetContext,
+    /// The answers with their path targets linked, against the checkout
+    /// and the paths this window's calls named.
+    linked: LinkedProse,
     /// Room past the last row so a band jump can put its band at the top
     /// of a transcript shorter than that (a board Pane with its first prompt
     /// scrolled away, R2): see `Runway`.
@@ -654,7 +654,7 @@ impl TranscriptView {
         } else {
             input.presentation.selection_scope
         };
-        let targets = target_context(&input);
+        let linked = LinkedProse::new(target_context(&input));
         let times = answer_times(&input.body.blocks);
         // Chromium came up (the first visual asked for it): draw the
         // visuals that were waiting.
@@ -689,7 +689,7 @@ impl TranscriptView {
             cited: None,
             #[cfg(any(test, feature = "test-support"))]
             disclosure_bounds: Default::default(),
-            targets,
+            linked,
             runway: Rc::default(),
             jump_to_new_prompt: false,
             send_anchor: None,
@@ -809,7 +809,7 @@ impl TranscriptView {
             self.register_scope(cx);
         }
         if content_changed || workspace_changed {
-            self.targets = target_context(&self.input);
+            self.linked.resolve_against(target_context(&self.input));
         }
         if content_changed {
             self.answer_times = answer_times(&self.input.body.blocks);
@@ -1413,12 +1413,7 @@ impl TranscriptView {
             find.stale = true;
             self.refind(cx);
         }
-    }
-
-    /// An answer's Markdown with its path targets and issue refs linked
-    /// (`file_links::link_targets`): rendered and copied from the same text.
-    fn linked(&self, source: &str) -> String {
-        crate::file_links::link_targets(source, &self.targets)
+        self.linked.sweep();
     }
 
     /// One row's copy fragments, as it draws them; `open`, as it would with
@@ -1439,7 +1434,8 @@ impl TranscriptView {
         let shown = |id: DisclosureId| open || self.tool_state(id) == DisclosureState::Expanded;
         if let Some(source) = row.source() {
             let block = &row.blocks()[0];
-            let _ = selection.answer(block.markdown_run.unwrap_or(block.id), self.linked(source));
+            let first = block.markdown_run.unwrap_or(block.id);
+            let _ = selection.answer(first, self.linked.answer(first, source));
         } else if row.kind() == RowKind::Group {
             let Some(group) = Self::group_id(row) else {
                 return;
@@ -1771,7 +1767,7 @@ impl TranscriptView {
                         .min_w_0()
                         .child(
                             selection
-                                .answer(first, self.linked(source))
+                                .answer(first, self.linked.answer(first, source))
                                 .streaming(streaming && !ferrite_ui::motion::reduced_motion(cx))
                                 .landing(landing),
                         ),
@@ -3945,5 +3941,154 @@ mod tests {
             .collect();
         assert_eq!(times.len(), 1);
         assert_eq!(times.get(&prose[0]).map(String::as_str), Some("7:10 pm"));
+    }
+
+    /// A transcript in a window, showing nothing yet.
+    fn linking_view<'a>(
+        namespace: &'static str,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (gpui::Entity<super::TranscriptView>, &'a mut gpui::VisualTestContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            gpui::component::init(cx);
+            super::TranscriptView::empty(
+                ferrite_core::ThreadId::new(1),
+                namespace.into(),
+                crate::preview::Preview::new(cx),
+                crate::rich::TextCache::default(),
+                cx,
+            )
+        });
+        cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(600.)));
+        (view, cx)
+    }
+
+    /// Show `transcript` as content revision `revision`, in `workspace`, and
+    /// draw it.
+    fn show(
+        view: &gpui::Entity<super::TranscriptView>,
+        transcript: &Transcript,
+        revision: u64,
+        workspace: Option<std::path::PathBuf>,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        view.update(cx, |view, cx| {
+            let presentation = super::TranscriptPresentation {
+                content_revision: (revision, 0),
+                workspace,
+                ..view.input.presentation.clone()
+            };
+            let body = super::TranscriptBody {
+                blocks: transcript.blocks().to_vec(),
+                preview: view.input.body.preview.clone(),
+                expanded: Default::default(),
+                target: None,
+            };
+            view.reconcile(presentation, || body, crate::select::TranscriptText::default(), cx);
+        });
+        cx.run_until_parked();
+    }
+
+    /// Each answer's Markdown as its row draws it and copy reads it: its
+    /// path targets are links.
+    fn answers(
+        view: &gpui::Entity<super::TranscriptView>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Vec<String> {
+        view.read_with(cx, |view, _| {
+            view.texts
+                .iter()
+                .filter(|(_, text)| text.key.starts_with("markdown-"))
+                .map(|(_, text)| text.source.to_string())
+                .collect()
+        })
+    }
+
+    fn say(transcript: &mut Transcript, text: &str) {
+        transcript.apply(Input::Event(SessionEvent::TextDelta { text: text.into() }));
+    }
+
+    fn read(transcript: &mut Transcript, call: &str, path: &str) {
+        transcript.apply(Input::Event(SessionEvent::ToolStarted {
+            id: call.into(),
+            name: "Read".into(),
+            input: serde_json::json!({ "file_path": path }),
+        }));
+        transcript.apply(Input::Event(SessionEvent::ToolCompleted {
+            id: call.into(),
+            output: "fn row() {}\n".into(),
+            is_error: false,
+            result: ferrite_core::ToolResult::Opaque,
+        }));
+    }
+
+    /// `nav.rs` linked to the `src/nav.rs` a call read.
+    const NAV: &str = "[nav.rs](<src/nav.rs>)";
+
+    /// An answer drawn before any call named `src/nav.rs` links its
+    /// `nav.rs` once one does, though the answer itself did not change.
+    #[gpui::test]
+    fn an_answer_links_a_path_a_later_call_names(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = linking_view("later-path-transcript", cx);
+        let mut transcript = Transcript::default();
+        transcript.apply(Input::Prompt("Fix the nav".into()));
+        say(&mut transcript, "Start in `nav.rs`.\n\n");
+        show(&view, &transcript, 1, None, cx);
+        assert!(!answers(&view, cx)[0].contains(NAV), "no call has named it yet");
+
+        read(&mut transcript, "read-nav", "src/nav.rs");
+        show(&view, &transcript, 2, None, cx);
+        let answers = answers(&view, cx);
+        assert!(answers[0].contains(NAV), "{answers:?}");
+    }
+
+    /// An answer naming a file of the checkout links it once the Thread
+    /// stands in that checkout.
+    #[gpui::test]
+    fn an_answer_links_a_checkout_file_once_it_has_the_checkout(cx: &mut gpui::TestAppContext) {
+        let checkout = std::env::temp_dir().join(format!("ferrite-linked-checkout-{}", std::process::id()));
+        std::fs::create_dir_all(checkout.join("docs")).unwrap();
+        std::fs::write(checkout.join("docs").join("guide.md"), "guide\n").unwrap();
+        let (view, cx) = linking_view("checkout-links-transcript", cx);
+        let mut transcript = Transcript::default();
+        transcript.apply(Input::Prompt("Read the guide".into()));
+        say(&mut transcript, "See `docs/guide.md`.\n\n");
+        show(&view, &transcript, 1, None, cx);
+        assert!(!answers(&view, cx)[0].contains("](<"), "no checkout to find it in");
+
+        show(&view, &transcript, 1, Some(checkout.clone()), cx);
+        let guide = format!(
+            "[docs/guide.md](<{}>)",
+            checkout.join("docs").join("guide.md").display()
+        );
+        let answers = answers(&view, cx);
+        let _ = std::fs::remove_dir_all(&checkout);
+        assert!(answers[0].contains(&guide), "{answers:?}");
+    }
+
+    /// A word streamed into the newest answer links that answer again and
+    /// no other, and every answer keeps its links.
+    #[gpui::test]
+    fn a_streamed_word_links_only_the_answer_it_grew(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = linking_view("streamed-links-transcript", cx);
+        let mut transcript = Transcript::default();
+        transcript.apply(Input::Prompt("Walk the nav".into()));
+        for step in 0..3 {
+            say(&mut transcript, &format!("Step {step} is in `nav.rs`.\n\n"));
+            read(&mut transcript, &format!("read-{step}"), "src/nav.rs");
+        }
+        say(&mut transcript, "The last step reads");
+        show(&view, &transcript, 1, None, cx);
+
+        let linked = crate::file_links::linked_count();
+        say(&mut transcript, " `nav.rs` too");
+        show(&view, &transcript, 2, None, cx);
+        assert_eq!(
+            crate::file_links::linked_count() - linked,
+            1,
+            "only the answer that grew"
+        );
+        let answers = answers(&view, cx);
+        assert_eq!(answers.len(), 4, "{answers:?}");
+        assert!(answers.iter().all(|answer| answer.contains(NAV)), "{answers:?}");
     }
 }
