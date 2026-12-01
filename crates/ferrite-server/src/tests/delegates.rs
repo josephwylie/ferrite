@@ -89,7 +89,7 @@ struct World {
     parent: Harness,
     window: Window,
     thread: ThreadId,
-    agent: Sender<SessionEvent>,
+    agent: doorbell::Sender<SessionEvent>,
 }
 
 fn world(name: &str) -> World {
@@ -131,7 +131,7 @@ impl World {
     }
 
     /// Start d1 on `pc`, and the provider of its Thread there.
-    fn delegate(&self) -> (ThreadId, Sender<SessionEvent>) {
+    fn delegate(&self) -> (ThreadId, doorbell::Sender<SessionEvent>) {
         let started = self.as_agent(
             "delegate.start",
             serde_json::json!({
@@ -187,7 +187,7 @@ fn until(what: &str, done: impl Fn() -> bool) {
     }
 }
 
-fn ends(provider: &Sender<SessionEvent>, reply: &str, outcome: ferrite_core::TurnOutcome) {
+fn ends(provider: &doorbell::Sender<SessionEvent>, reply: &str, outcome: ferrite_core::TurnOutcome) {
     provider.send(text(reply)).unwrap();
     provider
         .send(SessionEvent::TurnEnded {

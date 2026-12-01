@@ -32,7 +32,7 @@ fn told(caller: &mut Caller, thread: ThreadId, text: &str) -> String {
 
 /// The Coordinator started by the CLI's first word: its Thread and the
 /// scripted Session playing it.
-fn coordinator(harness: &Harness, project: &str) -> (ThreadId, Sender<SessionEvent>) {
+fn coordinator(harness: &Harness, project: &str) -> (ThreadId, doorbell::Sender<SessionEvent>) {
     let said = ok(
         harness,
         "coordinator.say",

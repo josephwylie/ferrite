@@ -36,7 +36,7 @@ impl Checkouts {
         self.heads
             .retain(|thread, _| checkouts.iter().any(|(open, _)| open == thread));
         let known = self.heads.clone();
-        let (answer, looking) = mpsc::channel();
+        let (answer, looking) = ferrite_core::doorbell::channel();
         std::thread::spawn(move || {
             ferrite_core::spawn::serve_the_operator();
             let _ = answer.send(moved(checkouts, &known, git_read::checkout_branch));

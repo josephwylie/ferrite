@@ -19,7 +19,7 @@ fn states(messages: &[ServerMessage]) -> Vec<(u64, &ThreadState)> {
 
 /// Two open Threads, each with its agent, everything about them already
 /// told.
-fn two_told(name: &str) -> (Engine, [ThreadId; 2], [Sender<SessionEvent>; 2], u64) {
+fn two_told(name: &str) -> (Engine, [ThreadId; 2], [doorbell::Sender<SessionEvent>; 2], u64) {
     let (spawner, providers) = spawn();
     let dir = scratch(name);
     let mut engine = engine(&dir.join("threads"), spawner);

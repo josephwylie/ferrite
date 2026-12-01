@@ -288,7 +288,7 @@ impl Server {
             let answer = answer(&target, true, true);
             return Some(self.watch_pr(thread, target, until, None).map(|_| answer));
         }
-        let (tell, answer) = mpsc::channel();
+        let (tell, answer) = ferrite_core::doorbell::channel();
         let github = Arc::clone(&self.github);
         let (repository, number) = (target.repository.clone(), target.number);
         std::thread::spawn(move || {
@@ -599,7 +599,7 @@ impl Server {
             let Some(group) = pass.waiting.pop_front() else {
                 break;
             };
-            let (tell, answer) = mpsc::channel();
+            let (tell, answer) = ferrite_core::doorbell::channel();
             let github = Arc::clone(&self.github);
             let clock = Arc::clone(&self.clock);
             let last = self.watcher.last_reads.get(&group.key).cloned();

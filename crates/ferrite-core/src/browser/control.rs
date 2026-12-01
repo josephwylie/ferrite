@@ -138,7 +138,7 @@ pub struct Request {
 }
 
 #[derive(Debug, Clone)]
-pub struct Client(Arc<Mutex<mpsc::Sender<Request>>>);
+pub struct Client(Arc<Mutex<crate::doorbell::Sender<Request>>>);
 
 /// A provider gets this bound handle, rather than accepting a Thread id from
 /// page content or a tool argument. #194 supplies it to provider adapters.
@@ -183,6 +183,6 @@ impl Default for Requests {
     }
 }
 pub fn channel() -> (Client, Requests) {
-    let (send, receive) = mpsc::channel();
+    let (send, receive) = crate::doorbell::channel();
     (Client(Arc::new(Mutex::new(send))), Requests(receive))
 }

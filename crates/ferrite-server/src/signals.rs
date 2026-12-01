@@ -75,6 +75,7 @@ mod windows {
     /// sooner.
     fn stop_and_wait() {
         SIGNALLED.store(true, Ordering::SeqCst);
+        ferrite_core::doorbell::ring();
         std::thread::sleep(std::time::Duration::from_secs(4));
     }
 

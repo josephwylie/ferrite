@@ -6,6 +6,8 @@ use std::path::Path;
 
 use ferrite_core::digest::HELD_AT_REST;
 use std::sync::mpsc::Sender;
+
+use ferrite_core::doorbell;
 use std::time::Instant;
 
 use super::*;
@@ -39,6 +41,7 @@ mod sign_in;
 mod starts;
 mod stop;
 mod tree;
+mod wakes;
 
 /// How long a test waits for something that must arrive. The wait ends the
 /// moment it arrives, so this costs time only on a slow machine. A wait that
@@ -154,7 +157,7 @@ type Launches = Arc<Mutex<Vec<(Provider, Option<String>, Option<String>)>>>;
 
 /// Each Session it starts hands the test the Sender that plays its provider.
 struct Spawn {
-    sessions: Sender<Sender<SessionEvent>>,
+    sessions: Sender<doorbell::Sender<SessionEvent>>,
     launches: Launches,
     told: Telling,
     answers: Answers,
@@ -179,7 +182,7 @@ impl Spawn {
     }
 
     fn scripted(&self) -> Scripted {
-        let (provider, events) = mpsc::channel();
+        let (provider, events) = doorbell::channel();
         self.sessions.send(provider).unwrap();
         Scripted {
             events,
@@ -237,7 +240,7 @@ struct Harness {
     address: PathBuf,
     /// The API's socket.
     api: PathBuf,
-    sessions: Receiver<Sender<SessionEvent>>,
+    sessions: Receiver<doorbell::Sender<SessionEvent>>,
     launches: Launches,
     told: Telling,
     answers: Answers,
@@ -495,7 +498,7 @@ impl Window {
     }
 }
 
-fn open(window: &mut Window, harness: &Harness) -> (ThreadId, Sender<SessionEvent>) {
+fn open(window: &mut Window, harness: &Harness) -> (ThreadId, doorbell::Sender<SessionEvent>) {
     let reply = window.command(
         1,
         Op::Open {
@@ -519,6 +522,21 @@ fn open(window: &mut Window, harness: &Harness) -> (ThreadId, Sender<SessionEven
     (thread, provider)
 }
 
+/// Wait until the providers were told `count` prompts in all. A window's
+/// send does not wait for its Server, and an agent answers only a prompt it
+/// was told: a scripted provider waits here before it answers one.
+fn told_prompts(harness: &Harness, count: usize) -> Vec<String> {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let prompts = harness.told.lock().unwrap().prompts.clone();
+        if prompts.len() >= count {
+            return prompts;
+        }
+        assert!(Instant::now() < deadline, "only {prompts:?} were told");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 pub(super) fn decision() -> SessionEvent {
     SessionEvent::DecisionRequested {
         decision: Decision {
@@ -536,7 +554,7 @@ pub(super) fn decision() -> SessionEvent {
 }
 
 /// The provider exits, as a real adapter reports it.
-fn exit(provider: Sender<SessionEvent>) {
+fn exit(provider: doorbell::Sender<SessionEvent>) {
     provider
         .send(SessionEvent::Closed {
             reason: "exited".into(),
@@ -1553,6 +1571,7 @@ fn a_window_attached_over_the_socket_drives_the_servers_threads() {
         .visible()
         .contains(&ferrite_core::roster::PaneIdentity::Thread(thread)));
     let _ = window.send(thread, "go".into());
+    told_prompts(&harness, 1);
     provider.send(text("on it")).unwrap();
     pump_until(&mut window, |window| shows(window, thread, "on it"));
     let asked = window.register_project(window.first_machine(), &harness.dir);
@@ -1745,7 +1764,7 @@ pub(super) fn engine(dir: &Path, spawner: Box<dyn Spawner>) -> Engine {
 
 /// Scripted Sessions, and where their providers arrive: held, so each
 /// Session lives as long as the test.
-pub(super) fn spawn() -> (Box<dyn Spawner>, Receiver<Sender<SessionEvent>>) {
+pub(super) fn spawn() -> (Box<dyn Spawner>, Receiver<doorbell::Sender<SessionEvent>>) {
     let (sessions, providers) = mpsc::channel();
     let spawner = Spawn {
         launches: Default::default(),
@@ -1772,7 +1791,7 @@ fn restored(name: &str, spawner: Box<dyn Spawner>) -> (Engine, ThreadId) {
 fn restored_after(
     name: &str,
     spawner: Box<dyn Spawner>,
-    lived: impl FnOnce(&mut Engine, ThreadId, &Sender<SessionEvent>),
+    lived: impl FnOnce(&mut Engine, ThreadId, &doorbell::Sender<SessionEvent>),
 ) -> (Engine, ThreadId) {
     let dir = scratch(name);
     let store = dir.join("threads");
@@ -1809,7 +1828,7 @@ fn restored_unwatched(name: &str) -> (Engine, ThreadId) {
 }
 
 /// The operator spoke to the agent, which named its conversation `claude-1`.
-fn spoken(engine: &mut Engine, thread: ThreadId, agent: &Sender<SessionEvent>) {
+fn spoken(engine: &mut Engine, thread: ThreadId, agent: &doorbell::Sender<SessionEvent>) {
     agent
         .send(SessionEvent::Init {
             session_id: "claude-1".into(),
@@ -2091,7 +2110,7 @@ fn recording(inner: Box<dyn Spawner>) -> (Box<dyn Spawner>, Started) {
 }
 
 /// `spawn`, each start recorded.
-fn recorded() -> (Box<dyn Spawner>, Started, Receiver<Sender<SessionEvent>>) {
+fn recorded() -> (Box<dyn Spawner>, Started, Receiver<doorbell::Sender<SessionEvent>>) {
     let (inner, providers) = spawn();
     let (spawner, started) = recording(inner);
     (spawner, started, providers)
@@ -2135,7 +2154,7 @@ fn a_restored_thread_starts_its_agent_on_send_without_a_trace() {
 }
 
 /// Whether the Engine still holds the Session `agent` plays.
-fn running(agent: &Sender<SessionEvent>) -> bool {
+fn running(agent: &doorbell::Sender<SessionEvent>) -> bool {
     agent
         .send(SessionEvent::ModelChanged {
             model: "claude-model".into(),
@@ -2149,11 +2168,11 @@ fn running(agent: &Sender<SessionEvent>) -> bool {
 fn at_rest(
     name: &str,
     spawner: Box<dyn Spawner>,
-    providers: &Receiver<Sender<SessionEvent>>,
+    providers: &Receiver<doorbell::Sender<SessionEvent>>,
 ) -> (
     Engine,
     ThreadId,
-    Sender<SessionEvent>,
+    doorbell::Sender<SessionEvent>,
     ferrite_core::clock::ThreadFixture,
 ) {
     let clock = ferrite_core::clock::ThreadFixture::install(chrono::Local::now());
@@ -2425,7 +2444,7 @@ fn escape_while_the_agent_starts_gives_the_prompt_back() {
 
 /// Scripted Sessions that start only as the returned Sender lets each
 /// through, and where their providers arrive.
-fn spawn_gated() -> (Box<dyn Spawner>, Receiver<Sender<SessionEvent>>, Sender<()>) {
+fn spawn_gated() -> (Box<dyn Spawner>, Receiver<doorbell::Sender<SessionEvent>>, Sender<()>) {
     let (sessions, providers) = mpsc::channel();
     let (gate, opens) = mpsc::channel();
     let spawner = Spawn {
@@ -2711,7 +2730,7 @@ fn prompts_wait_for_a_provider_that_cannot_queue_yet() {
         "nothing is lost while the provider cannot queue"
     );
 
-    let provider: Sender<SessionEvent> = providers.recv().unwrap();
+    let provider: doorbell::Sender<SessionEvent> = providers.recv().unwrap();
     provider
         .send(SessionEvent::TurnEnded {
             outcome: ferrite_core::TurnOutcome::Completed,
@@ -3027,6 +3046,7 @@ fn a_window_on_a_machine_drives_its_threads_through_the_bridge() {
         .recv_timeout(PATIENCE)
         .unwrap();
     let _ = window.send(thread, "go".into());
+    told_prompts(&harness, 1);
     provider.send(text("on it")).unwrap();
     pump_until(&mut window, |window| shows(window, thread, "on it"));
     assert!(said(&sent).contains(&"watch".to_string()));
@@ -3095,10 +3115,12 @@ fn a_machine_streams_a_thread_whole_only_while_drawn() {
     window.draws_transcripts([drawn]);
 
     let _ = window.send(drawn, "go".into());
+    told_prompts(&harness, 1);
     drawn_provider.send(text("on it\n\n")).unwrap();
     pump_until(&mut window, |window| shows(window, drawn, "on it"));
 
     let _ = window.send(undrawn, "go".into());
+    told_prompts(&harness, 2);
     undrawn_provider.send(text("far off\n\n")).unwrap();
     turn_ends(&undrawn_provider);
     pump_until(&mut window, |window| {
@@ -3109,6 +3131,7 @@ fn a_machine_streams_a_thread_whole_only_while_drawn() {
             .any(|notice| notice.thread == undrawn.thread())
     });
     let _ = window.send(undrawn, "again".into());
+    told_prompts(&harness, 3);
     undrawn_provider.send(decision()).unwrap();
     pump_until(&mut window, |window| {
         window
@@ -3189,7 +3212,7 @@ impl Caller {
     }
 }
 
-pub(super) fn turn_ends(provider: &Sender<SessionEvent>) {
+pub(super) fn turn_ends(provider: &doorbell::Sender<SessionEvent>) {
     provider
         .send(SessionEvent::TurnEnded {
             outcome: ferrite_core::TurnOutcome::Completed,
@@ -4833,6 +4856,7 @@ fn a_window_mirrors_only_the_threads_it_draws() {
     let mut window = cockpit(&harness);
     let key = here(&window, thread);
     let _ = window.send(key, "go".into());
+    told_prompts(&harness, 1);
     provider.send(text("on it\n\n")).unwrap();
     turn_ends(&provider);
 
@@ -4878,6 +4902,7 @@ fn a_thread_at_work_stays_mirrored_off_screen() {
     let key = here(&window, thread);
     window.draws_transcripts([key]);
     let _ = window.send(key, "go".into());
+    told_prompts(&harness, 1);
     provider.send(text("on it\n\n")).unwrap();
     pump_until(&mut window, |window| shows(window, key, "on it"));
     pump_until(&mut window, |window| {
@@ -5297,7 +5322,7 @@ fn let_go(
     ThreadId,
     Vec<String>,
     ferrite_core::clock::ThreadFixture,
-    Receiver<Sender<SessionEvent>>,
+    Receiver<doorbell::Sender<SessionEvent>>,
 ) {
     let (spawner, providers) = spawn();
     let (mut engine, thread, agent, clock) = at_rest(name, spawner, &providers);

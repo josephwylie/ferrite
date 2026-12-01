@@ -722,7 +722,7 @@ impl Server {
     /// its log on a thread of its own.
     fn parked_result_off_pump(&mut self, caller: CallerId, request: String, thread: ThreadId) {
         let store = self.engine.browser_store().clone();
-        let (answer, answered) = std::sync::mpsc::channel();
+        let (answer, answered) = ferrite_core::doorbell::channel();
         std::thread::spawn(move || {
             ferrite_core::spawn::serve_the_operator();
             let reply = match store.turn_result(thread) {
@@ -747,7 +747,7 @@ impl Server {
         read_back: std::io::Result<ReadBack>,
         answer_with: impl FnOnce(&ferrite_core::transcript::Transcript) -> Value + Send + 'static,
     ) {
-        let (answer, answered) = std::sync::mpsc::channel();
+        let (answer, answered) = ferrite_core::doorbell::channel();
         std::thread::spawn(move || {
             ferrite_core::spawn::serve_the_operator();
             let read = read_back.map_err(LoadError::Io).and_then(ReadBack::read);

@@ -4,23 +4,28 @@
 //!
 //! One thread owns the Engine and pumps it: each pass applies what the
 //! clients said, in arrival order, drains the Sessions, and hands every
-//! message the Engine published to the clients that want it. It waits on
-//! the clients for at most a frame while any Thread is open.
+//! message the Engine published to the clients that want it. It sleeps
+//! until a client speaks or the doorbell rings (ADR 0041), as a Session's
+//! events and every answer it reads off the pump do, or until its [`Pace`]
+//! is due.
 
 #[cfg(test)]
 #[path = "../../ferrite-core/src/test_temp.rs"]
 mod test_temp;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::future::Future;
 use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use ferrite_engine::api::Api;
 use ferrite_engine::engine::{Engine, Reopened};
 use ferrite_engine::connection::{self, ClientId, Connection, Heard, Ring};
+use ferrite_core::doorbell::{self, Hears};
 use ferrite_core::link;
 use ferrite_core::protocol::{
     self, Capability, ClientMessage, ClosedBy, Command, Done, ErrorCode, Op, ServerInfo,
@@ -57,12 +62,24 @@ mod signals;
 mod tree;
 mod wake;
 
-/// How long the pump waits for a client while any Thread is open: a frame.
-const PUMP: Duration = Duration::from_millis(16);
+/// How long the pump sleeps when neither a client nor the doorbell wakes it.
+#[derive(Clone, Copy)]
+struct Pace {
+    /// After a pass that was woken or moved a Thread: a frame, for what that
+    /// pass left (a Thread's events past one pass's 256, a failed write's
+    /// retry).
+    busy: Duration,
+    /// After a pass that did nothing: only to notice a signal, and for work
+    /// the clock is due for (the sweep, a wait's timeout).
+    idle: Duration,
+}
+
+const PACE: Pace = Pace {
+    busy: Duration::from_millis(16),
+    idle: Duration::from_millis(250),
+};
 /// Yield to Sessions and pending replies even while clients keep sending.
 const INTAKE_BATCH: usize = 64;
-/// How long it waits with none: only to notice a signal.
-const IDLE: Duration = Duration::from_millis(250);
 /// How often the memory watchdog samples the Sessions.
 const SWEEP_INTERVAL: Duration = Duration::from_secs(2);
 /// How long a going Server waits for its clients to hear it go.
@@ -417,6 +434,44 @@ type ApiRead = (
     )>,
 );
 
+/// The doorbell as the pump hears it. Rung past what a pass saw as it
+/// began, it ends the pump's next sleep with a [`Heard::Rang`] on the
+/// channel the clients' words come on.
+struct Bell {
+    seen: u64,
+    waker: Waker,
+}
+
+impl Bell {
+    fn new(heard: mpsc::Sender<Heard>) -> Self {
+        Self {
+            seen: doorbell::rung(),
+            waker: Arc::new(Rang(heard)).into(),
+        }
+    }
+
+    /// Whether it rang since the last pass began. If not, its next ring
+    /// wakes the pump.
+    fn rang(&self) -> bool {
+        std::pin::pin!(doorbell::rung_past(self.seen, Hears::AnyThread))
+            .poll(&mut Context::from_waker(&self.waker))
+            .is_ready()
+    }
+
+    /// A pass begins: a ring from here on is for the next one.
+    fn pass(&mut self) {
+        self.seen = doorbell::rung();
+    }
+}
+
+struct Rang(mpsc::Sender<Heard>);
+
+impl Wake for Rang {
+    fn wake(self: Arc<Self>) {
+        let _ = self.0.send(Heard::Rang);
+    }
+}
+
 struct Server {
     engine: Engine,
     info: ServerInfo,
@@ -516,6 +571,12 @@ struct Server {
     /// The Delegates this Server follows (ADR 0047), through its client
     /// of the saved machines: the machines' own, or a test's.
     delegation: delegates::Delegation,
+    /// How long the pump sleeps when nothing wakes it: [`PACE`], or a
+    /// test's.
+    pace: Pace,
+    /// How many passes the pump has run, for a test to count.
+    #[cfg(test)]
+    passes: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Server {
@@ -587,22 +648,32 @@ impl Server {
             wakes: Default::default(),
             delegation: delegates::Delegation::new(peers::Peers::new(settings_dir.clone())),
             settings_dir,
+            pace: PACE,
+            #[cfg(test)]
+            passes: Arc::default(),
         }
     }
 
     fn serve(mut self, hear: Receiver<Heard>) -> i32 {
         ferrite_core::spawn::serve_the_operator();
+        let mut bell = Bell::new(self.heard.clone());
+        let mut wait = self.pace.busy;
         loop {
-            let wait = if self.engine.threads().is_empty() {
-                IDLE
-            } else {
-                PUMP
-            };
-            match hear.recv_timeout(wait) {
-                Ok(heard) => self.hear(heard),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => self.deaf = true,
-            }
+            let woken = bell.rang()
+                || match hear.recv_timeout(wait) {
+                    Ok(heard) => {
+                        self.hear(heard);
+                        true
+                    }
+                    Err(RecvTimeoutError::Timeout) => false,
+                    Err(RecvTimeoutError::Disconnected) => {
+                        self.deaf = true;
+                        true
+                    }
+                };
+            bell.pass();
+            #[cfg(test)]
+            self.passes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             for _ in 1..INTAKE_BATCH {
                 let Ok(heard) = hear.try_recv() else {
                     break;
@@ -618,7 +689,12 @@ impl Server {
             for (thread, branch) in self.checkouts.answered() {
                 self.engine.set_branch(thread, branch);
             }
-            self.engine.pump();
+            let moved = !self.engine.pump().is_empty();
+            wait = if woken || moved {
+                self.pace.busy
+            } else {
+                self.pace.idle
+            };
             self.step_factory();
             self.serve_pr_watches();
             self.serve_delegates();
@@ -685,6 +761,7 @@ impl Server {
             Heard::Api(heard) => self.api_heard(heard),
             Heard::Answered(id, request, answer) => self.answered(id, request, answer),
             Heard::Stopped => self.deaf = true,
+            Heard::Rang => {}
         }
     }
 
