@@ -348,11 +348,12 @@ pub fn footer_shell() -> Div {
 
 // --------------------------------------------------------- context menu
 
-/// The context menu's shell: the float, at least `MENU_W`, as wide as its
-/// longest verb beside its shortcut so no verb is cut. The caller
-/// positions it (`anchored`, which keeps it inside the window).
+/// The context menu's shell (the prototype's `.pop`): the floating
+/// surface, its rows in its `S2`, at least `MENU_W`, as wide as its longest
+/// verb beside its shortcut so no verb is cut. The caller positions it
+/// (`anchored`, which keeps it inside the window).
 pub fn shell() -> Div {
-    float().min_w(px(MENU_W))
+    components::floating_surface().min_w(px(MENU_W))
 }
 
 /// The rule between two groups of a menu's rows, the prototype's `.sep`:

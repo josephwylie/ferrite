@@ -214,7 +214,13 @@ impl TranscriptView {
     /// The open menu, hung at the press that opened it.
     pub(super) fn message_menu_float(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.message_menu.clone()?;
+        // A message's menu is the prototype's `msg` float, its rows
+        // `MENU_ROWS_W` wide; a link's is as wide as its verbs.
+        let message = !matches!(open.target, Target::Link(_));
         let mut shell = menu::shell()
+            .when(message, |shell| {
+                shell.w(px(theme::MENU_ROWS_W + 2. * theme::S2))
+            })
             .debug_selector(|| "answer-menu".into())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(cx.listener(|view, _: &gpui::MouseDownEvent, _, cx| {
