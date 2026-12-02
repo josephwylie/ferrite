@@ -2339,10 +2339,11 @@ impl ReviewView {
         for _ in 0..4 {
             let this = scope;
             bar = bar.child(
-                ferrite_ui::menu::token(
+                ferrite_ui::controls::tab(
                     SharedString::from(format!("review-scope-{}", this.name())),
                     this.label(),
                     this == self.scope && self.showing_diff(),
+                    cx,
                 )
                 .debug_selector(move || format!("review-scope-{}", this.name()))
                 .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
@@ -2353,7 +2354,7 @@ impl ReviewView {
             scope = scope.cycle();
         }
         bar = bar.child(
-            ferrite_ui::menu::token("review-pr-token", "PR", self.pr_open)
+            ferrite_ui::controls::tab("review-pr-token", "PR", self.pr_open, cx)
                 .debug_selector(|| "review-pr-token".into())
                 .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
                     window.focus(&view.focus, cx);

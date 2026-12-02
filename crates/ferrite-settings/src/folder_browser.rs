@@ -601,10 +601,9 @@ impl FolderBrowser {
     }
 }
 
-/// One row of a folder browser, the Files tree's row (`ROW`, its
-/// mark in a chevron-wide column, `T_MD` in `TEXT`) as the shared
-/// press: a folder to go into, or `..` out of one. The row the arrows rest
-/// on is `SEL`, as the tree's open file is.
+/// One row of a folder browser, the shared list row
+/// (`components::row_button`): its mark, then a folder to go into, or `..`
+/// out of one. The row the arrows rest on is `SEL`.
 fn folder_row(
     id: impl Into<gpui::ElementId>,
     mark: &'static str,
@@ -612,33 +611,19 @@ fn folder_row(
     cursor: bool,
     cx: &App,
 ) -> Button {
-    let rest = if cursor {
-        SEL
-    } else {
-        TRANSPARENT
-    };
-    components::form_button_on(id, rest, cx)
-        .w_full()
-        .h(px(ROW))
-        .p_0()
-        .rounded(px(R_CTL))
-        .child(
-            folder_line(mark).child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(T_MD))
-                    .line_height(px(LH_LG))
-                    .text_color(rgb(TEXT))
-                    .child(label),
-            ),
-        )
+    components::row_button(
+        id,
+        folder_line(mark)
+            .px_0()
+            .child(div().flex_1().min_w_0().truncate().child(label)),
+        cursor,
+        cx,
+    )
 }
 
-/// A new folder's name, typed in a row of the browser's: the field's ring
-/// a row's height inside it, `Folder name` while it is empty.
-fn folder_name_row(editor: impl IntoElement, focused: bool, empty: bool) -> Div {
+/// A new folder's name, typed in a row of the browser's: the field's box
+/// inside it, `Folder name` while it is empty.
+fn folder_name_row(editor: impl IntoElement, empty: bool) -> Div {
     folder_line(ferrite_ui::icons::FOLDER_PLUS)
         .h(px(ROW))
         .child(
@@ -648,22 +633,17 @@ fn folder_name_row(editor: impl IntoElement, focused: bool, empty: bool) -> Div 
                 .items_center()
                 .flex_1()
                 .min_w_0()
-                .h(px(ROW - S2))
-                .px(px(FORM_FIELD_PAD_X))
+                .h(px(CTL_SM))
+                .px(px(S4))
                 .rounded(px(R_CTL))
-                .border_1()
-                .border_color(if focused {
-                    gpui::Hsla::from(rgb(TEXT))
-                } else {
-                    LINE_2.into()
-                })
+                .bg(HOVER)
                 .child(div().flex_1().min_w_0().child(editor))
                 .when(empty, |field| {
                     field.child(
                         components::text_ui()
                             .absolute()
-                            .left(px(FORM_FIELD_PAD_X))
-                            .text_color(rgb(TEXT_2))
+                            .left(px(S4))
+                            .text_color(rgb(TEXT_3))
                             .child("Folder name"),
                     )
                 }),
@@ -693,9 +673,8 @@ fn folder_line(mark: &'static str) -> Div {
         .items_center()
         .w_full()
         .min_w_0()
-        .gap(px(S3))
-        .pl(px(S2))
-        .pr(px(S4))
+        .gap(px(S4))
+        .px(px(S4))
         .child(
             div()
                 .flex()
@@ -710,9 +689,8 @@ impl Render for FolderBrowser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let note = self.note(cx);
         let naming = self.naming.clone().map(|naming| {
-            let focused = naming.read(cx).focus_handle(cx).is_focused(window);
             let empty = naming.read(cx).text().is_empty();
-            folder_name_row(naming, focused, empty)
+            folder_name_row(naming, empty)
                 .debug_selector(|| "folder-browser-naming".into())
         });
         let rows = gpui::uniform_list(

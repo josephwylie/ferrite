@@ -122,10 +122,15 @@ impl WorkflowsView {
             .child(div().flex_1())
             .child(self.new_workflow_button(cx))
             .child(
-                ferrite_ui::components::secondary_button(
+                ferrite_ui::components::text_button(
                     "workflow-run",
-                    Some(ferrite_ui::icons::ARROW_RIGHT),
-                    "Run task",
+                    ferrite_ui::components::ButtonKind::Plain,
+                    ferrite_ui::components::led(
+                        ferrite_ui::icons::ARROW_RIGHT,
+                        "Run task",
+                        ferrite_ui::components::ButtonKind::Plain.ink(),
+                    ),
+                    false,
                     cx,
                 )
                 .debug_selector(|| "workflow-run".into())

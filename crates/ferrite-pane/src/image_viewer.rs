@@ -483,14 +483,14 @@ impl Render for ImageViewer {
                         .child("Could not read this image"),
                 )
                 .child(
-                    ferrite_ui::components::form_button("image-viewer-open-original", cx)
+                    ferrite_ui::components::text_button(
+                        "image-viewer-open-original",
+                        ferrite_ui::components::ButtonKind::Plain,
+                        "open original",
+                        false,
+                        cx,
+                    )
                         .debug_selector(|| "image-viewer-open-original".into())
-                        .h(px(theme::LH_LG))
-                        .px(px(theme::CH))
-                        .child(ferrite_ui::components::form_label(
-                            "open original",
-                            theme::TEXT_2,
-                        ))
                         .on_click(move |_, window, cx| {
                             cx.stop_propagation();
                             crate::preview::open_original(&original, window, cx);

@@ -4,14 +4,13 @@
 //! decides the rows and runs the verbs.
 //!
 //! Every menu, picker, popover and card draws in this one grammar, the
-//! palette's shell at a smaller scale: the float (`float`: `FLOAT`,
-//! radius `R_CARD`, a 1px `LINE_2` ring, the float shadow), a head
-//! row (`head`), section headings (`section`), rows `ROW` high
-//! inset `S2` from the float's edge (`row`, `item_row`), `TEXT_2` at
-//! rest and the cursor row (or the one under the pointer) a `HOVER`
-//! fill with its label `TEXT`, and a footer of key hints under a `LINE_2`
-//! rule (`footer`), every word of it `TEXT_2`. A short ladder's chosen
-//! step is a lit token (`token`).
+//! prototype's `.pop`: the float (`float`: `FLOAT`, radius `R_CARD`, the
+//! `lift` ring and drop, `S2` inside), a head row (`head`), headings
+//! (`section`, the `.mh`: 11px `TEXT_3`), rows `ROW` high, `S4` either
+//! side, `R_CTL` (`row`, `item_row`, the `.mi`), `TEXT_2` at rest and the
+//! cursor row (or the one under the pointer) a `HOVER` fill with its label
+//! `TEXT`, separators (`rule`, the `.sep`: a `LINE`), and a footer of key
+//! hints under a `LINE` (`footer`), every word of it `TEXT_2`.
 //!
 //! A destructive verb never runs on one press: its row arms on the first
 //! (the cursor's ground, the label `DANGER` and `· press again` after it)
@@ -36,24 +35,17 @@ pub type Item = MenuItem;
 
 // ------------------------------------------------------------ the grammar
 
-/// The float: `components::floating_surface` with no inset of its own —
-/// its rows hold their own (`S2` round a row's fill, `FLOAT_PAD_X`
-/// to a line's text). The caller states its width and position.
+/// The float, `components::floating_surface`: its rows sit in its `S2`,
+/// a line's text `FLOAT_PAD_X` further in. The caller states its width and
+/// position.
 pub fn float() -> Div {
-    components::floating_surface().p(px(0.))
+    components::floating_surface()
 }
 
-/// The nav's glass face (T3's `dropdown-glass`), for its hover card and PR
-/// popover: the float ground, solid as T3's is where nothing blurs the
-/// backdrop (gpui draws no blur, and words would read through), a white
-/// 10% edge and the float's shadow.
+/// The nav's glass card (its hover card and PR popover): the menu glass,
+/// `components::glass(Glass::Menu)`.
 pub fn glass() -> Div {
-    div()
-        .rounded(px(R_CARD))
-        .bg(rgb(FLOAT))
-        .border_1()
-        .border_color(LINE_2)
-        .shadow(components::float_shadow())
+    components::glass(components::Glass::Menu)
 }
 
 /// A float's head row: its title in `TEXT` at `W_LABEL`, and at the
@@ -79,9 +71,10 @@ pub fn head(title: impl Into<SharedString>) -> Div {
         )
 }
 
-/// A section heading, as the palette sets one at the float's scale: its
-/// word in 12/500 `TEXT_2` on the heading's foot, led by a provider's
-/// logomark in its brand colour, an optional note after a `·`.
+/// A heading, the prototype's `.mh`: `CTL_SM + S1` high, its word in
+/// `T_XS` `TEXT_3` on the rows' text edge, led by a provider's logomark in
+/// its brand colour, an optional note after a `·`. The caller hangs
+/// anything at its right (a key) after it.
 pub fn section(
     title: impl Into<SharedString>,
     logo: Option<(&'static str, u32)>,
@@ -90,27 +83,18 @@ pub fn section(
     components::text_ui()
         .flex()
         .flex_shrink_0()
-        .items_end()
+        .items_center()
         .gap(px(S3))
-        .h(px(CTL_SM))
-        .mt(px(S2))
-        .pb(px(S2))
+        .h(px(CTL_SM + S1))
         .px(px(FLOAT_PAD_X))
         .whitespace_nowrap()
         .cursor_default()
-        .text_size(px(T_SM))
-        // The meta pair's line, so the word and its logo share one centre.
+        .text_size(px(T_XS))
         .line_height(px(LH_SM))
-        .font_weight(W_LABEL)
-        .text_color(rgb(TEXT_2))
+        .font_weight(W_BODY)
+        .text_color(rgb(TEXT_3))
         .when_some(logo, |line, (path, ink)| {
-            line.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(LH_SM))
-                    .child(icons::icon(path, ICON_SM, ink)),
-            )
+            line.child(icons::icon(path, ICON_SM, ink))
         })
         .child({
             let title: SharedString = title.into();
@@ -118,7 +102,7 @@ pub fn section(
                 Some(note) => SharedString::from(format!("{title} \u{b7} {note}")),
                 None => title,
             };
-            div().min_w_0().truncate().child(words)
+            div().flex_1().min_w_0().truncate().child(words)
         })
 }
 
@@ -126,29 +110,28 @@ pub fn section(
 const ARMED_SEAM: &str = " \u{b7} ";
 const ARMED_ASK: &str = "press again";
 
-/// A key as a row draws it: a key table's spelling (`cmd-F`) through
-/// `components::key_combo`, so the command key is a glyph box; anything
-/// else (`↵`, `esc`) as its own word.
-pub fn key_label(keys: &str, ink: u32) -> AnyElement {
+/// A key as a menu row draws it, the prototype's `.kbd`: Geist Mono
+/// `T_XS`/`W_LABEL` in `TEXT_3`, a key table's spelling (`cmd-F`) through
+/// `components::key_combo`, so the command key is a glyph; anything else
+/// (`↵`, `esc`) as its own word.
+pub fn key_label(keys: &str) -> Div {
     let spelled = ["cmd-", "alt-", "ctrl-", "shift-"]
         .iter()
         .any(|modifier| keys.contains(modifier));
-    if spelled {
-        components::key_combo(keys, ink).into_any_element()
+    let key = if spelled {
+        components::key_combo(keys, TEXT_3)
     } else {
-        div()
-            .text_color(rgb(ink))
-            .child(SharedString::from(keys.to_string()))
-            .into_any_element()
-    }
+        components::glyph(SharedString::from(keys.to_string()), TEXT_3).font_family(FONT_CODE)
+    };
+    key.text_size(px(T_XS)).line_height(px(T_XS)).font_weight(W_LABEL)
 }
 
-/// A row's face with no id and no pointer role, for kit hosts that own the
-/// row's interaction: `ROW`, inset `MENU_ROW_INSET_X` from the
-/// float's sides, radius `R_CTL`; a leading mark, the label (strong on
-/// its fuzzy matches), the description after it, a `✓` on the standing
-/// choice in `TEXT`, and the key hard right (Claude's `✓ 5`). The cursor (or an
-/// armed) row is `HOVER`; its inks are `components::row_inks`.
+/// A row's face with no id and no pointer role, the prototype's `.mi`:
+/// `ROW` high, `MENU_ROW_PAD_X` either side, its parts `S4` apart, radius
+/// `R_CTL`; a leading mark, the label (strong on its fuzzy matches), the
+/// description after it, a `✓` on the standing choice in `TEXT`, and the
+/// key hard right (`.kbd`). The cursor (or an armed) row is `HOVER`; its
+/// inks are `components::row_inks`.
 pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
     let inks = components::row_inks(item, cursor, armed);
     let (ink, dim) = (inks.label, inks.detail);
@@ -214,7 +197,6 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
         } else {
             ROW
         }))
-        .mx(px(MENU_ROW_INSET_X))
         .px(px(MENU_ROW_PAD_X))
         .rounded(px(R_CTL))
         .whitespace_nowrap()
@@ -265,7 +247,7 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
             )
         })
         .when_some(item.shortcut.clone(), |row, keys| {
-            row.child(div().flex().flex_shrink_0().child(key_label(&keys, dim)))
+            row.child(key_label(&keys).flex_shrink_0())
         })
 }
 
@@ -319,7 +301,7 @@ pub fn note(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-/// A float's footer: a `LINE_2` rule, then one row of key hints —
+/// A float's footer: a `LINE` rule, then one row of key hints —
 /// `↑↓ select · ⏎ open · esc` — all `TEXT_2`, its `·` too (FL-14).
 pub fn footer(hints: &[(&str, &str)]) -> Div {
     let text = hints
@@ -344,7 +326,7 @@ pub fn footer_line(text: impl Into<SharedString>) -> Div {
 }
 
 /// The footer's row with nothing in it yet: `S2` of air,
-/// the `LINE_2` rule, one row of 12 `TEXT_2`. For a footer whose
+/// the `LINE` rule, one row of 12 `TEXT_2`. For a footer whose
 /// keys are set as key combinations (`⌘`, `components::key_combo`).
 pub fn footer_shell() -> Div {
     components::text_ui()
@@ -355,70 +337,30 @@ pub fn footer_shell() -> Div {
         .mt(px(S2))
         .px(px(FLOAT_PAD_X))
         .border_t_1()
-        .border_color(LINE_2)
+        .border_color(LINE)
         .whitespace_nowrap()
         .overflow_hidden()
         .text_size(px(T_SM))
         .text_color(rgb(TEXT_2))
 }
 
-/// One step of a short ladder (an effort level, a two-way setting), a
-/// `CTL_XS` pill `S4` either side of its word: the chosen one
-/// on the selection fill (`SEL`) in `TEXT` — a segmented
-/// control's lit step, the same lift a cursor row gets, not a second
-/// primary button — the rest `TEXT_2`, `HOVER` under the pointer.
-/// The lit step changes fill and ink only, never weight: picking another
-/// step never moves the steps beside it.
-pub fn token(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    chosen: bool,
-) -> Stateful<Div> {
-    let id = id.into();
-    let key = crate::pointer::hover_key(&id);
-    let label: SharedString = label.into();
-    let token = div()
-        .id(id)
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .h(px(CTL_XS))
-        .px(px(S4))
-        .rounded(px(R_CTL))
-        .whitespace_nowrap()
-        .child(label);
-    if chosen {
-        token.bg(SEL).text_color(rgb(TEXT))
-    } else {
-        token
-            .text_color(rgb(TEXT_2))
-            .cursor_pointer()
-            .hover_float(key)
-            .press_float()
-    }
-}
-
 // --------------------------------------------------------- context menu
 
 /// The context menu's shell: the float, at least `MENU_W`, as wide as its
-/// longest verb beside its shortcut so no verb is cut, `S2` of air
-/// above and below its rows. The caller positions it (`anchored`, which
-/// keeps it inside the window).
+/// longest verb beside its shortcut so no verb is cut. The caller
+/// positions it (`anchored`, which keeps it inside the window).
 pub fn shell() -> Div {
-    float().min_w(px(MENU_W)).py(px(S2))
+    float().min_w(px(MENU_W))
 }
 
-/// The rule between two groups of a context menu's rows, Claude's
-/// (claude/row-menu.png): a `LINE_2` hairline on the rows' text edge,
-/// `S2` of air above and below it.
+/// The rule between two groups of a menu's rows, the prototype's `.sep`:
+/// a `LINE` across the float's inside, `S2` of air above and below it.
 pub fn rule() -> Div {
     div()
         .flex_shrink_0()
-        .h(px(1.))
+        .h(px(HAIRLINE_W))
         .my(px(S2))
-        .mx(px(MENU_ROW_INSET_X + MENU_ROW_PAD_X))
-        .bg(LINE_2)
+        .bg(LINE)
 }
 
 /// One row, its key hard right (a one-letter mnemonic, Claude's `P`, in the
@@ -432,40 +374,18 @@ pub fn row(index: usize, item: &Item, cursor: bool, armed: bool) -> Stateful<Div
     };
     item_row(("context-menu-row", index), &face, cursor, armed).when_some(
         keys.filter(|_| !armed),
-        |row, keys| {
-            row.child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .child(key_label(&keys, TEXT_2)),
-            )
-        },
+        |row, keys| row.child(key_label(&keys).flex_shrink_0()),
     )
 }
 
-/// A tooltip in the float grammar: one meta line, `S4` and
-/// `S2` in, at most `TOOLTIP_MAX_W` wide (a long path wraps), on
-/// the float's ground and ring at `R_CTL` with the float shadow.
-/// It is also how a label that truncates keeps its full value reachable.
-/// It comes in over `motion::TOOLTIP_IN` (`entering`).
+/// A tooltip in the float grammar: one meta line, `S4` and `S2` in, at
+/// most `TOOLTIP_MAX_W` wide (a long path wraps), on the float's ground
+/// and `lift` at `R_CTL`. It is also how a label that truncates keeps its
+/// full value reachable. It comes in over `motion::TOOLTIP_IN` (`entering_as`).
 pub fn tooltip(
     text: impl Into<SharedString>,
 ) -> impl Fn(&mut gpui::Window, &mut gpui::App) -> gpui::AnyView + 'static {
-    let text = text.into();
-    move |window, cx| {
-        let tip = gpui::component::tooltip::Tooltip::new(text.clone())
-            .font_family(FONT_UI)
-            .text_size(px(T_SM))
-            .line_height(px(LH_SM))
-            .px(px(S4))
-            .py(px(S2))
-            .max_w(px(TOOLTIP_MAX_W))
-            .rounded(px(R_CTL))
-            .border_color(LINE_2)
-            .shadow(components::float_shadow())
-            .build(window, cx);
-        entering(tip, window, cx)
-    }
+    keyed_tooltip(text, None::<SharedString>, TipFace::BOARD)
 }
 
 /// A tooltip that names a verb and its key (`Toggle sidebar ⌘B`,
@@ -481,35 +401,29 @@ pub fn tooltip_with_key(
     keyed_tooltip(label, key, TipFace::BOARD)
 }
 
-/// What a tooltip's face and entrance are: the board's (13px over
-/// `motion::TOOLTIP_IN`, a 200ms hand-off) or the nav's (T3's: 12px over
-/// `motion::NAV_TOOLTIP_IN`, a 400ms hand-off).
+/// How a tooltip comes in: the board's (over `motion::TOOLTIP_IN`, a 200ms
+/// hand-off) or the nav's (over `motion::NAV_TOOLTIP_IN`, a 400ms
+/// hand-off). Both wear one face (`tip_face`).
 #[derive(Clone, Copy)]
 struct TipFace {
-    size: f32,
-    line: f32,
     entrance: crate::motion::MotionSpec,
     handoff: std::time::Duration,
 }
 
 impl TipFace {
     const BOARD: TipFace = TipFace {
-        size: T_SM,
-        line: LH_SM,
         entrance: crate::motion::TOOLTIP_IN,
         handoff: gpui::TOOLTIP_HANDOFF,
     };
     const NAV: TipFace = TipFace {
-        size: T_SM,
-        line: LH_SM,
         entrance: crate::motion::NAV_TOOLTIP_IN,
         handoff: std::time::Duration::from_millis(NAV_TOOLTIP_HANDOFF_MS),
     };
 }
 
-/// The nav's tooltip (T3's `ui/tooltip.tsx`): `tooltip`'s float at 12px,
-/// fading and growing in over 150ms, the next one within 400ms there at
-/// once. The element opens it after 150ms (`nav::NavTooltip`).
+/// The nav's tooltip: `tooltip`'s float, fading and growing in over
+/// 150ms, the next one within 400ms there at once. The element opens it
+/// after 150ms (`nav::NavTooltip`).
 pub fn nav_tooltip(
     text: impl Into<SharedString>,
 ) -> impl Fn(&mut gpui::Window, &mut gpui::App) -> gpui::AnyView + 'static {
@@ -522,6 +436,22 @@ pub fn nav_action_tooltip(
     action: &str,
 ) -> impl Fn(&mut gpui::Window, &mut gpui::App) -> gpui::AnyView + 'static {
     keyed_tooltip(label, components::bound_chord(action), TipFace::NAV)
+}
+
+/// Every tooltip's face, the float shell at `R_CTL`: `FLOAT`, the `lift`
+/// in place of the kit's border, 12px words `S4` and `S2` in, at most
+/// `max_w` wide.
+fn tip_face(tip: gpui::component::tooltip::Tooltip, max_w: f32) -> gpui::component::tooltip::Tooltip {
+    tip.font_family(FONT_UI)
+        .text_size(px(T_SM))
+        .line_height(px(LH_SM))
+        .px(px(S4))
+        .py(px(S2))
+        .max_w(px(max_w))
+        .rounded(px(R_CTL))
+        .bg(rgb(FLOAT))
+        .border_0()
+        .shadow(components::lift())
 }
 
 fn keyed_tooltip(
@@ -546,17 +476,8 @@ fn keyed_tooltip(
                     key.as_ref()
                         .map(|key| components::key_combo(key, TEXT_2).flex_shrink_0()),
                 )
-        })
-        .font_family(FONT_UI)
-        .text_size(px(face.size))
-        .line_height(px(face.line))
-        .px(px(S4))
-        .py(px(S2))
-        .max_w(px(TOOLTIP_MAX_W))
-        .rounded(px(R_CTL))
-        .border_color(LINE_2)
-        .shadow(components::float_shadow())
-        .build(window, cx);
+        });
+        let tip = tip_face(tip, TOOLTIP_MAX_W).build(window, cx);
         entering_as(tip, face, window, cx)
     }
 }
@@ -588,30 +509,16 @@ pub fn tooltip_card(
                         .text_color(rgb(TEXT))
                         .child(body.clone()),
                 )
-        })
-        .font_family(FONT_UI)
-        .text_size(px(T_SM))
-        .line_height(px(LH_SM))
-        .px(px(S4))
-        .py(px(S2))
-        .max_w(px(width))
-        .rounded(px(R_CTL))
-        .border_color(LINE_2)
-        .shadow(components::float_shadow())
-        .build(window, cx);
-        entering(tip, window, cx)
+        });
+        let tip = tip_face(tip, width).build(window, cx);
+        entering_as(tip, TipFace::BOARD, window, cx)
     }
 }
 
 /// A tooltip `tip` as it comes in: fading and growing from its top left
-/// over `motion::TOOLTIP_IN`, unless one was up within
-/// `gpui::TOOLTIP_HANDOFF` — then, as Claude's do once one has shown, it is
-/// there at once. A tooltip has no exit: gpui drops it on the frame the
-/// pointer leaves.
-fn entering(tip: gpui::AnyView, window: &gpui::Window, cx: &mut gpui::App) -> gpui::AnyView {
-    entering_as(tip, TipFace::BOARD, window, cx)
-}
-
+/// over its face's entrance, unless one was up within its hand-off — then,
+/// as Claude's do once one has shown, it is there at once. A tooltip has
+/// no exit: gpui drops it on the frame the pointer leaves.
 fn entering_as(
     tip: gpui::AnyView,
     face: TipFace,
@@ -1122,7 +1029,6 @@ impl ChoiceContent {
             .flex()
             .flex_col()
             .min_h_0()
-            .py(px(S2))
             .max_h(px(MENU_MAX_H))
             .overflow_y_scroll();
         // A mark rides its section title; only a menu without sections marks
@@ -1258,21 +1164,12 @@ impl ChoiceContent {
         let hover = self.clone();
         let toggle = self.clone();
         // A marked submenu row is one more of the menu's rows; a bare one
-        // stands past a divider inset to the text's edges (Claude's).
+        // stands past a separator (`rule`).
         let row = div().flex_shrink_0();
         let row = if submenu.icon.is_some() {
             row
         } else {
-            // The row above already ends `S2` short of the rule,
-            // so the rule takes air only under it: 4 + 1 + 4 between the
-            // rows, Claude's 37 pitch (claude/model-menu.png).
-            row.pb(px(S2)).child(
-                div()
-                    .h(px(HAIRLINE_W))
-                    .mx(px(FLOAT_PAD_X))
-                    .mb(px(S2))
-                    .bg(LINE_2),
-            )
+            row.child(rule())
         };
         row.child(
             item_row(("choice-submenu-row", k), &item, lit, false)
@@ -1308,7 +1205,6 @@ impl ChoiceContent {
             .id("choice-sub-rows")
             .flex()
             .flex_col()
-            .py(px(S2))
             .max_h(px(MENU_MAX_H))
             .overflow_y_scroll();
         for (index, choice) in submenu.choices.iter().enumerate() {
@@ -1373,7 +1269,6 @@ impl ChoiceContent {
             .id("choice-deep-rows")
             .flex()
             .flex_col()
-            .py(px(S2))
             .max_h(px(MENU_MAX_H))
             .overflow_y_scroll();
         for (index, choice) in deep.choices.iter().enumerate() {
@@ -1614,7 +1509,7 @@ mod tests {
     }
 
     /// FL-14: a footer's words and seams are all `TEXT_2` (no faint
-    /// `·`), under the float's own rule.
+    /// `·`), under the float's own separator ink.
     #[test]
     fn a_footer_is_one_muted_line_under_the_float_rule() {
         let mut drawn = footer(&[
@@ -1623,7 +1518,7 @@ mod tests {
             ("esc", ""),
         ]);
         assert_eq!(drawn.style().text.color, Some(rgb(TEXT_2).into()));
-        assert_eq!(drawn.style().border_color, Some(LINE_2.into()));
+        assert_eq!(drawn.style().border_color, Some(LINE.into()));
         // The cursor row keeps its bar under the pointer; another row only
         // takes the float's hover ink.
         let cursor = Item::new("Opus 5.5 (1M)");

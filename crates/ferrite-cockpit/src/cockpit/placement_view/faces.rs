@@ -40,10 +40,14 @@ impl PlacementView {
                 .debug_selector(|| "placement-name".into()),
             )
         } else {
-            let change = components::secondary_button("placement-change", None, "Change…", cx)
+            let change = components::text_button(
+                "placement-change",
+                components::ButtonKind::Plain,
+                "Change…",
+                false,
+                cx,
+            )
                 .debug_selector(|| "placement-change".into())
-                .h(px(FORM_CONTROL_H - 2.0 - 2.0 * S2))
-                .px(px(FORM_BUTTON_PAD_X))
                 .on_click(cx.listener(|sheet: &mut Self, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     sheet.browse(window, cx);
@@ -258,7 +262,13 @@ impl PlacementView {
                 )
             })
             .child(
-                components::secondary_button("placement-background", None, "Continue in background", cx)
+                components::text_button(
+                    "placement-background",
+                    components::ButtonKind::Plain,
+                    "Continue in background",
+                    false,
+                    cx,
+                )
                     .debug_selector(|| "placement-background".into())
                     .on_click(cx.listener(|sheet: &mut Self, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
@@ -319,10 +329,14 @@ impl PlacementView {
                 sheet.dismiss(cx);
             }));
         let chat = (!moved).then(|| {
-            components::secondary_button("placement-chat", None, "Start a chat there", cx)
+            components::text_button(
+                "placement-chat",
+                components::ButtonKind::Plain,
+                "Start a chat there",
+                false,
+                cx,
+            )
                 .debug_selector(|| "placement-chat".into())
-                .h(px(FORM_CONTROL_H))
-                .px(px(FORM_BUTTON_PAD_X))
                 .on_click(cx.listener(|sheet: &mut Self, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     sheet.chat(cx);

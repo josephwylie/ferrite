@@ -659,10 +659,11 @@ fn resume_offer(
     let key = thread.thread().get();
     let line = "A fresh conversation starts from the transcript's latest turns, sent as \
                 context with your next prompt. It will not remember the rest.";
-    let action = ferrite_ui::components::secondary_button(
+    let action = ferrite_ui::components::text_button(
         SharedString::from(format!("resume-fresh-{key}")),
-        None,
+        ferrite_ui::components::ButtonKind::Plain,
         "Start a fresh conversation",
+        false,
         cx,
     )
     .debug_selector(move || format!("resume-fresh-{key}"))

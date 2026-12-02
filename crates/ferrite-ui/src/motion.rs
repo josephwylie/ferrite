@@ -43,7 +43,6 @@
 //! | zoom | [`IMAGE_ZOOM`] 240ms | the image viewer's zoom (`image_viewer.rs`): a click between fit and actual size and ⌘= ⌘- ⌘0 ease the picture's scale with an interruptible [`Tween`] on its logarithm, the point under the pointer held still; a pinch and a pan follow the hand with no ease |
 //! | image in | [`FADE_QUICK`] 150ms | an image that lands in the viewer after its preview is up fades in; one replacing another crossfades with it (opacity only) |
 //! | chevron rotate | [`CHEVRON`] 200ms standard | every disclosure chevron (the transcript's work rows and folds, a subagent card's, the nav's shelves, the Panel's folds) turns its quarter as its fold flips ([`settled`]); the folds themselves snap, as Claude's tool steps do |
-//! | switch | [`SWITCH`] 120ms overshoot | a Settings on/off switch (`components::switch`): its knob slides, its track snaps |
 //! | stream fade | [`STREAM_FADE`] 500ms ease-out, opacity only | every transcript row appended at the tail while the operator watches, and each run of words streaming into an answer (`TextView::fresh`); a row's clock starts on the frame that first draws it, and a row that arrives whole plays its whole fade; at turn end a streamed run with more than [`STREAM_LAND`] left lands within it; never first paint, a history window growing at its head, or scroll-back |
 //! | bubble pop | [`BUBBLE_IN`] 450ms overshoot | the operator's prompt bubble appended at the tail: opacity, scale 0.92 → 1 from its right edge, a 6px rise ([`bubble_face`]) |
 //! | approval promote | [`PROMOTE_IN`] 220ms ease-out cubic | the approval card: from 0.75, 6px above, scale 0.97 from its top ([`promote_in`]) |
@@ -348,7 +347,7 @@ pub const IMAGE_ZOOM: MotionSpec = timed(theme::MOTION_IMAGE_ZOOM);
 pub const HOVER_FADE: MotionSpec = timed(theme::MOTION_BUTTON_HOVER);
 /// A row's, an icon button's or a tab's hover (`hover_row`).
 pub const HOVER_ROW: MotionSpec = timed(theme::MOTION_CONTROL_HOVER);
-/// A button's press and release (`pressable_lifting`).
+/// A control's press and release (`pressable`).
 pub const PRESS: MotionSpec = timed(theme::MOTION_PRESS);
 /// A message's actions under the pointer, in and out, with no wait.
 pub const ACTIONS: MotionSpec = timed(theme::MOTION_ACTIONS);
@@ -364,8 +363,6 @@ pub const CHIP_OUT: MotionSpec = timed(theme::MOTION_CHIP_OUT);
 /// The usage ring's arc and ink moving to a new reading.
 pub const USAGE_ARC: MotionSpec = timed(theme::MOTION_USAGE_ARC);
 pub const USAGE_INK: MotionSpec = timed(theme::MOTION_USAGE_INK);
-/// A switch's knob.
-pub const SWITCH: MotionSpec = timed(theme::MOTION_SWITCH);
 /// The nav column and the right panel's column opening and shutting, and
 /// the model picker rail's pill sliding between providers.
 pub const SLIDE: MotionSpec = timed(theme::MOTION_SLIDE);
@@ -486,9 +483,9 @@ pub const POPOVER: FloatMotion = FloatMotion {
     out: POPOVER_OUT,
 };
 
-/// A floating surface at `opacity`, its float shadow ramped under it.
+/// A floating surface at `opacity`, its lift ramped under it.
 fn float_face<E: Styled>(el: E, opacity: f32) -> E {
-    faded(el, opacity, crate::components::float_shadow())
+    faded(el, opacity, crate::components::lift())
 }
 
 /// A surface at `opacity` casting `shadow`, the shadow's ink ramped by the
@@ -584,7 +581,7 @@ where
 
 /// `dialog_in` for a sheet that casts its own `shadow` rather than the
 /// float's and grows from `from` (the palette's dialog, from its top,
-/// `components::dialog_shadow`).
+/// `components::lift`).
 pub fn dialog_in_casting<E>(
     id: impl Into<ElementId>,
     element: E,
@@ -2118,25 +2115,16 @@ fn press_key(key: &str) -> SharedString {
     format!("press:{key}").into()
 }
 
-/// A button's press: `element`, whose hover blend is `key`, squishes to
-/// `MOTION_BUTTON_PRESS` about its centre over `PRESS` while the primary
-/// button is down on it, and comes back over the same when it comes up,
-/// wherever; under the pointer it also
-/// grows to `lift` with `key`'s hover blend. The scale is painted only,
-/// so the press lands where it rests. Its frames ride the hover blends'
-/// (the view that painted the hover draws them). Reduced motion: no squish.
-pub fn pressable_lifting<E: InteractiveElement + Styled>(
-    element: E,
-    key: SharedString,
-    lift: f32,
-) -> E {
-    let pressed = hover_t(&press_key(&key));
-    let hovered = if lift == 1.0 { 0.0 } else { hover_t(&key) };
-    let mut element = scaled(
-        element,
-        lerp(1.0, lift, hovered) * lerp(1.0, theme::MOTION_BUTTON_PRESS, pressed),
-        FROM_CENTRE,
-    );
+/// A control's press: `element`, whose hover blend is `key`, squishes to
+/// `pressed` (`MOTION_BUTTON_PRESS` a text button's, `MOTION_CONTROL_PRESS`
+/// an icon button's and Send's) about its centre over `PRESS` while the
+/// primary button is down on it, and comes back over the same when it comes
+/// up, wherever. The scale is painted only, so the press lands where it
+/// rests. Its frames ride the hover blends' (the view that painted the hover
+/// draws them). Reduced motion: no squish.
+pub fn pressable<E: InteractiveElement + Styled>(element: E, key: SharedString, pressed: f32) -> E {
+    let t = hover_t(&press_key(&key));
+    let mut element = scaled(element, lerp(1.0, pressed, t), FROM_CENTRE);
     let (down, up, away) = (key.clone(), key.clone(), key);
     let listeners = element.interactivity();
     listeners.on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
@@ -2170,8 +2158,7 @@ fn press(key: &SharedString, down: bool, window: &mut Window, cx: &mut App) {
             return None;
         }
         let view = fades.entries.get(key).and_then(|entry| entry.view);
-        let spec = if down { PRESS } else { PRESS };
-        fades.set_with(&pressed, down, false, now, spec, view);
+        fades.set_with(&pressed, down, false, now, PRESS, view);
         Some(view)
     });
     match turned {

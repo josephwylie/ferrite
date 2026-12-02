@@ -1530,7 +1530,7 @@ pub fn checks_head(pr: &PullRequest) -> Div {
 /// `status` rather than being given a heading it does not have. It is the
 /// one menu section title, so the card's groups read as a menu's do.
 pub fn checks_group(workflow: Option<&str>, first: bool) -> Div {
-    components::menu_section(workflow.unwrap_or("status").to_string(), None, None)
+    ferrite_ui::menu::section(workflow.unwrap_or("status").to_string(), None, None)
         .flex_shrink_0()
         .when(!first, |group| group.mt(px(theme::S4)))
 }

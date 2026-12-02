@@ -798,7 +798,7 @@ impl Render for Palette {
                 .children(tab_row)
                 .child(list)
                 .child(footer_row(hint_line(&hints), detail)),
-            components::dialog_shadow,
+            components::lift,
             ferrite_ui::motion::FROM_TOP,
         )
     }
@@ -889,11 +889,9 @@ fn filter_ink(filter: Attention) -> u32 {
     }
 }
 
-/// The dialog's shell (SPEC §5.8): `PALETTE_W` on `FLOAT`,
-/// radius `R_PANE`, clipped to it, the 1px `LINE_2` ring drawn
-/// *outside* the box (so it keeps its full `PALETTE_W` inside) and the deep shadow
-/// under it (`components::dialog_shadow`). The
-/// shortcuts sheet wears it too.
+/// The dialog's shell, the prototype's `.palette`: `PALETTE_W` on `FLOAT`,
+/// radius `R_PANE`, clipped to it, the `lift` drawn outside the box (so it
+/// keeps its full `PALETTE_W` inside). The shortcuts sheet wears it too.
 pub(crate) fn dialog() -> gpui::Div {
     components::text_ui()
         .cursor_default()
@@ -904,7 +902,7 @@ pub(crate) fn dialog() -> gpui::Div {
         .overflow_hidden()
         .rounded(px(R_PANE))
         .bg(rgb(FLOAT))
-        .shadow(components::dialog_shadow())
+        .shadow(components::lift())
 }
 
 /// The dialog's input row (the palette's, the shortcuts sheet's filter):

@@ -207,10 +207,11 @@ impl DirectionView {
                         ))
                         .child(
                             div().flex().child(
-                                ferrite_ui::components::secondary_button(
+                                ferrite_ui::components::text_button(
                                     "task-permission-open",
-                                    None,
+                                    ferrite_ui::components::ButtonKind::Plain,
                                     "Answer in the Worker tab",
+                                    false,
                                     cx,
                                 )
                                 .debug_selector(|| "task-permission-open".into())
@@ -315,10 +316,11 @@ impl DirectionView {
                         cx.stop_propagation();
                         cx.emit(DirectionEvent::Approve)
                     }));
-            let rework = ferrite_ui::components::secondary_button(
+            let rework = ferrite_ui::components::text_button(
                 "task-rework-open",
-                None,
+                ferrite_ui::components::ButtonKind::Plain,
                 "Request rework",
+                false,
                 cx,
             )
             .debug_selector(|| "task-rework-open".into())
@@ -342,10 +344,11 @@ impl DirectionView {
             let mut buttons = div().flex().gap(px(S4));
             if task.status != Status::Completed {
                 buttons = buttons.child(
-                    ferrite_ui::components::secondary_button(
+                    ferrite_ui::components::text_button(
                         "task-redirect-open",
-                        None,
+                        ferrite_ui::components::ButtonKind::Plain,
                         "Direct this task",
+                        false,
                         cx,
                     )
                     .debug_selector(|| "task-redirect-open".into())

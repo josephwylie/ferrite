@@ -1,6 +1,6 @@
-//! A field on a sheet: its label as an `TEXT_2` row over a box that
-//! holds a live editor, one row high or three for prose, ringed with the
-//! Composer's hairline and the strong edge while the keyboard is in it.
+//! A field on a sheet, the prototype's text field (`.citepop input`): its
+//! label over a `CTL` box at `R_CTL` on a `HOVER` fill, `S4` in, that holds
+//! a live editor in 12px words, one row high or three for prose.
 
 use gpui::prelude::*;
 use gpui::{div, px, rgb, Div, SharedString};
@@ -37,12 +37,12 @@ pub fn shown_path(prefix: SharedString, name: SharedString, action: impl IntoEle
         .flex()
         .items_center()
         .gap(px(S4))
-        .h(px(FORM_CONTROL_H))
-        .pl(px(FORM_FIELD_PAD_X))
+        .h(px(CTL))
+        .pl(px(S4))
         .pr(px(S2))
         .rounded(px(R_CTL))
-        .border_1()
-        .border_color(LINE_2)
+        .bg(HOVER)
+        .text_size(px(T_SM))
         .child(
             div()
                 .flex()
@@ -64,11 +64,9 @@ pub fn shown_path(prefix: SharedString, name: SharedString, action: impl IntoEle
         .child(div().flex_shrink_0().child(action))
 }
 
-/// A one-line field: its label as a `TEXT_2` row over a box a cell
-/// in, one row high, rounded as every control is (`R_CTL`) and ringed
-/// with the Composer's hairline (`LINE_2`), the strong edge
-/// (`TEXT`, named `focused_selector`) while the keyboard is in
-/// it, recognizable before the live editor holds any text.
+/// A one-line field: its label over the field's box, `CTL` high, the
+/// box named `focused_selector` while the keyboard is in it. The caret
+/// alone says so, as the prototype's field draws no focus ring.
 pub fn text_field(
     label: SharedString,
     editor: impl IntoElement,
@@ -90,7 +88,7 @@ pub fn text_area(
 }
 
 /// A text area's least height: three lines and its padding.
-const AREA_MIN_H: f32 = 3.0 * LH_LG + 2.0 * S3 + 2.0;
+const AREA_MIN_H: f32 = 3.0 * LH_LG + 2.0 * S3;
 
 fn field(
     label: SharedString,
@@ -104,6 +102,7 @@ fn field(
         .flex_shrink_0()
         .flex()
         .flex_col()
+        .gap(px(S2))
         .child(components::section_label(label).pb(px(0.)))
         .child(
             div()
@@ -112,21 +111,16 @@ fn field(
                     if area {
                         field.items_start().min_h(px(AREA_MIN_H)).py(px(S3))
                     } else {
-                        field.items_center().h(px(FORM_CONTROL_H))
+                        field.items_center().h(px(CTL))
                     }
                 })
                 .flex_shrink_0()
-                .px(px(FORM_FIELD_PAD_X))
+                .px(px(S4))
                 .rounded(px(R_CTL))
-                .border_1()
-                .map(|field| {
-                    if focused {
-                        field
-                            .border_color(rgb(TEXT))
-                            .debug_selector(|| focused_selector.into())
-                    } else {
-                        field.border_color(LINE_2)
-                    }
+                .bg(HOVER)
+                .text_size(px(T_SM))
+                .when(focused, |field| {
+                    field.debug_selector(|| focused_selector.into())
                 })
                 .children(prefix.map(|prefix| {
                     components::text_ui()

@@ -604,10 +604,15 @@ impl FactoryView {
                 )
             })
             .child(
-                ferrite_ui::components::secondary_button(
+                ferrite_ui::components::text_button(
                     "factory-new-task",
-                    Some(ferrite_ui::icons::PLUS),
-                    "New task",
+                    ferrite_ui::components::ButtonKind::Plain,
+                    ferrite_ui::components::led(
+                        ferrite_ui::icons::PLUS,
+                        "New task",
+                        ferrite_ui::components::ButtonKind::Plain.ink(),
+                    ),
+                    false,
                     cx,
                 )
                 .debug_selector(|| "factory-new-task".into())

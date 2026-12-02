@@ -616,26 +616,16 @@ fn control(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
                 )
             })
             .into_any_element(),
-        // An on/off setting: the one switch (`components::switch`), a tab
-        // stop that flips the setting on a click, Enter or Space. It is its
-        // own face, so no hover ground lies behind it.
+        // An on/off setting: the one toggle (`components::toggle_button`)
+        // that flips the setting on a click, Enter or Space.
         Control::Toggle {
             id,
             checked,
             change,
         } => {
-            let none: gpui::Hsla = TRANSPARENT.into();
-            components::faded_button(id, none, none, none, rgb(TEXT).into(), cx)
-                .tab_stop(true)
-                .selected(checked)
+            let label = format!("{title}: {}", if checked { "on" } else { "off" });
+            components::toggle_button(id, checked, label, cx)
                 .debug_selector(move || id.into())
-                .accessibility_label(format!("{title}: {}", if checked { "on" } else { "off" }))
-                .h(px(SETTINGS_CONTROL_H))
-                .px(px(S2))
-                .child(components::switch(
-                    SharedString::from(format!("{id}-switch")),
-                    checked,
-                ))
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     change(!checked, cx);

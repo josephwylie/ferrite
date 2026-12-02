@@ -1458,11 +1458,14 @@ impl FilesView {
                                     .child("It has no text to show here."),
                             )
                             .child(
-                                ferrite_ui::components::form_button_on("files-open-original", theme::SEL, cx)
+                                ferrite_ui::components::text_button(
+                                    "files-open-original",
+                                    ferrite_ui::components::ButtonKind::Primary,
+                                    "Open in default app",
+                                    false,
+                                    cx,
+                                )
                                     .debug_selector(|| "files-open-original".into())
-                                    .h(px(LH_LG))
-                                    .px(px(CH))
-                                    .child(ferrite_ui::components::form_label("Open in default app", TEXT))
                                     .on_click({
                                         let file = open_path.clone();
                                         cx.listener(move |_, _: &ClickEvent, window, cx| {
@@ -1474,11 +1477,14 @@ impl FilesView {
                     )
                     .when(matches!(why, Unshown::Unreadable | Unshown::Remote(_)), |note| {
                         note.child(
-                            ferrite_ui::components::form_button("files-retry", cx)
+                            ferrite_ui::components::text_button(
+                                "files-retry",
+                                ferrite_ui::components::ButtonKind::Plain,
+                                "Try again",
+                                false,
+                                cx,
+                            )
                                 .debug_selector(|| "files-retry".into())
-                                .h(px(LH_LG))
-                                .px(px(CH))
-                                .child(ferrite_ui::components::form_label("Try again", TEXT_2))
                                 .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
                                     if let Some(at) = view.files_ref(thread).and_then(|files| {
                                         files.tabs.iter().position(|tab| tab.path == retry_path)

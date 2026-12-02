@@ -127,36 +127,17 @@ impl SessionCard {
             ..
         } = self;
         let text_action = |id: SharedString, verb: &'static str| {
-            ferrite_ui::components::faded_button(
+            ferrite_ui::components::text_button(
                 id,
-                TRANSPARENT.into(),
-                HOVER.into(),
-                SEL.into(),
-                rgb(TEXT_2).into(),
+                ferrite_ui::components::ButtonKind::Quiet,
+                verb,
+                false,
                 cx,
             )
-            .h(px(CTL_XS))
-            .px(px(S4))
-            .rounded(px(R_CTL))
-            .child(ferrite_ui::components::text_meta().child(verb))
         };
-        // A card-wide verb is a whole float row: one row, the rows' inset,
-        // `TEXT`, `HOVER` under the pointer.
+        // A card-wide verb is a whole float row.
         let action_row = |id: SharedString, verb: &'static str| {
-            ferrite_ui::components::form_button(id, cx)
-                .h(px(ROW))
-                .mx(px(MENU_ROW_INSET_X))
-                .px(px(MENU_ROW_PAD_X))
-                .rounded(px(R_CTL))
-                .child(
-                    div()
-                        .flex()
-                        .w_full()
-                        .text_size(px(T_MD))
-                        .line_height(px(LH_LG))
-                        .text_color(rgb(TEXT))
-                        .child(verb),
-                )
+            ferrite_ui::components::row_button(id, verb, false, cx)
         };
         // A section head is the float's section heading (theme WP-E): it
         // carries its own air.
@@ -171,7 +152,6 @@ impl SessionCard {
                 .min_w_0()
         };
         let mut card = ferrite_ui::menu::float()
-            .pb(px(S2))
             .id("session-controls-card")
             .debug_selector(|| "session-controls-card".into())
             .w(px(SESSION_CARD_W))
@@ -187,39 +167,25 @@ impl SessionCard {
         }
         for (index, mode) in self.modes.into_iter().enumerate() {
             let value = mode.value;
+            let label = mode.label.clone();
             card = card.child(
-                ferrite_ui::components::button(SharedString::from(format!(
-                    "permission-mode-{index}"
-                )))
-                .debug_selector(move || format!("permission-mode-{index}"))
-                .tab_stop(true)
-                .h(px(ROW))
-                .mx(px(MENU_ROW_INSET_X))
-                .px(px(MENU_ROW_PAD_X))
-                .rounded(px(R_CTL))
-                .accessibility_label(mode.label.clone())
-                .child(
+                ferrite_ui::components::row_button(
+                    SharedString::from(format!("permission-mode-{index}")),
                     div()
                         .flex()
-                        .w_full()
+                        .flex_1()
+                        .min_w_0()
                         .items_center()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                // The shared button is kit-xsmall; a menu
-                                // row reads at the UI size like every menu.
-                                .text_size(px(T_MD))
-                                .line_height(px(LH_LG))
-                                .text_color(rgb(TEXT))
-                                .child(mode.label),
-                        )
+                        .child(div().flex_1().min_w_0().truncate().child(mode.label))
                         .children(
                             mode.checked
                                 .then(|| ferrite_ui::components::glyph("\u{2713}", TEXT)),
                         ),
+                    false,
+                    cx,
                 )
+                .debug_selector(move || format!("permission-mode-{index}"))
+                .accessibility_label(label)
                 .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
                     view.request_mode(thread, generation, value.clone(), window, cx);
                     cx.notify();

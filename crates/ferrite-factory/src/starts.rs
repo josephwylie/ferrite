@@ -877,10 +877,11 @@ impl StartsView {
                             ),
                     )
                     .child(
-                        ferrite_ui::components::secondary_button(
+                        ferrite_ui::components::text_button(
                             "automation-turn",
-                            None,
+                            ferrite_ui::components::ButtonKind::Plain,
                             button,
+                            false,
                             cx,
                         )
                         .debug_selector(|| "automation-turn".into())
@@ -952,10 +953,11 @@ impl StartsView {
                                 )),
                             )
                             .child(
-                                ferrite_ui::components::secondary_button(
+                                ferrite_ui::components::text_button(
                                     "backlog-take",
-                                    None,
+                                    ferrite_ui::components::ButtonKind::Plain,
                                     "Take them",
+                                    false,
                                     cx,
                                 )
                                 .debug_selector(|| "backlog-take".into())

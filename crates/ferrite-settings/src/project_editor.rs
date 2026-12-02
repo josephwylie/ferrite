@@ -424,25 +424,18 @@ fn close_button(cx: &App) -> Button {
     sheet::sheet_close("project-editor-close", "Close project editor", cx)
 }
 
-/// The quiet text control under the list that adds a directory (`+ Add
-/// directory`, or `+ Add main directory` while there is none): `TEXT_2`,
-/// `TEXT` on `SEL` under the pointer, on the text's own edge.
+/// The quiet button under the list that adds a directory (`+ Add
+/// directory`, or `+ Add main directory` while there is none).
 fn add_directory(label: &'static str, cx: &App) -> Button {
-    components::form_button("add-project-directory", cx)
-        .debug_selector(|| "project-add-directory".into())
-        .group(ADD_GROUP)
-        .h(px(LH_LG))
-        .ml(px(-CH))
-        .px(px(CH))
-        .child(
-            components::text_ui()
-                .text_color(rgb(TEXT_2))
-                .group_hover(ADD_GROUP, |style| style.text_color(rgb(TEXT)))
-                .child(label),
-        )
+    components::text_button(
+        "add-project-directory",
+        components::ButtonKind::Quiet,
+        label,
+        false,
+        cx,
+    )
+    .debug_selector(|| "project-add-directory".into())
 }
-
-const ADD_GROUP: &str = "project-add-directory";
 
 /// One directory: its name, `main` beside the first, and its path under
 /// it as the operator reads it (`shown`, home spelled `~`) in `TEXT_2`,

@@ -461,7 +461,7 @@ impl Render for Shortcuts {
                     FOOTER,
                     gpui::SharedString::default(),
                 )),
-            ferrite_ui::components::dialog_shadow,
+            ferrite_ui::components::lift,
             ferrite_ui::motion::FROM_TOP,
         )
     }

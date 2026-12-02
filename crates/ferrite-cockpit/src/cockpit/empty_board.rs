@@ -136,12 +136,14 @@ impl CockpitView {
                     .child("Add a remote environment or turn on Local in Connections."),
             )
             .child(
-                ferrite_ui::components::form_button("no-environment-connections", cx)
+                ferrite_ui::components::text_button(
+                    "no-environment-connections",
+                    ferrite_ui::components::ButtonKind::Plain,
+                    "Open Connections",
+                    false,
+                    cx,
+                )
                     .debug_selector(|| "no-environment-connections".into())
-                    .accessibility_label("Open Connections")
-                    .px(px(16.))
-                    .py(px(8.))
-                    .child("Open Connections")
                     .on_click(cx.listener(|view, _, _, cx| view.open_connections(cx))),
             )
     }

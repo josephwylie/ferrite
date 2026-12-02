@@ -483,13 +483,13 @@ fn queue_acts(
         .collect()
 }
 
-/// The send circle: Enter's act, steering a running turn. The box's
-/// stands only once there is something to send (an empty box shows none).
+/// Send: Enter's act, steering a running turn. It stands only once there
+/// is something to send (an empty box shows none).
 fn send_button(running: bool, empty: bool, asks: &PaneAsks, cx: &App) -> Option<AnyElement> {
     if !pane::primary_actions(running, empty).send {
         return None;
     }
-    let button = pane::send_button(running, empty, cx)
+    let button = pane::send_button(running, cx)
         .on_click(asks.press(PaneAsk::Send))
         .into_any_element();
     Some(button)

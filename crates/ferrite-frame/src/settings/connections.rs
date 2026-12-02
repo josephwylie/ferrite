@@ -679,19 +679,9 @@ pub(super) fn group(label: Option<SharedString>, group: &Group, cx: &App) -> Div
 /// a press, Enter or Space.
 fn switch(toggle: ConnectionAction, on: bool, label: String, cx: &App) -> Div {
     let id = toggle.id.clone();
-    let none: gpui::Hsla = TRANSPARENT.into();
     div().debug_selector(move || id.to_string()).child(
-        components::faded_button(toggle.id.clone(), none, none, none, rgb(TEXT).into(), cx)
-            .tab_stop(true)
-            .selected(on)
+        components::toggle_button(toggle.id.clone(), on, label, cx)
             .disabled(!toggle.enabled)
-            .accessibility_label(label)
-            .h(px(SETTINGS_CONTROL_H))
-            .px(px(S2))
-            .child(components::switch(
-                SharedString::from(format!("{}-switch", toggle.id)),
-                on,
-            ))
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 (toggle.act)(window, cx)
@@ -770,12 +760,14 @@ pub(super) fn row(row: ConnectionRow, cx: &App) -> Div {
     if menu {
         let selector = menu_id.clone();
         actions = actions.child(
-            components::form_button(menu_id, cx)
+            components::icon_button(
+                menu_id,
+                icons::ELLIPSIS,
+                components::IconSize::Standard,
+                "Environment actions",
+                cx,
+            )
                 .debug_selector(move || selector.to_string())
-                .accessibility_label("Environment actions")
-                .size(px(MENU_W))
-                .p_0()
-                .child(icon(icons::ELLIPSIS, 16., TEXT_2))
                 .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
                     menu_actions
                         .iter()

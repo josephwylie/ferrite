@@ -1184,11 +1184,8 @@ fn cant_show(
     let doors = doors.into_iter().map(|(label, open)| {
         let id = SharedString::from(format!("preview-{}", label.replace(' ', "-")));
         let selector = id.clone();
-        ferrite_ui::components::form_button(id, cx)
+        ferrite_ui::components::text_button(id, ferrite_ui::components::ButtonKind::Plain, label, false, cx)
             .debug_selector(move || selector.to_string())
-            .h(px(LH_LG))
-            .px(px(CH))
-            .child(ferrite_ui::components::form_label(label, TEXT_2))
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 open(window, cx);

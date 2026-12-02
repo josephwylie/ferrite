@@ -156,87 +156,38 @@ pub fn primary_actions(running: bool, empty: bool) -> PrimaryActions {
     }
 }
 
-/// The send circle (`BAR` round, growing to
-/// `MOTION_SEND_HOVER_SCALE` under the pointer). With
-/// something to send it is lit, T3's: `ACCENT` with an `ON_ACCENT`
-/// arrow under a `TRANSPARENT` top edge; with nothing (`empty`)
-/// `ACCENT` with the arrow in `TEXT_2`, still
-/// pressable. While a turn runs (`steer`) the arrow morphs into the steer
-/// glyph (`send_glyph`). The tooltip names the key.
-pub fn send_button(
-    steer: bool,
-    empty: bool,
-    cx: &gpui::App,
-) -> gpui::component::button::Button {
-    let (size, glyph) = (theme::BAR, theme::ICON);
-    let lit = !empty;
-    let (rest, hover, press, ink): (gpui::Hsla, gpui::Hsla, gpui::Hsla, u32) = if lit {
-        (
-            rgb(theme::ACCENT).into(),
-            rgb(theme::ACCENT).into(),
-            rgb(theme::ACCENT).into(),
-            theme::ON_ACCENT,
-        )
-    } else {
-        (
-            rgb(theme::ACCENT).into(),
-            rgb(theme::ACCENT).into(),
-            theme::SEL.into(),
-            TEXT_2,
-        )
-    };
-    let lift = theme::MOTION_SEND_HOVER_SCALE;
-    components::lifting_button("composer-send", rest, hover, press, rgb(ink).into(), lift, cx)
-        .debug_selector(|| "composer-send".into())
-        .relative()
-        .p_0()
-        .size(px(size))
-        .flex_shrink_0()
-        .rounded_full()
-        .map(|button| {
-            let verb = if steer { "Steer" } else { "Send" };
-            button.tip_with_key(verb, Some(components::spell_chord("enter")))
-        })
-        .when(lit, |button| {
-            button.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded_full()
-                    .border_t_1()
-                    .border_color(theme::TRANSPARENT),
-            )
-        })
-        .child(send_glyph(steer, glyph, ink))
+/// Send (`components::send_button`): its arrow, morphing into the steer
+/// glyph while a turn runs (`send_glyph`). The tooltip names the key.
+pub fn send_button(steer: bool, cx: &gpui::App) -> gpui::component::button::Button {
+    let verb = if steer { "Steer" } else { "Send" };
+    components::send_button(
+        "composer-send",
+        send_glyph(steer, theme::ICON, components::send_ink(false)),
+        false,
+        cx,
+    )
+    .debug_selector(|| "composer-send".into())
+    .tip_with_key(verb, Some(components::spell_chord("enter")))
 }
 
-/// Stop (T3's interrupt): a `CTL` circle in `DANGER`, `DANGER`
-/// under the pointer, its white rounded square; the tooltip says
-/// `Interrupt` and names the key.
+/// Stop: the send square interrupting (`components::send_button`), its
+/// `stop` glyph; the tooltip says `Interrupt` and names the key.
 pub fn stop_button(cx: &gpui::App) -> gpui::component::button::Button {
-    components::faded_button(
+    components::send_button(
         "composer-stop",
-        rgb(theme::DANGER).into(),
-        rgb(theme::DANGER).into(),
-        rgb(theme::DANGER).into(),
-        rgb(theme::ON_ACCENT).into(),
+        icon(icons::STOP, theme::ICON, components::send_ink(true)),
+        true,
         cx,
     )
     .debug_selector(|| "composer-stop".into())
-    .p_0()
-    .size(px(theme::CTL))
-    .flex_shrink_0()
-    .rounded_full()
     .tip_with_key("Interrupt", components::bound_chord("cockpit::Interrupt"))
-    .child(icon(icons::STOP, theme::ICON_SM, theme::ON_ACCENT))
 }
 
 /// The send circle's glyph, morphing between `arrow-up` and the steer
 /// glyph when a turn starts or ends under it (`motion::settled`,
 /// `FADE_QUICK`): the old glyph fades and shrinks to
 /// `MOTION_SEND_GLYPH_FROM` as the new one fades and grows into its place,
-/// both centred in the circle. First paint lands on its state. The arrow
-/// is T3's, stroked `SEND_ARROW_STROKE`.
+/// both centred in the square. First paint lands on its state.
 fn send_glyph(steer: bool, extent: f32, ink: u32) -> impl IntoElement {
     ferrite_ui::motion::settled(
         "send-glyph",
@@ -255,7 +206,7 @@ fn send_glyph(steer: bool, extent: f32, ink: u32) -> impl IntoElement {
                         .justify_center()
                         .opacity(shown)
                         .child(
-                            icons::icon_stroked(path, extent, theme::SEND_ARROW_STROKE, ink)
+                            icons::icon(path, extent, ink)
                                 .with_transformation(gpui::Transformation::scale(gpui::size(
                                     scale, scale,
                                 ))),

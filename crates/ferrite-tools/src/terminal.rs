@@ -522,11 +522,14 @@ impl TerminalsView {
             .child(div().w_full().text_center().whitespace_normal().child("The terminal could not start"))
             .child(div().w_full().text_center().whitespace_normal().child(why))
             .child(
-                ferrite_ui::components::form_button("terminal-retry", cx)
+                ferrite_ui::components::text_button(
+                    "terminal-retry",
+                    ferrite_ui::components::ButtonKind::Plain,
+                    "Try again",
+                    false,
+                    cx,
+                )
                     .debug_selector(|| "terminal-retry".into())
-                    .h(px(LH_LG))
-                    .px(px(CH))
-                    .child(ferrite_ui::components::form_label("Try again", TEXT_2))
                     .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                         cx.emit(TerminalsEvent::Retry { thread, number })
                     })),

@@ -422,10 +422,11 @@ impl CoordinatorView {
                 if let Some(task) = card.task.clone() {
                     let open_key = format!("{key}-open");
                     actions = actions.child(
-                        ferrite_ui::components::secondary_button(
+                        ferrite_ui::components::text_button(
                             SharedString::from(open_key.clone()),
-                            None,
+                            ferrite_ui::components::ButtonKind::Plain,
                             format!("Open task {task}"),
+                            false,
                             cx,
                         )
                         .debug_selector(move || open_key.clone())

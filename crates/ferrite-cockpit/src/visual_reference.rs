@@ -3114,7 +3114,7 @@ pub fn motion_preview(output: String) {
                                 motion::dialog_in_casting(
                                     "preview-palette",
                                     dialog,
-                                    components::dialog_shadow,
+                                    components::lift,
                                     motion::FROM_TOP,
                                 )
                                 .into_any_element(),

@@ -5,7 +5,6 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Instant;
 
-use gpui::component::Disableable;
 use gpui::{AnyElement, App, ElementId, Entity, SharedString, Window, div, prelude::*, px, rgb};
 
 use super::Composer;
@@ -651,17 +650,6 @@ fn chip_view(
     drawn.into_any_element()
 }
 
-fn comment_button(id: impl Into<ElementId>, cx: &App) -> gpui::component::button::Button {
-    components::form_button(id, cx)
-        .h(px(28.))
-        .px(px(8.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(theme::LINE)
-        .text_size(px(12.))
-        .line_height(px(16.))
-}
-
 fn panel(entity: &Entity<Composer>, index: usize, _reply: &Reply, cx: &App) -> AnyElement {
     let composer = entity.read(cx);
     let Some(edit) = composer.citations.editing.as_ref() else {
@@ -675,7 +663,6 @@ fn panel(entity: &Entity<Composer>, index: usize, _reply: &Reply, cx: &App) -> A
     let field = components::on_bounds(
         div()
             .relative()
-            .min_h(px(52.))
             .max_h(px(148.))
             .when(empty, |body| {
                 body.child(
@@ -683,7 +670,7 @@ fn panel(entity: &Entity<Composer>, index: usize, _reply: &Reply, cx: &App) -> A
                         .absolute()
                         .top_0()
                         .left_0()
-                        .text_color(rgb(theme::TEXT_2))
+                        .text_color(rgb(theme::TEXT_3))
                         .child("Add an optional comment..."),
                 )
             })
@@ -701,7 +688,7 @@ fn panel(entity: &Entity<Composer>, index: usize, _reply: &Reply, cx: &App) -> A
     let cancel = entity.downgrade();
     let save_key = entity.downgrade();
     let cancel_key = entity.downgrade();
-    div()
+    components::glass(components::Glass::Pill)
         .id(("cite-panel", index))
         .debug_selector(|| "cite-panel".into())
         .occlude()
@@ -735,34 +722,31 @@ fn panel(entity: &Entity<Composer>, index: usize, _reply: &Reply, cx: &App) -> A
         )
         .flex()
         .flex_col()
+        .gap(px(theme::S4))
         .w(px(320.))
         .max_w_full()
         .min_w_0()
-        .px(px(12.))
-        .py(px(8.))
-        .rounded(px(theme::R_CARD))
-        .bg(theme::FLOAT_PILL)
-        .shadow(components::float_shadow())
-        .border_1()
-        .border_color(theme::LINE)
+        .p(px(theme::S4))
         .font_family(theme::FONT_UI)
-        .text_size(px(14.))
-        .line_height(px(20.))
+        .text_size(px(theme::T_MD))
+        .line_height(px(theme::LH_MD))
         .font_weight(theme::W_BODY)
         .child(
             div()
                 .debug_selector(|| "cite-comment-field".into())
-                .px(px(4.))
-                .py(px(6.))
+                .min_h(px(theme::CTL))
+                .px(px(theme::S4))
+                .py(px(theme::S3))
+                .rounded(px(theme::R_CTL))
+                .bg(theme::HOVER)
                 .child(field),
         )
         .when(invalid, |panel| {
             panel.child(
                 div()
                     .debug_selector(|| "cite-comment-too-long".into())
-                    .pt(px(4.))
-                    .text_size(px(12.))
-                    .line_height(px(16.))
+                    .text_size(px(theme::T_SM))
+                    .line_height(px(theme::LH_SM))
                     .text_color(rgb(theme::DANGER))
                     .child("Comments can contain up to 8,000 characters."),
             )
@@ -773,41 +757,32 @@ fn panel(entity: &Entity<Composer>, index: usize, _reply: &Reply, cx: &App) -> A
                 .flex_wrap()
                 .items_center()
                 .justify_end()
-                .mt(px(8.))
-                .gap(px(8.))
+                .gap(px(theme::S4))
                 .child(
-                    comment_button(("cite-cancel", index), cx)
-                        .debug_selector(|| "cite-cancel".into())
-                        .key_context("PromptAttachment")
-                        .child("Cancel")
-                        .on_click(move |_, window, cx| {
+                    components::text_button(
+                        ("cite-cancel", index),
+                        components::ButtonKind::Plain,
+                        "Cancel",
+                        false,
+                        cx,
+                    )
+                    .debug_selector(|| "cite-cancel".into())
+                    .key_context("PromptAttachment")
+                    .on_click(move |_, window, cx| {
                             let _ = cancel
                                 .update(cx, |composer, cx| composer.cancel_comment(window, cx));
                         }),
                 )
                 .child(
-                    components::faded_button(
+                    components::text_button(
                         ("cite-save", index),
-                        rgb(theme::ACCENT).into(),
-                        rgb(theme::ACCENT).into(),
-                        rgb(theme::ACCENT).into(),
-                        rgb(theme::ON_ACCENT).into(),
+                        components::ButtonKind::Primary,
+                        if invalid { "Shorten comment" } else { "Save" },
+                        invalid,
                         cx,
                     )
-                    .disabled(invalid)
-                    .when(invalid, |button| button.opacity(0.5))
-                    .tab_stop(true)
-                    .h(px(28.))
-                    .px(px(8.))
-                    .text_size(px(12.))
                     .debug_selector(|| "cite-save".into())
                     .key_context("PromptAttachment")
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(theme::ON_ACCENT))
-                            .child(if invalid { "Shorten comment" } else { "Save" }),
-                    )
                     .on_click(move |_, window, cx| {
                         let _ = save.update(cx, |composer, cx| {
                             composer.save_comment(window, cx);

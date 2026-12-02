@@ -64,7 +64,13 @@ impl FactoryView {
         } else if task.status.stoppable() {
             let task = id.clone();
             actions = actions.child(
-                ferrite_ui::components::secondary_button("task-stop", None, "Stop", cx)
+                ferrite_ui::components::text_button(
+                    "task-stop",
+                    ferrite_ui::components::ButtonKind::Plain,
+                    "Stop",
+                    false,
+                    cx,
+                )
                     .debug_selector(|| "task-stop".into())
                     .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                         cx.emit(FactoryEvent::Command(TaskAction::Stop { task: task.clone() }))
@@ -74,7 +80,13 @@ impl FactoryView {
         if task.status == Status::Stopped && !archived {
             let task = id.clone();
             actions = actions.child(
-                ferrite_ui::components::secondary_button("task-resume", None, "Resume", cx)
+                ferrite_ui::components::text_button(
+                    "task-resume",
+                    ferrite_ui::components::ButtonKind::Plain,
+                    "Resume",
+                    false,
+                    cx,
+                )
                     .debug_selector(|| "task-resume".into())
                     .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                         cx.emit(FactoryEvent::Command(TaskAction::Resume { task: task.clone() }))

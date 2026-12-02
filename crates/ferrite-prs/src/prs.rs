@@ -423,10 +423,15 @@ impl PrsView {
                     .child("Add a project, and its repository's pull requests list here."),
             )
             .child(
-                ferrite_ui::components::secondary_button(
+                ferrite_ui::components::text_button(
                     "prs-add-project",
-                    Some(icons::FOLDER_PLUS),
-                    "Add project",
+                    ferrite_ui::components::ButtonKind::Plain,
+                    ferrite_ui::components::led(
+                        icons::FOLDER_PLUS,
+                        "Add project",
+                        ferrite_ui::components::ButtonKind::Plain.ink(),
+                    ),
+                    false,
                     cx,
                 )
                 .debug_selector(|| "prs-add-project".into())
@@ -658,7 +663,13 @@ impl PrsView {
     }
 
     fn retry(&self, project: ProjectKey, cx: &mut Context<Self>) -> AnyElement {
-        ferrite_ui::components::secondary_button("prs-retry", None, "Retry", cx)
+        ferrite_ui::components::text_button(
+            "prs-retry",
+            ferrite_ui::components::ButtonKind::Plain,
+            "Retry",
+            false,
+            cx,
+        )
             .debug_selector(|| "prs-retry".into())
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();

@@ -133,6 +133,7 @@ pub const ACCENT_SOFT: Paint = mix(ACCENT, 0.14);
 /// A button's or chip's glass fill, and under the pointer.
 pub const CONTROL: Paint = mix(INK, 0.05);
 pub const CONTROL_HOVER: Paint = mix(INK, 0.10);
+pub const CONTROL_RING_HOVER: Paint = mix(INK, 0.26);
 /// A file chip's, the Enter button's and the undo bar's fill.
 pub const GLASS: Paint = mix(INK, 0.06);
 /// A key cap's fill.
@@ -154,6 +155,8 @@ pub const DIFF_DEL: Paint = mix(DANGER, 0.13);
 /// The failure strip: fill and inset ring.
 pub const FAIL_STRIP: Paint = mix(DANGER, 0.06);
 pub const FAIL_STRIP_RING: Paint = mix(DANGER, 0.30);
+/// A destructive button under the pointer: the strip's tint, doubled.
+pub const FAIL_STRIP_HOVER: Paint = mix(DANGER, 0.12);
 /// The veil under a dialog, and under the lightbox.
 pub const VEIL: Paint = mix(0x121212, 0.97);
 pub const VEIL_LIGHTBOX: Paint = mix(BLACK, 0.62);
@@ -214,6 +217,8 @@ pub const S5: f32 = 12.0;
 pub const S6: f32 = 16.0;
 /// The transcript's top padding and its gap between turns.
 pub const S7: f32 = 20.0;
+/// The prototype's one 3px inset: a key cap's sides, an image chip's lead.
+pub const INSET_XS: f32 = 3.0;
 
 pub const HAIRLINE_W: f32 = 1.0;
 
@@ -306,6 +311,8 @@ pub const MOTION_BUTTON_PRESS: f32 = 0.97;
 pub const MOTION_CONTROL_HOVER: Timing = Timing { ms: 120, ease: EASE };
 /// Every press scales over this.
 pub const MOTION_PRESS: Timing = Timing { ms: 120, ease: EASE };
+/// An icon button and Send pressed.
+pub const MOTION_CONTROL_PRESS: f32 = 0.96;
 pub const MOTION_MENU_IN: Timing = Timing { ms: 100, ease: EASE };
 pub const MOTION_MENU_OUT: Timing = Timing { ms: 80, ease: EASE };
 pub const MOTION_POPOVER_IN: Timing = Timing { ms: 120, ease: EASE };
@@ -624,11 +631,10 @@ pub const GUTTER_W: f32 = ICON_SM + S4;
 pub const ICON_DISABLED_OPACITY: f32 = 0.35;
 /// A row with a one-line note under its label (a mode's description).
 pub const FLOAT_ROW_NOTE_H: f32 = LH_LG + LH_SM + 2.0 * S2;
-/// A menu row's side inset and inline padding; a float's text sits at
-/// their sum.
-pub const MENU_ROW_INSET_X: f32 = S2;
+/// A menu row's inline padding; a float's text sits there inside the
+/// float's own `S2`.
 pub const MENU_ROW_PAD_X: f32 = S4;
-pub const FLOAT_PAD_X: f32 = MENU_ROW_INSET_X + MENU_ROW_PAD_X;
+pub const FLOAT_PAD_X: f32 = MENU_ROW_PAD_X;
 /// The context menu's least width, and any floating list's height cap
 /// before it scrolls.
 pub const MENU_W: f32 = 10.0 * S6;
@@ -1340,9 +1346,6 @@ pub const COMPOSER_HERO_INPUT_H: f32 = 7.0 * S4;
 /// readable; a longer label (a provider's native mode) cuts here
 /// (`pane::composer_toolbar`).
 pub const TOOLBAR_LEAD_MAX_W: f32 = 11.0 * S6;
-pub const MOTION_SEND_HOVER_SCALE: f32 = 1.05;
-/// T3's send arrow strokes 1.8 at 14.
-pub const SEND_ARROW_STROKE: f32 = 1.8;
 pub const COMPOSER_TEXT_PAD_Y: f32 = (CTL - COMPOSER_ROW_H) / 2.0;
 /// The plan-usage popover a click on the ring opens (Claude's, measured on
 /// claude/usage-popover.png): `USAGE_POP_W` wide, its lines
@@ -1391,12 +1394,6 @@ pub const MODEL_PICKER_RAIL_ICON: f32 = ICON_LG + S2;
 /// between buttons (`RAIL_SLIDE`).
 pub const MODEL_PICKER_PILL_W: f32 = S2;
 pub const REASONING_W: f32 = 12.0 * S6;
-/// A form field or a sheet's text button: one row in a cell of padding,
-/// inside a 1px edge at `R_CTL` (a field's the `LINE_2` hairline,
-/// `TEXT` while it holds the caret).
-pub const FORM_CONTROL_H: f32 = LH_LG + 2.0 * S2 + 2.0;
-pub const FORM_FIELD_PAD_X: f32 = CH;
-pub const FORM_BUTTON_PAD_X: f32 = CH;
 pub const TOOLTIP_MAX_W: f32 = 20.0 * S6;
 /// **A toast** hangs top right of the transcript's column, `TOAST_TOP`
 /// under what it clears, never over the Composer the operator types in nor
@@ -1483,13 +1480,10 @@ pub const MENU_PATH_TAIL: usize = 48;
 //   right, on the label's line. A dependent setting (`Row::nested`) stands
 //   `SETTINGS_NEST` in under its parent.
 // - **Controls** sit at the row's right: an on/off setting is the one
-//   switch (`components::switch`, `SWITCH_*`: a `PRIMARY` track with a dark
-//   knob on, a `CONTROL_HOVER` track with a `TEXT_2` knob off, the knob
-//   sliding over `FADE_QUICK`); a choice of two or three is a segmented
-//   control (a `LINE_2` ring, the chosen segment `SEL`,
-//   `SETTINGS_SEGMENT_*`); a longer list is the value and a chevron in a
-//   quiet bordered button that opens a menu; an action is the quiet
-//   bordered button (`CTL_SM`; Settings has no filled button);
+//   toggle (`components::toggle`); a choice of two or three is a row of
+//   tabs (`controls::segments`); a longer list is the value and a chevron
+//   on the plain button that opens a menu (`controls::chooser`); an action
+//   is the plain button (`components::text_button`);
 //   a size is `‹ 14px ›`. Each is a tab stop with the one focus outline.
 // - **About** is a list of facts: the key at the left, the value at the
 //   right in `TEXT_2`. A path copies on click.
@@ -1511,9 +1505,6 @@ pub const SETTINGS_MENU_MAX_W: f32 = 14.0 * S6;
 pub const SETTINGS_FACT_KEY_W: f32 = 7.0 * S6;
 /// A typed field on a Settings row (Machines' ssh target).
 pub const SETTINGS_FIELD_W: f32 = 12.0 * S6;
-/// The on/off switch (`components::switch`): a `SWITCH_W` × `MARK`
-/// pill, its round knob `S1` inside it.
-pub const SWITCH_W: f32 = CTL;
 // --------------------------------------------------------------- decisions
 
 /// The Decision (approvals, questions, forms, links — Main's and a
@@ -1752,8 +1743,6 @@ pub const MOTION_TOAST_OUT_SCALE: f32 = 0.85;
 /// The usage ring's arc and ink moving to a new reading.
 pub const MOTION_USAGE_ARC: Timing = Timing { ms: 300, ease: EASE_OUT };
 pub const MOTION_USAGE_INK: Timing = Timing { ms: 200, ease: EASE_OUT };
-/// A switch's knob slides; its track snaps.
-pub const MOTION_SWITCH: Timing = Timing { ms: 120, ease: EASE_OVERSHOOT };
 /// A scrollbar thumb holds this long after the last scroll frame, then
 /// fades out; it widens under the pointer over the same fade.
 pub const MOTION_SCROLLBAR_LINGER_MS: u64 = 1_400;
