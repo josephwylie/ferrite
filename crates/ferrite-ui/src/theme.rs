@@ -1469,8 +1469,8 @@ pub const NAV_RETITLING_OPACITY: f32 = 0.55;
 /// 12px — the list's edge fade, not the transcript's `EDGE_FADE`.
 pub const NAV_EDGE_FADE: f32 = S5;
 /// The first `NAV_PARKED_PAGE_FIRST` parked rows show, then `Show 25 more`
-/// pages `NAV_PARKED_PAGE` at a time.
-pub const NAV_PARKED_PAGE_FIRST: usize = 10;
+/// pages `NAV_PARKED_PAGE` at a time (the prototype's Parked shelf).
+pub const NAV_PARKED_PAGE_FIRST: usize = 4;
 pub const NAV_PARKED_PAGE: usize = 25;
 /// How long the undo bar stands before it fades out.
 pub const NAV_UNDO_SHOWN_MS: u64 = 5000;

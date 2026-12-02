@@ -12,7 +12,7 @@
 //!   shelf starts folded and remembers its fold (`Settings::open_shelves`);
 //!   folded, it still shows the shown Thread's row. Every row is one line
 //!   (`row::thread_row`); Snoozed and Parked rows have no status mark, and
-//!   Parked shows ten at first and then `Show 25 more`.
+//!   Parked shows four at first and then `Show 25 more`.
 //! - **The foot**: the undo bar after a Park or a Snooze, then Settings,
 //!   Pull requests and Usage, and at the right free disk and the update
 //!   door.
@@ -950,8 +950,8 @@ mod tests {
     }
 
     /// For every Pane state and either side of unread, the row's mark says
-    /// what the Pane says: the ring while it works or waits, a dot for an
-    /// unseen finish or a failure, nothing at rest.
+    /// what the Pane says: the ring while it works, a dot for a waiting
+    /// Decision, an unseen finish or a failure, nothing at rest.
     #[test]
     fn every_pane_state_reads_as_one_mark() {
         use ferrite_ui::status_mark::Mark;
@@ -959,7 +959,7 @@ mod tests {
         for (state, unread, mark) in [
             (Working, false, Some(Mark::Working)),
             (Failing, false, Some(Mark::Working)),
-            (Decision, false, Some(Mark::Working)),
+            (Decision, false, Some(Mark::Dot(WARN))),
             (Blocked, false, Some(Mark::Dot(DANGER))),
             (Done, true, Some(Mark::Dot(OK))),
             (Done, false, None),

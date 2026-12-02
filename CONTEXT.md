@@ -254,11 +254,12 @@ Which of four states a Thread is in, most urgent first: **blocked** (a
 Decision waits), **done** (a Notice not yet seen), **working** (Main, or
 only its Subagents, background tasks or Delegates), **idle**. What the nav sorts and
 rolls up by and the palette filters by; Ferrite's finer states (failing,
-background, failed, parked) are faces within these. The sidebar draws
-three marks (2026-12-03, on the operator's decision): the working ring for
-working and blocked alike, the green dot for done, none for idle; failed
-keeps its red dot. A waiting Decision is told by the needs-you toast and
-the Decision card, not by a colour in the list.
+background, failed, parked) are faces within these. The sidebar draws the
+prototype's marks (2026-12-03, on the operator's decision): the working
+ring for working, the green dot for done, the amber dot for a Decision
+waiting on an approval or a question, none for idle; failed keeps its red
+dot. The amber dot is a mark only: there is no needs-you state or shelf,
+and the needs-you toast and the Decision card still tell it.
 _Avoid_: status (too broad), unread (that is the Notice's), needs you (as
 a sidebar state).
 

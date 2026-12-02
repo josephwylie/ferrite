@@ -96,17 +96,16 @@ pub fn row_key(tag: RowTag) -> SharedString {
 }
 
 /// The row's status mark (the prototype's `MK`): a finish not yet seen is
-/// `OK`, a failure `DANGER`, and everything still under way — a turn, work
-/// behind an idle Main, a Decision waiting on the operator — the turning
-/// ring. A Thread at rest draws none: the nav says no "needs you"
-/// (ADR 0015); the Decision card and its toast do.
+/// the `OK` dot, a Decision waiting on an approval or a question the `WARN`
+/// dot (`.d-approval`, `.d-input`), a failure the `DANGER` dot, and work
+/// under way — a turn, work behind an idle Main — the turning ring. A
+/// Thread at rest draws none (ADR 0015).
 pub fn mark_of(status: RowStatus) -> Option<Mark> {
     match status {
         RowStatus::Done => Some(Mark::Dot(OK)),
+        RowStatus::NeedsYou => Some(Mark::Dot(WARN)),
         RowStatus::Failed => Some(Mark::Dot(DANGER)),
-        RowStatus::Working | RowStatus::Failing | RowStatus::Background | RowStatus::NeedsYou => {
-            Some(Mark::Working)
-        }
+        RowStatus::Working | RowStatus::Failing | RowStatus::Background => Some(Mark::Working),
         RowStatus::Idle | RowStatus::Parked => None,
     }
 }
@@ -401,19 +400,14 @@ mod tests {
         assert_eq!(tag_text("x"), "X");
     }
 
-    /// A row says working, done or failed, and nothing at rest: a Thread
-    /// waiting on the operator turns as a working one does.
+    /// A row says working, done, waiting or failed, and nothing at rest.
     #[test]
-    fn a_row_marks_working_done_or_failed() {
-        for status in [
-            RowStatus::Working,
-            RowStatus::Failing,
-            RowStatus::Background,
-            RowStatus::NeedsYou,
-        ] {
+    fn a_row_marks_working_done_waiting_or_failed() {
+        for status in [RowStatus::Working, RowStatus::Failing, RowStatus::Background] {
             assert_eq!(mark_of(status), Some(Mark::Working), "{status:?}");
         }
         assert_eq!(mark_of(RowStatus::Done), Some(Mark::Dot(OK)));
+        assert_eq!(mark_of(RowStatus::NeedsYou), Some(Mark::Dot(WARN)));
         assert_eq!(mark_of(RowStatus::Failed), Some(Mark::Dot(DANGER)));
         assert_eq!(mark_of(RowStatus::Idle), None);
         assert_eq!(mark_of(RowStatus::Parked), None);

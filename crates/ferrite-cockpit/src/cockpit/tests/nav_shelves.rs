@@ -83,9 +83,9 @@ fn a_folded_shelf_still_shows_the_shown_threads_row(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds(card(other)).is_none(), "the rest fold away");
 }
 
-/// The Parked shelf draws ten rows, then `Show 25 more`.
+/// The Parked shelf draws four rows, then `Show 25 more`.
 #[gpui::test]
-fn the_parked_shelf_shows_ten_then_twenty_five_more(cx: &mut TestAppContext) {
+fn the_parked_shelf_shows_four_then_twenty_five_more(cx: &mut TestAppContext) {
     let (mut core, _fake) = cockpit("nav-parked-pages", 13);
     let threads = sorted_threads(&core);
     for thread in &threads[1..] {
@@ -104,7 +104,7 @@ fn the_parked_shelf_shows_ten_then_twenty_five_more(cx: &mut TestAppContext) {
             .filter(|thread| cx.debug_bounds(card(**thread)).is_some())
             .count()
     };
-    assert_eq!(drawn(cx), 10);
+    assert_eq!(drawn(cx), 4);
     let more = cx.debug_bounds("nav-parked-more").expect("Show 25 more");
     cx.simulate_click(more.center(), gpui::Modifiers::none());
     tick(cx);
