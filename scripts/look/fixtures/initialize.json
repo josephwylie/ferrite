@@ -1,0 +1,29 @@
+{
+  "commands": [
+    {"name": "compact", "description": "Summarise the conversation so far", "argumentHint": ""},
+    {"name": "review", "description": "Review the current changes", "argumentHint": ""},
+    {"name": "init", "description": "Write a CLAUDE.md for this project", "argumentHint": ""},
+    {"name": "context", "description": "Show what fills the context window", "argumentHint": ""},
+    {"name": "better-ui", "description": "Polish spacing, radius and motion (user)", "argumentHint": ""},
+    {"name": "better-layout", "description": "Layout that communicates structure (user)", "argumentHint": ""},
+    {"name": "verify-ferrite", "description": "Show a change working in the real app (project)", "argumentHint": ""},
+    {"name": "deslop", "description": "Remove AI-generated code slop (user)", "argumentHint": ""}
+  ],
+  "agents": [
+    {"name": "general-purpose", "description": "General-purpose agent for multi-step tasks."},
+    {"name": "Explore", "description": "Fast read-only search agent for locating code."}
+  ],
+  "output_style": "default",
+  "available_output_styles": ["default"],
+  "models": [
+    {"value": "fable", "resolvedModel": "claude-fable-5-2", "displayName": "Fable 5.2", "description": "Fable 5.2 · Most capable for your hardest tasks", "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"], "supportsAdaptiveThinking": true},
+    {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5", "description": "Opus 5.5 · Best for everyday, complex tasks", "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"], "supportsAdaptiveThinking": true},
+    {"value": "sonnet", "resolvedModel": "claude-sonnet-5-5", "displayName": "Sonnet 5.5", "description": "Sonnet 5.5 · Efficient for routine tasks", "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"], "supportsAdaptiveThinking": true},
+    {"value": "haiku", "resolvedModel": "claude-haiku-5-5", "displayName": "Haiku 5.5", "description": "Haiku 5.5 · Fastest for quick answers"}
+  ],
+  "account": {"subscriptionType": "Claude Max", "apiProvider": "firstParty"},
+  "current_permission_mode": "default",
+  "analytics_disabled": true,
+  "fast_mode_state": "off",
+  "session_state": "idle"
+}

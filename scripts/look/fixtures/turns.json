@@ -1,0 +1,963 @@
+{
+ "about": "Turns the fake claude (bin/claude) plays, one per prompt. The prototype's content: docs/design/look/prototype.html. {cwd} is the Thread's directory.",
+ "blocks": {
+  "intro": [
+   {
+    "say": "The theme file holds nine surface greys and five corner sizes. I'm folding them into four surfaces and three corners."
+   }
+  ],
+  "thoughts": [
+   {
+    "think": "The greys differ by one or two steps of lightness; four surfaces cover every use."
+   },
+   {
+    "think": "Corner sizes: controls take 6, cards 8, panes 12."
+   },
+   {
+    "think": "card.rs and composer.rs reach for literals; they move onto the tokens."
+   }
+  ],
+  "reads": [
+   {
+    "tool": "Read",
+    "input": {
+     "file_path": "{cwd}/crates/ferrite-ui/src/theme.rs"
+    },
+    "result": "1\tpub mod surface {\n2\t    pub const BLOCK: u32 = 0x262626;\n3\t}\n"
+   },
+   {
+    "tool": "Read",
+    "input": {
+     "file_path": "{cwd}/crates/ferrite-nav/src/card.rs"
+    },
+    "result": "1\tuse ferrite_ui::theme;\n"
+   },
+   {
+    "tool": "Read",
+    "input": {
+     "file_path": "{cwd}/crates/ferrite-pane/src/composer.rs"
+    },
+    "result": "1\tuse ferrite_ui::theme;\n"
+   }
+  ],
+  "work": [
+   {
+    "tool": "Bash",
+    "input": {
+     "command": "rg \"0x26\" crates",
+     "description": "Find the literal greys"
+    },
+    "result": "crates/ferrite-ui/src/theme.rs:42:    pub const BLOCK: u32 = 0x262626;\ncrates/ferrite-ui/src/theme.rs:43:    pub const ENV_STRIP: u32 = 0x262626;"
+   },
+   {
+    "tool": "Edit",
+    "input": {
+     "file_path": "{cwd}/crates/ferrite-ui/src/theme.rs",
+     "old_string": "    pub const BLOCK: u32 = 0x262626;\n    pub const ENV_STRIP: u32 = 0x262626;",
+     "new_string": "    pub const SUNKEN: Token = surface(1);\n    pub const FLOAT: Token = surface(3);"
+    },
+    "result": {
+     "content": "The file has been updated successfully.",
+     "tool_use_result": {
+      "filePath": "{cwd}/crates/ferrite-ui/src/theme.rs",
+      "oldString": "    pub const BLOCK: u32 = 0x262626;\n    pub const ENV_STRIP: u32 = 0x262626;",
+      "newString": "    pub const SUNKEN: Token = surface(1);\n    pub const FLOAT: Token = surface(3);",
+      "structuredPatch": [
+       {
+        "oldStart": 41,
+        "oldLines": 4,
+        "newStart": 41,
+        "newLines": 4,
+        "lines": [
+         " pub mod surface {",
+         "-    pub const BLOCK: u32 = 0x262626;",
+         "-    pub const ENV_STRIP: u32 = 0x262626;",
+         "+    pub const SUNKEN: Token = surface(1);",
+         "+    pub const FLOAT: Token = surface(3);",
+         " }"
+        ]
+       }
+      ],
+      "userModified": false,
+      "replaceAll": false
+     }
+    }
+   },
+   {
+    "tool": "Edit",
+    "input": {
+     "file_path": "{cwd}/crates/ferrite-nav/src/card.rs",
+     "old_string": "rgb(0x2a2a2a)",
+     "new_string": "theme::surface::SURFACE"
+    },
+    "result": {
+     "content": "The file has been updated successfully.",
+     "tool_use_result": {
+      "filePath": "{cwd}/crates/ferrite-nav/src/card.rs",
+      "oldString": "rgb(0x2a2a2a)",
+      "newString": "theme::surface::SURFACE",
+      "structuredPatch": [
+       {
+        "oldStart": 12,
+        "oldLines": 1,
+        "newStart": 12,
+        "newLines": 1,
+        "lines": [
+         "-        .bg(rgb(0x2a2a2a))",
+         "+        .bg(theme::surface::SURFACE)"
+        ]
+       }
+      ],
+      "userModified": false,
+      "replaceAll": false
+     }
+    }
+   },
+   {
+    "tool": "Bash",
+    "input": {
+     "command": "cargo check -p ferrite-ui",
+     "description": "Check the theme crate"
+    },
+    "result": "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.12s"
+   },
+   {
+    "tool": "Edit",
+    "input": {
+     "file_path": "{cwd}/crates/ferrite-pane/src/composer.rs",
+     "old_string": "rgb(0x1e1e1e)",
+     "new_string": "theme::surface::FLOAT"
+    },
+    "result": {
+     "content": "The file has been updated successfully.",
+     "tool_use_result": {
+      "filePath": "{cwd}/crates/ferrite-pane/src/composer.rs",
+      "oldString": "rgb(0x1e1e1e)",
+      "newString": "theme::surface::FLOAT",
+      "structuredPatch": [
+       {
+        "oldStart": 30,
+        "oldLines": 1,
+        "newStart": 30,
+        "newLines": 1,
+        "lines": [
+         "-        .bg(rgb(0x1e1e1e))",
+         "+        .bg(theme::surface::FLOAT)"
+        ]
+       }
+      ],
+      "userModified": false,
+      "replaceAll": false
+     }
+    }
+   },
+   {
+    "tool": "Bash",
+    "input": {
+     "command": "cargo nextest run -p ferrite-nav",
+     "description": "Run the nav tests"
+    },
+    "result": "     Summary [   3.104s] 48 tests run: 48 passed, 0 skipped"
+   },
+   {
+    "tool": "Bash",
+    "input": {
+     "command": "git status --short",
+     "description": "List the changed files"
+    },
+    "result": " M crates/ferrite-ui/src/theme.rs\n M crates/ferrite-nav/src/card.rs\n M crates/ferrite-pane/src/composer.rs"
+   }
+  ],
+  "answer": [
+   {
+    "say": "Nav, panel, transcript and composer now read from one token set. Settings and sheets are next.\n\n- Nine surface greys became four.\n- Five corner sizes became three.\n- 48 tests pass, and the screenshots match apart from the corners."
+   }
+  ],
+  "wrap": [
+   {
+    "mcp": "wrap_up",
+    "args": {
+     "recap": "Nav, panel, transcript and composer read from one token set.",
+     "next": [
+      "Move settings and sheets",
+      "Merge #566"
+     ]
+    }
+   }
+  ],
+  "plan": [
+   {
+    "mcp": "update_plan",
+    "args": {
+     "scope": "first_task",
+     "items": [
+      {
+       "content": "Read the theme and its callers",
+       "status": "completed"
+      },
+      {
+       "content": "Fold the greys into four surfaces",
+       "status": "completed"
+      },
+      {
+       "content": "Run the nav tests",
+       "status": "in_progress"
+      }
+     ]
+    }
+   }
+  ],
+  "limits": [
+   {
+    "limits": {
+     "five_hour": 0.42,
+     "seven_day": 0.17
+    }
+   }
+  ]
+ },
+ "turns": [
+  {
+   "id": "finished",
+   "match": [
+    "Ferrite's colours and sizes are all over the place. Put every surface on one token set."
+   ],
+   "suggest": "Move settings and sheets onto the token set",
+   "actions": [
+    {
+     "use": "limits"
+    },
+    {
+     "use": "intro"
+    },
+    {
+     "use": "thoughts"
+    },
+    {
+     "use": "reads"
+    },
+    {
+     "use": "work"
+    },
+    {
+     "use": "wrap"
+    },
+    {
+     "use": "answer"
+    }
+   ]
+  },
+  {
+   "id": "live",
+   "scene": "live",
+   "match": [
+    "Ferrite's colours and sizes are all over the place. Put every surface on one token set."
+   ],
+   "actions": [
+    {
+     "use": "limits"
+    },
+    {
+     "use": "intro"
+    },
+    {
+     "use": "reads"
+    },
+    {
+     "tool": "Edit",
+     "until": "release-live",
+     "input": {
+      "file_path": "{cwd}/crates/ferrite-ui/src/theme.rs",
+      "old_string": "BLOCK",
+      "new_string": "SUNKEN"
+     },
+     "result": "The file has been updated successfully."
+    },
+    {
+     "use": "work"
+    },
+    {
+     "use": "wrap"
+    },
+    {
+     "use": "answer"
+    }
+   ]
+  },
+  {
+   "id": "agents",
+   "scene": "agents",
+   "match": [
+    "Ferrite's colours and sizes are all over the place. Put every surface on one token set."
+   ],
+   "actions": [
+    {
+     "use": "limits"
+    },
+    {
+     "say": "The theme file holds nine surface greys and five corner sizes. I'm folding them into four surfaces and three corners, and checking the rest in parallel."
+    },
+    {
+     "use": "thoughts"
+    },
+    {
+     "use": "reads"
+    },
+    {
+     "use": "work"
+    },
+    {
+     "agents": [
+      {
+       "key": "audit",
+       "description": "Audit the nav for stray greys",
+       "until": "release-agents",
+       "prompt": "Audit crates/ferrite-nav for literal greys. Replace each with its token and report what you changed.",
+       "summary": "Found 6 literal greys in card.rs and shelf.rs. Replaced each with its token.",
+       "actions": [
+        {
+         "say": "Six literals so far, all the same grey. card.rs holds four and shelf.rs holds two."
+        },
+        {
+         "tool": "Read",
+         "input": {
+          "file_path": "{cwd}/crates/ferrite-nav/src/card.rs"
+         },
+         "result": "1\tuse ferrite_ui::theme;\n"
+        },
+        {
+         "tool": "Read",
+         "input": {
+          "file_path": "{cwd}/crates/ferrite-nav/src/shelf.rs"
+         },
+         "result": "1\tuse ferrite_ui::theme;\n"
+        },
+        {
+         "tool": "Read",
+         "input": {
+          "file_path": "{cwd}/crates/ferrite-nav/src/list.rs"
+         },
+         "result": "1\tuse ferrite_ui::theme;\n"
+        },
+        {
+         "tool": "Read",
+         "input": {
+          "file_path": "{cwd}/crates/ferrite-nav/src/chrome.rs"
+         },
+         "result": "1\tuse ferrite_ui::theme;\n"
+        },
+        {
+         "tool": "Bash",
+         "input": {
+          "command": "rg -n \"rgb\\(0x2\" crates/ferrite-nav",
+          "description": "Find literal greys in the nav"
+         },
+         "result": "card.rs:12\ncard.rs:31\ncard.rs:58\ncard.rs:77\nshelf.rs:20\nshelf.rs:44"
+        },
+        {
+         "tool": "Edit",
+         "input": {
+          "file_path": "{cwd}/crates/ferrite-nav/src/card.rs",
+          "old_string": "rgb(0x2a2a2a)",
+          "new_string": "theme::surface::SURFACE"
+         },
+         "result": "The file has been updated successfully."
+        },
+        {
+         "tool": "Bash",
+         "input": {
+          "command": "cargo check -p ferrite-nav",
+          "description": "Check the nav"
+         },
+         "result": "    Finished `dev` profile"
+        },
+        {
+         "tool": "Edit",
+         "until": "release-agents",
+         "input": {
+          "file_path": "{cwd}/crates/ferrite-nav/src/shelf.rs",
+          "old_string": "rgb(0x2a2a2a)",
+          "new_string": "theme::surface::SURFACE"
+         },
+         "result": "The file has been updated successfully."
+        }
+       ]
+      },
+      {
+       "description": "Check the panel tabs read tokens",
+       "duration_ms": 48000,
+       "prompt": "Check that every Panel tab reads its colours from the token set.",
+       "summary": "All 8 tabs read from the token set. Nothing to change.",
+       "actions": [
+        {
+         "tool": "Read",
+         "input": {
+          "file_path": "{cwd}/crates/ferrite-cockpit/src/panel/strip.rs"
+         },
+         "result": "1\tuse ferrite_ui::theme;\n"
+        },
+        {
+         "say": "All 8 tabs read from the token set. Nothing to change."
+        }
+       ]
+      },
+      {
+       "description": "Screenshot every surface",
+       "duration_ms": 125000,
+       "prompt": "Screenshot every surface and compare it with the reference shots.",
+       "summary": "Captured 31 of 31. Corners differ on 2 screens.",
+       "actions": [
+        {
+         "tool": "Bash",
+         "input": {
+          "command": "scripts/shoot-all.sh",
+          "description": "Shoot every surface"
+         },
+         "result": "31 of 31 captured"
+        },
+        {
+         "say": "Captured 31 of 31. Corners differ on 2 screens."
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "use": "answer"
+    }
+   ]
+  },
+  {
+   "id": "rich",
+   "scene": "rich",
+   "match": [
+    "Ferrite's colours and sizes are all over the place. Put every surface on one token set."
+   ],
+   "actions": [
+    {
+     "use": "limits"
+    },
+    {
+     "use": "thoughts"
+    },
+    {
+     "use": "reads"
+    },
+    {
+     "use": "work"
+    },
+    {
+     "use": "wrap"
+    },
+    {
+     "say": "Every surface now reads from one token set, defined in `theme.rs`. The four surfaces:\n\n```rust\npub mod surface {\n    pub const GROUND: Token = surface(0);\n    pub const SUNKEN: Token = surface(1);\n    pub const SURFACE: Token = surface(2);\n    pub const FLOAT: Token = surface(3);\n}\n```\n\nWhat changed:\n\n| Token | Was | Now |\n| --- | ---: | ---: |\n| Surface greys | 9 | 4 |\n| Corner sizes | 5 | 3 |\n| Row heights | 6 | 2 |"
+    }
+   ]
+  },
+  {
+   "id": "approval",
+   "scene": "approval",
+   "match": [
+    "Ferrite's colours and sizes are all over the place. Put every surface on one token set."
+   ],
+   "actions": [
+    {
+     "use": "limits"
+    },
+    {
+     "use": "intro"
+    },
+    {
+     "use": "thoughts"
+    },
+    {
+     "use": "reads"
+    },
+    {
+     "use": "work"
+    },
+    {
+     "ask": "Bash",
+     "input": {
+      "command": "git push origin feat/one-token-set",
+      "description": "Push the branch"
+     },
+     "description": "Push the branch",
+     "suggestions": [
+      {
+       "type": "addRules",
+       "rules": [
+        {
+         "toolName": "Bash",
+         "ruleContent": "git push:*"
+        }
+       ],
+       "behavior": "allow",
+       "destination": "session"
+      },
+      {
+       "type": "setMode",
+       "mode": "acceptEdits",
+       "destination": "session"
+      }
+     ],
+     "result": "To github.com:ferrite/ferrite.git\n * [new branch]      feat/one-token-set -> feat/one-token-set"
+    },
+    {
+     "use": "answer"
+    }
+   ]
+  },
+  {
+   "id": "question",
+   "scene": "question",
+   "match": [
+    "Ferrite's colours and sizes are all over the place. Put every surface on one token set."
+   ],
+   "actions": [
+    {
+     "use": "limits"
+    },
+    {
+     "use": "intro"
+    },
+    {
+     "use": "thoughts"
+    },
+    {
+     "use": "reads"
+    },
+    {
+     "use": "work"
+    },
+    {
+     "question": [
+      {
+       "question": "Which corner sizes stay?",
+       "header": "Corners",
+       "multiSelect": false,
+       "options": [
+        {
+         "label": "6, 8 and 12",
+         "description": "controls, cards, panes"
+        },
+        {
+         "label": "4, 8 and 12",
+         "description": "chips, cards, panes"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "use": "answer"
+    }
+   ]
+  },
+  {
+   "id": "ends-stopped",
+   "match": [
+    "Put every surface on one token set."
+   ],
+   "actions": [
+    {
+     "say": "Folding the surface greys"
+    },
+    {
+     "hold": true
+    }
+   ]
+  },
+  {
+   "id": "ends-failed",
+   "match": [
+    "Try again, and run the nav tests this time."
+   ],
+   "actions": [
+    {
+     "say": "Folding the surface greys first, then the tests."
+    },
+    {
+     "use": "thoughts"
+    },
+    {
+     "use": "reads"
+    },
+    {
+     "sleep": 400
+    },
+    {
+     "exit": 1,
+     "stderr": "Error: the session ended before this turn finished"
+    }
+   ]
+  },
+  {
+   "id": "planned",
+   "match": [
+    "Plan the corner sizes, then fold them."
+   ],
+   "actions": [
+    {
+     "say": "Planning the corner sizes first."
+    },
+    {
+     "use": "plan"
+    },
+    {
+     "use": "reads"
+    },
+    {
+     "say": "Controls take 6, cards 8, panes 12. The fold is next."
+    }
+   ]
+  },
+  {
+   "id": "plan-approval",
+   "match": [
+    "Plan the move of settings and sheets onto the token set."
+   ],
+   "actions": [
+    {
+     "use": "reads"
+    },
+    {
+     "plan": "## Move settings and sheets\n\n1. Point the Settings card at `surface::FLOAT`.\n2. Give every sheet the 12px pane corner.\n3. Rerun the screenshot pass and compare."
+    }
+   ]
+  },
+  {
+   "id": "form",
+   "match": [
+    "Open an issue for the corner sizes."
+   ],
+   "actions": [
+    {
+     "say": "GitHub needs a few details first."
+    },
+    {
+     "elicit": {
+      "mode": "form",
+      "message": "Create the GitHub issue",
+      "requested_schema": {
+       "type": "object",
+       "properties": {
+        "title": {
+         "type": "string",
+         "title": "Title",
+         "description": "The issue's title"
+        },
+        "label": {
+         "type": "string",
+         "title": "Label",
+         "enum": [
+          "design",
+          "bug",
+          "chore"
+         ]
+        }
+       },
+       "required": [
+        "title"
+       ]
+      }
+     }
+    },
+    {
+     "say": "Opened."
+    }
+   ]
+  },
+  {
+   "id": "link",
+   "match": [
+    "Read the Linear issue for the token set."
+   ],
+   "actions": [
+    {
+     "say": "Linear needs you to sign in."
+    },
+    {
+     "elicit": {
+      "mode": "url",
+      "message": "Sign in to Linear so Claude can read FER-212.",
+      "url": "https://linear.app/oauth/authorize?client_id=look"
+     }
+    },
+    {
+     "say": "Read it."
+    }
+   ]
+  },
+  {
+   "id": "background",
+   "match": [
+    "Start the dev server."
+   ],
+   "actions": [
+    {
+     "background": {
+      "command": "npm run dev",
+      "description": "dev server",
+      "output": "  ready on http://localhost:3000\n"
+     }
+    },
+    {
+     "say": "The dev server is up on localhost:3000."
+    }
+   ]
+  },
+  {
+   "id": "record-stream",
+   "match": [
+    "Stream a long answer slowly."
+   ],
+   "actions": [
+    {
+     "say": "Nav, panel, transcript and composer now read from one token set. Settings and sheets are next. Nine surface greys became four, five corner sizes became three, and 48 tests pass. The screenshots match apart from the corners, which differ on two screens: the Settings card and the New task sheet still use the old 10px radius.",
+     "chunk": 4,
+     "every_ms": 33
+    }
+   ]
+  },
+  {
+   "id": "toast-ask",
+   "match": [
+    "Rotate the staging certificates."
+   ],
+   "actions": [
+    {
+     "say": "Renewing the staging certificates."
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "{cwd}/certs/staging.toml"
+     },
+     "result": "1\t[staging]\n"
+    },
+    {
+     "ask": "Bash",
+     "input": {
+      "command": "certbot renew --cert-name staging",
+      "description": "Renew the staging certificate"
+     },
+     "description": "Renew the staging certificate",
+     "result": "Congratulations, all renewals succeeded."
+    },
+    {
+     "say": "Renewed."
+    }
+   ]
+  },
+  {
+   "id": "working",
+   "match": [
+    "Keep working until stopped."
+   ],
+   "actions": [
+    {
+     "say": "Checking every route."
+    },
+    {
+     "tool": "Bash",
+     "input": {
+      "command": "cargo test -p checkout",
+      "description": "Run the checkout tests"
+     },
+     "hold": true
+    }
+   ]
+  },
+  {
+   "id": "serve",
+   "match": [
+    "Make Server::serve sleep until a client wakes it."
+   ],
+   "actions": [
+    {
+     "say": "Server::serve now parks on a condvar until a client connects. Idle CPU dropped to zero."
+    }
+   ]
+  },
+  {
+   "id": "checkout",
+   "match": [
+    "Keep the cart when a card payment fails."
+   ],
+   "actions": [
+    {
+     "say": "The cart now survives a declined card: the order rolls back and the items stay."
+    }
+   ]
+  },
+  {
+   "id": "native",
+   "match": [
+    "Make find mark native text."
+   ],
+   "actions": [
+    {
+     "say": "Find now marks text in native views as well as the transcript."
+    }
+   ]
+  },
+  {
+   "id": "links",
+   "match": [
+    "Write the remote links guide."
+   ],
+   "actions": [
+    {
+     "say": "The guide covers ssh, remote links and sign-in, with one example each."
+    }
+   ]
+  },
+  {
+   "id": "tabs",
+   "match": [
+    "Keep panel tabs in the order they were opened."
+   ],
+   "actions": [
+    {
+     "say": "Panel tabs now keep their order across restarts."
+    }
+   ]
+  },
+  {
+   "id": "backup",
+   "match": [
+    "Make the nightly backup restore to a fresh box."
+   ],
+   "actions": [
+    {
+     "say": "Restored last night's backup onto a fresh box: 41 GB in 6 minutes, checksums match."
+    }
+   ]
+  },
+  {
+   "id": "search",
+   "match": [
+    "Load search results as you type."
+   ],
+   "actions": [
+    {
+     "say": "Search now loads results as you type, debounced at 120ms."
+    }
+   ]
+  },
+  {
+   "id": "release",
+   "match": [
+    "Walk the 0.16 release checklist."
+   ],
+   "actions": [
+    {
+     "say": "Every item on the 0.16 checklist is done except the changelog."
+    }
+   ]
+  },
+  {
+   "id": "worker-working",
+   "match": [
+    "Rate limit the sign-in route",
+    "Lightbox closes on Escape",
+    "Tax rounding in the invoice PDF",
+    "Empty state for search",
+    "Nav rail folds at 208px"
+   ],
+   "actions": [
+    {
+     "say": "Working on it."
+    },
+    {
+     "tool": "Bash",
+     "input": {
+      "command": "cargo test",
+      "description": "Run the tests"
+     },
+     "hold": true
+    }
+   ]
+  },
+  {
+   "id": "worker-question",
+   "match": [
+    "Which currency for refunds?"
+   ],
+   "actions": [
+    {
+     "say": "I need one answer before I go on."
+    },
+    {
+     "mcp": "report_question",
+     "args": {
+      "text": "Which currency should refunds use: the order's or the account's?"
+     }
+    }
+   ]
+  },
+  {
+   "id": "worker-push",
+   "match": [
+    "Push to the release branch"
+   ],
+   "actions": [
+    {
+     "say": "The release branch is two commits behind."
+    },
+    {
+     "mcp": "report_question",
+     "args": {
+      "text": "May I force-push release/0.16? It drops the two revert commits."
+     }
+    }
+   ]
+  },
+  {
+   "id": "worker-done",
+   "match": [
+    "Checkout keeps the cart",
+    "Toast timing for a finish"
+   ],
+   "actions": [
+    {
+     "say": "Done, and the tests pass."
+    },
+    {
+     "mcp": "report_outcome",
+     "args": {
+      "outcome": "finished",
+      "summary": "Done, and the tests pass."
+     }
+    }
+   ]
+  },
+  {
+   "id": "usage",
+   "match": [
+    "Check the usage."
+   ],
+   "actions": [
+    {
+     "limits": {
+      "five_hour": 0.86,
+      "seven_day": 0.31
+     }
+    },
+    {
+     "say": "Five-hour use is at 86%."
+    }
+   ]
+  },
+  {
+   "id": "default",
+   "match": [],
+   "actions": [
+    {
+     "say": "Done."
+    }
+   ]
+  }
+ ]
+}

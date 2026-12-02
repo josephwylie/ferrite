@@ -1,0 +1,10 @@
+#!/bin/sh
+# A stand-in Codex CLI for look runs. Ferrite runs the newest copy it finds,
+# so this version outranks any installed Codex and the real one never starts.
+# Its app-server refuses, so the model picker shows Ferrite's own Codex list.
+if [ "$1" = "--version" ]; then
+  echo "codex-cli 0.999.0"
+  exit 0
+fi
+echo "the look fixtures' codex only answers --version" >&2
+exit 1
