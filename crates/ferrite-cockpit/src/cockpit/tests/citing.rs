@@ -622,7 +622,7 @@ fn a_source_that_arrives_later_is_no_longer_unavailable(cx: &mut TestAppContext)
 }
 
 /// A prompt, then an answer of `lines` paragraphs, the last one cited and
-/// saved. The pinned band covers the top of the view.
+/// saved.
 fn cited_answer<'a>(
     name: &str,
     lines: usize,
@@ -668,9 +668,9 @@ fn cited_answer<'a>(
     (transcript, block, cx)
 }
 
-/// What the cited row shows of itself, against the pinned band: its top
-/// and the foot of the band, both in window space.
-fn row_against_band(
+/// What the cited row shows of itself, against the view: its top, and
+/// the view's top and foot, all in window space.
+fn row_against_view(
     transcript: &gpui::Entity<ferrite_pane::transcript::TranscriptView>,
     block: ferrite_core::transcript::BlockId,
     cx: &mut gpui::VisualTestContext,
@@ -681,15 +681,11 @@ fn row_against_band(
             .block_row_bounds(block)
             .expect("the row is laid out");
         let viewport = scroll.bounds();
-        (
-            row.top(),
-            viewport.top() + scroll.top_mask(),
-            viewport.bottom(),
-        )
+        (row.top(), viewport.top(), viewport.bottom())
     })
 }
 
-/// Where the landed passage is, against the band and the view's foot.
+/// Where the landed passage is, against the view's top and foot.
 fn passage_against_view(
     transcript: &gpui::Entity<ferrite_pane::transcript::TranscriptView>,
     cx: &mut gpui::VisualTestContext,
@@ -701,11 +697,7 @@ fn passage_against_view(
     transcript.read_with(cx, |transcript, _| {
         let scroll = transcript.scroll();
         let viewport = scroll.bounds();
-        (
-            transcript.cited_painted(),
-            viewport.top() + scroll.top_mask(),
-            viewport.bottom(),
-        )
+        (transcript.cited_painted(), viewport.top(), viewport.bottom())
     })
 }
 
@@ -718,7 +710,7 @@ fn go_to_source_lands_the_cited_passage_in_view(cx: &mut TestAppContext) {
         transcript.scroll_to(ferrite_pane::transcript::ScrollTarget::Top, cx)
     });
     tick(cx);
-    let (top, _, bottom) = row_against_band(&transcript, block, cx);
+    let (top, _, bottom) = row_against_view(&transcript, block, cx);
     assert!(top < bottom, "the answer is on screen");
     click(cx, "cite-chip-0-source");
     for _ in 0..4 {
@@ -728,7 +720,7 @@ fn go_to_source_lands_the_cited_passage_in_view(cx: &mut TestAppContext) {
     let found = found.expect("the passage is marked and has painted");
     assert!(
         found.top() >= floor && found.bottom() <= bottom,
-        "the passage {found:?} lies between the band's foot {floor:?} and the view's foot {bottom:?}"
+        "the passage {found:?} lies between the view's top {floor:?} and foot {bottom:?}"
     );
 }
 
@@ -736,10 +728,10 @@ fn go_to_source_lands_the_cited_passage_in_view(cx: &mut TestAppContext) {
 #[gpui::test]
 fn go_to_source_leaves_a_visible_passage_where_it_is(cx: &mut TestAppContext) {
     let (transcript, block, cx) = cited_answer("cite-passage-in-place", 40, cx);
-    let (top, floor, _) = row_against_band(&transcript, block, cx);
+    let (top, floor, _) = row_against_view(&transcript, block, cx);
     assert!(
         top < floor,
-        "the answer's top is under the band; the passage is in view"
+        "the answer's top is above the view; the passage is in view"
     );
     let before = transcript.read_with(cx, |transcript, _| transcript.scroll().offset());
     click(cx, "cite-chip-0-source");
@@ -754,7 +746,7 @@ fn go_to_source_leaves_a_visible_passage_where_it_is(cx: &mut TestAppContext) {
 }
 
 /// A wheel straight after Go to source belongs to the operator: the
-/// landing never pulls the row back under the band.
+/// landing never pulls the view back.
 #[gpui::test]
 fn a_wheel_right_after_go_to_source_is_not_undone(cx: &mut TestAppContext) {
     let (transcript, _, cx) = cited_answer("cite-then-wheel", 40, cx);
@@ -783,15 +775,13 @@ fn a_wheel_right_after_go_to_source_is_not_undone(cx: &mut TestAppContext) {
     assert_eq!(after, held, "the landing did not pull the view back");
 }
 
-/// The pinned band follows the turn on screen: from a later turn's short
-/// prompt, Go to source lands an earlier answer below that earlier turn's
-/// taller band, which is not the one the jump started under.
+/// From a later turn at the tail, Go to source lands a passage of an
+/// earlier turn's answer in view.
 #[gpui::test]
-fn go_to_source_clears_the_band_of_the_turn_it_lands_in(cx: &mut TestAppContext) {
+fn go_to_source_lands_an_earlier_turn_in_view(cx: &mut TestAppContext) {
     let (mut core, fake) = cockpit("cite-other-turn", 1);
     let thread = core.threads()[0];
-    let long = "A long first prompt that wraps over several lines of the pane. ".repeat(12);
-    let _ = core.send(thread, long);
+    let _ = core.send(thread, "First".into());
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1000.), px(700.)));
@@ -823,7 +813,6 @@ fn go_to_source_clears_the_band_of_the_turn_it_lands_in(cx: &mut TestAppContext)
     tick(cx);
     transcript.update(cx, |transcript, cx| transcript.scroll_to_bottom(cx));
     tick(cx);
-    let later_floor = transcript.read_with(cx, |transcript, _| transcript.scroll().top_mask());
     click(cx, "cite-chip-0-source");
     for _ in 0..4 {
         tick(cx);
@@ -832,10 +821,8 @@ fn go_to_source_clears_the_band_of_the_turn_it_lands_in(cx: &mut TestAppContext)
     let found = found.expect("the passage is marked and has painted");
     assert!(
         found.top() >= floor && found.bottom() <= bottom,
-        "the passage {found:?} is visible at or below its turn's band {floor:?} (was {later_floor:?} from the later turn)"
+        "the passage {found:?} lies between the view's top {floor:?} and foot {bottom:?}"
     );
-    let mask = transcript.read_with(cx, |transcript, _| transcript.scroll().top_mask());
-    assert!(mask > later_floor, "the earlier turn's band is the taller");
 }
 
 #[gpui::test]

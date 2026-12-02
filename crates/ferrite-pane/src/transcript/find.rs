@@ -7,7 +7,7 @@
 //! Stepping to a hit opens what hides it (`reveal_found`), and the row it
 //! then draws on is brought in by scrolling to it; once its text has
 //! painted, the active occurrence reports where (`FindReport::revealed`) and
-//! the view settles it a third of the way down, clear of the pinned band.
+//! the view settles it a third of the way down.
 
 use std::collections::HashMap;
 
@@ -274,7 +274,7 @@ impl TranscriptView {
 
     /// Each render while a reveal is due: once the active occurrence has
     /// painted, scroll it a third of the way down the view if it lies
-    /// outside it (or under the pinned band).
+    /// outside it.
     pub(super) fn settle_found(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(find) = self.find.as_mut() else {
             return;
@@ -286,11 +286,10 @@ impl TranscriptView {
     }
 
     /// Scroll an occurrence that painted at `found` to the reading line, if
-    /// it lies outside the view or under the pinned band.
+    /// it lies outside the view.
     pub(super) fn settle_hit(&mut self, found: gpui::Bounds<gpui::Pixels>, cx: &mut Context<Self>) {
         let viewport = self.scroll.list_state().viewport_bounds();
-        let top = viewport.top() + self.scroll.top_mask();
-        if found.top() < top || found.bottom() > viewport.bottom() {
+        if found.top() < viewport.top() || found.bottom() > viewport.bottom() {
             self.navigate(Navigate::Settle { at: found.top() }, cx);
         }
     }

@@ -48,8 +48,10 @@ plain text is also exactly what copy reads.
 3. **The active occurrence reports where it painted** (`FindReport`).
    Bringing a hit into view scrolls its row in (the list measures it), then,
    once its text has painted, places the occurrence itself a third of the
-   way down, clear of the pinned band — so a hit deep inside a tall answer
-   lands on screen too. The paint also reports the first occurrence at or
+   way down — so a hit deep inside a tall answer lands on screen too.
+   (Amended 2026-12-03: the pinned prompt band this once cleared is
+   removed, on the operator's decision, for the look in
+   [`docs/design/look/`](../design/look/README.md).) The paint also reports the first occurrence at or
    below the top of the view (`ahead`). While the query is unchanged, the
    bar keeps its occurrence by its text's key, so rows trimmed or added
    ahead of it do not move it to another.

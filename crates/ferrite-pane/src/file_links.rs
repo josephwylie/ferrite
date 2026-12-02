@@ -357,8 +357,8 @@ pub(crate) fn take_fading() -> bool {
     PATH_FADING.with(|fading| fading.replace(false))
 }
 
-/// Something else mid-fade was drawn this frame (the minimap's band, a
-/// Markdown link's underline): the transcript keeps rendering until it
+/// Something else mid-fade was drawn this frame (a hover blend, a Markdown
+/// link's underline): the transcript keeps rendering until it
 /// settles, on the same clock as the path underlines.
 pub(crate) fn mark_fading() {
     PATH_FADING.with(|fading| fading.set(true));
