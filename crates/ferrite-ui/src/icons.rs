@@ -197,6 +197,7 @@ icons![
 
 pub const SIDEBAR: &str = "icons/sidebar.svg";
 pub const CHEVRON_DOWN: &str = "icons/chevron-down.svg";
+pub const CHEVRON_LEFT: &str = "icons/chevron-left.svg";
 pub const CHEVRON_RIGHT: &str = "icons/chevron-right.svg";
 pub const CLOSE: &str = "icons/close.svg";
 /// A pending or delivered file that is not an image: a 12px outline page.
@@ -554,6 +555,7 @@ mod tests {
             SIDEBAR,
             BELL,
             CHEVRON_DOWN,
+            CHEVRON_LEFT,
             CHEVRON_RIGHT,
             CLOSE,
             FOLDER,

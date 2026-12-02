@@ -686,7 +686,7 @@ fn settings_open_on_cmd_comma_and_every_change_saves(cx: &mut TestAppContext) {
         .expect("About is a sidebar row");
     assert!(
         about_row.top() > behaviour.bottom() + px(ferrite_ui::theme::SETTINGS_NAV_ROW_H),
-        "About is pinned to the sidebar's foot, apart from the settings"
+        "About ends the sidebar's pages"
     );
     assert!(about_row.bottom() <= card.bottom());
     assert_eq!(

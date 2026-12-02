@@ -1,7 +1,7 @@
 //! Settings › Projects' rows: the Project's folder, its title over its
 //! main directory, how many Threads it has, then Remove, or Cancel and the
 //! button that removes it with them; under them, why its last removal
-//! stopped short. The row keeps a setting row's air.
+//! stopped short. Each is a setting card.
 
 use super::*;
 use ferrite_ui::frame::settings::{ProjectAction, ProjectRow};
@@ -49,77 +49,52 @@ pub(super) fn row(title: SharedString, project: ProjectRow, cx: &App) -> Div {
                     }),
             ),
     };
-    let line = div()
+    let identity = div()
         .flex()
-        .items_center()
-        .gap(px(SETTINGS_ROW_GAP))
+        .flex_col()
+        .gap(px(INSET_XS))
+        .flex_1()
+        .min_w_0()
         .child(
-            div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .items_center()
-                .gap(px(S5))
-                .child(icon(icons::FOLDER, ICON, TEXT_2).flex_shrink_0())
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .min_w_0()
-                        .child(
-                            components::text_ui()
-                                .truncate()
-                                .text_size(px(T_MD))
-                                .text_color(rgb(TEXT))
-                                .child(title),
-                        )
-                        // One line, cut from its start: a path's end names it.
-                        .child(
-                            components::text_ui()
-                                .font_family(FONT_CODE)
-                                .text_color(rgb(TEXT_2))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis_start()
-                                .child(path),
-                        ),
-                ),
+            components::text_ui()
+                .truncate()
+                .line_height(px(LH_MD))
+                .font_weight(W_LABEL)
+                .child(title),
         )
+        // One line, cut from its start: a path's end names it.
+        .child(
+            sub_line(path)
+                .font_family(FONT_CODE)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis_start(),
+        )
+        // Under the path: what the row's line says stays where it was.
+        .children(refusal.map(|refusal| {
+            sub_line(refusal)
+                .debug_selector(move || format!("project-refusal-{index}"))
+                .text_color(rgb(DANGER))
+        }));
+    set_card()
+        .child(set_icon(icons::FOLDER, None))
+        .child(identity)
         .child(
             div()
                 .flex()
                 .flex_shrink_0()
                 .items_center()
-                .gap(px(CH))
+                .gap(px(S5))
                 .child(components::tabular(
-                    components::text_ui()
+                    sub_line(count)
                         .debug_selector(move || format!("project-count-{index}"))
-                        .text_color(rgb(if running { WORK } else { TEXT_2 }))
-                        .child(count),
+                        .when(running, |count| count.text_color(rgb(WORK))),
                 ))
                 .child(actions),
-        );
-    div()
-        .flex()
-        .flex_col()
-        .px(px(S4))
-        .py(px(S4))
-        .child(line)
-        // Under the title, across the row: what the row's line says stays
-        // where it was.
-        .children(refusal.map(|refusal| {
-            components::text_ui()
-                .debug_selector(move || format!("project-refusal-{index}"))
-                .pl(px(ICON + S5))
-                .pt(px(S2))
-                .text_size(px(T_SM))
-                .line_height(px(LH_SM))
-                .text_color(rgb(DANGER))
-                .child(refusal)
-        }))
+        )
 }
 
-/// The Project card's destructive face, at a Settings button's size.
+/// The Project card's destructive face.
 fn removal(
     id: impl Into<gpui::ElementId>,
     label: SharedString,
@@ -127,7 +102,4 @@ fn removal(
     cx: &App,
 ) -> Button {
     ferrite_ui::form::destructive_button(id, label, disabled, cx)
-        .h(px(CTL_SM))
-        .px(px(S5))
-        .rounded(px(R_CTL))
 }

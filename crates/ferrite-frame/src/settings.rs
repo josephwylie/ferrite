@@ -17,21 +17,17 @@ use ferrite_ui::frame::settings::{Control, GivesWay, Group, Page, PageKey, Row, 
 use ferrite_ui::frame::SettingsSheet;
 use ferrite_ui::icons::{self, icon};
 use ferrite_ui::pointer::Pointer;
-use ferrite_ui::sheet::{sheet, sheet_close, sheet_head, Drawn};
+use ferrite_ui::sheet::{sheet, sheet_close, Drawn};
 use ferrite_ui::theme::*;
 
 mod connections;
 mod projects;
 
-/// The Settings sheet: the sheet recipe at `SETTINGS_W` × `SETTINGS_H`
-/// (capped to the window).
+/// The Settings sheet, the prototype's `.sheet`: the sheet recipe at
+/// `SETTINGS_W` × `SETTINGS_H` (capped to the window), its sidebar beside
+/// its page and no head.
 fn settings_sheet() -> Div {
-    sheet(SETTINGS_W, SETTINGS_H)
-}
-
-/// The Settings head: `Settings`, its close control, the same rule.
-fn settings_head(close: impl IntoElement) -> Div {
-    sheet_head("Settings", close)
+    sheet(SETTINGS_W, SETTINGS_H).flex_row()
 }
 
 /// The searchable Settings sheet's card, for the Cockpit's sheet host to
@@ -77,13 +73,20 @@ pub fn draw(sheet: SettingsSheet, window: &mut Window, cx: &mut App) -> Drawn {
             cx.stop_propagation();
             step(delta, window, cx);
         })
-        .child(settings_head(
-            sheet_close("settings-close", "Close settings", cx).on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                close(window, cx);
-            }),
-        ))
-        .child(body);
+        .relative()
+        .child(body)
+        // The prototype's sheet has no head; its one close control keeps
+        // the page's top right corner.
+        .child(
+            div().absolute().top(px(S4)).right(px(S4)).child(
+                sheet_close("settings-close", "Close settings", cx).on_click(
+                    move |_, window, cx| {
+                        cx.stop_propagation();
+                        close(window, cx);
+                    },
+                ),
+            ),
+        );
     Drawn {
         card,
         above: connection_form.map(|form| connections::form(form, window, cx)),
@@ -163,9 +166,8 @@ fn shown(pages: &[Page], selected: PageKey, query: &str) -> Shown {
     }
 }
 
-/// The Settings body under its head: the sidebar (the search line, the
-/// pages, `About` at the foot) beside the selected page, or the search's
-/// results, split by a `LINE_2` rule.
+/// The Settings body: the sidebar (the search line, then the pages) beside
+/// the selected page, or the search's results.
 fn body(
     pages: Vec<Page>,
     selected: PageKey,
@@ -190,39 +192,22 @@ fn body(
             select(key, window, cx);
         })
     };
+    // The prototype's `aside`: `SUNKEN`, its rows the float's.
     let sidebar = div()
         .flex()
         .flex_col()
         .flex_shrink_0()
+        .gap(px(HAIRLINE_W))
         .w(px(SETTINGS_SIDEBAR_W))
         .min_h_0()
-        .border_r_1()
-        .border_color(LINE_2)
-        .pb(px(S4))
+        .py(px(S4))
+        .px(px(S2))
+        .bg(rgb(SUNKEN))
         .child(search_field(search, window, cx))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .pt(px(S4))
-                .px(px(S2))
-                .children(
-                    [
-                        PageKey::NewThreads,
-                        PageKey::Permissions,
-                        PageKey::Behaviour,
-                        PageKey::Notifications,
-                        PageKey::Server,
-                        PageKey::Connections,
-                        PageKey::Labs,
-                        PageKey::Projects,
-                    ]
-                    .map(|key| nav_row(key, cx)),
-                ),
-        )
-        .child(div().flex_1())
-        .child(div().px(px(S2)).child(nav_row(PageKey::About, cx)));
+        .children(PageKey::ALL.map(|key| nav_row(key, cx)));
 
+    // The first heading is the page's own when its first group has none.
+    let untitled = shown.groups.first().is_none_or(|(label, _)| label.is_none());
     let content = div()
         .id("settings-content")
         .flex()
@@ -231,76 +216,22 @@ fn body(
         .min_w_0()
         .min_h_0()
         .overflow_y_scroll()
-        .px(px(if selected == PageKey::Connections {
-            24.
-        } else {
-            S6
+        .p(px(S7))
+        .gap(px(S4))
+        .when(untitled, |page| {
+            page.child(components::section_label(shown.title.clone()).pb_0())
+        })
+        // Atop the page, as T3 Code's settings say the environment they
+        // apply to.
+        .children(shown.scope.clone().map(|scope| {
+            sub_line(scope).debug_selector(|| "settings-scope".into())
         }))
-        .pt(px(if selected == PageKey::Connections {
-            24.
-        } else {
-            S4
-        }))
-        .pb(px(if selected == PageKey::Connections {
-            48.
-        } else {
-            LH_LG
-        }))
-        .child(
-            div()
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .h(px(if selected == PageKey::Connections && !searching {
-                    0.
-                } else {
-                    LH_LG
-                }))
-                .overflow_hidden()
-                .px(px(S4))
-                .font_weight(W_LABEL)
-                .text_color(rgb(TEXT))
-                .child(shown.title.clone()),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_shrink_0()
-                .pt(px(if selected == PageKey::Connections && !searching {
-                    0.
-                } else {
-                    SETTINGS_TITLE_GAP
-                }))
-                .gap(px(if selected == PageKey::Connections {
-                    32.
-                } else {
-                    S7
-                }))
-                // Atop the page, as T3 Code's settings say the environment
-                // they apply to.
-                .children(shown.scope.clone().map(|scope| {
-                    components::text_ui()
-                        .debug_selector(|| "settings-scope".into())
-                        .px(px(S4))
-                        .text_color(rgb(TEXT_2))
-                        .child(scope)
-                }))
-                .when(searching && shown.groups.is_empty(), |list| {
-                    list.child(
-                        components::text_ui()
-                            .px(px(S4))
-                            .text_color(rgb(TEXT_2))
-                            .child("No matching settings"),
-                    )
-                })
-                .children(
-                    shown
-                        .groups
-                        .iter()
-                        .map(|(label, group)| group_rows(label.clone(), group, window, cx)),
-                ),
-        );
+        .when(searching && shown.groups.is_empty(), |list| {
+            list.child(sub_line("No matching settings"))
+        })
+        .children(shown.groups.iter().enumerate().map(|(at, (label, group))| {
+            group_rows(label.clone(), group, at > 0 || untitled, window, cx)
+        }));
 
     // The page scrolls under a fade at its foot, so a row cut by the
     // sheet's edge reads as more below rather than as clipped.
@@ -319,10 +250,10 @@ fn body(
                 .left_0()
                 .right_0()
                 .bottom_0()
-                .h(px(LH_LG))
-                // Inside the sheet's 1px edge: GPUI's clip is square, so
-                // the fade rounds its own corner or paints past the sheet's.
-                .rounded_br(px(R_PANE - 1.))
+                .h(px(S7))
+                // GPUI's clip is square, so the fade rounds its own corner
+                // or paints past the sheet's.
+                .rounded_br(px(R_PANE))
                 .bg(gpui::linear_gradient(
                     180.,
                     gpui::linear_color_stop(gpui::Hsla { a: 0., ..ground }, 0.),
@@ -332,130 +263,117 @@ fn body(
     div()
         .flex()
         .flex_1()
+        .min_w_0()
         .min_h_0()
         .child(sidebar)
         .child(content)
 }
 
-/// The search line atop the sidebar: the `search` icon, then the field,
-/// over a `LINE_2` rule — the palette's own input line. The icon stands on
-/// the page names' edge (`FLOAT_PAD_X`).
+/// A line under a heading or a setting's name: 12px `TEXT_3` (the
+/// prototype's `.set .sub`).
+fn sub_line(text: impl Into<SharedString>) -> Div {
+    components::text_ui()
+        .text_size(px(T_SM))
+        .line_height(px(LH_SM))
+        .text_color(rgb(TEXT_3))
+        .child(text.into())
+}
+
+/// The search line atop the sidebar, the prototype's search field
+/// (`.nav-search .field`): the `search` icon, then the field, on a `HOVER`
+/// box `CTL` high at `R_CTL`, `S4` in.
 fn search_field(search: &Entity<InputState>, window: &Window, cx: &App) -> Div {
     let focused = gpui::Focusable::focus_handle(search.read(cx), cx).is_focused(window);
-    components::focused(
-        div()
-            .debug_selector(|| "settings-search".into())
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(S4))
-            .h(px(LH_LG + 2.0 * S2))
-            .px(px(FLOAT_PAD_X))
-            .border_b_1()
-            .border_color(LINE_2)
-            .child(ferrite_ui::icons::icon(
-                ferrite_ui::icons::SEARCH,
-                ICON,
-                TEXT_2,
-            ))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Input::new(search).appearance(false).small().cleanable(true)),
-            ),
-        focused,
-    )
+    div()
+        .debug_selector(|| "settings-search".into())
+        .when(focused, |field| field.debug_selector(|| "settings-search-focused".into()))
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(S3))
+        .h(px(CTL))
+        .mb(px(S2))
+        .px(px(S4))
+        .rounded(px(R_CTL))
+        .bg(HOVER)
+        .text_size(px(T_SM))
+        .child(icon(icons::SEARCH, ICON_SM, TEXT_3))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(Input::new(search).appearance(false).small().cleanable(true)),
+        )
 }
 
-/// A sidebar row, a menu row of the sheet's float: inset `S2` from
-/// its edges, radius `R_CTL`, the page's name. The page shown is
-/// `SEL` in `TEXT`; the rest `TEXT`, `HOVER` under the
-/// pointer — the float's own steps, which read on every platform (the
-/// frame's `SEL` is the float's own grey once opaque). While a search
-/// runs, a page with no match reads `TEXT_2`.
+/// A sidebar row, the float's row (`components::row_button`): the page's
+/// name, the page shown lit. While a search runs, a page with no match
+/// reads `TEXT_3`.
 fn nav_row(key: PageKey, selected: bool, hit: bool, cx: &App) -> Button {
-    let (rest, hover): (gpui::Hsla, gpui::Hsla) = if selected {
-        (SEL.into(), SEL.into())
-    } else {
-        (TRANSPARENT.into(), HOVER.into())
-    };
-    let ink = if selected || hit {
-        TEXT
-    } else {
-        TEXT_2
-    };
-    components::faded_button(
-        key.selector(),
-        rest,
-        hover,
-        SEL.into(),
-        rgb(ink).into(),
-        cx,
-    )
-    .selected(selected)
-    .debug_selector(move || key.selector().into())
-    .accessibility_label(key.title())
-    .w_full()
-    .h(px(SETTINGS_NAV_ROW_H))
-    .px(px(MENU_ROW_PAD_X))
-    .rounded(px(R_CTL))
-    .child(
-        div()
-            .flex()
-            .flex_1()
-            .items_center()
-            .child(components::form_label(key.title(), ink)),
-    )
+    let name = div()
+        .when(!hit, |name| name.text_color(rgb(TEXT_3)))
+        .child(key.title());
+    components::row_button(key.selector(), name, selected, cx)
+        .debug_selector(move || key.selector().into())
+        .accessibility_label(key.title())
 }
 
-/// A group: its label (and a provider's mark) as a `TEXT_2` row, then
-/// its rows, each over a `LINE_2` rule. The title, the label and
-/// every row's text stand on one edge, `S4` in; only the
-/// hairlines reach the column's edges.
+/// A group: its label (and a provider's mark) as the page's heading
+/// (`components::section_label`, `S5` above it after another group), then
+/// its rows, each a setting card (`set_card`).
 fn group_rows(
     label: Option<SharedString>,
     group: &Group,
+    after: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
+    let heading = label.map(|label| {
+        components::section_label("")
+            .pb_0()
+            .flex()
+            .items_center()
+            .gap(px(S3))
+            .children(group.mark.map(|(path, ink)| icon(path, ICON_SM, ink)))
+            .child(section_words(&label))
+    });
+    let list = div()
+        .flex()
+        .flex_col()
+        .gap(px(S4))
+        .when(after, |list| list.mt(px(S5)))
+        .children(heading);
     if group.rows.iter().any(|row| {
         matches!(
             row.control,
             Control::ConnectionForm(_) | Control::ConnectionRow(_)
         )
     }) {
-        return connections::group(label, group, cx);
+        return list.child(connections::group(group, cx));
     }
-    let rows: Vec<AnyElement> = group
-        .rows
-        .iter()
-        .map(|row| setting_row(row, window, cx).into_any_element())
-        .collect();
+    list.children(
+        group
+            .rows
+            .iter()
+            .map(|row| setting_row(row, window, cx).into_any_element()),
+    )
+    // What an empty list says, in a sentence, where its rows would be.
+    .children(group.note.clone().map(sub_line))
+}
+
+/// The prototype's setting card (`.set`): at least 62 high, `S5` in and
+/// between its parts, `R_CARD`, a `LINE` hairline inside it.
+fn set_card() -> Div {
     div()
         .flex()
-        .flex_col()
-        .children(label.map(|label| {
-            components::text_ui()
-                .flex()
-                .items_center()
-                .gap(px(CH))
-                .h(px(LH_LG))
-                .px(px(S4))
-                .text_color(rgb(TEXT_2))
-                .children(group.mark.map(|(path, ink)| icon(path, ICON_SM, ink)))
-                .child(section_words(&label))
-        }))
-        .children(rows)
-        // What an empty list says, in a sentence, where its rows would be.
-        .children(group.note.clone().map(|note| {
-            components::text_ui()
-                .px(px(S4))
-                .text_size(px(T_SM))
-                .line_height(px(LH_SM))
-                .text_color(rgb(TEXT_2))
-                .child(note)
-        }))
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(S5))
+        .min_h(px(SETTINGS_CARD_H))
+        .px(px(S5))
+        .py(px(S4))
+        .rounded(px(R_CARD))
+        .shadow(components::inset_ring(LINE))
 }
 
 /// `Page · Group`, the `·` in structure ink.
@@ -470,8 +388,41 @@ fn section_words(label: &str) -> Div {
     line
 }
 
-/// One setting row: label over hint at the left, the control right and
-/// centred; one row in a quarter row of air each side, or two with a hint.
+/// A setting card's mark, the prototype's `.set .ico`: `glyph` in
+/// `TEXT_2` on a 36 `HOVER` square at `R_CTL` with a `LINE` hairline, and a
+/// status dot in `dot` at its foot's corner, ringed with the sheet's ground.
+fn set_icon(glyph: &'static str, dot: Option<u32>) -> Div {
+    div()
+        .relative()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .size(px(SETTINGS_ICON))
+        .rounded(px(R_CTL))
+        .bg(HOVER)
+        .shadow(components::inset_ring(LINE))
+        .child(icon(glyph, ICON, TEXT_2))
+        .children(dot.map(|ink| {
+            div()
+                .absolute()
+                .right(px(-INSET_XS))
+                .bottom(px(-INSET_XS))
+                .size(px(DOT))
+                .rounded_full()
+                .bg(rgb(ink))
+                .shadow(vec![gpui::BoxShadow {
+                    inset: false,
+                    color: rgb(SURFACE).into(),
+                    offset: gpui::point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(S1),
+                }])
+        }))
+}
+
+/// One setting: its card, the name over its hint at the left, the control
+/// right and centred.
 fn setting_row(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
     match &row.control {
         Control::ConnectionForm(form) => return connections::form(form.clone(), window, cx),
@@ -485,21 +436,15 @@ fn setting_row(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
     }
     let hinted = !row.hint.is_empty();
     let gives_way = row.gives_way();
-    div()
-        .flex()
-        .items_start()
+    set_card()
         .justify_between()
-        .gap(px(SETTINGS_ROW_GAP))
-        .px(px(S4))
-        .py(px(S4))
         // A dependent setting stands under its parent, indented.
-        .when(row.nested, |line| {
-            line.pl(px(S4 + SETTINGS_NEST))
-        })
+        .when(row.nested, |card| card.ml(px(SETTINGS_NEST)))
         .child(
             div()
                 .flex()
                 .flex_col()
+                .gap(px(INSET_XS))
                 .min_w_0()
                 .debug_selector({
                     let title = row.title.clone();
@@ -513,20 +458,17 @@ fn setting_row(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
                 .child(
                     components::text_ui()
                         .truncate()
-                        .text_size(px(T_MD))
-                        .line_height(px(LH_LG))
-                        .text_color(rgb(TEXT))
+                        .line_height(px(LH_MD))
+                        .font_weight(W_LABEL)
                         .child(row.title.clone()),
                 )
                 .when(hinted, |text| text.child(hint(row))),
         )
         .child(
-            // The control stands on the label's line, at the right.
             div()
                 .flex()
                 .items_center()
                 .justify_end()
-                .min_h(px(LH_LG))
                 .map(|control| match gives_way {
                     GivesWay::Label => control.flex_shrink_0(),
                     GivesWay::FactValue | GivesWay::ActionValue => control.flex_1().min_w_0(),
@@ -536,19 +478,20 @@ fn setting_row(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
-/// A row's description: `TEXT_2` at 13, wrapping to a second line where
+/// A setting's description (`sub_line`), wrapping to a second line where
 /// it needs one. A row whose hint opens with a chord (`Row::keys`) draws it
 /// as keys first (`components::key_combo`: `⌘B` on macOS, `⌃B` elsewhere).
 fn hint(row: &Row) -> Div {
-    let line = components::text_ui().min_w_0().text_color(rgb(TEXT_2));
+    let line = sub_line(row.hint.clone()).min_w_0();
     match &row.keys {
-        Some(keys) => line
+        Some(keys) => sub_line("")
+            .min_w_0()
             .flex()
             .items_center()
-            .gap(px(CH))
-            .child(components::key_combo(keys, TEXT_2))
+            .gap(px(S2))
+            .child(components::key_combo(keys, TEXT_3))
             .child(row.hint.clone()),
-        None => line.child(row.hint.clone()),
+        None => line,
     }
 }
 
@@ -643,41 +586,40 @@ fn control(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
             can_up,
             step,
         } => {
-            let button = |at: usize, label: &'static str, delta: i32, live: bool| {
+            let button = |at: usize, glyph: &'static str, label: &'static str, delta: i32, live: bool| {
                 let step = step.clone();
-                let ink = if live { TEXT } else { TEXT_3 };
-                let none: gpui::Hsla = TRANSPARENT.into();
-                let (hover, press): (gpui::Hsla, gpui::Hsla) = if live {
-                    (HOVER.into(), SEL.into())
+                let state = if live {
+                    components::IconState::Plain
                 } else {
-                    (none, none)
+                    components::IconState::Disabled(None)
                 };
-                components::faded_button((id, at), none, hover, press, rgb(ink).into(), cx)
-                    .tab_stop(live)
-                    .disabled(!live)
-                    .when(!live, |button| button.cursor_default())
-                    .debug_selector(move || format!("{id}-{at}"))
-                    .h(px(SETTINGS_CONTROL_H))
-                    .px(px(S4))
-                    .child(components::text_ui().text_color(rgb(ink)).child(label))
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        step(delta, cx);
-                    })
+                components::icon_button_as(
+                    SharedString::from(format!("{id}-{at}")),
+                    glyph,
+                    components::IconSize::Compact,
+                    label,
+                    state,
+                    cx,
+                )
+                .debug_selector(move || format!("{id}-{at}"))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    step(delta, cx);
+                })
             };
             div()
                 .flex()
                 .items_center()
-                .child(button(0, "\u{2039}", -1, can_down))
+                .child(button(0, icons::CHEVRON_LEFT, "Smaller", -1, can_down))
                 .child(components::tabular(
                     div()
                         .debug_selector(move || format!("{id}-value"))
                         .min_w(px(SETTINGS_STEPPER_VALUE_W))
                         .flex()
                         .justify_center()
-                        .child(components::form_label(value.clone(), TEXT)),
+                        .child(value.clone()),
                 ))
-                .child(button(1, "\u{203a}", 1, can_up))
+                .child(button(1, icons::CHEVRON_RIGHT, "Larger", 1, can_up))
                 .into_any_element()
         }
         // A file in place of a built-in: its name as a fact reads, then a
@@ -821,26 +763,10 @@ fn control(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
 /// What a chooser's `CLI default` row says about itself.
 const CLI_DEFAULT_NOTE: &str = "follows the CLI";
 
-/// An action on a row (`Copy`, `Restart`, `Add`, `Remove`): the quiet
-/// bordered button — `TEXT` on nothing in a `LINE_2` ring, radius
-/// `R_CTL`, `HOVER` under the pointer. Settings has no filled
-/// button; what changes state is a switch or a segment.
+/// An action on a row (`Copy`, `Restart`, `Add`, `Remove`): the plain
+/// button. What changes state is a toggle or a tab.
 fn quiet_button(id: impl Into<gpui::ElementId>, label: SharedString, cx: &App) -> Button {
-    components::faded_button(
-        id,
-        TRANSPARENT.into(),
-        HOVER.into(),
-        SEL.into(),
-        rgb(TEXT).into(),
-        cx,
-    )
-    .tab_stop(true)
-    .h(px(CTL_SM))
-    .px(px(S5))
-    .rounded(px(R_CTL))
-    .border_1()
-    .border_color(LINE_2)
-    .child(components::form_label(label, TEXT))
+    components::text_button(id, components::ButtonKind::Plain, label, false, cx)
 }
 
 /// A path fact's hover reaches its copy mark through this group.
@@ -862,23 +788,24 @@ fn fact_value(title: &SharedString, value: SharedString) -> Div {
 mod tests {
     use super::*;
 
-    /// Settings is the same recipe, and every sheet's head stands over a
-    /// rule.
+    /// Settings is the sheet recipe with no head; a setting is the
+    /// prototype's `.set` card.
     #[test]
     fn the_settings_sheet_is_the_sheet_recipe() {
         let mut drawn = settings_sheet();
         let style = drawn.style();
         assert_eq!(style.background, Some(rgb(SURFACE).into()));
-        assert_eq!(style.border_color, Some(LINE_2.into()));
-        assert_eq!(style.box_shadow, Some(components::float_shadow()));
-        for head in [settings_head(div()), sheet_head("Project", div())] {
-            let mut head = head;
-            assert_eq!(head.style().border_widths.bottom, Some(px(1.).into()));
-        }
+        assert_eq!(style.border_color, None);
+        assert_eq!(style.box_shadow, Some(components::lift()));
+        let mut card = set_card();
+        let style = card.style();
+        assert_eq!(style.min_size.height, Some(px(62.).into()));
+        assert_eq!(style.corner_radii.top_left, Some(px(R_CARD).into()));
+        assert_eq!(style.box_shadow, Some(components::inset_ring(LINE)));
     }
 
-    // A control never outgrows a row's air.
-    const _: () = assert!(CTL_SM <= LH_LG + 2.0 * S4);
+    // A control never outgrows a setting's card.
+    const _: () = assert!(CTL <= SETTINGS_CARD_H - 2.0 * S4);
 
     /// Search spans every page: a row matches on its label, its hint, an
     /// option label, or the group and page it sits in; each result card is

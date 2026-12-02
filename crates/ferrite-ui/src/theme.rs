@@ -1459,45 +1459,33 @@ pub const CHOICE_MENU_MAX_W: f32 = 20.0 * S6;
 pub const MENU_PATH_TAIL: usize = 48;
 // ---------------------------------------------------------- Settings sheet
 //
-// **The Settings sheet** (`prefs.rs`) is a float at sheet size: the
-// float's shell (radius `R_PANE`, the `LINE_2` ring), SF Pro on the
-// space scale, rows and whitespace (no rules between rows), no cards —
-// the Claude app's settings.
+// **The Settings sheet** is the prototype's `.sheet`: the sheet recipe
+// (`SURFACE`, `R_PANE`, the `lift`) with no head.
 //
-// - **Sidebar** (`SETTINGS_SIDEBAR_W`): the search line on top (the
-//   `search` icon, then the field), a `LINE_2` rule under it, then one
-//   `SETTINGS_NAV_ROW_H` row per page, inset `S2` like a menu's,
-//   radius `R_CTL` — `SEL` and `TEXT` on the page shown,
-//   `TEXT` on the rest — and `About` at the foot. ↑/↓ step pages while the
-//   sheet holds focus.
-// - **Content:** the page title in `TEXT` `W_LABEL`, then groups
-//   `S7` apart: a group's label is a `TEXT_2` row (a
-//   provider's led by its logomark), then its rows; a list with nothing in
-//   it says so in a sentence (`Group::note`).
-// - **Row:** the label (`T_MD`, `TEXT`) over its description
-//   (`TEXT_2`, wrapping to a second line where it needs one) at the
-//   left, `S4` of air above and below; the control at the
-//   right, on the label's line. A dependent setting (`Row::nested`) stands
-//   `SETTINGS_NEST` in under its parent.
-// - **Controls** sit at the row's right: an on/off setting is the one
-//   toggle (`components::toggle`); a choice of two or three is a row of
-//   tabs (`controls::segments`); a longer list is the value and a chevron
-//   on the plain button that opens a menu (`controls::chooser`); an action
-//   is the plain button (`components::text_button`);
-//   a size is `‹ 14px ›`. Each is a tab stop with the one focus outline.
+// - **Sidebar** (`SETTINGS_SIDEBAR_W`, the prototype's `aside` on
+//   `SUNKEN`): the search field on top, then one `SETTINGS_NAV_ROW_H`
+//   float row per page (`components::row_button`), the page shown lit.
+//   ↑/↓ step pages while the sheet holds focus.
+// - **Content**, `S7` in: a group's heading (`components::section_label`,
+//   the page's own name atop a page whose first group has none), then its
+//   settings, each a card (`.set`, `SETTINGS_CARD_H` at least): the name
+//   over its description (12px `TEXT_3`) at the left, the control at the
+//   right. A dependent setting (`Row::nested`) stands `SETTINGS_NEST` in.
+// - **Controls**: an on/off setting is the toggle; a choice of two or
+//   three is a row of tabs (`controls::segments`); a longer list is the
+//   value and a chevron on the plain button (`controls::chooser`); an
+//   action is the plain button; a size is `‹ 14px ›`.
 // - **About** is a list of facts: the key at the left, the value at the
 //   right in `TEXT_2`. A path copies on click.
 // - **Search** filters every page at once: matching rows keep their groups,
-//   each labelled `Page · Group`; pages with no match read `TEXT_2`.
-pub const SETTINGS_SIDEBAR_W: f32 = 12.0 * S6;
+//   each labelled `Page · Group`; pages with no match read `TEXT_3`.
+pub const SETTINGS_SIDEBAR_W: f32 = 168.0;
 pub const SETTINGS_NAV_ROW_H: f32 = ROW;
-pub const SETTINGS_ROW_GAP: f32 = S7;
+/// A setting's card at its least (`.set`), and its mark (`.set .ico`).
+pub const SETTINGS_CARD_H: f32 = 62.0;
+pub const SETTINGS_ICON: f32 = 36.0;
 /// How far a dependent setting stands in under its parent.
 pub const SETTINGS_NEST: f32 = S7;
-pub const SETTINGS_TITLE_GAP: f32 = S4;
-/// Every control in a row is one row high.
-pub const SETTINGS_CONTROL_H: f32 = LH_LG;
-/// The text-size stepper's value slot: `24px` never moves the `›`.
 pub const SETTINGS_STEPPER_VALUE_W: f32 = 3.0 * S6;
 /// A chooser's widest value before it truncates (a model's name).
 pub const SETTINGS_MENU_MAX_W: f32 = 14.0 * S6;

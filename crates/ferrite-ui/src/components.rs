@@ -496,17 +496,6 @@ pub fn primary_button(id: impl Into<ElementId>, disabled: bool, cx: &App) -> But
     text_button_face(id, ButtonKind::Primary, disabled, cx)
 }
 
-/// Forms use the body size so values and actions read at the same scale as
-/// their labels. Dense pane chrome continues to use `label`.
-pub fn form_label(text: impl Into<SharedString>, ink: u32) -> impl IntoElement {
-    div()
-        .font_weight(theme::W_BODY)
-        .text_size(px(theme::T_MD))
-        .line_height(gpui::px(theme::LH_LG))
-        .text_color(rgb(ink))
-        .child(text.into())
-}
-
 // ------------------------------------------------------------------- type
 
 /// A line of the grid: `FONT_UI` · `T_MD` 14 on `LH_LG` 20 · `TEXT`.
