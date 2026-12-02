@@ -776,7 +776,29 @@
    ],
    "actions": [
     {
-     "say": "Server::serve now parks on a condvar until a client connects. Idle CPU dropped to zero."
+     "say": "Server::serve can park on a condvar or on the accept itself. One question first."
+    },
+    {
+     "question": [
+      {
+       "question": "What wakes Server::serve?",
+       "header": "Wake",
+       "multiSelect": false,
+       "options": [
+        {
+         "label": "A condvar",
+         "description": "clients notify it"
+        },
+        {
+         "label": "The accept",
+         "description": "the listener blocks"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "say": "Server::serve now parks until a client connects. Idle CPU dropped to zero."
     }
    ]
   },
@@ -787,7 +809,19 @@
    ],
    "actions": [
     {
-     "say": "The cart now survives a declined card: the order rolls back and the items stay."
+     "say": "The cart now survives a declined card. Running the checkout tests."
+    },
+    {
+     "ask": "Bash",
+     "input": {
+      "command": "cargo test -p checkout",
+      "description": "Run the checkout tests"
+     },
+     "description": "Run the checkout tests",
+     "result": "test result: ok. 18 passed"
+    },
+    {
+     "say": "The checkout tests pass."
     }
    ]
   },
@@ -838,11 +872,11 @@
   {
    "id": "search",
    "match": [
-    "Load search results as you type."
+    "Load search results in one request."
    ],
    "actions": [
     {
-     "say": "Search now loads results as you type, debounced at 120ms."
+     "say": "The search page now loads its results in one request."
     }
    ]
   },
@@ -854,6 +888,32 @@
    "actions": [
     {
      "say": "Every item on the 0.16 checklist is done except the changelog."
+    }
+   ]
+  },
+  {
+   "id": "keys",
+   "match": [
+    "Rotate the staging deploy keys."
+   ],
+   "actions": [
+    {
+     "say": "The staging deploy keys are rotated and the old ones revoked."
+    }
+   ]
+  },
+  {
+   "id": "rest",
+   "scene": "rest",
+   "match": [
+    ""
+   ],
+   "actions": [
+    {
+     "say": "Picking this up."
+    },
+    {
+     "hold": true
     }
    ]
   },
