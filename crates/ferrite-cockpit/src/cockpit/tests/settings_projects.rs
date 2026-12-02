@@ -1,9 +1,9 @@
 //! Settings › Projects in the window (`ferrite_settings::projects` has the
 //! page's own tests, with its confirm, Cancel, a Project with a Thread at
 //! work and a removal still being answered): a confirmed Remove deletes
-//! every Thread that records the Project, then the Project; a refused
-//! Thread delete keeps the Project, says why on its row, and a later press
-//! removes what is left.
+//! every Thread that records the Project, one whose log no longer reads
+//! too, then the Project; a Thread delete that cannot finish keeps the
+//! Project, says so on its row, and a later press removes what is left.
 
 use super::*;
 
@@ -67,9 +67,9 @@ fn row(view: &Entity<CockpitView>, project: ProjectKey, cx: &mut gpui::VisualTes
     })
 }
 
-/// A Project with parked Threads: after the confirm it is gone and so are
-/// they, from the window and from the store. Another Project and its
-/// Thread stay.
+/// A Project with parked Threads, one whose log no longer reads: after
+/// the first confirm it is gone and so are they, from the window and from
+/// the store. Another Project and its Thread stay.
 #[gpui::test]
 fn a_project_goes_with_its_parked_threads_after_the_confirm(cx: &mut TestAppContext) {
     let name = "projects-remove";
@@ -81,6 +81,8 @@ fn a_project_goes_with_its_parked_threads_after_the_confirm(cx: &mut TestAppCont
     let at = row(&view, atlas, cx).expect("atlas is listed");
     let count = format!("project-count-{at}");
     assert_eq!(text(cx, &count), "2 threads");
+    let damaged = store(name).join(parked[1].thread().to_string()).join("log.jsonl");
+    std::fs::write(&damaged, "not a log\n").unwrap();
 
     press(cx, &format!("project-remove-{at}"));
     assert_eq!(text(cx, &format!("project-confirm-{at}")), "Delete 2 threads");
@@ -95,18 +97,17 @@ fn a_project_goes_with_its_parked_threads_after_the_confirm(cx: &mut TestAppCont
         assert_eq!(view.nav_notice.text(), None);
     });
     for thread in parked {
-        let log = store(name).join(thread.thread().to_string()).join("log.jsonl");
-        assert!(!log.exists(), "{} is gone from the store", log.display());
+        let files = store(name).join(thread.thread().to_string());
+        assert!(!files.exists(), "{} is gone from the store", files.display());
     }
     assert_eq!(row(&view, atlas, cx), None);
     assert!(!text(cx, "settings-card").contains("atlas"), "the page no longer lists it");
 }
 
-/// A Thread delete the Server refuses keeps the Project and its row, with
-/// the Threads that went no longer counted, and the page says why under
-/// that row until it is pressed again. A Thread refused for a log its
-/// Server cannot read no longer counts as the Project's, as its Server
-/// no longer holds it to be, so the next press removes the Project.
+/// A Thread whose files another program holds cannot be deleted: the
+/// Project keeps its row, with the Thread that went no longer counted, and
+/// the page says so in one plain line under that row until it is pressed
+/// again. Once the files are let go, the next press removes the rest.
 #[gpui::test]
 fn a_refused_thread_delete_is_said_on_the_projects_row(cx: &mut TestAppContext) {
     let name = "projects-refused";
@@ -117,10 +118,8 @@ fn a_refused_thread_delete_is_said_on_the_projects_row(cx: &mut TestAppContext) 
     let count = format!("project-count-{at}");
     let refusal = format!("project-refusal-{at}");
     assert_eq!(text(cx, &count), "2 threads");
-    // The Server cannot read the second's log, so it will not delete it.
+    let held = ferrite_engine::store::Pinned::new(&store(name), parked[1].thread()).unwrap();
     let log = store(name).join(parked[1].thread().to_string()).join("log.jsonl");
-    std::fs::write(&log, "not a log
-").unwrap();
 
     press(cx, &format!("project-remove-{at}"));
     press(cx, &format!("project-confirm-{at}"));
@@ -132,16 +131,19 @@ fn a_refused_thread_delete_is_said_on_the_projects_row(cx: &mut TestAppContext) 
         assert!(cockpit.known_threads().contains(&parked[1]));
         assert_eq!(view.nav_notice.text(), None, "said on the page, not behind it");
     });
+    assert!(log.exists(), "the held Thread's files stay");
     assert_eq!(row(&view, atlas, cx), Some(at));
     assert_eq!(text(cx, &refusal), "1 thread could not be deleted.");
-    assert_eq!(text(cx, &count), "No threads", "an unreadable log records no Project");
+    assert_eq!(text(cx, &count), "1 thread");
 
+    drop(held);
     press(cx, &format!("project-remove-{at}"));
     assert!(debug_bounds(cx, refusal).is_none(), "pressed again, the reason goes");
-    assert_eq!(text(cx, &format!("project-confirm-{at}")), "Remove");
+    assert_eq!(text(cx, &format!("project-confirm-{at}")), "Delete 1 thread");
     press(cx, &format!("project-confirm-{at}"));
     tick(cx);
     view.read_with(cx, |view, cx| {
         assert!(view.cockpit.read(cx).project(atlas).is_none(), "the next press removes it");
     });
+    assert!(!log.exists());
 }

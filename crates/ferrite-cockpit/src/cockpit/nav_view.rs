@@ -654,8 +654,8 @@ impl CockpitView {
     }
 
     /// Delete every Thread the Parked section lists. Each is its own act
-    /// against the core, so one that refuses (a dirty legacy worktree, an
-    /// unreadable log) does not stop the rest; the refusals are counted
+    /// against the core, so one that refuses (a dirty legacy worktree,
+    /// files another program holds) does not stop the rest; the refusals are counted
     /// into the nav's banner, with the last reason, and the survivors stay
     /// listed where the operator can deal with them one at a time.
     pub(super) fn delete_parked_threads(&mut self, cx: &mut Context<Self>) {

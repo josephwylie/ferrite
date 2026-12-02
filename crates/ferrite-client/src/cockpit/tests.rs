@@ -1461,6 +1461,26 @@ fn deleting_a_main_bound_thread_leaves_the_checkout_alone() {
     );
 }
 
+/// The nav's Delete of a parked Thread whose log no longer reads deletes
+/// it: its files leave the store, and its Server lists it no more.
+#[test]
+fn deleting_a_thread_whose_log_does_not_read_removes_it() {
+    let (mut cockpit, _fake) = cockpit("delete-unreadable");
+    let thread = cockpit
+        .open(cockpit.first_machine(), Provider::Claude, main_choice())
+        .unwrap();
+    cockpit.park(thread).now().unwrap();
+    assert_eq!(cockpit.parked().unwrap(), vec![thread]);
+    let files = cockpit.engine().store().dir().join(thread.thread().to_string());
+    std::fs::write(files.join("log.jsonl"), "not a log\n").unwrap();
+
+    cockpit.delete(thread).now().unwrap();
+    cockpit.pump();
+
+    assert!(!files.exists(), "its files left the store");
+    assert_eq!(cockpit.parked().unwrap(), vec![]);
+}
+
 #[test]
 fn thread_title_is_durable_and_blank_rename_is_refused() {
     let dir = scratch("thread-title");

@@ -270,6 +270,60 @@ impl Faults {
     }
 }
 
+/// One Thread's files where nothing can remove them until this drops:
+/// deleting the Thread fails as it does while another program holds its
+/// log. On Windows its log is held open unshared; on Unix its directory is
+/// read-only.
+#[cfg(any(test, feature = "test-support"))]
+pub struct Pinned {
+    #[cfg(windows)]
+    _log: File,
+    #[cfg(unix)]
+    dir: PathBuf,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Pinned {
+    /// Pin `thread`'s files in the store at `store`.
+    pub fn new(store: &Path, thread: ThreadId) -> io::Result<Self> {
+        let dir = store.join(thread.to_string());
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const SHARING_VIOLATION: i32 = 32;
+            // The worker may still be finishing a park's mark: wait for it
+            // to let go.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                match OpenOptions::new().read(true).share_mode(0).open(dir.join("log.jsonl")) {
+                    Ok(_log) => return Ok(Self { _log }),
+                    Err(error)
+                        if error.raw_os_error() == Some(SHARING_VIOLATION)
+                            && std::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o555))?;
+            Ok(Self { dir })
+        }
+    }
+}
+
+#[cfg(all(unix, any(test, feature = "test-support")))]
+impl Drop for Pinned {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o755));
+    }
+}
+
 /// Take the claim on `dir` for this process, or say why another holds it.
 /// A claim once taken is kept until the process exits: if it lapsed when
 /// the last handle dropped, a reopen racing that drop (or a second Ferrite)
