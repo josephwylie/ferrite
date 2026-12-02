@@ -2931,18 +2931,16 @@ impl Render for TranscriptView {
             .on_children_prepainted(move |_, window, cx| {
                 let Settled { anchored, ease } =
                     scroll.settle_layout(cx.background_executor().now(), &gaps);
+                // Lay this transcript (and the Pane around it) out once more
+                // with what this layout settled.
+                let mut again = anchored;
                 // A programmatic scroll on its way moves one frame more (the
                 // render asked for the frame: `fading`); landed, the list lays
                 // out once more at its target. A scrollbar drag took it: the
                 // room stays, the prompt is no longer held.
                 match ease {
                     EaseStep::Idle | EaseStep::Moving => {}
-                    EaseStep::Landed => {
-                        let weak = weak.clone();
-                        window.defer(cx, move |_, cx| {
-                            let _ = weak.update(cx, |_, cx| cx.notify());
-                        });
-                    }
+                    EaseStep::Landed => again = true,
                     EaseStep::Cancelled => {
                         let weak = weak.clone();
                         window.defer(cx, move |_, cx| {
@@ -2955,6 +2953,8 @@ impl Render for TranscriptView {
                 }
                 // A band jump's room: enough under the last row for the
                 // band to reach the top, used up as rows arrive under it.
+                // The list was laid out with the room as it was: a room this
+                // layout changed is laid out once more.
                 {
                     let state = scroll.list_state();
                     let mut now = runway.get();
@@ -2990,21 +2990,22 @@ impl Render for TranscriptView {
                                     offset_in_item: px(into),
                                 });
                             }
-                            let weak = weak.clone();
-                            window.defer(cx, move |_, cx| {
-                                let _ = weak.update(cx, |_, cx| cx.notify());
-                            });
+                            again = true;
                         }
                     } else if now.room > 0.0 {
-                        match below(now.index) {
-                            Some(grown) if grown > now.below + 0.5 => {
-                                now.room = (now.room - (grown - now.below)).max(0.0);
-                                now.below = grown;
-                                runway.set(now);
-                            }
-                            Some(_) => {}
+                        let used = match below(now.index) {
+                            Some(grown) if grown > now.below + 0.5 => Runway {
+                                room: (now.room - (grown - now.below)).max(0.0),
+                                below: grown,
+                                ..now
+                            },
+                            Some(_) => now,
                             // The rows under it outgrew the viewport.
-                            None => runway.set(Runway::default()),
+                            None => Runway::default(),
+                        };
+                        if used != now {
+                            runway.set(used);
+                            again = true;
                         }
                     }
                 }
@@ -3063,16 +3064,9 @@ impl Render for TranscriptView {
                     if inset_moved {
                         scroll.remeasure_held();
                     }
-                    if had_visuals || inset_moved {
-                        let weak = weak.clone();
-                        window.defer(cx, move |_, cx| {
-                            let _ = weak.update(cx, |_, cx| cx.notify());
-                        });
-                    }
+                    again |= had_visuals || inset_moved;
                 }
-                if anchored {
-                    // Lay this transcript (and the Pane around it) out again
-                    // where the scroll settled; nothing else moved.
+                if again {
                     let weak = weak.clone();
                     window.defer(cx, move |_, cx| {
                         let _ = weak.update(cx, |_, cx| cx.notify());
