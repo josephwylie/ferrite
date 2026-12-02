@@ -1,0 +1,470 @@
+#!/usr/bin/env python3
+"""A stand-in `claude` CLI for scripts/look/scenes.py: no model, no network.
+
+Ferrite runs it exactly as it runs Claude Code (`-p --input-format
+stream-json --output-format stream-json …`). It answers the control
+protocol (initialize, interrupt, mode changes, Ferrite's in-band MCP
+server) and plays one scripted turn per prompt from ../turns.json, in the
+frame shapes of the real captures in crates/ferrite-engine/tests/fixtures.
+
+A turn is chosen by the longest `match` string found in the prompt; a
+prompt nothing matches gets the `default` turn. Each turn is a list of
+actions (see `Session.act`). Set FERRITE_LOOK_LOG to a file to log every
+frame both ways.
+"""
+
+import itertools
+import json
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
+import uuid
+
+VERSION = "2.1.999"
+HERE = os.path.dirname(os.path.realpath(__file__))
+FIXTURES = os.path.dirname(HERE)
+MODELS = {
+    "opus": "claude-opus-5-5",
+    "sonnet": "claude-sonnet-5-5",
+    "haiku": "claude-haiku-5-5",
+    "fable": "claude-fable-5-2",
+}
+
+
+class Interrupted(Exception):
+    pass
+
+
+def text_of(message):
+    content = message.get("message", {}).get("content", "")
+    if isinstance(content, str):
+        return content
+    return "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+
+
+def flag(argv, name, default=None):
+    if name in argv:
+        at = argv.index(name)
+        if at + 1 < len(argv):
+            return argv[at + 1]
+    return default
+
+
+class Session:
+    def __init__(self, argv):
+        self.argv = argv
+        self.sid = flag(argv, "--resume") or str(uuid.uuid4())
+        model = flag(argv, "--model", "opus")
+        self.model = MODELS.get(model.split("[")[0], model)
+        self.mode = flag(argv, "--permission-mode", "default")
+        self.cwd = os.getcwd()
+        self.out = threading.Lock()
+        self.replies = {}
+        self.prompts = queue.Queue()
+        self.interrupted = threading.Event()
+        self.busy = False
+        self.mcp_ready = False
+        self.ids = itertools.count(1)
+        with open(os.path.join(FIXTURES, "turns.json")) as f:
+            script = json.loads(f.read().replace("{cwd}", self.cwd.replace("\\", "/")))
+        self.turns, self.blocks = script["turns"], script.get("blocks", {})
+        self.scene = os.environ.get("LOOK_SCENE", "")
+        self.signals = os.environ.get("LOOK_SIGNALS", "")
+        with open(os.path.join(FIXTURES, "initialize.json")) as f:
+            self.initialize = json.load(f)
+        self.log = os.environ.get("FERRITE_LOOK_LOG")
+
+    # --- the pipes
+
+    def note(self, way, value):
+        if self.log:
+            with open(self.log, "a") as f:
+                f.write(f"{os.getpid()} {way} {json.dumps(value)[:600]}\n")
+
+    def emit(self, value):
+        self.note(">", value)
+        with self.out:
+            sys.stdout.write(json.dumps(value) + "\n")
+            sys.stdout.flush()
+
+    def frame(self, kind, parent=None, **fields):
+        value = {"type": kind, **fields, "session_id": self.sid, "uuid": str(uuid.uuid4())}
+        if kind in ("assistant", "user", "stream_event"):
+            value["parent_tool_use_id"] = parent
+        self.emit(value)
+
+    def request(self, body):
+        """Send a control request to Ferrite and wait for its answer."""
+        rid = str(uuid.uuid4())
+        box = queue.Queue()
+        self.replies[rid] = box
+        self.emit({"type": "control_request", "request_id": rid, "request": body})
+        while True:
+            if self.interrupted.is_set():
+                raise Interrupted()
+            try:
+                return box.get(timeout=0.1)
+            except queue.Empty:
+                pass
+
+    def answer(self, rid, response=None, error=None):
+        if error:
+            body = {"subtype": "error", "request_id": rid, "error": error}
+        else:
+            body = {"subtype": "success", "request_id": rid, "response": response or {}}
+        self.emit({"type": "control_response", "response": body})
+
+    def read(self):
+        for line in sys.stdin:
+            try:
+                value = json.loads(line)
+            except ValueError:
+                continue
+            self.note("<", value)
+            kind = value.get("type")
+            if kind == "control_request":
+                self.control(value)
+            elif kind == "control_response":
+                response = value.get("response", {})
+                box = self.replies.pop(response.get("request_id"), None)
+                if box:
+                    box.put(response)
+            elif kind == "user":
+                uid = value.get("uuid")
+                if self.busy and uid:
+                    self.emit({"type": "command_lifecycle", "command_uuid": uid, "state": "queued"})
+                self.prompts.put(value)
+        os._exit(0)
+
+    def control(self, value):
+        rid = value.get("request_id")
+        body = value.get("request", {})
+        sub = body.get("subtype")
+        if sub == "initialize":
+            self.answer(rid, {**self.initialize, "pid": os.getpid(), "current_permission_mode": self.mode})
+        elif sub == "interrupt":
+            self.answer(rid, {})
+            if self.busy:
+                self.interrupted.set()
+        elif sub == "set_permission_mode":
+            self.mode = body.get("mode", self.mode)
+            self.answer(rid, {})
+            self.frame("system", subtype="status", status=None, permissionMode=self.mode)
+        elif sub == "set_model":
+            self.model = MODELS.get(str(body.get("model", "")).split("[")[0], self.model)
+            self.answer(rid, {})
+        elif sub == "mcp_status":
+            self.answer(rid, {"mcpServers": [{"name": "ferrite", "status": "connected"}]})
+        else:
+            self.answer(rid, {})
+
+    # --- turns
+
+    def run(self):
+        threading.Thread(target=self.read, daemon=True).start()
+        while True:
+            message = self.prompts.get()
+            self.busy = True
+            try:
+                self.turn(message)
+            finally:
+                self.busy = False
+                self.interrupted.clear()
+
+    def pick(self, prompt):
+        """The turn whose `match` is the longest found in the prompt, a turn
+        for this Thread's LOOK_SCENE first."""
+        best, rank = None, (-1, -1)
+        for turn in self.turns:
+            if turn.get("scene") not in (None, self.scene):
+                continue
+            for key in turn.get("match", []):
+                here = (1 if turn.get("scene") else 0, len(key))
+                if key in prompt and here > rank:
+                    best, rank = turn, here
+        if best is None:
+            best = next(t for t in self.turns if t.get("id") == "default")
+        return best
+
+    def turn(self, message):
+        uid = message.get("uuid")
+        prompt = text_of(message)
+        script = self.pick(prompt)
+        self.note("turn", {"id": script.get("id"), "prompt": prompt[:80]})
+        if uid:
+            self.emit({"type": "command_lifecycle", "command_uuid": uid, "state": "started"})
+        self.frame("system", subtype="init", cwd=self.cwd, model=self.model, permissionMode=self.mode,
+                   tools=["Task", "Bash", "Edit", "Read", "Write", "Grep", "Glob", "AskUserQuestion", "ExitPlanMode",
+                          "mcp__ferrite__update_plan", "mcp__ferrite__wrap_up"],
+                   mcp_servers=[{"name": "ferrite", "status": "connected"}],
+                   slash_commands=[c["name"] for c in self.initialize["commands"]],
+                   claude_code_version=VERSION, output_style="default",
+                   capabilities=["interrupt_receipt_v1", "interrupt_cancel_queued_v1", "msg_lifecycle_v1"],
+                   apiKeySource="none")
+        started = time.monotonic()
+        self.last_text = ""
+        uids = [uid] if uid else []
+        try:
+            for action in script.get("actions", []):
+                self.act(action)
+        except Interrupted:
+            self.result(started, uids, interrupted=True)
+            return
+        self.result(started, uids)
+        if uid:
+            self.emit({"type": "command_lifecycle", "command_uuid": uid, "state": "completed"})
+        if script.get("suggest"):
+            self.emit({"type": "prompt_suggestion", "session_id": self.sid, "suggestion": script["suggest"]})
+
+    def result(self, started, uids, interrupted=False):
+        usage = {"input_tokens": 4, "cache_creation_input_tokens": 2100, "cache_read_input_tokens": 107800,
+                 "output_tokens": 912}
+        value = {"type": "result", "subtype": "success", "is_error": False, "terminal_reason": "completed",
+                 "duration_ms": int((time.monotonic() - started) * 1000), "duration_api_ms": 0, "num_turns": 1,
+                 "result": self.last_text, "stop_reason": "end_turn", "session_id": self.sid,
+                 "total_cost_usd": 0.0, "usage": usage,
+                 "modelUsage": {self.model: {"inputTokens": 4, "outputTokens": 912, "contextWindow": 400000,
+                                             "maxOutputTokens": 64000}},
+                 "permission_denials": [], "user_message_uuids": uids, "queued_turn_count": 0,
+                 "uuid": str(uuid.uuid4())}
+        if interrupted:
+            value.update(subtype="error_during_execution", is_error=True, terminal_reason="aborted_streaming",
+                         result="")
+        self.emit(value)
+
+    def pause(self, ms):
+        deadline = time.monotonic() + ms / 1000
+        while time.monotonic() < deadline:
+            if self.interrupted.is_set():
+                raise Interrupted()
+            time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
+
+    def message_id(self):
+        return f"msg_look_{os.getpid()}_{next(self.ids)}"
+
+    def assistant(self, block, parent=None, mid=None):
+        usage = {"input_tokens": 4, "cache_creation_input_tokens": 2100, "cache_read_input_tokens": 107800,
+                 "output_tokens": 90}
+        self.frame("assistant", parent, message={"model": self.model, "id": mid or self.message_id(),
+                                                 "type": "message", "role": "assistant", "content": [block],
+                                                 "stop_reason": None, "usage": usage})
+
+    def stream(self, kind, text, parent, chunk, every_ms):
+        """A thinking or text block as the CLI streams it: start, deltas,
+        the settled block, stop."""
+        mid = self.message_id()
+        start = {"type": "thinking", "thinking": "", "signature": ""} if kind == "thinking" else {"type": "text", "text": ""}
+        self.frame("stream_event", parent, event={"type": "message_start", "message": {
+            "model": self.model, "id": mid, "type": "message", "role": "assistant", "content": []}})
+        self.frame("stream_event", parent, event={"type": "content_block_start", "index": 0, "content_block": start})
+        for at in range(0, len(text), chunk):
+            piece = text[at:at + chunk]
+            delta = {"type": "thinking_delta", "thinking": piece} if kind == "thinking" else {"type": "text_delta", "text": piece}
+            self.frame("stream_event", parent, event={"type": "content_block_delta", "index": 0, "delta": delta})
+            self.pause(every_ms)
+        block = {"type": "thinking", "thinking": text, "signature": "look"} if kind == "thinking" else {"type": "text", "text": text}
+        self.assistant(block, parent, mid)
+        self.frame("stream_event", parent, event={"type": "content_block_stop", "index": 0})
+        self.frame("stream_event", parent, event={"type": "message_stop"})
+
+    def tool_use(self, name, args, parent=None, tid=None):
+        tid = tid or f"toolu_look_{uuid.uuid4().hex[:20]}"
+        self.assistant({"type": "tool_use", "id": tid, "name": name, "input": args, "caller": {"type": "direct"}}, parent)
+        return tid
+
+    def tool_result(self, tid, result, parent=None):
+        if isinstance(result, dict):
+            content = result.get("content", "")
+            extra = {"tool_use_result": result["tool_use_result"]} if "tool_use_result" in result else {}
+            is_error = bool(result.get("is_error"))
+        else:
+            content, extra, is_error = result or "", {}, False
+        self.frame("user", parent, message={"role": "user", "content": [
+            {"tool_use_id": tid, "type": "tool_result", "content": content, "is_error": is_error}]}, **extra)
+
+    def mcp(self, method, params=None, notify=False):
+        message = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            message["params"] = params
+        if not notify:
+            message["id"] = next(self.ids)
+        return self.request({"subtype": "mcp_message", "server_name": "ferrite", "message": message})
+
+    def ensure_mcp(self):
+        if self.mcp_ready:
+            return
+        self.mcp("initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
+                                "clientInfo": {"name": "claude-code", "version": VERSION}})
+        self.mcp("notifications/initialized", notify=True)
+        self.mcp("tools/list")
+        self.mcp_ready = True
+
+    def act(self, action, parent=None):
+        """One scripted step. Keys:
+        say / think: stream a text or thinking block (`chunk`, `every_ms`).
+        tool: a tool call with `input` and `result`; `hold` leaves it running.
+        ask: a tool call that asks permission first (`suggestions`).
+        question: AskUserQuestion with `questions`.
+        plan: ExitPlanMode asking approval of `plan`.
+        elicit: an MCP elicitation (`mode` form or url).
+        mcp: a call to Ferrite's own tool (`update_plan`, `wrap_up`, …) with `args`.
+        agents: subagents run under Agent calls; one with `hold` stays working.
+        background: a Bash command left running in the background.
+        limits: a rate_limit_event (`five_hour`, `seven_day` as fractions).
+        use: the steps of a named block. until: hold until a signal file.
+        sleep (ms), hold (true: until interrupted), run (a shell command),
+        exit (the process ends mid-turn with that status)."""
+        if "use" in action:
+            for step in self.blocks[action["use"]]:
+                self.act(step, parent)
+        if "sleep" in action:
+            self.pause(action["sleep"])
+        if "think" in action:
+            self.stream("thinking", action["think"], parent, action.get("chunk", 24), action.get("every_ms", 15))
+        if "say" in action:
+            self.stream("text", action["say"], parent, action.get("chunk", 18), action.get("every_ms", 12))
+            if parent is None:
+                self.last_text = action["say"]
+        if "tool" in action:
+            tid = self.tool_use(action["tool"], action.get("input", {}), parent)
+            if action.get("hold") or action.get("until"):
+                self.hold(action.get("until"))
+            self.pause(action.get("ms", 40))
+            self.tool_result(tid, action.get("result", ""), parent)
+        if "ask" in action:
+            self.ask(action, parent)
+        if "question" in action:
+            args = {"questions": action["question"]}
+            tid = self.tool_use("AskUserQuestion", args, parent)
+            reply = self.request({"subtype": "can_use_tool", "tool_name": "AskUserQuestion",
+                                  "display_name": "AskUserQuestion", "input": args, "tool_use_id": tid,
+                                  "permission_suggestions": []})
+            answered = reply.get("response", {}).get("updatedInput", {}).get("answers", {})
+            self.tool_result(tid, f"User has answered your questions: {json.dumps(answered)}", parent)
+        if "plan" in action:
+            args = {"plan": action["plan"]}
+            tid = self.tool_use("ExitPlanMode", args, parent)
+            reply = self.request({"subtype": "can_use_tool", "tool_name": "ExitPlanMode", "display_name": "ExitPlanMode",
+                                  "input": args, "tool_use_id": tid, "permission_suggestions": []})
+            allowed = reply.get("response", {}).get("behavior") == "allow"
+            self.tool_result(tid, "User has approved your plan." if allowed else
+                             {"content": "The user doesn't want to proceed with this plan.", "is_error": True}, parent)
+        if "elicit" in action:
+            self.request({"subtype": "elicitation", "mcp_server_name": action.get("server", "github"),
+                          **action["elicit"]})
+        if "mcp" in action:
+            name = action["mcp"]
+            tid = self.tool_use(f"mcp__ferrite__{name}", action.get("args", {}), parent)
+            self.ensure_mcp()
+            reply = self.mcp("tools/call", {"name": name, "arguments": action.get("args", {}),
+                                            "_meta": {"claudecode/toolUseId": tid}})
+            result = reply.get("response", {}).get("mcp_response", {}).get("result", {})
+            self.tool_result(tid, result.get("content", [{"type": "text", "text": "ok"}]), parent)
+        if "agents" in action:
+            self.agents(action["agents"], parent)
+        if "background" in action:
+            self.background(action["background"], parent)
+        if "limits" in action:
+            windows = {k: {"utilization": v, "resetsAt": int(time.time()) + (4 * 3600 if k == "five_hour" else 5 * 86400),
+                           "status": "allowed"} for k, v in action["limits"].items()}
+            self.emit({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "unifiedWindows": windows},
+                       "session_id": self.sid, "uuid": str(uuid.uuid4())})
+        if "run" in action:
+            subprocess.run(action["run"], shell=True, cwd=self.cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if "exit" in action:
+            sys.stderr.write(action.get("stderr", "") + "\n")
+            sys.stderr.flush()
+            os._exit(action["exit"])
+        if (action.get("hold") or action.get("until")) and not any(k in action for k in ("tool", "agents")):
+            self.hold(action.get("until"))
+
+    def hold(self, until=None):
+        """Stay mid-turn until interrupted, or until scenes.py creates the
+        signal file `until` names in LOOK_SIGNALS."""
+        signal = os.path.join(self.signals, until) if until and self.signals else None
+        if self.signals and os.path.isdir(self.signals):
+            # Tell scenes.py the turn reached its hold.
+            open(os.path.join(self.signals, f"held-{until or 'hold'}"), "w").close()
+        while not self.interrupted.is_set():
+            if signal and os.path.exists(signal):
+                return
+            time.sleep(0.1)
+        raise Interrupted()
+
+    def ask(self, action, parent):
+        name, args = action["ask"], action.get("input", {})
+        tid = self.tool_use(name, args, parent)
+        reply = self.request({"subtype": "can_use_tool", "tool_name": name, "display_name": name, "input": args,
+                              "description": action.get("description", ""), "tool_use_id": tid,
+                              "permission_suggestions": action.get("suggestions", []),
+                              "decision_reason": "This command requires approval", "decision_reason_type": "other"})
+        if reply.get("response", {}).get("behavior") == "allow":
+            self.tool_result(tid, action.get("result", ""), parent)
+        else:
+            self.tool_result(tid, {"content": "The user doesn't want to proceed with this tool use.", "is_error": True}, parent)
+
+    def agents(self, agents, parent):
+        """Subagents as the CLI runs them: each an Agent call, its task
+        start, its own prompt, its steps under the call's id, then its
+        notification and the call's result. A held agent never ends."""
+        running = []
+        for agent in agents:
+            args = {"description": agent["description"], "prompt": agent["prompt"],
+                    "subagent_type": agent.get("type", "general-purpose"),
+                    "run_in_background": agent.get("background", False)}
+            tid = self.tool_use("Agent", args, parent, agent.get("key") and f"toolu_look_{agent['key']}")
+            task = uuid.uuid4().hex[:17]
+            self.frame("system", subtype="task_started", task_id=task, tool_use_id=tid,
+                       description=agent["description"], subagent_type=args["subagent_type"],
+                       is_backgrounded=args["run_in_background"], spawn_depth=1, task_type="local_agent",
+                       prompt=agent["prompt"])
+            self.frame("user", tid, message={"role": "user", "content": [{"type": "text", "text": agent["prompt"]}]},
+                       subagent_type=args["subagent_type"], task_description=agent["description"])
+            running.append((agent, tid, task))
+        held = False
+        # The finished ones first: a held agent blocks the turn where it stops.
+        for agent, tid, task in sorted(running, key=lambda r: bool(r[0].get("hold") or r[0].get("until"))):
+            for step in agent.get("actions", []):
+                self.act(step, tid)
+            if agent.get("hold"):
+                held = True
+                continue
+            if agent.get("until"):
+                self.hold(agent["until"])
+            summary = agent.get("summary", "Done.")
+            self.frame("system", subtype="task_updated", task_id=task, patch={"status": "completed"})
+            self.frame("system", subtype="task_notification", task_id=task, tool_use_id=tid, status="completed",
+                       summary=summary, usage={"total_tokens": 9000, "tool_uses": len(agent.get("actions", [])),
+                                               "duration_ms": agent.get("duration_ms", 48000)})
+            self.tool_result(tid, [{"type": "text", "text": summary},
+                                   {"type": "text", "text": f"agentId: {task}"}], parent)
+        if held:
+            self.hold()
+
+    def background(self, spec, parent):
+        args = {"command": spec["command"], "description": spec.get("description", spec["command"]),
+                "run_in_background": True}
+        tid = self.tool_use("Bash", args, parent)
+        task = uuid.uuid4().hex[:9]
+        output = os.path.join("/tmp", f"look-bg-{task}.output")
+        with open(output, "w") as f:
+            f.write(spec.get("output", ""))
+        self.frame("system", subtype="task_started", task_id=task, tool_use_id=tid, description=args["description"],
+                   is_backgrounded=True, task_type="local_bash")
+        self.tool_result(tid, f"Command running in background with ID: {task}. Output is being written to: {output}.",
+                         parent)
+
+
+def main(argv):
+    if argv[:1] in (["--version"], ["-v"]):
+        print(f"{VERSION} (Claude Code)")
+        return 0
+    Session(argv).run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
