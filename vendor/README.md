@@ -247,6 +247,13 @@ unchanged except that `gpui-pre`'s example targets are dropped with the
 `examples/` tree (4.9MB of fixtures); registry cache markers and lockfiles are
 omitted.
 
+`gpui-pre-apple/` is the crates.io `gpui-pre-apple` **0.3.3** source (the same
+snapshot), the Metal renderer and its shaders, vendored for the renderer
+patches below. Its build script reads the scene types from `../gpui-pre`
+instead of the gpui copy the published crate nests, so the shader header
+follows the types the renderer is built against; that nested copy and the
+lockfile are omitted.
+
 Test-only change, so `gpui-pre`'s unit tests build (CI runs them): the files
 they include from outside the crate live in `tests/fixtures/`.
 `image/exif-orientation-rotate-180.jpg` is the published crate's (it was in
