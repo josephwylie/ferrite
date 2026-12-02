@@ -707,13 +707,27 @@ def s_steps(look):
 
 
 def open_steps(look):
+    """The prototype's steps screen: the fold open, its third group (the
+    commands and edits) open, and in it the second call, theme.rs's edit.
+    Group rows and step rows are CTL_SM (24) apart; the pointer then rests
+    left of the column, so no row is drawn hovered."""
     run = look.run
-    if run.find("tool-group-summary") is None and run.find("tool-group-members") is None:
+    if run.find("tool-group-summary") is None:
         run.click("turn-fold")
         time.sleep(0.5)
-    if run.find("tool-group-summary") and run.find("tool-group-members") is None:
-        run.click("tool-group-summary")
+    first = run.find("tool-group-summary")
+    if first is None:
+        raise Refused("no step group drawn")
+    if run.find("tool-group-members") is None:
+        run.click(x=first["x"] + 40, y=first["y"] + first["height"] / 2 + 2 * 24)
         time.sleep(0.5)
+        call = run.find("tool-call")
+        if call is None:
+            raise Refused("the third group opened no step rows")
+        run.click(x=call["x"] + 200, y=call["y"] + call["height"] / 2 + 24)
+        time.sleep(0.5)
+    run.click(x=first["x"] - 60, y=first["y"])
+    time.sleep(0.4)
 
 
 def transcript_key(look, key):

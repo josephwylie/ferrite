@@ -193,8 +193,8 @@ pub struct TranscriptPresentation<'a> {
     /// The Pane stands alone (Solo): the first row takes the body's top
     /// padding, which board Panes do not have.
     pub solo: bool,
-    /// Whether the model's thinking shows as `∴` rows (Settings'
-    /// `show_thinking`, the palette's `show thinking`).
+    /// Whether the model's thinking shows, as `Thought (×3)` step rows
+    /// (Settings' `show_thinking`, the palette's `hide thinking`).
     pub thinking: bool,
     /// The subagents this transcript's calls started, by call. Reconciliation
     /// applies their standing to the blocks; a call with a

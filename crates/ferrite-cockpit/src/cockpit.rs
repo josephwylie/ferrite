@@ -581,15 +581,6 @@ impl CockpitView {
         Self::new_with_provider(cockpit, Provider::Claude, cx)
     }
 
-    /// The test view with the model's thinking shown (the palette's `show
-    /// thinking`): what the reasoning rows' own tests draw.
-    #[cfg(test)]
-    pub fn new_thinking(cockpit: Cockpit, cx: &mut Context<Self>) -> Self {
-        let mut prefs = Preferences::ephemeral();
-        prefs.settings.show_thinking = true;
-        Self::new_with_settings(cockpit, Provider::Claude, prefs, cx)
-    }
-
     #[cfg_attr(not(any(test, feature = "visual-reference")), allow(dead_code))]
     pub fn new_with_provider(
         cockpit: Cockpit,

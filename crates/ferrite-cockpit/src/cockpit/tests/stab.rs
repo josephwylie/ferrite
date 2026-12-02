@@ -596,9 +596,9 @@ fn the_ui_and_code_faces_follow_what_the_text_is(cx: &mut TestAppContext) {
             serde_json::json!({ "command": "cargo test -p ferrite" }),
         ),
         (
-            "read",
-            "Read",
-            serde_json::json!({ "file_path": "src/lib.rs" }),
+            "check",
+            "Bash",
+            serde_json::json!({ "command": "cargo check -p ferrite" }),
         ),
     ] {
         stream

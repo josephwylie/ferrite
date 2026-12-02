@@ -6,7 +6,8 @@
 
 use std::{collections::HashMap, hash::Hash, ops::Range, rc::Rc};
 
-use ferrite_core::transcript::{tools, Block, BlockId, Body, ToolBlock, ToolState};
+use ferrite_core::transcript::tools::{self, ToolKind};
+use ferrite_core::transcript::{Block, BlockId, Body, ToolBlock, ToolState};
 
 use super::turns::{self, Fold};
 use crate::pane::DisclosureId;
@@ -378,21 +379,37 @@ pub fn gated(call: &str, pending: &str) -> bool {
     call == pending || call.ends_with(&format!("\"{pending}\"]"))
 }
 
-/// The run a call folds into with the calls beside it, by its policy: the
-/// routine run (`RollsUp`: a command, a read, a search, an edit — `Edited 3
-/// files` —, an MCP call) or the agents' (`Agents`: Claude's `Ran 2 agents`
-/// card). Calls of different runs never share a group. A question, a visual
-/// or a checklist call that failed has none: it keeps a row of its own and
-/// ends the group before it. Decided by the tool's policy, never by a result
-/// still to come; a `delegate_task` call joins the agents' once its Delegate
-/// answers for it (`RowShape::delegates`).
-fn run_of(tool: &ToolBlock, shape: &RowShape) -> Option<tools::Grouping> {
-    let grouping = if crate::pane::is_agent(tool, |call| shape.delegates.contains(call)) {
-        tools::Grouping::Agents
-    } else {
-        tools::policy(&tool.name).grouping
-    };
-    matches!(grouping, tools::Grouping::RollsUp | tools::Grouping::Agents).then_some(grouping)
+/// The run a step folds into with the steps beside it: the prototype's
+/// work groups, one per kind of work. Steps of different runs never share
+/// a group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Run {
+    /// Shown thoughts: `Thought (×3)`.
+    Thoughts,
+    /// Routine calls that look: reads, listings, searches, fetches — `Read
+    /// 3 files`.
+    Looks,
+    /// Routine calls that act: commands, edits, an MCP call — `Ran 4
+    /// commands and changed 9 files`.
+    Acts,
+    /// Agent calls: Claude's `Ran 2 agents` card.
+    Agents,
+}
+
+/// The run a call folds into, by its policy. A question, a visual or a
+/// checklist call that failed has none: it keeps a row of its own and ends
+/// the group before it. Decided by the tool's policy, never by a result
+/// still to come; a `delegate_task` call joins the agents' once its
+/// Delegate answers for it (`RowShape::delegates`).
+fn run_of(tool: &ToolBlock, shape: &RowShape) -> Option<Run> {
+    if crate::pane::is_agent(tool, |call| shape.delegates.contains(call)) {
+        return Some(Run::Agents);
+    }
+    let policy = tools::policy(&tool.name);
+    (policy.grouping == tools::Grouping::RollsUp).then_some(match policy.kind {
+        ToolKind::Read | ToolKind::List | ToolKind::Search | ToolKind::Fetch | ToolKind::WebSearch => Run::Looks,
+        _ => Run::Acts,
+    })
 }
 
 /// A block that projects to no row: blank or hidden thinking, an answered
@@ -486,7 +503,7 @@ impl RowShape {
         turns::folds(
             blocks,
             |block| !draws_nothing(block, self),
-            |block| run_at(block, self) == Some(tools::Grouping::Agents),
+            |block| run_at(block, self) == Some(Run::Agents),
         )
     }
 
@@ -564,19 +581,18 @@ fn group_at(blocks: &[Block], start: usize, projection: &Projection) -> (Vec<usi
     (members, end)
 }
 
-/// The run a block folds into with its neighbours (T3's work groups): a
-/// call's (`run_of`), though a routine call that failed stands on a row of
-/// its own while a failed agent stays on its card, which counts it; a shown
-/// thought, the routine calls'.
-fn run_at(block: &Block, shape: &RowShape) -> Option<tools::Grouping> {
+/// The run a block folds into with its neighbours (`Run`): a call's
+/// (`run_of`), though a routine call that failed stands on a row of its
+/// own while a failed agent stays on its card, which counts it; a shown
+/// thought, the thoughts'.
+fn run_at(block: &Block, shape: &RowShape) -> Option<Run> {
     if block.markdown.is_some() {
         return None;
     }
     match &block.body {
-        Body::Tool(tool) => run_of(tool, shape).filter(|run| {
-            *run == tools::Grouping::Agents || !matches!(tool.state, ToolState::Failed(_))
-        }),
-        Body::Thinking(_) => Some(tools::Grouping::RollsUp),
+        Body::Tool(tool) => run_of(tool, shape)
+            .filter(|run| *run == Run::Agents || !matches!(tool.state, ToolState::Failed(_))),
+        Body::Thinking(_) => Some(Run::Thoughts),
         _ => None,
     }
 }
@@ -948,7 +964,7 @@ mod tests {
         assert_eq!(kinds(&transcript, &both)[..3], [Boundary, Parent, Prompt]);
     }
 
-    /// A `delegate_task` call folds with the routine calls until its
+    /// A `delegate_task` call folds with the calls that act until its
     /// Delegate answers for it, then with the agents.
     #[test]
     fn a_delegate_call_joins_the_agents_once_it_started_one() {
@@ -957,7 +973,7 @@ mod tests {
         prompt(&mut transcript, "go");
         call(&mut transcript, "a", "mcp__ferrite__delegate_task");
         call(&mut transcript, "b", "mcp__ferrite__delegate_task");
-        call(&mut transcript, "c", "Read");
+        call(&mut transcript, "c", "Bash");
         assert_eq!(kinds(&transcript, &shape()), [Prompt, Group]);
         let started = RowShape {
             delegates: ["a".to_owned(), "b".to_owned()].into(),
@@ -1142,7 +1158,8 @@ mod tests {
             [
                 Prompt,
                 TurnFold,
-                Group,
+                Activity,
+                Reasoning,
                 Answer { narration: true },
                 Activity,
                 Answer { narration: false },
@@ -1463,8 +1480,9 @@ mod tests {
         assert!(!hidden.contains(&RowKind::Reasoning), "{hidden:?}");
         assert!(!hidden.contains(&RowKind::Notice), "{hidden:?}");
         assert!(!hidden.contains(&RowKind::Meta), "{hidden:?}");
-        // Shown, the thought joins the call after it in one group.
-        assert!(kinds(&shape()).contains(&RowKind::Group));
+        // Shown, the thought stands on its own row, apart from the call.
+        let shown = kinds(&shape());
+        assert!(shown.contains(&RowKind::Reasoning), "{shown:?}");
     }
 
     #[test]
@@ -1621,14 +1639,15 @@ mod tests {
         }));
     }
 
-    /// Adjacent routine calls fold into one group row, named by its first
-    /// call's block, holding every call in order.
+    /// Adjacent calls of one kind of work (here, calls that act: commands
+    /// and edits) fold into one group row, named by its first call's
+    /// block, holding every call in order.
     #[test]
     fn adjacent_routine_calls_fold_into_one_group() {
         let mut transcript = Transcript::default();
-        tool(&mut transcript, "first");
-        bash(&mut transcript, "second");
-        tool(&mut transcript, "third");
+        bash(&mut transcript, "first");
+        edit(&mut transcript, "second", "src/lib.rs");
+        bash(&mut transcript, "third");
         let rows = TranscriptRows::new(transcript.blocks(), &shape(), READING);
         assert_eq!(rows.len(), 1);
         let group = rows.get(0).unwrap();
@@ -1666,11 +1685,13 @@ mod tests {
         assert_eq!(rows.get(1).unwrap().blocks().len(), 3);
     }
 
-    /// Visible rows split groups: prose, a prompt, a turn's end. A shown
-    /// thought joins the group beside it (T3's work log), as edits do;
-    /// prose with more work after it in its turn narrates.
+    /// Visible rows split groups: prose, a prompt, a turn's end, and work
+    /// of another kind (the prototype's `Thought (×3)`, `Read 3 files`, `Ran
+    /// 4 commands and changed 9 files`): reads apart from edits and
+    /// commands, a shown thought apart from both. Prose with more work
+    /// after it in its turn narrates.
     #[test]
-    fn prose_and_prompts_split_groups_and_thoughts_join_them() {
+    fn prose_prompts_and_kinds_of_work_split_groups() {
         let mut transcript = Transcript::default();
         prompt(&mut transcript, "go");
         tool(&mut transcript, "r1");
@@ -1698,14 +1719,17 @@ mod tests {
             vec![
                 RowKind::Prompt,
                 RowKind::Group,
-                narration,
                 RowKind::Group,
+                narration,
+                RowKind::Activity,
+                RowKind::Reasoning,
+                RowKind::Activity,
             ]
         );
         // Hidden thinking draws nothing, so the calls either side of it
         // read as one run.
         assert_eq!(
-            kinds(&RowShape::default())[2..],
+            kinds(&RowShape::default())[3..],
             [narration, RowKind::Group]
         );
     }
@@ -2055,7 +2079,7 @@ mod tests {
         transcript.apply(Input::Event(SessionEvent::ContentBoundary));
         tool(&mut transcript, "a");
         tool(&mut transcript, "b");
-        bash(&mut transcript, "t");
+        tool(&mut transcript, "t");
         let rows = TranscriptRows::new(transcript.blocks(), &shape(), READING);
         let kinds: Vec<_> = rows.rows().iter().map(|row| row.kind()).collect();
         assert_eq!(

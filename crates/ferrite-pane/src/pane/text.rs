@@ -473,28 +473,11 @@ pub(crate) fn group_summary(members: &[Block]) -> String {
             count => format!("Thought (\u{d7}{count})"),
         };
     }
-    let mut integrations: Vec<&str> = Vec::new();
-    let mut actions: Vec<(Action, Vec<&ToolBlock>)> = Vec::new();
-    for tool in tools.iter().copied() {
-        match Action::of(tool) {
-            None => {
-                let ToolKind::Mcp(server) = tools::policy(&tool.name).kind else {
-                    continue;
-                };
-                if !integrations.contains(&server) {
-                    integrations.push(server);
-                }
-            }
-            Some(action) => match actions.iter_mut().find(|(seen, _)| *seen == action) {
-                Some((_, calls)) => calls.push(tool),
-                None => actions.push((action, vec![tool])),
-            },
-        }
-    }
-    let mut chosen: Vec<usize> = (0..actions.len()).collect();
-    chosen.sort_by_key(|at| (actions[*at].0.priority(), *at));
-    chosen.truncate(2);
-    chosen.sort_unstable();
+    let Tally {
+        integrations,
+        actions,
+        chosen,
+    } = tally(&tools);
     let mut labels = Vec::new();
     if !integrations.is_empty() {
         let noun = if integrations.len() == 1 {
@@ -502,7 +485,8 @@ pub(crate) fn group_summary(members: &[Block]) -> String {
         } else {
             "integrations"
         };
-        labels.push(format!("Used {} {noun}", sentence_list(&integrations)));
+        let names: Vec<&str> = integrations.iter().map(|(server, _)| *server).collect();
+        labels.push(format!("Used {} {noun}", sentence_list(&names)));
     }
     let integrated = tools.len() - actions.iter().map(|(_, calls)| calls.len()).sum::<usize>();
     let named: usize = chosen.iter().map(|at| actions[*at].1.len()).sum();
@@ -532,6 +516,62 @@ pub(crate) fn group_summary(members: &[Block]) -> String {
         })
         .collect();
     sentence_list(&labels)
+}
+
+/// The call whose kind a group's summary names first (`group_summary`):
+/// its first integration's, else its first named action's. `None` for
+/// thoughts alone.
+pub(crate) fn group_lead(members: &[Block]) -> Option<&ToolBlock> {
+    let tools: Vec<&ToolBlock> = group_tools(members).collect();
+    let Tally {
+        integrations,
+        actions,
+        chosen,
+    } = tally(&tools);
+    integrations
+        .first()
+        .map(|(_, call)| *call)
+        .or_else(|| chosen.first().map(|at| actions[*at].1[0]))
+}
+
+/// A group's calls as its summary counts them: the integrations its MCP
+/// calls used (each with its first call), each action with its calls in
+/// the order they first appear, and the at most two actions named — the
+/// weightier first chosen (`Action::priority`), kept in that order.
+struct Tally<'a> {
+    integrations: Vec<(&'a str, &'a ToolBlock)>,
+    actions: Vec<(Action, Vec<&'a ToolBlock>)>,
+    chosen: Vec<usize>,
+}
+
+fn tally<'a>(tools: &[&'a ToolBlock]) -> Tally<'a> {
+    let mut integrations: Vec<(&str, &ToolBlock)> = Vec::new();
+    let mut actions: Vec<(Action, Vec<&ToolBlock>)> = Vec::new();
+    for tool in tools.iter().copied() {
+        match Action::of(tool) {
+            None => {
+                let ToolKind::Mcp(server) = tools::policy(&tool.name).kind else {
+                    continue;
+                };
+                if !integrations.iter().any(|(seen, _)| *seen == server) {
+                    integrations.push((server, tool));
+                }
+            }
+            Some(action) => match actions.iter_mut().find(|(seen, _)| *seen == action) {
+                Some((_, calls)) => calls.push(tool),
+                None => actions.push((action, vec![tool])),
+            },
+        }
+    }
+    let mut chosen: Vec<usize> = (0..actions.len()).collect();
+    chosen.sort_by_key(|at| (actions[*at].0.priority(), *at));
+    chosen.truncate(2);
+    chosen.sort_unstable();
+    Tally {
+        integrations,
+        actions,
+        chosen,
+    }
 }
 
 /// `a`, `a and b`, `a, b, and c`.

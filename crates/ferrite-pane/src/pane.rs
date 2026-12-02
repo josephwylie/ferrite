@@ -2508,7 +2508,7 @@ mod tests {
         }
         transcript.apply(Input::Event(SessionEvent::ToolStarted {
             id: "g3".into(),
-            name: "Read".into(),
+            name: "Edit".into(),
             input: serde_json::json!({ "file_path": "notes.md" }),
         }));
         let blocks: Vec<Block> = transcript.blocks().to_vec();
@@ -2527,7 +2527,7 @@ mod tests {
                 .join("\n")
         };
         let shut = copied(&view, cx);
-        assert!(shut.contains("Ran 2 commands and read 1 file"), "{shut}");
+        assert!(shut.contains("Ran 2 commands and changed 1 file"), "{shut}");
         // Shut, it draws its working call alone: a call on a file copies as
         // its path, its verb being chrome.
         assert!(
