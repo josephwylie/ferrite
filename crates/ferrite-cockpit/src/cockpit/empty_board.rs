@@ -121,17 +121,17 @@ impl CockpitView {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(16.))
-            .px(px(24.))
+            .gap(px(S6))
+            .px(px(S6 + S4))
             .child(
                 div()
-                    .text_size(px(20.))
+                    .text_size(px(T_2XL))
                     .text_color(rgb(TEXT))
                     .child("No environment enabled"),
             )
             .child(
                 div()
-                    .text_size(px(14.))
+                    .text_size(px(T_LG))
                     .text_color(rgb(TEXT_2))
                     .child("Add a remote environment or turn on Local in Connections."),
             )

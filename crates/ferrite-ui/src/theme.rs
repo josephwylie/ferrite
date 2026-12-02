@@ -299,6 +299,10 @@ pub const THUMB: f32 = 56.0;
 pub const WINDOW_PAD: f32 = 8.0;
 /// A row's age, right-aligned in its column.
 pub const AGE_W: f32 = 28.0;
+/// How far a glass surface blurs what is behind it (`backdrop-filter:
+/// blur()`): every glass, and the launch screen's Enter.
+pub const GLASS_BLUR: f32 = 14.0;
+pub const GLASS_BLUR_SM: f32 = 6.0;
 
 // ----------------------------------------------------------------- motion
 
@@ -345,6 +349,120 @@ pub const MOTION_CHIP_FROM: f32 = 0.95;
 pub const MOTION_LIGHTBOX: Timing = Timing { ms: 260, ease: EASE_OUT };
 /// One turn of the working ring, linear (`.d-working`'s `spin`).
 pub const MOTION_SPIN_MS: u64 = 1_200;
+
+// ---------------------------------------------------------------- effects
+
+/// One canvas of the glyph art: its glyph size (`data-s`) and its CSS
+/// opacity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArtCanvas {
+    pub glyph: f32,
+    pub opacity: f32,
+}
+
+/// The glyph art (`flair()`): the magnet behind New thread and the empty
+/// board and on the launch screen, and the still washes behind the
+/// sidebar and the floats, faintest behind text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArtLook {
+    pub magnet: ArtCanvas,
+    pub launch: ArtCanvas,
+    pub nav: ArtCanvas,
+    /// Popovers and pickers.
+    pub pop: ArtCanvas,
+    pub palette: ArtCanvas,
+    /// The Composer's menus and the details card.
+    pub menu: ArtCanvas,
+    /// The dimmed veil behind Settings and the palette.
+    pub veil: ArtCanvas,
+    /// Each ink by tone: the rest, `ferrite`, `build.commit.`.
+    pub inks: [u32; 3],
+    /// CoreText lays about 16% more ink on a glyph than Chromium does: the
+    /// art's opacity is scaled by this to keep the prototype's tone.
+    pub ink_weight: f32,
+    /// An animated canvas paints at most this often.
+    pub paint_ms: u64,
+}
+
+pub const ART: ArtLook = ArtLook {
+    magnet: ArtCanvas { glyph: 10.0, opacity: 0.8 },
+    launch: ArtCanvas { glyph: 10.0, opacity: 1.0 },
+    nav: ArtCanvas { glyph: 9.0, opacity: 0.09 },
+    pop: ArtCanvas { glyph: 8.0, opacity: 0.07 },
+    palette: ArtCanvas { glyph: 9.0, opacity: 0.07 },
+    menu: ArtCanvas { glyph: 8.0, opacity: 0.05 },
+    veil: ArtCanvas { glyph: 10.0, opacity: 0.10 },
+    inks: [STEEL, OXIDE, OXIDE],
+    ink_weight: 0.86,
+    paint_ms: 70,
+};
+
+/// The launch screen: the wordmark over Enter, and how it leaves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LaunchLook {
+    /// The wordmark, in `W_STRONG`: its size, line height and tracking
+    /// (em).
+    pub wordmark: f32,
+    pub wordmark_line: f32,
+    pub wordmark_tracking: f32,
+    /// Between the wordmark and Enter.
+    pub gap: f32,
+    /// Enter's padding left and right, the gap before its key cap, its
+    /// label's tracking (em), and under the pointer its fill and ring.
+    pub enter_left: f32,
+    pub enter_right: f32,
+    pub enter_gap: f32,
+    pub enter_tracking: f32,
+    pub enter_hover: Paint,
+    pub enter_ring_hover: Paint,
+    /// Enter fades in this long after the screen shows.
+    pub enter_in_after_ms: u64,
+    pub enter_in: Timing,
+    /// Leaving: the art pulls to `pull_to` and out, the wordmark grows to
+    /// `word_out_to` and out as its tracking opens to Enter's, Enter fades,
+    /// and `arrive_after_ms` in the app arrives from `arrive_from`.
+    pub pull: Timing,
+    pub pull_to: f32,
+    pub word_out: Timing,
+    pub word_out_to: f32,
+    pub enter_out: Timing,
+    pub arrive_after_ms: u64,
+    pub arrive: Timing,
+    pub arrive_from: f32,
+}
+
+pub const LAUNCH: LaunchLook = LaunchLook {
+    wordmark: 88.0,
+    wordmark_line: 79.2,
+    wordmark_tracking: -0.055,
+    gap: 26.0,
+    enter_left: 14.0,
+    enter_right: 10.0,
+    enter_gap: 10.0,
+    enter_tracking: 0.02,
+    enter_hover: mix(INK, 0.11),
+    enter_ring_hover: mix(INK, 0.32),
+    enter_in_after_ms: 1200,
+    enter_in: Timing { ms: 600, ease: EASE },
+    pull: Timing { ms: 750, ease: [0.7, 0.0, 0.84, 0.0] },
+    pull_to: 3.4,
+    word_out: Timing { ms: 500, ease: [0.5, 0.0, 0.75, 0.0] },
+    word_out_to: 1.12,
+    enter_out: Timing { ms: 150, ease: EASE },
+    arrive_after_ms: 720,
+    arrive: Timing { ms: 500, ease: EASE_OUT },
+    arrive_from: 1.015,
+};
+
+/// A streamed word arriving (`word-in`, over `MOTION_STREAM`): it sharpens
+/// from a blur of `blur` and settles `rise` up as it fades in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WordIn {
+    pub blur: f32,
+    pub rise: f32,
+}
+
+pub const WORD_IN: WordIn = WordIn { blur: 4.0, rise: 2.0 };
 
 // ============================================================= end of base
 
