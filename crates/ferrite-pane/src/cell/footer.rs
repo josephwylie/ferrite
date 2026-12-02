@@ -190,7 +190,7 @@ pub(super) fn toolbar(
                 doors
                     .model
                     .take()
-                    .and_then(|door| draft_model_chip(identity, controls, door, pane, model, asks, cx))
+                    .and_then(|door| draft_model_chip(controls, door, pane, model, asks, cx))
                     .into_iter()
                     .collect::<Vec<_>>(),
                 Some(draft_mode_word(index, &draft.mode)),
@@ -230,7 +230,7 @@ pub(super) fn toolbar(
                 doors
                     .model
                     .take()
-                    .and_then(|door| model_chip(identity, thread, controls, door, model, asks, cx))
+                    .and_then(|door| model_chip(thread, controls, door, model, asks, cx))
                     .into_iter()
                     .collect(),
                 chip.zip(doors.mode.take()).map(|(chip, door)| chip.render(door, asks, cx)),
@@ -320,17 +320,19 @@ fn band_chips(
     ]);
     let chips = chips.map(|(chip, slot, mark, label)| {
         let focused = draft.band_focus == Some(chip);
+        let door = doors.band(chip);
+        let open = door.as_ref().is_some_and(ferrite_ui::components::MenuDoor::up);
         // The chip is this Pane's: the root lands on it first, then
         // toggles. The press stops here, so the root's dismissal cannot
         // close what it opens.
-        let chip_element = pane::band_chip(slot, mark, label, focused).on_mouse_down(
+        let chip_element = pane::band_chip(slot, mark, label, focused, open, cx).on_mouse_down(
             MouseButton::Left,
             asks.press(PaneAsk::BandMenu {
                 chip,
                 from_hero: false,
             }),
         );
-        match doors.band(chip) {
+        match door {
             Some(door) => door.hung(chip_element).into_any_element(),
             None => chip_element.into_any_element(),
         }
@@ -349,7 +351,6 @@ fn band_chips(
 /// the model, then the effort in force when the model takes one. It opens
 /// the model picker on the draft's band choice.
 fn draft_model_chip(
-    identity: PaneIdentity,
     controls: &ControlsInputs,
     door: MenuDoor,
     pane: &Entity<PaneView>,
@@ -378,24 +379,22 @@ fn draft_model_chip(
             )
         })
         .flatten();
-    let group = crate::cell::model_chip_trigger(identity);
     let picker_up = door.up();
     let face = pane::model_effort_chip(pane::ModelChip {
         mark: ferrite_ui::provider::mark(provider),
         model: model_label,
         effort: effort.map(|effort| pane::sentence_case(&effort).into()),
         loading: false,
-        open: picker_up,
-        group: group.clone(),
     });
     let control = pane::draft_picker(
         "draft-model-picker",
         draft.band_focus == Some(pane::BandChip::Provider),
         face,
+        picker_up,
         cx,
     )
     .tip_unless_open(picker_up, "Model and effort");
-    Some(chip_control(identity, control, door, asks))
+    Some(chip_control(control, door, asks))
 }
 
 /// The Thread's model chip: the model it runs and the effort in force,
@@ -404,7 +403,6 @@ fn draft_model_chip(
 /// stays visible and availability follows the Thread's busy state, said in
 /// the tooltip. It reads the cached answers, so it works with no Session.
 fn model_chip(
-    identity: PaneIdentity,
     thread: ThreadKey,
     controls: &ControlsInputs,
     door: MenuDoor,
@@ -430,14 +428,11 @@ fn model_chip(
         model: label,
         effort: effort.map(|effort| pane::sentence_case(&effort).into()),
         loading: open.starting(),
-        open: picker_up,
-        group: crate::cell::model_chip_trigger(identity),
     });
-    let control = pane::toolbar_chip(("model-picker", key), cx)
+    let control = pane::toolbar_chip(("model-picker", key), face, picker_up, cx)
         .debug_selector(move || format!("model-picker-{key}"))
-        .tip_unless_open(picker_up, hold.unwrap_or("Model and effort"))
-        .child(face);
-    Some(chip_control(identity, control, door, asks))
+        .tip_unless_open(picker_up, hold.unwrap_or("Model and effort"));
+    Some(chip_control(control, door, asks))
 }
 
 /// The queue strip's acts on `thread`'s Pane, each row's own, aimed at its
@@ -621,16 +616,17 @@ impl AttachMenu {
             connectors,
             plugins,
         } = self;
+        // The prototype's marks, in the row's own `TEXT_2`.
         let choices = [
-            ("Add files or photos", ferrite_ui::icons::PAPERCLIP),
+            ("Add files or photos", ferrite_ui::icons::FILE),
             ("Add folder", ferrite_ui::icons::FOLDER),
-            ("Slash commands", ferrite_ui::icons::SQUARE_SLASH),
+            ("Slash commands", ferrite_ui::icons::TERMINAL),
         ]
         .into_iter()
         .enumerate()
         .map(|(at, (label, mark))| ferrite_ui::components::Choice {
             label: label.into(),
-            icon: Some((mark, ferrite_ui::theme::TEXT)),
+            icon: Some((mark, ferrite_ui::theme::TEXT_2)),
             // The key that does it from anywhere (the menu's digits are
             // the modes'; this one is a chord).
             shortcut: (at == 0)
@@ -683,7 +679,7 @@ fn submenus(
     {
         let asks = asks.clone();
         submenus.push(ferrite_ui::menu::Submenu {
-            icon: Some((ferrite_ui::icons::BLOCKS, ferrite_ui::theme::TEXT)),
+            icon: Some((ferrite_ui::icons::SERVER, ferrite_ui::theme::TEXT_2)),
             label: "Connectors".into(),
             value: SharedString::default(),
             choices,
@@ -736,7 +732,7 @@ fn submenus(
             })
             .collect();
         submenus.push(ferrite_ui::menu::Submenu {
-            icon: Some((ferrite_ui::icons::PLUG, ferrite_ui::theme::TEXT)),
+            icon: Some((ferrite_ui::icons::PLUG, ferrite_ui::theme::TEXT_2)),
             label: "Plugins".into(),
             value: SharedString::default(),
             choices: Vec::new(),
@@ -789,10 +785,10 @@ impl ModeChip {
             thread, generation, ..
         } = self;
         let key = thread.thread().get() as usize;
-        let trigger = pane::toolbar_chip(("mode-picker", key), cx)
+        let face = pane::mode_chip(self.label, &self.mode);
+        let trigger = pane::toolbar_chip(("mode-picker", key), face, door.up(), cx)
             .debug_selector(move || format!("mode-picker-{key}"))
-            .tip_unless_open(door.up(), "Permission mode")
-            .child(pane::mode_chip(self.label, &self.mode));
+            .tip_unless_open(door.up(), "Permission mode");
         let wrap = |chip: AnyElement| {
             div()
                 .debug_selector(move || format!("composer-mode-{key}"))
@@ -818,6 +814,13 @@ pub(super) fn draft_mode_word(index: usize, mode: &str) -> AnyElement {
         .debug_selector(move || format!("draft-mode-{index}"))
         .flex_shrink_0()
         .tooltip(ferrite_ui::menu::tooltip("Permission mode"))
+        .h(px(ferrite_ui::theme::CTL_SM))
+        .flex()
+        .items_center()
+        .px(px(ferrite_ui::theme::S4))
+        .text_size(px(ferrite_ui::theme::T_SM))
+        .font_weight(ferrite_ui::theme::W_LABEL)
+        .text_color(gpui::rgb(ferrite_ui::theme::TEXT_2))
         .child(pane::mode_chip(label, mode))
         .into_any_element()
 }
@@ -827,14 +830,11 @@ pub(super) fn draft_mode_word(index: usize, mode: &str) -> AnyElement {
 /// for the picker to hang from. The press stops there, so the root's
 /// dismissal never undoes it.
 fn chip_control(
-    identity: PaneIdentity,
     chip: gpui::component::button::Button,
     door: ferrite_ui::components::MenuDoor,
     asks: &PaneAsks,
 ) -> AnyElement {
-    let chip = chip
-        .group(crate::cell::model_chip_trigger(identity))
-        .on_mouse_down(MouseButton::Left, asks.press(crate::cell::PaneAsk::ModelPicker));
+    let chip = chip.on_mouse_down(MouseButton::Left, asks.press(crate::cell::PaneAsk::ModelPicker));
     door.hung(div().flex().min_w_0().child(chip)).into_any_element()
 }
 

@@ -126,9 +126,7 @@ icons![
     "circle-dot",
     // A row's more menu (the nav's `⋯`).
     "ellipsis",
-    // The Composer's `+` menu (Claude's marks).
-    "paperclip",
-    "square-slash",
+    // A connector's row in the panel.
     "blocks",
     // Reply to a selection (Claude's bent-back arrow).
     "reply",
@@ -336,11 +334,7 @@ pub const REFRESH: &str = "icons/refresh.svg";
 pub const EXTERNAL: &str = "icons/external.svg";
 /// Maximize the side panel.
 pub const MAXIMIZE: &str = "icons/maximize.svg";
-/// The `+` menu's `Add files or photos`: Lucide's paperclip.
-pub const PAPERCLIP: &str = "icons/paperclip.svg";
-/// The `+` menu's `Slash commands`: a slash in a square.
-pub const SQUARE_SLASH: &str = "icons/square-slash.svg";
-/// The `+` menu's `Connectors ›`: Lucide's blocks.
+/// A connector's row in the panel: Lucide's blocks.
 pub const BLOCKS: &str = "icons/blocks.svg";
 /// Save a copy (the lightbox's download).
 pub const DOWNLOAD: &str = "icons/download.svg";
@@ -702,7 +696,7 @@ mod tests {
     }
 
     /// The UI refresh's line icons (SPEC §3.7), all in the family.
-    const REFRESH_ICONS: [&str; 44] = [
+    const REFRESH_ICONS: [&str; 42] = [
         PANEL_RIGHT,
         SEARCH,
         ARCHIVE,
@@ -726,8 +720,6 @@ mod tests {
         LAPTOP,
         PLUG,
         SERVER,
-        PAPERCLIP,
-        SQUARE_SLASH,
         BLOCKS,
         REPLY,
         DOWNLOAD,

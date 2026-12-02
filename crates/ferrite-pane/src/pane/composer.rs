@@ -26,40 +26,23 @@ pub struct ModelChip {
     /// says which model serves, and shimmers as the working line does
     /// (Codex's skeleton chip).
     pub loading: bool,
-    /// The picker the chip opens is open.
-    pub open: bool,
-    /// The chip button's hover group: the effort lifts while it is hovered.
-    pub group: SharedString,
 }
 
-/// The model chip's face: the provider's mark at `ICON_LG`, then
-/// the model in `TEXT` at `W_LABEL`, cut first in a narrow Pane, then
-/// the effort at `W_BODY`, `S4` after it and never cut. The
-/// effort is `TEXT_2`, lifting to `TEXT` while the chip is
-/// hovered or its picker is open (T3's suffix).
+/// The model picker's words, the prototype's model `.pick`: the
+/// provider's mark at `ICON`, the model in the picker's ink, cut first in
+/// a narrow Pane, then the effort in `TEXT_3`, never cut.
 pub fn model_effort_chip(chip: ModelChip) -> Div {
     let ModelChip {
         mark: (path, ink),
         model,
         effort,
         loading,
-        open,
-        group,
     } = chip;
     let model = if loading {
-        components::shimmer(model, TEXT)
+        components::shimmer(model, TEXT_2)
     } else {
         model.into_any_element()
     };
-    let mark_selector = format!("{group}-mark");
-    let effort = effort.map(|effort| {
-        div()
-            .flex_shrink_0()
-            .font_weight(theme::W_BODY)
-            .text_color(rgb(if open { TEXT } else { TEXT_2 }))
-            .group_hover(group.clone(), |style| style.text_color(rgb(TEXT)))
-            .child(effort)
-    });
     div()
         .flex()
         .flex_shrink(1.)
@@ -68,76 +51,57 @@ pub fn model_effort_chip(chip: ModelChip) -> Div {
         .gap(px(theme::S3))
         .child(
             div()
-                .debug_selector(move || mark_selector.clone())
+                .debug_selector(|| "model-chip-mark".into())
                 .flex_shrink_0()
-                .child(icons::icon(path, theme::ICON_LG, ink)),
+                .child(icons::icon(path, theme::ICON, ink)),
         )
-        .child(
-            chip_face(model, TEXT)
-                .font_weight(theme::W_LABEL)
-                .gap(px(theme::S4))
-                .children(effort),
-        )
+        .child(div().min_w_0().truncate().child(model))
+        .children(effort.map(|effort| {
+            div()
+                .flex_shrink_0()
+                .text_color(rgb(theme::TEXT_3))
+                .child(effort)
+        }))
 }
 
-/// The permission mode's word under the box: `TEXT_2`, or
-/// `WARN` for `Manual` (`theme::mode_is_manual`): the one
-/// place it is amber, its menu row neutral (Claude's).
+/// The permission mode's word: the picker's ink, or `WARN` for `Manual`
+/// (`theme::mode_is_manual`): the one place it is amber, its menu row
+/// neutral (Claude's).
 pub fn mode_chip(label: SharedString, mode: &str) -> Div {
-    let ink = if theme::mode_is_manual(mode) {
-        theme::WARN
-    } else {
-        TEXT_2
-    };
-    chip_face(label, ink)
-}
-
-/// A footer word's face: the label, cut at its end in a narrow Pane. No
-/// chevron and no mark: the words are the controls (Claude's footer); the
-/// pointer's fill says they press.
-pub(super) fn chip_face(label: impl IntoElement, ink: u32) -> Div {
     div()
-        .flex()
-        .flex_shrink(1.)
         .min_w_0()
-        .items_center()
-        .whitespace_nowrap()
-        .font_family(theme::FONT_UI)
-        .font_weight(theme::W_BODY)
-        .text_size(px(theme::T_SM))
-        .line_height(px(theme::LH_LG))
-        .text_color(rgb(ink))
-        .child(div().min_w_0().truncate().child(label))
+        .truncate()
+        .when(theme::mode_is_manual(mode), |word| {
+            word.text_color(rgb(theme::WARN))
+        })
+        .child(label)
 }
 
-/// A footer word's button: `CTL_SM` high at `R_CTL`,
-/// `S3` at each side, no ground at rest, `SEL`
-/// under the pointer. The cockpit gives it its face and its menu. It may
-/// narrow past its label, which then cuts (`composer_footer`).
+/// A Composer picker (`components::picker`, the prototype's `.pick`):
+/// `face` and a chevron, lit while its menu is `open`. It may narrow past
+/// its words, which then cut (`composer_footer`). The cockpit gives it its
+/// menu.
 pub fn toolbar_chip(
     id: impl Into<gpui::ElementId>,
+    face: impl IntoElement,
+    open: bool,
     cx: &gpui::App,
 ) -> gpui::component::button::Button {
-    chip_button(id, cx)
-        .p_0()
-        .h(px(theme::CTL_SM))
-        .px(px(theme::S3))
-        .min_w_0()
-        .flex_shrink(1.)
-        .rounded(px(theme::R_CTL))
+    components::picker(id, face, open, cx)
 }
 
-/// The toolbar's `+`: a `CTL` square that attaches files,
-/// with its menu up while `open`.
+/// The toolbar's `+` (`components::icon_button`, the prototype's `.ib`):
+/// attaches files, pressed while its menu is `open`.
 pub fn attach_button(open: bool, cx: &gpui::App) -> gpui::component::button::Button {
-    chip_button("composer-attach", cx)
-        .debug_selector(|| "composer-attach".into())
-        .p_0()
-        .size(px(theme::CTL))
-        .flex_shrink_0()
-        .rounded(px(theme::R_CTL))
-        .tip_unless_open(open, "Attach files")
-        .child(icon(icons::PLUS, theme::ICON_LG, TEXT))
+    components::icon_button_as(
+        "composer-attach",
+        icons::PLUS,
+        components::IconSize::Standard,
+        "Attach files",
+        components::IconState::Toggle(open),
+        cx,
+    )
+    .tip_unless_open(open, "Attach files")
 }
 
 /// Which of the Composer's primary actions stand (T3's): Solo's stop while
@@ -267,13 +231,13 @@ pub fn env_strip(chips: Vec<AnyElement>) -> Div {
         }))
 }
 
-/// An env strip chip's face: its mark in `TEXT_2`, then its words in
-/// `TEXT`, cut at their end.
+/// An env strip chip's face: its mark at `ICON_SM` in `TEXT_2`, then its
+/// words in the picker's ink, cut at their end.
 pub(crate) fn env_face(mark: ChipMark, label: SharedString) -> Div {
     let mark = match mark {
-        ChipMark::Icon(name) => icon(name, theme::ICON_SM, TEXT).into_any_element(),
+        ChipMark::Icon(name) => icon(name, theme::ICON_SM, TEXT_2).into_any_element(),
         ChipMark::Ring(fraction) => {
-            ferrite_ui::components::progress_ring(theme::ICON_SM, fraction, rgb(TEXT).into())
+            ferrite_ui::components::progress_ring(theme::ICON_SM, fraction, rgb(TEXT_2).into())
                 .debug_selector(|| "band-chip-ring".into())
                 .into_any_element()
         }
@@ -285,7 +249,7 @@ pub(crate) fn env_face(mark: ChipMark, label: SharedString) -> Div {
         .items_center()
         .gap(px(theme::S3))
         .child(div().flex().flex_shrink_0().child(mark))
-        .child(chip_face(label, TEXT))
+        .child(div().min_w_0().truncate().child(label))
 }
 
 /// What leads a band chip's words: its mark, or how far something it
@@ -298,15 +262,18 @@ pub enum ChipMark {
 }
 
 /// An env strip word that is not a control (an empty Thread's Project and
-/// branch): a chip's face at a chip's inset, so it lines up with a draft's
-/// pickers.
+/// branch): a picker at rest with no chevron, so it lines up with a
+/// draft's pickers.
 pub fn env_word(mark: &'static str, label: SharedString) -> Div {
     div()
         .flex()
         .items_center()
         .min_w_0()
         .h(px(theme::CTL_SM))
-        .px(px(theme::S3))
+        .px(px(theme::S4))
+        .text_size(px(theme::T_SM))
+        .font_weight(theme::W_LABEL)
+        .text_color(rgb(TEXT_2))
         .child(env_face(ChipMark::Icon(mark), label))
 }
 
@@ -788,7 +755,7 @@ pub(super) fn queue_card(
                 .min_w_0()
                 .pl(px(theme::S6))
                 .pr(px(
-                    theme::S6 - (theme::QUEUED_ACTION - theme::ICON_LG) / 2.
+                    theme::S6 - (theme::CTL_XS - theme::ICON_SM) / 2.
                 ))
                 .children(count_label)
                 .child(
@@ -887,9 +854,8 @@ pub fn queued_close(index: usize, cx: &gpui::App) -> gpui::component::button::Bu
     queued_action("queued-close", index, icons::CLOSE, "Remove", cx)
 }
 
-/// One of a row's actions: a `QUEUED_ACTION` square at `R_CTL`, its
-/// icon in `TEXT`, `HOVER` under the pointer; selected as
-/// `{id}-{index}`. The cockpit wires its click.
+/// One of a row's actions (`components::icon_button`, the queue row's
+/// 20 `.ib`), selected as `{id}-{index}`. The cockpit wires its click.
 fn queued_action(
     id: &'static str,
     index: usize,
@@ -897,27 +863,14 @@ fn queued_action(
     tip: &'static str,
     cx: &gpui::App,
 ) -> gpui::component::button::Button {
-    chip_button((id, index), cx)
-        .debug_selector(move || format!("{id}-{index}"))
-        .p_0()
-        .size(px(theme::QUEUED_ACTION))
-        .flex_shrink_0()
-        .rounded(px(theme::R_CTL))
-        .tip(tip)
-        .child(icon(path, theme::ICON_LG, TEXT))
-}
-
-/// A quiet control's button: no ground at rest, `HOVER` under the
-/// pointer over the one 150ms blend, `SEL` pressed at once.
-fn chip_button(id: impl Into<gpui::ElementId>, cx: &gpui::App) -> gpui::component::button::Button {
-    components::faded_button(
-        id,
-        theme::TRANSPARENT.into(),
-        theme::HOVER.into(),
-        theme::SEL.into(),
-        rgb(TEXT_2).into(),
+    components::icon_button(
+        format!("{id}-{index}"),
+        path,
+        components::IconSize::Inline,
+        tip,
         cx,
     )
+    .tip(tip)
 }
 
 /// The idle line's placeholder: a couple of words in `TEXT_3` after

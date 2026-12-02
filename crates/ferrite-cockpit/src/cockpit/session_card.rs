@@ -177,11 +177,11 @@ impl SessionCard {
                         .min_w_0()
                         .items_center()
                         .child(div().flex_1().min_w_0().truncate().child(mode.label))
-                        .children(
-                            mode.checked
-                                .then(|| ferrite_ui::components::glyph("\u{2713}", TEXT)),
-                        ),
-                    false,
+                        .children(mode.checked.then(|| {
+                            ferrite_ui::icons::icon(ferrite_ui::icons::CHECK, ICON_SM, TEXT)
+                        })),
+                    // The standing mode is the menu's selected row.
+                    mode.checked,
                     cx,
                 )
                 .debug_selector(move || format!("permission-mode-{index}"))

@@ -603,7 +603,7 @@ impl FolderBrowser {
 
 /// One row of a folder browser, the shared list row
 /// (`components::row_button`): its mark, then a folder to go into, or `..`
-/// out of one. The row the arrows rest on is `SEL`.
+/// out of one. The row the arrows rest on is `HOVER`.
 fn folder_row(
     id: impl Into<gpui::ElementId>,
     mark: &'static str,

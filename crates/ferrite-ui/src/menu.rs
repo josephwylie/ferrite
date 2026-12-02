@@ -129,8 +129,8 @@ pub fn key_label(keys: &str) -> Div {
 /// A row's face with no id and no pointer role, the prototype's `.mi`:
 /// `ROW` high, `MENU_ROW_PAD_X` either side, its parts `S4` apart, radius
 /// `R_CTL`; a leading mark, the label (strong on its fuzzy matches), the
-/// description after it, a `✓` on the standing choice in `TEXT`, and the
-/// key hard right (`.kbd`). The cursor (or an armed) row is `HOVER`; its
+/// description after it, a 12px check on the standing choice in the row's
+/// ink, and the key hard right (`.kbd`). The cursor (or an armed) row is `HOVER`; its
 /// inks are `components::row_inks`.
 pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
     let inks = components::row_inks(item, cursor, armed);
@@ -210,7 +210,7 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
                     .flex()
                     .flex_shrink_0()
                     .items_center()
-                    .child(icons::icon(path, ICON, mark)),
+                    .child(icons::icon(path, ICON_SM, mark)),
             )
         })
         .child(label)
@@ -222,7 +222,7 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
                     .flex()
                     .flex_shrink_0()
                     .tooltip(tooltip(tip))
-                    .child(icons::icon(path, ICON, dim)),
+                    .child(icons::icon(path, ICON_SM, dim)),
             )
         })
         .map(|row| match item.detail.clone() {
@@ -243,7 +243,7 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
                     .flex()
                     .flex_shrink_0()
                     .debug_selector(|| "float-check".into())
-                    .child(components::glyph("\u{2713}", TEXT)),
+                    .child(icons::icon(icons::CHECK, ICON_SM, ink)),
             )
         })
         .when_some(item.shortcut.clone(), |row, keys| {

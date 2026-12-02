@@ -1232,7 +1232,7 @@ pub const HERO_SWITCHER_RULE_HOVER: u32 = 0x99;
 ///   `S4` over it, a `HEAD` row per message in the
 ///   order they go. `N messages queued` at `W_LABEL` leads the first;
 ///   each message in `TEXT_2` on one cut line, then its own
-///   `QUEUED_ACTION` icon buttons: send now, edit, remove. ↑ and ⌫ act
+///   `CTL_XS` icon buttons: send now, edit, remove. ↑ and ⌫ act
 ///   on the latest.
 /// - **The input** is SF Pro `T_LG` on `COMPOSER_ROW_H`, padded
 ///   `S5` / `S5` / `S4`,
@@ -1321,13 +1321,11 @@ pub const IMAGE_ZOOM_MAX: f32 = IMAGE_ZOOM_STOPS[IMAGE_ZOOM_STOPS.len() - 1];
 /// 3px — how far a press on an image travels before it is a pan rather
 /// than a click.
 pub const IMAGE_DRAG_SLOP: f32 = 3.0;
-/// A pending file (a shelf chip; in Solo inside the box, over the input):
-/// the image mark (or a 12px thumbnail) and the name in `TEXT`, cut at
-/// 32 cells, then the `close` icon (`ICON_SM`) in `TEXT_2` on
-/// an `ATTACH_REMOVE`-wide, chip-high slot, a ghost fill under the pointer.
+/// A pending file (`components::chip`; in Solo inside the box, over the
+/// input): the file mark and the name in `TEXT`, cut at 32 cells, then its
+/// remove (`components::chip_remove`).
 pub const ATTACH_CHIP_H: f32 = SHELF_CHIP_H;
 pub const ATTACH_CHIP_MAX_W: f32 = 32.0 * CH;
-pub const ATTACH_REMOVE: f32 = S6;
 /// The pending tray never grows past this: a narrow Pane wraps its chips
 /// into more rows, and the rows scroll here so the field and Send stay on
 /// screen. A shut tray is one `ATTACH_CHIP_H` row, its count.
@@ -1335,7 +1333,6 @@ pub const ATTACH_TRAY_MAX_H: f32 = 7.0 * S7;
 /// A shelf chip: 24 high.
 pub const SHELF_CHIP_H: f32 = S7;
 pub const QUEUE_ROWS_SHOWN: usize = 3;
-pub const QUEUED_ACTION: f32 = S7;
 /// The hero box's line (a draft's, an empty Thread's: Codex's home
 /// composer, codex/home.png y932–986): at least 54 high over its toolbar
 /// row, so the box stands two rows tall, 96 in all (Codex's 98).
@@ -1347,15 +1344,10 @@ pub const COMPOSER_HERO_INPUT_H: f32 = 7.0 * S4;
 /// (`pane::composer_toolbar`).
 pub const TOOLBAR_LEAD_MAX_W: f32 = 11.0 * S6;
 pub const COMPOSER_TEXT_PAD_Y: f32 = (CTL - COMPOSER_ROW_H) / 2.0;
-/// The plan-usage popover a click on the ring opens (Claude's, measured on
-/// claude/usage-popover.png): `USAGE_POP_W` wide, its lines
-/// `S5` in from top and foot and `S6` from the
-/// sides, its head and each window `S5` apart, each window's
-/// bar `USAGE_POP_BAR_H` on `SEL`, `S1` under its
-/// line. Its foot rests `S4` above the ring's box, its right
-/// edge on the box's.
+/// The plan-usage popover a click on the ring opens (the prototype's usage
+/// float): `USAGE_POP_W` wide. Its foot rests `S4` above the ring's box,
+/// its right edge on the box's.
 pub const USAGE_POP_W: f32 = 22.0 * S6;
-pub const USAGE_POP_BAR_H: f32 = S2;
 pub const CONTEXT_RING: f32 = ICON;
 pub const CONTEXT_RING_STROKE: f32 = 2.0;
 // ----------------------------------------- menus, sheets and notifications

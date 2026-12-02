@@ -1134,34 +1134,26 @@ pub fn hero_project(label: SharedString, switcher: bool) -> Stateful<Div> {
 }
 
 /// A draft's Project or Workspace chip on the strip over the box
-/// (`env_strip`, Codex's): its mark and the choice, ringed by the one focus
-/// recipe (`components::focused`) while tab rests on it, because the
-/// popover opens on ↵ and the chip must say where ↵ will land. In a narrow
-/// Pane its label cuts first.
+/// (`env_strip`, Codex's): a picker (`toolbar_chip`) of its mark and the
+/// choice, lit while its popover is `open`, ringed by the one focus recipe
+/// (`components::focused`) while tab rests on it, because the popover
+/// opens on ↵ and the chip must say where ↵ will land. In a narrow Pane
+/// its label cuts first.
 pub fn band_chip(
     slot: usize,
     mark: ChipMark,
     label: SharedString,
     focused: bool,
-) -> Stateful<Div> {
+    open: bool,
+    cx: &gpui::App,
+) -> gpui::component::button::Button {
     // The label truncates in a narrow Pane; the tooltip keeps the whole
     // choice reachable and names the keys that change it.
     let tooltip = SharedString::from(format!("{label} \u{b7} Tab, then \u{21b5} to change"));
-    div()
-        .id(("band-chip", slot))
-        .tooltip(ferrite_ui::menu::tooltip(tooltip))
+    toolbar_chip(("band-chip", slot), env_face(mark, label), open, cx)
+        .tip_unless_open(open, tooltip)
         .debug_selector(move || format!("band-chip-{slot}"))
-        .flex()
-        .flex_shrink(1.)
-        .min_w_0()
-        .items_center()
-        .h(px(theme::CTL_SM))
-        .px(px(theme::S3))
-        .rounded(px(theme::R_CTL))
         .map(|chip| components::focused(chip, focused))
-        .hover_raised(format!("band-chip-{slot}"))
-        .press_raised()
-        .child(env_face(mark, label))
 }
 
 /// A band chip's text: the choice itself (the chip draws its own chevron).
@@ -1169,19 +1161,19 @@ pub fn band_chip_label(choice: &str) -> SharedString {
     SharedString::from(choice.to_owned())
 }
 
-/// A draft's model or effort chip: the live Composer's own toolbar chip,
-/// ringed like the band chip while tab rests on it, so tab still says
-/// where ↵ will land.
+/// A draft's model chip: the live Composer's own picker, lit while its
+/// menu is `open`, ringed like the band chip while tab rests on it, so tab
+/// still says where ↵ will land.
 pub fn draft_picker(
     id: &'static str,
     focused: bool,
     face: Div,
+    open: bool,
     cx: &gpui::App,
 ) -> gpui::component::button::Button {
-    toolbar_chip(id, cx)
+    toolbar_chip(id, face, open, cx)
         .debug_selector(move || id.to_string())
         .map(|chip| components::focused(chip, focused))
-        .child(face)
 }
 
 /// What a pending request asks of the operator, as the lexicon names it:
@@ -4098,8 +4090,6 @@ mod tests {
                             model: "Sonnet 4.5".into(),
                             effort: None,
                             loading,
-                            open: false,
-                            group: selector.into(),
                         }))
                 };
                 div()

@@ -286,49 +286,29 @@ fn chips(attachments: Attachments) -> gpui::AnyElement {
         let open = uploaded.get(&path).unwrap_or(&path).clone();
         let open_local = local.contains(&path) && !uploaded.contains_key(&path);
         let explanation = readiness.get(&path).and_then(Readiness::explanation);
-        let chip = div()
+        let chip = ferrite_ui::components::chip()
             .id(("attachment", index))
             .debug_selector(move || format!("tray-file-{index}"))
             .when_some(explanation.filter(|_| live), |chip, why| {
                 chip.tooltip(ferrite_ui::menu::tooltip(why))
             })
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(theme::CH))
-            .h(px(theme::ATTACH_CHIP_H))
             .max_w(px(theme::ATTACH_CHIP_MAX_W))
-            .min_w_0()
-            .px(px(theme::S4))
-            .rounded(px(theme::R_CTL))
-            .bg(theme::SEL)
+            .when(on_remove.is_none(), |chip| chip.pr(px(theme::S4)))
             .when(live, |chip| {
                 chip.cursor_pointer()
                     .hover_carried(format!("attachment-{index}-{}", open.display()))
             })
-            .font_family(theme::FONT_UI)
-            .text_size(px(theme::T_SM))
-            .line_height(px(theme::LH_SM))
-            .font_weight(theme::W_BODY)
-            .text_color(rgb(theme::TEXT))
-            .whitespace_nowrap()
-            .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .justify_center()
-                    .size(px(theme::ICON_SM))
-                    .child(ferrite_ui::icons::icon(
-                        ferrite_ui::icons::FILE,
-                        theme::ICON_SM,
-                        theme::TEXT,
-                    )),
-            )
+            .child(ferrite_ui::icons::icon(
+                ferrite_ui::icons::FILE,
+                theme::ICON_SM,
+                theme::TEXT_2,
+            ))
+            // A file's name is the `.chip.file .lk`: `TEXT`.
             .child(
                 div()
                     .min_w_0()
                     .truncate()
+                    .text_color(rgb(theme::TEXT))
                     .child(SharedString::from(name.clone())),
             )
             .children(
@@ -858,31 +838,18 @@ fn tile_remove(
 /// comments` in `TEXT`, and a quiet `×` that drops them all.
 fn review_chip(comments: usize, on_drop: Option<DropReview>) -> gpui::Div {
     use ferrite_ui::theme;
-    use gpui::{div, rgb, SharedString};
+    use gpui::SharedString;
     let label = format!(
         "{comments} review comment{}",
         if comments == 1 { "" } else { "s" }
     );
-    div()
+    ferrite_ui::components::chip()
         .debug_selector(|| "review-attachment".into())
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(theme::CH))
-        .h(px(theme::ATTACH_CHIP_H))
-        .px(px(theme::S4))
-        .rounded(px(theme::R_CTL))
-        .bg(theme::SEL)
-        .font_family(theme::FONT_UI)
-        .text_size(px(theme::T_SM))
-        .line_height(px(theme::LH_SM))
-        .font_weight(theme::W_BODY)
-        .text_color(rgb(theme::TEXT))
-        .whitespace_nowrap()
+        .when(on_drop.is_none(), |chip| chip.pr(px(theme::S4)))
         .child(ferrite_ui::icons::icon(
             ferrite_ui::icons::PENCIL,
             theme::ICON_SM,
-            theme::TEXT,
+            theme::TEXT_2,
         ))
         .child(SharedString::from(label))
         .when_some(on_drop, |chip, on_drop| {
@@ -966,25 +933,10 @@ fn retry_of(state: Option<&Readiness>, retry: Option<Retry>) -> Option<Retry> {
     }
 }
 
-/// A chip's remove control: the `close` icon (`ICON_SM`) in
-/// `TEXT_2` in an `ATTACH_REMOVE`-wide slot, the kit ghost's fill under the
-/// pointer — a tab stop in the `PromptAttachment` context, so its Enter
-/// never sends.
+/// A chip's remove control (`components::chip_remove`) in the
+/// `PromptAttachment` context, so its Enter never sends.
 pub(crate) fn remove_button(id: impl Into<ElementId>) -> gpui::component::button::Button {
-    use ferrite_ui::theme;
-    ferrite_ui::components::button(id)
-        .tab_stop(true)
-        .p_0()
-        .flex_shrink_0()
-        .h(px(theme::ATTACH_CHIP_H))
-        .w(px(theme::ATTACH_REMOVE))
-        .rounded(px(theme::R_TIGHT))
-        .key_context("PromptAttachment")
-        .child(ferrite_ui::icons::icon(
-            ferrite_ui::icons::CLOSE,
-            theme::ICON_SM,
-            theme::TEXT_2,
-        ))
+    ferrite_ui::components::chip_remove(id).key_context("PromptAttachment")
 }
 
 impl RenderOnce for Attachments {

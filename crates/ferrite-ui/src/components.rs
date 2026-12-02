@@ -1282,8 +1282,9 @@ pub fn toggle_button(
 /// side, its parts `S3` apart, `R_CTL`, Inter `T_SM`/`W_LABEL` in `TEXT_2`,
 /// a chevron after `label`. Under the pointer, or while the menu it opens
 /// is `open`, it is `HOVER` with its words `TEXT`, blending over
-/// `MOTION_CONTROL_HOVER`; a press does not squish it. The caller makes it
-/// a menu's button (`MenuDoor`).
+/// `motion::HOVER_ROW`; a press does not squish it. `label` takes the
+/// picker's ink unless it sets its own. The caller makes it a menu's
+/// button (`MenuDoor`).
 pub fn picker(id: impl Into<ElementId>, label: impl IntoElement, open: bool, cx: &App) -> Button {
     let id = id.into();
     let key = crate::pointer::hover_key(&id);
@@ -1312,11 +1313,11 @@ pub fn picker(id: impl Into<ElementId>, label: impl IntoElement, open: bool, cx:
         )
 }
 
-/// A list row that presses, the prototype's `.nrow` and `.mi`: `ROW`
-/// high, `S4` either side, its parts `S4` apart at `R_CTL`, 13px words in
-/// `TEXT_2`; under the pointer a `HOVER` fill and `TEXT` over
-/// `motion::HOVER_ROW`, `selected` a standing `SEL` with `TEXT`. It takes no
-/// press scale. `content` fills the row from its left.
+/// A list row that presses, the prototype's `.mi`: `ROW` high, `S4`
+/// either side, its parts `S4` apart at `R_CTL`, 13px words in `TEXT_2`;
+/// under the pointer a `HOVER` fill and `TEXT` over `motion::HOVER_ROW`,
+/// and `selected` (`.mi[aria-selected]`) standing there. It takes no press
+/// scale. `content` fills the row from its left.
 pub fn row_button(
     id: impl Into<ElementId>,
     content: impl IntoElement,
@@ -1326,8 +1327,7 @@ pub fn row_button(
     let id = id.into();
     let key = crate::pointer::hover_key(&id);
     let t = if selected { 1.0 } else { motion::hover_t(&key) };
-    let rest: Hsla = if selected { theme::SEL.into() } else { theme::TRANSPARENT.into() };
-    let ground = motion::mix(rest, theme::HOVER.into(), if selected { 0.0 } else { t });
+    let ground = motion::mix(theme::TRANSPARENT.into(), theme::HOVER.into(), t);
     let ink = motion::mix(rgb(theme::TEXT_2).into(), rgb(theme::TEXT).into(), t);
     blended(id, ground, ground, ink, cx)
         .on_hover(motion::hover_row(key))
@@ -1712,9 +1712,28 @@ pub fn icon_button_as(
     state: IconState,
     cx: &App,
 ) -> Button {
+    let (_, glyph_size) = size.metrics();
+    icon_frame(id, size, label, state, cx, |ink| {
+        icons::icon(glyph, glyph_size, theme::TEXT)
+            .text_color(ink)
+            .into_any_element()
+    })
+}
+
+/// [`icon_button_as`] around a mark the caller draws (`mark`, handed the
+/// glyph's ink of the moment): a live reading in the `.ib` square, as the
+/// Composer's plan-usage ring is.
+pub fn icon_frame(
+    id: impl Into<SharedString>,
+    size: IconSize,
+    label: impl Into<SharedString>,
+    state: IconState,
+    cx: &App,
+    mark: impl FnOnce(Hsla) -> AnyElement,
+) -> Button {
     use gpui::component::Disableable;
     let (id, label) = (id.into(), label.into());
-    let (edge, glyph_size) = size.metrics();
+    let (edge, _) = size.metrics();
     let face = IconFace::of(&state);
     let t = motion::hover_t(&crate::pointer::hover_key(&ElementId::from(id.clone())));
     let ink = motion::mix(face.ink, face.hover_ink, t);
@@ -1743,7 +1762,7 @@ pub fn icon_button_as(
         .flex_shrink_0()
         .size(px(edge))
         .p_0()
-        .child(icons::icon(glyph, glyph_size, theme::TEXT).text_color(ink))
+        .child(mark(ink))
 }
 
 /// The Composer's one solid control, the prototype's `.send`: a `CTL`
@@ -1776,6 +1795,61 @@ pub fn send_ink(interrupt: bool) -> u32 {
 }
 
 // --------------------------------------------------------------- progress
+
+/// The one chip, the prototype's `.chip`: `CTL_SM` high, `S4` in at its
+/// start and `S1` at its end, where its remove (`chip_remove`) sits, its
+/// parts `S3` apart at `R_CTL`; the control fill (`CONTROL`) in a `LINE_2`
+/// hairline, `T_SM` words in `TEXT_2`. The caller gives it its id, its
+/// mark and words, and its press.
+pub fn chip() -> Div {
+    text_ui()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(theme::S3))
+        .h(px(theme::CTL_SM))
+        .min_w_0()
+        .max_w_full()
+        .pl(px(theme::S4))
+        .pr(px(theme::S1))
+        .rounded(px(theme::R_CTL))
+        .bg(theme::CONTROL)
+        .shadow(inset_ring(theme::LINE_2))
+        .text_size(px(theme::T_SM))
+        .line_height(px(theme::LH_SM))
+        .text_color(rgb(theme::TEXT_2))
+        .whitespace_nowrap()
+}
+
+/// A chip's remove, the prototype's `.chip .ib`: a `CTL_XS` square at
+/// `R_CTL`, the `CLOSE` mark at `ICON_SM` in `TEXT_3`, a tab stop.
+pub fn chip_remove(id: impl Into<ElementId>) -> Button {
+    button(id)
+        .tab_stop(true)
+        .p_0()
+        .flex_shrink_0()
+        .size(px(theme::CTL_XS))
+        .child(icons::icon(icons::CLOSE, theme::ICON_SM, theme::TEXT_3))
+}
+
+/// A reading of how much is used, the prototype's `.meter`: a bar `S2`
+/// high at `S1` radius across what holds it, its track `SEL`, `fraction`
+/// (clamped) of it filled in `ink`.
+pub fn meter(fraction: f32, ink: u32) -> Div {
+    div()
+        .w_full()
+        .h(px(theme::S2))
+        .rounded(px(theme::S1))
+        .overflow_hidden()
+        .bg(theme::SEL)
+        .child(
+            div()
+                .h_full()
+                .rounded(px(theme::S1))
+                .w(gpui::relative(fraction.clamp(0., 1.)))
+                .bg(rgb(ink)),
+        )
+}
 
 /// How far something has come, as a bar across what holds it: the kit's
 /// `Progress` at one size, the one bar Ferrite draws. A toast that follows

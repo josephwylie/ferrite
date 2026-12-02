@@ -7,8 +7,8 @@ use ferrite_core::transcript::RateLimits;
 use ferrite_core::{ContextDetails, ContextItem, RateLimitWindow};
 
 /// The footer's plan-usage ring (Claude's): the fullest account window the
-/// provider reported, drawn round a `CONTEXT_RING` circle in a footer
-/// chip's box. Under the pointer its tooltip reads that window in one line
+/// provider reported, drawn round a `CONTEXT_RING` circle in an icon
+/// button's square (`components::icon_frame`, the prototype's `.ib`). Under the pointer its tooltip reads that window in one line
 /// (`Weekly · all models: 17% · Resets Tue 3:30 pm`); a click opens the
 /// popover above it (`plan_usage_card`, headed with the account's `plan`
 /// where the provider named it), which the box wears as selected while it
@@ -31,15 +31,17 @@ pub fn plan_usage_ring(
         .collect::<Vec<_>>()
         .join(" \u{b7} ");
     let id = id.into();
-    let trigger = toolbar_chip(id.clone(), cx)
-        .debug_selector(|| "plan-usage-ring".into())
-        .flex_shrink_0()
-        .px(px((theme::CTL_SM - theme::CONTEXT_RING) / 2.))
-        .tip(tip)
-        .child(UsageRing {
-            id: gpui::ElementId::NamedChild(std::sync::Arc::new(id.clone()), "ring".into()),
-            fraction: used,
-        });
+    let ring = gpui::ElementId::NamedChild(std::sync::Arc::new(id.clone()), "ring".into());
+    let trigger = components::icon_frame(
+        SharedString::from(id.to_string()),
+        components::IconSize::Standard,
+        "Plan usage",
+        components::IconState::Plain,
+        cx,
+        |_| UsageRing { id: ring, fraction: used }.into_any_element(),
+    )
+    .debug_selector(|| "plan-usage-ring".into())
+    .tip(tip);
     let popover = gpui::component::popover::Popover::new(gpui::ElementId::NamedChild(
         std::sync::Arc::new(id),
         "popover".into(),
@@ -116,11 +118,12 @@ fn percent(fraction: f32) -> String {
     format!("{}%", (fraction.clamp(0., 1.) * 100.).round() as u32)
 }
 
-/// The ring's popover (Claude's `Plan usage limits · Max`): a quiet head
-/// naming the plan where the provider did, then each reported window — its
-/// name, when it resets (`Resets Tue 3:30 pm`) and the share used in full
-/// ink, over its bar in `usage_bar_ink`. No `See all`: nothing in Ferrite
-/// stands behind it.
+/// The ring's popover, the prototype's usage float: the float's heading
+/// (`menu::section`) naming the plan where the provider did, then each
+/// reported window (`.urow`) — its name and the share used in `TEXT_3`,
+/// its meter (`components::meter`) in `usage_bar_ink`, and when it resets
+/// (`Resets Tue 3:30 pm`) in 11px `TEXT_3`. No `See all`: nothing in
+/// Ferrite stands behind it.
 fn plan_usage_card(limits: RateLimits, plan: Option<SharedString>, now: SystemTime) -> Div {
     let window = |(name, limit, span): (&'static str, RateLimitWindow, Duration)| {
         let used = limit.used_fraction.clamp(0., 1.);
@@ -129,65 +132,46 @@ fn plan_usage_card(limits: RateLimits, plan: Option<SharedString>, now: SystemTi
         div()
             .flex()
             .flex_col()
-            .gap(px(theme::S1))
+            .gap(px(theme::S2))
+            .px(px(theme::S4))
+            .py(px(theme::S2))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(theme::S5))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(rgb(TEXT))
-                            .child(name),
-                    )
-                    .children(reset_label(limit.resets_at, span, now).map(|reset| {
-                        div()
-                            .flex_shrink_0()
-                            .text_color(rgb(TEXT_2))
-                            .child(reset)
-                    }))
+                    .gap(px(theme::S4))
+                    .child(div().flex_1().min_w_0().truncate().child(name))
                     .child(components::tabular(
                         div()
                             .debug_selector(move || selector.clone())
                             .flex_shrink_0()
-                            .text_color(rgb(TEXT))
+                            .text_color(rgb(theme::TEXT_3))
                             .child(reading),
                     )),
             )
-            .child(
+            .child(components::meter(used, usage_bar_ink(used)))
+            .children(reset_label(limit.resets_at, span, now).map(|reset| {
                 div()
-                    .w_full()
-                    .h(px(theme::USAGE_POP_BAR_H))
-                    .rounded_full()
-                    .overflow_hidden()
-                    .bg(theme::SEL)
-                    .child(
-                        div()
-                            .h_full()
-                            .w(relative(used))
-                            .bg(rgb(usage_bar_ink(used))),
-                    ),
-            )
+                    .text_size(px(theme::T_XS))
+                    .line_height(px(theme::LH_SM))
+                    .text_color(rgb(theme::TEXT_3))
+                    .child(reset)
+            }))
     };
     components::floating_surface()
         .debug_selector(|| "plan-usage-card".into())
-        .flex()
-        .flex_col()
-        .gap(px(theme::S5))
         .w(px(theme::USAGE_POP_W))
-        .px(px(theme::S6))
-        .py(px(theme::S5))
-        .font_family(theme::FONT_UI)
         .text_size(px(theme::T_SM))
         .line_height(px(theme::LH_LG))
         .whitespace_nowrap()
-        .child(div().text_color(rgb(TEXT_2)).child(match plan {
-            Some(plan) => SharedString::from(format!("Plan usage limits \u{b7} {plan}")),
-            None => "Plan usage limits".into(),
-        }))
+        .child(ferrite_ui::menu::section(
+            match plan {
+                Some(plan) => SharedString::from(format!("Plan usage limits \u{b7} {plan}")),
+                None => "Plan usage limits".into(),
+            },
+            None,
+            None,
+        ))
         .children(plan_windows(limits).map(window))
 }
 

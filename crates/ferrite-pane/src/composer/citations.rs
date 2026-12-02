@@ -487,7 +487,7 @@ pub(super) fn tray(entity: &Entity<Composer>, now: Instant, cx: &App) -> Option<
 /// when it carries a comment.
 fn chip_face(_index: Option<usize>, reply: &Reply) -> Vec<AnyElement> {
     let face = vec![
-        icons::icon(icons::QUOTE, theme::ICON_SM, theme::TEXT).into_any_element(),
+        icons::icon(icons::QUOTE, theme::ICON_SM, theme::TEXT_2).into_any_element(),
         div()
             .min_w_0()
             .truncate()
@@ -497,22 +497,12 @@ fn chip_face(_index: Option<usize>, reply: &Reply) -> Vec<AnyElement> {
     face
 }
 
+/// A reply's chip (`components::chip`): its open button carries the
+/// chip's start inset, so the whole of its mark and words press.
 fn chip_shell() -> gpui::Div {
-    div()
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .h(px(theme::ATTACH_CHIP_H))
+    components::chip()
+        .pl_0()
         .max_w(px(theme::ATTACH_CHIP_MAX_W))
-        .min_w_0()
-        .rounded(px(theme::R_CTL))
-        .bg(theme::SEL)
-        .font_family(theme::FONT_UI)
-        .text_size(px(theme::T_SM))
-        .line_height(px(theme::LH_SM))
-        .font_weight(theme::W_BODY)
-        .text_color(rgb(theme::TEXT))
-        .whitespace_nowrap()
 }
 
 /// A reply taken off the draft at `left`, closing its place: its chip
@@ -564,12 +554,12 @@ fn chip_view(
         .tab_stop(live)
         .key_context("PromptAttachment")
         .p_0()
-        .px(px(theme::S4))
+        .pl(px(theme::S4))
         .h(px(theme::ATTACH_CHIP_H))
         .min_w_0()
         .flex()
         .items_center()
-        .gap(px(theme::CH))
+        .gap(px(theme::S3))
         .children(chip_face(index, reply));
     let mut remove = crate::attachments::remove_button(SharedString::from(format!(
         "remove-reply-{}",
@@ -602,8 +592,7 @@ fn chip_view(
         index.map_or_else(|| "gone".to_string(), |index| index.to_string())
     )))
     .tab_stop(live)
-    .h(px(theme::ATTACH_CHIP_H))
-    .w(px(theme::ATTACH_CHIP_H))
+    .size(px(theme::CTL_XS))
     .p_0()
     .child(
         div()
@@ -613,7 +602,7 @@ fn chip_view(
             .child(icons::icon(
                 icons::PENCIL,
                 theme::ICON_SM,
-                theme::TEXT_2,
+                theme::TEXT_3,
             )),
     );
     if let (Some(entity), Some(index)) = (entity, index) {
