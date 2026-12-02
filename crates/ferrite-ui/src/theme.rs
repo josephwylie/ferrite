@@ -176,6 +176,9 @@ pub const LIFT_SPREAD: f32 = -12.0;
 
 pub const FONT_UI: &str = "Inter";
 pub const FONT_CODE: &str = "Geist Mono";
+/// A key cap's symbol (`⏎`, `⌘`, `⇧`): the prototype's web Geist Mono has
+/// none of them, so its mono stack draws them in Menlo.
+pub const FONT_KEY: &str = "Menlo";
 
 /// Key caps and project tags (in `FONT_CODE`).
 pub const T_2XS: f32 = 10.0;

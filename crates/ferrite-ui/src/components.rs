@@ -1155,9 +1155,16 @@ pub fn key_selector(keys: &str) -> &'static str {
 }
 
 /// One key on its own cap, the prototype's `.cap`: the glyph in
-/// `FONT_CODE` `T_2XS`/`W_LABEL` `TEXT_2` on `CAP`, `MARK` high and at
-/// least as wide, `INSET_XS` either side, at `R_CAP`.
+/// `FONT_CODE` (a symbol in `FONT_KEY`) `T_2XS`/`W_LABEL` `TEXT_2` on
+/// `CAP`, `MARK` high and at least as wide, `INSET_XS` either side, at
+/// `R_CAP`.
 pub fn key_cap(key: impl Into<SharedString>) -> Div {
+    let key = key.into();
+    let face = if key.chars().all(|c| c.is_ascii()) {
+        theme::FONT_CODE
+    } else {
+        theme::FONT_KEY
+    };
     div()
         .flex()
         .flex_shrink_0()
@@ -1168,12 +1175,12 @@ pub fn key_cap(key: impl Into<SharedString>) -> Div {
         .px(px(theme::INSET_XS))
         .rounded(px(theme::R_CAP))
         .bg(theme::CAP)
-        .font_family(theme::FONT_CODE)
+        .font_family(face)
         .text_size(px(theme::T_2XS))
         .font_weight(theme::W_LABEL)
         .line_height(px(theme::MARK))
         .text_color(rgb(theme::TEXT_2))
-        .child(key.into())
+        .child(key)
 }
 
 /// A chord as its glyphs, one stroke after another: `cmd-k` → `⌘K`.
@@ -2630,6 +2637,12 @@ mod tests {
         assert_eq!(style.background, Some(Fill::from(theme::mix(theme::INK, 0.12))));
         assert_eq!(style.text.font_family, Some(theme::FONT_CODE.into()));
         assert_eq!(style.text.font_size, Some(px(10.).into()));
+        let mut enter = key_cap("⏎");
+        assert_eq!(
+            enter.style().text.font_family,
+            Some(theme::FONT_KEY.into()),
+            "a symbol in the face the prototype's stack falls back to"
+        );
     }
 
     #[test]
