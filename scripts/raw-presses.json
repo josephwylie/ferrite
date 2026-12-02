@@ -61,7 +61,7 @@
   "crates/ferrite-pane/src/pane/usage.rs": 1,
   "crates/ferrite-pane/src/pane/working.rs": 2,
   "crates/ferrite-pane/src/transcript.rs": 1,
-  "crates/ferrite-pane/src/transcript/actions.rs": 3,
+  "crates/ferrite-pane/src/transcript/actions.rs": 1,
   "crates/ferrite-pane/src/transcript/divider.rs": 1,
   "crates/ferrite-pane/src/transcript/message_menu.rs": 2,
   "crates/ferrite-pane/src/transcript/pill.rs": 1,

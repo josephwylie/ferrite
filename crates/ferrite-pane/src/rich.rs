@@ -583,16 +583,7 @@ impl gpui::RenderOnce for Markdown {
                 view.selection_document(document, self.id)
             })
             .find(self.find)
-            .fresh((self.streaming || self.landing.is_some()).then(|| {
-                gpui::base::text::TextFresh {
-                    fade: ferrite_ui::motion::STREAM_FADE.duration(),
-                    ease: Rc::new(|t| ferrite_ui::motion::STREAM_FADE.progress(t)),
-                    ground: rgb(theme::GROUND).into(),
-                    land: self
-                        .landing
-                        .map(|ended| (ended, ferrite_ui::motion::STREAM_LAND)),
-                }
-            }))
+            .fresh((self.streaming || self.landing.is_some()).then(|| streamed_paint(self.landing)))
             .font_family(face)
             // A line's trailing space hangs past its edge, as CSS lets it:
             // GPUI counts it when wrapping, so a word that ends within a
@@ -673,25 +664,17 @@ impl gpui::RenderOnce for Markdown {
                     format!("code-actions-{actions_namespace}-{:?}", block.span).into();
                 let code = block.code();
                 let language = block.lang();
-                let selected = block.has_selection();
-                let key = id.clone();
                 let actions = window.use_keyed_state(id, cx, |_, cx| CodeActions {
                     code: code.clone(),
                     language: language.clone(),
                     copied: false,
-                    selected,
                     focus: cx.focus_handle(),
-                    key,
                 });
                 actions.update(cx, |actions, cx| {
                     if actions.code != code || actions.language != language {
                         actions.code = code;
                         actions.language = language;
                         actions.copied = false;
-                        cx.notify();
-                    }
-                    if actions.selected != selected {
-                        actions.selected = selected;
                         cx.notify();
                     }
                 });
@@ -714,35 +697,17 @@ struct CodeActions {
     code: SharedString,
     language: Option<SharedString>,
     copied: bool,
-    /// The caret or a selection is inside the block.
-    selected: bool,
     focus: gpui::FocusHandle,
-    /// The hover blend's key: the block's own actions id.
-    key: SharedString,
 }
 
 impl gpui::Render for CodeActions {
-    fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         let code = self.code.clone();
         // The overlay covers the whole block (the vendor lays it over the
-        // code with no layout of its own): the pointer anywhere on the block
-        // blends the actions in over 150ms; keyboard focus inside them, or
-        // the caret or a selection inside the block, shows them at once.
-        let revealed = self.selected || self.focus.contains_focused(window, cx);
-        let shown = if revealed {
-            1.
-        } else {
-            ferrite_ui::motion::hover_t(&self.key)
-        };
-        // The transcript around this overlay is a cached view: while the
-        // blend is mid-flight, ask for the next frame's render here (the
-        // cached ancestors follow).
-        if shown > 0. && shown < 1. {
-            cx.notify();
-        }
-        // The block's head (the prototype's `.chead`): `CODE_HEAD_H` over
-        // the code, the language at the left in `T_XS` mono `TEXT_3`, `S5`
-        // in, the actions at the right, `S1` in.
+        // code with no layout of its own). The block's head (the
+        // prototype's `.chead`): `CODE_HEAD_H` over the code, the language
+        // at the left in `T_XS` mono `TEXT_3`, `S5` in, the actions at the
+        // right, `S1` in, shown at rest.
         let mut actions = gpui::div()
             .key_context("TranscriptCodeActions")
             .track_focus(&self.focus)
@@ -768,17 +733,16 @@ impl gpui::Render for CodeActions {
                     .text_color(rgb(theme::TEXT_3))
                     .children(self.language.clone()),
             );
-        let mut hovered = gpui::div()
+        let mut shown = gpui::div()
             .flex()
             .items_center()
-            .gap(px(theme::S2))
-            .opacity(shown);
+            .gap(px(theme::S2));
         if self
             .language
             .as_ref()
             .is_some_and(|lang| lang.eq_ignore_ascii_case("html"))
         {
-            hovered = hovered.child(code_action("preview-html", cx).label("Preview").on_click(
+            shown = shown.child(code_action("preview-html", cx).label("Preview").on_click(
                 move |_, window, cx| {
                     use gpui::component::WindowExt as _;
                     let html = code.clone();
@@ -796,7 +760,7 @@ impl gpui::Render for CodeActions {
         }
         // `Copy ⌘C`: the key read from the key table, as a mono suffix on a
         // wrapper (a kit button's own tooltip is plain text).
-        hovered = hovered.child(
+        shown = shown.child(
             gpui::div()
                 .id("copy-code-tip")
                 .flex_shrink_0()
@@ -833,13 +797,11 @@ impl gpui::Render for CodeActions {
                         })),
                 ),
         );
-        actions = actions.child(hovered);
+        actions = actions.child(shown);
         gpui::div()
-            .id(SharedString::from(format!("{}-overlay", self.key)))
             .debug_selector(|| "code-overlay".into())
             .relative()
             .size_full()
-            .on_hover(ferrite_ui::motion::hover_listener(self.key.clone()))
             .child(actions)
     }
 }
@@ -866,6 +828,19 @@ fn code_action(id: &'static str, cx: &App) -> gpui::component::button::Button {
     .line_height(px(theme::LH_SM))
     .flex_shrink_0()
     .tab_stop(true)
+}
+
+/// How a streamed run is painted as its words arrive: the one seam where
+/// the renderer's word-arrival effect plugs in. Today each new run fades up
+/// out of the ground over `STREAM_FADE`, and what still fades when the turn
+/// ends (`landing`) lands over `STREAM_LAND`.
+fn streamed_paint(landing: Option<std::time::Instant>) -> gpui::base::text::TextFresh {
+    gpui::base::text::TextFresh {
+        fade: ferrite_ui::motion::STREAM_FADE.duration(),
+        ease: Rc::new(|t| ferrite_ui::motion::STREAM_FADE.progress(t)),
+        ground: rgb(theme::GROUND).into(),
+        land: landing.map(|ended| (ended, ferrite_ui::motion::STREAM_LAND)),
+    }
 }
 
 /// The scheme of a prompt's inline file chip link (`pane::prompt_text`).
