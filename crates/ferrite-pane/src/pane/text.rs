@@ -959,13 +959,10 @@ fn collect_tool_details(block: BlockId, tool: &ToolBlock, selection: &TextRuns) 
     }
 }
 
-/// A diff's selectable code, in the order its rows register it.
+/// A diff's selectable code, in the order its open step registers it.
 fn collect_diff_text(block: BlockId, diff: &Diff, selection: &TextRuns) {
-    let (cap, _) = hunk_rows(diff.hunks.iter().map(|hunk| hunk.lines.len()).sum());
-    for row in diff_rows(diff, cap) {
-        if let DiffRow::Line(side) = row {
-            let _ = selection.line(block, side.body, Vec::new());
-        }
+    for side in step_diff_lines(diff).0 {
+        let _ = selection.line(block, side.body, Vec::new());
     }
 }
 

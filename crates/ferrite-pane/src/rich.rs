@@ -707,7 +707,7 @@ impl gpui::Render for CodeActions {
         // code with no layout of its own). The block's head (the
         // prototype's `.chead`): `CODE_HEAD_H` over the code, the language
         // at the left in `T_XS` mono `TEXT_3`, `S5` in, the actions at the
-        // right, `S1` in, shown at rest.
+        // right, `S2` in, shown at rest.
         let mut actions = gpui::div()
             .key_context("TranscriptCodeActions")
             .track_focus(&self.focus)
@@ -715,7 +715,7 @@ impl gpui::Render for CodeActions {
             .absolute()
             .top_0()
             .left(px(theme::S5))
-            .right(px(theme::S1))
+            .right(px(theme::S2))
             .h(px(theme::CODE_HEAD_H))
             .flex()
             .items_center()
@@ -772,7 +772,26 @@ impl gpui::Render for CodeActions {
                     code_action("copy-code", cx)
                         .debug_selector(|| "copy-code".into())
                         .accessibility_label("Copy code")
-                        .label(if self.copied { "Copied" } else { "Copy" })
+                        .child(
+                            // At the target's right, where `Copy` stands as
+                            // the prototype's does; `Copied` fills it.
+                            gpui::div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .gap(px(theme::S3))
+                                .child(ferrite_ui::icons::icon(
+                                    if self.copied {
+                                        ferrite_ui::icons::CHECK
+                                    } else {
+                                        ferrite_ui::icons::COPY
+                                    },
+                                    theme::ICON_SM,
+                                    theme::TEXT_2,
+                                ))
+                                .child(if self.copied { "Copied" } else { "Copy" }),
+                        )
                         .when(self.copied, |button| {
                             button.debug_selector(|| "code-copied".into())
                         })
@@ -809,7 +828,7 @@ impl gpui::Render for CodeActions {
 /// A quiet text action in a fence's head (the prototype's `.btn.quiet`):
 /// `T_XS` `TEXT_2` with no ground, the hover overlay under the pointer
 /// (the one 150ms blend), pressed at once, a stable `CODE_ACTION_MIN_W`
-/// target `CTL_XS` high.
+/// target `CTL_XS + S1` high (`.chead .btn`), `S4` in.
 fn code_action(id: &'static str, cx: &App) -> gpui::component::button::Button {
     ferrite_ui::components::faded_button(
         id,
@@ -819,9 +838,9 @@ fn code_action(id: &'static str, cx: &App) -> gpui::component::button::Button {
         rgb(theme::TEXT_2).into(),
         cx,
     )
-    .h(px(theme::CTL_XS))
+    .h(px(theme::CTL_XS + theme::S1))
     .min_w(px(theme::CODE_ACTION_MIN_W))
-    .px(px(theme::CH))
+    .px(px(theme::S4))
     .rounded(px(theme::R_CTL))
     .font_family(theme::FONT_UI)
     .text_size(px(theme::T_XS))
@@ -947,13 +966,15 @@ fn style_hanging(rem_size: gpui::Pixels, base: gpui::Pixels, hang: f32) -> TextV
         })
         .with_inline_code_font(Some(theme::FONT_CODE.into()))
         .with_inline_code_wash(Some(inline_code_wash()))
-        // A table's rules run the full column (Claude's), each column its
-        // content's width — inline code at its own face — and a share of
-        // the spare width in proportion, so a table that fits wraps no
-        // cell; every one left-aligned as Claude's are — numbers too,
-        // unless the table's own `---:` asks otherwise; its rules, the
-        // head's and the rows', are the one `LINE`.
+        // A table's rules run the full column (Claude's); its first column
+        // takes the slack and every other stands `TABLE_COLUMN_W` wide, or
+        // its content's width — inline code at its own face — past that,
+        // with no room after it (the prototype's `.tbl`); every one
+        // left-aligned as Claude's are — numbers too, unless the table's
+        // own `---:` asks otherwise; its rules, the head's and the rows',
+        // are the one `LINE`.
         .with_border(theme::LINE.into())
+        .with_trailing_column_w(Some(px(theme::tx_scaled(theme::TABLE_COLUMN_W, size))))
         .with_table({
             // No box and no ground.
             let mut table = gpui::StyleRefinement::default()
@@ -1913,7 +1934,7 @@ let count = 2;
             "the language sits the code's inset in from the left"
         );
         assert!(
-            (block.right() - row.right() - px(theme::S1)).abs() < px(0.5),
+            (block.right() - row.right() - px(theme::S2)).abs() < px(0.5),
             "the actions sit the head's inset in from the right"
         );
         assert_eq!(row.size.height, px(theme::CODE_HEAD_H));

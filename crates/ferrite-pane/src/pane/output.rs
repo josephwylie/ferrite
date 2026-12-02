@@ -897,6 +897,76 @@ fn diff_highlights(side: &DiffSide, language: Option<&str>) -> (Vec<Highlight>, 
     (syntax, words)
 }
 
+/// An edit's diff in its open step (the prototype's `.sbody .sdiff`): the
+/// lines it removed and added, each after its `- ` or `+`, on a `HOVER`
+/// well at `R_CTL` with `S3` above and below; each row `WELL_PAD_X`
+/// in, one line tall and cut at the well's edge, in its wash the well's
+/// whole width. Mono on the block grid in `TEXT_2`; unchanged lines are
+/// left out. At most `HUNK_MAX_ROWS` rows, then what was left out. The
+/// code copies (`TextRuns::line`); the signs are chrome.
+pub(super) fn step_diff(selection: &TextRuns, block: BlockId, diff: &Diff, grid: Grid) -> Div {
+    let grid = grid.block();
+    let (changed, omitted) = step_diff_lines(diff);
+    let row = || {
+        div()
+            .flex()
+            .w_full()
+            .min_w_0()
+            .h(px(grid.line))
+            .px(px(theme::WELL_PAD_X))
+            .overflow_hidden()
+            .whitespace_nowrap()
+    };
+    let rows = changed.into_iter().map(|side| {
+        let DiffPaint { sign, wash, .. } = side.kind.paint();
+        row()
+            .when_some(wash, |row, wash| row.bg(wash))
+            .child(div().flex_shrink_0().child(format!("{sign} ")))
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(selection.line(block, side.body, Vec::new())),
+            )
+    });
+    on_cells(div())
+        .debug_selector(|| "step-diff".into())
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w_0()
+        .py(px(theme::S3))
+        .rounded(px(theme::R_CTL))
+        .bg(theme::HOVER)
+        .overflow_hidden()
+        .text_size(px(grid.size))
+        .line_height(px(grid.line))
+        .text_color(rgb(TEXT_2))
+        .children(rows)
+        .when(omitted > 0, |well| {
+            well.child(
+                row()
+                    .debug_selector(|| "diff-omitted".into())
+                    .child(SharedString::from(format!("\u{2026} +{omitted} lines"))),
+            )
+        })
+}
+
+/// The lines an open step's diff draws (`step_diff`), which are the lines
+/// it copies: its removed and added lines in order, at most
+/// `HUNK_MAX_ROWS`, and how many it left out.
+pub(super) fn step_diff_lines(diff: &Diff) -> (Vec<DiffSide>, usize) {
+    let changed: Vec<DiffSide> = diff_rows(diff, usize::MAX)
+        .into_iter()
+        .filter_map(|row| match row {
+            DiffRow::Line(side) if side.kind != DiffKind::Context => Some(side),
+            _ => None,
+        })
+        .collect();
+    let (cap, omitted) = hunk_rows(changed.len());
+    (changed.into_iter().take(cap).collect(), omitted)
+}
+
 /// A diff under its call (SPEC §5.4; the mockup's `.diff`): one hairline
 /// well (`diff_well`) on the content column — a header naming the file in the
 /// app's words with its size (`+4 −1`) hard right over a 1px `LINE`,

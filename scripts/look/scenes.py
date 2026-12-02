@@ -709,24 +709,25 @@ def s_steps(look):
 def open_steps(look):
     """The prototype's steps screen: the fold open, its third group (the
     commands and edits) open, and in it the second call, theme.rs's edit.
-    Group rows and step rows are CTL_SM (24) apart; the pointer then rests
-    left of the column, so no row is drawn hovered."""
+    `window find` answers the last element drawn under a selector, so the
+    summary found is the third group's. Step rows are CTL_SM (24) apart,
+    the open list S1 (2) under its summary; the pointer then rests left of
+    the column, so no row is drawn hovered."""
     run = look.run
     if run.find("tool-group-summary") is None:
         run.click("turn-fold")
         time.sleep(0.5)
-    first = run.find("tool-group-summary")
-    if first is None:
+    last = run.find("tool-group-summary")
+    if last is None:
         raise Refused("no step group drawn")
+    middle = last["y"] + last["height"] / 2
     if run.find("tool-group-members") is None:
-        run.click(x=first["x"] + 40, y=first["y"] + first["height"] / 2 + 2 * 24)
+        run.click(x=last["x"] + 40, y=middle)
         time.sleep(0.5)
-        call = run.find("tool-call")
-        if call is None:
-            raise Refused("the third group opened no step rows")
-        run.click(x=call["x"] + 200, y=call["y"] + call["height"] / 2 + 24)
+        run.wait("tool-group-members")
+        run.click(x=last["x"] + 300, y=middle + 12 + 2 + 24 + 12)
         time.sleep(0.5)
-    run.click(x=first["x"] - 60, y=first["y"])
+    run.click(x=last["x"] - 60, y=middle)
     time.sleep(0.4)
 
 
@@ -741,12 +742,6 @@ def transcript_key(look, key):
 def s_scroll_end(look):
     look.main("")
     open_steps(look)
-    first = look.run.find("tool-call")
-    if first is None:
-        raise Refused("no step row drawn")
-    for n in (2, 0):  # the third step, then the first, as the prototype opens them
-        look.run.click(x=first["x"] + 40, y=first["y"] + first["height"] * (n + 0.5))
-        time.sleep(0.4)
     transcript_key(look, "home")
     look.run.wait("scroll-to-end")
 

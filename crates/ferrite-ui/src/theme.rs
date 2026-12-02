@@ -198,8 +198,6 @@ pub const TX_LINE_RATIO: f32 = 1.5;
 pub const LH_LG: f32 = 20.0;
 pub const LH_CODE: f32 = 19.0;
 
-/// Code.
-pub const W_CODE: FontWeight = FontWeight::NORMAL;
 /// What is read.
 pub const W_BODY: FontWeight = FontWeight(450.0);
 /// Titles, tabs, buttons, labels.
@@ -271,8 +269,9 @@ pub const TX_TEXT_W: f32 = 640.0;
 /// bubble, and under an answer.
 pub const ACTIONS_H: f32 = 22.0;
 pub const ACTIONS_H_ANSWER: f32 = 18.0;
-/// The failure strip's room before its mark.
-pub const FAIL_STRIP_PAD_L: f32 = 10.0;
+/// A well's room inside its sides: the failure strip's before its mark
+/// (`.fail`), an open step's code rows' (`.sbody .out`, `.sdiff`).
+pub const WELL_PAD_X: f32 = 10.0;
 /// An open step's body, in from the column to stand under its label.
 pub const STEP_BODY_INDENT: f32 = 22.0;
 /// An open group's list: its rows' room past its hairline, and how tall it
@@ -835,6 +834,10 @@ pub fn tx_gutter(size: f32) -> f32 {
 pub const PARENT_PILL_H: f32 = LH_SM + 2.0 * (S2 + HAIRLINE_W);
 pub const PARENT_DETAIL_W: f32 = 20.0 * S6;
 
+/// A table's columns after its first (the prototype's `.tbl td:not(:first-child)`):
+/// at least this wide, the first taking the slack.
+pub const TABLE_COLUMN_W: f32 = 72.0;
+
 /// A Standard-size step at reading size `reading`, whole pixels.
 pub fn tx_scaled(step: f32, reading: f32) -> f32 {
     (step * reading / T_MD).round()
@@ -959,8 +962,9 @@ pub const QUOTE_ROW_LINES: usize = 2;
 /// A diff's lines sit this many cells (at the diff's size) in from its
 /// well's sides.
 pub const CODE_PAD_CELLS: f32 = 2.0;
-/// Code actions keep a stable target when Copy becomes Copied.
-pub const CODE_ACTION_MIN_W: f32 = 7.0 * S4;
+/// Code actions keep a stable target when Copy becomes Copied: its glyph,
+/// `S3`, `Copied` and the button's `S4` either side.
+pub const CODE_ACTION_MIN_W: f32 = 9.0 * S4;
 /// A reading dialog (the html preview, What's New): the reading column's
 /// width, and a height cap before its body scrolls.
 pub const READING_DIALOG_MAX_H: f32 = 32.0 * S6;

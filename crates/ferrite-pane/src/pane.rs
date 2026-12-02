@@ -40,7 +40,7 @@ pub use composer::{
 };
 use composer::{composer_region, env_face, ComposerStack};
 pub use menus::{menu_item, menu_popover, menu_row, picker_row, MenuRow};
-use output::{call_body, diff_rows, hunk_rows, render_diff, running_tests, DiffRow};
+use output::{call_body, render_diff, running_tests, step_diff, step_diff_lines};
 pub use output::{diff_number_cells, test_elbow, trail_diff_stat, DiffKind, DiffPaint, TestElbow};
 pub use prompt::{prompt_text, PromptText};
 pub(crate) use text::{collect_block_text, collect_group_text, group_live, group_tools, is_agent_card};
@@ -1735,6 +1735,7 @@ pub fn init_components(cx: &mut gpui::App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::output::{diff_rows, hunk_rows, DiffRow};
     use ferrite_core::docview::Instruments;
     use ferrite_core::provider::Provider;
     /// A multi-line queued prompt reads as one line in its one-line row.
