@@ -136,7 +136,8 @@ class SelectionTests(unittest.TestCase):
 
     def test_the_untangling_guards_select_the_macos_checks_only(self):
         # No step names the tangle's baseline: check_tangle.py reads it.
-        for path in ["scripts/check_tangle.py", "scripts/tangle.json", "scripts/check_crate_graph.py"]:
+        for path in ["scripts/check_tangle.py", "scripts/tangle.json", "scripts/check_crate_graph.py",
+                     "scripts/check_look_census.py", "scripts/look-census.json"]:
             with self.subTest(path=path):
                 result = select(self.packages, [path], windows=True)
                 self.assertTrue(result["code"])

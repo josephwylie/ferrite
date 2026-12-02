@@ -64,7 +64,7 @@ jobs:
           # The crate-graph tests run cargo tree, which asks rustc for its
           # version through the wrapper; this job installs no sccache.
           RUSTC_WRAPPER: ''
-        run: python -m unittest test_check_tangle test_check_crate_graph test_junit_summary test_quarantine
+        run: python -m unittest test_check_tangle test_check_look_census test_check_crate_graph test_junit_summary test_quarantine
       - id: scope
         name: Check architecture and select verification
         env:
@@ -252,6 +252,9 @@ jobs:
       - name: Hold the root view's tangle to the baseline
         if: ${{ !cancelled() }}
         run: python3 scripts/check_tangle.py
+      - name: Hold design values outside the theme to the baseline
+        if: ${{ !cancelled() }}
+        run: python3 scripts/check_look_census.py
       - name: Keep feature crates off the shell on Cargo's resolved graph
         if: ${{ !cancelled() }}
         run: python3 scripts/check_crate_graph.py

@@ -1,0 +1,103 @@
+{
+  "ferrite": {
+    "radius": 0,
+    "duration": 1,
+    "colour": 0,
+    "face": 0,
+    "size": 4
+  },
+  "ferrite-cockpit": {
+    "radius": 0,
+    "duration": 14,
+    "colour": 5,
+    "face": 1,
+    "size": 31
+  },
+  "ferrite-factory": {
+    "radius": 0,
+    "duration": 0,
+    "colour": 1,
+    "face": 0,
+    "size": 9
+  },
+  "ferrite-focus-notify": {
+    "radius": 0,
+    "duration": 1,
+    "colour": 0,
+    "face": 0,
+    "size": 0
+  },
+  "ferrite-frame": {
+    "radius": 10,
+    "duration": 0,
+    "colour": 20,
+    "face": 8,
+    "size": 76
+  },
+  "ferrite-nav": {
+    "radius": 0,
+    "duration": 2,
+    "colour": 0,
+    "face": 2,
+    "size": 1
+  },
+  "ferrite-pane": {
+    "radius": 13,
+    "duration": 24,
+    "colour": 64,
+    "face": 0,
+    "size": 143
+  },
+  "ferrite-prs": {
+    "radius": 0,
+    "duration": 0,
+    "colour": 1,
+    "face": 1,
+    "size": 17
+  },
+  "ferrite-review": {
+    "radius": 0,
+    "duration": 0,
+    "colour": 0,
+    "face": 0,
+    "size": 0
+  },
+  "ferrite-reviewr": {
+    "radius": 0,
+    "duration": 3,
+    "colour": 0,
+    "face": 0,
+    "size": 1
+  },
+  "ferrite-settings": {
+    "radius": 0,
+    "duration": 0,
+    "colour": 0,
+    "face": 0,
+    "size": 2
+  },
+  "ferrite-terminal": {
+    "radius": 0,
+    "duration": 0,
+    "colour": 0,
+    "face": 0,
+    "size": 4
+  },
+  "ferrite-tools": {
+    "radius": 0,
+    "duration": 0,
+    "colour": 0,
+    "face": 0,
+    "size": 2
+  },
+  "ferrite-ui": {
+    "radius": 2,
+    "duration": 2,
+    "colour": 3,
+    "face": 1,
+    "size": 12
+  },
+  "theme tokens": {
+    "named": 1123
+  }
+}

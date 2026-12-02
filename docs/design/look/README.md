@@ -42,27 +42,39 @@ These were decided while the prototype was made. They hold wherever the prototyp
 
 ## Motion
 
+Read from the prototype's computed styles (`measured.md` has every transition). Where the prototype draws a surface at once, the timing here is the rule.
+
 | What | Timing |
 | --- | --- |
-| Streamed text | 400ms linear fade |
+| Streamed text | 500ms `cubic-bezier(.165,.84,.44,1)`: each word sharpens from a 4px blur and rises 2px |
 | Prompt bubble arriving | 450ms `cubic-bezier(.34,1.3,.64,1)`, scale from .92 at the right edge, 6px rise |
 | Chevron | 200ms `cubic-bezier(.4,0,.2,1)` |
+| Buttons | hover 150ms, press scales to .97 |
+| Icon buttons, rows, tabs, Send | hover 120ms, press scales to .96 |
 | Menus | 100ms in, 80ms out |
+| Composer menus | 180ms `cubic-bezier(.165,.84,.44,1)` rise in |
 | Popovers | 120ms in, 100ms out |
 | Dialog | 200ms |
-| Chips | 300ms in, 160ms out |
+| Chips | 300ms `cubic-bezier(.2,.9,.3,1)` in, 160ms out |
+| Lightbox | 260ms `cubic-bezier(.165,.84,.44,1)` |
+| Launch | exits over 750ms, the app arrives at 720ms over 500ms |
 
-## What the prototype does not settle
+## What the prototype leaves open
 
-Guesses, not confirmed against the app:
+The operator settled these after approving the prototype.
 
-- The permission mode names "Accept edits", "Plan" and "Bypass permissions".
-- The launch screen. Ferrite has none today.
-- The third crumb in the title when viewing a subagent.
+- Everything drawn gets built, including the launch screen with its Enter button and the third crumb in the title when viewing a subagent.
+- Where the prototype guessed at wording, the app's real wording wins. The permission mode names are the app's, not "Accept edits", "Plan" and "Bypass permissions".
 - Subagent rows do not say whether the agent is Claude or Codex.
+- The pinned prompt band and the minimap ticks are removed from the app.
+- Where the prototype contradicts an ADR, the prototype wins and the ADR is updated.
+- Dark only. There is no light theme.
 
-Not drawn:
+Not drawn. Each is built from the same tokens and controls, as sleek as what is drawn:
 
-- The needs-you toast, the pinned prompt band and minimap ticks, the side panel tab menu and maximise, the sidebar hover card and multi-select, renaming a title in place, the Steer state, ghost-text prediction, the drop-files sheet, and the plan, form and browser-link request cards.
+- The needs-you toast, the side panel tab menu and maximise, the sidebar hover card and multi-select, renaming a title in place, the Steer state, ghost-text prediction, the drop-files sheet, and the plan, form and browser-link request cards.
 - Every rarely seen surface.
-- Light theme. The look is dark only.
+
+## Measuring and proving
+
+`measured.md` holds every value read from the prototype's computed styles. `scripts/look/` holds the tools: one measures the prototype, one screenshots the app in the same states, one lays the two side by side, and `scripts/check_look_census.py` counts design values written outside the theme.
