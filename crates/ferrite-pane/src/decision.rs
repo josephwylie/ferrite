@@ -1226,11 +1226,11 @@ pub fn decision_chord(action: &str) -> Option<SharedString> {
         .map(|keys| components::chord_text(&keys).into())
 }
 
-/// The keys of the chord bound to a Decision act, one per cap (Claude's
-/// `⌘` `↩`): the modifiers' glyphs, then the key. Empty when nothing binds
-/// it, so a button never names a key that would not act.
-pub fn decision_keys(action: &str) -> Vec<SharedString> {
-    let Some(keys) = components::bound_chord_in(action, Some("Decision")) else {
+/// The keys of the chord bound to `action` in `context`, one per cap
+/// (Claude's `⌘` `↩`): the modifiers' glyphs, then the key. Empty when
+/// nothing binds it, so a button never names a key that would not act.
+pub fn chord_keys(action: &str, context: &str) -> Vec<SharedString> {
+    let Some(keys) = components::bound_chord_in(action, Some(context)) else {
         return Vec::new();
     };
     keys.split(' ')
@@ -1307,18 +1307,19 @@ pub fn secondary_action(
     .child(labelled(label.into(), keys, false).text_color(rgb(theme::INK_STRONG)))
 }
 
-/// A primary action with no chord: `PRIMARY` with its dark ink, as `Allow
-/// once` wears it.
+/// A primary action and its chord's keys: `PRIMARY` with its dark ink, as
+/// `Allow once` wears it.
 pub fn primary_action(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
+    keys: Vec<SharedString>,
     cx: &App,
 ) -> gpui::component::button::Button {
     components::primary_button(id, false, cx)
         .h(px(theme::CONTROL_H))
         .px(px(theme::CONTROL_PAD_X))
         .rounded(px(theme::R_CONTROL))
-        .child(labelled(label.into(), Vec::new(), true))
+        .child(labelled(label.into(), keys, true))
 }
 
 /// `Deny` (Claude's).
@@ -1328,7 +1329,7 @@ pub fn deny_button(
     disabled: bool,
     cx: &App,
 ) -> gpui::component::button::Button {
-    secondary_action(id, "Deny", decision_keys("cockpit::DenyOnce"), stacked, disabled, cx)
+    secondary_action(id, "Deny", chord_keys("cockpit::DenyOnce", "Decision"), stacked, disabled, cx)
 }
 
 /// The split primary's face: `Allow once` and its chord (`⌘⏎`) on
@@ -1349,7 +1350,7 @@ pub fn allow_button(
         .when(stacked, |button| button.flex_1())
         .child(labelled(
             "Allow once".into(),
-            decision_keys("cockpit::AllowOnce"),
+            chord_keys("cockpit::AllowOnce", "Decision"),
             true,
         ))
 }

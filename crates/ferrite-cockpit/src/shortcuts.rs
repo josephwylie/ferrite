@@ -144,6 +144,7 @@ pub(crate) fn label(action: &str, context: Option<&str>) -> Option<Entry> {
         "decision::Amend" => Row(Decision, "Amend (a note with the answer)"),
         // The Composer.
         "cockpit::Submit" => Row(Composer, "Send"),
+        "cockpit::SendNextStep" => Row(Composer, "Send the first next step, from an empty line"),
         "cockpit::AttachFiles" => Row(Composer, "Attach files or photos"),
         "composer::Newline" => Row(Composer, "New line"),
         "cockpit::Interrupt" => Row(Composer, "Interrupt"),

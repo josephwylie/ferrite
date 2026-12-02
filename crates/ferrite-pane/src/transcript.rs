@@ -426,8 +426,8 @@ fn background_opener(tool: &ferrite_core::transcript::ToolBlock, view: Option<&E
 }
 
 /// A wrap-up's next steps as buttons, the recommended one first and
-/// primary (Claude's): a press sends its words once
-/// (`TranscriptView::use_step`).
+/// primary (Claude's), with the keys that press it from an empty line: a
+/// press sends its words once (`TranscriptView::press_step`).
 fn wrap_up_steps(
     wrap: &ferrite_core::wrap_up::WrapUp,
     view: &Entity<TranscriptView>,
@@ -439,7 +439,11 @@ fn wrap_up_steps(
         .map(|(index, step)| {
             let id = SharedString::from(format!("wrap-up-step-{}-{index}", wrap.call));
             let button = if index == 0 {
-                crate::decision::primary_action(id.clone(), step.clone(), cx)
+                let keys = crate::decision::chord_keys(
+                    "cockpit::SendNextStep",
+                    ferrite_ui::keymap::WRAP_UP_EMPTY,
+                );
+                crate::decision::primary_action(id.clone(), step.clone(), keys, cx)
             } else {
                 crate::decision::secondary_action(
                     id.clone(),
@@ -455,12 +459,7 @@ fn wrap_up_steps(
             div()
                 .debug_selector(move || id.to_string())
                 .child(button.on_click(move |_, _, cx| {
-                    view.update(cx, |view, cx| {
-                        if view.use_step(&call, &words) {
-                            cx.emit(TranscriptEvent::Send(words.clone()));
-                            cx.notify();
-                        }
-                    });
+                    view.update(cx, |view, cx| view.press_step(&call, words.clone(), cx));
                 }))
                 .into_any_element()
         })
@@ -508,10 +507,10 @@ pub struct TranscriptView {
     heights: Rc<std::cell::RefCell<HashMap<RowId, f32>>>,
     /// Where each disclosure control was last laid out, which the tests
     /// aim at.
-    /// The wrap-up step each box has had pressed, by the box's call, so a
-    /// second press (a double-click) sends nothing before the sent prompt
-    /// reaches the transcript and spends the box.
-    used_steps: HashMap<String, String>,
+    /// The wrap-up boxes a step was pressed on, by call, so a second press
+    /// (a double-click) sends nothing before the sent prompt reaches the
+    /// transcript and spends the box.
+    used_steps: HashSet<String>,
     /// Cited Blocks Go to source found gone from this transcript: their
     /// Quote rows say so.
     missing_sources: HashSet<BlockId>,
@@ -684,7 +683,7 @@ impl TranscriptView {
             pinned_asked: Rc::new(Cell::new(None)),
             cite_landing: Rc::new(Cell::new(None)),
             heights: Default::default(),
-            used_steps: HashMap::new(),
+            used_steps: HashSet::new(),
             missing_sources: HashSet::new(),
             cited: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -1506,60 +1505,25 @@ impl TranscriptView {
         }
     }
 
-    /// Take a wrap-up step as sent: false when the box is spent already (a
-    /// step of it was pressed, or a later prompt followed it), so a repeat
-    /// press sends nothing.
-    fn use_step(&mut self, call: &str, words: &str) -> bool {
-        if self.used_steps.contains_key(call) || self.wrap_up_moved_on(call) {
-            return false;
+    /// Send a wrap-up step's words as the next prompt, once: nothing when
+    /// the box is spent already (a step of it was pressed, or the Thread
+    /// went past it), so a repeat press sends nothing.
+    fn press_step(&mut self, call: &str, words: String, cx: &mut Context<Self>) {
+        let offered = ferrite_core::wrap_up::offered(&self.input.body.blocks)
+            .is_some_and(|wrap| wrap.call == call);
+        if offered && self.used_steps.insert(call.to_owned()) {
+            cx.emit(TranscriptEvent::Send(words));
+            cx.notify();
         }
-        self.used_steps.insert(call.to_owned(), words.to_owned());
-        true
     }
 
-    /// The blocks after the wrap-up of `call`.
-    fn after_wrap_up(&self, call: &str) -> &[ferrite_core::transcript::Block] {
-        let at = self
-            .input
-            .body
-            .blocks
-            .iter()
-            .rposition(|block| matches!(&block.body, Body::WrapUp(wrap) if wrap.call == call));
-        at.map_or(&[], |at| &self.input.body.blocks[at + 1..])
-    }
-
-    /// Whether the Thread has gone past the wrap-up of `call`: a prompt
-    /// or another wrap-up came after it.
-    fn wrap_up_moved_on(&self, call: &str) -> bool {
-        self.after_wrap_up(call)
-            .iter()
-            .any(|block| matches!(block.body, Body::Prompt(_) | Body::WrapUp(_)))
-    }
-
-    /// What a wrap-up offers: its steps while it is live, else (spent) the
-    /// step that was sent, when one of them was.
-    fn wrap_up_face(
-        &self,
-        wrap: &ferrite_core::wrap_up::WrapUp,
-        spent: bool,
-        view: Option<&Entity<Self>>,
-        cx: &App,
-    ) -> pane::WrapUpFace {
-        let used = self.used_steps.get(&wrap.call);
-        if !spent && used.is_none() {
-            return pane::WrapUpFace::Steps(
-                view.map_or_else(Vec::new, |view| wrap_up_steps(wrap, view, cx)),
-            );
-        }
-        let sent_after = || {
-            self.after_wrap_up(&wrap.call)
-                .iter()
-                .find_map(|block| match &block.body {
-                    Body::Prompt(words) => wrap.next.iter().find(|step| *step == words).cloned(),
-                    _ => None,
-                })
+    /// The keys' press of the offered box's first step, as a click on it.
+    pub fn press_first_step(&mut self, cx: &mut Context<Self>) {
+        let Some(wrap) = ferrite_core::wrap_up::offered(&self.input.body.blocks) else {
+            return;
         };
-        pane::WrapUpFace::Spent(used.cloned().or_else(sent_after))
+        let (call, words) = (wrap.call.clone(), wrap.next[0].clone());
+        self.press_step(&call, words, cx);
     }
 
     /// The live row's press, when the running turn has trailing work: it
@@ -1876,11 +1840,12 @@ impl TranscriptView {
                 .into_any_element();
         }
         match &block.body {
-            Body::WrapUp(wrap) => {
-                let spent = matches!(row.kind(), RowKind::WrapUp { spent: true });
-                let face = self.wrap_up_face(wrap, spent, view.as_ref(), cx);
-                pane::render_wrap_up(block.id, wrap, &row_cx, face)
-            }
+            // A step pressed is on its way as the next prompt: the box is spent.
+            Body::WrapUp(wrap) if self.used_steps.contains(&wrap.call) => div().into_any_element(),
+            Body::WrapUp(wrap) => pane::render_wrap_up(
+                view.as_ref()
+                    .map_or_else(Vec::new, |view| wrap_up_steps(wrap, view, cx)),
+            ),
             _ => self.render_work(block, &row_cx, view.as_ref(), false),
         }
     }

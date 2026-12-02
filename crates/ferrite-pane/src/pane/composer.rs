@@ -486,6 +486,14 @@ fn box_composer(view: &PaneView, transcript: Option<&Transcript>, stack: Compose
     } = stack;
     let geometry = view.geometry.clone();
     let namespace = view.text_namespace();
+    // The keys answer a Decision first; a wrap-up's step only with none.
+    let key_context = if decision.is_some() {
+        Some("Decision")
+    } else {
+        transcript
+            .and_then(|transcript| ferrite_core::wrap_up::offered(transcript.blocks()))
+            .map(|_| ferrite_ui::keymap::WRAP_UP)
+    };
     let ring = |ink: u32| components::outer_ring(theme::R_COMPOSER, rgba(ink));
     // T3's `inset-shadow-2xs`: a hairline of light along the box's top.
     let highlight = div()
@@ -510,7 +518,12 @@ fn box_composer(view: &PaneView, transcript: Option<&Transcript>, stack: Compose
         .text_size(px(theme::FS_UI))
         .line_height(px(theme::LH_UI))
         .text_color(rgb(INK_STRONG))
-        .when(decision.is_some(), |field| field.key_context("Decision"))
+        .when_some(key_context, |field, context| field.key_context(context))
+        .when_some(view.transcript(), |field, transcript| {
+            field.on_action(move |_: &crate::composer::SendNextStep, _, cx| {
+                transcript.update(cx, |transcript, cx| transcript.press_first_step(cx));
+            })
+        })
         .child(ring(theme::paint::FIELD_RING.rgba()))
         .child(highlight);
     let mut field = components::on_bounds(field, move |bounds, _, _| {

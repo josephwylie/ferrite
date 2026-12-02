@@ -1,14 +1,17 @@
-//! `wrap_up`: how an agent ends a turn that did work (HD58, Claude's turn
-//! box, `claude-desktop-transcript-handoff.md` §13). One short recap, the
-//! question it waits on if any, and at most two next steps the operator can
-//! send back with one press — each step's words are exactly what is sent.
+//! `wrap_up`: the next steps an agent offers at the end of a turn that did
+//! work (HD58, Claude's turn box, `claude-desktop-transcript-handoff.md`
+//! §13). At most two, each a button under the turn's answer whose words are
+//! exactly what is sent. The answer itself stays in the agent's message.
 //!
 //! Offered on Ferrite's in-band server beside `show_visual`
 //! (`providers::claude::mcp`); the transcript folds the call into its own
-//! row (`Body::WrapUp`), never a tool row. Like a visual, it needs no
-//! persistence of its own: the call's input is durable history.
+//! row (`Body::WrapUp`), never a tool row, and places it at the turn's end
+//! whenever the agent called it. Like a visual, it needs no persistence of
+//! its own: the call's input is durable history.
 
 use serde_json::{json, Value};
+
+use crate::transcript::{Block, Body};
 
 /// The tool's name inside Ferrite's server (`visual::SERVER`).
 pub const TOOL: &str = "wrap_up";
@@ -28,12 +31,6 @@ pub fn is_tool(name: &str) -> bool {
 pub struct WrapUp {
     /// The call it came from.
     pub call: String,
-    pub recap: String,
-    /// The question the turn waits on.
-    pub ask: Option<String>,
-    /// The turn is waiting on the operator, not finished: its box says so
-    /// even with no question or step (§13: distinct from completion).
-    pub blocked: bool,
     /// What the operator can send next, recommended first; never more than
     /// `MAX_NEXT`, never empty words.
     pub next: Vec<String>,
@@ -41,84 +38,75 @@ pub struct WrapUp {
 
 impl WrapUp {
     /// Read off the call's input. Anything malformed is dropped rather than
-    /// refused: the box shows what is usable.
+    /// refused: the box shows what is usable. A log written when the tool
+    /// also took a recap and a question still reads; only its steps count.
     pub fn from_input(call: String, input: &Value) -> Self {
-        let text = |value: &Value| {
-            value
-                .as_str()
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-                .map(str::to_owned)
-        };
         Self {
             call,
-            recap: text(&input["recap"]).unwrap_or_default(),
-            ask: text(&input["ask"]),
-            blocked: input["blocked"].as_bool().unwrap_or(false),
             next: input["next"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(text)
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|step| !step.is_empty())
                 // A label is sent back as the next prompt: one that would
                 // run a command or a `!` shell line is not a next step.
                 .filter(|step| !step.starts_with(['/', '!']))
                 .take(MAX_NEXT)
+                .map(str::to_owned)
                 .collect(),
         }
     }
 
-    /// Whether the turn gets a box: a recap alone (nothing asked, nothing
-    /// to send, not blocked) only updates the Thread's status, as in Claude.
+    /// Whether the turn gets a box: only a step to press makes one.
     pub fn shows_box(&self) -> bool {
-        self.ask.is_some() || self.blocked || !self.next.is_empty()
+        !self.next.is_empty()
     }
 
-    /// Its words for copy and search: the recap, the ask, each step.
+    /// Its words for copy and search: each step.
     pub fn text(&self) -> String {
-        std::iter::once(self.recap.as_str())
-            .chain(self.ask.as_deref())
-            .chain(self.next.iter().map(String::as_str))
-            .filter(|line| !line.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n")
+        self.next.join("\n")
     }
 }
 
+/// The wrap-up whose steps are on offer: the last, with a step and no
+/// prompt after it. The operator has gone past any other: it is spent.
+pub fn offered(blocks: &[Block]) -> Option<&WrapUp> {
+    blocks
+        .iter()
+        .rev()
+        .find_map(|block| match &block.body {
+            Body::Prompt(_) => Some(None),
+            Body::WrapUp(wrap) => Some(Some(wrap)),
+            _ => None,
+        })
+        .flatten()
+        .filter(|wrap| wrap.shows_box())
+}
+
 /// The tool's description, as the agent reads it.
-pub const DESCRIPTION: &str = "Close a turn in which you did work (edited files, ran commands) with a short \
-wrap-up box the operator sees under your answer. Call it once, as the last thing you do in such a turn; \
-skip it for a turn that only answered a question. `recap`: one or two plain sentences on what changed and \
-where things stand. `ask`: only when you need the operator to decide or answer something before you go on. \
-`next`: at most two next steps you recommend, the best one first, each written as the exact instruction the \
-operator would send you (\"Commit these changes\", \"Run the full test suite\"); leave it out when there is \
-no obvious next step.";
+pub const DESCRIPTION: &str = "Next-step buttons under your reply, for a turn in which you did work and \
+have an obvious next step to offer. Write your whole reply first, in your message: what you did, what you \
+found, any question for the operator. Then call this as your last action. The buttons are all it adds.";
 
 /// The tool's input schema.
 pub fn input_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "recap": {
-                "type": "string",
-                "description": "One or two sentences: what changed and where things stand."
-            },
-            "ask": {
-                "type": "string",
-                "description": "The question you need answered before going on, if any."
-            },
-            "blocked": {
-                "type": "boolean",
-                "description": "True when you cannot go on until the operator answers or acts."
-            },
             "next": {
                 "type": "array",
                 "items": {"type": "string"},
                 "maxItems": MAX_NEXT,
-                "description": "Up to two next steps, best first, each the exact instruction to send you."
+                "description": "One or two buttons, best first. A pressed button sends its words to you as the operator's next prompt, so write each as that instruction: \"Commit these changes\", \"Run the full test suite\"."
+            },
+            "blocked": {
+                "type": "boolean",
+                "description": "True when you cannot go on until the operator answers or acts."
             }
         },
-        "required": ["recap"],
+        "required": ["next"],
         "additionalProperties": false
     })
 }
@@ -130,28 +118,20 @@ pub const ANSWER: &str = "Shown to the operator.";
 mod tests {
     use super::*;
 
+    /// Two usable steps at most; blank words and a step that would run a
+    /// command are not steps. A log's recap and question are not shown.
     #[test]
     fn a_wrap_up_keeps_two_usable_steps() {
-        let wrap = WrapUp::from_input(
-            "c".into(),
-            &json!({"recap": " Fixed the parser. ", "ask": "", "next": ["Commit", " ", "Push", "Merge"]}),
-        );
-        assert_eq!(wrap.recap, "Fixed the parser.");
-        assert_eq!(wrap.ask, None);
-        assert_eq!(wrap.next, ["Commit", "Push"]);
-        assert_eq!(wrap.text(), "Fixed the parser.\nCommit\nPush");
-    }
-
-    /// A recap alone draws no box; a question, a step or a block does. A
-    /// step that would run a command is not a step.
-    #[test]
-    fn only_more_than_a_recap_makes_a_box() {
         let wrap = |input: Value| WrapUp::from_input("c".into(), &input);
-        assert!(!wrap(json!({"recap": "Done."})).shows_box());
-        assert!(wrap(json!({"recap": "Done.", "ask": "Commit?"})).shows_box());
-        assert!(wrap(json!({"recap": "Done.", "next": ["Commit"]})).shows_box());
-        assert!(wrap(json!({"recap": "Stuck.", "blocked": true})).shows_box());
-        let slashed = wrap(json!({"recap": "Done.", "next": ["/clear", "!rm x"]}));
-        assert!(slashed.next.is_empty() && !slashed.shows_box());
+        let kept = wrap(json!({
+            "recap": "Fixed the parser.",
+            "ask": "Commit?",
+            "next": [" Commit ", " ", "/clear", "!rm x", "Push", "Merge"],
+        }));
+        assert_eq!(kept.next, ["Commit", "Push"]);
+        assert_eq!(kept.text(), "Commit\nPush");
+        assert!(kept.shows_box());
+        let stepless = wrap(json!({"recap": "Done.", "ask": "Commit?", "blocked": true}));
+        assert!(stepless.next.is_empty() && !stepless.shows_box());
     }
 }

@@ -44,7 +44,7 @@ pub use usage::{
 };
 pub(crate) use working::{turn_fold, FoldFace};
 pub use working::{background_clock, background_link, working_tail, WorkingFacts, WorkingTail};
-pub(crate) use wrap_up::{render_wrap_up, Face as WrapUpFace};
+pub(crate) use wrap_up::render_wrap_up;
 #[cfg(test)]
 use {
     composer::{composer_fixed_height, composer_queue_height, placeholder, queued_preview},
@@ -2006,13 +2006,9 @@ pub(crate) fn render_block(
     let row = div().w_full().min_w_0().flex_shrink_0();
     match &block.body {
         // A visual's row owns a live page, so the transcript's `Shelf`
-        // draws it (`TranscriptView::render_row`); it never reaches here.
-        Body::Visual(_) => row.into_any_element(),
-        // A wrap-up's steps are presses the transcript wires
-        // (`TranscriptView::render_row`); drawn bare, it has none.
-        Body::WrapUp(wrap) => {
-            wrap_up::render_wrap_up(block.id, wrap, row_cx, WrapUpFace::Steps(Vec::new()))
-        }
+        // draws it, and a wrap-up's steps are presses the transcript wires
+        // (`TranscriptView::render_row`): neither reaches here.
+        Body::Visual(_) | Body::WrapUp(_) => row.into_any_element(),
         Body::Prompt(text) => match &block.wake {
             Some(wake) => wake_row(block, wake, text, row_cx, expanded, disclosure),
             None => prompt_row(block, text, row_cx, PromptFace::default(), None),
