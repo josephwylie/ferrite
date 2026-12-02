@@ -14,6 +14,7 @@ pub mod fuzzy;
 pub mod glass;
 pub mod icons;
 pub mod keymap;
+pub mod launch;
 pub mod layer;
 pub mod loops_overlay;
 pub mod menu;

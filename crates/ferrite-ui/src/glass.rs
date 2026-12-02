@@ -7,7 +7,7 @@
 
 use gpui::{
     div, point, px, AnyElement, App, Bounds, BoxShadow, Corners, Div, Element, ElementId,
-    GlobalElementId, InspectorElementId, InteractiveElement, Interactivity, IntoElement, LayoutId,
+    GlobalElementId, Hsla, InspectorElementId, InteractiveElement, Interactivity, IntoElement, LayoutId,
     ParentElement, Pixels, StyleRefinement, Styled, Window,
 };
 
@@ -72,7 +72,7 @@ impl Glass {
 
 /// A `HAIRLINE_W` ring in `ink`, just outside the box or (`inset`) just
 /// inside it.
-pub fn ring(ink: theme::Paint, inset: bool) -> BoxShadow {
+pub fn ring(ink: impl Into<Hsla>, inset: bool) -> BoxShadow {
     BoxShadow {
         inset,
         color: ink.into(),

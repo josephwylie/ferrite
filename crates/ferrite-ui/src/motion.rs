@@ -57,6 +57,8 @@
 //! | usage ring | [`USAGE_ARC`] 300ms / [`USAGE_INK`] 200ms, ease-out | the footer's plan-usage ring moving to a new reading ([`settle`]); first paint lands |
 //! | row-in | [`ROW_IN`] 180ms, opacity only | a preview opening in the Panel, or another document replacing it ([`swap_in`]), and every other Panel tab's body when the operator picks the tab ([`swap_since`]), from 0.3; the outgoing body goes at once and hears nothing |
 //! | scrollbar | `MOTION_SCROLLBAR_LINGER_MS` 1.4s + [`SCROLLBAR_FADE`] 100ms | a thumb appears on the first scroll frame, holds 1.4s, then fades, and widens 4 → 6px under the pointer (`scrollbar::step_widen`); idle, nothing is drawn |
+//! | glyph art | `ART.paint_ms` 70ms cadence | the magnet behind New thread, the empty board and the launch screen repaints on the first display frame 70ms after its last paint, from a view of its own (`art`): never while the window is in the background or hidden; reduced motion holds a still frame |
+//! | launch | [`LAUNCH_ENTER_IN`] 600ms `ease` after 1.2s; on Enter [`LAUNCH_PULL`] 750ms, [`LAUNCH_WORD_OUT`] 500ms, [`LAUNCH_ENTER_OUT`] 150ms, then [`ARRIVE`] 500ms ease-out after 720ms | the launch screen (`launch`): Enter fades in; pressed, the art zooms to 3.4 and out, the wordmark grows to 1.12 and out as its tracking opens, Enter fades, and the app arrives from 1.015 and 0. Reduced motion: Enter is there at once and the app at once |
 //!
 //! Kit-drawn surfaces (gpui-kit's `PopupMenu`, its dialogs) keep the kit's
 //! own behaviour. A tool group's disclosure in the transcript opens without
@@ -260,6 +262,11 @@ impl MotionSpec {
         Duration::from_millis(self.delay_ms + self.duration_ms).mul_f32(time_scale())
     }
 
+    /// How long it holds at its start.
+    pub fn delay(&self) -> Duration {
+        Duration::from_millis(self.delay_ms).mul_f32(time_scale())
+    }
+
     /// Eased progress for a raw timeline fraction (of the move, after the
     /// delay). Pure.
     pub fn progress(&self, raw: f32) -> f32 {
@@ -274,8 +281,7 @@ impl MotionSpec {
         if self.duration_ms == 0 {
             return if elapsed >= self.duration() { 1.0 } else { 0.0 };
         }
-        let delay = Duration::from_millis(self.delay_ms).mul_f32(time_scale());
-        let moving = elapsed.saturating_sub(delay);
+        let moving = elapsed.saturating_sub(self.delay());
         self.progress(moving.as_secs_f32() / (self.duration_ms as f32 / 1000.0 * time_scale()))
     }
 }
@@ -384,6 +390,16 @@ pub const COMPOSER_GROW: MotionSpec = timed(theme::MOTION_COMPOSER_GROW);
 /// A toast coming in under the window's head, and going when it goes on
 /// its own.
 pub const TOAST: MotionSpec = timed(theme::MOTION_TOAST);
+
+/// Enter on the launch screen, once the art has had its moment.
+pub const LAUNCH_ENTER_IN: MotionSpec =
+    timed(theme::LAUNCH.enter_in).after(theme::LAUNCH.enter_in_after_ms);
+/// The launch screen leaving, each from the press of Enter: the art pulls
+/// away, the wordmark grows out, Enter fades, and the app arrives.
+pub const LAUNCH_PULL: MotionSpec = timed(theme::LAUNCH.pull);
+pub const LAUNCH_WORD_OUT: MotionSpec = timed(theme::LAUNCH.word_out);
+pub const LAUNCH_ENTER_OUT: MotionSpec = timed(theme::LAUNCH.enter_out);
+pub const ARRIVE: MotionSpec = timed(theme::LAUNCH.arrive).after(theme::LAUNCH.arrive_after_ms);
 
 /// Linear interpolation.
 pub fn lerp(from: f32, to: f32, t: f32) -> f32 {
@@ -913,6 +929,12 @@ where
     fn into_element(self) -> Self::Element {
         gpui::ViewElement::new(self)
     }
+}
+
+/// How far a one-shot that started `at` has played along `spec` now,
+/// asking for the next frame while it plays. Reduced motion lands it.
+pub fn played_since(at: Instant, spec: MotionSpec, window: &mut Window, cx: &mut App) -> f32 {
+    play(Origin::At(at), spec, window, cx)
 }
 
 /// How far a one-shot from `origin` has played along `spec` now.

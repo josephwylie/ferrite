@@ -29,6 +29,7 @@ use gpui::{
     SharedString, Styled, TextRun, Window, WindowId,
 };
 
+pub(crate) use clock::{held, ArtClock, ArtTime};
 pub use layer::{begin, magnet, ArtLayer};
 
 use crate::theme::{self, ArtCanvas};

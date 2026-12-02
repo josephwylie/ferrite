@@ -1,10 +1,16 @@
 //! The window's content: the Cockpit, cached, with the loops it shows
 //! drawn by an overlay of their own above it (`ferrite_ui::loops_overlay`).
+//! In the app it opens on the launch screen (`ferrite_ui::launch`), the
+//! Cockpit loading behind it, and the Cockpit arrives when it goes.
+
+use std::time::Instant;
 
 use gpui::{div, prelude::*, AnyView, Context, Entity, StyleRefinement, Window};
 
 use crate::cockpit::CockpitView;
+use ferrite_ui::launch::{Launch, LaunchEvent};
 use ferrite_ui::loops_overlay::{self, LoopsOverlay};
+use ferrite_ui::motion;
 
 /// Whether the overlay runs: on unless `FERRITE_LOOPS_OVERLAY=0`.
 fn enabled() -> bool {
@@ -24,11 +30,38 @@ fn enabled() -> bool {
 pub struct CockpitWindow {
     cockpit: Entity<CockpitView>,
     overlay: Option<Entity<LoopsOverlay>>,
+    /// The launch screen, drawn alone until the app arrives.
+    launch: Option<Entity<Launch>>,
+    /// When Enter was pressed, while the Cockpit arrives
+    /// (`motion::ARRIVE`).
+    arriving: Option<Instant>,
 }
 
 impl CockpitWindow {
+    /// The Cockpit at once, with no launch screen: the headless window, the
+    /// visual reference, tests.
     pub fn new(cockpit: Entity<CockpitView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::with_overlay(cockpit, enabled(), window, cx)
+    }
+
+    /// The app's window: the launch screen first, on every start.
+    pub fn launching(
+        cockpit: Entity<CockpitView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let launch = cx.new(|cx| Launch::new(window, cx));
+        cx.subscribe(&launch, |this, _, event, cx| {
+            let LaunchEvent::Arrive { entered } = event;
+            this.launch = None;
+            this.arriving = Some(*entered);
+            cx.notify();
+        })
+        .detach();
+        Self {
+            launch: Some(launch),
+            ..Self::new(cockpit, window, cx)
+        }
     }
 
     /// With the overlay, or without it (the Cockpit uncached, every loop
@@ -57,7 +90,12 @@ impl CockpitWindow {
             cx,
         );
         let overlay = overlay.then(|| loops_overlay::overlay(window, cx));
-        Self { cockpit, overlay }
+        Self {
+            cockpit,
+            overlay,
+            launch: None,
+            arriving: None,
+        }
     }
 
     /// The window's view: one for its whole run, holding every machine.
@@ -67,20 +105,41 @@ impl CockpitWindow {
 }
 
 impl Render for CockpitWindow {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let shell = div().relative().size_full();
-        match &self.overlay {
-            // Rebuilt only when it, a view in it, or anything it read was
-            // notified; the overlay's own redraws replay it.
-            Some(overlay) => shell
-                .child(
-                    AnyView::from(self.cockpit.clone())
-                        .cached(StyleRefinement::default().size_full())
-                        .tracking_reads(),
-                )
-                .child(overlay.clone()),
-            None => shell.child(self.cockpit.clone()),
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(launch) = &self.launch {
+            return launch.clone().into_any_element();
         }
+        let arrived = self
+            .arriving
+            .map(|entered| motion::played_since(entered, motion::ARRIVE, window, cx));
+        if arrived == Some(1.0) {
+            self.arriving = None;
+        }
+        // Rebuilt only when it, a view in it, or anything it read was
+        // notified; the overlay's own redraws replay it.
+        let cockpit = match &self.overlay {
+            Some(_) => AnyView::from(self.cockpit.clone())
+                .cached(StyleRefinement::default().size_full())
+                .tracking_reads()
+                .into_any_element(),
+            None => self.cockpit.clone().into_any_element(),
+        };
+        // Arriving, the whole window grows in; the Cockpit fades, and so
+        // what the overlay draws for it.
+        div()
+            .relative()
+            .size_full()
+            .when_some(arrived, |shell, t| {
+                shell.scale(motion::lerp(ferrite_ui::theme::LAUNCH.arrive_from, 1.0, t))
+            })
+            .child(
+                div()
+                    .size_full()
+                    .when_some(arrived, |cockpit, t| cockpit.opacity(t))
+                    .child(cockpit),
+            )
+            .children(self.overlay.clone())
+            .into_any_element()
     }
 }
 
