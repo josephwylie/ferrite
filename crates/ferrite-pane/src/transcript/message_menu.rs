@@ -2,20 +2,18 @@
 //! `claude/rc-prompt.png`), and an answer's `⋯`, which opens the answer's own:
 //!
 //! - **an answer:** Copy message, Copy message as Markdown │ Attach message
-//!   as context, Pin as chapter │ Fork from here;
+//!   as context, Pin as chapter;
 //! - **a prompt:** Copy message, Copy message as Markdown │ Attach message
-//!   as context │ Rewind to here, Fork from here;
+//!   as context;
 //! - **a link** (a press that landed on one): where it opens (an address in
 //!   the integrated or the system browser, a file in its place), Copy, and
 //!   for a file's path, Open in Files. What has no address says why.
 //!
-//! Every row is the same face (the UI font, no shortcut glyphs); a row's
-//! subtitle is a smaller muted line under its label. The menu opens in one
-//! frame and a right-click on a message clears the selection, as Claude's.
-//! Attach is a Reply card in the Composer's tray, so it is offered only
-//! where the Pane has a Composer (`TranscriptPresentation::quotes`); Rewind and
-//! Fork only where the agent can (`TranscriptPresentation::rewind`), disabled
-//! with the reason while it cannot be asked now.
+//! Every row is the same face (the UI font, no shortcut glyphs). The menu
+//! opens in one frame and a right-click on a message clears the selection,
+//! as Claude's. Attach is a Reply card in the Composer's tray, so it is
+//! offered only where the Pane has a Composer
+//! (`TranscriptPresentation::quotes`).
 //!
 //! Pin as chapter marks the answer in this transcript only: the minimum
 //! behind the row until chapters have somewhere to be listed.
@@ -24,7 +22,7 @@ use ferrite_core::transcript::BlockId;
 use gpui::prelude::*;
 use gpui::{AnyElement, ClipboardItem, Context, MouseButton, Pixels, Point, SharedString};
 
-use super::{PromptAction, TranscriptEvent, TranscriptView};
+use super::{TranscriptEvent, TranscriptView};
 use crate::link_target::{LinkTarget, Open};
 use ferrite_core::replies::Reply;
 use ferrite_ui::menu;
@@ -32,14 +30,10 @@ use ferrite_ui::menu;
 /// What the menu is on.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Target {
-    /// An answer, its last block where a fork from it ends.
+    /// An answer, by its last block.
     Answer { last: BlockId },
-    /// A sent prompt: whether it can be rewound or forked (its id, and the
-    /// agent), and the reason while it cannot be asked now.
-    Prompt {
-        block: BlockId,
-        cuts: Option<Result<(), SharedString>>,
-    },
+    /// A sent prompt.
+    Prompt { block: BlockId },
     /// A link, by the destination it resolves to.
     Link(LinkTarget),
 }
@@ -63,8 +57,6 @@ pub(super) enum Verb {
     Attach,
     Pin,
     Unpin,
-    Rewind,
-    Fork,
     /// Open a link in the door `Open` names.
     OpenLink(Open),
     CopyLink,
@@ -80,23 +72,12 @@ impl Verb {
             Verb::Attach => "Attach message as context",
             Verb::Pin => "Pin as chapter",
             Verb::Unpin => "Unpin chapter",
-            Verb::Rewind => "Rewind to here",
-            Verb::Fork => "Fork from here",
             Verb::OpenLink(Open::Primary) => "Open",
             Verb::OpenLink(Open::Integrated) => "Open in integrated browser",
             Verb::OpenLink(Open::System) => "Open in system browser",
             Verb::CopyLink => "Copy link address",
             Verb::CopyPath => "Copy path",
             Verb::OpenInFiles => "Open in Files",
-        }
-    }
-
-    /// The line under the label, where Claude's menu has one.
-    fn subtitle(self) -> Option<&'static str> {
-        match self {
-            Verb::Rewind => Some("Takes this and what follows out of the conversation"),
-            Verb::Fork => Some("Starts a new session, keeps this one"),
-            _ => None,
         }
     }
 }
@@ -126,20 +107,10 @@ impl TranscriptView {
                     Verb::Pin
                 };
                 groups.push(vec![attach.clone(), Some((pin, None))]);
-                if let Some(allowed) = &self.input.presentation.rewind {
-                    groups.push(vec![Some((Verb::Fork, allowed.clone().err()))]);
-                }
             }
-            Target::Prompt { cuts, .. } => {
+            Target::Prompt { .. } => {
                 groups.push(copies.to_vec());
                 groups.push(vec![attach.clone()]);
-                if let Some(allowed) = cuts {
-                    let why = allowed.clone().err();
-                    groups.push(vec![
-                        Some((Verb::Rewind, why.clone())),
-                        Some((Verb::Fork, why)),
-                    ]);
-                }
             }
             Target::Link(target) => {
                 let unavailable = target.address().err();
@@ -185,10 +156,10 @@ impl TranscriptView {
         cx.notify();
     }
 
-    /// Close the menus this transcript holds open, a message's or a link's
-    /// and an output's: something came up over the board.
+    /// Close the menu this transcript holds open, a message's or a link's:
+    /// something came up over the board.
     pub fn close_menus(&mut self, cx: &mut Context<Self>) {
-        if self.message_menu.take().is_some() | self.output_menu.take().is_some() {
+        if self.message_menu.take().is_some() {
             cx.notify();
         }
     }
@@ -204,7 +175,7 @@ impl TranscriptView {
                 if let Some(passage) = crate::quote::passage(&menu.markdown) {
                     let block = match &menu.target {
                         Target::Answer { last } => Some(*last),
-                        Target::Prompt { block, .. } => Some(*block),
+                        Target::Prompt { block } => Some(*block),
                         Target::Link(_) => None,
                     };
                     cx.emit(TranscriptEvent::Reply(Reply::new(passage, ""), block, None));
@@ -216,19 +187,6 @@ impl TranscriptView {
             (Verb::Unpin, Target::Answer { last }) => {
                 self.pinned.remove(last);
             }
-            (Verb::Fork, Target::Answer { last }) => {
-                cx.emit(TranscriptEvent::Fork { after: *last })
-            }
-            (Verb::Rewind, Target::Prompt { block, .. }) => cx.emit(TranscriptEvent::Prompt {
-                block: *block,
-                action: PromptAction::Rewind,
-                at: menu.at,
-            }),
-            (Verb::Fork, Target::Prompt { block, .. }) => cx.emit(TranscriptEvent::Prompt {
-                block: *block,
-                action: PromptAction::Fork,
-                at: menu.at,
-            }),
             (Verb::OpenLink(how), Target::Link(target)) => {
                 if !target.open(how, Some(&self.input.body.preview), window, cx) {
                     if let LinkTarget::RepoPullRequest { number, url } = target {
@@ -271,7 +229,7 @@ impl TranscriptView {
             };
             let mut item = menu::Item::new(verb.label());
             item.disabled = why.is_some();
-            item.note = why.or_else(|| verb.subtitle().map(SharedString::from));
+            item.note = why;
             let mut row = menu::item_row(("answer-menu-row", index), &item, false, false)
                 .debug_selector(move || format!("answer-menu-row-{index}"));
             if !item.disabled {
@@ -288,7 +246,7 @@ impl TranscriptView {
             }
             shell = shell.child(row);
         }
-        Some(super::hang_menu("answer-menu-in", open.at, gpui::Anchor::TopLeft, shell))
+        Some(super::hang_menu("answer-menu-in", open.at, shell))
     }
 
     /// The answer row `row`'s menu: its `last` block and `markdown`.
@@ -348,23 +306,15 @@ mod tests {
                 Verb::Copy,
                 Verb::CopyMarkdown,
                 Verb::Attach,
-                Verb::Pin,
-                Verb::Rewind,
-                Verb::Fork
+                Verb::Pin
             ]
             .map(Verb::label),
             [
                 "Copy message",
                 "Copy message as Markdown",
                 "Attach message as context",
-                "Pin as chapter",
-                "Rewind to here",
-                "Fork from here"
+                "Pin as chapter"
             ]
-        );
-        assert_eq!(
-            Verb::Fork.subtitle(),
-            Some("Starts a new session, keeps this one")
         );
     }
 }

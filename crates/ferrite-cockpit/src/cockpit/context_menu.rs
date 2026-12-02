@@ -29,7 +29,8 @@ pub(super) enum MenuTarget {
         thread: ThreadKey,
         line: usize,
     },
-    /// A sent prompt's Rewind: how much of it to take back.
+    /// A sent prompt's Rewind (the palette's `Rewind to last message`):
+    /// how much of it to take back.
     Prompt {
         thread: ThreadKey,
         block: ferrite_core::transcript::BlockId,
@@ -1019,13 +1020,7 @@ impl CockpitView {
                 MenuVerb::Terminal(verb),
             ) => self.run_terminal_verb(thread, verb, cx),
             (MenuTarget::Prompt { thread, block }, MenuVerb::Rewind | MenuVerb::RewindCode) => {
-                self.cut_at_prompt(
-                    thread,
-                    block,
-                    ferrite_pane::transcript::PromptAction::Rewind,
-                    verb == MenuVerb::RewindCode,
-                    cx,
-                );
+                self.cut_at_prompt(thread, block, verb == MenuVerb::RewindCode, cx);
             }
             (MenuTarget::Review { thread, .. }, MenuVerb::Comment) => {
                 if let Some(review) = self.review_of(thread) {
@@ -1105,9 +1100,7 @@ impl CockpitView {
                 }
             }
             (MenuTarget::Thread(key), MenuVerb::MarkUnread) => self.cockpit.update(cx, |cockpit, _| cockpit.mark_unread(key)),
-            (MenuTarget::Thread(key), MenuVerb::Fork) => {
-                self.fork_thread(key, None, None, cx)
-            }
+            (MenuTarget::Thread(key), MenuVerb::Fork) => self.fork_thread(key, cx),
             (MenuTarget::Thread(key), MenuVerb::CopyLink) => {
                 let machine = self.machine_label(key.machine(), cx);
                 cx.write_to_clipboard(ClipboardItem::new_string(thread_link(

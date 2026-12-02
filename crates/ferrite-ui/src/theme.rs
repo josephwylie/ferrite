@@ -981,18 +981,6 @@ pub const COPIED_HOLD_MS: u64 = 1_500;
 /// (`components::edge_fade`).
 pub const EDGE_FADE: f32 = S7;
 pub const EDGE_FADE_KNEE: f32 = 0.85;
-/// **A turn's cards** (Claude's preview cards): under a finished turn's
-/// answer, one card for each page it wrote or named, `S4`
-/// apart, each at most `OUTPUT_CARD_W` wide and `OUTPUT_CARD_H` tall at
-/// `R_CARD` on `SEL` in a 1px `LINE` ring,
-/// `S4` in. It leads with its thumbnail (`OUTPUT_THUMB_W` by
-/// the card's inner height, the globe in `TEXT_2` on `GROUND`); then the
-/// name in `TEXT` at `W_LABEL` over what it is in `TEXT_2` meta
-/// type, and at the right `Open` and `⋯`. Its menu is a context menu's.
-pub const OUTPUT_CARD_W: f32 = 25.0 * S6;
-pub const OUTPUT_CARD_H: f32 = 7.0 * S4;
-pub const OUTPUT_THUMB_W: f32 = 4.0 * S6;
-pub const CHANGES_INDENT_STEP: f32 = 14.0;
 /// **The lightbox** (Claude's): an image over the whole window on
 /// `VEIL_LIGHTBOX`, darkening in over `FADE_QUICK`. A bar
 /// `LIGHTBOX_BAR_H` tall along its top holds the file's name at the left
@@ -1201,11 +1189,8 @@ pub const EMPTY_ICON_W: f32 = ICON_LG;
 pub const EMPTY_RECENT_MAX: usize = 4;
 
 /// **The start hero**, an empty Thread's or a draft's, Codex's home
-/// (codex/home.png): the mark `HERO_MARK` square in `TEXT_3` (its
-/// #5d5d5d, x1148–1195, y399–446), `HERO_MARK_GAP` over `What should we
-/// build in <project>?` at `T_2XL`, centred over the body.
-pub const HERO_MARK: f32 = 3.0 * S6;
-pub const HERO_MARK_GAP: f32 = S7 + S4;
+/// (codex/home.png): `What should we build in <project>?` at `T_2XL`,
+/// centred over the body.
 /// Under this window height the hero's lead words give way and the project
 /// word stands alone (T3's `max-height: 28rem`).
 pub const HERO_SHORT_WINDOW: f32 = 28.0 * S6;

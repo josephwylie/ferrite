@@ -2,9 +2,9 @@
 //! 0021) at rest and mid-slide, a file in the Panel's preview, find in a
 //! transcript (ADR 0020), the nav's PR labels and the four
 //! states (ADR 0015), a mermaid diagram (ADR 0016), a finish toast (ADR
-//! 0017), a turn's file and page cards, a page beside the transcript and
-//! the lightbox. Every one is seeded: no network, no provider CLI, no `gh`, and
-//! nothing of the operator's (the projects root is under the scene's own).
+//! 0017), a page beside the transcript and the lightbox. Every one is
+//! seeded: no network, no provider CLI, no `gh`, and nothing of the
+//! operator's (the projects root is under the scene's own).
 
 use ferrite_core::protocol::{
     ReviewPullRequest, WireCheck, WireCheckStatus, WireMerge, WirePr, WirePrComment,
@@ -44,7 +44,6 @@ pub(super) const STATES: &[&str] = &[
     "toast-done",
     "wrap-up",
     "wrap-up-then-answer",
-    "output-cards",
     "page-pane",
     "lightbox",
     "files-code",
@@ -111,10 +110,6 @@ pub(super) fn build(state: &str) -> (Scene, Setup) {
         "toast-done" => toast_done(),
         "wrap-up" => wrap_up(),
         "wrap-up-then-answer" => wrap_up_then_answer(),
-        "output-cards" => {
-            let (scene, _) = output_cards("output-cards");
-            (scene, Box::new(|_, _, _| {}))
-        }
         "page-pane" => page_pane(),
         "lightbox" => lightbox(),
         "files-code" => tools(
@@ -1054,10 +1049,9 @@ fn wrap_up_then_answer() -> (Scene, Setup) {
 
 // ------------------------------------------------------------------ outputs
 
-/// A turn that wrote a note and a page and started a dev server: its cards
-/// under the answer — the page's, the server's and the note's. The page
-/// file is on disk, so its card reads its `<title>`.
-fn output_cards(label: &str) -> (super::Scene, std::path::PathBuf) {
+/// A turn that wrote a note and a page and started a dev server. The page
+/// file is on disk, so the Panel's head reads its `<title>`.
+fn wrote_a_page(label: &str) -> (super::Scene, std::path::PathBuf) {
     let mut scene = super::Scene::new(label);
     let ferrite = scene.project("ferrite");
     let page = ferrite.join("site/report.html");
@@ -1119,11 +1113,11 @@ fn output_cards(label: &str) -> (super::Scene, std::path::PathBuf) {
     (scene, page)
 }
 
-/// The report's page card opened: the page beside the transcript, in the
+/// The report's page opened: the page beside the transcript, in the
 /// Panel, its head naming it by its title. No Chromium in a reference
 /// build, so the body is the "can't show" note.
 fn page_pane() -> (Scene, Setup) {
-    let (scene, page) = output_cards("page-pane");
+    let (scene, page) = wrote_a_page("page-pane");
     let setup: Setup = Box::new(move |view, window, cx| {
         view.panes[0]
             .preview(cx)

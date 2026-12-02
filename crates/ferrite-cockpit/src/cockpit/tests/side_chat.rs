@@ -782,7 +782,7 @@ fn a_failed_fork_leaves_the_next_forks_where_they_belong(cx: &mut TestAppContext
     *fake.fail_fork.borrow_mut() = true;
     open_chat(&view, cx);
     *fake.fail_fork.borrow_mut() = false;
-    view.update(cx, |view, cx| view.fork_thread(owner, None, None, cx));
+    view.update(cx, |view, cx| view.fork_thread(owner, cx));
     tick(cx);
     tick(cx);
     view.read_with(cx, |view, cx| {

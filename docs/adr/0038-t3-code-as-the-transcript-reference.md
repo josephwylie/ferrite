@@ -51,3 +51,31 @@ never hidden; Provider facts (reasoning, tool identity, results, timing)
 kept accurate; durations persisted with the turn, not regenerated on
 replay. Ferrite's own motion where it already exceeds T3 (the bubble pop,
 the stream fade) stays.
+
+## Amendment (2026-12-03): the transcript carries less
+
+On the operator's decision, the transcript follows the look prototype
+(`docs/design/look/README.md`). It carries no plan card, no changed-files
+card, no art, no Rewind and no Fork:
+
+- **No plan in the transcript.** A completed turn's kept plan
+  (`Body::Plan`) draws no row. The running turn's live row has no task
+  list over it, and a turn cut short leaves no plan at the tail. The plan
+  belongs to the head. Its plan card (`Popup::Plan`, opened by the
+  palette's `Show plan`) reads the plan from the Thread's progress.
+- **No changed-files card and no page cards.** The new rows above lose
+  the changed-files card. The cards for each page a turn wrote or named
+  are gone too. The Panel's Changes tab and the Overview's changes group
+  show a turn's edited files. A page is a link in the answer. A local
+  address opens in the Thread's browser, and an `.html` file opens in the
+  system's browser. Section 15 and gap 13 of
+  `docs/design/t3-reference/transcript.md` no longer apply.
+- **No Rewind or Fork in the transcript.** A sent prompt keeps its time,
+  its Edit and its Copy. An answer keeps its Copy and its `⋯`. The message
+  menus offer Copy message, Copy message as Markdown and Attach message as
+  context, and an answer's menu adds Pin as chapter. Fork stays in the
+  Thread's title menu and the palette (`Fork thread`). Rewind stays in the
+  palette (`Rewind to last message`), which opens the latest prompt's
+  Rewind menu.
+- **No mark over the start hero.** An empty Thread's hero, and a draft's,
+  is its words alone.

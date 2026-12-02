@@ -190,11 +190,6 @@ pub enum DisclosureId {
     /// A long prompt's clamp, opened (`pane::prompt_clamps`), or a wake's
     /// row, opened to its whole text.
     Prompt(BlockId),
-    /// A changed-files card's `Expand all`, by its turn's end.
-    Changes(BlockId),
-    /// One folder of a changed-files card, toggled from where `Expand
-    /// all` leaves it.
-    Folder(BlockId, String),
 }
 impl From<&str> for DisclosureId {
     fn from(call: &str) -> Self {
@@ -1057,9 +1052,9 @@ pub enum Hero {
     Scratch,
 }
 
-/// An empty Thread's or a draft's hero, Codex's home: Ferrite's mark in
-/// `TEXT_3`, then `What should we build in <project>?` at the home's
-/// display size (`What should we work on?` for a scratch Thread). Under
+/// An empty Thread's or a draft's hero, Codex's home: `What should we build
+/// in <project>?` at the home's display size (`What should we work on?` for
+/// a scratch Thread). Under
 /// `HERO_SHORT_WINDOW` of window height the lead words give way and the
 /// project word stands alone (T3's `max-height: 28rem`).
 pub fn start_hero(hero: Hero) -> StartHero {
@@ -1097,12 +1092,7 @@ impl RenderOnce for StartHero {
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(theme::HERO_MARK_GAP))
             .max_w_full()
-            .child(components::embossed_mark(
-                theme::HERO_MARK,
-                theme::TEXT_3,
-            ))
             .child(title)
     }
 }
@@ -1928,9 +1918,10 @@ pub(crate) fn render_block(
     let row = div().w_full().min_w_0().flex_shrink_0();
     match &block.body {
         // A visual's row owns a live page, so the transcript's `Shelf`
-        // draws it, and a wrap-up's steps are presses the transcript wires
-        // (`TranscriptView::render_row`): neither reaches here.
-        Body::Visual(_) | Body::WrapUp(_) => row.into_any_element(),
+        // draws it, a wrap-up's steps are presses the transcript wires
+        // (`TranscriptView::render_row`), and a kept plan draws no row
+        // (`rows::draws_nothing`): none reaches here.
+        Body::Visual(_) | Body::WrapUp(_) | Body::Plan(_) => row.into_any_element(),
         Body::Prompt(text) => match &block.wake {
             Some(wake) => wake_row(block, wake, text, row_cx, expanded, disclosure),
             None => prompt_row(block, text, row_cx, PromptFace::default(), None),
@@ -2076,13 +2067,6 @@ pub(crate) fn render_block(
             .child(turn_end(block.id, end, row_cx))
             .into_any_element(),
         Body::Compaction(compaction) => crate::transcript::compaction_divider(compaction)
-            .into_any_element(),
-        Body::Plan(steps) => row
-            .child(working::plan_card(steps, grid, |_, words| {
-                selection
-                    .line(block.id, words.to_owned(), Vec::new())
-                    .into_any_element()
-            }))
             .into_any_element(),
         // Code keeps literal indentation and highlighting on a 1px rule,
         // with no ground.

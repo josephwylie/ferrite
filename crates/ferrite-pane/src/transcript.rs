@@ -5,16 +5,6 @@
 
 mod message_menu;
 mod find;
-mod outputs;
-
-/// The folders a changed-files card can open, by their keys
-/// (`DisclosureId::Folder`).
-pub fn changes_folders(
-    changes: &[ferrite_core::transcript::outputs::Changed],
-    root: Option<&std::path::Path>,
-) -> Vec<String> {
-    outputs::folders(&outputs::tree(changes, root))
-}
 mod reply;
 #[cfg(any(test, feature = "test-support"))]
 pub use find::FindState;
@@ -203,9 +193,9 @@ pub struct TranscriptPresentation<'a> {
     /// applies their standing to the blocks; a call with a
     /// face opens its agent (`TranscriptEvent::OpenAgent`).
     pub agents: pane::AgentFaces,
-    /// Whether a sent prompt's Edit, Rewind and Fork can be asked now:
-    /// `None` while its agent offers none (they are not drawn), `Err` with
-    /// why not while they stand disabled.
+    /// Whether a sent prompt's Edit can be asked now: `None` while its
+    /// agent cannot rewind (it is not drawn), `Err` with why not while it
+    /// stands disabled.
     pub rewind: Option<Result<(), SharedString>>,
     /// Whether a selected passage can be quoted into a Composer: the Pane
     /// draws one (a subagent's tab does not), so a drag offers its Reply.
@@ -329,21 +319,13 @@ pub enum TranscriptEvent {
     },
     /// A press on an agent call's row: open the subagent it started.
     OpenAgent(String),
-    /// A press on a sent prompt's Edit, Rewind or Fork, at `at`.
-    Prompt {
-        block: BlockId,
-        action: PromptAction,
-        at: gpui::Point<gpui::Pixels>,
-    },
+    /// A press on a sent prompt's Edit: back to before it, its words back
+    /// in the Composer.
+    Edit(BlockId),
     /// A selection's `Cite` (or a message's Attach), its words empty, and
     /// the Block that showed the passage: a Reply chip in the Pane's tray
     /// (`Composer::reply`).
     Reply(ferrite_core::replies::Reply, Option<BlockId>, Option<gpui::base::TextSelectionAnchor>),
-    /// An answer's Fork: a new Thread holding the conversation through
-    /// the answer whose last block is `after`.
-    Fork {
-        after: BlockId,
-    },
     /// A background call's `View live output ▸`: the Background tasks
     /// pane.
     OpenBackground,
@@ -354,9 +336,6 @@ pub enum TranscriptEvent {
     /// (`#N`, or its forge address) pressed: that PR's native detail, or
     /// its forge `url` where no Project of this repository reads it.
     OpenPullRequest { number: u64, url: String },
-    /// A changed-files card's `Open diff`, or a press on one of its files
-    /// (as the turn named it): the Changes Surface, on that file.
-    OpenChanges(Option<String>),
     /// A wrap-up's next step pressed: its words, sent as the next prompt.
     Send(String),
     /// The boundary row's `Copy full history`: the whole conversation to
@@ -364,18 +343,6 @@ pub enum TranscriptEvent {
     CopyFullHistory,
     /// A Delegate's divider pressed: the Thread that delegated it.
     OpenParent,
-}
-
-/// What a sent prompt's actions ask of its Thread.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PromptAction {
-    /// Back to before it, its words back in the Composer.
-    Edit,
-    /// Back to before it, choosing whether its files come back too; its
-    /// words come back to the Composer either way.
-    Rewind,
-    /// A new Thread from the conversation before it.
-    Fork,
 }
 
 /// The press target over an agent call's whole row: it asks the cockpit to
@@ -539,10 +506,6 @@ pub struct TranscriptView {
     /// the left press that may be selecting landed.
     reply: Option<reply::SelectionReply>,
     pressed_at: Option<gpui::Point<gpui::Pixels>>,
-    /// A turn card's menu, while open, and where each card's `⋯` was laid
-    /// out for it to hang under (`outputs`).
-    output_menu: Option<outputs::OutputMenu>,
-    output_doors: outputs::Doors,
     /// A message's or a link's menu, while open (`message_menu`).
     message_menu: Option<message_menu::MessageMenu>,
     /// The answers pinned as chapters (`message_menu`), by last block.
@@ -681,8 +644,6 @@ impl TranscriptView {
             find: None,
             reply: None,
             pressed_at: None,
-            output_menu: None,
-            output_doors: outputs::Doors::default(),
             message_menu: None,
             pinned: HashSet::new(),
         };
@@ -1569,9 +1530,6 @@ impl TranscriptView {
         if let Some(fold) = row.fold() {
             return self.render_fold(fold, view);
         }
-        if row.kind() == RowKind::Outputs {
-            return self.render_outputs(row, cx);
-        }
         if row.kind() == RowKind::Tail {
             return match (&self.input.presentation.tail, window) {
                 (Some(tail), Some(window)) => div()
@@ -1627,16 +1585,6 @@ impl TranscriptView {
                         -(theme::MESSAGE_ACTION - theme::ICON_SM) / 2.
                     ))
                     .child(self.copy_action(row.id(), source.to_owned()))
-                    .children(view.as_ref().and_then(|view| {
-                        let allowed = self.input.presentation.rewind.as_ref()?;
-                        Some(self.message_door(
-                            row.id(),
-                            ("answer-fork", ferrite_ui::icons::BRANCH, "Fork from here"),
-                            allowed,
-                            view.clone(),
-                            move |_, _, cx| cx.emit(TranscriptEvent::Fork { after: last }),
-                        ))
-                    }))
                     .children(view.as_ref().map(|view| {
                         let text = source.to_owned();
                         let row_id = row.id().clone();
@@ -1724,10 +1672,10 @@ impl TranscriptView {
             return self.render_group(row, &row_cx, view, window);
         }
         if let (Body::Prompt(line), None) = (&block.body, &block.wake) {
-            // Its send time, Edit, Rewind, Fork and `Copy`, under the
-            // bubble's right edge. The three
-            // that cut need the id it was sent as and an agent that can.
-            let cuts = block
+            // Its send time, Edit and `Copy`, under the bubble's right
+            // edge. Edit needs the id it was sent as and an agent that can
+            // rewind.
+            let edit = block
                 .prompt_id
                 .as_ref()
                 .zip(self.input.presentation.rewind.as_ref())
@@ -1745,10 +1693,15 @@ impl TranscriptView {
             });
             let actions = message_actions(self.actions_shown(&id))
                 .children(time)
-                .children(cuts.into_iter().flat_map(|((_, allowed), view)| {
-                    [PromptAction::Edit, PromptAction::Rewind, PromptAction::Fork].map(|action| {
-                        self.prompt_action(row.id(), block.id, action, allowed, view.clone())
-                    })
+                .children(edit.map(|((_, allowed), view)| {
+                    let prompt = block.id;
+                    self.message_door(
+                        row.id(),
+                        ("message-edit", ferrite_ui::icons::PENCIL, "Edit"),
+                        allowed,
+                        view.clone(),
+                        move |_, _, cx| cx.emit(TranscriptEvent::Edit(prompt)),
+                    )
                 }))
                 // Its words, as the bubble shows them: the attachments'
                 // trailer is chips, never copied text.
@@ -1757,7 +1710,6 @@ impl TranscriptView {
                 );
             let words = ferrite_core::prompt_files::split(line.clone()).0;
             let prompt_block = block.id;
-            let cuts = cuts.map(|((_, allowed), _)| allowed.clone());
             let joins = row.joins();
             let face = pane::PromptFace {
                 sources: self.quote_sources(line, view.as_ref()),
@@ -1783,7 +1735,6 @@ impl TranscriptView {
                         let menu = message_menu::MessageMenu {
                             target: message_menu::Target::Prompt {
                                 block: prompt_block,
-                                cuts: cuts.clone(),
                             },
                             plain: words.clone(),
                             markdown: words.clone(),
@@ -2229,26 +2180,6 @@ impl TranscriptView {
             .into_any_element()
     }
 
-    /// One of a sent prompt's Edit, Rewind and Fork, asking the cockpit
-    /// for it (`TranscriptEvent::Prompt`).
-    fn prompt_action(
-        &self,
-        row: &RowId,
-        block: BlockId,
-        action: PromptAction,
-        allowed: &Result<(), SharedString>,
-        view: Entity<Self>,
-    ) -> AnyElement {
-        let face = match action {
-            PromptAction::Edit => ("message-edit", ferrite_ui::icons::PENCIL, "Edit"),
-            PromptAction::Rewind => ("message-rewind", ferrite_ui::icons::BACK, "Rewind to here"),
-            PromptAction::Fork => ("message-fork", ferrite_ui::icons::BRANCH, "Fork from here"),
-        };
-        self.message_door(row, face, allowed, view, move |_, at, cx| {
-            cx.emit(TranscriptEvent::Prompt { block, action, at })
-        })
-    }
-
     /// A message action's door — its selector, glyph and label — doing
     /// `press` at the press's point, or, while it cannot be asked
     /// (`allowed`), its glyph faded and its tooltip saying why.
@@ -2482,17 +2413,12 @@ fn arrival_fade(kind: RowKind) -> ferrite_ui::motion::MotionSpec {
     }
 }
 
-/// A transcript menu (a card's, an answer's), hung at the press that
-/// opened it, kept inside the window, over everything after it.
-fn hang_menu(
-    id: &'static str,
-    at: gpui::Point<gpui::Pixels>,
-    corner: gpui::Anchor,
-    shell: gpui::Div,
-) -> AnyElement {
+/// A message's menu, its top left corner at the press that opened it,
+/// kept inside the window, over everything after it.
+fn hang_menu(id: &'static str, at: gpui::Point<gpui::Pixels>, shell: gpui::Div) -> AnyElement {
     gpui::deferred(
         gpui::anchored()
-            .anchor(corner)
+            .anchor(gpui::Anchor::TopLeft)
             .position(at)
             .snap_to_window_with_margin(px(theme::WINDOW_PAD))
             .child(ferrite_ui::motion::float_in(
@@ -3124,7 +3050,6 @@ impl Render for TranscriptView {
             cx.notify();
         }
         let reply = self.reply_float(window, cx);
-        let output_menu = self.output_menu_float(cx);
         let message_menu = self.message_menu_float(cx);
         let find_bar = self.find_bar();
         div()
@@ -3172,7 +3097,6 @@ impl Render for TranscriptView {
             }))
             .children(latest)
             .children(reply)
-            .children(output_menu)
             .children(message_menu)
             .children(find_bar)
             .on_action(cx.listener(|view, _: &crate::find::Next, _, cx| view.find_step(true, cx)))

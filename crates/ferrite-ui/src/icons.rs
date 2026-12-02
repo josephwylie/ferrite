@@ -120,7 +120,7 @@ icons![
     "refresh",
     "external",
     "maximize",
-    // A plan's pending step (the transcript's task list).
+    // A plan's pending step.
     "circle-dashed",
     "circle-minus",
     "circle-dot",
@@ -310,9 +310,9 @@ pub const TERMINAL: &str = "icons/terminal.svg";
 pub const CHECK_CIRCLE: &str = "icons/check-circle.svg";
 /// Failed: a cross in a ring.
 pub const X_CIRCLE: &str = "icons/x-circle.svg";
-/// A plan's step still to do: a dashed ring (the task list).
+/// A plan's step still to do: a dashed ring.
 pub const CIRCLE_DASHED: &str = "icons/circle-dashed.svg";
-/// A plan's step the turn stopped on: a bar in a ring (the task list).
+/// A plan's step the turn stopped on: a bar in a ring.
 pub const CIRCLE_MINUS: &str = "icons/circle-minus.svg";
 /// Checks still running, or awaiting approval: a dot in a ring.
 pub const CIRCLE_DOT: &str = "icons/circle-dot.svg";

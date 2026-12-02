@@ -1113,8 +1113,8 @@ impl CockpitView {
                 let index = self.focused(cx);
                 self.resend_reading_prompt(index, cx);
             }
-            // The prompt's own Rewind menu, as its ↶ opens it, over the
-            // middle of its Pane.
+            // The latest prompt's Rewind menu, over the middle of its
+            // Pane.
             Command::Rewind => {
                 if let Some((thread, block)) =
                     thread.and_then(|thread| Some((thread, self.last_prompt(thread, cx)?)))
@@ -1131,7 +1131,7 @@ impl CockpitView {
             }
             Command::Fork => {
                 if let Some(thread) = thread {
-                    self.fork_thread(thread, None, None, cx);
+                    self.fork_thread(thread, cx);
                 }
             }
             Command::Model | Command::Effort => {

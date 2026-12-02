@@ -126,8 +126,8 @@ impl Session for FixtureSession {
     }
     /// MCP sign-in and reconnect, as both CLIs answer them, a mode switch
     /// (the Composer's mode menu, an approval's `Allow and switch`), rewind
-    /// and fork (a message's Fork, the row menu's), and Claude's file
-    /// restore with a rewind.
+    /// and fork (a prompt's Edit, the palette's, the row menu's), and
+    /// Claude's file restore with a rewind.
     fn supports_control(&self, kind: ControlKind) -> bool {
         matches!(
             kind,
@@ -779,7 +779,7 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
             (running_turn(true), setup)
         }
         // The pointer resting on the finished answer, as on
-        // claude/hover-assistant.png: Copy, Fork and `⋯` under it.
+        // claude/hover-assistant.png: Copy and `⋯` under it.
         "answer-hover" => {
             let setup: Setup = Box::new(|view, window, cx| {
                 let Some(transcript) = view.panes[0].read(cx).transcript() else {
@@ -1506,7 +1506,7 @@ fn legacy(state: &str) -> (Scene, Setup) {
                 snapshot: true,
                 text: "Checking the supplied spacing and tool results".into(),
             });
-            // The plan the turn works to: the task list over the line.
+            // The plan the turn works to: the head's plan card reads it.
             {
                 use ferrite_core::progress::{PlanStep, ProgressEvent, StepStatus};
                 let step = |text: &str, status| PlanStep {

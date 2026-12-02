@@ -6,7 +6,6 @@
 
 use std::{collections::HashMap, hash::Hash, ops::Range, rc::Rc};
 
-use ferrite_core::transcript::outputs::{self, Output};
 use ferrite_core::transcript::{tools, Block, BlockId, Body, ToolBlock, ToolState};
 
 use super::turns::{self, Fold};
@@ -22,9 +21,6 @@ pub(crate) enum RowId {
     /// A run of routine calls folded under one summary, named by its first
     /// call's block: the run grows at its tail, so the name holds.
     Group(BlockId),
-    /// What a finished turn left to open (`outputs::of_turn`): its cards,
-    /// named by the turn's end.
-    Outputs(BlockId),
     /// The `note` under the first prompt (`RowShape::note`).
     Note,
     /// The running turn's header (`Working for 11m 24s`), under its prompt.
@@ -33,7 +29,7 @@ pub(crate) enum RowId {
     /// (`Continued for …`), named by the prompt it stands under.
     TurnFold(BlockId),
     /// The running turn's live row at its tail (`Running sed`, `Thinking`),
-    /// or the starting line or a cut-short plan when no turn runs.
+    /// or the starting line when no turn runs.
     LiveTail,
     /// A long thread's date divider, before the first prompt of a new day,
     /// named by that prompt's block.
@@ -81,9 +77,6 @@ pub(crate) enum RowKind {
     /// diffed call does: a line above and below it, so the page never sits
     /// flush against the calls around it.
     Visual,
-    /// A finished turn's page and file cards, under its answer: half a
-    /// line off whatever it follows.
-    Outputs,
     /// The running turn's header, under its prompt (`Working for 11m
     /// 24s`): the row its fold takes once it settles.
     Working,
@@ -99,8 +92,6 @@ pub(crate) enum RowKind {
     /// A context compaction's divider (T3's): never folded, and it breaks
     /// a run of work.
     Compaction,
-    /// A completed turn's kept plan, inside its open fold.
-    Plan,
     /// A turn's wrap-up box, while its steps are on offer
     /// (`ferrite_core::wrap_up::offered`).
     WrapUp,
@@ -126,7 +117,8 @@ impl RowKind {
             Body::Meta(_) => Self::Meta,
             Body::TurnEnd(_) => Self::TurnEnd,
             Body::Compaction(_) => Self::Compaction,
-            Body::Plan(_) => Self::Plan,
+            // A kept plan draws no row (`draws_nothing`).
+            Body::Plan(_) => Self::Other,
             // Fallback prose (no Markdown source) is agent prose too.
             Body::Paragraph { .. } | Body::Heading { .. } | Body::Bullet { .. } => {
                 Self::Answer { narration: false }
@@ -168,7 +160,6 @@ pub(crate) fn gap_before(previous: Option<RowKind>, kind: RowKind, reading: f32)
         (_, TurnEnd | Meta) => 0.,
         (Divider | Boundary | Parent, _) => line,
         (previous, Divider) => gap_before(Some(previous), Prompt, reading),
-        (_, Outputs) => theme::tx_half(line),
         (Prompt, Prompt) => pad(theme::S2),
         (Prompt, _) | (Answer { narration: false }, _) => pad(theme::S6),
         (Answer { narration: true }, _) => pad(theme::S4),
@@ -193,8 +184,8 @@ pub(crate) struct RowShape {
     pub top_pad: f32,
     /// The running turn's header key (`Working for …`), while a turn runs.
     pub working: Option<u64>,
-    /// The live row's key at the tail: the running turn's live step, the
-    /// starting line, or a cut-short plan.
+    /// The live row's key at the tail: the running turn's live step, or the
+    /// starting line.
     pub live: Option<u64>,
     /// The running turn's trailing work is opened (`live_anchor`): its rows
     /// show above the live row.
@@ -233,8 +224,6 @@ pub(crate) struct TranscriptRow {
     gap: f32,
     /// The tail row's key: a change re-renders it.
     tail_key: Option<u64>,
-    /// An outputs row's cards.
-    outputs: Rc<[Output]>,
     /// A fold row's label and hover time.
     fold: Option<Rc<Fold>>,
     /// A prompt's joins to the prompts right above and below it.
@@ -274,11 +263,6 @@ impl TranscriptRow {
     /// The space above this row (`gap_before`).
     pub(crate) fn gap(&self) -> f32 {
         self.gap
-    }
-
-    /// What an outputs row's cards open; empty for any other row.
-    pub(crate) fn outputs(&self) -> &[Output] {
-        &self.outputs
     }
 
     /// What a fold row says; `None` for any other row.
@@ -448,9 +432,10 @@ fn run_of(tool: &ToolBlock, shape: &RowShape) -> Option<tools::Grouping> {
 
 /// A block that projects to no row: blank or hidden thinking, an answered
 /// request's record, the `opened in` note, the call a pending Decision
-/// gates, a checklist call that did not fail (the plan draws what it did:
-/// `ToolBlock::draws_row`), a completed turn's end (its fold says how long
-/// it worked). A group of calls reads across it.
+/// gates, a checklist call that did not fail (`ToolBlock::draws_row`) and
+/// a completed turn's kept plan (the head's plan card shows the plan), a
+/// completed turn's end (its fold says how long it worked). A group of
+/// calls reads across it.
 fn draws_nothing(block: &Block, shape: &RowShape) -> bool {
     if block.markdown.is_some() {
         return false;
@@ -461,6 +446,7 @@ fn draws_nothing(block: &Block, shape: &RowShape) -> bool {
         Body::Notice(text) => ferrite_core::transcript::is_opened_notice(text),
         Body::Tool(tool) => is_gated(tool, shape) || !tool.draws_row(),
         Body::TurnEnd(end) => end.completed(),
+        Body::Plan(_) => true,
         _ => false,
     }
 }
@@ -671,7 +657,6 @@ fn project(blocks: &[Block], shape: &RowShape, reading: f32) -> Vec<Rc<Transcrip
         kind,
         gap: 0.,
         tail_key: None,
-        outputs: Rc::from([]),
         fold: None,
         joins: Joins::default(),
     };
@@ -693,29 +678,8 @@ fn project(blocks: &[Block], shape: &RowShape, reading: f32) -> Vec<Rc<Transcrip
     let struck = struck_failure(blocks, shape);
     let mut day = None;
     let mut index = 0;
-    // Where the turn being read began: at its prompt, after the turn
-    // before it (a turn the agent starts itself, a background task's
-    // notification, has no prompt), or the window's first block.
-    let mut turn_start = 0;
-    let mut in_turn = false;
     while index < blocks.len() {
         let block = &blocks[index];
-        // A turn's end: its cards first, under its answer.
-        if let Body::TurnEnd(_) = &block.body {
-            in_turn = false;
-            let left = outputs::of_turn(&blocks[turn_start..index]);
-            if !left.is_empty() {
-                let mut cards = row(RowId::Outputs(block.id), &[], None, RowKind::Outputs);
-                cards.outputs = left.into();
-                // The wrap-up's steps stay the turn's last row.
-                let at = match rows.last().map(|row| row.kind) {
-                    Some(RowKind::WrapUp) => rows.len() - 1,
-                    _ => rows.len(),
-                };
-                rows.insert(at, cards);
-            }
-            turn_start = index + 1;
-        }
         if projection.skipped.contains(&block.id) {
             index += 1;
             continue;
@@ -764,11 +728,6 @@ fn project(blocks: &[Block], shape: &RowShape, reading: f32) -> Vec<Rc<Transcrip
                     }
                     day = Some(sent);
                 }
-                // A steer goes on with the turn it folds into.
-                if !in_turn {
-                    turn_start = index;
-                }
-                in_turn = true;
                 let first = rows.iter().all(|row| row.kind != RowKind::Prompt);
                 let wake = block.wake.is_some();
                 rows.push(row(
@@ -1182,48 +1141,6 @@ mod tests {
             input_tokens: None,
             output_tokens: None,
         });
-    }
-
-    /// A turn the agent starts itself (a background task's notification)
-    /// has no prompt of its own: its card shows only its own edits, so the
-    /// turn before it keeps the only card for the edit it made.
-    #[test]
-    fn a_turn_with_no_prompt_has_no_card_for_the_turn_before() {
-        let mut transcript = Transcript::default();
-        prompt(&mut transcript, "go");
-        edit(&mut transcript, "e1", "src/lib.rs");
-        complete(&mut transcript, 1_000);
-        text(&mut transcript, "The background task finished.");
-        complete(&mut transcript, 1_000);
-        let cards = TranscriptRows::new(transcript.blocks(), &shape(), READING)
-            .rows()
-            .iter()
-            .filter(|row| row.kind() == RowKind::Outputs)
-            .count();
-        assert_eq!(cards, 1);
-    }
-
-    /// A turn's wrap-up steps stand under everything the turn left, its
-    /// file cards included.
-    #[test]
-    fn a_wrap_up_stays_under_the_turns_cards() {
-        let mut transcript = Transcript::default();
-        prompt(&mut transcript, "go");
-        edit(&mut transcript, "e1", "src/lib.rs");
-        transcript.apply(Input::Event(SessionEvent::ToolStarted {
-            id: "w".into(),
-            name: ferrite_core::wrap_up::CLAUDE_NAME.into(),
-            input: serde_json::json!({"next": ["Commit it"]}),
-        }));
-        text(&mut transcript, "Edited lib.rs.");
-        complete(&mut transcript, 1_000);
-        let kinds: Vec<RowKind> = TranscriptRows::new(transcript.blocks(), &shape(), READING)
-            .rows()
-            .iter()
-            .map(|row| row.kind())
-            .filter(|kind| matches!(kind, RowKind::Outputs | RowKind::WrapUp))
-            .collect();
-        assert_eq!(kinds, [RowKind::Outputs, RowKind::WrapUp]);
     }
 
     fn folds(transcript: &Transcript, shape: &RowShape) -> Vec<String> {

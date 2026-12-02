@@ -122,3 +122,10 @@ no view of its own, so the slot is a plain value on the root, not a view.
 
 A **popup** is a menu or small card that hangs from a point or a control
 over the window, with no veil. _Avoid_ float and overlay.
+
+## Amendment (2026-12-03): the transcript has no page card
+
+On the operator's decision, the transcript draws no page cards (ADR 0038's
+amendment of the same date). The page card's `⋯`, which Menu buttons
+names, is gone with them. The transcript still holds one menu of its own,
+a message's or a link's, hung at the press that opens it.

@@ -1,4 +1,4 @@
-//! A running turn's header and live row, and the task list over it.
+//! A running turn's header and live row.
 
 use super::*;
 use crate::transcript::LineDisclosure;
@@ -35,7 +35,7 @@ impl PartialEq for WorkingTail {
 
 impl WorkingTail {
     /// The header's key while a turn runs; `None` with no turn running (a
-    /// Session starting, a plan left by a turn cut short).
+    /// Session starting).
     pub(crate) fn header_key(&self) -> Option<u64> {
         match &*self.state {
             Working::Turn { header, .. } => Some(hash_of(header)),
@@ -58,9 +58,6 @@ impl WorkingTail {
             match &*self.state {
                 Working::Turn { live, .. } => live_row(live, work, disclosure),
                 Working::Starting { still, solo } => starting_line(*still, *solo),
-                Working::Plan { plan, solo } => div().pt(px(theme::S6)).child(
-                    task_list(plan, Grid::pane(Default::default(), *solo), plain_step),
-                ),
             };
         div()
             .debug_selector(|| "transcript-progress".into())
@@ -84,12 +81,6 @@ fn hash_of(value: &impl std::hash::Hash) -> u64 {
 enum Working {
     Turn { header: Header, live: Live },
     Starting { still: bool, solo: bool },
-    /// No turn runs, but the last one was cut short: its plan stays under
-    /// its rows, where the turn left it, the step it stopped on blocked.
-    Plan {
-        plan: Vec<(String, TaskState)>,
-        solo: bool,
-    },
 }
 
 /// The running turn's header facts.
@@ -116,14 +107,12 @@ struct Live {
     /// A phase that is not the model's own work (`Retrying · Server
     /// busy`, `Waiting`), which the row says in place of `Thinking`.
     phase: Option<String>,
-    /// The plan the turn works to, drawn as the task list over the row.
-    plan: Vec<(String, TaskState)>,
 }
 
 /// What stands at the transcript's tail and under the running turn's
 /// prompt (WP-A): while the transcript streams, the turn's header and live
 /// row; while a Session starts with nothing streaming yet, its starting
-/// line; a cut-short turn's plan; otherwise nothing. Only the Pane holding
+/// line; otherwise nothing. Only the Pane holding
 /// the keyboard (`focused`) shimmers. It names no key: the stop button and
 /// the placeholder say how to stop.
 pub fn working_tail(facts: WorkingFacts) -> Option<WorkingTail> {
@@ -153,7 +142,6 @@ pub fn working_tail(facts: WorkingFacts) -> Option<WorkingTail> {
                 shimmer: !facts.reduce_motion,
                 spinning: !facts.reduce_motion,
                 phase,
-                plan: plan_of(transcript),
             },
         }
     } else if facts.starting {
@@ -162,14 +150,7 @@ pub fn working_tail(facts: WorkingFacts) -> Option<WorkingTail> {
             solo: facts.solo,
         }
     } else {
-        let plan = plan_of(transcript);
-        if plan.is_empty() {
-            return None;
-        }
-        Working::Plan {
-            plan,
-            solo: facts.solo,
-        }
+        return None;
     };
     Some(WorkingTail {
         key: hash_of(&working),
@@ -454,7 +435,6 @@ fn live_row(live: &Live, work: &[Block], disclosure: Option<LineDisclosure>) -> 
                 toggle(window, cx);
             });
     }
-    let planned = !live.plan.is_empty();
     div()
         .flex()
         .flex_col()
@@ -462,14 +442,6 @@ fn live_row(live: &Live, work: &[Block], disclosure: Option<LineDisclosure>) -> 
         .w_full()
         .min_w_0()
         .flex_shrink_0()
-        .when(planned, |tail| tail.pt(px(theme::S6)).gap(px(theme::S6)))
-        .children(planned.then(|| {
-            div().w_full().child(task_list(
-                &live.plan,
-                Grid::pane(Default::default(), true),
-                plain_step,
-            ))
-        }))
         .children(thought.map(|thought| {
             row_words()
                 .debug_selector(|| "live-thought".into())
@@ -633,145 +605,6 @@ impl RenderOnce for LiveClock {
     }
 }
 
-/// A plan step's state, as the task list marks it.
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-enum TaskState {
-    Done,
-    Current,
-    /// The step the turn stopped on (stopped by the operator, or failed).
-    Blocked,
-    ToDo,
-}
-
-/// The plan the turn works to, as the task list draws it, as Claude
-/// Desktop's turn box shows it (§12; `craft/claude/parity/plan-*.png`):
-/// only a plan this turn made or moved, and once the turn has ended only
-/// one it was cut short in (stopped, or failed), the step it stopped on
-/// reading blocked. A turn that ends in its answer takes its plan with it,
-/// finished or not: nothing is left to look live.
-fn plan_of(transcript: &Transcript) -> Vec<(String, TaskState)> {
-    use ferrite_core::progress::StepStatus;
-    use ferrite_core::TurnOutcome;
-    let progress = transcript.progress();
-    if !progress.has_plan || !progress.plan_touched {
-        return Vec::new();
-    }
-    let running = matches!(transcript.status(), Status::Streaming | Status::Blocked);
-    let cut_short = match transcript.turn_outcome() {
-        None if running => false,
-        Some(TurnOutcome::Interrupted | TurnOutcome::Error(_)) => true,
-        None | Some(TurnOutcome::Completed) => return Vec::new(),
-    };
-    progress
-        .plan
-        .iter()
-        .map(|step| {
-            let state = match step.status {
-                StepStatus::Completed => TaskState::Done,
-                StepStatus::InProgress if cut_short => TaskState::Blocked,
-                StepStatus::InProgress => TaskState::Current,
-                StepStatus::Pending => TaskState::ToDo,
-            };
-            (step.text.clone(), state)
-        })
-        .collect()
-}
-
-
-/// The task list (`TASK_*`): the plan the turn works to, a card on a
-/// hairline ring, one row a step — done `check-circle` and its words
-/// dimmed, the step in hand the working mark and its words
-/// strong, a step to do a dashed ring and its words in the body's ink.
-fn task_list(
-    plan: &[(String, TaskState)],
-    grid: Grid,
-    label: impl Fn(usize, &str) -> AnyElement,
-) -> Div {
-    div()
-        .debug_selector(|| "task-list".into())
-        .flex()
-        .flex_col()
-        .gap(px(theme::S3))
-        // Stretched, hanging `S2` past the column (one left edge).
-        .ml(px(-theme::S2))
-        .min_w_0()
-        .p(px(theme::S5))
-        .rounded(px(theme::R_CARD))
-        .border_1()
-        .border_color(theme::LINE)
-        .font_family(theme::FONT_UI)
-        .text_size(px(grid.activity().size))
-        .line_height(px(grid.line))
-        .children(plan.iter().enumerate().map(|(at, (words, state))| {
-            let (mark, ink) = match state {
-                TaskState::Done => (
-                    icon(icons::CHECK_CIRCLE, theme::ICON, TEXT_2).into_any_element(),
-                    TEXT_2,
-                ),
-                TaskState::Current => (
-                    components::working_mark(theme::ICON, TEXT),
-                    TEXT,
-                ),
-                TaskState::Blocked => (
-                    icon(icons::CIRCLE_MINUS, theme::ICON, TEXT_2).into_any_element(),
-                    TEXT,
-                ),
-                TaskState::ToDo => (
-                    icon(icons::CIRCLE_DASHED, theme::ICON, TEXT_2).into_any_element(),
-                    TEXT,
-                ),
-            };
-            div()
-                .flex()
-                .items_center()
-                .gap(px(theme::S4))
-                .min_w_0()
-                .child(
-                    div()
-                        .flex()
-                        .flex_shrink_0()
-                        .items_center()
-                        .justify_center()
-                        .size(px(theme::ICON))
-                        .child(mark),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(rgb(ink))
-                        .child(label(at, words)),
-                )
-        }))
-}
-
-fn plain_step(_: usize, words: &str) -> AnyElement {
-    SharedString::from(words.to_owned()).into_any_element()
-}
-
-/// The plan a completed turn kept (`Body::Plan`), drawn as the task list
-/// was: done steps checked, a step still in hand or left to do marked as
-/// such, each step's words from `label` (the transcript's selectable text).
-pub(crate) fn plan_card(
-    steps: &[ferrite_core::progress::PlanStep],
-    grid: Grid,
-    label: impl Fn(usize, &str) -> AnyElement,
-) -> Div {
-    use ferrite_core::progress::StepStatus;
-    let plan: Vec<(String, TaskState)> = steps
-        .iter()
-        .map(|step| {
-            let state = match step.status {
-                StepStatus::Completed => TaskState::Done,
-                StepStatus::InProgress => TaskState::Blocked,
-                StepStatus::Pending => TaskState::ToDo,
-            };
-            (step.text.clone(), state)
-        })
-        .collect();
-    task_list(&plan, grid, label)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -853,119 +686,5 @@ mod tests {
         };
         assert!(!header.compacting);
         assert_eq!(live.phase.as_deref(), Some("Retrying"));
-    }
-
-    fn planned(transcript: &mut Transcript) {
-        use ferrite_core::progress::{PlanStep, ProgressEvent, StepStatus};
-        let step = |text: &str, status| PlanStep {
-            text: text.into(),
-            status,
-        };
-        transcript.apply(Input::Event(SessionEvent::Progress {
-            event: ProgressEvent::Plan {
-                steps: vec![
-                    step("Read the config", StepStatus::Completed),
-                    step("Delete the build", StepStatus::InProgress),
-                    step("Rebuild", StepStatus::Pending),
-                ],
-                explanation: String::new(),
-            },
-        }));
-    }
-
-    fn states(transcript: &Transcript) -> Vec<TaskState> {
-        plan_of(transcript)
-            .into_iter()
-            .map(|(_, state)| state)
-            .collect()
-    }
-
-    fn ended(transcript: &mut Transcript, outcome: ferrite_core::TurnOutcome) {
-        transcript.apply(Input::Event(SessionEvent::TurnEnded {
-            outcome,
-            cost_usd: None,
-        }));
-    }
-
-    /// A turn cut short keeps its plan under its rows, where the turn left
-    /// it, the step it stopped on blocked — never live
-    /// (`craft/claude/parity/plan-interrupted.png`).
-    #[test]
-    fn a_plan_cut_short_stays_with_the_step_it_stopped_on_blocked() {
-        for outcome in [
-            ferrite_core::TurnOutcome::Interrupted,
-            ferrite_core::TurnOutcome::Error("overloaded".into()),
-        ] {
-            let mut transcript = Transcript::default();
-            transcript.apply(Input::Prompt("Clean up".into()));
-            planned(&mut transcript);
-            assert_eq!(
-                states(&transcript),
-                [TaskState::Done, TaskState::Current, TaskState::ToDo]
-            );
-            ended(&mut transcript, outcome);
-            assert_eq!(
-                states(&transcript),
-                [TaskState::Done, TaskState::Blocked, TaskState::ToDo]
-            );
-            let facts = WorkingFacts {
-                transcript: &transcript,
-                thread: ThreadId::new(1),
-                starting: false,
-                solo: true,
-                focused: true,
-                reduce_motion: false,
-            };
-            assert!(
-                working_tail(facts).is_some(),
-                "the idle thread still draws its plan"
-            );
-        }
-    }
-
-    /// A turn that ends in its answer takes its plan with it, finished or
-    /// not, as Claude Desktop's does (`plan-ended-unfinished.png`,
-    /// `plan-finished.png`, `plan-wrapped-up.png`): no step is left to
-    /// spin under an answer that is done. The owner's InvoiceMate thread
-    /// planned four searches, ran them, answered, and its first step spun on.
-    #[test]
-    fn a_turn_that_ends_in_its_answer_takes_its_plan_with_it() {
-        let mut transcript = Transcript::default();
-        transcript.apply(Input::Prompt("Search the forums".into()));
-        planned(&mut transcript);
-        ended(&mut transcript, ferrite_core::TurnOutcome::Completed);
-        assert!(states(&transcript).is_empty());
-        let facts = WorkingFacts {
-            transcript: &transcript,
-            thread: ThreadId::new(1),
-            starting: false,
-            solo: true,
-            focused: true,
-            reduce_motion: false,
-        };
-        assert!(working_tail(facts).is_none(), "nothing under the answer");
-    }
-
-    /// The plan is the turn's that made it: the next turn shows none until
-    /// it plans itself (`plan-next-turn.png`), and a steer folded into the
-    /// running turn keeps it.
-    #[test]
-    fn a_later_turn_shows_no_earlier_plan() {
-        let mut transcript = Transcript::default();
-        transcript.apply(Input::Prompt("Clean up".into()));
-        planned(&mut transcript);
-        transcript.apply(Input::Prompt("and the cache too".into()));
-        assert_eq!(states(&transcript).len(), 3, "a steer keeps the plan");
-        ended(&mut transcript, ferrite_core::TurnOutcome::Interrupted);
-        transcript.apply(Input::Prompt("Say hi".into()));
-        assert!(
-            states(&transcript).is_empty(),
-            "the stopped plan is not this turn's"
-        );
-        planned(&mut transcript);
-        assert_eq!(
-            states(&transcript),
-            [TaskState::Done, TaskState::Current, TaskState::ToDo]
-        );
     }
 }

@@ -1,9 +1,8 @@
-//! A finished turn's cards (`ferrite_pane::transcript::outputs`): the
-//! files it changed get T3's changed-files card, whose files open the
-//! Changes Surface; a page it wrote or named
-//! gets a page card whose `Open` shows it beside the transcript — the
-//! Panel's page card, its title menu, expand and × — and, with no engine
-//! in this build, the "can't show" note with the browser a click away.
+//! What a turn leaves to read: a page it wrote, shown beside the
+//! transcript in the Panel — its title menu, expand and × — and, with no
+//! engine in this build, the "can't show" note with the browser a click
+//! away; a local server in the Thread's browser; a findings call's card;
+//! a running command's output.
 
 use super::*;
 
@@ -37,8 +36,7 @@ fn wrote(stream: &ferrite_core::doorbell::Sender<SessionEvent>, id: &str, path: 
 }
 
 /// A turn that wrote `notes.md` and `site/index.html` and named a local
-/// server, finished, in a 1600 × 900 window: its changed-files card, then
-/// the page's card (0) and the server's (1).
+/// server, finished, in a 1600 × 900 window.
 fn turn<'a>(
     name: &str,
     cx: &'a mut TestAppContext,
@@ -96,75 +94,14 @@ fn menu_labels(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> 
     })
 }
 
-/// The files a turn changed draw T3's changed-files card above its page
-/// cards: its head, then the tree, a folder shut until pressed, and a
-/// press on a file opens the Changes Surface.
 #[gpui::test]
-fn the_files_a_turn_changed_draw_one_card_that_opens_the_diff(cx: &mut TestAppContext) {
-    let (view, _, cx) = turn("output-changes-card", cx);
+fn a_page_opens_beside_the_transcript(cx: &mut TestAppContext) {
+    let (view, workspace, cx) = turn("output-page", cx);
     hide_panel(&view, cx);
-    let card = cx
-        .debug_bounds("changes-card")
-        .expect("the changed files have their card under the answer");
-    let head = cx.debug_bounds("changes-card-head").unwrap();
-    assert_eq!(
-        f32::from(head.size.height),
-        ferrite_ui::theme::BAR
-    );
-    assert!(card.contains(&cx.debug_bounds("changes-card-expand").unwrap().center()));
-    assert!(card.contains(&cx.debug_bounds("changes-card-open").unwrap().center()));
-    let page = cx.debug_bounds("page-card-0").expect("then the page card");
-    assert!(page.top() > card.bottom(), "the changes card comes first");
-
-    // Folders first, shut; the file at the root shows.
-    let folder = cx
-        .debug_bounds("changes-folder-site")
-        .expect("the page's folder is a row");
-    let file = cx.debug_bounds("changes-file-notes.md").unwrap();
-    assert!(folder.top() < file.top(), "folders before files");
-    assert_eq!(
-        f32::from(file.size.height),
-        ferrite_ui::theme::ROW
-    );
-    assert!(cx.debug_bounds("changes-file-site/index.html").is_none());
-    cx.simulate_click(folder.center(), gpui::Modifiers::none());
-    tick(cx);
-    let inner = cx
-        .debug_bounds("changes-file-site/index.html")
-        .expect("a press opens the folder");
-    let file = cx.debug_bounds("changes-file-notes.md").unwrap();
-    assert!(
-        inner.top() >= folder.bottom() && inner.bottom() <= file.top(),
-        "its file under it, above the root's"
-    );
-
-    // A file opens the Changes Surface.
-    let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
-    let file = cx.debug_bounds("changes-file-notes.md").unwrap();
-    cx.simulate_click(file.center(), gpui::Modifiers::none());
-    tick(cx);
-    assert_eq!(
-        panel_tabs(&view, thread, cx).1,
-        Some(crate::cockpit::surfaces::SurfaceId::Changes)
-    );
-}
-
-#[gpui::test]
-fn a_page_card_opens_the_page_beside_the_transcript(cx: &mut TestAppContext) {
-    let (view, workspace, cx) = turn("output-page-card", cx);
-    hide_panel(&view, cx);
-    assert!(
-        cx.debug_bounds("page-card-0").is_some(),
-        "the written page has its card"
-    );
-    assert!(
-        cx.debug_bounds("page-card-more-1").is_some(),
-        "and the server it named, with its ⋯"
-    );
-    let open = cx
-        .debug_bounds("page-card-open-0")
-        .expect("a page card offers Open");
-    cx.simulate_click(open.center(), gpui::Modifiers::none());
+    let page = workspace.join("site/index.html");
+    view.update_in(cx, |view, window, cx| {
+        view.panes[0].preview(cx).open_page(PageSource::File(page.clone()), window)
+    });
     tick(cx);
     let source = view.read_with(cx, |view, cx| {
         view.panes[0]
@@ -172,10 +109,7 @@ fn a_page_card_opens_the_page_beside_the_transcript(cx: &mut TestAppContext) {
             .document()
             .and_then(|document| document.page().map(|page| page.source().clone()))
     });
-    assert_eq!(
-        source,
-        Some(PageSource::File(workspace.join("site/index.html")))
-    );
+    assert_eq!(source, Some(PageSource::File(page)));
     let panel = cx.debug_bounds("panel").expect("the page shows the Panel");
     let title = cx
         .debug_bounds("preview-page-title")
@@ -225,30 +159,6 @@ fn a_page_card_opens_the_page_beside_the_transcript(cx: &mut TestAppContext) {
     tick(cx);
     assert!(!panel_tabs(&view, thread, cx).0.contains(&page));
     assert!(cx.debug_bounds("preview-page-title").is_none());
-}
-
-/// A page card's `⋯` is a Menu button: its menu hangs under it, its right
-/// edge on the button's, and a second press shuts it.
-#[gpui::test]
-fn a_page_cards_more_hangs_its_menu_under_it(cx: &mut TestAppContext) {
-    let (view, _, cx) = turn("output-page-more", cx);
-    hide_panel(&view, cx);
-    let more = cx.debug_bounds("page-card-more-1").expect("the server card's ⋯");
-    cx.simulate_click(more.center(), gpui::Modifiers::none());
-    tick(cx);
-    let menu = cx.debug_bounds("output-menu").expect("a press opens its menu");
-    let gap = menu.top() - more.bottom();
-    assert!(
-        gap >= px(0.) && gap <= px(ferrite_ui::theme::S3 + 1.),
-        "under its button: menu {menu:?}, button {more:?}"
-    );
-    assert!(
-        (menu.right() - more.right()).abs() <= px(1.),
-        "its right edge on the button's: menu {menu:?}, button {more:?}"
-    );
-    cx.simulate_click(more.center(), gpui::Modifiers::none());
-    tick(cx);
-    assert!(cx.debug_bounds("output-menu").is_none(), "a second press shuts it");
 }
 
 #[gpui::test]
@@ -337,65 +247,4 @@ fn a_running_command_opens_onto_its_output_so_far(cx: &mut TestAppContext) {
     tick(cx);
     let after = cx.debug_bounds("tool-output").expect("still shown").size.height;
     assert!(after > before, "it fills as output arrives: {before:?} -> {after:?}");
-}
-
-/// A steered turn's changed-files card spans the whole turn, so a folder
-/// the operator opened on it stays open as the transcript moves on, even
-/// when its file was written before the steer.
-#[gpui::test]
-fn a_steered_turns_opened_folder_stays_open(cx: &mut TestAppContext) {
-    let (mut core, fake, workspace) = bound_cockpit("steered-folder", Provider::Claude);
-    let first = core.threads()[0];
-    let _ = core.send(first, "write the site".into());
-    std::fs::create_dir_all(workspace.join("site")).unwrap();
-    std::fs::create_dir_all(workspace.join("docs")).unwrap();
-    std::fs::write(workspace.join("site/index.html"), "<p>x</p>").unwrap();
-    std::fs::write(workspace.join("docs/b.md"), "b").unwrap();
-    bind_production_keys(cx);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    cx.simulate_resize(gpui::size(px(1600.), px(900.)));
-    let stream = fake.streams.borrow()[0].clone();
-    wrote(&stream, "w1", "site/index.html", "<p>x</p>");
-    stream
-        .send(SessionEvent::Queue(ferrite_core::QueueEvent::Started {
-            historical: false,
-            client_id: "steer-1".into(),
-            text: Some("and the docs".into()),
-        }))
-        .unwrap();
-    wrote(&stream, "w2", "docs/b.md", "b");
-    stream.send(SessionEvent::TextDelta { text: "Done.".into() }).unwrap();
-    stream
-        .send(SessionEvent::TurnEnded {
-            outcome: ferrite_core::TurnOutcome::Completed,
-            cost_usd: None,
-        })
-        .unwrap();
-    tick(cx);
-    hide_panel(&view, cx);
-    let steered = view.read_with(cx, |view, cx| {
-        let thread = view.cockpit.read(cx).threads()[0];
-        view.cockpit
-            .read(cx)
-            .thread(thread)
-            .unwrap()
-            .transcript()
-            .blocks()
-            .iter()
-            .any(|block| block.steer)
-    });
-    assert!(steered, "premise: the turn holds a steer");
-    let folder = cx.debug_bounds("changes-folder-site").expect("the site folder");
-    cx.simulate_click(folder.center(), gpui::Modifiers::none());
-    tick(cx);
-    assert!(
-        cx.debug_bounds("changes-file-site/index.html").is_some(),
-        "premise: the press opened it"
-    );
-    stream.send(SessionEvent::TextDelta { text: "More.".into() }).unwrap();
-    tick(cx);
-    assert!(
-        cx.debug_bounds("changes-file-site/index.html").is_some(),
-        "the folder the operator opened stays open"
-    );
 }

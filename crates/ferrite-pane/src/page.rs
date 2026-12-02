@@ -1,8 +1,7 @@
 //! A page beside the transcript (Claude's preview pane): an `.html` file a
 //! turn wrote or named, drawn live by the visuals' engine
 //! (`visual::element::WebView`) in the Panel's Preview tab, or a local
-//! address. It opens from the transcript's page card
-//! (`transcript/outputs.rs`) through `Preview::open_page`.
+//! address. It opens through `Preview::open_page`.
 //!
 //! The engine draws the agent's own HTML, sandboxed as a visual is: the
 //! file's markup with nothing fetched past it. It loads no addresses, so a
@@ -37,8 +36,8 @@ impl PageSource {
         }
     }
 
-    /// What a head or a card names it by: the file's `<title>`, else its
-    /// name; the address without its scheme.
+    /// What a head names it by: the file's `<title>`, else its name; the
+    /// address without its scheme.
     pub fn title(&self) -> String {
         match self {
             PageSource::File(path) => page_title(path).unwrap_or_else(|| {
@@ -52,14 +51,6 @@ impl PageSource {
                 .map_or(address.as_str(), |(_, rest)| rest)
                 .trim_end_matches('/')
                 .to_owned(),
-        }
-    }
-
-    /// What it reads as under its card's title.
-    pub fn kind(&self) -> &'static str {
-        match self {
-            PageSource::File(_) => "HTML page",
-            PageSource::Address(_) => "Local server",
         }
     }
 }

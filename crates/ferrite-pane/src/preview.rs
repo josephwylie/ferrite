@@ -3,9 +3,9 @@
 //! draws it; SPEC §5.6.3), and the image it opened in the lightbox. Its
 //! document is a text file (numbered lines with the target line marked, or
 //! Markdown rendered), a page drawn live (`page.rs`: an `.html` file or a
-//! local address, opened from its transcript card by
-//! [`Preview::open_page`]), or a file it cannot show (a binary file, one
-//! that could not be read), the original a click away. An image is no document:
+//! local address, opened by [`Preview::open_page`]), or a file it cannot
+//! show (a binary file, one that could not be read), the original a click
+//! away. An image is no document:
 //! it opens over the whole window in the lightbox (`cockpit/lightbox.rs`
 //! draws it, `image_viewer.rs` its stage), leaving the document as it was.
 //!
@@ -482,9 +482,8 @@ impl Preview {
         window.refresh();
     }
 
-    /// Open a page beside the transcript (its card's `Open`): a file under
-    /// its path, an address under its own name. Whatever was open gives
-    /// way.
+    /// Open a page beside the transcript: a file under its path, an
+    /// address under its own name. Whatever was open gives way.
     pub fn open_page(&self, source: PageSource, window: &mut Window) {
         if let PageSource::Address(url) = &source {
             if self.open_url(url, window) {

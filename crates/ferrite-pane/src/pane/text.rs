@@ -808,13 +808,9 @@ pub(crate) fn collect_block_text(
                 let _ = selection.line(block.id, stamp, Vec::new());
             }
         }
-        // A divider, not the conversation: a sweep reads across it.
-        Body::Compaction(_) | Body::WrapUp(_) => {}
-        Body::Plan(steps) => {
-            for step in steps {
-                let _ = selection.line(block.id, step.text.clone(), Vec::new());
-            }
-        }
+        // A divider, not the conversation: a sweep reads across it. A kept
+        // plan draws no row.
+        Body::Compaction(_) | Body::WrapUp(_) | Body::Plan(_) => {}
         Body::Code { source, .. } => {
             let _ = selection.line(block.id, source.clone(), Vec::new());
         }
