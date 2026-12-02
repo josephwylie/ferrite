@@ -1799,9 +1799,9 @@ mod tests {
                 .w_full()
                 .flex()
                 .flex_col()
-                .child(line("solo-starting", starting_line(true, true).into_any_element()))
+                .child(line("solo-starting", starting_line(true).into_any_element()))
                 .child(line("solo-working", working(true)))
-                .child(line("group-starting", starting_line(true, false).into_any_element()))
+                .child(line("group-starting", starting_line(true).into_any_element()))
                 .child(line("group-working", working(false)))
         }
     }

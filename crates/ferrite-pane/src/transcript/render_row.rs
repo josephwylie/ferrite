@@ -108,6 +108,13 @@ impl TranscriptView {
         }
     }
 
+    /// A prompt's and an answer's foot: the `S7` between it and the next
+    /// block (`rows::gap_before`), at the reading size, where its actions
+    /// hang under the pointer.
+    fn foot(&self) -> f32 {
+        theme::tx_scaled(theme::S7, self.grid().size)
+    }
+
     /// The live row's press, when the running turn has trailing work: it
     /// opens that work's rows above it (`rows::live_anchor`).
     fn line_disclosure(&self, view: Entity<Self>) -> Option<LineDisclosure> {
@@ -233,15 +240,16 @@ impl TranscriptView {
                     message_time(SharedString::from(format!("{id}-time")), "answer-time", at)
                 });
             let last = blocks.last().map_or(first, |block| block.id);
+            // Its finish time, `⋯` (the message menu) and, pinned, its
+            // chapter mark, hung in its foot under the pointer on the
+            // prose's left edge.
             let actions = (!narration && !streaming).then(|| {
-                message_actions(shown)
+                message_actions(shown, theme::ACTIONS_H_ANSWER)
                     .debug_selector(|| "answer-actions".into())
-                    // The first icon's ink, not its box, on the prose's
-                    // edge (one left edge).
-                    .ml(px(
-                        -(theme::MESSAGE_ACTION - theme::ICON_SM) / 2.
-                    ))
-                    .child(self.copy_action(row.id(), source.to_owned()))
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .children(time)
                     .children(view.as_ref().map(|view| {
                         let text = source.to_owned();
                         let row_id = row.id().clone();
@@ -258,16 +266,24 @@ impl TranscriptView {
                                 let menu = view.answer_menu(&row_id, last, text.clone(), at);
                                 view.open_message_menu(menu, cx)
                             },
+                            cx,
                         )
                     }))
                     .children(self.pinned.contains(&last).then(|| {
                         div()
                             .debug_selector(|| "answer-chapter".into())
                             .flex_shrink_0()
-                            .text_color(gpui::rgb(theme::TEXT_2))
+                            .text_size(px(theme::T_XS))
+                            .text_color(gpui::rgb(theme::TEXT_3))
                             .child("Chapter")
                     }))
-                    .children(time)
+            });
+            let foot = (!narration).then(|| {
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(self.foot()))
+                    .children(actions)
             });
             let right_id = row.id().clone();
             let right_source = source.to_owned();
@@ -286,7 +302,7 @@ impl TranscriptView {
                         view.right_click_message(menu, window, cx);
                     }),
                 )
-                .when(actions.is_some(), |row| {
+                .when(!narration, |row| {
                     row.flex_col()
                         .group(MESSAGE_GROUP)
                         .on_hover(actions_listener(&id))
@@ -305,7 +321,7 @@ impl TranscriptView {
                                 .landing(landing),
                         ),
                 )
-                .children(actions.map(|actions| actions.mt(px(theme::S3))))
+                .children(foot)
                 .into_any_element();
         }
         let Some(block) = blocks.first() else {
@@ -329,9 +345,9 @@ impl TranscriptView {
             return self.render_group(row, &row_cx, view, window);
         }
         if let (Body::Prompt(line), None) = (&block.body, &block.wake) {
-            // Its send time, Edit and `Copy`, under the bubble's right
-            // edge. Edit needs the id it was sent as and an agent that can
-            // rewind.
+            // Its send time and Edit, hung in its foot under the bubble's
+            // right edge. Edit needs the id it was sent as and an agent that
+            // can rewind.
             let edit = block
                 .prompt_id
                 .as_ref()
@@ -348,7 +364,7 @@ impl TranscriptView {
                     at,
                 )
             });
-            let actions = message_actions(self.actions_shown(&id))
+            let actions = message_actions(self.actions_shown(&id), theme::ACTIONS_H)
                 .children(time)
                 .children(edit.map(|((_, allowed), view)| {
                     let prompt = block.id;
@@ -358,20 +374,14 @@ impl TranscriptView {
                         allowed,
                         view.clone(),
                         move |_, _, cx| cx.emit(TranscriptEvent::Edit(prompt)),
+                        cx,
                     )
-                }))
-                // Its words, as the bubble shows them: the attachments'
-                // trailer is chips, never copied text.
-                .child(
-                    self.copy_action(row.id(), ferrite_core::prompt_files::split(line.clone()).0),
-                );
+                }));
             let words = ferrite_core::prompt_files::split(line.clone()).0;
             let prompt_block = block.id;
-            let joins = row.joins();
             let face = pane::prompt::PromptFace {
                 sources: self.quote_sources(line, view.as_ref()),
-                above: joins.above,
-                below: joins.below,
+                foot: self.foot(),
                 clamp: pane::prompt::prompt_clamps(line).then(|| {
                     let clamp = DisclosureId::Prompt(block.id);
                     let open = self.tool_state(&clamp) == DisclosureState::Expanded;
@@ -463,7 +473,7 @@ impl TranscriptView {
     /// A row's width (the list's, less the row insets), once laid out.
     fn content_width(&self) -> Option<f32> {
         let width = self.list_w.get();
-        (width > 0.).then_some(theme::tx_column(width, self.input.presentation.solo))
+        (width > 0.).then_some((width - 2. * theme::S6).min(theme::TX_TEXT_W))
     }
 
     /// One call as its row draws it, alone or in a group: its disclosure

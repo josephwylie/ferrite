@@ -55,12 +55,12 @@ fn an_answers_menu_copies_and_replies(cx: &mut TestAppContext) {
     cx.simulate_click(more.center(), gpui::Modifiers::none());
     tick(cx);
     assert!(cx.debug_bounds("answer-menu").is_some(), "the menu opens");
-    for row in [0, 1, 3, 4] {
+    for row in [0, 1, 2, 3] {
         assert!(cx
             .debug_bounds(format!("answer-menu-row-{row}").leak())
             .is_some());
     }
-    assert!(cx.debug_bounds("answer-menu-row-5").is_none(), "Pin is the last row");
+    assert!(cx.debug_bounds("answer-menu-row-4").is_none(), "Pin is the last row");
     let copy = cx.debug_bounds("answer-menu-row-0").unwrap();
     cx.simulate_click(copy.center(), gpui::Modifiers::none());
     tick(cx);
@@ -76,7 +76,7 @@ fn an_answers_menu_copies_and_replies(cx: &mut TestAppContext) {
     // Reply attaches the whole answer as a Reply card in the tray.
     cx.simulate_click(more.center(), gpui::Modifiers::none());
     tick(cx);
-    let reply = cx.debug_bounds("answer-menu-row-3").unwrap();
+    let reply = cx.debug_bounds("answer-menu-row-2").unwrap();
     cx.simulate_click(reply.center(), gpui::Modifiers::none());
     tick(cx);
     view.read_with(cx, |view, cx| {
@@ -208,15 +208,15 @@ fn right_clicking_an_answer_or_a_prompt_opens_the_message_menu(cx: &mut TestAppC
     let answer = cx.debug_bounds("transcript-answer").expect("the answer");
     right_click(cx, answer.center());
     assert!(cx.debug_bounds("answer-menu").is_some(), "the message menu");
-    for row in [0, 1, 3, 4] {
+    for row in [0, 1, 2, 3] {
         assert!(
             cx.debug_bounds(format!("answer-menu-row-{row}").leak())
                 .is_some(),
             "answer row {row}"
         );
     }
-    assert!(cx.debug_bounds("answer-menu-row-5").is_none(), "Pin is the last row");
-    let pin = cx.debug_bounds("answer-menu-row-4").unwrap();
+    assert!(cx.debug_bounds("answer-menu-row-4").is_none(), "Pin is the last row");
+    let pin = cx.debug_bounds("answer-menu-row-3").unwrap();
     cx.simulate_click(pin.center(), gpui::Modifiers::none());
     tick(cx);
     assert!(cx.debug_bounds("answer-chapter").is_some(), "pinned");
@@ -237,14 +237,14 @@ fn right_clicking_an_answer_or_a_prompt_opens_the_message_menu(cx: &mut TestAppC
     tick(cx);
     let prompt = cx.debug_bounds("transcript-prompt").expect("the prompt");
     right_click(cx, prompt.center());
-    for row in [0, 1, 3] {
+    for row in [0, 1, 2] {
         assert!(
             cx.debug_bounds(format!("answer-menu-row-{row}").leak())
                 .is_some(),
             "prompt row {row}"
         );
     }
-    assert!(cx.debug_bounds("answer-menu-row-4").is_none(), "Attach is the last row");
+    assert!(cx.debug_bounds("answer-menu-row-3").is_none(), "Attach is the last row");
     let copy = cx.debug_bounds("answer-menu-row-0").unwrap();
     cx.simulate_click(copy.center(), gpui::Modifiers::none());
     tick(cx);
@@ -262,7 +262,7 @@ fn an_answers_menu_goes_as_settings_or_the_palette_comes_up(cx: &mut TestAppCont
     let (view, _fake, cx) = answered("answer-menu-sheet", cx);
     let answer = cx.debug_bounds("transcript-answer").expect("the answer");
     right_click(cx, answer.center());
-    let pin = cx.debug_bounds("answer-menu-row-4").expect("Pin as chapter");
+    let pin = cx.debug_bounds("answer-menu-row-3").expect("Pin as chapter");
 
     cx.dispatch_action(OpenSettings);
     tick(cx);

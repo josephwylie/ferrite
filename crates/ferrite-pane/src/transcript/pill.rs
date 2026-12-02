@@ -14,12 +14,12 @@ impl TranscriptView {
         below - px(theme::body_pad_b(self.input.presentation.solo) + self.runway.get().room)
     }
 
-    /// Scroll to end (T3 Code's): while the reader is scrolled away from
-    /// the tail, a pill over the transcript's foot eases back to it. It
-    /// shows `SCROLL_END_SHOW_DELAY_MS` after it is first wanted in this
-    /// namespace (so a Subject switch never flashes it) and goes at once,
-    /// with no fade; never while the find bar is open, nor while a
-    /// programmatic scroll moves.
+    /// Scroll to end: while the reader is scrolled away from the tail, a
+    /// glass pill (`pill::Pill::ToEnd`) `S7 + S1` over the transcript's
+    /// foot eases back to it. It shows `SCROLL_END_SHOW_DELAY_MS` after it
+    /// is first wanted in this namespace (so a Subject switch never flashes
+    /// it), fading in over `FADE_QUICK`, and goes at once; never while the
+    /// find bar is open, nor while a programmatic scroll moves.
     pub(super) fn scroll_to_end_pill(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         // Within a couple of lines of the end there is nothing to scroll to.
         let wanted = !self.scroll.is_following_tail()
@@ -55,67 +55,40 @@ impl TranscriptView {
             "transcript-scroll-end-{}",
             self.input.presentation.namespace
         )));
-        let key = ferrite_ui::pointer::hover_key(&id);
-        let t = ferrite_ui::motion::hover_t(&key);
-        if t > 0. && t < 1. {
-            crate::file_links::mark_fading();
-        }
         let weak = cx.entity().downgrade();
         let queued = (self.input.presentation.queued > 0).then(|| {
             div()
                 .debug_selector(|| "scroll-to-end-queued".into())
-                .text_color(gpui::rgb(theme::TEXT_2))
-                .child(format!("· {} queued", self.input.presentation.queued))
+                .child(format!("\u{b7} {} queued", self.input.presentation.queued))
+        });
+        let pill = ferrite_ui::pill::glass_pill(
+            id.clone(),
+            ferrite_ui::pill::Pill::ToEnd,
+            Some(ferrite_ui::icons::CHEVRON_DOWN),
+            "Scroll to end",
+        )
+        .debug_selector(|| "scroll-to-end".into())
+        .children(queued)
+        // Down, not click: the press never takes focus from the Composer
+        // (the transcript root's own press would).
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            cx.stop_propagation();
+            let _ = weak.update(cx, |view, cx| view.scroll_to_end(cx));
         });
         Some(
             div()
                 .absolute()
                 .left_0()
                 .right_0()
-                .bottom(px(theme::S4))
+                .bottom(px(theme::S7 + theme::S1))
                 .flex()
                 .justify_center()
-                .child(
-                    div()
-                        .id(id)
-                        .debug_selector(|| "scroll-to-end".into())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(theme::S2))
-                        .h(px(theme::CTL_SM))
-                        .px(px(theme::S3))
-                        .rounded_full()
-                        .whitespace_nowrap()
-                        .bg(gpui::rgb(theme::GROUND))
-                        .border_1()
-                        .border_color(ferrite_ui::motion::mix(
-                            theme::LINE_2.into(),
-                            theme::LINE_2.into(),
-                            t,
-                        ))
-                        .shadow(ferrite_ui::components::float_shadow())
-                        .font_family(theme::FONT_UI)
-                        .text_size(px(theme::T_SM))
-                        .line_height(px(theme::LH_SM))
-                        .font_weight(theme::W_LABEL)
-                        .text_color(gpui::rgb(theme::TEXT))
-                        .cursor_pointer()
-                        .on_hover(ferrite_ui::motion::hover_listener(key))
-                        // Down, not click: the press never takes focus from
-                        // the Composer (the transcript root's own press would).
-                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                            cx.stop_propagation();
-                            let _ = weak.update(cx, |view, cx| view.scroll_to_end(cx));
-                        })
-                        .child(ferrite_ui::icons::icon(
-                            ferrite_ui::icons::CHEVRON_DOWN,
-                            theme::ICON,
-                            theme::TEXT_2,
-                        ))
-                        .child("Scroll to end")
-                        .children(queued),
-                )
+                .child(ferrite_ui::motion::fade_in(
+                    SharedString::from(format!("{id:?}-in")),
+                    pill,
+                    ferrite_ui::motion::FADE_QUICK,
+                    1.,
+                ))
                 .into_any_element(),
         )
     }

@@ -135,7 +135,7 @@ fn open(
         short: false,
         overlay: true,
         narrow: false,
-        inset: theme::tx_inset_at(900., true),
+        inset: theme::S6,
         requests: requests.into_iter().map(|request| (request, false)).collect(),
         kept_in: None,
     };

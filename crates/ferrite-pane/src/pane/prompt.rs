@@ -282,22 +282,12 @@ fn prompt_gallery(files: &[std::path::PathBuf]) -> std::sync::Arc<[std::path::Pa
         .collect()
 }
 
-/// The prompt echo (the prototype's `.me`): right-aligned, the operator's
-/// words in a `HOVER` bubble at `R_CARD` that shrinks to them
-/// (never wider than `PROMPT_BUBBLE_MAX_W` of the column), `FONT_UI`
-/// `TEXT` at body weight with its non-image files' chips flowing
-/// inline after them; its images as thumbnails in a wrapping row under it.
-/// `actions` (the transcript's: its send time, `Copy`) stand under it all,
-/// on its right edge, as Claude's and Codex's do. The passages it quoted
-/// stand over the bubble as their Quote rows.
-/// How a prompt's bubble sits: its joins to the prompts right above and
-/// below it (`rows::Joins`, those corners tightening to
-/// `R_CTL`), and a long prompt's clamp (`prompt_clamps`)
-/// with the toggle under it that opens and shuts it.
+/// How a prompt's bubble sits: its foot (the `S7` under it at the reading
+/// size, where its actions hang), and a long prompt's clamp
+/// (`prompt_clamps`) with the toggle under it that opens and shuts it.
 #[derive(Default)]
 pub(crate) struct PromptFace {
-    pub above: bool,
-    pub below: bool,
+    pub foot: f32,
     pub clamp: Option<PromptClamp>,
     /// Where each of its Quote rows was cited from, by row.
     pub sources: Vec<Option<crate::attachments::QuoteSource>>,
@@ -386,6 +376,13 @@ pub(super) fn wake_row(
         .into_any_element()
 }
 
+/// The prompt echo (the prototype's `.turn`): right-aligned, the
+/// operator's words in a `HOVER` bubble at `R_CARD` that shrinks to them
+/// (never wider than `PROMPT_BUBBLE_MAX_W` of the column), `FONT_UI`
+/// `TEXT` at body weight with its non-image files' chips flowing inline
+/// after them; its images as thumbnails over it, `S3` apart. `actions`
+/// (the transcript's: its send time and Edit) hang in its foot on its right
+/// edge. The passages it quoted stand over the bubble as their Quote rows.
 pub(crate) fn prompt_row(
     block: &Block,
     line: &str,
@@ -414,11 +411,8 @@ pub(crate) fn prompt_row(
         .collect();
     let clamped = face.clamp.as_ref().is_some_and(|clamp| !clamp.open);
     let bubble = prompt_words(block, text, &gallery, row_cx).map(|words| {
-        let join = px(theme::R_CTL);
         prompt_bubble()
             .debug_selector(|| "transcript-prompt".into())
-            .when(face.above, |bubble| bubble.rounded_tr(join))
-            .when(face.below, |bubble| bubble.rounded_br(join))
             .when(clamped, |bubble| bubble.relative())
             .child(
                 div()
@@ -468,12 +462,12 @@ pub(crate) fn prompt_row(
         .enumerate()
         .map(|(index, path)| inline_image(block.id, index, path, &gallery, row_cx.preview))
         .collect();
-    // The images stand over the bubble, right edges level (Claude's).
+    // The images stand over the bubble, right edges level (`.turn`).
     let message = div()
         .flex()
         .flex_col()
         .items_end()
-        .gap(px(theme::S4))
+        .gap(px(theme::S3))
         .w_full()
         .min_w_0()
         .when(!images.is_empty(), |row| {
@@ -499,17 +493,21 @@ pub(crate) fn prompt_row(
         })
         .children(quotes)
         .children(bubble);
+    // Its actions hang from the bubble's foot on its right edge (`.hact`),
+    // over the gap to the next block.
+    let foot = div().relative().w_full().h(px(face.foot)).children(
+        actions.map(|actions| div().absolute().top_0().right_0().child(actions)),
+    );
     div()
         .id(SharedString::from(format!("prompt-{:?}", block.id)))
         .relative()
         .flex()
         .flex_col()
         .items_end()
-        .gap(px(theme::S2))
         .w_full()
         .min_w_0()
         .child(message)
-        .children(actions)
+        .child(foot)
         .into_any_element()
 }
 

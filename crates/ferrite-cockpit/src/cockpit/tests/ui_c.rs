@@ -54,9 +54,9 @@ fn the_solo_thread_is_named_by_the_view_head_and_meters_no_plan(cx: &mut TestApp
 
 // ---------------------------------------------------------------- P4 board
 
-/// The transcript column sits `tx_inset_at` in from the Pane's edges
-/// (Solo's 48px at this width): the answer's row starting on its left edge, the prompt's bubble
-/// ending on its right.
+/// The transcript's text column is the Pane's width less `S6` either side,
+/// at most `TX_TEXT_W`, centred: the answer's row starting on its left
+/// edge, the prompt's bubble ending on its right.
 #[gpui::test]
 fn the_prompt_bubble_keeps_the_transcript_column(cx: &mut TestAppContext) {
     let (mut core, fake) = cockpit("board-mark-axis", 1);
@@ -72,9 +72,10 @@ fn the_prompt_bubble_keeps_the_transcript_column(cx: &mut TestAppContext) {
         .unwrap();
     tick(cx);
     let rect = cx.update(|window, cx| view.read(cx).pane_rects(window, cx)[0].1);
-    let inset = ferrite_ui::theme::tx_inset_at(rect.w, true);
-    let column = px(rect.x + inset);
-    let column_end = px(rect.x + rect.w - inset);
+    use ferrite_ui::theme::{S6, TX_TEXT_W};
+    let text = (rect.w - 2. * S6).min(TX_TEXT_W);
+    let column = px(rect.x + (rect.w - text) / 2.);
+    let column_end = px(rect.x + (rect.w + text) / 2.);
     let bubble = cx.debug_bounds("transcript-prompt").unwrap();
     assert!(
         (bubble.right() - column_end).abs() <= px(1.),

@@ -525,8 +525,8 @@ impl CockpitView {
         // rows and scrolls, so its head and answer row stay in reach.
         let short = rect.is_some_and(|rect| rect.h < theme::DECISION_SHORT_PANE_H);
         let decisions = self.decision_cards(index, true, short, cx).map(|mut cards| {
-            if let Some(rect) = rect {
-                cards.inset = theme::tx_inset_at(rect.w, true);
+            if rect.is_some() {
+                cards.inset = theme::S6;
             }
             cards
         });

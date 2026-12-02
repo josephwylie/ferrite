@@ -4,34 +4,14 @@
 use std::collections::HashMap;
 
 use ferrite_core::transcript::{Block, BlockId, Body};
-use gpui::{div, prelude::*, px, AnyElement, App, Context, Entity, MouseButton, SharedString, Window};
+use gpui::{div, prelude::*, px, AnyElement, App, Context, Entity, SharedString, Window};
 
 use super::rows::RowId;
 use super::TranscriptView;
 use crate::pane::DisclosureId;
-use ferrite_ui::{pointer::Pointer, theme};
+use ferrite_ui::theme;
 
 impl TranscriptView {
-    /// A message's `Copy` (`components::copy_button`, the message action's
-    /// door): `text` to the clipboard, a check for `COPIED_HOLD_MS` after.
-    pub(super) fn copy_action(&self, row: &RowId, text: String) -> AnyElement {
-        let id = gpui::ElementId::from(SharedString::from(format!(
-            "message-copy-{}-{row:?}",
-            self.input.presentation.namespace
-        )));
-        // The hover blend draws through this cached view: ask for its next
-        // frame.
-        let t = ferrite_ui::motion::hover_t(&ferrite_ui::pointer::hover_key(&id));
-        if t > 0. && t < 1. {
-            crate::file_links::mark_fading();
-        }
-        div()
-            .debug_selector(|| "message-copy".into())
-            .flex_shrink_0()
-            .child(ferrite_ui::components::copy_button(id, text))
-            .into_any_element()
-    }
-
     /// A long prompt's `Show full message` / `Show less` (T3's ghost-muted
     /// xs button): `TEXT_2` meta type, `TEXT` on the raised hover
     /// ground, toggling its clamp (`DisclosureId::Prompt`).
@@ -44,7 +24,7 @@ impl TranscriptView {
             .debug_selector(|| "prompt-clamp-toggle".into())
             .flex()
             .items_center()
-            .h(px(theme::MESSAGE_ACTION))
+            .h(px(theme::CTL_XS))
             .px(px(theme::S3))
             .rounded(px(theme::R_CTL))
             .text_size(px(theme::T_SM))
@@ -60,9 +40,10 @@ impl TranscriptView {
             .into_any_element()
     }
 
-    /// A message action's door — its selector, glyph and label — doing
-    /// `press` at the press's point, or, while it cannot be asked
-    /// (`allowed`), its glyph faded and its tooltip saying why.
+    /// A message action's door (the shared icon button, `IconSize::Inline`)
+    /// — its selector, glyph and label — doing `press` at the press's point,
+    /// or, while it cannot be asked (`allowed`), its glyph faded and its
+    /// tooltip saying why.
     pub(super) fn message_door(
         &self,
         row: &RowId,
@@ -70,50 +51,38 @@ impl TranscriptView {
         allowed: &Result<(), SharedString>,
         view: Entity<Self>,
         press: impl Fn(&mut Self, gpui::Point<gpui::Pixels>, &mut Context<Self>) + 'static,
+        cx: &App,
     ) -> AnyElement {
-        let id = gpui::ElementId::from(SharedString::from(format!(
+        use ferrite_ui::components::{icon_button_as, IconSize, IconState, Tip as _};
+        let id = SharedString::from(format!(
             "{selector}-{}-{row:?}",
             self.input.presentation.namespace
-        )));
-        let door = div()
-            .id(id.clone())
-            .debug_selector(move || selector.into())
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .justify_center()
-            .size(px(theme::MESSAGE_ACTION))
-            .rounded(px(theme::R_CTL));
-        let face = |opacity| {
-            ferrite_ui::icons::icon(glyph, theme::ICON_SM, theme::TEXT_2)
-                .opacity(opacity)
+        ));
+        // The hover blend draws through this cached view: ask for its next
+        // frame.
+        let t = ferrite_ui::motion::hover_t(&ferrite_ui::pointer::hover_key(
+            &gpui::ElementId::from(id.clone()),
+        ));
+        if t > 0. && t < 1. {
+            crate::file_links::mark_fading();
+        }
+        let state = match allowed {
+            Err(why) => IconState::Disabled(Some(why.clone())),
+            Ok(()) => IconState::Plain,
         };
-        let door = match allowed {
-            Err(why) => door
-                .tooltip(ferrite_ui::menu::tooltip(format!("{label} \u{b7} {why}")))
-                .child(face(0.4)),
-            Ok(()) => {
-                let key = ferrite_ui::pointer::hover_key(&id);
-                // The hover blend draws through this cached view: ask for
-                // its next frame.
-                let t = ferrite_ui::motion::hover_t(&key);
-                if t > 0. && t < 1. {
-                    crate::file_links::mark_fading();
-                }
-                use ferrite_ui::pointer::PointerPressed;
-                door.hover_raised(key)
-                    .press_raised()
-                    .tooltip(ferrite_ui::menu::tooltip(label))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |event, _, cx| {
-                        cx.stop_propagation();
-                        let at = event.position();
-                        view.update(cx, |view, cx| press(view, at, cx));
-                    })
-                    .child(face(1.))
-            }
-        };
-        door.into_any_element()
+        let door = icon_button_as(id, glyph, IconSize::Inline, label, state, cx)
+            .debug_selector(move || selector.into());
+        match allowed {
+            Err(_) => door.into_any_element(),
+            Ok(()) => door
+                .tip(label)
+                .on_click(move |event, _, cx| {
+                    cx.stop_propagation();
+                    let at = event.position();
+                    view.update(cx, |view, cx| press(view, at, cx));
+                })
+                .into_any_element(),
+        }
     }
 
     /// How far a message's actions are shown: under the pointer, or (a
@@ -127,17 +96,17 @@ impl TranscriptView {
 /// anywhere on it.
 pub(super) const MESSAGE_GROUP: &str = "transcript-message";
 
-/// A message's actions (`MESSAGE_ACTION`s in a row), laid out at rest but
-/// shown only under the pointer anywhere on the message, the latest
-/// answer's too (Claude's: actions, not content, never stand at rest), at
-/// `shown` (`actions_listener`).
-pub(super) fn message_actions(shown: f32) -> gpui::Div {
+/// A message's actions row (`.hact`): `height` tall, its parts `S1` apart,
+/// laid out at rest in the message's foot but shown only under the
+/// pointer anywhere on the message, the latest answer's too (actions, not
+/// content, never stand at rest), at `shown` (`actions_listener`).
+pub(super) fn message_actions(shown: f32, height: f32) -> gpui::Div {
     div()
         .flex()
         .flex_shrink_0()
         .items_center()
         .gap(px(theme::S1))
-        .h(px(theme::MESSAGE_ACTION))
+        .h(px(height))
         .opacity(shown)
 }
 
@@ -164,8 +133,8 @@ pub(super) fn actions_listener(message: &SharedString) -> impl Fn(&bool, &mut Wi
 
 /// A message's time among its actions, as T3's reads (`8:26 pm`,
 /// `yesterday at 8:26 pm`, `11/9 8:26 pm`: `clock::day_aware_label`), its
-/// day in a tooltip (`8:26 pm, 9th November 2026`); meta type in
-/// `TEXT_2`. Read as the row draws; the transcript is drawn again as
+/// day in a tooltip (`8:26 pm, 9th November 2026`); `T_XS` tabular in
+/// `TEXT_3`. Read as the row draws; the transcript is drawn again as
 /// each minute turns, on the pulse clock's one timer, so it never goes
 /// stale past midnight. A log from before stamps were kept shows the time
 /// it printed (`7:31 pm`).
@@ -174,13 +143,14 @@ pub(super) fn message_time(
     selector: &'static str,
     stamp: &str,
 ) -> gpui::Stateful<gpui::Div> {
-    let time = div()
-        .id(id)
-        .debug_selector(move || selector.into())
-        .px(px(theme::S2))
-        .text_size(px(theme::T_SM))
-        .line_height(px(theme::LH_SM))
-        .text_color(gpui::rgb(theme::TEXT_2));
+    let time = ferrite_ui::components::tabular(
+        div()
+            .id(id)
+            .debug_selector(move || selector.into())
+            .text_size(px(theme::T_XS))
+            .line_height(px(theme::LH_SM))
+            .text_color(gpui::rgb(theme::TEXT_3)),
+    );
     let Some(at) = ferrite_core::clock::parse_local(stamp) else {
         // A log from before stamps were kept: the time it printed.
         return time.child(SharedString::from(stamp.to_owned()));

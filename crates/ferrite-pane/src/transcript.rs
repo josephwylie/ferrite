@@ -277,7 +277,7 @@ impl TranscriptInput {
     fn shape(&self) -> RowShape {
         let mut shape = RowShape {
             top_pad: if self.presentation.solo {
-                theme::S6
+                theme::S7
             } else {
                 theme::S5
             },
@@ -515,7 +515,7 @@ impl TranscriptView {
         let rows = TranscriptRows::new(
             &input.body.blocks,
             &input.shape(),
-            Grid::pane(input.presentation.reading_size, input.presentation.solo).size,
+            Grid::of(input.presentation.reading_size).size,
         );
         let scroll = TranscriptScroll::new(rows.len());
         scroll.scroll_to_bottom();
@@ -1238,13 +1238,9 @@ impl TranscriptView {
         self.press_step(&call, words, cx);
     }
 
-    /// The transcript's grid: the reading size in Solo, a half step under
-    /// it in the side chat (`theme::tx_size`).
+    /// The transcript's grid: the reading size on its line.
     fn grid(&self) -> Grid {
-        Grid::pane(
-            self.input.presentation.reading_size,
-            self.input.presentation.solo,
-        )
+        Grid::of(self.input.presentation.reading_size)
     }
 
     /// A visual's page changed height: the list re-measures its row (off
@@ -1342,25 +1338,6 @@ impl TranscriptView {
 
 }
 
-/// The top fade (`EDGE_FADE`): the ground (T3's stops) fading to nothing, over
-/// what scrolls under the top of the transcript.
-fn top_fade() -> gpui::Div {
-    ferrite_ui::components::fade(
-        gpui::rgb(theme::GROUND).into(),
-        false,
-        theme::EDGE_FADE,
-        &theme::TX_TOP_FADE_STOPS,
-    )
-}
-
-/// The foot fade: the same fill rising from the transcript's foot while a
-/// row runs on under it (the reader scrolled away from the tail, or the
-/// tail grown past it), so a row cut there fades into the Composer rather
-/// than ending on a hard cut.
-fn bottom_fade() -> gpui::Div {
-    ferrite_ui::components::edge_fade(gpui::rgb(theme::GROUND).into(), true)
-}
-
 /// What prose path targets resolve against: the checkout, and every path
 /// this window's calls named (their arguments and their diffs).
 fn target_context(input: &TranscriptInput) -> TargetContext {
@@ -1408,7 +1385,6 @@ impl Render for TranscriptView {
         }
         let grid = self.grid();
         let solo = self.input.presentation.solo;
-        let row_inset = theme::tx_inset_at(self.list_w.get(), solo);
         let list = list(
             self.scroll.list_state().clone(),
             move |index, window, cx| {
@@ -1429,18 +1405,19 @@ impl Render for TranscriptView {
                 // Every row is wrapped: a list item is laid out as its own
                 // root, where a bare row's `w_full` has no parent width to
                 // resolve against and shrinks to its text. The wrapper holds
-                // the transcript column's inset (`tx_inset`), centres the
-                // reading column (`TX_W` at most), and holds the
-                // row's own gap above it (the first row's is the body's top
-                // padding: the list's own top padding flickers mid-scroll).
+                // the column's side padding (`S6`), centres the text column
+                // (`TX_TEXT_W` at most, the prototype's 672 `.tx` less its
+                // padding), and holds the row's own gap above it (the first
+                // row's is the body's top padding: the list's own top
+                // padding flickers mid-scroll).
                 let gap = row.gap();
-                let wrapper = div().w_full().pt(px(gap)).px(px(row_inset));
+                let wrapper = div().w_full().pt(px(gap)).px(px(theme::S6));
                 // A row appended live comes in where it stands (its frames
                 // come from the transcript's render, `fading`): the sent
                 // bubble pops from its right edge, the rest fade.
                 let column = div()
                     .w_full()
-                    .max_w(px(theme::TX_W))
+                    .max_w(px(theme::TX_TEXT_W))
                     .mx_auto()
                     .child(element);
                 match arrival {
@@ -1467,7 +1444,6 @@ impl Render for TranscriptView {
         let list_w = self.list_w.clone();
         let list_h = self.list_h.clone();
         let reading = self.input.presentation.reading_size;
-        let inset = row_inset;
         let pad_b = theme::body_pad_b(solo);
         let list = div()
             .on_children_prepainted(move |_, window, cx| {
@@ -1591,22 +1567,16 @@ impl Render for TranscriptView {
                                 crate::visual::visual_of(block).map(|visual| (index, visual))
                             })
                             .collect();
-                        shelf.reach(&state, &visuals, &height_of, reading, inset, window, cx);
+                        shelf.reach(&state, &visuals, &height_of, reading, theme::S6, window, cx);
                     });
                 }
                 list_h.set(f32::from(scroll.list_state().viewport_bounds().size.height));
                 let width = scroll.list_state().viewport_bounds().size.width;
                 if (f32::from(width) - list_w.get()).abs() >= 0.5 {
-                    // A visual row lays its page out from it, and the rows'
-                    // inset follows it (`tx_inset_at`): draw again.
+                    // A visual row lays its page out from it: draw again.
                     let had_visuals = !gaps.visual_rows().is_empty();
-                    let inset_moved =
-                        theme::tx_inset_at(f32::from(width), solo) != inset;
                     list_w.set(f32::from(width));
-                    if inset_moved {
-                        scroll.remeasure_held();
-                    }
-                    again |= had_visuals || inset_moved;
+                    again |= had_visuals;
                 }
                 if again {
                     let weak = weak.clone();
@@ -1653,14 +1623,6 @@ impl Render for TranscriptView {
             } else {
                 self.input.presentation.selection_scope
             });
-        // Scrolled past the body's top padding: a fade over the padding
-        // alone would dim the first row (the list's logical top can name a
-        // later row while the rows fit, so read the pixel offset).
-        let scrolled = -self.scroll.list_state().scroll_px_offset_for_scrollbar().y
-            > px(self.input.shape().top_pad.max(1.));
-        // A row runs on under the foot: it fades into the Composer, as
-        // Codex's do, rather than ending on a hard cut.
-        let cut_below = self.rows_below() > px(0.);
         let latest = self.scroll_to_end_pill(cx);
         if crate::file_links::take_fading() {
             cx.notify();
@@ -1692,25 +1654,6 @@ impl Render for TranscriptView {
                         self.scroll.list_state(),
                     )),
             )
-            // What scrolls under the top fades out into the card.
-            .children(scrolled.then(|| {
-                div()
-                    .debug_selector(|| "transcript-top-fade".into())
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .child(top_fade())
-            }))
-            .children(cut_below.then(|| {
-                div()
-                    .debug_selector(|| "transcript-bottom-fade".into())
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .right_0()
-                    .child(bottom_fade())
-            }))
             .children(latest)
             .children(reply)
             .children(message_menu)

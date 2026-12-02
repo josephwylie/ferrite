@@ -777,7 +777,7 @@ fn reading_size_reflows_without_replacing_text_or_selection(cx: &mut TestAppCont
     let (identity, selected) = cx.update(|_, cx| {
         assert_eq!(
             ferrite_pane::rich::testing::font_size(&prefix, cx),
-            Some(px(theme::tx_size(Default::default(), true)))
+            Some(px(theme::answer_text_size(Default::default())))
         );
         (
             ferrite_pane::rich::testing::first_entity(&prefix, cx).unwrap(),
@@ -792,7 +792,7 @@ fn reading_size_reflows_without_replacing_text_or_selection(cx: &mut TestAppCont
     cx.update(|_, cx| {
         assert_eq!(
             ferrite_pane::rich::testing::font_size(&prefix, cx),
-            Some(px(theme::tx_size(ReadingSize::nearest(18), true)))
+            Some(px(theme::answer_text_size(ReadingSize::nearest(18))))
         );
         assert_eq!(
             ferrite_pane::rich::testing::first_entity(&prefix, cx),
@@ -967,7 +967,7 @@ fn answer_gutter_and_padding_survive_wrapping_resize(cx: &mut TestAppContext) {
             );
             ferrite_pane::rich::testing::bounds(&id, 0, cx).unwrap()
         });
-        let size = theme::tx_size(Default::default(), true);
+        let size = theme::answer_text_size(Default::default());
         for delta in [
             // Prose starts on the row's left edge.
             text.left() - answer.left(),

@@ -273,7 +273,7 @@ fn the_prompt_echo_reads_at_the_answer_size_at_every_reading_size(cx: &mut TestA
         });
         tick(cx);
         let prompt = cx.debug_bounds("transcript-prompt").unwrap();
-        let line = ferrite_ui::theme::prose_line_height(ferrite_ui::theme::tx_size(size, true));
+        let line = ferrite_ui::theme::prose_line_height(ferrite_ui::theme::answer_text_size(size));
         assert_eq!(
             prompt.size.height,
             px(line + 2. * ferrite_ui::theme::S4),
@@ -300,7 +300,7 @@ fn the_prompt_echo_reads_at_the_answer_size_at_every_reading_size(cx: &mut TestA
         });
         assert_eq!(
             echo,
-            px(ferrite_ui::theme::tx_size(size, true)),
+            px(ferrite_ui::theme::answer_text_size(size)),
             "{size:?}: the echo is set at the answer's size"
         );
     }

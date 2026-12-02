@@ -23,12 +23,6 @@ impl Grid {
         Self::sized(theme::answer_text_size(reading))
     }
 
-    /// The grid of a Solo (`solo`) or a side chat's transcript
-    /// (`theme::tx_size`).
-    pub fn pane(reading: ferrite_core::settings::ReadingSize, solo: bool) -> Self {
-        Self::sized(theme::tx_size(reading, solo))
-    }
-
     fn sized(size: f32) -> Self {
         Self {
             size,
@@ -64,7 +58,7 @@ impl Grid {
 
     /// Half a line, whole pixels.
     pub fn half(self) -> f32 {
-        theme::tx_half(self.line)
+        (self.line / 2.0).floor()
     }
 }
 

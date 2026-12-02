@@ -132,8 +132,8 @@ pub struct Cards {
     /// Drawn in the compact inspector's narrow column: the approval's
     /// actions stack, and no pill names the wait.
     pub narrow: bool,
-    /// The overlay's inset on the transcript's axes: the column's at the
-    /// Pane's width (`theme::tx_inset_at`).
+    /// The overlay's inset on the transcript's axes: the column's side
+    /// padding (`S6`).
     pub inset: f32,
     /// The requests shown, each with whether its agent works on meanwhile.
     pub requests: Vec<(PendingDecision, bool)>,

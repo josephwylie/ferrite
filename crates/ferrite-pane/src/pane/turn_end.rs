@@ -5,13 +5,14 @@ use super::*;
 use super::block::RowCx;
 use super::tools::activity_line;
 
-/// The failure strip (SPEC §5.9 item 4), the transcript's tail row under
-/// a failed turn's failure line:
-/// `BAR` at `R_CARD` on `FAIL_STRIP`, an `x-circle` in
-/// `DANGER`, why it failed (`API Error: 529 overloaded`) in `TEXT`, cut to
-/// one line, and at the right its wired presses (`strip_button`): `Retry`,
-/// which a closed Session goes without, and the sign-in of a CLI that is
-/// not signed in on another Machine.
+/// The failure strip (SPEC §5.9 item 4; the prototype's `.fail`), the
+/// transcript's tail row under a failed turn: at least `BAR_LG` tall at
+/// `R_CARD` on `FAIL_STRIP` inside a 1px `FAIL_STRIP_RING`, padded
+/// `FAIL_STRIP_PAD_L` before and `S3` around, its parts `S4` apart: an
+/// `x-circle` in `DANGER`, why it failed (`API Error: 529 overloaded`) in
+/// `TEXT`, cut to one line, and at the right its wired presses
+/// (`strip_button`): `Retry`, which a closed Session goes without, and the
+/// sign-in of a CLI that is not signed in on another Machine.
 pub fn failure_strip(key: u64, words: SharedString, presses: Option<AnyElement>) -> Div {
     div()
         .debug_selector(move || format!("failure-strip-{key}"))
@@ -21,29 +22,31 @@ pub fn failure_strip(key: u64, words: SharedString, presses: Option<AnyElement>)
         .gap(px(theme::S4))
         .w_full()
         .min_w_0()
-        .h(px(theme::BAR))
-        .pl(px(theme::S5))
-        .pr(px(theme::S3))
+        .min_h(px(theme::BAR_LG))
+        .py(px(theme::S3 - theme::HAIRLINE_W))
+        .pl(px(theme::FAIL_STRIP_PAD_L - theme::HAIRLINE_W))
+        .pr(px(theme::S3 - theme::HAIRLINE_W))
         .rounded(px(theme::R_CARD))
         .bg(theme::FAIL_STRIP)
+        .border_1()
+        .border_color(theme::FAIL_STRIP_RING)
         .font_family(theme::FONT_UI)
         .text_size(px(theme::T_MD))
-        .line_height(px(theme::LH_LG))
+        .line_height(px(theme::LH_TX))
         .whitespace_nowrap()
-        .child(icon(icons::X_CIRCLE, theme::ICON, DANGER))
+        .child(icon(icons::X_CIRCLE, theme::ICON_SM, DANGER))
         .child(
             div()
+                .flex_1()
                 .min_w_0()
                 .truncate()
                 .text_color(rgb(TEXT))
                 .child(words),
         )
-        .child(div().flex_1())
         .children(presses)
 }
 
-/// A press on the strip, `Retry` among them: `CTL_SM` at `R_CTL` on
-/// `SEL`, padded `S4`, `label` at `W_LABEL` in `TEXT`.
+/// A press on the strip, `Retry` among them: the shared secondary button.
 /// `name` and `key` make its selector (`failure-retry-7`). The caller wires
 /// the press.
 pub fn strip_button(
@@ -52,26 +55,9 @@ pub fn strip_button(
     label: impl Into<SharedString>,
     cx: &gpui::App,
 ) -> gpui::component::button::Button {
-    components::faded_button(
-        (name, key as usize),
-        theme::SEL.into(),
-        theme::SEL.into(),
-        theme::SEL.into(),
-        rgb(TEXT).into(),
-        cx,
-    )
-    .debug_selector(move || format!("{name}-{key}"))
-    .flex_shrink_0()
-    .h(px(theme::CTL_SM))
-    .px(px(theme::S4))
-    .rounded(px(theme::R_CTL))
-    .child(
-        components::text_ui()
-            .text_size(px(theme::T_MD))
-            .font_weight(theme::W_LABEL)
-            .text_color(rgb(TEXT))
-            .child(label.into()),
-    )
+    components::secondary_button((name, key as usize), None, label, cx)
+        .debug_selector(move || format!("{name}-{key}"))
+        .flex_shrink_0()
 }
 
 /// How a turn ended (`text::turn_stamp`), one selectable run that copies

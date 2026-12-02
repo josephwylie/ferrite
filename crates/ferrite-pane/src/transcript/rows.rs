@@ -128,49 +128,30 @@ impl RowKind {
     }
 }
 
-/// The space above a row, from the row before it (`None`: the first row),
-/// its own kind and the answer size `reading`: the transcript's one table
-/// of vertical rhythm. A message's own padding comes first, as T3's
-/// `TimelineRowContent` gives it (`S6`): 16 under a prompt (its
-/// actions row counted in) and under a turn's answer (its meta counted in),
-/// 4 between two prompts in a row, 8 under narration. A turn's work rows
-/// touch, as T3's work log does, and the run stands `S4` off
-/// what follows it. A turn's fold and header carry their own padding. A
-/// prompt after the work stands a turn's gap (`tx_turn_gap`) under it.
-/// Every other block (the stamp, the Decision) stands a line and a half
-/// off. A row that answers the one above it (a decision record, an
-/// interrupted or failed turn's end) sits flush under it. A first row is
-/// flush to the top when it is a prompt and a line down otherwise (both
-/// under the body's own top padding, `RowShape::top_pad`).
+/// The space above a row, from the row before it (`None`: the first row,
+/// on the body's top padding, `RowShape::top_pad`), its own kind and the
+/// answer size `reading`: the transcript's one table of vertical rhythm,
+/// the prototype's at Standard and scaling with the reading size. Blocks
+/// stand `S7` apart (`.tx`). A prompt and a turn's answer carry that `S7`
+/// at their own foot (`TranscriptView::foot`), where their actions hang
+/// under the pointer, so the row after them stands flush. Inside a turn's
+/// work (`.work`) its steps touch, and its narration, visuals and steps
+/// stand `S5` apart. A row that answers the one above it (a decision
+/// record, an interrupted or failed turn's end) sits flush under it.
 pub(crate) fn gap_before(previous: Option<RowKind>, kind: RowKind, reading: f32) -> f32 {
     use ferrite_ui::theme;
     use RowKind::*;
-    let line = theme::prose_line_height(reading);
     let pad = |step| theme::tx_scaled(step, reading);
     let Some(previous) = previous else {
-        return if matches!(kind, Prompt | Wake) { 0. } else { line };
+        return 0.;
     };
-    // T3's work log: its rows touch, and the run stands `S4`
-    // off what follows it. A wake is a row of it that opens a turn.
-    let log = |kind| matches!(kind, Activity | Group | Reasoning | Notice | LiveTail | Wake);
+    let step = |kind| matches!(kind, Activity | Group | Reasoning | Notice);
+    let work = |kind| step(kind) || matches!(kind, Answer { narration: true } | Visual);
     match (previous, kind) {
-        (Divider | Boundary | Parent, Wake) => line,
-        (_, Wake) => theme::tx_turn_gap(line),
-        (previous, kind) if log(previous) && log(kind) => 0.,
-        (_, TurnEnd | Meta) => 0.,
-        (Divider | Boundary | Parent, _) => line,
-        (previous, Divider) => gap_before(Some(previous), Prompt, reading),
-        (Prompt, Prompt) => pad(theme::S2),
-        (Prompt, _) | (Answer { narration: false }, _) => pad(theme::S6),
-        (Answer { narration: true }, _) => pad(theme::S4),
-        (Compaction, _) => pad(theme::S6),
-        (_, Prompt) => theme::tx_turn_gap(line),
-        // A turn's header and its fold carry their own bottom padding.
-        (Working | TurnFold, _) => theme::S3,
-        // A visual stands half a line off the rows around it.
-        (Visual, _) | (_, Visual) => theme::tx_half(line),
-        (previous, _) if log(previous) => theme::S4,
-        _ => (line * 1.5).round(),
+        (_, TurnEnd | Meta) | (Prompt | Answer { narration: false }, _) => 0.,
+        (previous, kind) if step(previous) && step(kind) => 0.,
+        (previous, kind) if work(previous) && work(kind) => pad(theme::S5),
+        _ => pad(theme::S7),
     }
 }
 
@@ -226,17 +207,6 @@ pub(crate) struct TranscriptRow {
     tail_key: Option<u64>,
     /// A fold row's label and hover time.
     fold: Option<Rc<Fold>>,
-    /// A prompt's joins to the prompts right above and below it.
-    joins: Joins,
-}
-
-/// Whether a prompt stands right under another (`above`) and right over
-/// another (`below`): T3 joins two of the operator's messages in a row on
-/// tighter corners.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Joins {
-    pub above: bool,
-    pub below: bool,
 }
 
 impl TranscriptRow {
@@ -268,11 +238,6 @@ impl TranscriptRow {
     /// What a fold row says; `None` for any other row.
     pub(crate) fn fold(&self) -> Option<&Fold> {
         self.fold.as_deref()
-    }
-
-    /// A prompt row's joins to its neighbours (`Joins`).
-    pub(crate) fn joins(&self) -> Joins {
-        self.joins
     }
 
     #[cfg(test)]
@@ -658,7 +623,6 @@ fn project(blocks: &[Block], shape: &RowShape, reading: f32) -> Vec<Rc<Transcrip
         gap: 0.,
         tail_key: None,
         fold: None,
-        joins: Joins::default(),
     };
     let header = |key| {
         let mut working = row(RowId::Working, &[], None, RowKind::Working);
@@ -805,12 +769,6 @@ fn project(blocks: &[Block], shape: &RowShape, reading: f32) -> Vec<Rc<Transcrip
                 }
             }
             _ => {}
-        }
-    }
-    for at in 1..rows.len() {
-        if rows[at - 1].kind == RowKind::Prompt && rows[at].kind == RowKind::Prompt {
-            rows[at - 1].joins.below = true;
-            rows[at].joins.above = true;
         }
     }
     let mut previous = None;
@@ -1190,9 +1148,9 @@ mod tests {
                 Answer { narration: false },
             ]
         );
-        // The answer stands the fold's own padding under it.
+        // The work stands a block's gap under the fold.
         let gaps: Vec<_> = rows.rows().iter().map(|row| row.gap()).collect();
-        assert_eq!(gaps[2], ferrite_ui::theme::S3);
+        assert_eq!(gaps[2], ferrite_ui::theme::S7);
     }
 
     /// A compaction breaks the run of work it falls in and stands in view
@@ -1631,9 +1589,13 @@ mod tests {
         prompt(&mut transcript, "b");
         text(&mut transcript, "b");
 
-        let mut rows = TranscriptRows::new(&transcript.blocks()[2..], &shape(), READING);
+        let head = RowShape {
+            top_pad: ferrite_ui::theme::S7,
+            ..shape()
+        };
+        let mut rows = TranscriptRows::new(&transcript.blocks()[2..], &head, READING);
         let old = rows.rows().to_vec();
-        let delta = rows.reconcile(transcript.blocks(), &shape(), READING);
+        let delta = rows.reconcile(transcript.blocks(), &head, READING);
         assert_eq!(
             delta.splices,
             vec![RowSplice {
@@ -1641,9 +1603,10 @@ mod tests {
                 new_count: 2
             }]
         );
-        // The old head is now a later turn's prompt: its gap grew from
-        // flush to a turn's, so only it is re-measured.
-        assert_eq!(rows.get(2).unwrap().gap(), after_answer(READING));
+        // The old head is now a later turn's prompt: it lost the body's
+        // top padding to stand on the answer's foot, so only it is
+        // re-measured.
+        assert_eq!(rows.get(2).unwrap().gap(), 0.);
         assert_eq!(delta.remeasure, vec![2]);
         assert!(Rc::ptr_eq(&old[1], rows.get(3).unwrap()));
     }
@@ -1958,59 +1921,44 @@ mod tests {
         );
     }
 
-    /// T3's padding under a prompt and under a turn's answer.
-    fn after_prompt(reading: f32) -> f32 {
-        ferrite_ui::theme::tx_scaled(16., reading)
-    }
-
-    fn after_answer(reading: f32) -> f32 {
-        ferrite_ui::theme::tx_scaled(16., reading)
-    }
-
-    /// T3's rhythm (at the Standard line): 16 under a prompt and under
-    /// a turn's answer, 4 between two prompts, 8 under narration; a turn's
-    /// work rows touch and stand `S4` off what follows them;
-    /// a prompt after the work stands 56 under it; every other block
-    /// stands a line and a half off; a row that answers the one above it
-    /// hangs flush; a leading prompt sits flush to the top.
+    /// The prototype's rhythm (at Standard): blocks stand `S7` apart, a
+    /// prompt and an answer carrying it at their foot (so the row after
+    /// them stands flush); a turn's steps touch, its narration, visuals
+    /// and steps stand `S5` apart; a row that answers the one above it
+    /// hangs flush; the first row stands on the body's top padding alone.
     #[test]
     fn the_gap_table_lists_the_work_and_spaces_the_blocks() {
+        use ferrite_ui::theme::{S5, S7};
         use RowKind::*;
-        let line = ferrite_ui::theme::prose_line_height(READING);
-        let half = ferrite_ui::theme::tx_half(line);
-        let block = (line * 1.5).round();
         let answer = Answer { narration: false };
         let narration = Answer { narration: true };
-        let hung = TurnEnd;
-        let pad_b = ferrite_ui::theme::S4;
         for (previous, kind, gap) in [
             (None, Prompt, 0.),
-            (None, Activity, line),
-            (Some(TurnFold), Prompt, 56.),
-            (Some(Prompt), TurnFold, 16.),
-            (Some(Prompt), Prompt, 4.),
-            (Some(TurnFold), answer, ferrite_ui::theme::S3),
-            (Some(Working), Group, ferrite_ui::theme::S3),
-            (Some(Activity), LiveTail, 0.),
-            (Some(Activity), Prompt, 56.),
-            (Some(answer), Prompt, 16.),
-            (Some(Prompt), narration, 16.),
-            (Some(Prompt), Activity, 16.),
-            (Some(Prompt), answer, 16.),
-            (Some(Prompt), Working, 16.),
+            (None, Activity, 0.),
+            (Some(Prompt), TurnFold, 0.),
+            (Some(Prompt), Prompt, 0.),
+            (Some(Prompt), Working, 0.),
+            (Some(answer), Prompt, 0.),
+            (Some(answer), WrapUp, 0.),
+            (Some(TurnFold), Prompt, S7),
+            (Some(TurnFold), answer, S7),
+            (Some(Working), Group, S7),
+            (Some(Working), narration, S7),
+            (Some(Activity), Prompt, S7),
+            (Some(Activity), LiveTail, S7),
+            (Some(narration), LiveTail, S7),
+            (Some(Activity), answer, S7),
+            (Some(Activity), Tail, S7),
+            (Some(WrapUp), Prompt, S7),
             (Some(Activity), Activity, 0.),
             (Some(Group), Activity, 0.),
-            (Some(narration), Activity, 8.),
-            (Some(Activity), narration, pad_b),
-            (Some(narration), LiveTail, 8.),
-            (Some(Visual), Group, half),
-            (Some(Activity), answer, pad_b),
             (Some(Activity), Reasoning, 0.),
-            (Some(answer), hung, 0.),
+            (Some(narration), Activity, S5),
+            (Some(Activity), narration, S5),
+            (Some(Visual), Group, S5),
+            (Some(answer), TurnEnd, 0.),
             (Some(Activity), Meta, 0.),
-            (Some(Activity), Tail, pad_b),
-            (Some(answer), Tail, 16.),
-            (Some(Meta), Tail, block),
+            (Some(Meta), Tail, S7),
         ] {
             assert_eq!(
                 gap_before(previous, kind, READING),
@@ -2020,10 +1968,10 @@ mod tests {
         }
     }
 
-    /// T3 joins two of the operator's prompts in a row: 4 apart, the
-    /// upper's foot and the lower's head on tighter corners.
+    /// Two of the operator's prompts in a row stand as any two blocks do:
+    /// the upper's foot between them, no gap over the lower.
     #[test]
-    fn two_prompts_in_a_row_join_four_apart() {
+    fn two_prompts_in_a_row_stand_on_the_upper_foot() {
         let mut transcript = Transcript::default();
         prompt(&mut transcript, "one");
         prompt(&mut transcript, "two");
@@ -2033,23 +1981,17 @@ mod tests {
             .rows()
             .iter()
             .filter(|row| row.kind() == RowKind::Prompt)
-            .map(|row| (row.joins(), row.gap()))
+            .map(|row| row.gap())
             .collect();
-        assert_eq!(
-            prompts,
-            vec![
-                (Joins { above: false, below: true }, 0.),
-                (Joins { above: true, below: false }, 4.),
-            ]
-        );
+        assert_eq!(prompts, vec![0., 0.]);
     }
 
     #[test]
     fn the_gaps_scale_with_the_reading_size() {
         use ferrite_core::settings::ReadingSize;
-        use ferrite_ui::theme::answer_text_size;
+        use ferrite_ui::theme::{answer_text_size, tx_scaled, S5, S7};
         use RowKind::*;
-        let prose = Answer { narration: false };
+        let narration = Answer { narration: true };
         let call = Activity;
         for size in [
             ReadingSize::STANDARD,
@@ -2061,13 +2003,13 @@ mod tests {
             // The type table's line for the size (`TX_LINE_RATIO`).
             let line = ferrite_ui::theme::prose_line_height(reading);
             assert_eq!(
-                gap_before(Some(prose), Prompt, reading),
-                after_answer(reading),
+                gap_before(Some(call), Prompt, reading),
+                tx_scaled(S7, reading),
                 "{size:?}"
             );
             assert_eq!(
-                gap_before(Some(Prompt), prose, reading),
-                after_prompt(reading),
+                gap_before(Some(narration), call, reading),
+                tx_scaled(S5, reading),
                 "{size:?}"
             );
             assert_eq!(gap_before(Some(call), call, reading), 0.);
@@ -2080,23 +2022,28 @@ mod tests {
     }
 
     #[test]
-    fn a_reading_size_change_respaces_every_row_after_the_first() {
+    fn a_reading_size_change_respaces_the_rows_whose_gap_scales() {
         let mut transcript = Transcript::default();
         prompt(&mut transcript, "go");
-        text(&mut transcript, "done");
-        prompt(&mut transcript, "again");
+        text(&mut transcript, "Looking first.");
+        transcript.apply(Input::Event(SessionEvent::ContentBoundary));
+        tool(&mut transcript, "a");
+        tool(&mut transcript, "b");
         let mut rows = TranscriptRows::new(transcript.blocks(), &shape(), READING);
         let first = rows.get(0).unwrap().clone();
         let large =
             ferrite_ui::theme::answer_text_size(ferrite_core::settings::ReadingSize::nearest(18));
         let delta = rows.reconcile(transcript.blocks(), &shape(), large);
         assert!(delta.splices.is_empty());
-        assert_eq!(delta.remeasure, vec![1, 2]);
+        assert_eq!(delta.remeasure, vec![2]);
         assert!(
             Rc::ptr_eq(&first, rows.get(0).unwrap()),
             "the body padding does not scale"
         );
-        assert_eq!(rows.get(2).unwrap().gap(), after_answer(large));
+        assert_eq!(
+            rows.get(2).unwrap().gap(),
+            ferrite_ui::theme::tx_scaled(ferrite_ui::theme::S5, large)
+        );
     }
 
     #[test]
@@ -2121,8 +2068,8 @@ mod tests {
         let gaps: Vec<_> = rows.rows().iter().map(|row| row.gap()).collect();
         assert_eq!(
             gaps,
-            vec![0., after_prompt(READING), 8.],
-            "the narration stands off the prompt, and the work off the narration"
+            vec![0., 0., ferrite_ui::theme::S5],
+            "the narration stands on the prompt's foot, and the work off the narration"
         );
     }
 
@@ -2134,17 +2081,16 @@ mod tests {
         let mut transcript = Transcript::default();
         prompt(&mut transcript, "go");
         text(&mut transcript, "answer");
-        let line = after_answer(READING);
         let solo = RowShape {
-            top_pad: ferrite_ui::theme::S6,
+            top_pad: ferrite_ui::theme::S7,
             tail: Some(7),
             ..RowShape::default()
         };
         let mut rows = TranscriptRows::new(transcript.blocks(), &solo, READING);
         let ids: Vec<_> = rows.rows().iter().map(|row| row.id().clone()).collect();
         assert_eq!(ids.last(), Some(&RowId::Tail));
-        assert_eq!(rows.get(0).unwrap().gap(), ferrite_ui::theme::S6);
-        assert_eq!(rows.rows().last().unwrap().gap(), line);
+        assert_eq!(rows.get(0).unwrap().gap(), ferrite_ui::theme::S7);
+        assert_eq!(rows.rows().last().unwrap().gap(), 0., "on the answer's foot");
         let board = RowShape {
             top_pad: 0.,
             tail: Some(8),

@@ -16,6 +16,7 @@ pub mod layer;
 pub mod loops_overlay;
 pub mod menu;
 pub mod motion;
+pub mod pill;
 pub mod platform_text;
 pub mod pointer;
 pub mod project_badge;

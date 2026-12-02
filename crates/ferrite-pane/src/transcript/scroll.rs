@@ -392,16 +392,6 @@ impl TranscriptScroll {
         adjusted
     }
 
-    /// The rows' inset moved with the width (`theme::tx_inset_at`), a frame
-    /// after the width did: measure every row again, holding the reader's
-    /// passage where it stands.
-    pub(crate) fn remeasure_held(&self) {
-        if let Some(place) = self.reading.borrow_mut().as_mut() {
-            place.width = px(-1.);
-        }
-        self.remeasure_all();
-    }
-
     /// Freeze tail following while retaining its automatic re-engagement rule.
     #[cfg(any(test, feature = "test-support"))]
     pub fn pause_following_tail(&self) {

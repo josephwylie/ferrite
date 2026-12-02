@@ -86,7 +86,8 @@ impl Verb {
 type Row = (Verb, Option<SharedString>);
 
 impl TranscriptView {
-    /// A menu's rows, `None` a rule between groups (Claude's).
+    /// A menu's rows, `None` a rule between groups: a message's in one
+    /// group (the prototype's `msg` menu), a link's opens before its copy.
     pub(super) fn menu_rows(&self, menu: &MessageMenu) -> Vec<Option<Row>> {
         let attach = self.input.presentation.quotes.then(|| {
             let too_long = crate::quote::too_long(&menu.markdown);
@@ -100,17 +101,15 @@ impl TranscriptView {
         let mut groups: Vec<Vec<Option<Row>>> = Vec::new();
         match &menu.target {
             Target::Answer { last } => {
-                groups.push(copies.to_vec());
                 let pin = if self.pinned.contains(last) {
                     Verb::Unpin
                 } else {
                     Verb::Pin
                 };
-                groups.push(vec![attach.clone(), Some((pin, None))]);
+                groups.push(copies.into_iter().chain([attach, Some((pin, None))]).collect());
             }
             Target::Prompt { .. } => {
-                groups.push(copies.to_vec());
-                groups.push(vec![attach.clone()]);
+                groups.push(copies.into_iter().chain([attach]).collect());
             }
             Target::Link(target) => {
                 let unavailable = target.address().err();

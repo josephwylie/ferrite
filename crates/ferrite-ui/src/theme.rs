@@ -267,6 +267,12 @@ pub const SIDE_PANEL_W: f32 = 320.0;
 /// The transcript column, and its text inside the padding.
 pub const TX_W: f32 = 672.0;
 pub const TX_TEXT_W: f32 = 640.0;
+/// A message's actions row, shown under the pointer: under a prompt's
+/// bubble, and under an answer.
+pub const ACTIONS_H: f32 = 22.0;
+pub const ACTIONS_H_ANSWER: f32 = 18.0;
+/// The failure strip's room before its mark.
+pub const FAIL_STRIP_PAD_L: f32 = 10.0;
 pub const COMPOSER_W: f32 = 640.0;
 pub const PALETTE_W: f32 = 560.0;
 pub const SETTINGS_W: f32 = 820.0;
@@ -511,19 +517,9 @@ pub fn answer_line_height(size: ferrite_core::settings::ReadingSize) -> f32 {
     prose_line_height(answer_text_size(size))
 }
 
-/// How much smaller a Group Pane's transcript is set than the reading
-/// size, and how much larger a Solo one: none.
-pub const TX_GROUP_STEP: f32 = 0.0;
-pub const TX_SOLO_STEP: f32 = 0.0;
 /// How much smaller a diff or a code fence is set than the transcript
 /// around it: `T_SM` at Standard.
 pub const TX_BLOCK_STEP: f32 = 1.0;
-
-/// A transcript's text size: `TX_SOLO_STEP` over the reading size in
-/// Solo, `TX_GROUP_STEP` under it in a Group Pane.
-pub fn tx_size(size: ferrite_core::settings::ReadingSize, solo: bool) -> f32 {
-    answer_text_size(size) + if solo { TX_SOLO_STEP } else { -TX_GROUP_STEP }
-}
 
 /// Headings are the body size: they stand apart by weight and ink. Kept as
 /// a function so the Markdown path has one place to ask.
@@ -617,9 +613,9 @@ pub const CHECK_SKIP_DASH: f32 = S3 - HAIRLINE_W;
 
 // -------------------------------------------------------------- pane body
 
-/// The Pane body's bottom padding: Solo's, and a Group Pane's over its
-/// compact Composer.
-pub const BODY_PAD_B: f32 = S4;
+/// The Pane body's bottom padding: Solo's (the prototype's `.tx`), and a
+/// Group Pane's over its compact Composer.
+pub const BODY_PAD_B: f32 = S6;
 pub const BODY_PAD_B_GROUP: f32 = S5;
 
 pub fn body_pad_b(solo: bool) -> f32 {
@@ -826,19 +822,6 @@ pub fn tx_gutter(size: f32) -> f32 {
     2.0 * tx_cell(size)
 }
 
-/// Half a transcript line, whole pixels: the prompt band's padding above
-/// and below its text.
-pub fn tx_half(line: f32) -> f32 {
-    (line / 2.0).floor()
-}
-
-/// **The transcript's turn rhythm** at a line of `line` (`LH_TX` at
-/// Standard), scaling with the reading size: 40 from a prompt's bubble to
-/// whatever answers it, 22 between a turn's prose and its calls (either
-/// way), 56 from a turn's last block to the next prompt.
-pub fn tx_turn_gap(line: f32) -> f32 {
-    (line * 56. / LH_TX).round()
-}
 /// The space between an answer's paragraphs (and its other blocks): T3's
 /// 0.65rem (10.4) on the Standard line, whole, so an answer reads as one
 /// piece rather than as terminal output with a blank line between blocks.
@@ -862,40 +845,6 @@ pub const AGENT_CARD_SETTLED_OPACITY: f32 = 0.55;
 pub fn tx_scaled(step: f32, reading: f32) -> f32 {
     (step * reading / T_MD).round()
 }
-
-/// The reading column's width in a transcript `width` wide: the width less
-/// the insets, at most `TX_W`.
-pub fn tx_column(width: f32, solo: bool) -> f32 {
-    (width - 2. * tx_inset_at(width, solo)).min(TX_W)
-}
-
-/// A Solo transcript's side padding (T3's chat canvas): `TX_INSET_WIDE`
-/// from `TX_INSET_BREAK` wide up, `S5` under it.
-pub const TX_INSET_WIDE: f32 = 3.0 * S6;
-pub const TX_INSET_BREAK: f32 = 40.0 * S6;
-
-/// The transcript column's inset in a transcript `width` wide: a Solo
-/// Pane's by its width, a Group Pane's `S6`.
-pub fn tx_inset_at(width: f32, solo: bool) -> f32 {
-    match solo {
-        true if width >= TX_INSET_BREAK => TX_INSET_WIDE,
-        true => S5,
-        false => S6,
-    }
-}
-
-
-/// T3's top fade (`topbar-scroll-fade`) over `EDGE_FADE`, as the ground's
-/// alpha from the edge: its mask's stops inverted.
-pub const TX_TOP_FADE_STOPS: [(f32, f32); 7] = [
-    (0.0, 1.0),
-    (0.10, 0.90),
-    (0.24, 0.70),
-    (0.42, 0.42),
-    (0.62, 0.18),
-    (0.82, 0.04),
-    (1.0, 0.0),
-];
 
 /// **The prompt bubble** (T3's `UserMessageRow`): right-aligned,
 /// shrinking to its words, never wider than `PROMPT_BUBBLE_MAX_W` of the

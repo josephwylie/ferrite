@@ -365,7 +365,7 @@ impl CockpitView {
             short,
             overlay,
             narrow: false,
-            inset: theme::tx_inset_at(0., true),
+            inset: theme::S6,
             requests,
             kept_in: None,
         })

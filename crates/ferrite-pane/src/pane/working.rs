@@ -57,7 +57,7 @@ impl WorkingTail {
         let row =
             match &*self.state {
                 Working::Turn { live, .. } => live_row(live, work, disclosure),
-                Working::Starting { still, solo } => starting_line(*still, *solo),
+                Working::Starting { still } => starting_line(*still),
             };
         div()
             .debug_selector(|| "transcript-progress".into())
@@ -80,7 +80,7 @@ fn hash_of(value: &impl std::hash::Hash) -> u64 {
 #[derive(Clone, Debug, Hash, PartialEq)]
 enum Working {
     Turn { header: Header, live: Live },
-    Starting { still: bool, solo: bool },
+    Starting { still: bool },
 }
 
 /// The running turn's header facts.
@@ -147,7 +147,6 @@ pub fn working_tail(facts: WorkingFacts) -> Option<WorkingTail> {
     } else if facts.starting {
         Working::Starting {
             still: facts.reduce_motion || !facts.focused,
-            solo: facts.solo,
         }
     } else {
         return None;
@@ -492,7 +491,7 @@ fn working_mark(live: bool) -> AnyElement {
 /// focused Pane, assembled and still elsewhere and under reduced motion —
 /// and `Starting` in `TEXT_2`, on the live row's own line, so the row
 /// never shifts when the turn's live step replaces it.
-pub(super) fn starting_line(still: bool, solo: bool) -> Div {
+pub(super) fn starting_line(still: bool) -> Div {
     let mark = if still {
         div()
             .debug_selector(|| "starting-mark-still".into())
@@ -504,7 +503,7 @@ pub(super) fn starting_line(still: bool, solo: bool) -> Div {
             .child(components::working_mark(theme::ICON_SM, TEXT))
             .into_any_element()
     };
-    let grid = Grid::pane(Default::default(), solo);
+    let grid = Grid::of(Default::default());
     row_words()
         .debug_selector(|| "transcript-starting".into())
         .w_full()

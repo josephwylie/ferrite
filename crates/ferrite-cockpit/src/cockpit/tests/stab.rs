@@ -894,7 +894,7 @@ fn the_prompt_heads_its_turn_at_prose_size(cx: &mut TestAppContext) {
     });
     assert_eq!(
         size,
-        Some(px(ferrite_ui::theme::tx_size(Default::default(), true))),
+        Some(px(ferrite_ui::theme::answer_text_size(Default::default()))),
         "prose size"
     );
     let answer = cx.update(|_, cx| {
@@ -912,12 +912,13 @@ fn the_prompt_heads_its_turn_at_prose_size(cx: &mut TestAppContext) {
         })
     };
     // Measured, not just declared: the first turn's answer to the second
-    // prompt is its meta row and T3's row padding.
-    use ferrite_ui::theme::{MESSAGE_ACTION, S3, S4, S6};
+    // prompt is the answer's foot, where its actions hang, and the bubble's
+    // padding.
+    use ferrite_ui::theme::{S4, S7};
     assert_eq!(
         line(prompts[1]).top() - answer.bottom(),
-        px(S3 + MESSAGE_ACTION + S6 + S4),
-        "turns sit the meta row, the padding and the bubble's padding apart"
+        px(S7 + S4),
+        "turns sit the answer's foot and the bubble's padding apart"
     );
 }
 
