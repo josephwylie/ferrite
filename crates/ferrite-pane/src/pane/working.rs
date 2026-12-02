@@ -243,8 +243,8 @@ pub(crate) struct FoldFace<'a> {
 }
 
 /// A settled turn's fold (the prototype's `.worked`): `Worked for 24m 55s`
-/// in `T_SM` `TEXT_3` and, `S2` after it, its `ICON_SM` chevron, turned a
-/// quarter over `MOTION_CHEVRON` while open; one line tall, no rule, the
+/// in `T_SM` `TEXT_3` and, `S2` after it, its `ICON_SM` chevron pointing
+/// right, open or shut (the prototype's never turns); one line tall, no rule, the
 /// whole row a press target with no ground, the words not selectable.
 /// Under the pointer it goes `TEXT` over `motion::HOVER_REVEAL`, and the
 /// turn's start time (`8:01 pm`) fades in at the row's far end.
@@ -271,12 +271,7 @@ pub(crate) fn turn_fold(
         })
         .flex()
         .flex_shrink_0()
-        .child(motion::settled(
-            SharedString::from(format!("{}-chevron", face.key)),
-            open,
-            motion::CHEVRON,
-            move |turn| components::chevron_at(turn, theme::ICON_SM, TEXT_3).text_color(ink),
-        ));
+        .child(components::chevron_at(0., theme::ICON_SM, TEXT_3).text_color(ink));
     let words = div()
         .debug_selector(|| "turn-fold-words".into())
         .flex()
