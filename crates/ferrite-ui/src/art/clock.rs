@@ -42,8 +42,15 @@ impl ArtClock {
     /// The clock of the view `cx` builds, drawn again as its window comes
     /// to the front.
     pub fn new<V: 'static>(window: &mut Window, cx: &mut Context<V>) -> Self {
+        let tick = Rc::default();
+        #[cfg(any(test, feature = "test-support"))]
+        testing::CLOCKS.with(|clocks| {
+            clocks
+                .borrow_mut()
+                .push((window.window_handle().window_id(), Rc::downgrade(&tick)))
+        });
         Self {
-            tick: Rc::default(),
+            tick,
             _resume: cx.observe_window_activation(window, |_, window, cx| {
                 if window.is_window_active() {
                     cx.notify();
@@ -71,7 +78,10 @@ impl ArtTime {
         }
         let now = cx.background_executor().now();
         let mut tick = self.0.get();
-        if tick.painted.is_none_or(|at| now.saturating_duration_since(at) >= cadence()) {
+        if tick
+            .painted
+            .is_none_or(|at| now.saturating_duration_since(at) >= cadence())
+        {
             tick.painted = Some(now);
             tick.time = since_epoch(now);
             self.0.set(tick);
@@ -147,6 +157,38 @@ pub(crate) fn held(cx: &App) -> Option<f64> {
         return Some(at);
     }
     motion::reduced_motion(cx).then_some(STILL_TIME)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing {
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Weak,
+    };
+
+    use gpui::{Window, WindowId};
+
+    use super::Tick;
+
+    thread_local! {
+        pub(super) static CLOCKS: RefCell<Vec<(WindowId, Weak<Cell<Tick>>)>> = RefCell::default();
+    }
+
+    /// How many of `window`'s art clocks have the display's next frame
+    /// asked for: the frames the running art waits on, among those the
+    /// window waits on.
+    pub fn frames_asked(window: &Window) -> usize {
+        let id = window.window_handle().window_id();
+        CLOCKS.with(|clocks| {
+            clocks
+                .borrow()
+                .iter()
+                .filter(|(window, _)| *window == id)
+                .filter_map(|(_, tick)| tick.upgrade())
+                .filter(|tick| tick.get().waiting)
+                .count()
+        })
+    }
 }
 
 /// `FERRITE_ART_TIME`: a capture's moment, in seconds.

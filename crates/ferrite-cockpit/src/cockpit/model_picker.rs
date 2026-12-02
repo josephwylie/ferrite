@@ -1310,6 +1310,7 @@ impl CockpitView {
             .flex()
             .flex_col()
             .overflow_hidden()
+            .child(ferrite_ui::art::wash(ferrite_ui::theme::ART.pop))
             .child(open.view.clone())
             .child(self.model_picker_footer(open, cx));
         let mode = open

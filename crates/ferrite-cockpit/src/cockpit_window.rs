@@ -1,13 +1,16 @@
 //! The window's content: the Cockpit, cached, with the loops it shows
-//! drawn by an overlay of their own above it (`ferrite_ui::loops_overlay`).
+//! drawn by an overlay of their own above it (`ferrite_ui::loops_overlay`)
+//! and the art behind New thread and the empty board by a layer of its own
+//! under it (`ferrite_ui::art`).
 //! In the app it opens on the launch screen (`ferrite_ui::launch`), the
 //! Cockpit loading behind it, and the Cockpit arrives when it goes.
 
 use std::time::Instant;
 
-use gpui::{div, prelude::*, AnyView, Context, Entity, StyleRefinement, Window};
+use gpui::{div, prelude::*, rgb, AnyView, Context, Entity, StyleRefinement, Window};
 
 use crate::cockpit::CockpitView;
+use ferrite_ui::art::ArtLayer;
 use ferrite_ui::launch::{Launch, LaunchEvent};
 use ferrite_ui::loops_overlay::{self, LoopsOverlay};
 use ferrite_ui::motion;
@@ -30,6 +33,7 @@ fn enabled() -> bool {
 pub struct CockpitWindow {
     cockpit: Entity<CockpitView>,
     overlay: Option<Entity<LoopsOverlay>>,
+    art: Entity<ArtLayer>,
     /// The launch screen, drawn alone until the app arrives.
     launch: Option<Entity<Launch>>,
     /// When Enter was pressed, while the Cockpit arrives
@@ -90,9 +94,11 @@ impl CockpitWindow {
             cx,
         );
         let overlay = overlay.then(|| loops_overlay::overlay(window, cx));
+        let art = cx.new(|cx| ArtLayer::new(window, cx));
         Self {
             cockpit,
             overlay,
+            art,
             launch: None,
             arriving: None,
         }
@@ -124,11 +130,14 @@ impl Render for CockpitWindow {
                 .into_any_element(),
             None => self.cockpit.clone().into_any_element(),
         };
-        // Arriving, the whole window grows in; the Cockpit fades, and so
-        // what the overlay draws for it.
+        // The window's ground, the art, the Cockpit and its loops. Arriving,
+        // the whole window grows in; the Cockpit fades, and so what the art
+        // and the overlay draw for it.
         div()
             .relative()
             .size_full()
+            .bg(rgb(ferrite_ui::theme::GROUND))
+            .child(self.art.clone())
             .when_some(arrived, |shell, t| {
                 shell.scale(motion::lerp(ferrite_ui::theme::LAUNCH.arrive_from, 1.0, t))
             })

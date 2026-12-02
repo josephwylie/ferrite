@@ -24,11 +24,13 @@ use std::{
 
 use field::{Canvas, Field, STREAM};
 use gpui::{
-    font, px, rgb, AtlasTextureId, AtlasTextureKind, AtlasTile, Bounds, ContentMask,
-    CustomShader, DevicePixels, Font, FontId, GlyphId, Hsla, IntoElement, Pixels, Point,
-    SharedString, Styled, TextRun, Window, WindowId,
+    font, px, rgb, AtlasTextureId, AtlasTextureKind, AtlasTile, Bounds, ContentMask, CustomShader,
+    DevicePixels, Font, FontId, GlyphId, Hsla, Pixels, Point, SharedString, Styled, TextRun,
+    Window, WindowId,
 };
 
+#[cfg(any(test, feature = "test-support"))]
+pub use clock::testing;
 pub(crate) use clock::{held, ArtClock, ArtTime};
 pub use layer::{begin, magnet, ArtLayer};
 
@@ -37,8 +39,9 @@ use crate::theme::{self, ArtCanvas};
 /// A still wash filling its parent: the sheet of code text at the
 /// prototype's still moment, under `canvas`'s glyph size and opacity
 /// (`theme::ART.nav`, `.pop`, `.palette`, `.menu`, `.veil`). Put it first,
-/// so the surface's content paints over it.
-pub fn wash(canvas: ArtCanvas) -> impl IntoElement {
+/// so the surface's content paints over it; inset it where the surface's
+/// box is not its parent's.
+pub fn wash(canvas: ArtCanvas) -> gpui::Canvas<()> {
     gpui::canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
@@ -264,7 +267,13 @@ fn tables(grid: Canvas, field: Field, t: f64) -> Arc<Vec<f32>> {
     static MEMO: LazyLock<Mutex<HashMap<Key, Arc<Vec<f32>>>>> = LazyLock::new(Default::default);
     let sheet = matches!(field, Field::Sheet);
     let j0 = if sheet { 0. } else { (t * 0.6).floor() };
-    let key = (grid.cols(), grid.rows(), grid.glyph.to_bits(), j0 as i64, sheet);
+    let key = (
+        grid.cols(),
+        grid.rows(),
+        grid.glyph.to_bits(),
+        j0 as i64,
+        sheet,
+    );
     let mut memo = MEMO.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(tables) = memo.get(&key) {
         return tables.clone();
@@ -360,7 +369,12 @@ fn tile_entry(tile: &AtlasTile, origin: Point<DevicePixels>) -> Tile {
 
 /// The uniforms and data for one draw of `art` over `grid`, with the
 /// tiles given.
-fn shader_inputs(art: &GlyphArt, grid: Canvas, scale: f32, tiles: &[Tile]) -> (ArtUniforms, Vec<f32>) {
+fn shader_inputs(
+    art: &GlyphArt,
+    grid: Canvas,
+    scale: f32,
+    tiles: &[Tile],
+) -> (ArtUniforms, Vec<f32>) {
     let tables = tables(grid, art.field, art.time);
     let rows_at = tiles.len() * 8;
     let cols_at = rows_at + grid.rows() * 4;

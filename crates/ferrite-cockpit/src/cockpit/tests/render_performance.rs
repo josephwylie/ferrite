@@ -993,11 +993,13 @@ fn answer_gutter_and_padding_survive_wrapping_resize(cx: &mut TestAppContext) {
 
 /// Delivers the display frame the last draw asked for, and says how many
 /// animation-frame requests were waiting on it besides the frame loops'
-/// one (the working marks', which ask for every frame while they show).
+/// one and the art's (the working marks' and the magnet's, which ask for
+/// every frame while they show).
 fn display_frames(cx: &mut gpui::VisualTestContext) -> usize {
     let frames = cx.update(|window, cx| {
         let loops = ferrite_ui::motion::testing::frame_leased(window, cx);
-        window.simulate_next_frame(cx) - usize::from(loops)
+        let art = ferrite_ui::art::testing::frames_asked(window);
+        window.simulate_next_frame(cx) - usize::from(loops) - art
     });
     cx.run_until_parked();
     frames

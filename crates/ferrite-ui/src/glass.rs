@@ -7,8 +7,8 @@
 
 use gpui::{
     div, point, px, AnyElement, App, Bounds, BoxShadow, Corners, Div, Element, ElementId,
-    GlobalElementId, Hsla, InspectorElementId, InteractiveElement, Interactivity, IntoElement, LayoutId,
-    ParentElement, Pixels, StyleRefinement, Styled, Window,
+    GlobalElementId, Hsla, InspectorElementId, InteractiveElement, Interactivity, IntoElement,
+    LayoutId, ParentElement, Pixels, StyleRefinement, Styled, Window,
 };
 
 use crate::theme;
@@ -92,6 +92,20 @@ pub fn glass(glass: Glass) -> GlassSurface {
             .rounded(px(theme::R_CARD))
             .bg(glass.fill())
             .shadow(glass.shadow()),
+    }
+}
+
+/// `glass`'s blur and tint alone, filling a surface that draws its own
+/// ring: put it first, under the surface's content, and give the surface
+/// no ground of its own.
+pub fn backdrop(glass: Glass) -> GlassSurface {
+    GlassSurface {
+        blur: glass.blur(),
+        div: div()
+            .absolute()
+            .inset_0()
+            .rounded(px(theme::R_CARD))
+            .bg(glass.fill()),
     }
 }
 

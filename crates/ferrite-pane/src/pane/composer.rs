@@ -3,6 +3,7 @@
 
 use super::*;
 use ferrite_core::prompt_queue::{Delivery, QueueItem};
+use ferrite_ui::glass::{self, Glass};
 
 /// The name a model shows under, from any spelling the wire uses:
 /// `claude-sonnet-4-5` → `Sonnet 4.5`, `gpt-5.4-mini` → `GPT-5.4 Mini`.
@@ -420,7 +421,9 @@ fn box_composer(view: &PaneView, transcript: Option<&Transcript>, stack: Compose
         .flex_shrink_0()
         .min_w_0()
         .rounded(px(theme::R_CARD))
-        .bg(rgb(theme::FLOAT))
+        // A draft's floats over the art, as glass.
+        .when(!draft, |field| field.bg(rgb(theme::FLOAT)))
+        .when(draft, |field| field.child(glass::backdrop(Glass::Composer)))
         .font_family(theme::FONT_UI)
         .text_size(px(theme::T_MD))
         .line_height(px(theme::LH_LG))

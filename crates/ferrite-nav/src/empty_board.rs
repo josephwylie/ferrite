@@ -403,7 +403,6 @@ impl Render for EmptyBoardView {
             .items_center()
             .min_w_0()
             .overflow_hidden()
-            .bg(rgb(GROUND))
             .p(px(EMPTY_PAD))
             .font_family(FONT_UI)
             .text_size(px(T_MD))

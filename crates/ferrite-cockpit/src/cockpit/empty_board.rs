@@ -16,6 +16,16 @@ impl CockpitView {
         cx.new(|cx| EmptyBoardView::new(inputs, cx))
     }
 
+    /// The empty board over the magnet, whose place the Cockpit hosts.
+    pub(super) fn empty_board_over_art(&self) -> Div {
+        div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .child(ferrite_ui::art::magnet())
+            .child(self.empty_board.clone())
+    }
+
     /// Whether the empty board is what the board draws this frame.
     pub(super) fn empty_board_shown(&self, cx: &gpui::App) -> bool {
         self.visible_indices(cx).is_empty()

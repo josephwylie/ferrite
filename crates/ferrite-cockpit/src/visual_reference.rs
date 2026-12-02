@@ -1344,7 +1344,7 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
             });
             (scene, setup)
         }
-        // The nav's one list over the #000 grained column: cards with their
+        // The nav's one list over the column's wash: cards with their
         // Project badges at the top, the Working shelf open, Snoozed and
         // Parked folded at the bottom.
         "navshelves" => {

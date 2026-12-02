@@ -1943,7 +1943,7 @@ impl CockpitView {
         } else if visible.is_empty() {
             // Nothing open: the board says how to start instead of lying
             // blank.
-            frame().flex().child(self.empty_board.clone())
+            frame().flex().child(self.empty_board_over_art())
         } else {
             // The shown Pane, the whole board. No tree lays out slots
             // here, so none of its sizes stands.
@@ -1966,7 +1966,6 @@ impl CockpitView {
             // the board reserves rather than take a row of its own.
             .relative()
             .size_full()
-            .bg(rgb(ferrite_ui::theme::GROUND))
             .font_family(ferrite_ui::theme::FONT_UI)
             .map(ferrite_ui::components::tabular)
             .track_focus(&self.focus)

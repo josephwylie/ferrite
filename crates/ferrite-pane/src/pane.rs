@@ -929,8 +929,13 @@ fn record_card(shell: Div, view: &PaneView) -> Div {
 }
 
 /// The Pane: square, its content flush to its own edges, on `GROUND`.
-/// `overflow: hidden` clips the children to the box.
 fn pane_shell() -> Div {
+    pane_box().bg(rgb(theme::GROUND))
+}
+
+/// The Pane's box with no ground: a draft's, over the art.
+/// `overflow: hidden` clips the children to the box.
+fn pane_box() -> Div {
     div()
         .relative()
         .flex()
@@ -938,7 +943,6 @@ fn pane_shell() -> Div {
         .size_full()
         .min_h_0()
         .min_w_0()
-        .bg(rgb(theme::GROUND))
         .font_family(theme::FONT_UI)
         .overflow_hidden()
 }
@@ -1005,7 +1009,7 @@ pub fn render_draft(view: &PaneView, state: DraftState<'_>) -> impl IntoElement 
         start,
     } = state;
     let key = view.identity.draft().map_or(0, DraftId::get);
-    let shell = record_card(pane_shell(), view);
+    let shell = record_card(pane_box(), view).child(ferrite_ui::art::magnet());
     let composer = composer_region(
         view,
         None,

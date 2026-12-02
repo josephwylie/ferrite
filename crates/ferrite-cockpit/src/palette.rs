@@ -770,6 +770,7 @@ impl Render for Palette {
             "palette-in",
             dialog()
                 .debug_selector(|| "palette".into())
+                .child(ferrite_ui::art::wash(ferrite_ui::theme::ART.palette))
                 // A press inside never reaches the veil or the board under it.
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_action(
