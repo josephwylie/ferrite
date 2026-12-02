@@ -2,7 +2,7 @@
 //! clickable surface, and a render site only says which role a thing is —
 //! the trait owns the tokens, the cursor, and the pairing between them.
 //! Hover is achromatic: it answers "would a click here land?" and never
-//! borrows `INK_STRONG` (keyboard position) or amber/red (attention).
+//! borrows `TEXT` (keyboard position) or amber/red (attention).
 //!
 //! Only widget constructors call these (`menu::item_row`, `keycap`, nav's row
 //! frames, the cell shell …) — render sites never write a hover refinement
@@ -13,9 +13,9 @@
 //!
 //! **Rows snap, controls blend** (Claude's split). A row picked whole —
 //! `hover_row`, `hover_float`, `hover_palette`, `hover_carried` — takes its
-//! hover on the frame the pointer arrives (`motion::hover_snap`); a control
+//! hover on the frame the pointer arrives (`motion::hover_row`); a control
 //! — `hover_control`, `hover_raised`, `hover_quick` — blends its ground
-//! through `motion::hover_blend` over 60ms (`MOTION_HOVER_FADE_MS`). Either
+//! through `motion::hover_blend` over `MOTION_BUTTON_HOVER`. Either
 //! way an `on_hover` listener on the same element drives it, under a
 //! stable `key` the caller
 //! derives from the element's id (unique across the window: add the Pane or
@@ -27,27 +27,23 @@
 //! `components::faded_button`, whose variant (`button_variant`) holds hover
 //! equal to rest so the kit's own hover never snaps over it.
 //!
-//! **One ladder on every ground** (theme rules 3 and 4): rest nothing;
-//! hover `paint::HOVER`, a white overlay that lands one equal step over
+//! **One ladder on every ground**: rest nothing;
+//! hover `HOVER`, a white overlay that lands one equal step over
 //! whatever ground is under it; the cursor or a selected row
-//! `paint::SELECTED`; that row under the pointer `paint::SELECTION_HOVER`;
-//! press `paint::PRESS`.
+//! `SEL`; that row under the pointer `SEL`;
+//! press `SEL`.
 //! A float has its own ground (`FLOAT`), so its rows wear the float's own
-//! inks (`hover_float`, `float_cursor`, `press_float`: `FLOAT_HOVER`,
-//! `FLOAT_SEL`, steps over `FLOAT`); its cursor row keeps `FLOAT_SEL`
-//! under the pointer, so the row the arrows hold and the row the pointer
-//! is on read apart. The palette (`hover_palette`, `palette_cursor`)
-//! wears the same float inks under its own names.
+//! inks (`hover_float`, `float_cursor`, `press_float`), the prototype's
+//! `.mi`: the cursor row and the row under the pointer `HOVER`, a press
+//! `SEL`. The palette (`hover_palette`, `palette_cursor`) wears the same
+//! float inks under its own names.
 
 use gpui::component::button::ButtonCustomVariant;
 use gpui::prelude::*;
-use gpui::{rgba, App, Hsla, SharedString, StyleRefinement};
+use gpui::{App, Hsla, SharedString, StyleRefinement};
 
 use crate::motion;
-use crate::theme::{
-    paint::{self, FLOAT_HOVER, FLOAT_SEL},
-    TRANSPARENT,
-};
+use crate::theme::{HOVER, SEL, TRANSPARENT};
 
 /// The hover styles, named by role. Blanket-implemented: anything styleable
 /// and interactive can say what role it plays. `key` names the element's
@@ -61,7 +57,7 @@ pub trait Pointer: Styled + InteractiveElement + Sized {
         blended(
             self.cursor_pointer(),
             key.into(),
-            rgba(TRANSPARENT).into(),
+            TRANSPARENT.into(),
             row_face(),
             Hover::Snap,
         )
@@ -73,7 +69,7 @@ pub trait Pointer: Styled + InteractiveElement + Sized {
         blended(
             self.cursor_pointer(),
             key.into(),
-            rgba(TRANSPARENT).into(),
+            TRANSPARENT.into(),
             control_face(),
             Hover::Blend,
         )
@@ -85,7 +81,7 @@ pub trait Pointer: Styled + InteractiveElement + Sized {
         blended(
             self.cursor_pointer(),
             key.into(),
-            rgba(TRANSPARENT).into(),
+            TRANSPARENT.into(),
             raised_face(),
             Hover::Blend,
         )
@@ -94,61 +90,61 @@ pub trait Pointer: Styled + InteractiveElement + Sized {
     /// A click target already carrying the selection (the current Group
     /// row, the menu cursor): hover cannot wash over a ground stronger than
     /// itself, so it steps the ground up instead, `SELECTION` →
-    /// `SELECTION_HOVER`. The selection is painted here, at once: arming a
+    /// `SEL`. The selection is painted here, at once: arming a
     /// row is a keyboard change.
     fn hover_carried(self, key: impl Into<SharedString>) -> Self {
         let key = key.into();
-        let ground = motion::hover_blend(&key, paint::SELECTED.into(), carried_face());
+        let ground = motion::hover_blend(&key, SEL.into(), carried_face());
         let mut element = self.cursor_pointer().bg(ground);
         listen(&mut element, key, Hover::Snap);
         element
     }
 
     /// A row on a float (a menu, a picker, the palette, the notifications
-    /// list): nothing at rest, the float's own hover ink (`FLOAT_HOVER`)
+    /// list): nothing at rest, the float's own hover ink (`HOVER`)
     /// under the pointer, pointer cursor.
     fn hover_float(self, key: impl Into<SharedString>) -> Self {
         blended(
             self.cursor_pointer(),
             key.into(),
-            rgba(TRANSPARENT).into(),
+            TRANSPARENT.into(),
             float_face(),
             Hover::Snap,
         )
     }
 
     /// A quick answer on a float (a toast's `1 allow`): a pill of the
-    /// float's hover fill (`FLOAT_HOVER`) at rest, so it reads as a control,
-    /// stepping up to `FLOAT_SEL` under the pointer.
+    /// float's hover fill (`HOVER`) at rest, so it reads as a control,
+    /// stepping up to `SEL` under the pointer.
     fn hover_quick(self, key: impl Into<SharedString>) -> Self {
         let key = key.into();
-        let ground = motion::hover_blend(&key, FLOAT_HOVER.into(), FLOAT_SEL.into());
+        let ground = motion::hover_blend(&key, HOVER.into(), SEL.into());
         let mut element = self.cursor_pointer().bg(ground);
         listen(&mut element, key, Hover::Blend);
         element
     }
 
-    /// A float's cursor row (the arrows' `❯`): `FLOAT_SEL`, held under the
-    /// pointer — hover never moves or lightens the row the keys act on.
+    /// A float's cursor row (the arrows' `❯`): `HOVER`, held under the
+    /// pointer — hover never moves the row the keys act on.
     fn float_cursor(self) -> Self {
-        self.cursor_pointer().bg(FLOAT_SEL)
+        self.cursor_pointer().bg(HOVER)
     }
 
     /// A row on the palette, whose ground is the frame's grey: nothing at
-    /// rest, `FLOAT_HOVER` under the pointer, pointer cursor.
+    /// rest, `HOVER` under the pointer, pointer cursor.
     fn hover_palette(self, key: impl Into<SharedString>) -> Self {
         blended(
             self.cursor_pointer(),
             key.into(),
-            rgba(TRANSPARENT).into(),
-            FLOAT_HOVER.into(),
+            TRANSPARENT.into(),
+            HOVER.into(),
             Hover::Snap,
         )
     }
 
-    /// The palette's cursor row: `FLOAT_SEL`, held under the pointer.
+    /// The palette's cursor row: `HOVER`, held under the pointer.
     fn palette_cursor(self) -> Self {
-        self.cursor_pointer().bg(FLOAT_SEL)
+        self.cursor_pointer().bg(HOVER)
     }
 
     /// Selectable transcript text (#27): the I-beam says characters are
@@ -187,7 +183,7 @@ fn blended<E: Styled + InteractiveElement>(
 fn listen<E: InteractiveElement>(element: &mut E, key: SharedString, how: Hover) {
     let listener = element.interactivity();
     match how {
-        Hover::Snap => listener.on_hover(motion::hover_snap(key)),
+        Hover::Snap => listener.on_hover(motion::hover_row(key)),
         Hover::Blend => listener.on_hover(motion::hover_listener(key)),
     }
 }
@@ -243,39 +239,39 @@ pub fn button_variant(ground: Hsla, ink: Hsla, press: Hsla, cx: &App) -> ButtonC
 // Each role's hover face, named so the tokens are assertable as data.
 
 fn row_face() -> Hsla {
-    paint::HOVER.into()
+    HOVER.into()
 }
 
 fn control_face() -> Hsla {
-    paint::HOVER.into()
+    HOVER.into()
 }
 
 fn raised_face() -> Hsla {
-    paint::HOVER.into()
+    HOVER.into()
 }
 
 fn carried_face() -> Hsla {
-    paint::SELECTION_HOVER.into()
+    SEL.into()
 }
 
 fn float_face() -> Hsla {
-    FLOAT_HOVER.into()
+    HOVER.into()
 }
 
 fn row_press(row: StyleRefinement) -> StyleRefinement {
-    row.bg(paint::PRESS)
+    row.bg(SEL)
 }
 
 fn control_press(control: StyleRefinement) -> StyleRefinement {
-    control.bg(paint::PRESS)
+    control.bg(SEL)
 }
 
 fn raised_press(control: StyleRefinement) -> StyleRefinement {
-    control.bg(paint::PRESS)
+    control.bg(SEL)
 }
 
 fn float_press(row: StyleRefinement) -> StyleRefinement {
-    row.bg(FLOAT_SEL)
+    row.bg(SEL)
 }
 
 #[cfg(test)]
@@ -287,42 +283,42 @@ mod tests {
         refinement.background.as_ref()
     }
 
-    /// The pairing the trait owns: each role's face is exactly its paint
-    /// (theme rule 4), and every role sets the pointer cursor. One hover
+    /// The pairing the trait owns: each role's face is exactly its paint,
+    /// and every role sets the pointer cursor. One hover
     /// face on every ground, one step under the selection, so a hovered row
     /// never reads as the armed one.
     #[test]
     fn each_role_pairs_its_token_with_the_pointer() {
-        assert_eq!(row_face(), Hsla::from(paint::HOVER));
-        assert_eq!(control_face(), Hsla::from(paint::HOVER));
-        assert_eq!(raised_face(), Hsla::from(paint::HOVER));
-        assert_ne!(raised_face(), Hsla::from(paint::SELECTED));
+        assert_eq!(row_face(), Hsla::from(HOVER));
+        assert_eq!(control_face(), Hsla::from(HOVER));
+        assert_eq!(raised_face(), Hsla::from(HOVER));
+        assert_ne!(raised_face(), Hsla::from(SEL));
         for press in [row_press, control_press, raised_press] {
             assert_eq!(
                 background(&press(StyleRefinement::default())),
-                Some(&Fill::from(paint::PRESS))
+                Some(&Fill::from(SEL))
             );
         }
 
-        // The selected Group row steps its own ground up rather than
-        // washing over it: SELECTION -> SELECTION_HOVER.
-        assert_eq!(carried_face(), Hsla::from(paint::SELECTION_HOVER));
+        // The selected Group row keeps its own ground rather than washing
+        // over it.
+        assert_eq!(carried_face(), Hsla::from(SEL));
 
-        // A float's rows wear the float's own inks (FL-14): its hover, and
-        // a cursor row that holds its selection under the pointer.
-        assert_eq!(float_face(), Hsla::from(FLOAT_HOVER));
+        // A float's rows wear the float's own inks (FL-14): its hover, on
+        // the cursor row too.
+        assert_eq!(float_face(), Hsla::from(HOVER));
         assert_eq!(
             background(&float_press(StyleRefinement::default())),
-            Some(&Fill::from(FLOAT_SEL))
+            Some(&Fill::from(SEL))
         );
         let mut cursor = div().id("float-cursor").float_cursor();
-        assert_eq!(background(cursor.style()), Some(&Fill::from(FLOAT_SEL)));
+        assert_eq!(background(cursor.style()), Some(&Fill::from(HOVER)));
         let mut float_row = div().id("float-row").hover_float("pointer-test-float");
         assert_eq!(background(float_row.style()), None);
         // The palette's rows step over its frame-grey ground instead; a
         // toast's quick answer rests on its pill.
         let mut cursor = div().id("palette-cursor").palette_cursor();
-        assert_eq!(background(cursor.style()), Some(&Fill::from(FLOAT_SEL)));
+        assert_eq!(background(cursor.style()), Some(&Fill::from(HOVER)));
         let mut palette_row = div()
             .id("palette-row")
             .hover_palette("pointer-test-palette");
@@ -330,7 +326,7 @@ mod tests {
         let mut quick = div().id("quick").hover_quick("pointer-test-quick");
         assert_eq!(
             background(quick.style()),
-            Some(&Fill::from(Hsla::from(FLOAT_HOVER)))
+            Some(&Fill::from(Hsla::from(HOVER)))
         );
         assert_eq!(
             float_row.style().mouse_cursor,
@@ -358,7 +354,7 @@ mod tests {
         let mut carried = div().id("armed").hover_carried("pointer-test-armed");
         assert_eq!(
             background(carried.style()),
-            Some(&Fill::from(Hsla::from(paint::SELECTED)))
+            Some(&Fill::from(Hsla::from(SEL)))
         );
 
         // The text role speaks the I-beam, not the pointer: characters are

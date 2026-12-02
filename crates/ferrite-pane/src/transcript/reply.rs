@@ -520,8 +520,8 @@ fn cite_place(
     )
 }
 
-/// The button's size: `SELECTION_CITE_H` tall, its words shaped at
-/// `FS_BADGE` after Cite's icon, each side padded `SELECTION_CITE_PAD_X`
+/// The button's size: `CTL_SM` tall, its words shaped at
+/// `T_SM` after Cite's icon, each side padded `S3`
 /// inside a 1px ring.
 fn cite_size(too_long: bool, window: &mut Window) -> Size<Pixels> {
     let mut face = window.text_style();
@@ -532,22 +532,22 @@ fn cite_size(too_long: bool, window: &mut Window) -> Size<Pixels> {
         .text_system()
         .shape_line(
             words.into(),
-            px(theme::FS_BADGE),
+            px(theme::T_SM),
             &[face.to_run(words.len())],
             None,
         )
         .width()
-        + px(2. * theme::SELECTION_CITE_PAD_X + 2.);
+        + px(2. * theme::S3 + 2.);
     if !too_long {
-        width += px(theme::SELECTION_CITE_ICON + theme::SELECTION_CITE_ICON_GAP);
+        width += px(theme::ICON + theme::S3);
     }
-    gpui::size(width.ceil(), px(theme::SELECTION_CITE_H))
+    gpui::size(width.ceil(), px(theme::CTL_SM))
 }
 
-/// T3's `Button size="xs" variant="glass"`: `SELECTION_CITE_H` tall, 12px
-/// medium words, fully rounded inside a 1px `FLOAT_EDGE` ring, a small
-/// shadow, on `paint::FLOAT` (GPUI has no backdrop blur to give the glass).
-/// `quote`: the Quote icon leads it. Lit `FLOAT_HOVER` under the pointer.
+/// T3's `Button size="xs" variant="glass"`: `CTL_SM` tall, 12px
+/// medium words, fully rounded inside a 1px `LINE_2` ring, a small
+/// shadow, on `FLOAT` (GPUI has no backdrop blur to give the glass).
+/// `quote`: the Quote icon leads it. Lit `HOVER` under the pointer.
 fn glass_button(
     namespace: &str,
     selector: &'static str,
@@ -566,29 +566,29 @@ fn glass_button(
         .flex_none()
         .flex()
         .items_center()
-        .gap(px(theme::SELECTION_CITE_ICON_GAP))
-        .h(px(theme::SELECTION_CITE_H))
-        .px(px(theme::SELECTION_CITE_PAD_X))
+        .gap(px(theme::S3))
+        .h(px(theme::CTL_SM))
+        .px(px(theme::S3))
         .rounded_full()
         .border_1()
-        .border_color(theme::paint::FLOAT_EDGE)
+        .border_color(theme::LINE_2)
         .shadow(ferrite_ui::components::float_shadow())
         .bg(motion::mix(
-            theme::paint::FLOAT.into(),
-            theme::paint::FLOAT_HOVER.into(),
+            gpui::rgb(theme::FLOAT).into(),
+            theme::HOVER.into(),
             t,
         ))
         .font_family(theme::FONT_UI)
-        .text_size(px(theme::FS_BADGE))
+        .text_size(px(theme::T_SM))
         .font_weight(theme::W_LABEL)
-        .text_color(gpui::rgb(theme::INK_STRONG))
+        .text_color(gpui::rgb(theme::TEXT))
         .whitespace_nowrap()
         .on_hover(motion::hover_listener(key))
         .when(quote, |button| {
             button.child(icons::icon(
                 icons::QUOTE,
-                theme::SELECTION_CITE_ICON,
-                theme::INK_SUBTLE,
+                theme::ICON,
+                theme::TEXT_2,
             ))
         })
         .child(label)

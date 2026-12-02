@@ -692,8 +692,8 @@ fn render(
         let _ = window.draw(cx);
         if label == "wide" && state == "edges" {
             let measurements: Vec<_> = ["\tb", "a\tb", "aaaa\tb", "        b"].into_iter().map(|text| {
-                let line = window.text_system().shape_line(text.to_owned().into(), gpui::px(ferrite_ui::theme::FS_UI), &[gpui::TextRun {
-                    len:text.len(),font:gpui::font(ferrite_ui::theme::FONT_CODE),color:gpui::rgb(ferrite_ui::theme::INK_STRONG).into(),background_color:None,underline:None,strikethrough:None,
+                let line = window.text_system().shape_line(text.to_owned().into(), gpui::px(ferrite_ui::theme::T_MD), &[gpui::TextRun {
+                    len:text.len(),font:gpui::font(ferrite_ui::theme::FONT_CODE),color:gpui::rgb(ferrite_ui::theme::TEXT).into(),background_color:None,underline:None,strikethrough:None,
                 }],None);
                 serde_json::json!({"source":text,"b_x_logical_px":f32::from(line.x_for_index(text.len()-1))})
             }).collect();
@@ -787,7 +787,7 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
                 };
                 match transcript.read(cx).newest_answer_hover() {
                     // Snapped: the still shows where the fade-in ends.
-                    Some(key) => ferrite_ui::motion::hover_snap(key)(&true, window, cx),
+                    Some(key) => ferrite_ui::motion::hover_row(key)(&true, window, cx),
                     None => eprintln!("ferrite: answer-hover: no answer row"),
                 }
                 transcript.update(cx, |_, cx| cx.notify());
@@ -1327,7 +1327,7 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
                     .tag();
                 let key = ferrite_nav::card_key(parked);
                 for key in [ferrite_nav::list::slim_fade_key(&key), key] {
-                    ferrite_ui::motion::hover_snap(key)(&true, window, cx);
+                    ferrite_ui::motion::hover_row(key)(&true, window, cx);
                 }
                 cx.notify();
             });
@@ -2649,16 +2649,8 @@ fn prose() -> Scene {
 // ---- WP-G scene builders (append above the end line)
 // (end WP-G)
 
-/// The loops overlay's pixel parity (`loops_overlay`): one scene — a
-/// working Thread focused in an active window, its working line's star and
-/// shimmer, the nav's working mark, the Composer's caret blinking over a
-/// character of typed text — drawn with the overlay and without it, at the
-/// same instants every 20ms across more than a blink, must give the same
-/// framebuffer; then again with the palette open over it, its caret
-/// blinking on the float. Writes `loops-parity.json` (the palette pass under
-/// `palette`) and, for any instant that differs, both shots.
 /// The working mark's preview:
-/// the real element at 16pt and 48pt on `#191919`, its loop held at each
+/// the real element at 16pt and 48pt on the ground, its loop held at each
 /// 60fps instant of two loops, one PNG a frame (`orbs-0000.png` …) for
 /// ffmpeg to join.
 pub fn working_orbs(output: String) {
@@ -2674,13 +2666,13 @@ pub fn working_orbs(output: String) {
                     .justify_center()
                     .child(ferrite_ui::components::working_mark(
                         size,
-                        ferrite_ui::theme::INK_STRONG,
+                        ferrite_ui::theme::TEXT,
                     ))
             };
             div()
                 .size_full()
                 .flex()
-                .bg(rgb(0x191919))
+                .bg(rgb(ferrite_ui::theme::GROUND))
                 .child(cell(16.))
                 .child(cell(48.))
         }
@@ -2716,6 +2708,14 @@ pub fn working_orbs(output: String) {
     }
 }
 
+/// The loops overlay's pixel parity (`loops_overlay`): one scene — a
+/// working Thread focused in an active window, its working line's star and
+/// shimmer, the nav's working mark, the Composer's caret blinking over a
+/// character of typed text — drawn with the overlay and without it, at the
+/// same instants every 20ms across more than a blink, must give the same
+/// framebuffer; then again with the palette open over it, its caret
+/// blinking on the float. Writes `loops-parity.json` (the palette pass under
+/// `palette`) and, for any instant that differs, both shots.
 pub fn loops_parity(output: String) {
     let output = PathBuf::from(output);
     std::fs::create_dir_all(&output).expect("create artifact directory");
@@ -2978,10 +2978,10 @@ pub fn motion_preview(output: String) {
                 Scene::Bubble => {
                     let bubble = div()
                         .max_w(px(420.))
-                        .px(px(theme::PROMPT_BUBBLE_PAD_X))
-                        .py(px(theme::PROMPT_BUBBLE_PAD_Y))
+                        .px(px(theme::S5))
+                        .py(px(theme::S5))
                         .rounded(px(theme::R_CARD))
-                        .bg(theme::paint::PROMPT_BUBBLE)
+                        .bg(theme::HOVER)
                         .child("Make the sidebar fold the way Claude's does");
                     let column = div().w(px(560.)).flex().justify_end();
                     let body = match self.at {
@@ -3003,38 +3003,38 @@ pub fn motion_preview(output: String) {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .size(px(theme::CONTROL_H))
+                        .size(px(theme::CTL))
                         .rounded_full()
                         .border_1()
-                        .border_color(theme::paint::LINE)
+                        .border_color(theme::LINE)
                         .tooltip(ferrite_ui::menu::tooltip("Scroll to end"))
                         .child(ferrite_ui::icons::icon(
                             ferrite_ui::icons::ARROW_DOWN,
-                            theme::ICON_BUTTON_GLYPH,
-                            theme::INK_STRONG,
+                            theme::ICON,
+                            theme::TEXT,
                         ))
                         .into_any_element(),
                 ),
                 Scene::Approval => {
                     let allow = components::faded_button(
                         "preview-allow",
-                        theme::paint::SECONDARY.into(),
-                        theme::paint::SECONDARY_HOVER.into(),
-                        theme::paint::SECONDARY_HOVER.into(),
-                        rgb(theme::INK_STRONG).into(),
+                        theme::CONTROL.into(),
+                        theme::CONTROL_HOVER.into(),
+                        theme::CONTROL_HOVER.into(),
+                        rgb(theme::TEXT).into(),
                         cx,
                     )
-                    .h(px(theme::CONTROL_H))
-                    .px(px(theme::CONTROL_PAD_X))
+                    .h(px(theme::CTL))
+                    .px(px(theme::S4))
                     .child("Allow once");
                     let card = div()
                         .flex()
                         .flex_col()
-                        .gap(px(theme::DECISION_GAP))
+                        .gap(px(theme::S4))
                         .w(px(theme::DECISION_CARD_W))
-                        .p(px(theme::DECISION_PAD))
+                        .p(px(theme::S6))
                         .border_1()
-                        .border_color(theme::paint::CARD_RING)
+                        .border_color(theme::LINE)
                         .rounded(px(theme::R_CARD))
                         .child("Allow Bash to run cargo test?")
                         .child(div().flex().child(allow));
@@ -3061,15 +3061,15 @@ pub fn motion_preview(output: String) {
                                 .flex()
                                 .items_center()
                                 .h(px(if at == 0 {
-                                    theme::PALETTE_INPUT_H
+                                    theme::BAR_LG
                                 } else {
-                                    theme::PALETTE_ROW_H
+                                    theme::ROW
                                 }))
-                                .px(px(theme::SPACE_4))
+                                .px(px(theme::S6))
                                 .text_color(rgb(if at == 0 {
-                                    theme::INK_SUBTLE
+                                    theme::TEXT_2
                                 } else {
-                                    theme::INK_STRONG
+                                    theme::TEXT
                                 }))
                                 .child(*row)
                         },
@@ -3142,9 +3142,9 @@ pub fn motion_preview(output: String) {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .h(px(theme::NAV_ROW_H))
-                                    .px(px(theme::SPACE_3))
-                                    .text_size(px(theme::FS_NAV))
+                                    .h(px(theme::ROW))
+                                    .px(px(theme::S5))
+                                    .text_size(px(theme::T_MD))
                                     .child(title)
                             }),
                         );
@@ -3174,10 +3174,10 @@ pub fn motion_preview(output: String) {
                     "Button press: 60ms to 0.975, 450ms spring back; hover 60ms",
                     components::faded_button(
                         "preview-press",
-                        theme::paint::SECONDARY.into(),
-                        theme::paint::SECONDARY_HOVER.into(),
-                        theme::paint::SECONDARY_HOVER.into(),
-                        rgb(theme::INK_STRONG).into(),
+                        theme::CONTROL.into(),
+                        theme::CONTROL_HOVER.into(),
+                        theme::CONTROL_HOVER.into(),
+                        rgb(theme::TEXT).into(),
                         cx,
                     )
                     .h(px(56.))
@@ -3193,18 +3193,18 @@ pub fn motion_preview(output: String) {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(theme::paint::CARD)
+                .bg(rgb(theme::GROUND))
                 .font_family(theme::FONT_UI)
-                .text_size(px(theme::FS_UI))
-                .text_color(rgb(theme::INK_STRONG))
+                .text_size(px(theme::T_MD))
+                .text_color(rgb(theme::TEXT))
                 .child(body)
                 .child(
                     div()
                         .absolute()
                         .left(px(20.))
                         .bottom(px(16.))
-                        .text_size(px(theme::FS_META))
-                        .text_color(rgb(theme::INK_SUBTLE))
+                        .text_size(px(theme::T_SM))
+                        .text_color(rgb(theme::TEXT_2))
                         .child(name),
                 );
             let _ = motion::hover_fades_active();

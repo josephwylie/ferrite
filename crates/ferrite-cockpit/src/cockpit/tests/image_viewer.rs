@@ -242,7 +242,7 @@ fn stepping_on_mid_crossfade_holds_the_picture_that_shows_more(cx: &mut TestAppC
     assert_eq!(leaving(cx), Some((images[0].clone(), 1.0)));
     // Three lands and fades in; past halfway, three holds for four.
     cx.run_until_parked();
-    let fade = Duration::from_millis(ferrite_ui::theme::MOTION_FADE_QUICK_MS);
+    let fade = Duration::from_millis(ferrite_ui::theme::MOTION_FADE_QUICK.ms);
     cx.executor().advance_clock(fade * 3 / 4);
     display_frames(cx);
     step_to(&view, &images[3], &images, cx);
@@ -396,7 +396,7 @@ fn a_click_eases_the_image_to_actual_size_and_back(cx: &mut TestAppContext) {
         "mid-flight: {mid:?}"
     );
     cx.executor().advance_clock(Duration::from_millis(
-        ferrite_ui::theme::MOTION_IMAGE_ZOOM_MS,
+        ferrite_ui::theme::MOTION_IMAGE_ZOOM.ms,
     ));
     display_frames(cx);
     let actual = picture(&viewer, cx);
@@ -410,7 +410,7 @@ fn a_click_eases_the_image_to_actual_size_and_back(cx: &mut TestAppContext) {
     cx.simulate_click(stage.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     cx.executor().advance_clock(Duration::from_millis(
-        ferrite_ui::theme::MOTION_IMAGE_ZOOM_MS + 16,
+        ferrite_ui::theme::MOTION_IMAGE_ZOOM.ms + 16,
     ));
     display_frames(cx);
     assert_eq!(picture(&viewer, cx), fitted, "back to fit");
@@ -418,13 +418,13 @@ fn a_click_eases_the_image_to_actual_size_and_back(cx: &mut TestAppContext) {
     let reading = view.read_with(cx, |view, _| view.prefs.settings.reading_size);
     cx.simulate_keystrokes("cmd-=");
     cx.executor().advance_clock(Duration::from_millis(
-        ferrite_ui::theme::MOTION_IMAGE_ZOOM_MS + 16,
+        ferrite_ui::theme::MOTION_IMAGE_ZOOM.ms + 16,
     ));
     display_frames(cx);
     assert!(picture(&viewer, cx).size.width > fitted.size.width);
     cx.simulate_keystrokes("cmd-0");
     cx.executor().advance_clock(Duration::from_millis(
-        ferrite_ui::theme::MOTION_IMAGE_ZOOM_MS + 16,
+        ferrite_ui::theme::MOTION_IMAGE_ZOOM.ms + 16,
     ));
     display_frames(cx);
     assert_eq!(picture(&viewer, cx), fitted);

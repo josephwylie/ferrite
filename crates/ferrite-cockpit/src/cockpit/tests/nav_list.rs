@@ -177,7 +177,7 @@ fn cmd_and_shift_click_pick_cards_and_park_takes_the_pick(cx: &mut TestAppContex
 /// 150ms.
 #[gpui::test]
 fn a_working_card_counts_its_run_and_recedes(cx: &mut TestAppContext) {
-    use ferrite_ui::theme::{NAV_CARD_RECEDED_OPACITY, NAV_WORKING_INK};
+    use ferrite_ui::theme::{NAV_CARD_RECEDED_OPACITY, WORK};
     ferrite_ui::motion::testing::drive();
     let clock = hold_wall_clock();
     let (mut core, _) = cockpit("nav-card-working", 2);
@@ -200,7 +200,7 @@ fn a_working_card_counts_its_run_and_recedes(cx: &mut TestAppContext) {
     let started = view.read_with(cx, |view, cx| view.thread_row(threads[0], cx).working_since);
     assert!(started.is_some(), "the run's start is on the row");
     let first = view.read_with(cx, |view, cx| label(view, cx));
-    assert_eq!(first.ink, NAV_WORKING_INK);
+    assert_eq!(first.ink, WORK);
     for (by, text) in [
         (42, "Working 42s"),
         (12 * 60 - 42, "Working 12m"),
@@ -213,7 +213,7 @@ fn a_working_card_counts_its_run_and_recedes(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| view.set_shelf_open(nav::Shelf::Working, true, cx));
     for _ in 0..3 {
         cx.executor()
-            .advance_clock(Duration::from_millis(ferrite_ui::theme::MOTION_FOLD_MS));
+            .advance_clock(Duration::from_millis(ferrite_ui::theme::MOTION_FOLD.ms));
         cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
     }
@@ -314,7 +314,7 @@ fn a_narrow_window_folds_the_nav_without_saving_it(cx: &mut TestAppContext) {
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     hide_panel(&view, cx);
     let saved = view.read_with(cx, |view, _| view.prefs.settings.nav_collapsed);
-    // A Solo Pane leaves no gutter at the window's edge (theme rule 2).
+    // A Solo Pane leaves no gutter at the window's edge.
     cx.simulate_resize(gpui::size(px(720.), px(900.)));
     tick(cx);
     assert!(

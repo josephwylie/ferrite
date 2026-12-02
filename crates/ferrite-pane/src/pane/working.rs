@@ -58,7 +58,7 @@ impl WorkingTail {
             match &*self.state {
                 Working::Turn { live, .. } => live_row(live, work, disclosure),
                 Working::Starting { still, solo } => starting_line(*still, *solo),
-                Working::Plan { plan, solo } => div().pt(px(theme::TASK_CARD_GAP)).child(
+                Working::Plan { plan, solo } => div().pt(px(theme::S6)).child(
                     task_list(plan, Grid::pane(Default::default(), *solo), plain_step),
                 ),
             };
@@ -177,8 +177,8 @@ pub fn working_tail(facts: WorkingFacts) -> Option<WorkingTail> {
     })
 }
 
-/// The words a header or live row wears: `TURN_FOLD_TEXT` on
-/// `TURN_FOLD_LINE`, `INK_SUBTLE`, tabular, on a `TURN_FOLD_ROW_H` line,
+/// The words a header or live row wears: `T_SM` on
+/// `LH_TX`, `TEXT_2`, tabular, on a `CTL_SM` line,
 /// never wider than the column it stands in.
 fn row_words() -> Div {
     components::tabular(
@@ -187,11 +187,11 @@ fn row_words() -> Div {
             .items_center()
             .min_w_0()
             .max_w_full()
-            .min_h(px(theme::TURN_FOLD_ROW_H))
+            .min_h(px(theme::CTL_SM))
             .font_family(theme::FONT_UI)
-            .text_size(px(theme::TURN_FOLD_TEXT))
-            .line_height(px(theme::TURN_FOLD_LINE))
-            .text_color(rgb(INK_SUBTLE)),
+            .text_size(px(theme::T_SM))
+            .line_height(px(theme::LH_TX))
+            .text_color(rgb(TEXT_2)),
     )
 }
 
@@ -211,14 +211,14 @@ fn turn_header(header: &Header) -> Div {
         (true, Some(clock)) => div()
             .flex()
             .items_center()
-            .gap(px(theme::TURN_FOLD_ICON_GAP))
-            .child(icon(icons::MINIMIZE, theme::TURN_FOLD_ICON, INK_SUBTLE))
+            .gap(px(theme::S4))
+            .child(icon(icons::MINIMIZE, theme::ICON_SM, TEXT_2))
             .child(
                 div()
                     .flex()
                     .child(components::shine(
                         "Compacting for\u{a0}",
-                        INK_SUBTLE,
+                        TEXT_2,
                         components::Shine::Activity,
                     ))
                     .child(clock),
@@ -226,8 +226,8 @@ fn turn_header(header: &Header) -> Div {
         (true, None) => div()
             .flex()
             .items_center()
-            .gap(px(theme::TURN_FOLD_ICON_GAP))
-            .child(icon(icons::MINIMIZE, theme::TURN_FOLD_ICON, INK_SUBTLE))
+            .gap(px(theme::S4))
+            .child(icon(icons::MINIMIZE, theme::ICON_SM, TEXT_2))
             .child("Compacting\u{2026}"),
         (false, Some(clock)) => div().flex().child("Working for\u{a0}").child(clock),
         (false, None) => div().child("Working..."),
@@ -235,24 +235,24 @@ fn turn_header(header: &Header) -> Div {
     turn_rule(
         row_words()
             .debug_selector(|| "turn-working".into())
-            .h(px(theme::TURN_FOLD_ROW_H))
-            .px(px(theme::TURN_FOLD_INSET))
+            .h(px(theme::CTL_SM))
+            .px(px(theme::S2))
             .whitespace_nowrap()
             .child(words),
     )
 }
 
-/// The frame a turn's header and its fold share: `TURN_FOLD_PAD_T` over
-/// the row, `TURN_FOLD_TEXT_B` under it to a 1px rule of `TURN_FOLD_RULE`
+/// The frame a turn's header and its fold share: `S2` over
+/// the row, `TURN_FOLD_TEXT_B` under it to a 1px rule of `LINE`
 /// the column's width.
 pub(crate) fn turn_rule(row: impl IntoElement) -> Div {
     div()
         .w_full()
         .min_w_0()
-        .pt(px(theme::TURN_FOLD_PAD_T))
+        .pt(px(theme::S2))
         .pb(px(theme::TURN_FOLD_TEXT_B))
         .border_b_1()
-        .border_color(theme::paint::TURN_FOLD_RULE)
+        .border_color(theme::LINE)
         .child(row)
 }
 
@@ -273,8 +273,8 @@ pub(crate) struct FoldFace<'a> {
 /// on the header's frame (`turn_rule`): `Worked for 24m 55s` and its
 /// chevron, right while shut and down while open (the glyphs cross-fading,
 /// never turning), the whole row a press target with no ground, the words not
-/// selectable. Under the pointer they go `INK_SUBTLE` → `INK_STRONG` over
-/// `motion::FOLD_HOVER`, and the turn's start time (`8:01 pm`) snaps in at
+/// selectable. Under the pointer they go `TEXT_2` → `TEXT` over
+/// `motion::HOVER_REVEAL`, and the turn's start time (`8:01 pm`) snaps in at
 /// the row's end, taking no room until it shows.
 pub(crate) fn turn_fold(
     face: FoldFace,
@@ -289,7 +289,7 @@ pub(crate) fn turn_fold(
     } else {
         motion::hover_t(&button_key)
     };
-    let ink = motion::mix(rgb(INK_SUBTLE).into(), rgb(INK_STRONG).into(), t);
+    let ink = motion::mix(rgb(TEXT_2).into(), rgb(TEXT).into(), t);
     let open = face.open;
     let chevron = motion::settled(
         SharedString::from(format!("{}-chevron", face.key)),
@@ -301,7 +301,7 @@ pub(crate) fn turn_fold(
                     .absolute()
                     .inset_0()
                     .opacity(opacity)
-                    .child(icon(path, theme::TURN_FOLD_CHEVRON, INK_SUBTLE).text_color(ink))
+                    .child(icon(path, theme::ICON, TEXT_2).text_color(ink))
             };
             div()
                 .debug_selector(move || {
@@ -313,7 +313,7 @@ pub(crate) fn turn_fold(
                 })
                 .relative()
                 .flex_shrink_0()
-                .size(px(theme::TURN_FOLD_CHEVRON))
+                .size(px(theme::ICON))
                 .child(glyph(icons::CHEVRON_RIGHT, 1. - down))
                 .child(glyph(icons::CHEVRON_DOWN, down))
         },
@@ -324,17 +324,17 @@ pub(crate) fn turn_fold(
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(theme::TURN_FOLD_GAP))
-        .px(px(theme::TURN_FOLD_INSET))
-        .rounded(px(theme::R_CONTROL))
+        .gap(px(theme::S2))
+        .px(px(theme::S2))
+        .rounded(px(theme::R_CTL))
         .whitespace_nowrap()
         .text_color(ink)
         .child(SharedString::from(face.label.to_owned()))
         .child(chevron)
         .on_hover(motion::hover_listener_with(
             button_key,
-            motion::FOLD_HOVER,
-            motion::FOLD_HOVER,
+            motion::HOVER_REVEAL,
+            motion::HOVER_REVEAL,
         ));
     let time = face
         .started
@@ -344,11 +344,11 @@ pub(crate) fn turn_fold(
                 .id(SharedString::from(format!("{}-time", face.key)))
                 .debug_selector(|| "turn-fold-time".into())
                 .ml_auto()
-                .mr(px(theme::SPACE_1))
+                .mr(px(theme::S2))
                 .flex_shrink_0()
-                .rounded(px(theme::R_CONTROL))
-                .text_size(px(theme::TURN_FOLD_TIME))
-                .text_color(rgb(INK_SUBTLE));
+                .rounded(px(theme::R_CTL))
+                .text_size(px(theme::T_SM))
+                .text_color(rgb(TEXT_2));
             match ferrite_core::clock::parse_local(stamp) {
                 Some(at) => time
                     .child(SharedString::from(ferrite_core::clock::day_aware_label(
@@ -363,10 +363,10 @@ pub(crate) fn turn_fold(
     let mut row = row_words()
         .id(row_key.clone())
         .debug_selector(|| "turn-fold".into())
-        .h(px(theme::TURN_FOLD_ROW_H))
-        .pr(px(theme::TURN_FOLD_END))
-        .gap(px(theme::TURN_FOLD_GAP))
-        .on_hover(motion::hover_snap(row_key))
+        .h(px(theme::CTL_SM))
+        .pr(px(theme::S1))
+        .gap(px(theme::S2))
+        .on_hover(motion::hover_row(row_key))
         .child(words)
         .children(time);
     // The whole row is the press, as its hover time is the whole row's.
@@ -381,8 +381,8 @@ pub(crate) fn turn_fold(
     }
     if let Some(focus) = face.targeted {
         row = row
-            .bg(theme::paint::RAISED)
-            .rounded(px(theme::R_CONTROL))
+            .bg(theme::SEL)
+            .rounded(px(theme::R_CTL))
             .relative()
             .child(
                 div()
@@ -437,7 +437,7 @@ fn live_row(live: &Live, work: &[Block], disclosure: Option<LineDisclosure>) -> 
         } else {
             components::Shine::Activity
         };
-        components::shine(SharedString::from(words), INK_SUBTLE, shine)
+        components::shine(SharedString::from(words), TEXT_2, shine)
     } else {
         div().min_w_0().truncate().child(words).into_any_element()
     };
@@ -462,7 +462,7 @@ fn live_row(live: &Live, work: &[Block], disclosure: Option<LineDisclosure>) -> 
         .w_full()
         .min_w_0()
         .flex_shrink_0()
-        .when(planned, |tail| tail.pt(px(theme::TASK_CARD_GAP)).gap(px(theme::TASK_CARD_GAP)))
+        .when(planned, |tail| tail.pt(px(theme::S6)).gap(px(theme::S6)))
         .children(planned.then(|| {
             div().w_full().child(task_list(
                 &live.plan,
@@ -474,14 +474,14 @@ fn live_row(live: &Live, work: &[Block], disclosure: Option<LineDisclosure>) -> 
             row_words()
                 .debug_selector(|| "live-thought".into())
                 .items_start()
-                .gap(px(theme::SPACE_2))
+                .gap(px(theme::S4))
                 .child(
                     div()
                         .flex()
                         .flex_shrink_0()
                         .items_center()
-                        .h(px(theme::TURN_FOLD_LINE))
-                        .child(icon(icons::BRAIN, theme::ICON_CHEVRON, INK_SUBTLE)),
+                        .h(px(theme::LH_TX))
+                        .child(icon(icons::BRAIN, theme::ICON_SM, TEXT_2)),
                 )
                 .child(
                     div()
@@ -494,7 +494,7 @@ fn live_row(live: &Live, work: &[Block], disclosure: Option<LineDisclosure>) -> 
 }
 
 /// The live row's gutter: the app's one running glyph
-/// (`components::working_mark`), its orbs white, in a `TURN_FOLD_ROW_H`
+/// (`components::working_mark`), its orbs white, in a `CTL_SM`
 /// box; under reduced motion it holds still. Its selector says which. (The
 /// row's step icons, T3's, take this gutter later.)
 fn working_mark(live: bool) -> AnyElement {
@@ -510,26 +510,26 @@ fn working_mark(live: bool) -> AnyElement {
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .size(px(theme::TURN_FOLD_ROW_H))
-        .child(components::working_mark(theme::GLYPH_BOX, INK_STRONG))
+        .size(px(theme::CTL_SM))
+        .child(components::working_mark(theme::ICON_SM, TEXT))
         .into_any_element()
 }
 
 /// The tail's shape while a Session starts: nothing the provider says yet,
 /// so Ferrite's own mark holds the gutter — the working mark on the
 /// focused Pane, assembled and still elsewhere and under reduced motion —
-/// and `Starting` in `INK_SUBTLE`, on the live row's own line, so the row
+/// and `Starting` in `TEXT_2`, on the live row's own line, so the row
 /// never shifts when the turn's live step replaces it.
 pub(super) fn starting_line(still: bool, solo: bool) -> Div {
     let mark = if still {
         div()
             .debug_selector(|| "starting-mark-still".into())
-            .child(icons::ferrite_icon(theme::GLYPH_BOX))
+            .child(icons::ferrite_icon(theme::ICON_SM))
             .into_any_element()
     } else {
         div()
             .debug_selector(|| "starting-mark-live".into())
-            .child(components::working_mark(theme::GLYPH_BOX, INK_STRONG))
+            .child(components::working_mark(theme::ICON_SM, TEXT))
             .into_any_element()
     };
     let grid = Grid::pane(Default::default(), solo);
@@ -584,12 +584,12 @@ pub fn background_link() -> Div {
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(theme::SPACE_1))
-        .ml(px(theme::SPACE_2))
+        .gap(px(theme::S2))
+        .ml(px(theme::S4))
         .cursor_pointer()
-        .text_color(rgb(theme::INK_STRONG))
+        .text_color(rgb(theme::TEXT))
         .child("View live output")
-        .child(components::chevron_at(0., theme::ICON_CHEVRON, INK_SUBTLE))
+        .child(components::chevron_at(0., theme::ICON_SM, TEXT_2))
 }
 
 /// How long background work has run, counting from its launch (`33s`),
@@ -598,7 +598,7 @@ pub fn background_clock(launched: std::time::Instant) -> Div {
     div()
         .debug_selector(|| "background-clock".into())
         .flex_shrink_0()
-        .text_color(rgb(INK_SUBTLE))
+        .text_color(rgb(TEXT_2))
         .child(live_clock(launched))
 }
 
@@ -691,40 +691,40 @@ fn task_list(
         .debug_selector(|| "task-list".into())
         .flex()
         .flex_col()
-        .gap(px(theme::TASK_ROW_GAP))
-        // Stretched, hanging `CARD_OUTSET` past the column (one left edge).
-        .ml(px(-theme::CARD_OUTSET))
+        .gap(px(theme::S3))
+        // Stretched, hanging `S2` past the column (one left edge).
+        .ml(px(-theme::S2))
         .min_w_0()
-        .p(px(theme::TASK_CARD_PAD))
+        .p(px(theme::S5))
         .rounded(px(theme::R_CARD))
         .border_1()
-        .border_color(theme::paint::CARD_RING)
+        .border_color(theme::LINE)
         .font_family(theme::FONT_UI)
         .text_size(px(grid.activity().size))
         .line_height(px(grid.line))
         .children(plan.iter().enumerate().map(|(at, (words, state))| {
             let (mark, ink) = match state {
                 TaskState::Done => (
-                    icon(icons::CHECK_CIRCLE, theme::TASK_ICON, INK_SUBTLE).into_any_element(),
-                    INK_SUBTLE,
+                    icon(icons::CHECK_CIRCLE, theme::ICON, TEXT_2).into_any_element(),
+                    TEXT_2,
                 ),
                 TaskState::Current => (
-                    components::working_mark(theme::TASK_ICON, INK_STRONG),
-                    INK_STRONG,
+                    components::working_mark(theme::ICON, TEXT),
+                    TEXT,
                 ),
                 TaskState::Blocked => (
-                    icon(icons::CIRCLE_MINUS, theme::TASK_ICON, INK_SUBTLE).into_any_element(),
-                    INK_STRONG,
+                    icon(icons::CIRCLE_MINUS, theme::ICON, TEXT_2).into_any_element(),
+                    TEXT,
                 ),
                 TaskState::ToDo => (
-                    icon(icons::CIRCLE_DASHED, theme::TASK_ICON, INK_SUBTLE).into_any_element(),
-                    INK_STRONG,
+                    icon(icons::CIRCLE_DASHED, theme::ICON, TEXT_2).into_any_element(),
+                    TEXT,
                 ),
             };
             div()
                 .flex()
                 .items_center()
-                .gap(px(theme::SPACE_2))
+                .gap(px(theme::S4))
                 .min_w_0()
                 .child(
                     div()
@@ -732,7 +732,7 @@ fn task_list(
                         .flex_shrink_0()
                         .items_center()
                         .justify_center()
-                        .size(px(theme::TASK_ICON))
+                        .size(px(theme::ICON))
                         .child(mark),
                 )
                 .child(

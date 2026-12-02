@@ -43,7 +43,7 @@ fn a_request_toast_stands_top_right_clear_of_the_composer(cx: &mut TestAppContex
     let toast = cx
         .debug_bounds(selector)
         .expect("the nav folded: it toasts");
-    use ferrite_ui::theme::{PANE_HEAD_H, TOAST_BOX_RIGHT, TOAST_TOP, TOAST_W, WIN_CHROME_H};
+    use ferrite_ui::theme::{HEAD, TOAST_BOX_RIGHT, TOAST_TOP, TOAST_W};
     let window = cx.update(|window, _| window.viewport_size());
     let panel = view.read_with(cx, |view, cx| view.panel_column_w(cx));
     assert!(panel > 0., "the premise: the panel shows");
@@ -53,7 +53,7 @@ fn a_request_toast_stands_top_right_clear_of_the_composer(cx: &mut TestAppContex
     let card = cx.debug_bounds("details-card");
     let clear = card.map_or(panel, |card| f32::from(window.width - card.left()).max(panel));
     let right = clear + TOAST_BOX_RIGHT;
-    let top = WIN_CHROME_H + PANE_HEAD_H + TOAST_TOP;
+    let top = HEAD + HEAD + TOAST_TOP;
     assert!(
         (toast.size.width - px(TOAST_W)).abs() <= px(1.),
         "{TOAST_W} wide: {toast:?}"

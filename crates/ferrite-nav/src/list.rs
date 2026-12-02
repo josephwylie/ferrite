@@ -27,7 +27,7 @@ pub fn body() -> Div {
         .flex_col()
         .flex_shrink_0()
         .min_h_full()
-        .gap(px(NAV_LIST_GAP))
+        .gap(px(HAIRLINE_W))
 }
 
 /// What stands before the first shelf present (T3's `mt-auto` on it): the
@@ -70,16 +70,16 @@ pub fn shelf_heading(shelf: Shelf, count: usize, open: bool, cursor: bool) -> St
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(NAV_SHELF_GAP))
-        .mx(px(NAV_SHELF_INSET))
-        .h(px(NAV_SHELF_H))
-        .px(px(NAV_SHELF_PAD_X))
-        .rounded(px(R_CONTROL))
-        .text_size(px(FS_NAV_META))
+        .gap(px(S4))
+        .mx(px(S1))
+        .h(px(BAR))
+        .px(px(S4))
+        .rounded(px(R_CTL))
+        .text_size(px(T_SM))
         .font_weight(W_LABEL)
-        .text_color(rgb(INK_SUBTLE))
+        .text_color(rgb(TEXT_2))
         .when(cursor, |heading| {
-            heading.border_2().border_color(rgba(FOCUS_RING))
+            heading.border_2().border_color(PRIMARY_RING)
         })
         .child(
             div()
@@ -94,10 +94,10 @@ pub fn shelf_heading(shelf: Shelf, count: usize, open: bool, cursor: bool) -> St
         .child(
             div()
                 .flex_1()
-                .min_w(px(SPACE_2))
+                .min_w(px(S4))
                 .h(px(1.0))
                 .invisible()
-                .bg(rgba(NAV_BORDER)),
+                .bg(LINE),
         )
         .child(
             components::tabular(div().child(count.to_string()))
@@ -114,8 +114,8 @@ pub fn shelf_heading(shelf: Shelf, count: usize, open: bool, cursor: bool) -> St
                 .child(motion::settled(
                     SharedString::from(format!("{key}-chevron")),
                     open,
-                    motion::SHELF_CHEVRON,
-                    |turn| components::chevron_at(turn, NAV_CHEVRON, INK_SUBTLE),
+                    motion::CHEVRON,
+                    |turn| components::chevron_at(turn, ICON_SM, TEXT_2),
                 )),
         )
 }
@@ -183,39 +183,39 @@ fn slim(
     }
     let strong = row.selected || row.status == RowStatus::NeedsYou;
     let ink: Hsla = if strong {
-        rgb(INK_STRONG).into()
+        rgb(TEXT).into()
     } else {
-        motion::mix(rgb(INK_SECONDARY_LABEL).into(), rgb(INK_STRONG).into(), lit)
+        motion::mix(rgb(TEXT_2).into(), rgb(TEXT).into(), lit)
     };
     let fill: Option<Hsla> = if row.selected {
-        Some(rgba(NAV_CARD_ACTIVE).into())
+        Some(SEL.into())
     } else if row.picked {
-        Some(rgba(NAV_CARD_SELECTED).into())
+        Some(SEL.into())
     } else if hover > 0.0 {
-        Some(rgba(NAV_CARD_HOVER).into())
+        Some(HOVER.into())
     } else {
         None
     };
     // The right column's width at rest: another machine's glyph (T3's
-    // `size-3.5`) before the time, the two `SPACE_1` apart, at the row's
+    // `size-3.5`) before the time, the two `S2` apart, at the row's
     // right edge. The title has the rest.
     let time_w = match &time {
         SlimTime::Parked(age) if age.is_empty() => 0.0,
-        SlimTime::Parked(age) => measure.ui(age, FS_NAV_META, W_BODY),
+        SlimTime::Parked(age) => measure.ui(age, T_SM, W_BODY),
         SlimTime::Snoozed(wake) => {
-            NAV_ALARM_GLYPH + SPACE_1 + measure.ui(wake, FS_NAV_META, W_BODY)
+            ICON_SM + S2 + measure.ui(wake, T_SM, W_BODY)
         }
     };
     let machine_w = row.elsewhere.as_ref().map_or(0.0, |_| {
-        NAV_MACHINE_GLYPH + if time_w > 0.0 { SPACE_1 } else { 0.0 }
+        ICON + if time_w > 0.0 { S2 } else { 0.0 }
     });
     let slot_w = (time_w + machine_w).max(NAV_SLIM_SLOT_MIN_W);
-    let title_w = measure.inner_width() - 2.0 * NAV_SLIM_PAD_X - NAV_BADGE - slot_w - 2.0 * NAV_SLIM_GAP;
+    let title_w = measure.inner_width() - 2.0 * S4 - MARK - slot_w - 2.0 * S4;
     let title = match title {
         SlimTitle::Editor(field) => div().w(px(title_w)).child(field).into_any_element(),
         SlimTitle::Row => fitted_in(
             title_w,
-            FS_NAV_TITLE,
+            T_MD,
             ink,
             W_BODY,
             fade::title_line(row.name.clone()),
@@ -225,7 +225,7 @@ fn slim(
     let rest = div()
         .flex()
         .items_center()
-        .gap(px(SPACE_1))
+        .gap(px(S2))
         .children(row.elsewhere.as_ref().map(|_| card::machine_glyph(id, live)));
     let rest = match &time {
         SlimTime::Parked(age) => rest.when(!age.is_empty(), |rest| {
@@ -237,7 +237,7 @@ fn slim(
             ))
         }),
         SlimTime::Snoozed(wake) => rest
-            .child(icon(icons::ALARM_CLOCK, NAV_ALARM_GLYPH, NAV_WORKING_INK))
+            .child(icon(icons::ALARM_CLOCK, ICON_SM, WORK))
             .child(components::tabular(div().child(wake.clone()))),
     };
     let slot = div()
@@ -247,10 +247,10 @@ fn slim(
         .ml_auto()
         .justify_end()
         .items_center()
-        .h(px(NAV_SLIM_SLOT_H))
+        .h(px(CTL_SM))
         .min_w(px(NAV_SLIM_SLOT_MIN_W))
-        .text_size(px(FS_NAV_META))
-        .text_color(rgb(INK_SECONDARY_LABEL))
+        .text_size(px(T_SM))
+        .text_color(rgb(TEXT_2))
         .child(rest.opacity(1.0 - lit))
         .children(action.filter(|_| lit > 0.0).map(|action| {
             div()
@@ -269,9 +269,9 @@ fn slim(
             .id(id.id("nav-slim"))
             .debug_selector(move || selector.to_string())
             .on_hover({
-                let snap = motion::hover_snap(key.clone());
+                let snap = motion::hover_row(key.clone());
                 let fade =
-                    motion::hover_listener_with(fade_key, motion::SLIM_ACTION, motion::SLIM_ACTION);
+                    motion::hover_listener_with(fade_key, motion::HOVER_REVEAL, motion::HOVER_REVEAL);
                 move |hovered, window, cx| {
                     snap(hovered, window, cx);
                     fade(hovered, window, cx);
@@ -293,10 +293,10 @@ fn slim(
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(NAV_SLIM_GAP))
-        .h(px(NAV_SLIM_H))
-        .px(px(NAV_SLIM_PAD_X))
-        .rounded(px(R_CONTROL))
+        .gap(px(S4))
+        .h(px(BAR))
+        .px(px(S4))
+        .rounded(px(R_CTL))
         .overflow_hidden()
         .whitespace_nowrap()
         .when_some(fill, |row, fill| row.bg(fill))
@@ -311,12 +311,12 @@ fn slim(
 
 /// A parked row's Revive (T3's Un-settle): `Undo2` at 14px.
 pub fn revive_button(id: RowTag) -> Stateful<Div> {
-    slim_action("nav-revive", id, icons::UNDO_2, NAV_REVIVE_GLYPH, "Revive")
+    slim_action("nav-revive", id, icons::UNDO_2, ICON, "Revive")
 }
 
 /// A snoozed row's Wake: `AlarmClockOff` at 12px.
 pub fn wake_button(id: RowTag) -> Stateful<Div> {
-    slim_action("nav-wake", id, icons::ALARM_CLOCK_OFF, NAV_WAKE_GLYPH, "Wake thread")
+    slim_action("nav-wake", id, icons::ALARM_CLOCK_OFF, ICON_SM, "Wake thread")
 }
 
 fn slim_action(
@@ -336,12 +336,12 @@ fn slim_action(
         .flex()
         .items_center()
         .justify_center()
-        .size(px(NAV_SLIM_SLOT_H))
-        .rounded(px(R_CONTROL))
-        .when(t > 0.0, |door| door.bg(rgba(NAV_CARD_HOVER)))
-        .on_hover(motion::hover_snap(key))
+        .size(px(CTL_SM))
+        .rounded(px(R_CTL))
+        .when(t > 0.0, |door| door.bg(HOVER))
+        .on_hover(motion::hover_row(key))
         .nav_tooltip(tip)
-        .child(icon(glyph, size, INK_STRONG))
+        .child(icon(glyph, size, TEXT))
 }
 
 /// The Parked tail's paging row (T3's `Show 25 more`): 36px, 10px in, a
@@ -357,15 +357,15 @@ pub fn show_more_parked() -> Stateful<Div> {
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(NAV_SLIM_GAP))
-        .h(px(NAV_SLIM_H))
-        .px(px(NAV_SLIM_PAD_X))
-        .rounded(px(R_CONTROL))
-        .text_size(px(FS_NAV_TITLE))
-        .text_color(motion::mix(rgb(INK_SUBTLE).into(), rgb(INK_STRONG).into(), t))
-        .when(t > 0.0, |row| row.bg(rgba(NAV_CARD_HOVER)))
-        .on_hover(motion::hover_snap(blend))
-        .child(icon(icons::CHEVRON_DOWN, NAV_SEARCH_GLYPH, INK_SUBTLE))
+        .gap(px(S4))
+        .h(px(BAR))
+        .px(px(S4))
+        .rounded(px(R_CTL))
+        .text_size(px(T_MD))
+        .text_color(motion::mix(rgb(TEXT_2).into(), rgb(TEXT).into(), t))
+        .when(t > 0.0, |row| row.bg(HOVER))
+        .on_hover(motion::hover_row(blend))
+        .child(icon(icons::CHEVRON_DOWN, ICON_LG, TEXT_2))
         .child(format!("Show {NAV_PARKED_PAGE} more"))
 }
 
@@ -395,7 +395,7 @@ pub fn empty(key: &'static str, words: impl Into<SharedString>, parked: Option<A
             div()
                 .flex()
                 .items_center()
-                .gap(px(SPACE_1))
+                .gap(px(S2))
                 .child(chord_glyphs(&keys))
                 .child("New thread")
                 .into_any_element()
@@ -407,11 +407,11 @@ pub fn empty(key: &'static str, words: impl Into<SharedString>, parked: Option<A
         .flex_col()
         .flex_shrink_0()
         .items_center()
-        .gap(px(NAV_EMPTY_GAP))
+        .gap(px(S4))
         .px(px(NAV_EMPTY_PAD_X))
-        .py(px(NAV_EMPTY_PAD_Y))
-        .text_size(px(FS_NAV_META))
-        .text_color(rgba((INK_SUBTLE << 8) | (NAV_EMPTY_OPACITY * 255.0).round() as u32))
+        .py(px(S4))
+        .text_size(px(T_SM))
+        .text_color(rgba((TEXT_2 << 8) | (NAV_EMPTY_OPACITY * 255.0).round() as u32))
         .child(div().text_center().child(words.into()))
         .children(hint)
 }
@@ -425,8 +425,8 @@ pub fn parked_link() -> Stateful<Div> {
     div()
         .id(KEY)
         .debug_selector(|| KEY.into())
-        .when(t > 0.0, |link| link.text_color(rgb(INK_STRONG)))
-        .on_hover(motion::hover_snap(blend))
+        .when(t > 0.0, |link| link.text_color(rgb(TEXT)))
+        .on_hover(motion::hover_row(blend))
         .child("Show parked threads")
 }
 

@@ -30,10 +30,10 @@ fn the_shelves_are_anchored_over_the_foot_and_keep_their_fold(cx: &mut TestAppCo
     tick(cx);
 
     let header = cx.debug_bounds("nav-shelf-parked").expect("the Parked shelf");
-    assert_eq!(header.size.height, px(ferrite_ui::theme::NAV_SHELF_H));
+    assert_eq!(header.size.height, px(ferrite_ui::theme::BAR));
     let foot = cx.debug_bounds("nav-foot").expect("the foot");
     assert!(
-        foot.top() - header.bottom() < px(ferrite_ui::theme::NAV_SHELF_H),
+        foot.top() - header.bottom() < px(ferrite_ui::theme::BAR),
         "anchored over the foot: {header:?} {foot:?}"
     );
     let live = cx.debug_bounds(card(threads[2])).expect("a card");
@@ -182,11 +182,11 @@ fn the_search_row_replaces_the_list_with_its_results(cx: &mut TestAppContext) {
     hide_panel(&view, cx);
     tick(cx);
     let field = cx.debug_bounds("nav-search").expect("the field");
-    assert_eq!(field.size.height, px(ferrite_ui::theme::NAV_SEARCH_H));
+    assert_eq!(field.size.height, px(ferrite_ui::theme::CTL));
     assert!(cx.debug_bounds("nav-search-placeholder").is_some(), "Search");
     for button in ["nav-filter", "nav-add-project", "nav-new-thread"] {
         let bounds = cx.debug_bounds(button).expect(button);
-        assert_eq!(bounds.size.height, px(ferrite_ui::theme::NAV_HEAD_BUTTON));
+        assert_eq!(bounds.size.height, px(ferrite_ui::theme::CTL));
     }
     let name = "Needle in the nav";
     view.update(cx, |view, cx| {
@@ -205,7 +205,7 @@ fn the_search_row_replaces_the_list_with_its_results(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("nav-results").is_some(), "the results; typed {typed:?}");
     let result: &'static str = format!("nav-result-{}", threads[1].thread().get()).leak();
     let row = cx.debug_bounds(result).expect("its row");
-    assert_eq!(row.size.height, px(ferrite_ui::theme::NAV_RESULT_H));
+    assert_eq!(row.size.height, px(ferrite_ui::theme::BAR));
     assert!(cx.debug_bounds(card(threads[0])).is_none(), "in the list's place");
 
     cx.simulate_keystrokes("enter");
@@ -289,14 +289,14 @@ fn the_foot_offers_undo_for_a_park(cx: &mut TestAppContext) {
     tick(cx);
     for button in ["nav-settings", "nav-pull-requests", "nav-usage"] {
         let bounds = cx.debug_bounds(button).expect(button);
-        assert_eq!(bounds.size.height, px(ferrite_ui::theme::NAV_FOOT_BUTTON));
+        assert_eq!(bounds.size.height, px(ferrite_ui::theme::BAR));
     }
     assert!(cx.debug_bounds("nav-undo-notice").is_none());
     view.update(cx, |view, cx| view.park_listed(&[threads[1]], cx));
     tick(cx);
     // Faded in, it names the key it is bound to.
     cx.executor()
-        .advance_clock(Duration::from_millis(ferrite_ui::theme::MOTION_UNDO_NOTICE_MS));
+        .advance_clock(Duration::from_millis(ferrite_ui::theme::MOTION_UNDO_NOTICE.ms));
     cx.update(|window, cx| window.simulate_next_frame(cx));
     cx.run_until_parked();
     let chord = if cfg!(target_os = "macos") { "⌘Z" } else { "⌃Z" };
@@ -506,13 +506,13 @@ fn a_slim_row_fades_its_age_into_revive(cx: &mut TestAppContext) {
     });
     for _ in 0..3 {
         cx.executor()
-            .advance_clock(Duration::from_millis(ferrite_ui::theme::MOTION_FOLD_MS));
+            .advance_clock(Duration::from_millis(ferrite_ui::theme::MOTION_FOLD.ms));
         cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
     }
     let slim = threads[0];
     let row = cx.debug_bounds(card(threads[0])).expect("its slim row");
-    assert_eq!(row.size.height, px(ferrite_ui::theme::NAV_SLIM_H));
+    assert_eq!(row.size.height, px(ferrite_ui::theme::BAR));
     assert_eq!(
         nav::testing::drawn_slim(slim),
         Some(0.0),
@@ -618,7 +618,7 @@ fn rename_on_a_slim_row_draws_the_editor(cx: &mut TestAppContext) {
     }
 }
 
-/// A shelf's body folds open and shut over `MOTION_FOLD_MS`: the heading
+/// A shelf's body folds open and shut over `MOTION_FOLD`: the heading
 /// above it moves continuously, a reversal turns round from the frame on
 /// screen, and the shown Thread's row stays where it is.
 #[gpui::test]
@@ -649,7 +649,7 @@ fn a_shelf_folds_and_turns_round_from_where_it_is(cx: &mut TestAppContext) {
     step(20, cx);
     let part = top(cx);
     assert!(part < folded, "opening lifts the heading: {part} < {folded}");
-    step(ferrite_ui::theme::MOTION_FOLD_MS, cx);
+    step(ferrite_ui::theme::MOTION_FOLD.ms, cx);
     step(16, cx);
     let open = top(cx);
     assert!(open < part, "and settles higher: {open} < {part}");
@@ -669,7 +669,7 @@ fn a_shelf_folds_and_turns_round_from_where_it_is(cx: &mut TestAppContext) {
         "a reversal starts from the frame on screen: {} from {closing}",
         top(cx)
     );
-    step(ferrite_ui::theme::MOTION_FOLD_MS, cx);
+    step(ferrite_ui::theme::MOTION_FOLD.ms, cx);
     step(16, cx);
     assert_eq!(top(cx), open, "and opens fully");
     assert_eq!(

@@ -41,7 +41,7 @@ use serde_json::{json, Value};
 
 use super::engine::{Availability, Visuals};
 use super::renderer::{self, Settled};
-use super::tokens::{self, Scheme};
+use super::tokens;
 use super::web::{Engine, Frame, Page, Viewport};
 use ferrite_ui::theme;
 
@@ -272,7 +272,7 @@ fn diagram(drawn: Drawn, size: f32) -> AnyElement {
         .min_w_0()
         .pl(px(2.0 * theme::tx_cell(size)))
         .border_l_1()
-        .border_color(theme::paint::LINE)
+        .border_color(theme::LINE)
         .child(
             img(drawn.image)
                 .w_full()
@@ -420,8 +420,8 @@ fn page(code: &str, reading: ReadingSize) -> Page {
         // A refusal draws nothing (the fence stays code), not mermaid's bomb.
         "suppressErrorRendering": true,
         "theme": "base",
-        "fontFamily": tokens::value("font-mono", Scheme::APP, reading),
-        "themeVariables": theme_variables(Scheme::APP, reading),
+        "fontFamily": tokens::value("font-mono", reading),
+        "themeVariables": theme_variables(reading),
     });
     let script = DRAW_SCRIPT
         .replace("CONFIG", &script_json(&config))
@@ -431,7 +431,7 @@ fn page(code: &str, reading: ReadingSize) -> Page {
             "<style>html,body{{margin:0;background:var(--ferrite-bg)}}#diagram svg{{display:block}}</style>\
              <div id=\"diagram\"></div><script>{MERMAID_JS}</script><script>{script}</script>"
         ),
-        theme_css: tokens::theme_css(Scheme::APP, reading),
+        theme_css: tokens::theme_css(reading),
     }
 }
 
@@ -443,11 +443,11 @@ fn script_json(value: &Value) -> String {
 /// Mermaid's `base` theme in Ferrite's palette: flat nodes on the raised
 /// band with the strong edge, edges and labels in the reading inks, the
 /// chart series for pies.
-fn theme_variables(scheme: Scheme, reading: ReadingSize) -> Value {
-    let token = |name: &str| tokens::value(name, scheme, reading).unwrap_or_default();
+fn theme_variables(reading: ReadingSize) -> Value {
+    let token = |name: &str| tokens::value(name, reading).unwrap_or_default();
     json!({
-        "darkMode": scheme == Scheme::Dark,
-        // Flat, as everything Ferrite draws (theme rule 2).
+        "darkMode": true,
+        // Flat, as everything Ferrite draws.
         "dropShadow": "none",
         "background": token("bg"),
         "fontFamily": token("font-mono"),
@@ -514,8 +514,7 @@ async fn draw(
 
 /// The page's background as BGRA bytes' first three (what an undrawn pixel is).
 fn background() -> [u8; 3] {
-    let hex = tokens::value("bg", Scheme::APP, ReadingSize::STANDARD).unwrap_or_default();
-    let rgb = u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap_or(theme::CARD);
+    let rgb = theme::GROUND;
     [rgb as u8, (rgb >> 8) as u8, (rgb >> 16) as u8]
 }
 
@@ -788,7 +787,7 @@ mod tests {
         );
         assert_eq!(
             page.theme_css,
-            tokens::theme_css(Scheme::APP, ReadingSize::STANDARD)
+            tokens::theme_css(ReadingSize::STANDARD)
         );
     }
 
@@ -802,13 +801,13 @@ mod tests {
     #[test]
     fn the_theme_is_ferrites_palette() {
         let reading = ReadingSize::STANDARD;
-        let vars = theme_variables(Scheme::Dark, reading);
-        let token = |name| Value::from(tokens::value(name, Scheme::Dark, reading).unwrap());
+        let vars = theme_variables(reading);
+        let token = |name| Value::from(tokens::value(name, reading).unwrap());
         assert_eq!(vars["darkMode"], true);
         assert_eq!(vars["background"], token("bg"));
         assert_eq!(vars["primaryColor"], token("band2"));
         assert_eq!(vars["lineColor"], token("muted"));
-        assert_eq!(vars["fontSize"], "14px");
+        assert_eq!(vars["fontSize"], token("font-size"));
         assert_eq!(vars["pie1"], token("chart-1"));
     }
 

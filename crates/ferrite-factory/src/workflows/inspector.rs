@@ -34,17 +34,17 @@ impl WorkflowsView {
             return div()
                 .debug_selector(|| "inspector-none".into())
                 .flex_1()
-                .p(px(SPACE_4))
-                .text_color(rgb(INK_SUBTLE))
+                .p(px(S6))
+                .text_color(rgb(TEXT_2))
                 .child("Add an agent to begin.")
                 .into_any_element();
         };
         let catalog = &inputs.catalog;
         let label = |text: &'static str| {
             div()
-                .text_size(px(FS_META))
+                .text_size(px(T_SM))
                 .font_weight(W_LABEL)
-                .text_color(rgb(INK_SUBTLE))
+                .text_color(rgb(TEXT_2))
                 .child(text)
         };
         let chooser = |selector: &'static str,
@@ -65,18 +65,18 @@ impl WorkflowsView {
                 })
                 .flex()
                 .items_center()
-                .gap(px(SPACE_1))
-                .h(px(CONTROL_H))
-                .px(px(SPACE_2))
-                .rounded(px(R_CONTROL))
+                .gap(px(S2))
+                .h(px(CTL))
+                .px(px(S4))
+                .rounded(px(R_CTL))
                 .border_1()
                 .border_color(if flagged {
-                    gpui::Hsla::from(rgb(BLOCKED))
+                    gpui::Hsla::from(rgb(DANGER))
                 } else {
-                    paint::FIELD_RING.into()
+                    LINE_2.into()
                 })
                 .cursor_pointer()
-                .text_color(rgb(if flagged { BLOCKED } else { INK_STRONG }))
+                .text_color(rgb(if flagged { DANGER } else { TEXT }))
                 .child(
                     div()
                         .flex_1()
@@ -86,8 +86,8 @@ impl WorkflowsView {
                 )
                 .child(ferrite_ui::icons::icon(
                     ferrite_ui::icons::CHEVRON_DOWN,
-                    ROW_ICON,
-                    INK_SUBTLE,
+                    ICON,
+                    TEXT_2,
                 ))
                 .relative()
                 .child(trigger.probe())
@@ -136,7 +136,7 @@ impl WorkflowsView {
         // Skills: the chosen ones as chips, an unavailable one flagged,
         // and the search that lists what is installed.
         let installed = inputs.installed.as_deref();
-        let mut chips = div().flex().flex_wrap().gap(px(SPACE_1));
+        let mut chips = div().flex().flex_wrap().gap(px(S2));
         for skill in &step.skills {
             let missing = installed.is_some_and(|list| !list.iter().any(|s| &s.name == skill));
             let key = format!(
@@ -150,12 +150,12 @@ impl WorkflowsView {
                     .debug_selector(move || key.clone())
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_1))
-                    .px(px(SPACE_1_5))
-                    .rounded(px(R_CONTROL))
-                    .bg(paint::RAISED)
-                    .text_size(px(FS_META))
-                    .text_color(rgb(if missing { BLOCKED } else { INK_STRONG }))
+                    .gap(px(S2))
+                    .px(px(S3))
+                    .rounded(px(R_CTL))
+                    .bg(SEL)
+                    .text_size(px(T_SM))
+                    .text_color(rgb(if missing { DANGER } else { TEXT }))
                     .child(SharedString::from(if missing {
                         format!("{skill} \u{b7} not installed")
                     } else {
@@ -166,8 +166,8 @@ impl WorkflowsView {
                             .cursor_pointer()
                             .child(ferrite_ui::icons::icon(
                                 ferrite_ui::icons::CLOSE,
-                                ROW_ICON,
-                                INK_SUBTLE,
+                                ICON,
+                                TEXT_2,
                             ))
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -183,12 +183,12 @@ impl WorkflowsView {
             div()
                 .id("skill-add")
                 .debug_selector(|| "skill-add".into())
-                .px(px(SPACE_1_5))
-                .rounded(px(R_CONTROL))
+                .px(px(S3))
+                .rounded(px(R_CTL))
                 .cursor_pointer()
-                .hover(|add| add.bg(paint::HOVER))
-                .text_size(px(FS_META))
-                .text_color(rgb(INK_SUBTLE))
+                .hover(|add| add.bg(HOVER))
+                .text_size(px(T_SM))
+                .text_color(rgb(TEXT_2))
                 .child(if self.skills_open {
                     "Done"
                 } else {
@@ -209,7 +209,7 @@ impl WorkflowsView {
                 .debug_selector(|| "skill-options".into())
                 .flex()
                 .flex_col()
-                .gap(px(SPACE_0_5));
+                .gap(px(S1));
             for skill in installed
                 .unwrap_or_default()
                 .iter()
@@ -224,12 +224,12 @@ impl WorkflowsView {
                         .id(SharedString::from(key.clone()))
                         .debug_selector(move || key.clone())
                         .flex()
-                        .gap(px(SPACE_2))
-                        .px(px(SPACE_1_5))
-                        .py(px(SPACE_0_5))
-                        .rounded(px(R_CONTROL))
+                        .gap(px(S4))
+                        .px(px(S3))
+                        .py(px(S1))
+                        .rounded(px(R_CTL))
                         .cursor_pointer()
-                        .hover(|row| row.bg(paint::HOVER))
+                        .hover(|row| row.bg(HOVER))
                         .child(
                             div()
                                 .flex_shrink_0()
@@ -241,8 +241,8 @@ impl WorkflowsView {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(FS_META))
-                                .text_color(rgb(INK_SUBTLE))
+                                .text_size(px(T_SM))
+                                .text_color(rgb(TEXT_2))
                                 .child(SharedString::from(skill.description.clone())),
                         )
                         .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
@@ -253,7 +253,7 @@ impl WorkflowsView {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(SPACE_1))
+                .gap(px(S2))
                 .children(self.input(&Field::SkillSearch, "Search skills", window, cx))
                 .child(list)
         });
@@ -274,16 +274,16 @@ impl WorkflowsView {
             .min_h_0()
             .flex()
             .flex_col()
-            .gap(px(SPACE_3))
-            .p(px(SPACE_4))
+            .gap(px(S5))
+            .p(px(S6))
             .overflow_y_scroll()
             .child(label("Agent"))
             .children(self.input(&name_field, "Name", window, cx))
             .children(self.input(&instructions_field, "Instructions", window, cx))
             .child(
                 div()
-                    .text_size(px(FS_META))
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_size(px(T_SM))
+                    .text_color(rgb(TEXT_2))
                     .child(
                         "The agent receives these with the task, the earlier agents' results \
                          and your answers.",
@@ -295,26 +295,26 @@ impl WorkflowsView {
                     .debug_selector(|| "inspector-skills".into())
                     .flex()
                     .flex_col()
-                    .gap(px(SPACE_1))
+                    .gap(px(S2))
                     .child(chips)
                     .children(search)
                     .child(
                         div()
-                            .text_size(px(FS_META))
-                            .text_color(rgb(INK_SUBTLE))
+                            .text_size(px(T_SM))
+                            .text_color(rgb(TEXT_2))
                             .child(SharedString::from(inputs.skills_note.clone())),
                     ),
             )
             .child(
                 div()
                     .flex()
-                    .gap(px(SPACE_2))
+                    .gap(px(S4))
                     .child(
                         div()
                             .flex_1()
                             .flex()
                             .flex_col()
-                            .gap(px(SPACE_1))
+                            .gap(px(S2))
                             .child(label("Provider"))
                             .child(chooser(
                                 "inspector-provider",
@@ -329,7 +329,7 @@ impl WorkflowsView {
                             .flex_1()
                             .flex()
                             .flex_col()
-                            .gap(px(SPACE_1))
+                            .gap(px(S2))
                             .child(label("Model"))
                             .child(chooser(
                                 "inspector-model",
@@ -360,7 +360,7 @@ impl WorkflowsView {
                     })
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_2))
+                    .gap(px(S4))
                     .cursor_pointer()
                     .child(ferrite_ui::components::switch(
                         "inspector-fresh-switch",
@@ -373,8 +373,8 @@ impl WorkflowsView {
                             .child("Start fresh every time")
                             .child(
                                 div()
-                                    .text_size(px(FS_META))
-                                    .text_color(rgb(INK_SUBTLE))
+                                    .text_size(px(T_SM))
+                                    .text_color(rgb(TEXT_2))
                                     .child(
                                         "A new agent on every visit, so a reviewer is not \
                                          biased by its own earlier pass.",
@@ -403,7 +403,7 @@ impl WorkflowsView {
                     })
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_2))
+                    .gap(px(S4))
                     .cursor_pointer()
                     .child(ferrite_ui::components::switch(
                         "inspector-merge-switch",
@@ -416,8 +416,8 @@ impl WorkflowsView {
                             .child("Route by merge result")
                             .child(
                                 div()
-                                    .text_size(px(FS_META))
-                                    .text_color(rgb(INK_SUBTLE))
+                                    .text_size(px(T_SM))
+                                    .text_color(rgb(TEXT_2))
                                     .child(
                                         "One route per result in place of When finished. Only \
                                          a confirmed merge can complete the task.",
@@ -435,7 +435,7 @@ impl WorkflowsView {
                     })),
             )
             .child(
-                div().pt(px(SPACE_2)).child(
+                div().pt(px(S4)).child(
                     ferrite_ui::form::destructive_button(
                         "inspector-delete",
                         "Delete agent",
@@ -494,15 +494,15 @@ impl WorkflowsView {
         };
         let label = |text: &'static str| {
             div()
-                .text_size(px(FS_META))
+                .text_size(px(T_SM))
                 .font_weight(W_LABEL)
-                .text_color(rgb(INK_SUBTLE))
+                .text_color(rgb(TEXT_2))
                 .child(text)
         };
         let meta = |text: &'static str| {
             div()
-                .text_size(px(FS_META))
-                .text_color(rgb(INK_SUBTLE))
+                .text_size(px(T_SM))
+                .text_color(rgb(TEXT_2))
                 .child(text)
         };
         let named = |step: &Step| {
@@ -520,8 +520,8 @@ impl WorkflowsView {
             .min_h_0()
             .flex()
             .flex_col()
-            .gap(px(SPACE_3))
-            .p(px(SPACE_4))
+            .gap(px(S5))
+            .p(px(S6))
             .overflow_y_scroll()
             .child(label("Approval"))
             .child(label("Who approves the result"))
@@ -613,13 +613,13 @@ impl WorkflowsView {
             .child(
                 div()
                     .flex()
-                    .gap(px(SPACE_2))
+                    .gap(px(S4))
                     .child(
                         div()
                             .flex_1()
                             .flex()
                             .flex_col()
-                            .gap(px(SPACE_1))
+                            .gap(px(S2))
                             .child(label("After approval"))
                             .child(chooser(
                                 "approval-after",
@@ -634,7 +634,7 @@ impl WorkflowsView {
                             .flex_1()
                             .flex()
                             .flex_col()
-                            .gap(px(SPACE_1))
+                            .gap(px(S2))
                             .child(label("Rework goes to"))
                             .child(chooser(
                                 "approval-rework",
@@ -652,8 +652,8 @@ impl WorkflowsView {
             body = body.child(
                 div()
                     .debug_selector(move || format!("approval-problem-{at}"))
-                    .text_size(px(FS_META))
-                    .text_color(rgb(BLOCKED))
+                    .text_size(px(T_SM))
+                    .text_color(rgb(DANGER))
                     .child(SharedString::from(problem.message.clone())),
             );
         }
@@ -662,11 +662,11 @@ impl WorkflowsView {
             .debug_selector(|| "completion-paths".into())
             .flex()
             .flex_col()
-            .gap(px(SPACE_1));
+            .gap(px(S2));
         if paths.is_empty() {
             ends = ends.child(
                 div()
-                    .text_color(rgb(BLOCKED))
+                    .text_color(rgb(DANGER))
                     .child("No route ends in Completed."),
             );
         }
@@ -676,11 +676,11 @@ impl WorkflowsView {
                     .debug_selector(move || format!("completion-path-{at}"))
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_2))
+                    .gap(px(S4))
                     .child(ferrite_ui::icons::icon(
                         ferrite_ui::icons::CHECK_CIRCLE,
-                        ROW_ICON,
-                        INK_SUBTLE,
+                        ICON,
+                        TEXT_2,
                     ))
                     .child(SharedString::from(path)),
             );
@@ -689,8 +689,8 @@ impl WorkflowsView {
             div()
                 .flex()
                 .items_center()
-                .gap(px(SPACE_2))
-                .pt(px(SPACE_2))
+                .gap(px(S4))
+                .pt(px(S4))
                 .child(label("Ends in Completed"))
                 .child(meta("read only \u{b7} from the routes")),
         )

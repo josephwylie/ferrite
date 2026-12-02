@@ -44,7 +44,7 @@ use ferrite_pane::hunks::{hunks_element, shown, Layout, Line, Shown, Sign};
 use ferrite_ui::answer::answered;
 use ferrite_ui::components::{IconState, MenuDoor};
 use ferrite_ui::source::Source;
-use ferrite_ui::theme::{self, paint};
+use ferrite_ui::theme::{self, FLOAT};
 use ferrite_ui::{icons, menu};
 use gpui::prelude::*;
 use gpui::{
@@ -926,23 +926,23 @@ impl ChangesView {
                             .flex()
                             .flex_shrink_0()
                             .items_center()
-                            .gap(px(theme::SPACE_2))
-                            .h(px(theme::ICON_BUTTON))
-                            .mx(px(theme::SPACE_2))
-                            .px(px(theme::SPACE_2))
-                            .rounded(px(theme::R_CONTROL))
-                            .bg(paint::FIELD)
+                            .gap(px(theme::S4))
+                            .h(px(theme::CTL))
+                            .mx(px(theme::S4))
+                            .px(px(theme::S4))
+                            .rounded(px(theme::R_CTL))
+                            .bg(rgb(FLOAT))
                             .child(icons::icon(
                                 icons::SEARCH,
-                                theme::ICON_BUTTON_GLYPH,
-                                theme::INK_SUBTLE,
+                                theme::ICON,
+                                theme::TEXT_2,
                             ))
                             .child(
                                 div()
                                     .relative()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(px(theme::FS_LABEL))
+                                    .text_size(px(theme::T_MD))
                                     .child(changes.filter.clone())
                                     .when(empty, |line| {
                                         line.child(
@@ -950,7 +950,7 @@ impl ChangesView {
                                                 .absolute()
                                                 .top_0()
                                                 .left_0()
-                                                .text_color(rgb(theme::INK_SUBTLE))
+                                                .text_color(rgb(theme::TEXT_2))
                                                 .child("Filter files"),
                                         )
                                     }),
@@ -971,18 +971,18 @@ impl ChangesView {
                 pane.child(
                     div()
                         .debug_selector(|| "pr-code-refreshing".into())
-                        .px(px(theme::SPACE_2))
-                        .py(px(theme::SPACE_1))
-                        .text_color(rgb(theme::INK_SUBTLE))
+                        .px(px(theme::S4))
+                        .py(px(theme::S2))
+                        .text_color(rgb(theme::TEXT_2))
                         .child("Refreshing changes…"),
                 )
             })
             .children(changes.refresh_failure.as_ref().map(|why| {
                 div()
                     .debug_selector(|| "pr-code-refresh-failure".into())
-                    .px(px(theme::SPACE_2))
-                    .py(px(theme::SPACE_1))
-                    .text_color(rgb(theme::RED))
+                    .px(px(theme::S4))
+                    .py(px(theme::S2))
+                    .text_color(rgb(theme::DANGER))
                     .child(why.clone())
             }))
             .child(body)
@@ -995,12 +995,12 @@ impl ChangesView {
         if *scope != Scope::Uncommitted {
             return note;
         }
-        note.flex_col().gap(px(theme::SPACE_1)).child(
+        note.flex_col().gap(px(theme::S2)).child(
             div()
                 .id("changes-view-branch")
                 .debug_selector(|| "changes-view-branch".into())
                 .cursor_pointer()
-                .text_color(rgb(theme::LINK_INK))
+                .text_color(rgb(theme::TEXT))
                 .child("View branch diff")
                 .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
                     view.run_verb(diff, Verb::All, cx)
@@ -1034,7 +1034,7 @@ impl ChangesView {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(SPACE_0_5))
+            .gap(px(S1))
             .child(tool(
                 "changes-refresh",
                 icons::REFRESH,
@@ -1089,9 +1089,9 @@ impl ChangesView {
                 .flex()
                 .min_w_0()
                 .items_center()
-                .gap(px(SPACE_1))
-                .text_size(px(FS_BADGE))
-                .text_color(rgb(INK_SUBTLE))
+                .gap(px(S2))
+                .text_size(px(T_SM))
+                .text_color(rgb(TEXT_2))
                 .child(
                     div()
                         .min_w_0()
@@ -1105,14 +1105,14 @@ impl ChangesView {
                         .flex()
                         .flex_shrink_0()
                         .items_center()
-                        .gap(px(SPACE_0_5))
-                        .px(px(SPACE_1))
-                        .rounded(px(R_CONTROL))
-                        .text_color(rgb(INK_STRONG))
+                        .gap(px(S1))
+                        .px(px(S2))
+                        .rounded(px(R_CTL))
+                        .text_color(rgb(TEXT))
                         .cursor_pointer()
-                        .hover(|base| base.bg(paint::RAISED))
+                        .hover(|base| base.bg(SEL))
                         .child(SharedString::from(base))
-                        .child(icons::icon(icons::CHEVRON_DOWN, ICON_CHEVRON, INK_SUBTLE))
+                        .child(icons::icon(icons::CHEVRON_DOWN, ICON_SM, TEXT_2))
                         .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
                             cx.stop_propagation();
                             cx.emit(ChangesEvent::Menu {
@@ -1129,16 +1129,16 @@ impl ChangesView {
             .flex_shrink_0()
             .items_center()
             .justify_between()
-            .gap(px(SPACE_2))
-            .h(px(SURFACE_TOOLBAR_H))
-            .px(px(SPACE_2))
+            .gap(px(S4))
+            .h(px(CTL))
+            .px(px(S4))
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_w_0()
                     .items_center()
-                    .gap(px(SPACE_2))
+                    .gap(px(S4))
                     // A published PR cannot switch to a local checkout scope.
                     .when(matches!(diff, Diff::Changes(_)), |left| {
                         left.child(
@@ -1148,20 +1148,20 @@ impl ChangesView {
                                 .flex()
                                 .flex_shrink_0()
                                 .items_center()
-                                .gap(px(SPACE_1))
-                                .h(px(SURFACE_TAB_H))
-                                .px(px(SPACE_2))
-                                .rounded(px(R_CONTROL))
-                                .bg(paint::RAISED)
-                                .text_size(px(FS_BADGE))
+                                .gap(px(S2))
+                                .h(px(CTL_SM))
+                                .px(px(S4))
+                                .rounded(px(R_CTL))
+                                .bg(SEL)
+                                .text_size(px(T_SM))
                                 .font_weight(W_LABEL)
                                 .cursor_pointer()
-                                .hover(|scope| scope.bg(paint::SELECTED))
+                                .hover(|scope| scope.bg(SEL))
                                 .child(SharedString::from(changes.scope.label()))
                                 .child(icons::icon(
                                     icons::CHEVRON_DOWN,
-                                    SURFACE_PLUS_GLYPH,
-                                    INK_SUBTLE,
+                                    ICON,
+                                    TEXT_2,
                                 ))
                                 .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
                                     cx.stop_propagation();
@@ -1223,16 +1223,16 @@ impl ChangesView {
         let stat = div()
             .flex()
             .flex_shrink_0()
-            .gap(px(SPACE_1))
-            .text_size(px(FS_META))
+            .gap(px(S2))
+            .text_size(px(T_SM))
             .child(
                 div()
-                    .text_color(rgb(GREEN))
+                    .text_color(rgb(OK))
                     .child(SharedString::from(format!("+{}", file.added))),
             )
             .children((file.removed > 0).then(|| {
                 div()
-                    .text_color(rgb(RED))
+                    .text_color(rgb(DANGER))
                     .child(SharedString::from(format!("\u{2212}{}", file.removed)))
             }));
         // A door of this file's head, its key naming the file's row.
@@ -1246,35 +1246,35 @@ impl ChangesView {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(SPACE_2))
-            .h(px(PANEL_SECTION_H))
-            .px(px(SIDE_CHAT_INSET))
+            .gap(px(S4))
+            .h(px(BAR))
+            .px(px(S4))
             .cursor_pointer()
-            .text_size(px(FS_LABEL))
+            .text_size(px(T_MD))
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
                 view.toggle_fold(diff, &fold_path, cx)
             }))
             .child(ferrite_ui::components::chevron_at(
                 if folded { 0. } else { 1. },
-                ICON_CHEVRON,
-                INK_SUBTLE,
+                ICON_SM,
+                TEXT_2,
             ))
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(SPACE_1))
+                    .gap(px(S2))
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .child(
                         div()
-                            .text_color(rgb(if reviewed { INK_SUBTLE } else { LINK_INK }))
+                            .text_color(rgb(if reviewed { TEXT_2 } else { TEXT }))
                             .child(SharedString::from(name)),
                     )
                     .child(
                         div()
-                            .text_color(rgb(INK_SUBTLE))
+                            .text_color(rgb(TEXT_2))
                             .child(SharedString::from(dir)),
                     ),
             )
@@ -1360,14 +1360,14 @@ fn stage_failure_note(failure: &StageFailure) -> Div {
     div()
         .debug_selector(|| "changes-stage-failure".into())
         .flex_shrink_0()
-        .mx(px(SPACE_2))
-        .mb(px(SPACE_1))
-        .px(px(SPACE_2))
-        .py(px(SPACE_1))
-        .rounded(px(R_CONTROL))
-        .bg(paint::RAISED)
-        .text_size(px(FS_META))
-        .text_color(rgb(RED))
+        .mx(px(S4))
+        .mb(px(S2))
+        .px(px(S4))
+        .py(px(S2))
+        .rounded(px(R_CTL))
+        .bg(SEL)
+        .text_size(px(T_SM))
+        .text_color(rgb(DANGER))
         .child(SharedString::from(format!(
             "Couldn't {verb} {}: {}",
             failure.path,
@@ -1385,8 +1385,8 @@ fn note(note: impl Into<SharedString>) -> Div {
         .flex_1()
         .items_center()
         .justify_center()
-        .text_size(px(theme::FS_LABEL))
-        .text_color(rgb(theme::INK_SUBTLE))
+        .text_size(px(theme::T_MD))
+        .text_color(rgb(theme::TEXT_2))
         .child(note.into())
 }
 

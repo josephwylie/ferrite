@@ -9,7 +9,7 @@
 //! one is on), ⌘K's type tabs (`All`, then each type it holds; ← → on an
 //! empty line), section headings, rows (a state mark or the command's
 //! icon, the name with its matches lit, the context and the chord at the
-//! right, the cursor row `SELECTED`), and the footer — the keys' hints
+//! right, the cursor row `HOVER`), and the footer — the keys' hints
 //! (`Close esc`, `Change type ← →`) and the cursor row's
 //! working directory or the result count. At rest — `All`, nothing typed
 //! — it lists `Recents` (the Threads used last) and a few `Actions` that
@@ -658,8 +658,8 @@ impl Render for Palette {
                 .p_0()
                 .child(ferrite_ui::icons::icon(
                     ferrite_ui::icons::ARROW_LEFT,
-                    PALETTE_SEARCH_ICON,
-                    INK_SUBTLE,
+                    ICON_LG,
+                    TEXT_2,
                 ))
                 .on_click(cx.listener(|_, _: &gpui::ClickEvent, _, cx| cx.emit(PaletteEvent::Back)))
                 .into_any_element()
@@ -678,7 +678,7 @@ impl Render for Palette {
                 div()
                     .debug_selector(|| "palette-filter".into())
                     .flex_shrink_0()
-                    .text_size(px(FS_META))
+                    .text_size(px(T_SM))
                     .whitespace_nowrap()
                     .text_color(rgb(filter_ink(filter)))
                     .child(filter_word(filter)),
@@ -691,13 +691,13 @@ impl Render for Palette {
                     .flex()
                     .flex_shrink_0()
                     .items_center()
-                    .gap(px(PALETTE_TAB_GAP))
-                    .h(px(PALETTE_TABS_H + 1.0))
+                    .gap(px(S2))
+                    .h(px(BAR_LG + 1.0))
                     .px(px(PALETTE_PAD_X))
                     // The pills hang at the row's top, the air under them.
-                    .pb(px(PALETTE_TABS_H - PALETTE_TAB_H))
+                    .pb(px(BAR_LG - CTL_SM))
                     .border_b_1()
-                    .border_color(paint::FLOAT_EDGE),
+                    .border_color(LINE_2),
                 |row, (at, tab)| {
                     let tab = *tab;
                     row.child(self.tab_element(at, tab, cx))
@@ -712,7 +712,7 @@ impl Render for Palette {
             .max_h(px(PALETTE_MAX_H))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .p(px(PALETTE_LIST_PAD));
+            .p(px(S4));
         let mut section = None;
         for (at, shown) in self.shown.iter().enumerate() {
             let row = &self.rows[shown.row];
@@ -805,8 +805,8 @@ impl Render for Palette {
 }
 
 impl Palette {
-    /// One type tab: its word on a `PALETTE_TAB_H` pill, the chosen one
-    /// `SELECTED`; a press picks it.
+    /// One type tab: its word on a `CTL_SM` pill, the chosen one
+    /// `SEL`; a press picks it.
     fn tab_element(
         &self,
         at: usize,
@@ -821,11 +821,11 @@ impl Palette {
             .debug_selector(move || format!("palette-tab-{at}"))
             .flex()
             .items_center()
-            .h(px(PALETTE_TAB_H))
-            .px(px(PALETTE_TAB_PAD_X))
-            .rounded(px(R_CONTROL))
+            .h(px(CTL_SM))
+            .px(px(S4))
+            .rounded(px(R_CTL))
             .whitespace_nowrap()
-            .text_color(rgb(if chosen { INK_STRONG } else { INK_SUBTLE }))
+            .text_color(rgb(if chosen { TEXT } else { TEXT_2 }))
             .when(chosen, |pill| pill.font_weight(W_LABEL))
             .child(tab.title())
             .on_click(cx.listener(move |palette, _: &gpui::ClickEvent, _, cx| {
@@ -833,42 +833,38 @@ impl Palette {
                 palette.set_tab(tab, cx);
             }));
         if chosen {
-            pill.bg(paint::FLOAT_SEL)
+            pill.bg(SEL)
         } else {
             pill.hover_palette(key).press_float()
         }
     }
 }
 
-/// The footer's hints: each word in `INK_SUBTLE`, its key after it on a
-/// cap (`components::key_cap`, `INK_STRONG` edged `FLOAT_EDGE`, Claude's),
-/// `PALETTE_HINT_GAP` apart.
+/// The footer's hints: each word in `TEXT_2`, its key after it on a
+/// cap (`components::key_cap`, `TEXT` edged `LINE_2`, Claude's),
+/// `S7` apart.
 fn hint_line(hints: &[(&'static str, &'static str)]) -> gpui::Div {
     hints.iter().fold(
         div()
             .debug_selector(|| "palette-hints".into())
             .flex()
             .items_center()
-            .gap(px(PALETTE_HINT_GAP)),
+            .gap(px(S7)),
         |line, (word, key)| {
             line.child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_1_5))
+                    .gap(px(S3))
                     .child(*word)
-                    .child(components::key_cap(
-                        *key,
-                        rgb(INK_STRONG),
-                        paint::FLOAT_EDGE,
-                    )),
+                    .child(components::key_cap(*key)),
             )
         },
     )
 }
 
 /// What a dialog's list says when it has nothing to show (the palette's,
-/// the shortcuts sheet's): its note, `INK_SUBTLE`, centred in
+/// the shortcuts sheet's): its note, `TEXT_2`, centred in
 /// `PALETTE_EMPTY_H`.
 pub(crate) fn empty_note(note: impl Into<SharedString>) -> gpui::Div {
     div()
@@ -878,23 +874,23 @@ pub(crate) fn empty_note(note: impl Into<SharedString>) -> gpui::Div {
         .items_center()
         .justify_center()
         .h(px(PALETTE_EMPTY_H))
-        .text_color(rgb(INK_SUBTLE))
+        .text_color(rgb(TEXT_2))
         .child(note.into())
 }
 
 /// The status filter's word in its state's ink: hue for the two states
-/// that have one (needs you, working), `INK_SUBTLE` for idle and done (done
+/// that have one (needs you, working), `TEXT_2` for idle and done (done
 /// is a shape, not a hue).
 fn filter_ink(filter: Attention) -> u32 {
     match filter {
-        Attention::Blocked => ATTENTION,
-        Attention::Working => RUNNING,
-        Attention::Idle | Attention::Done => INK_SUBTLE,
+        Attention::Blocked => WARN,
+        Attention::Working => OK,
+        Attention::Idle | Attention::Done => TEXT_2,
     }
 }
 
-/// The dialog's shell (SPEC §5.8): `PALETTE_W` on `paint::FLOAT`,
-/// radius `R_FLOAT`, clipped to it, the 1px `FLOAT_EDGE` ring drawn
+/// The dialog's shell (SPEC §5.8): `PALETTE_W` on `FLOAT`,
+/// radius `R_PANE`, clipped to it, the 1px `LINE_2` ring drawn
 /// *outside* the box (so it keeps its full `PALETTE_W` inside) and the deep shadow
 /// under it (`components::dialog_shadow`). The
 /// shortcuts sheet wears it too.
@@ -906,15 +902,15 @@ pub(crate) fn dialog() -> gpui::Div {
         .flex_col()
         .w(px(PALETTE_W))
         .overflow_hidden()
-        .rounded(px(R_FLOAT))
-        .bg(paint::FLOAT)
+        .rounded(px(R_PANE))
+        .bg(rgb(FLOAT))
         .shadow(components::dialog_shadow())
 }
 
 /// The dialog's input row (the palette's, the shortcuts sheet's filter):
-/// `PALETTE_INPUT_H`, the `search` icon in `INK_SUBTLE`, then the line in
-/// `FS_UI` `INK_STRONG`, its `placeholder` in `PLACEHOLDER_INK` while it is
-/// empty; over a `FLOAT_EDGE` rule when `rule` (⌘K's tabs carry it instead). The
+/// `BAR_LG`, the `search` icon in `TEXT_2`, then the line in
+/// `T_MD` `TEXT`, its `placeholder` in `TEXT_3` while it is
+/// empty; over a `LINE_2` rule when `rule` (⌘K's tabs carry it instead). The
 /// caller adds what stands at its right.
 pub(crate) fn input_row(
     selector: &'static str,
@@ -926,7 +922,7 @@ pub(crate) fn input_row(
 }
 
 fn search_icon() -> impl IntoElement {
-    ferrite_ui::icons::icon(ferrite_ui::icons::SEARCH, PALETTE_SEARCH_ICON, INK_SUBTLE)
+    ferrite_ui::icons::icon(ferrite_ui::icons::SEARCH, ICON_LG, TEXT_2)
 }
 
 /// `input_row` with `lead` where its search glass stands (T3's start
@@ -943,17 +939,17 @@ fn input_row_after(
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(PALETTE_GAP))
+        .gap(px(S4))
         .px(px(PALETTE_PAD_X))
         // The row, then its hairline under it (gpui's border sits inside
         // the box).
         .map(|row| {
             if rule {
-                row.h(px(PALETTE_INPUT_H + 1.0))
+                row.h(px(BAR_LG + 1.0))
                     .border_b_1()
-                    .border_color(paint::FLOAT_EDGE)
+                    .border_color(LINE_2)
             } else {
-                row.h(px(PALETTE_INPUT_H))
+                row.h(px(BAR_LG))
             }
         })
         .child(lead)
@@ -963,56 +959,56 @@ fn input_row_after(
                 .flex_1()
                 .min_w_0()
                 .font_family(FONT_UI)
-                .text_size(px(FS_UI))
-                .line_height(px(LH_UI))
-                .text_color(rgb(INK_STRONG))
+                .text_size(px(T_MD))
+                .line_height(px(LH_LG))
+                .text_color(rgb(TEXT))
                 // Behind the line, so the caret stands at its start.
                 .children(placeholder.map(|words| {
                     div()
                         .absolute()
                         .left_0()
                         .top_0()
-                        .text_color(rgb(PLACEHOLDER_INK))
+                        .text_color(rgb(TEXT_3))
                         .child(words)
                 }))
                 .child(input),
         )
 }
 
-/// A section heading: its word in 12/500 `INK_SUBTLE`, set on the heading's
-/// foot; a heading after the first stands `PALETTE_SECTION_GAP` taller.
+/// A section heading: its word in 12/500 `TEXT_2`, set on the heading's
+/// foot; a heading after the first stands `S1` taller.
 pub(crate) fn section_heading(title: &'static str, first: bool) -> gpui::Div {
     div()
         .flex()
         .flex_shrink_0()
         .items_end()
-        .h(px(PALETTE_SECTION_H))
-        .when(!first, |heading| heading.mt(px(PALETTE_SECTION_GAP)))
+        .h(px(BAR_LG))
+        .when(!first, |heading| heading.mt(px(S1)))
         .px(px(PALETTE_ROW_PAD_X))
-        .pb(px(PALETTE_SECTION_PAD_B))
-        .text_size(px(FS_META))
+        .pb(px(S4))
+        .text_size(px(T_SM))
         .font_weight(W_LABEL)
-        .text_color(rgb(INK_SUBTLE))
+        .text_color(rgb(TEXT_2))
         .whitespace_nowrap()
         .child(title)
 }
 
-/// The footer: `PALETTE_FOOT_H` under a `FLOAT_EDGE` rule, the key hints at the
+/// The footer: `BAR_LG` under a `LINE_2` rule, the key hints at the
 /// left, and at the right the cursor row's directory or the result count,
-/// cut from its start where it runs long; all 12 `INK_SUBTLE`.
+/// cut from its start where it runs long; all 12 `TEXT_2`.
 pub(crate) fn footer_row(left: impl IntoElement, right: SharedString) -> gpui::Div {
     div()
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(SPACE_4))
+        .gap(px(S6))
         // Its hairline over it, then the row.
-        .h(px(PALETTE_FOOT_H + 1.0))
+        .h(px(BAR_LG + 1.0))
         .px(px(PALETTE_PAD_X))
         .border_t_1()
-        .border_color(paint::FLOAT_EDGE)
-        .text_size(px(FS_META))
-        .text_color(rgb(INK_SUBTLE))
+        .border_color(LINE_2)
+        .text_size(px(T_SM))
+        .text_color(rgb(TEXT_2))
         .whitespace_nowrap()
         .child(div().flex_shrink_0().child(left))
         .child(
@@ -1033,30 +1029,30 @@ fn mark(row: &Row) -> Option<gpui::AnyElement> {
     match (row.status, &row.act) {
         (Some(status), _) => Some(ferrite_nav::mark(status, false)),
         (None, Act::Command(command)) => command.icon().map(|icon| {
-            ferrite_ui::icons::icon(icon, PALETTE_MARK_ICON, INK_STRONG).into_any_element()
+            ferrite_ui::icons::icon(icon, ICON_LG, TEXT).into_any_element()
         }),
         (None, Act::NewProjectOn { here, .. }) => Some(
             ferrite_ui::icons::icon(
                 ferrite_ui::icons::machine(*here),
-                PALETTE_MARK_ICON,
-                INK_STRONG,
+                ICON_LG,
+                TEXT,
             )
             .into_any_element(),
         ),
         (None, Act::ConnectMachine) => Some(
-            ferrite_ui::icons::icon(ferrite_ui::icons::GEAR, PALETTE_MARK_ICON, INK_STRONG)
+            ferrite_ui::icons::icon(ferrite_ui::icons::GEAR, ICON_LG, TEXT)
                 .into_any_element(),
         ),
         _ => None,
     }
 }
 
-/// One palette row (SPEC §5.8): `PALETTE_ROW_H`, radius `R_CONTROL`, its
-/// parts `PALETTE_GAP` apart — the mark column, the name (`INK_STRONG`, its
-/// matches 600), the context at the right in 12 `INK_SUBTLE`,
+/// One palette row (SPEC §5.8): `ROW`, radius `R_CTL`, its
+/// parts `S4` apart — the mark column, the name (`TEXT`, its
+/// matches 600), the context at the right in 12 `TEXT_2`,
 /// then the key column, `PALETTE_KEYS_W` on every row so the contexts end
-/// on one edge: the chord as plain 12 `INK_SUBTLE` text, or, on a chordless
-/// cursor row (`SELECTED`, its name all `INK_STRONG`), `corner-down-left`.
+/// on one edge: the chord as plain 12 `TEXT_2` text, or, on a chordless
+/// cursor row (`HOVER`, its name all `TEXT`), `corner-down-left`.
 fn row_element(
     at: usize,
     row: &Row,
@@ -1067,27 +1063,27 @@ fn row_element(
     let key = ferrite_ui::pointer::hover_key(&id);
     let name =
         StyledText::new(row.name.clone()).with_highlights(components::match_highlights(lit, false));
-    let meta = || div().text_size(px(FS_META)).text_color(rgb(INK_SUBTLE));
+    let meta = || div().text_size(px(T_SM)).text_color(rgb(TEXT_2));
     let element = div()
         .id(id)
         .debug_selector(move || format!("palette-row-{at}"))
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(PALETTE_GAP))
+        .gap(px(S4))
         .min_w_0()
-        .h(px(PALETTE_ROW_H))
+        .h(px(ROW))
         .px(px(PALETTE_ROW_PAD_X))
-        .rounded(px(R_CONTROL))
+        .rounded(px(R_CTL))
         .whitespace_nowrap()
-        .text_color(rgb(INK_STRONG))
+        .text_color(rgb(TEXT))
         .child(
             div()
                 .flex()
                 .flex_shrink_0()
                 .items_center()
                 .justify_center()
-                .w(px(PALETTE_MARK_W))
+                .w(px(ICON_LG))
                 .children(mark(row)),
         )
         .child(div().flex_1().min_w_0().truncate().child(name))
@@ -1103,14 +1099,14 @@ fn row_element(
                 .min_w(px(PALETTE_KEYS_W))
                 .map(|cell| match row.keys.clone() {
                     Some(keys) => cell.child(
-                        components::key_combo(&keys, INK_SUBTLE)
+                        components::key_combo(&keys, TEXT_2)
                             .font_family(FONT_UI)
-                            .text_size(px(FS_META)),
+                            .text_size(px(T_SM)),
                     ),
                     None if cursor => cell.child(ferrite_ui::icons::icon(
                         ferrite_ui::icons::CORNER_DOWN_LEFT,
-                        PALETTE_ENTER_ICON,
-                        INK_SUBTLE,
+                        ICON_SM,
+                        TEXT_2,
                     )),
                     None => cell,
                 }),

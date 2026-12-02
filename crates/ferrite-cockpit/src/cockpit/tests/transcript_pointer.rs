@@ -287,7 +287,7 @@ fn a_plain_transcript_click_does_not_move_the_viewport(cx: &mut TestAppContext) 
             .offset()
     });
 
-    let titlebar = gpui::point(px(500.), px(ferrite_ui::theme::WIN_CHROME_H / 2.));
+    let titlebar = gpui::point(px(500.), px(ferrite_ui::theme::HEAD / 2.));
     cx.simulate_mouse_down(titlebar, MouseButton::Left, gpui::Modifiers::none());
     cx.simulate_mouse_up(titlebar, MouseButton::Left, gpui::Modifiers::none());
     cx.simulate_click(clicked, gpui::Modifiers::none());
@@ -524,7 +524,7 @@ fn a_selections_cite_becomes_a_tray_card_and_sends(cx: &mut TestAppContext) {
         (cite.left() - to.x).abs() < px(1.) && (cite.top() - to.y).abs() < px(1.),
         "at the pointer: {cite:?} against {to:?}"
     );
-    assert!((cite.size.height - px(ferrite_ui::theme::SELECTION_CITE_H)).abs() < px(1.));
+    assert!((cite.size.height - px(ferrite_ui::theme::CTL_SM)).abs() < px(1.));
 
     // Cite hands the passage to the tray at once and opens its comment
     // popover: no message.

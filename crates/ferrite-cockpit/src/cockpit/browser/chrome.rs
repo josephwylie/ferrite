@@ -194,19 +194,19 @@ impl BrowserChromeView {
                     .min_w_0()
                     .flex_shrink_0()
                     .max_w(px(190.))
-                    .rounded(px(R_CONTROL))
-                    .text_size(px(FS_LABEL))
+                    .rounded(px(R_CTL))
+                    .text_size(px(T_MD))
                     .font_weight(W_LABEL)
                     .px(px(8.))
                     .py(px(4.))
                     .map(|tab| {
                         let key = format!("browser-tab-{}", id.0);
                         if Some(id) == active && entry == Entry::Page {
-                            tab.hover_carried(key).text_color(rgb(INK_STRONG))
+                            tab.hover_carried(key).text_color(rgb(TEXT))
                         } else {
                             tab.hover_raised(key)
                                 .press_raised()
-                                .text_color(rgb(INK_SUBTLE))
+                                .text_color(rgb(TEXT_2))
                         }
                     })
                     .child(
@@ -260,9 +260,9 @@ impl BrowserChromeView {
                                 .flex_shrink_0()
                                 .px(px(8.))
                                 .py(px(4.))
-                                .text_size(px(FS_LABEL))
+                                .text_size(px(T_MD))
                                 .font_weight(W_LABEL)
-                                .text_color(rgb(INK_STRONG))
+                                .text_color(rgb(TEXT))
                                 .child("New tab"),
                         )
                         .child(
@@ -356,19 +356,19 @@ impl BrowserChromeView {
                     .items_center()
                     .flex_1()
                     .min_w_0()
-                    .h(px(ICON_BUTTON))
-                    .px(px(SPACE_2))
-                    .rounded(px(R_CONTROL))
+                    .h(px(CTL))
+                    .px(px(S4))
+                    .rounded(px(R_CTL))
                     .border_1()
-                    .border_color(paint::FIELD_RING)
-                    .bg(paint::FIELD)
+                    .border_color(LINE_2)
+                    .bg(rgb(FLOAT))
                     .child(div().flex_1().min_w_0().child(chrome.address.clone()))
                     .when(address_empty, |field| {
                         field.child(
                             div()
                                 .absolute()
-                                .left(px(SPACE_2))
-                                .text_color(rgb(PLACEHOLDER_INK))
+                                .left(px(S4))
+                                .text_color(rgb(TEXT_3))
                                 .child("Search or enter address"),
                         )
                     })
@@ -475,7 +475,7 @@ impl BrowserChromeView {
                         .left_0()
                         .right_0()
                         .h(px(2.))
-                        .bg(rgb(LINK_INK)),
+                        .bg(rgb(TEXT)),
                 )
             })
             .into_any_element();

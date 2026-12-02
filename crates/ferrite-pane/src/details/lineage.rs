@@ -14,7 +14,7 @@ use ferrite_core::ThreadId;
 use ferrite_ui::icons::{self, icon};
 use ferrite_ui::theme::*;
 use gpui::prelude::*;
-use gpui::{div, px, rgb, rgba, AnyElement, Div, SharedString};
+use gpui::{div, px, rgb, AnyElement, Div, SharedString};
 
 use crate::cell::{PaneAsk, PaneAsks};
 
@@ -87,10 +87,10 @@ impl Dot {
 
     fn ink(self) -> u32 {
         match self {
-            Self::Running => BLUE,
-            Self::Failed => BLOCKED,
-            Self::Done => GREEN,
-            Self::Idle => ferrite_ui::theme::TEXT_FAINT,
+            Self::Running => STEEL,
+            Self::Failed => DANGER,
+            Self::Done => OK,
+            Self::Idle => ferrite_ui::theme::TEXT_3,
         }
     }
 }
@@ -170,7 +170,7 @@ impl Lineage {
                     .h(px(32.))
                     .px(px(10.))
                     .text_size(px(11.))
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_color(rgb(TEXT_2))
                     .child(if running > 0 {
                         format!("Lineage \u{b7} {running} running")
                     } else {
@@ -182,7 +182,7 @@ impl Lineage {
             block = block.child(relative(
                 "details-lineage-delegated-from".into(),
                 from,
-                (icons::CORNER_LEFT_UP, INK_SUBTLE),
+                (icons::CORNER_LEFT_UP, TEXT_2),
                 asks,
                 cx,
             ));
@@ -191,7 +191,7 @@ impl Lineage {
             block = block.child(relative(
                 "details-lineage-parent".into(),
                 parent,
-                (icons::CORNER_LEFT_UP, INK_SUBTLE),
+                (icons::CORNER_LEFT_UP, TEXT_2),
                 asks,
                 cx,
             ));
@@ -219,7 +219,7 @@ impl Lineage {
             .filter(|agent| agent.state == Dot::Failed)
             .count();
         let previous = div()
-            .child(icon(icons::BOT, 16., INK_SUBTLE))
+            .child(icon(icons::BOT, 16., TEXT_2))
                 .child(
                     // By width alone, as a row's title: `truncate`'s clip
                     // would take the descenders.
@@ -235,7 +235,7 @@ impl Lineage {
                         div()
                             .flex_shrink_0()
                             .text_size(px(12.))
-                            .text_color(rgb(BLOCKED))
+                            .text_color(rgb(DANGER))
                             .child(format!("{failed} failed")),
                     )
                 })
@@ -247,15 +247,15 @@ impl Lineage {
                             })
                             .flex_shrink_0()
                             .text_size(px(12.))
-                            .text_color(rgb(INK_SUBTLE))
+                            .text_color(rgb(TEXT_2))
                             .child(count.to_string()),
                     )
                 })
                 .child(ferrite_ui::components::fold_chevron(
                     "details-lineage-previous-chevron",
                     previous_open,
-                    NAV_HEADING_CARET,
-                    INK_SUBTLE,
+                    ICON_SM,
+                    TEXT_2,
                 ));
         block = block.child(
             press("details-lineage-previous".into(), previous, cx)
@@ -270,8 +270,8 @@ impl Lineage {
         }
         if more > 0 {
             let show_more = div()
-                .text_color(rgb(INK_SUBTLE))
-                .child(icon(icons::PLUS, 16., INK_SUBTLE))
+                .text_color(rgb(TEXT_2))
+                .child(icon(icons::PLUS, 16., TEXT_2))
                 .child(format!("Show {more} more"));
             block = block.child(
                 press(format!("details-lineage-show-more-{more}"), show_more, cx)
@@ -372,7 +372,7 @@ fn relative(
                         .items_center()
                         .justify_center()
                         .size(px(20.))
-                        .child(icon(icons::STOP, 12., BLOCKED))
+                        .child(icon(icons::STOP, 12., DANGER))
                         .on_click(asks.press(PaneAsk::CancelDelegate(delegate))),
                 ),
         )
@@ -384,10 +384,10 @@ fn relative(
 fn press(selector: String, body: Div, cx: &gpui::App) -> gpui::component::button::Button {
     ferrite_ui::components::faded_button(
         SharedString::from(selector.clone()),
-        rgba(0).into(),
-        rgba(0xffffff14).into(),
-        rgba(0xffffff1f).into(),
-        rgba(0xffffffcc).into(),
+        TRANSPARENT.into(),
+        HOVER.into(),
+        SEL.into(),
+        rgb(TEXT_ROW).into(),
         cx,
     )
     .debug_selector(move || selector.clone())
@@ -398,11 +398,6 @@ fn press(selector: String, body: Div, cx: &gpui::App) -> gpui::component::button
     .child(lineage_body(body))
 }
 
-/// T3's Lineage row: a `text-sm` title in `foreground/85` and `text-2xs`
-/// meta on `leading-4`.
-const TITLE_INK: u32 = (INK_STRONG << 8) | 0xd9;
-const TITLE_FS: f32 = 14.;
-const META_FS: f32 = 11.;
 const ROW_LH: f32 = 16.;
 
 /// A row's body as a row lays it out. It sets T3's line height, since a kit
@@ -424,7 +419,7 @@ fn lineage_body(body: Div) -> Div {
 /// stop under the pointer on `stop_group`.
 fn row(relative: &Relative, glyph: &'static str, ink: u32, stop_group: Option<SharedString>) -> Div {
     div()
-        .text_color(rgba(TITLE_INK))
+        .text_color(rgb(TEXT_ROW))
         .child(
             div()
                 .relative()
@@ -445,7 +440,7 @@ fn row(relative: &Relative, glyph: &'static str, ink: u32, stop_group: Option<Sh
                         .size(px(8.))
                         .rounded_full()
                         // The card's own ground, so the dot cuts into its icon.
-                        .bg(rgb(0x111111))
+                        .bg(rgb(FLOAT))
                         .child(div().size(px(4.)).rounded_full().bg(rgb(relative.state.ink()))),
                 ),
         )
@@ -461,16 +456,16 @@ fn row(relative: &Relative, glyph: &'static str, ink: u32, stop_group: Option<Sh
                 // the descenders, which reach below a 14px face's 16px line.
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(px(TITLE_FS))
+                .text_size(px(T_LG))
                 .child(relative.title.clone()),
         )
         .child(
             div()
                 .flex_shrink_0()
-                .text_size(px(META_FS))
+                .text_size(px(T_XS))
                 .text_color(rgb(match relative.state {
-                    Dot::Failed => BLOCKED,
-                    _ => INK_SUBTLE,
+                    Dot::Failed => DANGER,
+                    _ => TEXT_2,
                 }))
                 .when(relative.timed, |meta| {
                     ferrite_ui::components::tabular(meta.font_weight(W_BODY))

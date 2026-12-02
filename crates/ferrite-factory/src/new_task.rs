@@ -254,7 +254,7 @@ impl NewTaskView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(ferrite_ui::theme::SPACE_1))
+                    .gap(px(ferrite_ui::theme::S2))
                     .child(ferrite_ui::components::section_label("Process"))
                     .child(
                         div()
@@ -262,18 +262,18 @@ impl NewTaskView {
                             .debug_selector(|| "new-task-process".into())
                             .flex()
                             .items_center()
-                            .gap(px(ferrite_ui::theme::SPACE_1))
-                            .h(px(ferrite_ui::theme::CONTROL_H))
-                            .px(px(ferrite_ui::theme::SPACE_2))
-                            .rounded(px(ferrite_ui::theme::R_CONTROL))
+                            .gap(px(ferrite_ui::theme::S2))
+                            .h(px(ferrite_ui::theme::CTL))
+                            .px(px(ferrite_ui::theme::S4))
+                            .rounded(px(ferrite_ui::theme::R_CTL))
                             .border_1()
-                            .border_color(ferrite_ui::theme::paint::FIELD_RING)
+                            .border_color(ferrite_ui::theme::LINE_2)
                             .cursor_pointer()
                             .child(div().flex_1().child(process))
                             .child(ferrite_ui::icons::icon(
                                 ferrite_ui::icons::CHEVRON_DOWN,
-                                ferrite_ui::theme::ROW_ICON,
-                                ferrite_ui::theme::INK_SUBTLE,
+                                ferrite_ui::theme::ICON,
+                                ferrite_ui::theme::TEXT_2,
                             ))
                             .relative()
                             .child(process_trigger.probe())
@@ -312,7 +312,7 @@ impl NewTaskView {
             .child(ferrite_ui::form::footer(
                 div().child(
                     ferrite_ui::components::text_ui()
-                        .text_color(gpui::rgb(ferrite_ui::theme::INK_SUBTLE))
+                        .text_color(gpui::rgb(ferrite_ui::theme::TEXT_2))
                         .child("Runs in its own worktree and branch."),
                 ),
                 div().flex().items_center().child(start),

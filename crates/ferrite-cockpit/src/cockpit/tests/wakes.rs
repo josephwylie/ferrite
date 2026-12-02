@@ -377,7 +377,7 @@ fn the_toast_float_redraws_only_as_its_toast_comes_and_goes(cx: &mut TestAppCont
     let came = counts(&panes) - before;
     // It rises in, a frame a beat, and lands.
     let rising_from = drawn::toast_renders();
-    for _ in 0..(ferrite_ui::theme::MOTION_TOAST_IN_MS + 32) / PUMP_MS {
+    for _ in 0..(ferrite_ui::theme::MOTION_TOAST.ms + 32) / PUMP_MS {
         beat(cx);
     }
     let rising = drawn::toast_renders() - rising_from;

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use ferrite_core::layout::Zone;
 use gpui::prelude::*;
-use gpui::{div, px, rgb, rgba, Context, Pixels, Render, SharedString, Window};
+use gpui::{div, px, rgb, Context, Pixels, Render, SharedString, Window};
 use ferrite_core::roster::PaneIdentity;
 
 use super::beside::Leaf;
@@ -179,32 +179,32 @@ impl Render for PaneGhost {
             .flex_1()
             .min_h_0()
             .overflow_hidden()
-            .gap(px(theme::SPACE_2))
-            .px(px(theme::PANE_PAD_X))
-            .py(px(theme::SPACE_3));
+            .gap(px(theme::S4))
+            .px(px(theme::S6))
+            .py(px(theme::S5));
         for share in GHOST_LINES {
             body = body.child(
                 div()
-                    .h(px(theme::SPACE_1_5))
+                    .h(px(theme::S3))
                     .w(gpui::relative(share))
-                    .bg(theme::paint::SELECTED),
+                    .bg(theme::SEL),
             );
         }
         let marker = if self.face.reader {
-            ferrite_ui::icons::icon(ferrite_ui::icons::FILE, theme::ROW_ICON, theme::INK_SUBTLE)
+            ferrite_ui::icons::icon(ferrite_ui::icons::FILE, theme::ICON, theme::TEXT_2)
                 .into_any_element()
         } else {
-            ferrite_ui::components::status_dot(theme::INK_SUBTLE).into_any_element()
+            ferrite_ui::components::status_dot(theme::TEXT_2).into_any_element()
         };
         let head = div()
             .flex()
             .items_center()
             .flex_shrink_0()
-            .gap(px(theme::SPACE_2))
-            .h(px(theme::PANE_HEAD_H))
+            .gap(px(theme::S4))
+            .h(px(theme::HEAD))
             .px(px(theme::HEAD_PAD_X))
             .border_b_1()
-            .border_color(theme::paint::LINE)
+            .border_color(theme::LINE)
             .font_family(theme::FONT_UI)
             .child(marker)
             .child(
@@ -213,9 +213,9 @@ impl Render for PaneGhost {
                     .flex_shrink(1.)
                     .truncate()
                     .font_weight(theme::W_LABEL)
-                    .text_size(px(theme::FS_UI))
-                    .line_height(px(theme::LH_UI))
-                    .text_color(rgb(theme::INK_STRONG))
+                    .text_size(px(theme::T_MD))
+                    .line_height(px(theme::LH_LG))
+                    .text_color(rgb(theme::TEXT))
                     .child(self.face.title.clone()),
             )
             .children(self.face.detail.clone().map(|detail| {
@@ -223,9 +223,9 @@ impl Render for PaneGhost {
                     .min_w_0()
                     .flex_shrink(1.)
                     .truncate()
-                    .text_size(px(theme::FS_UI))
-                    .line_height(px(theme::LH_UI))
-                    .text_color(rgb(theme::INK_SUBTLE))
+                    .text_size(px(theme::T_MD))
+                    .line_height(px(theme::LH_LG))
+                    .text_color(rgb(theme::TEXT_2))
                     .child(detail)
             }));
         let card = div()
@@ -235,8 +235,8 @@ impl Render for PaneGhost {
             .h(px(h))
             .overflow_hidden()
             .border_1()
-            .border_color(rgba(theme::FOCUS_RING))
-            .bg(theme::paint::FLOAT)
+            .border_color(theme::PRIMARY_RING)
+            .bg(rgb(theme::FLOAT))
             .shadow(ferrite_ui::components::float_shadow())
             .child(head)
             .child(body);

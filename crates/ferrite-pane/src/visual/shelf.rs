@@ -29,7 +29,7 @@ use gpui::{px, AnyElement, App, ClipboardItem, Entity, ListState, Pixels, Subscr
 use super::card::{self, Actions, Stage, MIN_LIVE_WIDTH};
 use super::element::{HeightChanged, Reach, WebView};
 use super::engine::{Availability, Visuals};
-use super::tokens::{self, Scheme};
+use super::tokens;
 use super::web::Page;
 use super::{Visual, VisualStatus};
 use crate::pane::Grid;
@@ -68,7 +68,7 @@ struct Slot {
 
 /// The tokens a page gets at `reading`.
 fn theme_css(reading: ReadingSize) -> String {
-    tokens::theme_css(Scheme::APP, reading)
+    tokens::theme_css(reading)
 }
 
 impl Shelf {
@@ -206,7 +206,7 @@ impl Shelf {
         if span <= 0. || rows.is_empty() {
             return;
         }
-        let content = (f32::from(viewport.size.width) - 2.0 * inset).min(theme::TX_COLUMN_MAX_W);
+        let content = (f32::from(viewport.size.width) - 2.0 * inset).min(theme::TX_W);
         let width = page_width(content);
         let live_width = width >= MIN_LIVE_WIDTH;
         if live_width {

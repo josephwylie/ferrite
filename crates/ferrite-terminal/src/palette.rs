@@ -9,14 +9,14 @@ use gpui::{rgb, Hsla};
 
 /// A foreground colour.
 pub(crate) fn foreground(color: Color) -> Hsla {
-    rgb(ink(color, theme::INK_STRONG)).into()
+    rgb(ink(color, theme::TEXT)).into()
 }
 
 /// A background colour; `None` for the default, which paints nothing.
 pub(crate) fn background(color: Color) -> Option<Hsla> {
     match color {
         Color::Named(NamedColor::Background) => None,
-        other => Some(rgb(ink(other, theme::INK_STRONG)).into()),
+        other => Some(rgb(ink(other, theme::TEXT)).into()),
     }
 }
 
@@ -26,9 +26,9 @@ fn ink(color: Color, default: u32) -> u32 {
         Color::Indexed(at) => indexed(at),
         Color::Named(named) => match named {
             NamedColor::Foreground | NamedColor::BrightForeground => default,
-            NamedColor::DimForeground => theme::INK_SUBTLE,
+            NamedColor::DimForeground => theme::TEXT_2,
             NamedColor::Background => theme::TERMINAL_ANSI[0],
-            NamedColor::Cursor => theme::TERMINAL_CURSOR,
+            NamedColor::Cursor => theme::TEXT,
             other => {
                 let at = other as usize;
                 match at {
@@ -64,7 +64,7 @@ mod tests {
 
     #[test]
     fn the_sixteen_are_the_themes_and_the_cube_and_greys_are_xterms() {
-        assert_eq!(ink(Color::Indexed(1), 0), theme::RED);
+        assert_eq!(ink(Color::Indexed(1), 0), theme::DANGER);
         assert_eq!(ink(Color::Named(NamedColor::BrightGreen), 0), theme::TERMINAL_ANSI[10]);
         assert_eq!(indexed(16), 0x000000);
         assert_eq!(indexed(231), 0xffffff);
@@ -78,6 +78,6 @@ mod tests {
         assert_eq!(ink(Color::Spec(Rgb { r: 1, g: 2, b: 3 }), 0), 0x010203);
         assert_eq!(background(Color::Named(NamedColor::Background)), None);
         assert!(background(Color::Indexed(4)).is_some());
-        assert_eq!(foreground(Color::Named(NamedColor::Foreground)), rgb(theme::INK_STRONG).into());
+        assert_eq!(foreground(Color::Named(NamedColor::Foreground)), rgb(theme::TEXT).into());
     }
 }

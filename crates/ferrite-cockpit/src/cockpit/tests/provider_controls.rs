@@ -55,7 +55,7 @@ fn contract_context_card_refreshes_and_shows_native_details(cx: &mut TestAppCont
     let deferred = cx.debug_bounds("context-category-1-9000").unwrap();
     let list = cx.debug_bounds("context-list-mcp-tools").unwrap();
     assert!(
-        deferred.top() - held.bottom() >= px(ferrite_ui::theme::USAGE_LEGEND_GROUP_GAP),
+        deferred.top() - held.bottom() >= px(ferrite_ui::theme::S3),
         "deferred tools stand apart"
     );
     assert!(list.top() > deferred.bottom(), "the lists come last");

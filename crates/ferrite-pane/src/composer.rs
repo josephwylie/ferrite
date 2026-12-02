@@ -7,7 +7,7 @@
 //! table of visual rows, so wrapped and hard-broken lines read alike.
 //!
 //! The caret is a bar (theme WP-D): `CARET_W` wide at the cursor's shaped
-//! x, one row high, in `INK_STRONG`, blinking softly while this line holds
+//! x, one row high, in `TEXT`, blinking softly while this line holds
 //! the keyboard, and not drawn at all when it does not. A line the cockpit
 //! keeps lit (`set_caret_lit`: Solo's, and the focused board Pane's) draws
 //! its bar whoever holds the keyboard; an unfocused board Pane's box shows
@@ -27,7 +27,7 @@ use ferrite_reviewr::model::{Comment as ReviewComment, CommentStore};
 
 use gpui::prelude::*;
 use gpui::{
-    actions, div, fill, point, px, relative, rgb, rgba, size, App, AvailableSpace, Bounds,
+    actions, div, fill, point, px, relative, rgb, size, App, AvailableSpace, Bounds,
     ClipboardEntry, ClipboardItem, ContentMask, Context, DispatchPhase, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     GlobalElementId, Hsla, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -315,7 +315,7 @@ impl Composer {
         }
     }
 
-    /// The skill tokens the line last drew in `SKILL_INK`.
+    /// The skill tokens the line last drew in `MERGED`.
     #[cfg(any(test, feature = "test-support"))]
     pub fn skill_ranges(&self) -> Vec<Range<usize>> {
         self.drawn_tokens(TokenKind::Skill)
@@ -566,15 +566,15 @@ impl Composer {
                 .tab_stop(true)
                 .key_context("PromptAttachment")
                 .p_0()
-                .px(px(ferrite_ui::theme::SPACE_1))
+                .px(px(ferrite_ui::theme::S2))
                 .h(px(ferrite_ui::theme::ATTACH_CHIP_H))
                 .flex()
                 .self_start()
                 .justify_start()
                 .items_center()
                 .gap(px(ferrite_ui::theme::CH))
-                .text_size(px(ferrite_ui::theme::FS_META))
-                .text_color(gpui::rgb(ferrite_ui::theme::INK_SUBTLE))
+                .text_size(px(ferrite_ui::theme::T_SM))
+                .text_color(gpui::rgb(ferrite_ui::theme::TEXT_2))
                 .accessibility_label(format!("{count} attachments"))
                 .child(ferrite_ui::icons::icon(
                     if shut {
@@ -582,8 +582,8 @@ impl Composer {
                     } else {
                         ferrite_ui::icons::CHEVRON_DOWN
                     },
-                    ferrite_ui::theme::ATTACH_THUMB,
-                    ferrite_ui::theme::INK_SUBTLE,
+                    ferrite_ui::theme::ICON_SM,
+                    ferrite_ui::theme::TEXT_2,
                 ))
                 .child(SharedString::from(format!("{count} attachments")))
                 .on_click(move |_, _, cx| {
@@ -1489,9 +1489,9 @@ pub struct Token {
 impl TokenKind {
     fn ink(self) -> u32 {
         match self {
-            Self::Skill => ferrite_ui::theme::SKILL_INK,
-            Self::File => ferrite_ui::theme::FILE_INK,
-            Self::Command => ferrite_ui::theme::MENTION_INK,
+            Self::Skill => ferrite_ui::theme::MERGED,
+            Self::File => ferrite_ui::theme::TEXT,
+            Self::Command => ferrite_ui::theme::TEXT,
         }
     }
 
@@ -1500,7 +1500,7 @@ impl TokenKind {
     fn icon(self, token: &str) -> Option<(&'static str, f32)> {
         use ferrite_ui::{icons, theme};
         match self {
-            Self::Skill => Some((icons::BOX, theme::SKILL_ICON_STROKE)),
+            Self::Skill => Some((icons::BOX, theme::ICON_STROKE)),
             Self::File => {
                 let path = std::path::Path::new(token.trim_start_matches('@'));
                 let image = crate::image_viewer::is_image(path);
@@ -1598,15 +1598,15 @@ fn wire_text(text: &str, tokens: &[Token]) -> String {
 }
 
 /// What the shaper draws in a token's sigil's place: an em space, the
-/// icon's 1em square (`TOKEN_ICON` at `FS_COMPOSER`).
+/// icon's 1em square (`TOKEN_ICON` at `T_LG`).
 const ICON_SLOT: &str = "\u{2003}";
 /// How many bytes longer the shaped text is per icon slot.
 const SLOT_EXTRA: usize = ICON_SLOT.len() - 1;
 
 /// The line's text runs: the base style, each token at `W_LABEL` in its
-/// kind's ink, the selection's own `INK_STRONG` ink over `selected` — the
+/// kind's ink, the selection's own `TEXT` ink over `selected` — the
 /// selection quad is the app's one translucent selection wash, painted
-/// under the shaped line — and the IME underline (`INK_SUBTLE`, 1px) over
+/// under the shaped line — and the IME underline (`TEXT_2`, 1px) over
 /// `marked`. Split at every boundary so each run wears exactly its styles.
 /// Ranges are in the shaped text's bytes.
 fn runs_for(
@@ -1649,14 +1649,14 @@ fn runs_for(
             .as_ref()
             .is_some_and(|selected| selected.start <= from && to <= selected.end)
         {
-            run.color = rgb(ferrite_ui::theme::INK_STRONG).into();
+            run.color = rgb(ferrite_ui::theme::TEXT).into();
         }
         if marked
             .as_ref()
             .is_some_and(|marked| marked.start <= from && to <= marked.end)
         {
             run.underline = Some(UnderlineStyle {
-                color: Some(rgb(ferrite_ui::theme::INK_SUBTLE).into()),
+                color: Some(rgb(ferrite_ui::theme::TEXT_2).into()),
                 thickness: px(1.),
                 wavy: false,
             });
@@ -2038,7 +2038,7 @@ impl Element for LineElement {
             && selected.is_empty()
             && blinks
             && ferrite_ui::loops_overlay::hosting(window, cx);
-        // The blink rides the shared pulse clock (theme rule 8), which
+        // The blink rides the shared pulse clock, which
         // draws it again through its fades and holds its plateaus; while
         // this line holds the keyboard the phase is the line's own, from its
         // last focus or edit. Still and solid under reduced motion.
@@ -2096,7 +2096,7 @@ impl Element for LineElement {
         let (selection, cursor, caret) = if selected.is_empty() {
             let at = layout.position(cursor);
             // The caret: a bar `CARET_W` wide and one row high. A lit line
-            // paints it in `CARET` at the blink's opacity; any other paints
+            // paints it in `TEXT` at the blink's opacity; any other paints
             // none.
             let block = Bounds::new(
                 point(bounds.left() + at.x, row_top(caret_row)),
@@ -2107,7 +2107,7 @@ impl Element for LineElement {
                     Vec::new(),
                     Some(fill(
                         block,
-                        Hsla::from(rgb(ferrite_ui::theme::CARET)).opacity(alpha),
+                        Hsla::from(rgb(ferrite_ui::theme::TEXT)).opacity(alpha),
                     )),
                     Some(Caret::Bar(alpha)),
                 ),
@@ -2119,7 +2119,7 @@ impl Element for LineElement {
             // as a unit, rounded (T3's node selection).
             let token = layout.tokens.iter().any(|token| token.range == selected);
             let radius = px(if token {
-                ferrite_ui::theme::TOKEN_SELECTION_R
+                ferrite_ui::theme::R_CAP
             } else {
                 0.
             });
@@ -2137,8 +2137,8 @@ impl Element for LineElement {
                             point(bounds.left() + to, row_top(index) + line_height),
                         ),
                         // One selection colour everywhere, whoever paints it:
-                        // the translucent wash, with `INK_STRONG` runs over it.
-                        rgba(ferrite_ui::theme::COMPOSER_SELECTION),
+                        // the translucent wash, with `TEXT` runs over it.
+                        ferrite_ui::theme::ACCENT_SOFT,
                     )
                     .corner_radii(radius)
                 })
@@ -2409,7 +2409,7 @@ impl Element for CaretOverlay {
         );
         self.block = Some(fill(
             block,
-            Hsla::from(rgb(ferrite_ui::theme::CARET)).opacity(alpha),
+            Hsla::from(rgb(ferrite_ui::theme::TEXT)).opacity(alpha),
         ));
         self.layout = Some(layout);
         #[cfg(any(test, feature = "test-support"))]
@@ -2446,7 +2446,7 @@ impl Element for CaretOverlay {
 }
 
 /// The face each Composer's line was last laid out in, for the font-role
-/// tests: the line is code text (theme rule 6).
+/// tests: the line is code text.
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing {
     use gpui::{App, EntityId, Global, SharedString};
@@ -2610,8 +2610,8 @@ mod tests {
 
     /// The run splitter hands the shaper exactly the text's length, token
     /// styling only inside token ranges, and the IME underline only inside
-    /// the marked range. Tokens wear T3's accents at `W_LABEL` on no
-    /// ground: a skill magenta, a file blue.
+    /// the marked range. Tokens wear their kind's ink at `W_LABEL` on no
+    /// ground.
     #[test]
     fn runs_split_at_token_and_marked_boundaries() {
         let text = "read @a now";
@@ -2625,7 +2625,7 @@ mod tests {
         let lens: Vec<usize> = runs.iter().map(|run| run.len).collect();
         assert_eq!(lens.iter().sum::<usize>(), text.len());
         assert_eq!(lens, [5, 2, 1, 3]);
-        assert_eq!(runs[1].color, rgb(0x0090cd).into(), "oklch(0.62 0.136 237)");
+        assert_eq!(runs[1].color, rgb(TokenKind::File.ink()).into());
         assert_eq!(runs[1].font.weight, ferrite_ui::theme::W_LABEL);
         assert!(runs[1].background_color.is_none());
         assert!(runs[0].background_color.is_none());
@@ -2635,7 +2635,7 @@ mod tests {
         assert_eq!(runs_for(&base(), 0, None, &[], None).len(), 1);
 
         let runs = runs_for(&base(), text.len(), None, &[(5..7, TokenKind::Skill)], None);
-        assert_eq!(runs[1].color, rgb(0xb261be).into(), "oklch(0.62 0.16 322)");
+        assert_eq!(runs[1].color, rgb(TokenKind::Skill.ink()).into());
     }
 
     /// The caret's hard blink: shown from its start for half the turn,
@@ -2656,13 +2656,13 @@ mod tests {
     #[test]
     fn selected_runs_take_the_strong_ink() {
         let base = TextRun {
-            color: rgb(ferrite_ui::theme::INK_STRONG).into(),
+            color: rgb(ferrite_ui::theme::TEXT).into(),
             ..base()
         };
         let runs = runs_for(&base, 11, None, &[], Some(5..7));
         let lens: Vec<usize> = runs.iter().map(|run| run.len).collect();
         assert_eq!(lens, [5, 2, 4]);
-        assert_eq!(runs[1].color, rgb(ferrite_ui::theme::INK_STRONG).into());
+        assert_eq!(runs[1].color, rgb(ferrite_ui::theme::TEXT).into());
         assert_eq!(runs[0].color, base.color);
     }
 
@@ -3143,7 +3143,7 @@ mod tests {
         cx.simulate_keystrokes("shift-enter");
         let rows = composer.read_with(cx, |composer, _| composer.rows());
         assert_eq!(rows, 2, "a second row");
-        let half = Duration::from_millis(ferrite_ui::theme::MOTION_COMPOSER_GROW_MS / 2);
+        let half = Duration::from_millis(ferrite_ui::theme::MOTION_COMPOSER_GROW.ms / 2);
         at(half, cx);
         let midway = height(cx);
         assert!(pitch < midway && midway < pitch * 2, "midway: {midway:?}");

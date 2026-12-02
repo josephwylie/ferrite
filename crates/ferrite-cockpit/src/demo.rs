@@ -1411,8 +1411,8 @@ mod tests {
                 .flex_col()
                 .w(px(900.))
                 .font_family(ferrite_ui::theme::FONT_UI)
-                .text_size(px(ferrite_ui::theme::FS_UI))
-                .line_height(px(ferrite_ui::theme::LH_UI))
+                .text_size(px(ferrite_ui::theme::T_MD))
+                .line_height(px(ferrite_ui::theme::LH_LG))
                 .children(self.decisions.iter().enumerate().map(|(at, decision)| {
                     let rows = decision::approval_rows(decision, None, None)
                         .into_iter()

@@ -62,7 +62,7 @@ fn the_title_bar_holds_only_the_panel_toggle(cx: &mut TestAppContext) {
 }
 
 /// T3's tab: 24 tall, never wider than 144, radius 6, 12px text; the shown
-/// one on `SELECTED`, the rest in `INK_SUBTLE`.
+/// one on `SEL`, the rest in `TEXT_2`.
 #[gpui::test]
 fn a_tab_reads_at_t3s_size(cx: &mut TestAppContext) {
     let (view, thread, cx) = solo("surfaces-tab-size", cx);
@@ -70,14 +70,14 @@ fn a_tab_reads_at_t3s_size(cx: &mut TestAppContext) {
     let file = cx
         .debug_bounds("panel-tab-File-a-file-with-a-very-long-name-for-the-strip.rs")
         .expect("its tab");
-    assert_eq!(file.size.height, px(SURFACE_TAB_H));
+    assert_eq!(file.size.height, px(CTL_SM));
     assert_eq!(file.size.height, px(24.));
     assert!(file.size.width <= px(SURFACE_TAB_MAX_W) && SURFACE_TAB_MAX_W == 144.);
-    assert_eq!((R_CONTROL, FS_BADGE), (6., 12.));
+    assert_eq!((R_CTL, T_SM), (6., 12.));
     let overview = cx.debug_bounds("panel-tab-Overview").unwrap();
     assert_eq!(overview.size.height, px(24.));
     let head = cx.debug_bounds("panel-head").unwrap();
-    assert_eq!(head.size.height, px(WIN_CHROME_H), "the title row");
+    assert_eq!(head.size.height, px(HEAD), "the title row");
 }
 
 #[gpui::test]
@@ -205,9 +205,7 @@ fn an_empty_panel_says_open_a_surface_and_takes_its_keys(cx: &mut TestAppContext
     assert!(cx.debug_bounds("panel").is_some(), "the Panel stays on");
     assert!(cx.debug_bounds("panel-empty-head").is_some(), "Open a surface");
     let row = cx.debug_bounds("panel-open-B").expect("its rows");
-    assert_eq!(row.size.height, px(SURFACE_EMPTY_ROW_H));
-    assert_eq!(SURFACE_EMPTY_ROW_H, 32.);
-    assert_eq!(KEY_CAP_SOFT, 20.);
+    assert_eq!(row.size.height, px(BAR));
     // ↓ from the top, then ↑ twice wraps to the foot (Overview); ↵ opens it.
     view.update(cx, |view, cx| {
         let down = gpui::Keystroke::parse("down").unwrap();
@@ -239,7 +237,7 @@ fn maximize_covers_all_but_the_boards_least_and_restores(cx: &mut TestAppContext
     cx.simulate_click(door.center(), gpui::Modifiers::none());
     tick(cx);
     let wide = cx.debug_bounds("panel").unwrap().size.width;
-    assert_eq!(wide, px(1900. - NAV_COLUMN_W - DOCK_THREAD_MIN_W));
+    assert_eq!(wide, px(1900. - SIDEBAR_W - DOCK_THREAD_MIN_W));
     assert!(view.read_with(cx, |view, _| view.panel.surfaces.get(thread).unwrap().maximized));
     let door = cx.debug_bounds("panel-restore").unwrap();
     cx.simulate_click(door.center(), gpui::Modifiers::none());
@@ -289,7 +287,7 @@ fn the_left_edge_resizes_the_panel_never_under_its_floor(cx: &mut TestAppContext
     // A Terminal widens it to its own floor.
     cx.simulate_keystrokes("cmd-j");
     tick(cx);
-    assert_eq!(cx.debug_bounds("panel").unwrap().size.width, px(TERMINAL_W + CAPTION_ALLOWANCE));
+    assert_eq!(cx.debug_bounds("panel").unwrap().size.width, px(SIDE_PANEL_W + CAPTION_ALLOWANCE));
     assert_eq!(panel_tabs(&view, thread, cx).1, Some(SurfaceId::Terminal(1)));
 }
 
@@ -362,7 +360,7 @@ fn the_plus_stays_in_view_past_overflowing_tabs(cx: &mut TestAppContext) {
     let (view, thread, cx) = solo("surfaces-overflow-plus", cx);
     let overview = cx.debug_bounds("panel-tab-Overview").unwrap();
     let plus = cx.debug_bounds("panel-plus").expect("the +");
-    assert_eq!(plus.left() - overview.right(), px(SURFACE_HEAD_GAP), "the + follows the last tab");
+    assert_eq!(plus.left() - overview.right(), px(S2), "the + follows the last tab");
     for at in 0..12 {
         upsert(&view, thread, SurfaceId::File(format!("/tmp/overflowing-plus-{at}.rs").into()), cx);
     }
@@ -395,7 +393,7 @@ fn the_plus_stays_in_view_past_overflowing_tabs(cx: &mut TestAppContext) {
     }
     assert_eq!(
         menu.top() - plus.bottom(),
-        px(ferrite_ui::theme::MENU_UNDER_GAP),
+        px(ferrite_ui::theme::S2),
         "the menu {menu:?} hangs under the + {plus:?}"
     );
 }
@@ -451,7 +449,7 @@ fn a_spent_chevron_takes_no_press(cx: &mut TestAppContext) {
         view.read_with(cx, |view, _| -f32::from(view.panel.tabs_scroll.offset().x))
     };
     let head = cx.debug_bounds("panel-head").expect("the Panel's head");
-    let left = gpui::point(head.left() + px(SURFACE_HEAD_PAD_L + 10.), head.center().y);
+    let left = gpui::point(head.left() + px(S4 + 10.), head.center().y);
     cx.simulate_click(left, gpui::Modifiers::none());
     tick(cx);
     assert_eq!(scrolled(cx), 0., "nothing to the left: the press scrolls nothing");
@@ -491,10 +489,10 @@ fn a_chevron_eases_the_strip(cx: &mut TestAppContext) {
             cx.run_until_parked();
         }
     };
-    frames(cx, MOTION_TAB_SCROLL_MS / 3);
+    frames(cx, MOTION_TAB_SCROLL.ms / 3);
     let midway = scrolled(cx);
     assert!(midway > 0. && midway < step - 1., "on its way: {midway} of {step}");
-    frames(cx, MOTION_TAB_SCROLL_MS);
+    frames(cx, MOTION_TAB_SCROLL.ms);
     assert!((scrolled(cx) - step).abs() < 1., "landed");
 }
 

@@ -395,7 +395,7 @@ impl Render for ToastsView {
             cx.background_executor().now(),
             ferrite_ui::motion::reduced_motion(cx),
         );
-        use ferrite_ui::theme::{PANE_HEAD_H, TOAST_BOX_RIGHT, TOAST_W, WIN_CHROME_H};
+        use ferrite_ui::theme::{HEAD, TOAST_BOX_RIGHT, TOAST_W};
         let viewport = window.viewport_size();
         // What it hangs under, at its width and right edge: the window's
         // head and a Pane's head row, `TOAST_BOX_RIGHT` in from the board's
@@ -403,7 +403,7 @@ impl Render for ToastsView {
         let right = board_right + TOAST_BOX_RIGHT;
         let room = f32::from(viewport.width) - nav_w - right - TOAST_BOX_RIGHT;
         let width = TOAST_W.min(room.max(0.));
-        let over = WIN_CHROME_H + PANE_HEAD_H;
+        let over = HEAD + HEAD;
         let anchor = gpui::Bounds::new(
             gpui::point(viewport.width - px(right + width), px(0.)),
             gpui::size(px(width), px(over)),

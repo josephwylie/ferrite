@@ -140,7 +140,7 @@ use ferrite_core::checkout::WorkspaceChoice;
 use ferrite_core::{DecisionAnswer, MachineId, ProjectKey, ThreadId, ThreadKey};
 use gpui::prelude::*;
 use gpui::{
-    actions, anchored, deferred, div, px, rgb, rgba, AnyElement, ClickEvent, ClipboardItem,
+    actions, anchored, deferred, div, px, rgb, AnyElement, ClickEvent, ClipboardItem,
     Context, Div, Entity, EventEmitter, FocusHandle, Focusable, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, SharedString, Stateful, Window,
 };
@@ -1397,16 +1397,16 @@ impl CockpitView {
         self.cockpit.read(cx).roster().focused_thread()
     }
 
-    /// The one plane's seams (theme rule 2): a `LINE` hairline closing the
+    /// The one plane's seams: a `LINE` hairline closing the
     /// head row from the nav's edge across (Claude's: the sidebar's head
     /// has none), and from it down to the window's foot, one at the nav's
     /// edge and one at the panel's. They
     /// paint over the regions and take no pointer, so a region needs no
     /// edge of its own.
     fn plane_seams(&self, panel_w: f32) -> gpui::Div {
-        use ferrite_ui::theme::{paint, HAIRLINE_W, WIN_CHROME_H};
-        let line = || div().absolute().bg(paint::LINE);
-        let column = |at: gpui::Div| at.top(px(WIN_CHROME_H)).bottom_0().w(px(HAIRLINE_W));
+        use ferrite_ui::theme::{HAIRLINE_W, HEAD, LINE};
+        let line = || div().absolute().bg(LINE);
+        let column = |at: gpui::Div| at.top(px(HEAD)).bottom_0().w(px(HAIRLINE_W));
         div()
             .debug_selector(|| "plane-seams".into())
             .absolute()
@@ -1415,7 +1415,7 @@ impl CockpitView {
                 line()
                     .left_0()
                     .right_0()
-                    .top(px(WIN_CHROME_H - HAIRLINE_W))
+                    .top(px(HEAD - HAIRLINE_W))
                     .h(px(HAIRLINE_W)),
             )
             .when(panel_w > 0.0, |seams| {
@@ -2000,7 +2000,7 @@ impl CockpitView {
             // the board reserves rather than take a row of its own.
             .relative()
             .size_full()
-            .bg(ferrite_ui::theme::paint::WINDOW)
+            .bg(rgb(ferrite_ui::theme::GROUND))
             .font_family(ferrite_ui::theme::FONT_UI)
             .map(ferrite_ui::components::tabular)
             .track_focus(&self.focus)
@@ -2246,7 +2246,7 @@ impl CockpitView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .children(self.nav(cx))
+                    .children(self.nav())
                     // The board lies from its own left edge — the column's
                     // width this frame — so it rides cmd-B with the column,
                     // every frame (F-12).
@@ -2287,17 +2287,6 @@ impl CockpitView {
             .children(self.kit_toasts(window, cx))
     }
 }
-
-impl CockpitView {
-
-
-    fn board_ground(&self, cx: &gpui::App) -> ferrite_ui::theme::Paint {
-        let lone = !self.destination_shown() && !self.empty_board_shown(cx);
-        ferrite_ui::theme::Paint::solid(ferrite_ui::theme::tx_ground(lone))
-    }
-
-}
-
 
 /// Where Ferrite was started. Demo fixtures use this as their checkout;
 /// production startup must not register it as a Project implicitly.

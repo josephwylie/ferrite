@@ -9,7 +9,7 @@ use gpui::prelude::*;
 use gpui::{div, px, rgb, AnyElement, Div, ElementId, SharedString, Stateful};
 use std::time::Instant;
 
-use ferrite_ui::theme::{self, INK_STRONG, INK_SUBTLE};
+use ferrite_ui::theme::{self, TEXT, TEXT_2};
 use ferrite_ui::{icons, motion};
 
 /// What a piece of background work is. Declaration order is display order
@@ -178,33 +178,33 @@ pub fn now_line(name: &'static str, key: u64, line: NowLine, actions: Vec<AnyEle
         title,
         description,
     } = line;
-    let icon_ink = if needs_you { theme::BLUE } else { INK_SUBTLE };
+    let icon_ink = if needs_you { theme::STEEL } else { TEXT_2 };
     let line = div()
         .debug_selector(move || format!("{name}-line"))
         .flex()
         .flex_shrink_0()
         .items_baseline()
-        .gap(px(theme::BACKGROUND_LINE_GAP))
+        .gap(px(theme::S3))
         .w_full()
         .min_w_0()
-        .px(px(theme::BACKGROUND_LINE_PAD_X))
-        .pb(px(theme::BACKGROUND_LINE_PAD_B))
+        .px(px(theme::S2))
+        .pb(px(theme::S4))
         .font_family(theme::FONT_UI)
-        .text_size(px(theme::FS_BADGE))
-        .line_height(px(theme::LH_META))
+        .text_size(px(theme::T_SM))
+        .line_height(px(theme::LH_SM))
         .whitespace_nowrap()
-        .text_color(rgb(INK_SUBTLE))
+        .text_color(rgb(TEXT_2))
         .child(
             div()
                 .flex_shrink_0()
                 .self_center()
-                .child(icons::icon(icon, theme::BACKGROUND_LINE_ICON, icon_ink)),
+                .child(icons::icon(icon, theme::ICON, icon_ink)),
         )
         .child(
             div()
                 .flex()
                 .min_w_0()
-                .gap(px(theme::SPACE_1))
+                .gap(px(theme::S2))
                 .child(div().min_w_0().truncate().child(SharedString::from(title)))
                 .children(description.map(|description| {
                     div()
@@ -219,8 +219,8 @@ pub fn now_line(name: &'static str, key: u64, line: NowLine, actions: Vec<AnyEle
                 .flex()
                 .flex_shrink_0()
                 .items_baseline()
-                .gap(px(theme::BACKGROUND_LINE_ACTIONS_GAP))
-                .ml(px(theme::SPACE_1_5))
+                .gap(px(theme::S4))
+                .ml(px(theme::S3))
                 .children(actions),
         );
     motion::fade_in(
@@ -244,12 +244,12 @@ pub fn inline_action(
 ) -> gpui::component::button::Button {
     let clear: gpui::Hsla = gpui::rgba(0).into();
     ferrite_ui::components::faded_button(id, clear, clear, clear, rgb(ink).into(), cx)
-        .h(px(theme::LH_META))
+        .h(px(theme::LH_SM))
         .p_0()
         .child(
             div()
-                .text_size(px(theme::FS_BADGE))
-                .line_height(px(theme::LH_META))
+                .text_size(px(theme::T_SM))
+                .line_height(px(theme::LH_SM))
                 .font_weight(theme::W_LABEL)
                 .text_color(rgb(ink))
                 .hover(|style| style.underline())
@@ -265,7 +265,7 @@ pub fn inline_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -
         .id(id)
         .cursor_pointer()
         .font_weight(theme::W_LABEL)
-        .text_color(rgb(INK_STRONG))
+        .text_color(rgb(TEXT))
         .hover(|style| style.underline())
         .child(label.into())
 }

@@ -87,7 +87,7 @@ impl AnnotationEditor {
             label,
             tool: Tool::Pen,
             ink: Ink {
-                color: format!("#{:06x}", theme::SEND_LIT),
+                color: format!("#{:06x}", theme::ACCENT),
                 width: 3.,
             },
             redo: vec![],
@@ -216,9 +216,9 @@ fn control(
     cx: &App,
 ) -> gpui::component::button::Button {
     let rest = if selected {
-        theme::paint::LIT_WASH
+        theme::ACCENT_SOFT
     } else {
-        theme::Paint(theme::TRANSPARENT)
+        theme::TRANSPARENT
     };
     components::form_button_on(id, rest, cx)
         .h(px(28.))
@@ -228,9 +228,9 @@ fn control(
         .line_height(px(16.))
         .font_weight(theme::W_LABEL)
         .text_color(rgb(if selected {
-            theme::SEND_LIT
+            theme::ACCENT
         } else {
-            theme::INK_STRONG
+            theme::TEXT
         }))
 }
 
@@ -251,9 +251,9 @@ fn control_group() -> gpui::Div {
         .gap(px(2.))
         .p(px(4.))
         .border_1()
-        .border_color(rgb(theme::LINE))
+        .border_color(theme::LINE)
         .rounded(px(8.))
-        .bg(rgb(theme::CARD))
+        .bg(rgb(theme::GROUND))
 }
 
 fn field() -> gpui::Div {
@@ -264,8 +264,8 @@ fn field() -> gpui::Div {
         .py(px(4.))
         .rounded(px(6.))
         .border_1()
-        .border_color(rgb(theme::INPUT_EDGE))
-        .bg(rgb(theme::FRAME))
+        .border_color(theme::LINE_2)
+        .bg(rgb(theme::GROUND))
 }
 
 fn feedback_bounds(selection: &Selection, drawings: &[Drawing]) -> Option<Rect> {
@@ -397,9 +397,9 @@ impl Render for AnnotationEditor {
                     tool.label(),
                     14.,
                     if self.tool == tool {
-                        theme::SEND_LIT
+                        theme::ACCENT
                     } else {
-                        theme::INK_STRONG
+                        theme::TEXT
                     },
                 ))
                 .on_click(cx.listener(move |this, _, _, cx| this.select_tool(tool, cx))),
@@ -407,10 +407,10 @@ impl Render for AnnotationEditor {
         }
         let mut inks = control_group();
         for (name, color) in [
-            ("Red", theme::RED),
-            ("Blue", theme::SEND_LIT),
-            ("Green", theme::GREEN),
-            ("White", theme::INK_STRONG),
+            ("Red", theme::DANGER),
+            ("Blue", theme::ANSI_BLUE),
+            ("Green", theme::OK),
+            ("White", theme::ACCENT),
         ] {
             inks = inks.child(
                 control(
@@ -438,9 +438,9 @@ impl Render for AnnotationEditor {
                     format!("{width} px"),
                     12.,
                     if self.ink.width == width as f64 {
-                        theme::SEND_LIT
+                        theme::ACCENT
                     } else {
-                        theme::INK_STRONG
+                        theme::TEXT
                     },
                 ))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -539,17 +539,17 @@ impl Render for AnnotationEditor {
             .gap(px(2.))
             .child(
                 control("annotation-undo", false, cx)
-                    .child(control_label("Undo", 12., theme::INK_STRONG))
+                    .child(control_label("Undo", 12., theme::TEXT))
                     .on_click(cx.listener(|this, _, _, cx| this.undo(cx))),
             )
             .child(
                 control("annotation-redo", false, cx)
-                    .child(control_label("Redo", 12., theme::INK_STRONG))
+                    .child(control_label("Redo", 12., theme::TEXT))
                     .on_click(cx.listener(|this, _, _, cx| this.redo(cx))),
             )
             .child(
                 control("annotation-clear", false, cx)
-                    .child(control_label("Clear drawings", 12., theme::INK_STRONG))
+                    .child(control_label("Clear drawings", 12., theme::TEXT))
                     .on_click(cx.listener(|this, _, _, cx| {
                         if !this.drawings.is_empty() {
                             this.checkpoint();
@@ -561,7 +561,7 @@ impl Render for AnnotationEditor {
             .child(
                 control("annotation-cancel", false, cx)
                     .debug_selector(|| "annotation-cancel".into())
-                    .child(control_label("Cancel", 12., theme::INK_STRONG))
+                    .child(control_label("Cancel", 12., theme::TEXT))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Cancelled))),
             );
         let focused = gpui::Focusable::focus_handle(self.comment.read(cx), cx).is_focused(window);
@@ -575,7 +575,7 @@ impl Render for AnnotationEditor {
             .py(px(6.))
             .border_b_1()
             .border_color(if focused {
-                rgb(theme::SEND_LIT).into()
+                rgb(theme::ACCENT).into()
             } else {
                 gpui::Hsla::transparent_black()
             })
@@ -588,7 +588,7 @@ impl Render for AnnotationEditor {
                         .absolute()
                         .top(px(6.))
                         .left_0()
-                        .text_color(rgb(theme::INK_SUBTLE))
+                        .text_color(rgb(theme::TEXT_2))
                         .child("Describe the change…"),
                 )
             })
@@ -603,8 +603,8 @@ impl Render for AnnotationEditor {
             .overflow_y_scroll()
             .rounded(px(12.))
             .border_1()
-            .border_color(rgb(theme::LINE))
-            .bg(rgb(theme::CARD))
+            .border_color(theme::LINE)
+            .bg(rgb(theme::GROUND))
             .shadow(components::float_shadow())
             .child(
                 div()
@@ -619,7 +619,7 @@ impl Render for AnnotationEditor {
                             .h(px(32.))
                             .p_0()
                             .flex_shrink_0()
-                            .child(icons::icon(icons::LIST_FILTER, 15., theme::INK_SUBTLE))
+                            .child(icons::icon(icons::LIST_FILTER, 15., theme::TEXT_2))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.options_expanded = !this.options_expanded;
                                 cx.notify();
@@ -629,10 +629,10 @@ impl Render for AnnotationEditor {
                     .child(
                         components::faded_button(
                             "annotation-add",
-                            rgb(theme::SEND_LIT).into(),
-                            rgb(theme::SEND_LIT_HOVER).into(),
-                            rgb(theme::SEND_LIT_HOVER).into(),
-                            rgb(theme::ON_SEND_LIT).into(),
+                            rgb(theme::ACCENT).into(),
+                            rgb(theme::ACCENT).into(),
+                            rgb(theme::ACCENT).into(),
+                            rgb(theme::ON_ACCENT).into(),
                             cx,
                         )
                         .tab_stop(true)
@@ -641,7 +641,7 @@ impl Render for AnnotationEditor {
                         .rounded(px(6.))
                         .flex_shrink_0()
                         .debug_selector(|| "annotation-add".into())
-                        .child(control_label("Attach", 14., theme::ON_SEND_LIT))
+                        .child(control_label("Attach", 14., theme::ON_ACCENT))
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.emit(EditorEvent::Added {
                                 comment: this.comment.read(cx).text().to_owned(),
@@ -658,7 +658,7 @@ impl Render for AnnotationEditor {
                         .gap(px(4.))
                         .p(px(8.))
                         .border_t_1()
-                        .border_color(rgb(theme::LINE))
+                        .border_color(theme::LINE)
                         .child(
                             inks.border_0()
                                 .rounded_none()
@@ -671,7 +671,7 @@ impl Render for AnnotationEditor {
                                     div()
                                         .text_size(px(12.))
                                         .line_height(px(16.))
-                                        .text_color(rgb(theme::INK_SUBTLE))
+                                        .text_color(rgb(theme::TEXT_2))
                                         .child("Text label"),
                                 )
                                 .child(
@@ -770,7 +770,7 @@ impl Render for AnnotationEditor {
             .font_family(theme::FONT_UI)
             .text_size(px(14.))
             .line_height(px(20.))
-            .text_color(rgb(theme::INK_STRONG))
+            .text_color(rgb(theme::TEXT))
             .child(stage)
             .child(chrome)
     }
@@ -790,7 +790,7 @@ fn display_viewport(annotation: &Annotation) -> Viewport {
 }
 
 pub fn annotation_context(annotation: &Annotation) -> AnyElement {
-    let mut context = div().flex().flex_col().gap(px(theme::SPACE_2));
+    let mut context = div().flex().flex_col().gap(px(theme::S4));
     if let Selection::Live { feedback } = &annotation.capture().selection {
         if let LiveScreenshot::Unavailable { reason } = &feedback.screenshot {
             context = context.child(format!("Screenshot unavailable. {reason}"));
@@ -892,7 +892,7 @@ fn stage(
         .debug_selector(|| "annotation-stage".into())
         .relative()
         .flex_1()
-        .min_h(px(theme::ROW * 4.))
+        .min_h(px(theme::LH_LG * 4.))
         .w_full()
         .overflow_hidden()
         .child(
@@ -963,13 +963,13 @@ fn stage(
                                     &viewport,
                                 ),
                             );
-                            let fill: gpui::Hsla = rgb(theme::SEND_LIT).into();
+                            let fill: gpui::Hsla = rgb(theme::ACCENT).into();
                             window.paint_quad(gpui::fill(selected, fill.opacity(0.1)));
                             paint(
                                 &Drawing::Rectangle {
                                     bounds: selection.clone(),
                                     ink: Ink {
-                                        color: format!("#{:06x}", theme::SEND_LIT),
+                                        color: format!("#{:06x}", theme::ACCENT),
                                         width: 2.,
                                     },
                                 },
@@ -991,7 +991,7 @@ fn stage(
         )
 }
 fn color(ink: &Ink) -> u32 {
-    u32::from_str_radix(ink.color.trim_start_matches('#'), 16).unwrap_or(theme::RED)
+    u32::from_str_radix(ink.color.trim_start_matches('#'), 16).unwrap_or(theme::DANGER)
 }
 fn map(p: &EvidencePoint, bounds: Bounds<Pixels>, viewport: &Viewport) -> gpui::Point<Pixels> {
     bounds.origin

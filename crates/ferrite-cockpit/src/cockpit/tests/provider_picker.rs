@@ -800,7 +800,7 @@ fn the_model_picker_is_one_popover_of_one_height(cx: &mut TestAppContext) {
     let permissions = cx.debug_bounds("model-picker-permissions");
     if let Some(permissions) = permissions {
         assert!(
-            footer.right() - permissions.right() <= px(ferrite_ui::theme::SPACE_3 + 1.),
+            footer.right() - permissions.right() <= px(ferrite_ui::theme::S5 + 1.),
             "the permissions sit at the footer's far end"
         );
     }

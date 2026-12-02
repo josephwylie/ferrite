@@ -1161,8 +1161,8 @@ impl CockpitView {
 
     /// A draft's Project or Workspace menu, hung off its chip on the strip
     /// over the box (ADR 0014): its left edge at the chip's, its foot
-    /// `FLOAT_OFFSET` over the chip — or, opened from the hero's project
-    /// word, `FLOAT_OFFSET` under it — kept inside the window's margin. The chip has been
+    /// `S3` over the chip — or, opened from the hero's project
+    /// word, `S3` under it — kept inside the window's margin. The chip has been
     /// drawn before it can be pressed, so its bounds are always recorded.
     pub(super) fn band_menu_element(
         &self,
@@ -1171,9 +1171,7 @@ impl CockpitView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        use ferrite_ui::theme::{
-            FLOAT_OFFSET, GRID_PAD, MENU_WINDOW_MARGIN, SLASH_MENU_W, WORKSPACE_MENU_W,
-        };
+        use ferrite_ui::theme::{S3, WINDOW_PAD, S6, SLASH_MENU_W, WORKSPACE_MENU_W};
         let Band { chip, from_hero: hero } = open.kind;
         let trigger = self.trigger(&open.kind.trigger())?;
         // Above its chip on the strip over the box; or below the hero's
@@ -1181,13 +1179,13 @@ impl CockpitView {
         let (anchor, at, opens) = if hero {
             (
                 gpui::Anchor::TopLeft,
-                gpui::point(trigger.left(), trigger.bottom() + px(FLOAT_OFFSET)),
+                gpui::point(trigger.left(), trigger.bottom() + px(S3)),
                 ferrite_ui::motion::Opens::Down,
             )
         } else {
             (
                 gpui::Anchor::BottomLeft,
-                gpui::point(trigger.left(), trigger.top() - px(FLOAT_OFFSET)),
+                gpui::point(trigger.left(), trigger.top() - px(S3)),
                 ferrite_ui::motion::Opens::Up,
             )
         };
@@ -1201,7 +1199,7 @@ impl CockpitView {
                 )
             });
         let width = if previous { WORKSPACE_MENU_W } else { SLASH_MENU_W }
-            .min(f32::from(window.viewport_size().width) - 2. * MENU_WINDOW_MARGIN);
+            .min(f32::from(window.viewport_size().width) - 2. * S6);
         let surface = div()
             .debug_selector(|| "composer-menu".into())
             .w(px(width))
@@ -1210,7 +1208,7 @@ impl CockpitView {
             anchored()
                 .anchor(anchor)
                 .position(at)
-                .snap_to_window_with_margin(px(GRID_PAD))
+                .snap_to_window_with_margin(px(WINDOW_PAD))
                 .child(self.popup_face(face, "band-menu-in", surface, opens, cx))
                 .into_any_element(),
         )

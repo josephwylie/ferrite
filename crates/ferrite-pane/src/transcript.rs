@@ -280,9 +280,9 @@ impl TranscriptInput {
     fn shape(&self) -> RowShape {
         let mut shape = RowShape {
             top_pad: if self.presentation.solo {
-                theme::TX_PAD_T
+                theme::S6
             } else {
-                theme::TX_PAD_T_BOARD
+                theme::S5
             },
             working: self
                 .presentation
@@ -1248,7 +1248,7 @@ impl TranscriptView {
                 else {
                     return;
                 };
-                let into = (row.gap() - theme::TX_SEND_ANCHOR_OFFSET).max(0.);
+                let into = (row.gap() - theme::S6).max(0.);
                 self.send_anchor = Some(row.id().clone());
                 self.runway.set(Runway {
                     jump: Some(into),
@@ -1624,7 +1624,7 @@ impl TranscriptView {
                     // The first icon's ink, not its box, on the prose's
                     // edge (one left edge).
                     .ml(px(
-                        -(theme::MESSAGE_ACTION - theme::MESSAGE_ACTION_GLYPH) / 2.
+                        -(theme::MESSAGE_ACTION - theme::ICON_SM) / 2.
                     ))
                     .child(self.copy_action(row.id(), source.to_owned()))
                     .children(view.as_ref().and_then(|view| {
@@ -1659,7 +1659,7 @@ impl TranscriptView {
                         div()
                             .debug_selector(|| "answer-chapter".into())
                             .flex_shrink_0()
-                            .text_color(gpui::rgb(theme::INK_SUBTLE))
+                            .text_color(gpui::rgb(theme::TEXT_2))
                             .child("Chapter")
                     }))
                     .children(time)
@@ -1700,7 +1700,7 @@ impl TranscriptView {
                                 .landing(landing),
                         ),
                 )
-                .children(actions.map(|actions| actions.mt(px(theme::MESSAGE_ACTIONS_GAP))))
+                .children(actions.map(|actions| actions.mt(px(theme::S3))))
                 .into_any_element();
         }
         let Some(block) = blocks.first() else {
@@ -1914,7 +1914,7 @@ impl TranscriptView {
                     face,
                     open,
                     targeted,
-                    ground: theme::tx_ground(self.input.presentation.solo),
+                    ground: theme::GROUND,
                 },
             );
         }
@@ -1997,7 +1997,7 @@ impl TranscriptView {
                         .map(|tool| Some(self.input.presentation.agents.get(&tool.call)?.provider))
                         .collect(),
                     rows,
-                    ground: theme::tx_ground(self.input.presentation.solo),
+                    ground: theme::GROUND,
                 },
             );
         }
@@ -2029,7 +2029,7 @@ impl TranscriptView {
                 members: Box::new(members),
                 list: list.as_deref().map(|list| (list, opened)),
                 view_h: self.list_h.get(),
-                ground: theme::tx_ground(self.input.presentation.solo),
+                ground: theme::GROUND,
             },
         );
         if let (Some(list), Some(window)) = (list.as_deref(), window) {
@@ -2202,7 +2202,7 @@ impl TranscriptView {
     }
 
     /// A long prompt's `Show full message` / `Show less` (T3's ghost-muted
-    /// xs button): `INK_SUBTLE` meta type, `INK_STRONG` on the raised hover
+    /// xs button): `TEXT_2` meta type, `TEXT` on the raised hover
     /// ground, toggling its clamp (`DisclosureId::Prompt`).
     fn clamp_toggle(&self, clamp: DisclosureId, open: bool, view: Option<Entity<Self>>) -> AnyElement {
         div()
@@ -2214,12 +2214,12 @@ impl TranscriptView {
             .flex()
             .items_center()
             .h(px(theme::MESSAGE_ACTION))
-            .px(px(theme::MESSAGE_ACTION_PAD_X))
-            .rounded(px(theme::R_CONTROL))
-            .text_size(px(theme::FS_BADGE))
-            .text_color(gpui::rgb(theme::INK_SUBTLE))
+            .px(px(theme::S3))
+            .rounded(px(theme::R_CTL))
+            .text_size(px(theme::T_SM))
+            .text_color(gpui::rgb(theme::TEXT_2))
             .cursor_pointer()
-            .hover(|style| style.bg(theme::paint::HOVER).text_color(gpui::rgb(theme::INK_STRONG)))
+            .hover(|style| style.bg(theme::HOVER).text_color(gpui::rgb(theme::TEXT)))
             .child(if open { "Show less" } else { "Show full message" })
             .when_some(view, |button, view| {
                 button.on_click(move |_, _, cx| {
@@ -2272,9 +2272,9 @@ impl TranscriptView {
             .items_center()
             .justify_center()
             .size(px(theme::MESSAGE_ACTION))
-            .rounded(px(theme::R_CONTROL));
+            .rounded(px(theme::R_CTL));
         let face = |opacity| {
-            ferrite_ui::icons::icon(glyph, theme::MESSAGE_ACTION_GLYPH, theme::INK_SUBTLE)
+            ferrite_ui::icons::icon(glyph, theme::ICON_SM, theme::TEXT_2)
                 .opacity(opacity)
         };
         let door = match allowed {
@@ -2369,7 +2369,7 @@ impl TranscriptView {
         let queued = (self.input.presentation.queued > 0).then(|| {
             div()
                 .debug_selector(|| "scroll-to-end-queued".into())
-                .text_color(gpui::rgb(theme::INK_SUBTLE))
+                .text_color(gpui::rgb(theme::TEXT_2))
                 .child(format!("· {} queued", self.input.presentation.queued))
         });
         Some(
@@ -2377,7 +2377,7 @@ impl TranscriptView {
                 .absolute()
                 .left_0()
                 .right_0()
-                .bottom(px(theme::SCROLL_END_INSET))
+                .bottom(px(theme::S4))
                 .flex()
                 .justify_center()
                 .child(
@@ -2387,24 +2387,24 @@ impl TranscriptView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .gap(px(theme::SCROLL_END_GAP))
-                        .h(px(theme::SCROLL_END_H))
-                        .px(px(theme::SCROLL_END_PAD_X))
+                        .gap(px(theme::S2))
+                        .h(px(theme::CTL_SM))
+                        .px(px(theme::S3))
                         .rounded_full()
                         .whitespace_nowrap()
-                        .bg(theme::paint::CARD)
+                        .bg(gpui::rgb(theme::GROUND))
                         .border_1()
                         .border_color(ferrite_ui::motion::mix(
-                            theme::SCROLL_END_BORDER.into(),
-                            theme::SCROLL_END_BORDER_HOVER.into(),
+                            theme::LINE_2.into(),
+                            theme::LINE_2.into(),
                             t,
                         ))
-                        .shadow(ferrite_ui::components::pill_shadow())
+                        .shadow(ferrite_ui::components::float_shadow())
                         .font_family(theme::FONT_UI)
-                        .text_size(px(theme::FS_BADGE))
-                        .line_height(px(theme::LH_META))
+                        .text_size(px(theme::T_SM))
+                        .line_height(px(theme::LH_SM))
                         .font_weight(theme::W_LABEL)
-                        .text_color(gpui::rgb(theme::INK_STRONG))
+                        .text_color(gpui::rgb(theme::TEXT))
                         .cursor_pointer()
                         .on_hover(ferrite_ui::motion::hover_listener(key))
                         // Down, not click: the press never takes focus from
@@ -2415,8 +2415,8 @@ impl TranscriptView {
                         })
                         .child(ferrite_ui::icons::icon(
                             ferrite_ui::icons::CHEVRON_DOWN,
-                            theme::SCROLL_END_GLYPH,
-                            theme::INK_SUBTLE,
+                            theme::ICON,
+                            theme::TEXT_2,
                         ))
                         .child("Scroll to end")
                         .children(queued),
@@ -2494,7 +2494,7 @@ fn hang_menu(
         gpui::anchored()
             .anchor(corner)
             .position(at)
-            .snap_to_window_with_margin(px(theme::GRID_PAD))
+            .snap_to_window_with_margin(px(theme::WINDOW_PAD))
             .child(ferrite_ui::motion::float_in(
                 ferrite_ui::motion::MENU,
                 id,
@@ -2519,7 +2519,7 @@ fn message_actions(shown: f32) -> gpui::Div {
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(theme::SPACE_0_5))
+        .gap(px(theme::S1))
         .h(px(theme::MESSAGE_ACTION))
         .opacity(shown)
 }
@@ -2536,19 +2536,19 @@ fn actions_key(message: &SharedString) -> SharedString {
 }
 
 /// The pointer on a message: its actions fade in and out over 200ms with
-/// no wait (`motion::ACTIONS_IN`, T3's).
+/// no wait (`motion::ACTIONS`, T3's).
 fn actions_listener(message: &SharedString) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
     ferrite_ui::motion::hover_listener_with(
         actions_key(message),
-        ferrite_ui::motion::ACTIONS_IN,
-        ferrite_ui::motion::ACTIONS_OUT,
+        ferrite_ui::motion::ACTIONS,
+        ferrite_ui::motion::ACTIONS,
     )
 }
 
 /// A message's time among its actions, as T3's reads (`8:26 pm`,
 /// `yesterday at 8:26 pm`, `11/9 8:26 pm`: `clock::day_aware_label`), its
 /// day in a tooltip (`8:26 pm, 9th November 2026`); meta type in
-/// `INK_SUBTLE`. Read as the row draws; the transcript is drawn again as
+/// `TEXT_2`. Read as the row draws; the transcript is drawn again as
 /// each minute turns, on the pulse clock's one timer, so it never goes
 /// stale past midnight. A log from before stamps were kept shows the time
 /// it printed (`7:31 pm`).
@@ -2560,10 +2560,10 @@ fn message_time(
     let time = div()
         .id(id)
         .debug_selector(move || selector.into())
-        .px(px(theme::SPACE_1))
-        .text_size(px(theme::FS_BADGE))
-        .line_height(px(theme::LH_META))
-        .text_color(gpui::rgb(theme::INK_SUBTLE));
+        .px(px(theme::S2))
+        .text_size(px(theme::T_SM))
+        .line_height(px(theme::LH_SM))
+        .text_color(gpui::rgb(theme::TEXT_2));
     let Some(at) = ferrite_core::clock::parse_local(stamp) else {
         // A log from before stamps were kept: the time it printed.
         return time.child(SharedString::from(stamp.to_owned()));
@@ -2580,7 +2580,7 @@ fn message_time(
 }
 
 /// A long thread's date divider (`RowKind::Divider`) over the first prompt
-/// of a new day: the day, centred and quiet in `INK_SUBTLE` at the meta
+/// of a new day: the day, centred and quiet in `TEXT_2` at the meta
 /// size, between `LINE` hairlines.
 /// The owner's note under the first prompt (`TranscriptPresentation::note`): one
 /// quiet line.
@@ -2589,11 +2589,11 @@ fn note_line(text: &str) -> gpui::Div {
         .debug_selector(|| "transcript-note".into())
         .w_full()
         .min_w_0()
-        .h(px(theme::LH_META))
+        .h(px(theme::LH_SM))
         .font_family(theme::FONT_UI)
-        .text_size(px(theme::FS_META))
-        .line_height(px(theme::LH_META))
-        .text_color(gpui::rgb(theme::INK_SUBTLE))
+        .text_size(px(theme::T_SM))
+        .line_height(px(theme::LH_SM))
+        .text_color(gpui::rgb(theme::TEXT_2))
         .child(SharedString::from(text.to_string()))
 }
 
@@ -2616,14 +2616,14 @@ fn earlier_boundary(earlier: Option<Earlier>, view: Option<Entity<TranscriptView
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(theme::SPACE_1))
+        .gap(px(theme::S2))
         .w_full()
         .min_w_0()
-        .pb(px(theme::DIVIDER_PAD_Y))
+        .pb(px(theme::S2))
         .font_family(theme::FONT_UI)
-        .text_size(px(theme::FS_BADGE))
-        .line_height(px(theme::LH_META))
-        .text_color(gpui::rgb(theme::INK_SUBTLE))
+        .text_size(px(theme::T_SM))
+        .line_height(px(theme::LH_SM))
+        .text_color(gpui::rgb(theme::TEXT_2))
         .text_center()
         .child("Earlier messages aren\u{2019}t shown here. This view keeps the latest.")
         .children(copy)
@@ -2642,10 +2642,10 @@ fn parent_divider(parent: &ParentLink, view: Option<Entity<TranscriptView>>) -> 
         .flex()
         .min_w_0()
         .items_center()
-        .gap(px(theme::DIVIDER_LABEL_GAP))
-        .text_size(px(theme::FS_BADGE))
-        .line_height(px(theme::LH_META))
-        .child(icons::icon(icons::BOT, theme::DIVIDER_ICON, theme::INK_SUBTLE).flex_shrink_0())
+        .gap(px(theme::S3))
+        .text_size(px(theme::T_SM))
+        .line_height(px(theme::LH_SM))
+        .child(icons::icon(icons::BOT, theme::ICON_SM, theme::TEXT_2).flex_shrink_0())
         .child(div().flex_shrink_0().font_weight(theme::W_LABEL).child("Delegate of"))
         .child(
             div()
@@ -2666,25 +2666,25 @@ fn parent_divider(parent: &ParentLink, view: Option<Entity<TranscriptView>>) -> 
             .tooltip_builder(ferrite_ui::menu::tooltip("Open parent thread"))
             .min_w_0()
             .h(px(theme::PARENT_PILL_H))
-            .px(px(theme::PARENT_PILL_PAD_X))
-            .py(px(theme::PARENT_PILL_PAD_Y))
+            .px(px(theme::S4))
+            .py(px(theme::S2))
             .rounded_full()
             .border_1()
             .border_color(divider_line())
-            .text_color(gpui::rgb(theme::INK_SUBTLE))
+            .text_color(gpui::rgb(theme::TEXT_2))
             .child(content)
             .on_click(move |_, _, cx| view.update(cx, |_, cx| cx.emit(TranscriptEvent::OpenParent)))
             .into_any_element(),
         None => div()
             .min_w_0()
-            .px(px(theme::PARENT_PILL_PAD_X))
-            .py(px(theme::PARENT_PILL_PAD_Y))
+            .px(px(theme::S4))
+            .py(px(theme::S2))
             .child(content)
             .into_any_element(),
     };
     divider(divider_line())
         .debug_selector(|| "parent-divider".into())
-        .text_color(gpui::rgb(theme::INK_SUBTLE))
+        .text_color(gpui::rgb(theme::TEXT_2))
         .child(pill)
         .child(divider_rule(divider_line()))
         .into_any_element()
@@ -2699,31 +2699,31 @@ fn date_divider(prompt: &Block) -> gpui::Div {
         .unwrap_or_default();
     divider(divider_line())
         .debug_selector(|| "date-divider".into())
-        .text_color(gpui::rgb(theme::INK_SUBTLE))
+        .text_color(gpui::rgb(theme::TEXT_2))
         .child(div().flex_shrink_0().child(SharedString::from(day)))
         .child(divider_rule(divider_line()))
 }
 
-/// T3's line / label / line separator: 12px text `DIVIDER_GAP` from a
-/// hairline either side in `rule`, `DIVIDER_PAD_Y` above and below. The
+/// T3's line / label / line separator: 12px text `S5` from a
+/// hairline either side in `rule`, `S2` above and below. The
 /// caller adds the label and the second rule.
 fn divider(rule: gpui::Hsla) -> gpui::Div {
     div()
         .flex()
         .items_center()
-        .gap(px(theme::DIVIDER_GAP))
+        .gap(px(theme::S5))
         .w_full()
         .min_w_0()
-        .py(px(theme::DIVIDER_PAD_Y))
+        .py(px(theme::S2))
         .font_family(theme::FONT_UI)
-        .text_size(px(theme::FS_BADGE))
-        .line_height(px(theme::LH_META))
+        .text_size(px(theme::T_SM))
+        .line_height(px(theme::LH_SM))
         .child(divider_rule(rule))
 }
 
 /// A divider's hairline ink: `LINE` at 70% (T3's `bg-border/70`).
 fn divider_line() -> gpui::Hsla {
-    gpui::Hsla::from(theme::paint::LINE).opacity(0.7)
+    gpui::Hsla::from(theme::LINE).opacity(0.7)
 }
 
 fn divider_rule(ink: gpui::Hsla) -> gpui::Div {
@@ -2733,24 +2733,24 @@ fn divider_rule(ink: gpui::Hsla) -> gpui::Div {
 /// A context compaction (`RowKind::Compaction`, T3's
 /// `ContextCompactionTimelineRow`): `Minimize2 · Context compacted 367K →
 /// 27.7K tokens` centred between hairlines, the arrow a 12px icon, in
-/// `INK_SUBTLE`; shining (`Shine::Activity`) while it runs. A failure reads
-/// in `BLOCKED` with `CircleAlert`, its reason after a `·` at 80%, and its
-/// rules in `BLOCKED` at 30%.
+/// `TEXT_2`; shining (`Shine::Activity`) while it runs. A failure reads
+/// in `DANGER` with `CircleAlert`, its reason after a `·` at 80%, and its
+/// rules in `DANGER` at 30%.
 pub(crate) fn compaction_divider(compaction: &ferrite_core::transcript::Compaction) -> gpui::Div {
     use ferrite_ui::{components, icons};
     let failed = compaction.report.failure.is_some();
-    let ink = if failed { theme::BLOCKED } else { theme::INK_SUBTLE };
+    let ink = if failed { theme::DANGER } else { theme::TEXT_2 };
     let rule: gpui::Hsla = if failed {
-        gpui::Hsla::from(gpui::rgb(theme::BLOCKED)).opacity(0.3)
+        gpui::Hsla::from(gpui::rgb(theme::DANGER)).opacity(0.3)
     } else {
         divider_line()
     };
-    let glyph = |path| icons::icon(path, theme::DIVIDER_ICON, ink).flex_shrink_0();
+    let glyph = |path| icons::icon(path, theme::ICON_SM, ink).flex_shrink_0();
     let mut label = div()
         .flex()
         .min_w_0()
         .items_center()
-        .gap(px(theme::DIVIDER_LABEL_GAP))
+        .gap(px(theme::S3))
         .child(glyph(if failed { icons::CIRCLE_ALERT } else { icons::MINIMIZE }));
     let title = compaction.title();
     label = match compaction.counts() {
@@ -2779,9 +2779,9 @@ pub(crate) fn compaction_divider(compaction: &ferrite_core::transcript::Compacti
 
 /// The top fade (`EDGE_FADE`): the ground (T3's stops) fading to nothing, over
 /// what scrolls under the top of the transcript.
-fn top_fade(solo: bool) -> gpui::Div {
+fn top_fade() -> gpui::Div {
     ferrite_ui::components::fade(
-        gpui::rgb(theme::tx_ground(solo)).into(),
+        gpui::rgb(theme::GROUND).into(),
         false,
         theme::EDGE_FADE,
         &theme::TX_TOP_FADE_STOPS,
@@ -2792,8 +2792,8 @@ fn top_fade(solo: bool) -> gpui::Div {
 /// row runs on under it (the reader scrolled away from the tail, or the
 /// tail grown past it), so a row cut there fades into the Composer rather
 /// than ending on a hard cut.
-fn bottom_fade(solo: bool) -> gpui::Div {
-    ferrite_ui::components::edge_fade(gpui::rgb(theme::tx_ground(solo)).into(), true)
+fn bottom_fade() -> gpui::Div {
+    ferrite_ui::components::edge_fade(gpui::rgb(theme::GROUND).into(), true)
 }
 
 /// When each turn's answer finished, by the turn's last prose block: its
@@ -2888,7 +2888,7 @@ impl Render for TranscriptView {
                 // root, where a bare row's `w_full` has no parent width to
                 // resolve against and shrinks to its text. The wrapper holds
                 // the transcript column's inset (`tx_inset`), centres the
-                // reading column (`TX_COLUMN_MAX_W` at most), and holds the
+                // reading column (`TX_W` at most), and holds the
                 // row's own gap above it (the first row's is the body's top
                 // padding: the list's own top padding flickers mid-scroll).
                 let gap = row.gap();
@@ -2898,7 +2898,7 @@ impl Render for TranscriptView {
                 // bubble pops from its right edge, the rest fade.
                 let column = div()
                     .w_full()
-                    .max_w(px(theme::TX_COLUMN_MAX_W))
+                    .max_w(px(theme::TX_W))
                     .mx_auto()
                     .child(element);
                 match arrival {
@@ -3083,13 +3083,13 @@ impl Render for TranscriptView {
             .min_w_0()
             .w_full()
             .min_h_0()
-            // One grid for the whole transcript (theme rule 1): Geist at
+            // One grid for the whole transcript: Geist at
             // the reading size on its 1.5x line, every row inheriting it;
             // a row laid out on cells sets Geist Mono (`pane::on_cells`).
             .font_family(theme::FONT_UI)
             .text_size(px(grid.size))
             .line_height(px(grid.line))
-            .text_color(gpui::rgb(theme::INK_STRONG))
+            .text_color(gpui::rgb(theme::TEXT))
             .hover_text()
             .track_focus(&self.transcript_focus)
             .capture_any_mouse_down(cx.listener(Self::pressed))
@@ -3159,7 +3159,7 @@ impl Render for TranscriptView {
                     .top_0()
                     .left_0()
                     .right_0()
-                    .child(top_fade(self.input.presentation.solo))
+                    .child(top_fade())
             }))
             .children(cut_below.then(|| {
                 div()
@@ -3168,7 +3168,7 @@ impl Render for TranscriptView {
                     .bottom_0()
                     .left_0()
                     .right_0()
-                    .child(bottom_fade(self.input.presentation.solo))
+                    .child(bottom_fade())
             }))
             .children(latest)
             .children(reply)

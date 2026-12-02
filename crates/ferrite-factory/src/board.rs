@@ -65,7 +65,7 @@ impl ColumnFit {
     /// each fill it but for one gap, the gutter its left pad keeps once
     /// scrolled, so the next column starts at its right edge.
     fn of(area: f32) -> Self {
-        let gap = ferrite_ui::theme::SPACE_3;
+        let gap = ferrite_ui::theme::S5;
         let room = area - gap;
         let all = Status::ALL.len();
         let shown = ((room / (COLUMN_MIN_W + gap)).floor() as usize).clamp(1, all);
@@ -78,7 +78,7 @@ impl ColumnFit {
     /// A column and the gap after it.
     fn step(self) -> f32 {
         self.width
-            .map_or(0., |width| width + ferrite_ui::theme::SPACE_3)
+            .map_or(0., |width| width + ferrite_ui::theme::S5)
     }
 
     /// The scroll that puts column `first` first: past the left pad, a
@@ -87,8 +87,8 @@ impl ColumnFit {
         match first {
             0 => 0.,
             _ => {
-                self.step() * first as f32 + ferrite_ui::theme::SPACE_4
-                    - ferrite_ui::theme::SPACE_3
+                self.step() * first as f32 + ferrite_ui::theme::S6
+                    - ferrite_ui::theme::S5
             }
         }
     }
@@ -496,11 +496,11 @@ impl FactoryView {
             .min_h_0()
             .overflow_hidden()
             .rounded(px(R_CARD))
-            .bg(paint::CARD)
+            .bg(rgb(GROUND))
             .font_family(FONT_UI)
-            .text_size(px(FS_UI))
-            .line_height(px(LH_UI))
-            .text_color(rgb(INK_STRONG))
+            .text_size(px(T_MD))
+            .line_height(px(LH_LG))
+            .text_color(rgb(TEXT))
             .child(self.head(inputs, cx))
             .children(inputs.trouble.clone().map(trouble))
             .child(body)
@@ -522,9 +522,9 @@ impl FactoryView {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(SPACE_3))
-            .h(px(CONTROL_H + SPACE_4))
-            .px(px(SPACE_4))
+            .gap(px(S5))
+            .h(px(CTL + S6))
+            .px(px(S6))
             // The title gives way first, so the head's buttons stay in a
             // narrow board: text never shrinks below its width otherwise.
             .child(
@@ -533,15 +533,15 @@ impl FactoryView {
                     .min_w_0()
                     .truncate()
                     .font_weight(W_LABEL)
-                    .text_color(rgb(INK_STRONG))
+                    .text_color(rgb(TEXT))
                     .child(SharedString::from(format!("{} \u{b7} Factory", inputs.title))),
             )
             .child(
                 div()
                     .debug_selector(|| "factory-count".into())
                     .flex_shrink_0()
-                    .text_size(px(FS_META))
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_size(px(T_SM))
+                    .text_color(rgb(TEXT_2))
                     .child(SharedString::from(count)),
             )
             .child(self.surface_tabs(inputs, cx))
@@ -552,10 +552,10 @@ impl FactoryView {
                     .debug_selector(|| "factory-note".into())
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_1))
+                    .gap(px(S2))
                     .min_w_0()
-                    .text_size(px(FS_META))
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_size(px(T_SM))
+                    .text_color(rgb(TEXT_2))
                     .child(div().min_w_0().truncate().child(note))
                     .child(
                         div()
@@ -565,8 +565,8 @@ impl FactoryView {
                             .cursor_pointer()
                             .child(ferrite_ui::icons::icon(
                                 ferrite_ui::icons::CLOSE,
-                                ROW_ICON,
-                                INK_SUBTLE,
+                                ICON,
+                                TEXT_2,
                             ))
                             .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
                                 view.note = None;
@@ -636,22 +636,22 @@ impl FactoryView {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(SPACE_2))
+                .gap(px(S4))
                 .child(ferrite_ui::icons::icon(
                     ferrite_ui::icons::BOARD,
-                    SPACE_6,
-                    INK_SUBTLE,
+                    S7,
+                    TEXT_2,
                 ))
                 .child(
                     div()
                         .font_weight(W_LABEL)
-                        .text_color(rgb(INK_STRONG))
+                        .text_color(rgb(TEXT))
                         .child("No tasks yet"),
                 )
                 .child(
                     div()
-                        .text_size(px(FS_META))
-                        .text_color(rgb(INK_SUBTLE))
+                        .text_size(px(T_SM))
+                        .text_color(rgb(TEXT_2))
                         .child("Start one with New task. Nothing runs until you do."),
                 )
                 .into_any_element();
@@ -665,9 +665,9 @@ impl FactoryView {
             .min_h_0()
             .flex()
             .flex_row()
-            .gap(px(SPACE_3))
-            .px(px(SPACE_4))
-            .pb(px(SPACE_4))
+            .gap(px(S5))
+            .px(px(S6))
+            .pb(px(S6))
             .overflow_x_scroll()
             .track_scroll(&self.columns);
         let fit = ColumnFit::of(
@@ -708,14 +708,14 @@ impl FactoryView {
                     None => column.flex_1().min_w(px(COLUMN_MIN_W)),
                 })
                 .min_h_0()
-                .gap(px(SPACE_2))
+                .gap(px(S4))
                 .overflow_y_scroll()
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(SPACE_2))
-                        .h(px(CONTROL_H))
+                        .gap(px(S4))
+                        .h(px(CTL))
                         .flex_shrink_0()
                         .child(ferrite_ui::components::status_dot(status_ink(status)))
                         .child(
@@ -723,23 +723,23 @@ impl FactoryView {
                                 .min_w_0()
                                 .truncate()
                                 .font_weight(W_LABEL)
-                                .text_size(px(FS_LABEL))
-                                .text_color(rgb(INK_STRONG))
+                                .text_size(px(T_MD))
+                                .text_color(rgb(TEXT))
                                 .child(status.column()),
                         )
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .text_size(px(FS_META))
-                                .text_color(rgb(INK_SUBTLE))
+                                .text_size(px(T_SM))
+                                .text_color(rgb(TEXT_2))
                                 .child(SharedString::from(in_column.len().to_string())),
                         ),
                 );
             if in_column.is_empty() {
                 column = column.child(
                     div()
-                        .text_size(px(FS_META))
-                        .text_color(rgb(INK_SUBTLE))
+                        .text_size(px(T_SM))
+                        .text_color(rgb(TEXT_2))
                         .child("None"),
                 );
             }
@@ -773,29 +773,29 @@ impl FactoryView {
             .flex_col()
             .flex_shrink_0()
             .min_w_0()
-            .gap(px(SPACE_1))
-            .p(px(SPACE_3))
-            .rounded(px(R_CONTROL))
+            .gap(px(S2))
+            .p(px(S5))
+            .rounded(px(R_CTL))
             .border_1()
-            .border_color(paint::CARD_RING)
+            .border_color(LINE)
             .cursor_pointer()
             .map(|card| {
                 if open {
-                    card.bg(paint::SELECTED)
+                    card.bg(SEL)
                 } else {
-                    card.bg(paint::RAISED)
-                        .hover(|card| card.bg(paint::SELECTED))
+                    card.bg(SEL)
+                        .hover(|card| card.bg(SEL))
                 }
             })
             .child(
                 div()
-                    .text_size(px(FS_META))
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_size(px(T_SM))
+                    .text_color(rgb(TEXT_2))
                     .child(SharedString::from(format!("#{}", task.id))),
             )
             .child(
                 div()
-                    .text_color(rgb(INK_STRONG))
+                    .text_color(rgb(TEXT))
                     .line_clamp(2)
                     .text_ellipsis()
                     .child(SharedString::from(task.title.clone())),
@@ -806,12 +806,12 @@ impl FactoryView {
                     .flex()
                     .items_center()
                     .min_w_0()
-                    .gap(px(SPACE_1))
-                    .text_size(px(FS_META))
-                    .text_color(rgb(INK_SUBTLE))
+                    .gap(px(S2))
+                    .text_size(px(T_SM))
+                    .text_color(rgb(TEXT_2))
                     .child({
                         let (mark, ink) = ferrite_ui::provider::mark(task.provider);
-                        ferrite_ui::icons::icon(mark, BAR_MARK, ink)
+                        ferrite_ui::icons::icon(mark, ICON_SM, ink)
                     })
                     .child(
                         div()
@@ -823,11 +823,11 @@ impl FactoryView {
             .children(task.outcome.clone().map(|line| {
                 div()
                     .debug_selector(move || outcome_key.clone())
-                    .text_size(px(FS_META))
+                    .text_size(px(T_SM))
                     .text_color(rgb(if task.status == Status::Stopped {
-                        BLOCKED
+                        DANGER
                     } else {
-                        INK_STRONG
+                        TEXT
                     }))
                     .line_clamp(3)
                     .text_ellipsis()
@@ -837,8 +837,8 @@ impl FactoryView {
                 let pr_key = format!("factory-card-{}-pr", task.id);
                 div()
                     .debug_selector(move || pr_key.clone())
-                    .text_size(px(FS_META))
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_size(px(T_SM))
+                    .text_color(rgb(TEXT_2))
                     .child(SharedString::from(line))
             }))
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
@@ -861,7 +861,7 @@ impl FactoryView {
             (Surface::Board, "Board", inputs.cards.len()),
             (Surface::Workflows, "Workflows", inputs.workflows),
         ];
-        let mut tabs = div().flex().items_center().gap(px(SPACE_1));
+        let mut tabs = div().flex().items_center().gap(px(S2));
         for (surface, word, count) in counts {
             let key = format!("factory-tab-{}", word.to_lowercase());
             // The Archive is the board's own view, under none of the tabs.
@@ -873,20 +873,20 @@ impl FactoryView {
                     .debug_selector(move || key.clone())
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_1))
-                    .px(px(SPACE_2))
-                    .h(px(CONTROL_H))
-                    .rounded(px(R_CONTROL))
+                    .gap(px(S2))
+                    .px(px(S4))
+                    .h(px(CTL))
+                    .rounded(px(R_CTL))
                     .cursor_pointer()
-                    .text_size(px(FS_LABEL))
+                    .text_size(px(T_MD))
                     .font_weight(if selected { W_LABEL } else { W_BODY })
-                    .text_color(rgb(if selected { INK_STRONG } else { INK_SUBTLE }))
-                    .when(selected, |tab| tab.bg(paint::RAISED))
-                    .when(!selected, |tab| tab.hover(|tab| tab.bg(paint::HOVER)))
+                    .text_color(rgb(if selected { TEXT } else { TEXT_2 }))
+                    .when(selected, |tab| tab.bg(SEL))
+                    .when(!selected, |tab| tab.hover(|tab| tab.bg(HOVER)))
                     .child(word)
                     .child(
                         div()
-                            .text_color(rgb(INK_SUBTLE))
+                            .text_color(rgb(TEXT_2))
                             .child(SharedString::from(count.to_string())),
                     )
                     .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
@@ -920,21 +920,21 @@ fn trouble(trouble: String) -> AnyElement {
         .debug_selector(|| "factory-trouble".into())
         .flex()
         .items_center()
-        .gap(px(SPACE_2))
-        .mx(px(SPACE_4))
-        .mb(px(SPACE_3))
-        .p(px(SPACE_3))
-        .rounded(px(R_CONTROL))
+        .gap(px(S4))
+        .mx(px(S6))
+        .mb(px(S5))
+        .p(px(S5))
+        .rounded(px(R_CTL))
         .border_1()
-        .border_color(paint::CARD_RING)
-        .bg(paint::RAISED)
-        .child(ferrite_ui::components::status_dot(BLOCKED))
+        .border_color(LINE)
+        .bg(SEL)
+        .child(ferrite_ui::components::status_dot(DANGER))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(FS_META))
-                .text_color(rgb(INK_STRONG))
+                .text_size(px(T_SM))
+                .text_color(rgb(TEXT))
                 .child(SharedString::from(trouble)),
         )
         .into_any_element()
@@ -944,10 +944,10 @@ fn trouble(trouble: String) -> AnyElement {
 pub(crate) fn status_ink(status: Status) -> u32 {
     use ferrite_ui::theme::*;
     match status {
-        Status::Working => RUNNING,
-        Status::NeedsHuman | Status::Approval => ATTENTION,
-        Status::Stopped => BLOCKED,
-        Status::Queued | Status::Completed => INK_SUBTLE,
+        Status::Working => OK,
+        Status::NeedsHuman | Status::Approval => WARN,
+        Status::Stopped => DANGER,
+        Status::Queued | Status::Completed => TEXT_2,
     }
 }
 

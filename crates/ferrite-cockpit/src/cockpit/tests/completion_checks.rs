@@ -702,7 +702,7 @@ fn long_subagent_approval_keeps_allow_and_deny_inside_the_island(cx: &mut TestAp
         let deny = bounds(cx, format!("request-deny-{}-{serial}", thread.thread().get()));
         let title = bounds(cx, format!("request-title-{}-{serial}", thread.thread().get()));
         assert!(
-            title.size.height >= px(ferrite_ui::theme::LH_UI * 3.),
+            title.size.height >= px(ferrite_ui::theme::LH_LG * 3.),
             "the repro must retain a title spanning at least three lines: {title:?}"
         );
         assert!(
@@ -734,7 +734,7 @@ fn long_subagent_approval_keeps_allow_and_deny_inside_the_island(cx: &mut TestAp
             gap >= px(0.) && gap <= px(most),
             "the command-to-Allow gap must stay near the well's design gap: {gap:?}"
         );
-        let row_h = ferrite_ui::theme::DECISION_OPTION_H;
+        let row_h = ferrite_ui::theme::CTL;
         assert!(
             allow.size.height <= px(row_h + 1.),
             "an approval row is one line: {allow:?}"

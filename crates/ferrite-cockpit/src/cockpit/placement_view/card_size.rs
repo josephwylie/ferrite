@@ -1,7 +1,7 @@
 //! The setup sheet's card size as it moves between faces: from choosing
 //! where a copy goes to the compact progress card, to what the copy did,
 //! and as the folder browser opens. Its width and height ease to the next
-//! face's over the sheet's own motion (`DIALOG_IN`), interruptible; the
+//! face's over the sheet's own motion (`DIALOG`), interruptible; the
 //! height a face takes is its content's, measured as it is drawn, so the
 //! card never guesses it.
 
@@ -49,8 +49,8 @@ impl CardSize {
             .is_none_or(|(w, h)| (w - width).abs() > SAME || (h - height).abs() > SAME);
         if moved {
             let ease = |tween: Option<Tween>, to: f32| match tween {
-                Some(tween) => Tween::retarget(Some(tween), to, to, motion::DIALOG_IN, now, reduced),
-                None => Tween::new(to, to, motion::DIALOG_IN, now),
+                Some(tween) => Tween::retarget(Some(tween), to, to, motion::DIALOG, now, reduced),
+                None => Tween::new(to, to, motion::DIALOG, now),
             };
             self.width = Some(ease(self.width, width));
             self.height = Some(ease(self.height, height));

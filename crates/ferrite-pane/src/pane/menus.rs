@@ -12,7 +12,7 @@ pub struct MenuRow {
     /// The row's leading text: a command's bare name (Claude's: no `/`),
     /// or the file's name.
     pub name: SharedString,
-    /// Matched byte ranges inside `name`, painted `INK_STRONG` at `W_LABEL`
+    /// Matched byte ranges inside `name`, painted `TEXT` at `W_LABEL`
     /// (`components::match_highlights`; one face, so nothing reflows).
     pub matched: Vec<std::ops::Range<usize>>,
     /// The dimmer text after it: a command's description, or the file's
@@ -38,7 +38,7 @@ pub fn menu_popover(max_h: f32) -> Div {
 }
 
 /// A `/` or `@` row in the float grammar: the cursor row's fill, the name with
-/// its matches in `INK_STRONG`, the detail muted in its own column
+/// its matches in `TEXT`, the detail muted in its own column
 /// (`label_w` aligns the slash commands' descriptions). No `↵`: the
 /// cursor row's fill says what enter picks (Claude's).
 pub fn menu_row(

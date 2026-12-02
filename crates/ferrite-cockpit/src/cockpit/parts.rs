@@ -543,7 +543,6 @@ impl CockpitView {
                 .unwrap_or(board.w),
         );
         ThreadInputs {
-            plane: self.on_plane(thread, cx),
             facts: self
                 .facts
                 .get(thread)

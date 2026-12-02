@@ -437,16 +437,16 @@ impl StartsView {
         let start = inputs.start.clone();
         let label = |text: SharedString| {
             div()
-                .text_size(px(FS_META))
+                .text_size(px(T_SM))
                 .font_weight(W_LABEL)
-                .text_color(rgb(INK_SUBTLE))
+                .text_color(rgb(TEXT_2))
                 .child(text)
         };
         let meta = |selector: &'static str, text: String| {
             div()
                 .debug_selector(move || selector.into())
-                .text_size(px(FS_META))
-                .text_color(rgb(INK_SUBTLE))
+                .text_size(px(T_SM))
+                .text_color(rgb(TEXT_2))
                 .child(SharedString::from(text))
         };
         let problems = start.problems();
@@ -459,8 +459,8 @@ impl StartsView {
             .min_h_0()
             .flex()
             .flex_col()
-            .gap(px(SPACE_3))
-            .p(px(SPACE_4))
+            .gap(px(S5))
+            .p(px(S6))
             .overflow_y_scroll()
             .child(label("Tasks start".into()))
             .child(Self::start_chooser(
@@ -483,13 +483,13 @@ impl StartsView {
             StartKind::Manual => {}
             StartKind::Schedule => {
                 let schedule = &start.schedule;
-                let mut row = div().flex().gap(px(SPACE_2)).child(
+                let mut row = div().flex().gap(px(S4)).child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .gap(px(SPACE_1))
+                        .gap(px(S2))
                         .child(label("Repeats".into()))
                         .child(Self::start_chooser(
                             "start-recurrence",
@@ -507,7 +507,7 @@ impl StartsView {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(SPACE_1))
+                            .gap(px(S2))
                             .child(label("On".into()))
                             .child(Self::start_chooser(
                                 "start-weekday",
@@ -526,7 +526,7 @@ impl StartsView {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .gap(px(SPACE_1))
+                        .gap(px(S2))
                         .child(label("Every".into()))
                         .child(Self::start_chooser(
                             "start-interval",
@@ -542,7 +542,7 @@ impl StartsView {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .gap(px(SPACE_1))
+                        .gap(px(S2))
                         .child(label("At".into()))
                         .child(Self::start_chooser(
                             "start-time",
@@ -623,13 +623,13 @@ impl StartsView {
                     .child(
                         div()
                             .debug_selector(|| "start-script-command".into())
-                            .px(px(SPACE_2))
-                            .py(px(SPACE_1_5))
-                            .rounded(px(R_CONTROL))
-                            .bg(paint::RAISED)
+                            .px(px(S4))
+                            .py(px(S3))
+                            .rounded(px(R_CTL))
+                            .bg(SEL)
                             .font_family(FONT_CODE)
-                            .text_size(px(FS_META))
-                            .text_color(rgb(INK_STRONG))
+                            .text_size(px(T_SM))
+                            .text_color(rgb(TEXT))
                             .child(SharedString::from(command)),
                     )
                     .child(meta(
@@ -663,23 +663,23 @@ impl StartsView {
         let flagged = |words: &str| problems.iter().any(|problem| problem.contains(words));
         let label = |text: SharedString| {
             div()
-                .text_size(px(FS_META))
+                .text_size(px(T_SM))
                 .font_weight(W_LABEL)
-                .text_color(rgb(INK_SUBTLE))
+                .text_color(rgb(TEXT_2))
                 .child(text)
         };
         let meta = |selector: &'static str, text: String| {
             div()
                 .debug_selector(move || selector.into())
-                .text_size(px(FS_META))
-                .text_color(rgb(INK_SUBTLE))
+                .text_size(px(T_SM))
+                .text_color(rgb(TEXT_2))
                 .child(SharedString::from(text))
         };
         let repository_wait = self.repositories.wait("repositories");
         let mut settings = div()
             .flex()
             .flex_col()
-            .gap(px(SPACE_3))
+            .gap(px(S5))
             .child(label("Repository".into()))
             .child(Self::start_chooser(
                 "start-repository",
@@ -700,13 +700,13 @@ impl StartsView {
                         .into()
                 }),
             ));
-        let mut row = div().flex().gap(px(SPACE_2)).child(
+        let mut row = div().flex().gap(px(S4)).child(
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(px(SPACE_1))
+                .gap(px(S2))
                 .child(label(
                     format!(
                         "Start a task when {}",
@@ -740,7 +740,7 @@ impl StartsView {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(SPACE_1))
+                    .gap(px(S2))
                     .child(label("Label".into()))
                     .child(Self::start_chooser(
                         "start-label",
@@ -773,18 +773,18 @@ impl StartsView {
             .debug_selector(|| "start-receives".into())
             .flex()
             .flex_col()
-            .gap(px(SPACE_0_5))
-            .text_size(px(FS_META));
+            .gap(px(S1))
+            .text_size(px(T_SM));
         for line in receives {
             list = list.child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_1))
+                    .gap(px(S2))
                     .child(ferrite_ui::icons::icon(
                         ferrite_ui::icons::CHECK,
-                        ROW_ICON,
-                        RUNNING,
+                        ICON,
+                        OK,
                     ))
                     .child(SharedString::from(line)),
             );
@@ -847,15 +847,15 @@ impl StartsView {
             .debug_selector(move || key.clone())
             .flex()
             .flex_col()
-            .gap(px(SPACE_2))
-            .pt(px(SPACE_3))
+            .gap(px(S4))
+            .pt(px(S5))
             .border_t_1()
-            .border_color(paint::LINE)
+            .border_color(LINE)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_2))
+                    .gap(px(S4))
                     .child(
                         div()
                             .flex_1()
@@ -865,14 +865,14 @@ impl StartsView {
                             .child(
                                 div()
                                     .font_weight(W_LABEL)
-                                    .text_color(rgb(INK_STRONG))
+                                    .text_color(rgb(TEXT))
                                     .child("Automatic starts"),
                             )
                             .child(
                                 div()
                                     .debug_selector(|| "automation-hint".into())
-                                    .text_size(px(FS_META))
-                                    .text_color(rgb(INK_SUBTLE))
+                                    .text_size(px(T_SM))
+                                    .text_color(rgb(TEXT_2))
                                     .child(SharedString::from(hint)),
                             ),
                     )
@@ -899,13 +899,13 @@ impl StartsView {
                     .debug_selector(|| "automation-error".into())
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_1))
-                    .text_size(px(FS_META))
-                    .text_color(rgb(BLOCKED))
+                    .gap(px(S2))
+                    .text_size(px(T_SM))
+                    .text_color(rgb(DANGER))
                     .child(ferrite_ui::icons::icon(
                         ferrite_ui::icons::WARNING,
-                        ROW_ICON,
-                        BLOCKED,
+                        ICON,
+                        DANGER,
                     ))
                     .child(SharedString::from(format!(
                         "The last check failed: {error}. Ferrite tries again at the next check."
@@ -925,17 +925,17 @@ impl StartsView {
                     .debug_selector(|| "automation-backlog".into())
                     .flex()
                     .flex_col()
-                    .gap(px(SPACE_2))
-                    .p(px(SPACE_2))
-                    .rounded(px(R_CONTROL))
-                    .bg(paint::RAISED)
+                    .gap(px(S4))
+                    .p(px(S4))
+                    .rounded(px(R_CTL))
+                    .bg(SEL)
                     .child(SharedString::from(format!(
                         "{count} {thing}. Start a task for each, or only for new ones from now on?"
                     )))
                     .child(
                         div()
                             .flex()
-                            .gap(px(SPACE_2))
+                            .gap(px(S4))
                             .child(
                                 ferrite_ui::form::primary_button(
                                     "backlog-new-only",

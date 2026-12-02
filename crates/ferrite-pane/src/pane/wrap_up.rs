@@ -5,8 +5,8 @@
 use super::*;
 
 /// The box, as Claude draws it (`claude/parity/wrapup-*.png`): no ground,
-/// a `CARD_RING` hairline at `R_CARD`, `SPACE_4` inside, the steps as the
-/// row's owner wired them (a press sends the words) `SPACE_3` apart.
+/// a `LINE` hairline at `R_CARD`, `S6` inside, the steps as the
+/// row's owner wired them (a press sends the words) `S5` apart.
 pub(crate) fn render_wrap_up(steps: Vec<AnyElement>) -> AnyElement {
     div()
         .w_full()
@@ -17,13 +17,13 @@ pub(crate) fn render_wrap_up(steps: Vec<AnyElement>) -> AnyElement {
                 .debug_selector(|| "wrap-up".into())
                 .flex()
                 .flex_wrap()
-                .gap(px(theme::SPACE_3))
+                .gap(px(theme::S5))
                 .w_full()
                 .min_w_0()
-                .p(px(theme::SPACE_4))
+                .p(px(theme::S6))
                 .rounded(px(theme::R_CARD))
                 .border_1()
-                .border_color(theme::paint::CARD_RING)
+                .border_color(theme::LINE)
                 .children(steps),
         )
         .into_any_element()

@@ -50,7 +50,7 @@ use ferrite_reviewr::model::{ChangedFile, Comment as ReviewComment, CommitPick, 
 use ferrite_reviewr::search::SearchResults;
 use gpui::prelude::*;
 use gpui::{
-    div, px, rgb, rgba, AnyElement, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
+    div, px, rgb, AnyElement, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
     Focusable, HighlightStyle, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     Point, ScrollHandle, SharedString, StyledText, Window,
 };
@@ -97,7 +97,7 @@ gpui::actions!(
 /// The slot's keys over a diff, as its footer spells them: the five a
 /// review leans on, which fit the slot's usual width whole. The rest
 /// (range, uncomment, markdown, PR, files, base, reread) are in the
-/// shortcuts sheet's `Review` section (theme rule 11: no footer is cut).
+/// shortcuts sheet's `Review` section (no footer is cut).
 const FOOTER: [(&str, &str); 5] = [
     ("\u{2191}\u{2193}", "line"),
     ("c", "comment"),
@@ -1385,14 +1385,14 @@ impl ReviewView {
             return runs;
         };
         let active = find.active().filter(|hit| hit.unit == at);
-        let washes: Vec<(Range<usize>, u32)> = find
+        let washes: Vec<(Range<usize>, Paint)> = find
             .query()
             .matches(text)
             .into_iter()
             .enumerate()
             .map(|(ordinal, range)| {
                 let strong = active.is_some_and(|hit| hit.ordinal == ordinal);
-                (range, if strong { FIND_ACTIVE_WASH } else { FIND_WASH })
+                (range, if strong { FIND_ACTIVE_WASH } else { FIND_MARK })
             })
             .collect();
         ferrite_pane::find::washed(runs, &washes)
@@ -1426,7 +1426,7 @@ impl ReviewView {
                     .truncate()
                     .text_ellipsis_start()
                     .font_weight(W_LABEL)
-                    .text_color(rgb(INK_STRONG))
+                    .text_color(rgb(TEXT))
                     .child(SharedString::from(path)),
             )
             // A file the model declined counts nothing: no `+0 −0`.
@@ -1471,7 +1471,7 @@ impl ReviewView {
                     .items_center()
                     .h(px(line_h))
                     .pl(px(indent))
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_color(rgb(TEXT_2))
                     .map(|row| pickable(row, self.hover_key(format!("fold-{at}"), cx), picked))
                     .child(SharedString::from(format!(
                         "\u{22ef} {hidden} line{}",
@@ -1492,8 +1492,8 @@ impl ReviewView {
         let (indent_cells, text, highlights) = hang(&text, highlights);
         // The numbers wear a tool row's diff ink (structure on a context
         // row, the sign's hue dimmed on a changed one); the pick's are the
-        // keyboard's `INK_STRONG`.
-        let number_ink = if picked { INK_STRONG } else { ink.number_color };
+        // keyboard's `TEXT`.
+        let number_ink = if picked { TEXT } else { ink.number_color };
         let number = |number: Option<u32>| {
             ferrite_ui::components::tabular(
                 div()
@@ -1520,7 +1520,7 @@ impl ReviewView {
             .w_full()
             .min_h(px(line_h))
             .pl(px(cell))
-            .when(picked, |cells| cells.bg(paint::SELECTED))
+            .when(picked, |cells| cells.bg(SEL))
             .child(number(old))
             .child(number(row.new_no()))
             .child(
@@ -1552,7 +1552,7 @@ impl ReviewView {
                                 .debug_selector(|| "review-add-comment".into())
                                 .pl(px(2. * cell))
                                 .pr(px(cell))
-                                .text_color(rgb(INK_STRONG))
+                                .text_color(rgb(TEXT))
                                 .hover_control(format!("review-comment-on-{at}"))
                                 .child(COMMENT_ON)
                                 // On the press, before the row's own press re-picks one line.
@@ -1573,7 +1573,7 @@ impl ReviewView {
             .min_h(px(line_h))
             .whitespace_nowrap()
             .cursor_pointer()
-            .when_some(ink.wash, |line, wash| line.bg(rgba(wash)))
+            .when_some(ink.wash, |line, wash| line.bg(wash))
             .child(cells)
             .on_mouse_down(
                 MouseButton::Left,
@@ -1609,7 +1609,7 @@ impl ReviewView {
         }
         if let Some(editor) = self.editor.as_ref().filter(|_| last_picked) {
             // The field's two verbs are chrome, set as the footer's key
-            // hints are: each its own `TOKEN_H` target, apart.
+            // hints are: each its own `CTL_XS` target, apart.
             let verb = |id: &'static str, words: &'static str| {
                 div()
                     .id(id)
@@ -1617,12 +1617,12 @@ impl ReviewView {
                     .flex()
                     .flex_shrink_0()
                     .items_center()
-                    .h(px(TOKEN_H))
-                    .px(px(TOKEN_PAD_X))
-                    .rounded(px(R_CONTROL))
+                    .h(px(CTL_XS))
+                    .px(px(S4))
+                    .rounded(px(R_CTL))
                     .font_family(FONT_UI)
-                    .text_size(px(FS_META))
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_size(px(T_SM))
+                    .text_color(rgb(TEXT_2))
                     .hover_control(self.hover_key(id.into(), cx))
                     .child(words)
             };
@@ -1631,11 +1631,11 @@ impl ReviewView {
                     .debug_selector(|| "review-comment-field".into())
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_1))
+                    .gap(px(S2))
                     .py(px(self.grid.half() / 2.))
                     .pl(px(indent))
                     .pr(px(cell))
-                    .bg(paint::RAISED)
+                    .bg(SEL)
                     // The field holding the keyboard wears the focus ring,
                     // so it never reads as a comment already made.
                     .map(|field| ferrite_ui::components::focused(field, self.editor_focused))
@@ -1673,12 +1673,12 @@ impl ReviewView {
             .min_h(px(self.grid.line))
             .pl(px(self.code_x()))
             .pr(px(cell))
-            .bg(paint::RAISED)
+            .bg(SEL)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_color(rgb(INK_STRONG))
+                    .text_color(rgb(TEXT))
                     .child(SharedString::from(comment.text.clone())),
             )
             .child(
@@ -1691,8 +1691,8 @@ impl ReviewView {
                     .justify_center()
                     .w(px(2. * cell))
                     .h(px(self.grid.line))
-                    .rounded(px(R_CONTROL))
-                    .text_color(rgb(INK_SUBTLE))
+                    .rounded(px(R_CTL))
+                    .text_color(rgb(TEXT_2))
                     .hover_control(self.hover_key(format!("uncomment-{id}"), cx))
                     .child("\u{d7}")
                     .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
@@ -1719,7 +1719,7 @@ impl ReviewView {
                 div()
                     .h(px(self.grid.line))
                     .pl(px(self.code_x()))
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_color(rgb(TEXT_2))
                     .child(message),
             )
             .into_any_element()
@@ -1735,11 +1735,11 @@ impl ReviewView {
             .child(self.file_head(file, index == 0))
             .child(
                 div()
-                    .px(px(TX_INSET_SOLO))
+                    .px(px(S6))
                     .pb(px(self.grid.half()))
                     .font_family(FONT_UI)
-                    .text_size(px(FS_PROSE))
-                    .line_height(px(LH_PROSE))
+                    .text_size(px(T_MD))
+                    .line_height(px(LH_TX))
                     .child(ferrite_pane::rich::Markdown::new(
                         format!("review-markdown-{}", file.diff.path),
                         file.new.clone().unwrap_or_default(),
@@ -1771,7 +1771,7 @@ impl ReviewView {
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_color(rgb(TEXT_2))
                     .child(SharedString::from(abbreviate_oid(&commit.sha))),
             )
             .child(
@@ -1779,14 +1779,14 @@ impl ReviewView {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_color(rgb(INK_STRONG))
+                    .text_color(rgb(TEXT))
                     .child(SharedString::from(commit.subject.clone())),
             )
             .when(!commit.author.is_empty(), |row| {
                 row.child(
                     div()
                         .flex_shrink_0()
-                        .text_color(rgb(INK_SUBTLE))
+                        .text_color(rgb(TEXT_2))
                         .child(SharedString::from(commit.author.clone())),
                 )
             })
@@ -1837,7 +1837,7 @@ impl ReviewView {
         let cell = self.grid.cell();
         let muted = |text: String| {
             div()
-                .text_color(rgb(INK_SUBTLE))
+                .text_color(rgb(TEXT_2))
                 .child(SharedString::from(text))
         };
         let mut body = div()
@@ -1850,12 +1850,12 @@ impl ReviewView {
             .overflow_y_scroll()
             .px(px(cell))
             .font_family(FONT_UI)
-            .text_size(px(FS_UI))
-            .line_height(px(LH_UI))
+            .text_size(px(T_MD))
+            .line_height(px(LH_LG))
             .child(
                 div()
                     .font_weight(W_LABEL)
-                    .text_color(rgb(INK_STRONG))
+                    .text_color(rgb(TEXT))
                     .child(SharedString::from(format!("#{} {}", pr.number, pr.title))),
             )
             .child(muted(pr_facts(pr)))
@@ -1864,7 +1864,7 @@ impl ReviewView {
             body = body.child(
                 div()
                     .mt(px(self.grid.half()))
-                    .text_color(rgb(INK_STRONG))
+                    .text_color(rgb(TEXT))
                     .child(SharedString::from(pr.body.clone())),
             );
         }
@@ -1872,10 +1872,10 @@ impl ReviewView {
             body = body.child(div().mt(px(self.grid.half())).child(muted("Checks".into())));
             for check in &pr.checks {
                 let (glyph, color) = match check.status {
-                    WireCheckStatus::Success => ("\u{2713}", GREEN),
-                    WireCheckStatus::Failure => ("\u{2717}", RED),
-                    WireCheckStatus::Running | WireCheckStatus::Pending => ("\u{25cb}", YELLOW),
-                    WireCheckStatus::Skipped | WireCheckStatus::Unknown => ("\u{2013}", INK_SUBTLE),
+                    WireCheckStatus::Success => ("\u{2713}", OK),
+                    WireCheckStatus::Failure => ("\u{2717}", DANGER),
+                    WireCheckStatus::Running | WireCheckStatus::Pending => ("\u{25cb}", WARN),
+                    WireCheckStatus::Skipped | WireCheckStatus::Unknown => ("\u{2013}", TEXT_2),
                 };
                 // The marks differ in width: a box of their own keeps the
                 // names on one edge.
@@ -1891,7 +1891,7 @@ impl ReviewView {
                         )
                         .child(
                             div()
-                                .text_color(rgb(INK_STRONG))
+                                .text_color(rgb(TEXT))
                                 .child(SharedString::from(check.name.clone())),
                         ),
                 );
@@ -1903,12 +1903,12 @@ impl ReviewView {
                 .mt(px(self.grid.half()))
                 .p(px(cell))
                 .rounded(px(R_CARD))
-                .bg(paint::RAISED)
+                .bg(SEL)
                 .child(muted(pr_comment_head(comment)))
                 .when(!comment.body.is_empty(), |card| {
                     card.child(
                         div()
-                            .text_color(rgb(INK_STRONG))
+                            .text_color(rgb(TEXT))
                             .child(SharedString::from(comment.body.clone())),
                     )
                 });
@@ -1919,7 +1919,7 @@ impl ReviewView {
                         .child(muted(reply.author.clone()))
                         .child(
                             div()
-                                .text_color(rgb(INK_STRONG))
+                                .text_color(rgb(TEXT))
                                 .child(SharedString::from(reply.body.clone())),
                         ),
                 );
@@ -1980,7 +1980,7 @@ impl ReviewView {
                                         .min_w_0()
                                         .truncate()
                                         .text_ellipsis_start()
-                                        .text_color(rgb(LINK_INK))
+                                        .text_color(rgb(TEXT))
                                         .child({
                                             let path = match found.line {
                                                 Some(line) => format!("{}:{line}", found.path),
@@ -2008,7 +2008,7 @@ impl ReviewView {
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .text_color(rgb(INK_STRONG))
+                                        .text_color(rgb(TEXT))
                                         .child(
                                             StyledText::new(SharedString::from(text))
                                                 .with_highlights(marks),
@@ -2032,10 +2032,10 @@ impl ReviewView {
                 div()
                     .flex()
                     .items_center()
-                    .h(px(FLOAT_ROW_H))
+                    .h(px(ROW))
                     .px(px(CH))
                     .gap(px(CH))
-                    .child(ferrite_ui::components::prompt_mark(INK_STRONG))
+                    .child(ferrite_ui::components::prompt_mark(TEXT))
                     .child(div().flex_1().min_w_0().child(search.field.clone())),
             )
             .child(results)
@@ -2043,7 +2043,7 @@ impl ReviewView {
     }
 
     /// Every file as reviewr's tree: directories first, a changed file in
-    /// `INK_STRONG`, a closed directory holding one marked, an ignored entry
+    /// `TEXT`, a closed directory holding one marked, an ignored entry
     /// quiet.
     fn tree_body(&self, tree: &TreePanel, cx: &mut Context<Self>) -> AnyElement {
         let entries = match &tree.entries {
@@ -2086,13 +2086,13 @@ impl ReviewView {
                             ""
                         };
                         let glyph = if *expanded { "\u{25be}" } else { "\u{25b8}" };
-                        (format!("{glyph} {}/{mark}", row.name), LINK_INK)
+                        (format!("{glyph} {}/{mark}", row.name), TEXT)
                     }
                     RowKind::File { index } => {
                         let ink = if entries[*index].annotation.is_some() {
-                            INK_STRONG
+                            TEXT
                         } else {
-                            INK_SUBTLE
+                            TEXT_2
                         };
                         (row.name.clone(), ink)
                     }
@@ -2112,7 +2112,7 @@ impl ReviewView {
                             index == tree.pick,
                         )
                     })
-                    .text_color(rgb(if row.ignored { INK_SUBTLE } else { ink }))
+                    .text_color(rgb(if row.ignored { TEXT_2 } else { ink }))
                     .child(div().min_w_0().truncate().child(SharedString::from(label)))
                     .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
                         window.focus(&view.focus, cx);
@@ -2185,13 +2185,13 @@ impl ReviewView {
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .text_color(rgb(LINK_INK))
+                                        .text_color(rgb(TEXT))
                                         .child(SharedString::from(base.name.clone())),
                                 )
                                 .child(
                                     div()
                                         .flex_shrink_0()
-                                        .text_color(rgb(INK_SUBTLE))
+                                        .text_color(rgb(TEXT_2))
                                         .child(SharedString::from(facts.join(" \u{b7} "))),
                                 )
                                 .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
@@ -2215,10 +2215,10 @@ impl ReviewView {
                 div()
                     .flex()
                     .items_center()
-                    .h(px(FLOAT_ROW_H))
+                    .h(px(ROW))
                     .px(px(CH))
                     .gap(px(CH))
-                    .child(ferrite_ui::components::prompt_mark(INK_STRONG))
+                    .child(ferrite_ui::components::prompt_mark(TEXT))
                     .child(div().flex_1().min_w_0().child(panel.field.clone())),
             )
             .child(list)
@@ -2332,7 +2332,7 @@ impl ReviewView {
             .flex_shrink_0()
             .items_center()
             .gap(px(CH))
-            .h(px(FLOAT_ROW_H))
+            .h(px(ROW))
             .px(px(CH))
             .whitespace_nowrap();
         let mut scope = Scope::Uncommitted;
@@ -2376,7 +2376,7 @@ impl ReviewView {
                     .when(selector == "review-file-shown", |shown| {
                         shown.text_ellipsis_start()
                     })
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_color(rgb(TEXT_2))
                     .child(SharedString::from(text))
             }))
             // A read that failed shows no diff, so no stat of one; the stat
@@ -2439,14 +2439,14 @@ fn stat(files: &[ReviewFile], gap: f32) -> gpui::Div {
                 .justify_end()
                 .flex_1()
                 .min_w_0()
-                .h(px(LH_UI))
+                .h(px(LH_LG))
                 .overflow_hidden()
-                .child(div().w_0().h(px(LH_UI)))
+                .child(div().w_0().h(px(LH_LG)))
                 .child(
                     div()
                         .debug_selector(|| "review-stat-count".into())
                         .flex_shrink_0()
-                        .text_color(rgb(INK_SUBTLE))
+                        .text_color(rgb(TEXT_2))
                         .child(SharedString::from(count)),
                 ),
         )
@@ -2569,7 +2569,7 @@ fn row_highlights(
             .nth(char_at as usize)
             .map_or(text.len(), |(at, _)| at)
     };
-    let washes: Vec<(Range<usize>, u32)> = row
+    let washes: Vec<(Range<usize>, Paint)> = row
         .emphasis()
         .iter()
         .map(|&(start, end)| (byte(start)..byte(end), word))

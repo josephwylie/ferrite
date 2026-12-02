@@ -282,9 +282,9 @@ impl DirectView {
             }));
         let label = |text: &'static str| {
             div()
-                .text_size(px(FS_META))
+                .text_size(px(T_SM))
                 .font_weight(W_LABEL)
-                .text_color(rgb(INK_SUBTLE))
+                .text_color(rgb(TEXT_2))
                 .child(text)
         };
         let (key, label_text) = match self.choice {
@@ -321,7 +321,7 @@ impl DirectView {
                         )
                     })
                     .collect();
-                let mut body = div().flex().flex_col().gap(px(SPACE_3)).child(input);
+                let mut body = div().flex().flex_col().gap(px(S5)).child(input);
                 if missing {
                     body = body.child(
                         ferrite_ui::form::error_line(
@@ -378,7 +378,7 @@ impl DirectView {
                 let mut body = div()
                     .flex()
                     .flex_col()
-                    .gap(px(SPACE_3))
+                    .gap(px(S5))
                     .child(label("Send to"))
                     .child(Self::chooser(
                         "redirect-to",
@@ -407,7 +407,7 @@ impl DirectView {
                     .debug_selector(|| "redirect-skips".into())
                     .flex()
                     .flex_col()
-                    .gap(px(SPACE_1));
+                    .gap(px(S2));
                 for step in definition
                     .steps
                     .iter()
@@ -422,22 +422,22 @@ impl DirectView {
                             .debug_selector(move || key.clone())
                             .flex()
                             .items_center()
-                            .gap(px(SPACE_2))
+                            .gap(px(S4))
                             .cursor_pointer()
                             .child(
                                 div()
-                                    .size(px(ROW_ICON + SPACE_1))
+                                    .size(px(ICON + S2))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .rounded(px(R_CONTROL))
+                                    .rounded(px(R_CTL))
                                     .border_1()
-                                    .border_color(paint::FIELD_RING)
+                                    .border_color(LINE_2)
                                     .when(on, |box_| {
                                         box_.child(ferrite_ui::icons::icon(
                                             ferrite_ui::icons::CHECK,
-                                            ROW_ICON,
-                                            INK_STRONG,
+                                            ICON,
+                                            TEXT,
                                         ))
                                     }),
                             )
@@ -504,7 +504,7 @@ impl DirectView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_2))
+                    .gap(px(S4))
                     .child(cancel)
                     .child(primary),
             ));
@@ -516,8 +516,8 @@ impl DirectView {
 pub fn meta(text: impl Into<SharedString>) -> gpui::Div {
     use ferrite_ui::theme::*;
     div()
-        .text_size(px(FS_META))
-        .text_color(rgb(INK_SUBTLE))
+        .text_size(px(T_SM))
+        .text_color(rgb(TEXT_2))
         .child(text.into())
 }
 

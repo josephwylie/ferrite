@@ -2,7 +2,7 @@
 //! `Doors::button`, which owns what such a button does: the context menu
 //! hangs under it from the edge it names, a press as the pointer goes down
 //! or Enter or Space opens it, a second press shuts it, and while it is up
-//! the button wears `CHIP_OPEN` and shows no tooltip. Escape closes the
+//! the button wears `CONTROL_HOVER` and shows no tooltip. Escape closes the
 //! menu and the slot gives the keyboard back to what had it.
 
 use super::context_menu::MenuTarget;

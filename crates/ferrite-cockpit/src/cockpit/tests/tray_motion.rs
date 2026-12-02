@@ -6,7 +6,7 @@
 
 use super::*;
 use ferrite_core::replies::Reply;
-use ferrite_ui::theme::MOTION_CHIP_OUT_MS;
+use ferrite_ui::theme::MOTION_CHIP_OUT;
 
 fn window<'a>(
     name: &str,
@@ -35,7 +35,7 @@ fn cite(view: &Entity<CockpitView>, quotes: &[&str], cx: &mut gpui::VisualTestCo
     }
     tick(cx);
     // Past the entrance, so the chips stand.
-    at(ferrite_ui::theme::MOTION_CHIP_IN_MS, cx);
+    at(ferrite_ui::theme::MOTION_CHIP_IN.ms, cx);
 }
 
 fn at(ms: u64, cx: &mut gpui::VisualTestContext) {
@@ -62,13 +62,13 @@ fn a_removed_citation_closes_its_place_and_the_next_follows(cx: &mut TestAppCont
     cite(&view, &["first quote", "second quote"], cx);
     let before = left("cite-chip-1", cx);
     press_remove("cite-chip-0-remove", cx);
-    at(MOTION_CHIP_OUT_MS / 2, cx);
+    at(MOTION_CHIP_OUT.ms / 2, cx);
     let middle = left("cite-chip-0", cx);
     assert!(
         middle < before && middle > left_of_row(cx),
         "mid-close: {middle} of {before}"
     );
-    at(MOTION_CHIP_OUT_MS, cx);
+    at(MOTION_CHIP_OUT.ms, cx);
     tick(cx);
     assert_eq!(left("cite-chip-0", cx), left_of_row(cx), "closed up");
 }
@@ -116,7 +116,7 @@ fn the_last_citation_closes_the_tray_and_send_holds_still(cx: &mut TestAppContex
     press_remove("cite-chip-0-remove", cx);
     let mut last = open;
     for _ in 0..2 {
-        at(MOTION_CHIP_OUT_MS / 4, cx);
+        at(MOTION_CHIP_OUT.ms / 4, cx);
         let now = tray_top(cx);
         assert!(now >= last, "it only closes: the tray at {now} after {last}");
         assert_eq!(cx.debug_bounds("composer-send"), Some(send), "Send holds");
@@ -127,7 +127,7 @@ fn the_last_citation_closes_the_tray_and_send_holds_still(cx: &mut TestAppContex
         last > open && last < line,
         "mid-close the open part is between full and none: {open} < {last} < {line}"
     );
-    at(MOTION_CHIP_OUT_MS, cx);
+    at(MOTION_CHIP_OUT.ms, cx);
     tick(cx);
     assert_eq!(tray_height(cx), 0.0, "and is gone");
     assert_eq!(
@@ -149,7 +149,7 @@ fn a_citation_that_is_closing_takes_no_press(cx: &mut TestAppContext) {
     cite(&view, &["first quote", "second quote"], cx);
     let chip = cx.debug_bounds("cite-chip-0").unwrap();
     press_remove("cite-chip-0-remove", cx);
-    at(MOTION_CHIP_OUT_MS / 4, cx);
+    at(MOTION_CHIP_OUT.ms / 4, cx);
     let height = tray_height(cx);
     cx.simulate_click(
         gpui::point(chip.left() + px(8.), chip.center().y),
@@ -174,7 +174,7 @@ fn a_citation_added_as_another_closes_leaves_one_chip_each(cx: &mut TestAppConte
     let (view, cx) = window("tray-reversal", cx);
     cite(&view, &["first quote"], cx);
     press_remove("cite-chip-0-remove", cx);
-    at(MOTION_CHIP_OUT_MS / 4, cx);
+    at(MOTION_CHIP_OUT.ms / 4, cx);
     cite(&view, &["second quote"], cx);
     tick(cx);
     let chips = (0..3)
@@ -213,11 +213,11 @@ fn a_removed_file_closes_its_place_and_the_next_follows(cx: &mut TestAppContext)
     let composer = view.read_with(cx, |view, cx| view.panes[0].read(cx).composer.clone());
     composer.update(cx, |composer, cx| composer.add_files(&files, cx));
     tick(cx);
-    at(ferrite_ui::theme::MOTION_CHIP_IN_MS, cx);
+    at(ferrite_ui::theme::MOTION_CHIP_IN.ms, cx);
     let before = left("tray-file-1", cx);
     let first = left("tray-file-0", cx);
     press_remove("tray-file-0-remove", cx);
-    at(MOTION_CHIP_OUT_MS / 2, cx);
+    at(MOTION_CHIP_OUT.ms / 2, cx);
     let middle = left("tray-file-1", cx);
     assert!(
         middle < before && middle > first,
@@ -228,7 +228,7 @@ fn a_removed_file_closes_its_place_and_the_next_follows(cx: &mut TestAppContext)
         [files[1].clone()],
         "the draft already holds one"
     );
-    at(MOTION_CHIP_OUT_MS, cx);
+    at(MOTION_CHIP_OUT.ms, cx);
     tick(cx);
     assert_eq!(left("tray-file-0", cx), first, "closed up");
 }
@@ -295,7 +295,7 @@ fn files_removed_out_of_order_close_in_their_own_places(cx: &mut TestAppContext)
     let composer = view.read_with(cx, |view, cx| view.panes[0].read(cx).composer.clone());
     composer.update(cx, |composer, cx| composer.add_files(&files, cx));
     tick(cx);
-    at(ferrite_ui::theme::MOTION_CHIP_IN_MS, cx);
+    at(ferrite_ui::theme::MOTION_CHIP_IN.ms, cx);
     let before = left("tray-file-1", cx);
     press_remove("tray-file-0-remove", cx);
     press_remove("tray-file-2-remove", cx);

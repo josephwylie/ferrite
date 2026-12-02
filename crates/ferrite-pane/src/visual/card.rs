@@ -14,7 +14,7 @@
 //! The gutter mark says where the visual is: the working mark while the
 //! agent draws it and Ferrite checks it, a muted image icon once shown, a
 //! red one if it failed (with `failed · why` under it). The page sits in a
-//! 1px `CARD_RING` frame. The title and caption are text, selectable and copied
+//! 1px `LINE` frame. The title and caption are text, selectable and copied
 //! like any row's ([`collect_text`] registers exactly what [`render`]
 //! draws).
 
@@ -28,7 +28,7 @@ use super::element::{WebView, PLACEHOLDER_HEIGHT};
 use super::{Visual, VisualStatus};
 use crate::pane::{self, Grid};
 use crate::select::TextRuns;
-use ferrite_ui::theme::{self, BLOCKED, INK_STRONG, INK_SUBTLE, TEXT_FAINT};
+use ferrite_ui::theme::{self, DANGER, TEXT, TEXT_2, TEXT_3};
 
 /// The call line's name for every visual.
 pub(crate) const NAME: &str = "Visual";
@@ -136,14 +136,14 @@ pub(crate) fn render(
     let title = NAME.len().min(text.len())..text.len();
     let words = div().child(div().flex_shrink(1.).min_w_0().child(pane::edge_cut(
         grid.line,
-        INK_SUBTLE,
+        TEXT_2,
         selection.line(
             block,
             text,
             vec![(
                 title,
                 gpui::HighlightStyle {
-                    color: Some(rgb(INK_STRONG).into()),
+                    color: Some(rgb(TEXT).into()),
                     ..Default::default()
                 },
             )],
@@ -153,7 +153,7 @@ pub(crate) fn render(
     let words = words.children(status_word(&visual.status).map(|word| {
         div()
             .flex_shrink_0()
-            .pl(px(theme::SPACE_2))
+            .pl(px(theme::S4))
             .text_color(rgb(theme::word_ink(word)))
             .debug_selector(|| "visual-status".into())
             .child(word)
@@ -186,7 +186,7 @@ pub(crate) fn render(
                 vec![(
                     0..lead,
                     gpui::HighlightStyle {
-                        color: Some(rgb(BLOCKED).into()),
+                        color: Some(rgb(DANGER).into()),
                         ..Default::default()
                     },
                 )],
@@ -214,7 +214,7 @@ pub(crate) fn render(
 }
 
 /// The page's frame: on the content column, a half line under the words,
-/// one `CARD_RING` around it.
+/// one `LINE` around it.
 fn frame(grid: Grid) -> Div {
     div()
         .debug_selector(|| "visual-frame".into())
@@ -223,7 +223,7 @@ fn frame(grid: Grid) -> Div {
         .flex_col()
         .min_w_0()
         .border_1()
-        .border_color(theme::paint::CARD_RING)
+        .border_color(theme::LINE)
         .overflow_hidden()
 }
 
@@ -249,8 +249,8 @@ fn action_line(id: &str, actions: Actions, grid: Grid) -> Div {
             .flex_shrink_0()
             .whitespace_nowrap()
             .cursor_pointer()
-            .text_color(rgb(INK_SUBTLE))
-            .group_hover(id, |style| style.text_color(rgb(INK_STRONG)))
+            .text_color(rgb(TEXT_2))
+            .group_hover(id, |style| style.text_color(rgb(TEXT)))
             .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                 cx.stop_propagation();
                 run(window, cx);
@@ -263,10 +263,10 @@ fn action_line(id: &str, actions: Actions, grid: Grid) -> Div {
         .w_full()
         .min_w_0()
         .pt(px(grid.half()))
-        .gap(px(theme::SPACE_2))
+        .gap(px(theme::S4))
         .text_size(px(grid.activity().size))
         .child(action("open", "open in browser", actions.open_in_browser))
-        .child(div().text_color(rgb(TEXT_FAINT)).child("\u{b7}"))
+        .child(div().text_color(rgb(TEXT_3)).child("\u{b7}"))
         .child(action("copy", "copy html", actions.copy_html))
 }
 

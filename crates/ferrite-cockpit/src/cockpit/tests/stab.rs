@@ -90,7 +90,7 @@ fn the_popover_keeps_its_keyboard_cursor_in_view(cx: &mut TestAppContext) {
     tick(cx);
     let rows = view.read_with(cx, |view, _| view.band_menu().unwrap().rows.len());
     assert!(
-        rows as f32 * ferrite_ui::theme::FLOAT_ROW_H > ferrite_ui::theme::MENU_MAX_H,
+        rows as f32 * ferrite_ui::theme::ROW > ferrite_ui::theme::MENU_MAX_H,
         "the premise: {rows} rows overflow the list"
     );
     let visible = |cx: &mut gpui::VisualTestContext| {
@@ -327,9 +327,9 @@ fn the_own_answer_is_one_bare_line_on_the_label_column(cx: &mut TestAppContext) 
     // An option reads `1  label` (SPEC §5.9): its padding, the key's
     // one mono cell, the gap, then the label.
     let labels = choice.left()
-        + px(ferrite_ui::theme::DECISION_OPTION_PAD_X
-            + ferrite_ui::theme::FS_META * ferrite_ui::theme::CODE_ADVANCE
-            + ferrite_ui::theme::DECISION_OPTION_GAP);
+        + px(ferrite_ui::theme::S4
+            + ferrite_ui::theme::T_SM * ferrite_ui::theme::CODE_ADVANCE
+            + ferrite_ui::theme::S4);
     assert!(
         (field.left() - labels).abs() <= px(0.5),
         "the line's text starts on the labels' column: {:?} / {labels:?}",
@@ -452,7 +452,7 @@ fn the_titlebar_remains_draggable_across_the_window(cx: &mut TestAppContext) {
         let board = view.read_with(cx, |view, _| view.board.get());
         assert_eq!(
             board.y,
-            ferrite_ui::theme::WIN_CHROME_H,
+            ferrite_ui::theme::HEAD,
             "the cards start under the head row"
         );
         if ferrite_ui::frame::CUSTOM || cfg!(target_os = "macos") {
@@ -515,11 +515,11 @@ fn the_checks_card_grows_to_its_tally(cx: &mut TestAppContext) {
             .text_system()
             .shape_line(
                 text.clone().into(),
-                px(ferrite_ui::theme::FS_UI),
+                px(ferrite_ui::theme::T_MD),
                 &[gpui::TextRun {
                     len: text.len(),
                     font: gpui::font(ferrite_ui::theme::FONT_UI),
-                    color: gpui::rgb(ferrite_ui::theme::INK_STRONG).into(),
+                    color: gpui::rgb(ferrite_ui::theme::TEXT).into(),
                     background_color: None,
                     underline: None,
                     strikethrough: None,
@@ -573,7 +573,7 @@ fn the_project_card_reads_and_answers_the_window(cx: &mut TestAppContext) {
     });
 }
 
-/// Theme rule 1, sampled where each face is set: the chrome is in the UI
+/// Sampled where each face is set: the chrome is in the UI
 /// face (Geist), and the transcript, code and machine text are in the code
 /// face (Geist Mono).
 #[gpui::test]
@@ -763,7 +763,7 @@ fn the_ui_and_code_faces_follow_what_the_text_is(cx: &mut TestAppContext) {
             "keys",
             ui(ferrite_ui::components::key_combo(
                 "cmd-F",
-                ferrite_ui::theme::INK_STRONG,
+                ferrite_ui::theme::TEXT,
             )),
         ),
         (
@@ -791,7 +791,7 @@ fn the_composer_is_one_row_over_its_toolbar(cx: &mut TestAppContext) {
     let block = cx.debug_bounds("composer-block").unwrap();
     assert_eq!(
         block.size.height,
-        px(2. * ferrite_ui::theme::COMPOSER_ROW_PAD + ferrite_ui::theme::COMPOSER_ATTACH),
+        px(2. * ferrite_ui::theme::S3 + ferrite_ui::theme::CTL),
         "one row: the buttons' height in the row's padding"
     );
     assert!(cx.debug_bounds("composer-meta").is_none(), "no status line");
@@ -913,10 +913,10 @@ fn the_prompt_heads_its_turn_at_prose_size(cx: &mut TestAppContext) {
     };
     // Measured, not just declared: the first turn's answer to the second
     // prompt is its meta row and T3's row padding.
-    use ferrite_ui::theme::{MESSAGE_ACTION, MESSAGE_ACTIONS_GAP, PROMPT_BUBBLE_PAD_Y, TX_ROW_PAD};
+    use ferrite_ui::theme::{MESSAGE_ACTION, S3, S4, S6};
     assert_eq!(
         line(prompts[1]).top() - answer.bottom(),
-        px(MESSAGE_ACTIONS_GAP + MESSAGE_ACTION + TX_ROW_PAD + PROMPT_BUBBLE_PAD_Y),
+        px(S3 + MESSAGE_ACTION + S6 + S4),
         "turns sit the meta row, the padding and the bubble's padding apart"
     );
 }

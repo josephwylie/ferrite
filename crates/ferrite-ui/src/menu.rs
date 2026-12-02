@@ -4,26 +4,24 @@
 //! decides the rows and runs the verbs.
 //!
 //! Every menu, picker, popover and card draws in this one grammar, the
-//! palette's shell at a smaller scale: the float (`float`: `paint::FLOAT`,
-//! radius `R_FLOAT`, a 1px `FLOAT_EDGE` ring, the float shadow), a head
-//! row (`head`), section headings (`section`), rows `FLOAT_ROW_H` high
-//! inset `FLOAT_PAD` from the float's edge (`row`, `item_row`), the cursor
-//! row a `FLOAT_SEL` fill with its label `INK_STRONG`, and a footer of key
-//! hints under a `FLOAT_EDGE` rule (`footer`), every word of it
-//! `INK_SUBTLE`. A short ladder's chosen step is a lit token (`token`).
-//! Floats are opaque (theme WP-E, FL-15), so their rows wear the float
-//! inks (`FLOAT_SEL` on the cursor row, `FLOAT_HOVER` under the pointer),
-//! steps over `FLOAT`.
+//! palette's shell at a smaller scale: the float (`float`: `FLOAT`,
+//! radius `R_CARD`, a 1px `LINE_2` ring, the float shadow), a head
+//! row (`head`), section headings (`section`), rows `ROW` high
+//! inset `S2` from the float's edge (`row`, `item_row`), `TEXT_2` at
+//! rest and the cursor row (or the one under the pointer) a `HOVER`
+//! fill with its label `TEXT`, and a footer of key hints under a `LINE_2`
+//! rule (`footer`), every word of it `TEXT_2`. A short ladder's chosen
+//! step is a lit token (`token`).
 //!
 //! A destructive verb never runs on one press: its row arms on the first
-//! (the selection ground, the label `BLOCKED` and `· press again` after it)
+//! (the cursor's ground, the label `DANGER` and `· press again` after it)
 //! and runs on the second. Anything else pressed disarms it.
 
 use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, rgb, rgba, AnyElement, Div, ElementId, HighlightStyle, SharedString, Stateful,
+    div, px, rgb, AnyElement, Div, ElementId, HighlightStyle, SharedString, Stateful,
 };
 
 use crate::components::{self, MenuItem};
@@ -39,7 +37,7 @@ pub type Item = MenuItem;
 // ------------------------------------------------------------ the grammar
 
 /// The float: `components::floating_surface` with no inset of its own —
-/// its rows hold their own (`FLOAT_PAD` round a row's fill, `FLOAT_PAD_X`
+/// its rows hold their own (`S2` round a row's fill, `FLOAT_PAD_X`
 /// to a line's text). The caller states its width and position.
 pub fn float() -> Div {
     components::floating_surface().p(px(0.))
@@ -51,38 +49,38 @@ pub fn float() -> Div {
 /// 10% edge and the float's shadow.
 pub fn glass() -> Div {
     div()
-        .rounded(px(R_CONTROL))
+        .rounded(px(R_CARD))
         .bg(rgb(FLOAT))
         .border_1()
-        .border_color(rgba(NAV_GLASS_BORDER))
+        .border_color(LINE_2)
         .shadow(components::float_shadow())
 }
 
-/// A float's head row: its title in `INK_STRONG` at `W_LABEL`, and at the
-/// right whatever the caller adds (its command, a verb), in `INK_SUBTLE`.
+/// A float's head row: its title in `TEXT` at `W_LABEL`, and at the
+/// right whatever the caller adds (its command, a verb), in `TEXT_2`.
 pub fn head(title: impl Into<SharedString>) -> Div {
     components::text_ui()
         .flex()
         .flex_shrink_0()
         .items_center()
         .justify_between()
-        .gap(px(FLOAT_DETAIL_GAP))
-        .h(px(FLOAT_ROW_H))
+        .gap(px(S5))
+        .h(px(ROW))
         .px(px(FLOAT_PAD_X))
         .whitespace_nowrap()
-        .text_color(rgb(INK_SUBTLE))
+        .text_color(rgb(TEXT_2))
         .child(
             div()
                 .min_w_0()
                 .truncate()
                 .font_weight(W_LABEL)
-                .text_color(rgb(INK_STRONG))
+                .text_color(rgb(TEXT))
                 .child(title.into()),
         )
 }
 
 /// A section heading, as the palette sets one at the float's scale: its
-/// word in 12/500 `INK_SUBTLE` on the heading's foot, led by a provider's
+/// word in 12/500 `TEXT_2` on the heading's foot, led by a provider's
 /// logomark in its brand colour, an optional note after a `·`.
 pub fn section(
     title: impl Into<SharedString>,
@@ -93,25 +91,25 @@ pub fn section(
         .flex()
         .flex_shrink_0()
         .items_end()
-        .gap(px(SPACE_1_5))
-        .h(px(FLOAT_SECTION_H))
-        .mt(px(FLOAT_SECTION_GAP))
-        .pb(px(SPACE_1))
+        .gap(px(S3))
+        .h(px(CTL_SM))
+        .mt(px(S2))
+        .pb(px(S2))
         .px(px(FLOAT_PAD_X))
         .whitespace_nowrap()
         .cursor_default()
-        .text_size(px(FS_META))
+        .text_size(px(T_SM))
         // The meta pair's line, so the word and its logo share one centre.
-        .line_height(px(LH_META))
+        .line_height(px(LH_SM))
         .font_weight(W_LABEL)
-        .text_color(rgb(INK_SUBTLE))
+        .text_color(rgb(TEXT_2))
         .when_some(logo, |line, (path, ink)| {
             line.child(
                 div()
                     .flex()
                     .items_center()
-                    .h(px(LH_META))
-                    .child(icons::icon(path, STATUS_LOGO, ink)),
+                    .h(px(LH_SM))
+                    .child(icons::icon(path, ICON_SM, ink)),
             )
         })
         .child({
@@ -146,11 +144,11 @@ pub fn key_label(keys: &str, ink: u32) -> AnyElement {
 }
 
 /// A row's face with no id and no pointer role, for kit hosts that own the
-/// row's interaction: `FLOAT_ROW_H`, inset `MENU_ROW_INSET_X` from the
-/// float's sides, radius `R_CONTROL`; a leading mark, the label (strong on
+/// row's interaction: `ROW`, inset `MENU_ROW_INSET_X` from the
+/// float's sides, radius `R_CTL`; a leading mark, the label (strong on
 /// its fuzzy matches), the description after it, a `✓` on the standing
-/// choice in `MENU_CHECK_INK`, and the key hard right (Claude's `✓ 5`). The cursor (or an
-/// armed) row is `FLOAT_SEL`; its inks are `components::row_inks`.
+/// choice in `TEXT`, and the key hard right (Claude's `✓ 5`). The cursor (or an
+/// armed) row is `HOVER`; its inks are `components::row_inks`.
 pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
     let inks = components::row_inks(item, cursor, armed);
     let (ink, dim) = (inks.label, inks.detail);
@@ -158,7 +156,7 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
         let at = item.label.len();
         let text = format!("{}{ARMED_SEAM}{ARMED_ASK}", item.label);
         let seam = HighlightStyle {
-            color: Some(rgb(TEXT_FAINT).into()),
+            color: Some(rgb(TEXT_3).into()),
             ..Default::default()
         };
         (text.into(), vec![(at..at + ARMED_SEAM.len(), seam)])
@@ -190,7 +188,7 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_1_5))
+                    .gap(px(S3))
                     .min_w_0()
                     .child(label)
                     .children(badge.clone().map(badge_face)),
@@ -199,8 +197,8 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(FS_META))
-                    .line_height(px(LH_META))
+                    .text_size(px(T_SM))
+                    .line_height(px(LH_SM))
                     .text_color(rgb(dim))
                     .child(note)
             }))
@@ -209,19 +207,19 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
     components::text_ui()
         .flex()
         .items_center()
-        .gap(px(MENU_ROW_GAP))
+        .gap(px(S4))
         .min_w_0()
         .h(px(if item.note.is_some() {
             FLOAT_ROW_NOTE_H
         } else {
-            FLOAT_ROW_H
+            ROW
         }))
         .mx(px(MENU_ROW_INSET_X))
         .px(px(MENU_ROW_PAD_X))
-        .rounded(px(R_CONTROL))
+        .rounded(px(R_CTL))
         .whitespace_nowrap()
         .when(armed || (cursor && !item.disabled), |row| {
-            row.bg(paint::FLOAT_SEL)
+            row.bg(HOVER)
         })
         .text_color(rgb(ink))
         .when_some(item.leading, |row, (path, mark)| {
@@ -230,7 +228,7 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
                     .flex()
                     .flex_shrink_0()
                     .items_center()
-                    .child(icons::icon(path, ROW_ICON, mark)),
+                    .child(icons::icon(path, ICON, mark)),
             )
         })
         .child(label)
@@ -242,7 +240,7 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
                     .flex()
                     .flex_shrink_0()
                     .tooltip(tooltip(tip))
-                    .child(icons::icon(path, NAV_MACHINE_GLYPH, dim)),
+                    .child(icons::icon(path, ICON, dim)),
             )
         })
         .map(|row| match item.detail.clone() {
@@ -263,7 +261,7 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
                     .flex()
                     .flex_shrink_0()
                     .debug_selector(|| "float-check".into())
-                    .child(components::glyph("\u{2713}", MENU_CHECK_INK)),
+                    .child(components::glyph("\u{2713}", TEXT)),
             )
         })
         .when_some(item.shortcut.clone(), |row, keys| {
@@ -271,25 +269,25 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
         })
 }
 
-/// A row's tag (`Recommended`, `Default`): the badge size in `INK_SUBTLE` in
-/// a `TAG_RING` hairline at `R_CONTROL`, no fill (Claude's) — a word set
+/// A row's tag (`Recommended`, `Default`): the badge size in `TEXT_2` in
+/// a `LINE_2` hairline at `R_CTL`, no fill (Claude's) — a word set
 /// apart, not a button.
 fn badge_face(text: SharedString) -> Div {
     div()
         .flex_shrink_0()
-        .px(px(SPACE_1_5))
-        .rounded(px(R_CONTROL))
+        .px(px(S3))
+        .rounded(px(R_CTL))
         .border_1()
-        .border_color(rgb(TAG_RING))
-        .text_size(px(FS_BADGE))
-        .line_height(px(LH_META))
-        .text_color(rgb(INK_SUBTLE))
+        .border_color(LINE_2)
+        .text_size(px(T_SM))
+        .line_height(px(LH_SM))
+        .text_color(rgb(TEXT_2))
         .child(text)
 }
 
-/// A row with its pointer role: `FLOAT_HOVER` under the pointer and the
-/// press face; the cursor row keeps `FLOAT_SEL` under the pointer (hover
-/// never moves the cursor or lightens its fill); an armed or disabled row takes
+/// A row with its pointer role: `HOVER` under the pointer and the
+/// press face; the cursor row keeps its fill under the pointer (hover
+/// never moves the cursor); an armed or disabled row takes
 /// none, a disabled one saying why in its tooltip. Callers add selectors
 /// and handlers only.
 pub fn item_row(id: impl Into<ElementId>, item: &Item, cursor: bool, armed: bool) -> Stateful<Div> {
@@ -308,21 +306,21 @@ pub fn item_row(id: impl Into<ElementId>, item: &Item, cursor: bool, armed: bool
 }
 
 /// An inert line in a float (loading, empty, a refusal): one row in
-/// `INK_SUBTLE` on the rows' text edge.
+/// `TEXT_2` on the rows' text edge.
 pub fn note(text: impl Into<SharedString>) -> Div {
     components::text_ui()
         .flex()
         .flex_shrink_0()
         .items_center()
-        .min_h(px(FLOAT_ROW_H))
+        .min_h(px(ROW))
         .px(px(FLOAT_PAD_X))
         .cursor_default()
-        .text_color(rgb(INK_SUBTLE))
+        .text_color(rgb(TEXT_2))
         .child(text.into())
 }
 
-/// A float's footer: a `FLOAT_EDGE` rule, then one row of key hints —
-/// `↑↓ select · ⏎ open · esc` — all `INK_SUBTLE`, its `·` too (FL-14).
+/// A float's footer: a `LINE_2` rule, then one row of key hints —
+/// `↑↓ select · ⏎ open · esc` — all `TEXT_2`, its `·` too (FL-14).
 pub fn footer(hints: &[(&str, &str)]) -> Div {
     let text = hints
         .iter()
@@ -338,15 +336,15 @@ pub fn footer(hints: &[(&str, &str)]) -> Div {
     footer_line(text)
 }
 
-/// A footer row of already-joined words, all `INK_SUBTLE`: cut with an
+/// A footer row of already-joined words, all `TEXT_2`: cut with an
 /// ellipsis where the row is narrower than its hints.
 pub fn footer_line(text: impl Into<SharedString>) -> Div {
     let text: SharedString = text.into();
     footer_shell().child(div().min_w_0().truncate().child(text))
 }
 
-/// The footer's row with nothing in it yet: `FLOAT_SECTION_GAP` of air,
-/// the `FLOAT_EDGE` rule, one row of 12 `INK_SUBTLE`. For a footer whose
+/// The footer's row with nothing in it yet: `S2` of air,
+/// the `LINE_2` rule, one row of 12 `TEXT_2`. For a footer whose
 /// keys are set as key combinations (`⌘`, `components::key_combo`).
 pub fn footer_shell() -> Div {
     components::text_ui()
@@ -354,21 +352,21 @@ pub fn footer_shell() -> Div {
         .flex_shrink_0()
         .items_center()
         .h(px(FLOAT_FOOT_H))
-        .mt(px(FLOAT_SECTION_GAP))
+        .mt(px(S2))
         .px(px(FLOAT_PAD_X))
         .border_t_1()
-        .border_color(paint::FLOAT_EDGE)
+        .border_color(LINE_2)
         .whitespace_nowrap()
         .overflow_hidden()
-        .text_size(px(FS_META))
-        .text_color(rgb(INK_SUBTLE))
+        .text_size(px(T_SM))
+        .text_color(rgb(TEXT_2))
 }
 
 /// One step of a short ladder (an effort level, a two-way setting), a
-/// `TOKEN_H` pill `TOKEN_PAD_X` either side of its word: the chosen one
-/// on the selection fill (`FLOAT_SEL`) in `INK_STRONG` — a segmented
+/// `CTL_XS` pill `S4` either side of its word: the chosen one
+/// on the selection fill (`SEL`) in `TEXT` — a segmented
 /// control's lit step, the same lift a cursor row gets, not a second
-/// primary button — the rest `INK_SUBTLE`, `FLOAT_HOVER` under the pointer.
+/// primary button — the rest `TEXT_2`, `HOVER` under the pointer.
 /// The lit step changes fill and ink only, never weight: picking another
 /// step never moves the steps beside it.
 pub fn token(
@@ -385,16 +383,16 @@ pub fn token(
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .h(px(TOKEN_H))
-        .px(px(TOKEN_PAD_X))
-        .rounded(px(R_CONTROL))
+        .h(px(CTL_XS))
+        .px(px(S4))
+        .rounded(px(R_CTL))
         .whitespace_nowrap()
         .child(label);
     if chosen {
-        token.bg(paint::FLOAT_SEL).text_color(rgb(INK_STRONG))
+        token.bg(SEL).text_color(rgb(TEXT))
     } else {
         token
-            .text_color(rgb(INK_SUBTLE))
+            .text_color(rgb(TEXT_2))
             .cursor_pointer()
             .hover_float(key)
             .press_float()
@@ -404,28 +402,28 @@ pub fn token(
 // --------------------------------------------------------- context menu
 
 /// The context menu's shell: the float, at least `MENU_W`, as wide as its
-/// longest verb beside its shortcut so no verb is cut, `FLOAT_PAD` of air
+/// longest verb beside its shortcut so no verb is cut, `S2` of air
 /// above and below its rows. The caller positions it (`anchored`, which
 /// keeps it inside the window).
 pub fn shell() -> Div {
-    float().min_w(px(MENU_W)).py(px(FLOAT_PAD))
+    float().min_w(px(MENU_W)).py(px(S2))
 }
 
 /// The rule between two groups of a context menu's rows, Claude's
-/// (claude/row-menu.png): a `FLOAT_EDGE` hairline on the rows' text edge,
-/// `MENU_RULE_GAP` of air above and below it.
+/// (claude/row-menu.png): a `LINE_2` hairline on the rows' text edge,
+/// `S2` of air above and below it.
 pub fn rule() -> Div {
     div()
         .flex_shrink_0()
         .h(px(1.))
-        .my(px(MENU_RULE_GAP))
+        .my(px(S2))
         .mx(px(MENU_ROW_INSET_X + MENU_ROW_PAD_X))
-        .bg(paint::FLOAT_EDGE)
+        .bg(LINE_2)
 }
 
 /// One row, its key hard right (a one-letter mnemonic, Claude's `P`, in the
-/// label's size and `INK_SUBTLE`). `armed` is a destructive row waiting
-/// for its second press: `<label> · press again`, the label `BLOCKED`.
+/// label's size and `TEXT_2`). `armed` is a destructive row waiting
+/// for its second press: `<label> · press again`, the label `DANGER`.
 pub fn row(index: usize, item: &Item, cursor: bool, armed: bool) -> Stateful<Div> {
     let keys = item.shortcut.clone();
     let face = MenuItem {
@@ -439,15 +437,15 @@ pub fn row(index: usize, item: &Item, cursor: bool, armed: bool) -> Stateful<Div
                 div()
                     .flex()
                     .flex_shrink_0()
-                    .child(key_label(&keys, INK_SUBTLE)),
+                    .child(key_label(&keys, TEXT_2)),
             )
         },
     )
 }
 
-/// A tooltip in the float grammar: one meta line, `TOOLTIP_PAD_X` and
-/// `TOOLTIP_PAD_Y` in, at most `TOOLTIP_MAX_W` wide (a long path wraps), on
-/// the float's ground and ring at `R_CONTROL` with the float shadow.
+/// A tooltip in the float grammar: one meta line, `S4` and
+/// `S2` in, at most `TOOLTIP_MAX_W` wide (a long path wraps), on
+/// the float's ground and ring at `R_CTL` with the float shadow.
 /// It is also how a label that truncates keeps its full value reachable.
 /// It comes in over `motion::TOOLTIP_IN` (`entering`).
 pub fn tooltip(
@@ -457,13 +455,13 @@ pub fn tooltip(
     move |window, cx| {
         let tip = gpui::component::tooltip::Tooltip::new(text.clone())
             .font_family(FONT_UI)
-            .text_size(px(FS_META))
-            .line_height(px(LH_META))
-            .px(px(TOOLTIP_PAD_X))
-            .py(px(TOOLTIP_PAD_Y))
+            .text_size(px(T_SM))
+            .line_height(px(LH_SM))
+            .px(px(S4))
+            .py(px(S2))
             .max_w(px(TOOLTIP_MAX_W))
-            .rounded(px(R_CONTROL))
-            .border_color(paint::FLOAT_EDGE)
+            .rounded(px(R_CTL))
+            .border_color(LINE_2)
             .shadow(components::float_shadow())
             .build(window, cx);
         entering(tip, window, cx)
@@ -471,7 +469,7 @@ pub fn tooltip(
 }
 
 /// A tooltip that names a verb and its key (`Toggle sidebar ⌘B`,
-/// `Close esc`, `Send ↵`): the label, then the key in `INK_SUBTLE`,
+/// `Close esc`, `Send ↵`): the label, then the key in `TEXT_2`,
 /// modifiers drawn as glyphs (`components::key_combo`). No parentheses,
 /// and no suffix when `key` is `None` — a key is read from the key table
 /// (`components::bound_chord`), never typed, so a tooltip never names a
@@ -496,14 +494,14 @@ struct TipFace {
 
 impl TipFace {
     const BOARD: TipFace = TipFace {
-        size: FS_META,
-        line: LH_META,
+        size: T_SM,
+        line: LH_SM,
         entrance: crate::motion::TOOLTIP_IN,
         handoff: gpui::TOOLTIP_HANDOFF,
     };
     const NAV: TipFace = TipFace {
-        size: FS_NAV_TOOLTIP,
-        line: LH_META,
+        size: T_SM,
+        line: LH_SM,
         entrance: crate::motion::NAV_TOOLTIP_IN,
         handoff: std::time::Duration::from_millis(NAV_TOOLTIP_HANDOFF_MS),
     };
@@ -546,25 +544,25 @@ fn keyed_tooltip(
                 .child(gpui::div().min_w_0().child(label.clone()))
                 .children(
                     key.as_ref()
-                        .map(|key| components::key_combo(key, INK_SUBTLE).flex_shrink_0()),
+                        .map(|key| components::key_combo(key, TEXT_2).flex_shrink_0()),
                 )
         })
         .font_family(FONT_UI)
         .text_size(px(face.size))
         .line_height(px(face.line))
-        .px(px(TOOLTIP_PAD_X))
-        .py(px(TOOLTIP_PAD_Y))
+        .px(px(S4))
+        .py(px(S2))
         .max_w(px(TOOLTIP_MAX_W))
-        .rounded(px(R_CONTROL))
-        .border_color(paint::FLOAT_EDGE)
+        .rounded(px(R_CTL))
+        .border_color(LINE_2)
         .shadow(components::float_shadow())
         .build(window, cx);
         entering_as(tip, face, window, cx)
     }
 }
 
-/// A tooltip card of two parts: `title` in `INK_SUBTLE`, then `body` in
-/// `INK_STRONG`, wrapped at `width` (a skill's name, then its description).
+/// A tooltip card of two parts: `title` in `TEXT_2`, then `body` in
+/// `TEXT`, wrapped at `width` (a skill's name, then its description).
 pub fn tooltip_card(
     title: impl Into<SharedString>,
     body: impl Into<SharedString>,
@@ -577,28 +575,28 @@ pub fn tooltip_card(
             gpui::div()
                 .flex()
                 .flex_col()
-                .w(px(width - 2. * TOOLTIP_PAD_X))
+                .w(px(width - 2. * S4))
                 .child(
                     gpui::div()
                         .debug_selector(|| "skill-tip-name".into())
-                        .text_color(rgb(INK_SUBTLE))
+                        .text_color(rgb(TEXT_2))
                         .child(title.clone()),
                 )
                 .child(
                     gpui::div()
                         .debug_selector(|| "skill-tip-description".into())
-                        .text_color(rgb(INK_STRONG))
+                        .text_color(rgb(TEXT))
                         .child(body.clone()),
                 )
         })
         .font_family(FONT_UI)
-        .text_size(px(FS_META))
-        .line_height(px(LH_META))
-        .px(px(TOOLTIP_PAD_X))
-        .py(px(TOOLTIP_PAD_Y))
+        .text_size(px(T_SM))
+        .line_height(px(LH_SM))
+        .px(px(S4))
+        .py(px(S2))
         .max_w(px(width))
-        .rounded(px(R_CONTROL))
-        .border_color(paint::FLOAT_EDGE)
+        .rounded(px(R_CTL))
+        .border_color(LINE_2)
         .shadow(components::float_shadow())
         .build(window, cx);
         entering(tip, window, cx)
@@ -606,7 +604,7 @@ pub fn tooltip_card(
 }
 
 /// A tooltip `tip` as it comes in: fading and growing from its top left
-/// over `motion::TOOLTIP_IN` (Claude's 120ms), unless one was up within
+/// over `motion::TOOLTIP_IN`, unless one was up within
 /// `gpui::TOOLTIP_HANDOFF` — then, as Claude's do once one has shown, it is
 /// there at once. A tooltip has no exit: gpui drops it on the frame the
 /// pointer leaves.
@@ -690,7 +688,7 @@ pub struct Submenu {
 }
 
 /// A picker in the float grammar: the choices as rows — sections led by a
-/// provider's mark, the cursor row's `FLOAT_SEL` fill, a `✓` on the
+/// provider's mark, the cursor row's `HOVER` fill, a `✓` on the
 /// standing choice, a digit on the rows that take one — and any `Submenu`
 /// rows under them. No head and no key-hint footer: the keys are
 /// on the rows (Claude's and Codex's menus). The kit `Popover` hangs it off
@@ -714,7 +712,7 @@ pub struct ChoiceMenu {
     pub on_pick: Picked,
     /// Where the menu rests. Given one, the menu opens up from its trigger
     /// (a Composer toolbar chip, below the room it opens into) on its first
-    /// frame: its foot `MODEL_PICKER_GAP` above the floor, its right edge at
+    /// frame: its foot `S3` above the floor, its right edge at
     /// the trigger's (Claude's model and mode menus), kept inside the limit.
     /// Without one it drops below its trigger (the Subagents strip, across
     /// the card's top), where the kit hangs it.
@@ -724,13 +722,13 @@ pub struct ChoiceMenu {
     /// `SLASH_MENU_W`.
     pub width: Option<f32>,
     /// A placed menu hangs by its left edge at the trigger's left instead,
-    /// its foot `PLUS_MENU_GAP` over the floor (Claude's `+` menu, which
+    /// its foot `S1` over the floor (Claude's `+` menu, which
     /// opens just over the box, never over the sidebar).
     pub hang_left: bool,
 }
 
 /// A picker's trigger that never wears the kit's selected face while its
-/// menu is open (FL-13): it wears `CHIP_OPEN` instead, pressed, as Claude's
+/// menu is open (FL-13): it wears `CONTROL_HOVER` instead, pressed, as Claude's
 /// chip does under its menu. A placed menu's trigger reports its bounds, where the
 /// menu hangs from.
 #[derive(IntoElement)]
@@ -1124,7 +1122,7 @@ impl ChoiceContent {
             .flex()
             .flex_col()
             .min_h_0()
-            .py(px(FLOAT_PAD))
+            .py(px(S2))
             .max_h(px(MENU_MAX_H))
             .overflow_y_scroll();
         // A mark rides its section title; only a menu without sections marks
@@ -1140,7 +1138,7 @@ impl ChoiceContent {
                 continue;
             }
             let item = choice.item(marked);
-            // The pointer paints its own row (`FLOAT_HOVER`) and leaves the
+            // The pointer paints its own row (`HOVER`) and leaves the
             // cursor where the arrows put it: only ↑↓ move it. Moving onto
             // another row shuts the submenu, as a native menu's does.
             let pick = self.clone();
@@ -1201,7 +1199,7 @@ impl ChoiceContent {
         let menus = div()
             .flex()
             .items_end()
-            .gap(px(SUBMENU_GAP))
+            .gap(px(S1))
             .on_mouse_down_out({
                 let menu = self.clone();
                 move |_, window, cx| (menu.on_open)(false, window, cx)
@@ -1230,14 +1228,14 @@ impl ChoiceContent {
         // menu stands off its chip.
         let floor = place.floor
             - if self.hang_left {
-                PLUS_MENU_GAP
+                S1
             } else {
-                MODEL_PICKER_GAP
+                S3
             };
         gpui::anchored()
             .anchor(gpui::Anchor::BottomLeft)
             .position(gpui::point(px(left), px(floor)))
-            .snap_to_window_with_margin(px(GRID_PAD))
+            .snap_to_window_with_margin(px(WINDOW_PAD))
             .child(menus)
             .into_any_element()
     }
@@ -1265,15 +1263,15 @@ impl ChoiceContent {
         let row = if submenu.icon.is_some() {
             row
         } else {
-            // The row above already ends `FLOAT_PAD` short of the rule,
+            // The row above already ends `S2` short of the rule,
             // so the rule takes air only under it: 4 + 1 + 4 between the
             // rows, Claude's 37 pitch (claude/model-menu.png).
-            row.pb(px(FLOAT_PAD)).child(
+            row.pb(px(S2)).child(
                 div()
                     .h(px(HAIRLINE_W))
                     .mx(px(FLOAT_PAD_X))
-                    .mb(px(FLOAT_PAD))
-                    .bg(paint::FLOAT_EDGE),
+                    .mb(px(S2))
+                    .bg(LINE_2),
             )
         };
         row.child(
@@ -1310,7 +1308,7 @@ impl ChoiceContent {
             .id("choice-sub-rows")
             .flex()
             .flex_col()
-            .py(px(FLOAT_PAD))
+            .py(px(S2))
             .max_h(px(MENU_MAX_H))
             .overflow_y_scroll();
         for (index, choice) in submenu.choices.iter().enumerate() {
@@ -1375,7 +1373,7 @@ impl ChoiceContent {
             .id("choice-deep-rows")
             .flex()
             .flex_col()
-            .py(px(FLOAT_PAD))
+            .py(px(S2))
             .max_h(px(MENU_MAX_H))
             .overflow_y_scroll();
         for (index, choice) in deep.choices.iter().enumerate() {
@@ -1408,10 +1406,10 @@ fn chevron_cell(value: &SharedString, lit: bool) -> Div {
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(SPACE_1))
-        .text_color(rgb(if lit { INK_STRONG } else { INK_SUBTLE }))
+        .gap(px(S2))
+        .text_color(rgb(if lit { TEXT } else { TEXT_2 }))
         .when(!value.is_empty(), |cell| cell.child(value.clone()))
-        .child(icons::icon(icons::CHEVRON_RIGHT, ICON_CHEVRON, INK_SUBTLE))
+        .child(icons::icon(icons::CHEVRON_RIGHT, ICON_SM, TEXT_2))
 }
 
 impl RenderOnce for ChoiceMenu {
@@ -1438,7 +1436,7 @@ impl RenderOnce for ChoiceMenu {
             .trigger(QuietTrigger {
                 // Pressed while its menu is open (Claude's chips).
                 button: if self.open.is_some() {
-                    self.trigger.bg(paint::CHIP_OPEN)
+                    self.trigger.bg(CONTROL_HOVER)
                 } else {
                     self.trigger
                 },
@@ -1513,7 +1511,7 @@ mod tests {
             Some("a turn is running; stop it first")
         );
         let mut row = row_face(&item, false, false);
-        assert_eq!(row.style().size.height, Some(px(FLOAT_ROW_H).into()));
+        assert_eq!(row.style().size.height, Some(px(ROW).into()));
     }
 
     /// Every tooltip Ferrite draws is the measured one (`tooltip`, its
@@ -1602,7 +1600,7 @@ mod tests {
             .detail("User-invoked, cross-discipline interface work");
         let mut drawn = row_face(&item, false, false);
         assert_eq!(drawn.style().text.font_family.as_deref(), Some(FONT_UI));
-        assert_eq!(drawn.style().text.font_size, Some(px(FS_UI).into()));
+        assert_eq!(drawn.style().text.font_size, Some(px(T_MD).into()));
     }
 
     #[test]
@@ -1615,7 +1613,7 @@ mod tests {
         assert_eq!(drawn.style().mouse_cursor, None);
     }
 
-    /// FL-14: a footer's words and seams are all `INK_SUBTLE` (no faint
+    /// FL-14: a footer's words and seams are all `TEXT_2` (no faint
     /// `·`), under the float's own rule.
     #[test]
     fn a_footer_is_one_muted_line_under_the_float_rule() {
@@ -1624,13 +1622,13 @@ mod tests {
             ("\u{23ce}", "apply"),
             ("esc", ""),
         ]);
-        assert_eq!(drawn.style().text.color, Some(rgb(INK_SUBTLE).into()));
-        assert_eq!(drawn.style().border_color, Some(paint::FLOAT_EDGE.into()));
+        assert_eq!(drawn.style().text.color, Some(rgb(TEXT_2).into()));
+        assert_eq!(drawn.style().border_color, Some(LINE_2.into()));
         // The cursor row keeps its bar under the pointer; another row only
         // takes the float's hover ink.
         let cursor = Item::new("Opus 5.5 (1M)");
         let mut drawn = item_row("c", &cursor, true, false);
-        assert_eq!(drawn.style().background, Some(paint::FLOAT_SEL.into()));
+        assert_eq!(drawn.style().background, Some(HOVER.into()));
         let mut rest = item_row("r", &cursor, false, false);
         assert_eq!(rest.style().background, None);
     }
@@ -1672,17 +1670,17 @@ mod tests {
     fn an_armed_destructive_row_holds_the_fill_and_colours_its_word() {
         let delete = Item::new("Delete thread").destructive();
         let mut drawn = row(2, &delete, false, true);
-        assert_eq!(drawn.style().background, Some(paint::FLOAT_SEL.into()));
+        assert_eq!(drawn.style().background, Some(HOVER.into()));
         let mut calm = row(2, &delete, false, false);
         assert_eq!(calm.style().background, None);
         assert_eq!(
             components::row_inks(&delete, false, false).label,
-            BLOCKED,
+            DANGER,
             "a destructive verb is red before it arms, as Claude's"
         );
         assert_eq!(
             components::row_inks(&delete, false, true).label,
-            BLOCKED,
+            DANGER,
             "armed, the word alone turns blocked"
         );
     }

@@ -15,7 +15,7 @@ pub(super) fn row(title: SharedString, project: ProjectRow, cx: &App) -> Div {
         action,
         refusal,
     } = project;
-    let actions = div().flex().items_center().gap(px(SPACE_1_5));
+    let actions = div().flex().items_center().gap(px(S3));
     let actions = match action {
         ProjectAction::Remove { enabled, ask } => actions.child(
             removal(("project-remove", index), "Remove".into(), !enabled, cx)
@@ -59,8 +59,8 @@ pub(super) fn row(title: SharedString, project: ProjectRow, cx: &App) -> Div {
                 .flex_1()
                 .min_w_0()
                 .items_center()
-                .gap(px(SPACE_3))
-                .child(icon(icons::FOLDER, ICON_BUTTON_GLYPH, INK_SUBTLE).flex_shrink_0())
+                .gap(px(S5))
+                .child(icon(icons::FOLDER, ICON, TEXT_2).flex_shrink_0())
                 .child(
                     div()
                         .flex()
@@ -69,15 +69,15 @@ pub(super) fn row(title: SharedString, project: ProjectRow, cx: &App) -> Div {
                         .child(
                             components::text_ui()
                                 .truncate()
-                                .text_size(px(FS_TITLE))
-                                .text_color(rgb(INK_STRONG))
+                                .text_size(px(T_MD))
+                                .text_color(rgb(TEXT))
                                 .child(title),
                         )
                         // One line, cut from its start: a path's end names it.
                         .child(
                             components::text_ui()
                                 .font_family(FONT_CODE)
-                                .text_color(rgb(INK_SUBTLE))
+                                .text_color(rgb(TEXT_2))
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis_start()
@@ -94,7 +94,7 @@ pub(super) fn row(title: SharedString, project: ProjectRow, cx: &App) -> Div {
                 .child(components::tabular(
                     components::text_ui()
                         .debug_selector(move || format!("project-count-{index}"))
-                        .text_color(rgb(if running { NAV_WORKING_INK } else { INK_SUBTLE }))
+                        .text_color(rgb(if running { WORK } else { TEXT_2 }))
                         .child(count),
                 ))
                 .child(actions),
@@ -102,19 +102,19 @@ pub(super) fn row(title: SharedString, project: ProjectRow, cx: &App) -> Div {
     div()
         .flex()
         .flex_col()
-        .px(px(SETTINGS_ROW_PAD_X))
-        .py(px(SETTINGS_ROW_PAD_Y))
+        .px(px(S4))
+        .py(px(S4))
         .child(line)
         // Under the title, across the row: what the row's line says stays
         // where it was.
         .children(refusal.map(|refusal| {
             components::text_ui()
                 .debug_selector(move || format!("project-refusal-{index}"))
-                .pl(px(ICON_BUTTON_GLYPH + SPACE_3))
-                .pt(px(SPACE_1))
-                .text_size(px(FS_META))
-                .line_height(px(LH_META))
-                .text_color(rgb(BLOCKED))
+                .pl(px(ICON + S5))
+                .pt(px(S2))
+                .text_size(px(T_SM))
+                .line_height(px(LH_SM))
+                .text_color(rgb(DANGER))
                 .child(refusal)
         }))
 }
@@ -127,7 +127,7 @@ fn removal(
     cx: &App,
 ) -> Button {
     ferrite_ui::form::destructive_button(id, label, disabled, cx)
-        .h(px(SETTINGS_BUTTON_H))
-        .px(px(SETTINGS_SEGMENT_PAD_X))
-        .rounded(px(R_CONTROL))
+        .h(px(CTL_SM))
+        .px(px(S5))
+        .rounded(px(R_CTL))
 }

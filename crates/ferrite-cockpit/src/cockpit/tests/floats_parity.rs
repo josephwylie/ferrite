@@ -81,35 +81,35 @@ fn cmd_k_opens_the_palette_centred_over_the_board(cx: &mut TestAppContext) {
     );
     let input = cx.debug_bounds("palette-input").expect("the input row");
     assert!(
-        (input.size.height - px(ferrite_ui::theme::PALETTE_INPUT_H)).abs() < px(0.5),
+        (input.size.height - px(ferrite_ui::theme::BAR_LG)).abs() < px(0.5),
         "54, its hairline under the tabs: {input:?}"
     );
     let tabs = cx.debug_bounds("palette-tabs").expect("the type tabs");
     assert!(
         (tabs.top() - input.bottom()).abs() < px(0.5)
-            && (tabs.size.height - px(ferrite_ui::theme::PALETTE_TABS_H + 1.)).abs() < px(0.5),
+            && (tabs.size.height - px(ferrite_ui::theme::BAR_LG + 1.)).abs() < px(0.5),
         "the tabs under the input, with the list's hairline: {tabs:?}"
     );
     let row = cx.debug_bounds("palette-row-0").expect("a row");
     assert!(
-        (row.size.height - px(ferrite_ui::theme::PALETTE_ROW_H)).abs() < px(0.5),
+        (row.size.height - px(ferrite_ui::theme::ROW)).abs() < px(0.5),
         "rows are 36: {row:?}"
     );
     assert!(
-        (row.left() - (palette.left() + px(ferrite_ui::theme::PALETTE_LIST_PAD))).abs() < px(0.5),
+        (row.left() - (palette.left() + px(ferrite_ui::theme::S4))).abs() < px(0.5),
         "10 in from the dialog: {row:?} / {palette:?}"
     );
     let section = cx.debug_bounds("palette-section-0").expect("a heading");
     assert!(
-        (section.top() - (tabs.bottom() + px(ferrite_ui::theme::PALETTE_LIST_PAD))).abs() < px(0.5)
-            && (section.size.height - px(ferrite_ui::theme::PALETTE_SECTION_H)).abs() < px(0.5),
+        (section.top() - (tabs.bottom() + px(ferrite_ui::theme::S4))).abs() < px(0.5)
+            && (section.size.height - px(ferrite_ui::theme::BAR_LG)).abs() < px(0.5),
         "the first heading 38 high, 10 under the tabs: {section:?}"
     );
     let results = cx
         .debug_bounds("palette-results")
         .expect("the result count");
     assert!(
-        (palette.bottom() - results.center().y - px(ferrite_ui::theme::PALETTE_FOOT_H / 2.)).abs()
+        (palette.bottom() - results.center().y - px(ferrite_ui::theme::BAR_LG / 2.)).abs()
             <= px(1.),
         "the count centred in the 40px footer: {results:?} / {palette:?}"
     );

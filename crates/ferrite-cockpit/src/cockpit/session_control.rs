@@ -84,7 +84,7 @@ impl CockpitView {
             anchored()
                 .anchor(gpui::Anchor::BottomRight)
                 .position(at)
-                .snap_to_window_with_margin(px(ferrite_ui::theme::GRID_PAD))
+                .snap_to_window_with_margin(px(ferrite_ui::theme::WINDOW_PAD))
                 .child(self.popup_face(
                     face,
                     "session-controls-in",

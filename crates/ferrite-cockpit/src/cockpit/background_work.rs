@@ -324,7 +324,7 @@ pub(super) fn stop_elements(
         elements.push(
             div()
                 .debug_selector(move || format!("{prefix}-stop-refused"))
-                .text_color(rgb(ferrite_ui::theme::BLOCKED))
+                .text_color(rgb(ferrite_ui::theme::DANGER))
                 .child(SharedString::from(format!("Couldn\u{2019}t stop: {why}")))
                 .into_any_element(),
         );
@@ -355,7 +355,7 @@ pub(super) fn stop_elements(
         elements.push(
             div()
                 .debug_selector(move || selector.clone())
-                .text_color(rgb(ferrite_ui::theme::INK_SUBTLE))
+                .text_color(rgb(ferrite_ui::theme::TEXT_2))
                 .child(SharedString::from(remains.clone()))
                 .into_any_element(),
         );

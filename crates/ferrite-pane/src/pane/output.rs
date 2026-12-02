@@ -180,12 +180,12 @@ fn exit_line(printed: &str) -> (Option<i64>, &str) {
 /// An open call's body (Claude's, measured on claude/failed-open.png and
 /// tools-expanded.png), the same in a group's card or a call's own: no
 /// box of its own, no label. Its input in a quiet well — a command's `$ cmd`
-/// (the `$` in `INK_SUBTLE`), another call's input where its line could not
-/// show it whole — in `INK_STRONG`; then a failed command's `Exit code 1` in
-/// `BLOCKED`, in the row's words; then what it printed, plain `INK_SUBTLE`
-/// mono (a failure's own message in `BLOCKED`), its structured result, what
-/// was not kept. Each part `SPACE_3` under the last, the printed text
-/// `SPACE_0_5` more. Mono on the block grid. `None` when a call has nothing
+/// (the `$` in `TEXT_2`), another call's input where its line could not
+/// show it whole — in `TEXT`; then a failed command's `Exit code 1` in
+/// `DANGER`, in the row's words; then what it printed, plain `TEXT_2`
+/// mono (a failure's own message in `DANGER`), its structured result, what
+/// was not kept. Each part `S5` under the last, the printed text
+/// `S1` more. Mono on the block grid. `None` when a call has nothing
 /// to show.
 pub(super) fn call_body(
     block: BlockId,
@@ -222,38 +222,38 @@ pub(super) fn call_body(
                     div()
                         .flex_shrink_0()
                         .w(px(2. * cells.cell()))
-                        .text_color(rgb(INK_SUBTLE))
+                        .text_color(rgb(TEXT_2))
                         .child("$"),
                 )
                 .child(
                     output_block(block, "command", &shell.command, selection)
                         .flex_1()
-                        .text_color(rgb(INK_STRONG)),
+                        .text_color(rgb(TEXT)),
                 ),
         );
         exit = shell.exit;
         if let Some(output) = shell.output {
-            let ink = if shell.failure { BLOCKED } else { INK_SUBTLE };
+            let ink = if shell.failure { DANGER } else { TEXT_2 };
             part("result", output, shell.omitted, ink);
         }
     } else {
         if text::shows_input(tool) {
             input = Some(
                 output_block(block, "command", &tool.summary, selection)
-                    .text_color(rgb(INK_STRONG)),
+                    .text_color(rgb(TEXT)),
             );
         }
         if let Some(output) = text::disclosed_output(tool) {
-            part("result", &output.text, output.omitted_bytes, INK_SUBTLE);
+            part("result", &output.text, output.omitted_bytes, TEXT_2);
         } else if let Some(message) = text::failure_message(tool) {
-            part("result", message, 0, BLOCKED);
+            part("result", message, 0, DANGER);
         }
         if let Some(structured) = tool.structured_preview.as_ref() {
             part(
                 "details",
                 &structured.text,
                 structured.omitted_bytes,
-                INK_SUBTLE,
+                TEXT_2,
             );
         }
     }
@@ -263,12 +263,12 @@ pub(super) fn call_body(
     let well = input.map(|input| {
         div()
             .debug_selector(|| "tool-input".into())
-            .mx(px(-theme::SPACE_0_5))
-            .px(px(theme::SPACE_3))
-            .py(px(theme::BLOCK_PAD_Y))
-            .rounded(px(theme::R_CONTROL))
+            .mx(px(-theme::S1))
+            .px(px(theme::S5))
+            .py(px(theme::S3))
+            .rounded(px(theme::R_CTL))
             .border_1()
-            .border_color(theme::paint::CARD_RING)
+            .border_color(theme::LINE)
             .child(input)
     });
     let status = exit.map(|code| {
@@ -277,7 +277,7 @@ pub(super) fn call_body(
             .font_family(theme::FONT_UI)
             .text_size(px(grid.activity().size))
             .line_height(px(grid.line))
-            .text_color(rgb(BLOCKED))
+            .text_color(rgb(DANGER))
             .child(SharedString::from(format!("Exit code {code}")))
     });
     let printed = (!printed.is_empty()).then(|| {
@@ -286,14 +286,14 @@ pub(super) fn call_body(
             .flex()
             .flex_col()
             .min_w_0()
-            .mt(px(theme::SPACE_0_5))
+            .mt(px(theme::S1))
             .children(printed)
     });
     Some(
         on_cells(div())
             .flex()
             .flex_col()
-            .gap(px(theme::SPACE_3))
+            .gap(px(theme::S5))
             .w_full()
             .min_w_0()
             .text_size(px(cells.size))
@@ -305,7 +305,7 @@ pub(super) fn call_body(
 }
 
 /// A running suite's line under its call (CT-25): `running 357 tests`, its
-/// bar, and `212/357` in tabular `INK_SUBTLE`.
+/// bar, and `212/357` in tabular `TEXT_2`.
 pub(super) fn running_tests(
     call: &str,
     progress: ferrite_core::transcript::TestProgress,
@@ -316,12 +316,12 @@ pub(super) fn running_tests(
         .debug_selector(|| "tool-test-progress".into())
         .items_center()
         .text_size(px(small.size))
-        .text_color(rgb(INK_SUBTLE));
+        .text_color(rgb(TEXT_2));
     // The runner's total unheard (`TestProgress::known`): the count alone,
     // where `212/357` would stand, and no bar to fill against nothing.
     if !progress.known() {
         return line
-            .gap(px(theme::SPACE_2))
+            .gap(px(theme::S4))
             .child(
                 div()
                     .flex_shrink_0()
@@ -363,8 +363,8 @@ pub(super) fn running_tests(
 }
 
 /// A running test's bar (the prototype's `.bar`): `TEST_BAR_CELLS` wide and
-/// `TEST_BAR_H` tall on a `paint::LINE` track, a cell's margin each side,
-/// its `RUNNING` fill at sub-pixel precision easing to each new count over
+/// `TEST_BAR_H` tall on a `LINE` track, a cell's margin each side,
+/// its `OK` fill at sub-pixel precision easing to each new count over
 /// `TEST_BAR_EASE_MS`.
 #[derive(IntoElement)]
 struct TestBar {
@@ -415,9 +415,9 @@ impl gpui::RenderOnce for TestBar {
             .mx(px(self.cell))
             .w(px(width))
             .h(px(theme::TEST_BAR_H))
-            .rounded(px(theme::TEST_BAR_R))
+            .rounded(px(theme::HAIRLINE_W))
             .overflow_hidden()
-            .bg(theme::paint::LINE)
+            .bg(theme::LINE)
             .child(
                 div()
                     .absolute()
@@ -425,14 +425,14 @@ impl gpui::RenderOnce for TestBar {
                     .top_0()
                     .bottom_0()
                     .w(px(width * shown.clamp(0., 1.)))
-                    .bg(rgb(RUNNING)),
+                    .bg(rgb(OK)),
             )
     }
 }
 
 /// A result's verdict words in their state ink, the rest in the line's
-/// `INK_SUBTLE` (CT-15): a line's lead `ok` (`RUNNING`) or `failed`
-/// (`BLOCKED`); a test line's trailing `... ok` / `... FAILED`; and the
+/// `TEXT_2` (CT-15): a line's lead `ok` (`OK`) or `failed`
+/// (`DANGER`); a test line's trailing `... ok` / `... FAILED`; and the
 /// verdict of a `test result:` line. `24 passed`, `357 passed; 2 failed`
 /// and every other `passed` or `failed` stay muted.
 pub(super) fn result_highlights(text: &str) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
@@ -446,8 +446,8 @@ pub(super) fn result_highlights(text: &str) -> Vec<(std::ops::Range<usize>, High
         )
     };
     let verdict_ink = |word: &str| match word {
-        "ok" => Some(RUNNING),
-        "FAILED" | "failed" => Some(BLOCKED),
+        "ok" => Some(OK),
+        "FAILED" | "failed" => Some(DANGER),
         _ => None,
     };
     let mut highlights = Vec::new();
@@ -465,7 +465,7 @@ pub(super) fn result_highlights(text: &str) -> Vec<(std::ops::Range<usize>, High
                 let start = offset + indent;
                 highlights.push(ink(
                     start..start + word.len(),
-                    verdict_ink(word).unwrap_or(INK_SUBTLE),
+                    verdict_ink(word).unwrap_or(TEXT_2),
                 ));
             }
         }
@@ -484,7 +484,7 @@ pub(super) fn result_highlights(text: &str) -> Vec<(std::ops::Range<usize>, High
                     let start = offset + indent + "test result: ".len();
                     highlights.push(ink(
                         start..start + word.len(),
-                        verdict_ink(word).unwrap_or(INK_SUBTLE),
+                        verdict_ink(word).unwrap_or(TEXT_2),
                     ));
                 }
             }
@@ -507,7 +507,7 @@ pub(crate) fn output_block(block: BlockId, part: &str, text: &str, selection: &T
         .flex_col()
         .w_full()
         .min_w_0()
-        .text_color(rgb(INK_SUBTLE));
+        .text_color(rgb(TEXT_2));
     if text::output_scrolls(text) {
         let hidden = text::output_lines(text).saturating_sub(theme::OUTPUT_MAX_LINES);
         // Text still out of view fades into the ground at the box's foot
@@ -523,7 +523,7 @@ pub(crate) fn output_block(block: BlockId, part: &str, text: &str, selection: &T
                         .left_0()
                         .right_0()
                         .bottom_0()
-                        .child(components::edge_fade(rgb(theme::CARD).into(), true)),
+                        .child(components::edge_fade(rgb(theme::GROUND).into(), true)),
                 )
             });
         return rows.child(scroller).when(hidden > 0, |rows| {
@@ -863,8 +863,8 @@ fn diff_highlights(side: &DiffSide, language: Option<&str>) -> (Vec<Highlight>, 
         })
         .unwrap_or_default();
     let wash = match side.kind {
-        DiffKind::Added => Some((theme::DIFF_ADDED_WORD, theme::DIFF_ADDED_WORD_ALPHA)),
-        DiffKind::Removed => Some((theme::DIFF_REMOVED_WORD, theme::DIFF_REMOVED_WORD_ALPHA)),
+        DiffKind::Added => Some(theme::OK),
+        DiffKind::Removed => Some(theme::DANGER),
         DiffKind::Context => None,
     };
     let words = side
@@ -872,10 +872,7 @@ fn diff_highlights(side: &DiffSide, language: Option<&str>) -> (Vec<Highlight>, 
         .clone()
         .filter(|words| !words.is_empty())
         .zip(wash)
-        .map(|(words, (wash, alpha))| {
-            let wash: gpui::Hsla = rgb(wash >> 8).into();
-            (words, wash.opacity(alpha))
-        });
+        .map(|(words, hue)| (words, theme::mix(hue, theme::DIFF_WORD_ALPHA).hsla()));
     let syntax = match &words {
         // The changed tokens are a span of their own: the runs break at
         // its edges, as the prototype's `.wa` / `.wr` breaks its line.
@@ -901,12 +898,12 @@ fn diff_highlights(side: &DiffSide, language: Option<&str>) -> (Vec<Highlight>, 
 
 /// A diff under its call (SPEC §5.4; the mockup's `.diff`): one hairline
 /// well (`diff_well`) on the content column — a header naming the file in the
-/// app's words with its size (`+4 −1`) hard right over a 1px `paint::CARD_RING`,
+/// app's words with its size (`+4 −1`) hard right over a 1px `LINE`,
 /// then the unified diff set `TX_BLOCK_STEP` under the transcript. A
-/// `INK_SUBTLE` hunk header opens a hunk that names a section (none
+/// `TEXT_2` hunk header opens a hunk that names a section (none
 /// otherwise); each row is `[number][sign][code]`: the number
 /// right-aligned in `DIFF_NUMBER_CELLS` with `DIFF_NUMBER_PAD_CELLS` after
-/// it, in `TEXT_FAINT` or the add/delete number tint; the sign
+/// it, in `TEXT_3` or the add/delete number tint; the sign
 /// (`DIFF_SIGN_CELLS`) in its hue; the code in full syntax colour with its
 /// indentation intact, exactly one line tall, cut with `…` at the box's
 /// edge. Removed and added rows wear their soft washes the box's whole
@@ -954,7 +951,7 @@ pub(super) fn render_diff(
             .pl(px(pad + number_w + sign_w))
             .pr(px(pad))
             .truncate()
-            .text_color(rgb(INK_SUBTLE))
+            .text_color(rgb(TEXT_2))
             .child(SharedString::from(text))
     };
     let mut lines = div()
@@ -963,8 +960,8 @@ pub(super) fn render_diff(
         .flex_col()
         .w_full()
         .min_w_0()
-        .py(px(theme::BLOCK_PAD_Y))
-        .text_color(rgb(INK_STRONG));
+        .py(px(theme::S3))
+        .text_color(rgb(TEXT));
     for row in diff_rows(diff, cap) {
         lines = lines.child(match &row {
             DiffRow::Hunk(header) => note("diff-hunk", header.clone()),
@@ -1001,7 +998,7 @@ pub(super) fn render_diff(
                     .h(px(grid.line))
                     .px(px(pad))
                     .overflow_hidden()
-                    .when_some(wash, |row, wash| row.bg(rgba(wash)))
+                    .when_some(wash, |row, wash| row.bg(wash))
                     .child(number(side.number, number_color))
                     .child(
                         div()
@@ -1040,22 +1037,22 @@ pub(super) fn render_diff(
         .w_full()
         .min_w_0()
         .px(px(pad))
-        .py(px(theme::BLOCK_PAD_Y))
+        .py(px(theme::S3))
         .border_b_1()
-        .border_color(theme::paint::CARD_RING)
+        .border_color(theme::LINE)
         .font_family(theme::FONT_UI)
         .text_size(px(small.size))
-        .text_color(rgb(INK_STRONG))
+        .text_color(rgb(TEXT))
         .child(div().min_w_0().truncate().child(SharedString::from(name)))
         .child(div().flex_1())
         .child(
             div()
                 .flex_shrink_0()
-                .pl(px(theme::SPACE_3))
+                .pl(px(theme::S5))
                 .font_family(theme::FONT_CODE)
                 .child(trail_diff_stat(diff.added, diff.removed)),
         );
-    content_row(content).pt(px(theme::BLOCK_MARGIN_T)).child(
+    content_row(content).pt(px(theme::S3)).child(
         on_cells(diff_well(grid))
             .debug_selector(|| "diff-box".into())
             .py(px(0.))
@@ -1358,7 +1355,7 @@ pub struct DiffPaint {
     /// context row.
     pub number_color: u32,
     pub code_color: u32,
-    pub wash: Option<u32>,
+    pub wash: Option<theme::Paint>,
 }
 
 impl DiffKind {
@@ -1378,22 +1375,22 @@ impl DiffKind {
         match self {
             Self::Added => DiffPaint {
                 sign: "+",
-                sign_color: theme::DIFF_ADDED_SIGN,
-                number_color: theme::DIFF_ADDED_NUMBER,
+                sign_color: theme::OK,
+                number_color: theme::TEXT_3,
                 code_color: SYN_PLAIN,
-                wash: Some(DIFF_ADDED_WASH),
+                wash: Some(DIFF_ADD),
             },
             Self::Removed => DiffPaint {
                 sign: "-",
-                sign_color: theme::DIFF_REMOVED_SIGN,
-                number_color: theme::DIFF_REMOVED_NUMBER,
+                sign_color: theme::DANGER,
+                number_color: theme::TEXT_3,
                 code_color: SYN_PLAIN,
-                wash: Some(DIFF_REMOVED_WASH),
+                wash: Some(DIFF_DEL),
             },
             Self::Context => DiffPaint {
                 sign: "",
-                sign_color: INK_SUBTLE,
-                number_color: TEXT_FAINT,
+                sign_color: TEXT_2,
+                number_color: TEXT_3,
                 code_color: theme::SYN_PLAIN,
                 wash: None,
             },
@@ -1422,7 +1419,7 @@ fn findings_body(
         .debug_selector(|| "findings".into())
         .flex()
         .flex_col()
-        .gap(px(theme::SPACE_3))
+        .gap(px(theme::S5))
         .w_full()
         .min_w_0()
         .font_family(theme::FONT_UI)
@@ -1432,10 +1429,10 @@ fn findings_body(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(theme::SPACE_1))
+                .gap(px(theme::S2))
                 .child(
                     div()
-                        .text_color(rgb(INK_STRONG))
+                        .text_color(rgb(TEXT))
                         .child(selection.line(block, file.to_string(), Vec::new())),
                 )
                 .children(group.into_iter().map(|finding| {
@@ -1453,12 +1450,12 @@ fn findings_body(
                         .flex_col()
                         .child(
                             div()
-                                .text_color(rgb(INK_STRONG))
+                                .text_color(rgb(TEXT))
                                 .child(selection.line(block, head, Vec::new())),
                         )
                         .when(!finding.failure_scenario.is_empty(), |row| {
                             row.child(
-                                div().text_color(rgb(INK_SUBTLE)).child(
+                                div().text_color(rgb(TEXT_2)).child(
                                     selection.line(block, finding.failure_scenario.clone(), Vec::new()),
                                 ),
                             )

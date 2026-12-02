@@ -237,8 +237,8 @@ impl TerminalsView {
     ) -> Shell {
         let (settings, scrollback) = (self.prefs.settings, self.prefs.scrollback);
         // The column's width in cells, reckoned from the face's usual advance.
-        let columns = ((theme::TERMINAL_W - 2. * theme::TERMINAL_PAD_X)
-            / (theme::FS_TERMINAL * theme::CODE_ADVANCE)) as u16;
+        let columns = ((theme::SIDE_PANEL_W - 2. * theme::S5)
+            / (theme::T_SM * theme::CODE_ADVANCE)) as u16;
         let lines = (theme::TERMINAL_FIRST_ROWS) as u16;
         match spawn_shell(machine, directory, scrollback, (columns, lines)) {
             Ok(shell) => {
@@ -515,18 +515,18 @@ impl TerminalsView {
             .size_full()
             .items_center()
             .justify_center()
-            .gap(px(SPACE_2))
-            .px(px(SPACE_4))
-            .text_size(px(FS_LABEL))
-            .text_color(rgb(INK_SUBTLE))
+            .gap(px(S4))
+            .px(px(S6))
+            .text_size(px(T_MD))
+            .text_color(rgb(TEXT_2))
             .child(div().w_full().text_center().whitespace_normal().child("The terminal could not start"))
             .child(div().w_full().text_center().whitespace_normal().child(why))
             .child(
                 ferrite_ui::components::form_button("terminal-retry", cx)
                     .debug_selector(|| "terminal-retry".into())
-                    .h(px(ROW))
+                    .h(px(LH_LG))
                     .px(px(CH))
-                    .child(ferrite_ui::components::form_label("Try again", INK_SUBTLE))
+                    .child(ferrite_ui::components::form_label("Try again", TEXT_2))
                     .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                         cx.emit(TerminalsEvent::Retry { thread, number })
                     })),

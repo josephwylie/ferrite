@@ -1,7 +1,7 @@
 //! The files a draft carries, over the Composer (SPEC §5.5): an image as a
 //! thumbnail card (Claude's), any other file as a shelf chip —
-//! `SHELF_CHIP_H` high at `R_CONTROL` on `paint::RAISED`, Geist `FS_META`,
-//! the file mark and the name in `LINK_INK`. The card is the sent image's
+//! `SHELF_CHIP_H` high at `R_CTL` on `SEL`, Geist `T_SM`,
+//! the file mark and the name in `TEXT`. The card is the sent image's
 //! too (`thumbnail`). This module owns presentation and
 //! opening (in the Pane's preview, the Panel's Preview tab: `Preview::open`); callers
 //! only supply paths and, for a draft, a removal callback. The prompt codec owns persistence. A draft's review comments
@@ -147,8 +147,8 @@ impl Attachments {
 
 /// The draft's files: each image as a thumbnail card (`image_card`) in a
 /// wrapping row, then the other files as shelf chips, wrapping
-/// (`SHELF_CHIP_H` on `paint::RAISED`) — the `FILE` mark, the name in
-/// `LINK_INK` cut at `ATTACH_CHIP_MAX_W` (a file name is machine text),
+/// (`SHELF_CHIP_H` on `SEL`) — the `FILE` mark, the name in
+/// `TEXT` cut at `ATTACH_CHIP_MAX_W` (a file name is machine text),
 /// and, on a draft, a quiet `×` that removes it (a button). The buttons
 /// sit in the `PromptAttachment` key context, so their Enter never sends.
 /// A click on a card or a chip opens the image in the lightbox, among the
@@ -178,21 +178,21 @@ fn ghost_card(index: usize, path: &Path, preview: &Preview, local: bool) -> gpui
     use ferrite_ui::theme;
     gpui::div()
         .flex_shrink_0()
-        .size(px(theme::COMPOSER_THUMB))
+        .size(px(theme::THUMB))
         .rounded(px(theme::R_CARD))
         .overflow_hidden()
         .child(if local || !preview.remote_files() {
             thumbnail(
                 ("tray-image", index),
                 path,
-                (theme::COMPOSER_THUMB, theme::COMPOSER_THUMB),
+                (theme::THUMB, theme::THUMB),
             )
         } else {
             remote_thumbnail(
                 ("tray-image", index),
                 path,
                 preview,
-                (theme::COMPOSER_THUMB, theme::COMPOSER_THUMB),
+                (theme::THUMB, theme::THUMB),
             )
         })
 }
@@ -240,7 +240,7 @@ fn chips(attachments: Attachments) -> gpui::AnyElement {
                 return slipping(
                     path,
                     *left,
-                    ferrite_ui::theme::SPACE_2,
+                    ferrite_ui::theme::S4,
                     ghost_card(*index, path, &preview, local.contains(path)),
                 );
             }
@@ -299,18 +299,18 @@ fn chips(attachments: Attachments) -> gpui::AnyElement {
             .h(px(theme::ATTACH_CHIP_H))
             .max_w(px(theme::ATTACH_CHIP_MAX_W))
             .min_w_0()
-            .px(px(theme::SPACE_2))
-            .rounded(px(theme::R_CONTROL))
-            .bg(theme::paint::RAISED)
+            .px(px(theme::S4))
+            .rounded(px(theme::R_CTL))
+            .bg(theme::SEL)
             .when(live, |chip| {
                 chip.cursor_pointer()
                     .hover_carried(format!("attachment-{index}-{}", open.display()))
             })
             .font_family(theme::FONT_UI)
-            .text_size(px(theme::FS_META))
-            .line_height(px(theme::LH_META))
+            .text_size(px(theme::T_SM))
+            .line_height(px(theme::LH_SM))
             .font_weight(theme::W_BODY)
-            .text_color(rgb(theme::LINK_INK))
+            .text_color(rgb(theme::TEXT))
             .whitespace_nowrap()
             .child(
                 div()
@@ -318,11 +318,11 @@ fn chips(attachments: Attachments) -> gpui::AnyElement {
                     .flex_shrink_0()
                     .items_center()
                     .justify_center()
-                    .size(px(theme::ATTACH_THUMB))
+                    .size(px(theme::ICON_SM))
                     .child(ferrite_ui::icons::icon(
                         ferrite_ui::icons::FILE,
-                        theme::ATTACH_THUMB,
-                        theme::LINK_INK,
+                        theme::ICON_SM,
+                        theme::TEXT,
                     )),
             )
             .child(
@@ -404,7 +404,7 @@ fn chips(attachments: Attachments) -> gpui::AnyElement {
     let cards = div()
         .flex()
         .flex_wrap()
-        .gap(px(theme::SPACE_2))
+        .gap(px(theme::S4))
         .min_w_0()
         .max_w_full()
         .children(cards);
@@ -443,12 +443,12 @@ fn annotation_card(
         .debug_selector(|| "browser-annotation-attachment".into())
         .flex()
         .items_center()
-        .gap(px(theme::SPACE_2))
+        .gap(px(theme::S4))
         .min_w_0()
         .max_w(px(theme::ATTACH_CHIP_MAX_W))
-        .p(px(theme::SPACE_2))
+        .p(px(theme::S4))
         .rounded(px(theme::R_CARD))
-        .bg(theme::paint::RAISED)
+        .bg(theme::SEL)
         .child(
             ferrite_ui::components::button(("review-browser-annotation", index))
                 .debug_selector(move || format!("review-browser-annotation-{index}"))
@@ -458,7 +458,7 @@ fn annotation_card(
                 .p_0()
                 .flex()
                 .items_center()
-                .gap(px(theme::SPACE_2))
+                .gap(px(theme::S4))
                 .min_w_0()
                 .cursor_pointer()
                 .hover_carried(format!("browser-annotation-{id}"))
@@ -475,13 +475,13 @@ fn annotation_card(
                         .flex_col()
                         .min_w_0()
                         .font_family(theme::FONT_UI)
-                        .text_size(px(theme::FS_META))
-                        .text_color(gpui::rgb(theme::INK_SUBTLE))
+                        .text_size(px(theme::T_SM))
+                        .text_color(gpui::rgb(theme::TEXT_2))
                         .child("Browser annotation")
                         .child(
                             gpui::div()
                                 .truncate()
-                                .text_color(gpui::rgb(theme::INK_STRONG))
+                                .text_color(gpui::rgb(theme::TEXT))
                                 .child(comment),
                         )
                         .child(gpui::div().truncate().child(url)),
@@ -507,7 +507,7 @@ fn annotation_card(
 }
 
 /// An image waiting in the tray as Claude shows one: the picture covering
-/// a `COMPOSER_THUMB` card (`thumbnail`), a button — a tab stop,
+/// a `THUMB` card (`thumbnail`), a button — a tab stop,
 /// Enter/Space — that opens it in the lightbox among the tray's images;
 /// on a draft, its `×` in the corner — shown under the pointer or on
 /// keyboard focus — removes it.
@@ -545,20 +545,20 @@ fn image_card(
         thumbnail(
             ("tray-image", index),
             &open,
-            (theme::COMPOSER_THUMB, theme::COMPOSER_THUMB),
+            (theme::THUMB, theme::THUMB),
         )
     } else {
         remote_thumbnail(
             ("tray-image", index),
             &open,
             preview,
-            (theme::COMPOSER_THUMB, theme::COMPOSER_THUMB),
+            (theme::THUMB, theme::THUMB),
         )
     };
     let card = ferrite_ui::components::button(("preview-attachment", index))
         .tab_stop(true)
         .p_0()
-        .size(px(theme::COMPOSER_THUMB))
+        .size(px(theme::THUMB))
         .rounded(px(theme::R_CARD))
         .key_context("PromptAttachment")
         .accessibility_label(if repair_on_open {
@@ -601,7 +601,7 @@ fn image_card(
         .flex_shrink_0()
         .flex()
         .flex_col()
-        .gap(px(theme::SPACE_1))
+        .gap(px(theme::S2))
         .child(card)
         .children(readiness.and_then(|state| status_label(("attachment-status", index), state)))
         .when_some(retry, |card, retry| {
@@ -648,10 +648,10 @@ pub(crate) fn remote_thumbnail(
         .h(px(height))
         .rounded(px(theme::R_CARD))
         .border_1()
-        .border_color(theme::paint::LINE)
-        .bg(theme::paint::RAISED)
-        .text_size(px(theme::FS_LABEL))
-        .text_color(gpui::rgb(theme::INK_SUBTLE))
+        .border_color(theme::LINE)
+        .bg(theme::SEL)
+        .text_size(px(theme::T_MD))
+        .text_color(gpui::rgb(theme::TEXT_2))
         .child(label)
 }
 
@@ -683,7 +683,7 @@ pub(crate) fn thumbnail(
         .flex_shrink_0()
         .rounded(px(theme::R_CARD))
         .border_1()
-        .border_color(theme::paint::LINE)
+        .border_color(theme::LINE)
         .overflow_hidden()
         .tooltip(ferrite_ui::menu::tooltip(caption))
         .child(
@@ -712,27 +712,27 @@ fn failed_tile(
         .flex_col()
         .items_center()
         .justify_center()
-        .gap(px(theme::SPACE_1))
+        .gap(px(theme::S2))
         .w(px(width))
         .h(px(height))
         .rounded(px(theme::R_CARD))
         .border_1()
-        .border_color(ferrite_ui::theme::Paint::solid(theme::RED))
+        .border_color(ferrite_ui::theme::Paint::solid(theme::DANGER))
         .overflow_hidden()
-        .text_size(px(theme::FS_LABEL))
-        .text_color(gpui::rgb(theme::RED))
+        .text_size(px(theme::T_MD))
+        .text_color(gpui::rgb(theme::DANGER))
         .child(label)
         .when(retry, |tile| {
             tile.child(
                 gpui::div()
-                    .text_color(gpui::rgb(theme::INK_SUBTLE))
+                    .text_color(gpui::rgb(theme::TEXT_2))
                     .child("Retry"),
             )
         })
 }
 
 /// A quoted passage as Claude draws one over the sent prompt's bubble: the
-/// word Quote in `INK_SUBTLE`, then the passage cut at `QUOTE_ROW_LINES`
+/// word Quote in `TEXT_2`, then the passage cut at `QUOTE_ROW_LINES`
 /// lines, behind a `QUOTE_RULE_W` `LINE` rule (Markdown's quote rule), and
 /// under it the words the operator replied with, when there are any.
 pub fn quote_row(
@@ -749,20 +749,20 @@ pub fn quote_row(
         .flex_col()
         .min_w_0()
         .border_l(px(theme::QUOTE_RULE_W))
-        .border_color(theme::paint::LINE)
-        .pl(px(theme::SPACE_2))
+        .border_color(theme::LINE)
+        .pl(px(theme::S4))
         .font_family(theme::FONT_UI)
-        .text_size(px(theme::FS_META))
-        .line_height(px(theme::LH_META))
+        .text_size(px(theme::T_SM))
+        .line_height(px(theme::LH_SM))
         .font_weight(theme::W_BODY)
         .child(
             div()
-                .text_color(rgb(theme::INK_SUBTLE))
+                .text_color(rgb(theme::TEXT_2))
                 .child(SharedString::from("Quote")),
         )
         .child(
             div()
-                .text_color(rgb(theme::INK_STRONG))
+                .text_color(rgb(theme::TEXT))
                 .line_clamp(theme::QUOTE_ROW_LINES)
                 .text_ellipsis()
                 .child(SharedString::from(reply.quote)),
@@ -771,7 +771,7 @@ pub fn quote_row(
             row.child(
                 div()
                     .debug_selector(move || format!("quote-row-{index}-words"))
-                    .text_color(rgb(theme::INK_STRONG))
+                    .text_color(rgb(theme::TEXT))
                     .line_clamp(theme::QUOTE_ROW_LINES)
                     .text_ellipsis()
                     .child(SharedString::from(reply.text)),
@@ -793,15 +793,15 @@ fn quote_source(index: usize, source: QuoteSource) -> gpui::Div {
     let row = div().debug_selector(move || format!("quote-row-{index}-source"));
     if source.missing {
         return row
-            .text_color(rgb(theme::INK_SUBTLE))
+            .text_color(rgb(theme::TEXT_2))
             .child("Source unavailable");
     }
     row.child(
         ferrite_ui::components::button(("quote-source", index))
             .debug_selector(move || format!("quote-row-{index}-go"))
             .p_0()
-            .h(px(theme::LH_META))
-            .text_color(rgb(theme::LINK_INK))
+            .h(px(theme::LH_SM))
+            .text_color(rgb(theme::TEXT))
             .child("Go to source")
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
@@ -825,8 +825,8 @@ fn tile_remove(
     gpui::div()
         .debug_selector(move || selector.clone())
         .absolute()
-        .top(px(theme::THUMB_REMOVE_INSET))
-        .right(px(theme::THUMB_REMOVE_INSET))
+        .top(px(theme::S2))
+        .right(px(theme::S2))
         .child(
             ferrite_ui::components::button(id)
                 .opacity(0.)
@@ -834,18 +834,18 @@ fn tile_remove(
                 .focus_visible(|style| ferrite_ui::components::control_focus(style).opacity(1.))
                 .tab_stop(true)
                 .p_0()
-                .size(px(theme::THUMB_REMOVE))
+                .size(px(theme::CTL_XS))
                 .rounded_full()
-                .bg(theme::paint::FLOAT)
+                .bg(gpui::rgb(theme::FLOAT))
                 .border_1()
-                .border_color(theme::paint::LINE)
+                .border_color(theme::LINE)
                 .key_context("PromptAttachment")
                 .accessibility_label(label)
                 .tooltip_builder(ferrite_ui::menu::tooltip(tooltip))
                 .child(ferrite_ui::icons::icon(
                     ferrite_ui::icons::CLOSE,
-                    theme::ATTACH_REMOVE_ICON,
-                    theme::INK_STRONG,
+                    theme::ICON_SM,
+                    theme::TEXT,
                 ))
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
@@ -855,7 +855,7 @@ fn tile_remove(
 }
 
 /// The draft's review comments as one `.att` chip: the pencil, `N review
-/// comments` in `LINK_INK`, and a quiet `×` that drops them all.
+/// comments` in `TEXT`, and a quiet `×` that drops them all.
 fn review_chip(comments: usize, on_drop: Option<DropReview>) -> gpui::Div {
     use ferrite_ui::theme;
     use gpui::{div, rgb, SharedString};
@@ -870,19 +870,19 @@ fn review_chip(comments: usize, on_drop: Option<DropReview>) -> gpui::Div {
         .items_center()
         .gap(px(theme::CH))
         .h(px(theme::ATTACH_CHIP_H))
-        .px(px(theme::SPACE_2))
-        .rounded(px(theme::R_CONTROL))
-        .bg(theme::paint::RAISED)
+        .px(px(theme::S4))
+        .rounded(px(theme::R_CTL))
+        .bg(theme::SEL)
         .font_family(theme::FONT_UI)
-        .text_size(px(theme::FS_META))
-        .line_height(px(theme::LH_META))
+        .text_size(px(theme::T_SM))
+        .line_height(px(theme::LH_SM))
         .font_weight(theme::W_BODY)
-        .text_color(rgb(theme::LINK_INK))
+        .text_color(rgb(theme::TEXT))
         .whitespace_nowrap()
         .child(ferrite_ui::icons::icon(
             ferrite_ui::icons::PENCIL,
-            theme::ATTACH_THUMB,
-            theme::LINK_INK,
+            theme::ICON_SM,
+            theme::TEXT,
         ))
         .child(SharedString::from(label))
         .when_some(on_drop, |chip, on_drop| {
@@ -903,15 +903,15 @@ fn retry_button(id: impl Into<ElementId>) -> gpui::component::button::Button {
     use ferrite_ui::theme;
     ferrite_ui::components::button(id)
         .tab_stop(true)
-        .px(px(theme::SPACE_1))
+        .px(px(theme::S2))
         .flex_shrink_0()
         .h(px(theme::ATTACH_CHIP_H))
         .rounded(px(theme::R_TIGHT))
         .key_context("PromptAttachment")
         .child(
             gpui::div()
-                .text_size(px(theme::FS_META))
-                .text_color(gpui::rgb(theme::LINK_INK))
+                .text_size(px(theme::T_SM))
+                .text_color(gpui::rgb(theme::TEXT))
                 .child("Retry"),
         )
 }
@@ -932,9 +932,9 @@ fn status_label(id: impl Into<ElementId>, state: &Readiness) -> Option<gpui::Sta
     };
     let uploading = matches!(state, Readiness::Pending | Readiness::Uploading { .. });
     let ink = if matches!(state, Readiness::Failed(_)) {
-        theme::RED
+        theme::DANGER
     } else {
-        theme::INK_SUBTLE
+        theme::TEXT_2
     };
     Some(
         gpui::div()
@@ -966,8 +966,8 @@ fn retry_of(state: Option<&Readiness>, retry: Option<Retry>) -> Option<Retry> {
     }
 }
 
-/// A chip's remove control: the `close` icon (`ATTACH_REMOVE_ICON`) in
-/// `INK_SUBTLE` in an `ATTACH_REMOVE`-wide slot, the kit ghost's fill under the
+/// A chip's remove control: the `close` icon (`ICON_SM`) in
+/// `TEXT_2` in an `ATTACH_REMOVE`-wide slot, the kit ghost's fill under the
 /// pointer — a tab stop in the `PromptAttachment` context, so its Enter
 /// never sends.
 pub(crate) fn remove_button(id: impl Into<ElementId>) -> gpui::component::button::Button {
@@ -982,8 +982,8 @@ pub(crate) fn remove_button(id: impl Into<ElementId>) -> gpui::component::button
         .key_context("PromptAttachment")
         .child(ferrite_ui::icons::icon(
             ferrite_ui::icons::CLOSE,
-            theme::ATTACH_REMOVE_ICON,
-            theme::INK_SUBTLE,
+            theme::ICON_SM,
+            theme::TEXT_2,
         ))
 }
 
@@ -997,7 +997,7 @@ impl RenderOnce for Attachments {
 
 /// A file link in prose, as T3's `MarkdownFileLink`: a chip, the file's
 /// icon and the path as the prose wrote it in medium weight and the mention
-/// accent, a `:line` suffix in `INK_SUBTLE`, underlined only under the
+/// accent, a `:line` suffix in `TEXT_2`, underlined only under the
 /// pointer (`link_chip`). It is a path target (`file_links::wire_inline`):
 /// ⌘-click opens the Thread's preview, and a plain click opens it in the
 /// Pane's preview too, at its `:line`. The native Markdown flow reserves the
@@ -1042,7 +1042,7 @@ pub fn inline_file(
         } else {
             ferrite_ui::icons::FILE
         },
-        ink: theme::MENTION_INK,
+        ink: theme::TEXT,
         name: &name,
         location: &location,
     };
@@ -1090,7 +1090,7 @@ pub fn inline_file(
     let button = ferrite_ui::components::button("inline-file-action")
         .custom(ferrite_ui::pointer::button_variant(
             clear,
-            rgb(theme::MENTION_INK).into(),
+            rgb(theme::TEXT).into(),
             clear,
             cx,
         ))
@@ -1102,7 +1102,7 @@ pub fn inline_file(
         .size_full()
         .min_w_0()
         .p_0()
-        .rounded(px(theme::R_CONTROL))
+        .rounded(px(theme::R_CTL))
         .on_click(open);
     let element = gpui::div()
         .id("inline-file")

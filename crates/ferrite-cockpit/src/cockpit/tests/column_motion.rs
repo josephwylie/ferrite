@@ -7,7 +7,7 @@
 use super::*;
 use crate::cockpit::surfaces::{SurfaceId, Surfaces};
 use crate::cockpit::panel::least_w;
-use ferrite_ui::theme::{CAPTION_ALLOWANCE, DOCK_THREAD_MIN_W, MOTION_DUR_BASE_MS};
+use ferrite_ui::theme::{CAPTION_ALLOWANCE, DOCK_THREAD_MIN_W, MOTION_SLIDE};
 
 fn window<'a>(
     name: &str,
@@ -87,7 +87,7 @@ fn the_panel_slides_open_and_shut(cx: &mut TestAppContext) {
     assert_eq!(panel_w(cx), least_w(), "first paint is at rest");
 
     toggle_panel(&view, cx);
-    at(MOTION_DUR_BASE_MS / 4, cx);
+    at(MOTION_SLIDE.ms / 4, cx);
     let closing = panel_w(cx);
     assert!(
         closing > 0.0 && closing < least_w() - 20.0,
@@ -100,19 +100,19 @@ fn the_panel_slides_open_and_shut(cx: &mut TestAppContext) {
     );
     assert!((1600. - right - closing).abs() < 0.5, "to the drawn edge");
 
-    at(MOTION_DUR_BASE_MS, cx);
+    at(MOTION_SLIDE.ms, cx);
     assert_eq!(cx.debug_bounds("panel"), None, "let go once shut");
     assert_eq!(card_right(&view, cx), 1600.);
     assert_eq!(frame(cx), 0, "at rest, nothing asks for a frame");
 
     toggle_panel(&view, cx);
-    at(MOTION_DUR_BASE_MS / 4, cx);
+    at(MOTION_SLIDE.ms / 4, cx);
     let opening = panel_w(cx);
     assert!(
         opening > 0.0 && opening < least_w() - 20.0,
         "mid-open: {opening}"
     );
-    at(MOTION_DUR_BASE_MS, cx);
+    at(MOTION_SLIDE.ms, cx);
     assert_eq!(panel_w(cx), least_w());
     assert_eq!(frame(cx), 0);
 }
@@ -123,7 +123,7 @@ fn the_panel_slides_open_and_shut(cx: &mut TestAppContext) {
 fn a_reversal_starts_from_the_current_frame(cx: &mut TestAppContext) {
     let (view, cx) = window("column-panel-reverse", 1600., cx);
     toggle_panel(&view, cx);
-    at(MOTION_DUR_BASE_MS / 2, cx);
+    at(MOTION_SLIDE.ms / 2, cx);
     let before = panel_w(cx);
     assert!(before > 0.0 && before < least_w(), "mid-close: {before}");
 
@@ -134,9 +134,9 @@ fn a_reversal_starts_from_the_current_frame(cx: &mut TestAppContext) {
         (after - before).abs() < 10.0,
         "turned around from {before}, not from rest or shut: {after}"
     );
-    at(MOTION_DUR_BASE_MS / 4, cx);
+    at(MOTION_SLIDE.ms / 4, cx);
     assert!(panel_w(cx) > after, "and now opening");
-    at(MOTION_DUR_BASE_MS, cx);
+    at(MOTION_SLIDE.ms, cx);
     assert_eq!(panel_w(cx), least_w());
 }
 
@@ -157,7 +157,7 @@ fn a_panel_sliding_out_takes_no_input(cx: &mut TestAppContext) {
     let (view, cx) = window("column-panel-deaf", 1600., cx);
     assert!(cx.debug_bounds("column-veil").is_none());
     toggle_panel(&view, cx);
-    at(MOTION_DUR_BASE_MS / 4, cx);
+    at(MOTION_SLIDE.ms / 4, cx);
     assert!(cx.debug_bounds("column-veil").is_some(), "sliding out");
     drag_edge(1000., cx);
     let thread = thread(&view, cx);
@@ -171,21 +171,21 @@ fn a_panel_sliding_out_takes_no_input(cx: &mut TestAppContext) {
 /// move through widths between its own and none, and a flip turns around.
 #[gpui::test]
 fn the_nav_slides_open_and_shut(cx: &mut TestAppContext) {
-    use ferrite_nav::COLUMN_WIDTH;
+    use ferrite_nav::WIDTH;
     let (view, cx) = window("column-nav-slide", 1600., cx);
-    assert_eq!(board_left(cx), COLUMN_WIDTH);
+    assert_eq!(board_left(cx), WIDTH);
 
     fold_nav(true, &view, cx);
-    at(MOTION_DUR_BASE_MS / 4, cx);
+    at(MOTION_SLIDE.ms / 4, cx);
     let folding = board_left(cx);
     assert!(
-        folding > 20.0 && folding < COLUMN_WIDTH - 20.0,
+        folding > 20.0 && folding < WIDTH - 20.0,
         "mid-fold: {folding}"
     );
     let column = cx.debug_bounds("nav-column").expect("still drawn");
     assert_eq!(
         f32::from(column.size.width),
-        COLUMN_WIDTH,
+        WIDTH,
         "its face unsquashed"
     );
     assert!(cx.debug_bounds("column-veil").is_some(), "and deaf");
@@ -197,12 +197,12 @@ fn the_nav_slides_open_and_shut(cx: &mut TestAppContext) {
         "a flip continues from {folding}: {}",
         board_left(cx)
     );
-    at(MOTION_DUR_BASE_MS, cx);
-    assert_eq!(board_left(cx), COLUMN_WIDTH);
+    at(MOTION_SLIDE.ms, cx);
+    assert_eq!(board_left(cx), WIDTH);
     assert_eq!(frame(cx), 0);
 
     fold_nav(true, &view, cx);
-    at(MOTION_DUR_BASE_MS, cx);
+    at(MOTION_SLIDE.ms, cx);
     assert_eq!(board_left(cx), 0.0);
     assert_eq!(cx.debug_bounds("nav-column"), None, "let go once shut");
 }
@@ -211,7 +211,7 @@ fn the_nav_slides_open_and_shut(cx: &mut TestAppContext) {
 /// columns, with nothing asking for another.
 #[gpui::test]
 fn reduced_motion_lands_both_columns(cx: &mut TestAppContext) {
-    use ferrite_nav::COLUMN_WIDTH;
+    use ferrite_nav::WIDTH;
     let (view, cx) = window("column-reduced", 1600., cx);
     cx.update(|_, cx| cx.set_reduce_motion(true));
 
@@ -228,7 +228,7 @@ fn reduced_motion_lands_both_columns(cx: &mut TestAppContext) {
     fold_nav(false, &view, cx);
     frame(cx);
     assert_eq!(panel_w(cx), least_w());
-    assert_eq!(board_left(cx), COLUMN_WIDTH);
+    assert_eq!(board_left(cx), WIDTH);
     assert_eq!(frame(cx), 0);
 }
 
@@ -345,7 +345,7 @@ fn keys_typed_while_the_panel_slides_shut_reach_the_composer(cx: &mut TestAppCon
     assert!(cx.update(|window, cx| view.read(cx).panel.keys.contains_focused(window, cx)));
 
     toggle_panel(&view, cx);
-    at(MOTION_DUR_BASE_MS / 4, cx);
+    at(MOTION_SLIDE.ms / 4, cx);
     assert!(cx.debug_bounds("column-veil").is_some(), "still sliding");
     cx.simulate_input("typed mid-slide");
     cx.simulate_keystrokes("enter");
@@ -378,7 +378,7 @@ fn a_picked_tabs_body_fades_in_and_the_outgoing_one_goes_at_once(cx: &mut TestAp
     assert!(frame(cx) > 0, "the new body is fading in");
     assert!(cx.debug_bounds("files").is_some());
     assert!(cx.debug_bounds("panel-body").is_none(), "Overview is gone");
-    at(MOTION_DUR_BASE_MS / 4, cx);
+    at(MOTION_SLIDE.ms / 4, cx);
     pick(SurfaceId::Overview, &view, cx);
     assert!(frame(cx) > 0, "a reversal starts its own fade");
     assert!(cx.debug_bounds("files").is_none());
@@ -435,7 +435,7 @@ fn keys_held_by_a_panel_body_return_to_the_composer_when_the_tab_changes(
 fn reduced_motion_turned_on_mid_slide_lands_it(cx: &mut TestAppContext) {
     let (view, cx) = window("column-reduced-live", 1600., cx);
     toggle_panel(&view, cx);
-    at(MOTION_DUR_BASE_MS / 4, cx);
+    at(MOTION_SLIDE.ms / 4, cx);
     assert!(panel_w(cx) > 0.0, "mid-close");
 
     cx.update(|_, cx| cx.set_reduce_motion(true));

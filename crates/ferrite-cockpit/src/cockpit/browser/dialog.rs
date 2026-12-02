@@ -130,8 +130,8 @@ impl BrowserDialogView {
                 .flex()
                 .items_start()
                 .justify_center()
-                .p(px(SPACE_4))
-                .bg(paint::CARD)
+                .p(px(S6))
+                .bg(rgb(GROUND))
                 .occlude()
                 .on_mouse_down(
                     gpui::MouseButton::Left,
@@ -150,13 +150,13 @@ impl BrowserDialogView {
                         .track_focus(&dialog.focus)
                         .flex()
                         .flex_col()
-                        .gap(px(SPACE_2))
+                        .gap(px(S4))
                         .w_full()
                         .max_w(px(420.))
-                        .p(px(SPACE_3))
-                        .rounded(px(R_CONTROL))
+                        .p(px(S5))
+                        .rounded(px(R_CTL))
                         .border_1()
-                        .border_color(paint::LINE)
+                        .border_color(LINE)
                         .on_action(cx.listener(move |this, _: &AcceptDialog, _, cx| {
                             this.answer(thread, true, cx)
                         }))
@@ -165,22 +165,22 @@ impl BrowserDialogView {
                         }))
                         .child(
                             div()
-                                .text_color(rgb(INK_STRONG))
+                                .text_color(rgb(TEXT))
                                 .font_weight(W_LABEL)
                                 .child(format!("{} says", request.origin)),
                         )
-                        .child(div().text_color(rgb(INK_SUBTLE)).child(request.message))
+                        .child(div().text_color(rgb(TEXT_2)).child(request.message))
                         .when(prompt, |card| {
                             card.child(
                                 div()
-                                    .h(px(ICON_BUTTON))
-                                    .px(px(SPACE_2))
+                                    .h(px(CTL))
+                                    .px(px(S4))
                                     .flex()
                                     .items_center()
-                                    .rounded(px(R_CONTROL))
+                                    .rounded(px(R_CTL))
                                     .border_1()
-                                    .border_color(paint::FIELD_RING)
-                                    .bg(paint::FIELD)
+                                    .border_color(LINE_2)
+                                    .bg(rgb(FLOAT))
                                     .child(div().flex_1().min_w_0().child(dialog.prompt.clone())),
                             )
                         })
@@ -188,7 +188,7 @@ impl BrowserDialogView {
                             div()
                                 .flex()
                                 .justify_end()
-                                .gap(px(SPACE_2))
+                                .gap(px(S4))
                                 .when(!matches!(request.kind, DialogKind::Alert), |row| {
                                     row.child(choice("browser-dialog-cancel", "Cancel", false, cx))
                                 })

@@ -27,7 +27,7 @@ use ferrite_core::provider::Provider;
 use ferrite_core::pull_request::{PrState, PullRequest};
 use gpui::prelude::*;
 use gpui::{
-    div, px, rgb, rgba, AnyElement, App, Div, FontWeight, Hsla, SharedString, Stateful, Window,
+    div, px, rgb, AnyElement, App, Div, FontWeight, Hsla, SharedString, Stateful, Window,
 };
 
 use ferrite_ui::icons::{self, icon};
@@ -81,10 +81,10 @@ impl NavPrState {
     /// The glyph's tint, with its alpha.
     pub fn tint(self) -> u32 {
         match self {
-            NavPrState::Open => NAV_PR_OPEN,
-            NavPrState::Draft => NAV_PR_DRAFT,
-            NavPrState::Merged => NAV_PR_MERGED,
-            NavPrState::Closed => NAV_PR_CLOSED,
+            NavPrState::Open => OK,
+            NavPrState::Draft => TEXT_2,
+            NavPrState::Merged => MERGED,
+            NavPrState::Closed => DANGER,
         }
     }
 }
@@ -150,39 +150,39 @@ pub fn status_label(row: &ThreadRow, now: Instant, wall: SystemTime) -> Option<S
     Some(match &row.tail {
         NavTail::Waiting(kind) if *kind == words::QUESTION => StatusLabel::word(
             icons::MESSAGE_CIRCLE_QUESTION,
-            NAV_INPUT_INK,
+            TEXT,
             capitalised(words::INPUT),
         ),
         NavTail::Waiting(_) => StatusLabel::word(
             icons::SHIELD_QUESTION,
-            ATTENTION,
+            WARN,
             capitalised(words::APPROVAL),
         ),
         NavTail::Failing(count) => StatusLabel::word(
             icons::CIRCLE_ALERT,
-            BLOCKED,
+            DANGER,
             match count {
                 Some(count) => format!("{} {count}", capitalised(words::FAILING)),
                 None => capitalised(words::FAILING),
             },
         ),
         NavTail::Failed => {
-            StatusLabel::word(icons::CIRCLE_ALERT, BLOCKED, capitalised(words::FAILED))
+            StatusLabel::word(icons::CIRCLE_ALERT, DANGER, capitalised(words::FAILED))
         }
         NavTail::Done => {
-            StatusLabel::word(icons::CHECK_CIRCLE, NAV_DONE_INK, capitalised(words::DONE))
+            StatusLabel::word(icons::CHECK_CIRCLE, OK, capitalised(words::DONE))
         }
         NavTail::Background => StatusLabel {
             weight: W_BODY,
             ..StatusLabel::word(
                 icons::CIRCLE_DASHED,
-                NAV_WORKING_INK,
+                WORK,
                 capitalised(words::BACKGROUND),
             )
         },
         _ if working => StatusLabel::word(
             icons::CIRCLE_DASHED,
-            NAV_WORKING_INK,
+            WORK,
             match row.working_since {
                 Some(since) => format!(
                     "{} {}",
@@ -194,7 +194,7 @@ pub fn status_label(row: &ThreadRow, now: Instant, wall: SystemTime) -> Option<S
         ),
         _ => StatusLabel {
             glyph: None,
-            ink: INK_SECONDARY_LABEL,
+            ink: TEXT_2,
             weight: W_BODY,
             text: card_age(row.activity_at?, wall),
         },
@@ -297,21 +297,19 @@ impl ThreadRow {
     }
 }
 
-/// A card's title ink and weight: a receded card's 400 at 75% ink, back
-/// to full under the pointer (`hover`); a failure 500 at 95%; every
-/// other 500 at full ink.
+/// A card's title ink and weight: a receded card's body weight in the
+/// row ink, back to full ink under the pointer (`hover`); every other
+/// card's label weight at full ink.
 pub fn title_face(row: &ThreadRow, hover: f32) -> (Hsla, FontWeight) {
     if row.receded() {
         let ink = motion::mix(
-            rgba(NAV_CARD_TITLE_RECEDED).into(),
-            rgb(INK_STRONG).into(),
+            rgb(TEXT_ROW).into(),
+            rgb(TEXT).into(),
             hover,
         );
         (ink, W_BODY)
-    } else if row.status == RowStatus::Failed {
-        (rgba(NAV_CARD_TITLE_SEEN_FAILED).into(), W_LABEL)
     } else {
-        (rgb(INK_STRONG).into(), W_LABEL)
+        (rgb(TEXT).into(), W_LABEL)
     }
 }
 
@@ -322,7 +320,7 @@ fn recede_key(key: &str) -> SharedString {
 
 /// A card's hover, for the pointer and the nav keyboard's cursor alike:
 /// the fill and the strip snap; a card that dims whole (`dims`) also
-/// fades up (`motion::RECEDE`). Every other card asks for no frames.
+/// fades up (`motion::HOVER_REVEAL`). Every other card asks for no frames.
 /// `painter` is the view drawing the card, for a call from outside its
 /// listener (`motion::hover_listener_in`).
 pub fn card_hover(
@@ -330,9 +328,9 @@ pub fn card_hover(
     dims: bool,
     painter: Option<gpui::EntityId>,
 ) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
-    let snap = motion::hover_snap_in(key.clone(), painter);
+    let snap = motion::hover_row_in(key.clone(), painter);
     let fade = dims.then(|| {
-        motion::hover_listener_in(recede_key(&key), motion::RECEDE, motion::RECEDE, painter)
+        motion::hover_listener_in(recede_key(&key), motion::HOVER_REVEAL, motion::HOVER_REVEAL, painter)
     });
     move |hovered, window, cx| {
         snap(hovered, window, cx);
@@ -419,18 +417,18 @@ fn card(
         super::testing::DRAWN_HOVER.with(|drawn| drawn.borrow_mut().insert(key.clone(), hover));
     }
     let lit = !editing && (hover > 0.0 || doors.strip_held);
-    let text_w = measure.inner_width() - 2.0 * NAV_ROW_PAD_X;
+    let text_w = measure.inner_width() - 2.0 * S4;
     let checkout = row.has_checkout();
     // The meta line's trailing icons (T3's): the machine's glyph, then the
-    // Provider's logo, `SPACE_1` apart; on the title line when the meta
+    // Provider's logo, `S2` apart; on the title line when the meta
     // line is empty.
     let glyphs = [
-        row.elsewhere.as_ref().map(|_| NAV_MACHINE_GLYPH),
-        row.provider.map(|_| NAV_PROVIDER_LOGO),
+        row.elsewhere.as_ref().map(|_| ICON),
+        row.provider.map(|_| ICON),
     ];
-    let glyphs_w: f32 = glyphs.iter().flatten().map(|w| w + SPACE_1).sum();
+    let glyphs_w: f32 = glyphs.iter().flatten().map(|w| w + S2).sum();
     let logo_w = if glyphs_w > 0.0 {
-        glyphs_w - SPACE_1 + NAV_CARD_GAP
+        glyphs_w - S2 + S3
     } else {
         0.0
     };
@@ -462,11 +460,11 @@ fn card(
         });
     }
     let fill = if active {
-        Some(rgba(NAV_CARD_ACTIVE).into())
+        Some(SEL.into())
     } else if row.picked {
-        Some(rgba(NAV_CARD_SELECTED).into())
+        Some(SEL.into())
     } else if hover > 0.0 {
-        Some(motion::mix(rgba(TRANSPARENT).into(), rgba(NAV_CARD_HOVER).into(), hover))
+        Some(motion::mix(TRANSPARENT.into(), HOVER.into(), hover))
     } else {
         None
     };
@@ -485,8 +483,8 @@ fn card(
         .items_center()
         .flex_shrink_0()
         .h(px(NAV_CARD_LINE1_H))
-        .gap(px(NAV_CARD_GAP))
-        .text_size(px(FS_NAV_META))
+        .gap(px(S3))
+        .text_size(px(T_SM))
         .children(
             row.project
                 .as_ref()
@@ -503,7 +501,7 @@ fn card(
                 .min_w_0()
                 .truncate()
                 .font_weight(W_BODY)
-                .text_color(rgb(INK_SECONDARY_LABEL))
+                .text_color(rgb(TEXT_2))
                 .children(row.project.clone()),
         )
         .child(
@@ -521,7 +519,7 @@ fn card(
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(SPACE_1))
+            .gap(px(S2))
             .children(row.elsewhere.as_ref().map(|_| machine_glyph(id, live)))
             .children(row.provider.map(provider_logo))
     };
@@ -529,12 +527,12 @@ fn card(
         .flex()
         .items_center()
         .flex_shrink_0()
-        .mt(px(NAV_CARD_LINE2_GAP))
+        .mt(px(S2))
         .h(px(NAV_CARD_LINE2_H))
-        .gap(px(NAV_CARD_GAP))
+        .gap(px(S3))
         .child(
             tag(
-                fitted_in(title_w, FS_NAV_TITLE, ink, weight, title),
+                fitted_in(title_w, T_MD, ink, weight, title),
                 live,
                 "nav-title",
                 id,
@@ -546,33 +544,33 @@ fn card(
         .children((!checkout && logo_w > 0.0).then(icons));
     let line3 = checkout.then(|| {
         let pr_w = row.pr.as_ref().map_or(0.0, |pr| {
-            NAV_PR_MARK
-                + NAV_PR_GAP
-                + measure.ui(&pr.number.to_string(), FS_NAV_META, W_BODY)
-                + NAV_CARD_GAP
+            ICON_SM
+                + S1
+                + measure.ui(&pr.number.to_string(), T_SM, W_BODY)
+                + S3
         });
         let worktree_w = row
             .worktree
             .as_ref()
-            .map_or(0.0, |_| NAV_CHECKOUT_GLYPH + NAV_CARD_GAP);
+            .map_or(0.0, |_| ICON + S3);
         let branch_w = text_w - worktree_w - pr_w - logo_w;
         let branch = row.branch.as_ref().map(|branch| {
             middle_truncate(branch, |text| {
-                measure.ui(text, FS_NAV_META, W_BODY) <= branch_w
+                measure.ui(text, T_SM, W_BODY) <= branch_w
             })
         });
         tag(div(), live, "nav-card-line3", id)
             .flex()
             .items_center()
             .flex_shrink_0()
-            .mt(px(NAV_CARD_LINE3_GAP))
-            .h(px(NAV_CARD_LINE3_H))
-            .gap(px(NAV_CARD_GAP))
-            .text_size(px(FS_NAV_META))
-            .line_height(px(NAV_CARD_LINE3_H))
-            .text_color(rgb(INK_SECONDARY_LABEL))
+            .mt(px(S1))
+            .h(px(MARK))
+            .gap(px(S3))
+            .text_size(px(T_SM))
+            .line_height(px(MARK))
+            .text_color(rgb(TEXT_2))
             .children(row.worktree.clone().map(|path| {
-                let glyph = icon(icons::FOLDER_GIT, NAV_CHECKOUT_GLYPH, INK_SUBTLE);
+                let glyph = icon(icons::FOLDER_GIT, ICON, TEXT_2);
                 if !live {
                     return div().flex_shrink_0().child(glyph).into_any_element();
                 }
@@ -618,16 +616,16 @@ fn card(
         .flex_col()
         .flex_shrink_0()
         .cursor_pointer()
-        .my(px(NAV_CARD_ITEM_PAD_Y))
+        .my(px(S1))
         .h(px(if checkout {
             NAV_CARD_H
         } else {
             NAV_CARD_H_SHORT
         }))
-        .pt(px(NAV_CARD_PAD_Y))
-        .pb(px(NAV_CARD_PAD_Y))
-        .px(px(NAV_ROW_PAD_X))
-        .rounded(px(R_CONTROL))
+        .pt(px(S4))
+        .pb(px(S4))
+        .px(px(S4))
+        .rounded(px(R_CTL))
         .overflow_hidden()
         .whitespace_nowrap()
         .line_height(px(NAV_CARD_LINE1_H))
@@ -644,13 +642,13 @@ fn status_face(id: RowTag, label: &StatusLabel, live: bool) -> Div {
     tag(div(), live, "nav-state", id)
         .flex()
         .items_center()
-        .gap(px(NAV_STATUS_GAP))
+        .gap(px(S2))
         .font_weight(label.weight)
         .text_color(rgb(label.ink))
         .children(
             label
                 .glyph
-                .map(|glyph| icon(glyph, NAV_STATUS_ICON, label.ink)),
+                .map(|glyph| icon(glyph, ICON_LG, label.ink)),
         )
         .child(components::tabular(div().child(label.text.clone())))
 }
@@ -670,7 +668,7 @@ fn provider_logo(provider: Provider) -> Div {
         .flex()
         .flex_shrink_0()
         .opacity(NAV_PROVIDER_OPACITY)
-        .child(icon(glyph, NAV_PROVIDER_LOGO, ink))
+        .child(icon(glyph, ICON, ink))
 }
 
 /// The server glyph that ends the meta line of another machine's Thread
@@ -680,8 +678,8 @@ pub(super) fn machine_glyph(id: RowTag, live: bool) -> Div {
     tag(div(), live, "nav-card-machine", id)
         .flex()
         .flex_shrink_0()
-        .opacity((NAV_MACHINE_INK & 0xff) as f32 / 255.0)
-        .child(icon(icons::machine(false), NAV_MACHINE_GLYPH, NAV_MACHINE_INK >> 8))
+        .opacity((TEXT_2 & 0xff) as f32 / 255.0)
+        .child(icon(icons::machine(false), ICON, TEXT_2 >> 8))
 }
 
 /// That glyph on a row with no hover detail (a slim row, a search result):
@@ -707,14 +705,14 @@ pub fn pin_glyph(id: RowTag, hover_unpin: bool) -> Stateful<Div> {
         .debug_selector(move || selector.to_string())
         .flex()
         .flex_shrink_0()
-        .on_hover(motion::hover_snap(key))
+        .on_hover(motion::hover_row(key))
         .child(
             div()
-                .opacity((NAV_PIN_INK & 0xff) as f32 / 255.0)
+                .opacity((TEXT_2 & 0xff) as f32 / 255.0)
                 .child(icon(
                     if over { icons::PIN_OFF } else { icons::PIN },
-                    NAV_SNOOZE_GLYPH,
-                    NAV_PIN_INK >> 8,
+                    ICON_SM,
+                    TEXT_2 >> 8,
                 )),
         )
 }
@@ -722,8 +720,8 @@ pub fn pin_glyph(id: RowTag, hover_unpin: bool) -> Stateful<Div> {
 /// One of the strip's buttons: muted, strong under the pointer.
 fn strip_button(key: SharedString, selector: String) -> Stateful<Div> {
     let ink = motion::mix(
-        rgb(INK_SUBTLE).into(),
-        rgb(INK_STRONG).into(),
+        rgb(TEXT_2).into(),
+        rgb(TEXT).into(),
         motion::hover_t(&key),
     );
     div()
@@ -733,11 +731,11 @@ fn strip_button(key: SharedString, selector: String) -> Stateful<Div> {
         .flex_shrink_0()
         .items_center()
         .h_full()
-        .px(px(NAV_STRIP_PAD_X))
-        .rounded(px(R_CONTROL))
-        .text_size(px(FS_NAV_META))
+        .px(px(S3))
+        .rounded(px(R_CTL))
+        .text_size(px(T_SM))
         .text_color(ink)
-        .on_hover(motion::hover_snap(key))
+        .on_hover(motion::hover_row(key))
 }
 
 /// The strip's Snooze: a 12px clock, the face of the button that opens
@@ -745,12 +743,12 @@ fn strip_button(key: SharedString, selector: String) -> Stateful<Div> {
 pub fn snooze_button(id: RowTag) -> Stateful<Div> {
     let key = id.key("nav-card-snooze");
     let ink = if hovered(&key) {
-        INK_STRONG
+        TEXT
     } else {
-        INK_SUBTLE
+        TEXT_2
     };
     strip_button(key.clone(), key.to_string())
-        .child(icon(icons::CLOCK, NAV_SNOOZE_GLYPH, ink))
+        .child(icon(icons::CLOCK, ICON_SM, ink))
 }
 
 /// The strip's Park: a 14px check and the word, which meets the card's
@@ -758,15 +756,15 @@ pub fn snooze_button(id: RowTag) -> Stateful<Div> {
 pub fn park_button(id: RowTag) -> Stateful<Div> {
     let key = id.key("nav-card-park");
     let ink = if hovered(&key) {
-        INK_STRONG
+        TEXT
     } else {
-        INK_SUBTLE
+        TEXT_2
     };
     strip_button(key.clone(), key.to_string())
-        .gap(px(SPACE_1))
-        .mr(px(-NAV_PARK_PULL))
+        .gap(px(S2))
+        .mr(px(-S2))
         .nav_tooltip("Park thread")
-        .child(icon(icons::CHECK, NAV_PARK_GLYPH, ink))
+        .child(icon(icons::CHECK, ICON, ink))
         .child("Park")
 }
 
@@ -787,11 +785,11 @@ pub fn strip(buttons: Vec<AnyElement>, width: f32) -> AnyElement {
 
 /// How wide the strip of Snooze (when it is offered) and Park is.
 pub fn strip_w(snooze: bool, measure: &Measure) -> f32 {
-    let button = |content: f32| content + 2.0 * NAV_STRIP_PAD_X;
+    let button = |content: f32| content + 2.0 * S3;
     let park =
-        button(NAV_PARK_GLYPH + SPACE_1 + measure.ui("Park", FS_NAV_META, W_BODY)) - NAV_PARK_PULL;
+        button(ICON + S2 + measure.ui("Park", T_SM, W_BODY)) - S2;
     park + if snooze {
-        button(NAV_SNOOZE_GLYPH)
+        button(ICON_SM)
     } else {
         0.0
     }
@@ -811,13 +809,13 @@ pub fn pr_chip(id: RowTag, pr: &NavPr) -> Stateful<Div> {
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(NAV_PR_GAP))
-        .on_hover(motion::hover_snap(key))
+        .gap(px(S1))
+        .on_hover(motion::hover_row(key))
         .hoverable_tooltip(move |_, cx| pr_popover(&popover, cx))
         .child(pr_glyph(pr.state))
         .child(components::tabular(
             div()
-                .text_color(rgb(INK_SECONDARY_LABEL))
+                .text_color(rgb(TEXT_2))
                 .when(over, |number| number.text_decoration_1())
                 .child(pr.number.to_string()),
         ))
@@ -828,7 +826,7 @@ fn pr_glyph(state: NavPrState) -> Div {
     div()
         .flex()
         .opacity((tint & 0xff) as f32 / 255.0)
-        .child(icon(state.glyph(), NAV_PR_MARK, tint >> 8))
+        .child(icon(state.glyph(), ICON_SM, tint >> 8))
 }
 
 /// The chip's popover, `TOOLTIP_MAX_W` wide: `#415` in mono and the PR's
@@ -846,26 +844,26 @@ impl gpui::Render for PrPopover {
         let url = pr.url.clone();
         let key = SharedString::from(format!("nav-pr-popover-{}", pr.number));
         let ground = motion::mix(
-            rgba(TRANSPARENT).into(),
-            rgb(NAV_POPOVER_ROW_HOVER).into(),
+            TRANSPARENT.into(),
+            HOVER.into(),
             motion::hover_t(&key),
         );
         ferrite_ui::menu::glass()
             .debug_selector(|| "nav-pr-popover".into())
             .w(px(TOOLTIP_MAX_W))
-            .p(px(SPACE_1))
+            .p(px(S2))
             .font_family(FONT_UI)
-            .text_size(px(FS_NAV_META))
+            .text_size(px(T_SM))
             .child(
                 div()
                     .id(key.clone())
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_2))
-                    .p(px(SPACE_1))
-                    .rounded(px(NAV_POPOVER_ROW_R))
+                    .gap(px(S4))
+                    .p(px(S2))
+                    .rounded(px(R_CAP))
                     .bg(ground)
-                    .on_hover(motion::hover_snap(key))
+                    .on_hover(motion::hover_row(key))
                     .when_some(url, |row, url| {
                         row.on_click(move |_, _, cx| cx.open_url(&url))
                     })
@@ -882,20 +880,20 @@ pub fn pr_line(pr: &NavPr) -> Div {
         .flex_1()
         .min_w_0()
         .items_center()
-        .gap(px(SPACE_2))
+        .gap(px(S4))
         .child(pr_glyph(pr.state))
         .child(components::tabular(
             div()
                 .flex_shrink_0()
                 .font_family(FONT_CODE)
-                .text_color(rgb(INK_STRONG))
+                .text_color(rgb(TEXT))
                 .child(format!("#{}", pr.number)),
         ))
         .children(pr.title.clone().map(|title| {
             div()
                 .min_w_0()
                 .truncate()
-                .text_color(rgba(NAV_CARD_TITLE_RECEDED))
+                .text_color(rgb(TEXT_ROW))
                 .child(title)
         }))
 }

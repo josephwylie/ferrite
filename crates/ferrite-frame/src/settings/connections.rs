@@ -1,39 +1,12 @@
+use ferrite_ui::theme::{
+    ACCENT, FLOAT, HOVER, LINE, LINE_2, R_CAP, R_CARD, R_CTL, R_PANE, SEL, SUNKEN, TEXT, TEXT_2, VEIL,
+};
 use super::*;
 use ferrite_ui::frame::settings::{
     ConnectionAction, ConnectionForm, ConnectionMode, ConnectionRow, ConnectionSuggestions,
     ConnectionSync, WindowAct,
 };
-use gpui::component::{ActiveTheme, ElementExt};
-
-fn ink(cx: &App) -> u32 {
-    if cx.theme().is_dark() {
-        0xf4f4f5
-    } else {
-        0x18181b
-    }
-}
-fn muted(cx: &App) -> u32 {
-    if cx.theme().is_dark() {
-        0xa1a1aa
-    } else {
-        0x71717a
-    }
-}
-fn edge(cx: &App) -> u32 {
-    if cx.theme().is_dark() {
-        0x27272a
-    } else {
-        0xe4e4e7
-    }
-}
-fn surface(cx: &App) -> u32 {
-    if cx.theme().is_dark() {
-        0x09090b
-    } else {
-        0xffffff
-    }
-}
-const PRIMARY: u32 = 0x4e6ce8;
+use gpui::component::ElementExt;
 
 fn text(value: impl Into<SharedString>, size: f32, color: u32) -> Div {
     div()
@@ -55,10 +28,10 @@ fn button(
     let label: SharedString = label.into();
     components::faded_button(
         id.clone(),
-        rgb(surface(cx)).into(),
-        paint::HOVER.into(),
-        paint::PRESS.into(),
-        rgb(ink(cx)).into(),
+        rgb(FLOAT).into(),
+        HOVER.into(),
+        SEL.into(),
+        rgb(TEXT).into(),
         cx,
     )
     .debug_selector(move || id.to_string())
@@ -67,9 +40,9 @@ fn button(
     .tab_stop(enabled)
     .h(px(32.))
     .px(px(12.))
-    .rounded(px(8.))
+    .rounded(px(R_CARD))
     .border_1()
-    .border_color(rgb(edge(cx)))
+    .border_color(LINE)
     .when(!enabled, |button| button.opacity(0.5).cursor_default())
     .on_click(move |_, window, cx| {
         cx.stop_propagation();
@@ -84,7 +57,6 @@ fn field(
     label: &'static str,
     input: &Entity<InputState>,
     disabled: bool,
-    cx: &App,
 ) -> Div {
     div()
         .flex()
@@ -92,19 +64,15 @@ fn field(
         .flex_1()
         .min_w_0()
         .gap(px(6.))
-        .child(text(label, 12., ink(cx)).font_weight(gpui::FontWeight::MEDIUM))
+        .child(text(label, 12., TEXT).font_weight(gpui::FontWeight::MEDIUM))
         .child(
             div().debug_selector(move || id.into()).child(
                 Input::new(input)
                     .h(px(32.))
                     .text_size(px(14.))
-                    .rounded(px(8.))
-                    .bg(rgb(if cx.theme().is_dark() {
-                        0x101012
-                    } else {
-                        0xffffff
-                    }))
-                    .border_color(rgb(edge(cx)))
+                    .rounded(px(R_CARD))
+                    .bg(rgb(SUNKEN))
+                    .border_color(LINE)
                     .aria_label(label)
                     .disabled(disabled),
             ),
@@ -135,15 +103,14 @@ fn mode_card(
     };
     components::faded_button(
         id,
-        rgb(if selected && cx.theme().is_dark() {
-            0x0b1020
+        if selected {
+            SEL.into()
         } else {
-            surface(cx)
-        })
-        .into(),
-        paint::HOVER.into(),
-        paint::PRESS.into(),
-        rgb(ink(cx)).into(),
+            rgb(FLOAT).into()
+        },
+        HOVER.into(),
+        SEL.into(),
+        rgb(TEXT).into(),
         cx,
     )
     .debug_selector(move || id.into())
@@ -157,9 +124,9 @@ fn mode_card(
     .p(px(if compact { 8. } else { 16. }))
     .items_start()
     .justify_start()
-    .rounded(px(8.))
+    .rounded(px(R_CARD))
     .border_1()
-    .border_color(rgb(if selected { 0x344881 } else { edge(cx) }))
+    .border_color(if selected { LINE_2 } else { LINE })
     .child(
         div()
             .id((id, 0usize))
@@ -178,10 +145,10 @@ fn mode_card(
                     .flex_shrink_0()
                     .size(px(if compact { 24. } else { 32. }))
                     .mt(px(if compact { 0. } else { 2. }))
-                    .rounded(px(6.))
+                    .rounded(px(R_CTL))
                     .border_1()
-                    .border_color(rgb(if selected { 0x293961 } else { edge(cx) }))
-                    .child(icon(glyph, 16., if selected { PRIMARY } else { muted(cx) })),
+                    .border_color(if selected { LINE_2 } else { LINE })
+                    .child(icon(glyph, 16., if selected { ACCENT } else { TEXT_2 })),
             )
             .child(
                 div()
@@ -190,9 +157,9 @@ fn mode_card(
                     .min_w_0()
                     .flex_1()
                     .gap(px(4.))
-                    .child(text(title, 14., ink(cx)).font_weight(gpui::FontWeight::MEDIUM))
+                    .child(text(title, 14., TEXT).font_weight(gpui::FontWeight::MEDIUM))
                     .when(!compact, |column| {
-                        column.child(text(description, 12., muted(cx)).whitespace_normal())
+                        column.child(text(description, 12., TEXT_2).whitespace_normal())
                     }),
             ),
     )
@@ -227,14 +194,14 @@ fn show_suggestions(
         .flex()
         .flex_col()
         .w(anchor.size.width)
-        .rounded(px(8.))
-        .bg(rgb(surface(cx)))
+        .rounded(px(R_CARD))
+        .bg(rgb(FLOAT))
         .border_1()
-        .border_color(rgb(edge(cx)))
+        .border_color(LINE)
         .shadow(components::float_shadow())
         .p(px(4.))
         .children(list.message.map(|message| {
-            text(message, 12., muted(cx))
+            text(message, 12., TEXT_2)
                 .h(px(32.))
                 .px(px(8.))
                 .py(px(6.))
@@ -256,19 +223,19 @@ fn show_suggestions(
                         .gap(px(8.))
                         .h(px(32.))
                         .px(px(8.))
-                        .rounded(px(4.))
+                        .rounded(px(R_CAP))
                         .cursor_pointer()
-                        .when(highlighted == Some(at), |row| row.bg(paint::HOVER))
-                        .hover(|row| row.bg(paint::HOVER))
+                        .when(highlighted == Some(at), |row| row.bg(HOVER))
+                        .hover(|row| row.bg(HOVER))
                         .child(
-                            text(host.label, 14., ink(cx))
+                            text(host.label, 14., TEXT)
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .truncate(),
                         )
-                        .child(text(host.address, 12., muted(cx)).flex_1().truncate())
+                        .child(text(host.address, 12., TEXT_2).flex_1().truncate())
                         .when(at < 9, |row| {
                             let keys = ferrite_ui::keymap::PLATFORM.chord(&(at + 1).to_string());
-                            row.child(text(components::chord_text(&keys), 12., muted(cx)))
+                            row.child(text(components::chord_text(&keys), 12., TEXT_2))
                         })
                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                             cx.stop_propagation();
@@ -326,8 +293,7 @@ pub(super) fn form(form: ConnectionForm, window: &Window, cx: &App) -> AnyElemen
         "connection-host",
         "SSH host or alias",
         &fields.host,
-        busy,
-        cx,
+        busy
     )
     .relative()
     .capture_any_mouse_down(move |event, window, cx| {
@@ -353,21 +319,19 @@ pub(super) fn form(form: ConnectionForm, window: &Window, cx: &App) -> AnyElemen
                         "connection-remote-host",
                         "Host",
                         &fields.remote_host,
-                        busy,
-                        cx,
+                        busy
                     ))
                     .child(div().w(px(160.)).flex_shrink_0().child(field(
                         "connection-pairing-code",
                         "Pairing code",
                         &fields.pairing_code,
-                        busy,
-                        cx,
+                        busy
                     ))),
             )
             .child(text(
                 "Paste a full pairing URL here to fill both fields automatically.",
                 12.,
-                muted(cx),
+                TEXT_2,
             )),
         ConnectionMode::Ssh => div()
             .flex()
@@ -382,15 +346,13 @@ pub(super) fn form(form: ConnectionForm, window: &Window, cx: &App) -> AnyElemen
                         "connection-username",
                         "Username",
                         &fields.username,
-                        busy,
-                        cx,
+                        busy
                     ))
                     .child(div().w(px(112.)).flex_shrink_0().child(field(
                         "connection-port",
                         "Port",
                         &fields.port,
-                        busy,
-                        cx,
+                        busy
                     ))),
             ),
     };
@@ -404,9 +366,9 @@ pub(super) fn form(form: ConnectionForm, window: &Window, cx: &App) -> AnyElemen
                     .justify_center()
                     .gap(px(8.))
                     .when(signing_in.is_none(), |row| {
-                        row.child(icon(icons::PLUS, 14., muted(cx)))
+                        row.child(icon(icons::PLUS, 14., TEXT_2))
                     })
-                    .child(text(if busy { doing } else { verb }, 14., ink(cx))),
+                    .child(text(if busy { doing } else { verb }, 14., TEXT)),
             )
     };
     let close = cancel.clone();
@@ -419,10 +381,10 @@ pub(super) fn form(form: ConnectionForm, window: &Window, cx: &App) -> AnyElemen
         .w(px(768.))
         .max_w_full()
         .max_h(gpui::relative(if compact { 0.94 } else { 0.8 }))
-        .rounded(px(16.))
-        .bg(rgb(surface(cx)))
+        .rounded(px(R_PANE))
+        .bg(rgb(FLOAT))
         .border_1()
-        .border_color(rgb(edge(cx)))
+        .border_color(LINE)
         .shadow(components::float_shadow())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
@@ -435,10 +397,10 @@ pub(super) fn form(form: ConnectionForm, window: &Window, cx: &App) -> AnyElemen
                 .flex_col()
                 .gap(px(8.))
                 .child(
-                    text(title.clone(), if compact { 18. } else { 20. }, ink(cx))
+                    text(title.clone(), if compact { 18. } else { 20. }, TEXT)
                         .font_weight(gpui::FontWeight::SEMIBOLD),
                 )
-                .when(!compact, |header| header.child(text(lead, 14., muted(cx)))),
+                .when(!compact, |header| header.child(text(lead, 14., TEXT_2))),
         )
         .child(
             div().absolute().top(px(8.)).right(px(8.)).child(
@@ -446,7 +408,7 @@ pub(super) fn form(form: ConnectionForm, window: &Window, cx: &App) -> AnyElemen
                     .size(px(32.))
                     .p_0()
                     .border_0()
-                    .child(icon(icons::CLOSE, 16., muted(cx))),
+                    .child(icon(icons::CLOSE, 16., TEXT_2)),
             ),
         )
         .child(
@@ -486,21 +448,21 @@ pub(super) fn form(form: ConnectionForm, window: &Window, cx: &App) -> AnyElemen
                 })
                 .child(fields)
                 .children(error.map(|error| {
-                    text(error, 12., RED)
+                    text(error, 12., DANGER)
                         .debug_selector(|| "connection-error".into())
                         .when(mode == ConnectionMode::Ssh, |error| {
                             error
                                 .p(px(12.))
-                                .rounded(px(8.))
+                                .rounded(px(R_CARD))
                                 .border_1()
-                                .border_color(rgb(RED))
+                                .border_color(rgb(DANGER))
                         })
                 }))
                 .children(warning.map(|warning| {
-                    text(warning, 12., muted(cx)).debug_selector(|| "connection-warning".into())
+                    text(warning, 12., TEXT_2).debug_selector(|| "connection-warning".into())
                 }))
                 .children(progress.map(|progress| {
-                    text(progress, 12., muted(cx)).debug_selector(|| "connection-progress".into())
+                    text(progress, 12., TEXT_2).debug_selector(|| "connection-progress".into())
                 }))
                 .when(!compact, |body| body.child(submit_button())),
         )
@@ -526,11 +488,7 @@ pub(super) fn form(form: ConnectionForm, window: &Window, cx: &App) -> AnyElemen
         .debug_selector(|| "connection-backdrop".into())
         .track_focus(&focus)
         .tab_group()
-        .bg(gpui::rgba(if cx.theme().is_dark() {
-            0x000000a3
-        } else {
-            0xffffff99
-        }))
+        .bg(VEIL)
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             cx.stop_propagation();
             backdrop_cancel(window, cx);
@@ -558,37 +516,36 @@ pub(super) fn form(form: ConnectionForm, window: &Window, cx: &App) -> AnyElemen
             .w(px(448.))
             .max_w_full()
             .p(px(24.))
-            .rounded(px(16.))
-            .bg(rgb(surface(cx)))
+            .rounded(px(R_PANE))
+            .bg(rgb(FLOAT))
             .border_1()
-            .border_color(rgb(edge(cx)))
+            .border_color(LINE)
             .shadow(components::float_shadow())
             .flex()
             .flex_col()
             .gap(px(16.))
             .child(
-                text("SSH verification required", 20., ink(cx))
+                text("SSH verification required", 20., TEXT)
                     .font_weight(gpui::FontWeight::SEMIBOLD),
             )
-            .child(text(verification.target, 14., muted(cx)))
+            .child(text(verification.target, 14., TEXT_2))
             .child(
                 div()
                     .id("connection-prompt-scroll")
                     .debug_selector(|| "connection-prompt".into())
                     .max_h(px(96.))
                     .overflow_y_scroll()
-                    .child(text(verification.prompt, 14., ink(cx))),
+                    .child(text(verification.prompt, 14., TEXT)),
             )
             .children(verification.response.map(|response| {
                 field(
                     "connection-response",
                     "Password or passphrase",
                     &response,
-                    false,
-                    cx,
+                    false
                 )
             }))
-            .child(text(verification.expires, 12., muted(cx)))
+            .child(text(verification.expires, 12., TEXT_2))
             .child(
                 div()
                     .flex()
@@ -598,7 +555,7 @@ pub(super) fn form(form: ConnectionForm, window: &Window, cx: &App) -> AnyElemen
                         button("connection-cancel", "Cancel", true, cancel, cx).child(text(
                             "Cancel",
                             14.,
-                            ink(cx),
+                            TEXT,
                         )),
                     )
                     .child(
@@ -609,7 +566,7 @@ pub(super) fn form(form: ConnectionForm, window: &Window, cx: &App) -> AnyElemen
                             verification.submit,
                             cx,
                         )
-                        .child(text("Continue", 14., ink(cx))),
+                        .child(text("Continue", 14., TEXT)),
                     ),
             );
         overlay = overlay.child(
@@ -620,7 +577,7 @@ pub(super) fn form(form: ConnectionForm, window: &Window, cx: &App) -> AnyElemen
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(gpui::rgba(0x000000a3))
+                .bg(VEIL)
                 .child(dialog),
         );
     }
@@ -648,7 +605,7 @@ pub(super) fn group(label: Option<SharedString>, group: &Group, cx: &App) -> Div
         .min_h(px(28.))
         .px(px(16.))
         .child(
-            text(label.unwrap_or_default(), 16., ink(cx)).font_weight(gpui::FontWeight::SEMIBOLD),
+            text(label.unwrap_or_default(), 16., TEXT).font_weight(gpui::FontWeight::SEMIBOLD),
         );
     if let Some(ConnectionForm::Closed { open, .. }) = form {
         header = header.child(
@@ -661,21 +618,21 @@ pub(super) fn group(label: Option<SharedString>, group: &Group, cx: &App) -> Div
                         .flex()
                         .items_center()
                         .gap(px(4.))
-                        .child(icon(icons::PLUS, 12., muted(cx)))
-                        .child(text("Add", 12., muted(cx))),
+                        .child(icon(icons::PLUS, 12., TEXT_2))
+                        .child(text("Add", 12., TEXT_2)),
                 ),
         );
     } else if form.is_some() {
-        header = header.child(text("+ Add", 12., muted(cx)));
+        header = header.child(text("+ Add", 12., TEXT_2));
     }
     let empty = rows.is_empty();
     let content = div()
         .flex()
         .flex_col()
-        .rounded(px(12.))
+        .rounded(px(R_PANE))
         .border_1()
-        .border_color(rgb(edge(cx)))
-        .bg(rgb(surface(cx)))
+        .border_color(LINE)
+        .bg(rgb(FLOAT))
         .when(remote && empty, |body| {
             body.child(
                 div()
@@ -687,20 +644,20 @@ pub(super) fn group(label: Option<SharedString>, group: &Group, cx: &App) -> Div
                     .min_h(px(208.))
                     .px(px(16.))
                     .gap(px(8.))
-                    .child(icon(icons::GLOBE, 24., muted(cx)))
+                    .child(icon(icons::GLOBE, 24., TEXT_2))
                     .child(
-                        text("No saved remote environments", 14., ink(cx))
+                        text("No saved remote environments", 14., TEXT)
                             .font_weight(gpui::FontWeight::MEDIUM),
                     )
                     .child(text(
                         "Pair a remote backend to make it available in this client.",
                         12.,
-                        muted(cx),
+                        TEXT_2,
                     )),
             )
         })
         .children(rows.into_iter().enumerate().map(|(at, connection)| {
-            row(connection, cx).when(at > 0, |row| row.border_t_1().border_color(rgb(edge(cx))))
+            row(connection, cx).when(at > 0, |row| row.border_t_1().border_color(LINE))
         }));
     div()
         .flex()
@@ -708,13 +665,13 @@ pub(super) fn group(label: Option<SharedString>, group: &Group, cx: &App) -> Div
         .gap(px(10.))
         .child(header)
         .child(content)
-        .children(group.note.clone().map(|note| text(note, 12., muted(cx))))
+        .children(group.note.clone().map(|note| text(note, 12., TEXT_2)))
         .children(
             form.and_then(|form| match form {
                 ConnectionForm::Closed { error, .. } => error.clone(),
                 _ => None,
             })
-            .map(|error| text(error, 12., RED).debug_selector(|| "connection-error".into())),
+            .map(|error| text(error, 12., DANGER).debug_selector(|| "connection-error".into())),
         )
 }
 
@@ -722,15 +679,15 @@ pub(super) fn group(label: Option<SharedString>, group: &Group, cx: &App) -> Div
 /// a press, Enter or Space.
 fn switch(toggle: ConnectionAction, on: bool, label: String, cx: &App) -> Div {
     let id = toggle.id.clone();
-    let none: gpui::Hsla = gpui::rgba(TRANSPARENT).into();
+    let none: gpui::Hsla = TRANSPARENT.into();
     div().debug_selector(move || id.to_string()).child(
-        components::faded_button(toggle.id.clone(), none, none, none, rgb(INK_STRONG).into(), cx)
+        components::faded_button(toggle.id.clone(), none, none, none, rgb(TEXT).into(), cx)
             .tab_stop(true)
             .selected(on)
             .disabled(!toggle.enabled)
             .accessibility_label(label)
             .h(px(SETTINGS_CONTROL_H))
-            .px(px(SPACE_1))
+            .px(px(S2))
             .child(components::switch(
                 SharedString::from(format!("{}-switch", toggle.id)),
                 on,
@@ -761,10 +718,10 @@ fn sync_line(sync: ConnectionSync, menu: bool, cx: &App) -> Div {
                 .tooltip(ferrite_ui::menu::tooltip(
                     "Skills, plugins and settings sync. Each computer keeps its own sign-in.",
                 ))
-                .child(text("Sync my setup", 12., ink(cx))),
+                .child(text("Sync my setup", 12., TEXT)),
         )
         .child(
-            text(sync.status, 12., if sync.failed { RED } else { muted(cx) })
+            text(sync.status, 12., if sync.failed { DANGER } else { TEXT_2 })
                 .flex_1()
                 .truncate()
                 .debug_selector(move || selector.clone()),
@@ -774,7 +731,7 @@ fn sync_line(sync: ConnectionSync, menu: bool, cx: &App) -> Div {
                 .h(px(24.))
                 .px(px(8.))
                 .flex_shrink_0()
-                .child(text(action.label, 12., ink(cx)))
+                .child(text(action.label, 12., TEXT))
         }))
         .child(switch(sync.toggle, sync.on, "Sync my setup".into(), cx))
         .when(menu, |line| line.child(div().w(px(MENU_W)).flex_shrink_0()))
@@ -818,7 +775,7 @@ pub(super) fn row(row: ConnectionRow, cx: &App) -> Div {
                 .accessibility_label("Environment actions")
                 .size(px(MENU_W))
                 .p_0()
-                .child(icon(icons::ELLIPSIS, 16., muted(cx)))
+                .child(icon(icons::ELLIPSIS, 16., TEXT_2))
                 .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
                     menu_actions
                         .iter()
@@ -827,8 +784,8 @@ pub(super) fn row(row: ConnectionRow, cx: &App) -> Div {
                             let id = action.id.clone();
                             let label = action.label.clone();
                             menu.item(
-                                PopupMenuItem::element(move |_, cx| {
-                                    text(label.clone(), 14., ink(cx))
+                                PopupMenuItem::element(move |_, _| {
+                                    text(label.clone(), 14., TEXT)
                                         .px(px(8.))
                                         .py(px(6.))
                                         .debug_selector({
@@ -855,7 +812,7 @@ pub(super) fn row(row: ConnectionRow, cx: &App) -> Div {
                 .flex()
                 .items_center()
                 .gap(px(12.))
-                .child(icon(icons::machine(here), 16., muted(cx)))
+                .child(icon(icons::machine(here), 16., TEXT_2))
                 .child(
                     div()
                         .flex()
@@ -865,7 +822,7 @@ pub(super) fn row(row: ConnectionRow, cx: &App) -> Div {
                         .when(!enabled && !here, |identity| {
                             identity.opacity(0.5)
                         })
-                        .child(text(row.name, 14., ink(cx)).font_weight(gpui::FontWeight::MEDIUM))
+                        .child(text(row.name, 14., TEXT).font_weight(gpui::FontWeight::MEDIUM))
                         .child(text(
                             if here {
                                 row.status.to_string()
@@ -873,9 +830,9 @@ pub(super) fn row(row: ConnectionRow, cx: &App) -> Div {
                                 format!("{} · {}", row.target, row.status)
                             },
                             12.,
-                            muted(cx),
+                            TEXT_2,
                         ))
-                        .children(row.detail.map(|detail| text(detail, 12., muted(cx)))),
+                        .children(row.detail.map(|detail| text(detail, 12., TEXT_2))),
                 )
                 .child(actions),
         )
@@ -890,16 +847,15 @@ pub(super) fn row(row: ConnectionRow, cx: &App) -> Div {
                     "connection-projects-dir",
                     "Projects folder",
                     &projects.input,
-                    false,
-                    cx,
+                    false
                 ))
                 .child(
                     button("connection-projects-cancel", "Cancel", true, projects.cancel, cx)
-                        .child(text("Cancel", 14., ink(cx))),
+                        .child(text("Cancel", 14., TEXT)),
                 )
                 .child(
                     button("connection-projects-save", "Save", true, projects.save, cx)
-                        .child(text("Save", 14., ink(cx))),
+                        .child(text("Save", 14., TEXT)),
                 )
         }))
         .children(row.removal.map(|(confirm, cancel)| {
@@ -910,7 +866,7 @@ pub(super) fn row(row: ConnectionRow, cx: &App) -> Div {
                 .child(text(
                     "Remove this environment? Remote agents will keep running.",
                     12.,
-                    muted(cx),
+                    TEXT_2,
                 ))
                 .child(
                     div()
@@ -919,7 +875,7 @@ pub(super) fn row(row: ConnectionRow, cx: &App) -> Div {
                         .gap(px(8.))
                         .child(
                             button("connection-remove-cancel", "Cancel", true, cancel, cx)
-                                .child(text("Cancel", 14., ink(cx))),
+                                .child(text("Cancel", 14., TEXT)),
                         )
                         .child(
                             button(
@@ -932,7 +888,7 @@ pub(super) fn row(row: ConnectionRow, cx: &App) -> Div {
                             .child(text(
                                 "Remove environment",
                                 14.,
-                                ink(cx),
+                                TEXT,
                             )),
                         ),
                 )

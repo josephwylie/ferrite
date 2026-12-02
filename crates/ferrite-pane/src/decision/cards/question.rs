@@ -88,7 +88,7 @@ impl Cards {
                 .flex()
                 .flex_col()
                 .when(qi > 0, |section| {
-                    section.mt(px(theme::DECISION_QUESTIONS_GAP))
+                    section.mt(px(theme::S7))
                 });
             // A lone question is the head itself; several each lead their
             // own rows.
@@ -163,18 +163,18 @@ impl Cards {
                     div()
                         .w_full()
                         .min_w_0()
-                        .min_h(px(theme::DECISION_OPTION_H))
+                        .min_h(px(theme::CTL))
                         .flex()
                         .items_center()
-                        .gap(px(theme::DECISION_OPTION_GAP))
-                        .px(px(theme::DECISION_OPTION_PAD_X))
+                        .gap(px(theme::S4))
+                        .px(px(theme::S4))
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .w(px(theme::FS_META * theme::CODE_ADVANCE))
+                                .w(px(theme::T_SM * theme::CODE_ADVANCE))
                                 .font_family(theme::FONT_CODE)
-                                .text_size(px(theme::FS_META))
-                                .text_color(rgb(theme::INK_SUBTLE))
+                                .text_size(px(theme::T_SM))
+                                .text_color(rgb(theme::TEXT_2))
                                 .children(digit(question.options.len())),
                         )
                         .child(
@@ -194,8 +194,8 @@ impl Cards {
                                     .px(px(0.))
                                     .py(px(0.))
                                     .font_family(theme::FONT_UI)
-                                    .text_size(px(theme::FS_UI))
-                                    .text_color(rgb(theme::INK_STRONG)),
+                                    .text_size(px(theme::T_MD))
+                                    .text_color(rgb(theme::TEXT)),
                                 ),
                         ),
                 );

@@ -126,13 +126,13 @@ impl CockpitView {
             .child(
                 div()
                     .text_size(px(20.))
-                    .text_color(rgb(INK_STRONG))
+                    .text_color(rgb(TEXT))
                     .child("No environment enabled"),
             )
             .child(
                 div()
                     .text_size(px(14.))
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_color(rgb(TEXT_2))
                     .child("Add a remote environment or turn on Local in Connections."),
             )
             .child(

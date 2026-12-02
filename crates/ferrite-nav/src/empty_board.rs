@@ -4,8 +4,8 @@
 //! and the four Threads used last.
 //!
 //! In the chrome's grammar (theme `EMPTY_*`, SPEC §2, §5.8): sentence-case
-//! labels, an icon column, keys read from the key table in `INK_SUBTLE`, the
-//! selection a rounded `SELECTED` row and the rest the row hover.
+//! labels, an icon column, keys read from the key table in `TEXT_2`, the
+//! selection a rounded `SEL` row and the rest the row hover.
 //!
 //! The rows are a list with its own focus and key context (`EmptyBoard`):
 //! `empty_board::Next` / `Previous` move the selection, `Run` does what the
@@ -119,12 +119,12 @@ fn home_row(
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(EMPTY_ROW_GAP))
+        .gap(px(S5))
         .w_full()
         .min_w_0()
         .h(px(EMPTY_ROW_H))
-        .px(px(EMPTY_ROW_PAD_X))
-        .rounded(px(R_CONTROL))
+        .px(px(S5))
+        .rounded(px(R_CTL))
         .whitespace_nowrap()
         .child(
             div()
@@ -141,14 +141,14 @@ fn home_row(
                 .flex()
                 .flex_shrink_0()
                 .items_center()
-                .gap(px(SPACE_3))
-                .text_size(px(FS_META))
-                .text_color(rgb(INK_SUBTLE)),
+                .gap(px(S5))
+                .text_size(px(T_SM))
+                .text_color(rgb(TEXT_2)),
         )
 }
 
 /// `claude 2.1.316 · codex 0.166.0`: the provider CLIs found, each led
-/// by its logomark, one dim `FS_META` line. Nothing until the probe
+/// by its logomark, one dim `T_SM` line. Nothing until the probe
 /// lands, and the plain fact when it found neither.
 fn cli_facts(cli_versions: Option<&(SharedString, SharedString)>) -> Option<Div> {
     use ferrite_ui::theme::*;
@@ -186,11 +186,11 @@ fn cli_facts(cli_versions: Option<&(SharedString, SharedString)>) -> Option<Div>
         .debug_selector(|| "empty-board-facts".into())
         .flex()
         .items_center()
-        .gap(px(SPACE_2))
+        .gap(px(S4))
         .whitespace_nowrap()
-        .text_size(px(FS_META))
-        .line_height(px(LH_META))
-        .text_color(rgb(INK_SUBTLE));
+        .text_size(px(T_SM))
+        .line_height(px(LH_SM))
+        .text_color(rgb(TEXT_2));
     if found.is_empty() {
         return Some(line.child("No provider CLI found"));
     }
@@ -203,10 +203,10 @@ fn cli_facts(cli_versions: Option<&(SharedString, SharedString)>) -> Option<Div>
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(SPACE_1))
+                        .gap(px(S2))
                         .child(
-                            ferrite_ui::icons::icon(glyph, BAR_MARK, ink)
-                                .mt(px(-STATUS_LOGO_FOOT)),
+                            ferrite_ui::icons::icon(glyph, ICON_SM, ink)
+                                .mt(px(-HAIRLINE_W)),
                         )
                         .child(SharedString::from(format!("{name} {version}"))),
                 )
@@ -285,7 +285,7 @@ impl Render for EmptyBoardView {
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(EMPTY_FACTS_GAP))
+            .gap(px(S3))
             .child(ferrite_ui::components::greeting())
             .children(cli_facts(cli_versions.as_ref()));
 
@@ -313,17 +313,17 @@ impl Render for EmptyBoardView {
             let keys = key_label(action);
             let row = home_row(
                 ("empty-board-command", at),
-                ferrite_ui::icons::icon(glyph, NAV_ICON, INK_STRONG).into_any_element(),
-                div().text_color(rgb(INK_STRONG)).child(verb),
+                ferrite_ui::icons::icon(glyph, ICON_LG, TEXT).into_any_element(),
+                div().text_color(rgb(TEXT)).child(verb),
                 div().children(keys.map(|keys| {
-                    ferrite_ui::components::key_combo(&keys, INK_SUBTLE)
+                    ferrite_ui::components::key_combo(&keys, TEXT_2)
                         .font_family(FONT_UI)
-                        .text_size(px(FS_META))
+                        .text_size(px(T_SM))
                 })),
             )
             .debug_selector(move || format!("empty-board-command-{at}"));
             let row = if selected {
-                row.bg(paint::SELECTED).cursor_pointer()
+                row.bg(SEL).cursor_pointer()
             } else {
                 row.hover_row(format!("empty-board-command-{at}"))
                     .press_row()
@@ -346,7 +346,7 @@ impl Render for EmptyBoardView {
                 home_row(
                     ("empty-board-recent", thread.thread().get() as usize),
                     mark(status, false),
-                    div().text_color(rgb(INK_STRONG)).child(name),
+                    div().text_color(rgb(TEXT)).child(name),
                     div()
                         .children(project)
                         .children(age.filter(|age| !age.is_empty())),
@@ -373,12 +373,12 @@ impl Render for EmptyBoardView {
                 // labels' edge.
                 .child(
                     div()
-                        .pl(px(EMPTY_ROW_PAD_X + EMPTY_ICON_W + EMPTY_ROW_GAP))
-                        .pb(px(EMPTY_HEADING_PAD_B))
-                        .text_size(px(FS_META))
-                        .line_height(px(LH_META))
+                        .pl(px(S5 + EMPTY_ICON_W + S5))
+                        .pb(px(S3))
+                        .text_size(px(T_SM))
+                        .line_height(px(LH_SM))
                         .font_weight(W_LABEL)
-                        .text_color(rgb(INK_SUBTLE))
+                        .text_color(rgb(TEXT_2))
                         .child("Recent"),
                 )
                 .children(recent_rows)
@@ -390,7 +390,7 @@ impl Render for EmptyBoardView {
             .items_center()
             .flex_shrink_0()
             .w_full()
-            .max_w(px(TX_COLUMN_MAX_W))
+            .max_w(px(TX_W))
             .gap(px(EMPTY_SECTION_GAP))
             .child(head)
             .child(actions)
@@ -403,12 +403,12 @@ impl Render for EmptyBoardView {
             .items_center()
             .min_w_0()
             .overflow_hidden()
-            .bg(paint::CARD)
+            .bg(rgb(GROUND))
             .p(px(EMPTY_PAD))
             .font_family(FONT_UI)
-            .text_size(px(FS_UI))
-            .line_height(px(LH_UI))
-            .text_color(rgb(INK_STRONG))
+            .text_size(px(T_MD))
+            .line_height(px(LH_LG))
+            .text_color(rgb(TEXT))
             // Centred, a touch above the middle (`EMPTY_LIFT`), and pinned
             // to the top once it no longer fits.
             .child(div().flex_1().min_h_0())

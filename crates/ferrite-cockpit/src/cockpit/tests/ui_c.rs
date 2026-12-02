@@ -40,7 +40,7 @@ fn the_solo_thread_is_named_by_the_view_head_and_meters_no_plan(cx: &mut TestApp
         .debug_bounds("view-title")
         .expect("the view head names it");
     assert!(
-        head.bottom() <= px(ferrite_ui::theme::WIN_CHROME_H),
+        head.bottom() <= px(ferrite_ui::theme::HEAD),
         "in the head row"
     );
     // The plan reads in the task list alone, and Main wears no strip.
@@ -152,7 +152,7 @@ fn subagents(fake: &Fake, stream: usize, count: usize) {
 /// never squeeze the title. The subagent count is never on the card.
 #[gpui::test]
 fn a_card_title_takes_its_line_and_the_branch_its_own(cx: &mut TestAppContext) {
-    use ferrite_ui::theme::{NAV_CARD_H, NAV_ROW_PAD_X};
+    use ferrite_ui::theme::{NAV_CARD_H, S4};
     let (core, fake) = cockpit("nav-title-first", 2);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1440.), px(900.)));
@@ -194,7 +194,7 @@ fn a_card_title_takes_its_line_and_the_branch_its_own(cx: &mut TestAppContext) {
     tick(cx);
     assert_eq!(
         view.read_with(cx, |view, _| view.nav_width()),
-        ferrite_nav::COLUMN_WIDTH,
+        ferrite_nav::WIDTH,
         "the nav at its default width"
     );
     for thread in &threads {
@@ -204,7 +204,7 @@ fn a_card_title_takes_its_line_and_the_branch_its_own(cx: &mut TestAppContext) {
         assert_eq!(card.size.height, px(NAV_CARD_H), "three lines");
         // One flat list (ADR 0040): every card's title starts at its pad
         // and takes the rest of the line.
-        let pad = NAV_ROW_PAD_X;
+        let pad = S4;
         let expected = card.size.width - px(2.0 * pad);
         assert!(
             (title.size.width - expected).abs() < px(0.5),
@@ -216,7 +216,7 @@ fn a_card_title_takes_its_line_and_the_branch_its_own(cx: &mut TestAppContext) {
         );
         let branch = bounds(cx, format!("nav-card-branch-{id}"));
         assert!(
-            branch.right() <= card.right() - px(NAV_ROW_PAD_X) + px(0.5),
+            branch.right() <= card.right() - px(S4) + px(0.5),
             "the branch is cut inside the card: {branch:?}"
         );
         assert!(branch.top() >= title.bottom(), "on line 3");
@@ -230,7 +230,7 @@ fn a_card_title_takes_its_line_and_the_branch_its_own(cx: &mut TestAppContext) {
 }
 
 /// Fix 2: a Thread whose turn ended in an error reads `failed` in the nav,
-/// and its dot is `BLOCKED` there, in the rail and in the Pane head — never
+/// and its dot is `DANGER` there, in the rail and in the Pane head — never
 /// the idle grey beside a red word. The failure is a finish: once seen it
 /// says nothing and wears no dot, as a seen `done` does.
 #[gpui::test]
@@ -260,7 +260,7 @@ fn a_failed_threads_dot_is_blocked_until_the_failure_is_seen(cx: &mut TestAppCon
         );
         assert_eq!(
             row.status.ink(),
-            ferrite_ui::theme::BLOCKED,
+            ferrite_ui::theme::DANGER,
             "and the nav and rail mark say it too"
         );
         assert_eq!(

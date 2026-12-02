@@ -630,7 +630,7 @@ impl AttachMenu {
         .enumerate()
         .map(|(at, (label, mark))| ferrite_ui::components::Choice {
             label: label.into(),
-            icon: Some((mark, ferrite_ui::theme::INK_STRONG)),
+            icon: Some((mark, ferrite_ui::theme::TEXT)),
             // The key that does it from anywhere (the menu's digits are
             // the modes'; this one is a chord).
             shortcut: (at == 0)
@@ -683,7 +683,7 @@ fn submenus(
     {
         let asks = asks.clone();
         submenus.push(ferrite_ui::menu::Submenu {
-            icon: Some((ferrite_ui::icons::BLOCKS, ferrite_ui::theme::INK_STRONG)),
+            icon: Some((ferrite_ui::icons::BLOCKS, ferrite_ui::theme::TEXT)),
             label: "Connectors".into(),
             value: SharedString::default(),
             choices,
@@ -736,7 +736,7 @@ fn submenus(
             })
             .collect();
         submenus.push(ferrite_ui::menu::Submenu {
-            icon: Some((ferrite_ui::icons::PLUG, ferrite_ui::theme::INK_STRONG)),
+            icon: Some((ferrite_ui::icons::PLUG, ferrite_ui::theme::TEXT)),
             label: "Plugins".into(),
             value: SharedString::default(),
             choices: Vec::new(),
@@ -750,7 +750,7 @@ fn submenus(
 }
 
 /// A Thread's permission mode chip (SPEC §5.5, §D.7), as it reads: the
-/// mode's label (`pane::permission_mode_label`), in `MODE_ATTENTION_INK`
+/// mode's label (`pane::permission_mode_label`), in `WARN`
 /// for `Manual` (`theme::mode_is_manual`). Always shown once the Thread
 /// has a list or a mode, so the mode can be changed, from the cached
 /// answers when no Session runs (ADR 0032). It opens the permission menu
@@ -847,13 +847,13 @@ fn copy_waits_note(running: bool) -> Div {
         .items_center()
         .min_w_0()
         .flex_shrink(1.)
-        .h(px(ferrite_ui::theme::FOOTER_CHIP_H))
-        .px(px(ferrite_ui::theme::FOOTER_CHIP_PAD_X))
+        .h(px(ferrite_ui::theme::CTL_SM))
+        .px(px(ferrite_ui::theme::S3))
         .debug_selector(|| "band-copy-waits".into())
         .child(
             ferrite_ui::components::text_ui()
                 .truncate()
-                .text_color(gpui::rgb(ferrite_ui::theme::INK_SUBTLE))
+                .text_color(gpui::rgb(ferrite_ui::theme::TEXT_2))
                 .child(if running { "Send once copied" } else { "Copy stopped" }),
         )
 }

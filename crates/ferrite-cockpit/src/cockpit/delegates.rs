@@ -354,12 +354,12 @@ impl CockpitView {
                     }
                 };
                 let last = waiting.len() - 1;
-                let names = div().flex().min_w_0().gap(px(ferrite_ui::theme::SPACE_1)).children(
+                let names = div().flex().min_w_0().gap(px(ferrite_ui::theme::S2)).children(
                     waiting.iter().enumerate().map(|(at, delegate)| {
                         let name = ferrite_pane::pane::inline_action(
                             SharedString::from(format!("delegate-needs-you-open-{at}")),
                             delegate.title.clone(),
-                            ferrite_ui::theme::INK_SUBTLE,
+                            ferrite_ui::theme::TEXT_2,
                             cx,
                         )
                         .debug_selector(move || format!("delegate-needs-you-open-{at}"))
@@ -378,7 +378,7 @@ impl CockpitView {
                         RequestKind::Permission => "Open approval",
                         RequestKind::Question => "Open question",
                     },
-                    ferrite_ui::theme::INK_STRONG,
+                    ferrite_ui::theme::TEXT,
                     cx,
                 )
                 .debug_selector(|| "delegate-needs-you-action".into())

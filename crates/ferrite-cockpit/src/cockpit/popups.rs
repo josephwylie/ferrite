@@ -636,7 +636,7 @@ impl CockpitView {
         }
         let geometry = pane.read(cx).geometry.get();
         let card = geometry.card?;
-        let limit_right = f32::from(card.right()) - ferrite_ui::theme::PANE_PAD_X;
+        let limit_right = f32::from(card.right()) - ferrite_ui::theme::S6;
         let (floor, trigger) = if up {
             let composer = geometry.composer?;
             (f32::from(composer.top()), composer)
@@ -644,7 +644,7 @@ impl CockpitView {
             // A head card hangs from the head's foot, not the card's.
             let head = gpui::Bounds::new(
                 card.origin,
-                gpui::size(card.size.width, px(ferrite_ui::theme::PANE_HEAD_H)),
+                gpui::size(card.size.width, px(ferrite_ui::theme::HEAD)),
             );
             (0., head)
         };
@@ -655,13 +655,13 @@ impl CockpitView {
     /// (ADR 0014): its foot over the bar's top, its right edge inside the
     /// window's margin.
     pub(super) fn bar_place(&self, cx: &gpui::App) -> ferrite_ui::components::FloatPlace {
-        use ferrite_ui::theme::GRID_PAD;
+        use ferrite_ui::theme::WINDOW_PAD;
         // The board stops at the bar and `board_right` short of the
         // window's right edge.
         let board = self.board.get();
         ferrite_ui::components::FloatPlace {
             floor: board.y + board.h,
-            limit_right: board.x + board.w + self.board_right(cx) - GRID_PAD,
+            limit_right: board.x + board.w + self.board_right(cx) - WINDOW_PAD,
         }
     }
 
@@ -674,7 +674,7 @@ impl CockpitView {
         let bottom = board.y + board.h;
         let place = ferrite_ui::components::FloatPlace {
             floor: bottom,
-            limit_right: right - ferrite_ui::theme::PANE_PAD_X,
+            limit_right: right - ferrite_ui::theme::S6,
         };
         let edge = if up { bottom } else { board.y };
         place.card_corner(
@@ -750,7 +750,7 @@ impl CockpitView {
             anchored()
                 .anchor(gpui::Anchor::TopRight)
                 .position(at)
-                .snap_to_window_with_margin(px(ferrite_ui::theme::GRID_PAD))
+                .snap_to_window_with_margin(px(ferrite_ui::theme::WINDOW_PAD))
                 .child(self.popup_face(
                     face,
                     "plan-card-in",
@@ -784,7 +784,7 @@ impl CockpitView {
             anchored()
                 .anchor(gpui::Anchor::TopRight)
                 .position(at)
-                .snap_to_window_with_margin(px(ferrite_ui::theme::GRID_PAD))
+                .snap_to_window_with_margin(px(ferrite_ui::theme::WINDOW_PAD))
                 .child(self.popup_face(
                     face,
                     "context-checks-in",

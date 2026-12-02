@@ -217,11 +217,11 @@ pub const TOKENS: &[Token] = &[
     },
     Token {
         name: "radius",
-        meaning: "corner radius: 0, Ferrite is square",
+        meaning: "a card's corner radius",
     },
     Token {
         name: "scheme",
-        meaning: "`dark` or `light`",
+        meaning: "`dark`: Ferrite is dark only",
     },
 ];
 
@@ -300,8 +300,7 @@ fn description(level: Level) -> String {
          - `html` is one self-contained document: inline <style> and <script> only. No network: no external \
          scripts, stylesheets, fonts, images or fetches (they are blocked).\n\
          - Take every colour and font from these CSS variables, never literal colours, so the visual matches \
-         Ferrite's theme (dark or light): {tokens}. Wrap a subtree in data-ferrite-scheme=\"dark\" or \
-         \"light\" to pin it to one theme (e.g. to preview a UI in both).\n\
+         Ferrite's theme (dark only): {tokens}.\n\
          - Make it interactive where that helps (hover details, tabs, sorting, toggles). It is shown at the \
          transcript's width, so lay it out fluidly; keep it compact (well under a screen tall).\n\
          - The result is a PNG screenshot of the render. Look at it: if something is wrong (overflow, \

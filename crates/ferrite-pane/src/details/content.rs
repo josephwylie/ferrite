@@ -4,7 +4,7 @@ use ferrite_core::ThreadKey;
 use ferrite_ui::icons::{self, icon};
 use ferrite_ui::theme::*;
 use gpui::prelude::*;
-use gpui::{div, px, rgb, rgba, AnyElement, ClickEvent, Div, MouseButton, MouseDownEvent, SharedString};
+use gpui::{div, px, rgb, AnyElement, ClickEvent, Div, MouseButton, MouseDownEvent, SharedString};
 
 use super::lineage::Lineage;
 use super::Density;
@@ -191,8 +191,8 @@ impl Content {
                     .px(px(10.))
                     .rounded(px(8.))
                     .cursor_pointer()
-                    .hover(|style| style.bg(rgba(0xffffff14)))
-                    .child(icon(icons::GEAR, 16., INK_SUBTLE))
+                    .hover(|style| style.bg(HOVER))
+                    .child(icon(icons::GEAR, 16., TEXT_2))
                     .child("Choose what to show")
                     .on_mouse_down(
                         MouseButton::Left,
@@ -224,7 +224,7 @@ impl Content {
                     divided
                         && (rows.iter().any(|row| section(row.item) < group)
                             || (lineage && group > 4)),
-                    |block| block.border_t(px(1.)).border_color(rgba(0xffffff1a)),
+                    |block| block.border_t(px(1.)).border_color(LINE),
                 );
             if group_lineage {
                 content = content.child(self.lineage.render(
@@ -245,7 +245,7 @@ impl Content {
                         .h(px(32.))
                         .px(px(10.))
                         .text_size(px(11.))
-                        .text_color(rgb(INK_SUBTLE))
+                        .text_color(rgb(TEXT_2))
                         .child("Side chats"),
                 );
             }
@@ -259,7 +259,7 @@ impl Content {
                     .min_w_0()
                     .px(px(10.))
                     .rounded(px(8.))
-                    .text_color(rgba(0xffffffcc));
+                    .text_color(rgb(TEXT_ROW));
                 let mut control = match &row.pr {
                     Some(block) => {
                         let eye = block
@@ -274,7 +274,7 @@ impl Content {
                         .gap(px(10.))
                         .h(px(if usage { 24. } else { 32. }))
                         .when(!usage, |control| {
-                            control.child(icon(row.glyph, 16., INK_SUBTLE))
+                            control.child(icon(row.glyph, 16., TEXT_2))
                         })
                         .child(
                             div()
@@ -283,7 +283,7 @@ impl Content {
                                 .when(row.changes.is_some(), |label| label.flex_shrink_0())
                                 .truncate()
                                 .when(usage, |label| {
-                                    label.text_color(rgb(INK_SUBTLE)).text_size(px(12.))
+                                    label.text_color(rgb(TEXT_2)).text_size(px(12.))
                                 })
                                 .child(row.label.clone()),
                         )
@@ -299,7 +299,7 @@ impl Content {
                             .min_w(px(24.))
                             .h(px(3.))
                             .rounded(px(2.))
-                            .bg(rgba(0xffffff33))
+                            .bg(LINE_2)
                             .child(
                                 div()
                                     .absolute()
@@ -308,7 +308,7 @@ impl Content {
                                     .h_full()
                                     .w(gpui::relative(fill.clamp(0., 1.)))
                                     .rounded(px(2.))
-                                    .bg(rgba(0xffffffbb)),
+                                    .bg(rgb(TEXT_2)),
                             ),
                     );
                 }
@@ -317,7 +317,7 @@ impl Content {
                         div()
                             .flex_shrink_0()
                             .text_size(px(12.))
-                            .text_color(rgb(INK_SUBTLE))
+                            .text_color(rgb(TEXT_2))
                             .child(meta.clone()),
                     );
                 }
@@ -327,7 +327,7 @@ impl Content {
                 if let Some(action) = action {
                     control = control
                         .cursor_pointer()
-                        .hover(|style| style.bg(rgba(0xffffff14)))
+                        .hover(|style| style.bg(HOVER))
                         .on_click({
                             // Reveal is the file's own; the rest ask the
                             // window.
@@ -376,15 +376,15 @@ pub fn changes_tally(diff: &ferrite_core::checkout::BranchDiff) -> ChangesTally 
             }
             words.push(digit);
         }
-        (words, if lines == 0 { INK_SUBTLE } else { hue })
+        (words, if lines == 0 { TEXT_2 } else { hue })
     };
     ChangesTally {
         against: match &diff.against {
             DiffBase::Branch(base) => format!("vs {base}"),
             DiffBase::Uncommitted => "Uncommitted".to_string(),
         },
-        added: count('+', diff.added, DIFF_ADDED_SIGN),
-        removed: count('-', diff.removed, DIFF_REMOVED_SIGN),
+        added: count('+', diff.added, OK),
+        removed: count('-', diff.removed, DANGER),
     }
 }
 
@@ -404,7 +404,7 @@ fn changes_view(tally: &ChangesTally) -> Div {
                 .min_w_0()
                 .truncate()
                 .text_size(px(12.))
-                .text_color(rgb(INK_SUBTLE))
+                .text_color(rgb(TEXT_2))
                 .child(tally.against.clone()),
         )
         .child(
@@ -454,7 +454,7 @@ pub(super) const WATCHING_TIP: &str = "Watching: the agent wakes when checks fin
 fn watch_eye(number: u64, url: String, asks: &PaneAsks) -> AnyElement {
     let group = SharedString::from("details-pr-watch");
     let glyph = |path, shown: bool| {
-        let layer = div().absolute().inset_0().child(icon(path, 14., INK_SUBTLE));
+        let layer = div().absolute().inset_0().child(icon(path, 14., TEXT_2));
         match shown {
             true => layer.group_hover(group.clone(), |style| style.invisible()),
             false => layer.invisible().group_hover(group.clone(), |style| style.visible()),
@@ -550,7 +550,7 @@ fn pr_view(
                 .h(px(PR_META_H))
                 .pl(px(26.))
                 .text_size(px(12.))
-                .text_color(rgb(INK_SUBTLE))
+                .text_color(rgb(TEXT_2))
                 .child(
                     div()
                         .flex_shrink_0()
@@ -587,17 +587,17 @@ pub fn pr_block(
         .clone()
         .unwrap_or_else(|| format!("Pull request #{}", pr.number));
     let (glyph, ink) = match (pr.state, pr.draft) {
-        (PrState::Open, false) => (icons::GIT_PULL_REQUEST, GREEN),
-        (PrState::Open, true) => (icons::GIT_PULL_REQUEST_DRAFT, INK_SUBTLE),
-        (PrState::Closed, _) => (icons::GIT_PULL_REQUEST_CLOSED, RED),
-        (PrState::Merged, _) => (icons::GIT_MERGE, MAGENTA),
+        (PrState::Open, false) => (icons::GIT_PULL_REQUEST, OK),
+        (PrState::Open, true) => (icons::GIT_PULL_REQUEST_DRAFT, TEXT_2),
+        (PrState::Closed, _) => (icons::GIT_PULL_REQUEST_CLOSED, DANGER),
+        (PrState::Merged, _) => (icons::GIT_MERGE, MERGED),
     };
     let open = pr.state == PrState::Open;
     let checks = Checks::of(pr);
     let mark = if open && pr.conflicting {
         Some(PrMark {
             glyph: None,
-            ink: RED,
+            ink: DANGER,
             words: Some("Conflicts".to_string()),
         })
     } else if pr.draft {
@@ -654,11 +654,11 @@ impl Checks {
     fn mark(self) -> Option<PrMark> {
         let unfinished = self.running + self.awaiting;
         let (glyph, ink) = if self.failed > 0 {
-            (icons::X_CIRCLE, RED)
+            (icons::X_CIRCLE, DANGER)
         } else if unfinished > 0 {
-            (icons::CIRCLE_DOT, YELLOW)
+            (icons::CIRCLE_DOT, WARN)
         } else if self.passed > 0 {
-            (icons::CHECK_CIRCLE, GREEN)
+            (icons::CHECK_CIRCLE, OK)
         } else {
             return None;
         };
@@ -737,16 +737,16 @@ mod tests {
             tally(DiffBase::Branch("origin/main".into()), 309, 34),
             ChangesTally {
                 against: "vs origin/main".into(),
-                added: ("+309".into(), DIFF_ADDED_SIGN),
-                removed: ("-34".into(), DIFF_REMOVED_SIGN),
+                added: ("+309".into(), OK),
+                removed: ("-34".into(), DANGER),
             }
         );
         assert_eq!(
             tally(DiffBase::Branch("origin/main".into()), 0, 0),
             ChangesTally {
                 against: "vs origin/main".into(),
-                added: ("+0".into(), INK_SUBTLE),
-                removed: ("-0".into(), INK_SUBTLE),
+                added: ("+0".into(), TEXT_2),
+                removed: ("-0".into(), TEXT_2),
             },
             "nothing moved: both counts quiet"
         );
@@ -754,8 +754,8 @@ mod tests {
             tally(DiffBase::Uncommitted, 1234, 0),
             ChangesTally {
                 against: "Uncommitted".into(),
-                added: ("+1,234".into(), DIFF_ADDED_SIGN),
-                removed: ("-0".into(), INK_SUBTLE),
+                added: ("+1,234".into(), OK),
+                removed: ("-0".into(), TEXT_2),
             }
         );
     }
@@ -827,12 +827,12 @@ mod tests {
                 418,
                 "feat(details): the card",
                 icons::GIT_PULL_REQUEST,
-                GREEN
+                OK
             )
         );
         assert_eq!(
             line(&block),
-            Some((Some(icons::CIRCLE_DOT), YELLOW, words("5/6 checks"))),
+            Some((Some(icons::CIRCLE_DOT), WARN, words("5/6 checks"))),
             "checks running: the amber ring and the settled count"
         );
         assert_eq!(
@@ -843,7 +843,7 @@ mod tests {
         let block = pr_block(&pr(&[passed, passed, passed, passed, failed, failed]), None);
         assert_eq!(
             line(&block),
-            Some((Some(icons::X_CIRCLE), RED, words("2 failed"))),
+            Some((Some(icons::X_CIRCLE), DANGER, words("2 failed"))),
             "some failed, the rest settled"
         );
         assert_eq!(
@@ -854,7 +854,7 @@ mod tests {
         let block = pr_block(&pr(&[passed, failed, running]), None);
         assert_eq!(
             line(&block),
-            Some((Some(icons::X_CIRCLE), RED, words("2/3 checks"))),
+            Some((Some(icons::X_CIRCLE), DANGER, words("2/3 checks"))),
             "a failure while another still runs: the red ring, still counting"
         );
         assert_eq!(
@@ -865,7 +865,7 @@ mod tests {
         let block = pr_block(&pr(&[passed, passed, passed, passed, passed, awaiting]), None);
         assert_eq!(
             line(&block),
-            Some((Some(icons::CIRCLE_DOT), YELLOW, words("5/6 checks"))),
+            Some((Some(icons::CIRCLE_DOT), WARN, words("5/6 checks"))),
             "a run awaiting approval has not finished"
         );
         assert_eq!(
@@ -876,7 +876,7 @@ mod tests {
         let block = pr_block(&pr(&[passed, passed, skipped]), None);
         assert_eq!(
             line(&block),
-            Some((Some(icons::CHECK_CIRCLE), GREEN, None)),
+            Some((Some(icons::CHECK_CIRCLE), OK, None)),
             "all passed: the green ring alone"
         );
         assert_eq!(
@@ -899,7 +899,7 @@ mod tests {
         let block = pr_block(&draft, None);
         assert_eq!(
             (block.glyph, block.ink),
-            (icons::GIT_PULL_REQUEST_DRAFT, INK_SUBTLE)
+            (icons::GIT_PULL_REQUEST_DRAFT, TEXT_2)
         );
         assert_eq!(line(&block), None, "a draft shows no checks");
         assert_eq!(
@@ -911,15 +911,15 @@ mod tests {
         clash.conflicting = true;
         assert_eq!(
             line(&pr_block(&clash, None)),
-            Some((None, RED, words("Conflicts"))),
+            Some((None, DANGER, words("Conflicts"))),
             "conflicts replace the checks"
         );
 
         let mut merged = pr(&[passed]);
         merged.state = PrState::Merged;
         let block = pr_block(&merged, None);
-        assert_eq!((block.glyph, block.ink), (icons::GIT_MERGE, MAGENTA));
-        assert_eq!(line(&block), Some((Some(icons::CHECK_CIRCLE), GREEN, None)));
+        assert_eq!((block.glyph, block.ink), (icons::GIT_MERGE, MERGED));
+        assert_eq!(line(&block), Some((Some(icons::CHECK_CIRCLE), OK, None)));
         assert_eq!(block.tooltip, "feat(details): the card #418\nMerged");
 
         let mut closed = pr(&[]);
@@ -928,7 +928,7 @@ mod tests {
         let block = pr_block(&closed, None);
         assert_eq!(
             (block.glyph, block.ink),
-            (icons::GIT_PULL_REQUEST_CLOSED, RED)
+            (icons::GIT_PULL_REQUEST_CLOSED, DANGER)
         );
         assert_eq!(block.title, "Pull request #418");
     }

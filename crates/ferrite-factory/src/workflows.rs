@@ -69,13 +69,13 @@ impl Render for StepDragPreview {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         use ferrite_ui::theme::*;
         div()
-            .px(px(SPACE_3))
-            .py(px(SPACE_1))
-            .rounded(px(R_CONTROL))
-            .bg(paint::RAISED)
-            .text_color(rgb(INK_STRONG))
+            .px(px(S5))
+            .py(px(S2))
+            .rounded(px(R_CTL))
+            .bg(SEL)
+            .text_color(rgb(TEXT))
             .font_family(FONT_UI)
-            .text_size(px(FS_UI))
+            .text_size(px(T_MD))
             .child(self.0.clone())
     }
 }
@@ -83,7 +83,7 @@ impl Render for StepDragPreview {
 fn provider_mark(provider: Provider) -> AnyElement {
     use ferrite_ui::theme::*;
     let (mark, ink) = ferrite_ui::provider::mark(provider);
-    ferrite_ui::icons::icon(mark, BAR_MARK, ink).into_any_element()
+    ferrite_ui::icons::icon(mark, ICON_SM, ink).into_any_element()
 }
 
 /// A Step's skill, matched by name or description.
@@ -942,7 +942,7 @@ mod tests {
         let name = bounds(cx, "inspector-name");
         let empty = bounds(cx, "inspector-instructions");
         assert!(
-            empty.size.height > name.size.height + px(ferrite_ui::theme::LH_UI),
+            empty.size.height > name.size.height + px(ferrite_ui::theme::LH_LG),
             "an area, not a line: {empty:?} vs {name:?}"
         );
         click(cx, "inspector-instructions");

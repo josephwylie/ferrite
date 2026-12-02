@@ -68,9 +68,12 @@ fn the_arrows_lead_the_head_and_step_on_a_click(cx: &mut TestAppContext) {
         back.bottom() <= card.top() && forward.bottom() <= card.top(),
         "open, the arrows sit in the sidebar titlebar"
     );
-    assert_eq!(back.center().y, px(ferrite_ui::theme::NAV_HEADER_H / 2.0));
+    assert_eq!(back.center().y, px(ferrite_ui::theme::HEAD / 2.0));
     let search = cx.debug_bounds("nav-search").expect("the search field");
-    assert_eq!(search.center().y, px(76.0));
+    {
+        use ferrite_ui::theme::{CTL, S4};
+        assert_eq!(search.center().y, card.top() + px(S4 + CTL / 2.0), "the column's pad under the card's top");
+    }
     let brand = cx.debug_bounds("nav-brand").expect("the sidebar brand");
     assert!(brand.right() < back.left(), "the brand precedes history");
     assert!(back.right() < title.left(), "the arrows come first");

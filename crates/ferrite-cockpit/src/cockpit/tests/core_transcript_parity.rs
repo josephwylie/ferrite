@@ -173,10 +173,10 @@ fn a_prompts_code_is_drawn_as_code() {
 /// images like a prompt's.
 #[test]
 fn answers_underline_links_keep_columns_left_and_frame_images() {
-    let style = ferrite_pane::rich::style(px(ferrite_ui::theme::FS_UI));
+    let style = ferrite_pane::rich::style(px(ferrite_ui::theme::T_MD));
     assert!(style.link_underline_on_hover());
     assert!(!style.numeric_columns_right());
-    let cell = ferrite_ui::theme::tx_cell(ferrite_ui::theme::FS_PROSE);
+    let cell = ferrite_ui::theme::tx_cell(ferrite_ui::theme::T_MD);
     assert_eq!(
         style.image().size.width,
         Some(px(ferrite_ui::theme::IMAGE_CELLS * cell).into())

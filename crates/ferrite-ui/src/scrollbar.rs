@@ -26,21 +26,21 @@ use gpui::{
 
 // Ferrite owns the geometry and the inks (theme.rs, WP-B section): a thin
 // overlay with no track — 4px while scrolling, 6px under the pointer.
-/// The hit strip: `SCROLLBAR_INSET * 2 + SCROLLBAR_THUMB_W_HOVER`.
+/// The hit strip: the thumb under the pointer with `S1` either side.
 const WIDTH: Pixels = px(theme::SCROLLBAR_GUTTER);
-const MIN_THUMB_SIZE: f32 = theme::SCROLLBAR_MIN_THUMB;
+const MIN_THUMB_SIZE: f32 = theme::BAR_LG;
 
 const THUMB_WIDTH: Pixels = px(theme::SCROLLBAR_THUMB_W);
 const THUMB_RADIUS: Pixels = px(theme::SCROLLBAR_THUMB_W / 2.);
-const THUMB_INSET: Pixels = px(theme::SCROLLBAR_INSET);
+const THUMB_INSET: Pixels = px(theme::S1);
 
 const THUMB_ACTIVE_WIDTH: Pixels = px(theme::SCROLLBAR_THUMB_W_HOVER);
 const THUMB_ACTIVE_RADIUS: Pixels = px(theme::SCROLLBAR_THUMB_W_HOVER / 2.);
 
 /// C26: a thumb holds `MOTION_SCROLLBAR_LINGER_MS` (1.4s) after the last
-/// scroll frame, then fades over `MOTION_SCROLLBAR_FADE_MS` (100ms): gone by 1.5s.
+/// scroll frame, then fades over `MOTION_SCROLLBAR_FADE` (100ms): gone by 1.5s.
 const FADE_OUT_DELAY: f32 = theme::MOTION_SCROLLBAR_LINGER_MS as f32 / 1000.0;
-const FADE_OUT_DURATION: f32 = FADE_OUT_DELAY + theme::MOTION_SCROLLBAR_FADE_MS as f32 / 1000.0;
+const FADE_OUT_DURATION: f32 = FADE_OUT_DELAY + theme::MOTION_SCROLLBAR_FADE.ms as f32 / 1000.0;
 
 /// The idle thumb's opacity `elapsed` seconds after the last scroll: full
 /// through the linger, then `1 − SCROLLBAR_FADE` over the fade, and `None` —
@@ -347,28 +347,28 @@ impl Scrollbar {
 
     fn style_for_active(_: &App) -> (Hsla, Hsla, Hsla, Pixels, Pixels) {
         Self::thumb(
-            theme::SCROLLBAR_HOVER,
+            theme::TEXT_2,
             (THUMB_ACTIVE_WIDTH, THUMB_ACTIVE_RADIUS),
         )
     }
 
     fn style_for_hovered_thumb(_: &App) -> (Hsla, Hsla, Hsla, Pixels, Pixels) {
         Self::thumb(
-            theme::SCROLLBAR_HOVER,
+            theme::TEXT_2,
             (THUMB_ACTIVE_WIDTH, THUMB_ACTIVE_RADIUS),
         )
     }
 
     fn style_for_hovered_bar(_: &App) -> (Hsla, Hsla, Hsla, Pixels, Pixels) {
         Self::thumb(
-            theme::SCROLLBAR_HOVER,
+            theme::TEXT_2,
             (THUMB_ACTIVE_WIDTH, THUMB_ACTIVE_RADIUS),
         )
     }
 
     // Scrolling shows the thin thumb in every mode; the pointer widens it.
     fn style_for_normal(&self, _: &App) -> (Hsla, Hsla, Hsla, Pixels, Pixels) {
-        Self::thumb(theme::SCROLLBAR, (THUMB_WIDTH, THUMB_RADIUS))
+        Self::thumb(theme::TEXT_3, (THUMB_WIDTH, THUMB_RADIUS))
     }
 
     fn style_for_idle(&self, _: &App) -> (Hsla, Hsla, Hsla, Pixels, Pixels) {
@@ -625,7 +625,7 @@ impl Element for Scrollbar {
                                 Self::style_for_hovered_bar(cx)
                             };
                         } else if elapsed < FADE_OUT_DELAY {
-                            idle_state.0 = rgb(theme::SCROLLBAR).into();
+                            idle_state.0 = rgb(theme::TEXT_3).into();
 
                             if !state.get().idle_timer_scheduled {
                                 let state = state.clone();
@@ -643,7 +643,7 @@ impl Element for Scrollbar {
                         } else if let Some(opacity) =
                             idle_thumb_opacity(elapsed, crate::motion::reduced_motion(cx))
                         {
-                            idle_state.0 = Hsla::from(rgb(theme::SCROLLBAR)).opacity(opacity);
+                            idle_state.0 = Hsla::from(rgb(theme::TEXT_3)).opacity(opacity);
                             window.request_animation_frame();
                         }
                     }
@@ -675,8 +675,8 @@ impl Element for Scrollbar {
                 ));
                 let ink = if thumb_bg.a > 0.0 {
                     crate::motion::mix(
-                        rgb(theme::SCROLLBAR).into(),
-                        rgb(theme::SCROLLBAR_HOVER).into(),
+                        rgb(theme::TEXT_3).into(),
+                        rgb(theme::TEXT_2).into(),
                         t,
                     )
                     .opacity(thumb_bg.a)
@@ -1111,6 +1111,11 @@ mod tests {
                 assert!(thumb <= MIN_THUMB_SIZE, "the premise: held at the minimum size");
             }
             for fraction in [0.25, 0.5, 0.75, 0.9] {
+                // From the top each time, so the press lands on the track
+                // and never on the thumb the last one left.
+                scroll.set_offset(point(px(0.), px(0.)));
+                view.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
                 let click = thumb / 2. + fraction * (viewport - thumb);
                 cx.simulate_mouse_down(point(px(199.), px(click)), MouseButton::Left, Modifiers::none());
                 cx.simulate_mouse_up(point(px(199.), px(click)), MouseButton::Left, Modifiers::none());
@@ -1154,7 +1159,7 @@ mod tests {
         assert_eq!(idle_thumb_opacity(1.45, true), None, "reduced: no fade");
         // The widen rides over its fade, both ways, and lands at
         // once under reduced motion.
-        let half = Duration::from_millis(theme::MOTION_SCROLLBAR_FADE_MS / 2);
+        let half = Duration::from_millis(theme::MOTION_SCROLLBAR_FADE.ms / 2);
         assert!((step_widen(0.0, true, half, false) - 0.5).abs() < 1e-3);
         assert_eq!(step_widen(0.9, true, half, false), 1.0);
         assert_eq!(step_widen(0.2, false, half, false), 0.0);

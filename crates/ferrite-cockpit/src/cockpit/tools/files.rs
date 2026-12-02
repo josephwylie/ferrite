@@ -226,7 +226,7 @@ impl CockpitView {
     /// picked from it shows the editor again.
     fn files_tree_beside(&self, cx: &gpui::App) -> bool {
         self.panel_pane(cx)
-            .is_some_and(|index| self.panel_rest_w(index) >= theme::FILES_TREE_W + theme::FILES_EDITOR_MIN_W)
+            .is_some_and(|index| self.panel_rest_w(index) >= theme::SIDEBAR_W + theme::FILES_EDITOR_MIN_W)
     }
 
     /// Everything Files draws from: the Thread whose Panel shows it.

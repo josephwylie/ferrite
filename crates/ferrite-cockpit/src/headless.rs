@@ -279,7 +279,7 @@ impl Driver {
                     cx.new(|cx| {
                         gpui::component::Root::new(content, window, cx)
                             .bordered(false)
-                            .bg(ferrite_ui::theme::paint::WINDOW)
+                            .bg(gpui::rgb(ferrite_ui::theme::GROUND))
                     })
                 },
             )

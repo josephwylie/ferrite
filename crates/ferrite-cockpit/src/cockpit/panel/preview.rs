@@ -288,10 +288,10 @@ impl FileSurfaceView {
     }
 
     /// The File Surface's body: the preview as a card on the Panel's frame,
-    /// the board's cards' twin (`R_CARD` on `CARD`, ringed), its top and
+    /// the board's cards' twin (`R_CARD` on `GROUND`, ringed), its top and
     /// foot level with theirs and its head level with the Pane head beside
     /// it. The head (`reading_head`) reads the file's path from the
-    /// Thread's workspace in `LINK_INK` and its `:line` dim — then, for a
+    /// Thread's workspace in `TEXT` and its `:line` dim — then, for a
     /// file, copy its path
     /// and open it in its app, and the ×. A press lands on the Pane that
     /// opened it; escape closes it.
@@ -324,13 +324,13 @@ impl FileSurfaceView {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&tab.markdown_scroll)
-                    .px(px(TX_INSET_SOLO))
-                    .pt(px(BODY_PAD_T))
-                    .pb(px(HALF_ROW))
+                    .px(px(S6))
+                    .pt(px(S6))
+                    .pb(px(S4))
                     // A reading document (Markdown, prose) reads at the
                     // transcript's reading size.
-                    .text_size(px(FS_PROSE))
-                    .line_height(px(LH_PROSE))
+                    .text_size(px(T_MD))
+                    .line_height(px(LH_TX))
                     .child(
                         ferrite_pane::rich::Markdown::new(
                             format!("document-{}", document.path.display()),
@@ -356,17 +356,17 @@ impl FileSurfaceView {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .gap(px(ferrite_ui::theme::SPACE_2))
+                .gap(px(ferrite_ui::theme::S4))
                 .child(
                     div()
-                        .text_size(px(FS_META))
-                        .text_color(rgb(INK_SUBTLE))
+                        .text_size(px(T_SM))
+                        .text_color(rgb(TEXT_2))
                         .child(annotation.capture().url.clone()),
                 )
                 .when(!annotation.comment().is_empty(), |review| {
                     review.child(
                         div()
-                            .text_color(rgb(INK_STRONG))
+                            .text_color(rgb(TEXT))
                             .child(annotation.comment().to_owned()),
                     )
                 })
@@ -450,7 +450,7 @@ impl FileSurfaceView {
                             .child(
                                 ferrite_ui::components::copy_button("preview-copy-path", shown)
                                     .tooltip_text("Copy path")
-                                    .door(ICON_BUTTON, ICON_BUTTON_GLYPH, R_CONTROL),
+                                    .door(CTL, ICON, R_CTL),
                             )
                             .into_any_element(),
                         ferrite_ui::components::icon_button(
@@ -483,13 +483,13 @@ impl FileSurfaceView {
             .min_w_0()
             .min_h_0()
             .rounded(px(R_CARD))
-            .bg(paint::CARD)
+            .bg(rgb(GROUND))
             .whitespace_normal()
-            .text_size(px(FS_UI))
-            .line_height(px(LH_UI))
+            .text_size(px(T_MD))
+            .line_height(px(LH_LG))
             .children(head)
             .child(body)
-            .child(pane::card_ring(paint::CARD_RING))
+            .child(pane::card_ring(LINE))
             .on_action(cx.listener(move |_, _: &Close, _, cx| {
                 cx.emit(FileSurfaceEvent::Close(owner));
             }))
@@ -574,7 +574,7 @@ impl FileSurfaceView {
             find.bar.search([source.as_str()], 0, cx)
         } else {
             let top = -tab.scroll.0.borrow().base_handle.offset().y;
-            let from = (f32::from(top) / ferrite_ui::theme::LH_UI) as usize;
+            let from = (f32::from(top) / ferrite_ui::theme::LH_LG) as usize;
             find.bar.search(text.lines(), from, cx)
         };
         if changed {
@@ -663,10 +663,10 @@ fn page_title_menu(owner: PaneIdentity, title: String, cx: &mut Context<FileSurf
             .flex()
             .min_w_0()
             .items_center()
-            .gap(px(SPACE_1))
-            .h(px(ICON_BUTTON))
-            .px(px(SPACE_1))
-            .rounded(px(R_CONTROL))
+            .gap(px(S2))
+            .h(px(CTL))
+            .px(px(S2))
+            .rounded(px(R_CTL))
             .relative()
             .hover_raised(key)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -683,19 +683,19 @@ fn page_title_menu(owner: PaneIdentity, title: String, cx: &mut Context<FileSurf
                     .min_w_0()
                     .truncate()
                     .font_weight(W_LABEL)
-                    .text_color(rgb(INK_STRONG))
+                    .text_color(rgb(TEXT))
                     .child(title),
             )
             .child(ferrite_ui::icons::icon(
                 ferrite_ui::icons::CHEVRON_DOWN,
-                FS_META,
-                INK_SUBTLE,
+                T_SM,
+                TEXT_2,
             ))
             .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 // Under the title, its left edge on the title's.
                 let at = drawn.get().map_or(event.position(), |title| {
-                    gpui::point(title.left(), title.bottom() + px(MENU_UNDER_GAP))
+                    gpui::point(title.left(), title.bottom() + px(S2))
                 });
                 cx.emit(FileSurfaceEvent::PageMenu(owner, at));
             })),
@@ -1047,7 +1047,7 @@ impl CockpitView {
 /// `READER_NUMBER_W` column of numbers, right-aligned and dim,
 /// `READER_NUMBER_GAP` before the code, the code in its syntax colours
 /// (`highlight_tokens` for the path's language). The target line lies on
-/// `paint::SELECTED` with its number in `INK_STRONG`. A line wider than
+/// `SEL` with its number in `TEXT`. A line wider than
 /// the preview is never cut: the list scrolls sideways as wide as its
 /// widest line, the numbers standing still over the code on the card's
 /// own ground while it slides under them; a find's occurrence past the
@@ -1084,7 +1084,7 @@ fn numbered_lines(
                 if let Some((query, active)) = &find {
                     for (ordinal, range) in query.matches(line).into_iter().enumerate() {
                         let on = *active == Some((at, ordinal));
-                        washes.push((range, if on { FIND_ACTIVE_WASH } else { FIND_WASH }));
+                        washes.push((range, if on { FIND_ACTIVE_WASH } else { FIND_MARK }));
                     }
                 }
                 let highlights = ferrite_pane::find::washed(highlights, &washes);
@@ -1094,10 +1094,10 @@ fn numbered_lines(
                     .relative()
                     .flex()
                     .w_full()
-                    .h(px(LH_UI))
+                    .h(px(LH_LG))
                     .pl(px(READER_NUMBER_W))
                     .whitespace_nowrap()
-                    .when(marked, |row| row.bg(paint::SELECTED))
+                    .when(marked, |row| row.bg(SEL))
                     .child(
                         div()
                             .flex_shrink_0()
@@ -1117,11 +1117,11 @@ fn numbered_lines(
                             .flex()
                             .justify_end()
                             .w(px(READER_NUMBER_W))
-                            .h(px(LH_UI))
+                            .h(px(LH_LG))
                             .pr(px(READER_NUMBER_GAP))
-                            .text_size(px(FS_META))
-                            .bg(if marked { paint::SELECTED } else { paint::CARD })
-                            .text_color(rgb(if marked { INK_STRONG } else { INK_SUBTLE }))
+                            .text_size(px(T_SM))
+                            .bg(if marked { SEL } else { Paint::solid(GROUND) })
+                            .text_color(rgb(if marked { TEXT } else { TEXT_2 }))
                             .child(SharedString::from(number.to_string())),
                     )
             })
@@ -1133,10 +1133,10 @@ fn numbered_lines(
     .flex_1()
     .min_h_0()
     .w_full()
-    .py(px(HALF_ROW))
+    .py(px(S4))
     .font_family(FONT_CODE)
-    .text_size(px(FS_READER_CODE))
-    .line_height(px(LH_UI))
+    .text_size(px(T_SM))
+    .line_height(px(LH_LG))
 }
 
 /// A file the preview cannot show: why, quietly, centred on the card, and
@@ -1186,9 +1186,9 @@ fn cant_show(
         let selector = id.clone();
         ferrite_ui::components::form_button(id, cx)
             .debug_selector(move || selector.to_string())
-            .h(px(ROW))
+            .h(px(LH_LG))
             .px(px(CH))
-            .child(ferrite_ui::components::form_label(label, INK_SUBTLE))
+            .child(ferrite_ui::components::form_label(label, TEXT_2))
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 open(window, cx);
@@ -1202,18 +1202,18 @@ fn cant_show(
         .flex_col()
         .items_center()
         .justify_center()
-        .gap(px(SPACE_2))
+        .gap(px(S4))
         .px(px(IMAGE_INSET))
-        .text_color(rgb(INK_SUBTLE))
+        .text_color(rgb(TEXT_2))
         .child(note)
         .children(detail.map(|detail| {
             div()
-                .text_size(px(FS_META))
-                .line_height(px(LH_META))
+                .text_size(px(T_SM))
+                .line_height(px(LH_SM))
                 .text_center()
                 .child(detail)
         }))
-        .child(div().flex().gap(px(SPACE_2)).children(doors))
+        .child(div().flex().gap(px(S4)).children(doors))
         .into_any_element()
 }
 
@@ -1298,8 +1298,8 @@ mod tests {
     /// size (the owner's: the reader read larger than the transcript).
     #[test]
     fn the_readers_code_and_head_are_set_in_the_scales_tokens() {
-        use ferrite_ui::theme::{FONT_CODE, FS_PROSE, FS_READER_CODE, FS_UI, LH_UI, TX_BLOCK_STEP};
-        assert_eq!(FS_READER_CODE, FS_PROSE - TX_BLOCK_STEP, "the fences' size");
+        use ferrite_ui::theme::{FONT_CODE, LH_LG, TX_BLOCK_STEP, T_MD, T_SM};
+        assert_eq!(T_SM, T_MD - TX_BLOCK_STEP, "the fences' size");
         let text = Arc::new(Text::new("fn main() {}\n".into()));
         let mut lines = numbered_lines(
             Path::new("main.rs"),
@@ -1310,10 +1310,10 @@ mod tests {
         );
         let style = lines.style();
         assert_eq!(style.text.font_family.as_deref(), Some(FONT_CODE));
-        assert_eq!(style.text.font_size, Some(px(FS_READER_CODE).into()));
-        assert_eq!(style.text.line_height, Some(px(LH_UI).into()));
+        assert_eq!(style.text.font_size, Some(px(T_SM).into()));
+        assert_eq!(style.text.line_height, Some(px(LH_LG).into()));
         let mut head = reading_head(div(), []);
-        assert_eq!(head.style().text.font_size, Some(px(FS_UI).into()));
+        assert_eq!(head.style().text.font_size, Some(px(T_MD).into()));
     }
 }
 

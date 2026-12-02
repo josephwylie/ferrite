@@ -8,8 +8,8 @@
 //!
 //! The image lies centred on the stage, fitted inside
 //! `IMAGE_INSET` and never drawn past its own size (an image pixel to a
-//! point), at `R_CONTROL` with a 1px white-at-10% ring
-//! (`paint::LINE`) for its edge on the dark ground. A click
+//! point), at `R_CTL` with a 1px white-at-10% ring
+//! (`LINE`) for its edge on the dark ground. A click
 //! toggles fit and actual size, holding the point under the pointer still;
 //! ⌘= and ⌘- step through `IMAGE_ZOOM_STOPS` and ⌘0 fits again — each easing
 //! the scale over `motion::IMAGE_ZOOM`, interruptibly (a zoom mid-flight
@@ -475,21 +475,21 @@ impl Render for ImageViewer {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(theme::SPACE_2))
+                .gap(px(theme::S4))
                 .opacity(shown)
                 .child(
                     div()
-                        .text_color(rgb(theme::INK_SUBTLE))
+                        .text_color(rgb(theme::TEXT_2))
                         .child("Could not read this image"),
                 )
                 .child(
                     ferrite_ui::components::form_button("image-viewer-open-original", cx)
                         .debug_selector(|| "image-viewer-open-original".into())
-                        .h(px(theme::ROW))
+                        .h(px(theme::LH_LG))
                         .px(px(theme::CH))
                         .child(ferrite_ui::components::form_label(
                             "open original",
-                            theme::INK_SUBTLE,
+                            theme::TEXT_2,
                         ))
                         .on_click(move |_, window, cx| {
                             cx.stop_propagation();
@@ -559,11 +559,11 @@ fn offset(by: Point<Pixels>) -> Point<f32> {
     point(f32::from(by.x), f32::from(by.y))
 }
 
-/// One picture `size` large: the image filling it at `R_CONTROL`, its edge
+/// One picture `size` large: the image filling it at `R_CTL`, its edge
 /// ringed just inside by the strong hairline (white at 10%), so it holds
 /// its shape on the dark ground whatever its own edge is.
 fn picture(path: PathBuf, size: Size<Pixels>, opacity: f32) -> AnyElement {
-    let radius = px(theme::R_CONTROL);
+    let radius = px(theme::R_CTL);
     let id = gpui::SharedString::from(format!("image-viewer-{}", path.display()));
     div()
         .debug_selector(|| "image-viewer-picture".into())
@@ -584,7 +584,7 @@ fn picture(path: PathBuf, size: Size<Pixels>, opacity: f32) -> AnyElement {
                 .inset_0()
                 .rounded(radius)
                 .border_1()
-                .border_color(theme::paint::LINE),
+                .border_color(theme::LINE),
         )
         .into_any_element()
 }

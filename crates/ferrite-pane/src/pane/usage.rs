@@ -34,7 +34,7 @@ pub fn plan_usage_ring(
     let trigger = toolbar_chip(id.clone(), cx)
         .debug_selector(|| "plan-usage-ring".into())
         .flex_shrink_0()
-        .px(px((theme::FOOTER_CHIP_H - theme::CONTEXT_RING) / 2.))
+        .px(px((theme::CTL_SM - theme::CONTEXT_RING) / 2.))
         .tip(tip)
         .child(UsageRing {
             id: gpui::ElementId::NamedChild(std::sync::Arc::new(id.clone()), "ring".into()),
@@ -47,8 +47,8 @@ pub fn plan_usage_ring(
     // The card is its own surface; the kit's would frame it again.
     .appearance(false)
     .anchor(gpui::Anchor::BottomRight)
-    // Its foot `USAGE_POP_OFFSET` above the box's top (the kit leaves 4).
-    .bottom(px(theme::USAGE_POP_OFFSET))
+    // Its foot `S4` above the box's top (the kit leaves 4).
+    .bottom(px(theme::S4))
     .trigger(trigger)
     .content(move |_, _, _| plan_usage_card(limits, plan.clone(), now));
     Some(if held { popover.open(true) } else { popover })
@@ -65,7 +65,7 @@ pub fn plan_usage_popover(
     gpui::component::popover::Popover::new(id)
         .appearance(false)
         .anchor(gpui::Anchor::BottomLeft)
-        .bottom(px(theme::USAGE_POP_OFFSET))
+        .bottom(px(theme::S4))
         .trigger(PlainTrigger(trigger.into_any_element()))
         .content(move |_, _, _| plan_usage_card(limits, None, now))
 }
@@ -129,31 +129,31 @@ fn plan_usage_card(limits: RateLimits, plan: Option<SharedString>, now: SystemTi
         div()
             .flex()
             .flex_col()
-            .gap(px(theme::USAGE_POP_BAR_GAP))
+            .gap(px(theme::S1))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(theme::SPACE_3))
+                    .gap(px(theme::S5))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_color(rgb(INK_STRONG))
+                            .text_color(rgb(TEXT))
                             .child(name),
                     )
                     .children(reset_label(limit.resets_at, span, now).map(|reset| {
                         div()
                             .flex_shrink_0()
-                            .text_color(rgb(INK_SUBTLE))
+                            .text_color(rgb(TEXT_2))
                             .child(reset)
                     }))
                     .child(components::tabular(
                         div()
                             .debug_selector(move || selector.clone())
                             .flex_shrink_0()
-                            .text_color(rgb(INK_STRONG))
+                            .text_color(rgb(TEXT))
                             .child(reading),
                     )),
             )
@@ -163,7 +163,7 @@ fn plan_usage_card(limits: RateLimits, plan: Option<SharedString>, now: SystemTi
                     .h(px(theme::USAGE_POP_BAR_H))
                     .rounded_full()
                     .overflow_hidden()
-                    .bg(rgb(theme::USAGE_POP_TRACK))
+                    .bg(theme::SEL)
                     .child(
                         div()
                             .h_full()
@@ -176,15 +176,15 @@ fn plan_usage_card(limits: RateLimits, plan: Option<SharedString>, now: SystemTi
         .debug_selector(|| "plan-usage-card".into())
         .flex()
         .flex_col()
-        .gap(px(theme::USAGE_POP_GAP))
+        .gap(px(theme::S5))
         .w(px(theme::USAGE_POP_W))
-        .px(px(theme::USAGE_POP_PAD_X))
-        .py(px(theme::USAGE_POP_PAD_Y))
+        .px(px(theme::S6))
+        .py(px(theme::S5))
         .font_family(theme::FONT_UI)
-        .text_size(px(theme::FS_META))
-        .line_height(px(theme::LH_UI))
+        .text_size(px(theme::T_SM))
+        .line_height(px(theme::LH_LG))
         .whitespace_nowrap()
-        .child(div().text_color(rgb(INK_SUBTLE)).child(match plan {
+        .child(div().text_color(rgb(TEXT_2)).child(match plan {
             Some(plan) => SharedString::from(format!("Plan usage limits \u{b7} {plan}")),
             None => "Plan usage limits".into(),
         }))
@@ -192,9 +192,9 @@ fn plan_usage_card(limits: RateLimits, plan: Option<SharedString>, now: SystemTi
 }
 
 /// A usage ring (Claude's, measured on claude/answer-done.png): a
-/// `CONTEXT_RING` circle, its track `USAGE_POP_TRACK`, `fraction` drawn
+/// `CONTEXT_RING` circle, its track `SEL`, `fraction` drawn
 /// round it from the top in the popover bar's ink (`usage_bar_ink`: accent
-/// blue, `ATTENTION` once the window runs tight). `fraction` is clamped.
+/// blue, `WARN` once the window runs tight). `fraction` is clamped.
 /// A new reading sweeps the arc there over `motion::USAGE_ARC` and moves
 /// the ink over `motion::USAGE_INK`, as Claude's `UsageRing` does; the
 /// first draw lands (`motion::settle`).
@@ -212,11 +212,11 @@ impl RenderOnce for UsageRing {
             gpui::ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), part.into())
         };
         let fraction = motion::settle(at("arc"), target, motion::USAGE_ARC, window, cx);
-        let tight = (usage_bar_ink(target) == ATTENTION) as u8 as f32;
+        let tight = (usage_bar_ink(target) == WARN) as u8 as f32;
         let tight = motion::settle(at("ink"), tight, motion::USAGE_INK, window, cx);
         let ink = motion::mix(
-            rgb(theme::USAGE_POP_BAR).into(),
-            rgb(ATTENTION).into(),
+            rgb(theme::TEXT_2).into(),
+            rgb(WARN).into(),
             tight,
         );
         ferrite_ui::components::progress_ring(theme::CONTEXT_RING, fraction, ink)
@@ -396,7 +396,7 @@ fn context_meter(
             let ink = if fraction >= theme::CTX_METER_WARN {
                 ctx_meter_ink(fraction)
             } else {
-                INK_STRONG
+                TEXT
             };
             div()
                 .debug_selector(move || selector.clone())
@@ -406,7 +406,7 @@ fn context_meter(
         }
         None => div()
             .flex_shrink_0()
-            .text_color(rgb(INK_STRONG))
+            .text_color(rgb(TEXT))
             .child(format!("{} tokens", compact_count(current))),
     };
     let counts = div()
@@ -415,7 +415,7 @@ fn context_meter(
             None => "context-usage-maximum-unknown".into(),
         })
         .flex_shrink_0()
-        .text_color(rgb(INK_SUBTLE))
+        .text_color(rgb(TEXT_2))
         .children(
             maximum
                 .map(|maximum| format!("{} / {}", compact_count(current), compact_count(maximum))),
@@ -425,14 +425,14 @@ fn context_meter(
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(theme::SPACE_3))
-        .h(px(LH_UI))
+        .gap(px(theme::S5))
+        .h(px(LH_LG))
         .child(reading)
         .child(counts);
 
     // The bar: each category in its own ink, as the legend under it shows
     // it, at its share of the window, each its own rounded run
-    // `USAGE_CARD_BAR_SEAM` from the next, as Claude's. A provider that
+    // `HAIRLINE_W` from the next, as Claude's. A provider that
     // names no categories gets one segment (`context_meter_segments`),
     // warning ink and all.
     let by_category = context_segments(categories, denominator);
@@ -444,12 +444,12 @@ fn context_meter(
         div()
             .flex()
             .w_full()
-            .mt(px(theme::SPACE_1))
+            .mt(px(theme::S2))
             .h(px(theme::USAGE_CARD_BAR_H))
-            .gap(px(theme::USAGE_CARD_BAR_SEAM))
+            .gap(px(theme::HAIRLINE_W))
             .rounded_full()
             .overflow_hidden()
-            .bg(theme::paint::LINE)
+            .bg(theme::LINE)
             .children(in_window.into_iter().map(|(ink, share)| {
                 div()
                     .flex_shrink_0()
@@ -498,7 +498,7 @@ pub fn context_usage(
         div()
             .flex()
             .flex_col()
-            .mt(px(theme::USAGE_LEGEND_GROUP_GAP))
+            .mt(px(theme::S3))
     };
     let mut held = group();
     let mut deferred = group();
@@ -555,9 +555,9 @@ pub fn context_usage(
         .flex_col()
         .w_full()
         .px(px(theme::PANEL_ROW_ICON_X))
-        .text_size(px(theme::FS_META))
-        .line_height(px(theme::LH_UI))
-        .text_color(rgb(INK_STRONG))
+        .text_size(px(theme::T_SM))
+        .line_height(px(theme::LH_LG))
+        .text_color(rgb(TEXT))
         .child(head)
         .children(bar)
         .child(held)
@@ -571,12 +571,12 @@ pub fn context_usage(
             .flex()
             .flex_shrink_0()
             .justify_between()
-            .gap(px(theme::SPACE_3))
+            .gap(px(theme::S5))
             .child(
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_color(rgb(TEXT_2))
                     .child(key),
             )
             .child(components::tabular(div().flex_shrink_0().child(value)))
@@ -591,8 +591,8 @@ pub fn context_usage(
             .flex()
             .flex_col()
             .flex_shrink_0()
-            .mt(px(theme::USAGE_CARD_GAP))
-            .gap(px(theme::SPACE_0_5))
+            .mt(px(theme::S5))
+            .gap(px(theme::S1))
             .child(
                 ferrite_ui::menu::section(scope.1, None, None)
                     .debug_selector(move || format!("usage-scope-{}", scope.0)),
@@ -633,15 +633,15 @@ pub fn context_summary(
             .flex_col()
             .w_full()
             .px(px(theme::PANEL_ROW_ICON_X))
-            .text_size(px(theme::FS_META))
-            .line_height(px(theme::LH_UI))
-            .text_color(rgb(INK_STRONG))
+            .text_size(px(theme::T_SM))
+            .line_height(px(theme::LH_LG))
+            .text_color(rgb(TEXT))
             .child(head)
             .children(bar),
     )
 }
 
-/// One legend row (`USAGE_LEGEND_ROW_H`): the category's square in the
+/// One legend row (`CTL_SM`): the category's square in the
 /// name column's gutter, its name, its count and its share, the share
 /// right-aligned in `USAGE_SHARE_W` so the column lines up.
 fn legend_row(selector: String, ink: u32, name: String, tokens: u64, share: String) -> Div {
@@ -650,14 +650,14 @@ fn legend_row(selector: String, ink: u32, name: String, tokens: u64, share: Stri
         .flex()
         .flex_shrink_0()
         .items_center()
-        .h(px(theme::USAGE_LEGEND_ROW_H))
+        .h(px(theme::CTL_SM))
         .child(
             div()
                 .flex_shrink_0()
                 .w(px(theme::USAGE_LEGEND_TEXT_X))
                 .child(
                     div()
-                        .size(px(theme::USAGE_SWATCH))
+                        .size(px(theme::ICON_SM))
                         .rounded(px(theme::R_TIGHT))
                         .bg(rgb(ink)),
                 ),
@@ -667,14 +667,14 @@ fn legend_row(selector: String, ink: u32, name: String, tokens: u64, share: Stri
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_color(rgb(INK_SUBTLE))
+                .text_color(rgb(TEXT_2))
                 .child(name),
         )
         .child(
             div()
                 .flex_shrink_0()
-                .pl(px(theme::SPACE_2))
-                .text_color(rgb(INK_SUBTLE))
+                .pl(px(theme::S4))
+                .text_color(rgb(TEXT_2))
                 .child(compact_count(tokens)),
         )
         .child(
@@ -683,7 +683,7 @@ fn legend_row(selector: String, ink: u32, name: String, tokens: u64, share: Stri
                 .justify_end()
                 .flex_shrink_0()
                 .w(px(theme::USAGE_SHARE_W))
-                .text_color(rgb(INK_STRONG))
+                .text_color(rgb(TEXT))
                 .child(share),
         )
 }
@@ -724,7 +724,7 @@ fn mcp_tool_name(name: &str) -> String {
 
 /// A list behind a category (`MCP tools 197`): a row that folds open to
 /// its items, its chevron in the name column's gutter and its count at the
-/// right. Under the pointer its words blend up to `INK_STRONG`. The fold is this
+/// right. Under the pointer its words blend up to `TEXT`. The fold is this
 /// element's own, kept while the panel shows.
 #[derive(IntoElement)]
 struct ContextList {
@@ -749,12 +749,12 @@ impl RenderOnce for ContextList {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .h(px(theme::USAGE_LEGEND_ROW_H))
+            .h(px(theme::CTL_SM))
             .cursor_pointer()
             .text_color(ferrite_ui::motion::hover_blend(
                 &hover,
-                rgb(INK_SUBTLE).into(),
-                rgb(INK_STRONG).into(),
+                rgb(TEXT_2).into(),
+                rgb(TEXT).into(),
             ))
             .on_hover(ferrite_ui::motion::hover_listener(hover))
             .child(
@@ -765,15 +765,15 @@ impl RenderOnce for ContextList {
                     .child(components::fold_chevron(
                         "usage-legend-chevron",
                         unfolded,
-                        theme::ICON_CHEVRON,
-                        INK_SUBTLE,
+                        theme::ICON_SM,
+                        TEXT_2,
                     )),
             )
             .child(div().flex_1().min_w_0().truncate().child(self.label))
             .child(
                 div()
                     .flex_shrink_0()
-                    .pl(px(theme::SPACE_2))
+                    .pl(px(theme::S4))
                     .child(count.to_string()),
             )
             .on_click(move |_, _, cx| {
@@ -794,9 +794,9 @@ impl RenderOnce for ContextList {
                             .flex()
                             .flex_shrink_0()
                             .items_center()
-                            .h(px(theme::USAGE_LEGEND_ROW_H))
+                            .h(px(theme::CTL_SM))
                             .pl(px(theme::USAGE_LEGEND_TEXT_X))
-                            .text_color(rgb(INK_SUBTLE))
+                            .text_color(rgb(TEXT_2))
                             .child(
                                 div()
                                     .flex_1()
@@ -808,7 +808,7 @@ impl RenderOnce for ContextList {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .pl(px(theme::SPACE_2))
+                                    .pl(px(theme::S4))
                                     .child(compact_count(tokens)),
                             )
                     }),
@@ -817,37 +817,37 @@ impl RenderOnce for ContextList {
     }
 }
 
-/// A usage reading's ink: neutral `INK_STRONG` until the window runs tight
-/// (`USAGE_TIGHT`), then `ATTENTION`. There is no `BLOCKED` step: a full
+/// A usage reading's ink: neutral `TEXT` until the window runs tight
+/// (`USAGE_TIGHT`), then `WARN`. There is no `DANGER` step: a full
 /// window stops nothing until the provider says so. Colour is state; a
 /// context half full is not one.
 pub fn usage_ink(fraction: f32) -> u32 {
     if fraction >= theme::USAGE_TIGHT {
-        ATTENTION
+        WARN
     } else {
-        INK_STRONG
+        TEXT
     }
 }
 
-/// A plan window's bar: Claude's accent blue (`theme::USAGE_POP_BAR`) until
-/// the window runs tight (`USAGE_TIGHT`), then `ATTENTION`.
+/// A plan window's bar: Claude's accent blue (`theme::TEXT_2`) until
+/// the window runs tight (`USAGE_TIGHT`), then `WARN`.
 fn usage_bar_ink(fraction: f32) -> u32 {
     if fraction >= theme::USAGE_TIGHT {
-        ATTENTION
+        WARN
     } else {
-        theme::USAGE_POP_BAR
+        theme::TEXT_2
     }
 }
 
-/// The ctx meter's fill: `RUNNING` while the window has room, `ATTENTION`
-/// from `CTX_METER_WARN`, `BLOCKED` from `CTX_METER_FULL` — the prototype's
+/// The ctx meter's fill: `OK` while the window has room, `WARN`
+/// from `CTX_METER_WARN`, `DANGER` from `CTX_METER_FULL` — the prototype's
 /// green, yellow and red by fill.
 pub fn ctx_meter_ink(fraction: f32) -> u32 {
     if fraction >= theme::CTX_METER_FULL {
-        BLOCKED
+        DANGER
     } else if fraction >= theme::CTX_METER_WARN {
-        ATTENTION
+        WARN
     } else {
-        RUNNING
+        OK
     }
 }

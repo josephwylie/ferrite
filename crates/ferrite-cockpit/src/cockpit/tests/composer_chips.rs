@@ -6,10 +6,10 @@ use super::*;
 /// window, following live readings and never inventing a window. Account
 /// windows are not the panel's: the Composer's ring reads them, and a
 /// click opens Claude's `Plan usage limits` popover over it — its foot
-/// `USAGE_POP_OFFSET` above the ring's box, their right edges level.
+/// `S4` above the ring's box, their right edges level.
 #[gpui::test]
 fn the_context_section_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppContext) {
-    use ferrite_ui::theme::USAGE_POP_OFFSET;
+    use ferrite_ui::theme::S4;
     let (core, fake) = cockpit("context-tab", 1);
     bind_production_keys(cx);
     let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
@@ -75,7 +75,7 @@ fn the_context_section_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppCo
         .expect("a press opens it");
     assert!(cx.debug_bounds("plan-usage-52").is_some());
     assert!(cx.debug_bounds("plan-usage-8").is_some());
-    assert_eq!(card.bottom(), ring.top() - px(USAGE_POP_OFFSET));
+    assert_eq!(card.bottom(), ring.top() - px(S4));
     assert_eq!(card.right(), ring.right());
     fake.streams.borrow()[0].send(usage(31_000, None)).unwrap();
     tick(cx);
@@ -90,9 +90,9 @@ fn the_context_section_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppCo
 }
 
 /// The model picker hangs over the Composer (T3's docked picker, `side=
-/// "top" align="start"`): its foot `MODEL_PICKER_GAP` over the box, its
+/// "top" align="start"`): its foot `S3` over the box, its
 /// left edge at its chip's, inside the window, a model row one
-/// `MODEL_PICKER_ROW_H` high.
+/// `ROW` high.
 #[gpui::test]
 fn the_model_picker_hangs_over_the_box_from_its_chip(cx: &mut TestAppContext) {
     let (core, _fake) = cockpit("model-picker-place", 1);
@@ -112,7 +112,7 @@ fn the_model_picker_hangs_over_the_box_from_its_chip(cx: &mut TestAppContext) {
         .expect("the model chip rides the toolbar");
     let composer = cx.debug_bounds("composer-block").unwrap();
     assert!(
-        (menu.bottom() - (composer.top() - px(ferrite_ui::theme::MODEL_PICKER_GAP))).abs()
+        (menu.bottom() - (composer.top() - px(ferrite_ui::theme::S3))).abs()
             <= px(1.5),
         "its foot over the box: {menu:?} / {composer:?}"
     );
@@ -122,7 +122,7 @@ fn the_model_picker_hangs_over_the_box_from_its_chip(cx: &mut TestAppContext) {
     );
     assert!(menu.right() <= px(1600.));
     let row = cx.debug_bounds("model-picker-row-0").expect("a model row");
-    assert_eq!(row.size.height, px(ferrite_ui::theme::MODEL_PICKER_ROW_H));
+    assert_eq!(row.size.height, px(ferrite_ui::theme::ROW));
 }
 
 /// A tray image that cannot be read is a red-ringed `Failed` tile; one that
@@ -180,7 +180,7 @@ fn a_draft_band_menu_hangs_off_its_chip_in_the_bar(cx: &mut TestAppContext) {
         "the menu stands on its chip: {rows:?} / {chip:?}"
     );
     assert!(
-        rows.bottom() <= chip.top() - px(ferrite_ui::theme::FLOAT_OFFSET),
+        rows.bottom() <= chip.top() - px(ferrite_ui::theme::S3),
         "it rests above its chip: {rows:?} / {chip:?}"
     );
 }
@@ -357,7 +357,7 @@ fn the_plus_menu_opens_each_plugins_commands(cx: &mut TestAppContext) {
     });
 }
 
-/// An image in the tray is its picture, a `COMPOSER_THUMB` card (Claude's),
+/// An image in the tray is its picture, a `THUMB` card (Claude's),
 /// not a chip: a click opens it in the lightbox among the tray's images,
 /// and its corner `×` removes it alone. Any other file keeps its chip.
 #[gpui::test]
@@ -380,7 +380,7 @@ fn a_tray_image_is_a_thumbnail_card(cx: &mut TestAppContext) {
     let card = cx
         .debug_bounds("tray-image-0")
         .expect("the first image's card");
-    let thumb = px(ferrite_ui::theme::COMPOSER_THUMB);
+    let thumb = px(ferrite_ui::theme::THUMB);
     assert_eq!((card.size.width, card.size.height), (thumb, thumb));
     assert!(cx.debug_bounds("tray-image-2").is_some(), "the second's");
     assert!(
@@ -425,7 +425,7 @@ fn a_tray_image_is_a_thumbnail_card(cx: &mut TestAppContext) {
     });
 }
 
-/// The skill tokens the first Pane's line last drew in `SKILL_INK`.
+/// The skill tokens the first Pane's line last drew in `MERGED`.
 fn skill_ranges(
     view: &gpui::Entity<CockpitView>,
     cx: &mut gpui::VisualTestContext,
@@ -613,7 +613,7 @@ fn a_restored_draft_keeps_its_skill_chip_and_sends_plain_text(cx: &mut TestAppCo
 }
 
 /// A skill in a sent prompt's bubble is blue text like the Composer's
-/// (`SKILL_INK`, no chip); under the pointer it takes a faint wash and a
+/// (`MERGED`, no chip); under the pointer it takes a faint wash and a
 /// card above it reads the full name, then the catalogue's description as
 /// the `/` picker has it. A `/word` the Session does not list stays plain.
 #[gpui::test]
@@ -679,7 +679,7 @@ fn a_skill_in_a_sent_bubble_is_blue_with_its_description_on_hover(cx: &mut TestA
     );
     assert!(
         name.size.width <= px(ferrite_ui::theme::SKILL_TIP_W)
-            && description.size.height > px(ferrite_ui::theme::LH_META),
+            && description.size.height > px(ferrite_ui::theme::LH_SM),
         "wrapped at its width: {name:?} {description:?}"
     );
 }
@@ -708,7 +708,7 @@ fn an_added_attachment_grows_in_and_a_restored_one_stands(cx: &mut TestAppContex
         composer.add_files(std::slice::from_ref(&added), cx)
     });
     cx.executor().advance_clock(Duration::from_millis(
-        ferrite_ui::theme::MOTION_CHIP_IN_MS,
+        ferrite_ui::theme::MOTION_CHIP_IN.ms,
     ));
     assert!(growing(cx).is_empty(), "and stands once it has grown");
 }

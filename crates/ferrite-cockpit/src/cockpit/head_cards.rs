@@ -64,14 +64,14 @@ impl PlanCard {
     }
 
     /// The float grammar's head (`plan · 3/4`), then one row per step —
-    /// done `INK_SUBTLE` behind a dim check, the step being worked
-    /// `INK_STRONG` behind the strong `❯`, the rest `INK_STRONG` behind a
+    /// done `TEXT_2` behind a dim check, the step being worked
+    /// `TEXT` behind the strong `❯`, the rest `TEXT` behind a
     /// faint ring.
     pub(super) fn render(self) -> Stateful<Div> {
         let mut card = ferrite_ui::menu::float()
             .min_w(px(CHECKS_CARD_W))
             .max_w(px(CHECKS_CARD_MAX_W))
-            .pb(px(FLOAT_PAD))
+            .pb(px(S2))
             .child(
                 ferrite_ui::menu::head("Plan")
                     .child(SharedString::from(format!("{}/{}", self.done, self.total))),
@@ -79,11 +79,11 @@ impl PlanCard {
         for (index, step) in self.steps.into_iter().enumerate() {
             let mark = match step.mark {
                 StepMark::Done => {
-                    ferrite_ui::components::glyph("\u{2713}", INK_SUBTLE).into_any_element()
+                    ferrite_ui::components::glyph("\u{2713}", TEXT_2).into_any_element()
                 }
-                StepMark::Working => ferrite_ui::components::prompt_mark(INK_STRONG),
+                StepMark::Working => ferrite_ui::components::prompt_mark(TEXT),
                 StepMark::Open => div()
-                    .text_color(rgb(TEXT_FAINT))
+                    .text_color(rgb(TEXT_3))
                     .child("\u{25cb}")
                     .into_any_element(),
             };
@@ -93,21 +93,21 @@ impl PlanCard {
                     .debug_selector(move || format!("plan-step-{index}"))
                     .flex()
                     .items_center()
-                    .h(px(FLOAT_ROW_H))
+                    .h(px(ROW))
                     .px(px(FLOAT_PAD_X))
                     .child(
                         div()
                             .flex()
                             .flex_shrink_0()
                             .items_center()
-                            .w(px(SPACE_4 + SPACE_1))
+                            .w(px(S6 + S2))
                             .child(mark),
                     )
                     .child(
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_color(rgb(if done { INK_SUBTLE } else { INK_STRONG }))
+                            .text_color(rgb(if done { TEXT_2 } else { TEXT }))
                             .child(step.text),
                     ),
             );

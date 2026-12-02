@@ -448,7 +448,7 @@ mod tests {
         TranscriptRows::new(
             transcript.blocks(),
             &RowShape::default(),
-            ferrite_ui::theme::FS_PROSE,
+            ferrite_ui::theme::T_MD,
         )
     }
 

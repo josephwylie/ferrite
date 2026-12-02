@@ -55,7 +55,7 @@ fn the_row_menu_reads_in_claudes_order(cx: &mut TestAppContext) {
     });
 }
 
-/// `Open in ›` opens its submenu beside the menu, `SUBMENU_GAP` off its
+/// `Open in ›` opens its submenu beside the menu, `S1` off its
 /// right edge and level with its row: Finder and Terminal. Resting on
 /// another row closes it.
 #[gpui::test]
@@ -81,7 +81,7 @@ fn open_in_opens_its_submenu_beside_the_menu(cx: &mut TestAppContext) {
         .debug_bounds("context-submenu")
         .expect("the pointer opens it");
     assert!(
-        (side.left() - menu.right() - px(ferrite_ui::theme::SUBMENU_GAP)).abs() <= px(1.),
+        (side.left() - menu.right() - px(ferrite_ui::theme::S1)).abs() <= px(1.),
         "{side:?} beside {menu:?}"
     );
     let first = cx.debug_bounds("context-submenu-row-0").unwrap();
@@ -109,7 +109,7 @@ fn open_in_opens_its_submenu_beside_the_menu(cx: &mut TestAppContext) {
 }
 
 /// A closed menu leaves with its short exit: the state is gone at once (so
-/// input is released), the face stays drawn until `MOTION_MENU_OUT_MS`
+/// input is released), the face stays drawn until `MOTION_MENU_OUT`
 /// passes and takes no press, and with motion reduced it is gone at once.
 #[gpui::test]
 fn a_closed_menu_fades_out_and_takes_no_input(cx: &mut TestAppContext) {
@@ -144,7 +144,7 @@ fn a_closed_menu_fades_out_and_takes_no_input(cx: &mut TestAppContext) {
         "input is released at once"
     );
     assert!(cx.debug_bounds("context-menu").is_some(), "the face is still leaving");
-    step(ferrite_ui::theme::MOTION_MENU_OUT_MS, cx);
+    step(ferrite_ui::theme::MOTION_MENU_OUT.ms, cx);
     step(16, cx);
     assert!(cx.debug_bounds("context-menu").is_none(), "and gone once it has");
 
@@ -273,7 +273,7 @@ fn a_menu_from_a_button_stays_in_the_window(cx: &mut TestAppContext) {
     cx.simulate_resize(gpui::size(px(1280.), px(800.)));
     tick(cx);
     let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
-    let gap = px(ferrite_ui::theme::MENU_UNDER_GAP);
+    let gap = px(ferrite_ui::theme::S2);
     let open_under = |cx: &mut gpui::VisualTestContext, top: f32| {
         let button =
             gpui::Bounds::new(gpui::point(px(300.), px(top)), gpui::size(px(24.), px(24.)));
@@ -296,7 +296,7 @@ fn a_menu_from_a_button_stays_in_the_window(cx: &mut TestAppContext) {
     );
     assert!((whole.right() - button.right()).abs() <= px(1.));
 
-    let rows = px(2. * (ferrite_ui::theme::FLOAT_ROW_H + ferrite_ui::theme::FLOAT_PAD));
+    let rows = px(2. * (ferrite_ui::theme::ROW + ferrite_ui::theme::S2));
     let no_room_below = 800. - f32::from(whole.size.height);
     for top in [no_room_below, 560.] {
         let (button, menu) = open_under(cx, top);
@@ -314,7 +314,9 @@ fn a_menu_from_a_button_stays_in_the_window(cx: &mut TestAppContext) {
         );
     }
 
-    for top in [700., 770.] {
+    // Room below a row short of two rows, and none.
+    let cramped = 800. - 24. - f32::from(rows) + ferrite_ui::theme::S2;
+    for top in [cramped, 770.] {
         let (button, menu) = open_under(cx, top);
         assert!(
             menu.top() >= px(0.) && menu.bottom() <= px(800.),

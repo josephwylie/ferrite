@@ -118,34 +118,34 @@ impl ArchiveView {
             .flex()
             .flex_col()
             .flex_shrink_0()
-            .gap(px(SPACE_1))
-            .p(px(SPACE_3))
-            .rounded(px(R_CONTROL))
+            .gap(px(S2))
+            .p(px(S5))
+            .rounded(px(R_CTL))
             .border_1()
-            .border_color(paint::CARD_RING)
+            .border_color(LINE)
             .cursor_pointer()
             .map(|row| {
                 if open {
-                    row.bg(paint::SELECTED)
+                    row.bg(SEL)
                 } else {
-                    row.bg(paint::RAISED).hover(|row| row.bg(paint::SELECTED))
+                    row.bg(SEL).hover(|row| row.bg(SEL))
                 }
             })
             .child(
                 div()
-                    .text_color(rgb(INK_STRONG))
+                    .text_color(rgb(TEXT))
                     .truncate()
                     .child(SharedString::from(title)),
             )
             .child(
                 div()
-                    .text_size(px(FS_META))
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_size(px(T_SM))
+                    .text_color(rgb(TEXT_2))
                     .child(SharedString::from(meta.join(" \u{b7} "))),
             )
             .children(result.map(|result| {
                 div()
-                    .text_size(px(FS_META))
+                    .text_size(px(T_SM))
                     .line_clamp(2)
                     .text_ellipsis()
                     .child(SharedString::from(result))
@@ -172,11 +172,11 @@ impl Render for ArchiveView {
         let head = div()
             .flex()
             .items_center()
-            .gap(px(SPACE_2))
+            .gap(px(S4))
             .child(
                 div()
                     .font_weight(W_LABEL)
-                    .text_color(rgb(INK_STRONG))
+                    .text_color(rgb(TEXT))
                     .child("Archive"),
             )
             // The note gives way, so Board stays in a narrow board.
@@ -184,8 +184,8 @@ impl Render for ArchiveView {
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(FS_META))
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_size(px(T_SM))
+                    .text_color(rgb(TEXT_2))
                     .child("Completed tasks, 7 days after they complete or when cleared"),
             )
             .child(div().flex_1())
@@ -205,9 +205,9 @@ impl Render for ArchiveView {
             .min_h_0()
             .flex()
             .flex_col()
-            .gap(px(SPACE_2))
-            .px(px(SPACE_4))
-            .pb(px(SPACE_4))
+            .gap(px(S4))
+            .px(px(S6))
+            .pb(px(S6))
             .overflow_y_scroll()
             .child(head)
             .child(
@@ -224,9 +224,9 @@ impl Render for ArchiveView {
             list = list.child(
                 div()
                     .debug_selector(|| "factory-archive-empty".into())
-                    .py(px(SPACE_3))
-                    .text_size(px(FS_META))
-                    .text_color(rgb(INK_SUBTLE))
+                    .py(px(S5))
+                    .text_size(px(T_SM))
+                    .text_color(rgb(TEXT_2))
                     .child(if any {
                         "No archived task matches."
                     } else {

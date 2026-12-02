@@ -96,7 +96,7 @@ fn open(view: &Entity<CockpitView>, kind: Kind, cx: &mut gpui::VisualTestContext
         view.update(cx, |view, cx| match kind {
             Kind::Menu => view.open_context_menu(
                 MenuTarget::Thread(thread),
-                gpui::point(px(300.), px(200.)),
+                gpui::point(px(600.), px(200.)),
                 cx,
             ),
             Kind::Mode => {

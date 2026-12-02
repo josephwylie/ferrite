@@ -610,7 +610,7 @@ impl CockpitView {
         };
         let at = gpui::point(
             bounds.left(),
-            bounds.bottom() + px(ferrite_ui::theme::FLOAT_OFFSET),
+            bounds.bottom() + px(ferrite_ui::theme::S3),
         );
         self.open_context_menu_at(target, at, gpui::Anchor::TopLeft, None, cx);
     }

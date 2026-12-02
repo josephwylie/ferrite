@@ -7,7 +7,7 @@
 //! The keys live on the buttons and the option rows, never in a hint line.
 //! Every approval offers exactly three options — `1 Allow`, `2 Allow
 //! <pattern> for this thread`, `3 Deny, and tell <Provider> what to do
-//! instead` — and the first is pre-selected: the cursor's row `SELECTED`.
+//! instead` — and the first is pre-selected: the cursor's row `SEL`.
 //!
 //! Presentation and pure rules only — no cockpit state. The cockpit's
 //! answer paths (`cockpit::decisions`) read the rows and the patterns from
@@ -21,7 +21,7 @@ use ferrite_core::provider::Provider;
 use ferrite_core::{Decision, DecisionKind, ThreadKey};
 use gpui::prelude::*;
 use gpui::{
-    actions, deferred, div, px, rgb, rgba, AnyElement, App, Div, ElementId, SharedString, Stateful,
+    actions, deferred, div, px, rgb, AnyElement, App, Div, ElementId, SharedString, Stateful,
 };
 
 use ferrite_ui::components;
@@ -681,10 +681,10 @@ pub fn step_cursor(enabled: &[bool], at: usize, step: isize) -> usize {
 
 /// The Decision box (SPEC §5.9 item 3, Claude's card): on the plane, no
 /// ground of its own, at `R_CARD` inside the transcript cards' 1px
-/// `CARD_RING`, in Geist 13/20, across the
+/// `LINE`, in Geist 13/20, across the
 /// transcript column. Its first child is its head (`head`,
 /// `question_head`), laid as a band across the top; the rest are its body,
-/// padded `DECISION_PAD`, `DECISION_GAP` apart. It keeps the
+/// padded `S6`, `S4` apart. It keeps the
 /// `question-island` selector every kind has always answered to.
 pub fn card(serial: u64, children: impl IntoIterator<Item = AnyElement>) -> AnyElement {
     frame(serial, None, children)
@@ -718,13 +718,13 @@ fn frame(
         .when_some(max_w, |card, w| card.max_w(px(w)))
         .cursor_default()
         .border_1()
-        .border_color(theme::paint::CARD_RING)
+        .border_color(theme::LINE)
         .rounded(px(theme::R_CARD))
         .font_family(theme::FONT_UI)
         .font_weight(theme::W_BODY)
-        .text_size(px(theme::FS_UI))
-        .line_height(px(theme::LH_UI))
-        .text_color(rgb(theme::INK_STRONG))
+        .text_size(px(theme::T_MD))
+        .line_height(px(theme::LH_LG))
+        .text_color(rgb(theme::TEXT))
         .children(head)
         .child(
             div()
@@ -733,9 +733,9 @@ fn frame(
                 .flex_1()
                 .min_h_0()
                 .min_w_0()
-                .gap(px(theme::DECISION_GAP))
+                .gap(px(theme::S4))
                 // The ring is inset: its pixel is the padding's first.
-                .p(px(theme::DECISION_PAD - 1.0))
+                .p(px(theme::S6 - 1.0))
                 .children(children),
         );
     ferrite_ui::motion::promote_in(("decision-in", serial as usize), card).into_any_element()
@@ -753,8 +753,8 @@ pub fn section(element: impl IntoElement) -> Div {
 }
 
 /// The approval head (`Allow Claude to run this command?`): the ask in
-/// `INK_STRONG` at `W_LABEL`, and at the right the context in 12
-/// `INK_SUBTLE`, then a status, on the card's head band (`head_line`). One
+/// `TEXT` at `W_LABEL`, and at the right the context in 12
+/// `TEXT_2`, then a status, on the card's head band (`head_line`). One
 /// line; a long context ends in an ellipsis.
 pub fn head(
     lead: impl Into<SharedString>,
@@ -773,8 +773,8 @@ pub fn question_head(
     head_line(text.into(), true, detail, status)
 }
 
-/// The card's head band (Claude's): a `DECISION_HEAD` fill across the
-/// card's top, its own `DECISION_PAD` of air, the card's body under it. It
+/// The card's head band (Claude's): a `HOVER` fill across the
+/// card's top, its own `S6` of air, the card's body under it. It
 /// carries no mark: the `Needs your input` pill over the card says the
 /// card waits (`needs_input`). `card` lays it across its top.
 fn head_line(
@@ -788,21 +788,21 @@ fn head_line(
         .flex()
         .flex_shrink_0()
         .items_start()
-        .gap(px(theme::SPACE_2))
+        .gap(px(theme::S4))
         .min_w_0()
-        .min_h(px(theme::LH_UI))
+        .min_h(px(theme::LH_LG))
         // A band across the card (inside its 1px ring), its words on the
         // body's text edge.
-        .px(px(theme::DECISION_PAD - 1.0))
-        .py(px(theme::DECISION_HEAD_PAD_Y))
+        .px(px(theme::S6 - 1.0))
+        .py(px(theme::S5))
         .rounded_t(px(theme::R_CARD - 1.0))
-        .bg(gpui::rgba(theme::DECISION_HEAD))
+        .bg(theme::HOVER)
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .font_weight(theme::W_LABEL)
-                .text_color(rgb(theme::INK_STRONG))
+                .text_color(rgb(theme::TEXT))
                 .when(!wraps, |line| line.truncate())
                 .child(lead),
         )
@@ -811,33 +811,33 @@ fn head_line(
                 .flex_shrink(1.)
                 .min_w_0()
                 .truncate()
-                .text_size(px(theme::FS_META))
-                .text_color(rgb(theme::INK_SUBTLE))
+                .text_size(px(theme::T_SM))
+                .text_color(rgb(theme::TEXT_2))
                 .child(detail)
         }))
         .children(status.map(|status| div().flex_shrink_0().child(status)))
 }
 
 /// The attention marker over a waiting card (Claude's `Needs your
-/// input`): a dot and the words in `ATTENTION`, in a pill outlined at
-/// `NEEDS_INPUT_RING` — the one place the card's state takes a hue.
+/// input`): a dot and the words in `WARN`, in a pill outlined at
+/// `WARN` — the one place the card's state takes a hue.
 pub fn needs_input() -> Div {
     div().flex().flex_shrink_0().child(
         div()
             .debug_selector(|| "decision-needs-input".into())
             .flex()
             .items_center()
-            .gap(px(theme::SPACE_1_5))
-            .h(px(theme::NEEDS_INPUT_H))
-            .px(px(theme::SPACE_2))
+            .gap(px(theme::S3))
+            .h(px(theme::CTL_XS))
+            .px(px(theme::S4))
             .rounded_full()
             .border_1()
-            .border_color(gpui::rgba(theme::NEEDS_INPUT_RING))
+            .border_color(gpui::rgb(theme::WARN))
             .font_family(theme::FONT_UI)
-            .text_size(px(theme::FS_META))
-            .line_height(px(theme::LH_META))
-            .text_color(rgb(theme::ATTENTION))
-            .child(components::status_dot(theme::ATTENTION))
+            .text_size(px(theme::T_SM))
+            .line_height(px(theme::LH_SM))
+            .text_color(rgb(theme::WARN))
+            .child(components::status_dot(theme::WARN))
             .child(theme::words::NEEDS_INPUT),
     )
 }
@@ -847,11 +847,11 @@ pub fn status(text: impl Into<SharedString>) -> Div {
     div()
         .debug_selector(|| "decision-status".into())
         .flex_shrink_0()
-        .text_color(rgb(theme::INK_SUBTLE))
+        .text_color(rgb(theme::TEXT_2))
         .child(text.into())
 }
 
-/// An answer in flight: a still `RUNNING` dot and `sending`, `INK_SUBTLE`.
+/// An answer in flight: a still `OK` dot and `sending`, `TEXT_2`.
 /// Nothing on it moves — a Decision is static (rule 2.10.4).
 pub fn sending() -> Div {
     div()
@@ -860,12 +860,12 @@ pub fn sending() -> Div {
         .flex_shrink_0()
         .items_center()
         .gap(px(theme::CH))
-        .text_color(rgb(theme::INK_SUBTLE))
-        .child(components::status_dot(theme::RUNNING))
+        .text_color(rgb(theme::TEXT_2))
+        .child(components::status_dot(theme::OK))
         .child(theme::words::SENDING)
 }
 
-/// One question of several: `W_LABEL` `INK_STRONG` on the grid, on the
+/// One question of several: `W_LABEL` `TEXT` on the grid, on the
 /// prose measure.
 pub fn question_text(text: impl Into<SharedString>) -> Div {
     div()
@@ -874,12 +874,12 @@ pub fn question_text(text: impl Into<SharedString>) -> Div {
         .max_w(px(theme::MEASURE_CH * theme::CH))
         .flex_shrink_0()
         .font_weight(theme::W_LABEL)
-        .text_color(rgb(theme::INK_STRONG))
+        .text_color(rgb(theme::TEXT))
         .child(text.into())
 }
 
 /// What an approval asks, in prose — a reason the command does not say:
-/// `INK_SUBTLE` (Claude's description ink) on the grid, on the prose
+/// `TEXT_2` (Claude's description ink) on the grid, on the prose
 /// measure.
 pub fn prose(text: impl Into<SharedString>) -> Div {
     div()
@@ -887,7 +887,7 @@ pub fn prose(text: impl Into<SharedString>) -> Div {
         .min_w_0()
         .flex_shrink_0()
         .max_w(px(theme::MEASURE_CH * theme::CH))
-        .text_color(rgb(theme::INK_SUBTLE))
+        .text_color(rgb(theme::TEXT_2))
         .child(text.into())
 }
 
@@ -895,14 +895,14 @@ pub fn prose(text: impl Into<SharedString>) -> Div {
 pub fn note(text: impl Into<SharedString>) -> Div {
     div()
         .flex_shrink_0()
-        .text_color(rgb(theme::INK_SUBTLE))
+        .text_color(rgb(theme::TEXT_2))
         .child(text.into())
 }
 
-/// The command well (SPEC §5.9): the exact input in `FONT_CODE` `FS_LABEL`
-/// `INK_STRONG` on `SUNKEN` at `R_CONTROL`, padded `DECISION_WELL_PAD_X` /
+/// The command well (SPEC §5.9): the exact input in `FONT_CODE` `T_MD`
+/// `TEXT` on `SUNKEN` at `R_CTL`, padded `S4` /
 /// `_Y`. A shell command reads `$ gh issue close 212`: the `$ ` is
-/// `INK_SUBTLE` and outside the selectable text, so a copy gives the command
+/// `TEXT_2` and outside the selectable text, so a copy gives the command
 /// alone. A long input scrolls inside it. A shell command is drawn as
 /// `approval-prompt`, the command beside the `$ `.
 pub fn well(prompt: bool, child: impl IntoElement) -> Div {
@@ -914,18 +914,18 @@ pub fn well(prompt: bool, child: impl IntoElement) -> Div {
         .flex_shrink_1()
         .min_h(px(theme::DECISION_WELL_MIN_H))
         .overflow_hidden()
-        .rounded(px(theme::R_CONTROL))
-        .bg(theme::paint::SUNKEN)
-        .px(px(theme::DECISION_WELL_PAD_X))
-        .py(px(theme::DECISION_WELL_PAD_Y))
+        .rounded(px(theme::R_CTL))
+        .bg(rgb(theme::SUNKEN))
+        .px(px(theme::S4))
+        .py(px(theme::S3))
         .font_family(theme::FONT_CODE)
-        .text_size(px(theme::FS_LABEL))
-        .text_color(rgb(theme::INK_STRONG))
+        .text_size(px(theme::T_MD))
+        .text_color(rgb(theme::TEXT))
         .when(prompt, |well| {
             well.child(
                 div()
                     .flex_shrink_0()
-                    .text_color(rgb(theme::INK_SUBTLE))
+                    .text_color(rgb(theme::TEXT_2))
                     .child("$\u{a0}"),
             )
         })
@@ -956,7 +956,7 @@ pub struct Row {
     pub code: Option<Range<usize>>,
     pub description: Option<SharedString>,
     pub recommended: bool,
-    /// The row under the cursor: `SELECTED`, its label `INK_STRONG`.
+    /// The row under the cursor: `SEL`, its label `TEXT`.
     pub cursor: bool,
     /// A question's pick (a multi-select's checked option): a trailing
     /// strong check.
@@ -965,20 +965,20 @@ pub struct Row {
 }
 
 /// One option row (SPEC §5.9) on `gpui_base::Button` (tab stop,
-/// Enter/Space, focus ring): `DECISION_OPTION_H` at `R_CONTROL`, padded
-/// `DECISION_OPTION_PAD_X`; the key in Geist Mono 12 `INK_SUBTLE` in a
-/// one-cell column, `DECISION_OPTION_GAP` before the label in Geist 13
-/// `INK_STRONG` (`INK_SUBTLE` disabled), a pattern
-/// in Geist Mono 12. The cursor's row is `SELECTED` (selector
-/// `decision-cursor`); under the pointer `RAISED`. No `❯`, no keycaps.
+/// Enter/Space, focus ring): `CTL` at `R_CTL`, padded
+/// `S4`; the key in Geist Mono 12 `TEXT_2` in a
+/// one-cell column, `S4` before the label in Geist 13
+/// `TEXT` (`TEXT_2` disabled), a pattern
+/// in Geist Mono 12. The cursor's row is `SEL` (selector
+/// `decision-cursor`); under the pointer `SEL`. No `❯`, no keycaps.
 /// The key and the trailing word stand on the label's first line, as a
 /// list's number does, when a description (or a wrap) adds lines under it.
 pub fn option_row(id: impl Into<ElementId>, row: Row) -> gpui_base::Button {
     let id = id.into();
     let hover = ferrite_ui::pointer::hover_key(&id);
     let ink = match (row.enabled, row.cursor) {
-        (false, _) => theme::INK_SUBTLE,
-        (true, _) => theme::INK_STRONG,
+        (false, _) => theme::TEXT_2,
+        (true, _) => theme::TEXT,
     };
     let accessibility = SharedString::from(format!(
         "{}{}",
@@ -989,7 +989,7 @@ pub fn option_row(id: impl Into<ElementId>, row: Row) -> gpui_base::Button {
         div()
             .flex_shrink_0()
             .font_family(theme::FONT_CODE)
-            .text_size(px(theme::FS_META))
+            .text_size(px(theme::T_SM))
             .child(text)
     };
     // The label's runs: a pattern in the code face between plain words.
@@ -1022,8 +1022,8 @@ pub fn option_row(id: impl Into<ElementId>, row: Row) -> gpui_base::Button {
                 .debug_selector(|| "decision-recommended".into())
                 .flex_shrink_0()
                 .pl(px(theme::CH))
-                .text_size(px(theme::FS_META))
-                .text_color(rgb(theme::INK_SUBTLE))
+                .text_size(px(theme::T_SM))
+                .text_color(rgb(theme::TEXT_2))
                 .child("Recommended"),
         );
     }
@@ -1034,7 +1034,7 @@ pub fn option_row(id: impl Into<ElementId>, row: Row) -> gpui_base::Button {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .h(px(theme::LH_UI))
+            .h(px(theme::LH_LG))
             .pl(px(theme::CH))
     };
     let cursor = row.enabled && row.cursor;
@@ -1044,22 +1044,22 @@ pub fn option_row(id: impl Into<ElementId>, row: Row) -> gpui_base::Button {
         .accessibility_label(accessibility)
         .w_full()
         .min_w_0()
-        .min_h(px(theme::DECISION_OPTION_H))
+        .min_h(px(theme::CTL))
         .flex_shrink_0()
         .justify_start()
         .items_start()
-        .gap(px(theme::DECISION_OPTION_GAP))
-        .px(px(theme::DECISION_OPTION_PAD_X))
-        .py(px((theme::DECISION_OPTION_H - theme::LH_UI) / 2.0))
-        .rounded(px(theme::R_CONTROL))
+        .gap(px(theme::S4))
+        .px(px(theme::S4))
+        .py(px((theme::CTL - theme::LH_LG) / 2.0))
+        .rounded(px(theme::R_CTL))
         .font_family(theme::FONT_UI)
         .font_weight(theme::W_BODY)
-        .text_size(px(theme::FS_UI))
-        .line_height(px(theme::LH_UI))
+        .text_size(px(theme::T_MD))
+        .line_height(px(theme::LH_LG))
         .text_color(rgb(ink))
         // The cursor's fill is a keyboard change: at once.
         .map(|button| match (row.enabled, row.cursor) {
-            (_, true) => button.bg(theme::paint::SELECTED).cursor_pointer(),
+            (_, true) => button.bg(theme::SEL).cursor_pointer(),
             (false, false) => button.cursor_default(),
             (true, false) => button.hover_raised(hover).press_raised(),
         })
@@ -1077,10 +1077,10 @@ pub fn option_row(id: impl Into<ElementId>, row: Row) -> gpui_base::Button {
         .children(keyed.then(|| {
             div()
                 .flex_shrink_0()
-                .w(px(theme::FS_META * theme::CODE_ADVANCE))
+                .w(px(theme::T_SM * theme::CODE_ADVANCE))
                 .font_family(theme::FONT_CODE)
-                .text_size(px(theme::FS_META))
-                .text_color(rgb(theme::INK_SUBTLE))
+                .text_size(px(theme::T_SM))
+                .text_color(rgb(theme::TEXT_2))
                 .children(key)
         }))
         .child(
@@ -1093,11 +1093,11 @@ pub fn option_row(id: impl Into<ElementId>, row: Row) -> gpui_base::Button {
                 .children(
                     row.description
                         .filter(|text| !text.is_empty())
-                        .map(|text| div().text_color(rgb(theme::INK_SUBTLE)).child(text)),
+                        .map(|text| div().text_color(rgb(theme::TEXT_2)).child(text)),
                 ),
         )
         .when(row.picked, |button| {
-            button.child(trailing().child(components::glyph("\u{2713}", theme::INK_STRONG)))
+            button.child(trailing().child(components::glyph("\u{2713}", theme::TEXT)))
         })
 }
 
@@ -1111,13 +1111,13 @@ pub fn note_row(field: impl IntoElement) -> Div {
         .items_start()
         .w_full()
         .min_w_0()
-        .min_h(px(theme::LH_UI))
-        .pl(px(theme::DECISION_OPTION_PAD_X))
+        .min_h(px(theme::LH_LG))
+        .pl(px(theme::S4))
         .child(
             div()
                 .flex_shrink_0()
                 .pr(px(theme::CH))
-                .text_color(rgb(theme::INK_SUBTLE))
+                .text_color(rgb(theme::TEXT_2))
                 .child("note"),
         )
         .child(
@@ -1125,15 +1125,15 @@ pub fn note_row(field: impl IntoElement) -> Div {
                 .flex()
                 .flex_1()
                 .min_w_0()
-                .text_color(rgb(theme::INK_STRONG))
+                .text_color(rgb(theme::TEXT))
                 .child(field),
         )
 }
 
 // ---------------------------------------------------------------- footer
 
-/// The one error line: the typed `✗` and `lead` in `BLOCKED` (only that
-/// phrase carries the hue), then `· detail` in `INK_SUBTLE`.
+/// The one error line: the typed `✗` and `lead` in `DANGER` (only that
+/// phrase carries the hue), then `· detail` in `TEXT_2`.
 pub fn error_line(lead: &'static str, detail: impl Into<SharedString>) -> Div {
     div()
         .flex()
@@ -1146,19 +1146,19 @@ pub fn error_line(lead: &'static str, detail: impl Into<SharedString>) -> Div {
                 .flex()
                 .flex_shrink_0()
                 .items_center()
-                .h(px(theme::LH_UI))
-                .child(components::glyph("\u{2717}", theme::BLOCKED)),
+                .h(px(theme::LH_LG))
+                .child(components::glyph("\u{2717}", theme::DANGER)),
         )
         .child(
             div()
                 .flex_shrink_0()
-                .text_color(rgb(theme::BLOCKED))
+                .text_color(rgb(theme::DANGER))
                 .child(lead),
         )
         .child(
             div()
                 .min_w_0()
-                .text_color(rgb(theme::INK_SUBTLE))
+                .text_color(rgb(theme::TEXT_2))
                 .child(SharedString::from(format!("\u{b7} {}", detail.into()))),
         )
 }
@@ -1170,14 +1170,14 @@ pub fn footer(actions: impl IntoIterator<Item = AnyElement>) -> Div {
         .flex_shrink_0()
         .items_center()
         .justify_end()
-        .gap(px(theme::SPACE_2))
+        .gap(px(theme::S4))
         .min_w_0()
         .children(actions)
 }
 
 /// The completing action (`Send`, `Complete`): the primary, its label at
 /// `W_BODY`. `enter` adds the key that sends — a mono `↵` at
-/// `ON_PRIMARY` 70% — so the key lives on the button.
+/// `TEXT` 70% — so the key lives on the button.
 pub fn send_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -1186,13 +1186,13 @@ pub fn send_button(
     cx: &App,
 ) -> gpui::component::button::Button {
     let ink = if disabled {
-        theme::INK_SUBTLE
+        theme::TEXT_2
     } else {
-        theme::ON_PRIMARY
+        theme::TEXT
     };
     components::primary_button(id, disabled, cx)
-        .h(px(theme::CONTROL_H))
-        .px(px(theme::CONTROL_PAD_X))
+        .h(px(theme::CTL))
+        .px(px(theme::S4))
         .child(
             components::text_ui()
                 .flex()
@@ -1206,9 +1206,9 @@ pub fn send_button(
                             .font_family(theme::FONT_CODE)
                             .map(|key| {
                                 if disabled {
-                                    key.text_color(rgb(theme::INK_SUBTLE))
+                                    key.text_color(rgb(theme::TEXT_2))
                                 } else {
-                                    key.text_color(rgba(theme::SEND_KEY_INK))
+                                    key.text_color(rgb(theme::ON_ACCENT))
                                 }
                             })
                             .child("\u{21b5}"),
@@ -1243,44 +1243,29 @@ pub fn chord_keys(action: &str, context: &str) -> Vec<SharedString> {
         .collect()
 }
 
-/// A button's label and its keys, each on its own cap (`KEY_CAP`, Claude's
-/// two-cap `⌘` `↩`): the glyphs in `SEND_KEY_INK` edged `KEY_CAP_EDGE` on
-/// the primary, `INK_SUBTLE` edged `LINE` elsewhere.
-fn labelled(label: SharedString, keys: Vec<SharedString>, primary: bool) -> Div {
-    let (ink, edge): (gpui::Hsla, gpui::Hsla) = if primary {
-        (
-            rgba(theme::SEND_KEY_INK).into(),
-            rgba(theme::KEY_CAP_EDGE).into(),
-        )
-    } else {
-        (rgb(theme::INK_SUBTLE).into(), theme::paint::LINE.into())
-    };
+/// A button's label, the prototype's `.btn` (`T_SM` `W_LABEL`), and its
+/// keys, each on its own `key_cap` (Claude's two-cap `⌘` `↩`).
+fn labelled(label: SharedString, keys: Vec<SharedString>) -> Div {
     let caps = (!keys.is_empty()).then(|| {
         div()
             .debug_selector(|| "decision-key-caps".into())
             .flex()
-            .gap(px(theme::KEY_CAP_GAP))
-            .children(
-                keys.into_iter()
-                    .map(move |key| components::key_cap(key, ink, edge)),
-            )
+            .gap(px(theme::S1))
+            .children(keys.into_iter().map(components::key_cap))
     });
     components::text_ui()
-        .text_color(rgb(if primary {
-            theme::ON_PRIMARY
-        } else {
-            theme::INK_STRONG
-        }))
+        .text_size(px(theme::T_SM))
+        .font_weight(theme::W_LABEL)
         .flex()
         .items_center()
-        .gap(px(theme::SPACE_1_5))
+        .gap(px(theme::S3))
         .whitespace_nowrap()
         .child(label)
         .children(caps)
 }
 
-/// A secondary action (Claude's `Deny`): on `paint::SECONDARY`, a clear step
-/// over the plane, `INK_STRONG`. Full width when the actions stack.
+/// A secondary action (Claude's `Deny`): on `CONTROL`, a clear step
+/// over the plane, `TEXT`. Full width when the actions stack.
 pub fn secondary_action(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -1292,23 +1277,23 @@ pub fn secondary_action(
     use gpui::component::Disableable as _;
     components::faded_button(
         id,
-        theme::paint::SECONDARY.into(),
-        theme::paint::SECONDARY_HOVER.into(),
-        theme::paint::SECONDARY_HOVER.into(),
-        rgb(theme::INK_STRONG).into(),
+        theme::CONTROL.into(),
+        theme::CONTROL_HOVER.into(),
+        theme::CONTROL_HOVER.into(),
+        rgb(theme::TEXT).into(),
         cx,
     )
     .tab_stop(true)
     .disabled(disabled)
-    .h(px(theme::CONTROL_H))
-    .px(px(theme::CONTROL_PAD_X))
-    .rounded(px(theme::R_CONTROL))
+    .h(px(theme::CTL))
+    .px(px(theme::S4))
+    .rounded(px(theme::R_CTL))
     .when(stacked, |button| button.w_full())
-    .child(labelled(label.into(), keys, false).text_color(rgb(theme::INK_STRONG)))
+    .child(labelled(label.into(), keys))
 }
 
-/// A primary action and its chord's keys: `PRIMARY` with its dark ink, as
-/// `Allow once` wears it.
+/// A primary action and its chord's keys: `PRIMARY`, as `Allow once`
+/// wears it.
 pub fn primary_action(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -1316,10 +1301,10 @@ pub fn primary_action(
     cx: &App,
 ) -> gpui::component::button::Button {
     components::primary_button(id, false, cx)
-        .h(px(theme::CONTROL_H))
-        .px(px(theme::CONTROL_PAD_X))
-        .rounded(px(theme::R_CONTROL))
-        .child(labelled(label.into(), keys, true))
+        .h(px(theme::CTL))
+        .px(px(theme::S4))
+        .rounded(px(theme::R_CTL))
+        .child(labelled(label.into(), keys))
 }
 
 /// `Deny` (Claude's).
@@ -1343,15 +1328,14 @@ pub fn allow_button(
     cx: &App,
 ) -> gpui::component::button::Button {
     components::primary_button(id, disabled, cx)
-        .h(px(theme::CONTROL_H))
-        .px(px(theme::CONTROL_PAD_X))
-        .rounded_l(px(theme::R_CONTROL))
+        .h(px(theme::CTL))
+        .px(px(theme::S4))
+        .rounded_l(px(theme::R_CTL))
         .rounded_r(px(0.))
         .when(stacked, |button| button.flex_1())
         .child(labelled(
             "Allow once".into(),
             chord_keys("cockpit::AllowOnce", "Decision"),
-            true,
         ))
 }
 
@@ -1362,17 +1346,17 @@ pub fn more_button(
     cx: &App,
 ) -> gpui::component::button::Button {
     components::primary_button(id, disabled, cx)
-        .h(px(theme::CONTROL_H))
-        .w(px(theme::CONTROL_H))
+        .h(px(theme::CTL))
+        .w(px(theme::CTL))
         .p_0()
-        .rounded_r(px(theme::R_CONTROL))
+        .rounded_r(px(theme::R_CTL))
         .rounded_l(px(0.))
         .border_l_1()
-        .border_color(rgba(theme::PRIMARY_SEAM))
+        .border_color(theme::LINE)
         .child(ferrite_ui::icons::icon(
             ferrite_ui::icons::CHEVRON_DOWN,
-            theme::TOOL_CHIP_CHEVRON,
-            theme::ON_PRIMARY,
+            theme::ICON_SM,
+            theme::TEXT,
         ))
 }
 
@@ -1401,7 +1385,7 @@ pub fn approval_actions(
                     .absolute()
                     .top(gpui::relative(1.))
                     .right_0()
-                    .mt(px(theme::FLOAT_OFFSET))
+                    .mt(px(theme::S3))
                     .child(menu),
             )
             .with_priority(ferrite_ui::layer::MENU)
@@ -1412,8 +1396,8 @@ pub fn approval_actions(
         .flex_shrink_0()
         .w_full()
         .min_w_0()
-        .mt(px(theme::DECISION_ACTIONS_GAP - theme::DECISION_GAP))
-        .gap(px(theme::DECISION_ACTION_GAP))
+        .mt(px(theme::DECISION_ACTIONS_GAP - theme::S4))
+        .gap(px(theme::S4))
         .map(|row| {
             if stacked {
                 row.flex_col()
@@ -1431,7 +1415,7 @@ pub fn allow_menu(rows: Vec<AnyElement>) -> Div {
     ferrite_ui::menu::float()
         .debug_selector(|| "decision-allow-menu".into())
         .w(px(theme::DECISION_MENU_W))
-        .py(px(theme::FLOAT_PAD))
+        .py(px(theme::S2))
         .children(rows)
 }
 
@@ -1478,8 +1462,8 @@ pub fn skip_button(
 // -------------------------------------------------------------------- L2
 
 /// An L2 quick answer — `y allow` — pressable (the prototype's `.qa
-/// button`): a 1px `paint::LINE` edge, one cell inside, the key dim and
-/// the verb in `INK_STRONG`; under the pointer the hover face and `INK_STRONG`.
+/// button`): a 1px `LINE` edge, one cell inside, the key dim and
+/// the verb in `TEXT`; under the pointer the hover face and `TEXT`.
 /// A narrow cell drops the verb and keeps the key (`verb` false): pairs go
 /// whole, never cut. No keycaps.
 #[cfg(any(test, feature = "test-support"))]
@@ -1498,18 +1482,18 @@ pub fn key_action(
         .gap(px(theme::CH))
         .px(px(theme::CH))
         .border_1()
-        .border_color(theme::paint::LINE)
+        .border_color(theme::LINE)
         .font_family(theme::FONT_UI)
-        .text_size(px(theme::FS_UI))
-        .line_height(px(theme::LH_UI))
-        .text_color(rgb(theme::INK_STRONG))
+        .text_size(px(theme::T_MD))
+        .line_height(px(theme::LH_LG))
+        .text_color(rgb(theme::TEXT))
         .hover_raised(id)
         .press_row()
-        .child(div().text_color(rgb(theme::INK_SUBTLE)).child(key))
+        .child(div().text_color(rgb(theme::TEXT_2)).child(key))
         .when(with_verb, |pair| {
             pair.child(
                 div()
-                    .group_hover(id, |style| style.text_color(rgb(theme::INK_STRONG)))
+                    .group_hover(id, |style| style.text_color(rgb(theme::TEXT)))
                     .child(verb),
             )
         })

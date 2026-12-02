@@ -77,24 +77,24 @@ fn request_frame(card: impl IntoElement, overlay: bool, narrow: bool, inset: f32
             .min_h_0()
             .flex()
             .flex_col()
-            .gap(px(theme::DECISION_PILL_GAP))
+            .gap(px(theme::S4))
             .overflow_hidden()
-            // The card's ring hangs `CARD_OUTSET` past the transcript
+            // The card's ring hangs `S2` past the transcript
             // column, as every transcript card's does (one left edge).
             .when(overlay, |frame| {
                 frame
-                    .bg(theme::paint::CARD)
+                    .bg(rgb(theme::GROUND))
                     // The transcript column's inset (`Cards::inset`).
-                    .pl(px(inset - theme::CARD_OUTSET))
+                    .pl(px(inset - theme::S2))
                     .pr(px(inset))
                     .py(px(theme::DECISION_PAD_Y))
             })
-            .when(!overlay, |frame| frame.ml(px(-theme::CARD_OUTSET)))
+            .when(!overlay, |frame| frame.ml(px(-theme::S2)))
             // Every card waits on the operator: Claude's pill says so over
             // it, on the column, the one place its state takes a hue. In the
             // compact inspector the room is the card's.
             .when(!narrow && !overlay, |frame| {
-                frame.child(decision::needs_input().ml(px(theme::CARD_OUTSET)))
+                frame.child(decision::needs_input().ml(px(theme::S2)))
             })
             .child(card),
     )
@@ -261,7 +261,7 @@ impl Cards {
                 div()
                     .w_full()
                     .min_w_0()
-                    .mt(px(theme::ROW))
+                    .mt(px(theme::LH_LG))
                     .child(card)
                     .into_any_element()
             } else {

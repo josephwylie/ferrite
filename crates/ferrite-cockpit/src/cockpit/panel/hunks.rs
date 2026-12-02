@@ -10,7 +10,7 @@
 //! A folded file reads nothing.
 //!
 //! The panel draws what changed with one line of context either side, on
-//! `BLOCK` in the panel's diff face: a sign column, the add and delete
+//! `CODE_FILL` in the panel's diff face: a sign column, the add and delete
 //! washes, no line numbers and no syntax colour.
 
 use super::overview::{OverviewEvent, OverviewView};

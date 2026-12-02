@@ -43,7 +43,7 @@ fn the_board_starts_past_the_card(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("chrome-seam").is_none(), "no seam");
     assert_eq!(card.left(), px(0.), "at the window edge");
     assert_eq!(card.bottom(), px(700.), "at the window foot");
-    assert_eq!(card.top(), px(ferrite_ui::theme::NAV_HEADER_H), "under the sidebar topbar");
+    assert_eq!(card.top(), px(ferrite_ui::theme::HEAD), "under the sidebar topbar");
     view.read_with(cx, |view, _| {
         assert!(
             (view.nav_width() - f32::from(column.right())).abs() < 0.5,
@@ -94,8 +94,16 @@ fn the_edge_tab_folds_and_opens_the_nav(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("nav-card").is_some());
 }
 
+/// A point on the resize rail clear of the edge tab, which hangs at the
+/// rail's middle.
+fn rail_grip(cx: &mut gpui::VisualTestContext) -> gpui::Point<gpui::Pixels> {
+    let rail = cx.debug_bounds("nav-resize-rail").unwrap();
+    gpui::point(rail.center().x, rail.top() + rail.size.height / 4.)
+}
+
 #[gpui::test]
 fn resizing_the_sidebar_persists_and_resets_without_losing_collapse(cx: &mut TestAppContext) {
+    use ferrite_nav::WIDTH;
     let (core, _fake) = cockpit("nav-resize", 1);
     let title: &'static str = format!("nav-title-{}", core.threads()[0].thread().get()).leak();
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
@@ -111,14 +119,14 @@ fn resizing_the_sidebar_persists_and_resets_without_losing_collapse(cx: &mut Tes
     tick(cx);
     let before = cx.debug_bounds("nav-card").unwrap();
     let title_width = cx.debug_bounds(title).unwrap().size.width;
-    assert_eq!(before.size.width, px(256.0));
-    let rail = cx.debug_bounds("nav-resize-rail").unwrap();
-    let start = rail.center();
+    assert_eq!(before.size.width, px(WIDTH));
+    let dragged = WIDTH + 64.0;
+    let start = rail_grip(cx);
     let end = start + gpui::point(px(64.0), px(0.0));
     cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::none());
     cx.simulate_mouse_move(end, Some(MouseButton::Left), gpui::Modifiers::none());
     tick(cx);
-    assert_eq!(cx.debug_bounds("nav-card").unwrap().size.width, px(320.0));
+    assert_eq!(cx.debug_bounds("nav-card").unwrap().size.width, px(dragged));
     assert_eq!(cx.debug_bounds(title).unwrap().size.width, title_width + px(64.0));
     assert_eq!(view.read_with(cx, |view, _| view.prefs.settings.nav_width_px), None);
     cx.simulate_event(MouseUpEvent {
@@ -128,25 +136,25 @@ fn resizing_the_sidebar_persists_and_resets_without_losing_collapse(cx: &mut Tes
         click_count: 1,
     });
     tick(cx);
-    assert_eq!(ferrite_core::settings::Settings::load(&dir).unwrap().nav_width_px, Some(320.0));
-    assert_eq!(cx.debug_bounds("nav-titlebar").unwrap().size.width, px(320.0));
-    assert_eq!(cx.debug_bounds("board").unwrap().left(), px(320.0));
+    assert_eq!(ferrite_core::settings::Settings::load(&dir).unwrap().nav_width_px, Some(dragged));
+    assert_eq!(cx.debug_bounds("nav-titlebar").unwrap().size.width, px(dragged));
+    assert_eq!(cx.debug_bounds("board").unwrap().left(), px(dragged));
 
     cx.simulate_resize(gpui::size(px(900.0), px(900.0)));
     tick(cx);
     assert_eq!(cx.debug_bounds("nav-card").unwrap().size.width, px(260.0));
-    assert_eq!(ferrite_core::settings::Settings::load(&dir).unwrap().nav_width_px, Some(320.0));
+    assert_eq!(ferrite_core::settings::Settings::load(&dir).unwrap().nav_width_px, Some(dragged));
     cx.simulate_resize(gpui::size(px(1440.0), px(900.0)));
     tick(cx);
-    assert_eq!(cx.debug_bounds("nav-card").unwrap().size.width, px(320.0));
+    assert_eq!(cx.debug_bounds("nav-card").unwrap().size.width, px(dragged));
     view.update(cx, |view, cx| view.set_nav_collapsed(true, cx));
     tick(cx);
     assert!(cx.debug_bounds("nav-resize-rail").is_none());
     view.update(cx, |view, cx| view.set_nav_collapsed(false, cx));
     tick(cx);
-    assert_eq!(cx.debug_bounds("nav-card").unwrap().size.width, px(320.0));
+    assert_eq!(cx.debug_bounds("nav-card").unwrap().size.width, px(dragged));
 
-    let at = cx.debug_bounds("nav-resize-rail").unwrap().center();
+    let at = rail_grip(cx);
     cx.simulate_event(MouseDownEvent {
         button: MouseButton::Left,
         position: at,
@@ -161,7 +169,7 @@ fn resizing_the_sidebar_persists_and_resets_without_losing_collapse(cx: &mut Tes
         click_count: 2,
     });
     tick(cx);
-    assert_eq!(cx.debug_bounds("nav-card").unwrap().size.width, px(256.0));
+    assert_eq!(cx.debug_bounds("nav-card").unwrap().size.width, px(WIDTH));
     assert_eq!(ferrite_core::settings::Settings::load(&dir).unwrap().nav_width_px, None);
     assert!(!view.read_with(cx, |view, _| view.columns.nav_folded()));
 }
@@ -175,7 +183,7 @@ fn collapsing_the_sidebar_cancels_an_uncommitted_resize(cx: &mut TestAppContext)
     view.update(cx, |view, _| view.prefs.settings.nav_width_px = Some(300.0));
     cx.simulate_resize(gpui::size(px(1440.0), px(900.0)));
     tick(cx);
-    let start = cx.debug_bounds("nav-resize-rail").unwrap().center();
+    let start = rail_grip(cx);
     cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::none());
     cx.simulate_mouse_move(start + gpui::point(px(80.0), px(0.0)), Some(MouseButton::Left), gpui::Modifiers::none());
     tick(cx);

@@ -1,7 +1,7 @@
 //! Picking cards in the nav (T3 Code's sidebar selection): ⌘-click toggles
 //! a card into the pick and ⇧-click extends it from the last one picked,
 //! in the order the nav draws its cards. Picked cards wear
-//! `NAV_CARD_SELECTED`, and the context menu's Park takes them all. A plain
+//! `SEL`, and the context menu's Park takes them all. A plain
 //! press, or a right click on a card outside the pick, clears it.
 //!
 //! **Press-and-sweep.** A press on a card's Park arms a sweep from that

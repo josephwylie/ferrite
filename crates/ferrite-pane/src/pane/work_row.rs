@@ -68,13 +68,13 @@ pub(crate) struct WorkRow {
     /// The row's element id and selector.
     pub key: SharedString,
     pub icon: ToolIcon,
-    /// A failed call: its icon in `TOOL_ERROR_ICON`.
+    /// A failed call: its icon in `DANGER`.
     pub failed: bool,
     /// A failure the row reports (an error notice): the alert in
-    /// `BLOCKED`, its words medium, its time always shown.
+    /// `DANGER`, its words medium, its time always shown.
     pub error: bool,
     pub label: AnyElement,
-    /// Its words' ink: `INK_SUBTLE`, an update's `INK_STRONG` at
+    /// Its words' ink: `TEXT_2`, an update's `TEXT` at
     /// `WORK_UPDATE_ALPHA`.
     pub ink: gpui::Hsla,
     /// When the work began (`Block::at`); `None` shows no time.
@@ -87,17 +87,17 @@ pub(crate) struct WorkRow {
     pub press: Option<AnyElement>,
 }
 
-/// `INK_SUBTLE`, the words of a call, a thought and a group's header.
+/// `TEXT_2`, the words of a call, a thought and a group's header.
 pub(crate) fn tool_ink() -> gpui::Hsla {
-    rgb(INK_SUBTLE).into()
+    rgb(TEXT_2).into()
 }
 
-/// An update's words: `INK_STRONG` at `WORK_UPDATE_ALPHA`.
+/// An update's words: `TEXT` at `WORK_UPDATE_ALPHA`.
 pub(crate) fn update_ink() -> gpui::Hsla {
-    gpui::Hsla::from(rgb(INK_STRONG)).opacity(theme::WORK_UPDATE_ALPHA)
+    gpui::Hsla::from(rgb(TEXT)).opacity(theme::WORK_UPDATE_ALPHA)
 }
 
-/// A work row (T3's `WorkLogLine`): at least `WORK_ROW_H` tall, its label
+/// A work row (T3's `WorkLogLine`): at least `CTL_SM` tall, its label
 /// one line cut with `…`, nothing selectable but what the label registers.
 /// The caller adds its press target and its body under it.
 pub(crate) fn work_row(row: WorkRow) -> Stateful<Div> {
@@ -114,11 +114,11 @@ pub(crate) fn work_row(row: WorkRow) -> Stateful<Div> {
         press,
     } = row;
     let icon_ink = if error {
-        rgb(BLOCKED).into()
+        rgb(DANGER).into()
     } else if failed {
-        gpui::Hsla::from(rgb(theme::TOOL_ERROR_ICON)).opacity(theme::TOOL_ERROR_ALPHA)
+        gpui::Hsla::from(rgb(theme::DANGER)).opacity(theme::TOOL_ERROR_ALPHA)
     } else {
-        gpui::Hsla::from(rgb(INK_SUBTLE)).opacity(theme::WORK_ICON_ALPHA)
+        gpui::Hsla::from(rgb(TEXT_2)).opacity(theme::WORK_ICON_ALPHA)
     };
     let icon = if error { ToolIcon::Alert } else { icon };
     let gutter = div()
@@ -129,7 +129,7 @@ pub(crate) fn work_row(row: WorkRow) -> Stateful<Div> {
         .justify_center()
         .size(px(theme::WORK_GUTTER))
         .child(
-            icons::icon_stroked(glyph(icon), theme::WORK_ICON, theme::WORK_ICON_STROKE, INK_SUBTLE)
+            icons::icon_stroked(glyph(icon), theme::ICON_LG, theme::ICON_STROKE, TEXT_2)
                 .text_color(icon_ink),
         );
     let selector = key.clone();
@@ -140,16 +140,16 @@ pub(crate) fn work_row(row: WorkRow) -> Stateful<Div> {
         .relative()
         .flex()
         .items_center()
-        .gap(px(theme::WORK_GAP))
+        .gap(px(theme::S3))
         .w_full()
         .min_w_0()
-        .min_h(px(theme::WORK_ROW_H))
-        .px(px(theme::WORK_ROW_PAD_X))
-        .when(!listed, |row| row.py(px(theme::WORK_ROW_PAD_Y)))
-        .rounded(px(theme::WORK_ROW_RADIUS))
+        .min_h(px(theme::CTL_SM))
+        .px(px(theme::S1))
+        .when(!listed, |row| row.py(px(theme::S1)))
+        .rounded(px(theme::R_CTL))
         .font_family(theme::FONT_UI)
-        .text_size(px(theme::WORK_ROW_TEXT))
-        .line_height(px(theme::WORK_ROW_LINE))
+        .text_size(px(theme::T_MD))
+        .line_height(px(theme::LH_TX))
         .text_color(ink)
         .when(error, |row| row.font_weight(theme::W_LABEL))
         .children(press)
@@ -169,8 +169,8 @@ pub(crate) fn work_row(row: WorkRow) -> Stateful<Div> {
         .children(chevron_slot(&key, slot))
 }
 
-/// A work row's time (T3's `TimelineRowTimestamp`): `WORK_TIME` tabular in
-/// `INK_SUBTLE`, `clock::day_aware_label`, its tooltip the full day. At
+/// A work row's time (T3's `TimelineRowTimestamp`): `T_SM` tabular in
+/// `TEXT_2`, `clock::day_aware_label`, its tooltip the full day. At
 /// rest it is laid out of the flow, unseen, so it takes no room; under the
 /// pointer it snaps into the flow, where it takes its room. `always`: it
 /// stands in the flow, seen (an error's).
@@ -184,9 +184,9 @@ pub(crate) fn hover_time(key: &SharedString, at: &str, always: bool) -> Option<A
             .debug_selector(|| "work-row-time".into())
             .flex_shrink_0()
             .whitespace_nowrap()
-            .mr(px(theme::WORK_TIME_END))
-            .text_size(px(theme::WORK_TIME))
-            .text_color(rgb(INK_SUBTLE))
+            .mr(px(theme::S2))
+            .text_size(px(theme::T_SM))
+            .text_color(rgb(TEXT_2))
             .tooltip(ferrite_ui::menu::tooltip(tooltip))
             .child(SharedString::from(label)),
     );
@@ -203,8 +203,8 @@ pub(crate) fn hover_time(key: &SharedString, at: &str, always: bool) -> Option<A
     )
 }
 
-/// A work row's chevron slot (`WORK_CHEVRON_SLOT`): its `WORK_CHEVRON` at
-/// `WORK_ICON_ALPHA`, turned a quarter over `MOTION_WORK_CHEVRON_MS` when
+/// A work row's chevron slot (`ICON_LG`): its `ICON_SM` at
+/// `WORK_ICON_ALPHA`, turned a quarter over `MOTION_CHEVRON` when
 /// open; kept, empty, on a row that cannot open; none on a group header.
 fn chevron_slot(key: &SharedString, slot: Slot) -> Option<AnyElement> {
     let open = match slot {
@@ -212,7 +212,7 @@ fn chevron_slot(key: &SharedString, slot: Slot) -> Option<AnyElement> {
         Slot::Empty => None,
         Slot::Chevron { open } => Some(open),
     };
-    let ink = INK_SUBTLE;
+    let ink = TEXT_2;
     Some(
         div()
             .debug_selector(|| "work-row-chevron".into())
@@ -220,14 +220,14 @@ fn chevron_slot(key: &SharedString, slot: Slot) -> Option<AnyElement> {
             .flex_shrink_0()
             .items_center()
             .justify_center()
-            .size(px(theme::WORK_CHEVRON_SLOT))
+            .size(px(theme::ICON_LG))
             .opacity(theme::WORK_ICON_ALPHA)
             .children(open.map(move |open| {
                 ferrite_ui::motion::settled(
                     SharedString::from(format!("{key}-chevron")),
                     open,
-                    ferrite_ui::motion::WORK_CHEVRON,
-                    move |turn| components::chevron_at(turn, theme::WORK_CHEVRON, ink),
+                    ferrite_ui::motion::CHEVRON,
+                    move |turn| components::chevron_at(turn, theme::ICON_SM, ink),
                 )
             }))
             .into_any_element(),

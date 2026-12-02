@@ -8,7 +8,7 @@ use ferrite_core::ThreadKey;
 use ferrite_pane::composer::{Composer, Edited, Role};
 use ferrite_ui::components::{icon_button, IconSize};
 use ferrite_ui::icons;
-use ferrite_ui::theme::{MOTION_UNDO_NOTICE_MS, NAV_UNDO_SHOWN_MS};
+use ferrite_ui::theme::{MOTION_UNDO_NOTICE, NAV_UNDO_SHOWN_MS};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, Entity, Focusable, MouseButton, MouseDownEvent,
@@ -48,7 +48,7 @@ impl NavUndo {
     /// The notice's opacity at `now`: in over `UNDO_NOTICE`, out over it
     /// again before it goes.
     fn opacity(&self, now: std::time::Instant) -> f32 {
-        let fade = std::time::Duration::from_millis(MOTION_UNDO_NOTICE_MS);
+        let fade = std::time::Duration::from_millis(MOTION_UNDO_NOTICE.ms);
         let shown = std::time::Duration::from_millis(NAV_UNDO_SHOWN_MS);
         let since = now.saturating_duration_since(self.at);
         let left = shown.saturating_sub(since);

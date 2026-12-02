@@ -3,15 +3,15 @@
 
 use ferrite_core::protocol::WireReviewState;
 
-use crate::theme::{GREEN, INK_SUBTLE, RED};
+use crate::theme::{OK, TEXT_2, DANGER};
 
 /// How a review ended, in words and the ink they take; `None` when the forge
 /// gave no verdict.
 pub fn review_verdict(state: WireReviewState) -> Option<(&'static str, u32)> {
     match state {
-        WireReviewState::Approved => Some(("Approved", GREEN)),
-        WireReviewState::ChangesRequested => Some(("Changes requested", RED)),
-        WireReviewState::Commented => Some(("Commented", INK_SUBTLE)),
+        WireReviewState::Approved => Some(("Approved", OK)),
+        WireReviewState::ChangesRequested => Some(("Changes requested", DANGER)),
+        WireReviewState::Commented => Some(("Commented", TEXT_2)),
         WireReviewState::Unknown => None,
     }
 }

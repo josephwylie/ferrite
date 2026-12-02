@@ -32,10 +32,10 @@ pub struct ModelChip {
     pub group: SharedString,
 }
 
-/// The model chip's face: the provider's mark at `MODEL_PICKER_MARK`, then
-/// the model in `INK_STRONG` at `W_LABEL`, cut first in a narrow Pane, then
-/// the effort at `W_BODY`, `FOOTER_WORD_GAP` after it and never cut. The
-/// effort is `INK_SUBTLE`, lifting to `INK_STRONG` while the chip is
+/// The model chip's face: the provider's mark at `ICON_LG`, then
+/// the model in `TEXT` at `W_LABEL`, cut first in a narrow Pane, then
+/// the effort at `W_BODY`, `S4` after it and never cut. The
+/// effort is `TEXT_2`, lifting to `TEXT` while the chip is
 /// hovered or its picker is open (T3's suffix).
 pub fn model_effort_chip(chip: ModelChip) -> Div {
     let ModelChip {
@@ -47,7 +47,7 @@ pub fn model_effort_chip(chip: ModelChip) -> Div {
         group,
     } = chip;
     let model = if loading {
-        components::shimmer(model, INK_STRONG)
+        components::shimmer(model, TEXT)
     } else {
         model.into_any_element()
     };
@@ -56,8 +56,8 @@ pub fn model_effort_chip(chip: ModelChip) -> Div {
         div()
             .flex_shrink_0()
             .font_weight(theme::W_BODY)
-            .text_color(rgb(if open { INK_STRONG } else { INK_SUBTLE }))
-            .group_hover(group.clone(), |style| style.text_color(rgb(INK_STRONG)))
+            .text_color(rgb(if open { TEXT } else { TEXT_2 }))
+            .group_hover(group.clone(), |style| style.text_color(rgb(TEXT)))
             .child(effort)
     });
     div()
@@ -65,29 +65,29 @@ pub fn model_effort_chip(chip: ModelChip) -> Div {
         .flex_shrink(1.)
         .min_w_0()
         .items_center()
-        .gap(px(theme::SPACE_1_5))
+        .gap(px(theme::S3))
         .child(
             div()
                 .debug_selector(move || mark_selector.clone())
                 .flex_shrink_0()
-                .child(icons::icon(path, theme::MODEL_PICKER_MARK, ink)),
+                .child(icons::icon(path, theme::ICON_LG, ink)),
         )
         .child(
-            chip_face(model, INK_STRONG)
+            chip_face(model, TEXT)
                 .font_weight(theme::W_LABEL)
-                .gap(px(theme::FOOTER_WORD_GAP))
+                .gap(px(theme::S4))
                 .children(effort),
         )
 }
 
-/// The permission mode's word under the box: `INK_SUBTLE`, or
-/// `MODE_ATTENTION_INK` for `Manual` (`theme::mode_is_manual`): the one
+/// The permission mode's word under the box: `TEXT_2`, or
+/// `WARN` for `Manual` (`theme::mode_is_manual`): the one
 /// place it is amber, its menu row neutral (Claude's).
 pub fn mode_chip(label: SharedString, mode: &str) -> Div {
     let ink = if theme::mode_is_manual(mode) {
-        theme::MODE_ATTENTION_INK
+        theme::WARN
     } else {
-        INK_SUBTLE
+        TEXT_2
     };
     chip_face(label, ink)
 }
@@ -104,14 +104,14 @@ pub(super) fn chip_face(label: impl IntoElement, ink: u32) -> Div {
         .whitespace_nowrap()
         .font_family(theme::FONT_UI)
         .font_weight(theme::W_BODY)
-        .text_size(px(theme::FS_META))
-        .line_height(px(theme::LH_UI))
+        .text_size(px(theme::T_SM))
+        .line_height(px(theme::LH_LG))
         .text_color(rgb(ink))
         .child(div().min_w_0().truncate().child(label))
 }
 
-/// A footer word's button: `FOOTER_CHIP_H` high at `R_CONTROL`,
-/// `FOOTER_CHIP_PAD_X` at each side, no ground at rest, `paint::RAISED`
+/// A footer word's button: `CTL_SM` high at `R_CTL`,
+/// `S3` at each side, no ground at rest, `SEL`
 /// under the pointer. The cockpit gives it its face and its menu. It may
 /// narrow past its label, which then cuts (`composer_footer`).
 pub fn toolbar_chip(
@@ -120,24 +120,24 @@ pub fn toolbar_chip(
 ) -> gpui::component::button::Button {
     chip_button(id, cx)
         .p_0()
-        .h(px(theme::FOOTER_CHIP_H))
-        .px(px(theme::FOOTER_CHIP_PAD_X))
+        .h(px(theme::CTL_SM))
+        .px(px(theme::S3))
         .min_w_0()
         .flex_shrink(1.)
-        .rounded(px(theme::R_CONTROL))
+        .rounded(px(theme::R_CTL))
 }
 
-/// The toolbar's `+`: a `COMPOSER_ATTACH` square that attaches files,
+/// The toolbar's `+`: a `CTL` square that attaches files,
 /// with its menu up while `open`.
 pub fn attach_button(open: bool, cx: &gpui::App) -> gpui::component::button::Button {
     chip_button("composer-attach", cx)
         .debug_selector(|| "composer-attach".into())
         .p_0()
-        .size(px(theme::COMPOSER_ATTACH))
+        .size(px(theme::CTL))
         .flex_shrink_0()
-        .rounded(px(theme::R_CONTROL))
+        .rounded(px(theme::R_CTL))
         .tip_unless_open(open, "Attach files")
-        .child(icon(icons::PLUS, theme::COMPOSER_ATTACH_ICON, INK_STRONG))
+        .child(icon(icons::PLUS, theme::ICON_LG, TEXT))
 }
 
 /// Which of the Composer's primary actions stand (T3's): Solo's stop while
@@ -156,11 +156,11 @@ pub fn primary_actions(running: bool, empty: bool) -> PrimaryActions {
     }
 }
 
-/// The send circle (`COMPOSER_SEND` round, growing to
+/// The send circle (`BAR` round, growing to
 /// `MOTION_SEND_HOVER_SCALE` under the pointer). With
-/// something to send it is lit, T3's: `SEND_LIT` with an `ON_SEND_LIT`
-/// arrow under a `SEND_LIT_HIGHLIGHT` top edge; with nothing (`empty`)
-/// `paint::SEND` with the arrow in `INK_SUBTLE`, still
+/// something to send it is lit, T3's: `ACCENT` with an `ON_ACCENT`
+/// arrow under a `TRANSPARENT` top edge; with nothing (`empty`)
+/// `ACCENT` with the arrow in `TEXT_2`, still
 /// pressable. While a turn runs (`steer`) the arrow morphs into the steer
 /// glyph (`send_glyph`). The tooltip names the key.
 pub fn send_button(
@@ -168,21 +168,21 @@ pub fn send_button(
     empty: bool,
     cx: &gpui::App,
 ) -> gpui::component::button::Button {
-    let (size, glyph) = (theme::COMPOSER_SEND, theme::COMPOSER_SEND_ICON);
+    let (size, glyph) = (theme::BAR, theme::ICON);
     let lit = !empty;
     let (rest, hover, press, ink): (gpui::Hsla, gpui::Hsla, gpui::Hsla, u32) = if lit {
         (
-            rgb(theme::SEND_LIT).into(),
-            rgb(theme::SEND_LIT_HOVER).into(),
-            rgb(theme::SEND_LIT_HOVER).into(),
-            theme::ON_SEND_LIT,
+            rgb(theme::ACCENT).into(),
+            rgb(theme::ACCENT).into(),
+            rgb(theme::ACCENT).into(),
+            theme::ON_ACCENT,
         )
     } else {
         (
-            theme::paint::SEND.into(),
-            theme::paint::SEND.into(),
-            theme::paint::PRESS.into(),
-            INK_SUBTLE,
+            rgb(theme::ACCENT).into(),
+            rgb(theme::ACCENT).into(),
+            theme::SEL.into(),
+            TEXT_2,
         )
     };
     let lift = theme::MOTION_SEND_HOVER_SCALE;
@@ -204,31 +204,31 @@ pub fn send_button(
                     .inset_0()
                     .rounded_full()
                     .border_t_1()
-                    .border_color(rgba(theme::SEND_LIT_HIGHLIGHT)),
+                    .border_color(theme::TRANSPARENT),
             )
         })
         .child(send_glyph(steer, glyph, ink))
 }
 
-/// Stop (T3's interrupt): a `COMPOSER_STOP` circle in `STOP`, `STOP_HOVER`
+/// Stop (T3's interrupt): a `CTL` circle in `DANGER`, `DANGER`
 /// under the pointer, its white rounded square; the tooltip says
 /// `Interrupt` and names the key.
 pub fn stop_button(cx: &gpui::App) -> gpui::component::button::Button {
     components::faded_button(
         "composer-stop",
-        rgba(theme::STOP).into(),
-        rgba(theme::STOP_HOVER).into(),
-        rgba(theme::STOP_HOVER).into(),
-        rgb(theme::ON_SEND_LIT).into(),
+        rgb(theme::DANGER).into(),
+        rgb(theme::DANGER).into(),
+        rgb(theme::DANGER).into(),
+        rgb(theme::ON_ACCENT).into(),
         cx,
     )
     .debug_selector(|| "composer-stop".into())
     .p_0()
-    .size(px(theme::COMPOSER_STOP))
+    .size(px(theme::CTL))
     .flex_shrink_0()
     .rounded_full()
     .tip_with_key("Interrupt", components::bound_chord("cockpit::Interrupt"))
-    .child(icon(icons::STOP, theme::COMPOSER_STOP_ICON, theme::ON_SEND_LIT))
+    .child(icon(icons::STOP, theme::ICON_SM, theme::ON_ACCENT))
 }
 
 /// The send circle's glyph, morphing between `arrow-up` and the steer
@@ -289,8 +289,8 @@ pub struct ComposerControls {
 }
 
 /// Where an empty Thread's or a draft's work runs, Codex's strip over the
-/// box: `ENV_STRIP_H` of `paint::ENV_STRIP`, `ENV_STRIP_INSET` in from the
-/// box's sides, its top corners `R_FLOAT`, standing on the box's top edge;
+/// box: `BAR_LG` of `SEL`, `S5` in from the
+/// box's sides, its top corners `R_PANE`, standing on the box's top edge;
 /// its chips (a draft's pickers, `band_chip`; an empty Thread's words,
 /// `env_word`) from its left.
 pub fn env_strip(chips: Vec<AnyElement>) -> Div {
@@ -298,13 +298,13 @@ pub fn env_strip(chips: Vec<AnyElement>) -> Div {
         .debug_selector(|| "composer-env".into())
         .flex()
         .items_center()
-        .gap(px(theme::ENV_CHIP_GAP))
+        .gap(px(theme::S5))
         .min_w_0()
-        .h(px(theme::ENV_STRIP_H))
-        .mx(px(theme::ENV_STRIP_INSET))
-        .px(px(theme::ENV_STRIP_PAD_X))
-        .rounded_t(px(theme::R_FLOAT))
-        .bg(theme::paint::ENV_STRIP)
+        .h(px(theme::BAR_LG))
+        .mx(px(theme::S5))
+        .px(px(theme::S4))
+        .rounded_t(px(theme::R_PANE))
+        .bg(theme::SEL)
         .overflow_hidden()
         .children(chips.into_iter().map(|chip| {
             div()
@@ -316,13 +316,13 @@ pub fn env_strip(chips: Vec<AnyElement>) -> Div {
         }))
 }
 
-/// An env strip chip's face: its mark in `INK_SUBTLE`, then its words in
-/// `INK_STRONG`, cut at their end.
+/// An env strip chip's face: its mark in `TEXT_2`, then its words in
+/// `TEXT`, cut at their end.
 pub(crate) fn env_face(mark: ChipMark, label: SharedString) -> Div {
     let mark = match mark {
-        ChipMark::Icon(name) => icon(name, theme::ENV_MARK, INK_STRONG).into_any_element(),
+        ChipMark::Icon(name) => icon(name, theme::ICON_SM, TEXT).into_any_element(),
         ChipMark::Ring(fraction) => {
-            ferrite_ui::components::progress_ring(theme::ENV_MARK, fraction, rgb(INK_STRONG).into())
+            ferrite_ui::components::progress_ring(theme::ICON_SM, fraction, rgb(TEXT).into())
                 .debug_selector(|| "band-chip-ring".into())
                 .into_any_element()
         }
@@ -332,9 +332,9 @@ pub(crate) fn env_face(mark: ChipMark, label: SharedString) -> Div {
         .flex_shrink(1.)
         .min_w_0()
         .items_center()
-        .gap(px(theme::ENV_MARK_GAP))
+        .gap(px(theme::S3))
         .child(div().flex().flex_shrink_0().child(mark))
-        .child(chip_face(label, INK_STRONG))
+        .child(chip_face(label, TEXT))
 }
 
 /// What leads a band chip's words: its mark, or how far something it
@@ -354,8 +354,8 @@ pub fn env_word(mark: &'static str, label: SharedString) -> Div {
         .flex()
         .items_center()
         .min_w_0()
-        .h(px(theme::FOOTER_CHIP_H))
-        .px(px(theme::FOOTER_CHIP_PAD_X))
+        .h(px(theme::CTL_SM))
+        .px(px(theme::S3))
         .child(env_face(ChipMark::Icon(mark), label))
 }
 
@@ -371,7 +371,7 @@ pub fn env_machine(name: SharedString) -> Stateful<Div> {
         .tooltip(ferrite_ui::menu::tooltip(name))
 }
 
-/// The Solo box's footer (`COMPOSER_FOOTER_H`, under the box, Claude's):
+/// The Solo box's footer (`BAR_LG`, under the box, Claude's):
 /// at the right the model and effort, then the permission mode as plain
 /// words, then the plan-usage ring (where the work runs stands over the
 /// box, `env_strip`). In a narrow box what matters least gives way: the
@@ -404,7 +404,7 @@ pub fn composer_footer(
         .min_w_0()
         .overflow_hidden()
         .items_center()
-        .gap(px(theme::FOOTER_CHIP_GAP))
+        .gap(px(theme::S3))
         .child(div().flex_1().min_w_0())
         .children(model.map(give))
         .children(hold.into_iter().map(held))
@@ -432,7 +432,7 @@ pub(super) struct ComposerStack<'a> {
     /// Whether this Pane holds the keyboard: the line's debug name, and on
     /// a board whether its Composer is live.
     pub(super) focused: bool,
-    /// Native files hover the Pane: the band's edge is `DROP_EDGE`,
+    /// Native files hover the Pane: the band's edge is `PRIMARY_RING`,
     /// saying where they will land.
     pub(super) drop_target: bool,
     /// The Composer's controls, wired in the cockpit: the `+`, send and
@@ -458,8 +458,8 @@ pub(super) fn composer_region(
     box_composer(view, transcript, stack)
 }
 
-/// The Composer (SPEC §5.5): a box `COMPOSER_OUTSET` past the reading
-/// column at each side — `paint::FIELD` at `R_COMPOSER`, its `FIELD_RING`
+/// The Composer (SPEC §5.5): a box `S6` past the reading
+/// column at each side — `FLOAT` at `R_CARD`, its `LINE_2`
 /// laid outside it — holding the pending files, the input (no `❯`) and the
 /// toolbar the cockpit wires; the queue strip stands over it as its own
 /// card, the footer under it. Files dragged over it light its edge and say
@@ -489,14 +489,7 @@ fn box_composer(view: &PaneView, transcript: Option<&Transcript>, stack: Compose
             .and_then(|transcript| ferrite_core::wrap_up::offered(transcript.blocks()))
             .map(|_| ferrite_ui::keymap::WRAP_UP)
     };
-    let ring = |ink: u32| components::outer_ring(theme::R_COMPOSER, rgba(ink));
-    // T3's `inset-shadow-2xs`: a hairline of light along the box's top.
-    let highlight = div()
-        .absolute()
-        .inset_0()
-        .rounded(px(theme::R_COMPOSER))
-        .border_t_1()
-        .border_color(rgba(theme::COMPOSER_TOP_HIGHLIGHT));
+    let ring = |ink: theme::Paint| components::outer_ring(theme::R_CARD, ink);
     let field = div()
         .debug_selector(|| "composer-block".into())
         .when(drop_target, |field| {
@@ -507,27 +500,26 @@ fn box_composer(view: &PaneView, transcript: Option<&Transcript>, stack: Compose
         .flex_col()
         .flex_shrink_0()
         .min_w_0()
-        .rounded(px(theme::R_COMPOSER))
-        .bg(theme::paint::FIELD)
+        .rounded(px(theme::R_CARD))
+        .bg(rgb(theme::FLOAT))
         .font_family(theme::FONT_UI)
-        .text_size(px(theme::FS_UI))
-        .line_height(px(theme::LH_UI))
-        .text_color(rgb(INK_STRONG))
+        .text_size(px(theme::T_MD))
+        .line_height(px(theme::LH_LG))
+        .text_color(rgb(TEXT))
         .when_some(key_context, |field, context| field.key_context(context))
         .when_some(view.transcript(), |field, transcript| {
             field.on_action(move |_: &crate::composer::SendNextStep, _, cx| {
                 transcript.update(cx, |transcript, cx| transcript.press_first_step(cx));
             })
         })
-        .child(ring(theme::paint::FIELD_RING.rgba()))
-        .child(highlight);
+        .child(ring(theme::LINE_2));
     let mut field = components::on_bounds(field, move |bounds, _, _| {
         geometry.set(PaneGeometry {
             composer: Some(bounds),
             ..geometry.get()
         })
     });
-    // Files hovering the Pane: the box's edge in `DROP_EDGE`, and (last,
+    // Files hovering the Pane: the box's edge in `PRIMARY_RING`, and (last,
     // so it paints over the contents) one line that says what letting go
     // does.
     let drop_hint = drop_target.then(|| {
@@ -538,15 +530,15 @@ fn box_composer(view: &PaneView, transcript: Option<&Transcript>, stack: Compose
             .flex()
             .items_center()
             .justify_center()
-            .gap(px(theme::SPACE_2))
-            .rounded(px(theme::R_COMPOSER))
-            .bg(theme::paint::FIELD)
-            .text_color(rgb(INK_STRONG))
-            .child(icon(icons::PLUS, theme::COMPOSER_ATTACH_ICON, INK_STRONG))
+            .gap(px(theme::S4))
+            .rounded(px(theme::R_CARD))
+            .bg(rgb(theme::FLOAT))
+            .text_color(rgb(TEXT))
+            .child(icon(icons::PLUS, theme::ICON_LG, TEXT))
             .child("Drop files to attach")
     });
     if drop_target {
-        field = field.child(ring(theme::DROP_EDGE));
+        field = field.child(ring(theme::PRIMARY_RING));
     }
     if let Some(error) = draft_error {
         field = field.child(ferrite_ui::motion::fade_in(
@@ -554,17 +546,17 @@ fn box_composer(view: &PaneView, transcript: Option<&Transcript>, stack: Compose
             div()
                 .flex_shrink_0()
                 .min_w_0()
-                .px(px(theme::COMPOSER_INPUT_PAD_X))
-                .pt(px(theme::COMPOSER_INPUT_PAD_B))
+                .px(px(theme::S5))
+                .pt(px(theme::S4))
                 .whitespace_normal()
-                .text_color(rgb(BLOCKED))
+                .text_color(rgb(DANGER))
                 .child(error),
             ferrite_ui::motion::FADE_QUICK,
             1.0,
         ));
     }
     // The pending files ride inside the box, over the text they go with
-    // (as Claude's and Codex's do), the text `ATTACH_ROW_GAP` under them.
+    // (as Claude's and Codex's do), the text `S4` under them.
     let attached = attachments.is_some();
     if let Some(attachments) = attachments {
         field = field.child(
@@ -574,8 +566,8 @@ fn box_composer(view: &PaneView, transcript: Option<&Transcript>, stack: Compose
                 .flex_shrink_0()
                 .w_full()
                 .min_w_0()
-                .pt(px(theme::COMPOSER_INPUT_PAD_T))
-                .px(px(theme::COMPOSER_INPUT_PAD_X))
+                .pt(px(theme::S5))
+                .px(px(theme::S5))
                 // A row's slot, as the shelf gives them: the chips take the
                 // width and cut their names only when it runs out.
                 .child(div().flex_1().min_w_0().child(attachments)),
@@ -597,9 +589,9 @@ fn box_composer(view: &PaneView, transcript: Option<&Transcript>, stack: Compose
         .min_w_0()
         .font_family(theme::FONT_UI)
         .font_weight(theme::W_BODY)
-        .text_size(px(theme::FS_COMPOSER))
+        .text_size(px(theme::T_LG))
         .line_height(px(theme::COMPOSER_ROW_H))
-        .text_color(rgb(INK_STRONG))
+        .text_color(rgb(TEXT))
         .child(view.composer.clone());
     let ghost = placeholder(decision.is_some(), draft, transcript, suggestion);
     line = line.child(LineGhost {
@@ -625,7 +617,7 @@ fn box_composer(view: &PaneView, transcript: Option<&Transcript>, stack: Compose
             .flex()
             .flex_shrink_0()
             .items_center()
-            .h(px(theme::COMPOSER_ATTACH))
+            .h(px(theme::CTL))
             .child(control)
     };
     let live_key = namespace.clone();
@@ -650,13 +642,13 @@ fn box_composer(view: &PaneView, transcript: Option<&Transcript>, stack: Compose
                     .flex()
                     .min_w_0()
                     .min_h(px(theme::COMPOSER_HERO_INPUT_H))
-                    .px(px(theme::COMPOSER_INPUT_PAD_X))
+                    .px(px(theme::S5))
                     .pt(px(if attached {
-                        theme::ATTACH_ROW_GAP
+                        theme::S4
                     } else {
-                        theme::COMPOSER_INPUT_PAD_T
+                        theme::S5
                     }))
-                    .pb(px(theme::COMPOSER_INPUT_PAD_B))
+                    .pb(px(theme::S4))
                     // The line fills the room, its text at the top, so
                     // typing grows the box upward from its fixed foot.
                     .child(live.items_stretch()),
@@ -666,8 +658,8 @@ fn box_composer(view: &PaneView, transcript: Option<&Transcript>, stack: Compose
                     .debug_selector(|| "composer-toolbar".into())
                     .flex()
                     .items_center()
-                    .h(px(theme::COMPOSER_TOOLBAR_H))
-                    .px(px(theme::COMPOSER_TOOLBAR_PAD_X))
+                    .h(px(theme::BAR_LG))
+                    .px(px(theme::S4))
                     .children(attach.map(slot))
                     .child(div().flex_1())
                     .children(primary.map(slot)),
@@ -678,10 +670,10 @@ fn box_composer(view: &PaneView, transcript: Option<&Transcript>, stack: Compose
                 .debug_selector(|| "composer-row".into())
                 .flex()
                 .items_end()
-                .gap(px(theme::COMPOSER_ROW_GAP))
+                .gap(px(theme::S3))
                 .min_w_0()
-                .p(px(theme::COMPOSER_ROW_PAD))
-                .when(attached, |row| row.pt(px(theme::ATTACH_ROW_GAP)))
+                .p(px(theme::S3))
+                .when(attached, |row| row.pt(px(theme::S4)))
                 .children(attach.map(slot))
                 .child(live.py(px(theme::COMPOSER_TEXT_PAD_Y)))
                 .children(primary.map(slot)),
@@ -715,7 +707,7 @@ fn box_composer(view: &PaneView, transcript: Option<&Transcript>, stack: Compose
     })
     .children(offer.map(in_column))
     .children(queue.map(|queue| {
-        in_column(queue).pb(px(theme::QUEUE_CARD_GAP))
+        in_column(queue).pb(px(theme::S4))
     }))
     // Where the work runs, on the box's top edge (Codex's).
     .children(env.map(in_column))
@@ -728,13 +720,13 @@ fn box_composer(view: &PaneView, transcript: Option<&Transcript>, stack: Compose
             .flex()
             .items_center()
             .min_w_0()
-            .h(px(theme::COMPOSER_FOOTER_H))
-            .px(px(theme::COMPOSER_OUTSET - theme::FOOTER_CHIP_PAD_X))
+            .h(px(theme::BAR_LG))
+            .px(px(theme::S6 - theme::S3))
             .children(footer),
     ))
 }
 
-/// Stop then send, `PRIMARY_ACTIONS_GAP` apart (T3's `gap-2`), or none.
+/// Stop then send, `S4` apart (T3's `gap-2`), or none.
 fn primary_slot(stop: Option<AnyElement>, send: Option<AnyElement>) -> Option<AnyElement> {
     if stop.is_none() && send.is_none() {
         return None;
@@ -743,14 +735,14 @@ fn primary_slot(stop: Option<AnyElement>, send: Option<AnyElement>) -> Option<An
         div()
             .flex()
             .items_center()
-            .gap(px(theme::PRIMARY_ACTIONS_GAP))
+            .gap(px(theme::S4))
             .children(stop)
             .children(send)
             .into_any_element(),
     )
 }
 
-/// What stands over the Composer: `SHELF_GAP` over the box, the shelf of
+/// What stands over the Composer: `S2` over the box, the shelf of
 /// pending files, kept to the box's inset. The working line is the transcript's last row
 /// (`working_tail`), not the stack's.
 pub(super) fn composer_stack(attachments: Option<AnyElement>) -> Div {
@@ -766,34 +758,34 @@ pub(super) fn composer_stack(attachments: Option<AnyElement>) -> Div {
                 .items_end()
                 .min_w_0()
                 .child(div().flex_1().min_w_0().child(attachments));
-            stack.child(in_column(shelf).pb(px(theme::SHELF_GAP)))
+            stack.child(in_column(shelf).pb(px(theme::S2)))
         })
 }
 
-/// One row of the Composer stack, `COMPOSER_INSET` in from the card's
-/// sides and at most `COMPOSER_MAX_W`, the reading column and
-/// `COMPOSER_OUTSET` either side, centred as the transcript is, so the box,
+/// One row of the Composer stack, `S5` in from the card's
+/// sides and at most `COMPOSER_W`, the reading column and
+/// `S6` either side, centred as the transcript is, so the box,
 /// the queue and the shelf frame the messages they follow (Claude's).
 pub(super) fn in_column(row: impl IntoElement) -> Div {
     div()
         .flex()
         .justify_center()
         .min_w_0()
-        .px(px(theme::COMPOSER_INSET))
+        .px(px(theme::S5))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .max_w(px(theme::COMPOSER_MAX_W))
+                .max_w(px(theme::COMPOSER_W))
                 .child(row),
         )
 }
 
 /// The queue strip (Claude's): its own card over the box at `R_CARD` on
-/// `paint::RAISED`, a `QUEUE_CARD_H` row for each queued message in the
+/// `SEL`, a `HEAD` row for each queued message in the
 /// order they go — `queued` lists the latest first, so the strip reads
 /// it upwards — `N messages queued` leading the first. Each row is its
-/// message on one cut line in `INK_SUBTLE` (`Steering` after one Codex is
+/// message on one cut line in `TEXT_2` (`Steering` after one Codex is
 /// already folding into the running turn) and its own `actions` (send
 /// now, edit, remove), the cockpit's, aimed at it by its id: `actions[i]`
 /// are `queued[i]`'s. Past `QUEUE_ROWS_SHOWN` rows the card scrolls. None
@@ -823,7 +815,7 @@ pub(super) fn queue_card(
                 div()
                     .debug_selector(move || format!("queued-steering-{index}"))
                     .flex_shrink_0()
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_color(rgb(TEXT_2))
                     .child("Steering")
             });
             let count_label = (shown == 0).then(|| {
@@ -832,7 +824,7 @@ pub(super) fn queue_card(
                         .debug_selector(move || format!("queued-count-{count}"))
                         .flex_shrink_0()
                         .font_weight(theme::W_LABEL)
-                        .text_color(rgb(INK_STRONG))
+                        .text_color(rgb(TEXT))
                         .child(queued_count(count)),
                 )
             });
@@ -840,12 +832,12 @@ pub(super) fn queue_card(
                 .flex()
                 .flex_shrink_0()
                 .items_center()
-                .gap(px(theme::QUEUED_GAP))
-                .h(px(theme::QUEUE_CARD_H))
+                .gap(px(theme::S3))
+                .h(px(theme::HEAD))
                 .min_w_0()
-                .pl(px(theme::QUEUED_PAD_X))
+                .pl(px(theme::S6))
                 .pr(px(
-                    theme::QUEUED_PAD_X - (theme::QUEUED_ACTION - theme::QUEUED_ICON) / 2.
+                    theme::S6 - (theme::QUEUED_ACTION - theme::ICON_LG) / 2.
                 ))
                 .children(count_label)
                 .child(
@@ -854,7 +846,7 @@ pub(super) fn queue_card(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_color(rgb(INK_SUBTLE))
+                        .text_color(rgb(TEXT_2))
                         .child(SharedString::from(queued_preview(&item.text))),
                 )
                 .children(steering)
@@ -863,7 +855,7 @@ pub(super) fn queue_card(
                         .flex()
                         .flex_shrink_0()
                         .items_center()
-                        .gap(px(theme::QUEUED_ACTION_GAP))
+                        .gap(px(theme::S4))
                         .children(acts),
                 )
         });
@@ -876,13 +868,13 @@ pub(super) fn queue_card(
             .flex_col()
             .flex_shrink_0()
             .min_w_0()
-            .max_h(px(queue_rows_shown(count) as f32 * theme::QUEUE_CARD_H))
+            .max_h(px(queue_rows_shown(count) as f32 * theme::HEAD))
             .overflow_y_scroll()
             .rounded(px(theme::R_CARD))
-            .bg(theme::paint::RAISED)
+            .bg(theme::SEL)
             .font_family(theme::FONT_UI)
-            .text_size(px(theme::FS_UI))
-            .line_height(px(theme::LH_UI))
+            .text_size(px(theme::T_MD))
+            .line_height(px(theme::LH_LG))
             .whitespace_nowrap()
             .children(rows),
     )
@@ -944,8 +936,8 @@ pub fn queued_close(index: usize, cx: &gpui::App) -> gpui::component::button::Bu
     queued_action("queued-close", index, icons::CLOSE, "Remove", cx)
 }
 
-/// One of a row's actions: a `QUEUED_ACTION` square at `R_CONTROL`, its
-/// icon in `INK_STRONG`, `paint::HOVER` under the pointer; selected as
+/// One of a row's actions: a `QUEUED_ACTION` square at `R_CTL`, its
+/// icon in `TEXT`, `HOVER` under the pointer; selected as
 /// `{id}-{index}`. The cockpit wires its click.
 fn queued_action(
     id: &'static str,
@@ -959,25 +951,25 @@ fn queued_action(
         .p_0()
         .size(px(theme::QUEUED_ACTION))
         .flex_shrink_0()
-        .rounded(px(theme::R_CONTROL))
+        .rounded(px(theme::R_CTL))
         .tip(tip)
-        .child(icon(path, theme::QUEUED_ICON, INK_STRONG))
+        .child(icon(path, theme::ICON_LG, TEXT))
 }
 
-/// A quiet control's button: no ground at rest, `paint::HOVER` under the
-/// pointer over the one 150ms blend, `paint::PRESS` pressed at once.
+/// A quiet control's button: no ground at rest, `HOVER` under the
+/// pointer over the one 150ms blend, `SEL` pressed at once.
 fn chip_button(id: impl Into<gpui::ElementId>, cx: &gpui::App) -> gpui::component::button::Button {
     components::faded_button(
         id,
-        gpui::rgba(theme::TRANSPARENT).into(),
-        theme::paint::HOVER.into(),
-        theme::paint::PRESS.into(),
-        rgb(INK_SUBTLE).into(),
+        theme::TRANSPARENT.into(),
+        theme::HOVER.into(),
+        theme::SEL.into(),
+        rgb(TEXT_2).into(),
         cx,
     )
 }
 
-/// The idle line's placeholder: a couple of words in `PLACEHOLDER_INK` after
+/// The idle line's placeholder: a couple of words in `TEXT_3` after
 /// the caret cell and a space, cut at their end only where even they do not
 /// fit. The keys live behind `?` (ADR 0014), not on the line.
 ///
@@ -1064,7 +1056,7 @@ pub(super) const FILTER_HINT: &str = "Type to filter";
 impl RenderOnce for LineGhost {
     fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
         if self.composer.read(cx).text() == "/" {
-            let size = px(theme::FS_COMPOSER);
+            let size = px(theme::T_LG);
             let mut face = window.text_style();
             face.font_family = theme::FONT_UI.into();
             face.font_weight = theme::W_BODY;
@@ -1072,19 +1064,19 @@ impl RenderOnce for LineGhost {
                 .text_system()
                 .shape_line("/".into(), size, &[face.to_run(1)], None)
                 .width;
-            return ghost_row(Ghost::says(FILTER_HINT), f32::from(slash) + theme::PLACEHOLDER_GAP)
+            return ghost_row(Ghost::says(FILTER_HINT), f32::from(slash) + theme::S3)
                 .into_any_element();
         }
         if self.empty {
             // Clear of the caret's bar, so it never touches `↵ to send`.
-            return ghost_row(self.ghost, theme::PLACEHOLDER_GAP).into_any_element();
+            return ghost_row(self.ghost, theme::S3).into_any_element();
         }
         gpui::Empty.into_any_element()
     }
 }
 
 /// The placeholder drawn on a clipped row one line high, `left` in (Solo's
-/// box: `PLACEHOLDER_GAP` past the caret; a board's band: two cells, after the caret's
+/// box: `S3` past the caret; a board's band: two cells, after the caret's
 /// cell and a space). A prediction lets its own words
 /// truncate before the accept hint, which never goes.
 pub(super) fn ghost_row(ghost: Ghost, left: f32) -> Div {
@@ -1098,7 +1090,7 @@ pub(super) fn ghost_row(ghost: Ghost, left: f32) -> Div {
         .flex()
         .overflow_hidden()
         .whitespace_nowrap()
-        .text_color(rgb(theme::PLACEHOLDER_INK))
+        .text_color(rgb(theme::TEXT_3))
         .child(
             div()
                 .flex_shrink(1.)
@@ -1115,32 +1107,10 @@ pub(super) fn ghost_row(ghost: Ghost, left: f32) -> Div {
                     .flex_shrink_0()
                     .items_center()
                     .h(px(theme::COMPOSER_ROW_H))
-                    .pl(px(theme::SPACE_2))
-                    .child(outline_key_cap(ACCEPT_HINT)),
+                    .pl(px(theme::S4))
+                    .child(ferrite_ui::components::key_cap(ACCEPT_HINT)),
             )
         })
-}
-
-/// T3's outline key cap (`Kbd variant="outline"`): a physical key, so the
-/// hint stays distinct beside the prediction's own words. 1px edges with a
-/// 2px foot in `KEY_CAP_OUTLINE_EDGE`, no ground.
-fn outline_key_cap(key: &'static str) -> Div {
-    div()
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .min_w(px(theme::KEY_CAP_SOFT))
-        .h(px(theme::KEY_CAP_SOFT))
-        .px(px(theme::SPACE_1_5))
-        .border_1()
-        .border_b_2()
-        .border_color(rgba(theme::KEY_CAP_OUTLINE_EDGE))
-        .rounded(px(theme::KEY_CAP_SOFT_R))
-        .text_size(px(theme::FS_BADGE))
-        .font_weight(theme::W_LABEL)
-        .text_color(rgb(INK_SUBTLE))
-        .child(key)
 }
 
 /// #11: whether this Thread still offers adopting a CLI session — no
@@ -1177,7 +1147,7 @@ pub(crate) fn composer_queue_height(_height: f32, count: usize) -> f32 {
     if count == 0 {
         0.
     } else {
-        queue_rows_shown(count) as f32 * theme::QUEUE_CARD_H + theme::QUEUE_CARD_GAP
+        queue_rows_shown(count) as f32 * theme::HEAD + theme::S4
     }
 }
 
@@ -1186,7 +1156,7 @@ pub(crate) fn composer_queue_height(_height: f32, count: usize) -> f32 {
 /// lies outside it), then the footer and the air under it. The working
 /// line stands above and is not part of it.
 pub(super) fn composer_fixed_height() -> f32 {
-    2.0 * (theme::COMPOSER_ROW_PAD + theme::COMPOSER_TEXT_PAD_Y) + theme::COMPOSER_FOOTER_H
+    2.0 * (theme::S3 + theme::COMPOSER_TEXT_PAD_Y) + theme::BAR_LG
 }
 
 /// Leave the majority of a Pane available for its Thread context. Only the
