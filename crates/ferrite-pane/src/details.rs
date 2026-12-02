@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use ferrite_core::ThreadKey;
+use ferrite_ui::glass::Glass;
 use ferrite_ui::motion::{self, Exits, MotionSpec};
 use ferrite_ui::theme::*;
 use gpui::prelude::*;
@@ -291,14 +292,14 @@ pub(crate) fn card(
                 .min_h_0()
                 .overflow_y_scroll()
                 .track_scroll(&scroll)
-                .text_size(px(13.))
                 .font_weight(W_LABEL)
                 .child(sections),
         )
         .child(ferrite_ui::components::scrollbar_layer().child(
             ferrite_ui::components::scrollbar_bar("details-scrollbar", &scroll),
         ));
-    let card = ferrite_ui::menu::float()
+    let card = ferrite_ui::glass::float(Glass::Menu)
+        .p(px(0.))
         .id(("details-card", thread.thread().get() as usize))
         .debug_selector(|| "details-card".into())
         .key_context("ThreadDetails")
@@ -306,8 +307,6 @@ pub(crate) fn card(
         .flex()
         .flex_col()
         .w(px(DETAILS_W))
-        // The menu's glass (`components::Glass::Menu`).
-        .bg(FLOAT_MENU)
         .max_w_full()
         .max_h_full()
         .min_w_0()
@@ -334,6 +333,7 @@ pub(crate) fn card(
                 (!inline && !on_toggle && !choosing).then_some(PaneAsk::CloseDetails)
             })
         })
+        .child(ferrite_ui::art::wash(ART.menu))
         .child(body);
     let drawn = pane.read(cx).details.drawn.clone();
     let card = ferrite_ui::components::on_bounds(card, move |bounds, _, _| drawn.set(Some(bounds)));
@@ -345,7 +345,7 @@ pub(crate) fn card(
         _ => motion::dialog_in_casting(
             ("details-card-in", thread.thread().get() as usize),
             card,
-            ferrite_ui::components::lift,
+            || Glass::Menu.shadow(),
             DETAILS_ORIGIN,
         )
         .into_any_element(),

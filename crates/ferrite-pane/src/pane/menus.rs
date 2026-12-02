@@ -30,14 +30,15 @@ pub struct MenuRow {
     pub tag: Option<SharedString>,
 }
 
-/// The Composer menus' popover: the floating surface, its rows in its
-/// `S2`, as wide as its slot, capped at `max_h` (its row list scrolls past
-/// that): the `/`, `@` and `$` drawer's `SLASH_MENU_MAX_H`, a band
-/// picker's `MENU_MAX_H`.
-pub fn menu_popover(max_h: f32) -> Div {
-    ferrite_ui::components::floating_surface()
+/// The Composer menus' popover: the floating surface as the menu glass
+/// over its faint wash, its rows in its `S2`, as wide as its slot, capped
+/// at `max_h` (its row list scrolls past that): the `/`, `@` and `$`
+/// drawer's `SLASH_MENU_MAX_H`, a band picker's `MENU_MAX_H`.
+pub fn menu_popover(max_h: f32) -> ferrite_ui::glass::GlassSurface {
+    ferrite_ui::glass::float(ferrite_ui::glass::Glass::Menu)
         .w_full()
         .max_h(px(max_h))
+        .child(ferrite_ui::art::wash(ferrite_ui::theme::ART.menu))
 }
 
 /// A `/` or `@` row in the float grammar: the cursor row's fill, the name with

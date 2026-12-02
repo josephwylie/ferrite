@@ -79,12 +79,19 @@ pub fn ring(ink: impl Into<Hsla>, inset: bool) -> BoxShadow {
 /// is. The caller sizes, pads and places it like a `div`, and may round it
 /// otherwise: the blur keeps to its corners.
 pub fn glass(glass: Glass) -> GlassSurface {
+    over(div().rounded(px(theme::R_CARD)), glass)
+}
+
+/// The floating surface (`components::floating_surface`: the UI type, a
+/// column `S2` inside, its own cursor, over what it covers) as `glass`.
+pub fn float(glass: Glass) -> GlassSurface {
+    over(components::floating_surface(), glass)
+}
+
+fn over(surface: Div, glass: Glass) -> GlassSurface {
     GlassSurface {
         blur: glass.blur(),
-        div: div()
-            .rounded(px(theme::R_CARD))
-            .bg(glass.fill())
-            .shadow(glass.shadow()),
+        div: surface.bg(glass.fill()).shadow(glass.shadow()),
     }
 }
 

@@ -269,13 +269,15 @@ impl Find {
         })
     }
 
-    /// The bar: the palette's input row as a float of its own — the
+    /// The bar: the palette's input row as a float of its own, the menu
+    /// glass — the
     /// `search` icon in `TEXT_2`, the query in `TEXT`, the count
     /// muted at the right — hung `S3` under the top right of its host, the
     /// text it searches (`relative`). A host narrower than the bar narrows
     /// the query, never the count. It opens like every float (`float_in`).
     pub fn bar(&self) -> Div {
-        let bar = ferrite_ui::menu::float()
+        let bar = ferrite_ui::glass::float(ferrite_ui::glass::Glass::Menu)
+            .p(px(0.))
             .debug_selector(|| "find-bar".into())
             .w(px(FIND_W))
             .min_w_0()
