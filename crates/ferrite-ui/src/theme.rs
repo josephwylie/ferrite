@@ -106,10 +106,9 @@ pub const TEXT_3: u32 = 0x6a6a6a;
 /// A sidebar row's title at rest.
 pub const TEXT_ROW: u32 = 0xc7c7c7;
 
-/// The provider badges' grounds and their white letter.
+/// The provider badges' grounds.
 pub const PROVIDER_CLAUDE: u32 = 0xd97757;
 pub const PROVIDER_CODEX: u32 = 0x10a37f;
-pub const PROVIDER_INK: u32 = 0xffffff;
 
 /// The terminal's ANSI black, blue and cyan: content colours the prototype
 /// gives no role. Every other ANSI slot is a hue above.
@@ -147,8 +146,6 @@ pub const PRIMARY_RING_HOVER: Paint = mix(INK, 0.44);
 pub const CODE_FILL: Paint = mix(INK, 0.03);
 /// A find match.
 pub const FIND_MARK: Paint = mix(INK, 0.22);
-/// An attachment chip's preview.
-pub const CHIP_PREVIEW: Paint = mix(INK, 0.10);
 /// A diff line added or removed.
 pub const DIFF_ADD: Paint = mix(OK, 0.13);
 pub const DIFF_DEL: Paint = mix(DANGER, 0.13);
@@ -431,9 +428,8 @@ pub mod words {
     /// Waiting on the operator: the status filter's name for it.
     pub const BLOCKED: &str = "blocked";
     /// The nav card's words where T3's differ: a question waits on the
-    /// operator's input, and a run is setting up before its clock starts.
+    /// operator's input.
     pub const INPUT: &str = "input";
-    pub const SETTING_UP: &str = "setting up";
     /// An answer is on its way to the provider.
     pub const SENDING: &str = "sending";
 }

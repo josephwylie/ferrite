@@ -63,9 +63,6 @@ pub enum Verb {
     OpenDecision(MachineId, DecisionNoticeId),
     /// Hide one live request until its handle changes or ends.
     DismissDecision(MachineId, DecisionNoticeId),
-    /// The head's `mark all read`: every row read on every machine, none
-    /// removed.
-    MarkAllRead,
     /// A toast's `1 allow` / `3 deny`.
     Answer(MachineId, DecisionNoticeId, QuickAnswer),
 }

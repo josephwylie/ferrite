@@ -675,7 +675,7 @@ fn inbox_tracks_open_threads_independently_of_notices(cx: &mut TestAppContext) {
     tick(cx);
     view.update(cx, |view, cx| {
         view.focus_thread(threads[0], cx);
-        view.notice_verb(Verb::MarkAllRead, cx);
+        view.cockpit.update(cx, |cockpit, _| cockpit.mark_notices_read());
         view.focus_thread(threads[1], cx);
     });
     tick(cx);

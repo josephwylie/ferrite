@@ -518,11 +518,6 @@ impl CockpitView {
                 self.cockpit
                     .update(cx, |cockpit, _| cockpit.dismiss_decision_notice(machine, &id));
             }
-            // Every row read on every machine, none removed: titles drop
-            // to plain, the badge clears.
-            Verb::MarkAllRead => {
-                self.cockpit.update(cx, |cockpit, _| cockpit.mark_notices_read());
-            }
             Verb::Answer(..) => {}
         }
         cx.notify();
