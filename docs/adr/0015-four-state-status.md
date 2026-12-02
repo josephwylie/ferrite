@@ -1,5 +1,5 @@
 ---
-status: accepted, amended 2026-11-17 (no wall tile), 2026-11-21 (background work is working)
+status: accepted, amended 2026-11-17 (no wall tile), 2026-11-21 (background work is working), 2026-12-03 (three marks in the sidebar)
 date: 2026-10-15
 ---
 
@@ -227,3 +227,17 @@ turn handing over to a shell lost. Both now order by arrival
 (`nav::Arrivals`): when the Thread came into its section, the latest
 first; a Thread listed since before the window watched arrived at its last
 activity. Pending Decisions still lead the list, oldest request first.
+
+## Amendment (2026-12-03): three marks in the sidebar
+
+On the operator's decision, a Thread in the sidebar is working, done or
+at rest, and its row says which with one mark (`nav::mark_of`, drawn by
+`ferrite_ui::status_mark`): the grey working ring (`WORK`, turning once a
+`MOTION_SPIN_MS`, still under reduced motion) for working, failing,
+background work and a waiting Decision alike; the green dot (`OK`) for
+done; nothing for idle and parked. Failed keeps its red dot (`DANGER`).
+There is no needs-you face in the list: a waiting Decision is told by the
+needs-you toast and the Decision card, and ⌘D still walks them. The four
+Attention states, their order, the roll-up and the palette's filters are
+unchanged; only the faces above change, and the yellow mark and `WARN`
+are no longer drawn in the list.

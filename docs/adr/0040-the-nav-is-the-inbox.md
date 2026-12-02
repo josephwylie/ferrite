@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted, amended 2026-12-03 (one-line rows)
 date: 2026-11-10
 ---
 
@@ -30,3 +30,16 @@ chose T3's: one flat list of thread cards, no inbox mode to switch into,
 This supersedes ADR 0015's Attention-list amendment. The four Attention
 states, their order and their roll-up stay; they now sort one list. The
 measured card and shelf spec is `docs/design/t3-reference/sidebar.md`.
+
+## Amendment (2026-12-03): one-line rows
+
+The look (`docs/design/look/`) makes a Thread's card a one-line row, the
+prototype's `.nrow`: its status mark, its title, its
+Project's two-letter tag and its age; under the pointer Snooze and Park
+take the age's place. Its pins, branch, worktree, machine, model and pull
+request move to the row's hover card and the Thread's details card, so the
+row no longer carries a PR badge to press: the Thread menu's `Open PR in
+browser` and the Panel's pull request Surface remain. The shelves keep
+their order, fold and counts in the prototype's face; snoozed and parked
+rows are the same row without the mark. The measured spec is
+`docs/design/look/measured.md`, not `docs/design/t3-reference/sidebar.md`.

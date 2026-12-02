@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted, amended 2026-12-03 (the tools move into the head)
 date: 2026-11-10
 ---
 
@@ -55,3 +55,14 @@ the details card's Lineage names each agent and its state, and Background
 work's `Stop` (or Escape on a running Subagent) stops it. Its
 `Retry` for a saved history that failed to load went with it; opening the
 Subagent again asks again.
+
+## Amendment (2026-12-03): the tools move into the head
+
+The window is now the look prototype's (`docs/design/look/`): the
+sidebar on the bare ground and one content card holding the Pane and the
+Panel. The details card's toggle and the Panel's no longer stand at the
+window's edge over both heads: they end the Pane's own head, against the
+Panel while it shows and at the card's edge once it is hidden. The head
+names a Subagent again, as crumbs only: the Project, the Thread's title
+(pressed, back to the Thread's own chat) and the agent's name, with no
+strip under it; the back arrow and Escape still go back.
