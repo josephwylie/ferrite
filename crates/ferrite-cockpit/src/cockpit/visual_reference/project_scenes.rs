@@ -2,10 +2,11 @@
 //! most with parked Threads, two with Threads at work and one with none;
 //! the page with one row asking for its confirm; the page once that
 //! Project went with its Threads; and the page once its removal stopped
-//! short, one Thread's log unreadable. Seeded like the rest: nothing of
-//! the operator's.
+//! short, another program holding one Thread's files. Seeded like the
+//! rest: nothing of the operator's.
 
 use ferrite_core::provider::Provider;
+use ferrite_engine::store::Pinned;
 use ferrite_settings::projects::ProjectsEvent;
 use ferrite_ui::frame::settings::{Control, PageKey, ProjectAction, ProjectRow};
 
@@ -27,8 +28,25 @@ pub(super) fn handles(state: &str) -> bool {
 const REMOVED: &str = "production-scheduling";
 
 pub(super) fn build(state: &str) -> (Scene, Setup) {
-    let scene = projects();
-    let store = scene.root.join("store");
+    let mut scene = projects();
+    if state == "settings-projects-refused" {
+        // Another program holds one of its Threads' files, so its Server
+        // cannot delete that one; they are let go with the scene.
+        let core = &scene.core;
+        let held = core
+            .known_threads()
+            .into_iter()
+            .filter(|thread| {
+                core.project_of(*thread)
+                    .and_then(|project| core.project(project))
+                    .is_some_and(|project| project.root.ends_with(REMOVED))
+            })
+            .min_by_key(|thread| thread.thread())
+            .expect("a Thread of the Project removed");
+        let pinned = Pinned::new(&scene.root.join("store"), held.thread())
+            .expect("hold a fixture Thread's files");
+        scene.hold.push(Box::new(pinned));
+    }
     let state = state.to_string();
     let setup: Setup = Box::new(move |view, window, cx| {
         // Seeded, so opening never probes the operator's CLIs.
@@ -63,25 +81,9 @@ pub(super) fn build(state: &str) -> (Scene, Setup) {
                     .projects_inputs(cx)
                     .into_iter()
                     .find(|listed| listed.title.as_ref() == REMOVED);
-                let Some(listed) = removed else {
-                    return;
-                };
-                if state == "settings-projects-refused" {
-                    // One of its Threads' logs no longer reads, so its
-                    // Server will not delete that one.
-                    let cockpit = view.cockpit.read(cx);
-                    let unreadable = cockpit
-                        .known_threads()
-                        .into_iter()
-                        .filter(|thread| cockpit.project_of(*thread) == Some(listed.key))
-                        .min_by_key(|thread| thread.thread());
-                    if let Some(thread) = unreadable {
-                        let log = store.join(thread.thread().to_string()).join("log.jsonl");
-                        std::fs::write(log, "not a log
-").expect("spoil a fixture log");
-                    }
+                if let Some(listed) = removed {
+                    page.update(cx, |_, cx| cx.emit(ProjectsEvent::Remove(listed.key)));
                 }
-                page.update(cx, |_, cx| cx.emit(ProjectsEvent::Remove(listed.key)));
             }
             _ => {}
         }
