@@ -28,7 +28,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use ferrite_core::{
-    transcript::{Block, BlockId, Body, Status, ToolState},
+    transcript::{Block, BlockId, Body, Status},
     ThreadId,
 };
 use gpui::{
@@ -56,9 +56,6 @@ use std::{cell::Cell, rc::Rc};
 /// (a change re-renders it), `render` builds it.
 /// What builds a `TranscriptTail`'s row.
 pub(crate) type TailRender = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
-
-/// A pinned prompt band's place: its turn's row and its offset.
-type PinnedBand = Option<(usize, gpui::Pixels)>;
 
 #[derive(Clone)]
 pub struct TranscriptTail {
@@ -106,20 +103,18 @@ pub enum Page {
 /// band jump's pending offset), so two movers never compete for the offset.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Navigate {
-    /// The reader took the scroll (wheel, scrollbar, minimap): nothing
-    /// automatic moves it any more. The room a band jump left stays.
+    /// The reader took the scroll (wheel, scrollbar): nothing automatic
+    /// moves it any more. The room a band jump left stays.
     Reader,
     Page { down: bool },
     Top,
     /// The live tail, following it from there: eased (the Scroll to end
     /// pill), or at once (End, a prompt letting go).
     Tail { eased: bool },
-    /// A turn's band, with its output `offset` scrolled under it.
+    /// A turn's band at the top of the view, scrolled `offset` px on.
     Band { turn: usize, offset: f32 },
-    /// A row `into` px from the top (the minimap's jumps).
-    At { index: usize, into: f32 },
-    /// A cited message's row: where it lies if its top is readable, else
-    /// its top just below the pinned band.
+    /// A cited message's row: where it lies if its top is in view, else
+    /// its top at the top.
     Cite { row: usize },
     /// A Find hit's row: where it lies if it is in view, else its top.
     Reveal { row: usize },
@@ -142,7 +137,7 @@ pub enum ScrollTarget {
     /// The top of the rows.
     Top,
     /// `offset` pixels below the top of turn `turn`'s prompt band (0 is the
-    /// first prompt in the window), its band pinned above.
+    /// first prompt in the window).
     TurnBand { turn: usize, offset: f32 },
 }
 
@@ -491,19 +486,8 @@ pub struct TranscriptView {
     transcript_focus: FocusHandle,
     controls_end: FocusHandle,
     document: gpui::base::TextSelectionDocument,
-    /// The pinned prompt band's height, as of the last layout: the next
-    /// turn's band pushes it up by what it overlaps.
-    pinned_h: Rc<Cell<gpui::Pixels>>,
-    /// The pinned band this frame drew, to notice a layout that moves it.
-    pinned_drawn: Rc<Cell<PinnedBand>>,
-    /// The position a re-render was last asked for.
-    pinned_asked: Rc<Cell<Option<PinnedBand>>>,
-    /// The row a Go to source is landing, with the band height it last
-    /// saw (none yet): the band is its own turn's, measured only once drawn,
-    /// so layout re-lands the row until that height stops changing.
-    cite_landing: Rc<Cell<Option<(usize, Option<gpui::Pixels>)>>>,
-    /// Each row's laid-out height, as the list last measured it: the
-    /// minimap places its ticks and its view band from these.
+    /// Each row's laid-out height, as the list last measured it: how far
+    /// a visual's row lies from the screen (`visual::Shelf::reach`).
     heights: Rc<std::cell::RefCell<HashMap<RowId, f32>>>,
     /// Where each disclosure control was last laid out, which the tests
     /// aim at.
@@ -678,10 +662,6 @@ impl TranscriptView {
             // transcript instead of wrapping round the window.
             controls_end: cx.focus_handle().tab_stop(true),
             document: gpui::base::TextSelectionDocument::new(scope, cx),
-            pinned_h: Rc::new(Cell::new(gpui::px(0.))),
-            pinned_drawn: Rc::new(Cell::new(None)),
-            pinned_asked: Rc::new(Cell::new(None)),
-            cite_landing: Rc::new(Cell::new(None)),
             heights: Default::default(),
             used_steps: HashSet::new(),
             missing_sources: HashSet::new(),
@@ -1170,7 +1150,6 @@ impl TranscriptView {
     /// sent prompt's hold, a band jump still sizing its room. The room
     /// already under the rows stays, used up as they arrive.
     fn revoke_automatic_movement(&mut self) {
-        self.cite_landing.set(None);
         self.cited = None;
         self.scroll.cancel_ease();
         self.scroll.release_reading_place();
@@ -1244,12 +1223,10 @@ impl TranscriptView {
                 }
                 self.scroll.scroll_to(index, px(into));
             }
-            Navigate::At { index, into } => self.scroll.scroll_to(index, px(into)),
             Navigate::Cite { row } => {
                 self.runway.set(Runway::default());
                 self.scroll.list_state().pause_following_tail();
-                self.scroll.scroll_top_below_band(row);
-                self.cite_landing.set(Some((row, None)));
+                self.scroll.reveal_top(row);
             }
             Navigate::Reveal { row } => {
                 self.runway.set(Runway::default());
@@ -1314,8 +1291,7 @@ impl TranscriptView {
         );
     }
 
-    /// Scroll to `target` (a scene's Solo views): the top,
-    /// the live tail, or a turn's band with its output scrolled under it.
+    /// Scroll to `target` (a scene's Solo views): the top, or a turn's band.
     pub fn scroll_to(&mut self, target: ScrollTarget, cx: &mut Context<Self>) {
         self.navigate(
             match target {
@@ -1326,28 +1302,18 @@ impl TranscriptView {
         );
     }
 
-    /// The prompt the operator is reading: the pinned band's turn, else the
-    /// last prompt in the window. What `copy prompt` and `resend prompt`
-    /// act on.
+    /// The prompt the operator is reading: the last prompt in the window.
+    /// What `copy prompt` and `resend prompt` act on.
     pub fn reading_prompt(&self) -> Option<String> {
-        let pinned = self
-            .pinned_prompt()
-            .and_then(|(index, _)| self.rows.get(index))
-            .and_then(|row| match &row.blocks().first()?.body {
-                Body::Prompt(line) => Some(line.clone()),
+        self.input
+            .body
+            .blocks
+            .iter()
+            .rev()
+            .find_map(|block| match &block.body {
+                Body::Prompt(line) if block.wake.is_none() => Some(line.clone()),
                 _ => None,
-            });
-        pinned.or_else(|| {
-            self.input
-                .body
-                .blocks
-                .iter()
-                .rev()
-                .find_map(|block| match &block.body {
-                    Body::Prompt(line) if block.wake.is_none() => Some(line.clone()),
-                    _ => None,
-                })
-        })
+            })
     }
 
     /// The scope this transcript's path targets register under (what
@@ -1497,10 +1463,8 @@ impl TranscriptView {
     fn row_cx<'a>(&'a self, selection: &'a TextRuns) -> pane::RowCx<'a> {
         pane::RowCx {
             selection,
-            rich: &self.rich,
             preview: &self.input.body.preview,
             grid: self.grid(),
-            scope: &self.input.presentation.namespace,
             skills: &self.input.presentation.skills,
         }
     }
@@ -2341,101 +2305,6 @@ impl TranscriptView {
         door.into_any_element()
     }
 
-    /// The pinned prompt: its turn's bubble stuck to the top on a plane in
-    /// the card's fill, the rows passing under it into the top fade. A
-    /// click jumps back to its turn. Wheel gestures scroll the list.
-    fn pinned_band(
-        &self,
-        index: usize,
-        shift: gpui::Pixels,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let row = self.rows.get(index)?;
-        let block = row.blocks().first()?;
-        let Body::Prompt(line) = &block.body else {
-            return None;
-        };
-        let selection = self.text_runs();
-        let line_height = self.grid().line;
-        let available = f32::from(self.scroll.list_state().viewport_bounds().size.height) / 4.;
-        let lines = ((available / line_height) as usize).clamp(1, theme::PINNED_PROMPT_LINES);
-        let bubble = pane::pinned_prompt(block, line, &self.row_cx(&selection), lines);
-        let measured = self.pinned_h.clone();
-        let goal = self.estimated_tops().0.get(index).copied().unwrap_or(0.);
-        let weak = cx.entity().downgrade();
-        let remask = weak.clone();
-        let id = gpui::ElementId::from(SharedString::from(format!(
-            "transcript-pinned-{}",
-            self.input.presentation.namespace
-        )));
-        let key = ferrite_ui::pointer::hover_key(&id);
-        let t = ferrite_ui::motion::hover_t(&key);
-        if t > 0. && t < 1. {
-            crate::file_links::mark_fading();
-        }
-        let bubble = bubble.id(id).cursor_pointer().bg(ferrite_ui::motion::mix(
-            theme::paint::RAISED.into(),
-            theme::paint::SELECTION_HOVER.into(),
-            t,
-        ));
-        let blend = ferrite_ui::motion::hover_listener(key);
-        let bubble = bubble
-            .on_hover(blend)
-            .tooltip(ferrite_ui::menu::tooltip("Back to this prompt"))
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                cx.stop_propagation();
-                let _ = weak.update(cx, |view, cx| view.jump_to_goal(goal, cx));
-            });
-        Some(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(shift)
-                // The list masks its top by the band's height: a band that
-                // changed height lays the list out again under it.
-                .on_children_prepainted(move |bounds, window, cx| {
-                    if let Some(bounds) = bounds.first() {
-                        if (measured.get() - bounds.size.height).abs() > px(0.5) {
-                            let remask = remask.clone();
-                            window.defer(cx, move |_, cx| {
-                                let _ = remask.update(cx, |_, cx| cx.notify());
-                            });
-                        }
-                        measured.set(bounds.size.height);
-                    }
-                })
-                .child(
-                    div()
-                        .id(SharedString::from(format!(
-                            "transcript-pinned-plane-{}",
-                            self.input.presentation.namespace
-                        )))
-                        .block_mouse_except_scroll()
-                        .cursor_default()
-                        .flex()
-                        .justify_center()
-                        .w_full()
-                        .px(px(theme::tx_inset_at(
-                            self.list_w.get(),
-                            self.input.presentation.solo,
-                        )))
-                        .py(px(theme::PINNED_PROMPT_PAD_Y))
-                        .bg(gpui::rgb(theme::tx_ground(self.input.presentation.solo)))
-                        .child(
-                            div()
-                                .flex()
-                                .justify_end()
-                                .w_full()
-                                .max_w(px(theme::TX_COLUMN_MAX_W))
-                                .child(bubble),
-                        ),
-                )
-                .child(top_fade(self.input.presentation.solo))
-                .into_any_element(),
-        )
-    }
-
     /// How far the rows run on under the transcript's foot, past the
     /// list's own foot room (its padding and runway, which hold no row).
     fn rows_below(&self) -> gpui::Pixels {
@@ -2909,7 +2778,7 @@ pub(crate) fn compaction_divider(compaction: &ferrite_core::transcript::Compacti
 }
 
 /// The top fade (`EDGE_FADE`): the ground (T3's stops) fading to nothing, over
-/// what scrolls under the top of the transcript or its pinned prompt.
+/// what scrolls under the top of the transcript.
 fn top_fade(solo: bool) -> gpui::Div {
     ferrite_ui::components::fade(
         gpui::rgb(theme::tx_ground(solo)).into(),
@@ -2973,272 +2842,6 @@ fn target_context(input: &TranscriptInput) -> TargetContext {
     }
 }
 
-/// What a minimap tick marks: a prompt, a failure, a Decision, a pass.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Mark {
-    Prompt,
-    Failure,
-    Decision,
-    Pass,
-}
-
-impl Mark {
-    fn ink(self) -> u32 {
-        match self {
-            Self::Prompt => theme::INK_STRONG,
-            Self::Failure => theme::BLOCKED,
-            Self::Decision => theme::ATTENTION,
-            Self::Pass => theme::RUNNING,
-        }
-    }
-
-    /// What a row is worth a tick for, if anything: a prompt, a failed call
-    /// or turn, a Decision (its record, or the pending one at the tail), a
-    /// passing check.
-    pub(crate) fn of(row: &TranscriptRow) -> Option<Self> {
-        match row.kind() {
-            RowKind::Prompt => return Some(Self::Prompt),
-            RowKind::Tail => return Some(Self::Decision),
-            RowKind::Working | RowKind::LiveTail => return None,
-            _ => {}
-        }
-        let mut pass = false;
-        for block in row.blocks() {
-            match &block.body {
-                Body::Tool(tool) => match &tool.state {
-                    ToolState::Failed(_) => return Some(Self::Failure),
-                    ToolState::Ok if ferrite_core::docview::is_test_run(tool) => pass = true,
-                    _ => {}
-                },
-                Body::TurnEnd(end) => {
-                    if matches!(end.outcome, ferrite_core::TurnOutcome::Error(_)) {
-                        return Some(Self::Failure);
-                    }
-                }
-                Body::Meta(_) => return Some(Self::Decision),
-                _ => {}
-            }
-        }
-        pass.then_some(Self::Pass)
-    }
-}
-
-impl TranscriptView {
-    /// The prompt band the top of the viewport reads under, and how far the
-    /// next turn's band pushes it up: `None` while the band is in place (or
-    /// no prompt heads the rows in view).
-    fn pinned_prompt(&self) -> Option<(usize, gpui::Pixels)> {
-        pinned_of(&self.rows, self.scroll.list_state(), self.pinned_h.get())
-    }
-
-    /// Every row's estimated top and the whole transcript's height, from the
-    /// heights the list last measured (an unmeasured row counts as the
-    /// measured average).
-    fn estimated_tops(&self) -> (Vec<f32>, f32) {
-        let heights = self.heights.borrow();
-        let rows = self.rows.rows();
-        let known: Vec<f32> = rows
-            .iter()
-            .filter_map(|row| heights.get(row.id()).copied())
-            .collect();
-        let fallback = if known.is_empty() {
-            3.0 * self.grid().line
-        } else {
-            known.iter().sum::<f32>() / known.len() as f32
-        };
-        let mut tops = Vec::with_capacity(rows.len());
-        let mut at = 0.0;
-        for row in rows {
-            tops.push(at);
-            at += heights.get(row.id()).copied().unwrap_or(fallback);
-        }
-        (tops, at + theme::body_pad_b(self.input.presentation.solo))
-    }
-
-    /// Where the viewport's top is, in the estimated tops' space.
-    fn scroll_position(&self, tops: &[f32], total: f32) -> f32 {
-        let state = self.scroll.list_state();
-        let view_h = f32::from(state.viewport_bounds().size.height);
-        if self.scroll.is_following_tail() {
-            return (total - view_h).max(0.);
-        }
-        let top = state.logical_scroll_top();
-        tops.get(top.item_ix).copied().unwrap_or(total) + f32::from(top.offset_in_item)
-    }
-
-    /// Scroll to `goal` (estimated tops' space) in one frame, stopping any
-    /// programmatic scroll on its way. T3 eases its minimap's jumps; this
-    /// one snaps, as a drag along the rail lands here on every move.
-    fn jump_to_goal(&mut self, goal: f32, cx: &mut Context<Self>) {
-        let (tops, total) = self.estimated_tops();
-        if tops.is_empty() {
-            self.navigate(Navigate::Reader, cx);
-            return;
-        }
-        let at = goal.clamp(0., total);
-        let index = tops.iter().rposition(|top| *top <= at).unwrap_or(0);
-        let into = (at - tops[index]).max(0.);
-        self.navigate(Navigate::At { index, into }, cx);
-    }
-
-    /// The minimap (the WP-A minimap tokens): a tick per prompt, failure,
-    /// Decision and pass, the viewport as a translucent band while the
-    /// transcript overflows, shown while the pointer is on the Pane. A click
-    /// on a tick jumps to its row; anywhere else on the rail centres the
-    /// view on that point.
-    fn minimap(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let rows = self.rows.rows();
-        if rows.is_empty() {
-            return None;
-        }
-        let state = self.scroll.list_state().clone();
-        let viewport = state.viewport_bounds();
-        let view_h = f32::from(viewport.size.height);
-        let (tops, total) = self.estimated_tops();
-        if view_h <= 0. || total <= 0. {
-            return None;
-        }
-        let overflows = total > view_h + 1.;
-        let scrolled = self.scroll_position(&tops, total);
-        let band_top = (scrolled / total).clamp(0., 1.);
-        let band_h = (view_h / total).clamp(0., 1.);
-        let entity = cx.entity().downgrade();
-        let tops = Rc::new(tops);
-        let ticks: Vec<_> = rows
-            .iter()
-            .enumerate()
-            .filter_map(|(index, row)| {
-                let mark = Mark::of(row)?;
-                let at = tops[index] / total;
-                let entity = entity.clone();
-                let goal = tops[index] + row.gap();
-                Some(
-                    div()
-                        .id(SharedString::from(format!("minimap-tick-{index}")))
-                        .debug_selector(move || format!("minimap-tick-{mark:?}"))
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .top(gpui::relative(at))
-                        .h(px(theme::MINIMAP_TICK_H + 2. * theme::MINIMAP_TICK_INSET))
-                        .mt(px(-theme::MINIMAP_TICK_INSET))
-                        .flex()
-                        .items_center()
-                        .px(px(theme::MINIMAP_TICK_INSET))
-                        .child(
-                            div()
-                                .w_full()
-                                .h(px(theme::MINIMAP_TICK_H))
-                                .rounded(px(theme::MINIMAP_TICK_R))
-                                .bg(gpui::rgb(mark.ink())),
-                        )
-                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                            cx.stop_propagation();
-                            let _ = entity.update(cx, |view, cx| view.jump_to_goal(goal, cx));
-                        }),
-                )
-            })
-            .collect();
-        let rail = SharedString::from(format!(
-            "transcript-minimap-{}",
-            self.input.presentation.namespace
-        ));
-        let band_key = SharedString::from(format!("{rail}-band"));
-        let band_t = ferrite_ui::motion::hover_t(&band_key);
-        let band_ink = ferrite_ui::motion::mix(
-            gpui::rgba(theme::MINIMAP_BAND).into(),
-            gpui::rgba(theme::MINIMAP_BAND_HOVER).into(),
-            band_t,
-        );
-        if band_t > 0. && band_t < 1. {
-            crate::file_links::mark_fading();
-        }
-        let blend = ferrite_ui::motion::hover_listener(band_key);
-        let hover_entity = entity.clone();
-        let jump_entity = entity;
-        Some(
-            div()
-                .id(rail)
-                .debug_selector(|| "transcript-minimap".into())
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .right_0()
-                .w(px(theme::MINIMAP_W))
-                .cursor_pointer()
-                .opacity(0.)
-                .group_hover(pane::PANE_GROUP, |style| style.opacity(1.))
-                .on_hover(move |over, window, cx| {
-                    blend(over, window, cx);
-                    let _ = hover_entity.update(cx, |_, cx| cx.notify());
-                })
-                .when(overflows, |rail| {
-                    rail.child(
-                        div()
-                            .id("minimap-view")
-                            .absolute()
-                            .left(px(theme::MINIMAP_BAND_INSET))
-                            .right(px(theme::MINIMAP_BAND_INSET))
-                            .top(gpui::relative(band_top))
-                            .h(gpui::relative(band_h))
-                            .min_h(px(theme::MINIMAP_BAND_MIN_H))
-                            .rounded(px(theme::MINIMAP_BAND_R))
-                            .bg(band_ink),
-                    )
-                })
-                .children(ticks)
-                .on_mouse_down(MouseButton::Left, move |event, _, cx| {
-                    cx.stop_propagation();
-                    let viewport = state.viewport_bounds();
-                    let height = f32::from(viewport.size.height).max(1.);
-                    let fraction =
-                        (f32::from(event.position.y - viewport.top()) / height).clamp(0., 1.);
-                    let goal = (fraction * total - view_h / 2.).max(0.);
-                    let _ = jump_entity.update(cx, |view, cx| view.jump_to_goal(goal, cx));
-                })
-                .into_any_element(),
-        )
-    }
-}
-
-/// The prompt band the top of the viewport reads under (see
-/// `TranscriptView::pinned_prompt`), from the list's last layout: `None`
-/// before the list has laid out, while the band is in place, or when no
-/// prompt heads the rows in view.
-fn pinned_of(
-    rows: &TranscriptRows,
-    state: &gpui::ListState,
-    pinned_h: gpui::Pixels,
-) -> Option<(usize, gpui::Pixels)> {
-    let rows = rows.rows();
-    let viewport = state.viewport_bounds();
-    if rows.is_empty() || viewport.size.height <= px(0.) {
-        return None;
-    }
-    let top = state.logical_scroll_top();
-    // Past the last row is the tail's sentinel before layout resolves it.
-    if top.item_ix >= rows.len() {
-        return None;
-    }
-    let prompt = rows[..=top.item_ix]
-        .iter()
-        .rposition(|row| row.kind() == RowKind::Prompt)?;
-    if prompt == top.item_ix && top.offset_in_item <= px(rows[prompt].gap()) {
-        return None;
-    }
-    let mut shift = px(0.);
-    if let Some(next) = (top.item_ix + 1..rows.len()).find(|ix| rows[*ix].kind() == RowKind::Prompt)
-    {
-        if let Some(bounds) = state.bounds_for_item(next) {
-            let band_top = bounds.top() + px(rows[next].gap()) - viewport.top();
-            if band_top < pinned_h {
-                shift = band_top - pinned_h;
-            }
-        }
-    }
-    Some((prompt, shift))
-}
-
 impl Render for TranscriptView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.reader_took_scrollbar(cx);
@@ -3258,10 +2861,6 @@ impl Render for TranscriptView {
         let rows = self.rows.clone();
         let selection = self.text_runs();
         let view = cx.entity();
-        // The pinned band reads the last layout, before a tail follow
-        // resets the list to its end sentinel for the next one.
-        let pinned = self.pinned_prompt();
-        self.pinned_drawn.set(pinned);
         if self.scroll.is_following_tail() {
             self.scroll.scroll_to_bottom();
         }
@@ -3321,10 +2920,6 @@ impl Render for TranscriptView {
         let gaps = self.rows.clone();
         let heights = self.heights.clone();
         let weak = cx.entity().downgrade();
-        let pinned_drawn = self.pinned_drawn.clone();
-        let pinned_asked = self.pinned_asked.clone();
-        let cite_landing = self.cite_landing.clone();
-        let pinned_h = self.pinned_h.clone();
         let runway = self.runway.clone();
         let shelf = self.visuals.clone();
         let list_w = self.list_w.clone();
@@ -3413,11 +3008,7 @@ impl Render for TranscriptView {
                         }
                     }
                 }
-                // A pinned band covers the list's top down to its foot; the
-                // rows pass under it into its fade.
-                let now = pinned_of(&gaps, scroll.list_state(), pinned_h.get());
-                let settled = scroll.set_top_mask(now.map(|(_, shift)| pinned_h.get() + shift));
-                // What the list measured feeds the minimap's estimates.
+                // What the list measured: how far a visual off screen lies.
                 {
                     let state = scroll.list_state();
                     let mut heights = heights.borrow_mut();
@@ -3460,41 +3051,6 @@ impl Render for TranscriptView {
                         shelf.reach(&state, &visuals, &height_of, reading, inset, window, cx);
                     });
                 }
-                // The band pinned at render came from the previous layout:
-                // when this layout moves it, render again.
-                let drawn = pinned_drawn.get();
-                let moved = match (now, drawn) {
-                    (Some((a, x)), Some((b, y))) => a != b || (x - y).abs() > px(0.5),
-                    (None, None) => false,
-                    _ => true,
-                };
-                if let Some((row, band)) = cite_landing.get() {
-                    if scroll.scroll_top_below_band(row) {
-                        let weak = weak.clone();
-                        window.defer(cx, move |_, cx| {
-                            let _ = weak.update(cx, |_, cx| cx.notify());
-                        });
-                    } else if band == Some(pinned_h.get()) && !settled && !moved {
-                        cite_landing.set(None);
-                    } else {
-                        cite_landing.set(Some((row, Some(pinned_h.get()))));
-                        let weak = weak.clone();
-                        window.defer(cx, move |_, cx| {
-                            let _ = weak.update(cx, |_, cx| cx.notify());
-                        });
-                    }
-                }
-                // Suppress duplicate requests until the band settles, then
-                // allow a later visit to the same position to redraw it.
-                if !moved {
-                    pinned_asked.set(None);
-                } else if pinned_asked.get() != Some(now) {
-                    pinned_asked.set(Some(now));
-                    let weak = weak.clone();
-                    window.defer(cx, move |_, cx| {
-                        let _ = weak.update(cx, |_, cx| cx.notify());
-                    });
-                }
                 list_h.set(f32::from(scroll.list_state().viewport_bounds().size.height));
                 let width = scroll.list_state().viewport_bounds().size.width;
                 if (f32::from(width) - list_w.get()).abs() >= 0.5 {
@@ -3514,7 +3070,7 @@ impl Render for TranscriptView {
                         });
                     }
                 }
-                if anchored || settled {
+                if anchored {
                     // Lay this transcript (and the Pane around it) out again
                     // where the scroll settled; nothing else moved.
                     let weak = weak.clone();
@@ -3561,7 +3117,6 @@ impl Render for TranscriptView {
             } else {
                 self.input.presentation.selection_scope
             });
-        let pinned = pinned.and_then(|(index, shift)| self.pinned_band(index, shift, cx));
         // Scrolled past the body's top padding: a fade over the padding
         // alone would dim the first row (the list's logical top can name a
         // later row while the rows fit, so read the pixel offset).
@@ -3571,7 +3126,6 @@ impl Render for TranscriptView {
         // Codex's do, rather than ending on a hard cut.
         let cut_below = self.rows_below() > px(0.);
         let latest = self.scroll_to_end_pill(cx);
-        let minimap = self.minimap(cx);
         if crate::file_links::take_fading() {
             cx.notify();
         }
@@ -3603,24 +3157,16 @@ impl Render for TranscriptView {
                         self.scroll.list_state(),
                     )),
             )
-            // What scrolls under the top fades out into the card, under the
-            // pinned prompt when there is one.
-            .children(
-                pinned
-                    .is_none()
-                    .then_some(scrolled)
-                    .filter(|s| *s)
-                    .map(|_| {
-                        div()
-                            .debug_selector(|| "transcript-top-fade".into())
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .right_0()
-                            .child(top_fade(self.input.presentation.solo))
-                    }),
-            )
-            .children(pinned)
+            // What scrolls under the top fades out into the card.
+            .children(scrolled.then(|| {
+                div()
+                    .debug_selector(|| "transcript-top-fade".into())
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .child(top_fade(self.input.presentation.solo))
+            }))
             .children(cut_below.then(|| {
                 div()
                     .debug_selector(|| "transcript-bottom-fade".into())
@@ -3631,7 +3177,6 @@ impl Render for TranscriptView {
                     .child(bottom_fade(self.input.presentation.solo))
             }))
             .children(latest)
-            .children(minimap)
             .children(reply)
             .children(output_menu)
             .children(message_menu)
@@ -3728,62 +3273,6 @@ mod tests {
                 cx.debug_bounds(absent).is_none(),
                 "the unlisted word is plain"
             );
-        }
-    }
-
-    #[gpui::test]
-    fn returning_to_the_tail_keeps_the_pinned_prompt_visible(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            gpui::component::init(cx);
-            super::TranscriptView::empty(
-                ferrite_core::ThreadId::new(1),
-                "pinned-transcript".into(),
-                crate::preview::Preview::new(cx),
-                crate::rich::TextCache::default(),
-                cx,
-            )
-        });
-        cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(600.)));
-        let mut transcript = Transcript::default();
-        let answer = "A paragraph in a long answer.\n\n".repeat(80);
-        turn(&mut transcript, "Keep this prompt visible.", &answer, None);
-        view.update(cx, |view, cx| {
-            let presentation = super::TranscriptPresentation {
-                content_revision: (1, 0),
-                ..view.input.presentation.clone()
-            };
-            let body = super::TranscriptBody {
-                blocks: transcript.blocks().to_vec(),
-                preview: view.input.body.preview.clone(),
-                expanded: Default::default(),
-                target: None,
-            };
-            view.reconcile(
-                presentation,
-                || body,
-                crate::select::TranscriptText::default(),
-                cx,
-            );
-        });
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("transcript-pinned-prompt").is_some());
-
-        for _ in 0..2 {
-            for (page, visible) in [
-                (super::Page::Bottom, true),
-                (super::Page::Up, true),
-                (super::Page::Top, false),
-                (super::Page::Down, true),
-                (super::Page::Bottom, true),
-            ] {
-                view.update(cx, |view, cx| view.page(page, cx));
-                cx.run_until_parked();
-                assert_eq!(
-                    cx.debug_bounds("transcript-pinned-prompt").is_some(),
-                    visible,
-                    "the pinned prompt follows navigation to {page:?}"
-                );
-            }
         }
     }
 

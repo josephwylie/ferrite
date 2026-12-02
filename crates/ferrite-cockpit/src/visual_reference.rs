@@ -479,7 +479,6 @@ const STATES: &[(&str, &[&str])] = &[
     ("settings-notifications", &["app"]),
     ("settings-about", &["app"]),
     ("settings-server", &["app"]),
-    ("large-pinned-prompt", &["app", "narrow"]),
     ("settings-search", &["app"]),
     // (end WP-E)
 
@@ -942,32 +941,6 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
             let ferrite = scene.project("ferrite");
             let (_, feed) = scene.open(Provider::Claude, &ferrite, "");
             feed.account(Provider::Claude);
-            (scene, none)
-        }
-        "large-pinned-prompt" => {
-            let mut scene = Scene::new("large-pinned-prompt");
-            let root = scene.project("ferrite");
-            let (thread, feed) = scene.open(
-                Provider::Claude,
-                &root,
-                "A long prompt stays out of the way",
-            );
-            let _ = scene.core.send(
-                thread,
-                (0..60)
-                    .map(|n| format!("Requirement {n}: preserve the reader's scroll position.\n"))
-                    .collect(),
-            );
-            feed.text(
-                &(0..40)
-                    .map(|n| {
-                        format!(
-                            "Answer paragraph {n}: the full prompt remains available above.\n\n"
-                        )
-                    })
-                    .collect::<String>(),
-            )
-            .end(0.1);
             (scene, none)
         }
         "starting" => {

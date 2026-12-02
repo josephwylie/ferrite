@@ -2303,58 +2303,6 @@ fn the_model_picker_opens_in_place_and_then_rests(cx: &mut TestAppContext) {
     );
 }
 
-/// A minimap click is a jump, and a jump lands in one frame, as both
-/// reference apps' do (motion-measured.md, "Send: what happens around
-/// it"): the view leaves the tail at once and asks for no frame after.
-#[gpui::test]
-fn a_minimap_click_lands_in_one_frame(cx: &mut TestAppContext) {
-    ferrite_ui::motion::testing::drive();
-    let (core, fake) = cockpit("minimap-jump", 1);
-    long_transcripts(&fake);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    cx.simulate_resize(gpui::size(px(1400.), px(900.)));
-    tick(cx);
-    tick(cx);
-    settle(cx);
-    let following = |cx: &mut gpui::VisualTestContext| {
-        view.read_with(cx, |view, cx| {
-            view.panes[0]
-                .read(cx).transcript()
-                .is_some_and(|transcript| transcript.read(cx).is_following_tail())
-        })
-    };
-    assert!(following(cx), "the premise: the view follows the tail");
-    let rail = cx
-        .debug_bounds("transcript-minimap")
-        .expect("the transcript draws its minimap");
-    // Near the rail's top: far from the tail the transcript follows.
-    let top = gpui::point(rail.center().x, rail.top() + px(4.));
-    cx.simulate_mouse_move(top, None, gpui::Modifiers::none());
-    cx.simulate_mouse_down(top, MouseButton::Left, gpui::Modifiers::none());
-    cx.simulate_mouse_up(top, MouseButton::Left, gpui::Modifiers::none());
-    cx.run_until_parked();
-    display_frames(cx);
-    assert!(!following(cx), "the click landed away from the tail");
-    let offset = |cx: &mut gpui::VisualTestContext| {
-        view.read_with(cx, |view, cx| {
-            view.panes[0].read(cx).transcript().map(|transcript| {
-                let top = transcript
-                    .read(cx)
-                    .scroll()
-                    .list_state()
-                    .logical_scroll_top();
-                (top.item_ix, top.offset_in_item)
-            })
-        })
-    };
-    let landed = offset(cx);
-    // Past the scrollbar thumb's linger and fade, which any scroll shows.
-    let thumb = theme::MOTION_SCROLLBAR_LINGER_MS + theme::MOTION_SCROLLBAR_FADE_MS;
-    frames_over(cx, thumb + 32);
-    assert_eq!(offset(cx), landed, "the first frame was the last: no glide");
-    assert_eq!(display_frames(cx), 0, "and nothing eases on");
-}
-
 /// A Read row's path is a link painted over the row's press overlay: a click
 /// on it opens the file in Files and leaves the row folded, while a click on
 /// the verb unfolds the row as before.

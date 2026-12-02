@@ -7,8 +7,7 @@
 //!
 //! The prompt band answers nothing under the pointer, so copy and resend
 //! are commands here (the palette and the keymap call them), acting on the
-//! prompt whose band is pinned at the top of the body — the turn being read
-//! — else the latest.
+//! latest prompt.
 
 use std::path::PathBuf;
 
@@ -370,8 +369,7 @@ impl CockpitView {
         });
     }
 
-    /// The prompt the operator is reading in Pane `index`: the pinned
-    /// band's turn, else the latest prompt in view.
+    /// The prompt the operator is reading in Pane `index`: the latest.
     fn reading_prompt(&self, index: usize, cx: &App) -> Option<String> {
         self.panes
             .get(index)?
@@ -530,8 +528,8 @@ impl CockpitView {
             .map(|shown| shown.id)
     }
 
-    /// Scroll Pane `index`'s transcript to `target`: the top, the live
-    /// tail, or a turn's band with its output under it (a scene's views).
+    /// Scroll Pane `index`'s transcript to `target`: the top or a turn's
+    /// band (a scene's views).
     #[cfg_attr(not(feature = "visual-reference"), allow(dead_code))]
     pub(crate) fn scroll_transcript(
         &mut self,

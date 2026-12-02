@@ -932,7 +932,7 @@ fn expanding_work_at_the_followed_tail_keeps_the_clicked_heading(cx: &mut TestAp
     let fold = cx.debug_bounds("turn-fold").expect("the last turn's fold");
     assert!(
         fold.top() > shown.top() + shown.size.height / 4. && fold.bottom() < shown.bottom(),
-        "the premise: the fold is in view, clear of the pinned band: {fold:?} in {shown:?}"
+        "the premise: the fold is in view, clear of the top: {fold:?} in {shown:?}"
     );
     let words = cx.debug_bounds("turn-fold-words").expect("the fold's words");
     cx.simulate_click(words.center(), gpui::Modifiers::none());

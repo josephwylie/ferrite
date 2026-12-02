@@ -764,11 +764,6 @@ pub(crate) struct PaneCtx<'a> {
     pub resume_offer: Option<AnyElement>,
 }
 
-/// The group name every Pane root carries (`.group(PANE_GROUP)`): what a
-/// child styles itself by while the pointer is anywhere over its Pane (the
-/// minimap's `group_hover`, the prototype's `.pane:hover .mm`).
-pub const PANE_GROUP: &str = "pane";
-
 pub fn render_pane(
     view: &PaneView,
     facts: PaneFacts<'_>,
@@ -979,14 +974,13 @@ fn pane_shell(plane: bool) -> Div {
         .overflow_hidden()
 }
 
-/// The Pane root (F-1): every Pane root is `PANE_GROUP`.
+/// The Pane root (F-1).
 fn pane_frame(pane: Div, key: u64) -> Stateful<Div> {
     div()
         .id(gpui::ElementId::Name(SharedString::from(format!(
             "pane-edge-{key}"
         ))))
         .debug_selector(move || format!("pane-root-{key}"))
-        .group(PANE_GROUP)
         .relative()
         .flex()
         .flex_1()
@@ -1954,14 +1948,11 @@ fn content_row(_grid: Grid) -> Div {
 }
 
 /// Everything one transcript row reads besides its block: the selection its
-/// runs register with, the text cache a pinned copy draws from, the
-/// preview host, the grid, and the transcript's scope.
+/// runs register with, the preview host, the grid, and the Session's skills.
 pub(crate) struct RowCx<'a> {
     pub selection: &'a TextRuns,
-    pub rich: &'a crate::rich::TextCache,
     pub preview: &'a crate::preview::Preview,
     pub grid: Grid,
-    pub scope: &'a SharedString,
     /// The Session's skills: a prompt's `/name` that names one is blue.
     pub skills: &'a [ferrite_core::SessionCommand],
 }
@@ -2222,18 +2213,13 @@ pub fn prompt_text(
     line: &str,
     skills: &[ferrite_core::SessionCommand],
 ) -> (PromptText, Vec<std::path::PathBuf>) {
-    prompt_text_chipping(line, skills, |path| !crate::image_viewer::is_image(path))
-}
-
-/// A prompt line with a chip for each of its files that `chips`.
-fn prompt_text_chipping(
-    line: &str,
-    skills: &[ferrite_core::SessionCommand],
-    chips: fn(&std::path::Path) -> bool,
-) -> (PromptText, Vec<std::path::PathBuf>) {
     let words = ferrite_core::replies::split(line).1;
     let (text, files, _) = ferrite_core::browser_annotations::split(String::from(words));
-    let chipped: Vec<_> = files.iter().filter(|path| chips(path)).cloned().collect();
+    let chipped: Vec<_> = files
+        .iter()
+        .filter(|path| !crate::image_viewer::is_image(path))
+        .cloned()
+        .collect();
     let quotes_code = text
         .split('\n')
         .any(|line| code_spans(line).iter().any(|(code, _)| *code));
@@ -2454,44 +2440,27 @@ fn code_spans(line: &str) -> Vec<(bool, &str)> {
     spans
 }
 
-/// A prompt's words: its literal run or its Markdown with its chips, in
-/// `INK_STRONG`; in the selection, or (`clamp`, the pinned band) outside
-/// it, ending its last kept line in `…` so it says there is more above.
-/// `None` for a prompt of attachments alone.
+/// A prompt's words in the selection: its literal run or its Markdown with
+/// its chips, in `INK_STRONG`. `None` for a prompt of attachments alone.
 fn prompt_words(
     block: &Block,
     text: PromptText,
     gallery: &std::sync::Arc<[std::path::PathBuf]>,
     row_cx: &RowCx,
-    clamp: Option<usize>,
 ) -> Option<AnyElement> {
     Some(match text {
         PromptText::Literal(words) if words.is_empty() => return None,
-        PromptText::Literal(words) => match clamp {
-            Some(lines) => div()
-                .w_full()
-                .min_w_0()
-                .line_clamp(lines)
-                .text_ellipsis()
-                .child(SharedString::from(words))
-                .into_any_element(),
-            None => div()
-                .min_w_0()
-                .child(row_cx.selection.line(block.id, words, Vec::new()))
-                .into_any_element(),
-        },
-        PromptText::Markdown(source) => match clamp {
-            Some(_) => crate::rich::Markdown::new(
-                format!("pinned-prompt-{}-{:?}", row_cx.scope, block.id),
-                source,
-                row_cx.rich.clone(),
-            ),
-            None => row_cx.selection.markdown(block.id, source),
-        }
-        .ink(INK_STRONG)
-        .skills(row_cx.skills.into())
-        .chips(row_cx.preview.clone(), gallery.clone())
-        .into_any_element(),
+        PromptText::Literal(words) => div()
+            .min_w_0()
+            .child(row_cx.selection.line(block.id, words, Vec::new()))
+            .into_any_element(),
+        PromptText::Markdown(source) => row_cx
+            .selection
+            .markdown(block.id, source)
+            .ink(INK_STRONG)
+            .skills(row_cx.skills.into())
+            .chips(row_cx.preview.clone(), gallery.clone())
+            .into_any_element(),
     })
 }
 
@@ -2636,7 +2605,7 @@ pub(crate) fn prompt_row(
         })
         .collect();
     let clamped = face.clamp.as_ref().is_some_and(|clamp| !clamp.open);
-    let bubble = prompt_words(block, text, &gallery, row_cx, None).map(|words| {
+    let bubble = prompt_words(block, text, &gallery, row_cx).map(|words| {
         let join = px(theme::PROMPT_BUBBLE_JOIN_RADIUS);
         prompt_bubble()
             .debug_selector(|| "transcript-prompt".into())
@@ -2736,51 +2705,9 @@ pub(crate) fn prompt_row(
         .into_any_element()
 }
 
-/// The pinned prompt: the turn's bubble (`prompt_row`'s) stuck to the top
-/// of the body while its output scrolls under it — the same `paint::RAISED`
-/// bubble at `R_CARD`, right-aligned, its words clamped to `lines` with
-/// all its files' chips (its images' too) flowing inline after them. Not
-/// part of the selection; the transcript makes it the way back to its turn.
-pub(crate) fn pinned_prompt(block: &Block, line: &str, row_cx: &RowCx, lines: usize) -> Div {
-    let grid = row_cx.grid();
-    let annotation_count = ferrite_core::browser_annotations::split(line.to_owned())
-        .2
-        .len();
-    let (text, files) = prompt_text_chipping(line, row_cx.skills, |_| true);
-    let gallery = prompt_gallery(&files);
-    // The chips close the prompt; their line stands taller, as the
-    // inline chip makes it.
-    let chip_line = if files.is_empty() {
-        0.0
-    } else {
-        theme::PROMPT_CHIP_LINE_EXTRA
-    };
-    let words = prompt_words(block, text, &gallery, row_cx, Some(lines));
-    prompt_bubble()
-        .debug_selector(|| "transcript-pinned-prompt".into())
-        .pb(px(theme::PROMPT_BUBBLE_PAD_Y + chip_line))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .min_w_0()
-                .max_h(px(lines as f32 * grid.line))
-                .overflow_hidden()
-                .children(words)
-                .when(annotation_count > 0, |words| {
-                    words.child(format!(
-                        "{} browser annotation{}",
-                        annotation_count,
-                        if annotation_count == 1 { "" } else { "s" }
-                    ))
-                }),
-        )
-}
-
 /// The prompt's bubble (T3's): `paint::PROMPT_BUBBLE` at
 /// `PROMPT_BUBBLE_RADIUS`, shrinking to its words in Geist `INK_STRONG` at body
-/// weight, never wider than `PROMPT_BUBBLE_MAX_W` of the column. One face
-/// for the echo in its row and its pinned copy.
+/// weight, never wider than `PROMPT_BUBBLE_MAX_W` of the column.
 fn prompt_bubble() -> Div {
     div()
         .max_w(relative(theme::PROMPT_BUBBLE_MAX_W))

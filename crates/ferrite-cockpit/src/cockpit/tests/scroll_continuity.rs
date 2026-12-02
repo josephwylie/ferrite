@@ -179,9 +179,8 @@ fn end_from_far_up_lands_at_once(cx: &mut TestAppContext) {
     assert!(frames[1].abs() <= 0.5, "at once: {frames:?}");
 }
 
-/// Numbered lines under a pinned prompt: each Page Down and Page Up leaves
-/// the line the page before ended on in the readable view, so no line is
-/// hidden by the pinned band on both sides of a page.
+/// Numbered lines: each Page Down and Page Up leaves the line the page
+/// before ended on in view, so no line is skipped on either side of a page.
 #[gpui::test]
 fn paging_leaves_no_line_unread(cx: &mut TestAppContext) {
     bind_production_keys(cx);
@@ -192,31 +191,21 @@ fn paging_leaves_no_line_unread(cx: &mut TestAppContext) {
     let scroll = scroll(&view, cx);
     let view_h = scroll.bounds().size.height;
     let line = transcript(&view, cx).read_with(cx, |t, _| t.line_height());
-    // The readable window in content coordinates, below the pinned band.
     let readable = |scroll: &ferrite_pane::transcript::TranscriptScroll| {
-        let top = f32::from(-scroll.offset().y + scroll.top_mask());
-        (top, f32::from(-scroll.offset().y + view_h))
+        let top = f32::from(-scroll.offset().y);
+        (top, top + f32::from(view_h))
     };
     let mut pages = vec![readable(&scroll)];
-    let mut masks = vec![scroll.top_mask()];
     let mut guard = 0;
     while !scroll.is_following_tail() && guard < 40 {
         cx.simulate_keystrokes("pagedown");
         at(16, cx);
         at(16, cx);
         pages.push(readable(&scroll));
-        masks.push(scroll.top_mask());
         guard += 1;
     }
     assert!(pages.len() > 4, "the premise: several pages: {pages:?}");
-    assert!(
-        pages.iter().any(|(top, _)| *top > pages[0].0 + 1.),
-        "a band pinned: {pages:?}"
-    );
-    assert!(
-        masks.iter().any(|mask| *mask > px(line)),
-        "the pinned band covers more than a line: {masks:?}"
-    );
+    assert!(scroll.is_following_tail(), "paging down reached the end: {pages:?}");
     for pair in pages.windows(2) {
         let overlap = pair[0].1 - pair[1].0;
         assert!(

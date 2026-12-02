@@ -1449,12 +1449,6 @@ pub fn init_components(cx: &mut gpui::App) {
 // - **Reading order.** Rows read down from the top of the body, as a new
 //   conversation does; the tail is followed once they overflow, and a
 //   reader scrolled away from it gets `Scroll to end`.
-// - **The pinned prompt.** The prompt of the turn being read stays pinned at
-//   the top of the body while its output scrolls under it: its own bubble,
-//   right-aligned, clamped to `PINNED_PROMPT_LINES`, on a plane in the
-//   card's fill (`PINNED_PROMPT_PAD_Y` above and below), the rows passing
-//   under it into the top fade (`EDGE_FADE`); pushed up by the next
-//   turn's prompt. A click on it jumps back to its turn.
 // - **Activity.** A call or a run of calls is one muted line in the app's
 //   words (`Edited 3 files ›`, `Ran cargo test · 954 passed ›`), a literal
 //   a step brighter on no chip; no icon, no time, its `›` when it opens.
@@ -1639,8 +1633,7 @@ pub const TX_LIST_ITEM_GAP: f32 = 3.0;
 
 /// The transcript column's inset from the card's edges, left and right
 /// (SPEC §5.4): 28px in Solo, 18px in a Group Pane. Off the space scale:
-/// the mockups' `padding: 0 28px` / `0 18px`. The right inset clears the
-/// minimap rail (`MINIMAP_W`).
+/// the mockups' `padding: 0 28px` / `0 18px`.
 pub const TX_INSET_SOLO: f32 = 28.0;
 pub const TX_INSET_GROUP: f32 = 18.0;
 
@@ -1656,8 +1649,7 @@ pub fn tx_column(width: f32, solo: bool) -> f32 {
 }
 
 /// A Solo transcript's side padding (T3's chat canvas): `TX_INSET_WIDE`
-/// from `TX_INSET_BREAK` wide up, `TX_INSET_NARROW` under it. Either clears
-/// the minimap rail (`MINIMAP_W`).
+/// from `TX_INSET_BREAK` wide up, `TX_INSET_NARROW` under it.
 pub const TX_INSET_WIDE: f32 = 48.0;
 pub const TX_INSET_NARROW: f32 = 12.0;
 pub const TX_INSET_BREAK: f32 = 640.0;
@@ -1752,38 +1744,11 @@ pub const DIFF_SIGN_CELLS: f32 = 2.0;
 /// picture fills it.
 pub const IMAGE_CELLS: f32 = 48.0;
 
-/// **The minimap** (the transcript's scrollbar): a `MINIMAP_W` rail at the
-/// body's right edge, shown while the pointer is anywhere on the Pane
-/// (Composer included) and fading over `MOTION_HOVER_FADE_MS`. A
-/// `MINIMAP_TICK_H` tick (`MINIMAP_TICK_R` corners) per prompt (`INK_STRONG`),
-/// failed call (`BLOCKED`), Decision (`ATTENTION`) and passing check
-/// (`RUNNING`), inset `MINIMAP_TICK_INSET` — 6px wide; the viewport as a
-/// white band at 6% (`MINIMAP_BAND`), 11% under the pointer
-/// (`MINIMAP_BAND_HOVER`), `MINIMAP_BAND_R` corners, inset
-/// `MINIMAP_BAND_INSET`, never shorter than `MINIMAP_BAND_MIN_H`; the band
-/// hides while the whole transcript fits, the ticks stay. A click on a tick
-/// jumps to its row in one frame; anywhere else centres the view on that
-/// point.
-pub const MINIMAP_W: f32 = 12.0;
-pub const MINIMAP_TICK_H: f32 = 2.0;
-pub const MINIMAP_TICK_INSET: f32 = 3.0;
-pub const MINIMAP_TICK_R: f32 = 1.0;
-pub const MINIMAP_BAND_INSET: f32 = 1.0;
-pub const MINIMAP_BAND_MIN_H: f32 = 12.0;
-pub const MINIMAP_BAND_R: f32 = 2.0;
-pub const MINIMAP_BAND: u32 = 0xffffff0f;
-pub const MINIMAP_BAND_HOVER: u32 = 0xffffff1c;
-
 /// The room over a transcript's first row: a Solo Pane's `TX_PAD_T`, a
 /// board Pane's `TX_PAD_T_BOARD`, so a first prompt's bubble never meets
 /// the head's rule (T3's `h-4` top spacer in Solo).
 pub const TX_PAD_T: f32 = SPACE_4;
 pub const TX_PAD_T_BOARD: f32 = SPACE_3;
-/// What a prompt band's chip line adds below it: the prototype's chip is an
-/// `inline-flex` box seated on its icon's synthesized baseline, which lifts
-/// it above the line's strut and grows that line box by two pixels. The
-/// chips close the prompt, so the band takes the extra under its last line.
-pub const PROMPT_CHIP_LINE_EXTRA: f32 = 2.0;
 /// A running test's bar (the prototype's `.bar`): `TEST_BAR_CELLS` wide,
 /// `TEST_BAR_H` tall on a `paint::LINE` track, `RUNNING` fill at sub-pixel
 /// precision easing over `TEST_BAR_EASE_MS`, a cell's margin each side,
@@ -1897,9 +1862,8 @@ pub const MESSAGE_ACTION_PAD_X: f32 = 7.0;
 pub const MESSAGE_ACTION_GLYPH: f32 = 12.0;
 pub const MESSAGE_ACTIONS_GAP: f32 = SPACE_1_5;
 pub const COPIED_HOLD_MS: u64 = 1_500;
-/// **The edge fades**: what scrolls under the top of the transcript (or
-/// under its pinned prompt) fades out over this height into the card, so no
-/// row ends on a hard cut; while rows run on under the foot (into the
+/// **The edge fades**: what scrolls under the top of the transcript fades
+/// out over this height into the card, so no row ends on a hard cut; while rows run on under the foot (into the
 /// Composer, Codex's fade), the foot fades the same way. The nav tree fades at whichever edge still
 /// has rows past it, into the frame. A fade is solid over its first half,
 /// so a row cut right at the edge is hidden, held near-solid
@@ -1954,10 +1918,6 @@ pub const LIGHTBOX_ARROW: f32 = SPACE_6 + SPACE_3;
 /// box fades into the ground over its last `LINE_FADE`, where it would
 /// otherwise end in "…" (the nav's `fade::title_line`).
 pub const LINE_FADE: f32 = SPACE_6;
-/// The pinned prompt keeps at most this many of its lines, its plane
-/// `PINNED_PROMPT_PAD_Y` above and below the bubble.
-pub const PINNED_PROMPT_LINES: usize = 2;
-pub const PINNED_PROMPT_PAD_Y: f32 = SPACE_2;
 /// **Scroll to end** (T3 Code's `ScrollToEndButton`): while the reader is
 /// scrolled away from the tail, a pill floats centred over the transcript's
 /// foot, its own foot `SCROLL_END_INSET` above the Composer's top:
@@ -2185,8 +2145,7 @@ const _: () = assert!(SCROLLBAR_GUTTER <= PANE_PAD_X);
 // outside it (the mockups' `box-shadow: 0 0 0 1px`), so a state change
 // reflows nothing. By precedence (`pane::PaneEdge`): a waiting Pane
 // `WAIT_RING`, focused or not > focused `FOCUS_RING` > at rest
-// `CARD_RING`; a Solo Pane is `Flush`: no ring, no radius. Every Pane root is the `pane::PANE_GROUP`
-// hover group.
+// `CARD_RING`; a Solo Pane is `Flush`: no ring, no radius.
 //
 // **Solo has no head**: the nav's selected row names the Thread and the
 // body starts at the plane's top edge.

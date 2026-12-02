@@ -21,9 +21,6 @@ pub struct TranscriptScroll {
     list: ListState,
     // The passage the reader holds, sampled from native layout for width reflow.
     reading: Rc<RefCell<Option<ReadingPlace>>>,
-    // How much of the viewport's top the pinned band covers, sampled after
-    // layout (find reveals below it).
-    top_mask: Rc<Cell<Pixels>>,
     // A programmatic scroll easing to its target (`ease_to`).
     ease: Rc<RefCell<Option<ScrollEase>>>,
     // How many scrollbar gestures the list had counted when last asked
@@ -116,7 +113,6 @@ impl TranscriptScroll {
         Self {
             list,
             reading: Default::default(),
-            top_mask: Rc::new(Cell::new(px(0.))),
             ease: Default::default(),
             gestures_seen: Rc::new(Cell::new(0)),
         }
@@ -162,7 +158,7 @@ impl TranscriptScroll {
     }
 
     /// Hold the list at `item_ix`, `offset` into it (a scene's turn band, a
-    /// minimap jump): tail following pauses until the reader returns to the
+    /// cited row): tail following pauses until the reader returns to the
     /// end.
     pub(crate) fn scroll_to(&self, item_ix: usize, offset: Pixels) {
         self.ease.take();
@@ -172,30 +168,23 @@ impl TranscriptScroll {
         });
     }
 
-    /// Bring row `index`'s top just below the pinned band, unless its top is
-    /// already readable there. Says whether it moved the view.
-    pub(crate) fn scroll_top_below_band(&self, index: usize) -> bool {
+    /// Bring row `index`'s top to the top of the view, unless its top is
+    /// already in view.
+    pub(crate) fn reveal_top(&self, index: usize) {
         let viewport = self.list.viewport_bounds();
-        let floor = viewport.top() + self.top_mask.get();
-        let placed = self
-            .list
-            .bounds_for_item(index)
-            .is_some_and(|bounds| bounds.top() >= floor && bounds.top() < viewport.bottom());
-        if placed {
-            return false;
+        let placed = self.list.bounds_for_item(index).is_some_and(|bounds| {
+            bounds.top() >= viewport.top() && bounds.top() < viewport.bottom()
+        });
+        if !placed {
+            self.scroll_to(index, px(0.));
         }
-        self.scroll_to(index, px(0.));
-        self.list.scroll_by(-self.top_mask.get());
-        true
     }
 
-    /// Scroll a page up or down: the viewport below the pinned band (the
-    /// rows pass under it), less the line kept in view of the page before.
-    /// Reaching the end resumes following it.
+    /// Scroll a page up or down: the viewport less the line kept in view of
+    /// the page before. Reaching the end resumes following it.
     pub(crate) fn scroll_page(&self, down: bool, keep: Pixels) {
         self.ease.take();
-        let readable = self.list.viewport_bounds().size.height - self.top_mask.get();
-        let page = (readable - keep).max(keep);
+        let page = (self.list.viewport_bounds().size.height - keep).max(keep);
         self.list.scroll_by(if down { page } else { -page });
     }
 
@@ -323,8 +312,7 @@ impl TranscriptScroll {
 
     /// How far below the viewport's top a passage is read.
     fn reading_line(&self) -> Pixels {
-        let mask = self.top_mask.get();
-        mask + (self.list.viewport_bounds().size.height - mask) * READING_LINE
+        self.list.viewport_bounds().size.height * READING_LINE
     }
 
     /// The passage drawn at window height `y`, as the place to hold it at
@@ -412,22 +400,6 @@ impl TranscriptScroll {
             place.width = px(-1.);
         }
         self.remeasure_all();
-    }
-
-    /// How much of the viewport's top the pinned band covers (`band`, its
-    /// foot below the viewport's top; `None` when no band is pinned). Rows
-    /// pass under it into its fade (`EDGE_FADE`), so nothing is cut on a
-    /// line. Whether it changed, so the caller repaints once.
-    pub(crate) fn set_top_mask(&self, band: Option<Pixels>) -> bool {
-        let mask = band.map_or(px(0.), |band| band.max(px(0.)));
-        let changed = (self.top_mask.get() - mask).abs() > px(0.5);
-        self.top_mask.set(mask);
-        changed
-    }
-
-    /// What the pinned band covers of the viewport's top (`set_top_mask`).
-    pub fn top_mask(&self) -> Pixels {
-        self.top_mask.get()
     }
 
     /// Freeze tail following while retaining its automatic re-engagement rule.

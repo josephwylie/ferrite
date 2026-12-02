@@ -564,7 +564,7 @@ alignment.
 
 | Block | Today | New |
 | --- | --- | --- |
-| **Prompt band** (`prompt_row`, `pinned_band`) | Full-width `BAND`, `❯` in `ACCENT` | `FIELD` `#222`, radius 7, padding 8 12, pulled out −12px horizontally so the text keeps its column. `❯` 600 `TEXT_STRONG`, text `TEXT_STRONG`, send time `TEXT_DIM` right. The sticky copy uses the same shape. File chips (`prompt_chip`) become `RAISED` radius 4 chips in `TEXT_STRONG`. |
+| **Prompt band** (`prompt_row`) | Full-width `BAND`, `❯` in `ACCENT` | `FIELD` `#222`, radius 7, padding 8 12, pulled out −12px horizontally so the text keeps its column. `❯` 600 `TEXT_STRONG`, text `TEXT_STRONG`, send time `TEXT_DIM` right. File chips (`prompt_chip`) become `RAISED` radius 4 chips in `TEXT_STRONG`. |
 | **Tool row** (`render_tool`) | Bullet carries the state; path arguments `PATH_INK` | Unchanged grammar: `●` (`TEXT_DIM` done, `RUNNING` live, `BLOCKED` failed, `○` faint when there is no result), name 600 `TEXT_STRONG`, `(args)` all `TEXT_DIM` (no cyan), trail at the right. |
 | **Tool group** | `● Ran 4 commands, read 1 file ›` | Unchanged; the failure count is in `BLOCKED`. |
 | **Result line** (`elbow_line`) | `└` faint, text muted | Unchanged. A lead status word takes its ink: `ok` `RUNNING`, `failed` `BLOCKED`. |
@@ -1206,7 +1206,7 @@ time of writing; search for the name.
 | Pane shell and frame | `pane::pane_shell` :1283, `pane_frame` :1331, `PaneEdge` :1301–1308 | `pane_content`/`pane_cell` (cockpit.rs ~10590/~10516), `parts::pane_slot` |
 | Pane head | `pane::group_head` :2085, `head_dot` :1830, `HeadSlot`/`state_word` :1872/:1917, `title_floor` :2240 | `CockpitView::pane_title` (cockpit.rs ~5675), `grid_board` ~3265 |
 | Tab strip | `pane::tab_strip` :2198, `tasks_strip` :2547 | `CockpitView::subject_strip` (`cockpit/subagents.rs` :511), `subject_tab_face` :372, `subject_mark` :343, `tab_width` :418, overflow :552–586 and :722–766, `child_footer` :872 |
-| Transcript rows | `transcript.rs` `render` :1847, `render_row` :920 (answers :950–985), `pinned_band` :1553, `render_banner` :1196; `pane::prompt_row` :5125, `prompt_chip` :5299, `render_tool` :6330, `tool_dot_ink` :5653, `call_highlights` :5702, `render_tool_group` :6745, `elbow_line` :4771, `failure_line` :5781, `turn_end` :5579, `render_block` :4856, `span_style` :8373 | `transcript/rows.rs` (`RowKind`, `gap_before`) |
+| Transcript rows | `transcript.rs` `render` :1847, `render_row` :920 (answers :950–985), `render_banner` :1196; `pane::prompt_row` :5125, `prompt_chip` :5299, `render_tool` :6330, `tool_dot_ink` :5653, `call_highlights` :5702, `render_tool_group` :6745, `elbow_line` :4771, `failure_line` :5781, `turn_end` :5579, `render_block` :4856, `span_style` :8373 | `transcript/rows.rs` (`RowKind`, `gap_before`) |
 | Prose | `rich.rs` `Markdown::render` :386, `style_at` :742, `syntax_style` :899 | |
 | Diff | `pane::render_diff` :7850, `diff_rows` :7633, `DiffKind::paint` :8330 | |
 | Working line | `pane::working_line` :1095, `working_line_for` :2699, `working_mark` :2651 | |

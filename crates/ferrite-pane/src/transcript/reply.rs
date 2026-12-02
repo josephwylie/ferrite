@@ -233,7 +233,7 @@ impl TranscriptView {
     /// Bring the cited `passage` of the row holding `block` into view: left
     /// where it lies when it is fully readable, else settled a third of the
     /// way down the view as a Find hit is, and marked. A passage the row's
-    /// text does not hold lands the row's top below the pinned band instead.
+    /// text does not hold lands the row's top at the top instead.
     /// Says whether the Block is still in this transcript (a replayed or
     /// evicted history may have dropped it).
     pub fn reveal_passage(&mut self, block: BlockId, quote: &str, cx: &mut Context<Self>) -> bool {
