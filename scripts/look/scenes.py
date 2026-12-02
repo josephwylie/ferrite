@@ -88,9 +88,9 @@ MAIN_PROMPT = "Ferrite's colours and sizes are all over the place. Put every sur
 
 # Landmarks `bounds` reads in every state (window points). Rows are added per run.
 LANDMARKS = [
-    "nav-column", "nav-titlebar", "nav-head", "nav-search", "nav-list", "nav-list-body", "nav-foot",
-    "view-head", "view-title", "view-breadcrumb", "view-branch", "title-tools", "history-arrows",
-    "board", "stage", "transcript-prompt", "transcript-answer", "turn-fold", "transcript-tail", "wrap-up",
+    "nav-column", "nav-head", "nav-search", "nav-list", "nav-list-body", "nav-foot",
+    "view-head", "view-title", "view-breadcrumb", "title-tools", "history-arrows",
+    "content-card", "board", "stage", "transcript-prompt", "transcript-answer", "turn-fold", "transcript-tail", "wrap-up",
     "composer-block", "composer-row", "composer-toolbar", "composer-footer", "composer-send", "composer-attach",
     "panel", "panel-head", "panel-tabs", "panel-body", "panel-context", "details-card",
     "question-island", "approval-prompt", "decision-actions", "find-bar", "palette", "settings-card",
@@ -362,11 +362,11 @@ class Look:
         a click moves the pointer there (and opens that Thread), then the
         main Thread is brought back by the CLI without moving it."""
         tid = self.threads[title]
-        self.run.click(f"nav-card-line1-{tid}")
+        self.run.click(f"nav-thread-{tid}")
         shown = back_to or self.mains[self.shown]
         self.run.cli("thread", "focus", str(shown))
         self.run.wait(f"view-thread-{shown}")
-        self.run.wait(f"nav-card-snooze-{tid}")
+        self.run.wait(f"nav-snooze-{tid}")
         return tid
 
     # seeding
@@ -511,7 +511,7 @@ def seed_sidebar(look):
     for title, project in SNOOZED:
         tid = look.start(title, project, prompt="Make find mark native text.")
         look.hover_row(title, back_to=bottom)
-        look.run.click(f"nav-card-snooze-{tid}")
+        look.run.click(f"nav-snooze-{tid}")
         look.run.wait("context-menu")
         look.run.click("context-menu-row-0")
         time.sleep(0.4)
@@ -920,7 +920,7 @@ def s_pop_title(look):
 def s_pop_snooze(look):
     look.main("")
     tid = look.hover_row(SIDEBAR[-1][0])
-    look.run.click(f"nav-card-snooze-{tid}")
+    look.run.click(f"nav-snooze-{tid}")
     look.run.wait("context-menu")
 
 
@@ -935,7 +935,7 @@ def s_nav_hover_card(look):
 @state("ctx-thread", "A sidebar row's context menu (right press).", panel=False)
 def s_ctx_thread(look):
     look.main("")
-    look.run.click(f"nav-card-line1-{look.threads[SIDEBAR[-1][0]]}", right=True)
+    look.run.click(f"nav-thread-{look.threads[SIDEBAR[-1][0]]}", right=True)
     look.run.wait("context-menu")
 
 
@@ -950,7 +950,7 @@ def s_ctx_pane(look):
 def s_nav_multiselect(look):
     look.main("")
     for title in (SIDEBAR[-1][0], SIDEBAR[-2][0]):
-        look.run.click(f"nav-card-line1-{look.threads[title]}", command=True)
+        look.run.click(f"nav-thread-{look.threads[title]}", command=True)
     pointer_off_nav(look)  # or the row's hover card covers the pick
 
 
@@ -1220,7 +1220,7 @@ def s_update_notice(look):
 def s_parked_undo(look):
     look.main("")
     tid = look.hover_row(SIDEBAR[-1][0])
-    look.run.click(f"nav-card-park-{tid}")
+    look.run.click(f"nav-park-{tid}")
     look.run.wait("nav-undo-notice")
 
 
@@ -1382,7 +1382,7 @@ def settle(look, sid):
         close_other_tabs(look, sid)
     if sid == "nav-multiselect":  # each row pressed again leaves the pick
         for title in (SIDEBAR[-1][0], SIDEBAR[-2][0]):
-            look.run.click(f"nav-card-line1-{look.threads[title]}", command=True, check=False)
+            look.run.click(f"nav-thread-{look.threads[title]}", command=True, check=False)
     if sid == "parked-undo":  # the row that slid under the pointer shows its hover card
         pointer_off_nav(look)
     if sid == "ghost-text":
@@ -1448,7 +1448,7 @@ def cmd_bounds(args):
         fn, note, panel = STATES[sid]
         look.chrome(panel=panel, details=(sid == "details"))
         reopen(look, sid)
-        names = LANDMARKS + [f"nav-card-line1-{tid}" for tid in look.threads.values()]
+        names = LANDMARKS + [f"nav-thread-{tid}" for tid in look.threads.values()]
         with ThreadPoolExecutor(8) as pool:  # each find is a CLI process; they only read
             boxes = dict(zip(names, pool.map(look.run.find, names)))
         result[sid] = {name: {k: box[k] for k in ("x", "y", "width", "height")}
@@ -1519,6 +1519,15 @@ def m_menu(look):
     tid = look.start("Menu", focus=True, prompt="Make find mark native text.")
     look.focus(tid)
     return lambda: look.run.click("composer-attach")
+
+
+@motion("hover", "The pointer coming to rest on the Composer's + (an icon button's hover blend).")
+def m_hover(look):
+    tid = look.start("Hover", focus=True, prompt="Make find mark native text.")
+    look.focus(tid)
+    look.run.wait("composer-attach")
+    return lambda: look.run.cli("window", "drag", "--from-selector", "composer-block",
+                                "--to-selector", "composer-attach")
 
 
 @motion("popover", "The model picker opening.")
