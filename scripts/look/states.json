@@ -1,0 +1,530 @@
+{
+  "about": "Every prototype state the look is checked in. Shared by proto_shots.mjs, measure.mjs and the app-side scene script. A state is a prototype URL query plus click steps; `expect` names an element that must be visible once the steps ran, or the state failed.",
+  "window": {
+    "width": 1440,
+    "height": 900,
+    "deviceScaleFactor": 2,
+    "chrome": "The prototype's own bar (.pbar, 36px) is hidden and .win fills the 900px viewport, so the prototype window matches a 1440x900 Ferrite window. Pass --pbar to keep it."
+  },
+  "freeze": "The page clock is a Playwright fake clock installed at 2026-12-03T20:01:00 before load, so setTimeout, setInterval, requestAnimationFrame and performance.now only move when a step says `advance`. After the steps the runner waits 700ms of real time (smooth scrolls, transitions), then every finite CSS animation and transition is finished (end state) and every infinite one (spinner, orbs, shimmer, caret) is paused at 30% of one iteration. The art canvases paint from the fake clock, so they are identical on every run. The pointer stays where the last step left it.",
+  "steps": {
+    "click": "click the first visible element matching the selector",
+    "hover": "move the pointer over the first visible element matching the selector",
+    "advance": "move the fake clock forward by N ms, firing timers and animation frames",
+    "dragSelect": "drag-select the text of the first visible element matching the selector, from its left edge to 60% of its width",
+    "scrollTop": "[selector, px]: set the element's scrollTop and fire a scroll event"
+  },
+  "states": [
+    {
+      "id": "launch",
+      "query": {
+        "screen": "launch"
+      },
+      "steps": [
+        {
+          "advance": 4000
+        }
+      ],
+      "expect": ".hero h1"
+    },
+    {
+      "id": "draft",
+      "query": {
+        "screen": "draft"
+      },
+      "steps": [],
+      "expect": ".empty .composer"
+    },
+    {
+      "id": "board",
+      "query": {
+        "screen": "board"
+      },
+      "steps": [],
+      "expect": ".empty .nrow"
+    },
+    {
+      "id": "thread",
+      "query": {
+        "screen": "thread"
+      },
+      "steps": [],
+      "expect": ".wrapup"
+    },
+    {
+      "id": "thread-nopanel",
+      "query": {
+        "screen": "thread",
+        "panel": "0"
+      },
+      "steps": [],
+      "expect": ".wrapup"
+    },
+    {
+      "id": "steps",
+      "query": {
+        "screen": "steps"
+      },
+      "steps": [],
+      "expect": ".sbody:not([hidden]) .sdiff"
+    },
+    {
+      "id": "attach",
+      "query": {
+        "screen": "attach"
+      },
+      "steps": [],
+      "expect": ".cites.tray .chip"
+    },
+    {
+      "id": "lightbox",
+      "query": {
+        "screen": "attach"
+      },
+      "steps": [
+        {
+          "click": ".cites.tray .chip.img"
+        },
+        {
+          "advance": 100
+        }
+      ],
+      "expect": ".lb-img"
+    },
+    {
+      "id": "agents",
+      "query": {
+        "screen": "agents"
+      },
+      "steps": [],
+      "expect": ".arow2"
+    },
+    {
+      "id": "agent",
+      "query": {
+        "screen": "agent"
+      },
+      "steps": [],
+      "expect": ".crumb"
+    },
+    {
+      "id": "rich",
+      "query": {
+        "screen": "rich"
+      },
+      "steps": [],
+      "expect": ".code"
+    },
+    {
+      "id": "ends",
+      "query": {
+        "screen": "ends"
+      },
+      "steps": [],
+      "expect": ".fail"
+    },
+    {
+      "id": "menu-slash",
+      "query": {
+        "screen": "menus",
+        "cm": "slash"
+      },
+      "steps": [],
+      "expect": ".cmenu"
+    },
+    {
+      "id": "menu-at",
+      "query": {
+        "screen": "menus",
+        "cm": "at"
+      },
+      "steps": [],
+      "expect": ".cmenu"
+    },
+    {
+      "id": "menu-skill",
+      "query": {
+        "screen": "menus",
+        "cm": "skill"
+      },
+      "steps": [],
+      "expect": ".cmenu"
+    },
+    {
+      "id": "details",
+      "query": {
+        "screen": "details"
+      },
+      "steps": [],
+      "expect": ".dcard"
+    },
+    {
+      "id": "find",
+      "query": {
+        "screen": "find"
+      },
+      "steps": [],
+      "expect": ".find"
+    },
+    {
+      "id": "approval",
+      "query": {
+        "screen": "approval"
+      },
+      "steps": [],
+      "expect": ".ask pre"
+    },
+    {
+      "id": "question",
+      "query": {
+        "screen": "question"
+      },
+      "steps": [],
+      "expect": ".ask .opt"
+    },
+    {
+      "id": "review",
+      "query": {
+        "screen": "review"
+      },
+      "steps": [],
+      "expect": ".reader .cmt"
+    },
+    {
+      "id": "factory",
+      "query": {
+        "screen": "factory"
+      },
+      "steps": [],
+      "expect": ".col6 .task"
+    },
+    {
+      "id": "prs",
+      "query": {
+        "screen": "prs"
+      },
+      "steps": [],
+      "expect": ".prrow"
+    },
+    {
+      "id": "settings",
+      "query": {
+        "screen": "settings"
+      },
+      "steps": [],
+      "expect": ".veil .sheet"
+    },
+    {
+      "id": "palette",
+      "query": {
+        "screen": "palette"
+      },
+      "steps": [],
+      "expect": ".veil .palette"
+    },
+    {
+      "id": "tokens",
+      "query": {
+        "screen": "tokens"
+      },
+      "steps": [],
+      "expect": ".doc .sw"
+    },
+    {
+      "id": "map",
+      "query": {
+        "screen": "map"
+      },
+      "steps": [],
+      "expect": ".mapgrid"
+    },
+    {
+      "id": "live-working",
+      "query": {
+        "screen": "live"
+      },
+      "steps": [
+        {
+          "advance": 6000
+        }
+      ],
+      "expect": ".liverow .shim"
+    },
+    {
+      "id": "live-finished",
+      "query": {
+        "screen": "live"
+      },
+      "steps": [
+        {
+          "advance": 14000
+        }
+      ],
+      "expect": ".fin .wrapup"
+    },
+    {
+      "id": "toast",
+      "query": {
+        "screen": "thread",
+        "toast": "1"
+      },
+      "steps": [],
+      "expect": ".toast"
+    },
+    {
+      "id": "scroll-end",
+      "query": {
+        "screen": "steps"
+      },
+      "steps": [
+        {
+          "click": ".steps > .srow[data-step]:nth-child(1)"
+        },
+        {
+          "click": ".steps > .srow[data-step]:nth-child(3)"
+        },
+        {
+          "click": ".sbody.list > .srow[data-step]:has(+ .sbody .thumb)"
+        },
+        {
+          "scrollTop": [
+            ".pane>.scroll",
+            0
+          ]
+        }
+      ],
+      "expect": "#toend:not([hidden])"
+    },
+    {
+      "id": "cite-pill",
+      "query": {
+        "screen": "thread"
+      },
+      "steps": [
+        {
+          "dragSelect": ".tx > p"
+        },
+        {
+          "advance": 20
+        }
+      ],
+      "expect": "#citepill"
+    },
+    {
+      "id": "cite-pop",
+      "query": {
+        "screen": "thread"
+      },
+      "steps": [
+        {
+          "dragSelect": ".tx > p"
+        },
+        {
+          "advance": 20
+        },
+        {
+          "click": "#citepill"
+        }
+      ],
+      "expect": "#citepop"
+    },
+    {
+      "id": "pop-attach",
+      "query": {
+        "screen": "thread"
+      },
+      "steps": [
+        {
+          "click": ".cfoot [data-pop=attach]"
+        }
+      ],
+      "expect": "#pop"
+    },
+    {
+      "id": "pop-mode",
+      "query": {
+        "screen": "thread"
+      },
+      "steps": [
+        {
+          "click": ".cfoot [data-pop=mode]"
+        }
+      ],
+      "expect": "#pop .mh"
+    },
+    {
+      "id": "pop-usage",
+      "query": {
+        "screen": "thread"
+      },
+      "steps": [
+        {
+          "click": ".cfoot [data-pop=usage]"
+        }
+      ],
+      "expect": "#pop .urow"
+    },
+    {
+      "id": "pop-model",
+      "query": {
+        "screen": "thread"
+      },
+      "steps": [
+        {
+          "click": ".cfoot [data-pop=model]"
+        }
+      ],
+      "expect": "#pop .msearch"
+    },
+    {
+      "id": "pop-title",
+      "query": {
+        "screen": "thread"
+      },
+      "steps": [
+        {
+          "click": ".head [data-pop=title]"
+        }
+      ],
+      "expect": "#pop"
+    },
+    {
+      "id": "pop-message",
+      "query": {
+        "screen": "rich"
+      },
+      "steps": [
+        {
+          "click": "[data-msg]"
+        }
+      ],
+      "expect": "#pop"
+    },
+    {
+      "id": "pop-allow",
+      "query": {
+        "screen": "approval"
+      },
+      "steps": [
+        {
+          "click": "[data-pop=allow]"
+        }
+      ],
+      "expect": "#pop .mi.tall"
+    },
+    {
+      "id": "pop-snooze",
+      "query": {
+        "screen": "thread"
+      },
+      "steps": [
+        {
+          "hover": ".nav-list > .nrow.t:nth-child(2)"
+        },
+        {
+          "click": ".nav-list > .nrow.t:nth-child(2) [data-pop=snooze]"
+        }
+      ],
+      "expect": "#pop .sep"
+    },
+    {
+      "id": "pop-add",
+      "query": {
+        "screen": "thread"
+      },
+      "steps": [
+        {
+          "click": ".panel [data-pop=add]"
+        }
+      ],
+      "expect": "#pop .kbd"
+    },
+    {
+      "id": "parked-undo",
+      "query": {
+        "screen": "thread"
+      },
+      "steps": [
+        {
+          "hover": ".nav-list > .nrow.t:nth-child(2)"
+        },
+        {
+          "click": ".nav-list > .nrow.t:nth-child(2) [data-park]"
+        }
+      ],
+      "expect": ".undo"
+    },
+    {
+      "id": "shelf-parked",
+      "query": {
+        "screen": "thread",
+        "shelf": "parked"
+      },
+      "steps": [],
+      "expect": ".shelf + .nrow.t"
+    },
+    {
+      "id": "tab-changes",
+      "query": {
+        "screen": "thread",
+        "tab": "changes"
+      },
+      "steps": [],
+      "expect": ".panel .frow"
+    },
+    {
+      "id": "tab-files",
+      "query": {
+        "screen": "thread",
+        "tab": "files"
+      },
+      "steps": [],
+      "expect": ".panel .diff"
+    },
+    {
+      "id": "tab-browser",
+      "query": {
+        "screen": "thread",
+        "tab": "browser"
+      },
+      "steps": [],
+      "expect": ".panel .anno"
+    },
+    {
+      "id": "tab-terminal",
+      "query": {
+        "screen": "thread",
+        "tab": "terminal"
+      },
+      "steps": [],
+      "expect": ".panel .term"
+    },
+    {
+      "id": "tab-side",
+      "query": {
+        "screen": "thread",
+        "tab": "side"
+      },
+      "steps": [],
+      "expect": ".panel .bubble"
+    },
+    {
+      "id": "tab-background",
+      "query": {
+        "screen": "thread",
+        "tab": "background"
+      },
+      "steps": [],
+      "expect": ".panel .gr"
+    },
+    {
+      "id": "tab-pr",
+      "query": {
+        "screen": "thread",
+        "tab": "pr"
+      },
+      "steps": [],
+      "expect": ".panel .btn.pri"
+    }
+  ]
+}

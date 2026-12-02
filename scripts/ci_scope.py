@@ -247,6 +247,7 @@ RULES = (
     ("scripts/quarantine.py", SHARED), ("scripts/junit_summary.py", SHARED),
     ("scripts/check_raw_presses.py", CHECKS), ("scripts/raw-presses.json", CHECKS),
     ("scripts/check_tangle.py", CHECKS), ("scripts/tangle.json", CHECKS), ("scripts/check_crate_graph.py", CHECKS),
+    ("scripts/check_look_census.py", CHECKS), ("scripts/look-census.json", CHECKS),
     ("scripts/tests/windows-stage.ps1", WINDOWS), ("scripts/stage-windows.ps1", WINDOWS),
     ("scripts/copy-chromium-windows.ps1", WINDOWS),
     # The scope job runs its own tests for every change. Other workflows
