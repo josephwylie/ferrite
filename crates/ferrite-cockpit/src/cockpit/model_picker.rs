@@ -574,28 +574,28 @@ impl ModelPickerView {
     }
 
     fn list_column(&self, searching: bool, cx: &mut Context<Self>) -> Div {
+        // The prototype's `.msearch`: `ROW + S1` high, `S4` in, the search
+        // mark at `ICON_SM`, `T_SM`, over a `LINE` rule.
         let search = div()
             .flex_shrink_0()
-            .px(px(S5))
-            .pt(px(S4))
+            .px(px(S2))
+            .pt(px(S2))
             .child(
                 div()
                     .debug_selector(|| "model-picker-search".into())
                     .flex()
                     .items_center()
-                    .gap(px(S2))
-                    .pb(px(S3))
+                    .gap(px(S4))
+                    .h(px(ROW + S1))
+                    .px(px(S4))
                     .border_b_1()
                     .border_color(LINE)
                     .child(
-                        div()
-                            .flex_shrink_0()
-                            .opacity(0.55)
-                            .child(ferrite_ui::icons::icon(
-                                ferrite_ui::icons::SEARCH,
-                                ICON_LG,
-                                TEXT_2,
-                            )),
+                        div().flex_shrink_0().child(ferrite_ui::icons::icon(
+                            ferrite_ui::icons::SEARCH,
+                            ICON_SM,
+                            TEXT_3,
+                        )),
                     )
                     .child(
                         div()
@@ -606,7 +606,7 @@ impl ModelPickerView {
                             .flex()
                             .items_center()
                             .font_family(FONT_UI)
-                            .text_size(px(T_MD))
+                            .text_size(px(T_SM))
                             .line_height(px(LH_LG))
                             .text_color(rgb(TEXT))
                             .when(!searching, |line| {
@@ -751,9 +751,9 @@ impl ModelPickerView {
                     .flex_shrink_0()
                     .items_center()
                     .gap(px(S4))
-                    .h(px(BAR))
+                    .h(px(ROW))
                     .px(px(S4))
-                    .rounded(px(R_CAP))
+                    .rounded(px(R_CTL))
                     .when(cursor, |row| row.bg(HOVER))
                     .when(inert, |row| row.opacity(0.64))
                     .when(!inert, |row| {
@@ -780,7 +780,7 @@ impl ModelPickerView {
                         if rung.active {
                             row.child(ferrite_ui::icons::icon(
                                 ferrite_ui::icons::CHECK,
-                                14.,
+                                ICON_SM,
                                 TEXT,
                             ))
                         } else if let Some(tag) = rung.tag.clone() {
@@ -897,7 +897,7 @@ fn model_row(
                 }
             }),
         )
-        .child(ferrite_ui::icons::icon(ferrite_ui::icons::STAR, 12., star_ink));
+        .child(ferrite_ui::icons::icon(ferrite_ui::icons::STAR, ICON_SM, star_ink));
     let inert = row.inert;
     div()
         .id(group.clone())
@@ -909,7 +909,7 @@ fn model_row(
         .gap(px(S4))
         .h(px(ROW))
         .px(px(S4))
-        .rounded(px(R_CAP))
+        .rounded(px(R_CTL))
         .font_family(FONT_UI)
         .text_size(px(T_MD))
         .when(face.cursor, |row| row.bg(HOVER))
@@ -950,7 +950,7 @@ fn model_row(
                             .debug_selector(|| "model-picker-check".into())
                             .child(ferrite_ui::icons::icon(
                                 ferrite_ui::icons::CHECK,
-                                14.,
+                                ICON_SM,
                                 TEXT,
                             )),
                     )

@@ -306,9 +306,8 @@ pub(crate) fn card(
         .flex()
         .flex_col()
         .w(px(DETAILS_W))
-        .rounded(px(R_CARD))
+        // The menu's glass (`components::Glass::Menu`).
         .bg(FLOAT_MENU)
-        .border_color(LINE_2)
         .max_w_full()
         .max_h_full()
         .min_w_0()
@@ -349,7 +348,7 @@ pub(crate) fn card(
         _ => motion::dialog_in_casting(
             ("details-card-in", thread.thread().get() as usize),
             card,
-            ferrite_ui::components::float_shadow,
+            ferrite_ui::components::lift,
             DETAILS_ORIGIN,
         )
         .into_any_element(),

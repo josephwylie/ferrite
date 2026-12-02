@@ -1,6 +1,7 @@
-//! The permission menu (T3's `ComposerPermissionsSection`): the Session's
-//! permission modes as one segmented radio row, the mode under the pointer
-//! named and explained under it. The footer's mode chip opens it over
+//! The permission menu, the prototype's mode float: the `Permissions`
+//! heading and its ⇧⇥, a row per Session permission mode (the one in force
+//! selected and checked), the mode under the pointer named and explained
+//! under a rule. The footer's mode chip opens it over
 //! itself as a popup; the model picker's footer opens it inside the picker
 //! (`ModelPicker::mode`), over its permissions button.
 //! A pick sends the native `SetPermissionMode` (`request_mode`) and shuts
@@ -133,40 +134,29 @@ impl ModeSegments {
             current,
             shown,
         } = self;
-        let last = modes.len().saturating_sub(1);
-        let mut track = div()
-            .debug_selector(|| "mode-segments".into())
-            .flex()
-            .rounded(px(R_CARD))
-            .bg(HOVER)
-            .p(px(S1));
+        let mut menu = ferrite_ui::menu::float()
+            .id("mode-menu")
+            .debug_selector(|| "mode-menu".into())
+            .w(px(MODE_MENU_W))
+            .child(
+                ferrite_ui::menu::section("Permissions", None, None)
+                    .child(ferrite_ui::menu::key_label("shift-tab").flex_shrink_0()),
+            );
+        // The prototype's mode float: a row per mode, the one in force
+        // selected and checked.
         for (at, choice) in modes.iter().enumerate() {
             let value = choice.value.clone();
             let hovered = value.clone();
             let checked = value == current;
             let selector = format!("mode-segment-{at}");
-            track = track.child(
-                div()
-                    .id(SharedString::from(selector.clone()))
+            let item = ferrite_ui::components::MenuItem::new(pane::permission_mode_label(
+                &choice.value,
+                &modes,
+            ))
+            .checked(checked);
+            menu = menu.child(
+                ferrite_ui::menu::item_row(SharedString::from(selector.clone()), &item, checked, false)
                     .debug_selector(move || selector.clone())
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .justify_center()
-                    .h(px(CTL_SM))
-                    .px(px(S4))
-                    .when(at == 0, |segment| {
-                        segment.rounded_tl(px(R_CTL)).rounded_bl(px(R_CTL))
-                    })
-                    .when(at == last, |segment| {
-                        segment.rounded_tr(px(R_CTL)).rounded_br(px(R_CTL))
-                    })
-                    .text_size(px(T_SM))
-                    .text_color(rgb(if checked { TEXT } else { TEXT_2 }))
-                    .when(checked, |segment| segment.bg(SEL))
-                    .cursor_pointer()
-                    .hover(|style| style.text_color(rgb(TEXT)))
                     .on_hover(cx.listener(move |view, over: &bool, _, cx| {
                         let Some(preview) = view.mode_preview_mut() else {
                             return;
@@ -184,53 +174,30 @@ impl ModeSegments {
                             view.request_mode(thread, generation, value.clone(), window, cx);
                             cx.notify();
                         }),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(pane::permission_mode_label(&choice.value, &modes)),
                     ),
             );
         }
+        // What the mode under the pointer (else the one in force) does,
+        // under a rule.
         let preview = div()
             .debug_selector(|| "mode-preview".into())
             .flex()
             .flex_col()
             .gap(px(S1))
-            .min_h(px(BAR))
+            .px(px(FLOAT_PAD_X))
+            .py(px(S2))
+            .text_size(px(T_SM))
+            .line_height(px(LH_SM))
+            .whitespace_normal()
             .child(
                 div()
-                    .text_size(px(T_MD))
                     .text_color(rgb(if shown == current { TEXT } else { TEXT_2 }))
                     .child(pane::permission_mode_label(&shown, &modes)),
             )
             .children(ferrite_ui::theme::mode_note(&shown).map(|note| {
-                div()
-                    .text_size(px(T_SM))
-                    .text_color(rgb(TEXT_2))
-                    .child(note)
+                div().text_color(rgb(TEXT_3)).child(note)
             }));
-        let menu = ferrite_ui::menu::float()
-            .id("mode-menu")
-            .debug_selector(|| "mode-menu".into())
-            .w(px(MODE_MENU_W))
-            .flex()
-            .flex_col()
-            .gap(px(S3))
-            .px(px(S4))
-            .py(px(S3))
-            .font_family(FONT_UI)
-            .child(
-                div()
-                    .text_size(px(T_SM))
-                    .font_weight(W_LABEL)
-                    .text_color(rgb(TEXT_2))
-                    .child("Permissions"),
-            )
-            .child(track)
-            .child(preview);
-        menu
+        menu.child(ferrite_ui::menu::rule()).child(preview)
     }
 }
 

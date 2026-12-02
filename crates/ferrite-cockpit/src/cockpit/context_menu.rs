@@ -1169,10 +1169,8 @@ impl CockpitView {
         let mut parent_top = px(ferrite_ui::theme::S2);
         let mut y = parent_top;
         if matches!(open.target, MenuTarget::Details(_)) {
-            shell = shell.child(div().h(px(28.)).px(px(8.)).flex().items_center()
-                .text_size(px(11.)).text_color(rgb(ferrite_ui::theme::TEXT_2))
-                .child("Show in thread details"));
-            y += px(28.);
+            shell = shell.child(menu::section("Show in thread details", None, None));
+            y += px(ferrite_ui::theme::CTL_SM + ferrite_ui::theme::S1);
         }
         for (index, row) in open.rows.iter().enumerate() {
             shell = match row {
