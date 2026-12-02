@@ -778,24 +778,12 @@ impl ModelPickerView {
                             .text_color(rgb(if rung.active || cursor { TEXT } else { TEXT_2 }))
                             .child(rung.name.clone()),
                     )
-                    .map(|row| {
-                        if rung.active {
-                            row.child(ferrite_ui::icons::icon(
-                                ferrite_ui::icons::CHECK,
-                                ICON_SM,
-                                TEXT,
-                            ))
-                        } else if let Some(tag) = rung.tag.clone() {
-                            row.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_size(px(T_SM))
-                                    .text_color(rgb(TEXT_2))
-                                    .child(tag),
-                            )
-                        } else {
-                            row
-                        }
+                    .when(rung.active, |row| {
+                        row.child(ferrite_ui::icons::icon(
+                            ferrite_ui::icons::CHECK,
+                            ICON_SM,
+                            TEXT,
+                        ))
                     }),
             );
         }
@@ -1067,16 +1055,7 @@ impl CockpitView {
                 let efforts = self
                     .effort_ladder(thread, cx)
                     .map(|(steps, _, chosen)| {
-                        let default = effort_in_force(
-                            None,
-                            self.prefs.settings.effort_for(current),
-                            current,
-                            open.model(),
-                            open.models(),
-                        );
-                        effort_rows(steps, chosen, default, |level| {
-                            Consequence::Effort(Some(level))
-                        })
+                        effort_rows(steps, chosen, |level| Consequence::Effort(Some(level)))
                     })
                     .unwrap_or_default();
                 (
@@ -1106,14 +1085,7 @@ impl CockpitView {
                 let efforts = self
                     .draft_effort_ladder(index, cx)
                     .map(|(steps, _, chosen)| {
-                        let default = effort_in_force(
-                            None,
-                            self.prefs.settings.effort_for(current),
-                            current,
-                            model.as_deref(),
-                            &announced,
-                        );
-                        effort_rows(steps, chosen, default, |level| {
+                        effort_rows(steps, chosen, |level| {
                             Consequence::Band(BandChoice::Effort(Some(level)))
                         })
                     })
@@ -1461,30 +1433,23 @@ impl CockpitView {
 pub(super) const PICKER_PERMISSIONS: &str = "model-picker-permissions";
 
 /// The Reasoning column's rungs: the model's ladder in title case, the ✓
-/// on the level in force, `Default` on the level a Thread starts on when
-/// none is chosen, each rung's line its tooltip.
+/// on the level in force, each rung's line its tooltip.
 fn effort_rows(
     steps: Vec<String>,
     chosen: Option<usize>,
-    default: Option<SharedString>,
     pick: impl Fn(String) -> Consequence,
 ) -> Vec<Row> {
     steps
         .into_iter()
         .enumerate()
         .map(|(at, step)| {
-            let is_default = default
-                .as_ref()
-                .is_some_and(|default| *default == effort_chip_label(&step));
             Row {
                 row: pane::MenuRow {
                     insert: SharedString::default(),
                     name: effort_title(&step).into(),
-                    matched: Vec::new(),
                     detail: effort_detail(&step).into(),
                     prose_detail: true,
                     inert: false,
-                    tag: is_default.then(|| "Default".into()),
                 },
                 active: chosen == Some(at),
                 consequence: pick(step),
@@ -1572,11 +1537,9 @@ impl CockpitView {
                 row: pane::MenuRow {
                     insert: SharedString::default(),
                     name: SharedString::from(ferrite_ui::provider::title(provider)),
-                    matched: Vec::new(),
                     detail: SharedString::from(if handover { "handover" } else { "" }),
                     prose_detail: true,
                     inert: true,
-                    tag: None,
                 },
                 active: false,
                 consequence: Consequence::Inert,
@@ -1628,13 +1591,11 @@ impl CockpitView {
                     row: pane::MenuRow {
                         insert: SharedString::default(),
                         name: SharedString::from(name),
-                        matched: Vec::new(),
                         detail: SharedString::from(ferrite_core::models::groom_detail(
                             &model.detail,
                         )),
                         prose_detail: true,
                         inert: fixed,
-                        tag: None,
                     },
                     active,
                     consequence: if fixed {
@@ -1805,11 +1766,9 @@ mod tests {
             row: pane::MenuRow {
                 insert: SharedString::default(),
                 name: name.to_string().into(),
-                matched: Vec::new(),
                 detail: SharedString::default(),
                 prose_detail: true,
                 inert: false,
-                tag: None,
             },
             active: false,
             consequence: Consequence::Provision(ProviderChoice {

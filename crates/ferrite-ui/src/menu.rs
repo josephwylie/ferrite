@@ -121,13 +121,26 @@ pub fn key_label(keys: &str) -> Div {
     key.text_size(px(T_XS)).line_height(px(T_XS)).font_weight(W_LABEL)
 }
 
-/// A row's face with no id and no pointer role, the prototype's `.mi`:
-/// `ROW` high, `MENU_ROW_PAD_X` either side, its parts `S4` apart, radius
-/// `R_CTL`; a leading mark, the label (strong on its fuzzy matches), the
-/// description after it, the 12px ringed check (the prototype's `check`)
-/// on the standing choice in the row's ink, and the key hard right
-/// (`.kbd`). The cursor (or an armed) row is `HOVER`; its
-/// inks are `components::row_inks`.
+/// The prototype's `.mi` frame every menu row is drawn in: `ROW` high,
+/// `MENU_ROW_PAD_X` either side, its parts `S4` apart, radius `R_CTL`, on
+/// the `HOVER` ground while `filled` (the cursor's row, or an armed one).
+pub fn row_frame(filled: bool) -> Div {
+    components::text_ui()
+        .flex()
+        .items_center()
+        .gap(px(S4))
+        .min_w_0()
+        .h(px(ROW))
+        .px(px(MENU_ROW_PAD_X))
+        .rounded(px(R_CTL))
+        .whitespace_nowrap()
+        .when(filled, |row| row.bg(HOVER))
+}
+
+/// A row's face with no id and no pointer role, in its `row_frame`: a
+/// leading mark, the label, the description after it, the 12px ringed
+/// check (the prototype's `check`) on the standing choice in the row's ink,
+/// and the key hard right (`.kbd`). Its inks are `components::row_inks`.
 pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
     let inks = components::row_inks(item, cursor, armed);
     let (ink, dim) = (inks.label, inks.detail);
@@ -140,19 +153,11 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
         };
         (text.into(), vec![(at..at + ARMED_SEAM.len(), seam)])
     } else {
-        (
-            item.label.clone(),
-            components::match_highlights(&item.matched, item.disabled),
-        )
+        (item.label.clone(), Vec::new())
     };
     let label = div()
         .min_w_0()
         .truncate()
-        // An aligned column (the `/` picker's names) is the row's own UI
-        // face, as Claude's: the cockpit measures it in that face.
-        .when_some(item.label_w, |cell, width| {
-            cell.w(px(width)).flex_shrink_0()
-        })
         .child(gpui::StyledText::new(label).with_highlights(highlights));
     // A badge rides the label's line; a note takes a line of its own under
     // it, and the row grows to hold both.
@@ -183,22 +188,8 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
             }))
             .into_any_element(),
     };
-    components::text_ui()
-        .flex()
-        .items_center()
-        .gap(px(S4))
-        .min_w_0()
-        .h(px(if item.note.is_some() {
-            FLOAT_ROW_NOTE_H
-        } else {
-            ROW
-        }))
-        .px(px(MENU_ROW_PAD_X))
-        .rounded(px(R_CTL))
-        .whitespace_nowrap()
-        .when(armed || (cursor && !item.disabled), |row| {
-            row.bg(HOVER)
-        })
+    row_frame(armed || (cursor && !item.disabled))
+        .when(item.note.is_some(), |row| row.h(px(FLOAT_ROW_NOTE_H)))
         .text_color(rgb(ink))
         .when_some(item.leading, |row, (path, mark)| {
             row.child(
@@ -232,7 +223,6 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
             ),
             None => row.child(div().flex_1()),
         })
-        .when_some(item.tag.clone(), |row, tag| row.child(badge_face(tag)))
         .when(item.checked, |row| {
             row.child(
                 div()
@@ -263,24 +253,26 @@ fn badge_face(text: SharedString) -> Div {
         .child(text)
 }
 
-/// A row with its pointer role: `HOVER` under the pointer and the
-/// press face; the cursor row keeps its fill under the pointer (hover
-/// never moves the cursor); an armed or disabled row takes
-/// none, a disabled one saying why in its tooltip. Callers add selectors
-/// and handlers only.
-pub fn item_row(id: impl Into<ElementId>, item: &Item, cursor: bool, armed: bool) -> Stateful<Div> {
+/// A row face with its pointer role, keyed by `id`: `HOVER` under the
+/// pointer and the press face; the cursor row keeps its fill under the
+/// pointer (hover never moves the cursor). A row that is not `live` (armed
+/// or disabled) takes none.
+pub fn with_role(id: impl Into<ElementId>, face: Div, cursor: bool, live: bool) -> Stateful<Div> {
     let id = id.into();
     let key = crate::pointer::hover_key(&id);
-    let row = row_face(item, cursor, armed)
-        .id(id)
-        .when_some(item.why.clone(), |row, why| row.tooltip(tooltip(why)));
-    if item.disabled || armed {
-        row
-    } else if cursor {
-        row.float_cursor().press_float()
-    } else {
-        row.hover_float(key).press_float()
+    let row = face.id(id);
+    match (live, cursor) {
+        (false, _) => row,
+        (true, true) => row.float_cursor().press_float(),
+        (true, false) => row.hover_float(key).press_float(),
     }
+}
+
+/// A row with its pointer role (`with_role`), a disabled one saying why in
+/// its tooltip. Callers add selectors and handlers only.
+pub fn item_row(id: impl Into<ElementId>, item: &Item, cursor: bool, armed: bool) -> Stateful<Div> {
+    with_role(id, row_face(item, cursor, armed), cursor, !(item.disabled || armed))
+        .when_some(item.why.clone(), |row, why| row.tooltip(tooltip(why)))
 }
 
 /// An inert line in a float (loading, empty, a refusal): one row in
@@ -1487,10 +1479,8 @@ mod tests {
         }
     }
 
-    /// The `/` and `@` pickers' rows are UI text at the UI size, as
-    /// Claude's are: their aligned name column and their details take the
-    /// row's own face, never the code face (the owner's: skill names drawn
-    /// mono, and cut, since the column is measured in the UI face).
+    /// A menu row is UI text at the UI size, its details in the row's own
+    /// face, never the code face.
     #[test]
     fn a_picker_row_is_ui_text_through_and_through() {
         let source = include_str!("menu.rs");
@@ -1498,7 +1488,6 @@ mod tests {
         let face = &face[..face.find("\n}\n").unwrap()];
         assert!(!face.contains("FONT_CODE"), "a menu row names no code face");
         let item = Item::new("better-interface")
-            .label_w(120.)
             .detail("User-invoked, cross-discipline interface work");
         let mut drawn = row_face(&item, false, false);
         assert_eq!(drawn.style().text.font_family.as_deref(), Some(FONT_UI));

@@ -2559,7 +2559,6 @@ mod tests {
             ]
         );
         assert_eq!(commands[1].description, "Write a failing test");
-        assert_eq!(sources[1].tag(), Some("Plugin"));
     }
 
     /// An MCP prompt is listed by its display name but typed by its

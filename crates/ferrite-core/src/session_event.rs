@@ -475,18 +475,6 @@ pub enum CommandSource {
 }
 
 impl CommandSource {
-    /// The `/` menu's tag for it (Claude's picker's words).
-    pub fn tag(&self) -> Option<&'static str> {
-        Some(match self {
-            Self::BuiltIn => "Built-in",
-            Self::Skill => "Skill",
-            Self::Plugin { .. } => "Plugin",
-            Self::Mcp => "MCP",
-            Self::Command => "Command",
-            Self::Unknown => return None,
-        })
-    }
-
     /// The plugin it comes from, if one.
     pub fn plugin(&self) -> Option<&str> {
         match self {

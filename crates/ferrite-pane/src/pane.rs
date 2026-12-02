@@ -39,7 +39,7 @@ pub use composer::{
     toolbar_chip, ComposerControls, PrimaryActions,
 };
 use composer::{composer_region, head_face, ComposerStack};
-pub use menus::{menu_item, menu_popover, menu_row, picker_row, MenuRow};
+pub use menus::{menu_popover, menu_row, picker_row, MenuRow};
 use output::{call_body, render_diff, running_tests, step_diff, step_diff_lines};
 pub use output::{diff_number_cells, test_elbow, trail_diff_stat, DiffKind, DiffPaint, TestElbow};
 pub use prompt::{prompt_text, PromptText};
@@ -2122,8 +2122,8 @@ mod tests {
 
     /// #26, the Row rule from the pointer's side: rows that answer clicks
     /// advertise it with the cursor — the selected row keeps it while
-    /// skipping the wash — and an inert row promises nothing, for the same
-    /// reason it draws no ↵ hint. Keycaps are Controls and say so too.
+    /// skipping the wash — and an inert row promises nothing. Keycaps are
+    /// Controls and say so too.
     #[test]
     fn rows_advertise_their_click_with_the_cursor_and_inert_rows_do_not() {
         use gpui::CursorStyle;
@@ -2131,55 +2131,30 @@ mod tests {
             drawn.style().mouse_cursor
         }
         let offer = MenuRow {
-            insert: "/import".into(),
+            insert: "import".into(),
             name: "import".into(),
-            matched: vec![],
             detail: "adopt a CLI session".into(),
             prose_detail: true,
             inert: false,
-            tag: None,
         };
         assert_eq!(
-            cursor(menu_row(("r", 0usize), &offer, false, None)),
+            cursor(menu_row(("r", 0usize), &offer, false, "/", None)),
             Some(CursorStyle::PointingHand)
         );
         assert_eq!(
-            cursor(menu_row(("r", 0usize), &offer, true, None)),
+            cursor(menu_row(("r", 0usize), &offer, true, "/", None)),
             Some(CursorStyle::PointingHand),
             "the selected row skips the wash, never the cursor"
         );
         let inert = MenuRow {
-            insert: offer.insert.clone(),
-            name: offer.name.clone(),
-            matched: vec![],
-            detail: offer.detail.clone(),
-            prose_detail: true,
             inert: true,
-            tag: None,
+            ..offer
         };
-        assert_eq!(cursor(menu_row(("r", 1usize), &inert, false, None)), None);
-        assert_eq!(cursor(menu_row(("r", 1usize), &inert, true, None)), None);
-        // No ↵, not even on the cursor row (Claude's).
-        assert_eq!(menu_item(&offer, None).shortcut, None);
-        // A command's source rides as its tag.
-        let tagged = MenuRow {
-            insert: offer.insert.clone(),
-            name: offer.name.clone(),
-            matched: vec![],
-            detail: offer.detail.clone(),
-            prose_detail: true,
-            inert: false,
-            tag: Some("Skill".into()),
-        };
-        assert_eq!(menu_item(&tagged, None).tag.as_deref(), Some("Skill"));
-        assert_eq!(menu_item(&offer, None).tag, None);
+        assert_eq!(cursor(menu_row(("r", 1usize), &inert, false, "/", None)), None);
+        assert_eq!(cursor(menu_row(("r", 1usize), &inert, true, "/", None)), None);
         // A long directory keeps its tail.
-        let deep = MenuRow {
-            detail: "crates/ferrite/src/some/very/deeply/nested/module/tree/of/files".into(),
-            prose_detail: false,
-            ..inert
-        };
-        let detail = menu_item(&deep, None).detail.unwrap();
+        let deep: SharedString = "crates/ferrite/src/some/very/deeply/nested/module/tree/of/files".into();
+        let detail = menus::head_truncated(&deep, theme::MENU_PATH_TAIL);
         assert!(detail.starts_with("…/") && detail.ends_with("tree/of/files"));
         assert!(detail.chars().count() <= theme::MENU_PATH_TAIL + 2);
 

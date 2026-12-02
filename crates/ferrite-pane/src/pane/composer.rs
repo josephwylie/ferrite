@@ -808,49 +808,30 @@ pub(super) fn placeholder(
 }
 
 /// What the line says in grey over its text: the placeholder while it
-/// holds no text (files waiting or not), and Claude's `Type to filter` after a lone `/` (the slash picker
-/// is open on it), clear of the typed slash.
+/// holds no text (files waiting or not).
 #[derive(IntoElement)]
 struct LineGhost {
     composer: Entity<crate::composer::Composer>,
     ghost: Ghost,
 }
 
-/// The words after a lone `/`.
-pub(super) const FILTER_HINT: &str = "Type to filter";
-
 impl RenderOnce for LineGhost {
-    fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
-        let text = self.composer.read(cx).text();
-        if text == "/" {
-            let size = px(theme::T_LG);
-            let mut face = window.text_style();
-            face.font_family = theme::FONT_UI.into();
-            face.font_weight = theme::W_BODY;
-            let slash = window
-                .text_system()
-                .shape_line("/".into(), size, &[face.to_run(1)], None)
-                .width;
-            return ghost_row(Ghost::says(FILTER_HINT), f32::from(slash) + theme::S3)
-                .into_any_element();
+    fn render(self, _: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+        match self.composer.read(cx).text().is_empty() {
+            true => ghost_row(self.ghost).into_any_element(),
+            false => gpui::Empty.into_any_element(),
         }
-        if text.is_empty() {
-            // Where the text starts, as a field's placeholder does: the
-            // caret stands on its first letter.
-            return ghost_row(self.ghost, 0.).into_any_element();
-        }
-        gpui::Empty.into_any_element()
     }
 }
 
-/// The placeholder drawn on a clipped row one line high, `left` in (where
-/// the text starts; after a lone `/`, `S3` past it). A prediction lets its own words
-/// truncate before the accept hint, which never goes.
-pub(super) fn ghost_row(ghost: Ghost, left: f32) -> Div {
+/// The placeholder drawn on a clipped row one line high, where the text
+/// starts. A prediction lets its own words truncate before the accept
+/// hint, which never goes.
+pub(super) fn ghost_row(ghost: Ghost) -> Div {
     div()
         .debug_selector(|| "prompt-placeholder".into())
         .absolute()
-        .left(px(left))
+        .left_0()
         .right_0()
         .top_0()
         .h(px(theme::COMPOSER_ROW_H))

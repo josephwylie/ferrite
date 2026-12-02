@@ -26,6 +26,7 @@
 //! | toasts | [`TOAST`] 200ms ease-out, its own height in / to 0.85 out | the Needs-you toast (FL-18), hung top right under the window's head, slides out from under it ([`toast_in`]); one that goes on its own fades away shrinking, drawn as a face that answers no pointer ([`toast_out`], [`Exits`]). The kit's toasts (the Server and update toasts) move the same way on the same two tokens (`DefaultToastMotion`; the card through Ferrite's patch to the vendored gpui-component) |
 //! | loops | pulse clock / display | the Composer's caret blink and the spinners ride [`loop_phase`] (one timer on a ~30fps grid, woken only when a loop's picture changes, parks) instead of a per-frame repeat; the working marks (the working line, nav, Pane heads, plan steps), whose orbs move at every instant, and the working line's shimmer, whose crest does, ride [`frame_loop`]: the display's rate, one request a frame for the window, only while one can be seen; no dot breathes |
 //! | menus | [`MENU_IN`] 100ms / [`MENU_OUT`] 80ms `ease`, 0.98 → 1 about the edge it hangs on, `MOTION_MENU_SHIFT` off its opener | the context menu and an answer's or an output's menu come in ([`float_in`]); the context menu goes as a face no pointer finds ([`float_gone`]); an answer's and an output's snap shut. Keys select at once |
+//! | Composer menus | [`COMPOSER_MENU`] 180ms ease-out, `MOTION_RISE` | the `/`, `@` and `$` menu rises into place over the Composer's card as it opens ([`rise_in`]); it goes at once, and re-filtering it moves nothing |
 //! | popovers | [`POPOVER_IN`] 120ms / [`POPOVER_OUT`] 100ms `ease`, as a menu | the model picker, the permission menu and the plan, checks and session cards come in ([`float_in`]); all but the model picker (its search and focus are its own) go as a face no pointer finds ([`float_gone`]); opening one again draws the open one alone. Under reduced motion all snap |
 //! | dialog | [`DIALOG`] 200ms `ease`, 0.98 ↔ 1 | the Settings and Project sheets, in ([`dialog_in`]) and out ([`dialog_out`]), over their veil fading both ways with them ([`veil_in`], [`veil_out`]) |
 //! | sheet resize | [`DIALOG`] 200ms, width and height | the setup sheet's card (`cockpit/placement_view/card_size.rs`) between its faces (where a copy goes, how far it is, what it did) and as its folder browser opens: an interruptible [`Tween`] each way to the height its content was laid out at, clipped on the way; the new face's content swaps in ([`swap_in`]); reduced motion lands it |
@@ -67,8 +68,7 @@
 //! would clip rows the pointer can already reach.
 //!
 //! **What stays still** (T3 Code leaves these unanimated; do not add
-//! motion to them): the `/` and `@` menus (the Composer's own lists); the
-//! Composer's height after a send clears it; the
+//! motion to them): the Composer's height after a send clears it; the
 //! scroll on a send's release to the tail, on Composer or footer growth
 //! while following, on idle tail growth, on the anchor holding its place
 //! as its own row resizes, and on restoring a thread's position; Scroll to
@@ -324,6 +324,8 @@ pub const BUBBLE_IN: MotionSpec = timed(theme::MOTION_BUBBLE);
 pub const FADE_QUICK: MotionSpec = timed(theme::MOTION_FADE_QUICK);
 pub const MENU_IN: MotionSpec = timed(theme::MOTION_MENU_IN);
 pub const MENU_OUT: MotionSpec = timed(theme::MOTION_MENU_OUT);
+/// The Composer's `/`, `@` and `$` menu rising in (`rise_in`).
+pub const COMPOSER_MENU: MotionSpec = timed(theme::MOTION_COMPOSER_MENU);
 pub const POPOVER_IN: MotionSpec = timed(theme::MOTION_POPOVER_IN);
 pub const POPOVER_OUT: MotionSpec = timed(theme::MOTION_POPOVER_OUT);
 /// A sheet in and out, and its veil darkening in and lifting out with it.
@@ -795,6 +797,25 @@ where
         )
         .relative()
         .top(px(-theme::MOTION_PROMOTE_DROP * (1.0 - t)))
+    })
+}
+
+/// `rise-in` over `spec`: opacity 0 → 1 while it rises `MOTION_RISE` into
+/// its place, casting `shadow` ramped with the fade (the Composer's menus,
+/// `COMPOSER_MENU`, their glass's ring and lift).
+pub fn rise_in<E>(
+    id: impl Into<ElementId>,
+    spec: MotionSpec,
+    element: E,
+    shadow: fn() -> Vec<gpui::BoxShadow>,
+) -> impl IntoElement
+where
+    E: Styled + IntoElement + 'static,
+{
+    entrance(id, spec, element, move |el, t| {
+        faded(el, t, shadow())
+            .relative()
+            .top(px(theme::MOTION_RISE * (1.0 - t)))
     })
 }
 

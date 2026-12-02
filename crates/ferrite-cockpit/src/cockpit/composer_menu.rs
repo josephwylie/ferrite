@@ -293,11 +293,9 @@ impl ComposerMenuView {
                     row: pane::MenuRow {
                         insert: SharedString::default(),
                         name: "Searching workspace files...".into(),
-                        matched: Vec::new(),
                         detail: SharedString::default(),
                         prose_detail: true,
                         inert: true,
-                        tag: None,
                     },
                     active: false,
                     consequence: Consequence::Inert,
@@ -587,7 +585,7 @@ fn command_menu(pane: PaneIdentity, filter: &str, standalone: bool, listed: List
         rows,
         selected: 0,
     };
-    let import = || local_row(filter, "import", "Resume a Claude or Codex session", false);
+    let import = || local_row(filter, "import", "Resume a Claude or Codex session");
     match listed {
         Listed::Unbound => {
             // Import remains available when a workspace was removed.
@@ -615,7 +613,7 @@ fn command_menu(pane: PaneIdentity, filter: &str, standalone: bool, listed: List
                 })
                 .collect();
             if let Some(row) = standalone.then(import).flatten() {
-                rows.retain(|existing| existing.row.name != row.name);
+                rows.retain(|existing| existing.row.insert != row.insert);
                 rows.insert(
                     0,
                     Row {
@@ -636,10 +634,8 @@ fn command_menu(pane: PaneIdentity, filter: &str, standalone: bool, listed: List
                         insert: "".into(),
                         name: name.into(),
                         detail: detail.to_string().into(),
-                        matched: Vec::new(),
                         prose_detail: true,
                         inert: true,
-                        tag: None,
                     },
                     active: false,
                     consequence: Consequence::Inert,
@@ -670,7 +666,7 @@ fn command_menu(pane: PaneIdentity, filter: &str, standalone: bool, listed: List
             // and the typed form (`/effort max`) still works — `submit`
             // reads it.
             let push_local = |rows: &mut Vec<Row>, row: Row| {
-                rows.retain(|existing| existing.row.name != row.row.name);
+                rows.retain(|existing| existing.row.insert != row.row.insert);
                 rows.insert(0, row);
                 rows.truncate(MENU_ROWS_MAX);
             };
@@ -692,7 +688,7 @@ fn command_menu(pane: PaneIdentity, filter: &str, standalone: bool, listed: List
             // which the picker itself explains.
             let detail = "Switch model or hand over to the other provider";
             if let Some(row) = standalone
-                .then(|| local_row(filter, "effort", "Switch reasoning effort", false))
+                .then(|| local_row(filter, "effort", "Switch reasoning effort"))
                 .flatten()
             {
                 push_local(
@@ -705,7 +701,7 @@ fn command_menu(pane: PaneIdentity, filter: &str, standalone: bool, listed: List
                 );
             }
             if let Some(row) = standalone
-                .then(|| local_row(filter, "model", detail, false))
+                .then(|| local_row(filter, "model", detail))
                 .flatten()
             {
                 push_local(

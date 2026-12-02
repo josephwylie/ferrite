@@ -343,6 +343,10 @@ pub const MOTION_PRESS: Timing = Timing { ms: 120, ease: EASE };
 pub const MOTION_CONTROL_PRESS: f32 = 0.96;
 pub const MOTION_MENU_IN: Timing = Timing { ms: 100, ease: EASE };
 pub const MOTION_MENU_OUT: Timing = Timing { ms: 80, ease: EASE };
+/// The Composer's `/`, `@` and `$` menu rising in over its card.
+pub const MOTION_COMPOSER_MENU: Timing = Timing { ms: 180, ease: EASE_OUT };
+/// How far a surface rises into its place (the prototype's `rise-in`).
+pub const MOTION_RISE: f32 = 5.0;
 pub const MOTION_POPOVER_IN: Timing = Timing { ms: 120, ease: EASE };
 pub const MOTION_POPOVER_OUT: Timing = Timing { ms: 100, ease: EASE };
 pub const MOTION_DIALOG: Timing = Timing { ms: 200, ease: EASE };
@@ -555,10 +559,9 @@ pub mod words {
     pub const IDLE: &str = "idle";
     /// Waiting on the operator: the status filter's name for it.
     pub const BLOCKED: &str = "blocked";
-    /// The nav card's words where T3's differ: a question waits on the
-    /// operator's input, and a run is setting up before its clock starts.
+    /// The nav card's word where T3's differs: a question waits on the
+    /// operator's input.
     pub const INPUT: &str = "input";
-    pub const SETTING_UP: &str = "setting up";
     /// An answer is on its way to the provider.
     pub const SENDING: &str = "sending";
 }
@@ -1377,8 +1380,6 @@ pub const SLASH_MENU_W: f32 = 30.0 * S6;
 /// `S6` inside each window edge (T3's
 /// `min(21rem, 100vw - 2rem)`).
 pub const WORKSPACE_MENU_W: f32 = 21.0 * S6;
-/// The `/`, `@` and `$` drawer's cap (T3's `max-h-72`); its rows scroll.
-pub const SLASH_MENU_MAX_H: f32 = 18.0 * S6;
 /// The Composer's menus: an effort ladder at Claude's width, then the
 /// permission menu and the `+` menu at the prototype's (its mode and attach
 /// floats). A submenu opens `S1` beside its menu.
@@ -1929,12 +1930,13 @@ mod tests {
             ("Buttons", ms(&[MOTION_BUTTON_HOVER]), vec![]),
             ("Icon buttons, rows, tabs, Send", ms(&[MOTION_CONTROL_HOVER]), vec![]),
             ("Menus", ms(&[MOTION_MENU_IN, MOTION_MENU_OUT]), vec![]),
+            ("Composer menus", ms(&[MOTION_COMPOSER_MENU]), vec![MOTION_COMPOSER_MENU.ease]),
             ("Popovers", ms(&[MOTION_POPOVER_IN, MOTION_POPOVER_OUT]), vec![]),
             ("Dialog", ms(&[MOTION_DIALOG]), vec![]),
             ("Chips", ms(&[MOTION_CHIP_IN, MOTION_CHIP_OUT]), vec![MOTION_CHIP_IN.ease]),
             ("Lightbox", ms(&[MOTION_LIGHTBOX]), vec![MOTION_LIGHTBOX.ease]),
         ];
-        let not_drawn = ["Composer menus", "Launch"];
+        let not_drawn = ["Launch"];
         let drawn: Vec<_> = rows.iter().filter(|(what, _)| !not_drawn.contains(what)).collect();
         assert_eq!(drawn.len(), specs.len(), "a spec for every row: {rows:?}");
         for ((what, timing), (name, want_ms, want_curves)) in drawn.iter().zip(specs) {

@@ -1900,15 +1900,10 @@ pub fn progress_ring(size: f32, fraction: f32, ink: Hsla) -> Div {
 #[derive(Clone, Debug, Default)]
 pub struct MenuItem {
     pub label: SharedString,
-    /// Fuzzy-match runs in `label`, drawn in `TEXT` at `W_LABEL`.
-    pub matched: Vec<Range<usize>>,
-    /// An aligned name column's width, when the rows share one.
-    pub label_w: Option<f32>,
     /// A 12px leading mark and its ink.
     pub leading: Option<(&'static str, u32)>,
-    /// A trailing detail: Ferrite's description of the row, or an `@`
-    /// row's directory (`TEXT_2` in every state), in the row's UI face
-    /// as Claude's pickers draw both.
+    /// A trailing detail in the row's ink and UI face: what a choice
+    /// means, or where it is.
     pub detail: Option<SharedString>,
     /// The key that does the same thing, faint at the right edge.
     pub shortcut: Option<SharedString>,
@@ -1918,10 +1913,6 @@ pub struct MenuItem {
     pub note: Option<SharedString>,
     /// A small outlined tag after the label (`Recommended`, `Default`).
     pub badge: Option<SharedString>,
-    /// The same outlined tag at the row's right edge, after its detail:
-    /// where a `/` command comes from (`Skill`, `Plugin`), so an aligned
-    /// description column stays aligned.
-    pub tag: Option<SharedString>,
     pub checked: bool,
     /// Arms before it runs: at rest it reads like any row; armed, its label
     /// turns `DANGER` and asks for the second press.
@@ -1941,14 +1932,6 @@ impl MenuItem {
             label: label.into(),
             ..Default::default()
         }
-    }
-    pub fn matched(mut self, ranges: Vec<Range<usize>>) -> Self {
-        self.matched = ranges;
-        self
-    }
-    pub fn label_w(mut self, width: f32) -> Self {
-        self.label_w = Some(width);
-        self
     }
     pub fn leading(mut self, path: &'static str, ink: u32) -> Self {
         self.leading = Some((path, ink));
@@ -1978,10 +1961,6 @@ impl MenuItem {
     }
     pub fn badge(mut self, text: impl Into<SharedString>) -> Self {
         self.badge = Some(text.into());
-        self
-    }
-    pub fn tag(mut self, text: impl Into<SharedString>) -> Self {
-        self.tag = Some(text.into());
         self
     }
     pub fn destructive(mut self) -> Self {
@@ -2034,10 +2013,9 @@ pub fn row_inks(item: &MenuItem, cursor: bool, armed: bool) -> RowInks {
     }
 }
 
-/// Fuzzy-match runs as highlights (the prototype's `.m`): `TEXT` at
-/// `W_LABEL`, in every float that filters — the palette, the `/` and `@`
-/// menus. One face, so the heavier run never moves a column. A disabled
-/// row paints none.
+/// Fuzzy-match runs as highlights: `TEXT` at `W_LABEL`, in the floats that
+/// filter by name (the palette, the shortcuts). One face, so the heavier run
+/// never moves a column. A disabled row paints none.
 pub fn match_highlights(
     ranges: &[Range<usize>],
     disabled: bool,

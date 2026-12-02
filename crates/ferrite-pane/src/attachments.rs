@@ -413,8 +413,8 @@ fn file_chip(
 }
 
 /// An image's own picture in its chip, the prototype's `.mini`: covering an
-/// `ATTACH_MINI` square at `R_CAP`, `SEL` until there is one to draw (a
-/// remote file not yet fetched, a file that cannot be read).
+/// `ATTACH_MINI` square at `R_CAP`, `CHIP_PREVIEW` until there is one to
+/// draw (a remote file not yet fetched, a file that cannot be read).
 fn image_mini(path: &Path, preview: &Preview, local: bool) -> gpui::Div {
     use ferrite_ui::theme;
     let source = if local || !preview.remote_files() {
@@ -427,7 +427,7 @@ fn image_mini(path: &Path, preview: &Preview, local: bool) -> gpui::Div {
         .size(px(theme::ATTACH_MINI))
         .rounded(px(theme::R_CAP))
         .overflow_hidden()
-        .bg(theme::SEL)
+        .bg(theme::CHIP_PREVIEW)
         .children(
             source
                 .filter(|source| crate::pane::prompt::image_facts(source).is_some())

@@ -64,6 +64,22 @@ impl Row {
     pub(super) fn consequence_is_inert(&self) -> bool {
         matches!(self.consequence, Consequence::Inert)
     }
+
+    /// What leads its name in the `/`, `@` or `$` menu, read off what
+    /// picking it does: the `/` a command is typed after, a skill's `$`, or
+    /// a file's or a folder's icon.
+    fn lead(&self) -> (&'static str, Option<&'static str>) {
+        match &self.consequence {
+            Consequence::Command(_)
+            | Consequence::OpenProviderPicker
+            | Consequence::OpenEffortPicker
+            | Consequence::OpenImportPicker => ("/", None),
+            Consequence::Skill(_) => ("$", None),
+            Consequence::Mention(path) if path.ends_with('/') => ("", Some(ferrite_ui::icons::FOLDER)),
+            Consequence::Mention(_) => ("", Some(ferrite_ui::icons::FILE)),
+            _ => ("", None),
+        }
+    }
 }
 
 impl std::ops::Deref for Row {
@@ -168,10 +184,8 @@ pub(super) fn note_row(note: &'static str) -> Row {
             insert: "".into(),
             name: note.into(),
             detail: "".into(),
-            matched: Vec::new(),
             prose_detail: true,
             inert: true,
-            tag: None,
         },
         active: false,
         consequence: Consequence::Inert,
@@ -220,30 +234,20 @@ pub(super) fn mention_token(text: &str, cursor: usize) -> Option<(usize, &str)> 
 }
 
 /// The `/` menu's rows: the Session's own commands through the fuzzy
-/// filter, best first (ties keep the provider's order), capped, each
-/// tagged with where it comes from.
+/// filter, best first (ties keep the provider's order), capped.
 pub(super) fn command_rows(commands: &[ferrite_core::SessionCommand], filter: &str) -> Vec<pane::MenuRow> {
     let mut scored: Vec<(i64, pane::MenuRow)> = commands
         .iter()
         .filter_map(|command| {
-            let (score, matched) = ferrite_ui::fuzzy::matches(filter, &command.name)?;
+            let (score, _) = ferrite_ui::fuzzy::matches(filter, &command.name)?;
             Some((
                 score,
                 pane::MenuRow {
                     insert: SharedString::from(command.name.clone()),
-                    // The bare name, as Claude's menu lists it: the `/` is
-                    // already on the line.
                     name: SharedString::from(command.name.clone()),
-                    matched,
                     detail: SharedString::from(command.description.clone()),
                     prose_detail: true,
                     inert: false,
-                    // Where it comes from, as the provider says.
-                    tag: command
-                        .source
-                        .as_ref()
-                        .and_then(ferrite_core::CommandSource::tag)
-                        .map(SharedString::from),
                 },
             ))
         })
@@ -256,42 +260,14 @@ pub(super) fn command_rows(commands: &[ferrite_core::SessionCommand], filter: &s
         .collect()
 }
 
-/// The `@` menu's rows: the walked files through the fuzzy filter. The
-/// match runs over the whole relative path; the row shows name and
-/// directory apart (PromptBox state 03), so highlights are clamped into
-/// the name they decorate.
+/// The `@` menu's rows: the walked files through the fuzzy filter, which
+/// runs over the whole relative path.
 pub(super) fn mention_rows(files: &[String], filter: &str) -> Vec<pane::MenuRow> {
     let mut scored: Vec<(i64, pane::MenuRow)> = files
         .iter()
         .filter_map(|file| {
-            let (score, matched) = ferrite_ui::fuzzy::matches(filter, file)?;
-            // A directory ends in `/`: its name is the last segment with
-            // that slash, its directory everything before.
-            let stem = file.strip_suffix('/').unwrap_or(file);
-            let split = stem.rfind('/').map(|at| at + 1).unwrap_or(0);
-            let matched = matched
-                .into_iter()
-                .filter_map(|range| {
-                    let start = range.start.max(split);
-                    (range.end > split).then(|| start - split..range.end - split)
-                })
-                .collect();
-            Some((
-                score,
-                pane::MenuRow {
-                    insert: SharedString::from(file.clone()),
-                    name: SharedString::from(file[split..].to_string()),
-                    matched,
-                    detail: SharedString::from(if split == 0 {
-                        String::new()
-                    } else {
-                        file[..split - 1].to_string()
-                    }),
-                    prose_detail: false,
-                    inert: false,
-                    tag: None,
-                },
-            ))
+            let (score, _) = ferrite_ui::fuzzy::matches(filter, file)?;
+            Some((score, file_row(file.clone())))
         })
         .collect();
     scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
@@ -302,8 +278,8 @@ pub(super) fn mention_rows(files: &[String], filter: &str) -> Vec<pane::MenuRow>
         .collect()
 }
 
-/// Preserve provider order and matches, while keeping repository metadata
-/// and repeated paths from crowding working files out of the bounded menu.
+/// Preserve provider order, while keeping repository metadata and
+/// repeated paths from crowding working files out of the bounded menu.
 pub(super) fn native_mention_rows(files: &[ferrite_core::prompt_files::FileSuggestion]) -> Vec<pane::MenuRow> {
     let mut seen = std::collections::HashSet::new();
     files
@@ -320,55 +296,36 @@ pub(super) fn native_mention_rows(files: &[ferrite_core::prompt_files::FileSugge
             if file.is_directory && !path.ends_with('/') {
                 path.push('/');
             }
-            let stem = path.strip_suffix('/').unwrap_or(&path);
-            let split = stem.rfind('/').map(|at| at + 1).unwrap_or(0);
-            let chars: Vec<_> = path.char_indices().collect();
-            let matched = file
-                .matched
-                .iter()
-                .filter_map(|index| {
-                    let (start, character) = *chars.get(*index)?;
-                    (start >= split).then_some(
-                        start.saturating_sub(split)
-                            ..start.saturating_sub(split) + character.len_utf8(),
-                    )
-                })
-                .collect();
-            pane::MenuRow {
-                insert: path.clone().into(),
-                name: path[split..].to_string().into(),
-                matched,
-                detail: if split == 0 {
-                    "".into()
-                } else {
-                    path[..split - 1].to_string().into()
-                },
-                prose_detail: false,
-                inert: false,
-                tag: None,
-            }
+            file_row(path)
         })
         .collect()
 }
 
-/// One Ferrite-local `/` row (#11's `import`, #25's `provider`) — never
-/// the provider's, which its description says out loud. The same fuzzy
-/// filter as every row.
-pub(super) fn local_row(
-    filter: &str,
-    name: &'static str,
-    detail: &'static str,
-    inert: bool,
-) -> Option<pane::MenuRow> {
-    let (_, matched) = ferrite_ui::fuzzy::matches(filter, name)?;
-    Some(pane::MenuRow {
+/// An `@` row for the relative `path` (a directory's ends in `/`): its
+/// name the last segment, that slash kept, its directory everything
+/// before, and the whole path what a pick inserts.
+fn file_row(path: String) -> pane::MenuRow {
+    let stem = path.strip_suffix('/').unwrap_or(&path);
+    let split = stem.rfind('/').map(|at| at + 1).unwrap_or(0);
+    pane::MenuRow {
+        name: path[split..].to_string().into(),
+        detail: path[..split.saturating_sub(1)].to_string().into(),
+        insert: path.into(),
+        prose_detail: false,
+        inert: false,
+    }
+}
+
+/// One Ferrite-local `/` row (#11's `import`, the model and effort
+/// pickers' doors) — never the provider's, which its description says out
+/// loud. The same fuzzy filter as every row.
+pub(super) fn local_row(filter: &str, name: &'static str, detail: &'static str) -> Option<pane::MenuRow> {
+    ferrite_ui::fuzzy::matches(filter, name).map(|_| pane::MenuRow {
         insert: SharedString::from(name),
         name: SharedString::from(name),
-        matched,
         detail: SharedString::from(detail),
         prose_detail: true,
-        inert,
-        tag: None,
+        inert: false,
     })
 }
 
@@ -378,11 +335,9 @@ pub(super) fn band_row(label: SharedString, detail: SharedString, active: bool, 
         row: pane::MenuRow {
             insert: SharedString::default(),
             name: label,
-            matched: Vec::new(),
             detail,
             prose_detail: false,
             inert: false,
-            tag: None,
         },
         active,
         consequence: Consequence::Band(choice),
@@ -647,14 +602,13 @@ impl<K> Popover<K> {
     }
 }
 
-/// A rows menu's surface — a `/`/`@` menu's (`text`) or a band menu's —
-/// its rows wired to the `hover` and `pick` of the view that draws it, the
-/// Composer menu's or the root's. Every row is the one menu row: `/`, `@` and
-/// import rows through `pane::menu_row` (slash descriptions in one
-/// aligned column), band rows through `pane::picker_row` with the
-/// strong check on the standing choice; an inert explanation
-/// ("Searching workspace files...", a refusal) is a `menu_note`. The rows scroll
-/// inside the popover's cap.
+/// A rows menu's surface — a `/`, `@` or `$` menu's (`text`) or a band
+/// menu's — its rows wired to the `hover` and `pick` of the view that draws
+/// it, the Composer menu's or the root's. A `/`, `@` or `$` row is
+/// `pane::menu_row`, and its menu rises in over the card (`motion::rise_in`);
+/// a band row is `pane::picker_row` with the strong check on the standing
+/// choice; an inert explanation ("Searching workspace files...", a refusal)
+/// is a `menu_note`. The rows scroll inside the popover's cap.
 pub(super) fn menu_surface<K, V: 'static>(
     open: &Popover<K>,
     text: Option<&Kind>,
@@ -683,24 +637,6 @@ pub(super) fn menu_surface<K, V: 'static>(
             )
             .into_any_element()
     }
-    // Slash commands align their descriptions in one column sized to
-    // the longest name shown, measured in the row's face (a match
-    // draws at `W_LABEL`), so no name is ever cut.
-    let label_w = matches!(text, Some(Kind::Commands)).then(|| {
-        // A label's advance reads no column width.
-        let measure = nav::Measure::Text(cx, 0.);
-        open.rows
-            .iter()
-            .map(|row| {
-                measure.ui(
-                    &row.name,
-                    ferrite_ui::theme::T_MD,
-                    ferrite_ui::theme::W_LABEL,
-                )
-            })
-            .fold(0., f32::max)
-            .ceil()
-    });
     if !open.revealed.replace(true) {
         open.scroll.scroll_to_item(open.selected);
     }
@@ -714,19 +650,14 @@ pub(super) fn menu_surface<K, V: 'static>(
         .track_scroll(&open.scroll);
     for (at, row) in open.rows.iter().enumerate() {
         let cursor = at == open.selected;
-        let explains = row.inert
-            && row.consequence_is_inert()
-            && row.detail.is_empty()
-            && row.matched.is_empty();
+        let explains = row.inert && row.consequence_is_inert() && row.detail.is_empty();
         let drawn = match text {
             _ if explains => wire(ferrite_ui::menu::note(row.name.clone()), at, hover, pick, cx),
-            Some(_) => wire(
-                pane::menu_row(("composer-menu-row", at), &row.row, cursor, label_w),
-                at,
-                hover,
-                pick,
-                cx,
-            ),
+            Some(_) => {
+                let (sigil, mark) = row.lead();
+                let drawn = pane::menu_row(("composer-menu-row", at), &row.row, cursor, sigil, mark);
+                wire(drawn, at, hover, pick, cx)
+            }
             None => wire(
                 pane::picker_row(
                     ("composer-menu-row", at),
@@ -746,50 +677,21 @@ pub(super) fn menu_surface<K, V: 'static>(
     }
     // A press on the popover's own dead space is not a press outside
     // it: swallowed, so the root's dismissal never sees it. No key-hint
-    // footer: the keys act in place (Claude's and Codex's menus).
-    // Claude's slash picker explains the row under the cursor in a card
-    // at its side (claude/slash-picker.png), so a description cut by the
-    // popover's width is still read, by key as well as by pointer. The
-    // card stands level with the row, rows being one grid row each.
-    let explained = matches!(text, Some(Kind::Commands))
-        .then(|| open.rows.get(open.selected))
-        .flatten()
-        .filter(|row| !row.row.inert && !row.row.detail.is_empty())
-        .map(|row| row.row.detail.clone());
-    let row_top = open.selected as f32 * ferrite_ui::theme::ROW
-        + f32::from(open.scroll.offset().y);
-    let cap = if text.is_some() {
-        ferrite_ui::theme::SLASH_MENU_MAX_H
-    } else {
-        ferrite_ui::theme::MENU_MAX_H
-    };
-    let popover = pane::menu_popover(cap)
+    // footer: the keys act in place.
+    let popover = pane::menu_popover()
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
         )
         .child(rows);
-    div()
-        .relative()
-        .w_full()
-        .child(popover)
-        .children(explained.map(|detail| {
-            let card = ferrite_ui::menu::float()
-                .debug_selector(|| "composer-menu-tip".into())
-                .w(px(ferrite_ui::theme::TOOLTIP_MAX_W))
-                .px(px(ferrite_ui::theme::S4))
-                .py(px(ferrite_ui::theme::S2))
-                .text_size(px(ferrite_ui::theme::T_SM))
-                .line_height(px(ferrite_ui::theme::LH_SM))
-                .text_color(rgb(ferrite_ui::theme::TEXT))
-                .child(detail);
-            // A drawer as wide as the box has no room on its right.
-            ferrite_ui::float::beside(
-                ferrite_ui::theme::S1,
-                row_top.max(0.),
-                ferrite_ui::theme::S6,
-                card.into_any_element(),
-            )
-        }))
-        .into_any_element()
+    match text {
+        Some(_) => ferrite_ui::motion::rise_in(
+            "composer-menu",
+            ferrite_ui::motion::COMPOSER_MENU,
+            popover,
+            || ferrite_ui::glass::Glass::Menu.shadow(),
+        )
+        .into_any_element(),
+        None => popover.into_any_element(),
+    }
 }
