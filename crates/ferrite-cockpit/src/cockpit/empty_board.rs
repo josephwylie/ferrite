@@ -9,6 +9,21 @@ use ferrite_ui::source::Source;
 
 use super::*;
 
+/// The board's frame, its cards starting under the head row
+/// (`frame::board_top`). New thread and the empty board stand over the
+/// magnet (`over_art`), which fills the whole card, its head too (the
+/// prototype's `.pane`).
+pub(super) fn board_frame(over_art: bool) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .pt(px(ferrite_ui::frame::board_top()))
+        .when(over_art, |frame| {
+            frame.child(ferrite_ui::art::magnet().top(px(ferrite_ui::theme::WINDOW_PAD)))
+        })
+}
+
 impl CockpitView {
     /// The empty board, reading what it draws through `empty_board_inputs`.
     pub(super) fn new_empty_board(cx: &mut Context<Self>) -> Entity<EmptyBoardView> {

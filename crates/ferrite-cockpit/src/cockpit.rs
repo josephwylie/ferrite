@@ -1909,16 +1909,10 @@ impl CockpitView {
             window.focus(&wanted, cx);
         }
 
-        // The cards start under the head row (`frame::board_top`), flush to
-        // the panel (`board_bounds`), riding or at rest.
-        let board_top = ferrite_ui::frame::board_top();
+        // The cards start under the head row, flush to the panel
+        // (`board_bounds`), riding or at rest.
         let panel_w = self.panel_column_w(cx);
-        let frame = || div().flex_1().min_w_0().min_h_0().pt(px(board_top));
-        // New thread and the empty board stand over the magnet, which
-        // fills the whole card, its head too (the prototype's `.pane`).
-        let over_art = || {
-            frame().child(ferrite_ui::art::magnet().top(px(ferrite_ui::theme::WINDOW_PAD)))
-        };
+        let frame = empty_board::board_frame;
         let visible = self.visible_indices(cx);
         // The empty board names the provider CLIs it found: ask once.
         if self.cockpit.read(cx).environment_available()
@@ -1929,12 +1923,12 @@ impl CockpitView {
             self.probe_cli_versions(cx);
         }
         let grid = if !self.cockpit.read(cx).environment_available() {
-            frame().flex().child(self.no_environment(cx))
+            frame(false).flex().child(self.no_environment(cx))
         } else if self.factory().is_some() {
             // A Project's Factory board stands in the board's place.
-            frame().flex().child(self.factory_board(window, cx))
+            frame(false).flex().child(self.factory_board(window, cx))
         } else if self.prs_shown() {
-            frame().flex().child(self.prs.clone())
+            frame(false).flex().child(self.prs.clone())
         } else if let Some((board, tree)) = self
             .board(cx)
             .and_then(|board| self.board_tree(board, cx).map(|tree| (board, tree)))
@@ -1948,13 +1942,12 @@ impl CockpitView {
         } else if visible.is_empty() {
             // Nothing open: the board says how to start instead of lying
             // blank.
-            over_art().flex().child(self.empty_board.clone())
+            frame(true).flex().child(self.empty_board.clone())
         } else {
             // The shown Pane, the whole board. No tree lays out slots
             // here, so none of its sizes stands.
             self.slot_drag.laid_out([]);
-            let draft = self.panes[visible[0]].read(cx).draft().is_some();
-            if draft { over_art() } else { frame() }
+            frame(self.panes[visible[0]].read(cx).draft().is_some())
                 .flex()
                 .flex_col()
                 .child(self.pane_slot(visible[0], window, cx))
