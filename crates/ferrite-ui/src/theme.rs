@@ -1071,11 +1071,12 @@ pub const SCROLLBAR_THUMB_W_HOVER: f32 = S3;
 pub const SCROLLBAR_GUTTER: f32 = 2.0 * S1 + SCROLLBAR_THUMB_W_HOVER;
 // ---------------------------------------------------- pane frame and board
 //
-// **One plane** (SPEC §4). The window is the nav and the
-// board column under the head row (`HEAD`), all the plane's grey,
-// parted by the Cockpit's seams (`plane_seams`). The board column starts at the
-// nav's seam; its left edge moves with the nav's width when cmd-B folds
-// it, at once. A Pane fills it flush, square and unringed. Cells on a
+// **One card** (SPEC §4). The window is the nav on the bare ground and
+// the content card beside it, `WINDOW_PAD` in from the window's other
+// edges, `R_PANE`, ringed in `LINE` (the Cockpit's `card_seams`), the
+// board under its head row (`HEAD`). The board starts at the card's left
+// edge, which moves with the nav's width when cmd-B folds it, at once.
+// A Pane fills it flush, square and unringed. Cells on a
 // board are `BOARD_SEAM` apart; a seam is the gutter's centre line and its
 // 9px grab band (`SEAM_GRAB` in the cockpit) that resizes its two sides,
 // clamped to 22–78% of the board. A default grid's aligned seams are one
@@ -1086,12 +1087,13 @@ pub const SCROLLBAR_GUTTER: f32 = 2.0 * S1 + SCROLLBAR_THUMB_W_HOVER;
 // **The Pane.** `GROUND`, its content starting at its own edges: no
 // ring, no radius.
 //
-// **Solo has no head**: the nav's selected row names the Thread and the
-// body starts at the plane's top edge.
+// **Solo's head** is the card's head row: the Thread's crumbs and its
+// tools (the Cockpit's `view_head`); the body starts under it.
 //
-// **The window chrome** (ADR 0014, SPEC §4). The head row is the nav's top
-// chrome, the traffic lights' row and the window's drag strip, and the slot
-// the view head and the panel's tabs fill; the cards start below it. There
+// **The window chrome** (ADR 0014, SPEC §4). The head rows are the nav's
+// head (the traffic lights' row) and the card's, the window's drag strip
+// down to their foot (`frame::board_top`), and the slot the view head and
+// the panel's tabs fill; the cards start below it. There
 // is no bottom bar: the view switcher sits in the nav's foot.
 //
 // **Text rasterisation** (F-17). The prototype's glyphs are greyscale with

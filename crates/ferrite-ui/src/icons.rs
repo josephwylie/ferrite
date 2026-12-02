@@ -366,12 +366,12 @@ pub const CLOCK: &str = "icons/clock.svg";
 // (end UI refresh)
 /// A side chat: its Surface tab and the + menu's row.
 pub const MESSAGES_SQUARE: &str = "icons/messages-square.svg";
-/// A Thread card's status (`nav::card`): an approval or plan waits, a
-/// question waits, a run failed or its tests fail.
+/// A request's kind: an approval or plan waits, a question waits, a run
+/// failed or its tests fail.
 pub const SHIELD_QUESTION: &str = "icons/shield-question.svg";
 pub const MESSAGE_CIRCLE_QUESTION: &str = "icons/message-circle-question.svg";
 pub const CIRCLE_ALERT: &str = "icons/circle-alert.svg";
-/// A draft PR on a Thread card's chip.
+/// A draft PR.
 pub const GIT_PULL_REQUEST_DRAFT: &str = "icons/git-pull-request-draft.svg";
 /// A closed pull request.
 pub const GIT_PULL_REQUEST_CLOSED: &str = "icons/git-pull-request-closed.svg";
