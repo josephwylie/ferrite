@@ -32,7 +32,7 @@ pub fn glass_pill(
         .h(px(theme::CTL_SM))
         .rounded(px(theme::R_CTL))
         .bg(theme::FLOAT_PILL)
-        .shadow(components::dialog_shadow())
+        .shadow(components::lift())
         .font_family(theme::FONT_UI)
         .text_size(px(theme::T_SM))
         .line_height(px(theme::LH_SM))

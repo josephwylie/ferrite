@@ -46,7 +46,7 @@ pub fn failure_strip(key: u64, words: SharedString, presses: Option<AnyElement>)
         .children(presses)
 }
 
-/// A press on the strip, `Retry` among them: the shared secondary button.
+/// A press on the strip, `Retry` among them: the shared plain text button.
 /// `name` and `key` make its selector (`failure-retry-7`). The caller wires
 /// the press.
 pub fn strip_button(
@@ -55,7 +55,7 @@ pub fn strip_button(
     label: impl Into<SharedString>,
     cx: &gpui::App,
 ) -> gpui::component::button::Button {
-    components::secondary_button((name, key as usize), None, label, cx)
+    components::text_button((name, key as usize), components::ButtonKind::Plain, label.into(), false, cx)
         .debug_selector(move || format!("{name}-{key}"))
         .flex_shrink_0()
 }

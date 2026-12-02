@@ -608,7 +608,7 @@ pub fn edge_fade_over(fill: Hsla, rising: bool, height: f32) -> Div {
 /// A fade `height` tall into `fill`, its alpha at each `(at, alpha)` stop
 /// (fractions from the edge, the edge's first) and linear between: a CSS
 /// many-stop mask, which gpui's two-stop gradients draw as a stack (T3's
-/// `topbar-scroll-fade`, `TX_TOP_FADE_STOPS`; its scroll areas' linear
+/// `topbar-scroll-fade`; its scroll areas' linear
 /// fade). `rising` runs it up from the foot. It answers no pointer; the
 /// caller lays it absolute over the scroller's edge.
 pub fn fade(fill: Hsla, rising: bool, height: f32, stops: &[(f32, f32)]) -> Div {
@@ -1612,6 +1612,11 @@ impl IconSize {
             IconSize::Compact => (theme::CTL_XS, theme::ICON),
             IconSize::Standard | IconSize::Large => (theme::CTL, theme::ICON),
         }
+    }
+
+    /// The square's side: the room the button takes in a row.
+    pub fn side(self) -> f32 {
+        self.metrics().0
     }
 }
 
