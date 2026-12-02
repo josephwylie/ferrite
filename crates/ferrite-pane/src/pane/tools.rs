@@ -309,7 +309,7 @@ pub(crate) fn render_tool(
             card = card.child(step_body().child(body));
         }
         for each in &tool.diffs {
-            card = card.child(step_body().child(render_diff(Some((selection, block)), each, grid)));
+            card = card.child(step_body().child(step_diff(selection, block, each, grid)));
         }
     }
     div()

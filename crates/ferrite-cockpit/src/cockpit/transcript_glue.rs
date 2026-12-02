@@ -258,6 +258,15 @@ impl CockpitView {
         }
         let closed = turn.status == Status::Closed;
         let words = failure_words(message);
+        let when = open
+            .transcript()
+            .blocks()
+            .iter()
+            .rev()
+            .find(|block| matches!(block.body, ferrite_core::transcript::Body::TurnEnd(_)))
+            .and_then(|block| block.at.as_deref())
+            .and_then(ferrite_core::clock::parse_local)
+            .map(|at| ferrite_core::clock::day_aware_label(at, ferrite_core::clock::now()));
         let machine = thread.machine();
         let provider = open.provider();
         let sign_in = (self.elsewhere(machine, cx) && ferrite_core::sign_in::signed_out(provider, message))
@@ -302,7 +311,8 @@ impl CockpitView {
                     })
                     .into_any_element()
                 });
-                ferrite_pane::pane::failure_strip(strip, words.clone(), presses).into_any_element()
+                ferrite_pane::pane::failure_strip(strip, words.clone(), when.clone(), presses)
+                    .into_any_element()
             }),
         })
     }

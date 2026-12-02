@@ -64,7 +64,7 @@ fn the_prompt_being_read_copies_and_resends_from_commands(cx: &mut TestAppContex
 #[gpui::test]
 fn reasoning_discloses_body_without_repeating_its_heading(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("reasoning-details", 1);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new_thinking(core, cx));
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     hide_panel(&view, cx);
     hold_nav_open(&view, cx);
     cx.simulate_resize(gpui::size(px(1000.), px(700.)));
@@ -141,7 +141,7 @@ fn reasoning_discloses_body_without_repeating_its_heading(cx: &mut TestAppContex
 #[gpui::test]
 fn transcript_details_wrap_to_the_pane(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("transcript-wrap", 1);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new_thinking(core, cx));
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1000.), px(1000.)));
     let text = "Inspecting the provider transcript and preserving all the details. ".repeat(8);
     fake.streams.borrow()[0]
@@ -829,7 +829,7 @@ fn the_live_thought_wraps_inside_the_column(cx: &mut TestAppContext) {
     let (mut core, fake) = cockpit("live-thought-wraps", 1);
     let thread = core.threads()[0];
     let _ = core.send(thread, "Inspect progress".into());
-    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new_thinking(core, cx));
+    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1000.), px(700.)));
     fake.streams.borrow()[0]
         .send(SessionEvent::ThinkingDelta {
@@ -863,7 +863,7 @@ fn native_progress_follows_the_tail_and_metadata_refreshes_the_wall(cx: &mut Tes
     let (mut core, fake) = cockpit("native-progress", 1);
     let thread = core.threads()[0];
     let _ = core.send(thread, "Inspect progress".into());
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new_thinking(core, cx));
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1000.), px(700.)));
     for index in 0..70 {
         fake.streams.borrow()[0]

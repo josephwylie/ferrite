@@ -1264,8 +1264,9 @@ fn labelled(label: SharedString, keys: Vec<SharedString>) -> Div {
         .children(caps)
 }
 
-/// A secondary action (Claude's `Deny`): on `CONTROL`, a clear step
-/// over the plane, `TEXT`. Full width when the actions stack.
+/// A secondary action (Claude's `Deny`): the shared `.btn`
+/// (`ButtonKind::Plain`, a faint tint in a hairline), `TEXT`. Full width
+/// when the actions stack.
 pub fn secondary_action(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -1274,26 +1275,14 @@ pub fn secondary_action(
     disabled: bool,
     cx: &App,
 ) -> gpui::component::button::Button {
-    use gpui::component::Disableable as _;
-    components::faded_button(
-        id,
-        theme::CONTROL.into(),
-        theme::CONTROL_HOVER.into(),
-        theme::CONTROL_HOVER.into(),
-        rgb(theme::TEXT).into(),
-        cx,
-    )
-    .tab_stop(true)
-    .disabled(disabled)
-    .h(px(theme::CTL))
-    .px(px(theme::S4))
-    .rounded(px(theme::R_CTL))
-    .when(stacked, |button| button.w_full())
-    .child(labelled(label.into(), keys))
+    components::text_button_face(id, components::ButtonKind::Plain, disabled, cx)
+        .rounded(px(theme::R_CTL))
+        .when(stacked, |button| button.w_full())
+        .child(labelled(label.into(), keys))
 }
 
-/// A primary action and its chord's keys: `PRIMARY`, as `Allow once`
-/// wears it.
+/// A primary action and its chord's keys: the shared `.btn.pri`, as
+/// `Allow once` wears it.
 pub fn primary_action(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -1301,8 +1290,6 @@ pub fn primary_action(
     cx: &App,
 ) -> gpui::component::button::Button {
     components::primary_button(id, false, cx)
-        .h(px(theme::CTL))
-        .px(px(theme::S4))
         .rounded(px(theme::R_CTL))
         .child(labelled(label.into(), keys))
 }

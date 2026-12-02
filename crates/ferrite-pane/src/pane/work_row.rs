@@ -32,22 +32,13 @@ pub(crate) fn glyph(icon: ToolIcon) -> &'static str {
     }
 }
 
-/// The icon a group's summary wears (T3's `toolGroupSummaryIconName`): its
-/// members' one kind, a brain for thoughts alone, else the hammer.
+/// The icon a group's summary wears: the kind its summary names first
+/// (`text::group_lead`: `Ran 4 commands and changed 9 files` wears the
+/// terminal), a brain for thoughts alone.
 pub(crate) fn group_icon(members: &[Block]) -> ToolIcon {
-    let tools: Vec<_> = text::group_tools(members).collect();
-    let Some(first) = tools.first() else {
-        return ToolIcon::Brain;
-    };
-    let icon = ferrite_core::transcript::tools::policy(&first.name).icon;
-    if tools
-        .iter()
-        .all(|tool| ferrite_core::transcript::tools::policy(&tool.name).icon == icon)
-    {
-        icon
-    } else {
-        ToolIcon::Hammer
-    }
+    text::group_lead(members).map_or(ToolIcon::Brain, |lead| {
+        ferrite_core::transcript::tools::policy(&lead.name).icon
+    })
 }
 
 /// One step row's face.
@@ -141,10 +132,10 @@ pub(crate) fn work_row(row: WorkRow) -> Stateful<Div> {
 }
 
 /// A step row's time (T3's `TimelineRowTimestamp`): `T_SM` tabular in
-/// `TEXT_3`, `clock::day_aware_label`, its tooltip the full day. At
-/// rest it is laid out of the flow, unseen, so it takes no room; under the
-/// pointer it snaps into the flow, where it takes its room. `always`: it
-/// stands in the flow, seen (an error's).
+/// `TEXT_3`, `clock::day_aware_label`, its tooltip the full day. It keeps
+/// its room at rest, unseen, so a tail stands clear of it and nothing moves
+/// when the pointer shows it (the prototype's `.at`). `always`: it is seen
+/// at rest too (an error's).
 pub(crate) fn hover_time(key: &SharedString, at: &str, always: bool) -> Option<AnyElement> {
     let at = ferrite_core::clock::parse_local(at)?;
     let label = ferrite_core::clock::day_aware_label(at, ferrite_core::clock::now());
@@ -161,14 +152,9 @@ pub(crate) fn hover_time(key: &SharedString, at: &str, always: bool) -> Option<A
             .child(SharedString::from(label)),
     );
     Some(
-        if always {
-            time
-        } else {
-            time.absolute()
-                .right_0()
-                .invisible()
-                .group_hover(WORK_ROW, |style| style.relative().visible())
-        }
+        time.when(!always, |time| {
+            time.invisible().group_hover(WORK_ROW, |style| style.visible())
+        })
         .into_any_element(),
     )
 }

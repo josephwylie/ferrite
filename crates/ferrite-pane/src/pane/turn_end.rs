@@ -8,12 +8,22 @@ use super::tools::activity_line;
 /// The failure strip (SPEC §5.9 item 4; the prototype's `.fail`), the
 /// transcript's tail row under a failed turn: at least `BAR_LG` tall at
 /// `R_CARD` on `FAIL_STRIP` inside a 1px `FAIL_STRIP_RING`, padded
-/// `FAIL_STRIP_PAD_L` before and `S3` around, its parts `S4` apart: an
+/// `WELL_PAD_X` before and `S3` around, its parts `S4` apart: an
 /// `x-circle` in `DANGER`, why it failed (`API Error: 529 overloaded`) in
-/// `TEXT`, cut to one line, and at the right its wired presses
+/// `TEXT`, cut to one line, `failed · 8:14 pm` in tabular `T_SM` `TEXT_3`
+/// (`when` the turn ended, if known), and at the right its wired presses
 /// (`strip_button`): `Retry`, which a closed Session goes without, and the
 /// sign-in of a CLI that is not signed in on another Machine.
-pub fn failure_strip(key: u64, words: SharedString, presses: Option<AnyElement>) -> Div {
+pub fn failure_strip(
+    key: u64,
+    words: SharedString,
+    when: Option<String>,
+    presses: Option<AnyElement>,
+) -> Div {
+    let stamp = match when {
+        Some(when) => format!("failed \u{b7} {when}"),
+        None => "failed".to_string(),
+    };
     div()
         .debug_selector(move || format!("failure-strip-{key}"))
         .flex()
@@ -24,7 +34,7 @@ pub fn failure_strip(key: u64, words: SharedString, presses: Option<AnyElement>)
         .min_w_0()
         .min_h(px(theme::BAR_LG))
         .py(px(theme::S3 - theme::HAIRLINE_W))
-        .pl(px(theme::FAIL_STRIP_PAD_L - theme::HAIRLINE_W))
+        .pl(px(theme::WELL_PAD_X - theme::HAIRLINE_W))
         .pr(px(theme::S3 - theme::HAIRLINE_W))
         .rounded(px(theme::R_CARD))
         .bg(theme::FAIL_STRIP)
@@ -43,6 +53,14 @@ pub fn failure_strip(key: u64, words: SharedString, presses: Option<AnyElement>)
                 .text_color(rgb(TEXT))
                 .child(words),
         )
+        .child(components::tabular(
+            div()
+                .debug_selector(move || format!("failure-stamp-{key}"))
+                .flex_shrink_0()
+                .text_size(px(theme::T_SM))
+                .text_color(rgb(TEXT_3))
+                .child(stamp),
+        ))
         .children(presses)
 }
 

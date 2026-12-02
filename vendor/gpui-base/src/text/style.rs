@@ -45,6 +45,7 @@ pub struct TextViewStyle {
     link_underline_on_hover: bool,
     link_focus: Option<Hsla>,
     numeric_columns_right: bool,
+    trailing_column_w: Option<Pixels>,
     image: StyleRefinement,
 }
 
@@ -121,6 +122,7 @@ impl PartialEq for TextViewStyle {
             && self.link_underline_on_hover == other.link_underline_on_hover
             && self.link_focus == other.link_focus
             && self.numeric_columns_right == other.numeric_columns_right
+            && self.trailing_column_w == other.trailing_column_w
             && self.image == other.image
     }
 }
@@ -185,6 +187,7 @@ impl TextViewStyle {
             link_underline_on_hover: false,
             link_focus: None,
             numeric_columns_right: false,
+            trailing_column_w: None,
             image: StyleRefinement::default(),
         }
     }
@@ -356,6 +359,15 @@ impl TextViewStyle {
         self
     }
 
+    /// Ferrite: a scrolling table's first column takes the slack and every
+    /// other stands at least `width` wide, at its content's width past
+    /// that, with no room after its text (`Some`); `None` (the default)
+    /// shares the slack among the columns by their content.
+    pub fn with_trailing_column_w(mut self, width: Option<Pixels>) -> Self {
+        self.trailing_column_w = width;
+        self
+    }
+
     /// Refines the frame a Markdown image is drawn in (its border, width,
     /// ground), after the defaults. The image fills the frame at its own
     /// proportions.
@@ -474,6 +486,12 @@ impl TextViewStyle {
     /// Whether all-number table columns right-align by default.
     pub fn numeric_columns_right(&self) -> bool {
         self.numeric_columns_right
+    }
+
+    /// How wide a table's columns after its first stand at least, when
+    /// the first takes the slack (`with_trailing_column_w`).
+    pub fn trailing_column_w(&self) -> Option<Pixels> {
+        self.trailing_column_w
     }
 
     /// The refinement on a Markdown image's frame.

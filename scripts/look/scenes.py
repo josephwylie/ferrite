@@ -717,13 +717,28 @@ def s_steps(look):
 
 
 def open_steps(look):
+    """The prototype's steps screen: the fold open, its third group (the
+    commands and edits) open, and in it the second call, theme.rs's edit.
+    `window find` answers the last element drawn under a selector, so the
+    summary found is the third group's. Step rows are CTL_SM (24) apart,
+    the open list S1 (2) under its summary; the pointer then rests left of
+    the column, so no row is drawn hovered."""
     run = look.run
-    if run.find("tool-group-summary") is None and run.find("tool-group-members") is None:
+    if run.find("tool-group-summary") is None:
         run.click("turn-fold")
         time.sleep(0.5)
-    if run.find("tool-group-summary") and run.find("tool-group-members") is None:
-        run.click("tool-group-summary")
+    last = run.find("tool-group-summary")
+    if last is None:
+        raise Refused("no step group drawn")
+    middle = last["y"] + last["height"] / 2
+    if run.find("tool-group-members") is None:
+        run.click(x=last["x"] + 40, y=middle)
         time.sleep(0.5)
+        run.wait("tool-group-members")
+        run.click(x=last["x"] + 300, y=middle + 12 + 2 + 24 + 12)
+        time.sleep(0.5)
+    run.click(x=last["x"] - 60, y=middle)
+    time.sleep(0.4)
 
 
 def transcript_key(look, key):
@@ -737,12 +752,6 @@ def transcript_key(look, key):
 def s_scroll_end(look):
     look.main("")
     open_steps(look)
-    first = look.run.find("tool-call")
-    if first is None:
-        raise Refused("no step row drawn")
-    for n in (2, 0):  # the third step, then the first, as the prototype opens them
-        look.run.click(x=first["x"] + 40, y=first["y"] + first["height"] * (n + 0.5))
-        time.sleep(0.4)
     transcript_key(look, "home")
     look.run.wait("scroll-to-end")
 
@@ -1392,7 +1401,7 @@ def prepare(look, sid, panel):
 
 def settle(look, sid):
     """Undo what a state leaves that the next would show."""
-    if sid == "scroll-end":  # the fold closed again, the transcript at its tail
+    if sid in ("steps", "scroll-end"):  # the fold closed again, the transcript at its tail
         look.run.click("turn-fold", check=False)
         transcript_key(look, "end")
     if sid == "panel-maximized" and look.run.find("panel-restore"):

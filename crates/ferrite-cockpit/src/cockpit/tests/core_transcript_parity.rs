@@ -326,7 +326,7 @@ fn a_long_edit_diff_caps_and_folds(cx: &mut TestAppContext) {
             .unwrap();
     }
     tick(cx);
-    assert!(cx.debug_bounds("diff-box").is_none(), "shut, no diff");
+    assert!(cx.debug_bounds("step-diff").is_none(), "shut, no diff");
     view.update(cx, |view, cx| {
         view.panes[0].update(cx, |pane, _| pane.toggle_tool(&pane::DisclosureId::Group("long-1".into())));
         view.panes[0].update(cx, |pane, _| pane.toggle_tool(&pane::DisclosureId::Tool("long-1".into())));
@@ -334,12 +334,8 @@ fn a_long_edit_diff_caps_and_folds(cx: &mut TestAppContext) {
     });
     tick(cx);
     assert!(
-        cx.debug_bounds("diff-box").is_some(),
-        "the diff sits in its box"
-    );
-    assert!(
-        cx.debug_bounds("diff-header").is_some(),
-        "the card names its file"
+        cx.debug_bounds("step-diff").is_some(),
+        "the diff sits in its well"
     );
     assert!(
         cx.debug_bounds("diff-omitted").is_some(),
