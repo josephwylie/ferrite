@@ -343,6 +343,9 @@ fn overflowing_tabs_show_chevrons_that_scroll_the_strip(cx: &mut TestAppContext)
     for at in 0..12 {
         upsert(&view, thread, SurfaceId::File(format!("/tmp/overflowing-tab-{at}.rs").into()), cx);
     }
+    // Every preview opened, so none comes in after the pick to take its
+    // tab back.
+    settles(cx);
     view.update(cx, |view, cx| view.activate_surface(thread, &SurfaceId::Overview, cx));
     settles(cx);
     assert!(cx.debug_bounds("panel-tabs-left").is_none(), "nothing left of the first");
@@ -370,6 +373,9 @@ fn the_plus_stays_in_view_past_overflowing_tabs(cx: &mut TestAppContext) {
     for at in 0..12 {
         upsert(&view, thread, SurfaceId::File(format!("/tmp/overflowing-plus-{at}.rs").into()), cx);
     }
+    // Every preview opened, so none comes in after the pick to take its
+    // tab back.
+    settles(cx);
     view.update(cx, |view, cx| view.activate_surface(thread, &SurfaceId::Overview, cx));
     tick(cx);
     tick(cx);
@@ -448,6 +454,9 @@ fn a_spent_chevron_takes_no_press(cx: &mut TestAppContext) {
     for at in 0..12 {
         upsert(&view, thread, SurfaceId::File(format!("/tmp/spent-tab-{at}.rs").into()), cx);
     }
+    // Every preview opened, so none comes in after the pick to take its
+    // tab back.
+    settles(cx);
     view.update(cx, |view, cx| view.activate_surface(thread, &SurfaceId::Overview, cx));
     tick(cx);
     tick(cx);
@@ -477,6 +486,9 @@ fn a_chevron_eases_the_strip(cx: &mut TestAppContext) {
     for at in 0..12 {
         upsert(&view, thread, SurfaceId::File(format!("/tmp/easing-tab-{at}.rs").into()), cx);
     }
+    // Every preview opened, so none comes in after the pick to take its
+    // tab back.
+    settles(cx);
     view.update(cx, |view, cx| view.activate_surface(thread, &SurfaceId::Overview, cx));
     tick(cx);
     tick(cx);
