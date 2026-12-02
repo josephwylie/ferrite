@@ -74,6 +74,8 @@ pub struct InlineCodeWash {
     pub pad: Pixels,
     /// How far it stays inside the line box, top and bottom.
     pub inset_y: Pixels,
+    /// A 1px ring inside its edge, if any.
+    pub ring: Option<Hsla>,
 }
 
 /// The inline-code marker carried in a highlight: a zero fade, which changes
@@ -695,6 +697,7 @@ mod tests {
             overhang: px(2.),
             pad: px(0.),
             inset_y: px(1.),
+            ring: None,
         };
         let style = TextViewStyle::default().with_inline_code_wash(Some(wash));
         let code = style.inline_code_highlight();

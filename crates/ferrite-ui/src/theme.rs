@@ -135,6 +135,8 @@ pub const CONTROL_HOVER: Paint = mix(INK, 0.10);
 pub const CONTROL_RING_HOVER: Paint = mix(INK, 0.26);
 /// A file chip's, the Enter button's and the undo bar's fill.
 pub const GLASS: Paint = mix(INK, 0.06);
+/// A file chip's fill under the pointer.
+pub const GLASS_HOVER: Paint = mix(INK, 0.11);
 /// A key cap's fill.
 pub const CAP: Paint = mix(INK, 0.12);
 /// The primary button: fill and inset ring, at rest and under the pointer.
@@ -974,6 +976,12 @@ pub const CODE_ACTION_MIN_W: f32 = 9.0 * S4;
 pub const READING_DIALOG_MAX_H: f32 = 32.0 * S6;
 pub const INLINE_FILE_MIN_W: f32 = CH;
 pub const INLINE_FILE_MAX_W: f32 = 18.0 * S6;
+/// The prose line a file chip stands on at transcript size `size`: the
+/// prototype's `.fchip`, `CTL_XS` high and raised 1px, grows a `T_MD` line
+/// to 22.5.
+pub fn file_chip_line(size: f32) -> f32 {
+    22.5 * size / T_MD
+}
 /// **Scrollbars** are a thin overlay with no track, never in layout: a
 /// hit strip at the scroller's right edge; while scrolling a `TEXT_3`
 /// thumb, wider and `TEXT_2` under the pointer (or dragged); idle, nothing.

@@ -707,15 +707,16 @@ impl gpui::Render for CodeActions {
         // code with no layout of its own). The block's head (the
         // prototype's `.chead`): `CODE_HEAD_H` over the code, the language
         // at the left in `T_XS` mono `TEXT_3`, `S5` in, the actions at the
-        // right, `S2` in, shown at rest.
+        // right, `S2` in, shown at rest. Its insets count from inside the
+        // block's hairline, which the prototype draws inside its edge.
         let mut actions = gpui::div()
             .key_context("TranscriptCodeActions")
             .track_focus(&self.focus)
             .debug_selector(|| "code-actions".into())
             .absolute()
-            .top_0()
-            .left(px(theme::S5))
-            .right(px(theme::S2))
+            .top(px(-theme::HAIRLINE_W))
+            .left(px(theme::S5 - theme::HAIRLINE_W))
+            .right(px(theme::S2 - theme::HAIRLINE_W))
             .h(px(theme::CODE_HEAD_H))
             .flex()
             .items_center()
@@ -905,7 +906,7 @@ fn style_hanging(rem_size: gpui::Pixels, base: gpui::Pixels, hang: f32) -> TextV
     let cell = theme::tx_cell(size);
     // A fence is set a half step under the prose, as a diff is.
     let code_size = size - theme::TX_BLOCK_STEP;
-    let code_line = theme::prose_line_height(code_size);
+    let code_line = theme::code_line_height(code_size);
     let mut style = TextViewStyle::default()
         .with_dark(true)
         .with_foreground(rgb(theme::TEXT).into())
@@ -933,13 +934,14 @@ fn style_hanging(rem_size: gpui::Pixels, base: gpui::Pixels, hang: f32) -> TextV
         // A fence is the block box (the prototype's `.code`): `CODE_FILL`,
         // `R_CARD` corners, a 1px `LINE`, its head (`CODE_HEAD_H`) and `S1`
         // over the code, `S5` at the sides and under it, a step under the
-        // prose.
+        // prose on code's line. The hairline takes room here, so the
+        // padding gives it back.
         .with_code_background(gpui::transparent_black())
         .with_code_block(
             gpui::StyleRefinement::default()
-                .px(px(theme::S5))
-                .pt(px(theme::CODE_HEAD_H + theme::S1))
-                .pb(px(theme::S5))
+                .px(px(theme::S5 - theme::HAIRLINE_W))
+                .pt(px(theme::CODE_HEAD_H + theme::S1 - theme::HAIRLINE_W))
+                .pb(px(theme::S5 - theme::HAIRLINE_W))
                 // A fence holds to the measure too (`max-width: 108ch`).
                 .max_w(px(theme::MEASURE_CH * cell))
                 // Auto, not the vendor's full width, so the margin narrows
@@ -956,9 +958,8 @@ fn style_hanging(rem_size: gpui::Pixels, base: gpui::Pixels, hang: f32) -> TextV
                 .line_height(px(code_line))
                 .text_color(rgb(theme::SYN_PLAIN)),
         )
-        // Inline code is a chip (SPEC §5.4): `TEXT` at body weight
-        // on an `SEL` wash, `R_CTL` corners, `S2` of
-        // room either side.
+        // Inline code is the file chip's face (`inline_code_wash`): mono
+        // `TEXT` at body weight.
         .with_inline_code(gpui::HighlightStyle {
             color: Some(rgb(theme::TEXT).into()),
             font_weight: Some(theme::W_BODY),
@@ -1006,6 +1007,7 @@ fn style_hanging(rem_size: gpui::Pixels, base: gpui::Pixels, hang: f32) -> TextV
         ))
         .with_table_head(
             gpui::StyleRefinement::default()
+                .pt(px(0.))
                 .bg(gpui::transparent_black())
                 .text_color(rgb(theme::TEXT_3))
                 .font_weight(theme::W_LABEL)
@@ -1064,9 +1066,10 @@ fn list_hang(size: f32) -> f32 {
     theme::tx_scaled(theme::S6 + theme::S1, size)
 }
 
-/// The inline-code chip's wash (SPEC §5.4's `padding: 1px 5px`): its
-/// horizontal padding laid out as room either side of the run, so the
-/// text after it moves along, and the ground painted over that room.
+/// The inline-code chip's wash, the prototype's inline file chip
+/// (`.fchip`): `GLASS` at `R_CHIP` in a `LINE_2` ring, its `S3` of
+/// padding laid out as room either side of the run, so the text after it
+/// moves along, and the ground painted over that room.
 pub fn inline_code_wash() -> gpui::base::text::InlineCodeWash {
     gpui::base::text::InlineCodeWash {
         color: theme::GLASS.hsla(),
@@ -1076,6 +1079,7 @@ pub fn inline_code_wash() -> gpui::base::text::InlineCodeWash {
         overhang: px(0.),
         pad: px(theme::S3),
         inset_y: px(0.),
+        ring: Some(theme::LINE_2.hsla()),
     }
 }
 
@@ -1670,8 +1674,8 @@ mod file_link_tests {
     }
 
     /// A fence is its head row and its code in the block box: `CODE_HEAD_H`
-    /// and `S1` over a line at the block size, `S5` under it, the 1px
-    /// hairline round it. The header overlay takes
+    /// and `S1` over a line of code, `S5` under it, the 1px hairline inside
+    /// that. The header overlay takes
     /// no layout of its own, and revealing the actions from the keyboard
     /// moves nothing.
     #[gpui::test]
@@ -1685,11 +1689,10 @@ mod file_link_tests {
         assert_eq!(
             block.size.height,
             px(
-                theme::prose_line_height(theme::T_MD - theme::TX_BLOCK_STEP)
+                theme::code_line_height(theme::T_MD - theme::TX_BLOCK_STEP)
                     + theme::CODE_HEAD_H
                     + theme::S1
                     + theme::S5
-                    + 2.
             ),
             "a header and one line of code in its box"
         );
@@ -1909,8 +1912,10 @@ mod file_link_tests {
 
     /// A fence's header stands in the block's top: the language at the
     /// left, the code's inset in from the block's edge, and the actions the
-    /// same inset in from the right, on one `LH_LG` line. A fence with no
-    /// language says nothing at the left.
+    /// head's inset in from the right, on one `LH_LG` line. The overlay lies
+    /// inside the block's hairline; the header counts from the block's outer
+    /// edge, as the prototype's inset ring does. A fence with no language
+    /// says nothing at the left.
     #[gpui::test]
     fn a_fences_header_holds_its_language_and_its_actions(cx: &mut TestAppContext) {
         let (view, cx) = fixture(
@@ -1926,15 +1931,16 @@ let count = 2;
             .expect("the block's overlay");
         let row = cx.debug_bounds("code-actions").expect("the header row");
         let language = cx.debug_bounds("code-language").expect("the language");
-        assert_eq!(row.top(), block.top());
+        let ring = px(theme::HAIRLINE_W);
+        assert_eq!(row.top(), block.top() - ring);
         // Within a pixel's snap: the block's edge stands a hang cell short
         // of the view's (`hung_style`), off the pixel grid.
         assert!(
-            (row.left() - block.left() - px(theme::S5)).abs() < px(0.5),
+            (row.left() - (block.left() - ring) - px(theme::S5)).abs() < px(0.5),
             "the language sits the code's inset in from the left"
         );
         assert!(
-            (block.right() - row.right() - px(theme::S2)).abs() < px(0.5),
+            ((block.right() + ring) - row.right() - px(theme::S2)).abs() < px(0.5),
             "the actions sit the head's inset in from the right"
         );
         assert_eq!(row.size.height, px(theme::CODE_HEAD_H));
@@ -2081,8 +2087,9 @@ let count = 2;
     }
 
     /// A paragraph holding a chip is laid out in the prose's own style, not
-    /// the root's: one line box of the answer's line height, and the text
-    /// before the chip as wide as the recorded style shapes it.
+    /// the root's: one line box, grown to the chip's line (`file_chip_line`)
+    /// as the prototype's is, and the text before the chip as wide as the
+    /// recorded style shapes it.
     #[gpui::test]
     fn a_paragraph_with_a_file_chip_keeps_the_prose_line(cx: &mut TestAppContext) {
         let (view, cx) = fixture(cx, "Before [report](report.md) after.");
@@ -2093,7 +2100,11 @@ let count = 2;
         cx.simulate_resize(gpui::size(px(400.), px(200.)));
         cx.run_until_parked();
         let paragraph = cx.update(|_, cx| testing::bounds("file-link-fixture", 0, cx).unwrap());
-        assert_eq!(paragraph.size.height, px(theme::LH_TX));
+        // On the test window's whole pixels.
+        assert_eq!(
+            paragraph.size.height,
+            px(theme::file_chip_line(theme::T_MD).round())
+        );
         let chip = card(cx, "report.md");
         let before = cx.update(|window, cx| {
             testing::caret("file-link-fixture", 0, 1, "Before ", 7, window, cx).unwrap()
@@ -2919,6 +2930,7 @@ mod vendor_knob_tests {
                     overhang: px(2.),
                     pad: px(0.),
                     inset_y: px(1.),
+                    ring: None,
                 }))
         }
         for source in [

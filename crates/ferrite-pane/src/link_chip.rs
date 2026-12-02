@@ -1,8 +1,11 @@
-//! Inline chips in prose (T3's `ContextChip`, ADR 0038): a link to a file or
-//! to a Thread is a 1em icon and a medium-weight name in the kind's accent,
-//! no ground, underlined only under the pointer. The native Markdown flow
-//! reserves the size the renderer returns and wraps the chip atomically, so
-//! the name is measured in the face and size it is drawn in (the prose's).
+//! Inline chips in prose (the prototype's `.fchip`): a link to a file or to
+//! a Thread is a chip `CTL_XS` high on `GLASS` in a `LINE_2` ring at
+//! `R_CHIP`, `S3` in at its sides: an `ICON_SM` icon and, `S2` after it, the
+//! name in `T_SM` mono `TEXT`, each scaled with the reading size. Under the
+//! pointer its fill goes to `GLASS_HOVER`. It stands at the top of its line,
+//! which it grows to `file_chip_line`, as the prototype's does. The native
+//! Markdown flow reserves the size the renderer returns and wraps the chip
+//! atomically, so the name is measured in the face and size it is drawn in.
 use gpui::prelude::*;
 use gpui::{div, px, rgb, AnyElement, App, Div, Pixels, SharedString, Size, Window};
 
@@ -17,24 +20,50 @@ pub(crate) struct Chip<'a> {
     pub location: &'a str,
 }
 
+/// A chip's metrics at prose size `size`.
+struct Metrics {
+    text: Pixels,
+    icon: f32,
+    gap: Pixels,
+    pad: Pixels,
+    height: Pixels,
+}
+
+impl Metrics {
+    fn at(size: Pixels) -> Self {
+        let size = f32::from(size);
+        Self {
+            text: px(theme::tx_scaled(theme::T_SM, size)),
+            icon: theme::tx_scaled(theme::ICON_SM, size),
+            gap: px(theme::tx_scaled(theme::S2, size)),
+            pad: px(theme::tx_scaled(theme::S3, size)),
+            height: px(theme::tx_scaled(theme::CTL_XS, size)),
+        }
+    }
+}
+
 impl Chip<'_> {
-    fn weighted(window: &Window) -> gpui::TextStyle {
-        let mut face = window.text_style();
-        face.font_family = theme::FONT_UI.into();
-        face.font_weight = theme::W_LABEL;
-        face.font_style = gpui::FontStyle::Normal;
-        face
+    /// The line a chip stands on at prose size `size`, never shorter than
+    /// the prose's own `line`.
+    pub(crate) fn line(size: Pixels, line: Pixels) -> Pixels {
+        line.max(px(theme::file_chip_line(f32::from(size))))
     }
 
-    fn gap(size: Pixels) -> Pixels {
-        size * theme::TOKEN_ICON_GAP_EM
+    /// The chip's own height at prose size `size`.
+    pub(crate) fn height(size: Pixels) -> Pixels {
+        Metrics::at(size).height
     }
 
-    /// The chip's width: the icon, its gap, the name and the location each
-    /// shaped whole and rounded up with 1px to spare, so a name that fits is
-    /// never ellipsized. Clamped to `INLINE_FILE_MIN_W`…`INLINE_FILE_MAX_W`.
+    /// The chip's width: its pads, the icon, its gap, the name and the
+    /// location each shaped whole and rounded up with 1px to spare, so a
+    /// name that fits is never ellipsized. Clamped to
+    /// `INLINE_FILE_MIN_W`…`INLINE_FILE_MAX_W`.
     pub(crate) fn width(&self, size: Pixels, window: &mut Window) -> Pixels {
-        let face = Self::weighted(window);
+        let metrics = Metrics::at(size);
+        let mut face = window.text_style();
+        face.font_family = theme::FONT_CODE.into();
+        face.font_weight = theme::W_BODY;
+        face.font_style = gpui::FontStyle::Normal;
         let shaped = |text: &str| {
             if text.is_empty() {
                 return px(0.);
@@ -43,7 +72,7 @@ impl Chip<'_> {
                 .text_system()
                 .shape_line(
                     SharedString::from(text.to_owned()),
-                    size,
+                    metrics.text,
                     &[face.to_run(text.len())],
                     None,
                 )
@@ -51,47 +80,59 @@ impl Chip<'_> {
                 .ceil()
         };
         let text = shaped(self.name) + shaped(self.location) + px(1.);
-        (size + Self::gap(size) + text)
+        (metrics.pad * 2. + px(metrics.icon) + metrics.gap + text)
             .ceil()
             .clamp(px(theme::INLINE_FILE_MIN_W), px(theme::INLINE_FILE_MAX_W))
     }
 
-    /// The chip drawn `width` wide on a line `line` tall. It is not
-    /// interactive: its owner wraps it in the press.
+    /// The chip drawn `width` wide at the top of a line `line` tall. It is
+    /// not interactive: its owner wraps it in the press.
     pub(crate) fn face(&self, size: Pixels, width: Pixels, line: Pixels) -> Div {
-        div()
-            .flex()
-            .items_center()
-            .gap(Self::gap(size))
-            .w(width)
-            .h(line)
-            .min_w_0()
-            .font_family(theme::FONT_UI)
-            .font_weight(theme::W_LABEL)
-            .text_color(rgb(self.ink))
-            .whitespace_nowrap()
-            .not_italic()
-            .hover(|style| style.underline())
-            .child(icons::icon(self.icon, f32::from(size), self.ink))
-            .child(
-                div()
-                    .flex()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(SharedString::from(self.name.to_owned())),
-                    )
-                    .when(!self.location.is_empty(), |name| {
-                        name.child(
+        let metrics = Metrics::at(size);
+        div().w(width).h(line).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(metrics.gap)
+                .w(width)
+                .h(metrics.height)
+                // The prototype's ring is inside its edge; this hairline
+                // takes room, so the pad gives it back.
+                .px(metrics.pad - px(theme::HAIRLINE_W))
+                .min_w_0()
+                .rounded(px(theme::R_CHIP))
+                .bg(theme::GLASS)
+                .border_1()
+                .border_color(theme::LINE_2)
+                .font_family(theme::FONT_CODE)
+                .font_weight(theme::W_BODY)
+                .text_size(metrics.text)
+                .line_height(metrics.text)
+                .text_color(rgb(self.ink))
+                .whitespace_nowrap()
+                .not_italic()
+                .hover(|style| style.bg(theme::GLASS_HOVER))
+                .child(icons::icon(self.icon, metrics.icon, self.ink))
+                .child(
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .child(
                             div()
-                                .flex_none()
-                                .text_color(rgb(theme::TEXT_2))
-                                .child(SharedString::from(self.location.to_owned())),
+                                .min_w_0()
+                                .truncate()
+                                .child(SharedString::from(self.name.to_owned())),
                         )
-                    }),
-            )
+                        .when(!self.location.is_empty(), |name| {
+                            name.child(
+                                div()
+                                    .flex_none()
+                                    .text_color(rgb(theme::TEXT_2))
+                                    .child(SharedString::from(self.location.to_owned())),
+                            )
+                        }),
+                ),
+        )
     }
 }
 
@@ -107,7 +148,7 @@ pub(crate) fn thread_chip(
     window: &mut Window,
 ) -> (Size<Pixels>, AnyElement) {
     let size = window.text_style().font_size.to_pixels(window.rem_size());
-    let line = window.line_height();
+    let line = Chip::line(size, window.line_height());
     let chip = Chip {
         icon: icons::MESSAGES_SQUARE,
         ink: theme::TEXT,
