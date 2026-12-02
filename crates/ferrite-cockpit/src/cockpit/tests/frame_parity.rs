@@ -194,7 +194,7 @@ fn a_file_opens_in_the_panel_and_closes(cx: &mut TestAppContext) {
     assert_eq!(line, Some(3));
     // The Panel widens to read it (SPEC §5.6.3): the board gives up what
     // it gains.
-    let wide = view.read_with(cx, |view, cx| view.board_right(cx));
+    let wide = view.read_with(cx, |view, cx| view.panel_column_w(cx));
     assert!(wide > crate::cockpit::panel::least_w());
     assert!(
         (narrowed - (whole - (wide - crate::cockpit::panel::least_w()))).abs() <= 1.0,
@@ -215,14 +215,15 @@ fn a_file_opens_in_the_panel_and_closes(cx: &mut TestAppContext) {
     );
 }
 
-/// The Solo Pane is the plane itself, flush right of the
-/// nav, under the 44px head row, down to the window's foot (no bottom bar)
-/// and to the panel's column (§5.6), which runs from the window's top —
+/// The Solo Pane fills the content card (the prototype's `.content`,
+/// `WINDOW_PAD` in from the window's top, right and foot, flush right of
+/// the nav) under its 44px head row, down to the card's foot (no bottom
+/// bar) and to the panel's column (§5.6), which runs the card's height:
 /// at the mockups' 1600×960.
 #[gpui::test]
 fn the_solo_card_sits_on_the_frame(cx: &mut TestAppContext) {
     use crate::cockpit::panel::least_w;
-    use ferrite_ui::theme::{HAIRLINE_W, HEAD};
+    use ferrite_ui::theme::{HEAD, WINDOW_PAD};
     let (core, _fake) = cockpit("frame-solo-card", 1);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     hold_nav_open(&view, cx);
@@ -230,15 +231,15 @@ fn the_solo_card_sits_on_the_frame(cx: &mut TestAppContext) {
     tick(cx);
     let rects = cx.update(|window, cx| view.read(cx).pane_rects(window, cx));
     let card = rects[0].1;
-    assert_eq!((card.x, card.y), (nav::WIDTH, HEAD));
-    assert_eq!(card.x + card.w, 1600. - least_w());
-    assert_eq!(card.y + card.h, 960., "no gutter under it");
+    assert_eq!((card.x, card.y), (nav::WIDTH, WINDOW_PAD + HEAD));
+    assert_eq!(card.x + card.w, 1600. - WINDOW_PAD - least_w());
+    assert_eq!(card.y + card.h, 960. - WINDOW_PAD, "no gutter under it");
     let panel = cx.debug_bounds("panel").expect("the panel");
     assert_eq!(
         panel,
         gpui::Bounds::new(
-            gpui::point(px(1600. - least_w()), px(0.)),
-            gpui::size(px(least_w()), px(960. - HAIRLINE_W))
+            gpui::point(px(1600. - WINDOW_PAD - least_w()), px(WINDOW_PAD)),
+            gpui::size(px(least_w()), px(960. - 2. * WINDOW_PAD))
         )
     );
     let key = view.read_with(cx, |view, _| view.panes[0].thread().unwrap().thread().get());
@@ -336,8 +337,8 @@ fn a_short_transcript_reads_from_the_top(cx: &mut TestAppContext) {
     let prompt = cx.debug_bounds("transcript-prompt").expect("the prompt");
     let answer = cx.debug_bounds("transcript-answer").expect("the answer");
     assert!(
-        (prompt.top() - body.top() - px(ferrite_ui::theme::S6)).abs() <= px(2.),
-        "the first row heads the body: {prompt:?} / {body:?}"
+        (prompt.top() - body.top() - px(ferrite_ui::theme::S7)).abs() <= px(2.),
+        "the first row heads the body, `.tx`'s 20px in: {prompt:?} / {body:?}"
     );
     assert!(
         body.bottom() - answer.bottom() > px(100.),

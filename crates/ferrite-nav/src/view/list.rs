@@ -51,7 +51,7 @@ impl NavView {
             self.list(inputs, window, cx)
         };
         let list = self.sweep_release(list, cx);
-        crate::content()
+        crate::content(inputs.width)
             .child(self.search_row(inputs, window, cx))
             // Over the list, outside its keys: the field's ⏎ and Esc are its own.
             .children(self.snooze_field(inputs))
@@ -306,7 +306,7 @@ impl NavView {
             row,
             RowKind::Listed,
             time,
-            self.thread_title(inputs, row, true, cx),
+            self.thread_title(inputs, row, cx),
             self.listed_doors(inputs, row, cx),
             renaming(inputs, thread),
             &crate::Measure::Text(cx, inputs.width),
@@ -381,19 +381,14 @@ impl NavView {
         }
     }
 
-    /// A Thread's title cell: the rename field while it edits, else its
-    /// title, whose second click renames it.
-    fn thread_title(
-        &self,
-        inputs: &NavInputs,
-        row: &crate::ThreadRow,
-        hint: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// A Thread's title cell: the rename field while it edits (a row has
+    /// no room for its keys' hint), else its title, whose second click
+    /// renames it.
+    fn thread_title(&self, inputs: &NavInputs, row: &crate::ThreadRow, cx: &mut Context<Self>) -> AnyElement {
         let thread = row.key;
         if let Some((editing, editor)) = &inputs.rename {
             if *editing == thread {
-                return ferrite_ui::components::rename_field(editor.clone(), hint)
+                return ferrite_ui::components::rename_field(editor.clone(), false)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
@@ -494,7 +489,7 @@ impl NavView {
             row,
             RowKind::Shelved,
             time,
-            self.thread_title(inputs, row, false, cx),
+            self.thread_title(inputs, row, cx),
             crate::RowDoors {
                 actions: vec![action],
                 held: false,

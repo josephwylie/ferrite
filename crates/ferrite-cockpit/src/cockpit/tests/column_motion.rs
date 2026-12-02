@@ -7,7 +7,7 @@
 use super::*;
 use crate::cockpit::surfaces::{SurfaceId, Surfaces};
 use crate::cockpit::panel::least_w;
-use ferrite_ui::theme::{CAPTION_ALLOWANCE, DOCK_THREAD_MIN_W, MOTION_SLIDE};
+use ferrite_ui::theme::{CAPTION_ALLOWANCE, DOCK_THREAD_MIN_W, MOTION_SLIDE, WINDOW_PAD};
 
 fn window<'a>(
     name: &str,
@@ -95,14 +95,17 @@ fn the_panel_slides_open_and_shut(cx: &mut TestAppContext) {
     );
     let right = card_right(&view, cx);
     assert!(
-        right > 1600. - least_w() + 20.0 && right < 1600.,
+        right > 1600. - least_w() + 20.0 && right < 1600. - WINDOW_PAD,
         "the board follows: {right}"
     );
-    assert!((1600. - right - closing).abs() < 0.5, "to the drawn edge");
+    assert!(
+        (1600. - WINDOW_PAD - right - closing).abs() < 0.5,
+        "to the drawn edge"
+    );
 
     at(MOTION_SLIDE.ms, cx);
     assert_eq!(cx.debug_bounds("panel"), None, "let go once shut");
-    assert_eq!(card_right(&view, cx), 1600.);
+    assert_eq!(card_right(&view, cx), 1600. - WINDOW_PAD);
     assert_eq!(frame(cx), 0, "at rest, nothing asks for a frame");
 
     toggle_panel(&view, cx);
@@ -203,7 +206,7 @@ fn the_nav_slides_open_and_shut(cx: &mut TestAppContext) {
 
     fold_nav(true, &view, cx);
     at(MOTION_SLIDE.ms, cx);
-    assert_eq!(board_left(cx), 0.0);
+    assert_eq!(board_left(cx), WINDOW_PAD, "the card keeps the window's pad");
     assert_eq!(cx.debug_bounds("nav-column"), None, "let go once shut");
 }
 
@@ -220,8 +223,8 @@ fn reduced_motion_lands_both_columns(cx: &mut TestAppContext) {
     assert_eq!(panel_w(cx), 0.0);
     fold_nav(true, &view, cx);
     frame(cx);
-    assert_eq!(board_left(cx), 0.0);
-    assert_eq!(card_right(&view, cx), 1600.);
+    assert_eq!(board_left(cx), WINDOW_PAD);
+    assert_eq!(card_right(&view, cx), 1600. - WINDOW_PAD);
     assert_eq!(frame(cx), 0);
 
     toggle_panel(&view, cx);
@@ -284,7 +287,7 @@ fn a_tools_floor_is_not_the_operators_width(cx: &mut TestAppContext) {
 fn a_dragged_width_survives_a_visit_to_a_wider_tool(cx: &mut TestAppContext) {
     let (view, cx) = window("column-drag", 1600., cx);
     let thread = thread(&view, cx);
-    drag_edge(1600. - 480., cx);
+    drag_edge(1600. - WINDOW_PAD - 480., cx);
     settle(cx);
     assert_eq!(
         drawn_w(&view, cx),
@@ -441,6 +444,6 @@ fn reduced_motion_turned_on_mid_slide_lands_it(cx: &mut TestAppContext) {
     cx.update(|_, cx| cx.set_reduce_motion(true));
     frame(cx);
     assert_eq!(cx.debug_bounds("panel"), None, "landed shut");
-    assert_eq!(card_right(&view, cx), 1600.);
+    assert_eq!(card_right(&view, cx), 1600. - WINDOW_PAD);
     assert_eq!(frame(cx), 0);
 }

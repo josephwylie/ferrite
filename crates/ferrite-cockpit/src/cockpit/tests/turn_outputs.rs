@@ -140,7 +140,7 @@ fn a_page_opens_beside_the_transcript(cx: &mut TestAppContext) {
     let expanded = f32::from(cx.debug_bounds("panel").unwrap().size.width);
     use ferrite_ui::theme::DOCK_THREAD_MIN_W;
     assert!(cx.debug_bounds("nav-column").is_none(), "the nav folds");
-    let most = 1600. - DOCK_THREAD_MIN_W;
+    let most = 1600. - 2. * ferrite_ui::theme::WINDOW_PAD - DOCK_THREAD_MIN_W;
     assert!(expanded > wide, "expanded is wider: {expanded} vs {wide}");
     assert!((expanded - most).abs() < 1., "{expanded} vs {most}");
     let expand = cx.debug_bounds("panel-restore").unwrap();

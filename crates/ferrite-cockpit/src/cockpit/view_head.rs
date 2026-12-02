@@ -97,23 +97,23 @@ impl CockpitView {
         theme::S6.max(arrows_end + theme::S4 - self.card_left())
     }
 
-    /// The history arrows over the card's head while the sidebar is
-    /// folded; open, its own head holds them.
-    pub(super) fn history_arrows_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.columns.nav_folded() {
-            return None;
-        }
-        Some(
-            div()
-                .absolute()
-                .top(px(theme::WINDOW_PAD))
-                .left(px(theme::HISTORY_X))
-                .h(px(theme::HEAD))
-                .flex()
-                .items_center()
-                .child(self.history_arrows(cx))
-                .into_any_element(),
-        )
+    /// The history arrows, over the window's drag strip so they take their
+    /// presses: at the right end of the sidebar's head (its slot,
+    /// `nav::head`, holds their room), riding its edge as it slides; over
+    /// the card's head while the sidebar is folded.
+    pub(super) fn history_arrows_element(&self, cx: &mut Context<Self>) -> AnyElement {
+        let row = div()
+            .absolute()
+            .top(px(theme::WINDOW_PAD))
+            .h(px(theme::HEAD))
+            .flex()
+            .items_center();
+        let row = if self.columns.nav_folded() {
+            row.left(px(theme::HISTORY_X))
+        } else {
+            row.left_0().w(px(self.nav_width() - theme::S4)).justify_end()
+        };
+        row.child(self.history_arrows(cx)).into_any_element()
     }
 
     /// Back and forward (`history`), each disabled at its end. Its tooltip

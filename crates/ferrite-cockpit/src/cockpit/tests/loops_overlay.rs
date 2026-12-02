@@ -284,8 +284,8 @@ fn a_frame_the_cockpit_did_not_ask_for_replays_it(cx: &mut TestAppContext) {
 /// A working Thread's mark on its working line draws in the overlay at the
 /// display's rate: each display frame asks once for the next and redraws
 /// the overlay, never the Cockpit. Its halo reaches past its box, and
-/// nothing around it clips it. Its nav card's dashed ring holds still
-/// (ticket #231, as T3's does), so the nav hosts nothing there.
+/// nothing around it clips it. Its nav row's ring turns too (the
+/// prototype's `.d-working`), one mark of its own in the nav.
 #[gpui::test]
 fn working_marks_draw_every_frame_in_the_overlay_unclipped(cx: &mut TestAppContext) {
     ferrite_ui::motion::testing::drive();
@@ -309,22 +309,18 @@ fn working_marks_draw_every_frame_in_the_overlay_unclipped(cx: &mut TestAppConte
         cx.debug_bounds("progress-mark-live").is_some(),
         "the premise"
     );
-    let marks: Vec<_> = cx
+    let nav = cx.debug_bounds("nav-column").expect("the nav, held open");
+    let (in_nav, marks): (Vec<_>, Vec<_>) = cx
         .update(|window, _| ferrite_ui::loops_overlay::testing::hosted(window))
         .into_iter()
         .filter(|(mark, _)| mark.size.width == mark.size.height)
-        .collect();
+        .partition(|(mark, _)| nav.intersects(mark));
     let live = cx.debug_bounds("progress-mark-live").unwrap();
     assert!(
         marks.len() == 1 && live.intersect(&marks[0].0) == marks[0].0,
-        "the working line's mark, and only it: {marks:?} / {live:?}"
+        "the working line's mark, and only it on the board: {marks:?} / {live:?}"
     );
-    let nav = cx.debug_bounds("nav-column").expect("the nav, held open");
-    let hosted = cx.update(|window, _| ferrite_ui::loops_overlay::testing::hosted(window));
-    assert!(
-        hosted.iter().all(|(bounds, _)| !nav.intersects(bounds)),
-        "the nav card's ring does not move: {hosted:?}"
-    );
+    assert_eq!(in_nav.len(), 1, "the nav row's working ring: {in_nav:?}");
     for (mark, mask) in &marks {
         // Past a quarter of the box the halo is under 1% light.
         let halo = mark.dilate(mark.size.width * 0.25);

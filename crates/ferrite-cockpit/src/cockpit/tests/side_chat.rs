@@ -148,7 +148,8 @@ fn a_side_chat_opens_as_a_panel_tab_with_an_empty_word(cx: &mut TestAppContext) 
         panel.size.width >= px(ferrite_ui::theme::SIDE_PANEL_W + ferrite_ui::theme::CAPTION_ALLOWANCE) - px(1.),
         "its floor: {panel:?}"
     );
-    assert!((panel.right() - px(1600.)).abs() < px(1.), "at the window's right: {panel:?}");
+    let card_right = px(1600. - ferrite_ui::theme::WINDOW_PAD);
+    assert!((panel.right() - card_right).abs() < px(1.), "at the card's right: {panel:?}");
     let board = cx.debug_bounds("board").expect("the board");
     assert!(
         board.size.width <= before && board.right() <= panel.left() + px(1.),

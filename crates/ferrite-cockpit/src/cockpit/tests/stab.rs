@@ -452,8 +452,8 @@ fn the_titlebar_remains_draggable_across_the_window(cx: &mut TestAppContext) {
         let board = view.read_with(cx, |view, _| view.board.get());
         assert_eq!(
             board.y,
-            ferrite_ui::theme::HEAD,
-            "the cards start under the head row"
+            ferrite_ui::theme::WINDOW_PAD + ferrite_ui::theme::HEAD,
+            "the cards start under the content card's head row"
         );
         if ferrite_ui::frame::CUSTOM || cfg!(target_os = "macos") {
             let drag = cx.debug_bounds("titlebar-drag").expect("the drag region");

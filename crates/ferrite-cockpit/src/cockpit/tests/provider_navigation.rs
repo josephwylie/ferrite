@@ -181,7 +181,8 @@ fn a_folded_nav_leaves_only_its_edge_tab(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds(row).is_none(), "folded, no rows");
     assert!(cx.debug_bounds("nav-column").is_none(), "no column");
     let tab = bounds(cx, "nav-edge-tab".to_string());
-    assert_eq!(tab.left(), px(0.), "at the window's edge");
+    let card_edge = ferrite_ui::theme::WINDOW_PAD - ferrite_ui::theme::HAIRLINE_W;
+    assert_eq!(tab.left(), px(card_edge), "on the content card's edge");
     assert!(tab.top() >= px(ferrite_ui::theme::HEAD), "under the head row");
 
     cx.simulate_keystrokes("cmd-b");

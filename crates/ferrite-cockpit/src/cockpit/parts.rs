@@ -29,7 +29,7 @@ use std::collections::HashMap;
 
 use ferrite_core::roster::PaneIdentity;
 use gpui::{
-    div, prelude::*, px, AnyElement, AnyView, Context, Div, Entity, StyleRefinement, Window,
+    div, prelude::*, AnyElement, AnyView, Context, Div, Entity, StyleRefinement, Window,
 };
 
 use super::popups::Popup;
@@ -151,7 +151,8 @@ impl CockpitView {
 
     /// The nav's column of rows: its view, cached as a part with parts on.
     pub(super) fn nav_rows(&self) -> Div {
-        let frame = div().flex_shrink_0().h_full().w(px(self.nav_expanded_width()));
+        // The column's room under its head: the nav's list scrolls inside it.
+        let frame = div().flex_1().min_h_0();
         if !self.parts.borrow().on {
             return frame.child(self.nav_view.clone());
         }

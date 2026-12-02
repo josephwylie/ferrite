@@ -541,12 +541,15 @@ impl CockpitView {
     /// The nav column as far in as it is this frame, its face pinned to the
     /// card's edge and clipped as it slides, under a veil that takes the
     /// pointer while it slides out.
-    pub(super) fn nav(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn nav(&self) -> Option<AnyElement> {
         let drawn = self.nav_width();
         if drawn <= 0.0 {
             return None;
         }
-        let face = nav::column(nav::head(self.history_arrows(cx)), self.nav_rows())
+        // The arrows' room: they are drawn over the drag strip
+        // (`history_arrows_element`).
+        let arrows = div().flex_shrink_0().w(px(2.0 * ferrite_ui::theme::CTL));
+        let face = nav::column(nav::head(arrows), self.nav_rows())
             .w(px(self.nav_expanded_width()))
             .absolute()
             .top_0()

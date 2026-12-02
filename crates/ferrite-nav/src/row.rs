@@ -316,14 +316,21 @@ fn tagged<E: gpui::InteractiveElement>(element: E, live: bool, name: &'static st
 
 // ------------------------------------------------------------- the actions
 
-/// One of a row's actions: a 12px glyph in a `CTL_XS` icon button.
+/// One of a row's actions: a 12px glyph in a `CTL_XS` icon button, named
+/// in its tooltip.
 fn action(name: &'static str, id: RowTag, glyph: &'static str, label: &'static str, cx: &App) -> Button {
-    icon_button(id.key(name), glyph, IconSize::Inline, label, cx).nav_tooltip(label)
+    face(name, id, glyph, label, cx).nav_tooltip(label)
 }
 
-/// Snooze, the face of the button that opens its menu.
+/// The button an action is drawn as, before anything names it.
+fn face(name: &'static str, id: RowTag, glyph: &'static str, label: &'static str, cx: &App) -> Button {
+    icon_button(id.key(name), glyph, IconSize::Inline, label, cx)
+}
+
+/// Snooze, the face of the button that opens its menu; the menu's door
+/// gives it its tooltip while the menu is shut.
 pub fn snooze_button(id: RowTag, cx: &App) -> Button {
-    action("nav-snooze", id, icons::CLOCK_FACE, "Snooze thread", cx)
+    face("nav-snooze", id, icons::CLOCK_FACE, "Snooze thread", cx)
 }
 
 /// Park. The cockpit parks, and a press held across rows sweeps them.

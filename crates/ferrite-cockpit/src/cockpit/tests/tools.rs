@@ -53,7 +53,9 @@ fn the_title_bar_holds_only_the_panel_toggle(cx: &mut TestAppContext) {
     cx.simulate_click(toggle.center(), gpui::Modifiers::none());
     tick(cx);
     assert!(cx.debug_bounds("panel").is_none(), "⌥⌘B's door hides it");
-    assert_eq!(cx.debug_bounds("panel-toggle"), Some(toggle), "where it was");
+    let moved = cx.debug_bounds("panel-toggle").expect("still in the head");
+    assert_eq!(moved.top(), toggle.top(), "on the head's row");
+    assert!(moved.left() > toggle.left(), "out to the card's edge with the Panel gone");
     // Anything opened opens the Panel again.
     cx.simulate_keystrokes("cmd-shift-d");
     tick(cx);
@@ -237,7 +239,8 @@ fn maximize_covers_all_but_the_boards_least_and_restores(cx: &mut TestAppContext
     cx.simulate_click(door.center(), gpui::Modifiers::none());
     tick(cx);
     let wide = cx.debug_bounds("panel").unwrap().size.width;
-    assert_eq!(wide, px(1900. - SIDEBAR_W - DOCK_THREAD_MIN_W));
+    let card = 1900. - SIDEBAR_W - ferrite_ui::theme::WINDOW_PAD;
+    assert_eq!(wide, px(card - DOCK_THREAD_MIN_W));
     assert!(view.read_with(cx, |view, _| view.panel.surfaces.get(thread).unwrap().maximized));
     let door = cx.debug_bounds("panel-restore").unwrap();
     cx.simulate_click(door.center(), gpui::Modifiers::none());
@@ -259,7 +262,8 @@ fn maximize_with_the_nav_folded_takes_its_room(cx: &mut TestAppContext) {
     tick(cx);
     let wide = cx.debug_bounds("panel").unwrap().size.width;
     assert!(wide > rest, "maximize widens the Panel: {wide:?} vs {rest:?}");
-    assert_eq!(wide, px(1440. - DOCK_THREAD_MIN_W));
+    let card = 1440. - 2. * ferrite_ui::theme::WINDOW_PAD;
+    assert_eq!(wide, px(card - DOCK_THREAD_MIN_W));
     assert!(cx.debug_bounds("panel-maximize").is_none(), "the door now restores");
     assert!(cx.debug_bounds("panel-restore").is_some());
 }
@@ -269,7 +273,8 @@ fn the_left_edge_resizes_the_panel_never_under_its_floor(cx: &mut TestAppContext
     let (view, thread, cx) = solo("surfaces-resize", cx);
     let edge = cx.debug_bounds("panel-edge").expect("its left edge");
     let from = edge.center();
-    let to = gpui::point(px(1900. - 600.), from.y);
+    let card_right = 1900. - ferrite_ui::theme::WINDOW_PAD;
+    let to = gpui::point(px(card_right - 600.), from.y);
     cx.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
     cx.simulate_mouse_move(to, gpui::MouseButton::Left, gpui::Modifiers::none());
     cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
@@ -278,7 +283,7 @@ fn the_left_edge_resizes_the_panel_never_under_its_floor(cx: &mut TestAppContext
     assert!((width - px(600.)).abs() < px(1.), "{width:?}");
     // Narrowed past the floor: the floor.
     let edge = cx.debug_bounds("panel-edge").unwrap().center();
-    let to = gpui::point(px(1900. - 100.), edge.y);
+    let to = gpui::point(px(card_right - 100.), edge.y);
     cx.simulate_mouse_down(edge, gpui::MouseButton::Left, gpui::Modifiers::none());
     cx.simulate_mouse_move(to, gpui::MouseButton::Left, gpui::Modifiers::none());
     cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
@@ -325,7 +330,8 @@ fn the_tabs_survive_a_restart(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("changes").is_some(), "its body, read again");
     assert!(cx.debug_bounds("nav-column").is_none());
     let width = cx.debug_bounds("panel").unwrap().size.width;
-    assert_eq!(width, px(1900. - DOCK_THREAD_MIN_W), "maximized");
+    let card = 1900. - 2. * ferrite_ui::theme::WINDOW_PAD;
+    assert_eq!(width, px(card - DOCK_THREAD_MIN_W), "maximized");
 }
 
 /// On overflow a chevron stands at the end with more to show, and scrolls

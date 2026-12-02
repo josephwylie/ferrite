@@ -457,7 +457,11 @@ fn the_undo_notice_takes_back_the_last_act_while_it_stands(cx: &mut TestAppConte
     let chord = if cfg!(target_os = "macos") { "⌘Z" } else { "⌃Z" };
     let words = cx.update(|window, _| window.debug_text("nav-undo-notice"));
     let words: Vec<String> = words.expect("the notice").iter().map(ToString::to_string).collect();
-    assert_eq!(words, [format!("Parked, Undo {chord}")], "its key, as bound");
+    assert_eq!(
+        words,
+        ["Parked".to_string(), "Undo".into(), chord.into()],
+        "what it undoes, its button and the key it is bound to"
+    );
     hold_keys(&view, cx);
     cx.simulate_keystrokes("cmd-z cmd-z");
     assert_eq!(heard.take(), [format!("undo {parked:?}")], "once");
@@ -640,7 +644,7 @@ fn the_list_fades_at_the_edges_rows_pass(cx: &mut TestAppContext) {
 /// scroll, whatever the render before it read.
 #[gpui::test]
 fn a_list_grown_back_to_fit_drops_its_top_fade(cx: &mut TestAppContext) {
-    let (_view, _kept, _heard, _doors, cx) = open(active(6), cx);
+    let (_view, _kept, _heard, _doors, cx) = open(active(10), cx);
     cx.simulate_resize(gpui::size(px(1000.), px(320.)));
     cx.run_until_parked();
     wheel(cx, -40_000.);

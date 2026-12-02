@@ -522,15 +522,11 @@ pub fn column(head: impl IntoElement, body: impl IntoElement) -> Div {
         .child(body)
 }
 
-/// The nav's own column under the head: the search row, the list, the
-/// undo bar and the foot.
-pub fn content() -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_h_0()
-        .w_full()
+/// The nav's own column under the head, inside the column's `S4` pads of a
+/// nav `width` wide, the whole height it is given: the search row, the
+/// list, the undo bar and the foot.
+pub fn content(width: f32) -> Div {
+    div().flex().flex_col().h_full().w(px(width - 2.0 * S4))
 }
 
 /// The sidebar's head (the prototype's `.nav-head`): `HEAD` high, the

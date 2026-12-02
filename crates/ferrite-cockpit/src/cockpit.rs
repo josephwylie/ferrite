@@ -2212,7 +2212,7 @@ impl CockpitView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .children(self.nav(cx))
+                    .children(self.nav())
                     // The board lies from the content card's left edge —
                     // the column's width this frame — so it rides cmd-B
                     // with the column, every frame (F-12).
@@ -2235,7 +2235,7 @@ impl CockpitView {
             // the drag region stands down while one is open.
             .child(crate::frame().titlebar(!self.overlay_open(cx), maximized))
             .child(self.view_head(cx))
-            .children(self.history_arrows_element(cx))
+            .child(self.history_arrows_element(cx))
             .when(!self.columns.nav_folded(), |root| root.child(self.nav_resize_rail(cx)))
             .child(self.nav_edge_tab(cx))
             // The panel over the strip's right end: its tabs take

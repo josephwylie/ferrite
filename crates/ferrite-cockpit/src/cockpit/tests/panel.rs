@@ -44,13 +44,13 @@ fn card_right(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> f
 #[gpui::test]
 fn the_panel_never_hides_for_width(cx: &mut TestAppContext) {
     use crate::cockpit::panel::least_w;
-    use ferrite_ui::theme::{WINDOW_MIN_H, WINDOW_MIN_W};
+    use ferrite_ui::theme::{WINDOW_MIN_H, WINDOW_MIN_W, WINDOW_PAD};
     let (view, cx) = solo("panel-any-width", 1, 1600., cx);
     for width in [1600., 1150., 900., WINDOW_MIN_W] {
         cx.simulate_resize(gpui::size(px(width), px(900.)));
         tick(cx);
         assert!(cx.debug_bounds("panel").is_some(), "shown at {width}");
-        assert_eq!(card_right(&view, cx), width - least_w(), "at {width}");
+        assert_eq!(card_right(&view, cx), width - WINDOW_PAD - least_w(), "at {width}");
     }
     cx.simulate_resize(gpui::size(px(WINDOW_MIN_W), px(WINDOW_MIN_H)));
     tick(cx);
@@ -125,8 +125,8 @@ fn toggle_panel_flips_the_saved_setting(cx: &mut TestAppContext) {
     assert!(!saved(&view, cx), "and saves that");
     assert_eq!(
         card_right(&view, cx),
-        1600.,
-        "the Pane takes its width, flush to the window's edge"
+        1600. - ferrite_ui::theme::WINDOW_PAD,
+        "the Pane takes its width, to the content card's edge"
     );
     cx.simulate_keystrokes("cmd-alt-b");
     tick(cx);

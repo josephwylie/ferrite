@@ -1424,10 +1424,11 @@ fn a_preview_snaps_the_panel_wide(cx: &mut TestAppContext) {
         })
     });
     cx.run_until_parked();
-    let wide = view.read_with(cx, |view, cx| view.board_right(cx));
+    let wide = view.read_with(cx, |view, cx| view.panel_column_w(cx));
     assert!(wide > least_w() + 100., "a 1600 window previews wide: {wide}");
     assert_eq!(panel_width(cx), Some(wide), "wide at once");
-    assert!((solo_card_right(&view, cx) - (1600. - wide)).abs() <= 1.);
+    let card_right = 1600. - ferrite_ui::theme::WINDOW_PAD - wide;
+    assert!((solo_card_right(&view, cx) - card_right).abs() <= 1.);
     let card = cx
         .debug_bounds("panel-preview")
         .expect("the preview's card");
@@ -1476,7 +1477,7 @@ fn a_preview_opens_a_hidden_panel(cx: &mut TestAppContext) {
     cx.run_until_parked();
     settle(cx);
     let wide = panel_width(cx).expect("shown");
-    assert_eq!(wide, view.read_with(cx, |view, cx| view.board_right(cx)));
+    assert_eq!(wide, view.read_with(cx, |view, cx| view.panel_column_w(cx)));
     assert!(
         !view.read_with(cx, |view, _| view.prefs.settings.panel_shown),
         "still off"

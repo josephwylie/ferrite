@@ -30,7 +30,7 @@ fn the_shelves_are_anchored_over_the_foot_and_keep_their_fold(cx: &mut TestAppCo
     tick(cx);
 
     let header = cx.debug_bounds("nav-shelf-parked").expect("the Parked shelf");
-    assert_eq!(header.size.height, px(ferrite_ui::theme::BAR));
+    assert_eq!(header.size.height, px(ferrite_ui::theme::ROW), "the prototype's `.shelf`");
     let foot = cx.debug_bounds("nav-foot").expect("the foot");
     assert!(
         foot.top() - header.bottom() < px(ferrite_ui::theme::BAR),
@@ -205,7 +205,7 @@ fn the_search_row_replaces_the_list_with_its_results(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("nav-results").is_some(), "the results; typed {typed:?}");
     let result: &'static str = format!("nav-result-{}", threads[1].thread().get()).leak();
     let row = cx.debug_bounds(result).expect("its row");
-    assert_eq!(row.size.height, px(ferrite_ui::theme::BAR));
+    assert_eq!(row.size.height, px(ferrite_ui::theme::ROW), "a row's height");
     assert!(cx.debug_bounds(card(threads[0])).is_none(), "in the list's place");
 
     cx.simulate_keystrokes("enter");
@@ -302,7 +302,7 @@ fn the_foot_offers_undo_for_a_park(cx: &mut TestAppContext) {
     let chord = if cfg!(target_os = "macos") { "⌘Z" } else { "⌃Z" };
     let words = cx.update(|window, _| window.debug_text("nav-undo-notice"));
     let words: Vec<String> = words.expect("the notice").iter().map(ToString::to_string).collect();
-    assert_eq!(words, [format!("Parked, Undo {chord}")]);
+    assert_eq!(words, ["Parked".to_string(), "Undo".into(), chord.into()]);
     view.read_with(cx, |view, _| {
         assert!(view.facts.parked().contains(&threads[1]))
     });

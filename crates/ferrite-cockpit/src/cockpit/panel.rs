@@ -233,8 +233,12 @@ pub(in crate::cockpit) fn least_w() -> f32 {
     ferrite_ui::theme::SIDE_PANEL_W + ferrite_ui::theme::CAPTION_ALLOWANCE
 }
 
+/// All the Panel can take: the content card (from the nav's edge, or the
+/// window's pad with the nav folded, to the pad at the right) less the
+/// thread's least.
 fn most_w(window: f32, nav: f32) -> f32 {
-    (window - nav - ferrite_ui::theme::DOCK_THREAD_MIN_W).max(least_w())
+    use ferrite_ui::theme::{DOCK_THREAD_MIN_W, WINDOW_PAD};
+    (window - nav.max(WINDOW_PAD) - WINDOW_PAD - DOCK_THREAD_MIN_W).max(least_w())
 }
 
 /// How wide a Thread's Panel draws: maximized, all it can take; else its
@@ -706,7 +710,9 @@ impl CockpitView {
         };
         let window = self.panel.window_w;
         let nav = self.nav_rest_w();
-        let width = (window - f32::from(position.x)).clamp(least_w(), most_w(window, nav));
+        // The column ends on the content card's edge, the window's pad in.
+        let right = window - ferrite_ui::theme::WINDOW_PAD;
+        let width = (right - f32::from(position.x)).clamp(least_w(), most_w(window, nav));
         self.apply_surface(thread, SurfaceAction::Resize(width));
         cx.notify();
     }

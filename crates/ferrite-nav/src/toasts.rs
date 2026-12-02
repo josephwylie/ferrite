@@ -311,10 +311,16 @@ impl ToastsView {
     }
 
     /// The window laid out its columns: where the float hangs this frame.
+    /// The window is drawing, and a view marked in a draw waits for a frame
+    /// that may never come (the column landed): the float is marked once
+    /// the draw ends, which asks for that frame.
     pub fn place(&mut self, place: Place, cx: &mut Context<Self>) {
         if self.inputs.place != place {
             self.inputs.place = place;
-            cx.notify();
+            let float = cx.weak_entity();
+            cx.defer(move |cx| {
+                float.update(cx, |_, cx| cx.notify()).ok();
+            });
         }
     }
 
