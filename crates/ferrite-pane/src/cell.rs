@@ -541,7 +541,6 @@ fn content(
                     composer_empty: view.composer.read(cx).is_empty(),
                     focused,
                     error: draft.error.as_ref(),
-                    reduce_motion: cx.reduce_motion(),
                     drop_target,
                     toolbar,
                 },
@@ -573,9 +572,6 @@ fn content(
             .into_any_element()
     });
     let attachments = Composer::attachments(&pane.read(cx).composer, &pane.read(cx).preview, cx);
-    // The docked Decision merges into the Composer when that Composer is a
-    // live block with nothing floating between them (rule 2.8.1).
-    let joins = pane.read(cx).is_main() && attachments.is_none();
     let activity_decisions = inputs.decisions.take().and_then(|cards| cards.render(window, cx));
     let details_card = crate::details::card(
         thread,
@@ -616,7 +612,6 @@ fn content(
             && pane.read(cx).composer.read(cx).focus_handle(cx).is_focused(window),
         drop_target,
         plane: inputs.plane,
-        decision_joined: joins && activity_decisions.is_some(),
         thread: open,
     };
     #[cfg(any(test, feature = "test-support"))]

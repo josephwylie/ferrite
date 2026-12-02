@@ -25,7 +25,6 @@
 pub mod cef;
 #[cfg(any(feature = "cef", test))]
 mod controller;
-#[cfg_attr(not(test), allow(dead_code))]
 pub mod fake;
 #[cfg(all(feature = "cef", not(any(target_os = "macos", windows))))]
 compile_error!("the `cef` feature (visuals) is built for macOS and Windows only");

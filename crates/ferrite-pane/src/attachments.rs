@@ -25,11 +25,6 @@ use ferrite_core::attachment::{Failure, Readiness};
 use ferrite_core::browser_annotations::Annotation;
 use ferrite_core::replies::Reply;
 
-/// Nothing to install now: delivered files draw in the float grammar rather
-/// than on the kit's stock attachment cards, so the kit's own tokens are no
-/// longer captured. Kept for the theme's init order (`init_components`).
-pub fn init(_cx: &mut App) {}
-
 type Remove = Rc<dyn Fn(&PathBuf, &mut Window, &mut App)>;
 type Retry = Rc<dyn Fn(&PathBuf, &mut Window, &mut App)>;
 type DropReview = Rc<dyn Fn(&mut Window, &mut App)>;

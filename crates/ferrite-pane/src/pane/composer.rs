@@ -435,10 +435,6 @@ pub(super) struct ComposerStack<'a> {
     /// Native files hover the Pane: the band's edge is `DROP_EDGE`,
     /// saying where they will land.
     pub(super) drop_target: bool,
-    /// A docked Decision sits flush on top. The band is a band either way
-    /// (no box to join); kept so the levels hand the Composer one shape.
-    #[allow(dead_code)]
-    pub(super) joined: bool,
     /// The Composer's controls, wired in the cockpit: the `+`, send and
     /// footer, and the queue strip's actions.
     pub(super) toolbar: Option<ComposerControls>,
@@ -480,7 +476,6 @@ fn box_composer(view: &PaneView, transcript: Option<&Transcript>, stack: Compose
         suggestion,
         focused,
         drop_target,
-        joined: _,
         toolbar,
         offer,
     } = stack;

@@ -231,7 +231,7 @@ fn show_suggestions(
         .bg(rgb(surface(cx)))
         .border_1()
         .border_color(rgb(edge(cx)))
-        .shadow(components::elevation(components::Elevation::Sheet))
+        .shadow(components::float_shadow())
         .p(px(4.))
         .children(list.message.map(|message| {
             text(message, 12., muted(cx))
@@ -423,7 +423,7 @@ pub(super) fn form(form: ConnectionForm, window: &Window, cx: &App) -> AnyElemen
         .bg(rgb(surface(cx)))
         .border_1()
         .border_color(rgb(edge(cx)))
-        .shadow(components::elevation(components::Elevation::Sheet))
+        .shadow(components::float_shadow())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
             div()
@@ -562,7 +562,7 @@ pub(super) fn form(form: ConnectionForm, window: &Window, cx: &App) -> AnyElemen
             .bg(rgb(surface(cx)))
             .border_1()
             .border_color(rgb(edge(cx)))
-            .shadow(components::elevation(components::Elevation::Sheet))
+            .shadow(components::float_shadow())
             .flex()
             .flex_col()
             .gap(px(16.))

@@ -72,7 +72,7 @@ pub fn focused<E: Styled>(mut element: E, focused: bool) -> E {
 /// derived from its id, the kit's own hover is held at that ground
 /// (`pointer::button_variant`) so it never snaps over the blend, and the
 /// press lands at once on `press` while the button squishes and springs
-/// back (`motion::pressable`). The caller sets no ground of its own after
+/// back (`motion::pressable_lifting`). The caller sets no ground of its own after
 /// it.
 pub fn faded_button(
     id: impl Into<ElementId>,
@@ -444,8 +444,7 @@ pub fn form_label(text: impl Into<SharedString>, ink: u32) -> impl IntoElement {
 
 // ------------------------------------------------------------------- type
 
-/// A line of the grid: Geist Mono (`FONT_UI`) · `FS_UI` 13 on `LH_UI` 20 ·
-/// `INK_STRONG`.
+/// A line of the grid: `FONT_UI` · `FS_UI` 14 on `LH_UI` 20 · `INK_STRONG`.
 pub fn text_ui() -> Div {
     div()
         .font_family(theme::FONT_UI)
@@ -502,26 +501,6 @@ pub fn tabular<E: Styled>(mut element: E) -> E {
     element
 }
 
-// ------------------------------------------------- planes and elevation
-
-/// The old elevation ladder's rungs, kept as names (theme rule 2: square
-/// and flat inside). Only a floating surface casts; nothing is lit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Elevation {
-    /// A Pane on the field: flat.
-    #[cfg_attr(not(test), allow(dead_code))]
-    Pane,
-    /// The focused Pane of a board: flat (its border says focus).
-    #[cfg_attr(not(test), allow(dead_code))]
-    Lifted,
-    /// Menus, pickers, the palette, popovers, tooltips, a dragged ghost:
-    /// the one float shadow.
-    Float,
-    /// A modal sheet over the veil: the float shadow (the veil does the
-    /// rest).
-    Sheet,
-}
-
 fn layer(color: u32, y: f32, blur: f32, spread: f32) -> BoxShadow {
     BoxShadow {
         inset: false,
@@ -529,15 +508,6 @@ fn layer(color: u32, y: f32, blur: f32, spread: f32) -> BoxShadow {
         offset: point(px(0.), px(y)),
         blur_radius: px(blur),
         spread_radius: px(spread),
-    }
-}
-
-/// A rung's shadow: nothing, except a floating surface's one small shadow
-/// (`float_shadow`).
-pub fn elevation(rung: Elevation) -> Vec<BoxShadow> {
-    match rung {
-        Elevation::Pane | Elevation::Lifted => Vec::new(),
-        Elevation::Float | Elevation::Sheet => float_shadow(),
     }
 }
 
@@ -1059,24 +1029,6 @@ mod loops {
             0.0
         }
     }
-
-    /// The focused Composer's caret opacity now, declaring the painting view
-    /// on the pulse clock through the blink's fades; full and still under
-    /// reduced motion. An unfocused Composer draws no blinking caret (its
-    /// caret is a faint outline, still).
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn caret_opacity(window: &mut Window, cx: &mut App) -> f32 {
-        if motion::reduced_motion(cx) {
-            return 1.0;
-        }
-        let turn = Duration::from_millis(theme::MOTION_CARET_BLINK_MS);
-        caret_blink(motion::css_phase(
-            turn,
-            CARET_STEPS,
-            window.current_view(),
-            cx,
-        ))
-    }
 }
 
 /// Ferrite's mark as a flat watermark in its `body` ink: nothing is lit or
@@ -1422,31 +1374,6 @@ fn steel_image(width: u32, height: u32, spare_w: f32, spare_h: f32) -> std::sync
             })
             .clone()
     })
-}
-
-/// A `GLYPH_BOX` square that centres its mark.
-pub fn glyph_box(mark: impl IntoElement) -> Div {
-    div()
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .size(px(theme::GLYPH_BOX))
-        .child(mark)
-}
-
-/// The row gutter: `GUTTER_W` (C1) wide, its mark centred on the first line
-/// box (`first_line_h` high), so text starts at C1 on every row. (Its one
-/// caller, the L2 tail, went with the L2 cell; the tests keep the recipe.)
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn gutter(mark: impl IntoElement, first_line_h: f32) -> Div {
-    div()
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .w(px(theme::GUTTER_W))
-        .h(px(first_line_h))
-        .child(glyph_box(mark))
 }
 
 // --------------------------------------------------------------- controls
@@ -1920,7 +1847,7 @@ pub struct RowInks {
 }
 
 /// The row state table, as data: rest, cursor, disabled, armed — every
-/// menu row's inks (`menu::row_face`, `menu_row_content`). The name is
+/// menu row's inks (`menu::row_face`). The name is
 /// content (`INK_STRONG`) in every live state, as Claude's menus; the
 /// description and key are meta (`INK_SUBTLE`), lifted to `INK_STRONG` on
 /// the filled cursor (or armed) row, where meta falls under its floor. A
@@ -1981,80 +1908,6 @@ pub fn match_highlights(
         .collect()
 }
 
-/// What an armed destructive row adds to its label.
-const ARMED_SEAM: &str = " · ";
-const ARMED_ASK: &str = "press again";
-
-/// A menu row's content with no id and no pointer role, for kit hosts
-/// (`PopupMenuItem::element`) that own the row's interaction.
-pub fn menu_row_content(item: &MenuItem, cursor: bool, armed: bool) -> Div {
-    let inks = row_inks(item, cursor, armed);
-    // Armed, the label asks for the second press in the one line grammar:
-    // `Delete thread · press again`, the `·` in structure ink.
-    let (label, highlights): (SharedString, _) = if armed {
-        let at = item.label.len();
-        let text = format!("{}{ARMED_SEAM}{ARMED_ASK}", item.label);
-        let seam = HighlightStyle {
-            color: Some(rgb(theme::TEXT_FAINT).into()),
-            ..Default::default()
-        };
-        (text.into(), vec![(at..at + ARMED_SEAM.len(), seam)])
-    } else {
-        (
-            item.label.clone(),
-            match_highlights(&item.matched, item.disabled),
-        )
-    };
-    text_ui()
-        .flex()
-        .items_center()
-        .gap(px(theme::MENU_ROW_GAP))
-        .min_w_0()
-        .h(px(theme::FLOAT_ROW_H))
-        .px(px(theme::MENU_ROW_PAD_X))
-        .rounded(px(theme::R_CONTROL))
-        .when_some(inks.ground, |row, ground| row.bg(rgba(ground)))
-        .text_color(rgb(inks.label))
-        .when_some(item.leading, |row, (path, ink)| {
-            row.child(icons::icon(path, theme::ROW_ICON, ink))
-        })
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .when_some(item.label_w, |label, width| {
-                    // An aligned column, in the row's own face.
-                    label.w(px(width)).flex_shrink_0()
-                })
-                .child(gpui::StyledText::new(label).with_highlights(highlights)),
-        )
-        .when_some(item.detail.clone(), |row, detail| {
-            row.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_family(theme::FONT_UI)
-                    .text_size(px(theme::FS_UI))
-                    .text_color(rgb(inks.detail))
-                    .child(detail),
-            )
-        })
-        .when(item.detail.is_none(), |row| row.child(div().flex_1()))
-        .when_some(item.shortcut.clone(), |row, key| {
-            row.child(
-                div()
-                    .flex_shrink_0()
-                    .text_size(px(theme::FS_UI))
-                    .text_color(rgb(inks.shortcut))
-                    .child(key),
-            )
-        })
-        .when(item.checked, |row| {
-            row.child(glyph("\u{2713}", theme::MENU_CHECK_INK))
-        })
-}
-
 /// A path as the operator reads it: their home spelled `~`.
 pub fn home_relative(path: &std::path::Path) -> String {
     let shown = path.display().to_string();
@@ -2082,29 +1935,6 @@ pub fn chevron_at(turn: f32, size: f32, ink: u32) -> gpui::Svg {
     icons::icon(icons::CHEVRON_RIGHT, size, ink).with_transformation(gpui::Transformation::rotate(
         gpui::radians(std::f32::consts::FRAC_PI_2 * turn),
     ))
-}
-
-/// A menu row. The only place a menu row takes its pointer role: the raised
-/// hover and press faces, or the carried face on the cursor row; an armed or
-/// disabled row takes none. Callers add selectors and handlers only.
-#[cfg(test)]
-pub fn menu_row(
-    id: impl Into<ElementId>,
-    item: &MenuItem,
-    cursor: bool,
-    armed: bool,
-) -> gpui::Stateful<Div> {
-    use crate::pointer::{Pointer, PointerPressed};
-    let id = id.into();
-    let key = crate::pointer::hover_key(&id);
-    let row = menu_row_content(item, cursor, armed).id(id);
-    if item.disabled || armed {
-        row
-    } else if cursor {
-        row.hover_carried(key).press_raised()
-    } else {
-        row.hover_raised(key).press_raised()
-    }
 }
 
 /// A menu section title: the grid's type, `W_LABEL` `INK_SUBTLE`, an optional
@@ -2331,12 +2161,11 @@ pub fn kit_row(row: Div) -> Div {
     row.flex_1().mx(px(-theme::MENU_ROW_PAD_X)).py(px(0.))
 }
 
-/// The scrollbar. gpui paints none of its own, so the toolkit's draws it:
-/// an 8px thumb in a 16px gutter that lightens under the pointer, drags,
-/// and fades out two seconds after the scroll stops — and nothing at all
-/// when the content fits, because an always-on track would be a line, and
-/// Soft draws no lines. The colours are `theme::init_components`' own
-/// `scrollbar_thumb` tokens, so this stays in Ferrite's palette.
+/// The scrollbar. gpui paints none of its own, so Ferrite's copy of the
+/// toolkit's draws it (`scrollbar.rs`): a `SCROLLBAR_THUMB_W` thumb in a
+/// `SCROLLBAR_GUTTER` gutter that widens under the pointer, drags, and fades
+/// out after the scroll stops (`MOTION_SCROLLBAR_LINGER_MS`) — and nothing
+/// at all when the content fits.
 ///
 /// [`gpui::base::ScrollbarMode::Hover`] is the mode, not the toolkit's default
 /// `Scrolling`: under `Scrolling` the bar answers the pointer *only* while
@@ -2591,17 +2420,8 @@ mod tests {
         assert_eq!(shadow.spread_radius, px(0.));
     }
 
-    /// Theme rule 2: square and flat inside. Only a float (and a sheet,
-    /// which floats) casts; no rung, keycap, well or knob is lit.
     #[test]
-    fn only_a_float_casts_and_nothing_is_lit() {
-        use Elevation::*;
-        for rung in [Pane, Lifted] {
-            assert!(elevation(rung).is_empty(), "{rung:?} is flat");
-        }
-        for rung in [Float, Sheet] {
-            assert_eq!(elevation(rung), float_shadow(), "{rung:?} floats");
-        }
+    fn a_faded_float_shadow_is_fainter() {
         assert!(shadow_faded(float_shadow(), 0.5)[0].color.a < float_shadow()[0].color.a);
     }
 
@@ -2677,8 +2497,6 @@ mod tests {
         assert_eq!(dot.style().background, None, "typed, not painted");
         let mut ring = status_ring(theme::TEXT_FAINT);
         assert_eq!(ring.style().text.color, Some(rgb(theme::TEXT_FAINT).into()));
-        let mut gutter = gutter(div(), theme::LH_UI);
-        assert_eq!(gutter.style().size.width, Some(px(theme::GUTTER_W).into()));
     }
 
     #[test]
@@ -2722,18 +2540,6 @@ mod tests {
         let lit = match_highlights(std::slice::from_ref(&(0..2)), false);
         assert_eq!(lit[0].1.font_weight, Some(theme::W_LABEL));
         assert_eq!(lit[0].1.color, Some(rgb(theme::INK_STRONG).into()));
-    }
-
-    #[test]
-    fn a_menu_row_is_one_row_high_and_only_live_rows_point() {
-        let mut row = menu_row("r", &MenuItem::new("Rename"), false, false);
-        assert_eq!(row.style().size.height, Some(px(theme::FLOAT_ROW_H).into()));
-        assert_eq!(
-            row.style().mouse_cursor,
-            Some(gpui::CursorStyle::PointingHand)
-        );
-        let mut dead = menu_row("d", &MenuItem::new("Reveal").disabled(true), false, false);
-        assert_eq!(dead.style().mouse_cursor, None);
     }
 
     #[test]
@@ -2867,10 +2673,7 @@ mod tests {
         }
         let window = cx.add_window(|_, _| Board);
         window
-            .update(cx, |_, window, cx| {
-                window.refresh();
-                assert_eq!(caret_opacity(window, cx), 1.0);
-            })
+            .update(cx, |_, window, _| window.refresh())
             .unwrap();
         cx.run_until_parked();
         cx.update(|cx| assert!(motion::pulse_parked(cx), "no loop leased the clock"));

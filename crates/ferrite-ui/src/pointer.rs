@@ -4,7 +4,7 @@
 //! Hover is achromatic: it answers "would a click here land?" and never
 //! borrows `INK_STRONG` (keyboard position) or amber/red (attention).
 //!
-//! Only widget constructors call these (`menu_row`, `keycap`, nav's row
+//! Only widget constructors call these (`menu::item_row`, `keycap`, nav's row
 //! frames, the cell shell …) — render sites never write a hover refinement
 //! of their own (a guard test below fails on one anywhere else in `src`).
 //! The transcript body wears the text role (#27): the I-beam and no wash —

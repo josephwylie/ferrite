@@ -15,7 +15,7 @@
 //! | Motion | Spec | Ferrite surface |
 //! | --- | --- | --- |
 //! | button hover | [`HOVER_FADE`] 60ms, the quart | a button's ground (`components::faded_button`, the pointer roles' controls, a board seam's line, the transcript's links and jump button): it blends in and out ([`hover_listener`]) |
-//! | button press | [`PRESS_IN`] 60ms quart to 0.975 / [`PRESS_OUT`] 450ms overshoot | a kit button (`components::faded_button`) squishes while held and springs back ([`pressable`]) |
+//! | button press | [`PRESS_IN`] 60ms quart to 0.975 / [`PRESS_OUT`] 450ms overshoot | a kit button (`components::faded_button`) squishes while held and springs back ([`pressable_lifting`]) |
 //! | row hover | [`HOVER_SNAP`], at once | a nav row, the sidebar's own buttons and headings, a menu row, a float or palette row ([`hover_snap`]), as Claude's rows do |
 //! | selection move | none | the nav's one selection ground (`paint::SELECTED`) moves at once: selection is keyboard-rate |
 //! | toasts | [`TOAST_IN`] 200ms quart, its own height / [`TOAST_OUT`] 200ms quart to 0.85 | the Needs-you toast (FL-18), hung top right under the window's head, slides out from under it ([`toast_in`]); one that goes on its own fades away shrinking, drawn as a face that answers no pointer ([`toast_out`], [`Exits`]). The kit's toasts (the Server and update toasts) move the same way on the same two tokens (`DefaultToastMotion`; the card through Ferrite's patch to the vendored gpui-component) |
@@ -25,7 +25,7 @@
 //! | dialog | [`DIALOG_IN`] / [`DIALOG_OUT`] 200ms quart, 0.98 ↔ 1 | the Settings and Project sheets, in ([`dialog_in`]) and out ([`dialog_out`]), over their veil fading both ways over [`VEIL`] ([`veil_in`], [`veil_out`]) |
 //! | sheet resize | [`DIALOG_IN`] 200ms quart, width and height | the setup sheet's card (`cockpit/placement_view/card_size.rs`) between its faces (where a copy goes, how far it is, what it did) and as its folder browser opens: an interruptible [`Tween`] each way to the height its content was laid out at, clipped on the way; the new face's content swaps in ([`swap_in`]); reduced motion lands it |
 //! | palette | [`DIALOG_IN`] in from its top, [`PALETTE_OUT`] 120ms out | the palette and the shortcuts sheet ([`dialog_in_casting`], [`float_out`]), their veil fading over [`PALETTE_VEIL`] 50ms both ways |
-//! | tooltip | [`TOOLTIP_IN`] 120ms ease-snap, 0.98 → 1 | every tooltip (`menu::tooltip`, [`tooltip_in`]) after gpui's 300ms delay; the next one within 200ms shows at once, with no entrance. No exit: gpui drops a tooltip on its frame |
+//! | tooltip | [`TOOLTIP_IN`] 120ms ease-snap, 0.98 → 1 | every tooltip (`menu::tooltip`, [`tooltip_in_over`]) after gpui's 300ms delay; the next one within 200ms shows at once, with no entrance. No exit: gpui drops a tooltip on its frame |
 //! | nav tooltip | [`NAV_TOOLTIP_IN`] 150ms standard, 0.98 → 1 | the nav's tooltips (`menu::nav_tooltip`, `nav::NavTooltip`), T3's: 12px, after 150ms, the next within 400ms at once; scrolling the list dismisses one. No exit, as above |
 //! | nav list | [`NAV_LIST`] 150ms `ease-out`, ±40px | the nav's rows (`nav::flip::ListMotion`, T3's `Sidebar.motion.ts`): a row that moves slides from its old top, one that enters fades in from 40px above (or rides the moved row above it), one that leaves is drawn as a ghost fading 40px down; a move cut short carries on from where it is. Never on first paint, a shelf toggle, a drag, reduced motion, or an update fading more than 40 rows |
 //! | shelf fold | [`FOLD`] 150ms ease-out, height and opacity | a nav shelf's body (Working, Snoozed, Parked) opens and shuts clipped (`fold_body`, a [`Reveal`] per shelf), the headings below following it every frame while the list's own motion stands still; a reversal turns round from the frame on screen; the shown Thread's row never moves; reduced motion snaps; its chevron turns with it over [`SHELF_CHEVRON`] 150ms standard |
@@ -43,7 +43,6 @@
 //! | bubble pop | [`BUBBLE_IN`] 450ms overshoot | the operator's prompt bubble appended at the tail: opacity, scale 0.92 → 1 from its right edge, a 6px rise ([`bubble_face`]) |
 //! | approval promote | [`PROMOTE_IN`] 220ms ease-out cubic | the approval card: from 0.75, 6px above, scale 0.97 from its top ([`promote_in`]) |
 //! | label roll | [`MORPH`] 180ms | the working line's words when they change ([`morph`]) |
-//! | count tick | [`COUNT`] 120ms quart | the working line's token count ticks to each new reading: only the cells that change cross-fade, drifting `MOTION_COUNT_DRIFT` (2pt) up, tabular so nothing shifts; a new turn's count lands; drawn by the loops overlay, so only the count redraws (`odometer::rolling_count`) |
 //! | message actions | [`ACTIONS_IN`] / [`ACTIONS_OUT`] 200ms, standard | a message's actions under the pointer ([`hover_listener_with`]) |
 //! | send scroll | `MOTION_SCROLL_MAX_MS` 200ms at most, [`EASE_STANDARD`] | a send's prompt eases up to the top of the transcript (`TX_SEND_ANCHOR_OFFSET` below it) for Chromium's smooth-scroll length, `min(√Δpx, 12) / 60` s, re-measured each frame so rows growing under it are absorbed; any scroll by the operator stops it where it stands; the bubble's pop starts when it lands (`transcript/scroll.rs`) |
 //! | scroll to end | shows `SCROLL_END_SHOW_DELAY_MS` 150ms after it is wanted, hides at once; its click rides the send scroll's ease to the tail | the transcript's Scroll to end pill: no fade either way, its ring blending over [`HOVER_FADE`] |
@@ -340,9 +339,6 @@ pub const LINE_IN: MotionSpec = spec(theme::MOTION_LINE_IN_MS, EASE_OUT_TW);
 pub const PROMOTE_IN: MotionSpec = spec(theme::MOTION_PROMOTE_MS, EASE_OUT_CUBIC);
 /// The working line's label roll (`morph`).
 pub const MORPH: MotionSpec = spec(theme::MOTION_MORPH_MS, EASE_MORPH);
-/// The working line's token count ticking to its next reading
-/// (`odometer::rolling_count`).
-pub const COUNT: MotionSpec = spec(theme::MOTION_COUNT_MS, EASE_OUT_QUART);
 /// The image viewer's zoom, tweened on the scale's logarithm so every
 /// step of it reads as the same zoom.
 pub const IMAGE_ZOOM: MotionSpec = spec(theme::MOTION_IMAGE_ZOOM_MS, EASE_OUT_EXPO);
@@ -350,7 +346,7 @@ pub const IMAGE_ZOOM: MotionSpec = spec(theme::MOTION_IMAGE_ZOOM_MS, EASE_OUT_EX
 pub const HOVER_FADE: MotionSpec = spec(theme::MOTION_HOVER_FADE_MS, EASE_OUT_QUART);
 /// A row's hover: at once (`hover_snap`).
 pub const HOVER_SNAP: MotionSpec = spec(0, EASE_OUT_QUART);
-/// A button's press and release (`pressable`).
+/// A button's press and release (`pressable_lifting`).
 pub const PRESS_IN: MotionSpec = spec(theme::MOTION_DUR_FAST_MS, EASE_OUT_QUART);
 pub const PRESS_OUT: MotionSpec = spec(theme::MOTION_DUR_SLOW_MS, EASE_OVERSHOOT);
 /// A message's actions under the pointer: T3's `transition-opacity
@@ -823,15 +819,8 @@ pub fn bubble_face<E: Styled>(el: E, t: f32) -> E {
 }
 
 /// A tooltip fading and growing in from `MOTION_FLOAT_FROM_SCALE` about
-/// its top left (where the pointer stands) over `TOOLTIP_IN`.
-pub fn tooltip_in<E>(id: impl Into<ElementId>, element: E) -> impl IntoElement
-where
-    E: Styled + IntoElement + 'static,
-{
-    tooltip_in_over(id, TOOLTIP_IN, element)
-}
-
-/// `tooltip_in` over `spec` (the nav's `NAV_TOOLTIP_IN`).
+/// its top left (where the pointer stands) over `spec` (`TOOLTIP_IN`, the
+/// nav's `NAV_TOOLTIP_IN`).
 pub fn tooltip_in_over<E>(id: impl Into<ElementId>, spec: MotionSpec, element: E) -> impl IntoElement
 where
     E: Styled + IntoElement + 'static,
@@ -1577,7 +1566,7 @@ impl<T: Clone> Exits<T> {
 // frame for as long as it is mounted: one working Thread held the whole
 // cockpit at the display's refresh rate. The clock replaces that with one
 // timer on a ~30fps grid. A loop reads its phase from [`loop_phase`] (or
-// [`pulse_phase`], [`css_phase`], [`script_phase`]), which also declares
+// [`css_phase`]), which also declares
 // when the loop's picture next changes (`ferrite_core::cadence`): the
 // caret's fades and not its plateaus, a spinner's steps and not the
 // instants between them. The timer wakes at the earliest declared change,
@@ -1632,14 +1621,6 @@ pub fn loop_phase_from(
     cx: &mut App,
 ) -> f32 {
     run_loop(Some(origin), period, motion, view, cx)
-}
-
-/// A loop whose picture moves at every instant ([`loop_phase`] with
-/// `Motion::Continuous`): `view` is drawn on every tick of the grid. (The
-/// app's loops name their motion; the clock's own tests drive this one.)
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn pulse_phase(period: Duration, view: EntityId, cx: &mut App) -> f32 {
-    loop_phase(period, Motion::Continuous, view, cx)
 }
 
 fn run_loop(
@@ -1804,15 +1785,6 @@ fn phase_at(elapsed: Duration, period: Duration) -> f32 {
 pub fn css_phase(period: Duration, motion: Motion, view: EntityId, cx: &mut App) -> f32 {
     match held_loops() {
         Some(held) if !reduced_motion(cx) => phase_at(held.css, period),
-        _ => loop_phase(period, motion, view, cx),
-    }
-}
-
-/// A scripted loop's phase (the spinners' frames): the held capture time's,
-/// else the pulse clock's (`loop_phase`).
-pub fn script_phase(period: Duration, motion: Motion, view: EntityId, cx: &mut App) -> f32 {
-    match held_loops() {
-        Some(held) if !reduced_motion(cx) => phase_at(held.script, period),
         _ => loop_phase(period, motion, view, cx),
     }
 }
@@ -2170,14 +2142,10 @@ fn press_key(key: &str) -> SharedString {
 /// A button's press (Claude's `.cds-btn-squish`): `element`, whose hover
 /// blend is `key`, squishes to `MOTION_PRESS_SCALE` about its centre over
 /// `PRESS_IN` while the primary button is down on it, and springs back
-/// over `PRESS_OUT` when it comes up, wherever. The scale is painted only,
+/// over `PRESS_OUT` when it comes up, wherever; under the pointer it also
+/// grows to `lift` with `key`'s hover blend. The scale is painted only,
 /// so the press lands where it rests. Its frames ride the hover blends'
 /// (the view that painted the hover draws them). Reduced motion: no squish.
-pub fn pressable<E: InteractiveElement + Styled>(element: E, key: SharedString) -> E {
-    pressable_lifting(element, key, 1.0)
-}
-
-/// [`pressable`] that also grows to `lift` with `key`'s hover blend.
 pub fn pressable_lifting<E: InteractiveElement + Styled>(
     element: E,
     key: SharedString,
@@ -2791,7 +2759,12 @@ mod tests {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             self.renders += 1;
             if self.painting {
-                self.phase = pulse_phase(Duration::from_millis(1_000), cx.entity_id(), cx);
+                self.phase = loop_phase(
+                    Duration::from_millis(1_000),
+                    Motion::Continuous,
+                    cx.entity_id(),
+                    cx,
+                );
             }
             div().size_4()
         }

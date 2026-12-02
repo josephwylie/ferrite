@@ -237,9 +237,7 @@ impl Render for PaneGhost {
             .border_1()
             .border_color(rgba(theme::FOCUS_RING))
             .bg(theme::paint::FLOAT)
-            .shadow(ferrite_ui::components::elevation(
-                ferrite_ui::components::Elevation::Float,
-            ))
+            .shadow(ferrite_ui::components::float_shadow())
             .child(head)
             .child(body);
         // Lifted off the board, the miniature fades up to its see-through

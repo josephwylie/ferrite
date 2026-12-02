@@ -65,7 +65,7 @@ fn sheet_frame(width: f32) -> Div {
         .bg(paint::FLOAT)
         .border_1()
         .border_color(paint::FLOAT_EDGE)
-        .shadow(components::elevation(components::Elevation::Sheet))
+        .shadow(components::float_shadow())
 }
 
 /// A sheet's head: its title, then the close button, over a `FLOAT_EDGE` rule.

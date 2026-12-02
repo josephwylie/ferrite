@@ -37,9 +37,6 @@ const MAC_EMACS: [(&str, &str); 3] = [
 
 /// Which convention the primary modifier follows. Linux, when it arrives,
 /// sits on the ctrl side.
-// One variant is always the other target's: each build constructs only its
-// own PLATFORM, and the cross-platform tests live behind cfg(test).
-#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Platform {
     Mac,

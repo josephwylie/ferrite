@@ -11,9 +11,7 @@ use std::{
     rc::Rc,
 };
 
-use gpui::{div, prelude::*, px, AnyElement, App, Bounds, Pixels, SharedString, Window};
-
-use ferrite_ui::theme;
+use gpui::{prelude::*, App, Bounds, Pixels, SharedString, Window};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileLink {
@@ -364,31 +362,6 @@ pub(crate) fn mark_fading() {
     PATH_FADING.with(|fading| fading.set(true));
 }
 
-/// The underline's top in a line box `line` tall at text size `size`:
-/// `PATH_UNDERLINE_OFFSET` below the face's baseline.
-fn underline_top(size: f32, line: f32) -> f32 {
-    let baseline = (line - size * 1.15) / 2.0 + size * 0.9;
-    (baseline + theme::PATH_UNDERLINE_OFFSET).round()
-}
-
-/// The hover underline under a target: `PATH_UNDERLINE_W` in `ink`, faded
-/// in by the pointer over `PATH_UNDERLINE_FADE_MS` (the hover blend), never
-/// laid out.
-fn underline(key: &str, ink: u32, size: f32, line: f32) -> gpui::Div {
-    let shown = ferrite_ui::motion::hover_t(key);
-    if shown > 0. && shown < 1. {
-        PATH_FADING.with(|fading| fading.set(true));
-    }
-    div()
-        .absolute()
-        .left_0()
-        .right_0()
-        .top(px(underline_top(size, line)))
-        .h(px(theme::PATH_UNDERLINE_W))
-        .bg(gpui::rgb(ink))
-        .opacity(shown)
-}
-
 /// Wire `element` as a path target: the pointer cursor, its underline's
 /// fade, ⌘-click to the preview, and its laid-out box kept.
 fn wire_target(
@@ -418,47 +391,6 @@ fn wire_target(
             open_target(&clicked, window, cx);
         }
     })
-}
-
-/// A path in its own run (`path_text`, the Phase-0 seam the
-/// empty board share): the label in `LINK_INK`, underlined under the
-/// pointer, ⌘-click to a reader. It inherits the face and
-/// size it sits in.
-pub fn path_text(label: SharedString, target: PathTarget) -> AnyElement {
-    let key = target.key("text");
-    let fade = key.clone();
-    PathText {
-        label,
-        target,
-        key,
-        fade,
-    }
-    .into_any_element()
-}
-
-#[derive(IntoElement)]
-struct PathText {
-    label: SharedString,
-    target: PathTarget,
-    key: SharedString,
-    fade: SharedString,
-}
-
-impl gpui::RenderOnce for PathText {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        let style = window.text_style();
-        let size = f32::from(style.font_size.to_pixels(window.rem_size()));
-        let line = f32::from(style.line_height_in_pixels(window.rem_size()));
-        let element = div()
-            .id(self.key.clone())
-            .relative()
-            .flex_shrink_0()
-            .whitespace_nowrap()
-            .text_color(gpui::rgb(theme::LINK_INK))
-            .child(self.label)
-            .child(underline(&self.fade, theme::LINK_INK, size, line));
-        wire_target(element, self.target, self.fade)
-    }
 }
 
 /// Wire an inline file chip (`attachments::inline_file`) as a path target.

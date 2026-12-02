@@ -249,14 +249,6 @@ impl ImageViewer {
         });
     }
 
-    /// The lightbox's zoom door: a click's toggle between fit and actual
-    /// size, around the stage's centre.
-    pub fn toggle_zoom(&mut self, cx: &mut Context<Self>) {
-        self.zoom_with(cx, |zoom, frame, now, reduced| {
-            zoom.toggle(point(0., 0.), frame, now, reduced)
-        });
-    }
-
     /// The zoom menu's pick: the scale `to` (1 is actual size), or the fit,
     /// around the stage's centre.
     pub fn zoom_to(&mut self, to: Option<f32>, cx: &mut Context<Self>) {

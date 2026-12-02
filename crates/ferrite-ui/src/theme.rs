@@ -112,8 +112,7 @@
 //!    green (`DIFF_*_WASH`,
 //!    the changed words `DIFF_*_WORD`) under its code's own colours. The
 //!    find wash (`FIND_WASH`) stays orange. **Colour sits on the word, the
-//!    dot or the ring** — a blocked Pane's ring is `WAIT_RING`, a focused
-//!    one's `FOCUS_RING` (white at 22%) — never on a ground.
+//!    dot or the ring**, never on a ground.
 //! 7. **One place per fact** (supersedes "clean": SPEC §5 places them). The
 //!    bar is views and vitals; the Composer holds the mode, model and
 //!    effort; the right panel holds changes, the pull request and context;
@@ -336,12 +335,6 @@ pub const CHIP_OPEN: u32 = 0xffffff1f;
 /// 22% — the focused Pane on a Group (more than one Pane shows), a drop
 /// target's edge.
 pub const FOCUS_RING: u32 = 0xffffff38;
-/// `ATTENTION` at 35% — the ring of a Pane whose Thread is blocked,
-/// focused or not.
-pub const WAIT_RING: u32 = 0xe6c47c59;
-/// The compact Composer's ring on the focused Pane, 12% white (at rest it
-/// is the `LINE`).
-pub const COMPACT_RING_FOCUSED: u32 = 0xffffff1f;
 /// The failure strip's fill: red at 7% over the plane (`#292221`).
 pub const FAILURE_WASH: u32 = 0xef8a8012;
 /// Fully transparent — an edge that is always in layout and only changes
@@ -480,9 +473,6 @@ pub const SEAM_HOVER: u32 = 0xefefef66;
 pub const RUNNING: u32 = GREEN;
 /// Yellow — needs you: the dot, the `◆`, the kind word.
 pub const ATTENTION: u32 = YELLOW;
-/// Blue — a finish not yet seen (Codex's unread dot): a Thread row's dot,
-/// and the bell's while nothing needs the operator.
-pub const UNREAD: u32 = LINK_INK;
 /// `#e49b31` amber — the permission mode that stops for the operator before
 /// every change, its word in the Composer's footer alone (the Claude app's
 /// orange `Manual`; its mode-menu row is neutral): yellow would read as
@@ -575,22 +565,12 @@ pub mod words {
     pub const IDLE: &str = "idle";
     /// Waiting on the operator: the status filter's name for it.
     pub const BLOCKED: &str = "blocked";
-    /// Launched, not yet working.
-    pub const STARTING: &str = "starting";
     /// The nav card's words where T3's differ: a question waits on the
     /// operator's input, and a run is setting up before its clock starts.
     pub const INPUT: &str = "input";
     pub const SETTING_UP: &str = "setting up";
-    /// Held by the operator.
-    pub const PAUSED: &str = "paused";
-    /// Ferrite cannot observe it.
-    pub const UNAVAILABLE: &str = "unavailable";
     /// An answer is on its way to the provider.
     pub const SENDING: &str = "sending";
-    /// A machine's Server is being reached, or reached again (ADR 0026).
-    pub const CONNECTING: &str = "connecting";
-    /// A machine the operator turned off in Settings.
-    pub const OFF: &str = "off";
 }
 
 /// A machine whose Server went (ADR 0026): what it last showed stays, at
@@ -843,10 +823,6 @@ pub const CH: f32 = CODE_CELL;
 /// is a whole number of half rows.
 pub const ROW: f32 = LH_UI;
 pub const HALF_ROW: f32 = LH_UI / 2.0;
-/// The 2-cell glyph gutter the prototype hangs every mark in (`❯`, `●`,
-/// `└`, the spinner) at the grid size; a transcript's gutter is two cells
-/// at its own reading size.
-pub const GLYPH_GUTTER: f32 = 2.0 * CH;
 /// 108 cells — the prose measure: the most a paragraph, a code block or a
 /// table runs before it wraps, at any reading size.
 pub const MEASURE_CH: f32 = 108.0;
@@ -978,10 +954,6 @@ pub const HISTORY_X: f32 = TRAFFIC_X + TRAFFIC_W + SPACE_2;
 /// rule restores 10px. Port 10px.)
 pub const GRID_GAP: f32 = ferrite_core::layout::GRID_GAP;
 pub const GRID_PAD: f32 = 10.0;
-/// 8px — the frame the board column leaves right of and under its cards
-/// (SPEC §4): the same gutter as between two cards (`GRID_GAP`). The left
-/// has none: the nav's own padding is the gutter there.
-pub const BOARD_PAD: f32 = SPACE_2;
 
 // ----------------------------------------------------------------- panel
 
@@ -1006,7 +978,6 @@ pub const PANEL_TAB_PAD_X: f32 = 10.0;
 /// left and 12 on the right (T3's `pl-2 pr-3`), its tabs, `+` and maximize
 /// `SURFACE_HEAD_GAP` apart (`gap-1`).
 pub const SURFACE_HEAD_PAD_L: f32 = SPACE_2;
-pub const SURFACE_HEAD_PAD_R: f32 = SPACE_3;
 pub const SURFACE_HEAD_GAP: f32 = SPACE_1;
 /// **A Surface tab** (T3's `h-6 max-w-36 rounded-md pl-1.5 pr-2 gap-0.5
 /// text-xs`): 24 tall, never wider than 144, its title `FS_BADGE` at
@@ -1071,7 +1042,6 @@ pub const KEY_CAP_OUTLINE_EDGE: u32 = 0xffffff26;
 pub const PANEL_PREVIEW_SHARE: f32 = 0.42;
 pub const PANEL_PREVIEW_MIN_W: f32 = 420.0;
 pub const PANEL_PREVIEW_MAX_W: f32 = 820.0;
-pub const PANEL_PREVIEW_BOARD_MIN: f32 = NAV_AUTO_FOLD_BOARD_W + NAV_AUTO_FOLD_HYSTERESIS;
 /// A panel row's 14px icon on the content edge (x 0), its text at x 30,
 /// Claude's (`geometry.md`: icon x1619, text x1647 off a 1617 edge). A file
 /// block's head is a two-line row (48), its icon at y 9, the whole row
@@ -1142,9 +1112,6 @@ pub const BODY_PAD_B: f32 = LH_UI / 2.0;
 /// mockup's `padding-bottom: 14px`), so a Decision or failure strip at the
 /// tail sits where it is drawn.
 pub const BODY_PAD_B_GROUP: f32 = 14.0;
-/// The working line's down arrow before its token count: Lucide's
-/// `arrow-down` in the line's ink, a step under its text (`pane::working`).
-pub const WORKING_ARROW: f32 = 12.0;
 
 /// The Pane body's bottom padding: Solo's `BODY_PAD_B`, a Group Pane's
 /// `BODY_PAD_B_GROUP`.
@@ -1162,7 +1129,6 @@ pub const GLYPH_BOX: f32 = 12.0;
 pub const GUTTER_GAP: f32 = 8.0;
 /// 20px — **C1**, the text column of every transcript and Composer row:
 /// `GLYPH_BOX + GUTTER_GAP`. An elbow result sits at C2 = C1 + `ELBOW_INDENT`.
-/// (On the grid the gutter is two cells, `GLYPH_GUTTER`.)
 pub const GUTTER_W: f32 = GLYPH_BOX + GUTTER_GAP;
 /// 8px — between a row's glyph column and its text (tool rows, the working
 /// line, the turn diff, controls beside a label).
@@ -1212,10 +1178,6 @@ pub const FLOAT_OFFSET: f32 = 6.0;
 /// (`threadDetailsCardLayout`).
 pub const DETAILS_W: f32 = 280.0;
 pub const DETAILS_GAP: f32 = 12.0;
-/// The narrowest Pane that floats the card: the card and its gap take at
-/// most half of it, so what is left still holds the transcript's centred
-/// hero line and its Composer. Narrower, the Overview opens in the Panel.
-pub const DETAILS_MIN_PANE_W: f32 = 2.0 * (DETAILS_W + DETAILS_GAP);
 /// The context menu's least width (it grows to its longest verb beside
 /// its key: Claude's row menu is 165, claude/row-menu.png), and any
 /// floating list's height cap before it scrolls.
@@ -1542,12 +1504,6 @@ pub fn tx_half(line: f32) -> f32 {
 /// Standard), scaling with the reading size: 40 from a prompt's bubble to
 /// whatever answers it, 22 between a turn's prose and its calls (either
 /// way), 56 from a turn's last block to the next prompt.
-pub fn tx_after_prompt(line: f32) -> f32 {
-    (line * 40. / LH_PROSE).round()
-}
-pub fn tx_work_prose(line: f32) -> f32 {
-    (line * 22. / LH_PROSE).round()
-}
 pub fn tx_turn_gap(line: f32) -> f32 {
     (line * 56. / LH_PROSE).round()
 }
@@ -1757,11 +1713,6 @@ pub const TEST_BAR_CELLS: f32 = 20.0;
 pub const TEST_BAR_H: f32 = 6.0;
 pub const TEST_BAR_R: f32 = 1.0;
 pub const TEST_BAR_EASE_MS: u64 = 300;
-/// A path's hover underline (the prototype's `.path`): `PATH_UNDERLINE_W`
-/// thick, `PATH_UNDERLINE_OFFSET` below the baseline, in the path's own
-/// ink, fading in over `PATH_UNDERLINE_FADE_MS`; transparent at rest.
-pub const PATH_UNDERLINE_W: f32 = 1.0;
-pub const PATH_UNDERLINE_OFFSET: f32 = 3.0;
 // ---- transcript app pass (owner: transcript.rs and its rows)
 /// **A turn's header and fold** (T3's `WorkingTimelineRow` and turn fold,
 /// MessagesTimeline.tsx:1621-1652; ADR 0038): `Working for 11m 24s` under
@@ -1829,14 +1780,9 @@ pub const TOOL_ERROR_ICON: u32 = 0xfca5a5;
 pub const TOOL_ERROR_ALPHA: f32 = 0.4;
 /// **A work row's detail** (T3's `WorkLogDetails`): a thought's body and an
 /// error's message stand `WORK_DETAIL_INDENT` in, past the icon gutter, a
-/// thought's at most `THOUGHT_BODY_MAX_H` tall and scrolling in itself; a
-/// command's output at most `COMMAND_OUTPUT_MAX_H`, any other call's body
-/// `FALLBACK_BODY_MAX_H`, in `WORK_DETAIL_CODE` mono.
+/// thought's at most `THOUGHT_BODY_MAX_H` tall and scrolling in itself.
 pub const WORK_DETAIL_INDENT: f32 = 28.0;
 pub const THOUGHT_BODY_MAX_H: f32 = 384.0;
-pub const COMMAND_OUTPUT_MAX_H: f32 = 320.0;
-pub const FALLBACK_BODY_MAX_H: f32 = 256.0;
-pub const WORK_DETAIL_CODE: f32 = 11.0;
 /// **An open group's list** (T3's `ExpandedWorkGroupEntries`): its rows
 /// plainly, no card, no rules, at most `WORK_LIST_MAX_H` (or half the view,
 /// whichever is less) plus what its opened rows add, scrolling in itself;
@@ -2043,7 +1989,7 @@ pub const TASK_ICON: f32 = 14.0;
 /// sit one blank line apart; headings are the body size in `W_STRONG`
 /// `INK_STRONG`, `**strong**` the same. Inline code is `INLINE_CODE_INK`
 /// on its `INLINE_CODE_CHIP`; links and file paths are `LINK_INK`, underlined
-/// at rest (`PATH_UNDERLINE_*` for a path's own run). A list's `•` is `INK_SUBTLE`, hanging in the first
+/// at rest. A list's `•` is `INK_SUBTLE`, hanging in the first
 /// of two cells. A fence is the diff's block box (`BLOCK_*`), the code
 /// `CODE_PAD_CELLS` in, `TX_BLOCK_STEP` under the prose, in full syntax
 /// colour, at most `MEASURE_CH` cells from the content column; its language
@@ -2130,9 +2076,7 @@ const _: () = assert!(SCROLLBAR_GUTTER <= PANE_PAD_X);
 // board column under the head row (`WIN_CHROME_H`), all the plane's grey,
 // parted by the Cockpit's seams (`plane_seams`). The board column starts at the
 // nav's seam; its left edge moves with the nav's width when cmd-B folds
-// it, at once. A Solo Pane fills it flush, square and
-// unringed; a Group's cells stand `BOARD_PAD` in from the bar and the
-// window's edge (`board_pad`), each at `R_CARD` with its ring. Cells on a
+// it, at once. A Pane fills it flush, square and unringed. Cells on a
 // board are `BOARD_SEAM` apart; a seam is the gutter's centre line and its
 // 9px grab band (`SEAM_GRAB` in the cockpit) that resizes its two sides,
 // clamped to 22–78% of the board. A default grid's aligned seams are one
@@ -2140,23 +2084,11 @@ const _: () = assert!(SCROLLBAR_GUTTER <= PANE_PAD_X);
 // line draws `SEAM_LINE_W` of `SEAM_HOVER` in the gutter, fading in over
 // `MOTION_HOVER_FADE_MS`.
 //
-// **The Pane.** `paint::CARD`, its content starting at its own edges. On a
-// Group board it is a cell at `R_CARD` whose 1px ring is an overlay just
-// outside it (the mockups' `box-shadow: 0 0 0 1px`), so a state change
-// reflows nothing. By precedence (`pane::PaneEdge`): a waiting Pane
-// `WAIT_RING`, focused or not > focused `FOCUS_RING` > at rest
-// `CARD_RING`; a Solo Pane is `Flush`: no ring, no radius.
+// **The Pane.** `paint::CARD`, its content starting at its own edges: no
+// ring, no radius.
 //
 // **Solo has no head**: the nav's selected row names the Thread and the
 // body starts at the plane's top edge.
-//
-// **The Group head** (`pane::group_head`, SPEC §5.9) is one 38px row
-// (`PANE_HEAD_H`) closed by a `LINE`, on every board Pane: the row's
-// mark (`nav::head_mark`), the title at `W_LABEL` — `INK_STRONG` on the
-// focused Pane only — its state word in 12 (`needs you` `ATTENTION`,
-// `failed` `BLOCKED`, the elapsed time and an unseen `done` `INK_SUBTLE`),
-// then the provider's 13px logo and the fill button. No band on the
-// focused head: the ring says focus. A draft carries its × instead.
 //
 // **The window chrome** (ADR 0014, SPEC §4). The head row is the nav's top
 // chrome, the traffic lights' row and the window's drag strip, and the slot
@@ -2398,9 +2330,8 @@ pub const ENV_CHIP_GAP: f32 = SPACE_3;
 ///   draft's Project and Workspace chips, the permission mode chip, a
 ///   spacer, the model chip, the effort chip, and the send circle
 ///   (`COMPOSER_SEND`, `paint::SEND`, `COMPOSER_SEND_GAP` after the chips).
-///   A chip is `TOOL_CHIP_H` high at `R_CONTROL`, `TOOL_CHIP_PAD_X` each side,
-///   `FS_LABEL`, its parts `TOOL_CHIP_GAP` apart, `paint::RAISED` under the
-///   pointer; its menu rests above it.
+///   A chip is `FS_LABEL`, `paint::RAISED` under the pointer; its menu
+///   rests above it.
 ///
 /// A Group Pane's Composer is the compact box (`COMPACT_COMPOSER_*`, SPEC
 /// §5.9).
@@ -2527,10 +2458,6 @@ pub const IMAGE_ZOOM_MAX: f32 = IMAGE_ZOOM_STOPS[IMAGE_ZOOM_STOPS.len() - 1];
 /// 3px — how far a press on an image travels before it is a pan rather
 /// than a click.
 pub const IMAGE_DRAG_SLOP: f32 = 3.0;
-/// A background task on the shelf above the Composer (a shelf chip): the
-/// still `RUNNING` dot, the task cut at 32 cells, and a quiet `×` that
-/// stops it.
-pub const BG_CHIP_MAX_W: f32 = 32.0 * CH;
 /// A pending file (a shelf chip; in Solo inside the box, over the input):
 /// the image mark (or a 12px thumbnail) and the name in `LINK_INK`, cut at
 /// 32 cells, then the `close` icon (`ATTACH_REMOVE_ICON`) in `INK_SUBTLE` on
@@ -2553,8 +2480,6 @@ pub const THUMB_REMOVE_INSET: f32 = SPACE_1;
 /// into more rows, and the rows scroll here so the field and Send stay on
 /// screen. A shut tray is one `ATTACH_CHIP_H` row, its count.
 pub const ATTACH_TRAY_MAX_H: f32 = 7.0 * SPACE_6;
-/// A reply's quote, opened in the tray, scrolls past this height.
-pub const CITE_QUOTE_MAX_H: f32 = 5.0 * LH_META;
 /// In Solo the pending files ride inside the box, a row of chips
 /// `COMPOSER_INPUT_PAD_X` in and `COMPOSER_INPUT_PAD_T` under its top (or
 /// the queued row), `ATTACH_ROW_GAP` over the text.
@@ -2606,12 +2531,7 @@ pub const COMPOSER_ATTACH: f32 = 30.0;
 pub const COMPOSER_ATTACH_ICON: f32 = 18.0;
 /// A toolbar chip: 28 high, 9 in at each side (the mockup's), its parts 6
 /// apart; its chevron 11, the mode's shield 14, the provider's logo 13.
-pub const TOOL_CHIP_H: f32 = 28.0;
-pub const TOOL_CHIP_PAD_X: f32 = 9.0;
-pub const TOOL_CHIP_GAP: f32 = SPACE_1_5;
 pub const TOOL_CHIP_CHEVRON: f32 = 11.0;
-pub const TOOL_CHIP_ICON: f32 = 14.0;
-pub const TOOL_CHIP_LOGO: f32 = 13.0;
 /// The widest a lead chip (the permission mode, a draft's Project and
 /// Workspace) stands in the Solo toolbar. Lead chips never give way to the
 /// model chip, whose label cuts instead, so the permission in force stays
@@ -3027,7 +2947,7 @@ pub const SWITCH_OFF: Paint = Paint::solid(0x4a4a4a);
 /// Pane's alike: on the plane at `R_CARD`, an inset 1px `CARD_RING` (the
 /// transcript cards' one ring), padded `DECISION_PAD`, its sections
 /// `DECISION_GAP` apart, its answer row `DECISION_ACTIONS_GAP` under the
-/// rest, in SF Pro. The head (`DECISION_HEAD_ICON` `shield` in
+/// rest, in SF Pro. The head (a `shield` in
 /// `ATTENTION`, a question's `?`; the lead 13 at `W_LABEL` `INK_STRONG`;
 /// the context at the right in 12 `INK_SUBTLE`), the command well (`SUNKEN`
 /// at `R_CONTROL`, Geist Mono 12.5, a `INK_SUBTLE` `$ `), then the options:
@@ -3064,7 +2984,6 @@ pub const DECISION_PAD: f32 = SPACE_4;
 pub const DECISION_GAP: f32 = 10.0;
 /// 24px — the well to the answer row (Claude's approval).
 pub const DECISION_ACTIONS_GAP: f32 = SPACE_6;
-pub const DECISION_HEAD_ICON: f32 = 14.0;
 pub const DECISION_OPTION_H: f32 = 30.0;
 pub const DECISION_OPTION_PAD_X: f32 = 10.0;
 /// The key's column to its label.
@@ -3139,34 +3058,12 @@ pub const NAV_ROW_PAD_X: f32 = 10.0;
 /// 30px — a one-line row: a view, a Project heading, a Group, a shown
 /// Group's member, and a Thread row with nothing for line 2.
 pub const NAV_ROW_H: f32 = 30.0;
-/// 4px — between two rows, half above and half below each, so rows step
-/// 34, Claude's pitch (geometry.md "Sidebar row height / pitch";
-/// sbs3/sidebar.jpg). A row's guides reach across it.
-pub const NAV_ROW_GAP: f32 = SPACE_1;
 /// 20px — one line of a row (line 1, line 2, a task's extra lines).
 pub const NAV_LINE: f32 = ROW;
-/// 16px — a view's or a Project's icon (Claude's 16), `NAV_ICON_GAP` before
-/// its label, in the label's ink.
+/// 16px — a view's or a Project's icon (Claude's 16), in the label's ink.
 pub const NAV_ICON: f32 = 16.0;
-pub const NAV_ICON_GAP: f32 = 10.0;
-/// 14px — under the views, before the tree.
-pub const NAV_VIEWS_GAP: f32 = 14.0;
-/// 26px — a section heading (`Projects`, `Recent`): 12/500
-/// `INK_SUBTLE`, padding 0 6 0 10, its 22px `+` at the right.
-pub const NAV_HEADING_H: f32 = 26.0;
-pub const NAV_HEADING_PAD_R: f32 = SPACE_1_5;
+/// 22px — a section heading's `+` (`Projects`, `Recent`), at its right.
 pub const NAV_HEADING_BUTTON: f32 = 22.0;
-pub const NAV_HEADING_GLYPH: f32 = 14.0;
-/// 18px — one Group level of the tree (§5.1.4): a Group's chevron sits on
-/// its row's title column and its title this far past it, where its
-/// members' titles start. No guides: the indent says the nesting. Only a
-/// row's content moves in; its hover and selected fills keep the full
-/// width.
-pub const NAV_TREE_INDENT: f32 = NAV_CHEVRON + SPACE_1_5;
-/// 8px — between a row's title and what sits at its right.
-pub const NAV_WORD_GAP: f32 = SPACE_2;
-/// 6px — between two Project sections.
-pub const NAV_SECTION_GAP: f32 = SPACE_1_5;
 /// A Thread row's marks (§6): 8px solid dots, no halo (Claude's; 6 on a
 /// member row), 14px icons (13 on a member row) — the working mark among
 /// them.
@@ -3181,28 +3078,9 @@ pub const NAV_CHEVRON: f32 = 12.0;
 /// 10px — a section heading's caret after its label (`nav::fold_heading`),
 /// a step under the Group row's chevron: the heading is the quieter line.
 pub const NAV_HEADING_CARET: f32 = 10.0;
-/// 6px — between a row's title and the mark (or `⋯`) at its right.
-pub const NAV_MARK_GAP: f32 = SPACE_1_5;
-/// 5px — an unseen finish's dot at a row's right, in `UNREAD`: a step under
-/// the needs-you dot (`NAV_DOT_SMALL`), never orange.
-pub const NAV_UNREAD_DOT: f32 = 5.0;
-/// 6px — the bell's dot, over its glyph's top right corner, `SPACE_1_5` in
-/// from the door's top and right edges: `ATTENTION` while a Thread needs the
-/// operator, else `UNREAD`.
-pub const NAV_BELL_DOT: f32 = 6.0;
-/// 18px — the foot's account disc, its initial at `FS_AVATAR` 500.
-pub const NAV_AVATAR: f32 = 18.0;
-pub const FS_AVATAR: f32 = 10.0;
 /// 12px — a row's PR mark after its `#N` (`nav::pr_mark`): every mark one
-/// drawn icon at one size; pending a `NAV_PR_DOT` dot centred in its box.
+/// drawn icon at one size.
 pub const NAV_PR_MARK: f32 = 12.0;
-pub const NAV_PR_DOT: f32 = 6.0;
-/// 36px — the foot: `Ferrite 0.5` and the gear, 8px under the tree.
-pub const NAV_FOOT_PAD_T: f32 = SPACE_2;
-/// 4px — a drop target that takes no layout of its own ("insert above this
-/// Group", "append after the last member"): an absolute hit band over the
-/// edge of the row it borders.
-pub const NAV_DROP_BAND: f32 = SPACE_1;
 pub const NAV_SCROLLBAR_GUTTER: f32 = NAV_COL_PAD;
 /// 1px — off the space scale because the 6px hovered thumb must fit the
 /// 8px padding with even air on both sides: 1 + 6 + 1.
@@ -3293,12 +3171,10 @@ pub const NAV_PARK_GLYPH: f32 = 14.0;
 pub const NAV_STRIP_PAD_X: f32 = SPACE_1_5;
 pub const NAV_PARK_PULL: f32 = SPACE_1;
 /// 14px — line 3's glyphs (worktree, terminal) and the current Provider's
-/// logo; an earlier Provider after a Handover is 12px.
+/// logo.
 pub const NAV_CHECKOUT_GLYPH: f32 = 14.0;
 pub const NAV_PROVIDER_LOGO: f32 = 14.0;
-pub const NAV_PROVIDER_EARLIER: f32 = 12.0;
 pub const NAV_PROVIDER_OPACITY: f32 = 0.60;
-pub const NAV_PROVIDER_EARLIER_OPACITY: f32 = 0.35;
 /// The server glyph a row of another machine's Thread ends its meta line
 /// with: 14px in `INK_SUBTLE` at 70% (T3's `size-3.5`,
 /// `text-sidebar-muted-foreground/70`).
@@ -3336,8 +3212,7 @@ pub const NAV_LIST_GAP: f32 = 1.0;
 /// transcript's `EDGE_FADE`.
 pub const NAV_EDGE_FADE: f32 = 12.0;
 /// The column's surface grain (T3's `surface-grain`): a fractal-noise tile
-/// this wide, painted at this opacity over the whole column.
-pub const NAV_GRAIN_OPACITY: f32 = 0.035;
+/// this wide, painted over the whole column.
 pub const NAV_GRAIN_TILE: f32 = 256.0;
 /// White 8% — the column's borders and rules (T3's `--sidebar-border`).
 pub const NAV_BORDER: u32 = 0xffffff14;
@@ -3365,7 +3240,6 @@ pub const NAV_SLIM_GAP: f32 = 10.0;
 pub const NAV_SLIM_BADGE_OPACITY: f32 = 0.40;
 pub const NAV_SLIM_SLOT_H: f32 = 24.0;
 pub const NAV_SLIM_SLOT_MIN_W: f32 = 32.0;
-pub const NAV_SLIM_TITLE_REST: u32 = (INK_SECONDARY_LABEL << 8) | 0xb3;
 pub const NAV_REVIVE_GLYPH: f32 = 14.0;
 pub const NAV_WAKE_GLYPH: f32 = 12.0;
 pub const NAV_ALARM_GLYPH: f32 = 12.0;
@@ -3389,9 +3263,6 @@ pub const NAV_FACTORY_DOT_INSET: f32 = 3.0;
 /// over and 8px under, and the undo notice at 11px on 24px leading.
 pub const NAV_FOOT_BUTTON: f32 = 32.0;
 pub const NAV_FOOT_BUTTON_R: f32 = 8.0;
-/// A foot button with nothing to open (Pull requests on a Thread with no
-/// PR).
-pub const NAV_FOOT_DISABLED_OPACITY: f32 = 0.5;
 /// How long the undo notice stands before it fades out.
 pub const NAV_UNDO_SHOWN_MS: u64 = 5000;
 pub const NAV_FOOT_PAD_TOP: f32 = SPACE_1;
@@ -3580,12 +3451,6 @@ pub const MOTION_PROMOTE_FROM_SCALE: f32 = 0.97;
 /// from as far below, each over 180ms on `MOTION_EASE_MORPH`.
 pub const MOTION_MORPH_MS: u64 = 180;
 pub const MOTION_MORPH_SHIFT: f32 = 3.0;
-/// The working line's token count ticks to each new reading as Claude's
-/// does: only the cells that change cross-fade, drifting
-/// `MOTION_COUNT_DRIFT` up, over `MOTION_DUR_SNAP_MS` on the quart
-/// (`odometer::rolling_count`).
-pub const MOTION_COUNT_MS: u64 = MOTION_DUR_SNAP_MS;
-pub const MOTION_COUNT_DRIFT: f32 = 2.0;
 /// `fade-quick`: 150ms, opacity only.
 pub const MOTION_FADE_QUICK_MS: u64 = 150;
 /// The send circle's glyph swap (send ⇄ stop, `fade-quick`): the leaving
@@ -3964,11 +3829,10 @@ mod tests {
                 "{edge:06x} on {ground:06x}"
             );
         }
-        // The state rings and washes are white; the wait ring is yellow.
+        // The state rings and washes are white.
         for line in [FOCUS_RING, DROP_EDGE, DROP_WASH] {
             assert_eq!(line >> 8, 0xffffff, "{line:08x} is white");
         }
-        assert_eq!(WAIT_RING >> 8, ATTENTION, "the wait ring is yellow");
     }
 
     /// Rule 4: every region is an opaque grey, the hairlines white
@@ -4068,7 +3932,6 @@ mod tests {
         }
         let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
         assert!(near(CODE_CELL, 7.8) && near(CH, CODE_CELL));
-        assert!(near(GLYPH_GUTTER, 2.0 * CH));
         assert_eq!(HALF_ROW * 2.0, ROW);
         assert_eq!(WIN_CHROME_H, TITLEBAR_H);
         assert_eq!(TRAFFIC_Y, (WIN_CHROME_H - 14.0) / 2.0);

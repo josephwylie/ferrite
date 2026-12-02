@@ -793,7 +793,6 @@ thread_local! {
 }
 
 /// Frames every web view on this thread has taken so far.
-#[allow(dead_code)]
 pub fn frames_taken() -> u64 {
     FRAMES_TAKEN.with(Cell::get)
 }

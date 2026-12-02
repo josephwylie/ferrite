@@ -145,7 +145,6 @@ pub(crate) fn start_now() -> Result<Rc<dyn Engine>, String> {
 impl Visuals {
     /// Use `engine` for every visual (tests, captures): ready at once, its
     /// pump started.
-    #[allow(dead_code)]
     pub fn install(engine: Rc<dyn Engine>, cx: &mut App) {
         super::element::pump(engine.clone(), cx);
         cx.set_global(Visuals {

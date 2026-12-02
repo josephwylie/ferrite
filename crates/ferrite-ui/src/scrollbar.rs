@@ -3,8 +3,7 @@
 // Upstream keeps prepaint geometry private, so this local copy preserves its
 // drag/fade behavior while fixing thumb_hit_bounds. Remove it when an upstream
 // upgrade makes hover, click, and cursor bounds agree. Public handle/theme types
-// still come from the toolkit; unused upstream entry points ease comparison.
-#![allow(dead_code)]
+// still come from the toolkit; only the paths Ferrite draws are kept.
 
 use std::{
     cell::Cell,
@@ -22,7 +21,7 @@ use gpui::{
     fill, point, px, relative, size, App, Axis, BorderStyle, Bounds, ContentMask, CursorStyle,
     Edges, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
     IntoElement, IsZero, LayoutId, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels,
-    Point, Position, ScrollWheelEvent, Size, Style, Window,
+    Point, Position, ScrollWheelEvent, Style, Window,
 };
 
 // Ferrite owns the geometry and the inks (theme.rs, WP-B section): a thin
@@ -218,7 +217,7 @@ impl ScrollbarStateInner {
 
 /// Scrollbar axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScrollbarAxis {
+pub(crate) enum ScrollbarAxis {
     /// Vertical scrollbar.
     Vertical,
     /// Horizontal scrollbar.
@@ -237,34 +236,10 @@ impl From<Axis> for ScrollbarAxis {
 }
 
 impl ScrollbarAxis {
-    /// Return true if the scrollbar axis is vertical.
-    #[inline]
-    pub fn is_vertical(&self) -> bool {
-        matches!(self, Self::Vertical)
-    }
-
-    /// Return true if the scrollbar axis is horizontal.
-    #[inline]
-    pub fn is_horizontal(&self) -> bool {
-        matches!(self, Self::Horizontal)
-    }
-
     /// Return true if the scrollbar axis is both vertical and horizontal.
     #[inline]
-    pub fn is_both(&self) -> bool {
+    pub(crate) fn is_both(&self) -> bool {
         matches!(self, Self::Both)
-    }
-
-    /// Return true if the scrollbar has vertical axis.
-    #[inline]
-    pub fn has_vertical(&self) -> bool {
-        matches!(self, Self::Vertical | Self::Both)
-    }
-
-    /// Return true if the scrollbar has horizontal axis.
-    #[inline]
-    pub fn has_horizontal(&self) -> bool {
-        matches!(self, Self::Horizontal | Self::Both)
     }
 
     #[inline]
@@ -285,7 +260,6 @@ pub struct Scrollbar {
     axis: ScrollbarAxis,
     scrollbar_show: Option<ScrollbarShow>,
     scroll_handle: Rc<dyn ScrollbarHandle>,
-    scroll_size: Option<Size<Pixels>>,
     /// Maximum frames per second for scrolling by drag. Default is 120 FPS.
     ///
     /// This is used to limit the update rate of the scrollbar when it is
@@ -304,7 +278,7 @@ impl Scrollbar {
     ///
     /// This will have both vertical and horizontal scrollbars.
     #[track_caller]
-    pub fn new<H: ScrollbarHandle + Clone>(scroll_handle: &H) -> Self {
+    pub(crate) fn new<H: ScrollbarHandle + Clone>(scroll_handle: &H) -> Self {
         let caller = Location::caller();
         Self {
             id: ElementId::CodeLocation(*caller),
@@ -312,35 +286,28 @@ impl Scrollbar {
             scrollbar_show: None,
             scroll_handle: Rc::new(scroll_handle.clone()),
             max_fps: 120,
-            scroll_size: None,
             gutter: WIDTH,
             inset: THUMB_INSET,
             revealed: false,
         }
     }
 
-    /// Create with horizontal scrollbar.
-    #[track_caller]
-    pub fn horizontal<H: ScrollbarHandle + Clone>(scroll_handle: &H) -> Self {
-        Self::new(scroll_handle).axis(ScrollbarAxis::Horizontal)
-    }
-
     /// Create with vertical scrollbar.
     #[track_caller]
-    pub fn vertical<H: ScrollbarHandle + Clone>(scroll_handle: &H) -> Self {
+    pub(crate) fn vertical<H: ScrollbarHandle + Clone>(scroll_handle: &H) -> Self {
         Self::new(scroll_handle).axis(ScrollbarAxis::Vertical)
     }
 
     /// Set a specific element id, default is the [`Location::caller`].
     ///
     /// NOTE: In most cases, you don't need to set a specific id for scrollbar.
-    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+    pub(crate) fn id(mut self, id: impl Into<ElementId>) -> Self {
         self.id = id.into();
         self
     }
 
     /// Set the scrollbar show mode [`ScrollbarShow`], if not set use the `cx.theme().scrollbar_mode`.
-    pub fn scrollbar_show(mut self, scrollbar_show: ScrollbarShow) -> Self {
+    pub(crate) fn scrollbar_show(mut self, scrollbar_show: ScrollbarShow) -> Self {
         self.scrollbar_show = Some(scrollbar_show);
         self
     }
@@ -361,33 +328,10 @@ impl Scrollbar {
         self
     }
 
-    /// Set a special scroll size of the content area, default is None.
-    ///
-    /// Default will sync the `content_size` from `scroll_handle`.
-    pub fn scroll_size(mut self, scroll_size: Size<Pixels>) -> Self {
-        self.scroll_size = Some(scroll_size);
-        self
-    }
-
     /// Set scrollbar axis.
-    pub fn axis(mut self, axis: impl Into<ScrollbarAxis>) -> Self {
+    pub(crate) fn axis(mut self, axis: impl Into<ScrollbarAxis>) -> Self {
         self.axis = axis.into();
         self
-    }
-
-    /// Set maximum frames per second for scrolling by drag. Default is 120 FPS.
-    ///
-    /// If you have very high CPU usage, consider reducing this value to improve performance.
-    ///
-    /// Available values: 30..120
-    pub(crate) fn max_fps(mut self, max_fps: usize) -> Self {
-        self.max_fps = max_fps.clamp(30, 120);
-        self
-    }
-
-    // Get the width of the scrollbar.
-    pub(crate) const fn width() -> Pixels {
-        WIDTH
     }
 
     // No track and no border in any state: only the thumb is ever ink.
@@ -574,9 +518,7 @@ impl Element for Scrollbar {
 
         let mut states = vec![];
         let mut has_both = self.axis.is_both();
-        let scroll_size = self
-            .scroll_size
-            .unwrap_or(self.scroll_handle.content_size());
+        let scroll_size = self.scroll_handle.content_size();
 
         for axis in self.axis.all().into_iter() {
             let is_vertical = matches!(axis, Axis::Vertical);
