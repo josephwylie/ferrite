@@ -431,6 +431,14 @@ impl PlatformWindow for TestWindow {
         self.0.lock().sprite_atlas.clone()
     }
 
+    fn draws_custom_shaders(&self) -> bool {
+        self.0
+            .lock()
+            .renderer
+            .as_ref()
+            .is_some_and(|renderer| renderer.draws_custom_shaders())
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     fn render_to_image(&self, scene: &Scene) -> anyhow::Result<RgbaImage> {
         let scale_factor = self.scale_factor();

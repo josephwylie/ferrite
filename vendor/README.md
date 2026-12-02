@@ -247,6 +247,13 @@ unchanged except that `gpui-pre`'s example targets are dropped with the
 `examples/` tree (4.9MB of fixtures); registry cache markers and lockfiles are
 omitted.
 
+`gpui-pre-apple/` is the crates.io `gpui-pre-apple` **0.3.3** source (the same
+snapshot), the Metal renderer and its shaders, vendored for the renderer
+patches below. Its build script reads the scene types from `../gpui-pre`
+instead of the gpui copy the published crate nests, so the shader header
+follows the types the renderer is built against; that nested copy and the
+lockfile are omitted.
+
 Test-only change, so `gpui-pre`'s unit tests build (CI runs them): the files
 they include from outside the crate live in `tests/fixtures/`.
 `image/exif-orientation-rotate-180.jpg` is the published crate's (it was in
@@ -402,7 +409,47 @@ browser does, so the same CSS geometry lands on the same device pixels:
   reads `BackgroundExecutor::now`, as a synced animation does. The app's
   executor reads the same real clock, so nothing changes there.
 
-Cargo applies both through the root `[patch.crates-io]`. Remove a patch when
+The look (`docs/design/look/`) needs three things gpui does not draw: glass
+that blurs what is behind it, the code-glyph art animated on the GPU, and
+words that sharpen out of a blur as they stream in. Each renderer that knows
+nothing of them keeps drawing what it drew: `Scene::batches` leaves the new
+primitives out, and `Scene::all_batches`, which the Metal renderer reads,
+places them in draw order among the rest.
+
+- **Backdrop blur** (`scene.rs`, `window.rs`; `gpui-pre-apple`
+  `metal_renderer.rs`, `shaders.metal`). `Window::paint_backdrop_blur(bounds,
+  corner_radii, blur)` blurs what is already painted under a rounded box by a
+  Gaussian of deviation `blur`, as CSS `backdrop-filter: blur(<blur>)`, faded
+  by the element's opacity; the surface paints its tint after it. The Metal
+  renderer ends the frame's pass, averages the box (clipped to its content
+  mask) down 2x from a 6 device pixel deviation and 4x from 16, blurs it in
+  two separable Gaussian passes mirrored at its edges and draws it back
+  clipped to the corners. The two small textures each box blurs through are
+  kept across frames by size and dropped after three frames with a blur that
+  did not take them. Only a frame with a backdrop blur gives up a
+  framebuffer-only drawable. Elsewhere (DirectX, wgpu) nothing is drawn for
+  it, which leaves the tint.
+- **Application shaders** (`scene.rs`, `window.rs`, `platform.rs`; Metal).
+  `Window::paint_shader(bounds, &CustomShader, instance_count, uniforms,
+  data, texture)` draws an application's own Metal Shading Language source,
+  compiled the first time, as instanced quads in its element's place in the
+  draw order; `CustomShader` documents what the shader is given.
+  `PlatformWindow::draws_custom_shaders` and
+  `PlatformHeadlessRenderer::draws_custom_shaders` default to `false`; where
+  the answer is `false`, `paint_shader` paints nothing and returns `false` so
+  its caller draws a fallback. The macOS window and the Metal headless
+  renderer answer `true`. `Window::rasterized_glyph` hands such a shader a
+  glyph's atlas tile.
+- **Blurred glyphs** (`text_system.rs`, `window.rs`).
+  `RenderGlyphParams::blur` (half device pixels) rasterizes a glyph blurred
+  by a Gaussian over the platform's sharp raster, in common code: a platform
+  text system only ever sees `blur` 0, so every platform draws them alike.
+  `Window::paint_glyph_blurred` paints one, on whole device pixels and never
+  subpixel-rendered; `paint_glyph` is it with no blur.
+  `gpui-pre-windows`'s one test that spells out `RenderGlyphParams` gains
+  the field.
+
+Cargo applies them through the root `[patch.crates-io]`. Remove a patch when
 an upstream release offers equivalent behaviour.
 
 ### Windows headless rendering
