@@ -6,7 +6,7 @@
 //! same binary. So a helper finds the framework at `../../..` from its
 //! executable, and the app at `../Frameworks`.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use cef::args::Args;
 use cef::library_loader::LibraryLoader;
@@ -87,20 +87,6 @@ fn loader(exe: &Path, helper: bool) -> Result<LibraryLoader, String> {
         return Err("failed to load the CEF framework".into());
     }
     Ok(loader)
-}
-
-pub(super) fn process_alive(pid: u32) -> bool {
-    extern "C" {
-        fn kill(pid: i32, sig: i32) -> i32;
-    }
-    // SAFETY: signal 0 only checks that the process exists.
-    unsafe { kill(pid as i32, 0) == 0 }
-}
-
-/// `dir` with symlinks resolved (`$TMPDIR` lives under `/var` →
-/// `/private/var`).
-pub(super) fn real_path(dir: PathBuf) -> PathBuf {
-    dir.canonicalize().unwrap_or(dir)
 }
 
 /// macOS enters its seatbelt sandbox in each helper; no Windows broker data.

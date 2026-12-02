@@ -742,7 +742,7 @@ fn the_ui_and_code_faces_follow_what_the_text_is(cx: &mut TestAppContext) {
         ("nav", ui(ferrite_nav::card(gpui::div()))),
         (
             "menu row",
-            ui(ferrite_ui::components::menu_row_content(
+            ui(ferrite_ui::menu::row_face(
                 &ferrite_ui::components::MenuItem::new("Rename"),
                 false,
                 false,

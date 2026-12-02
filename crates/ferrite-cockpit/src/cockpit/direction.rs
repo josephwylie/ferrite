@@ -83,6 +83,7 @@ impl CockpitView {
         Some(answer.read(cx).focus_handle(cx))
     }
 
+    #[cfg(test)]
     pub(crate) fn focus_answer(&mut self, cx: &mut Context<Self>) {
         if let Some(direction) = self.direction(cx) {
             direction.update(cx, |direction, _| direction.set_answering(true));

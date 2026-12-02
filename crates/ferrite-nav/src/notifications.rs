@@ -9,7 +9,6 @@
 //! grammar (theme WP-E): the bar's need-you door and its badge (FL-17), the
 //! Inbox's rows (FL-16), and the toasts (FL-18).
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -374,10 +373,10 @@ struct Heard {
     requests: BTreeSet<DecisionNoticeId>,
 }
 
-/// The window's side of the Inbox: whether its list is down and where its
-/// cursor stands, which Notices and requests it has heard of each machine,
-/// the events waiting out `ALERT_DELAY`, the toasts standing (oldest
-/// first; the newest draws), and the system notifications posted.
+/// The window's side of the Inbox: which Notices and requests it has heard
+/// of each machine, the events waiting out `ALERT_DELAY`, the toasts
+/// standing (oldest first; the newest draws), and the system notifications
+/// posted.
 ///
 /// **Toasts** (FL-18, ADR 0017). A new finish or request waits a second,
 /// then is checked again: one read, answered or gone by then is dropped.
@@ -394,10 +393,6 @@ struct Heard {
 /// whether its alerts still stand: they wait for it, no longer than a
 /// toast would stand.
 pub struct NeedsYou {
-    /// The list's cursor row in the Inbox (`nav::NavView`),
-    /// first on open.
-    pub cursor: usize,
-    cursor_thread: RefCell<Option<ThreadKey>>,
     heard: HashMap<MachineId, Heard>,
     /// Heard and waiting out `ALERT_DELAY`, one per Thread: the newest.
     pending: Vec<(Alert, Instant)>,
@@ -410,33 +405,11 @@ pub struct NeedsYou {
 impl NeedsYou {
     pub fn new() -> Self {
         Self {
-            cursor: 0,
-            cursor_thread: RefCell::new(None),
             heard: HashMap::new(),
             pending: Vec::new(),
             toasts: Vec::new(),
             posted: BTreeMap::new(),
         }
-    }
-
-    pub fn reset_cursor(&mut self) {
-        self.cursor = 0;
-        *self.cursor_thread.get_mut() = None;
-    }
-
-    /// Resolve the cursor by Thread identity when asynchronous updates move rows.
-    pub fn cursor_at(&self, rows: &[Row]) -> usize {
-        let mut selected = self.cursor_thread.borrow_mut();
-        let at = selected
-            .and_then(|thread| rows.iter().position(|row| row.thread == thread))
-            .unwrap_or(self.cursor.min(rows.len().saturating_sub(1)));
-        *selected = rows.get(at).map(|row| row.thread);
-        at
-    }
-
-    pub fn select_cursor(&mut self, at: usize, rows: &[Row]) {
-        self.cursor = at;
-        *self.cursor_thread.get_mut() = rows.get(at).map(|row| row.thread);
     }
 
     /// A machine's watermark: its Notices at or below it have been heard.

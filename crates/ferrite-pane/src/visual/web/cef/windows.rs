@@ -3,14 +3,10 @@
 //! before Ferrite dispatches its app or Chromium helper entry.
 
 use std::cell::Cell;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use cef::args::Args;
 use cef::MainArgs;
-use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
-use windows_sys::Win32::System::Threading::{
-    GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-};
 
 pub(super) const SANDBOXED: bool = true;
 
@@ -73,25 +69,4 @@ impl Helper {
     pub(super) fn args(&self) -> &MainArgs {
         self.args.as_main_args()
     }
-}
-
-pub(super) fn process_alive(pid: u32) -> bool {
-    // SAFETY: a query-only handle, closed below. None at all: the process is
-    // gone, or its pid now belongs to a process that isn't ours (a Ferrite
-    // of this user's could be opened), so its profile is a leftover.
-    unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle.is_null() {
-            return false;
-        }
-        let mut code = 0u32;
-        let alive = GetExitCodeProcess(handle, &mut code) != 0 && code == STILL_ACTIVE as u32;
-        CloseHandle(handle);
-        alive
-    }
-}
-
-/// As given: canonicalizing would hand CEF a `\\?\` verbatim path.
-pub(super) fn real_path(dir: PathBuf) -> PathBuf {
-    dir
 }

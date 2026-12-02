@@ -1671,11 +1671,6 @@ impl Render for FilesView {
 
 #[cfg(any(test, feature = "test-support"))]
 impl FilesView {
-    /// `thread`'s Files in `root` on this computer, with no tabs kept.
-    pub fn make_for_test(&mut self, thread: ThreadKey, root: PathBuf, cx: &mut Context<Self>) {
-        self.make(thread, root, None, None, cx);
-    }
-
     pub fn remote_for_test(
         &mut self,
         thread: ThreadKey,

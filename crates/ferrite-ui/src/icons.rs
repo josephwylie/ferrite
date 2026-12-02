@@ -93,25 +93,20 @@ icons![
     // (end WP-F)
 
     // ---- WP-G icons (append names above the end line)
-    "bell-fill",
     // (end WP-G)
     // ---- Title-bar icons (Wave 2 lane N)
     "back",
     "forward",
     "diff",
     // (end title bar)
-    "update",
     // ---- UI refresh icons (SPEC §3.7): Lucide's shapes on a 24 grid,
     // stroked 2 as Lucide ships them (`icon()` restrokes them to 1px).
     "panel-right",
     "details",
     "search",
-    "inbox",
     "archive",
     "plus",
     "terminal",
-    "split-right",
-    "split-down",
     "check-circle",
     "x-circle",
     "shield",
@@ -198,7 +193,6 @@ icons![
     "text-wrap",
     "pilcrow",
     "flask-conical-off",
-    "folder-tree",
 ];
 
 pub const SIDEBAR: &str = "icons/sidebar.svg";
@@ -220,7 +214,6 @@ const FERRITE_LOWER: &str = "icons/ferrite-lower.svg";
 pub const GEAR: &str = "icons/gear.svg";
 /// A parent Agent branching to two children. (The nav no longer draws it:
 /// a row's subagents are its tooltip.)
-#[allow(dead_code)]
 pub const SUBAGENTS: &str = "icons/subagents.svg";
 /// The four caption marks the Windows titlebar draws (`titlebar.rs`). They
 /// are 10px chrome, not 16px UI: on a 10-unit viewBox the line family's
@@ -232,7 +225,6 @@ pub const WINDOW_MAXIMIZE: &str = "icons/window-maximize.svg";
 pub const WINDOW_RESTORE: &str = "icons/window-restore.svg";
 pub const WINDOW_CLOSE: &str = "icons/window-close.svg";
 pub const COPY: &str = "icons/copy.svg";
-#[cfg_attr(not(test), allow(dead_code))]
 pub const RESEND: &str = "icons/resend.svg";
 /// Ferrite's mark as one monochrome path, for the answer gutter (the
 /// gradient mark is reserved for the animated working line).
@@ -282,11 +274,6 @@ pub const fn machine(here: bool) -> &'static str {
 }
 // (end WP-F)
 
-// ---- WP-G icon names (append consts above the end line)
-/// The bell filled: the nav's Activity view while it shows.
-pub const BELL_FILL: &str = "icons/bell-fill.svg";
-// (end WP-G)
-
 // ---- Title-bar icon names (Wave 2 lane N)
 /// The head's history arrows: Claude's chevrons, taller than
 /// `CHEVRON_RIGHT` (16 of the 24 grid, 11pt at the doors' 16).
@@ -304,19 +291,12 @@ pub const PANEL_RIGHT: &str = "icons/panel-right.svg";
 pub const DETAILS: &str = "icons/details.svg";
 /// The nav's `Search` view and the palette's input.
 pub const SEARCH: &str = "icons/search.svg";
-/// The nav's `Needs you` view.
-pub const INBOX: &str = "icons/inbox.svg";
 /// The nav's `Parked` view.
 pub const ARCHIVE: &str = "icons/archive.svg";
 /// Add: a new Project, a new Thread, attach.
 pub const PLUS: &str = "icons/plus.svg";
 /// An idle Thread's mark, and `Main`'s tab: a square holding `>_`.
 pub const TERMINAL: &str = "icons/terminal.svg";
-/// Open the Beside slot to the right.
-pub const SPLIT_RIGHT: &str = "icons/split-right.svg";
-/// Open the Beside slot below.
-#[allow(dead_code)]
-pub const SPLIT_DOWN: &str = "icons/split-down.svg";
 /// Done: a check in a ring (a shape, never a hue).
 pub const CHECK_CIRCLE: &str = "icons/check-circle.svg";
 /// Failed: a cross in a ring.
@@ -441,7 +421,6 @@ pub const COLUMNS: &str = "icons/columns-2.svg";
 pub const TEXT_WRAP: &str = "icons/text-wrap.svg";
 pub const PILCROW: &str = "icons/pilcrow.svg";
 pub const FLASK_OFF: &str = "icons/flask-conical-off.svg";
-pub const FOLDER_TREE: &str = "icons/folder-tree.svg";
 
 pub struct Assets;
 
@@ -481,7 +460,6 @@ impl AssetSource for Assets {
 /// One icon, square, tinted. gpui derives an SVG's scale from the element's
 /// **width only** and centers the result, so the element must be square —
 /// every icon here has a square viewBox.
-#[allow(dead_code)]
 pub fn icon(path: &'static str, size: f32, color: u32) -> Svg {
     svg()
         .path(drawn_at(path, size))
@@ -575,7 +553,6 @@ mod tests {
         for key in [
             SIDEBAR,
             BELL,
-            BELL_FILL,
             CHEVRON_DOWN,
             CHEVRON_RIGHT,
             CLOSE,
@@ -723,15 +700,12 @@ mod tests {
     }
 
     /// The UI refresh's line icons (SPEC §3.7), all in the family.
-    const REFRESH_ICONS: [&str; 47] = [
+    const REFRESH_ICONS: [&str; 44] = [
         PANEL_RIGHT,
         SEARCH,
-        INBOX,
         ARCHIVE,
         PLUS,
         TERMINAL,
-        SPLIT_RIGHT,
-        SPLIT_DOWN,
         CHECK_CIRCLE,
         X_CIRCLE,
         SHIELD,

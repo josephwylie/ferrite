@@ -640,9 +640,6 @@ pub struct PaneFacts<'a> {
     /// transcript's black ground; drawn inside another surface (the
     /// Factory's), it takes that surface's `CARD` ground instead.
     pub plane: bool,
-    /// This Pane's docked Decision merges into its live Composer (one
-    /// block, rule 2.8.1): the Composer drops its top edge and corners.
-    pub decision_joined: bool,
 }
 
 /// The click-wired elements only the cockpit can build — gpui listeners
@@ -726,8 +723,6 @@ pub fn wall_state(turn: Option<&Turn>, pending: bool, tests_failing: bool) -> Wa
 /// slot named in their doc `take()`s.
 pub(crate) struct PaneCtx<'a> {
     pub view: &'a PaneView,
-    #[allow(dead_code)]
-    pub thread: ThreadView<'a>,
     pub transcript: &'a Transcript,
     pub focused: bool,
     /// The Main Subject's pending Decision.
@@ -738,26 +733,14 @@ pub(crate) struct PaneCtx<'a> {
     pub queued: &'a [ferrite_core::prompt_queue::QueueItem],
     pub composer_empty: bool,
     pub suggestion: Option<&'a str>,
-    // ---- pre-plumbed for the work packages: wired, not read yet
-    /// The operator asked the system for reduced motion.
-    #[allow(dead_code)]
-    pub reduce_motion: bool,
-    /// The Composer itself holds the keyboard in the active window.
-    #[allow(dead_code)]
-    pub editing: bool,
     /// Native files hover this Pane (`PaneFacts::drop_target`).
     pub drop_target: bool,
-    /// Finished while the operator looked elsewhere (an unread Notice).
-    #[allow(dead_code)]
-    pub unread: bool,
     // ---- owned wiring
     /// `composer_slot`.
     pub attachments: Option<AnyElement>,
     pub menu: Option<AnyElement>,
     /// `dock_slot`: activity requests that were not docked in the body.
     pub activity_decisions: Option<AnyElement>,
-    /// The docked Decision merges into this Pane's Composer (one block).
-    pub decision_joined: bool,
     /// `composer_slot`: the Solo box's controls.
     pub toolbar: Option<ComposerControls>,
     /// `PaneWiring::resume_offer`, for `composer_slot`.
@@ -773,12 +756,9 @@ pub fn render_pane(
         thread,
         composer_empty,
         focused,
-        unread,
-        reduce_motion,
-        editing,
         drop_target,
         plane,
-        decision_joined,
+        ..
     } = facts;
     let PaneWiring {
         transcript: retained_transcript,
@@ -808,7 +788,6 @@ pub fn render_pane(
 
     let mut cx = PaneCtx {
         view,
-        thread,
         transcript,
         focused,
         decision,
@@ -816,14 +795,10 @@ pub fn render_pane(
         queued: thread.queue(),
         composer_empty,
         suggestion: thread.suggestion(),
-        reduce_motion,
-        editing,
         drop_target,
-        unread,
         attachments,
         menu,
         activity_decisions: None,
-        decision_joined,
         toolbar,
         resume_offer,
     };
@@ -936,7 +911,6 @@ fn composer_slot(cx: &mut PaneCtx) -> Option<AnyElement> {
                 suggestion: cx.suggestion,
                 focused: cx.focused,
                 drop_target: cx.drop_target,
-                joined: cx.decision_joined,
                 toolbar: cx.toolbar.take(),
                 offer: cx.resume_offer.take(),
             },
@@ -1010,8 +984,6 @@ pub struct DraftState<'a> {
     pub focused: bool,
     /// A failed bootstrap's words, shown where the band is.
     pub error: Option<&'a SharedString>,
-    /// The operator asked for reduced motion.
-    pub reduce_motion: bool,
     /// Native files hover the draft (`PaneFacts::drop_target`).
     pub drop_target: bool,
     /// The box's controls (`PaneWiring::toolbar`).
@@ -1033,14 +1005,12 @@ pub fn render_draft(view: &PaneView, state: DraftState<'_>) -> impl IntoElement 
         composer_empty,
         focused,
         error,
-        reduce_motion,
         drop_target,
         toolbar,
         start,
     } = state;
     let key = view.identity.draft().map_or(0, DraftId::get);
     let shell = record_card(pane_shell(true), view);
-    let _ = reduce_motion;
     let composer = composer_region(
         view,
         None,
@@ -1056,7 +1026,6 @@ pub fn render_draft(view: &PaneView, state: DraftState<'_>) -> impl IntoElement 
             suggestion: None,
             focused,
             drop_target,
-            joined: false,
             toolbar,
             offer: None,
         },
@@ -1836,29 +1805,6 @@ pub fn sentence_case(name: &str) -> String {
         .collect();
     words.join(" ")
 }
-
-/// Which checkout a Thread works in — a worktree's own name, or "main" for
-/// the shared one. One line, because an operator running many Threads has to
-/// know which of them can trample the others. Shared with the nav's rows
-/// (#21), so both surfaces name a binding the same way.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn binding_label(workspace: Option<&WorkspaceBinding>) -> SharedString {
-    match workspace {
-        Some(WorkspaceBinding::Worktree { path, .. }) => SharedString::from(
-            path.file_name()
-                .map(|name| name.to_string_lossy().to_string())
-                .unwrap_or_else(|| "worktree".into()),
-        ),
-        Some(WorkspaceBinding::Main { .. }) => SharedString::from("main"),
-        None => SharedString::from(""),
-    }
-}
-
-// The interactive session-project-root selector (#24) is deleted, not
-// dormant (#29): an interactive path to change where a Thread works
-// post-lock is exactly what must not exist. `binding_label` above survives
-// for the nav's rows; the header's binding slot is the display-only branch
-// text now.
 
 // ---------------------------------------------------------- transcript rows
 
@@ -3822,7 +3768,6 @@ pub fn init_components(cx: &mut gpui::App) {
     let first = !cx.has_global::<gpui::component::Theme>();
     ferrite_ui::theme::init_components(cx);
     if first {
-        crate::attachments::init(cx);
         crate::rich::init(cx);
     }
 }
@@ -4376,27 +4321,6 @@ mod tests {
             transcript,
             display_revision: 0,
         }
-    }
-
-    /// An operator running many Threads has to know which of them share the
-    /// checkout and which cannot trample it.
-    #[test]
-    fn the_chrome_names_the_workspace_a_thread_works_in() {
-        assert_eq!(
-            binding_label(Some(&WorkspaceBinding::Worktree {
-                repo: "/repo".into(),
-                path: "/repo/../ferrite-thread-3".into(),
-            })),
-            "ferrite-thread-3"
-        );
-        assert_eq!(
-            binding_label(Some(&WorkspaceBinding::Main {
-                checkout: "/repo".into()
-            })),
-            "main"
-        );
-        // A Thread from before bindings existed claims nothing.
-        assert_eq!(binding_label(None), "");
     }
 
     /// #25: the picker shows the bare model name — the provider is the
