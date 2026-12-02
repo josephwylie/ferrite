@@ -2576,9 +2576,8 @@ mod tests {
         assert!(cx.debug_bounds("tool-group-fade-top").is_none());
         assert!(cx.debug_bounds("tool-group-fade-bottom").is_none());
 
-        // A call opened in the list draws Claude's body, no box of its own:
-        // its `$ cmd` in a well under its line, what it printed under that.
-        // A success says nothing.
+        // A call opened in the list draws its sunk well under its line: its
+        // `$ cmd`, what it printed under that. A success says nothing.
         view.update(cx, |view, cx| {
             view.expanded.insert("g1".into());
             cx.notify();

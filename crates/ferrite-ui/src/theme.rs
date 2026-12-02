@@ -535,6 +535,14 @@ pub fn prose_line_height(size: f32) -> f32 {
     (size * TX_LINE_RATIO).round()
 }
 
+/// Code's line: the prototype's 1.6.
+const CODE_LINE_RATIO: f32 = 1.6;
+
+/// A code size's line height, whole (`LH_CODE` at `T_SM`).
+pub fn code_line_height(size: f32) -> f32 {
+    (size * CODE_LINE_RATIO).round()
+}
+
 /// 0.6em, Geist Mono's advance width (600/1000 em): every glyph's cell.
 pub const CODE_ADVANCE: f32 = 0.6;
 /// One cell of Geist Mono at `T_MD`, the grid's unit: every horizontal

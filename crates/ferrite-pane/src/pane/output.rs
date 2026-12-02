@@ -178,16 +178,15 @@ fn exit_line(printed: &str) -> (Option<i64>, &str) {
     }
 }
 
-/// An open call's body (Claude's, measured on claude/failed-open.png and
-/// tools-expanded.png), the same in a group's card or a call's own: no
-/// box of its own, no label. Its input in a quiet well — a command's `$ cmd`
-/// (the `$` in `TEXT_2`), another call's input where its line could not
-/// show it whole — in `TEXT`; then a failed command's `Exit code 1` in
-/// `DANGER`, in the row's words; then what it printed, plain `TEXT_2`
-/// mono (a failure's own message in `DANGER`), its structured result, what
-/// was not kept. Each part `S5` under the last, the printed text
-/// `S1` more. Mono on the block grid. `None` when a call has nothing
-/// to show.
+/// An open call's body, the same in a group's list or a call's own: one
+/// sunk well (the prototype's `.sbody .out`), `HOVER` at `R_CTL`, `S4`
+/// above and below and `WELL_PAD_X` at the sides, mono on the block grid,
+/// no label. Its input — a command's `$ cmd` (the `$` in `TEXT_2`),
+/// another call's input where its line could not show it whole — in
+/// `TEXT`; then a failed command's `Exit code 1` in `DANGER`; then, `S1`
+/// under, what it printed in `TEXT_2` (a failure's own message in
+/// `DANGER`), its structured result, what was not kept. `None` when a
+/// call has nothing to show.
 pub(super) fn call_body(
     block: BlockId,
     tool: &ToolBlock,
@@ -261,23 +260,9 @@ pub(super) fn call_body(
     if input.is_none() && exit.is_none() && printed.is_empty() {
         return None;
     }
-    let well = input.map(|input| {
-        div()
-            .debug_selector(|| "tool-input".into())
-            .mx(px(-theme::S1))
-            .px(px(theme::S5))
-            .py(px(theme::S3))
-            .rounded(px(theme::R_CTL))
-            .border_1()
-            .border_color(theme::LINE)
-            .child(input)
-    });
     let status = exit.map(|code| {
         div()
             .debug_selector(|| "tool-exit".into())
-            .font_family(theme::FONT_UI)
-            .text_size(px(grid.activity().size))
-            .line_height(px(grid.line))
             .text_color(rgb(DANGER))
             .child(SharedString::from(format!("Exit code {code}")))
     });
@@ -292,14 +277,18 @@ pub(super) fn call_body(
     });
     Some(
         on_cells(div())
+            .debug_selector(|| "tool-well".into())
             .flex()
             .flex_col()
-            .gap(px(theme::S5))
             .w_full()
             .min_w_0()
+            .py(px(theme::S4))
+            .px(px(theme::WELL_PAD_X))
+            .rounded(px(theme::R_CTL))
+            .bg(theme::HOVER)
             .text_size(px(cells.size))
             .line_height(px(cells.line))
-            .children(well)
+            .children(input.map(|input| div().debug_selector(|| "tool-input".into()).child(input)))
             .children(status)
             .children(printed),
     )
@@ -511,7 +500,7 @@ pub(crate) fn output_block(block: BlockId, part: &str, text: &str, selection: &T
         .text_color(rgb(TEXT_2));
     if text::output_scrolls(text) {
         let hidden = text::output_lines(text).saturating_sub(theme::OUTPUT_MAX_LINES);
-        // Text still out of view fades into the ground at the box's foot
+        // Text still out of view fades into the well at the box's foot
         // (Codex's shell card), and `… +N lines` says how much.
         let scroller = div()
             .relative()
@@ -524,7 +513,10 @@ pub(crate) fn output_block(block: BlockId, part: &str, text: &str, selection: &T
                         .left_0()
                         .right_0()
                         .bottom_0()
-                        .child(components::edge_fade(rgb(theme::GROUND).into(), true)),
+                        .child(components::edge_fade(
+                            gpui::Hsla::from(rgb(theme::GROUND)).blend(theme::HOVER.hsla()),
+                            true,
+                        )),
                 )
             });
         return rows.child(scroller).when(hidden > 0, |rows| {

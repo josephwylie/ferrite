@@ -30,10 +30,14 @@ impl Grid {
         }
     }
 
-    /// The grid a diff or a code fence inside this one is set on:
-    /// `TX_BLOCK_STEP` smaller.
+    /// The grid a diff, a code fence or a command's output inside this one
+    /// is set on: `TX_BLOCK_STEP` smaller, on code's line.
     pub fn block(self) -> Self {
-        Self::sized(self.size - theme::TX_BLOCK_STEP)
+        let size = self.size - theme::TX_BLOCK_STEP;
+        Self {
+            size,
+            line: theme::code_line_height(size),
+        }
     }
 
     /// The grid activity's words are set on (a call line, a group's
