@@ -678,7 +678,7 @@ fn panel(entity: &Entity<Composer>, index: usize, _reply: &Reply, cx: &App) -> A
     let cancel = entity.downgrade();
     let save_key = entity.downgrade();
     let cancel_key = entity.downgrade();
-    components::glass(components::Glass::Pill)
+    ferrite_ui::glass::glass(ferrite_ui::glass::Glass::Pill)
         .id(("cite-panel", index))
         .debug_selector(|| "cite-panel".into())
         .occlude()

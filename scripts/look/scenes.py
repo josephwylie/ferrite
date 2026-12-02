@@ -126,6 +126,9 @@ class Run:
         env["FV_RUN"] = run_id
         env["SHELL"] = "/bin/zsh"
         env["ZDOTDIR"] = str(FIXTURES / "zsh")  # the Terminal tab's prompt and test run
+        # The glyph art held where the prototype's shots catch it: New thread
+        # and the board at t = 0.001s (a state on its own run may hold another).
+        env["FERRITE_ART_TIME"] = "0.001"
         env.update(extra_env or {})
         self.env = env
         self.launched = False
@@ -522,11 +525,16 @@ def seed_sidebar(look):
 # --- states
 
 STATES = {}
+# The states shown only as the app opens: each runs on an app of its own,
+# launched with these variables.
+OWN_RUN = {}
 
 
-def state(sid, note="", panel=True):
+def state(sid, note="", panel=True, env=None):
     def register(fn):
         STATES[sid] = (fn, note, panel)
+        if env is not None:
+            OWN_RUN[sid] = env
         return fn
     return register
 
@@ -544,9 +552,11 @@ def s_board(look):
     run.wait("empty-board", seconds=3)
 
 
-@state("launch", "The prototype's launch screen; Ferrite has none.", panel=False)
+@state("launch", "The launch screen the app opens on, its art held at the prototype's shot (4s in).",
+       panel=False, env={"FERRITE_HEADLESS_LAUNCH": "1", "FERRITE_ART_TIME": "4"})
 def s_launch(look):
-    raise Skip("Ferrite has no launch screen yet; docs/design/look/README.md says it gets built")
+    look.run.wait("launch-enter", seconds=10)
+    time.sleep(2.0)  # Enter fades in 1.2s after the screen shows, over 0.6s
 
 
 @state("tokens", "The prototype's token sheet.", panel=False)
@@ -1301,6 +1311,16 @@ def each_state(args, act):
             started = time.monotonic()
             try:
                 fn, note, panel = STATES[sid]
+                if sid in OWN_RUN:
+                    alone = Run(f"{run.id}-{sid}", OWN_RUN[sid])
+                    try:
+                        alone.launch()
+                        fn(Look(alone))
+                        act(Look(alone), sid)
+                    finally:
+                        alone.stop()
+                    report["states"][sid] = {"ok": True, "note": note}
+                    continue
                 prepare(look, sid, panel)
                 fn(look)
                 time.sleep(0.4)
@@ -1321,7 +1341,8 @@ def each_state(args, act):
                 print(f"{sid:20} {'ok' if state['ok'] else 'NOT REACHED'} {state.get('why', '')[:140]}",
                       file=sys.stderr)
                 try:
-                    settle(look, sid)
+                    if sid not in OWN_RUN:
+                        settle(look, sid)
                 except (Refused, KeyError) as why:
                     print(f"{sid:20} settle: {why}", file=sys.stderr)
     finally:
@@ -1420,7 +1441,7 @@ def cmd_shoot(args):
 
     def act(look, sid):
         fn, note, panel = STATES[sid]
-        if sid not in ("board",):
+        if sid not in ("board",) and sid not in OWN_RUN:
             look.chrome(panel=panel, details=(sid == "details"))
             reopen(look, sid)
         look.run.shot(out / f"{sid}.png")
@@ -1446,8 +1467,9 @@ def cmd_bounds(args):
 
     def act(look, sid):
         fn, note, panel = STATES[sid]
-        look.chrome(panel=panel, details=(sid == "details"))
-        reopen(look, sid)
+        if sid not in OWN_RUN:
+            look.chrome(panel=panel, details=(sid == "details"))
+            reopen(look, sid)
         names = LANDMARKS + [f"nav-thread-{tid}" for tid in look.threads.values()]
         with ThreadPoolExecutor(8) as pool:  # each find is a CLI process; they only read
             boxes = dict(zip(names, pool.map(look.run.find, names)))

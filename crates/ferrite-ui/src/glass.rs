@@ -11,7 +11,7 @@ use gpui::{
     LayoutId, ParentElement, Pixels, StyleRefinement, Styled, Window,
 };
 
-use crate::theme;
+use crate::{components, theme};
 
 /// Which glass a surface is, as the prototype draws it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,29 +42,22 @@ impl Glass {
 
     pub fn blur(self) -> f32 {
         match self {
-            Glass::Enter => theme::GLASS_BLUR_SM,
+            Glass::Enter => theme::LAUNCH.enter_blur,
             Glass::Composer | Glass::Pill | Glass::Menu => theme::GLASS_BLUR,
         }
     }
 
-    /// Its ring and, where it floats, the `--lift` drop. A lifted surface
-    /// wears `--lift`'s ring and one of its own, as the prototype stacks
-    /// them.
+    /// Its ring and, where it floats, the `lift`. A lifted surface wears
+    /// the lift's ring and one of its own, as the prototype stacks them
+    /// (`var(--lift),0 0 0 1px var(--line-2)`).
     pub fn shadow(self) -> Vec<BoxShadow> {
         match self {
             Glass::Composer => vec![ring(theme::LINE_2, false)],
-            Glass::Pill | Glass::Menu => vec![
-                ring(theme::LINE_2, false),
-                BoxShadow {
-                    inset: false,
-                    color: theme::LIFT.into(),
-                    offset: point(px(0.), px(theme::LIFT_Y)),
-                    // gpui's blur is half a CSS blur.
-                    blur_radius: px(theme::LIFT_BLUR / 2.),
-                    spread_radius: px(theme::LIFT_SPREAD),
-                },
-                ring(theme::LINE_2, false),
-            ],
+            Glass::Pill | Glass::Menu => {
+                let mut layers = vec![ring(theme::LINE_2, false)];
+                layers.extend(components::lift());
+                layers
+            }
             Glass::Enter => vec![ring(theme::LINE_2, true)],
         }
     }
@@ -219,5 +212,43 @@ impl Element for GlassSurface {
         });
         self.div
             .paint(id, inspector_id, bounds, layout, prepaint, window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::Fill;
+
+    use super::*;
+
+    /// The prototype's glass: `FLOAT` kept at 72, 82 or 88% over a 14px
+    /// blur, and the launch screen's Enter at 6% ink over 6px.
+    #[test]
+    fn each_glass_keeps_its_tint_over_its_blur() {
+        for (kind, fill, blur) in [
+            (Glass::Composer, theme::mix(theme::FLOAT, 0.72), 14.),
+            (Glass::Pill, theme::mix(theme::FLOAT, 0.82), 14.),
+            (Glass::Menu, theme::mix(theme::FLOAT, 0.88), 14.),
+            (Glass::Enter, theme::mix(theme::INK, 0.06), 6.),
+        ] {
+            let mut surface = glass(kind);
+            assert_eq!(surface.style().background, Some(Fill::from(fill)), "{kind:?}");
+            assert_eq!(surface.blur, blur, "{kind:?}");
+        }
+    }
+
+    /// `var(--lift),0 0 0 1px var(--line-2)`: the floats wear the lift and
+    /// a ring of their own; the Composer its ring alone, Enter its ring
+    /// inside.
+    #[test]
+    fn floating_glass_wears_the_lift_and_a_ring() {
+        let ring = ring(theme::LINE_2, false);
+        for kind in [Glass::Pill, Glass::Menu] {
+            let layers = kind.shadow();
+            assert_eq!(layers[0], ring);
+            assert_eq!(layers[1..], components::lift()[..]);
+        }
+        assert_eq!(Glass::Composer.shadow(), vec![ring]);
+        assert!(Glass::Enter.shadow()[0].inset);
     }
 }

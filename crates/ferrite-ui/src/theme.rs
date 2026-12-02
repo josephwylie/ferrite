@@ -300,9 +300,8 @@ pub const WINDOW_PAD: f32 = 8.0;
 /// A row's age, right-aligned in its column.
 pub const AGE_W: f32 = 28.0;
 /// How far a glass surface blurs what is behind it (`backdrop-filter:
-/// blur()`): every glass, and the launch screen's Enter.
+/// blur()`); the launch screen's Enter blurs less (`LAUNCH.enter_blur`).
 pub const GLASS_BLUR: f32 = 14.0;
-pub const GLASS_BLUR_SM: f32 = 6.0;
 
 // ----------------------------------------------------------------- motion
 
@@ -408,11 +407,13 @@ pub struct LaunchLook {
     /// Between the wordmark and Enter.
     pub gap: f32,
     /// Enter's padding left and right, the gap before its key cap, its
-    /// label's tracking (em), and under the pointer its fill and ring.
+    /// label's tracking (em), how far its glass blurs, and under the
+    /// pointer its fill and ring.
     pub enter_left: f32,
     pub enter_right: f32,
     pub enter_gap: f32,
     pub enter_tracking: f32,
+    pub enter_blur: f32,
     pub enter_hover: Paint,
     pub enter_ring_hover: Paint,
     /// Enter fades in this long after the screen shows.
@@ -440,6 +441,7 @@ pub const LAUNCH: LaunchLook = LaunchLook {
     enter_right: 10.0,
     enter_gap: 10.0,
     enter_tracking: 0.02,
+    enter_blur: 6.0,
     enter_hover: mix(INK, 0.11),
     enter_ring_hover: mix(INK, 0.32),
     enter_in_after_ms: 1200,

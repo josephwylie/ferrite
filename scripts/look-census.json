@@ -11,7 +11,7 @@
     "duration": 14,
     "colour": 4,
     "face": 1,
-    "size": 24
+    "size": 20
   },
   "ferrite-factory": {
     "radius": 0,
@@ -98,6 +98,6 @@
     "size": 11
   },
   "theme tokens": {
-    "named": 469
+    "named": 473
   }
 }

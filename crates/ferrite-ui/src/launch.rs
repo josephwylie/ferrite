@@ -210,7 +210,7 @@ fn enter_button(opacity: f32, cx: &mut Context<Launch>) -> impl IntoElement {
         .child(components::key_cap("⏎"))
         .on_hover(motion::hover_listener(key.clone()))
         .on_click(cx.listener(|this, _, _, cx| this.enter(cx)));
-    motion::pressable_lifting(button, key, 1.0)
+    motion::pressable(button, key, theme::MOTION_BUTTON_PRESS)
 }
 
 fn font(family: &'static str, weight: gpui::FontWeight) -> Font {

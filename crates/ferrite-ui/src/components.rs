@@ -655,45 +655,13 @@ pub fn lift() -> Vec<BoxShadow> {
 }
 
 /// The lift's drop alone, for a surface that draws its edge as a border of
-/// its own (the transcript's pills, until they are glass).
+/// its own.
 pub fn float_shadow() -> Vec<BoxShadow> {
     vec![drop_shadow()]
 }
 
 fn drop_shadow() -> BoxShadow {
     layer(theme::LIFT, theme::LIFT_Y, theme::LIFT_BLUR / 2.0, theme::LIFT_SPREAD)
-}
-
-/// How much of `FLOAT` a glass surface keeps (the prototype's
-/// `color-mix(var(--float) N%, transparent)`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Glass {
-    /// 72%: the Composer on New thread and the empty board.
-    Composer,
-    /// 82%: the Cite and Scroll-to-end pills and the cite popover.
-    Pill,
-    /// 88%: the Composer's `/`, `@` and `$` menus, the details card and the
-    /// find bar.
-    Menu,
-}
-
-impl Glass {
-    pub fn fill(self) -> theme::Paint {
-        match self {
-            Glass::Composer => theme::FLOAT_GLASS,
-            Glass::Pill => theme::FLOAT_PILL,
-            Glass::Menu => theme::FLOAT_MENU,
-        }
-    }
-}
-
-/// A glass surface (README: "controls are glass"): `FLOAT` at `tint`, the
-/// `lift` ring and drop, at `R_CARD`. The prototype frosts what lies behind
-/// it (`backdrop-filter: blur(14px)`); that blur is the one thing not drawn
-/// yet, and this is the one place it goes. The caller sizes, pads and
-/// places it.
-pub fn glass(tint: Glass) -> Div {
-    div().rounded(px(theme::R_CARD)).bg(tint.fill()).shadow(lift())
 }
 
 /// **The outer ring**: a 1px ring in `ink` just outside its parent's box of
@@ -2590,17 +2558,6 @@ mod tests {
         assert_eq!(style.padding.top, Some(px(4.).into()));
         assert_eq!(style.box_shadow, Some(lift()));
         assert_eq!(style.text.font_family, Some(theme::FONT_UI.into()));
-    }
-
-    /// Glass is `FLOAT` kept at 72, 82 or 88%, in the `lift`.
-    #[test]
-    fn glass_keeps_the_float_at_its_tint() {
-        for (tint, amount) in [(Glass::Composer, 0.72), (Glass::Pill, 0.82), (Glass::Menu, 0.88)] {
-            let mut surface = glass(tint);
-            let style = surface.style();
-            assert_eq!(style.background, Some(Fill::from(theme::mix(theme::FLOAT, amount))));
-            assert_eq!(style.box_shadow, Some(lift()));
-        }
     }
 
     /// The text buttons' fills and hairlines, measured on the prototype

@@ -287,7 +287,7 @@ pub fn hover_card(row: &ThreadRow, lines: HoverLines, width: f32) -> AnyElement 
             .map(ToString::to_string)
             .collect();
     });
-    let body = ferrite_ui::menu::glass()
+    let body = ferrite_ui::glass::glass(ferrite_ui::glass::Glass::Menu)
         .debug_selector(|| "nav-hover-card".into())
         .flex()
         .flex_col()
