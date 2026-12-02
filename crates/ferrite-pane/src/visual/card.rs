@@ -134,7 +134,7 @@ pub(crate) fn render(
     // The title in the line's brighter ink, after the name.
     let text = call_text(visual);
     let title = NAME.len().min(text.len())..text.len();
-    let words = div().child(div().flex_shrink(1.).min_w_0().child(pane::edge_cut(
+    let words = div().child(div().flex_shrink(1.).min_w_0().child(pane::tools::edge_cut(
         grid.line,
         TEXT_2,
         selection.line(
@@ -165,10 +165,10 @@ pub(crate) fn render(
         .flex_col()
         .w_full()
         .min_w_0()
-        .child(pane::activity_line(grid, None, words));
+        .child(pane::tools::activity_line(grid, None, words));
     if let Some(caption) = caption(visual) {
         row = row.child(
-            pane::activity_note(grid).child(
+            pane::tools::activity_note(grid).child(
                 div()
                     .flex_1()
                     .min_w_0()
@@ -180,7 +180,7 @@ pub(crate) fn render(
     if let Some(failure) = failure(visual) {
         let lead = theme::words::FAILED.len();
         row = row.child(
-            pane::activity_note(grid).child(div().flex_1().min_w_0().child(selection.line(
+            pane::tools::activity_note(grid).child(div().flex_1().min_w_0().child(selection.line(
                 block,
                 failure,
                 vec![(
@@ -230,7 +230,7 @@ fn frame(grid: Grid) -> Div {
 /// A line where the page would be, saying why it isn't (muted, on the
 /// content column).
 fn note(grid: Grid, words: impl Into<SharedString>) -> AnyElement {
-    pane::activity_note(grid)
+    pane::tools::activity_note(grid)
         .debug_selector(|| "visual-note".into())
         .child(div().flex_1().min_w_0().child(words.into()))
         .into_any_element()

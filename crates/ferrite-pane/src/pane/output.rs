@@ -2,6 +2,7 @@
 //! a test run's elbow and bar, and its diffs.
 
 use super::*;
+use super::block::{content_row, on_cells};
 
 /// What a test run's verdict says (CT-14).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1462,4 +1463,62 @@ fn findings_body(
                         })
                 }))
         }))
+}
+
+/// What a block of output omitted, under the output it belongs to.
+pub(crate) fn omitted_line(bytes: usize) -> Div {
+    div()
+        .min_w_0()
+        .truncate()
+        .text_color(rgb(TEXT_2))
+        .child(SharedString::from(format!(
+            "\u{2026} {} not kept",
+            text::byte_size(bytes)
+        )))
+}
+
+/// A change's size in a call's trail: `+7 −3`, the whole `+7` in `OK`
+/// and the whole `−3` (U+2212) in `DANGER`.
+pub fn trail_diff_stat(added: usize, removed: usize) -> StyledText {
+    let added = format!("+{added}");
+    let text = format!("{added} \u{2212}{removed}");
+    let removed_at = added.len() + 1;
+    let ink = |range: std::ops::Range<usize>, ink: u32| {
+        (
+            range,
+            HighlightStyle {
+                color: Some(rgb(ink).into()),
+                ..Default::default()
+            },
+        )
+    };
+    let highlights = vec![
+        ink(0..added.len(), OK),
+        ink(removed_at..text.len(), DANGER),
+    ];
+    StyledText::new(SharedString::from(text)).with_highlights(highlights)
+}
+
+/// The hairline well a diff sits in, as Claude's (the command's well in
+/// `output.rs` is the same): no fill, `R_CTL` corners, `S3`
+/// above and below its lines, and an inset 1px `LINE` laid over it (so
+/// it moves nothing), set at the block's grid (`Grid::block`). Inside an
+/// open tool group it is a well in the card, never a filled box in a box.
+pub(crate) fn diff_well(grid: Grid) -> Div {
+    div()
+        .relative()
+        .w_full()
+        .min_w_0()
+        .py(px(theme::S3))
+        .rounded(px(theme::R_CTL))
+        .text_size(px(grid.size))
+        .line_height(px(grid.line))
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(px(theme::R_CTL))
+                .border_1()
+                .border_color(theme::LINE),
+        )
 }

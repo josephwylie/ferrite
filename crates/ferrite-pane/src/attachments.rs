@@ -650,8 +650,8 @@ pub(crate) fn thumbnail(
         .unwrap_or_default()
         .to_string_lossy()
         .to_string();
-    let facts = crate::pane::image_facts(path);
-    let caption = crate::pane::image_caption(&name, facts);
+    let facts = crate::pane::prompt::image_facts(path);
+    let caption = crate::pane::prompt::image_caption(&name, facts);
     // A file that cannot be read is Codex's failed tile: a red hairline and
     // a word, not a blank card. A readable one is drawn, whether or not its
     // header says how big it is.

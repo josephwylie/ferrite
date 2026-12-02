@@ -3,6 +3,8 @@
 //! Keep disclosure/order rules aligned with the row renderer. The native
 //! rendering tests compare both projections, including hidden tool details.
 use super::*;
+use super::block::inline;
+use super::tools::argument_is_path;
 use ferrite_core::transcript::tools::{self, ToolKind};
 
 /// How a turn's end reads in the transcript, if it says anything: an
@@ -778,7 +780,7 @@ pub(crate) fn collect_block_text(
                     let _ = selection.markdown(block.id, source);
                 }
             };
-            if super::prompt_clamps(line) {
+            if super::prompt::prompt_clamps(line) {
                 selection.behind(DisclosureId::Prompt(block.id), collect);
             } else {
                 collect();
@@ -798,7 +800,7 @@ pub(crate) fn collect_block_text(
             }
         }
         Body::Notice(text) => {
-            let _ = selection.line(block.id, super::notice_line(text), Vec::new());
+            let _ = selection.line(block.id, super::turn_end::notice_line(text), Vec::new());
         }
         Body::Meta(text) => {
             let _ = selection.line(block.id, text.clone(), Vec::new());

@@ -20,12 +20,12 @@
 
 use ferrite_core::transcript::BlockId;
 use gpui::prelude::*;
-use gpui::{AnyElement, ClipboardItem, Context, MouseButton, Pixels, Point, SharedString};
+use gpui::{px, AnyElement, ClipboardItem, Context, MouseButton, Pixels, Point, SharedString};
 
 use super::{TranscriptEvent, TranscriptView};
 use crate::link_target::{LinkTarget, Open};
 use ferrite_core::replies::Reply;
-use ferrite_ui::menu;
+use ferrite_ui::{menu, theme};
 
 /// What the menu is on.
 #[derive(Clone, Debug, PartialEq)]
@@ -246,7 +246,7 @@ impl TranscriptView {
             }
             shell = shell.child(row);
         }
-        Some(super::hang_menu("answer-menu-in", open.at, shell))
+        Some(hang_menu("answer-menu-in", open.at, shell))
     }
 
     /// The answer row `row`'s menu: its `last` block and `markdown`.
@@ -294,6 +294,25 @@ impl TranscriptView {
 
 /// The answer's `⋯`'s tooltip, Claude's.
 pub(super) const MORE_LABEL: &str = "Message actions";
+
+/// A message's menu, its top left corner at the press that opened it,
+/// kept inside the window, over everything after it.
+fn hang_menu(id: &'static str, at: gpui::Point<gpui::Pixels>, shell: gpui::Div) -> AnyElement {
+    gpui::deferred(
+        gpui::anchored()
+            .anchor(gpui::Anchor::TopLeft)
+            .position(at)
+            .snap_to_window_with_margin(px(theme::WINDOW_PAD))
+            .child(ferrite_ui::motion::float_in(
+                ferrite_ui::motion::MENU,
+                id,
+                shell,
+                ferrite_ui::motion::Opens::Down,
+            )),
+    )
+    .with_priority(ferrite_ui::layer::MENU)
+    .into_any_element()
+}
 
 #[cfg(test)]
 mod tests {

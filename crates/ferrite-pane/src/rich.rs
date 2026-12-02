@@ -542,11 +542,11 @@ impl gpui::RenderOnce for Markdown {
                 // A prompt's file, as its band's chip.
                 if let Some(name) = url.strip_prefix(SKILL_SCHEME) {
                     let skill = skills.iter().find(|skill| skill.name == name)?;
-                    return Some(crate::pane::skill_token(label, skill, window));
+                    return Some(crate::pane::prompt::skill_token(label, skill, window));
                 }
                 if let Some(path) = url.strip_prefix(CHIP_SCHEME) {
                     let (preview, images) = chips.as_ref()?;
-                    return Some(crate::pane::prompt_chip(
+                    return Some(crate::pane::prompt::prompt_chip(
                         std::path::PathBuf::from(path),
                         label,
                         preview,

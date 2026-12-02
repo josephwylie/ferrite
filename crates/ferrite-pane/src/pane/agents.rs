@@ -11,6 +11,8 @@
 //! grouped and drawn ([`AgentFaces::apply`]): the group's tense, its failure
 //! count and the shut card's live rows then read as any group's do.
 use super::*;
+use super::block::RowCx;
+use super::tools::{Disclosure, DISCLOSURE_ROW};
 use ferrite_core::provider::Provider;
 use std::collections::BTreeMap;
 
