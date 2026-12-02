@@ -1,9 +1,9 @@
-//! Ferrite: streamed words fading in.
+//! Ferrite: streamed words arriving.
 //!
 //! A view given a [`TextFresh`] watches its text grow: each run of text
-//! that appears past what the last frame painted (a streamed chunk) fades in
-//! from the view's `ground` over `fade`, by a veil in the ground's colour
-//! painted over its glyphs and thinning out on `ease`. Text is counted the
+//! that appears past what the last frame painted (a streamed chunk) arrives
+//! over `fade`: the view paints none of its glyphs itself and hands each to
+//! the fresh's `paint` with how far in it is, on `ease`. Text is counted the
 //! way a find counts it (every source run, in paint order, clipped or not),
 //! so the view needs nothing from its host but the curve. The first frame
 //! only learns where the text ends: nothing fades on first paint. A view
@@ -14,19 +14,23 @@
 
 use std::{collections::HashMap, ops::Range, rc::Rc, time::Duration, time::Instant};
 
-use gpui::{BorderStyle, Bounds, Edges, Hsla, Pixels, Window, px, quad, transparent_black};
+use gpui::{Bounds, DivertedGlyph, Pixels, Window};
 
 use super::state::TextViewState;
 
-/// How a view's newly streamed text fades in.
+/// A glyph of a run still arriving, painted `progress` of the way in
+/// (eased, below 1).
+pub type FreshPaint = Rc<dyn Fn(&DivertedGlyph, f32, &mut Window)>;
+
+/// How a view's newly streamed text arrives.
 #[derive(Clone)]
 pub struct TextFresh {
     /// How long a run takes to land.
     pub fade: Duration,
-    /// The fade's curve: eased progress for linear progress in `0..=1`.
+    /// The arrival's curve: eased progress for linear progress in `0..=1`.
     pub ease: Rc<dyn Fn(f32) -> f32>,
-    /// What the text fades in from: the ground under the view.
-    pub ground: Hsla,
+    /// Paints each glyph of a run still arriving, in place of the view.
+    pub paint: FreshPaint,
     /// The stream ended at this instant: every run still fading lands
     /// within the duration from it (see [`fade_progress`]).
     pub land: Option<(Instant, Duration)>,
@@ -127,51 +131,62 @@ impl FreshTally {
     }
 }
 
-/// Veil the still-fading part of one painted piece of a source run (`root`,
+/// The still-arriving part of one painted piece of a source run (`root`,
 /// `root_len` bytes): the piece covers `own` of the run, and `part` gives
-/// where a range of the piece (relative to `own`) painted. Text past the
-/// last frame's end is a new run, stamped `now`.
-pub(super) fn paint_veil(
+/// where a range of the piece (relative to `own`) painted. Each box is a
+/// line of a run, with how far in its run is (eased). Text past the last
+/// frame's end is a new run, stamped `now`.
+pub(super) fn arriving(
     view: &TextViewState,
     root: usize,
     root_len: usize,
     own: Range<usize>,
     part: impl Fn(Range<usize>) -> Vec<Bounds<Pixels>>,
     now: Instant,
-    window: &mut Window,
-) {
-    let Some(fresh) = &view.fresh else {
-        return;
-    };
+) -> Option<Arriving> {
+    let fresh = view.fresh.as_ref()?;
     let mut tally = view.fresh_tally.borrow_mut();
-    let Some(base) = tally.place(root, root_len, now) else {
-        return;
-    };
+    let base = tally.place(root, root_len, now)?;
     let piece = base + own.start..base + own.end;
+    let mut lines = Vec::new();
     for (run, at) in tally.fading() {
         let from = run.start.max(piece.start);
         let to = run.end.min(piece.end);
         if from >= to {
             continue;
         }
-        let t = fade_progress(at, now, fresh.fade, fresh.land);
-        let veil = 1. - (fresh.ease)(t);
-        if veil <= 0. {
+        let progress = (fresh.ease)(fade_progress(at, now, fresh.fade, fresh.land));
+        if progress >= 1. {
             continue;
         }
-        let ground = Hsla {
-            a: fresh.ground.a * veil,
-            ..fresh.ground
-        };
-        for line in part(from - piece.start..to - piece.start) {
-            window.paint_quad(quad(
-                line,
-                px(0.),
-                ground,
-                Edges::default(),
-                transparent_black(),
-                BorderStyle::default(),
-            ));
+        lines.extend(
+            part(from - piece.start..to - piece.start)
+                .into_iter()
+                .map(|line| (line, progress)),
+        );
+    }
+    (!lines.is_empty()).then(|| Arriving {
+        paint: fresh.paint.clone(),
+        lines,
+    })
+}
+
+/// The lines of a painted piece still arriving, and how to paint them.
+pub(super) struct Arriving {
+    paint: FreshPaint,
+    lines: Vec<(Bounds<Pixels>, f32)>,
+}
+
+impl Arriving {
+    /// The lines' boxes, whose glyphs are to be handed back.
+    pub(super) fn regions(&self) -> Vec<Bounds<Pixels>> {
+        self.lines.iter().map(|(line, _)| *line).collect()
+    }
+
+    /// Paints the glyphs handed back from the lines' boxes.
+    pub(super) fn paint(&self, glyphs: &[DivertedGlyph], window: &mut Window) {
+        for glyph in glyphs {
+            (self.paint)(glyph, self.lines[glyph.region].1, window);
         }
     }
 }
@@ -184,7 +199,7 @@ mod tests {
         TextFresh {
             fade: Duration::from_millis(300),
             ease: Rc::new(|t| t),
-            ground: Hsla::default(),
+            paint: Rc::new(|_, _, _| {}),
             land: None,
         }
     }

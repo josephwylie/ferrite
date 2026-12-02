@@ -311,10 +311,10 @@ pub struct Markdown {
     document: Option<gpui::base::TextSelectionDocument>,
     /// A find's occurrences to mark (`crate::find`).
     find: Option<gpui::base::text::TextFind>,
-    /// The answer is streaming: each run of words that arrives fades in
+    /// The answer is streaming: each run of words that arrives sharpens in
     /// (`motion::STREAM_FADE`, `TextView::fresh`).
     streaming: bool,
-    /// The stream ended at this instant: what still fades lands within
+    /// The stream ended at this instant: what still arrives lands within
     /// `motion::STREAM_LAND`.
     landing: Option<std::time::Instant>,
 }
@@ -333,14 +333,14 @@ impl Markdown {
         self
     }
 
-    /// Fade each run of words that streams in (`streaming`), from the
-    /// transcript's ground; off, any fade still running lands at once.
+    /// Bring each run of words that streams in (`streaming`) in out of a
+    /// blur; off, any still arriving lands at once.
     pub fn streaming(mut self, streaming: bool) -> Self {
         self.streaming = streaming;
         self
     }
 
-    /// The stream ended at `ended`: the runs still fading speed up to land
+    /// The stream ended at `ended`: the runs still arriving speed up to land
     /// within `motion::STREAM_LAND` (Claude's fast finish at turn end),
     /// rather than at once.
     pub fn landing(mut self, ended: Option<std::time::Instant>) -> Self {
@@ -830,15 +830,15 @@ fn code_action(id: &'static str, cx: &App) -> gpui::component::button::Button {
     .tab_stop(true)
 }
 
-/// How a streamed run is painted as its words arrive: the one seam where
-/// the renderer's word-arrival effect plugs in. Today each new run fades up
-/// out of the ground over `STREAM_FADE`, and what still fades when the turn
-/// ends (`landing`) lands over `STREAM_LAND`.
+/// How a streamed run is painted as its words arrive: each new run
+/// sharpens out of a blur and settles into place over `STREAM_FADE`
+/// (`ferrite_ui::arrival`), and what still arrives when the turn ends
+/// (`landing`) lands over `STREAM_LAND`.
 fn streamed_paint(landing: Option<std::time::Instant>) -> gpui::base::text::TextFresh {
     gpui::base::text::TextFresh {
         fade: ferrite_ui::motion::STREAM_FADE.duration(),
         ease: Rc::new(|t| ferrite_ui::motion::STREAM_FADE.progress(t)),
-        ground: rgb(theme::GROUND).into(),
+        paint: Rc::new(ferrite_ui::arrival::paint_glyph),
         land: landing.map(|ended| (ended, ferrite_ui::motion::STREAM_LAND)),
     }
 }
