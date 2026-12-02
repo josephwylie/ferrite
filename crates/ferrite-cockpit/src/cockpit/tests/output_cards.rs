@@ -109,7 +109,7 @@ fn the_files_a_turn_changed_draw_one_card_that_opens_the_diff(cx: &mut TestAppCo
     let head = cx.debug_bounds("changes-card-head").unwrap();
     assert_eq!(
         f32::from(head.size.height),
-        ferrite_ui::theme::CHANGES_HEAD_H
+        ferrite_ui::theme::BAR
     );
     assert!(card.contains(&cx.debug_bounds("changes-card-expand").unwrap().center()));
     assert!(card.contains(&cx.debug_bounds("changes-card-open").unwrap().center()));
@@ -124,7 +124,7 @@ fn the_files_a_turn_changed_draw_one_card_that_opens_the_diff(cx: &mut TestAppCo
     assert!(folder.top() < file.top(), "folders before files");
     assert_eq!(
         f32::from(file.size.height),
-        ferrite_ui::theme::CHANGES_ROW_H
+        ferrite_ui::theme::ROW
     );
     assert!(cx.debug_bounds("changes-file-site/index.html").is_none());
     cx.simulate_click(folder.center(), gpui::Modifiers::none());
@@ -239,7 +239,7 @@ fn a_page_cards_more_hangs_its_menu_under_it(cx: &mut TestAppContext) {
     let menu = cx.debug_bounds("output-menu").expect("a press opens its menu");
     let gap = menu.top() - more.bottom();
     assert!(
-        gap >= px(0.) && gap <= px(ferrite_ui::theme::FLOAT_OFFSET + 1.),
+        gap >= px(0.) && gap <= px(ferrite_ui::theme::S3 + 1.),
         "under its button: menu {menu:?}, button {more:?}"
     );
     assert!(

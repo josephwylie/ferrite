@@ -65,7 +65,7 @@ impl BackgroundDialogView {
         use ferrite_ui::theme::*;
         let thread = self.thread;
         let BackgroundDialogInputs { waiting, work, stop } = self.inputs.read(&thread, cx)?;
-        let mut sections = div().flex().flex_col().gap(px(BACKGROUND_DIALOG_SECTION_GAP));
+        let mut sections = div().flex().flex_col().gap(px(S7));
         for (work, call) in &work {
             sections = sections.child(Self::work_section(work, call.as_ref(), waiting && work.holds, cx));
         }
@@ -73,8 +73,8 @@ impl BackgroundDialogView {
             sections = sections.child(
                 div()
                     .debug_selector(|| "background-dialog-empty".into())
-                    .text_size(px(FS_BADGE))
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_size(px(T_SM))
+                    .text_color(rgb(TEXT_2))
                     .child("No background work"),
             );
         }
@@ -84,8 +84,8 @@ impl BackgroundDialogView {
                 .flex_wrap()
                 .items_baseline()
                 .justify_end()
-                .gap(px(BACKGROUND_LINE_ACTIONS_GAP))
-                .text_size(px(FS_LABEL))
+                .gap(px(S4))
+                .text_size(px(T_MD))
                 .children(stop_elements(
                     &control,
                     thread,
@@ -115,9 +115,9 @@ impl BackgroundDialogView {
                 .flex_shrink(1.)
                 .min_h_0()
                 .overflow_y_scroll()
-                .p(px(MODAL_PAD))
+                .p(px(S6))
                 .child(sections)
-                .children(stop.map(|stop| stop.mt(px(BACKGROUND_DIALOG_SECTION_GAP)))),
+                .children(stop.map(|stop| stop.mt(px(S7)))),
         );
         Some(ferrite_ui::sheet::Drawn { card, above: None })
     }
@@ -138,14 +138,14 @@ impl BackgroundDialogView {
         };
         let command = command.map(|command| {
             div()
-                .p(px(SPACE_3))
-                .rounded(px(R_CONTROL))
+                .p(px(S5))
+                .rounded(px(R_CTL))
                 .border_1()
-                .border_color(paint::FLOAT_EDGE)
-                .bg(paint::RAISED)
+                .border_color(LINE_2)
+                .bg(SEL)
                 .font_family(FONT_CODE)
-                .text_size(px(FS_BADGE))
-                .text_color(rgb(INK_STRONG))
+                .text_size(px(T_SM))
+                .text_color(rgb(TEXT))
                 .child(SharedString::from(command))
         });
         let open_thread = work.call.clone().filter(|_| agent).map(|target| {
@@ -165,27 +165,27 @@ impl BackgroundDialogView {
             .debug_selector(|| "background-dialog-section".into())
             .flex()
             .flex_col()
-            .gap(px(SPACE_2))
-            .text_size(px(FS_LABEL))
+            .gap(px(S4))
+            .text_size(px(T_MD))
             .child(
                 div()
                     .flex()
                     .items_baseline()
                     .justify_between()
-                    .gap(px(SPACE_3))
+                    .gap(px(S5))
                     .child(
                         div()
                             .min_w_0()
                             .truncate()
                             .font_weight(W_LABEL)
-                            .text_color(rgb(INK_STRONG))
+                            .text_color(rgb(TEXT))
                             .child(SharedString::from(title)),
                     )
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_size(px(FS_BADGE))
-                            .text_color(rgb(INK_SUBTLE))
+                            .text_size(px(T_SM))
+                            .text_color(rgb(TEXT_2))
                             .child(if waiting { "Waiting" } else { "Running" }),
                     ),
             )

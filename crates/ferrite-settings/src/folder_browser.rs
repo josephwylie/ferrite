@@ -556,7 +556,7 @@ impl FolderBrowser {
             ferrite_ui::form::error_line(text.clone())
         } else {
             components::text_ui()
-                .text_color(rgb(INK_SUBTLE))
+                .text_color(rgb(TEXT_2))
                 .child(text.clone())
         };
         Some(folder_note(
@@ -601,10 +601,10 @@ impl FolderBrowser {
     }
 }
 
-/// One row of a folder browser, the Files tree's row (`FILES_ROW_H`, its
-/// mark in a chevron-wide column, `FS_LABEL` in `INK_STRONG`) as the shared
+/// One row of a folder browser, the Files tree's row (`ROW`, its
+/// mark in a chevron-wide column, `T_MD` in `TEXT`) as the shared
 /// press: a folder to go into, or `..` out of one. The row the arrows rest
-/// on is `paint::SELECTED`, as the tree's open file is.
+/// on is `SEL`, as the tree's open file is.
 fn folder_row(
     id: impl Into<gpui::ElementId>,
     mark: &'static str,
@@ -613,24 +613,24 @@ fn folder_row(
     cx: &App,
 ) -> Button {
     let rest = if cursor {
-        paint::SELECTED
+        SEL
     } else {
-        Paint(TRANSPARENT)
+        TRANSPARENT
     };
     components::form_button_on(id, rest, cx)
         .w_full()
-        .h(px(FILES_ROW_H))
+        .h(px(ROW))
         .p_0()
-        .rounded(px(R_CONTROL))
+        .rounded(px(R_CTL))
         .child(
             folder_line(mark).child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(FS_LABEL))
-                    .line_height(px(LH_UI))
-                    .text_color(rgb(INK_STRONG))
+                    .text_size(px(T_MD))
+                    .line_height(px(LH_LG))
+                    .text_color(rgb(TEXT))
                     .child(label),
             ),
         )
@@ -640,7 +640,7 @@ fn folder_row(
 /// a row's height inside it, `Folder name` while it is empty.
 fn folder_name_row(editor: impl IntoElement, focused: bool, empty: bool) -> Div {
     folder_line(ferrite_ui::icons::FOLDER_PLUS)
-        .h(px(FILES_ROW_H))
+        .h(px(ROW))
         .child(
             div()
                 .relative()
@@ -648,14 +648,14 @@ fn folder_name_row(editor: impl IntoElement, focused: bool, empty: bool) -> Div 
                 .items_center()
                 .flex_1()
                 .min_w_0()
-                .h(px(FILES_ROW_H - SPACE_1))
+                .h(px(ROW - S2))
                 .px(px(FORM_FIELD_PAD_X))
-                .rounded(px(R_CONTROL))
+                .rounded(px(R_CTL))
                 .border_1()
                 .border_color(if focused {
-                    gpui::Hsla::from(rgb(CONTROL_FOCUS))
+                    gpui::Hsla::from(rgb(TEXT))
                 } else {
-                    paint::FIELD_RING.into()
+                    LINE_2.into()
                 })
                 .child(div().flex_1().min_w_0().child(editor))
                 .when(empty, |field| {
@@ -663,7 +663,7 @@ fn folder_name_row(editor: impl IntoElement, focused: bool, empty: bool) -> Div 
                         components::text_ui()
                             .absolute()
                             .left(px(FORM_FIELD_PAD_X))
-                            .text_color(rgb(INK_SUBTLE))
+                            .text_color(rgb(TEXT_2))
                             .child("Folder name"),
                     )
                 }),
@@ -678,9 +678,9 @@ fn folder_note(note: Div, text: SharedString) -> gpui::Stateful<Div> {
         .id("folder-note")
         .flex()
         .items_center()
-        .min_h(px(FILES_ROW_H))
-        .pl(px(SPACE_1 + ICON_CHEVRON + SPACE_1 + SPACE_1_5))
-        .pr(px(SPACE_2))
+        .min_h(px(ROW))
+        .pl(px(S2 + ICON_SM + S2 + S3))
+        .pr(px(S4))
         .tooltip(ferrite_ui::menu::tooltip(text))
         .child(div().flex_1().min_w_0().line_clamp(2).child(note))
 }
@@ -693,16 +693,16 @@ fn folder_line(mark: &'static str) -> Div {
         .items_center()
         .w_full()
         .min_w_0()
-        .gap(px(SPACE_1_5))
-        .pl(px(SPACE_1))
-        .pr(px(SPACE_2))
+        .gap(px(S3))
+        .pl(px(S2))
+        .pr(px(S4))
         .child(
             div()
                 .flex()
                 .flex_shrink_0()
                 .justify_center()
-                .w(px(ICON_CHEVRON + SPACE_1))
-                .child(ferrite_ui::icons::icon(mark, ICON_CHEVRON, INK_SUBTLE)),
+                .w(px(ICON_SM + S2))
+                .child(ferrite_ui::icons::icon(mark, ICON_SM, TEXT_2)),
         )
 }
 
@@ -722,7 +722,7 @@ impl Render for FolderBrowser {
         )
         .track_scroll(&self.scroll);
         let rows = match self.fitted {
-            Some(most) => rows.h(px(self.rows.len().min(most) as f32 * FILES_ROW_H)),
+            Some(most) => rows.h(px(self.rows.len().min(most) as f32 * ROW)),
             None => rows.flex_grow(1.).flex_basis(px(0.)).min_h_0(),
         };
         let fitted = self.fitted.is_some();
@@ -736,7 +736,7 @@ impl Render for FolderBrowser {
             .when(!fitted, |browser| browser.flex_grow(1.))
             .flex()
             .flex_col()
-            .gap(px(SPACE_1))
+            .gap(px(S2))
             .child(ferrite_ui::field::text_field(
                 self.label.clone(),
                 self.field.clone(),
@@ -749,7 +749,7 @@ impl Render for FolderBrowser {
                     .flex_shrink_0()
                     .flex()
                     .flex_col()
-                    .when(!fitted, |list| list.flex_grow(1.).min_h(px(ROWS * FILES_ROW_H)))
+                    .when(!fitted, |list| list.flex_grow(1.).min_h(px(ROWS * ROW)))
                     .child(rows)
                     .children(naming)
                     .children(note),

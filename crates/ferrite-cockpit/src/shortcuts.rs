@@ -383,7 +383,7 @@ impl Shortcuts {
     pub(crate) fn scroll_by(&mut self, rows: f32, cx: &mut Context<Self>) {
         let offset = self.scroll.offset();
         let max = f32::from(self.scroll.max_offset().y).max(0.0);
-        let y = (f32::from(offset.y) - rows * PALETTE_ROW_H).clamp(-max, 0.0);
+        let y = (f32::from(offset.y) - rows * ROW).clamp(-max, 0.0);
         self.scroll.set_offset(point(offset.x, px(y)));
         cx.notify();
     }
@@ -395,8 +395,8 @@ impl Render for Shortcuts {
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_size(px(FS_META))
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_size(px(T_SM))
+                    .text_color(rgb(TEXT_2))
                     .child("esc"),
             );
         let query = self.input.read(cx).text().to_string();
@@ -409,7 +409,7 @@ impl Render for Shortcuts {
             .max_h(px(PALETTE_MAX_H))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .p(px(PALETTE_LIST_PAD));
+            .p(px(S4));
         let mut place = None;
         for (index, (row, lit)) in shown.iter().enumerate() {
             if place != Some(row.place) {
@@ -424,15 +424,15 @@ impl Render for Shortcuts {
                     .flex_shrink_0()
                     .items_center()
                     .justify_between()
-                    .gap(px(PALETTE_GAP))
-                    .h(px(PALETTE_ROW_H))
+                    .gap(px(S4))
+                    .h(px(ROW))
                     .px(px(PALETTE_ROW_PAD_X))
                     .whitespace_nowrap()
                     .child(
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_color(rgb(INK_STRONG))
+                            .text_color(rgb(TEXT))
                             .child(
                                 StyledText::new(row.label)
                                     .with_highlights(components::match_highlights(lit, false)),
@@ -441,8 +441,8 @@ impl Render for Shortcuts {
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_size(px(FS_META))
-                            .child(components::key_combo(&row.keys, INK_SUBTLE)),
+                            .text_size(px(T_SM))
+                            .child(components::key_combo(&row.keys, TEXT_2)),
                     ),
             );
         }

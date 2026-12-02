@@ -176,7 +176,7 @@ mod tests {
     /// the line keeps its 1300-unit box.
     #[test]
     fn the_face_sets_its_baseline_where_the_browser_does() {
-        let face = browser_baseline(crate::FONTS[0]);
+        let face = browser_baseline(crate::CODE_FACES[0]);
         let read = |at: usize| i16::from_be_bytes([face[at], face[at + 1]]) as f32;
         let hhea = (0..u16::from_be_bytes([face[4], face[5]]) as usize)
             .map(|i| 12 + 16 * i)

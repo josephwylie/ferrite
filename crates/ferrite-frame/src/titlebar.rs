@@ -52,7 +52,7 @@ pub fn strip(draggable: bool, maximized: bool) -> Div {
         .top_0()
         .left_0()
         .right_0()
-        .h(px(WIN_CHROME_H))
+        .h(px(HEAD))
         .flex()
         .flex_row()
         .child(stretch)
@@ -156,7 +156,7 @@ fn caption_buttons(maximized: bool) -> Div {
 /// control, because the pointer stops at the window's corner and the hover
 /// face has to be there when it does. Full height — the buttons win the top
 /// edge from the resize border, as Windows' own do. The mark rests at
-/// `INK_SUBTLE` and brightens under the pointer; `close` lays the platform
+/// `TEXT_2` and brightens under the pointer; `close` lays the platform
 /// red under it.
 fn button(
     id: &'static str,
@@ -164,7 +164,7 @@ fn button(
     glyph: &'static str,
     close: bool,
 ) -> Stateful<Div> {
-    let hover_ink = if close { CAPTION_CLOSE_INK } else { INK_STRONG };
+    let hover_ink = if close { TEXT } else { TEXT };
     div()
         .id(id)
         .debug_selector(move || id.into())
@@ -200,12 +200,12 @@ fn button(
                     .id("caption-close-field")
                     .absolute()
                     .inset_0()
-                    .group_hover(id, |style| style.bg(rgb(CAPTION_CLOSE)))
-                    .group_active(id, |style| style.bg(rgb(CAPTION_CLOSE_PRESSED))),
+                    .group_hover(id, |style| style.bg(rgb(DANGER)))
+                    .group_active(id, |style| style.bg(rgb(DANGER))),
             )
         })
         .child(
-            icon(glyph, CAPTION_GLYPH, INK_SUBTLE)
+            icon(glyph, CAPTION_GLYPH, TEXT_2)
                 .group_hover(id, move |style| style.text_color(rgb(hover_ink))),
         )
 }
@@ -234,13 +234,13 @@ mod tests {
 
     /// The strip claims the band the window already leaves empty — it must
     /// take no layout of its own, or every Pane would move down by
-    /// `WIN_CHROME_H`.
+    /// `HEAD`.
     #[gpui::test]
     fn the_strip_is_an_overlay_of_the_band(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             ferrite_pane::pane::init_components(cx);
             let mut strip = strip(true, false);
-            assert_eq!(strip.style().size.height, Some(px(WIN_CHROME_H).into()));
+            assert_eq!(strip.style().size.height, Some(px(HEAD).into()));
             assert_eq!(strip.style().position, Some(gpui::Position::Absolute));
         });
     }

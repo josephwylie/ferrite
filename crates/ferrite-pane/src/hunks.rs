@@ -7,7 +7,7 @@
 use ferrite_reviewr::diff::Row;
 use ferrite_reviewr::ferrite::FileSides;
 use gpui::prelude::*;
-use gpui::{div, px, rgb, rgba, Div, SharedString};
+use gpui::{div, px, rgb, Div, SharedString};
 
 /// Context lines kept beside each change. Hunks closer than this merge.
 const CONTEXT: usize = 1;
@@ -134,12 +134,12 @@ fn flatten(rows: &[Row], out: &mut Vec<Line>) {
     }
 }
 
-/// The hunk area (`BLOCK`, the panel's diff face): each line on a 2.5ch sign
+/// The hunk area (`CODE_FILL`, the panel's diff face): each line on a 2.5ch sign
 /// column inset 1ch, changed lines on their wash in body ink, context in
-/// `INK_SUBTLE`; a hairline between hunks.
+/// `TEXT_2`; a hairline between hunks.
 pub fn hunks_element(index: usize, shown: &Shown, layout: Layout) -> Div {
     use ferrite_ui::theme::*;
-    let cell = FS_PANEL_DIFF * CODE_ADVANCE;
+    let cell = T_SM * CODE_ADVANCE;
     let wrap = layout == Layout::Whole { wrap: true };
     let scrolls = layout == Layout::Whole { wrap: false };
     // A wrapped line grows by rows; an unwrapped one is cut at the edge, or
@@ -148,8 +148,8 @@ pub fn hunks_element(index: usize, shown: &Shown, layout: Layout) -> Div {
         div()
             .flex()
             .flex_shrink_0()
-            .when(wrap, |row| row.min_h(px(LH_PANEL_DIFF)))
-            .when(!wrap, |row| row.h(px(LH_PANEL_DIFF)))
+            .when(wrap, |row| row.min_h(px(LH_CODE)))
+            .when(!wrap, |row| row.h(px(LH_CODE)))
             .pl(px(PANEL_HUNK_INSET_CELLS * cell))
             .when(!scrolls, |row| row.overflow_hidden())
     };
@@ -157,17 +157,17 @@ pub fn hunks_element(index: usize, shown: &Shown, layout: Layout) -> Div {
         .debug_selector(move || format!("panel-hunks-{index}"))
         .flex()
         .flex_col()
-        .pt(px(PANEL_HUNK_PAD_T))
-        .pb(px(PANEL_HUNK_PAD_B))
-        .bg(paint::BLOCK)
+        .pt(px(S2))
+        .pb(px(S3))
+        .bg(CODE_FILL)
         .font_family(FONT_CODE)
-        .text_size(px(FS_PANEL_DIFF))
-        .line_height(px(LH_PANEL_DIFF))
+        .text_size(px(T_SM))
+        .line_height(px(LH_CODE))
         .when(!wrap, |area| area.whitespace_nowrap());
     let hunks = match shown {
         Shown::Hunks(hunks) => hunks,
         Shown::Note(note) => {
-            return area.child(row().text_color(rgb(INK_SUBTLE)).child(note.clone()));
+            return area.child(row().text_color(rgb(TEXT_2)).child(note.clone()));
         }
     };
     let total: usize = hunks.iter().map(Vec::len).sum();
@@ -183,26 +183,26 @@ pub fn hunks_element(index: usize, shown: &Shown, layout: Layout) -> Div {
                 div()
                     .flex_shrink_0()
                     .h(px(1.))
-                    .my(px(PANEL_HUNK_PAD_T))
-                    .bg(paint::LINE),
+                    .my(px(S2))
+                    .bg(LINE),
             );
         }
         for line in hunk.iter().take(left) {
             let (glyph, sign_ink, ink, wash) = match line.sign {
-                Sign::Context => ("", INK_SUBTLE, INK_SUBTLE, None),
-                Sign::Added => ("+", DIFF_ADDED_SIGN, SYN_PLAIN, Some(DIFF_ADDED_WASH)),
+                Sign::Context => ("", TEXT_2, TEXT_2, None),
+                Sign::Added => ("+", OK, SYN_PLAIN, Some(DIFF_ADD)),
                 Sign::Removed => (
                     "\u{2212}",
-                    DIFF_REMOVED_SIGN,
+                    DANGER,
                     SYN_PLAIN,
-                    Some(DIFF_REMOVED_WASH),
+                    Some(DIFF_DEL),
                 ),
             };
             let n = drawn;
             area = area.child(
                 row()
                     .debug_selector(move || format!("panel-hunk-{index}-{n}"))
-                    .when_some(wash, |row, wash| row.bg(rgba(wash)))
+                    .when_some(wash, |row, wash| row.bg(wash))
                     .child(
                         div()
                             .flex_shrink_0()
@@ -226,7 +226,7 @@ pub fn hunks_element(index: usize, shown: &Shown, layout: Layout) -> Div {
         area = area.child(
             row()
                 .pl(px((PANEL_HUNK_INSET_CELLS + PANEL_HUNK_SIGN_CELLS) * cell))
-                .text_color(rgb(INK_SUBTLE))
+                .text_color(rgb(TEXT_2))
                 .child(SharedString::from(format!(
                     "\u{2026} +{} lines",
                     total - drawn

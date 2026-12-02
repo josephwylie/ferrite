@@ -614,17 +614,16 @@ fn cmd_plus_and_minus_step_the_reading_size_and_save_it(cx: &mut TestAppContext)
             saved
         })
     };
+    let standard = ReadingSize::STANDARD;
     for (keys, expected) in [
-        ("cmd-=", 15),
-        ("cmd-=", 16),
-        ("cmd-=", 18),
-        ("cmd-0", 14),
-        ("cmd--", 13),
-        ("cmd--", 12),
-        ("cmd--", 12),
-    ]
-    .map(|(keys, px)| (keys, ReadingSize::nearest(px)))
-    {
+        ("cmd-=", standard.step(1)),
+        ("cmd-=", standard.step(2)),
+        ("cmd-=", standard.step(3)),
+        ("cmd-0", standard),
+        ("cmd--", standard.step(-1)),
+        ("cmd--", ReadingSize::SMALLEST),
+        ("cmd--", ReadingSize::SMALLEST),
+    ] {
         cx.simulate_keystrokes(keys);
         cx.run_until_parked();
         assert_eq!(size(cx), expected, "after {keys}");
@@ -740,25 +739,23 @@ fn settings_open_on_cmd_comma_and_every_change_saves(cx: &mut TestAppContext) {
     cx.simulate_click(search.center(), gpui::Modifiers::none());
     cx.simulate_input("Text size");
     tick(cx);
-    // The stepper's `+` twice: 14 → 15 → 16.
+    // The stepper's `+` twice: two steps up from the standard size.
+    let larger = ferrite_core::settings::ReadingSize::STANDARD.step(2);
     for _ in 0..2 {
-        let larger = cx
+        let plus = cx
             .debug_bounds("settings-text-size-1")
             .expect("the size stepper's +")
             .center();
-        cx.simulate_click(larger, gpui::Modifiers::none());
+        cx.simulate_click(plus, gpui::Modifiers::none());
         cx.run_until_parked();
     }
     view.read_with(cx, |view, _| {
-        assert_eq!(
-            view.prefs.settings.reading_size,
-            ferrite_core::settings::ReadingSize::nearest(16)
-        );
+        assert_eq!(view.prefs.settings.reading_size, larger);
         assert_eq!(
             ferrite_core::settings::Settings::load(&view.prefs.dir)
                 .unwrap()
                 .reading_size,
-            ferrite_core::settings::ReadingSize::nearest(16)
+            larger
         );
     });
     cx.simulate_click(search.center(), gpui::Modifiers::none());

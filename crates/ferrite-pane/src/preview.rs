@@ -836,7 +836,7 @@ impl Document {
 // -------------------------------------------------------------- the head
 
 /// The head both reading surfaces wear — the Panel's preview card and the
-/// Review's slot on the board: `PANE_HEAD_H` over its `paint::LINE`, at
+/// Review's slot on the board: `HEAD` over its `LINE`, at
 /// its insets and gap. `label` at the left, `doors` (icon buttons) at the
 /// right.
 pub fn reading_head(label: Div, doors: impl IntoIterator<Item = gpui::AnyElement>) -> Div {
@@ -846,30 +846,30 @@ pub fn reading_head(label: Div, doors: impl IntoIterator<Item = gpui::AnyElement
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(PANE_HEAD_GAP))
-        .h(px(PANE_HEAD_H + 1.))
-        .pl(px(PANE_HEAD_PAD_L))
-        .pr(px(PANE_HEAD_PAD_R))
+        .gap(px(S4))
+        .h(px(HEAD + 1.))
+        .pl(px(S5))
+        .pr(px(S3))
         .border_b_1()
-        .border_color(paint::LINE)
+        .border_color(LINE)
         .whitespace_nowrap()
-        .text_size(px(FS_UI))
-        .line_height(px(LH_UI))
+        .text_size(px(T_MD))
+        .line_height(px(LH_LG))
         .child(label)
         .child(div().flex_1())
         .children(doors)
 }
 
-/// A head's title: a path in `LINK_INK`, cut from its start before its
+/// A head's title: a path in `TEXT`, cut from its start before its
 /// suffix (`head_suffix`) is, so a narrow head keeps the file's name.
 pub fn head_title(title: impl Into<SharedString>) -> Div {
-    use ferrite_ui::theme::LINK_INK;
+    use ferrite_ui::theme::TEXT;
     div().flex().min_w_0().overflow_hidden().child(
         div()
             .min_w_0()
             .overflow_hidden()
             .text_ellipsis_start()
-            .text_color(rgb(LINK_INK))
+            .text_color(rgb(TEXT))
             .child(title.into()),
     )
 }
@@ -879,7 +879,7 @@ pub fn head_title(title: impl Into<SharedString>) -> Div {
 pub fn head_suffix(text: String) -> Div {
     div()
         .flex_shrink_0()
-        .text_color(rgb(ferrite_ui::theme::INK_SUBTLE))
+        .text_color(rgb(ferrite_ui::theme::TEXT_2))
         .child(text)
 }
 

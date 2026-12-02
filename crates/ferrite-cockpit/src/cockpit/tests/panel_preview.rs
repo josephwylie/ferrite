@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::cockpit::panel::least_w;
-use ferrite_ui::theme::LH_UI;
+use ferrite_ui::theme::LH_LG;
 
 /// A source file of `lines` numbered lines, in its own scratch directory.
 fn source(name: &str, lines: usize) -> std::path::PathBuf {
@@ -98,7 +98,7 @@ fn a_file_at_a_line_opens_wide_and_closes_back_to_the_sections(cx: &mut TestAppC
             .y
     });
     assert!(
-        scrolled < px(-120. * LH_UI),
+        scrolled < px(-120. * LH_LG),
         "line 150 is brought to the middle: {scrolled:?}"
     );
 
@@ -141,12 +141,9 @@ fn another_tab_keeps_the_preview_for_later(cx: &mut TestAppContext) {
         overview.left() >= strip.left() && overview.right() <= strip.right(),
         "Overview {overview:?} shows within the strip {strip:?}"
     );
-    // At this width the strip overflows: its chevron brings the tab in.
-    settles(cx);
-    let right = cx.debug_bounds("panel-tabs-right").expect("more to the right");
-    cx.simulate_click(right.center(), gpui::Modifiers::none());
     settles(cx);
     let tab = cx.debug_bounds("panel-tab-File-lines.rs").expect("its tab stays");
+    assert!(strip.contains(&tab.center()), "beside Overview {tab:?} in {strip:?}");
     cx.simulate_click(tab.center(), gpui::Modifiers::none());
     tick(cx);
     assert_eq!(panel_w(cx), Some(wide));
@@ -376,7 +373,7 @@ fn a_plain_text_file_reads_as_prose_not_numbered_mono(cx: &mut TestAppContext) {
         );
         assert_eq!(
             testing::font_size(&id, cx),
-            Some(px(ferrite_ui::theme::FS_PROSE)),
+            Some(px(ferrite_ui::theme::T_MD)),
             "at the transcript's reading size"
         );
         let shown = testing::full_text(&id, cx).unwrap();

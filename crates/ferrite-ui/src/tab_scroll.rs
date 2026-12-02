@@ -116,7 +116,7 @@ impl TabScroll {
     /// the most it scrolls and the slots' own width recover whichever state
     /// the last frame drew.
     pub fn settle(&self, cx: &gpui::App) {
-        let slots = if self.slotted.get() { 2. * SURFACE_PLUS } else { 0. };
+        let slots = if self.slotted.get() { 2. * CTL_SM } else { 0. };
         self.slotted.set(self.most() > slots + 0.5);
         match self.revealing.take() {
             Some(reveal) if reveal.stage == Stage::Asked => {
@@ -176,7 +176,7 @@ impl TabScroll {
         };
         // A chevron hides at its end, so what it covered is room too: a
         // stop that near the end brings the end into view.
-        let chevron = SURFACE_PLUS + SURFACE_HEAD_GAP;
+        let chevron = CTL_SM + S2;
         let most = self.most();
         let to = if to <= chevron {
             0.

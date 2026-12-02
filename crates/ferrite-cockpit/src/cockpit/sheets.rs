@@ -187,7 +187,7 @@ impl Render for Sheets {
         ferrite_ui::loops_overlay::begin(window, cx.entity_id());
         let now = cx.background_executor().now();
         if let Some(Shown::Leaving(_, left)) = &self.shown {
-            if now.saturating_duration_since(*left) >= motion::DIALOG_OUT.duration() {
+            if now.saturating_duration_since(*left) >= motion::DIALOG.duration() {
                 self.shown = None;
             }
         }
@@ -202,13 +202,13 @@ impl Render for Sheets {
         let face = match left {
             Some(left) => motion::veil_out(
                 left,
-                motion::VEIL,
+                motion::DIALOG,
                 ferrite_ui::sheet::leaving_veil().child(motion::dialog_out(left, card)),
             )
             .into_any_element(),
             None => motion::veil_in(
                 "sheet-veil",
-                motion::VEIL,
+                motion::DIALOG,
                 ferrite_ui::sheet::veil()
                     .on_mouse_down(
                         MouseButton::Left,

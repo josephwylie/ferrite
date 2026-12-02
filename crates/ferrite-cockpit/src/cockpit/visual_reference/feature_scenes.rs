@@ -566,7 +566,7 @@ fn scroll_to_end() -> (Scene, Setup) {
 }
 
 /// A prompt just sent on the finished conversation: it has eased up to
-/// the top of the transcript, `TX_SEND_ANCHOR_OFFSET` under it, with the
+/// the top of the transcript, `S6` under it, with the
 /// room for its answer below (the capture's frames land the ease).
 fn send_landed() -> (Scene, Setup) {
     let scene = conversation("send-landed");

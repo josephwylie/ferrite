@@ -30,7 +30,7 @@ gpui::actions!(
     [Up, Down, Confirm, Dismiss, Left, Right, Jump1, Jump2, Jump3, Jump4, Jump5, Jump6, Jump7, Jump8, Jump9]
 );
 
-/// The soft key caps the first nine listed models wear: this platform's
+/// The key caps the first nine listed models wear: this platform's
 /// primary chord with 1 to 9, as the keymap binds them.
 static JUMP_LABELS: std::sync::LazyLock<[String; 9]> = std::sync::LazyLock::new(|| {
     std::array::from_fn(|nth| {
@@ -219,20 +219,20 @@ fn rail_tabs() -> impl Iterator<Item = Tab> {
 }
 
 /// Where the rail's pill stands beside `tab`'s button: buttons are square
-/// across the rail's padded width, `MODEL_PICKER_RAIL_PAD` apart, a
+/// across the rail's padded width, `S2` apart, a
 /// hairline (with its gap) under Favourites; the pill centred on its
 /// button.
 fn pill_top(tab: Tab) -> f32 {
-    let button = MODEL_PICKER_RAIL_W - 2. * MODEL_PICKER_RAIL_PAD;
-    let step = button + MODEL_PICKER_RAIL_PAD;
+    let button = MODEL_PICKER_RAIL_W - 2. * S2;
+    let step = button + S2;
     let top = match tab {
-        Tab::Favourites => MODEL_PICKER_RAIL_PAD,
+        Tab::Favourites => S2,
         Tab::Provider(provider) => {
             let at = Provider::ALL.iter().position(|p| *p == provider).unwrap_or(0);
-            MODEL_PICKER_RAIL_PAD + step + 1. + MODEL_PICKER_RAIL_PAD + at as f32 * step
+            S2 + step + 1. + S2 + at as f32 * step
         }
     };
-    top + button / 2. - MODEL_PICKER_PILL_H / 2.
+    top + button / 2. - CTL_XS / 2.
 }
 
 impl ModelPickerView {
@@ -362,7 +362,7 @@ impl ModelPickerView {
                 self.pill.get(),
                 from,
                 pill_top(tab),
-                ferrite_ui::motion::RAIL_SLIDE,
+                ferrite_ui::motion::SLIDE,
                 now,
                 reduced,
             )));
@@ -485,7 +485,7 @@ impl ModelPickerView {
             }
             None => pill_top(self.tab),
         };
-        let button = MODEL_PICKER_RAIL_W - 2. * MODEL_PICKER_RAIL_PAD;
+        let button = MODEL_PICKER_RAIL_W - 2. * S2;
         let mut rail = div()
             .debug_selector(|| "model-picker-rail".into())
             .relative()
@@ -493,25 +493,25 @@ impl ModelPickerView {
             .flex_col()
             .flex_shrink_0()
             .w(px(MODEL_PICKER_RAIL_W))
-            .p(px(MODEL_PICKER_RAIL_PAD))
-            .gap(px(MODEL_PICKER_RAIL_PAD))
-            .bg(rgba(MODEL_PICKER_RAIL_GROUND))
+            .p(px(S2))
+            .gap(px(S2))
+            .bg(TRANSPARENT)
             .child(
                 div()
                     .debug_selector(|| "model-picker-pill".into())
                     .absolute()
-                    .right(px(MODEL_PICKER_RAIL_PAD))
+                    .right(px(S2))
                     .top(px(top))
                     .w(px(MODEL_PICKER_PILL_W))
-                    .h(px(MODEL_PICKER_PILL_H))
+                    .h(px(CTL_XS))
                     .rounded_full()
-                    .bg(rgb(SEND_LIT)),
+                    .bg(rgb(ACCENT)),
             );
         for tab in rail_tabs() {
             let (selector, (path, ink), tip, reason) = match tab {
                 Tab::Favourites => (
                     "model-picker-rail-favourites".to_string(),
-                    (ferrite_ui::icons::STAR, INK_STRONG),
+                    (ferrite_ui::icons::STAR, TEXT),
                     SharedString::from("Favourites"),
                     None,
                 ),
@@ -542,12 +542,12 @@ impl ModelPickerView {
                     .items_center()
                     .justify_center()
                     .size(px(button))
-                    .rounded(px(R_CONTROL))
+                    .rounded(px(R_CTL))
                     .when(dead, |button| button.opacity(0.5))
                     .when(!dead, |button| {
                         button
                             .cursor_pointer()
-                            .hover(|style| style.bg(rgba(MODEL_PICKER_RAIL_HOVER)))
+                            .hover(|style| style.bg(HOVER))
                     })
                     .tooltip(ferrite_ui::menu::tooltip(tip))
                     .on_mouse_down(
@@ -566,7 +566,7 @@ impl ModelPickerView {
                     div()
                         .flex_shrink_0()
                         .h(px(1.))
-                        .bg(rgba(MODEL_PICKER_EDGE)),
+                        .bg(LINE),
                 );
             }
         }
@@ -576,25 +576,25 @@ impl ModelPickerView {
     fn list_column(&self, searching: bool, cx: &mut Context<Self>) -> Div {
         let search = div()
             .flex_shrink_0()
-            .px(px(SPACE_3))
-            .pt(px(MODEL_PICKER_INSET_T))
+            .px(px(S5))
+            .pt(px(S4))
             .child(
                 div()
                     .debug_selector(|| "model-picker-search".into())
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_1))
-                    .pb(px(SPACE_1_5))
+                    .gap(px(S2))
+                    .pb(px(S3))
                     .border_b_1()
-                    .border_color(rgba(MODEL_PICKER_EDGE))
+                    .border_color(LINE)
                     .child(
                         div()
                             .flex_shrink_0()
                             .opacity(0.55)
                             .child(ferrite_ui::icons::icon(
                                 ferrite_ui::icons::SEARCH,
-                                MODEL_PICKER_SEARCH_ICON,
-                                INK_SUBTLE,
+                                ICON_LG,
+                                TEXT_2,
                             )),
                     )
                     .child(
@@ -602,19 +602,19 @@ impl ModelPickerView {
                             .relative()
                             .flex_1()
                             .min_w_0()
-                            .h(px(MODEL_PICKER_SEARCH_H))
+                            .h(px(CTL_SM))
                             .flex()
                             .items_center()
                             .font_family(FONT_UI)
-                            .text_size(px(FS_UI))
-                            .line_height(px(LH_UI))
-                            .text_color(rgb(INK_STRONG))
+                            .text_size(px(T_MD))
+                            .line_height(px(LH_LG))
+                            .text_color(rgb(TEXT))
                             .when(!searching, |line| {
                                 line.child(
                                     div()
                                         .absolute()
                                         .left_0()
-                                        .text_color(rgb(PLACEHOLDER_INK))
+                                        .text_color(rgb(TEXT_3))
                                         .child("Search models..."),
                                 )
                             })
@@ -634,8 +634,8 @@ impl ModelPickerView {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .p(px(SPACE_1))
-            .gap(px(MODEL_PICKER_ROW_GAP))
+            .p(px(S2))
+            .gap(px(S1))
             .overflow_y_scroll()
             .track_scroll(&self.scroll);
         if !self.revealed.replace(true) {
@@ -670,10 +670,10 @@ impl ModelPickerView {
         if self.shown.is_empty() {
             rows = rows.child(
                 div()
-                    .px(px(SPACE_2))
-                    .py(px(SPACE_1_5))
-                    .text_size(px(FS_UI))
-                    .text_color(rgb(INK_SUBTLE))
+                    .px(px(S4))
+                    .py(px(S3))
+                    .text_size(px(T_MD))
+                    .text_color(rgb(TEXT_2))
                     .child(if self.tab == Tab::Favourites && !searching {
                         "No favourites yet"
                     } else {
@@ -687,32 +687,32 @@ impl ModelPickerView {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .bg(rgba(MODEL_PICKER_LIST_GROUND))
-            .when(!searching, |list| list.border_l_1().border_color(rgba(MODEL_PICKER_EDGE)))
+            .bg(CODE_FILL)
+            .when(!searching, |list| list.border_l_1().border_color(LINE))
             .child(search)
             .child(rows)
     }
 
     fn reasoning(&self, cx: &mut Context<Self>) -> Div {
-        let head = div().flex_shrink_0().px(px(SPACE_3)).pt(px(MODEL_PICKER_INSET_T)).child(
+        let head = div().flex_shrink_0().px(px(S5)).pt(px(S4)).child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(SPACE_2))
-                .h(px(REASONING_HEAD_H))
-                .pb(px(SPACE_1_5))
+                .gap(px(S4))
+                .h(px(BAR))
+                .pb(px(S3))
                 .border_b_1()
-                .border_color(rgba(MODEL_PICKER_EDGE))
+                .border_color(LINE)
                 .font_family(FONT_UI)
-                .text_size(px(FS_UI))
-                .text_color(rgb(INK_SUBTLE))
+                .text_size(px(T_MD))
+                .text_color(rgb(TEXT_2))
                 .child(div().flex_shrink_0().child("Reasoning"))
                 .child(
                     div()
                         .ml_auto()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(FS_BADGE))
+                        .text_size(px(T_SM))
                         .child(self.model_label.clone()),
                 ),
         );
@@ -721,20 +721,20 @@ impl ModelPickerView {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .gap(px(MODEL_PICKER_ROW_GAP))
-            .px(px(SPACE_2))
-            .pt(px(MODEL_PICKER_INSET_T))
-            .pb(px(SPACE_1_5))
+            .gap(px(S1))
+            .px(px(S4))
+            .pt(px(S4))
+            .pb(px(S3))
             .font_family(FONT_UI)
-            .text_size(px(FS_UI));
+            .text_size(px(T_MD));
         if self.efforts.is_empty() {
             rungs = rungs.child(
                 div()
                     .flex()
                     .items_center()
-                    .h(px(REASONING_ROW_H))
-                    .px(px(SPACE_2))
-                    .text_color(rgb(INK_SUBTLE))
+                    .h(px(BAR))
+                    .px(px(S4))
+                    .text_color(rgb(TEXT_2))
                     .child("No effort levels"),
             );
         }
@@ -750,15 +750,15 @@ impl ModelPickerView {
                     .flex()
                     .flex_shrink_0()
                     .items_center()
-                    .gap(px(SPACE_2))
-                    .h(px(REASONING_ROW_H))
-                    .px(px(SPACE_2))
-                    .rounded(px(MODEL_PICKER_ROW_R))
-                    .when(cursor, |row| row.bg(rgba(MODEL_PICKER_ROW_HOVER)))
+                    .gap(px(S4))
+                    .h(px(BAR))
+                    .px(px(S4))
+                    .rounded(px(R_CAP))
+                    .when(cursor, |row| row.bg(HOVER))
                     .when(inert, |row| row.opacity(0.64))
                     .when(!inert, |row| {
                         row.cursor_pointer()
-                            .hover(|style| style.bg(rgba(MODEL_PICKER_ROW_HOVER)))
+                            .hover(|style| style.bg(HOVER))
                     })
                     .when_some(why, |row, why| row.tooltip(ferrite_ui::menu::tooltip(why)))
                     .on_mouse_down(
@@ -773,7 +773,7 @@ impl ModelPickerView {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_color(rgb(INK_STRONG))
+                            .text_color(rgb(TEXT))
                             .child(rung.name.clone()),
                     )
                     .map(|row| {
@@ -781,14 +781,14 @@ impl ModelPickerView {
                             row.child(ferrite_ui::icons::icon(
                                 ferrite_ui::icons::CHECK,
                                 14.,
-                                MENU_CHECK_INK,
+                                TEXT,
                             ))
                         } else if let Some(tag) = rung.tag.clone() {
                             row.child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_size(px(FS_BADGE))
-                                    .text_color(rgb(INK_SUBTLE))
+                                    .text_size(px(T_SM))
+                                    .text_color(rgb(TEXT_2))
                                     .child(tag),
                             )
                         } else {
@@ -804,8 +804,8 @@ impl ModelPickerView {
             .flex_shrink_0()
             .w(px(REASONING_W))
             .border_l_1()
-            .border_color(rgba(MODEL_PICKER_EDGE))
-            .bg(rgba(MODEL_PICKER_LIST_GROUND))
+            .border_color(LINE)
+            .bg(CODE_FILL)
             .child(head)
             .child(rungs)
     }
@@ -867,7 +867,7 @@ fn model_row(
     let group = SharedString::from(format!("model-picker-row-{place}"));
     let selector = group.to_string();
     let star_selector = format!("model-picker-star-{place}");
-    let star_ink = if face.favourite { YELLOW } else { INK_SUBTLE };
+    let star_ink = if face.favourite { WARN } else { TEXT_2 };
     let star_shown = face.favourite && !face.star_on_hover || face.cursor;
     let starred = row_choice(row).cloned();
     let star = div()
@@ -876,13 +876,13 @@ fn model_row(
         .flex()
         .items_center()
         .justify_center()
-        .size(px(KEY_CAP_SOFT))
-        .rounded(px(R_CONTROL))
+        .size(px(MARK))
+        .rounded(px(R_CTL))
         .cursor_pointer()
         .when(!star_shown, |star| {
             star.opacity(0.).group_hover(group.clone(), |style| style.opacity(1.))
         })
-        .hover(|style| style.bg(rgba(MODEL_PICKER_RAIL_HOVER)))
+        .hover(|style| style.bg(HOVER))
         .tooltip(ferrite_ui::menu::tooltip(if face.favourite {
             "Remove from favourites"
         } else {
@@ -906,17 +906,17 @@ fn model_row(
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(SPACE_2))
-        .h(px(MODEL_PICKER_ROW_H))
-        .px(px(SPACE_2))
-        .rounded(px(MODEL_PICKER_ROW_R))
+        .gap(px(S4))
+        .h(px(ROW))
+        .px(px(S4))
+        .rounded(px(R_CAP))
         .font_family(FONT_UI)
-        .text_size(px(FS_UI))
-        .when(face.cursor, |row| row.bg(rgba(MODEL_PICKER_ROW_HOVER)))
+        .text_size(px(T_MD))
+        .when(face.cursor, |row| row.bg(HOVER))
         .when(inert, |row| row.opacity(0.64))
         .when(!inert, |row| {
             row.cursor_pointer()
-                .hover(|style| style.bg(rgba(MODEL_PICKER_ROW_HOVER)))
+                .hover(|style| style.bg(HOVER))
         })
         .when_some(face.why, |row, why| row.tooltip(ferrite_ui::menu::tooltip(why)))
         .on_mouse_down(
@@ -928,7 +928,7 @@ fn model_row(
         )
         .children(face.provider.map(|provider| {
             let (path, ink) = ferrite_ui::provider::mark(provider);
-            ferrite_ui::icons::icon(path, MODEL_PICKER_MARK, ink)
+            ferrite_ui::icons::icon(path, ICON_LG, ink)
         }))
         .child(
             div()
@@ -936,12 +936,12 @@ fn model_row(
                 .flex_1()
                 .min_w_0()
                 .items_center()
-                .gap(px(SPACE_2))
+                .gap(px(S4))
                 .child(
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_color(rgb(INK_STRONG))
+                        .text_color(rgb(TEXT))
                         .child(row.name.clone()),
                 )
                 .when(row.active, |name| {
@@ -951,7 +951,7 @@ fn model_row(
                             .child(ferrite_ui::icons::icon(
                                 ferrite_ui::icons::CHECK,
                                 14.,
-                                MENU_CHECK_INK,
+                                TEXT,
                             )),
                     )
                 })
@@ -959,8 +959,8 @@ fn model_row(
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(FS_BADGE))
-                        .text_color(rgb(INK_SUBTLE))
+                        .text_size(px(T_SM))
+                        .text_color(rgb(TEXT_2))
                         .child(note)
                 })),
         )
@@ -969,9 +969,9 @@ fn model_row(
                 .flex()
                 .flex_shrink_0()
                 .items_center()
-                .gap(px(SPACE_1_5))
+                .gap(px(S3))
                 .child(star)
-                .children(face.jump.map(super::panel::soft_key_cap)),
+                .children(face.jump.map(ferrite_ui::components::key_cap)),
         )
         .into_any_element()
 }
@@ -1281,7 +1281,7 @@ impl CockpitView {
     }
 
     /// The picker, hung over its Pane's Composer: its foot
-    /// `MODEL_PICKER_GAP` over the box, its left edge at the chip's (T3's
+    /// `S3` over the box, its left edge at the chip's (T3's
     /// `side="top" align="start"`), kept inside the window, and the mode
     /// menu its footer opened over it. It waits a frame for the box to be
     /// laid out.
@@ -1301,7 +1301,7 @@ impl CockpitView {
             .trigger(&ferrite_pane::cell::model_chip_trigger(open.pane))
             .map_or(field.left(), |chip| chip.left());
         let viewport = f32::from(window.viewport_size().width);
-        let width = (MODEL_PICKER_LIST_W + REASONING_W).min(viewport - 2. * GRID_PAD);
+        let width = (MODEL_PICKER_LIST_W + REASONING_W).min(viewport - 2. * WINDOW_PAD);
         let surface = ferrite_ui::menu::float()
             .debug_selector(|| "model-picker".into())
             .w(px(width))
@@ -1319,8 +1319,8 @@ impl CockpitView {
                 .child(
                     anchored()
                         .anchor(gpui::Anchor::BottomLeft)
-                        .position(gpui::point(left, field.top() - px(MODEL_PICKER_GAP)))
-                        .snap_to_window_with_margin(px(GRID_PAD))
+                        .position(gpui::point(left, field.top() - px(S3)))
+                        .snap_to_window_with_margin(px(WINDOW_PAD))
                         .child(self.popup_face(
                             face,
                             "model-picker-in",
@@ -1359,12 +1359,12 @@ impl CockpitView {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(SPACE_2))
-            .px(px(SPACE_3))
-            .py(px(SPACE_2))
+            .gap(px(S4))
+            .px(px(S5))
+            .py(px(S4))
             .border_t_1()
-            .border_color(rgba(MODEL_PICKER_EDGE))
-            .bg(rgba(MODEL_PICKER_LIST_GROUND))
+            .border_color(LINE)
+            .bg(CODE_FILL)
             .children(self.picker_permissions(open, cx))
     }
 
@@ -1398,9 +1398,9 @@ impl CockpitView {
             }
         };
         let ink = if ferrite_ui::theme::mode_is_manual(&mode) {
-            MODE_ATTENTION_INK
+            WARN
         } else {
-            INK_SUBTLE
+            TEXT_2
         };
         let lit = opens.is_some() && open.mode.is_some();
         Some(
@@ -1412,19 +1412,19 @@ impl CockpitView {
                     .flex()
                     .flex_shrink_0()
                     .items_center()
-                    .gap(px(SPACE_1_5))
-                    .h(px(PICKER_FOOT_BUTTON_H))
-                    .px(px(SPACE_2))
-                    .rounded(px(R_CONTROL))
+                    .gap(px(S3))
+                    .h(px(CTL))
+                    .px(px(S4))
+                    .rounded(px(R_CTL))
                     .font_family(FONT_UI)
-                    .text_size(px(FS_BADGE))
-                    .text_color(rgb(if lit { INK_STRONG } else { ink }))
-                    .when(lit, |button| button.bg(rgba(MODEL_PICKER_ROW_HOVER)))
+                    .text_size(px(T_SM))
+                    .text_color(rgb(if lit { TEXT } else { ink }))
+                    .when(lit, |button| button.bg(HOVER))
                     .when(opens.is_some(), |button| {
                         button.cursor_pointer().hover(|style| {
                             style
-                                .bg(rgba(MODEL_PICKER_ROW_HOVER))
-                                .text_color(rgb(INK_STRONG))
+                                .bg(HOVER)
+                                .text_color(rgb(TEXT))
                         })
                     })
                     .tip_unless_open(lit, "Permission mode")
@@ -1443,7 +1443,7 @@ impl CockpitView {
                         button.child(ferrite_ui::icons::icon(
                             ferrite_ui::icons::CHEVRON_UP,
                             12.,
-                            INK_SUBTLE,
+                            TEXT_2,
                         ))
                     }),
                 self.record_trigger(PICKER_PERMISSIONS.into()),

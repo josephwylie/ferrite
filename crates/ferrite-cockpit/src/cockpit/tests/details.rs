@@ -212,7 +212,7 @@ fn inline_details_persist_beside_the_conversation(cx: &mut TestAppContext) {
         "inline starts visible"
     );
     let card = cx.debug_bounds("details-card").unwrap();
-    assert_eq!(card.size.width, px(280.));
+    assert_eq!(card.size.width, px(ferrite_ui::theme::DETAILS_W));
     cx.simulate_keystrokes("escape");
     tick(cx);
     assert!(

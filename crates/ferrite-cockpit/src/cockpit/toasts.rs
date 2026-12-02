@@ -192,7 +192,7 @@ impl CockpitView {
     /// toasts stay home rather than rise into its card. So do they for a
     /// row scrolled out of sight, whose bounds are as it was last drawn.
     pub(super) fn toast_home(&self, window: &Window, cx: &gpui::App) -> (Pixels, Pixels) {
-        use ferrite_ui::theme::{PANE_HEAD_H, TOAST_BOX_RIGHT, TOAST_FOOT, TOAST_TOP};
+        use ferrite_ui::theme::{HEAD, TOAST_BOX_RIGHT, TOAST_FOOT, TOAST_TOP};
         let viewport = window.viewport_size();
         // A Pane the board does not show keeps where it was last drawn.
         let panes_shown =
@@ -210,7 +210,7 @@ impl CockpitView {
                 .cards
                 .filter(|_| answerable && in_sight())
                 .map(|cards| (cards, answers.buttons.unwrap_or(cards)));
-            let head = px(pane.y + PANE_HEAD_H + TOAST_TOP);
+            let head = px(pane.y + HEAD + TOAST_TOP);
             let foot = toast_foot(stack.top() - px(TOAST_TOP), field.right(), tall, head, answers);
             Some((field.right(), foot))
         });
@@ -244,14 +244,14 @@ fn lower_right(panes: Vec<(usize, layout::Rect)>) -> Option<(usize, layout::Rect
 /// How far up the kit's toasts standing now reach together, each at its
 /// tallest (`TOAST_KIT_H`), as many as stand at once.
 fn toasts_tall(window: &Window, cx: &gpui::App) -> Pixels {
-    use ferrite_ui::theme::{TOAST_GAP, TOAST_KIT_H};
+    use ferrite_ui::theme::{S5, TOAST_KIT_H};
     let most = gpui::component::Theme::global(cx).notification.max_items;
     let standing = window
         .root::<gpui::component::Root>()
         .flatten()
         .map_or(0, |root| root.read(cx).notification.read(cx).notifications().len())
         .min(most);
-    px((standing as f32 * (TOAST_KIT_H + TOAST_GAP) - TOAST_GAP).max(0.))
+    px((standing as f32 * (TOAST_KIT_H + S5) - S5).max(0.))
 }
 
 /// The foot of toasts `tall` high, their right edge on `right`: at `home`,

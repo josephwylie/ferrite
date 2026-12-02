@@ -129,32 +129,32 @@ impl SessionCard {
         let text_action = |id: SharedString, verb: &'static str| {
             ferrite_ui::components::faded_button(
                 id,
-                gpui::rgba(TRANSPARENT).into(),
-                paint::FLOAT_HOVER.into(),
-                paint::FLOAT_SEL.into(),
-                rgb(INK_SUBTLE).into(),
+                TRANSPARENT.into(),
+                HOVER.into(),
+                SEL.into(),
+                rgb(TEXT_2).into(),
                 cx,
             )
-            .h(px(TOKEN_H))
-            .px(px(TOKEN_PAD_X))
-            .rounded(px(R_CONTROL))
+            .h(px(CTL_XS))
+            .px(px(S4))
+            .rounded(px(R_CTL))
             .child(ferrite_ui::components::text_meta().child(verb))
         };
         // A card-wide verb is a whole float row: one row, the rows' inset,
-        // `INK_STRONG`, `FLOAT_HOVER` under the pointer.
+        // `TEXT`, `HOVER` under the pointer.
         let action_row = |id: SharedString, verb: &'static str| {
             ferrite_ui::components::form_button(id, cx)
-                .h(px(FLOAT_ROW_H))
+                .h(px(ROW))
                 .mx(px(MENU_ROW_INSET_X))
                 .px(px(MENU_ROW_PAD_X))
-                .rounded(px(R_CONTROL))
+                .rounded(px(R_CTL))
                 .child(
                     div()
                         .flex()
                         .w_full()
-                        .text_size(px(FS_UI))
-                        .line_height(px(LH_UI))
-                        .text_color(rgb(INK_STRONG))
+                        .text_size(px(T_MD))
+                        .line_height(px(LH_LG))
+                        .text_color(rgb(TEXT))
                         .child(verb),
                 )
         };
@@ -165,13 +165,13 @@ impl SessionCard {
             div()
                 .flex()
                 .items_center()
-                .gap(px(SPACE_2))
-                .min_h(px(FLOAT_ROW_H))
+                .gap(px(S4))
+                .min_h(px(ROW))
                 .px(px(FLOAT_PAD_X))
                 .min_w_0()
         };
         let mut card = ferrite_ui::menu::float()
-            .pb(px(FLOAT_PAD))
+            .pb(px(S2))
             .id("session-controls-card")
             .debug_selector(|| "session-controls-card".into())
             .w(px(SESSION_CARD_W))
@@ -193,10 +193,10 @@ impl SessionCard {
                 )))
                 .debug_selector(move || format!("permission-mode-{index}"))
                 .tab_stop(true)
-                .h(px(FLOAT_ROW_H))
+                .h(px(ROW))
                 .mx(px(MENU_ROW_INSET_X))
                 .px(px(MENU_ROW_PAD_X))
-                .rounded(px(R_CONTROL))
+                .rounded(px(R_CTL))
                 .accessibility_label(mode.label.clone())
                 .child(
                     div()
@@ -210,14 +210,14 @@ impl SessionCard {
                                 .truncate()
                                 // The shared button is kit-xsmall; a menu
                                 // row reads at the UI size like every menu.
-                                .text_size(px(FS_UI))
-                                .line_height(px(LH_UI))
-                                .text_color(rgb(INK_STRONG))
+                                .text_size(px(T_MD))
+                                .line_height(px(LH_LG))
+                                .text_color(rgb(TEXT))
                                 .child(mode.label),
                         )
                         .children(
                             mode.checked
-                                .then(|| ferrite_ui::components::glyph("\u{2713}", MENU_CHECK_INK)),
+                                .then(|| ferrite_ui::components::glyph("\u{2713}", TEXT)),
                         ),
                 )
                 .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
@@ -231,7 +231,7 @@ impl SessionCard {
         if self.servers.is_empty() {
             card = card.child(
                 ferrite_ui::menu::note("No MCP servers reported")
-                    .when(errored || !modes_empty, |note| note.mt(px(FLOAT_SECTION_GAP))),
+                    .when(errored || !modes_empty, |note| note.mt(px(S2))),
             );
         } else {
             card = card.child(head("MCP servers"));
@@ -240,12 +240,12 @@ impl SessionCard {
             // (selector key, the word drawn, the dot's ink). Connecting is
             // work in progress, not a stop: only a sign-in waits on you.
             let (status, word, dot) = match server.status {
-                McpStatus::Connected => ("connected", "connected", RUNNING),
-                McpStatus::Connecting => ("connecting", "connecting", RUNNING),
-                McpStatus::NeedsAuth => ("needs-auth", "needs sign-in", ATTENTION),
-                McpStatus::Failed => ("failed", "failed", BLOCKED),
-                McpStatus::Disabled => ("disabled", "disabled", TEXT_FAINT),
-                McpStatus::Unknown => ("unknown", "unknown", TEXT_FAINT),
+                McpStatus::Connected => ("connected", "connected", OK),
+                McpStatus::Connecting => ("connecting", "connecting", OK),
+                McpStatus::NeedsAuth => ("needs-auth", "needs sign-in", WARN),
+                McpStatus::Failed => ("failed", "failed", DANGER),
+                McpStatus::Disabled => ("disabled", "disabled", TEXT_3),
+                McpStatus::Unknown => ("unknown", "unknown", TEXT_3),
             };
             let connected = server.status == McpStatus::Connected;
             let mut line = row()
@@ -257,7 +257,7 @@ impl SessionCard {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_color(rgb(INK_STRONG))
+                        .text_color(rgb(TEXT))
                         // A long server name gives way to its state and
                         // actions; the whole of it is one hover away.
                         .tooltip(ferrite_ui::menu::tooltip(server.name.clone()))
@@ -270,11 +270,11 @@ impl SessionCard {
                         div()
                             .debug_selector(move || format!("mcp-status-{index}-{status}"))
                             .flex_shrink_0()
-                            .text_size(px(FS_UI))
+                            .text_size(px(T_MD))
                             .text_color(rgb(if server.status == McpStatus::Failed {
-                                BLOCKED
+                                DANGER
                             } else {
-                                INK_SUBTLE
+                                TEXT_2
                             }))
                             .child(word),
                     )
@@ -345,10 +345,10 @@ impl SessionCard {
             if let Some(error) = server.error {
                 card = card.child(
                     div()
-                        .pl(px(FLOAT_PAD_X + STATUS_DOT + CH))
+                        .pl(px(FLOAT_PAD_X + DOT + CH))
                         .pr(px(FLOAT_PAD_X))
-                        .text_size(px(FS_UI))
-                        .text_color(rgb(INK_SUBTLE))
+                        .text_size(px(T_MD))
+                        .text_color(rgb(TEXT_2))
                         .whitespace_normal()
                         .child(error),
                 );
@@ -370,16 +370,16 @@ impl SessionCard {
         for (index, task) in self.tasks.into_iter().enumerate() {
             let mut line = row()
                 .child(ferrite_ui::components::status_dot(if task.working {
-                    RUNNING
+                    OK
                 } else {
-                    TEXT_FAINT
+                    TEXT_3
                 }))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_color(rgb(INK_STRONG))
+                        .text_color(rgb(TEXT))
                         .child(task.label),
                 );
             if task.stop {

@@ -64,7 +64,7 @@ impl BackgroundView {
                 div()
                     .flex_shrink_0()
                     .ml_auto()
-                    .text_size(px(ferrite_ui::theme::FS_META))
+                    .text_size(px(ferrite_ui::theme::T_SM))
                     .child(ferrite_pane::pane::background_clock(launched))
             }))
             .children(stop_square(inputs, work, cx));
@@ -94,7 +94,7 @@ impl BackgroundView {
             .debug_selector(|| "background-pane".into())
             .flex()
             .flex_col()
-            .gap(px(SPACE_2));
+            .gap(px(S4));
         if !inputs.running.is_empty() {
             body = body.child(group_label(format!("Running {}", inputs.running.len())));
             for (index, work) in inputs.running.iter().enumerate() {
@@ -102,9 +102,9 @@ impl BackgroundView {
                 let tail = div()
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_2))
+                    .gap(px(S4))
                     .children(work.task.launched.map(|launched| {
-                        ferrite_pane::pane::background_clock(launched).text_size(px(FS_META))
+                        ferrite_pane::pane::background_clock(launched).text_size(px(T_SM))
                     }))
                     .children(open_agent_button(inputs.thread, work, cx))
                     .children(stop_square(inputs, work, cx));
@@ -126,8 +126,8 @@ impl BackgroundView {
             body = body.child(group_label(format!("Finished {}", inputs.finished.len())));
             for (index, finished) in inputs.finished.iter().rev().enumerate() {
                 let tail = div()
-                    .text_size(px(FS_META))
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_size(px(T_SM))
+                    .text_color(rgb(TEXT_2))
                     .children(finished.took.clone());
                 let id = SharedString::from(format!("background-finished-{index}"));
                 let output = inputs
@@ -173,23 +173,23 @@ impl BackgroundView {
             .debug_selector(move || head_id.clone())
             .flex()
             .items_center()
-            .gap(px(SPACE_2))
-            .h(px(PANEL_SECTION_H))
+            .gap(px(S4))
+            .h(px(BAR))
             .cursor_pointer()
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
                 view.turn(thread, target.clone(), cx);
             }))
             .child(ferrite_ui::components::chevron_at(
                 if open { 1. } else { 0. },
-                ICON_CHEVRON,
-                INK_SUBTLE,
+                ICON_SM,
+                TEXT_2,
             ))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_color(rgb(INK_STRONG))
+                    .text_color(rgb(TEXT))
                     .child(title),
             )
             .child(tail);
@@ -198,12 +198,12 @@ impl BackgroundView {
             .debug_selector(move || id.to_string())
             .flex()
             .flex_col()
-            .px(px(SPACE_3))
-            .when(open, |card| card.pb(px(SPACE_2)))
+            .px(px(S5))
+            .when(open, |card| card.pb(px(S4)))
             .rounded(px(R_CARD))
-            .bg(paint::RAISED)
+            .bg(SEL)
             .child(head)
-            .children(output.filter(|_| open).map(|output| output.pl(px(SPACE_4))))
+            .children(output.filter(|_| open).map(|output| output.pl(px(S6))))
     }
 }
 
@@ -285,11 +285,11 @@ fn group_label(words: String) -> Div {
     use ferrite_ui::theme::*;
     div()
         .flex_shrink_0()
-        .h(px(PANEL_SECTION_H))
+        .h(px(BAR))
         .flex()
         .items_center()
-        .text_size(px(FS_META))
-        .text_color(rgb(INK_SUBTLE))
+        .text_size(px(T_SM))
+        .text_color(rgb(TEXT_2))
         .child(words)
 }
 
@@ -322,8 +322,8 @@ pub(in crate::cockpit) fn output_block(call: &ToolBlock, settled: bool, command:
         .flex_col()
         .min_w_0()
         .font_family(FONT_CODE)
-        .text_size(px(FS_CHROME_CODE))
-        .text_color(rgb(INK_SUBTLE))
+        .text_size(px(T_SM))
+        .text_color(rgb(TEXT_2))
         .children(
             lines
                 .into_iter()

@@ -19,7 +19,7 @@ use super::*;
 use ferrite_pane::preview::Lightbox;
 use ferrite_ui::icons::{self, icon};
 use ferrite_ui::menu;
-use ferrite_ui::theme::{self, paint};
+use ferrite_ui::theme::{self, FLOAT, LINE_2};
 
 gpui::actions!(lightbox, [Close]);
 
@@ -76,16 +76,16 @@ impl CockpitView {
             .h(px(theme::LIGHTBOX_BAR_H))
             .flex()
             .items_center()
-            .gap(px(theme::SPACE_1))
-            .px(px(theme::SPACE_4))
+            .gap(px(theme::S2))
+            .px(px(theme::S6))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(theme::FS_UI))
+                    .text_size(px(theme::T_MD))
                     .font_weight(theme::W_LABEL)
-                    .text_color(rgb(theme::INK_STRONG))
+                    .text_color(rgb(theme::TEXT))
                     .child(name.clone()),
             )
             .child(
@@ -142,17 +142,17 @@ impl CockpitView {
                 .items_center()
                 .justify_center()
                 .rounded_full()
-                .bg(paint::FLOAT)
+                .bg(rgb(FLOAT))
                 .border_1()
-                .border_color(paint::FLOAT_EDGE)
+                .border_color(LINE_2)
                 .occlude()
                 .child(icon(
                     glyph,
-                    theme::ICON_BUTTON_GLYPH,
+                    theme::ICON,
                     if live {
-                        theme::INK_STRONG
+                        theme::TEXT
                     } else {
-                        theme::INK_SUBTLE
+                        theme::TEXT_2
                     },
                 ))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -195,7 +195,7 @@ impl CockpitView {
                 .debug_selector(|| "lightbox-zoom-menu".into())
                 .absolute()
                 .top(px(theme::LIGHTBOX_BAR_H))
-                .right(px(theme::SPACE_4))
+                .right(px(theme::S6))
                 .w(px(theme::EFFORT_MENU_W))
                 .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -272,8 +272,8 @@ impl CockpitView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(theme::FS_META))
-                        .text_color(rgb(theme::INK_SUBTLE))
+                        .text_size(px(theme::T_SM))
+                        .text_color(rgb(theme::TEXT_2))
                         .child(count_text(lightbox.at, count)),
                 )
             });
@@ -281,7 +281,7 @@ impl CockpitView {
             deferred(ferrite_ui::motion::dim_in(
                 "lightbox-dim",
                 lightbox_root,
-                theme::LIGHTBOX_VEIL,
+                theme::VEIL_LIGHTBOX,
             ))
             .with_priority(LIGHTBOX_PRIORITY)
             .into_any_element(),

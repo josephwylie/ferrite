@@ -122,20 +122,20 @@ impl RowStatus {
     }
 
     /// The ink its mark (`mark`) wears: hue for state (running, failing or
-    /// failed, needs you), `IDLE` at rest — done is a shape, not a hue.
+    /// failed, needs you), `TEXT_2` at rest — done is a shape, not a hue.
     pub fn ink(self) -> u32 {
         match self {
-            RowStatus::Working | RowStatus::Background => RUNNING,
-            RowStatus::Failing | RowStatus::Failed => BLOCKED,
-            RowStatus::NeedsYou => ATTENTION,
-            RowStatus::Done | RowStatus::Idle | RowStatus::Parked => IDLE,
+            RowStatus::Working | RowStatus::Background => OK,
+            RowStatus::Failing | RowStatus::Failed => DANGER,
+            RowStatus::NeedsYou => WARN,
+            RowStatus::Done | RowStatus::Idle | RowStatus::Parked => TEXT_2,
         }
     }
 }
 
 /// A row's mark (§6), at its natural size: a working Thread's working
-/// mark, its orbs white (`BLOCKED` while its tests fail) — the one thing in
-/// the column that moves — a blocked Thread's solid `ATTENTION` dot, a failed one's `BLOCKED` dot, background work's `RUNNING` ring, a
+/// mark, its orbs white (`DANGER` while its tests fail) — the one thing in
+/// the column that moves — a blocked Thread's solid `WARN` dot, a failed one's `DANGER` dot, background work's `OK` ring, a
 /// finish not yet seen `check-circle`, idle `terminal`, parked `terminal`
 /// at half ink. `small` is a member row's: 6px dots, 13px icons.
 pub fn mark(status: RowStatus, small: bool) -> AnyElement {
@@ -144,9 +144,9 @@ pub fn mark(status: RowStatus, small: bool) -> AnyElement {
 
 fn marked(status: RowStatus, ink: u32, small: bool) -> AnyElement {
     if small {
-        mark_sized(status, ink, NAV_DOT_SMALL, NAV_MARK_ICON_SMALL)
+        mark_sized(status, ink, DOT, ICON_SM)
     } else {
-        mark_sized(status, ink, NAV_DOT, NAV_MARK_ICON)
+        mark_sized(status, ink, DOT, ICON)
     }
 }
 
@@ -158,7 +158,7 @@ fn marked(status: RowStatus, ink: u32, small: bool) -> AnyElement {
 fn mark_sized(status: RowStatus, ink: u32, dot: f32, glyph: f32) -> AnyElement {
     match status {
         // The orbs are white; only a failing run's wear its state's red.
-        RowStatus::Working => components::working_mark(glyph, INK_STRONG),
+        RowStatus::Working => components::working_mark(glyph, TEXT),
         RowStatus::Failing => components::working_mark(glyph, ink),
         RowStatus::NeedsYou | RowStatus::Failed => div()
             .size(px(dot))

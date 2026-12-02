@@ -279,8 +279,8 @@ fn retained_transcript_relative_file_links_use_the_thread_workspace_and_copy_tex
     hold_nav_open(&view, cx);
     cx.simulate_resize(gpui::size(px(1200.), px(600.)));
 
-    // Short enough to sit on one line of the 720px reading column.
-    let suffix = " after reading the notes on this change and the review that came after.";
+    // Short enough to sit on one line of the reading column.
+    let suffix = " after reading the notes on this change and the review after it.";
     fake.streams.borrow()[0]
         .send(SessionEvent::TextDelta {
             text: format!("Before [guide](docs/guide.md:12){suffix}"),
@@ -335,7 +335,7 @@ fn retained_transcript_relative_file_links_use_the_thread_workspace_and_copy_tex
             ferrite_pane::rich::testing::caret(&id, 0, 1, suffix, suffix.len() - 1, window, cx)
                 .unwrap();
         gpui::point(
-            card.right() + px(ferrite_ui::theme::SPACE_0_5) + suffix_caret.x - before.left(),
+            card.right() + px(ferrite_ui::theme::S1) + suffix_caret.x - before.left(),
             card.center().y,
         )
     });
@@ -1210,7 +1210,7 @@ fn a_live_appended_row_fades_in_and_then_rests(cx: &mut TestAppContext) {
     assert_eq!(arrivals(cx), 1, "the appended row is stamped");
     assert!(display_frames(cx) > 0, "and fades in");
     cx.executor().advance_clock(Duration::from_millis(
-        ferrite_ui::theme::MOTION_STREAM_FADE_MS,
+        ferrite_ui::theme::MOTION_STREAM.ms,
     ));
     settle(cx);
     assert_eq!(display_frames(cx), 0, "landed: no more frames");
@@ -1261,7 +1261,7 @@ fn an_answer_arriving_whole_at_its_turn_end_plays_its_whole_fade(cx: &mut TestAp
     assert_eq!(fading.len(), 1, "the answer still fades in: {fading:?}");
     assert!(fading[0] > 0.0 && fading[0] < 1.0, "part way: {fading:?}");
     cx.executor().advance_clock(Duration::from_millis(
-        ferrite_ui::theme::MOTION_STREAM_FADE_MS,
+        ferrite_ui::theme::MOTION_STREAM.ms,
     ));
     display_frames(cx);
     assert!(arriving(cx).is_empty(), "and lands");
@@ -1311,7 +1311,7 @@ fn working_and_unread_panes_cost_at_most_one_pulse_tick_rate(cx: &mut TestAppCon
         cx.debug_bounds("progress-mark-live").is_some(),
         "the premise: a working mark is on screen"
     );
-    // The nav pulses no dot now (theme rule 8): unread is ink. The loop it
+    // The nav pulses no dot: unread is ink. The loop it
     // keeps is a working Thread's working mark, on the same clock.
     assert!(
         cx.debug_bounds("working-mark").is_some(),
@@ -1411,7 +1411,7 @@ fn the_panel_slides_shut_when_focus_moves_to_a_draft(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_preview_snaps_the_panel_wide(cx: &mut TestAppContext) {
     use crate::cockpit::panel::least_w;
-    use ferrite_ui::theme::{PANEL_PAD_L, PANEL_PAD_R};
+    use ferrite_ui::theme::S6;
     ferrite_ui::motion::testing::drive();
     let (view, cx) = panel_window("motion-panel-preview", cx);
     let dir = scratch("motion-panel-preview-file");
@@ -1432,7 +1432,7 @@ fn a_preview_snaps_the_panel_wide(cx: &mut TestAppContext) {
         .debug_bounds("panel-preview")
         .expect("the preview's card");
     assert!(
-        (f32::from(card.size.width) - (wide - PANEL_PAD_L - PANEL_PAD_R)).abs() <= 0.5,
+        (f32::from(card.size.width) - (wide - S6 - S6)).abs() <= 0.5,
         "laid out at its width: {card:?}"
     );
 
@@ -1491,11 +1491,10 @@ fn a_preview_opens_a_hidden_panel(cx: &mut TestAppContext) {
     );
 }
 
-/// A nav row's hover lands at once (`motion::HOVER_SNAP`, as Claude's
-/// rows): drawn on the frame the pointer arrives, and no frame after it,
-/// coming or going.
+/// A nav row's hover blends in over `motion::HOVER_ROW` (the prototype's
+/// rows'), and once it lands asks for no frame, coming or going.
 #[gpui::test]
-fn a_nav_row_hover_snaps_and_asks_for_no_frames(cx: &mut TestAppContext) {
+fn a_nav_row_hover_blends_and_then_asks_for_no_frames(cx: &mut TestAppContext) {
     ferrite_ui::motion::testing::drive();
     let (core, _fake) = cockpit("motion-hover", 2);
     let thread = core.threads()[1];
@@ -1504,14 +1503,19 @@ fn a_nav_row_hover_snaps_and_asks_for_no_frames(cx: &mut TestAppContext) {
     tick(cx);
     settle(cx);
     let row = debug_bounds(cx, format!("nav-thread-{}", thread.thread().get())).expect("the row");
+    let hover = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, _| ferrite_ui::motion::testing::hover_values())
+            .into_iter()
+            .find(|(key, _)| key.starts_with("nav-thread-"))
+            .map(|(_, value)| value)
+    };
     cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
     cx.run_until_parked();
-    let hovered = cx
-        .update(|_, _| ferrite_ui::motion::testing::hover_values())
-        .into_iter()
-        .any(|(key, value)| key.starts_with("nav-thread-") && value == 1.0);
-    assert!(hovered, "hovered at once");
-    display_frames(cx);
+    assert!(hover(cx).is_some_and(|value| value < 1.0), "it blends in");
+    assert!(display_frames(cx) > 0, "the blend asks for its frames");
+    cockpit_renders_over(cx, ferrite_ui::motion::HOVER_ROW.duration_ms);
+    settle(cx);
+    assert_eq!(hover(cx), Some(1.0), "landed");
     assert_eq!(display_frames(cx), 0, "landed: no more frames");
 
     cx.simulate_mouse_move(
@@ -1520,7 +1524,7 @@ fn a_nav_row_hover_snaps_and_asks_for_no_frames(cx: &mut TestAppContext) {
         gpui::Modifiers::none(),
     );
     cx.run_until_parked();
-    display_frames(cx);
+    settle(cx);
     assert_eq!(display_frames(cx), 0, "back at rest: no more frames");
 }
 
@@ -2006,7 +2010,7 @@ fn a_kit_toast_slides_its_own_height_on_the_toast_tokens(cx: &mut TestAppContext
     // slide's start taken as late as it can be (the end of the frame that
     // first drew the card): a frame stamped `TOAST_IN` after that was drawn
     // at least that far into the slide, however slow the machine.
-    let landed = Duration::from_millis(ferrite_ui::theme::MOTION_TOAST_IN_MS);
+    let landed = Duration::from_millis(ferrite_ui::theme::MOTION_TOAST.ms);
     let mut started = None;
     let mut tops = Vec::new();
     let mut height = px(0.);
@@ -2117,12 +2121,12 @@ fn needs_you_toast_comes_and_goes(
         assert!(waited < 120, "the toast never came");
     }
     let mut rising = 0;
-    for _ in 0..(theme::MOTION_TOAST_IN_MS + 32) / 16 {
+    for _ in 0..(theme::MOTION_TOAST.ms + 32) / 16 {
         rising += display_frame(&view, rebuild_nav, cx);
         assert!(cx.debug_bounds(toast).is_some(), "it stays up as it rises");
     }
     assert!(
-        rising + 1 >= (theme::MOTION_TOAST_IN_MS / 16) as usize,
+        rising + 1 >= (theme::MOTION_TOAST.ms / 16) as usize,
         "it rises in a frame at a time: {rising}"
     );
     assert_eq!(display_frames(cx), 0, "landed: no more frames");
@@ -2146,10 +2150,10 @@ fn needs_you_toast_comes_and_goes(
     let open: &'static str = format!("toast-open-{}", threads[2].thread().get()).leak();
     assert!(cx.debug_bounds(open).is_none(), "with nothing to press");
     let mut leaving = 0;
-    for _ in 0..(theme::MOTION_TOAST_OUT_MS + 32) / 16 {
+    for _ in 0..(theme::MOTION_TOAST.ms + 32) / 16 {
         leaving += display_frame(&view, rebuild_nav, cx);
         let shown = cx.executor().now() - went + Duration::from_millis(16);
-        if shown < ferrite_ui::motion::TOAST_OUT.duration() {
+        if shown < ferrite_ui::motion::TOAST.duration() {
             assert!(
                 cx.debug_bounds("toast-leaving").is_some(),
                 "its face is drawn until it has faded: gone at {shown:?}"
@@ -2157,7 +2161,7 @@ fn needs_you_toast_comes_and_goes(
         }
     }
     assert!(
-        leaving + 1 >= (theme::MOTION_TOAST_OUT_MS / 16) as usize,
+        leaving + 1 >= (theme::MOTION_TOAST.ms / 16) as usize,
         "it fades out a frame at a time: {leaving}"
     );
     assert_eq!(display_frames(cx), 0, "gone: no more frames");
@@ -2170,7 +2174,7 @@ fn needs_you_toast_comes_and_goes(
     (rising, leaving)
 }
 
-/// The Needs-you toast (FL-18) rises in over `motion::TOAST_IN` and, when it
+/// The Needs-you toast (FL-18) rises in over `motion::TOAST` and, when it
 /// goes on its own, fades away over `TOAST_OUT` as a face with no answers
 /// to press — frames only while it moves.
 #[gpui::test]
@@ -2222,13 +2226,13 @@ fn nav_rebuilds_starve_no_entrance(cx: &mut TestAppContext) {
         view.open_palette(crate::palette::PaletteScope::All, "", window, cx)
     });
     cx.run_until_parked();
-    plays_beside_nav_rebuilds(&view, theme::MOTION_DIALOG_IN_MS, "palette", cx);
+    plays_beside_nav_rebuilds(&view, theme::MOTION_DIALOG.ms, "palette", cx);
     cx.simulate_keystrokes("escape");
     cockpit_renders_over(cx, 300);
 
     view.update(cx, |view, cx| view.toggle_settings(cx));
     cx.run_until_parked();
-    plays_beside_nav_rebuilds(&view, theme::MOTION_DIALOG_IN_MS, "settings sheet", cx);
+    plays_beside_nav_rebuilds(&view, theme::MOTION_DIALOG.ms, "settings sheet", cx);
 }
 
 /// A reader's slide with the nav rebuilt alone on every frame: it still
@@ -2251,7 +2255,7 @@ fn nav_rebuilds_starve_no_review_slide(cx: &mut TestAppContext) {
         cx.notify();
     });
     cx.run_until_parked();
-    plays_beside_nav_rebuilds(&view, theme::MOTION_SLOT_OPEN_MS, "review open", cx);
+    plays_beside_nav_rebuilds(&view, theme::MOTION_SLOT_OPEN.ms, "review open", cx);
 }
 
 /// The palette comes in on `dialog-in` over its veil darkening in: frames
@@ -2267,7 +2271,7 @@ fn the_palette_comes_in_and_rebuilds_no_pane(cx: &mut TestAppContext) {
     // redraws its line once; the entrance is every frame after.
     let mut frames = frames_over(cx, 16);
     let panes = pane_builds(&threads);
-    frames += frames_over(cx, theme::MOTION_DIALOG_IN_MS + 16);
+    frames += frames_over(cx, theme::MOTION_DIALOG.ms + 16);
     let built = built_since(&threads, &panes);
     eprintln!("PALETTE_ENTRANCE frames={frames} pane_builds={built:?}");
     assert!(frames > 0, "the palette comes in");

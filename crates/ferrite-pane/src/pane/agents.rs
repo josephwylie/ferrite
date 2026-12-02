@@ -289,7 +289,7 @@ fn unlink(text: &str) -> String {
 /// brightens under the pointer ([`agent_row`] says which words). `open`,
 /// laid over the whole row, opens the agent's own transcript. `targeted`: the keyboard's walk has landed on
 /// the row (its focus, whose keys open the agent and stop it); it wears
-/// `paint::RAISED`, as a targeted disclosure does.
+/// `SEL`, as a targeted disclosure does.
 pub(crate) fn render_agent(
     block: BlockId,
     tool: &ToolBlock,
@@ -313,49 +313,49 @@ pub(crate) fn render_agent(
     let clock = face.and_then(|face| face.clock);
     // T3: the status reads muted, destructive once it failed.
     let ink = if standing == Standing::Failed {
-        theme::BLOCKED
+        theme::DANGER
     } else {
-        INK_SUBTLE
+        TEXT_2
     };
     let title = div()
         .debug_selector(|| "agent-call".into())
         .min_w_0()
         .truncate()
-        .text_size(px(theme::FS_BADGE))
-        .line_height(px(theme::LH_META))
+        .text_size(px(theme::T_SM))
+        .line_height(px(theme::LH_SM))
         .font_weight(theme::W_LABEL)
-        .text_color(rgb(INK_STRONG))
+        .text_color(rgb(TEXT))
         .child(selection.line(block, title, Vec::new()));
     // T3: the title, then `on pc` muted at the same size, kept whole.
     let title = div()
         .flex()
         .items_baseline()
-        .gap(px(theme::SPACE_2))
+        .gap(px(theme::S4))
         .min_w_0()
         .child(title)
         .children(on.map(|on| {
             div()
                 .debug_selector(|| "agent-on".into())
                 .flex_shrink_0()
-                .text_size(px(theme::FS_BADGE))
-                .line_height(px(theme::LH_META))
-                .text_color(rgb(INK_SUBTLE))
+                .text_size(px(theme::T_SM))
+                .line_height(px(theme::LH_SM))
+                .text_color(rgb(TEXT_2))
                 .child(on)
         }));
     let detail_line = div()
         .debug_selector(|| "agent-detail".into())
         .min_w_0()
         .truncate()
-        .text_size(px(theme::AGENT_DETAIL_FS))
-        .line_height(px(theme::AGENT_DETAIL_LH))
+        .text_size(px(theme::T_XS))
+        .line_height(px(theme::LH_CODE))
         .text_color(rgb(ink))
         .child(selection.line(block, detail, Vec::new()));
     let label = label.map(|word| {
         div()
             .debug_selector(move || format!("agent-status-{word}"))
             .flex_shrink_0()
-            .text_size(px(theme::FS_BADGE))
-            .line_height(px(theme::LH_META))
+            .text_size(px(theme::T_SM))
+            .line_height(px(theme::LH_SM))
             .text_color(rgb(ink))
             .child(word)
     });
@@ -369,13 +369,13 @@ pub(crate) fn render_agent(
         .relative()
         .flex()
         .items_center()
-        .gap(px(theme::AGENT_ROW_GAP))
+        .gap(px(theme::S4))
         .w_full()
         .min_w_0()
-        .px(px(theme::AGENT_ROW_PAD_X))
-        .py(px(theme::AGENT_ROW_PAD_Y))
-        .rounded(px(theme::AGENT_ROW_RADIUS))
-        .when(opens, |row| row.hover(|style| style.bg(theme::paint::HOVER)))
+        .px(px(theme::S4))
+        .py(px(theme::S3))
+        .rounded(px(theme::R_CTL))
+        .when(opens, |row| row.hover(|style| style.bg(theme::HOVER)))
         .child(avatar(face.map(|face| face.provider), Some(standing), ground, false))
         .child(
             div()
@@ -389,13 +389,13 @@ pub(crate) fn render_agent(
         .children(label)
         .children(elapsed)
         .children(opens.then(|| {
-            icons::icon(icons::CHEVRON_RIGHT, theme::AGENT_CHEVRON, theme::TEXT_FAINT)
-                .group_hover(DISCLOSURE_ROW, |style| style.text_color(rgb(INK_STRONG)))
+            icons::icon(icons::CHEVRON_RIGHT, theme::ICON, theme::TEXT_3)
+                .group_hover(DISCLOSURE_ROW, |style| style.text_color(rgb(TEXT)))
         }))
         .children(open);
     match targeted {
         Some(focus) => row
-            .bg(theme::paint::RAISED)
+            .bg(theme::SEL)
             .child(
                 div()
                     .debug_selector(|| "tool-disclosure-keyboard-target".into())
@@ -470,9 +470,9 @@ pub(crate) fn render_agent_card(
         .children((more > 0).then(|| {
             ringed(
                 disc()
-                    .text_size(px(theme::AGENT_MORE_FS))
+                    .text_size(px(theme::T_2XS))
                     .font_weight(theme::W_LABEL)
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_color(rgb(TEXT_2))
                     .child(SharedString::from(format!("+{more}"))),
                 ground,
                 receded,
@@ -480,9 +480,9 @@ pub(crate) fn render_agent_card(
             .ml(px(-theme::AGENT_AVATAR_OVERLAP))
         }));
     let status_ink = match () {
-        _ if active => theme::BLUE,
-        _ if failed => theme::BLOCKED,
-        _ => INK_SUBTLE,
+        _ if active => theme::STEEL,
+        _ if failed => theme::DANGER,
+        _ => TEXT_2,
     };
     let words = div()
         .flex()
@@ -492,8 +492,8 @@ pub(crate) fn render_agent_card(
         .child(
             div()
                 .debug_selector(|| "agent-card-title".into())
-                .text_size(px(theme::FS_BADGE))
-                .line_height(px(theme::LH_META))
+                .text_size(px(theme::T_SM))
+                .line_height(px(theme::LH_SM))
                 .font_weight(theme::W_STRONG)
                 .child(row_cx.selection.line(leader.id, text::agent_card_title(&tools), Vec::new())),
         )
@@ -502,8 +502,8 @@ pub(crate) fn render_agent_card(
                 .debug_selector(|| "agent-card-status".into())
                 .min_w_0()
                 .truncate()
-                .text_size(px(theme::AGENT_MORE_FS))
-                .line_height(px(theme::AGENT_MORE_LH))
+                .text_size(px(theme::T_2XS))
+                .line_height(px(theme::LH_SM))
                 .text_color(rgb(status_ink))
                 .child(row_cx.selection.line(leader.id, text::agent_card_status(&tools), Vec::new())),
         );
@@ -515,12 +515,12 @@ pub(crate) fn render_agent_card(
         .relative()
         .flex()
         .items_center()
-        .gap(px(theme::AGENT_ROW_GAP))
+        .gap(px(theme::S4))
         .w_full()
         .min_w_0()
-        .py(px(theme::AGENT_CARD_PAD_Y))
-        .pr(px(theme::AGENT_CARD_PAD_R))
-        .text_color(rgb(if receded { INK_SUBTLE } else { INK_STRONG }))
+        .py(px(theme::S4))
+        .pr(px(theme::S5))
+        .text_color(rgb(if receded { TEXT_2 } else { TEXT }))
         .child(stack)
         .child(receding(words, receded))
         .children(clock.map(|clock| receding(elapsed("agent-card-elapsed", clock), receded)))
@@ -528,9 +528,9 @@ pub(crate) fn render_agent_card(
             div().flex_shrink_0().child(ferrite_ui::motion::settled(
                 SharedString::from(format!("agent-card-chevron-{key}")),
                 open,
-                ferrite_ui::motion::AGENT_CHEVRON,
+                ferrite_ui::motion::CHEVRON,
                 |turn| {
-                    icons::icon(icons::CHEVRON_DOWN, theme::AGENT_CHEVRON, INK_SUBTLE)
+                    icons::icon(icons::CHEVRON_DOWN, theme::ICON, TEXT_2)
                         .with_transformation(gpui::Transformation::rotate(gpui::radians(
                             std::f32::consts::PI * turn,
                         )))
@@ -540,7 +540,7 @@ pub(crate) fn render_agent_card(
         ))
         .children(overlay);
     if targeted {
-        trigger = trigger.bg(theme::paint::RAISED).child(
+        trigger = trigger.bg(theme::SEL).child(
             div()
                 .debug_selector(|| "tool-disclosure-keyboard-target".into())
                 .absolute()
@@ -557,12 +557,12 @@ pub(crate) fn render_agent_card(
             .flex_col()
             .w_full()
             .min_w_0()
-            .my(px(theme::AGENT_PANEL_MARGIN_Y))
-            .p(px(theme::AGENT_PANEL_PAD))
-            .rounded(px(theme::AGENT_PANEL_RADIUS))
+            .my(px(theme::S2))
+            .p(px(theme::S2))
+            .rounded(px(theme::R_CARD))
             .border_1()
-            .border_color(gpui::Hsla::from(theme::paint::LINE).opacity(0.6))
-            .bg(gpui::Hsla::from(theme::paint::CARD).opacity(0.3))
+            .border_color(gpui::Hsla::from(theme::LINE).opacity(0.6))
+            .bg(gpui::Hsla::from(rgb(theme::GROUND)).opacity(0.3))
             .children(rows)
     });
     div()
@@ -641,10 +641,10 @@ impl Standing {
     /// destructive failed, muted stopped.
     fn ink(self) -> u32 {
         match self {
-            Self::Running | Self::Waiting => theme::BLUE,
-            Self::Done => theme::GREEN,
-            Self::Failed => theme::BLOCKED,
-            Self::Stopped => theme::TEXT_FAINT,
+            Self::Running | Self::Waiting => theme::STEEL,
+            Self::Done => theme::OK,
+            Self::Failed => theme::DANGER,
+            Self::Stopped => theme::TEXT_3,
         }
     }
 }
@@ -659,12 +659,12 @@ fn avatar(
     ground: u32,
     receded: bool,
 ) -> Div {
-    let (mark, ink) = provider.map_or((icons::BOT, INK_SUBTLE), ferrite_ui::provider::mark);
+    let (mark, ink) = provider.map_or((icons::BOT, TEXT_2), ferrite_ui::provider::mark);
     ringed(
         disc()
             .border_1()
-            .border_color(gpui::Hsla::from(theme::paint::LINE).opacity(0.7))
-            .child(icons::icon(mark, theme::AGENT_AVATAR_ICON, ink)),
+            .border_color(gpui::Hsla::from(theme::LINE).opacity(0.7))
+            .child(icons::icon(mark, theme::ICON, ink)),
         ground,
         receded,
     )
@@ -692,7 +692,7 @@ fn disc() -> Div {
         .justify_center()
         .size(px(theme::AGENT_AVATAR))
         .rounded_full()
-        .bg(rgba(theme::AGENT_AVATAR_FILL))
+        .bg(theme::HOVER)
 }
 
 /// `disc` on its ring, in a slot of its size that a status dot can sit in.
@@ -740,9 +740,9 @@ fn elapsed(selector: &'static str, clock: AgentClock) -> Div {
         div()
             .debug_selector(move || selector.into())
             .flex_shrink_0()
-            .text_size(px(theme::FS_BADGE))
-            .line_height(px(theme::LH_META))
-            .text_color(rgb(INK_SUBTLE)),
+            .text_size(px(theme::T_SM))
+            .line_height(px(theme::LH_SM))
+            .text_color(rgb(TEXT_2)),
     )
     .child(clock.face())
 }

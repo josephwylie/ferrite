@@ -416,7 +416,7 @@ fn the_send_circle_stays_inside_a_narrow_box(cx: &mut TestAppContext) {
         let send = cx.debug_bounds("composer-send").expect("the send circle");
         assert!(
             send.left() >= field.left()
-                && send.right() <= field.right() - px(ferrite_ui::theme::COMPOSER_ROW_PAD - 0.5),
+                && send.right() <= field.right() - px(ferrite_ui::theme::S3 - 0.5),
             "at {width}px send stands inside the box: {send:?} / {field:?}"
         );
         let mode = debug_bounds(cx, format!("mode-picker-{}", thread.thread().get())).expect("mode");
@@ -568,10 +568,10 @@ fn the_queue_strip_edits_and_sends_now(cx: &mut TestAppContext) {
         .debug_bounds(format!("composer-queue-{namespace}").leak())
         .expect("the strip");
     let block = cx.debug_bounds("composer-block").expect("the box");
-    assert_eq!(strip.size.height, px(ferrite_ui::theme::QUEUE_CARD_H));
+    assert_eq!(strip.size.height, px(ferrite_ui::theme::HEAD));
     assert_eq!(
         block.top() - strip.bottom(),
-        px(ferrite_ui::theme::QUEUE_CARD_GAP),
+        px(ferrite_ui::theme::S4),
         "its own card, over the box"
     );
     assert_eq!(
@@ -661,9 +661,9 @@ fn the_model_chip_leads_with_its_providers_mark(cx: &mut TestAppContext) {
     )
     .expect("the provider's mark");
     assert!(chip.contains(&mark.center()), "{mark:?} in {chip:?}");
-    assert_eq!(mark.size.width, px(ferrite_ui::theme::MODEL_PICKER_MARK));
+    assert_eq!(mark.size.width, px(ferrite_ui::theme::ICON_LG));
     assert!(
-        mark.left() - chip.left() <= px(ferrite_ui::theme::FOOTER_CHIP_PAD_X + 1.),
+        mark.left() - chip.left() <= px(ferrite_ui::theme::S3 + 1.),
         "the mark leads: {mark:?} / {chip:?}"
     );
 }

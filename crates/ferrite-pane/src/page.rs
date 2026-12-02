@@ -142,10 +142,7 @@ impl PageView {
         };
         let page = crate::visual::web::Page {
             html,
-            theme_css: crate::visual::tokens::theme_css(
-                crate::visual::tokens::Scheme::APP,
-                ferrite_core::settings::ReadingSize::STANDARD,
-            ),
+            theme_css: crate::visual::tokens::theme_css(ferrite_core::settings::ReadingSize::STANDARD),
         };
         Shown::Live(
             self.web

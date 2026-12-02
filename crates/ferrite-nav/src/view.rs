@@ -428,7 +428,7 @@ impl NavView {
     }
 
     /// `face` as the button that opens `menu` under itself (ADR 0043):
-    /// while that menu is up the button wears `CHIP_OPEN` and shows no
+    /// while that menu is up the button wears `CONTROL_HOVER` and shows no
     /// tip, and its press asks the window (`NavEvent::Door`).
     fn door<F: MenuButton + 'static>(
         &self,

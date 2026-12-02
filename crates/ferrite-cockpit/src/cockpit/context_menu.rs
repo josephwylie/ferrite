@@ -181,7 +181,7 @@ pub(super) struct ContextMenu {
     /// The menu's corner at `at`: its top left at the pointer, the corner
     /// on its button's edge under a button (`open_context_menu_below`).
     pub(super) corner: gpui::Anchor,
-    /// Opened under a button: `at` is `MENU_UNDER_GAP` over the button and
+    /// Opened under a button: `at` is `S2` over the button and
     /// this drops the menu to the same gap under it. Where the window has
     /// less room below than the menu needs, the menu scrolls there, or
     /// hangs over the button where even two rows would not fit (see
@@ -277,7 +277,7 @@ impl CockpitView {
     }
 
     /// The menu under `button`, its `edge` on the button's matching edge,
-    /// `MENU_UNDER_GAP` below it, scrolling where the window has less room
+    /// `S2` below it, scrolling where the window has less room
     /// below than its rows need and over the button where it has room for
     /// less than two.
     pub(super) fn open_context_menu_below(
@@ -288,7 +288,7 @@ impl CockpitView {
         from_door: bool,
         cx: &mut Context<Self>,
     ) {
-        let gap = px(ferrite_ui::theme::MENU_UNDER_GAP);
+        let gap = px(ferrite_ui::theme::S2);
         let (x, corner) = match edge {
             Edge::Left => (button.left(), gpui::Anchor::TopLeft),
             Edge::Right => (button.right(), gpui::Anchor::TopRight),
@@ -1166,18 +1166,18 @@ impl CockpitView {
     ) -> Option<AnyElement> {
         let mut shell = menu::shell();
         // Where the open submenu's parent row stands: the submenu's top.
-        let mut parent_top = px(ferrite_ui::theme::FLOAT_PAD);
+        let mut parent_top = px(ferrite_ui::theme::S2);
         let mut y = parent_top;
         if matches!(open.target, MenuTarget::Details(_)) {
             shell = shell.child(div().h(px(28.)).px(px(8.)).flex().items_center()
-                .text_size(px(11.)).text_color(rgb(ferrite_ui::theme::INK_SUBTLE))
+                .text_size(px(11.)).text_color(rgb(ferrite_ui::theme::TEXT_2))
                 .child("Show in thread details"));
             y += px(28.);
         }
         for (index, row) in open.rows.iter().enumerate() {
             shell = match row {
                 None => {
-                    y += px(1. + 2. * ferrite_ui::theme::MENU_RULE_GAP);
+                    y += px(1. + 2. * ferrite_ui::theme::S2);
                     shell.child(menu::rule())
                 }
                 Some((item, verb)) => {
@@ -1194,12 +1194,12 @@ impl CockpitView {
                     let cursor = open.cursor == MenuCursor::Row(index);
                     let face = menu::row(index, item, cursor, open.armed == Some(index))
                         .debug_selector(move || format!("context-menu-row-{index}"))
-                        .when(lit, |row| row.bg(ferrite_ui::theme::paint::FLOAT_HOVER))
+                        .when(lit, |row| row.bg(ferrite_ui::theme::HOVER))
                         .when(parent, |row| {
                             row.child(ferrite_ui::icons::icon(
                                 ferrite_ui::icons::CHEVRON_RIGHT,
-                                ferrite_ui::theme::ROW_ICON,
-                                ferrite_ui::theme::INK_SUBTLE,
+                                ferrite_ui::theme::ICON,
+                                ferrite_ui::theme::TEXT_2,
                             ))
                         })
                         // Resting on a parent opens its submenu; on any
@@ -1233,8 +1233,8 @@ impl CockpitView {
         // room it has. Where that room cannot show two rows, it hangs over
         // the trigger instead (the same gap above), scrolling in the room
         // there.
-        let pad = px(ferrite_ui::theme::GRID_PAD);
-        let usable = px(2. * (ferrite_ui::theme::FLOAT_ROW_H + ferrite_ui::theme::FLOAT_PAD));
+        let pad = px(ferrite_ui::theme::WINDOW_PAD);
+        let usable = px(2. * (ferrite_ui::theme::ROW + ferrite_ui::theme::S2));
         let hang = open.drop.map(|drop| {
             let below = window.viewport_size().height - open.at.y - drop - pad;
             let above = open.at.y - pad;
@@ -1245,7 +1245,7 @@ impl CockpitView {
             }
         });
         let shell = match hang {
-            Some((_, room)) if y + px(ferrite_ui::theme::FLOAT_PAD) > room => shell
+            Some((_, room)) if y + px(ferrite_ui::theme::S2) > room => shell
                 .max_h(room)
                 .id("context-menu-scroll")
                 .overflow_y_scroll()
@@ -1275,9 +1275,9 @@ impl CockpitView {
             }
             // Its first row level with its parent (the shell's pad above both).
             ferrite_ui::float::beside(
-                ferrite_ui::theme::SUBMENU_GAP,
-                f32::from(parent_top) - ferrite_ui::theme::FLOAT_PAD,
-                ferrite_ui::theme::GRID_PAD,
+                ferrite_ui::theme::S1,
+                f32::from(parent_top) - ferrite_ui::theme::S2,
+                ferrite_ui::theme::WINDOW_PAD,
                 ferrite_ui::components::on_bounds(side, self.record_trigger(SUBMENU.into()))
                     .into_any_element(),
             )
@@ -1334,7 +1334,7 @@ fn row_height(item: &menu::Item) -> f32 {
     if item.note.is_some() {
         ferrite_ui::theme::FLOAT_ROW_NOTE_H
     } else {
-        ferrite_ui::theme::FLOAT_ROW_H
+        ferrite_ui::theme::ROW
     }
 }
 

@@ -42,7 +42,7 @@ fn monogram(name: &str) -> String {
 }
 
 /// T3's `projectColor`: over the trimmed, lowercased name (`project` when
-/// empty), `index = (index * 31 + codepoint) % 18`.
+/// empty), `index = (index * 31 + codepoint) % PROJECT_HUES.len()`.
 fn hue(name: &str) -> usize {
     let seed = name.trim().to_lowercase();
     let seed = if seed.is_empty() { "project" } else { &seed };
@@ -51,19 +51,19 @@ fn hue(name: &str) -> usize {
     })
 }
 
-/// The badge: a `NAV_BADGE` square at a quarter radius, its ground the
+/// The badge: a `MARK` square at a quarter radius, its ground the
 /// hue at 14% and its monogram in the hue, mono 700 at
-/// `FS_PROJECT_BADGE`. T3 stretches the monogram to exactly 12px (6px for
+/// `T_2XS`. T3 stretches the monogram to exactly 12px (6px for
 /// one glyph); gpui has no `textLength`, so each glyph takes a fixed
 /// `PROJECT_BADGE_GLYPH_W` cell, which spaces any two letters alike.
 pub fn project_badge(name: &str) -> Div {
-    badge(name, NAV_BADGE, 1.0)
+    badge(name, MARK, 1.0)
 }
 
 /// The badge with its hue's saturation scaled by `saturation`: 0 is T3's
 /// `grayscale` (a slim row at rest), 1 the hue.
 pub fn project_badge_saturated(name: &str, saturation: f32) -> Div {
-    badge(name, NAV_BADGE, saturation)
+    badge(name, MARK, saturation)
 }
 
 /// The badge `size` square, its monogram in proportion: T3's hover card
@@ -73,7 +73,7 @@ pub fn project_badge_sized(name: &str, size: f32) -> Div {
 }
 
 fn badge(name: &str, size: f32, saturation: f32) -> Div {
-    let scale = size / NAV_BADGE;
+    let scale = size / MARK;
     let (letters, hue) = project_monogram(name);
     let ink = PROJECT_HUES[hue];
     let toned = |color: gpui::Hsla| gpui::Hsla {
@@ -90,7 +90,7 @@ fn badge(name: &str, size: f32, saturation: f32) -> Div {
         .rounded(px(size / 4.0))
         .bg(toned(rgba((ink << 8) | PROJECT_BADGE_GROUND_ALPHA).into()))
         .font_family(FONT_CODE)
-        .text_size(px(FS_PROJECT_BADGE * scale))
+        .text_size(px(T_2XS * scale))
         .line_height(px(size))
         .font_weight(FontWeight::BOLD)
         .text_color(toned(rgb(ink).into()))
@@ -120,17 +120,17 @@ mod tests {
         assert_eq!(monogram("--"), "PR");
     }
 
-    /// The hue is the `(i*31+cp)%18` hash of the lowercased name, so one
+    /// The hue is the `(i*31+cp)%8` hash of the lowercased name, so one
     /// Project always wears one hue (values worked by hand from the rule).
     #[test]
     fn a_hue_is_a_stable_hash_of_the_name() {
-        assert_eq!(PROJECT_HUES.len(), 18);
-        assert_eq!(hue("ferrite"), 15);
-        assert_eq!(hue("relay"), 13);
-        assert_eq!(hue("web2"), 8);
+        assert_eq!(PROJECT_HUES.len(), 8);
+        assert_eq!(hue("ferrite"), 3);
+        assert_eq!(hue("relay"), 1);
+        assert_eq!(hue("web2"), 6);
         assert_eq!(hue("Ferrite "), hue("ferrite"), "trimmed and lowercased");
         assert_eq!(hue(""), hue("project"));
-        assert_eq!(project_monogram("relay"), ("RY".to_string(), 13));
+        assert_eq!(project_monogram("relay"), ("RY".to_string(), 1));
     }
 
     /// The tile: 16px, radius 4, the hue at 14% under the hue's letters.
@@ -140,13 +140,12 @@ mod tests {
         let style = badge.style();
         assert_eq!(style.size.width, Some(px(16.0).into()));
         assert_eq!(style.corner_radii.top_left, Some(px(4.0).into()));
-        let indigo = PROJECT_HUES[13];
+        let relay = PROJECT_HUES[1];
         assert_eq!(
             style.background,
-            Some(gpui::Hsla::from(rgba((indigo << 8) | 0x24)).into()),
+            Some(gpui::Hsla::from(rgba((relay << 8) | 0x24)).into()),
             "14% of the hue"
         );
-        assert_eq!(FS_PROJECT_BADGE, 8.25);
         assert_eq!(2.0 * PROJECT_BADGE_GLYPH_W, 12.0, "two glyphs fill 12px");
     }
 }

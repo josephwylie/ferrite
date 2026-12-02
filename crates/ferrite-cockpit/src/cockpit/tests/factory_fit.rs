@@ -618,7 +618,7 @@ fn start_settings_have_no_gap_and_their_controls_are_reachable(cx: &mut TestAppC
     let kind = bounds(cx, "start-kind".into());
     let note = bounds(cx, "start-kind-note".into());
     assert!(
-        note.top() - kind.bottom() <= px(ferrite_ui::theme::SPACE_3 + 1.),
+        note.top() - kind.bottom() <= px(ferrite_ui::theme::S5 + 1.),
         "the note under its picker: {kind:?} {note:?}"
     );
     click(cx, "start-kind");

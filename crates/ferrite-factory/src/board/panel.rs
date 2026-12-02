@@ -47,15 +47,15 @@ impl FactoryView {
         let tab = self.tab;
         let id = task.id.clone();
 
-        let mut actions = div().flex().items_center().gap(px(SPACE_2));
+        let mut actions = div().flex().items_center().gap(px(S4));
         // Archived, a Task is read-only (#226).
         let archived = task.archived();
         if archived {
             actions = actions.child(
                 div()
                     .debug_selector(|| "task-archived".into())
-                    .text_size(px(FS_META))
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_size(px(T_SM))
+                    .text_color(rgb(TEXT_2))
                     .child(SharedString::from(match task.keeping.archived_ms {
                         Some(at) => format!("Archived {}", factory_board::when_label(at)),
                         None => "Archived".to_string(),
@@ -101,13 +101,13 @@ impl FactoryView {
             .flex()
             .flex_col()
             .flex_shrink_0()
-            .gap(px(SPACE_2))
-            .p(px(SPACE_4))
+            .gap(px(S4))
+            .p(px(S6))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_2))
+                    .gap(px(S4))
                     .child(
                         div()
                             .flex_1()
@@ -123,9 +123,9 @@ impl FactoryView {
                     .debug_selector(|| "task-status".into())
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_2))
-                    .text_size(px(FS_META))
-                    .text_color(rgb(INK_SUBTLE))
+                    .gap(px(S4))
+                    .text_size(px(T_SM))
+                    .text_color(rgb(TEXT_2))
                     .child(ferrite_ui::components::status_dot(status_ink(task.status)))
                     .child(task.status.word())
                     .child("\u{b7}")
@@ -140,10 +140,10 @@ impl FactoryView {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(SPACE_1))
-            .px(px(SPACE_4))
+            .gap(px(S2))
+            .px(px(S6))
             .border_b_1()
-            .border_color(paint::LINE);
+            .border_color(LINE);
         for each in TaskTab::ALL {
             let key = format!("task-tab-{}", each.key());
             let selected = each == tab;
@@ -151,17 +151,17 @@ impl FactoryView {
                 div()
                     .id(SharedString::from(key.clone()))
                     .debug_selector(move || key.clone())
-                    .px(px(SPACE_2))
-                    .h(px(CONTROL_H))
+                    .px(px(S4))
+                    .h(px(CTL))
                     .flex()
                     .items_center()
-                    .rounded(px(R_CONTROL))
+                    .rounded(px(R_CTL))
                     .cursor_pointer()
-                    .text_size(px(FS_LABEL))
+                    .text_size(px(T_MD))
                     .font_weight(if selected { W_LABEL } else { W_BODY })
-                    .text_color(rgb(if selected { INK_STRONG } else { INK_SUBTLE }))
-                    .when(selected, |tab| tab.bg(paint::RAISED))
-                    .when(!selected, |tab| tab.hover(|tab| tab.bg(paint::HOVER)))
+                    .text_color(rgb(if selected { TEXT } else { TEXT_2 }))
+                    .when(selected, |tab| tab.bg(SEL))
+                    .when(!selected, |tab| tab.hover(|tab| tab.bg(HOVER)))
                     .child(each.word())
                     .on_click(
                         cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(FactoryEvent::Tab(each))),
@@ -179,11 +179,11 @@ impl FactoryView {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(SPACE_0_5))
+                        .gap(px(S1))
                         .child(
                             div()
-                                .text_size(px(FS_META))
-                                .text_color(rgb(INK_SUBTLE))
+                                .text_size(px(T_SM))
+                                .text_color(rgb(TEXT_2))
                                 .child(label),
                         )
                         .child(div().child(SharedString::from(text)))
@@ -196,8 +196,8 @@ impl FactoryView {
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap(px(SPACE_3))
-                    .p(px(SPACE_4))
+                    .gap(px(S5))
+                    .p(px(S6))
                     .children(
                         task.result
                             .clone()
@@ -221,8 +221,8 @@ impl FactoryView {
                     .debug_selector(|| "task-activity".into())
                     .flex()
                     .flex_col()
-                    .gap(px(SPACE_2))
-                    .p(px(SPACE_4))
+                    .gap(px(S4))
+                    .p(px(S6))
                     .overflow_y_scroll();
                 for (at, entry) in task.activity.iter().enumerate() {
                     let who = entry.by.word();
@@ -234,13 +234,13 @@ impl FactoryView {
                         div()
                             .debug_selector(move || format!("task-activity-{at}"))
                             .flex()
-                            .gap(px(SPACE_2))
+                            .gap(px(S4))
                             .child(
                                 div()
                                     .flex_shrink_0()
                                     .w(px(64.))
-                                    .text_size(px(FS_META))
-                                    .text_color(rgb(INK_SUBTLE))
+                                    .text_size(px(T_SM))
+                                    .text_color(rgb(TEXT_2))
                                     .child(who),
                             )
                             .child(div().flex_1().min_w_0().child(SharedString::from(text))),
@@ -252,13 +252,13 @@ impl FactoryView {
                 let fact = |label: &'static str, text: String| {
                     div()
                         .flex()
-                        .gap(px(SPACE_2))
+                        .gap(px(S4))
                         .child(
                             div()
                                 .flex_shrink_0()
                                 .w(px(80.))
-                                .text_size(px(FS_META))
-                                .text_color(rgb(INK_SUBTLE))
+                                .text_size(px(T_SM))
+                                .text_color(rgb(TEXT_2))
                                 .child(label),
                         )
                         .child(div().flex_1().min_w_0().child(SharedString::from(text)))
@@ -268,8 +268,8 @@ impl FactoryView {
                     .debug_selector(|| "task-context".into())
                     .flex()
                     .flex_col()
-                    .gap(px(SPACE_2))
-                    .p(px(SPACE_4))
+                    .gap(px(S4))
+                    .p(px(S6))
                     .overflow_y_scroll()
                     .child(fact("Branch", task.branch.clone()))
                     .children(
@@ -291,9 +291,9 @@ impl FactoryView {
                     )
                     .child(
                         div()
-                            .pt(px(SPACE_2))
-                            .text_size(px(FS_META))
-                            .text_color(rgb(INK_SUBTLE))
+                            .pt(px(S4))
+                            .text_size(px(T_SM))
+                            .text_color(rgb(TEXT_2))
                             .child("Instructions"),
                     )
                     .child(
@@ -310,15 +310,15 @@ impl FactoryView {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .p(px(SPACE_2))
+                    .p(px(S4))
                     .child(slot.draw())
                     .into_any_element(),
                 Some(WorkerTab::Read(text)) => worker_read(text, cx),
                 Some(WorkerTab::Had(workers)) => worker_history(task, workers, cx),
                 None => div()
                     .debug_selector(|| "task-worker-none".into())
-                    .p(px(SPACE_4))
-                    .text_color(rgb(INK_SUBTLE))
+                    .p(px(S6))
+                    .text_color(rgb(TEXT_2))
                     .child("No agent is working on this task right now.")
                     .into_any_element(),
             },
@@ -332,7 +332,7 @@ impl FactoryView {
             .w(px(TASK_PANEL_W))
             .min_h_0()
             .border_l_1()
-            .border_color(paint::LINE)
+            .border_color(LINE)
             .child(head)
             .child(tabs)
             .child(div().flex_1().min_h_0().flex().flex_col().child(content))
@@ -354,16 +354,16 @@ fn worker_read(text: String, cx: &mut Context<FactoryView>) -> AnyElement {
         .min_h_0()
         .flex()
         .flex_col()
-        .gap(px(SPACE_2))
-        .p(px(SPACE_4))
+        .gap(px(S4))
+        .p(px(S6))
         .child(
             div()
                 .id("task-worker-read-back")
                 .debug_selector(|| "task-worker-read-back".into())
                 .cursor_pointer()
-                .text_size(px(FS_META))
-                .text_color(rgb(INK_SUBTLE))
-                .hover(|style| style.text_color(rgb(INK_STRONG)))
+                .text_size(px(T_SM))
+                .text_color(rgb(TEXT_2))
+                .hover(|style| style.text_color(rgb(TEXT)))
                 .child("\u{2190} Its agents")
                 .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                     cx.emit(FactoryEvent::ReadWorker(None))
@@ -389,12 +389,12 @@ fn worker_history(task: &Task, workers: Vec<HadWorker>, cx: &mut Context<Factory
         .debug_selector(|| "task-worker-history".into())
         .flex()
         .flex_col()
-        .gap(px(SPACE_2))
-        .p(px(SPACE_4))
+        .gap(px(S4))
+        .p(px(S6))
         .child(
             div()
-                .text_size(px(FS_META))
-                .text_color(rgb(INK_SUBTLE))
+                .text_size(px(T_SM))
+                .text_color(rgb(TEXT_2))
                 .child(if task.archived() || task.keeping.parked {
                     "Its agents are parked: their Threads are kept until the task is deleted."
                 } else {
@@ -408,12 +408,12 @@ fn worker_history(task: &Task, workers: Vec<HadWorker>, cx: &mut Context<Factory
                 .id(SharedString::from(format!("task-worker-history-{at}")))
                 .debug_selector(move || format!("task-worker-history-{at}"))
                 .cursor_pointer()
-                .hover(|style| style.bg(paint::RAISED))
+                .hover(|style| style.bg(SEL))
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                     cx.emit(FactoryEvent::ReadWorker(Some(thread)))
                 }))
                 .flex()
-                .gap(px(SPACE_2))
+                .gap(px(S4))
                 .child(
                     div()
                         .flex_1()
@@ -423,8 +423,8 @@ fn worker_history(task: &Task, workers: Vec<HadWorker>, cx: &mut Context<Factory
                 )
                 .child(
                     div()
-                        .text_size(px(FS_META))
-                        .text_color(rgb(INK_SUBTLE))
+                        .text_size(px(T_SM))
+                        .text_color(rgb(TEXT_2))
                         .child(SharedString::from(format!("Thread {}", thread.thread().get()))),
                 ),
         );

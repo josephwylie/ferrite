@@ -88,7 +88,7 @@ fn annotation_editor_pointer_feedback_preserves_capture(cx: &mut TestAppContext)
                     height: 200.
                 },
                 ink: Ink {
-                    color: "#346bf1".into(),
+                    color: format!("#{:06x}", ferrite_ui::theme::ACCENT),
                     width: 3.
                 }
             }]
@@ -160,7 +160,7 @@ fn annotation_editor_pointer_feedback_preserves_capture(cx: &mut TestAppContext)
             assert_eq!(
                 ink,
                 &Ink {
-                    color: "#346bf1".into(),
+                    color: format!("#{:06x}", ferrite_ui::theme::ANSI_BLUE),
                     width: 6.
                 }
             );

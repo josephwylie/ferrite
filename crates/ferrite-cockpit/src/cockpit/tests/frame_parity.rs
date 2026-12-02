@@ -215,14 +215,14 @@ fn a_file_opens_in_the_panel_and_closes(cx: &mut TestAppContext) {
     );
 }
 
-/// Theme rule 2: the Solo Pane is the plane itself, flush right of the
+/// The Solo Pane is the plane itself, flush right of the
 /// nav, under the 44px head row, down to the window's foot (no bottom bar)
 /// and to the panel's column (§5.6), which runs from the window's top —
 /// at the mockups' 1600×960.
 #[gpui::test]
 fn the_solo_card_sits_on_the_frame(cx: &mut TestAppContext) {
     use crate::cockpit::panel::least_w;
-    use ferrite_ui::theme::{HAIRLINE_W, WIN_CHROME_H};
+    use ferrite_ui::theme::{HAIRLINE_W, HEAD};
     let (core, _fake) = cockpit("frame-solo-card", 1);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     hold_nav_open(&view, cx);
@@ -230,7 +230,7 @@ fn the_solo_card_sits_on_the_frame(cx: &mut TestAppContext) {
     tick(cx);
     let rects = cx.update(|window, cx| view.read(cx).pane_rects(window, cx));
     let card = rects[0].1;
-    assert_eq!((card.x, card.y), (nav::COLUMN_WIDTH, WIN_CHROME_H));
+    assert_eq!((card.x, card.y), (nav::WIDTH, HEAD));
     assert_eq!(card.x + card.w, 1600. - least_w());
     assert_eq!(card.y + card.h, 960., "no gutter under it");
     let panel = cx.debug_bounds("panel").expect("the panel");
@@ -336,7 +336,7 @@ fn a_short_transcript_reads_from_the_top(cx: &mut TestAppContext) {
     let prompt = cx.debug_bounds("transcript-prompt").expect("the prompt");
     let answer = cx.debug_bounds("transcript-answer").expect("the answer");
     assert!(
-        (prompt.top() - body.top() - px(ferrite_ui::theme::TX_PAD_T)).abs() <= px(2.),
+        (prompt.top() - body.top() - px(ferrite_ui::theme::S6)).abs() <= px(2.),
         "the first row heads the body: {prompt:?} / {body:?}"
     );
     assert!(

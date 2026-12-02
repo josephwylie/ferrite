@@ -551,7 +551,7 @@ fn find_in_a_code_reader_centres_its_line(cx: &mut TestAppContext) {
             .y
     });
     assert!(
-        scrolled < px(-100. * ferrite_ui::theme::LH_UI),
+        scrolled < px(-100. * ferrite_ui::theme::LH_LG),
         "line 150 is brought into view: {scrolled:?}"
     );
     cx.simulate_keystrokes("escape");
@@ -805,7 +805,7 @@ fn the_bar_fits_a_narrow_pane(cx: &mut TestAppContext) {
     tick(cx);
     let shown = viewport(&view, cx);
     assert!(
-        shown.size.width < px(ferrite_ui::theme::FIND_W + ferrite_ui::theme::TX_INSET_GROUP),
+        shown.size.width < px(ferrite_ui::theme::FIND_W + ferrite_ui::theme::S6),
         "narrower than the bar: {shown:?}"
     );
     open(cx);

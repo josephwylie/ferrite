@@ -642,9 +642,9 @@ impl PlacementView {
                     // The content is its own height, which the card is
                     // measured by.
                     .flex_shrink_0()
-                    .px(px(ferrite_ui::theme::MODAL_PAD))
-                    .pt(px(ferrite_ui::theme::HALF_ROW))
-                    .pb(px(ferrite_ui::theme::ROW))
+                    .px(px(ferrite_ui::theme::S6))
+                    .pt(px(ferrite_ui::theme::S4))
+                    .pb(px(ferrite_ui::theme::LH_LG))
                     .child(self.size.content_probe()),
             );
         let card = match height {
@@ -711,6 +711,6 @@ fn split_dest(dest: &str) -> (String, String) {
 fn note(text: impl Into<SharedString>) -> Div {
     ferrite_ui::components::text_ui()
         .flex_shrink_0()
-        .text_color(gpui::rgb(ferrite_ui::theme::INK_SUBTLE))
+        .text_color(gpui::rgb(ferrite_ui::theme::TEXT_2))
         .child(text.into())
 }

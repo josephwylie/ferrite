@@ -25,7 +25,7 @@ use futures::{FutureExt, StreamExt};
 use gpui::{App, AsyncApp};
 
 use super::engine::{Availability, Visuals};
-use super::tokens::{self, Scheme};
+use super::tokens;
 use super::web::{Engine, Frame, Page, Viewport};
 
 /// A rendered visual.
@@ -70,16 +70,15 @@ const SETTLE_MAX: Duration = Duration::from_secs(3);
 /// Longest to wait for Chromium to start on the first visual.
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Render `html` at `width` logical px and `scale` in `scheme`.
+/// Render `html` at `width` logical px and `scale`.
 pub(crate) async fn snapshot(
     engine: Rc<dyn Engine>,
     html: String,
     width: u32,
     scale: f32,
-    scheme: Scheme,
     cx: &AsyncApp,
 ) -> Result<Snapshot, String> {
-    let theme_css = tokens::theme_css(scheme, ReadingSize::STANDARD);
+    let theme_css = tokens::theme_css(ReadingSize::STANDARD);
     let page = Page { html, theme_css };
     let Settled { frame, height } = settle(
         engine,
@@ -94,7 +93,7 @@ pub(crate) async fn snapshot(
     .await?;
     let height = height.unwrap_or_else(|| (frame.height as f32 / scale).round() as u32);
     Ok(Snapshot {
-        png: encode_png(&frame, background(scheme))?,
+        png: encode_png(&frame, background())?,
         width,
         height,
     })
@@ -186,10 +185,9 @@ fn frame_matches(frame: Option<&Frame>, height: Option<u32>, scale: f32) -> bool
     }
 }
 
-/// The scheme's page background, as RGB.
-fn background(scheme: Scheme) -> [u8; 3] {
-    let hex = tokens::value("bg", scheme, ReadingSize::STANDARD).unwrap_or_default();
-    let rgb = u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap_or(0x1b1b1c);
+/// The page background, as RGB.
+fn background() -> [u8; 3] {
+    let rgb = ferrite_ui::theme::GROUND;
     [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8]
 }
 
@@ -217,7 +215,6 @@ pub(crate) struct Request {
     pub html: String,
     /// Logical px.
     pub width: u32,
-    pub scheme: Scheme,
     pub reply: Box<dyn FnOnce(Result<Snapshot, String>) + Send>,
 }
 
@@ -250,7 +247,6 @@ impl ferrite_core::visual::Renderer for RenderQueue {
         self.render(Request {
             html: request.html,
             width: page_width(),
-            scheme: Scheme::APP,
             reply: Box::new(move |result| {
                 reply.send(result.map(|shot| ferrite_core::visual::Rendered {
                     png: shot.png,
@@ -271,7 +267,7 @@ pub fn start(cx: &mut App) -> RenderQueue {
             cx.spawn(async move |cx| {
                 let result = match engine(cx).await {
                     Ok(engine) => {
-                        snapshot(engine, request.html, request.width, 1.0, request.scheme, cx).await
+                        snapshot(engine, request.html, request.width, 1.0, cx).await
                     }
                     Err(why) => Err(why),
                 };
@@ -325,7 +321,7 @@ mod tests {
     async fn a_snapshot_is_the_laid_out_page(cx: &mut TestAppContext) {
         let engine: Rc<dyn Engine> = Rc::new(FakeEngine::new());
         let task = cx.spawn(async move |cx| {
-            snapshot(engine, "<p>hi</p>".into(), 300, 1.0, Scheme::Dark, &cx).await
+            snapshot(engine, "<p>hi</p>".into(), 300, 1.0, &cx).await
         });
         cx.run_until_parked();
         cx.executor().advance_clock(SETTLE * 2);
@@ -345,7 +341,6 @@ mod tests {
         queue.render(Request {
             html: "<p>hi</p>".into(),
             width: 200,
-            scheme: Scheme::Dark,
             reply: Box::new(move |result| {
                 let _ = tx.send(result);
             }),

@@ -18,7 +18,7 @@ fn focused_placeholder_starts_just_clear_of_the_caret(cx: &mut TestAppContext) {
     // so the blinking bar never sits on its first glyph (`↵`).
     let gap = placeholder.left() - editor.left();
     assert!(
-        (gap - px(ferrite_ui::theme::PLACEHOLDER_GAP)).abs() <= px(0.5),
+        (gap - px(ferrite_ui::theme::S3)).abs() <= px(0.5),
         "the placeholder starts clear of the caret: {gap:?}"
     );
 }

@@ -51,7 +51,6 @@ pub(crate) use controls::{PanelControl, PanelFocus, Semantics};
 pub(crate) use strip::Opener;
 #[cfg(test)]
 pub(crate) use ferrite_ui::tab_scroll::tab_scroll_step;
-pub(crate) use strip::soft_key_cap;
 
 /// The panel's own state on the cockpit.
 pub(crate) struct Panel {
@@ -206,29 +205,32 @@ struct TabPress {
 }
 
 /// The least width the Panel shows `active` at, in a window `window` wide
-/// beside a nav drawn `nav` wide (ADR 0039's floor per kind): the
-/// sections' `PANEL_W`; a reading width for a file, the browser or a pull
-/// request; most of the content area for Files and Changes; the side
-/// chat's for a shell, a side chat or an agent. Each with the
+/// beside a nav drawn `nav` wide (ADR 0039's floor per kind): a reading
+/// width for a file, the browser or a pull request; most of the content
+/// area for Files and Changes; `SIDE_PANEL_W` for the rest. Each with the
 /// `CAPTION_ALLOWANCE`.
 fn floor_w(active: Option<&SurfaceId>, window: f32, nav: f32) -> f32 {
     use ferrite_ui::theme::*;
     CAPTION_ALLOWANCE + match active {
-        None | Some(SurfaceId::Overview | SurfaceId::Background) => PANEL_W,
+        None
+        | Some(
+            SurfaceId::Overview
+            | SurfaceId::Background
+            | SurfaceId::Terminal(_)
+            | SurfaceId::SideChat(_),
+        ) => SIDE_PANEL_W,
         Some(SurfaceId::File(_) | SurfaceId::Browser | SurfaceId::PullRequest(_)) => {
             (window * PANEL_PREVIEW_SHARE).clamp(PANEL_PREVIEW_MIN_W, PANEL_PREVIEW_MAX_W)
         }
         Some(SurfaceId::Files | SurfaceId::Changes) => {
             ((window - nav).max(0.) * FILES_SHARE).max(FILES_MIN_W)
         }
-        Some(SurfaceId::Terminal(_)) => TERMINAL_W,
-        Some(SurfaceId::SideChat(_)) => SIDE_CHAT_W,
     }
 }
 
 /// The least the Panel ever draws: the sections' floor.
 pub(in crate::cockpit) fn least_w() -> f32 {
-    ferrite_ui::theme::PANEL_W + ferrite_ui::theme::CAPTION_ALLOWANCE
+    ferrite_ui::theme::SIDE_PANEL_W + ferrite_ui::theme::CAPTION_ALLOWANCE
 }
 
 fn most_w(window: f32, nav: f32) -> f32 {
@@ -673,7 +675,7 @@ impl CockpitView {
         self.panel.resizing = Some(thread);
     }
 
-    /// A press on a tab: a drag past `SURFACE_TAB_DRAG` that follows moves
+    /// A press on a tab: a drag past `S3` that follows moves
     /// it; less is still a click.
     pub(super) fn press_surface_tab(&mut self, thread: ThreadKey, id: SurfaceId, x: f32) {
         self.panel.tab_press = Some(TabPress {
@@ -695,7 +697,7 @@ impl CockpitView {
             return;
         }
         if let Some(press) = &mut self.panel.tab_press {
-            if (f32::from(position.x) - press.x).abs() >= ferrite_ui::theme::SURFACE_TAB_DRAG {
+            if (f32::from(position.x) - press.x).abs() >= ferrite_ui::theme::S3 {
                 press.dragging = true;
             }
         }
@@ -753,9 +755,9 @@ impl CockpitView {
             .flex()
             .flex_col()
             .font_family(FONT_UI)
-            .text_size(px(FS_UI))
-            .line_height(px(LH_UI))
-            .text_color(rgb(INK_STRONG))
+            .text_size(px(T_MD))
+            .line_height(px(LH_LG))
+            .text_color(rgb(TEXT))
             .whitespace_nowrap();
         let column = match thread {
             Some(thread) => {
@@ -765,14 +767,14 @@ impl CockpitView {
                 column.child(head).child(body)
             }
             // A draft's preview, alone: no Thread, no tabs.
-            None => column.child(div().h(px(WIN_CHROME_H)).flex_shrink_0()).child(
+            None => column.child(div().h(px(HEAD)).flex_shrink_0()).child(
                 div()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .px(px(PANEL_PAD_L))
-                    .pb(px(PANEL_PAD_B))
+                    .px(px(S6))
+                    .pb(px(S4))
                     .child(self.panel_preview(owner, cx)),
             ),
         };
@@ -786,7 +788,7 @@ impl CockpitView {
                 .top_0()
                 .bottom_0()
                 .left_0()
-                .w(px(SPACE_1))
+                .w(px(S2))
                 .occlude()
                 .cursor(gpui::CursorStyle::ResizeLeftRight)
                 .on_mouse_down(
@@ -809,7 +811,7 @@ impl CockpitView {
                 .bottom(px(ferrite_ui::theme::HAIRLINE_W))
                 .w(px(self.panel_column_w(cx)))
                 .overflow_hidden()
-                .bg(paint::PANEL)
+                .bg(rgb(GROUND))
                 .child(
                     div()
                         .absolute()
@@ -847,8 +849,8 @@ impl CockpitView {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .px(px(PANEL_PAD_L))
-                .pb(px(PANEL_PAD_B))
+                .px(px(S6))
+                .pb(px(S4))
                 .child(body)
                 .into_any_element()
         };
@@ -883,9 +885,9 @@ impl CockpitView {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .pl(px(PANEL_PAD_L))
-                    .pr(px(PANEL_PAD_R))
-                    .pb(px(PANEL_PAD_B))
+                    .pl(px(S6))
+                    .pr(px(S6))
+                    .pb(px(S4))
                     .child(panel_body(self.overview_sections(thread, window, cx), &scroll))
                     .into_any_element()
             }
@@ -896,9 +898,9 @@ impl CockpitView {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .pl(px(PANEL_PAD_L))
-                    .pr(px(PANEL_PAD_R))
-                    .pb(px(PANEL_PAD_B))
+                    .pl(px(S6))
+                    .pr(px(S6))
+                    .pb(px(S4))
                     .child(panel_body(
                         self.background_inputs(thread, true, cx)
                             .map(|inputs| self.background.update(cx, |background, cx| background.pane(&inputs, cx)))
@@ -940,13 +942,12 @@ fn reads_panel_keys(tab: Option<&SurfaceId>) -> bool {
 /// with no column to stand against: the panel's own padding, or on Windows
 /// just left of the caption buttons.
 pub(super) fn tools_inset() -> f32 {
-    ferrite_ui::theme::PANEL_PAD_R + ferrite_ui::theme::CAPTION_ALLOWANCE
+    ferrite_ui::theme::S6 + ferrite_ui::theme::CAPTION_ALLOWANCE
 }
 
-/// A section's head, the Panel's one (`PANEL_SECTION_H`): its name in
-/// 13/500 `INK_STRONG` on the content edge — Claude's panel heads read as
-/// strong as its rows — Environment's, Changes' and Context's alike;
-/// Connectors' folds (`sections::connectors`).
+/// A section's head, the prototype's `.gh`: its name `ROW` high in
+/// `T_MD` `W_LABEL` `TEXT_3` on the content edge — Environment's, Changes'
+/// and Context's alike; Connectors' folds (`sections::connectors`).
 pub(super) fn panel_section_head(selector: &'static str, name: &'static str) -> Div {
     use ferrite_ui::theme::*;
     div()
@@ -954,19 +955,19 @@ pub(super) fn panel_section_head(selector: &'static str, name: &'static str) -> 
         .flex()
         .flex_shrink_0()
         .items_center()
-        .h(px(PANEL_SECTION_H))
+        .h(px(ROW))
         .px(px(PANEL_ROW_ICON_X))
-        .text_size(px(FS_META))
+        .text_size(px(T_MD))
         .font_weight(W_LABEL)
-        .text_color(rgb(INK_STRONG))
+        .text_color(rgb(TEXT_3))
         .child(name)
 }
 
 /// The sections' scroll, under the head, on the Thread's own `scroll`, its
-/// overlay thumb in the column's right padding (`PANEL_SCROLLBAR_INSET`)
+/// overlay thumb in the column's right padding (`S2`)
 /// beside the rows rather than over them.
 fn panel_body(body: AnyElement, scroll: &ScrollHandle) -> Div {
-    use ferrite_ui::theme::{PANEL_PAD_R, PANEL_SCROLLBAR_INSET};
+    use ferrite_ui::theme::{S6, S2};
     div()
         .relative()
         .flex()
@@ -987,10 +988,10 @@ fn panel_body(body: AnyElement, scroll: &ScrollHandle) -> Div {
         )
         .child(
             ferrite_ui::components::scrollbar_layer()
-                .right(px(-PANEL_PAD_R))
+                .right(px(-S6))
                 .child(
                     ferrite_ui::components::scrollbar_bar("panel-scrollbar", scroll)
-                        .gutter(px(PANEL_PAD_R), px(PANEL_SCROLLBAR_INSET)),
+                        .gutter(px(S6), px(S2)),
                 ),
         )
 }
@@ -1011,16 +1012,16 @@ mod tests {
     #[test]
     fn the_panel_is_never_under_its_kinds_floor() {
         let window = 1900.;
-        let nav = NAV_WIDTH;
+        let nav = SIDEBAR_W;
         let extra = CAPTION_ALLOWANCE;
         assert_eq!(panel_w(&showing(SurfaceId::Overview, 0.), window, nav), least_w());
-        assert_eq!(panel_w(&showing(SurfaceId::Terminal(1), 0.), window, nav), TERMINAL_W + extra);
+        assert_eq!(panel_w(&showing(SurfaceId::Terminal(1), 0.), window, nav), SIDE_PANEL_W + extra);
         assert_eq!(
             panel_w(&showing(SurfaceId::File("a".into()), 0.), window, nav),
             (window * PANEL_PREVIEW_SHARE).clamp(PANEL_PREVIEW_MIN_W, PANEL_PREVIEW_MAX_W) + extra
         );
         let files = panel_w(&showing(SurfaceId::Files, 0.), window, nav);
-        assert!((files - 0.6 * (window - NAV_WIDTH) - extra).abs() < 1., "{files}");
+        assert!((files - 0.6 * (window - SIDEBAR_W) - extra).abs() < 1., "{files}");
         let folded = panel_w(&showing(SurfaceId::Files, 0.), window, 0.);
         assert!((folded - 0.6 * window - extra).abs() < 1., "{folded}");
         assert_eq!(panel_w(&showing(SurfaceId::Overview, 600.), window, nav), 600.);
@@ -1031,10 +1032,10 @@ mod tests {
         let window = 1900.;
         let mut state = showing(SurfaceId::Overview, 0.);
         state.maximized = true;
-        assert_eq!(panel_w(&state, window, NAV_WIDTH), window - NAV_WIDTH - DOCK_THREAD_MIN_W);
+        assert_eq!(panel_w(&state, window, SIDEBAR_W), window - SIDEBAR_W - DOCK_THREAD_MIN_W);
         assert_eq!(panel_w(&state, 1440., 0.), 1440. - DOCK_THREAD_MIN_W);
         state.maximized = false;
         state.width = 5000.;
-        assert_eq!(panel_w(&state, window, NAV_WIDTH), window - NAV_WIDTH - DOCK_THREAD_MIN_W);
+        assert_eq!(panel_w(&state, window, SIDEBAR_W), window - SIDEBAR_W - DOCK_THREAD_MIN_W);
     }
 }

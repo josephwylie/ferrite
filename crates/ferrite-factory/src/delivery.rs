@@ -60,7 +60,7 @@ pub fn evidence_list(task: &Task) -> Div {
         .debug_selector(|| "task-evidence".into())
         .flex()
         .flex_col()
-        .gap(px(SPACE_1));
+        .gap(px(S2));
     for (at, each) in task.delivery.evidence.iter().enumerate() {
         let older = matches!((each.revision, now), (Some(at), Some(now)) if at < now);
         let kind = match each.kind {
@@ -84,11 +84,11 @@ pub fn evidence_list(task: &Task) -> Div {
                 .debug_selector(move || selector.clone())
                 .flex()
                 .flex_col()
-                .gap(px(SPACE_0_5))
+                .gap(px(S1))
                 .child(
                     div()
-                        .text_size(px(FS_META))
-                        .text_color(rgb(INK_SUBTLE))
+                        .text_size(px(T_SM))
+                        .text_color(rgb(TEXT_2))
                         .child(SharedString::from(format!(
                             "{} \u{b7} {} \u{b7} {about}",
                             each.kind.label(),
@@ -97,7 +97,7 @@ pub fn evidence_list(task: &Task) -> Div {
                 )
                 .child(
                     div()
-                        .text_color(rgb(if older { INK_SUBTLE } else { INK_STRONG }))
+                        .text_color(rgb(if older { TEXT_2 } else { TEXT }))
                         .child(SharedString::from(sentence_case(&each.text))),
                 ),
         );
@@ -117,9 +117,9 @@ pub fn task_delivery<V: 'static>(task: &Task, cx: &mut Context<V>) -> Vec<AnyEle
             .debug_selector(|| "task-pr-link".into())
             .flex()
             .items_center()
-            .gap(px(SPACE_1))
+            .gap(px(S2))
             .cursor_pointer()
-            .text_color(rgb(INK_STRONG))
+            .text_color(rgb(TEXT))
             .child(SharedString::from(pr.label()))
             .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.open_url(&url)));
         let state = if pr.merged {
@@ -151,16 +151,16 @@ pub fn task_delivery<V: 'static>(task: &Task, cx: &mut Context<V>) -> Vec<AnyEle
                 div()
                     .debug_selector(move || selector.clone())
                     .flex()
-                    .gap(px(SPACE_2))
-                    .text_size(px(FS_META))
-                    .child(div().flex_shrink_0().text_color(rgb(INK_STRONG)).child(
+                    .gap(px(S4))
+                    .text_size(px(T_SM))
+                    .child(div().flex_shrink_0().text_color(rgb(TEXT)).child(
                         SharedString::from(format!(
                             "Revision {} \u{b7} {}",
                             each.revision,
                             factory_board::short(&each.head)
                         )),
                     ))
-                    .child(div().flex_1().min_w_0().text_color(rgb(INK_SUBTLE)).child(
+                    .child(div().flex_1().min_w_0().text_color(rgb(TEXT_2)).child(
                         SharedString::from(format!(
                             "Reported by {}{}",
                             each.by,

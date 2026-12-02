@@ -41,7 +41,7 @@ pub(super) fn answered<'a>(
     drive: bool,
     cx: &'a mut TestAppContext,
 ) -> (Entity<CockpitView>, Fake, &'a mut gpui::VisualTestContext) {
-    let answer = (0..80).map(|n| format!("Answer line {n}\n\n")).collect();
+    let answer = (0..120).map(|n| format!("Answer line {n}\n\n")).collect();
     answered_with(name, drive, answer, cx)
 }
 
@@ -366,7 +366,7 @@ fn the_pill_lands_on_the_tail(cx: &mut TestAppContext) {
 }
 
 /// Under reduced motion (the kit at rest) the send lands in one frame,
-/// `TX_SEND_ANCHOR_OFFSET` under the top, the room for its answer below.
+/// `S6` under the top, the room for its answer below.
 #[gpui::test]
 fn a_send_lands_at_once_without_motion(cx: &mut TestAppContext) {
     let (view, _fake, cx) = answered("send-snaps", false, cx);
@@ -377,8 +377,8 @@ fn a_send_lands_at_once_without_motion(cx: &mut TestAppContext) {
     let prompt = cx.debug_bounds("transcript-prompt").expect("the new prompt");
     let top = scroll.bounds().top();
     assert!(
-        (prompt.top() - top - px(ferrite_ui::theme::TX_SEND_ANCHOR_OFFSET)).abs() <= px(1.),
-        "the bubble lands TX_SEND_ANCHOR_OFFSET under the top: {prompt:?} in {:?}",
+        (prompt.top() - top - px(ferrite_ui::theme::S6)).abs() <= px(1.),
+        "the bubble lands `S6` under the top: {prompt:?} in {:?}",
         scroll.bounds()
     );
     let transcript = transcript(&view, cx);
@@ -414,7 +414,7 @@ fn the_bubble_pops_when_the_send_lands(cx: &mut TestAppContext) {
         moving.iter().any(|t| *t > 0. && *t < 1.),
         "it pops from the landing: {moving:?}"
     );
-    let bubble = ferrite_ui::theme::MOTION_BUBBLE_FADE_MS;
+    let bubble = ferrite_ui::theme::MOTION_BUBBLE.ms;
     at(bubble - 64, cx);
     assert!(
         !arriving(cx).is_empty(),
@@ -444,7 +444,7 @@ fn the_turns_first_call_lets_the_prompt_go_to_the_tail(cx: &mut TestAppContext) 
     );
     let prompt = cx.debug_bounds("transcript-prompt").expect("the new prompt");
     assert!(
-        prompt.top() < scroll.bounds().top() + px(2. * ferrite_ui::theme::TX_SEND_ANCHOR_OFFSET),
+        prompt.top() < scroll.bounds().top() + px(2. * ferrite_ui::theme::S6),
         "the prompt stays at the top: {prompt:?}"
     );
     fake.streams.borrow()[stream]
@@ -531,12 +531,12 @@ fn scroll_to_end_shows_after_its_delay_and_hides_at_once(cx: &mut TestAppContext
     cx.executor().advance_clock(Duration::from_millis(60));
     cx.run_until_parked();
     let pill = cx.debug_bounds("scroll-to-end").expect("present at 160ms");
-    assert_eq!(pill.size.height, px(ferrite_ui::theme::SCROLL_END_H));
+    assert_eq!(pill.size.height, px(ferrite_ui::theme::CTL_SM));
     let list = scroll(&view, cx).bounds();
     assert_eq!(
         list.bottom() - pill.bottom(),
-        px(ferrite_ui::theme::SCROLL_END_INSET),
-        "its foot is SCROLL_END_INSET above the Composer's top"
+        px(ferrite_ui::theme::S4),
+        "its foot is `S4` above the Composer's top"
     );
     // Back at the tail: gone on the very next frame.
     transcript(&view, cx).update(cx, |transcript, cx| {

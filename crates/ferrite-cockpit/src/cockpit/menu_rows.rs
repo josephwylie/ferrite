@@ -694,7 +694,7 @@ pub(super) fn menu_surface<K, V: 'static>(
             .map(|row| {
                 measure.ui(
                     &row.name,
-                    ferrite_ui::theme::FS_UI,
+                    ferrite_ui::theme::T_MD,
                     ferrite_ui::theme::W_LABEL,
                 )
             })
@@ -756,7 +756,7 @@ pub(super) fn menu_surface<K, V: 'static>(
         .flatten()
         .filter(|row| !row.row.inert && !row.row.detail.is_empty())
         .map(|row| row.row.detail.clone());
-    let row_top = open.selected as f32 * ferrite_ui::theme::FLOAT_ROW_H
+    let row_top = open.selected as f32 * ferrite_ui::theme::ROW
         + f32::from(open.scroll.offset().y);
     let cap = if text.is_some() {
         ferrite_ui::theme::SLASH_MENU_MAX_H
@@ -777,17 +777,17 @@ pub(super) fn menu_surface<K, V: 'static>(
             let card = ferrite_ui::menu::float()
                 .debug_selector(|| "composer-menu-tip".into())
                 .w(px(ferrite_ui::theme::TOOLTIP_MAX_W))
-                .px(px(ferrite_ui::theme::TOOLTIP_PAD_X))
-                .py(px(ferrite_ui::theme::TOOLTIP_PAD_Y))
-                .text_size(px(ferrite_ui::theme::FS_META))
-                .line_height(px(ferrite_ui::theme::LH_META))
-                .text_color(rgb(ferrite_ui::theme::INK_STRONG))
+                .px(px(ferrite_ui::theme::S4))
+                .py(px(ferrite_ui::theme::S2))
+                .text_size(px(ferrite_ui::theme::T_SM))
+                .line_height(px(ferrite_ui::theme::LH_SM))
+                .text_color(rgb(ferrite_ui::theme::TEXT))
                 .child(detail);
             // A drawer as wide as the box has no room on its right.
             ferrite_ui::float::beside(
-                ferrite_ui::theme::SUBMENU_GAP,
+                ferrite_ui::theme::S1,
                 row_top.max(0.),
-                ferrite_ui::theme::MENU_WINDOW_MARGIN,
+                ferrite_ui::theme::S6,
                 card.into_any_element(),
             )
         }))

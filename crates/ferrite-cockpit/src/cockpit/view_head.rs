@@ -66,15 +66,15 @@ impl CockpitView {
             .top_0()
             .left(px(self.nav_width()))
             .right(px(right))
-            .h(px(theme::WIN_CHROME_H))
+            .h(px(theme::HEAD))
             .flex()
             .items_center()
-            .gap(px(theme::VIEW_HEAD_GAP))
+            .gap(px(theme::S4))
             .pl(px(self.view_head_pad_l()))
             .pr(px(self.view_head_pad_r(right, cx)))
             .font_family(theme::FONT_UI)
-            .text_size(px(theme::FS_UI))
-            .line_height(px(theme::LH_UI))
+            .text_size(px(theme::T_MD))
+            .line_height(px(theme::LH_LG))
             .whitespace_nowrap()
             .children(parts)
             .into_any_element()
@@ -102,15 +102,15 @@ impl CockpitView {
     /// the tools (`right` is where the head ends).
     fn view_head_pad_r(&self, right: f32, cx: &gpui::App) -> f32 {
         if !self.panel_toggle_shown(cx) {
-            return theme::VIEW_HEAD_PAD_X;
+            return theme::S7;
         }
-        (self.title_tools_right() + theme::TITLE_TOOLS_W + theme::VIEW_HEAD_PAD_X - right)
-            .max(theme::VIEW_HEAD_PAD_X)
+        (self.title_tools_right() + theme::TITLE_TOOLS_W + theme::S7 - right)
+            .max(theme::S7)
     }
 
     fn view_head_pad_l(&self) -> f32 {
-        let arrows_end = theme::HISTORY_X + 2.0 * theme::ICON_BUTTON;
-        theme::VIEW_HEAD_PAD_X.max(arrows_end + theme::VIEW_HEAD_GAP - self.nav_width())
+        let arrows_end = theme::HISTORY_X + 2.0 * theme::CTL;
+        theme::S7.max(arrows_end + theme::S4 - self.nav_width())
     }
 
     pub(super) fn history_arrows_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -122,13 +122,13 @@ impl CockpitView {
                     .top_0()
                     .left_0()
                     .w(px(self.nav_width()))
-                    .h(px(theme::NAV_HEADER_H))
-                    .bg(theme::NAV_BACKGROUND)
+                    .h(px(theme::HEAD))
+                    .bg(rgb(theme::GROUND))
                     .flex()
                     .items_center()
                     .pl(px(theme::HISTORY_X))
                     .font_family(theme::FONT_UI)
-                    .text_color(rgb(theme::INK_STRONG))
+                    .text_color(rgb(theme::TEXT))
                     .child(nav::list::grain(0.0))
                     .child(nav::head(self.history_arrows(cx)))
                     .into_any_element(),
@@ -138,7 +138,7 @@ impl CockpitView {
             .absolute()
             .top_0()
             .left(px(theme::HISTORY_X))
-            .h(px(theme::WIN_CHROME_H))
+            .h(px(theme::HEAD))
             .flex()
             .items_center()
             .child(self.history_arrows(cx))
@@ -205,12 +205,12 @@ impl CockpitView {
         let crumb = |text: SharedString, current: bool| {
             div()
                 .flex_shrink_0()
-                .text_size(px(theme::FS_TITLE))
+                .text_size(px(theme::T_MD))
                 .when(current, |crumb| crumb.font_weight(theme::W_LABEL))
                 .text_color(rgb(if current {
-                    theme::INK_STRONG
+                    theme::TEXT
                 } else {
-                    theme::INK_SUBTLE
+                    theme::TEXT_2
                 }))
                 .child(text)
         };
@@ -241,7 +241,7 @@ impl CockpitView {
             .flex_shrink(1.)
             .min_w_0()
             .items_center()
-            .gap(px(theme::HEAD_CRUMB_GAP))
+            .gap(px(theme::S5))
             .children(crumbs)
             .into_any_element()]
     }
@@ -273,10 +273,10 @@ impl CockpitView {
                 .absolute()
                 .top_0()
                 .right(px(self.title_tools_right()))
-                .h(px(theme::WIN_CHROME_H))
+                .h(px(theme::HEAD))
                 .flex()
                 .items_center()
-                .gap(px(theme::TITLE_TOOLS_GAP))
+                .gap(px(theme::S2))
                 .child(self.details_toggle(cx))
                 .child(panel)
                 .into_any_element(),
@@ -305,7 +305,7 @@ impl CockpitView {
             .flex_shrink(1.)
             .min_w_0()
             .items_center()
-            .gap(px(theme::HEAD_CRUMB_GAP))
+            .gap(px(theme::S5))
             .children(crumbs)
             .into_any_element()];
         if let Some(machine) = self.cockpit.read(cx).bridge(thread.machine()) {
@@ -325,15 +325,15 @@ impl CockpitView {
         Some(parts)
     }
 
-    /// The breadcrumb's Project: its badge at `HEAD_BADGE` then its name,
-    /// at most `HEAD_PROJECT_MAX_W`, in `INK_SUBTLE` lifting to
-    /// `INK_STRONG` under the pointer. A click starts a new Thread there.
+    /// The breadcrumb's Project: its badge at `ICON` then its name,
+    /// at most `HEAD_PROJECT_MAX_W`, in `TEXT_2` lifting to
+    /// `TEXT` under the pointer. A click starts a new Thread there.
     fn head_project(&self, thread: ThreadKey, cx: &mut Context<Self>) -> Option<AnyElement> {
         let facts = self.facts.get(thread)?;
         let (project, name) = (facts.project?, facts.project_label.clone()?);
         let badge = ferrite_ui::project_badge::project_badge(&name)
-            .size(px(theme::HEAD_BADGE))
-            .rounded(px(theme::HEAD_BADGE / 4.0));
+            .size(px(theme::ICON))
+            .rounded(px(theme::ICON / 4.0));
         Some(
             div()
                 .id(("view-head-project", thread.thread().get() as usize))
@@ -342,13 +342,13 @@ impl CockpitView {
                 .flex()
                 .flex_shrink_0()
                 .items_center()
-                .gap(px(theme::HEAD_BADGE_GAP))
+                .gap(px(theme::S3))
                 .max_w(px(theme::HEAD_PROJECT_MAX_W))
                 .cursor_pointer()
-                .text_size(px(theme::FS_TITLE))
+                .text_size(px(theme::T_MD))
                 .font_weight(theme::W_LABEL)
-                .text_color(rgb(theme::INK_SUBTLE))
-                .hover(|style| style.text_color(rgb(theme::INK_STRONG)))
+                .text_color(rgb(theme::TEXT_2))
+                .hover(|style| style.text_color(rgb(theme::TEXT)))
                 .child(badge)
                 .child(div().min_w_0().truncate().child(name.clone()))
                 .tooltip(ferrite_ui::menu::tooltip(format!("New thread in {name}")))
@@ -386,10 +386,10 @@ impl CockpitView {
             .flex_shrink(1.)
             .min_w_0()
             .cursor_pointer()
-            .text_size(px(theme::FS_TITLE))
+            .text_size(px(theme::T_MD))
             .font_weight(theme::W_LABEL)
-            .text_color(rgb(theme::INK_SUBTLE))
-            .hover(|style| style.text_color(rgb(theme::INK_STRONG)))
+            .text_color(rgb(theme::TEXT_2))
+            .hover(|style| style.text_color(rgb(theme::TEXT)))
             .aria_label(format!("Open parent thread: {title}"))
             .child(shown)
             .child(
@@ -414,7 +414,7 @@ impl CockpitView {
 
     /// The parent's title drawn whole, as wide as the head would draw it.
     fn parent_title_w(&self, parent: ThreadKey, cx: &gpui::App) -> f32 {
-        ferrite_nav::Measure::Text(cx, self.nav_expanded_width()).ui(self.facts.name(parent).as_ref(), theme::FS_TITLE, theme::W_LABEL)
+        ferrite_nav::Measure::Text(cx, self.nav_expanded_width()).ui(self.facts.name(parent).as_ref(), theme::T_MD, theme::W_LABEL)
     }
 
     /// The head's spare width after the breadcrumb, laid out: once it says
@@ -446,9 +446,9 @@ impl CockpitView {
                 .debug_selector(|| "view-branch".into())
                 .min_w_0()
                 .truncate()
-                .text_size(px(theme::FS_TITLE))
+                .text_size(px(theme::T_MD))
                 .font_weight(theme::W_BODY)
-                .text_color(rgb(theme::INK_SUBTLE))
+                .text_color(rgb(theme::TEXT_2))
                 .child(branch)
                 .into_any_element(),
         )
@@ -478,9 +478,9 @@ impl CockpitView {
             .debug_selector(|| "view-title".into())
             .min_w(px(theme::VIEW_TITLE_MIN_W))
             .truncate()
-            .text_size(px(theme::FS_TITLE))
+            .text_size(px(theme::T_MD))
             .font_weight(theme::W_LABEL)
-            .text_color(rgb(theme::INK_STRONG))
+            .text_color(rgb(theme::TEXT))
             .child(name.clone())
             .tooltip(ferrite_ui::menu::tooltip(name))
             .on_mouse_down(
@@ -505,8 +505,8 @@ impl CockpitView {
             .flex_shrink(1.)
             .min_w_0()
             .items_center()
-            .gap(px(theme::HEAD_CHEVRON_GAP))
-            .on_hover(ferrite_ui::motion::hover_snap(hover))
+            .gap(px(theme::S2))
+            .on_hover(ferrite_ui::motion::hover_row(hover))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |view, event: &MouseDownEvent, _, cx| {
@@ -538,7 +538,7 @@ fn history_arrow(
         .into_any_element()
 }
 
-/// The title's chevron (T3's, `CHEVRON_DOWN` at 14 in `INK_SUBTLE`):
+/// The title's chevron (T3's, `CHEVRON_DOWN` at 14 in `TEXT_2`):
 /// the Thread's menu (`MenuTarget::Thread`: rename, park, copy its
 /// path…) under it, its left edge on the chevron's. It keeps its place,
 /// seen only while the title is under the pointer (`shown`) or its menu
@@ -584,14 +584,14 @@ pub(crate) struct ParentRoom {
 impl ParentRoom {
     /// Whether a parent whose whole title is `need` wide shows as `...`:
     /// once the row has no spare width (it overflows), and until the spare
-    /// width would hold the whole title with `HEAD_PARENT_ROOM_SLACK` to
+    /// width would hold the whole title with `S4` to
     /// spare, so a measure a hair off never sets it flickering.
     fn collapses(self, need: f32) -> bool {
         let Some(spare) = self.spare else {
             return false;
         };
         if self.collapsed {
-            self.parent + spare < need + theme::HEAD_PARENT_ROOM_SLACK
+            self.parent + spare < need + theme::S4
         } else {
             spare <= 0.
         }
@@ -603,8 +603,8 @@ fn separator() -> AnyElement {
     div()
         .debug_selector(|| "view-head-separator".into())
         .flex_shrink_0()
-        .text_size(px(theme::FS_TITLE))
-        .text_color(rgb(theme::INK_SUBTLE))
+        .text_size(px(theme::T_MD))
+        .text_color(rgb(theme::TEXT_2))
         .child("/")
         .into_any_element()
 }
@@ -615,11 +615,11 @@ fn environment_badge(machine: &str) -> AnyElement {
     div()
         .debug_selector(|| "view-head-environment".into())
         .flex_shrink_0()
-        .px(px(theme::SPACE_1_5))
-        .rounded(px(theme::R_CONTROL))
-        .bg(rgba(theme::HEAD_ENV_GROUND))
-        .text_size(px(theme::FS_META))
-        .text_color(rgb(theme::BLUE))
+        .px(px(theme::S3))
+        .rounded(px(theme::R_CTL))
+        .bg(theme::SEL)
+        .text_size(px(theme::T_SM))
+        .text_color(rgb(theme::STEEL))
         .child(SharedString::from(format!("From {machine}")))
         .into_any_element()
 }
@@ -637,7 +637,7 @@ fn control(button: impl IntoElement) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::ParentRoom;
-    use ferrite_ui::theme::HEAD_PARENT_ROOM_SLACK;
+    use ferrite_ui::theme::S4;
 
     /// T3's breadcrumb parent: whole while the row has room, a literal
     /// `...` once it overflows, whole again only when the row would hold
@@ -655,7 +655,7 @@ mod tests {
         assert!(room(60., 0., false).collapses(need), "overflowing: `...`");
         assert!(room(14., 100., true).collapses(need), "not yet room for it all");
         assert!(
-            !room(14., need - 14. + HEAD_PARENT_ROOM_SLACK, true).collapses(need),
+            !room(14., need - 14. + S4, true).collapses(need),
             "room again: whole"
         );
     }

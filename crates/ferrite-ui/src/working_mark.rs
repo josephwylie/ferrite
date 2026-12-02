@@ -477,14 +477,14 @@ mod tests {
             div()
                 .size(px(400.))
                 .when(self.shown.get(), |board| {
-                    board.children((0..self.marks).map(|_| working_mark(16.0, theme::INK_STRONG)))
+                    board.children((0..self.marks).map(|_| working_mark(16.0, theme::TEXT)))
                 })
                 // Clipped out of its scroller's sight: drawn, never seen.
                 .child(
                     div().size(px(20.)).overflow_hidden().child(
                         div()
                             .mt(px(200.))
-                            .child(working_mark(16.0, theme::INK_STRONG)),
+                            .child(working_mark(16.0, theme::TEXT)),
                     ),
                 )
         }

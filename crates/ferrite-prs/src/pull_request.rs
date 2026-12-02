@@ -50,7 +50,7 @@ use ferrite_ui::source::Source;
 use ferrite_ui::stop::{self, Semantics};
 use gpui::prelude::*;
 use gpui::{
-    div, px, rgb, rgba, AnyElement, AnyView, Bounds, ClickEvent, Context, Div, EventEmitter,
+    div, px, rgb, AnyElement, AnyView, Bounds, ClickEvent, Context, Div, EventEmitter,
     FocusHandle, Pixels, SharedString, WeakEntity, Window,
 };
 
@@ -114,10 +114,10 @@ impl PrTone {
     pub fn ink(self) -> u32 {
         use ferrite_ui::theme::*;
         match self {
-            Self::Open => GREEN,
-            Self::Draft => INK_SUBTLE,
-            Self::Merged => MAGENTA,
-            Self::Closed => RED,
+            Self::Open => OK,
+            Self::Draft => TEXT_2,
+            Self::Merged => MERGED,
+            Self::Closed => DANGER,
         }
     }
 
@@ -310,17 +310,12 @@ fn checks_line(pr: &WirePr) -> Option<(String, u32)> {
     let failing = count(&[WireCheckStatus::Failure]);
     let running = count(&[WireCheckStatus::Running, WireCheckStatus::Pending]);
     Some(if failing > 0 {
-        (format!("{failing} failing"), RED)
+        (format!("{failing} failing"), DANGER)
     } else if running > 0 {
-        (format!("{running} running"), INK_SUBTLE)
+        (format!("{running} running"), TEXT_2)
     } else {
-        ("Checks passing".into(), INK_SUBTLE)
+        ("Checks passing".into(), TEXT_2)
     })
-}
-
-/// A hairline at 60% (T3's `border-border/60`).
-pub(crate) fn soft_line() -> gpui::Rgba {
-    rgba((ferrite_ui::theme::LINE << 8) | 0x99)
 }
 
 /// The pull request reader (ADR 0041): what each PR it shows knows of its
@@ -681,7 +676,7 @@ impl PullRequestView {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .text_size(px(FS_BADGE))
+            .text_size(px(T_SM))
             .child(self.pr_header(target, shown.branch, reading, more, &stops, cx))
             .children(self.pr_action_notice(target, cx))
             .child(self.pr_content(shown, code, &stops, &this))
@@ -723,7 +718,7 @@ impl PullRequestView {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .bg(rgb(ferrite_ui::theme::TX_GROUND))
+            .bg(ferrite_ui::theme::TRANSPARENT)
             .children(snapshot.map(pr_identity))
             .child(self.pr_views(target, tab, stops, this))
             .children(notice)
@@ -762,14 +757,14 @@ impl PullRequestView {
             .flex_1()
             .min_w_0()
             .items_center()
-            .gap(px(SPACE_1))
-            .h(px(PR_ROW_H))
-            .pl(px(SPACE_4))
+            .gap(px(S2))
+            .h(px(ROW))
+            .pl(px(S6))
             .children(repo.map(|repo| {
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_color(rgb(TEXT_2))
                     .child(SharedString::from(format!("{repo} /")))
             }))
             .child(
@@ -780,7 +775,7 @@ impl PullRequestView {
                     .flex()
                     .flex_shrink_0()
                     .items_center()
-                    .gap(px(SPACE_1))
+                    .gap(px(S2))
                     .font_weight(W_LABEL)
                     .text_color(rgb(tone.ink()))
                     .cursor_pointer()
@@ -796,7 +791,7 @@ impl PullRequestView {
                             .size_full(),
                     )
                     .child(SharedString::from(format!("#{number}")))
-                    .child(icon(icons::EXTERNAL, PR_LINK_GLYPH, INK_SUBTLE))
+                    .child(icon(icons::EXTERNAL, ICON_SM, TEXT_2))
                     .on_click(move |_: &ClickEvent, _, cx| {
                         if let Some(url) = &url {
                             cx.open_url(url);
@@ -830,22 +825,22 @@ impl PullRequestView {
         let more = more.button(face, "More", move |window, cx| press_more(&(), window, cx));
         div()
             .debug_selector(|| "pr-header".into())
-            .bg(rgb(ferrite_ui::theme::TX_GROUND))
+            .bg(ferrite_ui::theme::TRANSPARENT)
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(SPACE_2))
+            .gap(px(S4))
             .border_b(px(HAIRLINE_W))
-            .border_color(soft_line())
+            .border_color(LINE)
             .child(crumbs)
             .child(
                 div()
                     .flex()
                     .flex_shrink_0()
                     .items_center()
-                    .gap(px(SPACE_1))
-                    .h(px(PR_ROW_H))
-                    .mr(px(SPACE_4))
+                    .gap(px(S2))
+                    .h(px(ROW))
+                    .mr(px(S6))
                     .child(primary)
                     .child(more),
             )
@@ -877,12 +872,12 @@ impl PullRequestView {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .h(px(SURFACE_TAB_H))
-            .px(px(PR_SEGMENT_PAD_X))
-            .rounded(px(R_CONTROL))
-            .bg(paint::RAISED)
+            .h(px(CTL_SM))
+            .px(px(S4))
+            .rounded(px(R_CTL))
+            .bg(SEL)
             .font_weight(W_LABEL)
-            .text_color(rgb(if held { INK_SUBTLE } else { INK_STRONG }))
+            .text_color(rgb(if held { TEXT_2 } else { TEXT }))
             .when(!held, |button| button.hover_control(key).press_control())
             .map(|primary| match stops.get(&PrStop::Primary) {
                 Some(handle) => stop::focusable(primary, handle, &semantics),
@@ -922,13 +917,13 @@ impl PullRequestView {
                 };
                 (
                     format!("{} #{number}: {what}.", action.working()),
-                    INK_SUBTLE,
+                    TEXT_2,
                     vec![("pr-action-dismiss", "Stop waiting", false)],
                 )
             }
             Some(ActionState::Failed { action, error, .. }) => (
                 format!("{} #{number} failed. {error}", action.working()),
-                RED,
+                DANGER,
                 vec![
                     ("pr-action-retry", "Retry", true),
                     ("pr-action-dismiss", "Dismiss", false),
@@ -936,7 +931,7 @@ impl PullRequestView {
             ),
             Some(ActionState::Done { action }) => (
                 format!("{} #{number}.", action.done()),
-                INK_SUBTLE,
+                TEXT_2,
                 vec![("pr-action-dismiss", "Dismiss", false)],
             ),
             None => {
@@ -944,9 +939,9 @@ impl PullRequestView {
                 let (said, ink) = match (PrTone::of_snapshot(pr), pr.merge) {
                     (PrTone::Open, _) if self.armed == Some(target) => (
                         "Merges with the repository's default method. Your permission and the methods it allows are not read here.".to_string(),
-                        INK_SUBTLE,
+                        TEXT_2,
                     ),
-                    (PrTone::Open, _) => (PrAction::MergeNow.blocked_by(pr).map(|why| format!("Merge unavailable. {why}"))?, RED),
+                    (PrTone::Open, _) => (PrAction::MergeNow.blocked_by(pr).map(|why| format!("Merge unavailable. {why}"))?, DANGER),
                     _ => return None,
                 };
                 (said, ink, Vec::new())
@@ -984,11 +979,11 @@ impl PullRequestView {
                 .flex()
                 .flex_shrink_0()
                 .items_center()
-                .gap(px(SPACE_2))
-                .px(px(SPACE_4))
-                .py(px(SPACE_2))
+                .gap(px(S4))
+                .px(px(S6))
+                .py(px(S4))
                 .border_b(px(HAIRLINE_W))
-                .border_color(soft_line())
+                .border_color(LINE)
                 .text_color(rgb(ink))
                 .child(
                     div()
@@ -1023,13 +1018,13 @@ impl PullRequestView {
                 .debug_selector(move || selector.clone())
                 .flex()
                 .items_center()
-                .h(px(SURFACE_TAB_H))
-                .px(px(PR_SEGMENT_PAD_X))
-                .rounded(px(R_CONTROL))
-                .text_color(rgb(if pressed { INK_STRONG } else { INK_SUBTLE }))
+                .h(px(CTL_SM))
+                .px(px(S4))
+                .rounded(px(R_CTL))
+                .text_color(rgb(if pressed { TEXT } else { TEXT_2 }))
                 .map(|segment| {
                     if pressed {
-                        segment.bg(rgba(PR_SEGMENT_PRESSED))
+                        segment.bg(SEL)
                     } else {
                         segment.hover_raised(key)
                     }
@@ -1067,7 +1062,7 @@ impl PullRequestView {
         let comments = snapshot.filter(|pr| !pr.comments.is_empty()).map(|pr| {
             let count = pr.comments.len();
             div()
-                .text_color(rgb(INK_SUBTLE))
+                .text_color(rgb(TEXT_2))
                 .child(SharedString::from(format!(
                     "{count} comment{}",
                     if count == 1 { "" } else { "s" }
@@ -1076,22 +1071,22 @@ impl PullRequestView {
         div()
             .debug_selector(|| "pr-views".into())
             .border_t(px(HAIRLINE_W))
-            .border_color(soft_line())
+            .border_color(LINE)
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(SPACE_2))
-            .px(px(SPACE_4))
-            .py(px(SPACE_2))
+            .gap(px(S4))
+            .px(px(S6))
+            .py(px(S4))
             .child(
                 div()
                     .debug_selector(|| "pr-segments".into())
                     .flex()
                     .flex_shrink_0()
-                    .gap(px(SPACE_0_5))
-                    .p(px(SPACE_0_5))
-                    .rounded(px(PR_GROUP_R))
-                    .bg(rgba(PR_GROUP_GROUND))
+                    .gap(px(S1))
+                    .p(px(S1))
+                    .rounded(px(R_CARD))
+                    .bg(HOVER)
                     .children(segments),
             )
             .child(div().flex_1())
@@ -1104,8 +1099,8 @@ impl PullRequestView {
         use ferrite_ui::theme::*;
         div()
             .font_family(FONT_UI)
-            .text_size(px(FS_PROSE))
-            .line_height(px(LH_PROSE))
+            .text_size(px(T_MD))
+            .line_height(px(LH_TX))
             .child(ferrite_pane::rich::Markdown::new(
                 id,
                 text.to_string(),
@@ -1123,13 +1118,13 @@ impl PullRequestView {
             .enumerate()
             .map(|(index, check)| {
                 let (glyph, ink) = match check.status {
-                    WireCheckStatus::Success => (icons::CHECK_CIRCLE, GREEN),
-                    WireCheckStatus::Failure => (icons::X_CIRCLE, RED),
+                    WireCheckStatus::Success => (icons::CHECK_CIRCLE, OK),
+                    WireCheckStatus::Failure => (icons::X_CIRCLE, DANGER),
                     WireCheckStatus::Running | WireCheckStatus::Pending => {
-                        (icons::CIRCLE_DASHED, YELLOW)
+                        (icons::CIRCLE_DASHED, WARN)
                     }
                     WireCheckStatus::Skipped | WireCheckStatus::Unknown => {
-                        (icons::CIRCLE_MINUS, INK_SUBTLE)
+                        (icons::CIRCLE_MINUS, TEXT_2)
                     }
                 };
                 let row = div()
@@ -1137,9 +1132,9 @@ impl PullRequestView {
                     .debug_selector(move || format!("pr-check-{index}"))
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_2))
-                    .h(px(PR_ROW_H))
-                    .child(icon(glyph, ICON_CHEVRON, ink))
+                    .gap(px(S4))
+                    .h(px(ROW))
+                    .child(icon(glyph, ICON_SM, ink))
                     .child(
                         div()
                             .min_w_0()
@@ -1150,7 +1145,7 @@ impl PullRequestView {
                     Some(url) => row
                         .cursor_pointer()
                         .hover(|row| row.underline())
-                        .child(icon(icons::EXTERNAL, PR_LINK_GLYPH, INK_SUBTLE))
+                        .child(icon(icons::EXTERNAL, ICON_SM, TEXT_2))
                         .on_click(move |_: &ClickEvent, _, cx| cx.open_url(&url))
                         .into_any_element(),
                     None => row.into_any_element(),
@@ -1162,7 +1157,7 @@ impl PullRequestView {
                 summary.child(
                     div()
                         .debug_selector(|| "pr-body".into())
-                        .mt(px(SPACE_3))
+                        .mt(px(S5))
                         .child(self.pr_prose(format!("pr-body-{target:?}"), &pr.body)),
                 )
             })
@@ -1170,9 +1165,9 @@ impl PullRequestView {
                 summary
                     .child(
                         div()
-                            .mt(px(SPACE_3))
+                            .mt(px(S5))
                             .font_weight(W_LABEL)
-                            .text_color(rgb(INK_SUBTLE))
+                            .text_color(rgb(TEXT_2))
                             .child("Checks"),
                     )
                     .children(checks)
@@ -1209,8 +1204,8 @@ impl PullRequestView {
             .flex_1()
             .items_center()
             .justify_center()
-            .gap(px(SPACE_2))
-            .text_color(rgb(INK_SUBTLE))
+            .gap(px(S4))
+            .text_color(rgb(TEXT_2))
             .child("No review guide yet")
             .when(branch, |empty| {
                 let working = matches!(
@@ -1226,11 +1221,11 @@ impl PullRequestView {
                         .debug_selector(|| "pr-write-guide".into())
                         .flex()
                         .items_center()
-                        .h(px(SURFACE_TAB_H))
-                        .px(px(PR_SEGMENT_PAD_X))
-                        .rounded(px(R_CONTROL))
-                        .bg(paint::RAISED)
-                        .text_color(rgb(if working { INK_SUBTLE } else { INK_STRONG }))
+                        .h(px(CTL_SM))
+                        .px(px(S4))
+                        .rounded(px(R_CTL))
+                        .bg(SEL)
+                        .text_color(rgb(if working { TEXT_2 } else { TEXT }))
                         .when(!working, |button| {
                             button
                                 .hover_control("pr-write-guide")
@@ -1289,29 +1284,29 @@ impl PullRequestView {
                 .debug_selector(move || format!("pr-comment-{index}"))
                 .flex()
                 .flex_col()
-                .gap(px(SPACE_1))
-                .py(px(SPACE_2))
+                .gap(px(S2))
+                .py(px(S4))
                 .border_b(px(HAIRLINE_W))
-                .border_color(soft_line())
+                .border_color(LINE)
                 .child(
                     div()
                         .flex()
-                        .gap(px(SPACE_2))
+                        .gap(px(S4))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
                                 .font_weight(W_LABEL)
-                                .text_color(rgb(INK_STRONG))
+                                .text_color(rgb(TEXT))
                                 .child(SharedString::from(what)),
                         )
                         .when(comment.author_is_bot, |row| {
                             row.child(
                                 div()
                                     .debug_selector(move || format!("pr-bot-{index}"))
-                                    .text_size(px(FS_META))
-                                    .text_color(rgb(INK_SUBTLE))
+                                    .text_size(px(T_SM))
+                                    .text_color(rgb(TEXT_2))
                                     .child("bot"),
                             )
                         })
@@ -1322,27 +1317,27 @@ impl PullRequestView {
                                 .text_color(rgb(ink))
                                 .child(text)
                         }))
-                        .when(comment.resolved, |head| head.child(mark("Resolved", GREEN)))
+                        .when(comment.resolved, |head| head.child(mark("Resolved", OK)))
                         .when(comment.outdated, |head| {
-                            head.child(mark("Outdated", INK_SUBTLE))
+                            head.child(mark("Outdated", TEXT_2))
                         })
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .text_color(rgb(INK_SUBTLE))
+                                .text_color(rgb(TEXT_2))
                                 .child(stamp_age(&comment.created_at)),
                         ),
                 )
                 .children(comment.snippet.as_ref().map(|snippet| {
                     div()
                         .debug_selector(move || format!("pr-snippet-{index}"))
-                        .px(px(SPACE_2))
-                        .py(px(SPACE_1))
-                        .rounded(px(R_CONTROL))
-                        .bg(paint::RAISED)
+                        .px(px(S4))
+                        .py(px(S2))
+                        .rounded(px(R_CTL))
+                        .bg(SEL)
                         .font_family(FONT_CODE)
-                        .text_size(px(FS_META))
-                        .text_color(rgb(INK_SUBTLE))
+                        .text_size(px(T_SM))
+                        .text_color(rgb(TEXT_2))
                         .overflow_x_hidden()
                         .child(SharedString::from(snippet.clone()))
                 }))
@@ -1364,15 +1359,15 @@ impl PullRequestView {
                         .debug_selector(move || format!("pr-reply-{index}-{reply}"))
                         .flex()
                         .flex_col()
-                        .ml(px(SPACE_3))
-                        .pl(px(SPACE_3))
+                        .ml(px(S5))
+                        .pl(px(S5))
                         .border_l(px(HAIRLINE_W))
-                        .border_color(soft_line())
+                        .border_color(LINE)
                         .child(
                             div()
                                 .flex()
-                                .gap(px(SPACE_2))
-                                .text_color(rgb(INK_SUBTLE))
+                                .gap(px(S4))
+                                .text_color(rgb(TEXT_2))
                                 .child(
                                     div()
                                         .flex_1()
@@ -1443,12 +1438,12 @@ fn pr_failed(
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(SPACE_2))
-        .px(px(SPACE_4))
-        .py(px(SPACE_2))
+        .gap(px(S4))
+        .px(px(S6))
+        .py(px(S4))
         .border_b(px(HAIRLINE_W))
-        .border_color(soft_line())
-        .text_color(rgb(RED))
+        .border_color(LINE)
+        .text_color(rgb(DANGER))
         .child(
             div()
                 .flex_1()
@@ -1482,13 +1477,13 @@ fn pr_more(id: &'static str, said: &'static str, url: &str) -> AnyElement {
         .debug_selector(move || id.into())
         .flex()
         .items_center()
-        .gap(px(SPACE_1))
-        .mt(px(SPACE_2))
+        .gap(px(S2))
+        .mt(px(S4))
         .cursor_pointer()
-        .text_color(rgb(INK_SUBTLE))
+        .text_color(rgb(TEXT_2))
         .hover(|link| link.underline())
         .child(said)
-        .child(icon(icons::EXTERNAL, PR_LINK_GLYPH, INK_SUBTLE))
+        .child(icon(icons::EXTERNAL, ICON_SM, TEXT_2))
         .on_click(move |_: &ClickEvent, _, cx| cx.open_url(&url))
         .into_any_element()
 }
@@ -1502,17 +1497,17 @@ pub(crate) fn pr_pill(tone: PrTone) -> Div {
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(SPACE_1))
-        .h(px(SURFACE_TAB_H))
-        .min_w(px(SURFACE_TAB_H))
-        .px(px(PR_PILL_PAD_X))
-        .rounded(px(PR_GROUP_R))
+        .gap(px(S2))
+        .h(px(CTL_SM))
+        .min_w(px(CTL_SM))
+        .px(px(S3))
+        .rounded(px(R_CARD))
         .border_1()
-        .border_color(rgb(LINE))
-        .bg(rgba(PR_PILL_GROUND))
+        .border_color(LINE)
+        .bg(HOVER)
         .font_weight(W_LABEL)
         .text_color(rgb(tone.ink()))
-        .child(icon(tone.glyph(), SURFACE_PLUS_GLYPH, tone.ink()))
+        .child(icon(tone.glyph(), ICON, tone.ink()))
         .child(tone.label())
 }
 
@@ -1524,15 +1519,15 @@ fn pr_refreshing() -> AnyElement {
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(SPACE_2))
-        .px(px(SPACE_4))
-        .py(px(SPACE_2))
+        .gap(px(S4))
+        .px(px(S6))
+        .py(px(S4))
         .border_b(px(HAIRLINE_W))
-        .border_color(soft_line())
-        .text_color(rgb(INK_SUBTLE))
+        .border_color(LINE)
+        .text_color(rgb(TEXT_2))
         .child(ferrite_ui::components::working_mark(
-            PR_LINK_GLYPH,
-            INK_SUBTLE,
+            ICON_SM,
+            TEXT_2,
         ))
         .child("Refreshing\u{2026}")
         .into_any_element()
@@ -1557,7 +1552,7 @@ fn pr_identity(pr: &WirePr) -> Div {
                 div()
                     .size(px(16.))
                     .rounded_full()
-                    .bg(paint::RAISED)
+                    .bg(SEL)
                     .children(pr.author_avatar_url.as_ref().map(|url| {
                         gpui::img(SharedString::from(url.clone()))
                             .size(px(16.))
@@ -1585,7 +1580,7 @@ fn pr_identity(pr: &WirePr) -> Div {
             .flex()
             .items_center()
             .gap(px(6.))
-            .child(icon(icons::DIFF, 14., INK_SUBTLE))
+            .child(icon(icons::DIFF, 14., TEXT_2))
             .child(SharedString::from(format!(
                 "{count} {}",
                 if count == 1 { "file" } else { "files" }
@@ -1599,14 +1594,14 @@ fn pr_identity(pr: &WirePr) -> Div {
         .pt(px(4.))
         .pb(px(16.))
         .text_size(px(12.))
-        .text_color(rgb(INK_SUBTLE))
+        .text_color(rgb(TEXT_2))
         .child(
             div()
                 .debug_selector(|| "pr-title".into())
                 .truncate()
                 .text_size(px(16.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(INK_STRONG))
+                .text_color(rgb(TEXT))
                 .child(SharedString::from(pr.title.clone())),
         )
         .child(
@@ -1658,14 +1653,14 @@ fn pr_identity(pr: &WirePr) -> Div {
                     div()
                         .debug_selector(|| "pr-additions".into())
                         .font_family(FONT_CODE)
-                        .text_color(rgb(GREEN))
+                        .text_color(rgb(OK))
                         .child(SharedString::from(format!("+{count}")))
                 }))
                 .children(pr.deletions.map(|count| {
                     div()
                         .debug_selector(|| "pr-deletions".into())
                         .font_family(FONT_CODE)
-                        .text_color(rgb(RED))
+                        .text_color(rgb(DANGER))
                         .child(SharedString::from(format!("−{count}")))
                 })),
         )
@@ -1681,7 +1676,7 @@ fn pr_copyable(id: &'static str, text: String, tooltip: &'static str) -> gpui::S
         .font_family(ferrite_ui::theme::FONT_CODE)
         .cursor_pointer()
         .tooltip(ferrite_ui::menu::tooltip(tooltip))
-        .hover(|copy| copy.text_color(rgb(ferrite_ui::theme::INK_STRONG)))
+        .hover(|copy| copy.text_color(rgb(ferrite_ui::theme::TEXT)))
         .child(SharedString::from(text))
         .on_click(move |_: &ClickEvent, _, cx| {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(value.clone()))
@@ -1696,12 +1691,12 @@ fn pr_chip(id: &'static str, label: &'static str) -> gpui::Stateful<Div> {
         .flex()
         .flex_shrink_0()
         .items_center()
-        .h(px(SURFACE_TAB_H))
-        .px(px(PR_SEGMENT_PAD_X))
-        .rounded(px(R_CONTROL))
-        .bg(paint::RAISED)
+        .h(px(CTL_SM))
+        .px(px(S4))
+        .rounded(px(R_CTL))
+        .bg(SEL)
         .font_weight(W_LABEL)
-        .text_color(rgb(INK_STRONG))
+        .text_color(rgb(TEXT))
         .hover_control(ferrite_ui::pointer::hover_key(&gpui::ElementId::from(id)))
         .press_control()
         .child(label)
@@ -1715,8 +1710,8 @@ fn pr_note(note: SharedString) -> AnyElement {
         .flex_1()
         .items_center()
         .justify_center()
-        .text_size(px(FS_LABEL))
-        .text_color(rgb(INK_SUBTLE))
+        .text_size(px(T_MD))
+        .text_color(rgb(TEXT_2))
         .child(note)
         .into_any_element()
 }
@@ -1732,10 +1727,10 @@ fn pr_scroll(selector: &'static str) -> gpui::Stateful<Div> {
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
-        .px(px(SPACE_4))
-        .py(px(SPACE_3))
+        .px(px(S6))
+        .py(px(S5))
         .whitespace_normal()
-        .text_color(rgb(INK_STRONG))
+        .text_color(rgb(TEXT))
 }
 
 #[cfg(test)]

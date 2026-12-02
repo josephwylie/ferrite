@@ -44,7 +44,7 @@ use ferrite_core::ThreadKey;
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, rgb, rgba, AnyElement, App, Div, FontWeight, Hsla, ScrollHandle, SharedString,
+    div, px, rgb, AnyElement, App, Div, FontWeight, Hsla, ScrollHandle, SharedString,
     Stateful,
 };
 
@@ -72,7 +72,7 @@ pub use card::{
     CardDoors, NavPr,
 };
 
-pub use ferrite_ui::theme::{NAV_COLUMN_W as COLUMN_WIDTH, NAV_WIDTH as WIDTH};
+pub use ferrite_ui::theme::SIDEBAR_W as WIDTH;
 
 gpui::actions!(
     nav,
@@ -154,7 +154,7 @@ impl NavCursor {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-const INNER_W: f32 = WIDTH - 2.0 * NAV_COL_PAD;
+const INNER_W: f32 = WIDTH - 2.0 * S4;
 
 /// A shelf at the foot of the list (ADR 0040), in drawing order.
 pub use ferrite_core::settings::NavShelf as Shelf;
@@ -298,7 +298,7 @@ pub struct ThreadRow {
     /// The titler is writing its title.
     pub retitling: bool,
     /// In the operator's ⌘/⇧-click selection, or swept by a Park press:
-    /// it wears `NAV_CARD_SELECTED`, and Park takes it with the rest.
+    /// it wears `SEL`, and Park takes it with the rest.
     pub picked: bool,
     /// The machine it lives on, when that is not this computer.
     pub elsewhere: Option<Elsewhere>,
@@ -388,11 +388,6 @@ impl ThreadRow {
     }
 }
 
-/// The width a card's lines have, from its content inset to its right
-/// padding.
-#[cfg(test)]
-const TEXT_W: f32 = INNER_W - 2.0 * NAV_ROW_PAD_X;
-
 // ------------------------------------------------------------- measuring
 
 /// The faces' own widths, a character at a time as each lays out alone:
@@ -417,7 +412,7 @@ pub enum Measure<'a> {
 impl Measure<'_> {
     pub fn inner_width(&self) -> f32 {
         match self {
-            Self::Text(_, width) => *width - 2.0 * NAV_COL_PAD,
+            Self::Text(_, width) => *width - 2.0 * S4,
             #[cfg(any(test, feature = "test-support"))]
             Self::Cells(_) => INNER_W,
         }
@@ -487,7 +482,7 @@ fn fitted_in(
         .min_w_0()
         .w(px(width.max(0.0)))
         .child(
-            div().h(px(NAV_LINE)).overflow_hidden().child(
+            div().h(px(LH_LG)).overflow_hidden().child(
                 div()
                     .flex()
                     .flex_col()
@@ -495,10 +490,10 @@ fn fitted_in(
                     .max_w(px(width.max(0.0)))
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .h(px(NAV_LINE))
+                    .h(px(LH_LG))
                     .text_size(px(size))
                     .font_weight(weight)
-                    .line_height(px(NAV_LINE))
+                    .line_height(px(LH_LG))
                     .text_color(ink)
                     .child(text),
             ),
@@ -507,25 +502,25 @@ fn fitted_in(
 
 // ------------------------------------------------------------- the column
 
-pub fn column(ground: Paint) -> Div {
+pub fn column() -> Div {
     div()
         .debug_selector(|| "nav-column".into())
         .relative()
         .flex_shrink_0()
         .h_full()
-        .w(px(COLUMN_WIDTH))
+        .w(px(WIDTH))
         .child(
             div()
                 .absolute()
-                .top(px(WIN_CHROME_H))
+                .top(px(HEAD))
                 .bottom_0()
                 .left_0()
                 .right_0()
-                .bg(ground),
+                .bg(rgb(GROUND)),
         )
 }
 
-pub const CARD_TOP: f32 = NAV_HEADER_H + NAV_INSET_Y;
+pub const CARD_TOP: f32 = HEAD + NAV_INSET_Y;
 
 pub fn card(content: impl IntoElement) -> Div {
     div()
@@ -539,11 +534,11 @@ pub fn card(content: impl IntoElement) -> Div {
         .flex_col()
         .overflow_hidden()
         .rounded(px(NAV_R))
-        .bg(NAV_BACKGROUND)
+        .bg(rgb(GROUND))
         .font_family(FONT_UI)
-        .text_size(px(FS_NAV))
-        .line_height(px(NAV_LINE))
-        .text_color(rgb(INK_STRONG))
+        .text_size(px(T_MD))
+        .line_height(px(LH_LG))
+        .text_color(rgb(TEXT))
         .child(list::grain(NAV_R))
         .child(content)
         .child(
@@ -552,7 +547,7 @@ pub fn card(content: impl IntoElement) -> Div {
                 .inset_0()
                 .rounded(px(NAV_R))
                 .border_r_1()
-                .border_color(rgba(NAV_BORDER)),
+                .border_color(LINE),
         )
 }
 
@@ -563,7 +558,7 @@ pub fn content() -> Div {
         .flex_shrink_0()
         .h_full()
         .w(px(WIDTH))
-        .p(px(NAV_COL_PAD))
+        .p(px(S4))
 }
 
 pub fn head(arrows: impl IntoElement) -> Div {
@@ -573,16 +568,16 @@ pub fn head(arrows: impl IntoElement) -> Div {
         .flex_row()
         .flex_shrink_0()
         .items_center()
-        .h(px(ICON_BUTTON))
-        .gap(px(SPACE_1))
-        .child(div().debug_selector(|| "nav-brand".into()).text_size(px(FS_NAV_TITLE)).font_weight(W_LABEL).child("Ferrite"))
+        .h(px(CTL))
+        .gap(px(S2))
+        .child(div().debug_selector(|| "nav-brand".into()).text_size(px(T_MD)).font_weight(W_LABEL).child("Ferrite"))
         .child(arrows)
 }
 
 fn icon_ink(glyph: &'static str, size: f32, t: f32) -> gpui::Svg {
-    icon(glyph, size, INK_STRONG).text_color(motion::mix(
-        rgba(NAV_ICON_INK).into(),
-        rgb(INK_STRONG).into(),
+    icon(glyph, size, TEXT).text_color(motion::mix(
+        rgb(TEXT_2).into(),
+        rgb(TEXT).into(),
         t,
     ))
 }
@@ -591,7 +586,7 @@ const EDGE_TAB_KEY: &str = "nav-edge-tab";
 
 pub fn edge_tab(open: bool) -> Stateful<Div> {
     let t = motion::hover_t(&SharedString::from(EDGE_TAB_KEY));
-    let r = px(NAV_EDGE_TAB_R);
+    let r = px(R_CARD);
     div()
         .id(EDGE_TAB_KEY)
         .debug_selector(|| EDGE_TAB_KEY.into())
@@ -599,18 +594,18 @@ pub fn edge_tab(open: bool) -> Stateful<Div> {
         .items_center()
         .justify_center()
         .w(px(NAV_EDGE_TAB_W))
-        .h(px(NAV_EDGE_TAB_H))
+        .h(px(HEAD))
         .rounded_tr(r)
         .rounded_br(r)
-        .bg(NAV_BACKGROUND)
+        .bg(rgb(GROUND))
         .border_t_1()
         .border_r_1()
         .border_b_1()
-        .border_color(rgba(NAV_BORDER))
+        .border_color(LINE)
         .occlude()
-        .on_hover(motion::hover_snap(EDGE_TAB_KEY.into()))
+        .on_hover(motion::hover_row(EDGE_TAB_KEY.into()))
         .child(
-            icon_ink(icons::CHEVRON_RIGHT, NAV_EDGE_TAB_GLYPH, t)
+            icon_ink(icons::CHEVRON_RIGHT, ICON_SM, t)
                 .when(open, |glyph| {
                     glyph.with_transformation(gpui::Transformation::rotate(gpui::radians(
                         std::f32::consts::PI,
@@ -658,10 +653,10 @@ pub fn list_scroll(scroll: &ScrollHandle) -> Stateful<Div> {
 pub fn scrollbar(scroll: &ScrollHandle, revealed: bool) -> Div {
     components::scrollbar_layer()
         .debug_selector(|| "nav-scrollbar".into())
-        .right(px(-NAV_COL_PAD))
+        .right(px(-S4))
         .child(
             components::scrollbar_bar("nav-scrollbar", scroll)
-                .gutter(px(NAV_SCROLLBAR_GUTTER), px(NAV_SCROLLBAR_INSET))
+                .gutter(px(NAV_SCROLLBAR_GUTTER), px(HAIRLINE_W))
                 .revealed(revealed),
         )
 }
@@ -669,7 +664,7 @@ pub fn scrollbar(scroll: &ScrollHandle, revealed: bool) -> Div {
 /// The list's edge fades, each drawn while rows run past its edge. Laid
 /// after the scroller, so each reads the scroll this frame's layout left.
 pub fn edge_fades(scroll: &ScrollHandle) -> [AnyElement; 2] {
-    let fill = NAV_BACKGROUND.hsla();
+    let fill: gpui::Hsla = rgb(GROUND).into();
     let top = div()
         .debug_selector(|| "nav-fade-top".into())
         .absolute()
@@ -711,14 +706,14 @@ pub fn thread_row(row: &ThreadRow) -> Stateful<Div> {
 }
 
 /// A refusal from the last change (a Park's, a Snooze's), at the top of
-/// the list, until the next change succeeds: a `BLOCKED` dot and the refusal, dim, wrapping.
+/// the list, until the next change succeeds: a `DANGER` dot and the refusal, dim, wrapping.
 /// Colour on the dot, never the row.
 pub fn notice(text: SharedString) -> Div {
-    notice_row(text, NAV_LINE)
+    notice_row(text, LH_LG)
         .debug_selector(|| "nav-notice".into())
-        .py(px(SPACE_1))
-        .text_size(px(FS_META))
-        .text_color(rgb(INK_SUBTLE))
+        .py(px(S2))
+        .text_size(px(T_SM))
+        .text_color(rgb(TEXT_2))
 }
 
 /// A machine the window holds and cannot reach, at the top of the list in
@@ -733,25 +728,25 @@ pub fn machine_notice(
 ) -> gpui::component::button::Button {
     let id: gpui::ElementId = ("nav-machine-notice", machine as usize).into();
     let ink = motion::mix(
-        rgb(INK_SUBTLE).into(),
-        rgb(INK_STRONG).into(),
+        rgb(TEXT_2).into(),
+        rgb(TEXT).into(),
         motion::hover_t(&ferrite_ui::pointer::hover_key(&id)),
     );
-    let clear: Hsla = rgba(TRANSPARENT).into();
+    let clear: Hsla = TRANSPARENT.into();
     components::faded_button(id, clear, clear, clear, ink, cx)
         .debug_selector(move || format!("nav-machine-notice-{machine}"))
         .w_full()
         .h_auto()
         .p_0()
         .child(
-            notice_row(text, NAV_NOTICE_LH)
+            notice_row(text, LH_LG)
                 .w_full()
-                .text_size(px(FS_NAV_NOTICE))
+                .text_size(px(T_XS))
                 .text_color(ink),
         )
 }
 
-/// A notice's row on lines `line` tall, on a card's grid: a `BLOCKED` dot
+/// A notice's row on lines `line` tall, on a card's grid: a `DANGER` dot
 /// on the first line at the edge the Project badge starts at, and its words
 /// where the Project name starts.
 fn notice_row(text: SharedString, line: f32) -> Div {
@@ -759,22 +754,22 @@ fn notice_row(text: SharedString, line: f32) -> Div {
         .flex()
         .flex_shrink_0()
         .items_start()
-        .gap(px(NAV_CARD_GAP))
-        .px(px(NAV_ROW_PAD_X))
+        .gap(px(S3))
+        .px(px(S4))
         .line_height(px(line))
         .child(
             div()
                 .flex()
                 .flex_shrink_0()
                 .items_center()
-                .w(px(NAV_BADGE))
+                .w(px(MARK))
                 .h(px(line))
                 .child(
                     div()
                         .debug_selector(|| "nav-notice-dot".into())
-                        .size(px(NAV_DOT))
+                        .size(px(DOT))
                         .rounded_full()
-                        .bg(rgb(BLOCKED)),
+                        .bg(rgb(DANGER)),
                 ),
         )
         .child(
@@ -831,24 +826,21 @@ mod tests {
     }
 
     /// The row grammar (§5.1): a Thread is a rounded card, its content
-    /// 10px in, in the column's 256px.
+    /// `S4` in, in the sidebar's width.
     #[test]
     fn nav_rows_are_rounded_cards() {
         let mut row = thread_row(&thread());
         let style = row.style();
         assert_eq!(
             style.corner_radii.top_left,
-            Some(px(R_CONTROL).into()),
+            Some(px(R_CTL).into()),
             "radius 6"
         );
         assert_eq!(style.size.height, Some(px(NAV_CARD_H_SHORT).into()));
-        assert_eq!(style.margin.top, Some(px(2.0).into()), "2px item padding");
-        assert_eq!(style.margin.bottom, Some(px(2.0).into()));
-        assert_eq!(style.padding.left, Some(px(NAV_ROW_PAD_X).into()));
-        assert_eq!(style.padding.right, Some(px(NAV_ROW_PAD_X).into()));
-        assert_eq!(WIDTH, 256.0, "Claude's 256px sidebar");
-        assert_eq!(INNER_W, 240.0, "padding 0 8 8");
-        assert_eq!(TEXT_W, 220.0);
+        assert_eq!(style.margin.top, Some(px(S1).into()));
+        assert_eq!(style.margin.bottom, Some(px(S1).into()));
+        assert_eq!(style.padding.left, Some(px(S4).into()));
+        assert_eq!(style.padding.right, Some(px(S4).into()));
     }
 
     /// N-5, the selection rule: one selection, on the row of what the board
@@ -856,14 +848,9 @@ mod tests {
     #[test]
     fn one_selection_marks_what_the_board_shows() {
         let fill = |mut drawn: Stateful<Div>| drawn.style().background.clone();
-        let active = Some(gpui::Hsla::from(rgba(0xffffff1c)).into());
-        assert_eq!(fill(thread_row(&selected_thread(true))), active, "white 11%");
+        let active = Some(gpui::Hsla::from(SEL).into());
+        assert_eq!(fill(thread_row(&selected_thread(true))), active);
         assert_eq!(fill(thread_row(&thread())), None, "no fill at rest");
-        assert_eq!(
-            (NAV_CARD_HOVER, NAV_CARD_ACTIVE),
-            (0xffffff14, 0xffffff1c),
-            "hover 8%, active 11%"
-        );
     }
 
     /// Busy cards recede so what needs the operator reads brightest: a
@@ -873,7 +860,7 @@ mod tests {
     #[test]
     fn busy_cards_recede_and_what_needs_you_reads_brightest() {
         let row = |status| ThreadRow { status, ..thread() };
-        let receded = (rgba(NAV_CARD_TITLE_RECEDED).into(), W_BODY);
+        let receded = (rgb(TEXT_ROW).into(), W_BODY);
         for status in [
             RowStatus::Working,
             RowStatus::Failing,
@@ -888,15 +875,14 @@ mod tests {
             assert!(!row(status).receded(), "{status:?}");
             assert_eq!(
                 card::title_face(&row(status), 0.0),
-                (rgb(INK_STRONG).into(), W_LABEL),
+                (rgb(TEXT).into(), W_LABEL),
                 "{status:?}"
             );
         }
         assert!(!row(RowStatus::Failed).receded());
         assert_eq!(
             card::title_face(&row(RowStatus::Failed), 0.0),
-            (rgba(0xefefeff2).into(), W_LABEL),
-            "a failure at 95%"
+            (rgb(TEXT).into(), W_LABEL)
         );
         let shown = ThreadRow {
             status: RowStatus::Working,
@@ -906,13 +892,12 @@ mod tests {
         let mut picked = row(RowStatus::Working);
         picked.picked = true;
         assert!(!picked.receded(), "a selected working Thread never recedes");
-        assert_eq!(card::title_face(&picked, 0.0), (rgb(INK_STRONG).into(), W_LABEL));
+        assert_eq!(card::title_face(&picked, 0.0), (rgb(TEXT).into(), W_LABEL));
         assert_eq!(
             card::title_face(&row(RowStatus::Working), 1.0),
-            (rgb(INK_STRONG).into(), W_BODY),
+            (rgb(TEXT).into(), W_BODY),
             "under the pointer a receded title comes back to full ink"
         );
-        assert_eq!(NAV_CARD_TITLE_RECEDED, 0xefefefbf, "75%");
     }
 
     /// The status slot (sidebar.md §4): a glyph, a word and a clock in
@@ -935,11 +920,11 @@ mod tests {
         use ferrite_ui::icons;
         assert_eq!(
             say(RowStatus::Working, NavTail::Working("12m03s".into())),
-            (Some(icons::CIRCLE_DASHED), NAV_WORKING_INK, "Working 12m".into())
+            (Some(icons::CIRCLE_DASHED), WORK, "Working 12m".into())
         );
         assert_eq!(
             say(RowStatus::NeedsYou, NavTail::Waiting(words::APPROVAL)),
-            (Some(icons::SHIELD_QUESTION), ATTENTION, "Approval".into())
+            (Some(icons::SHIELD_QUESTION), WARN, "Approval".into())
         );
         assert_eq!(
             say(RowStatus::NeedsYou, NavTail::Waiting(words::PLAN)).2,
@@ -948,11 +933,11 @@ mod tests {
         );
         assert_eq!(
             say(RowStatus::NeedsYou, NavTail::Waiting(words::QUESTION)),
-            (Some(icons::MESSAGE_CIRCLE_QUESTION), NAV_INPUT_INK, "Input".into())
+            (Some(icons::MESSAGE_CIRCLE_QUESTION), TEXT, "Input".into())
         );
         assert_eq!(
             say(RowStatus::Failed, NavTail::Failed),
-            (Some(icons::CIRCLE_ALERT), BLOCKED, "Failed".into())
+            (Some(icons::CIRCLE_ALERT), DANGER, "Failed".into())
         );
         assert_eq!(
             say(RowStatus::Failing, NavTail::Failing(Some(3))).2,
@@ -960,16 +945,11 @@ mod tests {
         );
         assert_eq!(
             say(RowStatus::Done, NavTail::Done),
-            (Some(icons::CHECK_CIRCLE), NAV_DONE_INK, "Done".into())
+            (Some(icons::CHECK_CIRCLE), OK, "Done".into())
         );
         assert_eq!(
             say(RowStatus::Idle, NavTail::Age("3h".into())),
-            (None, INK_SECONDARY_LABEL, "3h".into())
-        );
-        assert_eq!(
-            (NAV_WORKING_INK, NAV_DONE_INK),
-            (0x51a2ff, 0x00d492),
-            "working is blue, done green"
+            (None, TEXT_2, "3h".into())
         );
     }
 
@@ -986,17 +966,17 @@ mod tests {
         assert_eq!(height(thread_row(&thread())), Some(px(60.0).into()));
         assert_eq!(
             (
-                NAV_CARD_PAD_Y,
+                S4,
                 NAV_CARD_LINE1_H,
-                NAV_CARD_LINE2_GAP,
+                S2,
                 NAV_CARD_LINE2_H,
-                NAV_CARD_LINE3_GAP,
-                NAV_CARD_LINE3_H
+                S1,
+                MARK
             ),
             (8.0, 20.0, 4.0, 20.0, 2.0, 16.0)
         );
         assert_eq!(
-            NAV_CARD_H + 2.0 * NAV_CARD_ITEM_PAD_Y + 1.0,
+            NAV_CARD_H + 2.0 * S1 + 1.0,
             83.0,
             "cards pitch at 83 with the list's 1px gap"
         );
@@ -1057,14 +1037,14 @@ mod tests {
     /// a failure, a ring for background work, icons at rest.
     #[test]
     fn status_marks_say_state_and_green_only_means_live() {
-        assert_eq!(RowStatus::Working.ink(), RUNNING);
-        assert_eq!(RowStatus::Background.ink(), RUNNING);
-        assert_eq!(RowStatus::Failing.ink(), BLOCKED);
-        assert_eq!(RowStatus::Failed.ink(), BLOCKED);
-        assert_eq!(RowStatus::NeedsYou.ink(), ATTENTION);
-        assert_eq!(RowStatus::Done.ink(), IDLE);
-        assert_eq!(RowStatus::Idle.ink(), IDLE);
-        assert_eq!(RowStatus::Parked.ink(), IDLE);
+        assert_eq!(RowStatus::Working.ink(), OK);
+        assert_eq!(RowStatus::Background.ink(), OK);
+        assert_eq!(RowStatus::Failing.ink(), DANGER);
+        assert_eq!(RowStatus::Failed.ink(), DANGER);
+        assert_eq!(RowStatus::NeedsYou.ink(), WARN);
+        assert_eq!(RowStatus::Done.ink(), TEXT_2);
+        assert_eq!(RowStatus::Idle.ink(), TEXT_2);
+        assert_eq!(RowStatus::Parked.ink(), TEXT_2);
     }
 
     /// Herdr's four states over Ferrite's own, and a roll-up's order.
@@ -1105,14 +1085,14 @@ mod tests {
     fn every_pane_state_reads_as_one_mark() {
         use WallState::*;
         for (state, unread, ink) in [
-            (Working, false, RUNNING),
-            (Failing, false, BLOCKED),
-            (Decision, false, ATTENTION),
-            (Blocked, false, BLOCKED),
-            (Done, false, IDLE),
-            (Done, true, IDLE),
-            (Idle, false, IDLE),
-            (Parked, false, IDLE),
+            (Working, false, OK),
+            (Failing, false, DANGER),
+            (Decision, false, WARN),
+            (Blocked, false, DANGER),
+            (Done, false, TEXT_2),
+            (Done, true, TEXT_2),
+            (Idle, false, TEXT_2),
+            (Parked, false, TEXT_2),
         ] {
             assert_eq!(
                 RowStatus::of(state, unread, false).ink(),
@@ -1124,27 +1104,27 @@ mod tests {
 
     #[test]
     fn the_nav_is_a_flat_column_under_native_window_chrome() {
-        let mut column = column(Paint::solid(TX_GROUND));
+        let mut column = column();
         assert_eq!(
             column.style().size.width,
-            Some(px(256.).into()),
+            Some(px(WIDTH).into()),
             "the reference sidebar has no exterior horizontal inset"
         );
         let mut drawn = card(div());
         let style = drawn.style();
-        assert_eq!(style.inset.top, Some(px(NAV_HEADER_H).into()), "under the sidebar topbar");
+        assert_eq!(style.inset.top, Some(px(HEAD).into()), "under the sidebar topbar");
         assert_eq!(style.inset.left, Some(px(0.).into()));
         assert_eq!(style.inset.bottom, Some(px(0.).into()), "extends to the window foot");
-        assert_eq!(style.size.width, Some(px(256.).into()));
+        assert_eq!(style.size.width, Some(px(WIDTH).into()));
         assert_eq!(style.corner_radii.top_left, Some(px(0.).into()));
         assert_eq!(style.corner_radii.bottom_right, Some(px(0.).into()));
-        assert_eq!(style.background, Some(NAV_BACKGROUND.into()));
+        assert_eq!(style.background, Some(gpui::Hsla::from(rgb(GROUND)).into()));
         assert_eq!(style.box_shadow, None);
         let mut inner = content();
         let style = inner.style();
         assert_eq!(style.size.width, Some(px(WIDTH).into()));
-        assert_eq!(style.padding.left, Some(px(NAV_COL_PAD).into()));
-        assert_eq!(style.padding.top, Some(px(NAV_COL_PAD).into()));
+        assert_eq!(style.padding.left, Some(px(S4).into()));
+        assert_eq!(style.padding.top, Some(px(S4).into()));
     }
 
     #[test]
@@ -1152,8 +1132,8 @@ mod tests {
         for open in [true, false] {
             let mut tab = edge_tab(open);
             let style = tab.style();
-            assert_eq!(style.background, Some(NAV_BACKGROUND.into()));
-            assert_eq!(style.border_color, Some(gpui::Hsla::from(rgba(NAV_BORDER))));
+            assert_eq!(style.background, Some(gpui::Hsla::from(rgb(GROUND)).into()));
+            assert_eq!(style.border_color, Some(gpui::Hsla::from(LINE)));
             assert_eq!(style.border_widths.left, None, "no edge on the card's side");
             assert_eq!(style.corner_radii.top_right, Some(px(8.).into()));
             assert_eq!(style.corner_radii.top_left, None);
@@ -1226,15 +1206,13 @@ mod tests {
         assert_eq!(order, [ahead, here, behind]);
     }
 
-    /// The list's rows travel over T3's 150ms `ease-out`; a shelf's
-    /// chevron turns over 150ms, its rows never travel; a slim row's action
-    /// fades over 150ms and the undo notice over Tailwind's 200ms.
+    /// The list's rows travel over T3's 150ms `ease-out`; a slim row's
+    /// action fades over 150ms and the undo notice over Tailwind's 200ms.
     #[test]
     fn the_nav_keeps_its_clocks() {
         assert_eq!(motion::NAV_LIST.duration_ms, 150);
-        assert_eq!(motion::NAV_LIST.curve, motion::EASE_OUT);
-        assert_eq!(motion::SHELF_CHEVRON.duration_ms, 150);
-        assert_eq!(motion::SLIM_ACTION.duration_ms, 150);
+        assert_eq!(motion::NAV_LIST.curve, motion::EASE_OUT_CSS);
+        assert_eq!(motion::HOVER_REVEAL.duration_ms, 150);
         assert_eq!(motion::UNDO_NOTICE.duration_ms, 200);
         assert_eq!(motion::UNDO_NOTICE.curve, motion::EASE_OUT_TW);
         assert_eq!(motion::NAV_TOOLTIP_IN.duration_ms, 150);

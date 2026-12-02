@@ -1,6 +1,6 @@
 //! Find (⌘F): a query over the text a surface shows — the focused Pane's
 //! transcript, or its preview in the Panel. Every occurrence is washed
-//! (`FIND_WASH`), the one the find is on more strongly (`FIND_ACTIVE_WASH`)
+//! (`FIND_MARK`), the one the find is on more strongly (`FIND_ACTIVE_WASH`)
 //! and brought into view; ⏎ / ⇧⏎ (⌘G / ⌘⇧G) step through them, wrapping,
 //! and esc closes the bar — while its line holds the keyboard; elsewhere
 //! esc keeps its own meaning (in the Composer it interrupts), and ⌘F takes
@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 use gpui::base::text::{FindReport, TextFind};
 use gpui::prelude::*;
-use gpui::{div, px, rgb, rgba, App, Context, Div, Entity, HighlightStyle, SharedString, Window};
+use gpui::{div, px, rgb, App, Context, Div, Entity, HighlightStyle, SharedString, Window};
 
 use crate::composer::{Composer, Edited, Role};
 use ferrite_ui::theme::*;
@@ -74,8 +74,8 @@ pub(crate) fn marks(
         needle: query.needle.clone(),
         case_sensitive: query.case_sensitive,
         active,
-        wash: rgba(FIND_WASH).into(),
-        active_wash: rgba(FIND_ACTIVE_WASH).into(),
+        wash: FIND_MARK.into(),
+        active_wash: FIND_ACTIVE_WASH.into(),
         report: report.clone(),
     })
 }
@@ -85,7 +85,7 @@ pub(crate) fn marks(
 /// split at its edges. Unhighlighted text a wash covers gets the wash alone.
 pub fn washed(
     runs: Vec<(Range<usize>, HighlightStyle)>,
-    washes: &[(Range<usize>, u32)],
+    washes: &[(Range<usize>, Paint)],
 ) -> Vec<(Range<usize>, HighlightStyle)> {
     if washes.is_empty() {
         return runs;
@@ -110,7 +110,7 @@ pub fn washed(
             }
             let mut style = run.map(|(_, style)| *style).unwrap_or_default();
             if let Some((_, ink)) = wash {
-                style.background_color = Some(rgba(*ink).into());
+                style.background_color = Some((*ink).into());
             }
             Some((span, style))
         })
@@ -270,8 +270,8 @@ impl Find {
     }
 
     /// The bar: the palette's input row as a float of its own — the
-    /// `search` icon in `INK_SUBTLE`, the query in `INK_STRONG`, the count
-    /// muted at the right — hung `FLOAT_OFFSET` under the top right of its host, the
+    /// `search` icon in `TEXT_2`, the query in `TEXT`, the count
+    /// muted at the right — hung `S3` under the top right of its host, the
     /// text it searches (`relative`). A host narrower than the bar narrows
     /// the query, never the count. It opens like every float (`float_in`).
     pub fn bar(&self) -> Div {
@@ -284,38 +284,38 @@ impl Find {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_2))
-                    .h(px(FLOAT_ROW_H))
+                    .gap(px(S4))
+                    .h(px(ROW))
                     .px(px(FLOAT_PAD_X))
                     .child(ferrite_ui::icons::icon(
                         ferrite_ui::icons::SEARCH,
-                        FIND_ICON,
-                        INK_SUBTLE,
+                        ICON,
+                        TEXT_2,
                     ))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .font_family(FONT_UI)
-                            .line_height(px(LH_UI))
-                            .text_color(rgb(INK_STRONG))
+                            .line_height(px(LH_LG))
+                            .text_color(rgb(TEXT))
                             .child(self.field.clone()),
                     )
                     .children(self.count().map(|count| {
                         div()
                             .debug_selector(|| "find-count".into())
                             .flex_shrink_0()
-                            .ml(px(FLOAT_DETAIL_GAP))
+                            .ml(px(S5))
                             .whitespace_nowrap()
-                            .text_color(rgb(INK_SUBTLE))
+                            .text_color(rgb(TEXT_2))
                             .child(count)
                     })),
             );
         div()
             .absolute()
-            .top(px(FLOAT_OFFSET))
-            .left(px(TX_INSET_GROUP))
-            .right(px(TX_INSET_GROUP))
+            .top(px(S3))
+            .left(px(S6))
+            .right(px(S6))
             .flex()
             .justify_end()
             // It fades in (T3's 150ms), and goes at once.
@@ -356,7 +356,7 @@ mod tests {
             font_weight: Some(gpui::FontWeight::BOLD),
             ..Default::default()
         };
-        let washes = [(2..6, FIND_WASH)];
+        let washes = [(2..6, FIND_MARK)];
         let lines = washed(
             vec![(0..4, bold), (4..8, HighlightStyle::default())],
             &washes,

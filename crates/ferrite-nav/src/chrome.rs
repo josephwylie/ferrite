@@ -7,7 +7,7 @@
 use gpui::prelude::*;
 use gpui::component::button::Button;
 use gpui::{
-    anchored, deferred, div, point, px, rgb, rgba, AnyElement, App, Div, FontWeight, SharedString,
+    anchored, deferred, div, point, px, rgb, AnyElement, App, Div, FontWeight, SharedString,
     Stateful,
 };
 
@@ -32,8 +32,8 @@ pub fn search_row(field: impl IntoElement, buttons: Vec<AnyElement>) -> Div {
         .flex_row()
         .flex_shrink_0()
         .items_center()
-        .gap(px(NAV_SEARCH_ROW_GAP))
-        .pb(px(NAV_COL_PAD))
+        .gap(px(S2))
+        .pb(px(S4))
         .child(field)
         .child(div().flex().flex_shrink_0().items_center().children(buttons))
 }
@@ -59,17 +59,17 @@ pub fn search_field(
         .flex_1()
         .min_w_0()
         .items_center()
-        .h(px(NAV_SEARCH_H))
-        .gap(px(NAV_SEARCH_GAP))
-        .px(px(NAV_SEARCH_PAD_X))
-        .rounded(px(R_CONTROL))
-        .when(lit, |field| field.bg(rgba(NAV_CARD_HOVER)))
-        .when(focused, |field| field.border_1().border_color(rgba(NAV_SEARCH_RING)))
-        .on_hover(motion::hover_snap(key))
-        .text_size(px(FS_NAV_SEARCH))
+        .h(px(CTL))
+        .gap(px(S4))
+        .px(px(S4))
+        .rounded(px(R_CTL))
+        .when(lit, |field| field.bg(HOVER))
+        .when(focused, |field| field.border_1().border_color(LINE_2))
+        .on_hover(motion::hover_row(key))
+        .text_size(px(T_SM))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(if lit { INK_STRONG } else { INK_SUBTLE }))
-        .child(icon(icons::SEARCH, NAV_SEARCH_GLYPH, INK_SUBTLE).text_color(rgba(NAV_ICON_INK)))
+        .text_color(rgb(if lit { TEXT } else { TEXT_2 }))
+        .child(icon(icons::SEARCH, ICON_LG, TEXT_2).text_color(rgb(TEXT_2)))
         .child(
             div()
                 .relative()
@@ -84,7 +84,7 @@ pub fn search_field(
                             .inset_0()
                             .flex()
                             .items_center()
-                            .text_color(rgb(INK_SUBTLE))
+                            .text_color(rgb(TEXT_2))
                             .child("Search"),
                     )
                 }),
@@ -112,8 +112,8 @@ pub fn filter_button(project: Option<&str>, cx: &App) -> Button {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(NAV_BACKGROUND)
-                    .rounded(px(R_CONTROL))
+                    .bg(rgb(GROUND))
+                    .rounded(px(R_CTL))
                     .child(badge),
             )
         }
@@ -128,13 +128,13 @@ pub fn factory_button(needs_you: bool, cx: &App) -> Button {
         return button;
     }
     button.relative().child(
-        components::status_dot(ATTENTION)
+        components::status_dot(WARN)
             .debug_selector(|| "nav-factory-attention".into())
-            .text_size(px(NAV_FACTORY_DOT))
-            .line_height(px(NAV_FACTORY_DOT))
+            .text_size(px(DOT))
+            .line_height(px(DOT))
             .absolute()
-            .top(px(NAV_FACTORY_DOT_INSET))
-            .right(px(NAV_FACTORY_DOT_INSET)),
+            .top(px(S1))
+            .right(px(S1)),
     )
 }
 
@@ -147,8 +147,8 @@ pub fn results(rows: Vec<AnyElement>) -> Div {
         .debug_selector(|| "nav-results".into())
         .flex()
         .flex_col()
-        .gap(px(NAV_LIST_GAP))
-        .px(px(NAV_COL_PAD))
+        .gap(px(HAIRLINE_W))
+        .px(px(S4))
         .children(rows)
 }
 
@@ -165,23 +165,23 @@ pub fn result_row(row: &ThreadRow, age: SharedString, lit: bool) -> Stateful<Div
         .flex()
         .flex_row()
         .items_center()
-        .min_h(px(NAV_RESULT_H))
-        .gap(px(NAV_RESULT_GAP))
-        .px(px(NAV_RESULT_PAD_X))
-        .rounded(px(R_CONTROL))
+        .min_h(px(BAR))
+        .gap(px(S4))
+        .px(px(S4))
+        .rounded(px(R_CTL))
         .when(lit || hovered, |row| {
-            row.bg(rgba(if lit { NAV_CARD_ACTIVE } else { NAV_CARD_HOVER }))
+            row.bg(if lit { SEL } else { HOVER })
         })
-        .on_hover(motion::hover_snap(key))
-        .text_size(px(FS_NAV_SEARCH))
-        .text_color(rgb(INK_STRONG))
+        .on_hover(motion::hover_row(key))
+        .text_size(px(T_SM))
+        .text_color(rgb(TEXT))
         .children(row.project.as_deref().map(project_badge))
         .child(div().flex_1().min_w_0().truncate().child(row.name.clone()))
         .children(row.pr.as_ref().map(|pr| {
             div()
                 .flex_shrink_0()
-                .text_size(px(FS_META))
-                .text_color(rgb(INK_SECONDARY_LABEL))
+                .text_size(px(T_SM))
+                .text_color(rgb(TEXT_2))
                 .child(format!("#{}", pr.number))
         }))
         .children(super::card::named_machine_glyph(row))
@@ -191,8 +191,8 @@ pub fn result_row(row: &ThreadRow, age: SharedString, lit: bool) -> Stateful<Div
                 .w(px(NAV_RESULT_AGE_W))
                 .flex()
                 .justify_end()
-                .text_size(px(FS_META))
-                .text_color(rgb(INK_SUBTLE))
+                .text_size(px(T_SM))
+                .text_color(rgb(TEXT_2))
                 .opacity(NAV_RESULT_AGE_OPACITY)
                 .child(age),
         ))
@@ -209,8 +209,8 @@ pub fn foot(buttons: Vec<AnyElement>, notice: Option<AnyElement>, end: Vec<AnyEl
         .flex_row()
         .flex_shrink_0()
         .items_center()
-        .pt(px(NAV_FOOT_PAD_TOP))
-        .pb(px(NAV_FOOT_PAD_BOTTOM))
+        .pt(px(S2))
+        .pb(px(S4))
         .children(buttons)
         .child(
             div()
@@ -229,9 +229,9 @@ pub fn undo_notice(words: SharedString, opacity: f32) -> Div {
     div()
         .debug_selector(|| "nav-undo-notice".into())
         .truncate()
-        .text_size(px(FS_NAV_NOTICE))
-        .line_height(px(NAV_NOTICE_LH))
-        .text_color(rgb(INK_SUBTLE))
+        .text_size(px(T_XS))
+        .line_height(px(LH_LG))
+        .text_color(rgb(TEXT_2))
         .opacity(opacity)
         .child(words)
 }
@@ -242,8 +242,8 @@ pub fn free_disk(words: String, ink: u32) -> Div {
         div()
             .debug_selector(|| "nav-free-disk".into())
             .flex_shrink_0()
-            .px(px(NAV_SEARCH_ROW_GAP))
-            .text_size(px(FS_META))
+            .px(px(S2))
+            .text_size(px(T_SM))
             .text_color(rgb(ink))
             .child(words),
     )
@@ -261,13 +261,13 @@ pub struct HoverLines {
 }
 
 /// A fact's line on the hover card: its mark, then its words, cut to fit.
-/// Every mark is `NAV_HOVER_CARD_ICON` wide, so the words share an edge.
+/// Every mark is `ICON_SM` wide, so the words share an edge.
 fn hover_fact(selector: &'static str, mark: impl IntoElement, words: SharedString) -> Div {
     div()
         .flex()
         .items_center()
-        .gap(px(NAV_HOVER_CARD_LINE_GAP))
-        .text_color(rgba(NAV_HOVER_CARD_INK))
+        .gap(px(S3))
+        .text_color(rgb(TEXT_ROW))
         .child(mark)
         .child(
             div()
@@ -297,33 +297,33 @@ pub fn hover_card(row: &ThreadRow, lines: HoverLines, width: f32) -> AnyElement 
         .debug_selector(|| "nav-hover-card".into())
         .flex()
         .flex_col()
-        .gap(px(NAV_SEARCH_GAP))
+        .gap(px(S4))
         .max_w(px(NAV_HOVER_CARD_MAX_W))
-        .px(px(NAV_HOVER_CARD_PAD_X))
-        .py(px(NAV_HOVER_CARD_PAD_Y))
+        .px(px(S4))
+        .py(px(S2))
         .font_family(FONT_UI)
-        .text_size(px(FS_NAV_TOOLTIP))
+        .text_size(px(T_SM))
         .child(
             div()
                 .truncate()
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(INK_STRONG))
+                .text_color(rgb(TEXT))
                 .child(row.name.clone()),
         )
         .child(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(NAV_HOVER_CARD_LINE_GAP))
+                .gap(px(S3))
                 .children(row.project.as_deref().map(|project| {
                     hover_fact(
                         "nav-hover-project",
-                        project_badge_sized(project, NAV_HOVER_CARD_ICON),
+                        project_badge_sized(project, ICON_SM),
                         SharedString::from(project.to_string()),
                     )
                 }))
                 .children(lines.lines.into_iter().map(|(glyph, words)| {
-                    hover_fact("nav-hover-fact", icon(glyph, NAV_HOVER_CARD_ICON, INK_SUBTLE), words)
+                    hover_fact("nav-hover-fact", icon(glyph, ICON_SM, TEXT_2), words)
                 }))
                 .children(lines.provider.map(|(provider, model)| {
                     let (glyph, ink) = ferrite_ui::provider::mark(provider);
@@ -333,7 +333,7 @@ pub fn hover_card(row: &ThreadRow, lines: HoverLines, width: f32) -> AnyElement 
                             .flex()
                             .flex_shrink_0()
                             .opacity(NAV_PROVIDER_OPACITY)
-                            .child(icon(glyph, NAV_HOVER_CARD_ICON, ink)),
+                            .child(icon(glyph, ICON_SM, ink)),
                         model,
                     )
                 })),
@@ -342,9 +342,9 @@ pub fn hover_card(row: &ThreadRow, lines: HoverLines, width: f32) -> AnyElement 
             div()
                 .debug_selector(|| "nav-hover-card-prs".into())
                 .flex()
-                .pt(px(NAV_HOVER_CARD_LINE_GAP))
+                .pt(px(S3))
                 .border_t_1()
-                .border_color(rgba(NAV_HOVER_CARD_RULE))
+                .border_color(LINE)
                 .child(super::card::pr_line(pr))
         }));
     // Absolute, so its origin is the card's corner and not inside its pad.
@@ -356,7 +356,7 @@ pub fn hover_card(row: &ThreadRow, lines: HoverLines, width: f32) -> AnyElement 
             deferred(
                 anchored()
                     .position_mode(gpui::AnchoredPositionMode::Local)
-                    .position(point(px(width - 2.0 * NAV_COL_PAD + NAV_HOVER_CARD_GAP), px(0.)))
+                    .position(point(px(width - 2.0 * S4 + S2), px(0.)))
                     .child(body),
             )
             .with_priority(1),

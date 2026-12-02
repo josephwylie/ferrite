@@ -650,14 +650,14 @@ impl CockpitView {
                 div()
                     .flex_shrink_0()
                     .font_weight(W_LABEL)
-                    .text_color(rgb(INK_STRONG))
+                    .text_color(rgb(TEXT))
                     .child("Review"),
             )
             .child(
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_color(rgb(TEXT_2))
                     .child(format!(" \u{b7} {}", shown.title)),
             );
         let close = ferrite_ui::components::icon_button(
@@ -692,10 +692,10 @@ impl CockpitView {
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .bg(paint::CARD)
+            .bg(rgb(GROUND))
             .font_family(FONT_UI)
-            .text_size(px(FS_UI))
-            .line_height(px(LH_UI))
+            .text_size(px(T_MD))
+            .line_height(px(LH_LG))
             .child(head_drag(leaf, face)(reading_head(label, [close])))
             .child(shown.view.clone())
             .on_action(cx.listener(move |view, _: &panel::preview::Close, _, cx| {
@@ -983,7 +983,7 @@ impl CockpitView {
                     };
                     // A reader is a card beside the Pane, at rest.
                     cell.relative()
-                        .child(pane::card_ring(ferrite_ui::theme::paint::CARD_RING))
+                        .child(pane::card_ring(ferrite_ui::theme::LINE))
                 }
             };
             // The cell lies on its track as laid out; gpui rounds its edges
@@ -1012,7 +1012,7 @@ impl CockpitView {
         // the board's top to its foot — and a 9px grab band over each seam.
         // At rest the line is nothing: the gutter separates the cards.
         // Under the pointer (any band of the set) and while held, the whole
-        // line draws `SEAM_LINE_W` of `SEAM_HOVER`, fading in over
+        // line draws `SEAM_LINE_W` of `TEXT_3`, fading in over
         // `motion::HOVER_FADE`.
         let seams = tree.seams(bounds, ferrite_ui::theme::BOARD_SEAM, SEAM_GRAB);
         let mut drawn: Vec<SeamId> = Vec::new();
@@ -1075,12 +1075,12 @@ impl CockpitView {
                 }
             };
             let accent = if dragging {
-                rgba(ferrite_ui::theme::SEAM_HOVER).into()
+                rgb(ferrite_ui::theme::TEXT_3).into()
             } else {
                 ferrite_ui::motion::hover_blend(
                     &key,
-                    rgba(ferrite_ui::theme::TRANSPARENT).into(),
-                    rgba(ferrite_ui::theme::SEAM_HOVER).into(),
+                    ferrite_ui::theme::TRANSPARENT.into(),
+                    rgb(ferrite_ui::theme::TEXT_3).into(),
                 )
             };
             board = board.child(
@@ -1147,25 +1147,25 @@ impl CockpitView {
                         .w(px(wash.w))
                         .h(px(wash.h))
                         .rounded(px(ferrite_ui::theme::R_CARD))
-                        .bg(rgba(ferrite_ui::theme::DROP_WASH))
+                        .bg(ferrite_ui::theme::SEL)
                         .border_1()
-                        .border_color(rgba(ferrite_ui::theme::DROP_EDGE))
+                        .border_color(ferrite_ui::theme::PRIMARY_RING)
                         .flex()
                         .items_center()
                         .justify_center()
                         .child(
                             div()
-                                .px(px(ferrite_ui::theme::DROP_LABEL_PAD_X))
-                                .py(px(ferrite_ui::theme::DROP_LABEL_PAD_Y))
-                                .bg(ferrite_ui::theme::paint::FLOAT)
-                                .rounded(px(ferrite_ui::theme::R_CONTROL))
+                                .px(px(ferrite_ui::theme::S4))
+                                .py(px(ferrite_ui::theme::S2))
+                                .bg(rgb(ferrite_ui::theme::FLOAT))
+                                .rounded(px(ferrite_ui::theme::R_CTL))
                                 .border_1()
-                                .border_color(ferrite_ui::theme::paint::FLOAT_EDGE)
+                                .border_color(ferrite_ui::theme::LINE_2)
                                 .shadow(ferrite_ui::components::float_shadow())
                                 .font_family(ferrite_ui::theme::FONT_UI)
-                                .text_size(px(ferrite_ui::theme::FS_UI))
-                                .line_height(px(ferrite_ui::theme::LH_UI))
-                                .text_color(rgb(ferrite_ui::theme::INK_STRONG))
+                                .text_size(px(ferrite_ui::theme::T_MD))
+                                .line_height(px(ferrite_ui::theme::LH_LG))
+                                .text_color(rgb(ferrite_ui::theme::TEXT))
                                 .child(match zone {
                                     Zone::Swap => "swap",
                                     Zone::Split(Edge::Left) => "split left",

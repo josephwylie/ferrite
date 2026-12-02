@@ -123,14 +123,14 @@ impl CoordinatorView {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(SPACE_2))
-            .px(px(SPACE_4))
-            .pb(px(SPACE_2))
+            .gap(px(S4))
+            .px(px(S6))
+            .pb(px(S4))
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_size(px(FS_META))
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_size(px(T_SM))
+                    .text_color(rgb(TEXT_2))
                     .child("Coordinator runs on"),
             )
             .children(
@@ -193,10 +193,10 @@ impl CoordinatorView {
             .child(settings)
             .child(
                 div()
-                    .px(px(SPACE_4))
-                    .pb(px(SPACE_2))
-                    .text_size(px(FS_META))
-                    .text_color(rgb(INK_SUBTLE))
+                    .px(px(S6))
+                    .pb(px(S4))
+                    .text_size(px(T_SM))
+                    .text_color(rgb(TEXT_2))
                     .child("Talking starts nothing; work starts only when you accept."),
             );
 
@@ -208,7 +208,7 @@ impl CoordinatorView {
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .p(px(SPACE_2))
+                .p(px(S4))
                 .child(pane),
             None => self.opening(inputs, window, cx),
         };
@@ -222,15 +222,15 @@ impl CoordinatorView {
                 .flex_shrink_0()
                 .w(px(PROPOSALS_W))
                 .min_h_0()
-                .gap(px(SPACE_3))
-                .p(px(SPACE_4))
+                .gap(px(S5))
+                .p(px(S6))
                 .border_l_1()
-                .border_color(paint::LINE)
+                .border_color(LINE)
                 .overflow_y_scroll()
                 .child(
                     div()
                         .font_weight(W_LABEL)
-                        .text_size(px(FS_LABEL))
+                        .text_size(px(T_MD))
                         .child("Proposals"),
                 )
                 .children(
@@ -279,23 +279,23 @@ impl CoordinatorView {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(SPACE_3))
-            .p(px(SPACE_6))
+            .gap(px(S5))
+            .p(px(S7))
             .child(ferrite_ui::icons::icon(
                 ferrite_ui::icons::FERRITE_MONO,
-                SPACE_6,
-                INK_SUBTLE,
+                S7,
+                TEXT_2,
             ))
             .child(
                 div()
                     .font_weight(W_LABEL)
-                    .text_color(rgb(INK_STRONG))
+                    .text_color(rgb(TEXT))
                     .child("What should we work on?"),
             )
             .child(
                 div()
-                    .text_size(px(FS_META))
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_size(px(T_SM))
+                    .text_color(rgb(TEXT_2))
                     .child(if inputs.starting {
                         "Starting the Coordinator\u{2026}"
                     } else {
@@ -305,8 +305,8 @@ impl CoordinatorView {
             .children(inputs.error.clone().map(|error| {
                 div()
                     .debug_selector(|| "coordinator-error".into())
-                    .text_size(px(FS_META))
-                    .text_color(rgb(BLOCKED))
+                    .text_size(px(T_SM))
+                    .text_color(rgb(DANGER))
                     .child(SharedString::from(format!(
                         "The Coordinator could not start: {error}"
                     )))
@@ -338,7 +338,7 @@ impl CoordinatorView {
             ProposalStatus::Accepted => Some("accepted"),
             ProposalStatus::Dismissed => Some("dismissed"),
         };
-        let mut head = div().flex().items_center().gap(px(SPACE_2)).child(
+        let mut head = div().flex().items_center().gap(px(S4)).child(
             div()
                 .flex_1()
                 .min_w_0()
@@ -350,11 +350,11 @@ impl CoordinatorView {
             head = head.child(
                 div()
                     .debug_selector(move || selector.clone())
-                    .px(px(SPACE_1))
-                    .rounded(px(R_CONTROL))
-                    .bg(paint::RAISED)
-                    .text_size(px(FS_META))
-                    .text_color(rgb(INK_SUBTLE))
+                    .px(px(S2))
+                    .rounded(px(R_CTL))
+                    .bg(SEL)
+                    .text_size(px(T_SM))
+                    .text_color(rgb(TEXT_2))
                     .child(word),
             );
         }
@@ -368,19 +368,19 @@ impl CoordinatorView {
                 div()
                     .debug_selector(move || selector.clone())
                     .flex()
-                    .gap(px(SPACE_2))
+                    .gap(px(S4))
                     .child(
                         div()
                             .flex_shrink_0()
                             .w(px(80.))
-                            .text_size(px(FS_META))
-                            .text_color(rgb(INK_SUBTLE))
+                            .text_size(px(T_SM))
+                            .text_color(rgb(TEXT_2))
                             .child(SharedString::from(label)),
                     )
                     .child(div().flex_1().min_w_0().child(SharedString::from(value)))
             })
             .collect();
-        let mut actions = div().flex().items_center().gap(px(SPACE_2));
+        let mut actions = div().flex().items_center().gap(px(S4));
         match card.status {
             ProposalStatus::Pending => {
                 let accept_id = card.id.clone();
@@ -445,11 +445,11 @@ impl CoordinatorView {
             .debug_selector(move || key.clone())
             .flex()
             .flex_col()
-            .gap(px(SPACE_2))
-            .p(px(SPACE_3))
+            .gap(px(S4))
+            .p(px(S5))
             .rounded(px(R_CARD))
             .border_1()
-            .border_color(paint::LINE)
+            .border_color(LINE)
             .when(card.status == ProposalStatus::Dismissed, |each| {
                 each.opacity(0.6)
             })

@@ -983,7 +983,7 @@ fn agents_started_together_draw_one_card_that_opens_on_their_rows(cx: &mut TestA
 /// gap past them, for two avatars and for a full stack and its `+N`.
 #[gpui::test]
 fn a_cards_avatars_stand_beside_its_words(cx: &mut TestAppContext) {
-    use ferrite_ui::theme::{AGENT_AVATAR, AGENT_AVATAR_OVERLAP, AGENT_ROW_GAP};
+    use ferrite_ui::theme::{AGENT_AVATAR, AGENT_AVATAR_OVERLAP, S4};
     let (core, fake) = cockpit("subagents-card-stack", 1);
     let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1280.), px(800.)));
@@ -1000,7 +1000,7 @@ fn a_cards_avatars_stand_beside_its_words(cx: &mut TestAppContext) {
             px(discs * AGENT_AVATAR - (discs - 1.) * AGENT_AVATAR_OVERLAP),
             "{discs} discs"
         );
-        assert_eq!(title.left(), stack.right() + px(AGENT_ROW_GAP), "{discs} discs");
+        assert_eq!(title.left(), stack.right() + px(S4), "{discs} discs");
     };
     check(&["Atlas", "Birch"], 2., cx);
     check(&["Cedar", "Delta", "Ember"], 4., cx);

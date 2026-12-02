@@ -134,7 +134,7 @@ impl Kept {
                 machines: self.machines.clone(),
                 inbox,
                 open_shelves: self.open_shelves.clone(),
-                width: ferrite_ui::theme::NAV_WIDTH,
+                width: ferrite_ui::theme::SIDEBAR_W,
                 shown: self.shown.map(thread),
                 notice: None,
                 filtered: None,
@@ -452,7 +452,7 @@ fn the_undo_notice_takes_back_the_last_act_while_it_stands(cx: &mut TestAppConte
     cx.run_until_parked();
     // Faded in, it says what it undoes and the key it is bound to.
     cx.executor()
-        .advance_clock(Duration::from_millis(ferrite_ui::theme::MOTION_UNDO_NOTICE_MS));
+        .advance_clock(Duration::from_millis(ferrite_ui::theme::MOTION_UNDO_NOTICE.ms));
     view.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
     let chord = if cfg!(target_os = "macos") { "⌘Z" } else { "⌃Z" };
@@ -580,7 +580,7 @@ fn a_hover_card_names_the_model_as_the_window_does(cx: &mut TestAppContext) {
 /// their 2px item padding.
 #[gpui::test]
 fn a_thread_card_is_three_lines_in_a_fixed_box(cx: &mut TestAppContext) {
-    use ferrite_ui::theme::{NAV_CARD_H, NAV_CARD_H_SHORT, NAV_ROW_PAD_X};
+    use ferrite_ui::theme::{NAV_CARD_H, NAV_CARD_H_SHORT, S4};
     let mut first = kept(&[(1, Section::Active), (2, Section::Active)]);
     first.branches.insert(1, "t3/improve-sidebar-architecture");
     let (_view, _kept, _heard, _doors, cx) = open(first, cx);
@@ -602,7 +602,7 @@ fn a_thread_card_is_three_lines_in_a_fixed_box(cx: &mut TestAppContext) {
     assert_eq!(line3.size.height, px(16.0));
     assert_eq!(card.bottom() - line3.bottom(), px(8.0), "8px under line 3");
     assert!(
-        (title.left() - (card.left() + px(NAV_ROW_PAD_X))).abs() < px(0.5),
+        (title.left() - (card.left() + px(S4))).abs() < px(0.5),
         "the title 10px in: {title:?} in {card:?}"
     );
     let bare = at(cx, "nav-thread", 2);

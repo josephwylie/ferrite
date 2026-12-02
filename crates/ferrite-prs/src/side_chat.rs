@@ -532,8 +532,8 @@ impl SideChatView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .px(px(SPACE_4))
-                        .text_color(rgb(INK_SUBTLE))
+                        .px(px(S6))
+                        .text_color(rgb(TEXT_2))
                         .child(said),
                 )
             });
@@ -543,9 +543,9 @@ impl SideChatView {
             .flex()
             .flex_col()
             .font_family(FONT_UI)
-            .text_size(px(FS_UI))
-            .line_height(px(LH_UI))
-            .text_color(rgb(INK_STRONG))
+            .text_size(px(T_MD))
+            .line_height(px(LH_LG))
+            .text_color(rgb(TEXT))
             .child(self.head(inputs, tab, cx))
             .child(body)
             .child(self.composer(tab, cx))
@@ -578,13 +578,13 @@ impl SideChatView {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .h(px(SURFACE_TAB_H))
-            .px(px(SPACE_2))
-            .rounded(px(R_CONTROL))
+            .h(px(CTL_SM))
+            .px(px(S4))
+            .rounded(px(R_CTL))
             .font_weight(W_LABEL)
-            .text_color(rgb(INK_SUBTLE))
+            .text_color(rgb(TEXT_2))
             .when(blocked.is_some(), |back| back.opacity(0.64))
-            .when(blocked.is_none(), |back| back.hover_control(back_key).text_color(rgb(INK_STRONG)))
+            .when(blocked.is_none(), |back| back.hover_control(back_key).text_color(rgb(TEXT)))
             .tooltip(ferrite_ui::menu::tooltip(
                 blocked.unwrap_or("Adds this side chat to the main thread's next message."),
             ))
@@ -614,9 +614,9 @@ impl SideChatView {
         }));
         ferrite_ui::components::surface_bar()
             .debug_selector(|| "side-chat-head".into())
-            .pl(px(SPACE_3))
-            .pr(px(SPACE_1))
-            .text_size(px(FS_BADGE))
+            .pl(px(S5))
+            .pr(px(S2))
+            .text_size(px(T_SM))
             .child(
                 div()
                     .flex_1()
@@ -629,7 +629,7 @@ impl SideChatView {
             .child(trash)
     }
 
-    /// The composer at the foot: a `FIELD` card with the line, its
+    /// The composer at the foot: a `FLOAT` card with the line, its
     /// placeholder while empty, and `↵` at its own foot.
     fn composer(&self, tab: &Tab, cx: &mut Context<Self>) -> Div {
         use ferrite_ui::theme::*;
@@ -638,12 +638,12 @@ impl SideChatView {
         div()
             .debug_selector(|| "side-chat-composer".into())
             .flex_shrink_0()
-            .m(px(SIDE_CHAT_INSET))
-            .p(px(SPACE_3))
-            .rounded(px(R_FLOAT))
-            .bg(paint::FIELD)
+            .m(px(S4))
+            .p(px(S5))
+            .rounded(px(R_PANE))
+            .bg(rgb(FLOAT))
             .border_1()
-            .border_color(paint::FIELD_RING)
+            .border_color(LINE_2)
             .flex()
             .flex_col()
             // A press anywhere on the card focuses the field, as a press on
@@ -662,15 +662,15 @@ impl SideChatView {
                                 .absolute()
                                 .top_0()
                                 .left_0()
-                                .text_color(rgb(INK_SUBTLE))
+                                .text_color(rgb(TEXT_2))
                                 .child("Ask a quick question"),
                         )
                     }),
             )
-            .child(div().flex().justify_end().h(px(LH_UI)).child(icon(
+            .child(div().flex().justify_end().h(px(LH_LG)).child(icon(
                 icons::CORNER_DOWN_LEFT,
-                ICON_BUTTON_GLYPH,
-                INK_SUBTLE,
+                ICON,
+                TEXT_2,
             )))
     }
 

@@ -74,7 +74,7 @@ fn a_shot_draws_the_words_an_element_shows() {
 /// shows picks it with the first press.
 #[test]
 fn a_half_hidden_tab_is_refused_by_selector_and_picked_where_it_shows() {
-    use ferrite_ui::theme::{SURFACE_TAB_CLOSE, SURFACE_TAB_GAP, SURFACE_TAB_PAD_L};
+    use ferrite_ui::theme::{MARK, S1, S3};
     let mut driver = driver("driven-half-hidden-tab");
     let dir = scratch("driven-half-hidden-tab-file");
     std::fs::create_dir_all(&dir).unwrap();
@@ -101,7 +101,7 @@ fn a_half_hidden_tab_is_refused_by_selector_and_picked_where_it_shows() {
         })
     };
     let title_at = |tab: gpui::Bounds<gpui::Pixels>| {
-        tab.left() + px(SURFACE_TAB_PAD_L + SURFACE_TAB_CLOSE + SURFACE_TAB_GAP)
+        tab.left() + px(S3 + MARK + S1)
     };
     // Where the tabs end depends on how wide their words draw, which differs
     // between platforms' fonts. Drag the Panel wider, as the operator does,

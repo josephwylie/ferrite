@@ -34,7 +34,7 @@ use ferrite_ui::pointer::Pointer;
 use ferrite_ui::theme;
 use gpui::prelude::*;
 use gpui::{
-    actions, div, fill, list, point, px, rgb, rgba, size, AnyElement, App, Bounds, ClickEvent,
+    actions, div, fill, list, point, px, rgb, size, AnyElement, App, Bounds, ClickEvent,
     ClipboardItem, Context, Div, Element, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, HighlightStyle,
     IntoElement, LayoutId, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent,
@@ -585,7 +585,7 @@ impl Editor {
 
     fn page(&self) -> isize {
         let viewport = self.list.viewport_bounds().size.height;
-        ((viewport / px(theme::LH_UI)) as isize - 1).max(1)
+        ((viewport / px(theme::LH_LG)) as isize - 1).max(1)
     }
 
     fn line_start(&mut self, select: bool, cx: &mut Context<Self>) {
@@ -701,7 +701,7 @@ impl Editor {
             return runs;
         };
         let active = find.active().filter(|hit| hit.unit == line);
-        let washes: Vec<(Range<usize>, u32)> = find
+        let washes: Vec<(Range<usize>, theme::Paint)> = find
             .query()
             .matches(source)
             .into_iter()
@@ -713,7 +713,7 @@ impl Editor {
                     if strong {
                         theme::FIND_ACTIVE_WASH
                     } else {
-                        theme::FIND_WASH
+                        theme::FIND_MARK
                     },
                 )
             })
@@ -753,8 +753,8 @@ impl Editor {
         div()
             .flex()
             .w_full()
-            .min_h(px(theme::LH_UI))
-            .when(current, |row| row.bg(theme::paint::SELECTED))
+            .min_h(px(theme::LH_LG))
+            .when(current, |row| row.bg(theme::SEL))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
@@ -768,11 +768,11 @@ impl Editor {
                     .justify_end()
                     .w(px(theme::READER_NUMBER_W))
                     .pr(px(theme::READER_NUMBER_GAP))
-                    .text_size(px(theme::FS_META))
+                    .text_size(px(theme::T_SM))
                     .text_color(rgb(if current {
-                        theme::INK_STRONG
+                        theme::TEXT
                     } else {
-                        theme::INK_SUBTLE
+                        theme::TEXT_2
                     }))
                     .child(SharedString::from((line + 1).to_string())),
             )
@@ -854,10 +854,10 @@ impl Editor {
                 .id(key)
                 .debug_selector(move || key.into())
                 .flex_shrink_0()
-                .px(px(theme::SPACE_1))
-                .rounded(px(theme::R_CONTROL))
+                .px(px(theme::S2))
+                .rounded(px(theme::R_CTL))
                 .hover_control(key)
-                .text_color(rgb(theme::INK_STRONG))
+                .text_color(rgb(theme::TEXT))
                 .child(action.label())
                 .on_click(
                     cx.listener(move |editor, _: &ClickEvent, _, cx| match action {
@@ -874,19 +874,19 @@ impl Editor {
                 .flex()
                 .flex_shrink_0()
                 .items_center()
-                .gap(px(theme::SPACE_1))
+                .gap(px(theme::S2))
                 .h(px(theme::SURFACE_BAR_H))
-                .px(px(theme::SIDE_CHAT_INSET))
+                .px(px(theme::S4))
                 .border_t(px(theme::HAIRLINE_W))
-                .border_color(theme::paint::LINE)
+                .border_color(theme::LINE)
                 .font_family(theme::FONT_UI)
-                .text_size(px(theme::FS_LABEL))
+                .text_size(px(theme::T_MD))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_color(rgb(theme::RED))
+                        .text_color(rgb(theme::DANGER))
                         .child(message),
                 )
                 .children(buttons),
@@ -906,8 +906,8 @@ impl Render for Editor {
             .flex_col()
             .size_full()
             .font_family(theme::FONT_CODE)
-            .text_size(px(theme::FS_READER_CODE))
-            .line_height(px(theme::LH_UI))
+            .text_size(px(theme::T_MD))
+            .line_height(px(theme::LH_LG))
             .text_color(rgb(theme::SYN_PLAIN))
             .on_mouse_move(
                 cx.listener(|editor, event: &MouseMoveEvent, _, cx| editor.drag(event, cx)),
@@ -1001,7 +1001,7 @@ impl Render for Editor {
             .w_full()
             .flex_1()
             .min_h_0()
-            .py(px(theme::HALF_ROW)),
+            .py(px(theme::S4)),
         )
         .children(self.status_bar(cx))
         .children(self.find.as_ref().map(|find| find.bar()))
@@ -1191,7 +1191,7 @@ impl Element for CodeLine {
                 };
                 window.paint_quad(fill(
                     Bounds::from_corners(point(left, top), point(right, top + line_height)),
-                    rgba(theme::COMPOSER_SELECTION),
+                    theme::ACCENT_SOFT,
                 ));
                 top += line_height;
             }
@@ -1201,7 +1201,7 @@ impl Element for CodeLine {
         if let Some(caret) = self.caret {
             let at = layout.position_for_index(caret).unwrap_or(bounds.origin);
             let block = Bounds::new(at, size(px(theme::CARET_W), line_height));
-            window.paint_quad(fill(block, rgb(theme::CARET)));
+            window.paint_quad(fill(block, rgb(theme::TEXT)));
             *self.caret_bounds.borrow_mut() = Some(block);
         }
         if let Some((focus, editor)) = self.input.take() {

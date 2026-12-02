@@ -35,14 +35,22 @@ mod working_mark;
 
 use gpui::App;
 
-/// The bundled face, compiled in: Geist Mono for code (theme rule 1); the
-/// rest of the window is the system's UI font. gpui has no variation-axis
-/// support, so each weight is its own static file. The weights share the
-/// typographic family name (`theme::FONT_CODE`), and CoreText /
-/// DirectWrite resolve the right one from `.font_weight(..)` — never reach
-/// a weight by family name. The baseline correction is measured on the
-/// first.
-pub static FONTS: [&[u8]; 5] = [
+/// The bundled faces, compiled in: Inter for the chrome and prose
+/// (`theme::FONT_UI`), Geist Mono for code (`theme::FONT_CODE`). gpui sets
+/// no variation axis, so each weight is its own static file: Inter's are
+/// instanced from its variable font at the text optical size, Book (450)
+/// among them, as the prototype draws. Each family's weights share their
+/// typographic family name, and CoreText / DirectWrite resolve the right
+/// one from `.font_weight(..)`: never reach a weight by family name.
+pub static UI_FACES: [&[u8]; 4] = [
+    include_bytes!("../assets/fonts/Inter-Book.ttf"),
+    include_bytes!("../assets/fonts/Inter-BookItalic.ttf"),
+    include_bytes!("../assets/fonts/Inter-Medium.ttf"),
+    include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+];
+
+/// Geist Mono: regular, italic, medium, semibold, bold.
+pub static CODE_FACES: [&[u8]; 5] = [
     include_bytes!("../assets/fonts/GeistMono.ttf"),
     include_bytes!("../assets/fonts/GeistMono-Italic.ttf"),
     include_bytes!("../assets/fonts/GeistMono-Medium.ttf"),
@@ -50,14 +58,18 @@ pub static FONTS: [&[u8]; 5] = [
     include_bytes!("../assets/fonts/GeistMono-Bold.ttf"),
 ];
 
+/// Every bundled face.
+pub fn fonts() -> impl Iterator<Item = &'static [u8]> {
+    UI_FACES.iter().chain(&CODE_FACES).copied()
+}
+
 /// Registers the bundled faces. Call it before anything lays out text:
 /// `add_fonts` returns a Result, and a discarded one fails silently — you get
 /// the system font and no explanation.
 pub fn register_fonts(cx: &App) {
     cx.text_system()
         .add_fonts(
-            FONTS
-                .iter()
+            fonts()
                 .map(|face| std::borrow::Cow::Owned(platform_text::browser_baseline(face)))
                 .collect(),
         )

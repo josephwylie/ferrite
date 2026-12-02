@@ -376,14 +376,14 @@ fn the_toolbar_holds_the_scope_and_the_view_tools(cx: &mut TestAppContext) {
     read(&changes, files, cx);
     let heard = record(cx, &changes, ChangesEvent::clone);
     let bar = bounds("changes-toolbar", cx).expect("its toolbar");
-    assert_eq!(bar.size.height, px(theme::SURFACE_TOOLBAR_H));
+    assert_eq!(bar.size.height, px(theme::CTL));
     let scope = bounds("changes-scope", cx).unwrap();
     assert!(scope.left() - bar.left() < px(12.), "the scope at the left");
     assert!(!shows(cx, "changes-comparing"), "uncommitted compares nothing");
     for tool in ["changes-refresh", "changes-fold-all", "changes-wrap", "changes-whitespace", "changes-hide-tests"] {
         let at = bounds(tool, cx).unwrap_or_else(|| panic!("{tool}"));
         assert!(at.left() > scope.right(), "{tool} at the right");
-        assert_eq!(at.size.height, px(theme::NAV_HEADING_BUTTON));
+        assert_eq!(at.size.height, px(theme::CTL_XS));
     }
     assert_eq!(laid_out(3, cx), [0, 1, 2]);
     click(cx, "changes-hide-tests");
@@ -541,7 +541,7 @@ fn an_unwrapped_long_line_scrolls_sideways_to_its_tail(cx: &mut TestAppContext) 
     settle(cx);
     let scroller = bounds("panel-hunks-scroll-0", cx).expect("unwrapped: a scroller");
     let line = bounds("panel-hunk-0-2", cx).expect("the long line");
-    assert_eq!(line.size.height, px(theme::LH_PANEL_DIFF), "one row");
+    assert_eq!(line.size.height, px(theme::LH_CODE), "one row");
     assert!(line.size.width > scroller.size.width, "the line keeps its width");
     scroll("panel-hunks-scroll-0", gpui::point(px(-5_000.), px(0.)), cx);
     let after = bounds("panel-hunk-0-2", cx).unwrap();

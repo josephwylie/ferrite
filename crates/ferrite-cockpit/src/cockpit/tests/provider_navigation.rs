@@ -182,7 +182,7 @@ fn a_folded_nav_leaves_only_its_edge_tab(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("nav-column").is_none(), "no column");
     let tab = bounds(cx, "nav-edge-tab".to_string());
     assert_eq!(tab.left(), px(0.), "at the window's edge");
-    assert!(tab.top() >= px(ferrite_ui::theme::WIN_CHROME_H), "under the head row");
+    assert!(tab.top() >= px(ferrite_ui::theme::HEAD), "under the head row");
 
     cx.simulate_keystrokes("cmd-b");
     tick(cx);

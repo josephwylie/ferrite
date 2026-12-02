@@ -1345,7 +1345,7 @@ impl CockpitView {
     /// sheet over it, at the palette's geometry: `PALETTE_W` wide, centred on the
     /// board, 56px under its top. A press on the veil closes the float and
     /// nothing else. Closed, the float shrinks away toward its top over
-    /// `PALETTE_OUT` (Claude's 120ms) as a face no pointer finds, its veil
+    /// `PALETTE_OUT` as a face no pointer finds, its veil
     /// lifting over `PALETTE_VEIL`.
     pub(super) fn sheet_floats(
         &self,
@@ -1414,7 +1414,7 @@ impl CockpitView {
             ferrite_ui::motion::PALETTE_VEIL,
             veil_box()
                 .debug_selector(|| "palette-veil".into())
-                .bg(rgba(ferrite_ui::theme::VEIL))
+                .bg(ferrite_ui::theme::VEIL)
                 .occlude()
                 .on_mouse_down(
                     MouseButton::Left,

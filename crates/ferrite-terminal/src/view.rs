@@ -361,14 +361,14 @@ impl Render for TerminalView {
                     .absolute()
                     .left(at)
                     .top(top.max(px(0.)))
-                    .px(px(theme::SPACE_2))
-                    .h(px(theme::PANEL_LINE_BUTTON_H))
+                    .px(px(theme::S4))
+                    .h(px(theme::CTL_SM))
                     .flex()
                     .items_center()
-                    .rounded(px(theme::R_CONTROL))
-                    .bg(theme::paint::RAISED)
-                    .text_size(px(theme::FS_META))
-                    .text_color(rgb(theme::INK_STRONG))
+                    .rounded(px(theme::R_CTL))
+                    .bg(theme::SEL)
+                    .text_size(px(theme::T_SM))
+                    .text_color(rgb(theme::TEXT))
                     .font_family(theme::FONT_UI)
                     .whitespace_nowrap()
                     .cursor_pointer()
@@ -448,13 +448,13 @@ impl Element for TerminalElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        let pad = point(px(theme::TERMINAL_PAD_X), px(theme::TERMINAL_PAD_Y));
+        let pad = point(px(theme::S5), px(theme::S4));
         let grid = Bounds::new(
             bounds.origin + pad,
             size(bounds.size.width - pad.x * 2., bounds.size.height - pad.y),
         );
         let face = font(theme::FONT_CODE);
-        let font_size = px(theme::FS_TERMINAL);
+        let font_size = px(theme::T_SM);
         let font_id = window.text_system().resolve_font(&face);
         let cell_width = window
             .text_system()
@@ -462,12 +462,12 @@ impl Element for TerminalElement {
             .unwrap_or(px(7.));
         let metrics = Metrics {
             cell_width,
-            line_height: px(theme::LH_TERMINAL),
+            line_height: px(theme::LH_MD),
         };
         let columns = ((grid.size.width / cell_width) as u16).max(2);
         let lines = ((grid.size.height / metrics.line_height) as u16).max(1);
         let scheme = self.view.update(cx, |view, _| {
-            view.terminal.resize(columns, lines, f32::from(cell_width) as u16, theme::LH_TERMINAL as u16);
+            view.terminal.resize(columns, lines, f32::from(cell_width) as u16, theme::LH_MD as u16);
             view.bounds = Some(grid);
             view.terminal.with(|term| frame(term, &face))
         });
@@ -495,9 +495,9 @@ impl Element for TerminalElement {
             Bounds::new(at(line, column), size(metrics.cell_width * columns as f32, metrics.line_height))
         };
         for (line, from, to) in &frame.selection {
-            window.paint_quad(fill(cell(*line, *from, to - from), rgb(theme::TERMINAL_SELECTION)));
+            window.paint_quad(fill(cell(*line, *from, to - from), theme::ACCENT_SOFT));
         }
-        let font_size = px(theme::FS_TERMINAL);
+        let font_size = px(theme::T_SM);
         for (line, row) in frame.rows.iter().enumerate() {
             for (from, to, color) in &row.backgrounds {
                 window.paint_quad(fill(cell(line, *from, to - from), *color));
@@ -525,7 +525,7 @@ impl Element for TerminalElement {
             let block = cell(*line, *column, 1);
             let lit = !self.focused || blink || !self.view.read(cx).settings.blink;
             if frame.cursor_shape != CursorShape::Hidden && lit {
-                let cursor = rgb(theme::TERMINAL_CURSOR);
+                let cursor = rgb(theme::TEXT);
                 let edge = px(1.);
                 if !self.focused {
                     for side in [
@@ -686,7 +686,7 @@ fn frame(term: &alacritty_terminal::term::Term<crate::session::Listener>, face: 
         let line = at.line.0 + offset;
         usize::try_from(line).ok().filter(|line| *line < lines).map(|line| {
             let cell = &term.grid()[at];
-            (line, at.column.0, cell.c, rgb(theme::TERMINAL_CURSOR_INK).into())
+            (line, at.column.0, cell.c, rgb(theme::GROUND).into())
         })
     };
     let mut selection = Vec::new();

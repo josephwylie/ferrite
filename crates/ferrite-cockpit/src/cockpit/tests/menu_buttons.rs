@@ -84,7 +84,7 @@ fn faults(
 
     let menu = cx.debug_bounds("context-menu").expect("the menu is drawn");
     let gap = menu.top() - at.bottom();
-    if gap < px(0.) || gap > px(ferrite_ui::theme::FLOAT_OFFSET + 1.) {
+    if gap < px(0.) || gap > px(ferrite_ui::theme::S3 + 1.) {
         faults.push(format!("not under its button: menu {menu:?}, button {at:?}"));
     }
     let (edge, button_edge) = match door.edge {

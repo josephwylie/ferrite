@@ -398,7 +398,7 @@ pub const MESSAGE_CIRCLE: &str = "icons/message-circle.svg";
 pub const LIST_TODO: &str = "icons/list-todo.svg";
 pub const APP_WINDOW: &str = "icons/app-window.svg";
 /// A skill token's cube (Lucide's `box`, T3's skill chip), stroked
-/// `theme::SKILL_ICON_STROKE`.
+/// `theme::ICON_STROKE`.
 pub const BOX: &str = "icons/box.svg";
 /// The send circle while a turn runs: what is typed steers it.
 pub const CORNER_UP_RIGHT: &str = "icons/corner-up-right.svg";
@@ -529,7 +529,7 @@ pub fn ferrite_icon(size: f32) -> AnyElement {
             .path(path)
             // GPUI skips `paint_svg` without a concrete text color, even
             // where the SVG paints only its own gradient.
-            .text_color(rgb(theme::INK_STRONG))
+            .text_color(rgb(theme::TEXT))
     };
     div()
         .relative()
@@ -690,13 +690,13 @@ mod tests {
         APP_WINDOW,
     ];
 
-    /// A work row's glyph strokes Lucide's own weight, 1.33px at 16.
+    /// A work row's glyph strokes the prototype's weight at 16.
     #[test]
-    fn a_work_row_icon_strokes_lucides_weight() {
-        let key = format!("{BRAIN}@16/{}", theme::WORK_ICON_STROKE);
+    fn a_work_row_icon_strokes_the_prototypes_weight() {
+        let key = format!("{BRAIN}@16/{}", theme::ICON_STROKE);
         let bytes = Assets.load(&key).unwrap().unwrap();
         let drawn = std::str::from_utf8(&bytes).unwrap();
-        assert!((drawn_stroke(drawn, 16.0) - 4.0 / 3.0).abs() < 0.001);
+        assert!((drawn_stroke(drawn, 16.0) - theme::ICON_STROKE).abs() < 0.001);
     }
 
     /// The UI refresh's line icons (SPEC §3.7), all in the family.

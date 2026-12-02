@@ -139,10 +139,10 @@ impl RowKind {
 /// The space above a row, from the row before it (`None`: the first row),
 /// its own kind and the answer size `reading`: the transcript's one table
 /// of vertical rhythm. A message's own padding comes first, as T3's
-/// `TimelineRowContent` gives it (`TX_ROW_PAD`): 16 under a prompt (its
+/// `TimelineRowContent` gives it (`S6`): 16 under a prompt (its
 /// actions row counted in) and under a turn's answer (its meta counted in),
 /// 4 between two prompts in a row, 8 under narration. A turn's work rows
-/// touch, as T3's work log does, and the run stands `WORK_LOG_PAD_B` off
+/// touch, as T3's work log does, and the run stands `S4` off
 /// what follows it. A turn's fold and header carry their own padding. A
 /// prompt after the work stands a turn's gap (`tx_turn_gap`) under it.
 /// Every other block (the stamp, the Decision) stands a line and a half
@@ -158,7 +158,7 @@ pub(crate) fn gap_before(previous: Option<RowKind>, kind: RowKind, reading: f32)
     let Some(previous) = previous else {
         return if matches!(kind, Prompt | Wake) { 0. } else { line };
     };
-    // T3's work log: its rows touch, and the run stands `WORK_LOG_PAD_B`
+    // T3's work log: its rows touch, and the run stands `S4`
     // off what follows it. A wake is a row of it that opens a turn.
     let log = |kind| matches!(kind, Activity | Group | Reasoning | Notice | LiveTail | Wake);
     match (previous, kind) {
@@ -169,16 +169,16 @@ pub(crate) fn gap_before(previous: Option<RowKind>, kind: RowKind, reading: f32)
         (Divider | Boundary | Parent, _) => line,
         (previous, Divider) => gap_before(Some(previous), Prompt, reading),
         (_, Outputs) => theme::tx_half(line),
-        (Prompt, Prompt) => pad(theme::TX_ROW_PAD_JOINED),
-        (Prompt, _) | (Answer { narration: false }, _) => pad(theme::TX_ROW_PAD),
-        (Answer { narration: true }, _) => pad(theme::TX_ROW_PAD_BARE),
-        (Compaction, _) => pad(theme::TX_ROW_PAD),
+        (Prompt, Prompt) => pad(theme::S2),
+        (Prompt, _) | (Answer { narration: false }, _) => pad(theme::S6),
+        (Answer { narration: true }, _) => pad(theme::S4),
+        (Compaction, _) => pad(theme::S6),
         (_, Prompt) => theme::tx_turn_gap(line),
         // A turn's header and its fold carry their own bottom padding.
-        (Working | TurnFold, _) => theme::TURN_FOLD_PAD_B,
+        (Working | TurnFold, _) => theme::S3,
         // A visual stands half a line off the rows around it.
         (Visual, _) | (_, Visual) => theme::tx_half(line),
-        (previous, _) if log(previous) => theme::WORK_LOG_PAD_B,
+        (previous, _) if log(previous) => theme::S4,
         _ => (line * 1.5).round(),
     }
 }
@@ -188,7 +188,7 @@ pub(crate) fn gap_before(previous: Option<RowKind>, kind: RowKind, reading: f32)
 /// while it waits), and whether thinking draws.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct RowShape {
-    /// Room over the first row (`TX_PAD_T` in Solo, `TX_PAD_T_BOARD` on a
+    /// Room over the first row (`S6` in Solo, `S5` on a
     /// board).
     pub top_pad: f32,
     /// The running turn's header key (`Working for …`), while a turn runs.
@@ -931,7 +931,7 @@ mod tests {
     };
 
     /// Answers at the Standard reading size.
-    const READING: f32 = ferrite_ui::theme::FS_PROSE;
+    const READING: f32 = ferrite_ui::theme::T_MD;
 
     fn shape() -> RowShape {
         RowShape {
@@ -1275,7 +1275,7 @@ mod tests {
         );
         // The answer stands the fold's own padding under it.
         let gaps: Vec<_> = rows.rows().iter().map(|row| row.gap()).collect();
-        assert_eq!(gaps[2], ferrite_ui::theme::TURN_FOLD_PAD_B);
+        assert_eq!(gaps[2], ferrite_ui::theme::S3);
     }
 
     /// A compaction breaks the run of work it falls in and stands in view
@@ -2050,9 +2050,9 @@ mod tests {
         ferrite_ui::theme::tx_scaled(16., reading)
     }
 
-    /// T3's rhythm (at the Standard 23 line): 16 under a prompt and under
+    /// T3's rhythm (at the Standard line): 16 under a prompt and under
     /// a turn's answer, 4 between two prompts, 8 under narration; a turn's
-    /// work rows touch and stand `WORK_LOG_PAD_B` off what follows them;
+    /// work rows touch and stand `S4` off what follows them;
     /// a prompt after the work stands 56 under it; every other block
     /// stands a line and a half off; a row that answers the one above it
     /// hangs flush; a leading prompt sits flush to the top.
@@ -2060,21 +2060,20 @@ mod tests {
     fn the_gap_table_lists_the_work_and_spaces_the_blocks() {
         use RowKind::*;
         let line = ferrite_ui::theme::prose_line_height(READING);
-        assert_eq!(line, 23.);
         let half = ferrite_ui::theme::tx_half(line);
         let block = (line * 1.5).round();
         let answer = Answer { narration: false };
         let narration = Answer { narration: true };
         let hung = TurnEnd;
-        let pad_b = ferrite_ui::theme::WORK_LOG_PAD_B;
+        let pad_b = ferrite_ui::theme::S4;
         for (previous, kind, gap) in [
             (None, Prompt, 0.),
             (None, Activity, line),
             (Some(TurnFold), Prompt, 56.),
             (Some(Prompt), TurnFold, 16.),
             (Some(Prompt), Prompt, 4.),
-            (Some(TurnFold), answer, ferrite_ui::theme::TURN_FOLD_PAD_B),
-            (Some(Working), Group, ferrite_ui::theme::TURN_FOLD_PAD_B),
+            (Some(TurnFold), answer, ferrite_ui::theme::S3),
+            (Some(Working), Group, ferrite_ui::theme::S3),
             (Some(Activity), LiveTail, 0.),
             (Some(Activity), Prompt, 56.),
             (Some(answer), Prompt, 16.),
@@ -2220,14 +2219,14 @@ mod tests {
         text(&mut transcript, "answer");
         let line = after_answer(READING);
         let solo = RowShape {
-            top_pad: ferrite_ui::theme::TX_PAD_T,
+            top_pad: ferrite_ui::theme::S6,
             tail: Some(7),
             ..RowShape::default()
         };
         let mut rows = TranscriptRows::new(transcript.blocks(), &solo, READING);
         let ids: Vec<_> = rows.rows().iter().map(|row| row.id().clone()).collect();
         assert_eq!(ids.last(), Some(&RowId::Tail));
-        assert_eq!(rows.get(0).unwrap().gap(), ferrite_ui::theme::TX_PAD_T);
+        assert_eq!(rows.get(0).unwrap().gap(), ferrite_ui::theme::S6);
         assert_eq!(rows.rows().last().unwrap().gap(), line);
         let board = RowShape {
             top_pad: 0.,

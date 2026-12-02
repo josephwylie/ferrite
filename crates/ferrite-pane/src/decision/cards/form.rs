@@ -57,20 +57,20 @@ impl Cards {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(theme::DECISION_QUESTIONS_GAP));
+            .gap(px(theme::S7));
         for (field_index, field) in fields.iter().enumerate() {
             let mut section = div()
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(px(theme::SPACE_1_5))
+                .gap(px(theme::S3))
                 .debug_selector({
                     let id = field.id.clone();
                     move || format!("form-field-{id}")
                 })
                 .child(
                     div()
-                        .text_color(rgb(theme::INK_STRONG))
+                        .text_color(rgb(theme::TEXT))
                         .child(field.label.clone()),
                 );
             if !field.description.is_empty() {

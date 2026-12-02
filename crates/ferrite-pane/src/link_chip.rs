@@ -87,7 +87,7 @@ impl Chip<'_> {
                         name.child(
                             div()
                                 .flex_none()
-                                .text_color(rgb(theme::INK_SUBTLE))
+                                .text_color(rgb(theme::TEXT_2))
                                 .child(SharedString::from(self.location.to_owned())),
                         )
                     }),
@@ -110,7 +110,7 @@ pub(crate) fn thread_chip(
     let line = window.line_height();
     let chip = Chip {
         icon: icons::MESSAGES_SQUARE,
-        ink: theme::THREAD_INK,
+        ink: theme::TEXT,
         name: title.trim(),
         location: "",
     };

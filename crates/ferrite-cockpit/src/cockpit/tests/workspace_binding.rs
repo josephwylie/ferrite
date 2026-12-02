@@ -969,7 +969,7 @@ fn a_turn_end_rereads_the_checkout_off_the_ui_thread(cx: &mut TestAppContext) {
 /// in a narrow one.
 #[gpui::test]
 fn the_workspace_menu_with_a_previous_worktree_is_336_or_the_window_less_32(cx: &mut TestAppContext) {
-    use ferrite_ui::theme::{MENU_WINDOW_MARGIN, WORKSPACE_MENU_W};
+    use ferrite_ui::theme::{S6, WORKSPACE_MENU_W};
     let base = scratch("workspace-width");
     let repo = repo_with_worktree_and_branches(&base);
     let store = Store::open(base.join("threads")).unwrap();
@@ -1002,5 +1002,5 @@ fn the_workspace_menu_with_a_previous_worktree_is_336_or_the_window_less_32(cx: 
         f32::from(width)
     };
     assert_eq!(menu_w(1400., cx), WORKSPACE_MENU_W);
-    assert_eq!(menu_w(360., cx), 360. - 2. * MENU_WINDOW_MARGIN);
+    assert_eq!(menu_w(360., cx), 360. - 2. * S6);
 }

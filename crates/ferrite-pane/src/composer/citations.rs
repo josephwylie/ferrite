@@ -488,7 +488,7 @@ pub(super) fn tray(entity: &Entity<Composer>, now: Instant, cx: &App) -> Option<
 /// when it carries a comment.
 fn chip_face(_index: Option<usize>, reply: &Reply) -> Vec<AnyElement> {
     let face = vec![
-        icons::icon(icons::QUOTE, theme::ATTACH_THUMB, theme::LINK_INK).into_any_element(),
+        icons::icon(icons::QUOTE, theme::ICON_SM, theme::TEXT).into_any_element(),
         div()
             .min_w_0()
             .truncate()
@@ -506,13 +506,13 @@ fn chip_shell() -> gpui::Div {
         .h(px(theme::ATTACH_CHIP_H))
         .max_w(px(theme::ATTACH_CHIP_MAX_W))
         .min_w_0()
-        .rounded(px(theme::R_CONTROL))
-        .bg(theme::paint::RAISED)
+        .rounded(px(theme::R_CTL))
+        .bg(theme::SEL)
         .font_family(theme::FONT_UI)
-        .text_size(px(theme::FS_META))
-        .line_height(px(theme::LH_META))
+        .text_size(px(theme::T_SM))
+        .line_height(px(theme::LH_SM))
         .font_weight(theme::W_BODY)
-        .text_color(rgb(theme::LINK_INK))
+        .text_color(rgb(theme::TEXT))
         .whitespace_nowrap()
 }
 
@@ -565,7 +565,7 @@ fn chip_view(
         .tab_stop(live)
         .key_context("PromptAttachment")
         .p_0()
-        .px(px(theme::SPACE_2))
+        .px(px(theme::S4))
         .h(px(theme::ATTACH_CHIP_H))
         .min_w_0()
         .flex()
@@ -613,8 +613,8 @@ fn chip_view(
             })
             .child(icons::icon(
                 icons::PENCIL,
-                theme::ATTACH_THUMB,
-                theme::INK_SUBTLE,
+                theme::ICON_SM,
+                theme::TEXT_2,
             )),
     );
     if let (Some(entity), Some(index)) = (entity, index) {
@@ -644,7 +644,7 @@ fn chip_view(
         .when_some(index, |chip, index| {
             chip.debug_selector(move || format!("cite-chip-{index}"))
         })
-        .when(open, |chip| chip.bg(theme::paint::SELECTED))
+        .when(open, |chip| chip.bg(theme::SEL))
         .child(open_chip)
         .child(edit)
         .child(remove);
@@ -657,7 +657,7 @@ fn comment_button(id: impl Into<ElementId>, cx: &App) -> gpui::component::button
         .px(px(8.))
         .rounded(px(6.))
         .border_1()
-        .border_color(theme::paint::LINE)
+        .border_color(theme::LINE)
         .text_size(px(12.))
         .line_height(px(16.))
 }
@@ -683,7 +683,7 @@ fn panel(entity: &Entity<Composer>, index: usize, _reply: &Reply, cx: &App) -> A
                         .absolute()
                         .top_0()
                         .left_0()
-                        .text_color(rgb(theme::INK_SUBTLE))
+                        .text_color(rgb(theme::TEXT_2))
                         .child("Add an optional comment..."),
                 )
             })
@@ -740,11 +740,11 @@ fn panel(entity: &Entity<Composer>, index: usize, _reply: &Reply, cx: &App) -> A
         .min_w_0()
         .px(px(12.))
         .py(px(8.))
-        .rounded(px(8.))
-        .bg(rgb(0x111111))
+        .rounded(px(theme::R_CARD))
+        .bg(theme::FLOAT_PILL)
         .shadow(components::float_shadow())
         .border_1()
-        .border_color(theme::paint::LINE)
+        .border_color(theme::LINE)
         .font_family(theme::FONT_UI)
         .text_size(px(14.))
         .line_height(px(20.))
@@ -763,7 +763,7 @@ fn panel(entity: &Entity<Composer>, index: usize, _reply: &Reply, cx: &App) -> A
                     .pt(px(4.))
                     .text_size(px(12.))
                     .line_height(px(16.))
-                    .text_color(rgb(theme::RED))
+                    .text_color(rgb(theme::DANGER))
                     .child("Comments can contain up to 8,000 characters."),
             )
         })
@@ -788,10 +788,10 @@ fn panel(entity: &Entity<Composer>, index: usize, _reply: &Reply, cx: &App) -> A
                 .child(
                     components::faded_button(
                         ("cite-save", index),
-                        rgb(theme::SEND_LIT).into(),
-                        rgb(theme::SEND_LIT_HOVER).into(),
-                        rgb(theme::SEND_LIT_HOVER).into(),
-                        rgb(theme::ON_SEND_LIT).into(),
+                        rgb(theme::ACCENT).into(),
+                        rgb(theme::ACCENT).into(),
+                        rgb(theme::ACCENT).into(),
+                        rgb(theme::ON_ACCENT).into(),
                         cx,
                     )
                     .disabled(invalid)
@@ -805,7 +805,7 @@ fn panel(entity: &Entity<Composer>, index: usize, _reply: &Reply, cx: &App) -> A
                     .child(
                         div()
                             .text_size(px(12.))
-                            .text_color(rgb(theme::ON_SEND_LIT))
+                            .text_color(rgb(theme::ON_ACCENT))
                             .child(if invalid { "Shorten comment" } else { "Save" }),
                     )
                     .on_click(move |_, window, cx| {

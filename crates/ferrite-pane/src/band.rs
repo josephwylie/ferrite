@@ -19,6 +19,6 @@ impl Band {
     /// Where the band's top edge is, once the draft has been laid out.
     pub fn top(&self) -> Option<f32> {
         let composer = self.0.get().composer?;
-        Some(f32::from(composer.top()) - ferrite_ui::theme::ENV_STRIP_H)
+        Some(f32::from(composer.top()) - ferrite_ui::theme::BAR_LG)
     }
 }

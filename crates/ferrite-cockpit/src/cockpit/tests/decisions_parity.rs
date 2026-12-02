@@ -86,15 +86,15 @@ fn the_decision_box_reads_head_well_options_hint(cx: &mut TestAppContext) {
     let allow = bounds(cx, format!("request-allow-{}-{serial}", thread.thread().get()));
     let more = bounds(cx, format!("request-more-{}-{serial}", thread.thread().get()));
     let deny = bounds(cx, format!("request-deny-{}-{serial}", thread.thread().get()));
-    let gap = px(ferrite_ui::theme::DECISION_GAP);
-    let pad = px(ferrite_ui::theme::DECISION_PAD);
+    let gap = px(ferrite_ui::theme::S4);
+    let pad = px(ferrite_ui::theme::S6);
     assert!(pill.bottom() <= card.top(), "{pill:?} / {card:?}");
-    // One left edge: the pill on the column, the box's ring `CARD_OUTSET`
+    // One left edge: the pill on the column, the box's ring `S2`
     // outside it.
     assert!(
         near(
             pill.left() - card.left(),
-            px(ferrite_ui::theme::CARD_OUTSET)
+            px(ferrite_ui::theme::S2)
         ),
         "{pill:?} / {card:?}"
     );

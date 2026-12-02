@@ -28,7 +28,7 @@ impl OverviewView {
         let mut section = div()
             .flex()
             .flex_col()
-            .gap(px(SPACE_0_5))
+            .gap(px(S1))
             .child(panel_section_head("panel-changes-head", "Changes"));
         if !files.is_empty() {
             let create_pr = pr.is_none();
@@ -46,8 +46,8 @@ impl OverviewView {
     /// The summary line: `N files changed` and the diffstat, folding and
     /// unfolding every file at once, its chevron on the content edge and
     /// its words on the text column. Under the pointer its words blend up
-    /// to `INK_STRONG`, as the nav's fold headings do; a press lands at
-    /// `INK_STRONG`. With `create_pr`, Claude's `Create PR` ends it.
+    /// to `TEXT`, as the nav's fold headings do; a press lands at
+    /// `TEXT`. With `create_pr`, Claude's `Create PR` ends it.
     fn changes_summary(
         &self,
         thread: ThreadKey,
@@ -70,17 +70,17 @@ impl OverviewView {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .h(px(PANEL_SECTION_H))
+            .h(px(BAR))
             .pl(px(PANEL_ROW_TEXT_X))
             .pr(px(PANEL_ROW_ICON_X))
-            .text_size(px(FS_META))
+            .text_size(px(T_SM))
             .text_color(ferrite_ui::motion::hover_blend(
                 &section_key,
-                rgb(INK_SUBTLE).into(),
-                rgb(INK_STRONG).into(),
+                rgb(TEXT_2).into(),
+                rgb(TEXT).into(),
             ))
             .on_hover(ferrite_ui::motion::hover_listener(section_key))
-            .active(|style| style.text_color(rgb(INK_STRONG)))
+            .active(|style| style.text_color(rgb(TEXT)))
             .cursor_pointer()
             .tooltip(ferrite_ui::menu::tooltip(if all {
                 "Collapse all"
@@ -94,12 +94,12 @@ impl OverviewView {
                 div()
                     .absolute()
                     .left(px(PANEL_ROW_ICON_X))
-                    .top(px((PANEL_SECTION_H - PANEL_ROW_ICON) / 2.))
+                    .top(px((BAR - ICON_LG) / 2.))
                     .child(ferrite_ui::components::fold_chevron(
                         "panel-files-chevron",
                         all,
-                        PANEL_ROW_ICON,
-                        INK_SUBTLE,
+                        ICON_LG,
+                        TEXT_2,
                     )),
             )
             .child(
@@ -110,11 +110,11 @@ impl OverviewView {
             )
             .child(diffstat(added, removed))
             .when(create_pr, |line| {
-                line.child(create_pr_button(thread, cx).ml(px(SPACE_3)))
+                line.child(create_pr_button(thread, cx).ml(px(S5)))
             })
     }
 
-    /// One changed file's block (r8): its head (48, `RAISED`) — the name,
+    /// One changed file's block (r8): its head (48, `SEL`) — the name,
     /// which opens the file in the preview as a file link does, its `+N −N`,
     /// and its directory under it — and, unfolded, its hunks (`hunks`).
     /// The rest of the head folds and unfolds them; under the pointer its
@@ -160,13 +160,13 @@ impl OverviewView {
         let slot = div()
             .debug_selector(move || format!("panel-file-fold-{index}"))
             .relative()
-            .size(px(PANEL_ROW_ICON))
+            .size(px(ICON_LG))
             .child(
                 div()
                     .absolute()
                     .inset_0()
                     .group_hover(group.clone(), |style| style.invisible())
-                    .child(icon(icons::FILE, PANEL_ROW_ICON, INK_SUBTLE)),
+                    .child(icon(icons::FILE, ICON_LG, TEXT_2)),
             )
             .child(
                 div()
@@ -177,15 +177,15 @@ impl OverviewView {
                     .child(ferrite_ui::components::fold_chevron(
                         ("panel-file-chevron", index),
                         unfolded,
-                        PANEL_ROW_ICON,
-                        INK_SUBTLE,
+                        ICON_LG,
+                        TEXT_2,
                     )),
             );
         let fold_path = file.path.clone();
         let head = file_head_row(slot, dir.is_some())
             .id(("panel-file-head", index))
             .group(group.clone())
-            .bg(paint::RAISED)
+            .bg(SEL)
             .cursor_pointer()
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
                 view.toggle_file(thread, fold_path.clone(), cx);
@@ -194,7 +194,7 @@ impl OverviewView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_2))
+                    .gap(px(S4))
                     .child(
                         div()
                             .id(("panel-file", index))
@@ -204,7 +204,7 @@ impl OverviewView {
                             .truncate()
                             .cursor_pointer()
                             .font_weight(W_LABEL)
-                            .text_color(rgb(INK_STRONG))
+                            .text_color(rgb(TEXT))
                             .child(SharedString::from(name))
                             .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
@@ -217,8 +217,8 @@ impl OverviewView {
             .children(dir.map(|dir| {
                 div()
                     .truncate()
-                    .text_size(px(FS_META))
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_size(px(T_SM))
+                    .text_color(rgb(TEXT_2))
                     .child(SharedString::from(dir))
             }))
             .child(
@@ -238,7 +238,7 @@ impl OverviewView {
 }
 
 /// The `Create PR` button at the end of the summary line
-/// (`PANEL_LINE_BUTTON_H`): a press stops at it, so the line does not fold.
+/// (`CTL_SM`): a press stops at it, so the line does not fold.
 fn create_pr_button(thread: ThreadKey, cx: &mut Context<OverviewView>) -> gpui::Stateful<Div> {
     use ferrite_ui::theme::*;
     let id = gpui::ElementId::from("panel-create-pr");
@@ -249,13 +249,13 @@ fn create_pr_button(thread: ThreadKey, cx: &mut Context<OverviewView>) -> gpui::
         .flex()
         .flex_shrink_0()
         .items_center()
-        .h(px(PANEL_LINE_BUTTON_H))
-        .px(px(PANEL_LINE_BUTTON_PAD_X))
-        .rounded(px(R_CONTROL))
-        .bg(paint::RAISED)
-        .text_size(px(FS_LABEL))
+        .h(px(CTL_SM))
+        .px(px(S4))
+        .rounded(px(R_CTL))
+        .bg(SEL)
+        .text_size(px(T_MD))
         .font_weight(W_LABEL)
-        .text_color(rgb(INK_STRONG))
+        .text_color(rgb(TEXT))
         .hover_control(key)
         .press_control()
         .child("Create PR")
@@ -307,13 +307,13 @@ fn review_changes(cx: &mut Context<OverviewView>) -> gpui::Stateful<Div> {
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .h(px(PANEL_BUTTON_H))
-        .mt(px(SPACE_3))
-        .rounded(px(R_CONTROL))
-        .bg(paint::RAISED)
-        .text_size(px(FS_LABEL))
+        .h(px(BAR))
+        .mt(px(S5))
+        .rounded(px(R_CTL))
+        .bg(SEL)
+        .text_size(px(T_MD))
         .font_weight(W_LABEL)
-        .text_color(rgb(INK_STRONG))
+        .text_color(rgb(TEXT))
         .hover_control(review_key)
         .press_control()
         .child("Review changes")
@@ -335,10 +335,10 @@ fn pr_row(
         PrState::Open | PrState::Closed => icons::GIT_PULL_REQUEST,
     };
     let checks = pr.checks.map(|checks| match checks {
-        CheckState::Passing => ("checks passing", INK_SUBTLE),
-        CheckState::Failing => ("checks failing", BLOCKED),
-        CheckState::Pending => ("checks running", INK_SUBTLE),
-        CheckState::Skipped => ("checks skipped", INK_SUBTLE),
+        CheckState::Passing => ("checks passing", TEXT_2),
+        CheckState::Failing => ("checks failing", DANGER),
+        CheckState::Pending => ("checks running", TEXT_2),
+        CheckState::Skipped => ("checks skipped", TEXT_2),
     });
     super::sections::detail_row(
         "panel-pr",
@@ -346,13 +346,13 @@ fn pr_row(
         format!("#{}", pr.number),
         Some(ferrite_pane::details::content::pr_state_word(pr).to_string()),
     )
-    .mt(px(SPACE_2))
+    .mt(px(S4))
     .cursor_pointer()
     .tooltip(ferrite_ui::menu::tooltip("Open pull request"))
     .children(checks.map(|(word, ink)| {
         div()
             .flex_shrink_0()
-            .text_size(px(FS_META))
+            .text_size(px(T_SM))
             .text_color(rgb(ink))
             .child(word)
     }))
@@ -360,7 +360,7 @@ fn pr_row(
 }
 
 /// A file block's head row (`PANEL_ROW_H`): its icon slot on the card's
-/// inset (`PANEL_CARD_PAD_X`), its lines (the caller's children) on the
+/// inset (`S4`), its lines (the caller's children) on the
 /// text column, centred down the row. The icon sits on the first of two
 /// lines, or centred beside one.
 fn file_head_row(slot: impl IntoElement, two_lines: bool) -> Div {
@@ -372,17 +372,17 @@ fn file_head_row(slot: impl IntoElement, two_lines: bool) -> Div {
         .justify_center()
         .flex_shrink_0()
         .h(px(PANEL_ROW_H))
-        .pl(px(PANEL_CARD_PAD_X + PANEL_ROW_TEXT_X))
-        .pr(px(PANEL_CARD_PAD_X))
-        .rounded(px(R_CONTROL))
+        .pl(px(S4 + PANEL_ROW_TEXT_X))
+        .pr(px(S4))
+        .rounded(px(R_CTL))
         .child(
             div()
                 .absolute()
-                .left(px(PANEL_CARD_PAD_X))
+                .left(px(S4))
                 .top(px(if two_lines {
                     PANEL_ROW_ICON_Y
                 } else {
-                    (PANEL_ROW_H - PANEL_ROW_ICON) / 2.
+                    (PANEL_ROW_H - ICON_LG) / 2.
                 }))
                 .child(slot),
         )
@@ -410,38 +410,38 @@ fn file_actions(
             .items_center()
             .justify_center()
             .size(px(PANEL_FILE_ACTION))
-            .rounded(px(R_CONTROL))
+            .rounded(px(R_CTL))
             .cursor_pointer()
             .bg(ferrite_ui::motion::hover_blend(
                 &key,
-                paint::RAISED.into(),
-                paint::SELECTED.into(),
+                SEL.into(),
+                SEL.into(),
             ))
             .on_hover(ferrite_ui::motion::hover_listener(key))
             .press_control()
             .tooltip(ferrite_ui::menu::tooltip(tooltip))
-            .child(icon(glyph, PANEL_FILE_ACTION_GLYPH, INK_STRONG))
+            .child(icon(glyph, ICON, TEXT))
     };
     div()
         .absolute()
         // Centred on the name's line.
         .top(px((PANEL_ROW_H
-            - LH_UI
-            - if two_lines { LH_META } else { 0. })
+            - LH_LG
+            - if two_lines { LH_SM } else { 0. })
             / 2.
-            + (LH_UI - PANEL_FILE_ACTION) / 2.))
-        .right(px(SPACE_1_5))
+            + (LH_LG - PANEL_FILE_ACTION) / 2.))
+        .right(px(S3))
         .flex()
-        .gap(px(SPACE_0_5))
-        .pl(px(SPACE_1))
-        .bg(paint::RAISED)
+        .gap(px(S1))
+        .pl(px(S2))
+        .bg(SEL)
         .child(
             div()
                 .debug_selector(move || format!("panel-file-copy-{index}"))
                 .child(
                     ferrite_ui::components::copy_button(("panel-file-copy", index), shown_path)
                         .tooltip_text("Copy path")
-                        .door(PANEL_FILE_ACTION, PANEL_FILE_ACTION_GLYPH, R_CONTROL)
+                        .door(PANEL_FILE_ACTION, ICON, R_CTL)
                         .on_raised(),
                 ),
         )
@@ -462,7 +462,7 @@ fn diffstat(added: usize, removed: usize) -> Div {
     div()
         .flex_shrink_0()
         .font_family(FONT_CODE)
-        .text_size(px(FS_CHROME_CODE))
+        .text_size(px(T_SM))
         .child(pane::trail_diff_stat(added, removed))
 }
 

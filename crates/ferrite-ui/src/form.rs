@@ -1,7 +1,7 @@
 //! A sheet's form, on the sheet recipe (`crate::sheet`), in the float
 //! grammar (theme WP-E): its card, head, scrolling body and footer, a
 //! section label, the refusal line and the confirming and destructive
-//! buttons. One face on the grid, section labels in `INK_SUBTLE`, words
+//! buttons. One face on the grid, section labels in `TEXT_2`, words
 //! for buttons. Every sheet's card draws with these.
 
 use gpui::component::{button::Button, Disableable};
@@ -33,7 +33,7 @@ pub fn card(viewport_h: f32) -> Div {
 const LEAST_ROOM: f32 = 320.;
 
 /// `card`, over a draft whose band starts `band_top` down the window: no
-/// taller than the room above the band, `SPACE_2` short of it, and centred
+/// taller than the room above the band, `S4` short of it, and centred
 /// there, a bottom margin as tall as the window under the room lifting it
 /// in the veil.
 pub fn card_over(viewport_h: f32, band_top: Option<f32>) -> Div {
@@ -54,7 +54,7 @@ pub fn steady_card_over(viewport_h: f32, band_top: Option<f32>) -> Div {
 /// band: not at all with no band, or too little room above it.
 pub fn room(viewport_h: f32, band_top: Option<f32>) -> (f32, f32) {
     let room = band_top
-        .map(|top| top - SPACE_2)
+        .map(|top| top - S4)
         .filter(|room| (LEAST_ROOM..viewport_h).contains(room));
     match room {
         Some(room) => (MAX_HEIGHT.min(room * MODAL_VIEWPORT_FRACTION), viewport_h - room),
@@ -78,24 +78,24 @@ pub fn body() -> gpui::Stateful<Div> {
         .flex_shrink(1.)
         .min_h_0()
         .overflow_y_scroll()
-        .px(px(MODAL_PAD))
-        .pt(px(HALF_ROW))
-        .pb(px(ROW))
-        .gap(px(HALF_ROW))
+        .px(px(S6))
+        .pt(px(S4))
+        .pb(px(LH_LG))
+        .gap(px(S4))
 }
 
-/// A section header: its title as a `INK_SUBTLE` row, its hint under it in
+/// A section header: its title as a `TEXT_2` row, its hint under it in
 /// the same ink.
 pub fn section_label(title: &'static str, hint: &'static str) -> Div {
     div()
         .flex_shrink_0()
         .flex()
         .flex_col()
-        .pt(px(HALF_ROW))
+        .pt(px(S4))
         .child(components::section_label(title).pb(px(0.)))
         .child(
             components::text_ui()
-                .text_color(rgb(INK_SUBTLE))
+                .text_color(rgb(TEXT_2))
                 .child(hint),
         )
 }
@@ -105,7 +105,7 @@ pub fn section_label(title: &'static str, hint: &'static str) -> Div {
 pub fn error_line(message: SharedString) -> Div {
     components::text_ui()
         .flex_shrink_0()
-        .text_color(rgb(BLOCKED))
+        .text_color(rgb(DANGER))
         .child(message)
 }
 
@@ -114,7 +114,7 @@ pub fn directory_list(rows: impl IntoIterator<Item = impl IntoElement>) -> Div {
     div().flex_shrink_0().flex().flex_col().children(rows)
 }
 
-/// The confirming button: the one filled control on the card, `INK_STRONG`
+/// The confirming button: the one filled control on the card, `TEXT`
 /// with dark ink.
 pub fn primary_button(
     id: impl Into<gpui::ElementId>,
@@ -127,26 +127,26 @@ pub fn primary_button(
         .px(px(FORM_BUTTON_PAD_X))
         .child(components::form_label(
             label,
-            if disabled { INK_SUBTLE } else { ON_PRIMARY },
+            if disabled { TEXT_2 } else { TEXT },
         ))
 }
 
 /// A destructive action, Claude's (claude/confirm-dialog.png `Delete this
-/// session`): its word in `BLOCKED` in a 1px `BLOCKED` box, no fill at
-/// rest, `BLOCKED_WASH` under the pointer and pressed. Disabled, it is
-/// `INK_SUBTLE` in a `paint::FLOAT_EDGE` box and takes no face.
+/// session`): its word in `DANGER` in a 1px `DANGER` box, no fill at
+/// rest, `FAIL_STRIP` under the pointer and pressed. Disabled, it is
+/// `TEXT_2` in a `LINE_2` box and takes no face.
 pub fn destructive_button(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
     disabled: bool,
     cx: &App,
 ) -> Button {
-    let none: gpui::Hsla = gpui::rgba(TRANSPARENT).into();
-    let wash: gpui::Hsla = gpui::rgba(BLOCKED_WASH).into();
+    let none: gpui::Hsla = TRANSPARENT.into();
+    let wash: gpui::Hsla = FAIL_STRIP.into();
     let (hover, ink) = if disabled {
-        (none, INK_SUBTLE)
+        (none, TEXT_2)
     } else {
-        (wash, BLOCKED)
+        (wash, DANGER)
     };
     components::faded_button(id, none, hover, hover, rgb(ink).into(), cx)
         .tab_stop(true)
@@ -156,9 +156,9 @@ pub fn destructive_button(
         .px(px(FORM_BUTTON_PAD_X))
         .border_1()
         .border_color(if disabled {
-            paint::FLOAT_EDGE.into()
+            LINE_2.into()
         } else {
-            gpui::Hsla::from(rgb(BLOCKED))
+            gpui::Hsla::from(rgb(DANGER))
         })
         .child(
             components::text_ui()

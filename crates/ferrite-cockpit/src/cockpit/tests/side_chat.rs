@@ -101,6 +101,26 @@ fn bring_back_blocked(view: &CockpitView, owner: ThreadKey, id: u64, cx: &gpui::
     view.bring_back_blocked(owner, view.panel.side_chat.read(cx).fork(owner, id), cx)
 }
 
+/// Presses side chat `id`'s tab, the strip's chevrons first bringing it
+/// in: two side chats and Overview overflow the Panel's width.
+pub(super) fn press_tab(cx: &mut gpui::VisualTestContext, id: u64) {
+    let selector = format!("panel-tab-SideChat-{id}");
+    for _ in 0..8 {
+        let tab = debug_bounds(cx, selector.clone()).expect("its tab");
+        let strip = cx.debug_bounds("panel-tabs").expect("the strip");
+        if strip.contains(&tab.center()) {
+            cx.simulate_click(tab.center(), gpui::Modifiers::none());
+            return;
+        }
+        let side = if tab.center().x < strip.left() { "left" } else { "right" };
+        let chevron = debug_bounds(cx, format!("panel-tabs-{side}"))
+            .unwrap_or_else(|| panic!("{selector} {tab:?} past the strip {strip:?}, no chevron"));
+        cx.simulate_click(chevron.center(), gpui::Modifiers::none());
+        settles(cx);
+    }
+    panic!("{selector} never came into the strip");
+}
+
 fn shown_pane<R>(
     view: &CockpitView,
     owner: ThreadKey,
@@ -111,7 +131,7 @@ fn shown_pane<R>(
 }
 
 /// Opened, a side chat is a Panel tab (ADR 0039) at least its token wide,
-/// the thread reflowing narrower beside it; an empty tab says `No messages
+/// the thread beside it, never wider; an empty tab says `No messages
 /// yet`; the composer reads `Ask a quick question`. The fork is no Pane:
 /// nothing of the nav's or the board's.
 #[gpui::test]
@@ -125,14 +145,14 @@ fn a_side_chat_opens_as_a_panel_tab_with_an_empty_word(cx: &mut TestAppContext) 
     let pane = cx.debug_bounds("side-chat").expect("the pane draws");
     assert!(panel.contains(&pane.center()));
     assert!(
-        panel.size.width >= px(ferrite_ui::theme::SIDE_CHAT_W + ferrite_ui::theme::CAPTION_ALLOWANCE) - px(1.),
+        panel.size.width >= px(ferrite_ui::theme::SIDE_PANEL_W + ferrite_ui::theme::CAPTION_ALLOWANCE) - px(1.),
         "its floor: {panel:?}"
     );
     assert!((panel.right() - px(1600.)).abs() < px(1.), "at the window's right: {panel:?}");
     let board = cx.debug_bounds("board").expect("the board");
     assert!(
-        board.size.width < before && board.right() <= panel.left() + px(1.),
-        "the thread reflows beside it: {before:?} -> {board:?}"
+        board.size.width <= before && board.right() <= panel.left() + px(1.),
+        "the thread beside it: {before:?} -> {board:?}"
     );
     let owner = owner(&view, cx);
     let ids = side_tabs(&view, owner, cx);
@@ -183,8 +203,7 @@ fn side_chat_tabs_are_separate_conversations(cx: &mut TestAppContext) {
         let field = field_of(view, owner, 1, cx).expect("tab 2's field");
         field.update(cx, |field, cx| field.insert("second", cx));
     });
-    let first = debug_bounds(cx, format!("panel-tab-SideChat-{}", ids[0])).unwrap();
-    cx.simulate_click(first.center(), gpui::Modifiers::none());
+    press_tab(cx, ids[0]);
     tick(cx);
     view.read_with(cx, |view, cx| {
         assert_eq!(titles(view, owner, cx).1, 0);
@@ -417,8 +436,7 @@ fn the_side_chat_tab_shown_takes_the_keys(cx: &mut TestAppContext) {
     open_chat(&view, cx);
     let owner = owner(&view, cx);
     let ids = side_tabs(&view, owner, cx);
-    let first = debug_bounds(cx, format!("panel-tab-SideChat-{}", ids[0])).unwrap();
-    cx.simulate_click(first.center(), gpui::Modifiers::none());
+    press_tab(cx, ids[0]);
     tick(cx);
     cx.simulate_input("first");
     view.read_with(cx, |view, cx| {

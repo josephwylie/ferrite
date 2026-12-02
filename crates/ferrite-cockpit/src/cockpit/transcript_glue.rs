@@ -295,7 +295,7 @@ impl CockpitView {
                     let presses = gpui::div()
                         .flex()
                         .flex_shrink_0()
-                        .gap(gpui::px(ferrite_ui::theme::SPACE_2))
+                        .gap(gpui::px(ferrite_ui::theme::S4))
                         .children(sign_in)
                         .children(retry);
                     // The presses are what the operator answers here.

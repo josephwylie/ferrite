@@ -177,8 +177,8 @@ impl DirectionView {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(SPACE_1))
-                                .text_color(rgb(ATTENTION))
+                                .gap(px(S2))
+                                .text_color(rgb(WARN))
                                 .font_weight(W_LABEL)
                                 .child(SharedString::from(format!("{} asks", question.asker))),
                         )
@@ -238,7 +238,7 @@ impl DirectionView {
             if let Some(reason) = &task.reason {
                 ready = ready.child(
                     div()
-                        .text_color(rgb(ATTENTION))
+                        .text_color(rgb(WARN))
                         .child(SharedString::from(reason.clone())),
                 );
             }
@@ -274,7 +274,7 @@ impl DirectionView {
                     .debug_selector(|| "task-evidence".into())
                     .flex()
                     .flex_col()
-                    .gap(px(SPACE_1));
+                    .gap(px(S2));
                 for (at, result) in task.results.iter().enumerate() {
                     let (word, text) = match &result.outcome {
                         factory_board::Outcome::Finished { summary } => ("finished", summary),
@@ -287,12 +287,12 @@ impl DirectionView {
                         div()
                             .debug_selector(move || format!("task-evidence-{at}"))
                             .flex()
-                            .gap(px(SPACE_2))
+                            .gap(px(S4))
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_size(px(FS_META))
-                                    .text_color(rgb(INK_SUBTLE))
+                                    .text_size(px(T_SM))
+                                    .text_color(rgb(TEXT_2))
                                     .child(SharedString::from(format!(
                                         "Agent \u{b7} {} {word}",
                                         result.name
@@ -327,7 +327,7 @@ impl DirectionView {
             }));
             out.push(
                 ready
-                    .child(div().flex().gap(px(SPACE_2)).child(approve).child(rework))
+                    .child(div().flex().gap(px(S4)).child(approve).child(rework))
                     .into_any_element(),
             );
         }
@@ -339,7 +339,7 @@ impl DirectionView {
                 "Send it to any agent, skip agents, or have it come back to you. Only this task \
                  changes.",
             ));
-            let mut buttons = div().flex().gap(px(SPACE_2));
+            let mut buttons = div().flex().gap(px(S4));
             if task.status != Status::Completed {
                 buttons = buttons.child(
                     ferrite_ui::components::secondary_button(
@@ -385,7 +385,7 @@ impl Render for DirectionView {
         div()
             .flex()
             .flex_col()
-            .gap(px(SPACE_3))
+            .gap(px(S5))
             .children(say.into_iter().flatten())
     }
 }
@@ -408,15 +408,15 @@ pub fn section(selector: &'static str, title: impl Into<SharedString>) -> Div {
         .debug_selector(move || selector.to_string())
         .flex()
         .flex_col()
-        .gap(px(SPACE_2))
-        .pt(px(SPACE_2))
+        .gap(px(S4))
+        .pt(px(S4))
         .border_t_1()
-        .border_color(paint::LINE)
+        .border_color(LINE)
         .child(
             div()
-                .text_size(px(FS_META))
+                .text_size(px(T_SM))
                 .font_weight(W_LABEL)
-                .text_color(rgb(INK_SUBTLE))
+                .text_color(rgb(TEXT_2))
                 .child(title.into()),
         )
 }

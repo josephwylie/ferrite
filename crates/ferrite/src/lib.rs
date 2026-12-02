@@ -392,7 +392,7 @@ pub fn launch() {
                             px(theme::WINDOW_MIN_W),
                             px(theme::WINDOW_MIN_H),
                         )),
-                        // Opaque on every platform (theme rule 4).
+                        // Opaque on every platform.
                         window_background: gpui::WindowBackgroundAppearance::Opaque,
                         // Windows draws a DirectComposition window with no
                         // redirection bitmap: shown before gpui presents,
@@ -431,7 +431,7 @@ pub fn launch() {
                             )
                         });
                         // The kit Root paints the window's ground
-                        // (`paint::WINDOW`) under every region.
+                        // (`GROUND`) under every region.
                         #[cfg(feature = "browser-smoke")]
                         if std::env::args().any(|arg| arg == "--browser-window-smoke") {
                             CockpitView::start_browser_smoke(view.clone(), window, cx);
@@ -456,7 +456,7 @@ pub fn launch() {
                             }
                             kit::component::Root::new(content, window, cx)
                                 .bordered(false)
-                                .bg(theme::paint::WINDOW)
+                                .bg(rgb(theme::GROUND))
                         })
                     },
                 )

@@ -1,6 +1,6 @@
 //! The Panel's one scroll of sections, Claude's: what a Thread works with,
 //! top to bottom in Claude's order, each under the Panel's one section
-//! head (`panel_section_head`) and `PANEL_SECTION_GAP` clear of the next:
+//! head (`panel_section_head`) and `S6` clear of the next:
 //! space, not a rule.
 //!
 //! - **Environment**: the machine it runs on, its folder (a click shows the
@@ -65,8 +65,8 @@ impl OverviewView {
             .debug_selector(|| "panel-sections".into())
             .flex()
             .flex_col()
-            .gap(px(PANEL_SECTION_GAP))
-            .pb(px(SPACE_2))
+            .gap(px(S6))
+            .pb(px(S4))
             .children(sections)
             .into_any_element()
     }
@@ -138,7 +138,7 @@ fn branch_meta(branch: &SharedString, facts: &crate::facts::ThreadFacts) -> Opti
     (!words.is_empty()).then(|| words.join(" \u{b7} "))
 }
 
-/// One line under a section (`PANEL_SECTION_H`): its icon on the content
+/// One line under a section (`BAR`): its icon on the content
 /// edge, its words on the text column, a second word dim after them (a
 /// folder's place, a branch's base) when there is one, cut in its middle
 /// when the line runs out of room so both its ends still read.
@@ -158,23 +158,23 @@ pub(super) fn detail_row(
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(SPACE_2))
-        .h(px(PANEL_SECTION_H))
+        .gap(px(S4))
+        .h(px(BAR))
         .pl(px(PANEL_ROW_TEXT_X))
         .pr(px(PANEL_ROW_ICON_X))
         .child(
             div()
                 .absolute()
                 .left(px(PANEL_ROW_ICON_X))
-                .top(px((PANEL_SECTION_H - PANEL_ROW_ICON) / 2.))
-                .child(icon(glyph, PANEL_ROW_ICON, INK_SUBTLE)),
+                .top(px((BAR - ICON_LG) / 2.))
+                .child(icon(glyph, ICON_LG, TEXT_2)),
         )
         .child(
             div()
                 .max_w_full()
                 .min_w_0()
                 .truncate()
-                .text_color(rgb(INK_STRONG))
+                .text_color(rgb(TEXT))
                 .child(label.into()),
         )
         .children(meta.map(|meta| {
@@ -184,8 +184,8 @@ pub(super) fn detail_row(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis_middle()
-                .text_size(px(FS_META))
-                .text_color(rgb(INK_SUBTLE))
+                .text_size(px(T_SM))
+                .text_color(rgb(TEXT_2))
                 .child(SharedString::from(meta))
         }))
 }
@@ -208,30 +208,30 @@ fn connectors(servers: &[McpServer], window: &mut Window, cx: &mut gpui::App) ->
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(SPACE_3))
-        .h(px(PANEL_SECTION_H))
+        .gap(px(S5))
+        .h(px(ROW))
         .px(px(PANEL_ROW_ICON_X))
         .cursor_pointer()
-        .text_size(px(FS_META))
+        .text_size(px(T_MD))
         .child(
             div()
                 .flex()
                 .flex_1()
                 .items_center()
-                .gap(px(SPACE_1))
+                .gap(px(S2))
                 .font_weight(W_LABEL)
-                .text_color(rgb(INK_STRONG))
+                .text_color(rgb(TEXT_3))
                 .child("Connectors")
                 .child(ferrite_ui::components::fold_chevron(
                     "panel-connectors-chevron",
                     unfolded,
-                    NAV_HEADING_CARET,
-                    INK_SUBTLE,
+                    ICON_SM,
+                    TEXT_2,
                 )),
         )
         .child(
             div()
-                .text_color(rgb(INK_SUBTLE))
+                .text_color(rgb(TEXT_2))
                 .child(format!("{connected} connected")),
         )
         .on_click(move |_, _, cx| {
@@ -268,12 +268,12 @@ fn connectors(servers: &[McpServer], window: &mut Window, cx: &mut gpui::App) ->
 fn connector_row(index: usize, server: &McpServer) -> Div {
     use ferrite_ui::theme::*;
     let (word, ink) = match server.status {
-        McpStatus::Connected => ("connected", INK_SUBTLE),
-        McpStatus::Connecting => ("connecting", INK_SUBTLE),
-        McpStatus::NeedsAuth => ("needs auth", ATTENTION),
-        McpStatus::Failed => (words::FAILED, BLOCKED),
-        McpStatus::Disabled => ("off", INK_SUBTLE),
-        McpStatus::Unknown => ("", INK_SUBTLE),
+        McpStatus::Connected => ("connected", TEXT_2),
+        McpStatus::Connecting => ("connecting", TEXT_2),
+        McpStatus::NeedsAuth => ("needs auth", WARN),
+        McpStatus::Failed => (words::FAILED, DANGER),
+        McpStatus::Disabled => ("off", TEXT_2),
+        McpStatus::Unknown => ("", TEXT_2),
     };
     div()
         .debug_selector(move || format!("panel-connector-{index}"))
@@ -281,29 +281,29 @@ fn connector_row(index: usize, server: &McpServer) -> Div {
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(SPACE_2))
-        .h(px(PANEL_SECTION_H))
+        .gap(px(S4))
+        .h(px(BAR))
         .pl(px(PANEL_ROW_TEXT_X))
         .pr(px(PANEL_ROW_ICON_X))
         .child(
             div()
                 .absolute()
                 .left(px(PANEL_ROW_ICON_X))
-                .top(px((PANEL_SECTION_H - PANEL_ROW_ICON) / 2.))
-                .child(icon(icons::BLOCKS, PANEL_ROW_ICON, INK_SUBTLE)),
+                .top(px((BAR - ICON_LG) / 2.))
+                .child(icon(icons::BLOCKS, ICON_LG, TEXT_2)),
         )
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_color(rgb(INK_STRONG))
+                .text_color(rgb(TEXT))
                 .child(SharedString::from(server.name.clone())),
         )
         .child(
             div()
                 .flex_shrink_0()
-                .text_size(px(FS_META))
+                .text_size(px(T_SM))
                 .text_color(rgb(ink))
                 .child(word),
         )

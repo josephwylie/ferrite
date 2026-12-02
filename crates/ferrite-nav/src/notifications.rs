@@ -155,7 +155,7 @@ pub struct Row {
     pub state: State,
     pub detail: Detail,
     /// Its age (`ferrite_ui::age::since_label`: `2m`, `1h`; nothing in its first
-    /// minute — no surface prints `now`, theme rule 11).
+    /// minute — no surface prints `now`).
     pub when: SharedString,
     pub read: bool,
     /// Its machine is not this computer: its toast's ids and selectors
@@ -598,44 +598,44 @@ impl Default for NeedsYou {
 // ---------------------------------------------------------- marks, words
 
 /// A row's or toast's mark, typed in its 2-cell column: `◆` for an
-/// approval and `?` for a question, both `ATTENTION`; `✗` `BLOCKED` for a
-/// failure; `✓` `INK_SUBTLE` for a turn that finished.
+/// approval and `?` for a question, both `WARN`; `✗` `DANGER` for a
+/// failure; `✓` `TEXT_2` for a turn that finished.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Mark(&'static str, u32);
 
 fn mark(state: State) -> Mark {
     match state {
-        State::NeedsYou(RequestKind::Permission) => Mark("\u{25c6}", ATTENTION),
-        State::NeedsYou(RequestKind::Question) => Mark("?", ATTENTION),
-        State::Failed => Mark("\u{2717}", BLOCKED),
-        State::Done => Mark("\u{2713}", INK_SUBTLE),
-        State::Idle => Mark("", INK_SUBTLE),
+        State::NeedsYou(RequestKind::Permission) => Mark("\u{25c6}", WARN),
+        State::NeedsYou(RequestKind::Question) => Mark("?", WARN),
+        State::Failed => Mark("\u{2717}", DANGER),
+        State::Done => Mark("\u{2713}", TEXT_2),
+        State::Idle => Mark("", TEXT_2),
     }
 }
 
 // ---------------------------------------------------------------- toasts
 
 /// A quick answer's button: the word (sentence case, a button's) in `ink`,
-/// then its key as a hint in `INK_SUBTLE` (`Allow 1`, `Open ⏎`), on a
-/// `TOKEN_H` button of the float's hover fill (`paint::FLOAT_HOVER`), radius
-/// `R_CONTROL`.
+/// then its key as a hint in `TEXT_2` (`Allow 1`, `Open ⏎`), on a
+/// `CTL_XS` button of the float's hover fill (`HOVER`), radius
+/// `R_CTL`.
 fn quick_pill(key: &'static str, word: &'static str, ink: gpui::Hsla) -> Div {
     div()
         .flex()
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .gap(px(SPACE_1_5))
-        .h(px(TOKEN_H))
-        .px(px(TOKEN_PAD_X))
-        .rounded(px(R_CONTROL))
-        .bg(paint::FLOAT_HOVER)
+        .gap(px(S3))
+        .h(px(CTL_XS))
+        .px(px(S4))
+        .rounded(px(R_CTL))
+        .bg(HOVER)
         .whitespace_nowrap()
         .child(div().text_color(ink).child(word))
-        .child(components::glyph(key, INK_SUBTLE))
+        .child(components::glyph(key, TEXT_2))
 }
 
-/// A quick answer in a toast: its pill, its word `INK_STRONG`, under the
+/// A quick answer in a toast: its pill, its word `TEXT`, under the
 /// pointer a step up over the one blend (`hover_quick`).
 fn quick_button(
     id: impl Into<gpui::ElementId>,
@@ -644,7 +644,7 @@ fn quick_button(
 ) -> Stateful<Div> {
     let id = id.into();
     let blend = ferrite_ui::pointer::hover_key(&id);
-    quick_pill(key, word, rgb(INK_STRONG).into())
+    quick_pill(key, word, rgb(TEXT).into())
         .id(id)
         .hover_quick(blend)
         .press_float()
@@ -680,21 +680,21 @@ fn toast_card(row: &Row, handle: Option<Handle>, width: f32) -> Div {
                 div()
                     .flex_shrink_0()
                     .whitespace_nowrap()
-                    .text_color(rgb(INK_STRONG))
+                    .text_color(rgb(TEXT))
                     .child(format!("{tool} wants to run\u{a0}")),
             )
             .child(
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_color(rgb(INLINE_CODE_INK))
+                    .text_color(rgb(TEXT))
                     .child(command.clone()),
             )
             .into_any_element(),
         detail => div()
             .min_w_0()
             .truncate()
-            .text_color(rgb(INK_STRONG))
+            .text_color(rgb(TEXT))
             .child(SharedString::from(detail.text()))
             .into_any_element(),
     };
@@ -718,7 +718,7 @@ fn toast_card(row: &Row, handle: Option<Handle>, width: f32) -> Div {
     answers.push(("toast-open", "\u{23ce}", "Open", row.open_verb()));
     let buttons = answers.into_iter().map(|(name, key, word, verb)| {
         let Some(handle) = handle.clone() else {
-            return quick_pill(key, word, rgb(INK_STRONG).into()).into_any_element();
+            return quick_pill(key, word, rgb(TEXT).into()).into_any_element();
         };
         quick_button(tag.id(name), key, word)
             .debug_selector(move || tag.key(name).to_string())
@@ -742,7 +742,7 @@ fn toast_card(row: &Row, handle: Option<Handle>, width: f32) -> Div {
                 .flex()
                 .items_center()
                 .justify_between()
-                .h(px(FLOAT_ROW_H))
+                .h(px(ROW))
                 .px(px(FLOAT_PAD_X))
                 .whitespace_nowrap()
                 .child(
@@ -761,7 +761,7 @@ fn toast_card(row: &Row, handle: Option<Handle>, width: f32) -> Div {
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .text_color(rgb(INK_SUBTLE))
+                                .text_color(rgb(TEXT_2))
                                 .child(SharedString::from(format!(" \u{b7} {}", row.title))),
                         ),
                 ),
@@ -769,7 +769,7 @@ fn toast_card(row: &Row, handle: Option<Handle>, width: f32) -> Div {
         .child(
             div()
                 .flex()
-                .h(px(FLOAT_ROW_H))
+                .h(px(ROW))
                 .items_center()
                 .min_w_0()
                 .px(px(FLOAT_PAD_X))
@@ -778,9 +778,9 @@ fn toast_card(row: &Row, handle: Option<Handle>, width: f32) -> Div {
         .child(
             div()
                 .flex()
-                .gap(px(SPACE_1_5))
+                .gap(px(S3))
                 .px(px(FLOAT_PAD_X))
-                .pb(px(TOAST_QUICK_GAP))
+                .pb(px(S4))
                 .children(buttons),
         )
 }
@@ -789,7 +789,7 @@ fn toast_card(row: &Row, handle: Option<Handle>, width: f32) -> Div {
 /// standing now rises in (`motion::toast_in`, keyed by `toast_key`, so a
 /// new one enters and the same one stays put); one that goes on its own —
 /// read elsewhere, resolved, timed out or replaced — leaves as its face
-/// (`toast_face`), fading over `motion::TOAST_OUT` (`motion::toast_out`),
+/// (`toast_face`), fading over `motion::TOAST` (`motion::toast_out`),
 /// under whatever stands next. One the operator answers from the toast goes
 /// at once (`dismiss`). Under reduced motion nothing lingers.
 #[derive(Default)]
@@ -807,7 +807,7 @@ impl ToastStage {
         self.0.stage(
             standing,
             |a, b| toast_key(a) == toast_key(b),
-            ferrite_ui::motion::TOAST_OUT,
+            ferrite_ui::motion::TOAST,
             now,
             reduced,
         )
@@ -887,7 +887,7 @@ mod tests {
     fn the_toast_stage_lets_a_toast_go_softly_and_keeps_one_that_stays() {
         let t0 = Instant::now();
         let ms = |m: u64| t0 + Duration::from_millis(m);
-        let out = ferrite_ui::motion::TOAST_OUT.duration();
+        let out = ferrite_ui::motion::TOAST.duration();
         let done = row(State::Done, Detail::None);
         let mut stage = ToastStage::default();
         assert!(stage.stage(Some(&done), t0, false).is_none(), "it enters");
@@ -980,24 +980,24 @@ mod tests {
     fn the_marks_and_words_follow_the_lexicon() {
         let waiting = row(State::NeedsYou(RequestKind::Permission), Detail::None);
         assert_eq!(waiting.word(), words::NEEDS_YOU);
-        assert_eq!(word_ink(waiting.word()), ATTENTION);
-        assert_eq!(mark(waiting.state), Mark("\u{25c6}", ATTENTION));
+        assert_eq!(word_ink(waiting.word()), WARN);
+        assert_eq!(mark(waiting.state), Mark("\u{25c6}", WARN));
         assert_eq!(
             mark(State::NeedsYou(RequestKind::Question)),
-            Mark("?", ATTENTION)
+            Mark("?", WARN)
         );
         let failed = row(State::Failed, Detail::Words("357 passed; 2 failed".into()));
         assert_eq!(
             (failed.word(), word_ink(failed.word())),
-            (words::FAILED, BLOCKED)
+            (words::FAILED, DANGER)
         );
-        assert_eq!(mark(State::Failed), Mark("\u{2717}", BLOCKED));
+        assert_eq!(mark(State::Failed), Mark("\u{2717}", DANGER));
         let done = row(State::Done, Detail::None);
         assert_eq!(
             (done.word(), word_ink(done.word())),
-            (words::DONE, INK_SUBTLE)
+            (words::DONE, TEXT_2)
         );
-        assert_eq!(mark(State::Done), Mark("\u{2713}", INK_SUBTLE));
+        assert_eq!(mark(State::Done), Mark("\u{2713}", TEXT_2));
         const { assert!(ROW_TEXT_CELLS >= 40) };
     }
 

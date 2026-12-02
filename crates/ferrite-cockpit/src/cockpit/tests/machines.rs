@@ -778,7 +778,7 @@ fn a_machine_that_needs_a_sign_in_has_a_notice_that_signs_in(cx: &mut TestAppCon
 /// Connections on box to pair it again.
 #[gpui::test]
 fn a_revoked_session_asks_to_sign_in_and_opens_its_pairing(cx: &mut TestAppContext) {
-    use ferrite_ui::theme::{NAV_BADGE, NAV_CARD_GAP, NAV_ROW_PAD_X};
+    use ferrite_ui::theme::{MARK, S3, S4};
     let (mut core, _fake) = cockpit("machines-revoked", 1);
     let mine = core.threads()[0];
     fresh("revoked");
@@ -810,7 +810,7 @@ fn a_revoked_session_asks_to_sign_in_and_opens_its_pairing(cx: &mut TestAppConte
     let words = cx.debug_bounds("nav-notice-words").expect("its words");
     assert_eq!(
         words.left(),
-        notice.left() + px(NAV_ROW_PAD_X + NAV_BADGE + NAV_CARD_GAP),
+        notice.left() + px(S4 + MARK + S3),
         "its words start where a row's Project name does, not centred"
     );
     cx.simulate_click(notice.center(), gpui::Modifiers::none());
@@ -1029,7 +1029,7 @@ fn a_machines_threads_sit_in_the_one_list_with_its_icon(cx: &mut TestAppContext)
         .expect("its server glyph");
     assert!(card.contains(&glyph.center()), "{glyph:?} on {card:?}");
     assert!(glyph.left() > card.center().x, "at the line's right end");
-    assert_eq!(glyph.size.width, px(ferrite_ui::theme::NAV_MACHINE_GLYPH));
+    assert_eq!(glyph.size.width, px(ferrite_ui::theme::ICON));
 
     cx.simulate_mouse_move(card.center(), None, gpui::Modifiers::none());
     tick(cx);
@@ -1104,7 +1104,7 @@ fn an_unopened_machines_thread_names_its_model(cx: &mut TestAppContext) {
 /// starts, in both of its states' words.
 #[gpui::test]
 fn a_machines_notice_sits_on_a_cards_grid(cx: &mut TestAppContext) {
-    use ferrite_ui::theme::{NAV_BADGE, NAV_CARD_GAP};
+    use ferrite_ui::theme::{MARK, S3};
     let (mut core, _fake) = cockpit("machines-notice-grid", 1);
     let here = core.this_computer().unwrap();
     let mine = core
@@ -1124,7 +1124,7 @@ fn a_machines_notice_sits_on_a_cards_grid(cx: &mut TestAppContext) {
     assert_eq!(words.left(), project.left(), "its words on the Project name's edge");
     assert_eq!(
         dot.left(),
-        project.left() - px(NAV_BADGE + NAV_CARD_GAP),
+        project.left() - px(MARK + S3),
         "its dot on the badge's edge"
     );
 }
@@ -3613,7 +3613,7 @@ fn letting_a_machine_go_forgets_only_its_toasts(cx: &mut TestAppContext) {
 /// crosses back.
 #[gpui::test]
 fn a_side_chat_question_box_refuses_goes_back_to_the_tab_it_was_asked_from(cx: &mut TestAppContext) {
-    use super::side_chat::{draft, shown_fork, side_tabs};
+    use super::side_chat::{draft, press_tab, shown_fork, side_tabs};
     bind_production_keys(cx);
     let (mut core, _fake, machines, agents) = two_machines("side-chat-unsent", 0);
     let on_box = machines.held(1).unwrap();
@@ -3651,8 +3651,7 @@ fn a_side_chat_question_box_refuses_goes_back_to_the_tab_it_was_asked_from(cx: &
     cx.simulate_keystrokes("enter");
     let asked = view.read_with(cx, |view, cx| draft(view, theirs, cx));
     assert_eq!(asked.as_deref(), Some(""), "the field gave its question up");
-    let first = debug_bounds(cx, format!("panel-tab-SideChat-{}", tabs[0])).unwrap();
-    cx.simulate_click(first.center(), gpui::Modifiers::none());
+    press_tab(cx, tabs[0]);
     held.let_go();
     let field = |view: &CockpitView, index, cx: &gpui::App| {
         let field = view.panel.side_chat.read(cx).field_of(theirs, index).cloned();

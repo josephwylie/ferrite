@@ -342,7 +342,7 @@ fn scroll_into_view(
 ) {
     let view = scroll.bounds();
     let mut offset = scroll.offset();
-    let margin = px(ferrite_ui::theme::NAV_CARD_ITEM_PAD_Y);
+    let margin = px(ferrite_ui::theme::S1);
     let (top, bottom) = (row.top() - margin, row.bottom() + margin);
     if top < view.top() {
         offset.y += view.top() - top;

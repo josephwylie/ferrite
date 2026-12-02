@@ -282,7 +282,7 @@ fn a_more_menu_submenu_opens_left_when_the_right_has_no_room(cx: &mut TestAppCon
         "{side:?} inside the window {window:?}"
     );
     assert!(
-        (menu.left() - side.right() - px(ferrite_ui::theme::SUBMENU_GAP)).abs() <= px(1.),
+        (menu.left() - side.right() - px(ferrite_ui::theme::S1)).abs() <= px(1.),
         "{side:?} left of {menu:?}"
     );
     let first = cx.debug_bounds("context-submenu-row-0").unwrap();
@@ -446,7 +446,7 @@ fn a_panel_sliding_shut_gives_the_shell_no_keys(cx: &mut TestAppContext) {
     frame_after(20, cx);
     frame_after(20, cx);
     let width = cx.debug_bounds("panel").expect("still sliding").size.width;
-    assert!(width > px(0.) && width < px(ferrite_ui::theme::TERMINAL_W), "mid-slide: {width:?}");
+    assert!(width > px(0.) && width < px(ferrite_ui::theme::SIDE_PANEL_W), "mid-slide: {width:?}");
     cx.simulate_keystrokes("e c h o space m i d 2 enter");
     frame_after(400, cx);
     frame_after(20, cx);
@@ -534,8 +534,8 @@ fn settle(cx: &mut gpui::VisualTestContext) {
 fn cell(cx: &mut gpui::VisualTestContext, row: usize, column: usize) -> gpui::Point<gpui::Pixels> {
     let grid = cx.debug_bounds("terminal").expect("the grid");
     gpui::point(
-        grid.left() + px(ferrite_ui::theme::TERMINAL_PAD_X + (column as f32 + 0.5) * ferrite_ui::theme::FS_TERMINAL * ferrite_ui::theme::CODE_ADVANCE),
-        grid.top() + px(ferrite_ui::theme::TERMINAL_PAD_Y + (row as f32 + 0.5) * ferrite_ui::theme::LH_TERMINAL),
+        grid.left() + px(ferrite_ui::theme::S5 + (column as f32 + 0.5) * ferrite_ui::theme::T_SM * ferrite_ui::theme::CODE_ADVANCE),
+        grid.top() + px(ferrite_ui::theme::S4 + (row as f32 + 0.5) * ferrite_ui::theme::LH_MD),
     )
 }
 

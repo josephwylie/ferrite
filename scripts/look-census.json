@@ -28,11 +28,11 @@
     "size": 0
   },
   "ferrite-frame": {
-    "radius": 10,
+    "radius": 0,
     "duration": 0,
-    "colour": 20,
+    "colour": 3,
     "face": 8,
-    "size": 76
+    "size": 74
   },
   "ferrite-nav": {
     "radius": 0,
@@ -42,11 +42,11 @@
     "size": 1
   },
   "ferrite-pane": {
-    "radius": 13,
+    "radius": 11,
     "duration": 24,
-    "colour": 64,
+    "colour": 13,
     "face": 0,
-    "size": 143
+    "size": 141
   },
   "ferrite-prs": {
     "radius": 0,
@@ -93,11 +93,11 @@
   "ferrite-ui": {
     "radius": 2,
     "duration": 2,
-    "colour": 3,
+    "colour": 2,
     "face": 1,
     "size": 12
   },
   "theme tokens": {
-    "named": 1072
+    "named": 517
   }
 }

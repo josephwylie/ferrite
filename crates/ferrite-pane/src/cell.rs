@@ -222,8 +222,6 @@ pub struct DraftInputs {
 
 /// What a Thread's cell reads of the window.
 pub struct ThreadInputs {
-    /// The Pane is the window's plane, not drawn by the Factory.
-    pub plane: bool,
     /// Its Project's and branch's words, once its facts are known.
     pub facts: Option<(Option<SharedString>, Option<SharedString>)>,
     /// The Decision cards on its plane, which the cell draws.
@@ -611,7 +609,6 @@ fn content(
             && window.is_window_active()
             && pane.read(cx).composer.read(cx).focus_handle(cx).is_focused(window),
         drop_target,
-        plane: inputs.plane,
         thread: open,
     };
     #[cfg(any(test, feature = "test-support"))]

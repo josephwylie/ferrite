@@ -81,8 +81,8 @@ impl PlacementView {
                 .flex()
                 .items_center()
                 .justify_between()
-                .h(px(ROW))
-                .pl(px(SPACE_4 + SPACE_2))
+                .h(px(LH_LG))
+                .pl(px(S6 + S4))
                 .gap(px(2.0 * CH))
                 .child(
                     Checkbox::new(id)
@@ -143,7 +143,7 @@ impl PlacementView {
                 .flex()
                 .items_center()
                 .justify_between()
-                .h(px(ROW))
+                .h(px(LH_LG))
                 .gap(px(2.0 * CH))
                 .child(
                     Checkbox::new("placement-ignored-all")
@@ -161,7 +161,7 @@ impl PlacementView {
         if !self.worktrees.is_empty() {
             section = section.child(
                 note("Worktrees are not copied.")
-                    .pt(px(if entries.is_empty() { 0. } else { HALF_ROW }))
+                    .pt(px(if entries.is_empty() { 0. } else { S4 }))
                     .debug_selector(|| "placement-worktrees".into()),
             );
         }

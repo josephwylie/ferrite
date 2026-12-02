@@ -292,7 +292,7 @@ fn the_pr_surface_keeps_its_view(cx: &mut TestAppContext) {
         assert!(debug_bounds(cx, format!("pr-tab-{tab}")).is_some(), "{tab}");
     }
     let segment = cx.debug_bounds("pr-tab-Summary").unwrap();
-    assert_eq!(segment.size.height, px(ferrite_ui::theme::SURFACE_TAB_H));
+    assert_eq!(segment.size.height, px(ferrite_ui::theme::CTL_SM));
     click("pr-tab-Timeline", cx);
     assert!(cx.debug_bounds("pr-timeline").is_some(), "the conversation");
     view.update(cx, |view, cx| {

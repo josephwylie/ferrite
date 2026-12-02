@@ -1110,9 +1110,9 @@ impl FilesView {
                     .child(self.files_editor(thread, &changes, files, cx))
                     .children(tree.map(|tree| {
                         if beside {
-                            tree.w(px(theme::FILES_TREE_W))
+                            tree.w(px(theme::SIDEBAR_W))
                         } else {
-                            tree.absolute().inset_0().bg(theme::paint::PANEL)
+                            tree.absolute().inset_0().bg(rgb(theme::GROUND))
                         }
                     })),
             )
@@ -1142,15 +1142,15 @@ impl FilesView {
                 .flex()
                 .flex_shrink_0()
                 .items_center()
-                .gap(px(SPACE_1))
-                .h(px(PANEL_TAB_H))
-                .pl(px(PANEL_TAB_PAD_X))
-                .pr(px(SPACE_1))
+                .gap(px(S2))
+                .h(px(CTL))
+                .pl(px(S4))
+                .pr(px(S2))
                 .max_w(px(SURFACE_TAB_MAX_W))
-                .rounded(px(R_CONTROL))
-                .text_size(px(FS_LABEL))
-                .text_color(rgb(if active { INK_STRONG } else { INK_SUBTLE }))
-                .when(active, |tab| tab.bg(paint::SELECTED))
+                .rounded(px(R_CTL))
+                .text_size(px(T_MD))
+                .text_color(rgb(if active { TEXT } else { TEXT_2 }))
+                .when(active, |tab| tab.bg(SEL))
                 .when(tab.preview, |tab| tab.italic())
                 .cursor_pointer()
                 .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.select_tab(thread, at, cx)))
@@ -1208,7 +1208,7 @@ impl FilesView {
                             .flex()
                             .flex_1()
                             .min_w_0()
-                            .gap(px(SPACE_0_5))
+                            .gap(px(S1))
                             .overflow_x_scroll()
                             .track_scroll(&*files.tab_scroll)
                             .on_scroll_wheel(cx.listener(
@@ -1223,7 +1223,7 @@ impl FilesView {
                                 },
                             ))
                             .when(files.tabs.is_empty(), |strip| {
-                                strip.text_size(px(FS_LABEL)).text_color(rgb(INK_SUBTLE)).child("Files")
+                                strip.text_size(px(T_MD)).text_color(rgb(TEXT_2)).child("Files")
                             })
                             .children(tabs),
                     )
@@ -1289,19 +1289,19 @@ impl FilesView {
                     .w_full()
                     .items_center()
                     .justify_center()
-                    .gap(px(SPACE_2))
-                    .px(px(SPACE_6))
+                    .gap(px(S4))
+                    .px(px(S7))
                     .min_w_0()
                     .text_center()
-                    .child(icon(icons::FOLDER, ICON_BUTTON_GLYPH + 4., INK_SUBTLE))
-                    .child(div().w_full().text_size(px(FS_LABEL)).child("Open files appear here"))
+                    .child(icon(icons::FOLDER, ICON + 4., TEXT_2))
+                    .child(div().w_full().text_size(px(T_MD)).child("Open files appear here"))
                     .child(
                         div()
                             .w_full()
                             .min_w_0()
                             .whitespace_normal()
-                            .text_size(px(FS_META))
-                            .text_color(rgb(INK_SUBTLE))
+                            .text_size(px(T_SM))
+                            .text_color(rgb(TEXT_2))
                             .child("Pick a file in the tree, or click a file path in the conversation."),
                     ),
             );
@@ -1314,11 +1314,11 @@ impl FilesView {
                 .id(key)
                 .debug_selector(move || key.into())
                 .flex_shrink_0()
-                .px(px(SPACE_1))
-                .rounded(px(R_CONTROL))
+                .px(px(S2))
+                .rounded(px(R_CTL))
                 .cursor_pointer()
                 .hover_control(key)
-                .text_color(rgb(INK_SUBTLE))
+                .text_color(rgb(TEXT_2))
                 .child(label)
         };
         let crumbs = relative
@@ -1330,11 +1330,11 @@ impl FilesView {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(SPACE_1))
-            .h(px(WIN_CHROME_H - SPACE_2))
-            .px(px(SIDE_CHAT_INSET + SPACE_2))
-            .text_size(px(FS_LABEL))
-            .text_color(rgb(INK_SUBTLE))
+            .gap(px(S2))
+            .h(px(HEAD - S4))
+            .px(px(S4 + S4))
+            .text_size(px(T_MD))
+            .text_color(rgb(TEXT_2))
             .whitespace_nowrap()
             .overflow_hidden()
             .child(
@@ -1343,7 +1343,7 @@ impl FilesView {
                     .flex_1()
                     .min_w_0()
                     .items_center()
-                    .gap(px(SPACE_1))
+                    .gap(px(S2))
                     .overflow_hidden()
                     .children(crumbs.into_iter().enumerate().flat_map(|(at, part)| {
                         [
@@ -1406,11 +1406,11 @@ impl FilesView {
                         .min_h_0()
                         .overflow_y_scroll()
                         .track_scroll(&rendered.scroll)
-                        .px(px(TX_INSET_SOLO))
-                        .pt(px(BODY_PAD_T))
-                        .pb(px(HALF_ROW))
-                        .text_size(px(FS_PROSE))
-                        .line_height(px(LH_PROSE))
+                        .px(px(S6))
+                        .pt(px(S6))
+                        .pb(px(S4))
+                        .text_size(px(T_MD))
+                        .line_height(px(LH_TX))
                         .child(
                             ferrite_pane::rich::Markdown::new(
                                 format!("files-{}", tab.path.display()),
@@ -1443,26 +1443,26 @@ impl FilesView {
                     .min_w_0()
                     .items_center()
                     .justify_center()
-                    .gap(px(SPACE_2))
-                    .px(px(SPACE_6))
+                    .gap(px(S4))
+                    .px(px(S7))
                     .text_center()
-                    .text_size(px(FS_LABEL))
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_size(px(T_MD))
+                    .text_color(rgb(TEXT_2))
                     .child(div().w_full().whitespace_normal().child(why.note().to_owned()))
                     .when(
                         matches!(why, Unshown::Binary(_)) && files.remote.is_none(),
                         |note| {
                             note.child(
                                 div()
-                                    .text_size(px(FS_META))
+                                    .text_size(px(T_SM))
                                     .child("It has no text to show here."),
                             )
                             .child(
-                                ferrite_ui::components::form_button_on("files-open-original", theme::paint::RAISED, cx)
+                                ferrite_ui::components::form_button_on("files-open-original", theme::SEL, cx)
                                     .debug_selector(|| "files-open-original".into())
-                                    .h(px(ROW))
+                                    .h(px(LH_LG))
                                     .px(px(CH))
-                                    .child(ferrite_ui::components::form_label("Open in default app", INK_STRONG))
+                                    .child(ferrite_ui::components::form_label("Open in default app", TEXT))
                                     .on_click({
                                         let file = open_path.clone();
                                         cx.listener(move |_, _: &ClickEvent, window, cx| {
@@ -1476,9 +1476,9 @@ impl FilesView {
                         note.child(
                             ferrite_ui::components::form_button("files-retry", cx)
                                 .debug_selector(|| "files-retry".into())
-                                .h(px(ROW))
+                                .h(px(LH_LG))
                                 .px(px(CH))
-                                .child(ferrite_ui::components::form_label("Try again", INK_SUBTLE))
+                                .child(ferrite_ui::components::form_label("Try again", TEXT_2))
                                 .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
                                     if let Some(at) = view.files_ref(thread).and_then(|files| {
                                         files.tabs.iter().position(|tab| tab.path == retry_path)
@@ -1502,22 +1502,22 @@ impl FilesView {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(SPACE_2))
-            .h(px(ICON_BUTTON))
-            .mx(px(SPACE_2))
-            .px(px(SPACE_2))
-            .rounded(px(R_CONTROL))
-            .bg(paint::FIELD)
+            .gap(px(S4))
+            .h(px(CTL))
+            .mx(px(S4))
+            .px(px(S4))
+            .rounded(px(R_CTL))
+            .bg(rgb(FLOAT))
             .on_action(cx.listener(move |view, _: &OpenFirst, _, cx| {
                 view.open_first_match(thread, cx)
             }))
-            .child(icon(icons::SEARCH, ICON_BUTTON_GLYPH, INK_SUBTLE))
+            .child(icon(icons::SEARCH, ICON, TEXT_2))
             .child(
                 div()
                     .relative()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(FS_LABEL))
+                    .text_size(px(T_MD))
                     .child(files.filter.clone())
                     .when(empty, |line| {
                         line.child(
@@ -1526,7 +1526,7 @@ impl FilesView {
                                 .absolute()
                                 .top_0()
                                 .left_0()
-                                .text_color(rgb(INK_SUBTLE))
+                                .text_color(rgb(TEXT_2))
                                 .child("Filter, or ? to search in files"),
                         )
                     }),
@@ -1540,7 +1540,7 @@ impl FilesView {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&files.tree_scroll)
-            .px(px(SPACE_2))
+            .px(px(S4))
             .children(
                 listing
                     .rows
@@ -1552,9 +1552,9 @@ impl FilesView {
                 div()
                     .debug_selector(|| "files-tree-note".into())
                     .flex_shrink_0()
-                    .p(px(SPACE_2))
-                    .text_size(px(FS_META))
-                    .text_color(rgb(INK_SUBTLE))
+                    .p(px(S4))
+                    .text_size(px(T_SM))
+                    .text_color(rgb(TEXT_2))
                     .child(SharedString::from(note))
             }));
         div()
@@ -1563,8 +1563,8 @@ impl FilesView {
             .flex_col()
             .flex_shrink_0()
             .h_full()
-            .gap(px(SPACE_1))
-            .child(div().h(px(ICON_BUTTON - SPACE_2)).flex_shrink_0())
+            .gap(px(S2))
+            .child(div().h(px(CTL - S4)).flex_shrink_0())
             .child(field)
             .child(body)
     }
@@ -1581,10 +1581,10 @@ impl FilesView {
         let path = row.entry.path.clone();
         let selected = active == Some(path.as_path());
         let ink = match row.status {
-            Some(Status::Added) => GREEN,
-            Some(Status::Modified) => YELLOW,
-            Some(Status::Deleted) => RED,
-            None => INK_STRONG,
+            Some(Status::Added) => OK,
+            Some(Status::Modified) => WARN,
+            Some(Status::Deleted) => DANGER,
+            None => TEXT,
         };
         let id = SharedString::from(format!("files-row-{at}"));
         let dir = row.entry.dir;
@@ -1595,39 +1595,39 @@ impl FilesView {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(SPACE_1_5))
-            .h(px(FILES_ROW_H))
-            .pl(px(SPACE_1 + row.depth as f32 * FILES_INDENT))
-            .pr(px(SPACE_2))
-            .rounded(px(R_CONTROL))
-            .text_size(px(FS_LABEL))
+            .gap(px(S3))
+            .h(px(ROW))
+            .pl(px(S2 + row.depth as f32 * S5))
+            .pr(px(S4))
+            .rounded(px(R_CTL))
+            .text_size(px(T_MD))
             .text_color(rgb(ink))
             .whitespace_nowrap()
             .cursor_pointer()
-            .when(selected, |row| row.bg(paint::SELECTED))
-            .when(!selected, |row| row.hover(|row| row.bg(paint::RAISED)))
+            .when(selected, |row| row.bg(SEL))
+            .when(!selected, |row| row.hover(|row| row.bg(SEL)))
             .child(
                 div()
                     .flex()
                     .flex_shrink_0()
                     .justify_center()
-                    .w(px(ICON_CHEVRON + SPACE_1))
+                    .w(px(ICON_SM + S2))
                     .child(if dir {
                         ferrite_ui::components::chevron_at(
                             if row.expanded { 1. } else { 0. },
-                            ICON_CHEVRON,
-                            INK_SUBTLE,
+                            ICON_SM,
+                            TEXT_2,
                         )
                         .into_any_element()
                     } else {
-                        icon(icons::CODE, ICON_CHEVRON, INK_SUBTLE).into_any_element()
+                        icon(icons::CODE, ICON_SM, TEXT_2).into_any_element()
                     }),
             )
             .child(div().flex_1().min_w_0().truncate().child(SharedString::from(row.entry.name)))
             .children(row.status.map(|_| {
                 div()
                     .flex_shrink_0()
-                    .size(px(FILES_STATUS_DOT))
+                    .size(px(DOT))
                     .rounded_full()
                     .bg(rgb(ink))
             }))

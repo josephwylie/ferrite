@@ -276,7 +276,7 @@ fn the_prompt_echo_reads_at_the_answer_size_at_every_reading_size(cx: &mut TestA
         let line = ferrite_ui::theme::prose_line_height(ferrite_ui::theme::tx_size(size, true));
         assert_eq!(
             prompt.size.height,
-            px(line + 2. * ferrite_ui::theme::PROMPT_BUBBLE_PAD_Y),
+            px(line + 2. * ferrite_ui::theme::S4),
             "{size:?}: the echo sits on the answer's line in its bubble"
         );
         let echo = view.read_with(cx, |view, cx| {
@@ -357,13 +357,13 @@ fn transcript_rows_share_one_content_edge_and_the_gap_table(cx: &mut TestAppCont
         // The fold stands T3's row padding under the prompt's actions,
         // the opened work its padding under the fold's rule; consecutive
         // calls fold into one summary line.
-        use ferrite_ui::theme::{PROMPT_ACTIONS_GAP, TURN_FOLD_PAD_T, TX_ROW_PAD};
+        use ferrite_ui::theme::{S2, S6};
         assert_eq!(
             fold.top() - prompt.bottom(),
-            px(PROMPT_ACTIONS_GAP + ferrite_ui::theme::MESSAGE_ACTION + TX_ROW_PAD + TURN_FOLD_PAD_T)
+            px(S2 + ferrite_ui::theme::MESSAGE_ACTION + S6 + S2)
         );
         let rule = fold.bottom() + px(ferrite_ui::theme::TURN_FOLD_TEXT_B + 1.);
-        assert_eq!(tools.top() - rule, px(ferrite_ui::theme::TURN_FOLD_PAD_B));
+        assert_eq!(tools.top() - rule, px(ferrite_ui::theme::S3));
         assert!(
             cx.debug_bounds("tool-row-spacing-1").is_none(),
             "a shut group draws no call rows"
@@ -372,25 +372,25 @@ fn transcript_rows_share_one_content_edge_and_the_gap_table(cx: &mut TestAppCont
         // under the work.
         assert_eq!(
             answer.top() - tools.bottom(),
-            px(ferrite_ui::theme::WORK_LOG_PAD_B)
+            px(ferrite_ui::theme::S4)
         );
         // Its actions stand under it, the first icon's ink on the prose's
         // edge.
         let actions = cx.debug_bounds("answer-actions").unwrap();
         assert_eq!(
             actions.top() - answer.bottom(),
-            px(ferrite_ui::theme::MESSAGE_ACTIONS_GAP)
+            px(ferrite_ui::theme::S3)
         );
-        use ferrite_ui::theme::{MESSAGE_ACTION, MESSAGE_ACTION_GLYPH};
+        use ferrite_ui::theme::{MESSAGE_ACTION, ICON_SM};
         assert_eq!(
             actions.left(),
-            answer.left() - px((MESSAGE_ACTION - MESSAGE_ACTION_GLYPH) / 2.)
+            answer.left() - px((MESSAGE_ACTION - ICON_SM) / 2.)
         );
         // One content edge: the group's row and the answer's prose start
         // on the content column, the summary past the row's icon gutter
         // (the prompt's bubble keeps to the right).
-        use ferrite_ui::theme::{WORK_GAP, WORK_GUTTER, WORK_ROW_PAD_X};
-        let label = px(WORK_ROW_PAD_X + WORK_GUTTER + WORK_GAP);
+        use ferrite_ui::theme::{S3, WORK_GUTTER, S1};
+        let label = px(S1 + WORK_GUTTER + S3);
         let tools_start = caret(&view, cx, 1, 0).x;
         let answer_start = caret(&view, cx, 3, 0).x;
         assert_eq!(answer_start + label, tools_start, "answer prose sits on C1");
@@ -868,7 +868,7 @@ fn the_live_thought_wraps_inside_the_column(cx: &mut TestAppContext) {
             "at {width}px the thought ends past its column: {thought:?} in {column:?}"
         );
         assert!(
-            thought.size.height > px(ferrite_ui::theme::TURN_FOLD_ROW_H),
+            thought.size.height > px(ferrite_ui::theme::CTL_SM),
             "at {width}px a long thought wraps to more than one line: {thought:?}"
         );
     }
@@ -1654,8 +1654,8 @@ fn a_hovered_fold_shows_its_turns_start_time(cx: &mut TestAppContext) {
     assert!(time.right() <= fold.right() && time.left() > cx.debug_bounds("turn-fold-words").unwrap().right());
 }
 
-/// T3's user bubble, 12 in, its words clamped to 176 past 8 lines under `Show full message`, which opens it whole and
-/// reads `Show less`.
+/// The user bubble, its words clamped to `PROMPT_CLAMP_H` past 8 lines
+/// under `Show full message`, which opens it whole and reads `Show less`.
 #[gpui::test]
 fn a_long_prompt_clamps_under_show_full_message(cx: &mut TestAppContext) {
     let (mut core, _fake) = cockpit("long-prompt", 1);
@@ -1671,12 +1671,12 @@ fn a_long_prompt_clamps_under_show_full_message(cx: &mut TestAppContext) {
     let bubble = cx.debug_bounds("transcript-prompt").unwrap();
     assert_eq!(
         bubble.size.height,
-        px(ferrite_ui::theme::PROMPT_CLAMP_H + 2. * ferrite_ui::theme::PROMPT_BUBBLE_PAD_Y)
+        px(ferrite_ui::theme::PROMPT_CLAMP_H + 2. * ferrite_ui::theme::S4)
     );
     let toggle = cx.debug_bounds("prompt-clamp-toggle").expect("Show full message");
     assert_eq!(
         toggle.top() - bubble.bottom(),
-        px(ferrite_ui::theme::PROMPT_CLAMP_TOGGLE_GAP)
+        px(ferrite_ui::theme::S3)
     );
     assert!(toggle.right() <= bubble.right() + px(0.5), "right-aligned");
     cx.simulate_click(toggle.center(), gpui::Modifiers::none());

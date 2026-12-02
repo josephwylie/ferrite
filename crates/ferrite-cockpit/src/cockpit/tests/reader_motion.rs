@@ -5,7 +5,7 @@
 //! the Panel instead (`panel_preview.rs`).
 
 use super::*;
-use ferrite_ui::theme::{BOARD_SEAM, MOTION_SLOT_CLOSE_MS, MOTION_SLOT_OPEN_MS};
+use ferrite_ui::theme::{BOARD_SEAM, MOTION_SLOT_CLOSE, MOTION_SLOT_OPEN};
 
 /// The focused Pane's Review, beside it: shown in its slot as the
 /// Changes tab's button opens one, no checkout read.
@@ -110,7 +110,7 @@ fn the_reader_slides_open_and_shut_beside_its_pane(cx: &mut TestAppContext) {
         near(pane(&view, 0, cx).w, whole.w),
         "its first frame is the board as it was"
     );
-    at(MOTION_SLOT_OPEN_MS / 4, cx);
+    at(MOTION_SLOT_OPEN.ms / 4, cx);
     let opening = pane(&view, 0, cx);
     assert!(
         opening.w < whole.w - 50.0 && opening.w > half + 1.0,
@@ -128,7 +128,7 @@ fn the_reader_slides_open_and_shut_beside_its_pane(cx: &mut TestAppContext) {
         "and pinned to the seam it slides in from: {head:?} beside {opening:?}"
     );
 
-    at(MOTION_SLOT_OPEN_MS, cx);
+    at(MOTION_SLOT_OPEN.ms, cx);
     assert!(near(pane(&view, 0, cx).w, half), "it lands half and half");
     assert_eq!(frame(cx), 0, "at rest, nothing asks for a frame");
 
@@ -141,13 +141,13 @@ fn the_reader_slides_open_and_shut_beside_its_pane(cx: &mut TestAppContext) {
         cx.debug_bounds("reader-head").is_some(),
         "yet still drawn, sliding out"
     );
-    at(MOTION_SLOT_CLOSE_MS / 4, cx);
+    at(MOTION_SLOT_CLOSE.ms / 4, cx);
     let closing = pane(&view, 0, cx).w;
     assert!(
         closing > half + 50.0 && closing < whole.w - 1.0,
         "the Pane takes its room back: {closing}"
     );
-    at(MOTION_SLOT_CLOSE_MS, cx);
+    at(MOTION_SLOT_CLOSE.ms, cx);
     frame(cx);
     assert!(near(pane(&view, 0, cx).w, whole.w), "the board as it was");
     assert!(cx.debug_bounds("reader-head").is_none(), "the slot is gone");
@@ -165,14 +165,14 @@ fn a_reader_turns_around_mid_slide(cx: &mut TestAppContext) {
     let whole = pane(&view, 0, cx).w;
 
     read(&view, cx);
-    at(MOTION_SLOT_OPEN_MS / 3, cx);
+    at(MOTION_SLOT_OPEN.ms / 3, cx);
     let opening = pane(&view, 0, cx).w;
     close(&view, cx);
     assert!(
         near(pane(&view, 0, cx).w, opening),
         "the close starts where the open was: {opening}"
     );
-    at(MOTION_SLOT_CLOSE_MS / 4, cx);
+    at(MOTION_SLOT_CLOSE.ms / 4, cx);
     let closing = pane(&view, 0, cx).w;
     assert!(closing > opening + 1.0, "and widens from there: {closing}");
 
@@ -213,7 +213,7 @@ fn a_seam_grabbed_mid_slide_lands_it(cx: &mut TestAppContext) {
     let (view, cx) = solo("reader-slide-drag", cx);
     let whole = pane(&view, 0, cx).w;
     read(&view, cx);
-    at(MOTION_SLOT_OPEN_MS / 4, cx);
+    at(MOTION_SLOT_OPEN.ms / 4, cx);
     view.update(cx, |view, cx| {
         let board = view.board(cx).expect("a reader board");
         view.begin_seam_drag(board, layout::SeamId(Vec::new()), cx);

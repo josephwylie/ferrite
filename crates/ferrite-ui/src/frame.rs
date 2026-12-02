@@ -54,7 +54,7 @@ pub const CUSTOM: bool = cfg!(target_os = "windows");
 /// Where the board's cards start: under the head row (SPEC §4), on every
 /// platform — the row is the slot the view head fills.
 pub fn board_top() -> f32 {
-    crate::theme::WIN_CHROME_H
+    crate::theme::HEAD
 }
 
 // ------------------------------------------------------------ free disk
@@ -79,9 +79,9 @@ pub fn free_disk_words(bytes: u64) -> Option<(String, u32)> {
         format!("{gb:.0} GB free")
     };
     let ink = if bytes < DISK_LOW_UNDER {
-        crate::theme::ATTENTION
+        crate::theme::WARN
     } else {
-        crate::theme::INK_SUBTLE
+        crate::theme::TEXT_2
     };
     Some((words, ink))
 }
@@ -106,34 +106,34 @@ pub struct SettingsSheet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::{ATTENTION, INK_SUBTLE};
+    use crate::theme::{WARN, TEXT_2};
 
-    /// SPEC §5.7: free disk shows only under 20 GB, in `ATTENTION` under
+    /// SPEC §5.7: free disk shows only under 20 GB, in `WARN` under
     /// 5 GB, one decimal under ten.
     #[test]
     fn free_disk_speaks_only_when_space_runs_low() {
         assert_eq!(free_disk_words(20 * GB), None);
         assert_eq!(
             free_disk_words(19_600_000_000),
-            Some(("20 GB free".into(), INK_SUBTLE))
+            Some(("20 GB free".into(), TEXT_2))
         );
         assert_eq!(
             free_disk_words(12_300_000_000),
-            Some(("12 GB free".into(), INK_SUBTLE))
+            Some(("12 GB free".into(), TEXT_2))
         );
         assert_eq!(
             free_disk_words(7_500_000_000),
-            Some(("7.5 GB free".into(), INK_SUBTLE))
+            Some(("7.5 GB free".into(), TEXT_2))
         );
         assert_eq!(
             free_disk_words(4_990_000_000),
-            Some(("5.0 GB free".into(), ATTENTION))
+            Some(("5.0 GB free".into(), WARN))
         );
     }
 
     /// The cards start under the head row on every platform (SPEC §4).
     #[test]
     fn the_board_starts_under_the_head_row() {
-        assert_eq!(board_top(), crate::theme::WIN_CHROME_H);
+        assert_eq!(board_top(), crate::theme::HEAD);
     }
 }

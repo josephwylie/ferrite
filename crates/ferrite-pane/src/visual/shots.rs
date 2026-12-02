@@ -52,11 +52,10 @@ pub fn settle(cx: &mut HeadlessAppContext, window: AnyWindowHandle) {
 }
 
 /// `--visual-snapshots <dir>`: the agent's screenshots (`renderer::snapshot`)
-/// of the capture pages, in both schemes, as `<page>-<scheme>.png`. Proves
+/// of the capture pages, as `<page>.png`. Proves
 /// the render path the providers' `show_visual` answers go through.
 pub fn snapshots(output: String) {
     use super::renderer;
-    use super::tokens::Scheme;
     let output = std::path::PathBuf::from(output);
     std::fs::create_dir_all(&output).expect("create artifact directory");
     let platform = gpui::platform::current_platform(true);
@@ -75,46 +74,44 @@ pub fn snapshots(output: String) {
     let done = std::rc::Rc::new(std::cell::Cell::new(0usize));
     let mut count = 0;
     for (name, html) in pages {
-        for (scheme, word) in [(Scheme::Dark, "dark"), (Scheme::Light, "light")] {
-            let path = output.join(format!("{name}-{word}.png"));
-            let html = html.to_string();
-            let done = done.clone();
-            count += 1;
-            cx.update(|cx| {
-                cx.spawn(async move |cx| {
-                    let engine = loop {
-                        match cx.update(Visuals::engine) {
-                            Availability::Ready(engine) => break Ok(engine),
-                            Availability::Unavailable(why) => break Err(why.to_string()),
-                            Availability::Starting => {
-                                cx.background_executor()
-                                    .timer(Duration::from_millis(16))
-                                    .await
-                            }
+        let path = output.join(format!("{name}.png"));
+        let html = html.to_string();
+        let done = done.clone();
+        count += 1;
+        cx.update(|cx| {
+            cx.spawn(async move |cx| {
+                let engine = loop {
+                    match cx.update(Visuals::engine) {
+                        Availability::Ready(engine) => break Ok(engine),
+                        Availability::Unavailable(why) => break Err(why.to_string()),
+                        Availability::Starting => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(16))
+                                .await
                         }
-                    };
-                    let result = match engine {
-                        Ok(engine) => renderer::snapshot(engine, html, 760, 1.0, scheme, cx).await,
-                        Err(why) => Err(why),
-                    };
-                    match result {
-                        Ok(shot) => {
-                            std::fs::write(&path, &shot.png).expect("write snapshot");
-                            eprintln!(
-                                "{}: {}x{} ({} bytes)",
-                                path.display(),
-                                shot.width,
-                                shot.height,
-                                shot.png.len()
-                            );
-                        }
-                        Err(error) => eprintln!("{}: {error}", path.display()),
                     }
-                    done.set(done.get() + 1);
-                })
-                .detach()
-            });
-        }
+                };
+                let result = match engine {
+                    Ok(engine) => renderer::snapshot(engine, html, 760, 1.0, cx).await,
+                    Err(why) => Err(why),
+                };
+                match result {
+                    Ok(shot) => {
+                        std::fs::write(&path, &shot.png).expect("write snapshot");
+                        eprintln!(
+                            "{}: {}x{} ({} bytes)",
+                            path.display(),
+                            shot.width,
+                            shot.height,
+                            shot.png.len()
+                        );
+                    }
+                    Err(error) => eprintln!("{}: {error}", path.display()),
+                }
+                done.set(done.get() + 1);
+            })
+            .detach()
+        });
     }
     // The executor's clock moves only when told; keep it with the wall clock
     // while Chromium renders.

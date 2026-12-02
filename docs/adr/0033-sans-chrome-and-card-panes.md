@@ -1,5 +1,5 @@
 ---
-status: accepted, amended by the 2026-11-17 and 2026-11-23 updates below (Groups removed; a Pane has one drawing; an agent's status dot is T3's)
+status: accepted, amended by the 2026-11-17, 2026-11-23 and 2026-12-03 updates below (Groups removed; a Pane has one drawing; an agent's status dot is T3's; the look)
 date: 2026-10-21
 ---
 
@@ -220,3 +220,24 @@ however narrow the board gets. The nav still folds to its rail.
 An agent's row on its card and in Lineage draws T3 Code's status dot: blue
 while it runs or waits, green done, red failed, muted stopped. Every other
 surface keeps this ADR's state hues, the nav's Thread rows among them.
+
+## Amendment (2026-12-03): the look
+
+On the operator's decision, Ferrite takes the look prototype
+(`docs/design/look/prototype.html`) as its visual source of truth:
+
+- **Inter sets the chrome.** Inter replaces Geist (since drawn in the
+  system face) for every proportional surface. Ferrite bundles static
+  instances cut from the official Inter 4.1 variable font at its text
+  optical size (Book 450, its italic, Medium 500, SemiBold 600), with the
+  OFL beside them; gpui sets no variation axis. Body text is 450. Geist
+  Mono stays the code face.
+- **One flat ground.** There is no lighter frame and no darker card. The
+  nav, the heads, the Pane and the panel all sit on `GROUND` #171717.
+  Separation is a hairline or a fill step, as before.
+- **Three radii.** Controls take 6, cards and floats 8, panes and sheets
+  12. The small radii (5, 4, 3, 2) are for chips, caps and marks only.
+- **One token set.** `theme.rs` opens with one base block whose names
+  follow the prototype's custom properties. Every other token is defined
+  from it. The README's motion rows are base timings.
+- **Dark only.** There is no light palette and no light branch anywhere.

@@ -36,7 +36,7 @@ use ferrite_ui::components::{icon_button, IconSize, MenuButton as _, Tip as _};
 use ferrite_ui::icons::{self, icon};
 use ferrite_ui::menu;
 use ferrite_ui::pointer::Pointer;
-use ferrite_ui::theme::{self, paint};
+use ferrite_ui::theme::{self, GROUND, LINE, SEL};
 
 /// A card's menu while it is open: what it is for and the `⋯` it hangs
 /// under.
@@ -121,7 +121,7 @@ impl TranscriptView {
             .debug_selector(|| "transcript-outputs".into())
             .flex()
             .flex_col()
-            .gap(px(theme::OUTPUT_CARD_GAP))
+            .gap(px(theme::S4))
             .children(
                 changes
                     .zip(end)
@@ -162,24 +162,24 @@ impl TranscriptView {
             .debug_selector(|| "changes-card-head".into())
             .flex()
             .items_center()
-            .gap(px(theme::SPACE_2))
-            .h(px(theme::CHANGES_HEAD_H))
-            .px(px(theme::CHANGES_PAD_X))
+            .gap(px(theme::S4))
+            .h(px(theme::BAR))
+            .px(px(theme::S5))
             .border_b_1()
-            .border_color(paint::LINE)
+            .border_color(LINE)
             .child(
                 div()
                     .debug_selector(|| "changes-card-title".into())
                     .flex()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(theme::SPACE_2))
-                    .text_size(px(theme::FS_META))
-                    .line_height(px(theme::LH_META))
+                    .gap(px(theme::S4))
+                    .text_size(px(theme::T_SM))
+                    .line_height(px(theme::LH_SM))
                     .child(
                         div()
                             .font_weight(theme::W_LABEL)
-                            .text_color(rgb(theme::INK_STRONG))
+                            .text_color(rgb(theme::TEXT))
                             .child(changed_label(files)),
                     )
                     .child(counts(added, removed)),
@@ -215,14 +215,14 @@ impl TranscriptView {
             .w_full()
             .rounded(px(theme::R_CARD))
             .border_1()
-            .border_color(paint::LINE)
+            .border_color(LINE)
             .overflow_hidden()
             .child(head)
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .py(px(theme::CHANGES_TREE_PAD_Y))
+                    .py(px(theme::S2))
                     .children(rows),
             )
             .into_any_element()
@@ -255,10 +255,10 @@ impl TranscriptView {
                         tree_row(&format!("{key}-dir-{folder}"), selector, depth)
                             .child(icon(
                                 if open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT },
-                                theme::CHANGES_GLYPH,
-                                theme::TEXT_FAINT,
+                                theme::ICON,
+                                theme::TEXT_3,
                             ))
-                            .child(icon(icons::FOLDER, theme::CHANGES_GLYPH, theme::INK_SUBTLE))
+                            .child(icon(icons::FOLDER, theme::ICON, theme::TEXT_2))
                             .child(name_cell(name.clone()))
                             .on_click(cx.listener(move |view, _: &gpui::ClickEvent, _, cx| {
                                 view.toggle_disclosure(id.clone(), cx);
@@ -274,8 +274,8 @@ impl TranscriptView {
                     let selector = format!("changes-file-{}", change.path);
                     rows.push(
                         tree_row(&format!("{key}-file-{}", change.path), selector, depth)
-                            .child(div().size(px(theme::CHANGES_GLYPH)).flex_shrink_0())
-                            .child(icon(icons::FILE, theme::CHANGES_GLYPH, theme::INK_SUBTLE))
+                            .child(div().size(px(theme::ICON)).flex_shrink_0())
+                            .child(icon(icons::FILE, theme::ICON, theme::TEXT_2))
                             .child(name_cell(name.clone()))
                             .child(counts(change.added, change.removed))
                             .on_click(cx.listener(move |_, _: &gpui::ClickEvent, _, cx| {
@@ -332,7 +332,7 @@ impl TranscriptView {
                     ),
             );
         }
-        let at = gpui::point(door.right(), door.bottom() + px(theme::MENU_UNDER_GAP));
+        let at = gpui::point(door.right(), door.bottom() + px(theme::S2));
         Some(super::hang_menu("output-menu-in", at, gpui::Anchor::TopRight, shell))
     }
 }
@@ -383,15 +383,15 @@ fn card(
         .debug_selector(move || format!("{selector}-{index}"))
         .flex()
         .items_center()
-        .gap(px(theme::SPACE_3))
+        .gap(px(theme::S5))
         .w_full()
         .max_w(px(theme::OUTPUT_CARD_W))
         .h(px(theme::OUTPUT_CARD_H))
-        .p(px(theme::OUTPUT_CARD_PAD))
+        .p(px(theme::S4))
         .rounded(px(theme::R_CARD))
-        .bg(paint::RAISED)
+        .bg(SEL)
         .border_1()
-        .border_color(paint::LINE)
+        .border_color(LINE)
         .cursor_pointer()
         .hover_raised(hover)
         .child(lead)
@@ -404,18 +404,18 @@ fn card(
                 .child(
                     div()
                         .truncate()
-                        .text_size(px(theme::FS_UI))
-                        .line_height(px(theme::LH_UI))
+                        .text_size(px(theme::T_MD))
+                        .line_height(px(theme::LH_LG))
                         .font_weight(theme::W_LABEL)
-                        .text_color(rgb(theme::INK_STRONG))
+                        .text_color(rgb(theme::TEXT))
                         .child(title),
                 )
                 .child(
                     div()
                         .truncate()
-                        .text_size(px(theme::FS_META))
-                        .line_height(px(theme::LH_META))
-                        .text_color(rgb(theme::INK_SUBTLE))
+                        .text_size(px(theme::T_SM))
+                        .line_height(px(theme::LH_SM))
+                        .text_color(rgb(theme::TEXT_2))
                         .child(detail),
                 ),
         )
@@ -431,7 +431,7 @@ fn card(
 /// A page's thumbnail: the globe on the card's own ground until a picture
 /// of it is drawn.
 fn thumbnail() -> AnyElement {
-    let inner = theme::OUTPUT_CARD_H - 2. * theme::OUTPUT_CARD_PAD - 2.;
+    let inner = theme::OUTPUT_CARD_H - 2. * theme::S4 - 2.;
     div()
         .flex()
         .flex_shrink_0()
@@ -439,12 +439,12 @@ fn thumbnail() -> AnyElement {
         .justify_center()
         .w(px(theme::OUTPUT_THUMB_W))
         .h(px(inner))
-        .rounded(px(theme::R_CONTROL))
-        .bg(paint::CARD)
+        .rounded(px(theme::R_CTL))
+        .bg(rgb(GROUND))
         .child(icon(
             icons::GLOBE,
-            theme::ICON_BUTTON_GLYPH,
-            theme::INK_SUBTLE,
+            theme::ICON,
+            theme::TEXT_2,
         ))
         .into_any_element()
 }
@@ -459,11 +459,11 @@ fn counts(added: usize, removed: usize) -> gpui::Div {
     div()
         .flex()
         .flex_shrink_0()
-        .gap(px(theme::SPACE_1))
-        .text_size(px(theme::FS_META))
-        .line_height(px(theme::LH_META))
-        .child(div().text_color(rgb(theme::DIFF_ADDED_SIGN)).child(format!("+{added}")))
-        .child(div().text_color(rgb(theme::DIFF_REMOVED_SIGN)).child(format!("−{removed}")))
+        .gap(px(theme::S2))
+        .text_size(px(theme::T_SM))
+        .line_height(px(theme::LH_SM))
+        .child(div().text_color(rgb(theme::OK)).child(format!("+{added}")))
+        .child(div().text_color(rgb(theme::DANGER)).child(format!("−{removed}")))
 }
 
 /// One row of the tree, `depth` levels in, lit under the pointer.
@@ -475,10 +475,10 @@ fn tree_row(id: &str, selector: String, depth: usize) -> gpui::Stateful<gpui::Di
         .debug_selector(move || selector)
         .flex()
         .items_center()
-        .gap(px(theme::SPACE_1))
-        .h(px(theme::CHANGES_ROW_H))
-        .pl(px(theme::CHANGES_INDENT + theme::CHANGES_INDENT_STEP * depth as f32))
-        .pr(px(theme::CHANGES_PAD_X))
+        .gap(px(theme::S2))
+        .h(px(theme::ROW))
+        .pl(px(theme::S4 + theme::CHANGES_INDENT_STEP * depth as f32))
+        .pr(px(theme::S5))
         .cursor_pointer()
         .hover_raised(hover)
 }
@@ -488,9 +488,9 @@ fn name_cell(name: String) -> gpui::Div {
         .flex_1()
         .min_w_0()
         .truncate()
-        .text_size(px(theme::FS_META))
-        .line_height(px(theme::LH_META))
-        .text_color(rgb(theme::INK_STRONG))
+        .text_size(px(theme::T_SM))
+        .line_height(px(theme::LH_SM))
+        .text_color(rgb(theme::TEXT))
         .child(name)
 }
 
@@ -589,22 +589,22 @@ fn text_door(
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(theme::SPACE_1))
-        .h(px(theme::TOKEN_H + theme::SPACE_1 * 2.))
-        .px(px(theme::SPACE_2))
-        .rounded(px(theme::R_CONTROL))
+        .gap(px(theme::S2))
+        .h(px(theme::CTL_XS + theme::S2 * 2.))
+        .px(px(theme::S4))
+        .rounded(px(theme::R_CTL))
         .border_1()
-        .border_color(paint::LINE)
-        .text_size(px(theme::FS_META))
-        .text_color(rgb(theme::INK_STRONG))
+        .border_color(LINE)
+        .text_size(px(theme::T_SM))
+        .text_color(rgb(theme::TEXT))
         .hover_raised(hover)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(label)
         .when(chevron, |door| {
             door.child(icon(
                 icons::CHEVRON_RIGHT,
-                theme::FS_META,
-                theme::INK_SUBTLE,
+                theme::T_SM,
+                theme::TEXT_2,
             ))
         })
 }

@@ -13,7 +13,7 @@ use ferrite_core::ThreadKey;
 use ferrite_ui::motion::{self, Exits, MotionSpec};
 use ferrite_ui::theme::*;
 use gpui::prelude::*;
-use gpui::{div, px, rgb, rgba, AnyElement, Bounds, Context, Entity, FocusHandle, MouseButton, MouseDownEvent, Pixels, ScrollHandle};
+use gpui::{div, px, AnyElement, Bounds, Context, Entity, FocusHandle, MouseButton, MouseDownEvent, Pixels, ScrollHandle};
 
 use crate::cell::{DetailsRead, PaneAsk, PaneAsks};
 use crate::pane::PaneView;
@@ -184,8 +184,8 @@ pub fn inline(details: &DetailsCard) -> bool {
 pub(crate) fn lane_width(details: &DetailsCard, inline_open: bool) -> f32 {
     if inline(details) && inline_open {
         let width = details.canvas.get().map_or(0., |card| f32::from(card.size.width));
-        let lane_right = width - DETAILS_W - DETAILS_GAP - 32.;
-        let chat_width = TX_COLUMN_MAX_W.min(lane_right - 48.);
+        let lane_right = width - DETAILS_W - S5 - 32.;
+        let chat_width = TX_W.min(lane_right - 48.);
         let left = ((width - chat_width) / 2.).min(lane_right - chat_width).max(48.);
         (width - 2. * left - chat_width).max(0.)
     } else {
@@ -209,7 +209,7 @@ pub(crate) fn card(
         .read(cx).transcript()
         .is_some_and(|transcript| transcript.read(cx).find_open());
     pane.read(cx).details.top_inset.set(if find_open {
-        2.0 * FLOAT_OFFSET + FLOAT_ROW_H - DETAILS_GAP
+        2.0 * S3 + ROW - S5
     } else {
         0.
     });
@@ -225,7 +225,7 @@ pub(crate) fn card(
         }
     } else {
         pane.read(cx).details.standing(
-            motion::DIALOG_OUT,
+            motion::DIALOG,
             cx.background_executor().now(),
             motion::reduced_motion(cx),
         )
@@ -235,16 +235,16 @@ pub(crate) fn card(
         return None;
     }
     let top = if find_open {
-        2.0 * FLOAT_OFFSET + FLOAT_ROW_H
+        2.0 * S3 + ROW
     } else {
-        DETAILS_GAP
+        S5
     };
-    let available = (f32::from(canvas.size.height) - top - DETAILS_GAP).max(0.);
+    let available = (f32::from(canvas.size.height) - top - S5).max(0.);
     let content = {
         let view = pane.read(cx);
         details(thread, &view.selected, view.details.previous_pages(), cx)?
     };
-    let width = (f32::from(canvas.size.width) - 2. * DETAILS_GAP).clamp(0., DETAILS_W);
+    let width = (f32::from(canvas.size.width) - 2. * S5).clamp(0., DETAILS_W);
     let measured = pane.read(cx).details.measurements.clone();
     measured.borrow_mut().prepare(
         content.key(thread, width, Density::Full),
@@ -306,9 +306,9 @@ pub(crate) fn card(
         .flex()
         .flex_col()
         .w(px(DETAILS_W))
-        .rounded(px(16.))
-        .bg(rgb(0x111111))
-        .border_color(rgba(0xffffff1a))
+        .rounded(px(R_CARD))
+        .bg(FLOAT_MENU)
+        .border_color(LINE_2)
         .max_w_full()
         .max_h_full()
         .min_w_0()
@@ -343,7 +343,7 @@ pub(crate) fn card(
     });
     let card = match standing {
         Standing::Leaving(left) => {
-            motion::float_out(left, motion::DIALOG_OUT, card, DETAILS_ORIGIN).into_any_element()
+            motion::float_out(left, motion::DIALOG, card, DETAILS_ORIGIN).into_any_element()
         }
         _ if inline => card.into_any_element(),
         _ => motion::dialog_in_casting(
@@ -358,9 +358,9 @@ pub(crate) fn card(
         div()
             .absolute()
             .top(px(top))
-            .bottom(px(DETAILS_GAP))
-            .left(px(DETAILS_GAP))
-            .right(px(DETAILS_GAP))
+            .bottom(px(S5))
+            .left(px(S5))
+            .right(px(S5))
             .flex()
             .justify_end()
             .items_start()

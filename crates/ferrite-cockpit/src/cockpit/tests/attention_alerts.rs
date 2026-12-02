@@ -183,7 +183,7 @@ fn a_finish_is_done_until_it_is_seen(cx: &mut TestAppContext) {
         assert_eq!(finished.tail, nav::NavTail::Done);
         assert_eq!(
             finished.status.ink(),
-            ferrite_ui::theme::INK_SUBTLE,
+            ferrite_ui::theme::TEXT_2,
             "a dim check, never ochre"
         );
         assert_eq!(view.thread_row(threads[0], cx).status, nav::RowStatus::Idle);

@@ -220,8 +220,8 @@ impl SignInView {
     /// footer's left and right hold.
     fn face(&self, window: &Window, cx: &mut Context<Self>) -> (Div, Div, Div) {
         let mut left = div();
-        let mut right = div().flex().items_center().gap(px(SPACE_2));
-        let body = div().flex().flex_col().gap(px(SPACE_3));
+        let mut right = div().flex().items_center().gap(px(S4));
+        let body = div().flex().flex_col().gap(px(S5));
         let body = match &self.flow {
             Flow::Starting(_) => {
                 right = right.child(self.closer("sign-in-cancel", "Cancel", cx));
@@ -257,14 +257,14 @@ impl SignInView {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(SPACE_2))
+                                .gap(px(S4))
                                 .child(
                                     div()
                                         .debug_selector(|| "sign-in-user-code".into())
                                         .font_family(FONT_CODE)
-                                        .text_size(px(FS_HOME_TITLE))
+                                        .text_size(px(T_2XL))
                                         .line_height(px(LH_HOME_TITLE))
-                                        .text_color(rgb(INK_STRONG))
+                                        .text_color(rgb(TEXT))
                                         .child(SharedString::from(code.reveal().to_string())),
                                 )
                                 .child(
@@ -377,7 +377,7 @@ fn said(place: &str, error: &io::Error) -> SharedString {
 /// A line of the sheet's words.
 fn note(text: impl Into<SharedString>) -> Div {
     ferrite_ui::components::text_ui()
-        .text_color(rgb(INK_STRONG))
+        .text_color(rgb(TEXT))
         .child(text.into())
 }
 

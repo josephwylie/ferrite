@@ -100,9 +100,9 @@ fn field(field: &Editor, title: SharedString) -> Div {
         .flex()
         .flex_col()
         .min_w_0()
-        .gap(px(ferrite_ui::theme::SPACE_2))
-        .px(px(ferrite_ui::theme::SPACE_2))
-        .py(px(ferrite_ui::theme::SPACE_2))
+        .gap(px(ferrite_ui::theme::S4))
+        .px(px(ferrite_ui::theme::S4))
+        .py(px(ferrite_ui::theme::S4))
         .child(
             ferrite_ui::components::text_meta()
                 .child(format!("Snooze {title}"))

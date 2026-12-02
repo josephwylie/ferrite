@@ -367,7 +367,7 @@ fn connectors_ease_and_turn_round_from_where_they_are(cx: &mut TestAppContext) {
     step(20, cx);
     let part = body(cx);
     assert!(part > 0.0, "opening: {part}");
-    step(ferrite_ui::theme::MOTION_FOLD_MS, cx);
+    step(ferrite_ui::theme::MOTION_FOLD.ms, cx);
     let open = body(cx);
     assert!(open > part, "open: {open} after {part}");
     cx.simulate_click(head.center(), gpui::Modifiers::none());
@@ -384,7 +384,7 @@ fn connectors_ease_and_turn_round_from_where_they_are(cx: &mut TestAppContext) {
         "a reversal starts from where it is: {} from {closing}",
         body(cx)
     );
-    step(ferrite_ui::theme::MOTION_FOLD_MS, cx);
+    step(ferrite_ui::theme::MOTION_FOLD.ms, cx);
     assert_eq!(body(cx), open, "and opens fully");
 }
 

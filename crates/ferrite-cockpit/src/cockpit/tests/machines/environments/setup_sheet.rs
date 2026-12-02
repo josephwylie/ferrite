@@ -546,7 +546,7 @@ fn the_card_is_as_tall_as_what_it_shows(cx: &mut TestAppContext) {
     assert!(debug_bounds(cx, "placement-ignored-all".into()).is_none(), "no list at all");
 
     browse(cx);
-    let row = ferrite_ui::theme::FILES_ROW_H;
+    let row = ferrite_ui::theme::ROW;
     let line = sheet_line(&view, cx);
     let folders_in = |folder: &str, cx: &mut gpui::VisualTestContext| {
         line.update(cx, |line, cx| line.set(format!("{}/", projects.join(folder).display()), cx));
@@ -957,7 +957,7 @@ fn a_machine_lost_part_way_is_said_so_and_resume_finishes_once_it_is_back(cx: &m
     let card = debug_bounds(cx, "placement-card".into()).unwrap();
     assert!(line.right() <= card.right(), "said inside the card");
     let slot = debug_bounds(cx, "placement-stage".into()).unwrap();
-    assert!(slot.size.height <= px(2.0 * ferrite_ui::theme::LH_UI), "in two lines at most");
+    assert!(slot.size.height <= px(2.0 * ferrite_ui::theme::LH_LG), "in two lines at most");
 
     box_down(false);
     view.update(cx, |view, cx| {

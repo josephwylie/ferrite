@@ -3,7 +3,7 @@
 
 use crate::theme::FALLBACK_GLYPHS;
 
-/// Geist Mono, the code face (theme rule 1).
+/// Geist Mono, the code face.
 pub const GEIST_MONO: &[u8] = include_bytes!("../assets/fonts/GeistMono.ttf");
 
 /// A TrueType table's byte range, by tag.

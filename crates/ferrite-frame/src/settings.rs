@@ -61,9 +61,6 @@ pub fn draw(sheet: SettingsSheet, window: &mut Window, cx: &mut App) -> Drawn {
         });
     let body = body(pages, selected, &search, select, window, cx);
     let card = settings_sheet()
-        .when(selected == PageKey::Connections, |card| {
-            card.w(px(1120.)).h(px(700.))
-        })
         .id("settings-card")
         .debug_selector(|| "settings-card".into())
         .track_focus(&focus)
@@ -168,7 +165,7 @@ fn shown(pages: &[Page], selected: PageKey, query: &str) -> Shown {
 
 /// The Settings body under its head: the sidebar (the search line, the
 /// pages, `About` at the foot) beside the selected page, or the search's
-/// results, split by a `FLOAT_EDGE` rule.
+/// results, split by a `LINE_2` rule.
 fn body(
     pages: Vec<Page>,
     selected: PageKey,
@@ -200,15 +197,15 @@ fn body(
         .w(px(SETTINGS_SIDEBAR_W))
         .min_h_0()
         .border_r_1()
-        .border_color(paint::FLOAT_EDGE)
-        .pb(px(HALF_ROW))
+        .border_color(LINE_2)
+        .pb(px(S4))
         .child(search_field(search, window, cx))
         .child(
             div()
                 .flex()
                 .flex_col()
-                .pt(px(HALF_ROW))
-                .px(px(FLOAT_PAD))
+                .pt(px(S4))
+                .px(px(S2))
                 .children(
                     [
                         PageKey::NewThreads,
@@ -224,7 +221,7 @@ fn body(
                 ),
         )
         .child(div().flex_1())
-        .child(div().px(px(FLOAT_PAD)).child(nav_row(PageKey::About, cx)));
+        .child(div().px(px(S2)).child(nav_row(PageKey::About, cx)));
 
     let content = div()
         .id("settings-content")
@@ -237,17 +234,17 @@ fn body(
         .px(px(if selected == PageKey::Connections {
             24.
         } else {
-            MODAL_PAD
+            S6
         }))
         .pt(px(if selected == PageKey::Connections {
             24.
         } else {
-            HALF_ROW
+            S4
         }))
         .pb(px(if selected == PageKey::Connections {
             48.
         } else {
-            ROW
+            LH_LG
         }))
         .child(
             div()
@@ -257,12 +254,12 @@ fn body(
                 .h(px(if selected == PageKey::Connections && !searching {
                     0.
                 } else {
-                    ROW
+                    LH_LG
                 }))
                 .overflow_hidden()
-                .px(px(SETTINGS_ROW_PAD_X))
+                .px(px(S4))
                 .font_weight(W_LABEL)
-                .text_color(rgb(INK_STRONG))
+                .text_color(rgb(TEXT))
                 .child(shown.title.clone()),
         )
         .child(
@@ -278,22 +275,22 @@ fn body(
                 .gap(px(if selected == PageKey::Connections {
                     32.
                 } else {
-                    SETTINGS_GROUP_GAP
+                    S7
                 }))
                 // Atop the page, as T3 Code's settings say the environment
                 // they apply to.
                 .children(shown.scope.clone().map(|scope| {
                     components::text_ui()
                         .debug_selector(|| "settings-scope".into())
-                        .px(px(SETTINGS_ROW_PAD_X))
-                        .text_color(rgb(INK_SUBTLE))
+                        .px(px(S4))
+                        .text_color(rgb(TEXT_2))
                         .child(scope)
                 }))
                 .when(searching && shown.groups.is_empty(), |list| {
                     list.child(
                         components::text_ui()
-                            .px(px(SETTINGS_ROW_PAD_X))
-                            .text_color(rgb(INK_SUBTLE))
+                            .px(px(S4))
+                            .text_color(rgb(TEXT_2))
                             .child("No matching settings"),
                     )
                 })
@@ -307,7 +304,7 @@ fn body(
 
     // The page scrolls under a fade at its foot, so a row cut by the
     // sheet's edge reads as more below rather than as clipped.
-    let ground: gpui::Hsla = paint::FLOAT.into();
+    let ground: gpui::Hsla = rgb(SURFACE).into();
     let content = div()
         .relative()
         .flex()
@@ -322,10 +319,10 @@ fn body(
                 .left_0()
                 .right_0()
                 .bottom_0()
-                .h(px(ROW))
+                .h(px(LH_LG))
                 // Inside the sheet's 1px edge: GPUI's clip is square, so
                 // the fade rounds its own corner or paints past the sheet's.
-                .rounded_br(px(R_FLOAT - 1.))
+                .rounded_br(px(R_PANE - 1.))
                 .bg(gpui::linear_gradient(
                     180.,
                     gpui::linear_color_stop(gpui::Hsla { a: 0., ..ground }, 0.),
@@ -341,7 +338,7 @@ fn body(
 }
 
 /// The search line atop the sidebar: the `search` icon, then the field,
-/// over a `FLOAT_EDGE` rule — the palette's own input line. The icon stands on
+/// over a `LINE_2` rule — the palette's own input line. The icon stands on
 /// the page names' edge (`FLOAT_PAD_X`).
 fn search_field(search: &Entity<InputState>, window: &Window, cx: &App) -> Div {
     let focused = gpui::Focusable::focus_handle(search.read(cx), cx).is_focused(window);
@@ -351,15 +348,15 @@ fn search_field(search: &Entity<InputState>, window: &Window, cx: &App) -> Div {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(SPACE_2))
-            .h(px(ROW + 2.0 * SPACE_1))
+            .gap(px(S4))
+            .h(px(LH_LG + 2.0 * S2))
             .px(px(FLOAT_PAD_X))
             .border_b_1()
-            .border_color(paint::FLOAT_EDGE)
+            .border_color(LINE_2)
             .child(ferrite_ui::icons::icon(
                 ferrite_ui::icons::SEARCH,
-                FIND_ICON,
-                INK_SUBTLE,
+                ICON,
+                TEXT_2,
             ))
             .child(
                 div()
@@ -371,28 +368,28 @@ fn search_field(search: &Entity<InputState>, window: &Window, cx: &App) -> Div {
     )
 }
 
-/// A sidebar row, a menu row of the sheet's float: inset `FLOAT_PAD` from
-/// its edges, radius `R_CONTROL`, the page's name. The page shown is
-/// `FLOAT_SEL` in `INK_STRONG`; the rest `INK_STRONG`, `FLOAT_HOVER` under the
+/// A sidebar row, a menu row of the sheet's float: inset `S2` from
+/// its edges, radius `R_CTL`, the page's name. The page shown is
+/// `SEL` in `TEXT`; the rest `TEXT`, `HOVER` under the
 /// pointer — the float's own steps, which read on every platform (the
-/// frame's `RAISED` is the float's own grey once opaque). While a search
-/// runs, a page with no match reads `INK_SUBTLE`.
+/// frame's `SEL` is the float's own grey once opaque). While a search
+/// runs, a page with no match reads `TEXT_2`.
 fn nav_row(key: PageKey, selected: bool, hit: bool, cx: &App) -> Button {
     let (rest, hover): (gpui::Hsla, gpui::Hsla) = if selected {
-        (paint::FLOAT_SEL.into(), paint::FLOAT_SEL.into())
+        (SEL.into(), SEL.into())
     } else {
-        (gpui::rgba(TRANSPARENT).into(), paint::FLOAT_HOVER.into())
+        (TRANSPARENT.into(), HOVER.into())
     };
     let ink = if selected || hit {
-        INK_STRONG
+        TEXT
     } else {
-        INK_SUBTLE
+        TEXT_2
     };
     components::faded_button(
         key.selector(),
         rest,
         hover,
-        paint::FLOAT_SEL.into(),
+        SEL.into(),
         rgb(ink).into(),
         cx,
     )
@@ -402,7 +399,7 @@ fn nav_row(key: PageKey, selected: bool, hit: bool, cx: &App) -> Button {
     .w_full()
     .h(px(SETTINGS_NAV_ROW_H))
     .px(px(MENU_ROW_PAD_X))
-    .rounded(px(R_CONTROL))
+    .rounded(px(R_CTL))
     .child(
         div()
             .flex()
@@ -412,9 +409,9 @@ fn nav_row(key: PageKey, selected: bool, hit: bool, cx: &App) -> Button {
     )
 }
 
-/// A group: its label (and a provider's mark) as a `INK_SUBTLE` row, then
-/// its rows, each over a `FLOAT_EDGE` rule. The title, the label and
-/// every row's text stand on one edge, `SETTINGS_ROW_PAD_X` in; only the
+/// A group: its label (and a provider's mark) as a `TEXT_2` row, then
+/// its rows, each over a `LINE_2` rule. The title, the label and
+/// every row's text stand on one edge, `S4` in; only the
 /// hairlines reach the column's edges.
 fn group_rows(
     label: Option<SharedString>,
@@ -443,20 +440,20 @@ fn group_rows(
                 .flex()
                 .items_center()
                 .gap(px(CH))
-                .h(px(ROW))
-                .px(px(SETTINGS_ROW_PAD_X))
-                .text_color(rgb(INK_SUBTLE))
-                .children(group.mark.map(|(path, ink)| icon(path, STATUS_LOGO, ink)))
+                .h(px(LH_LG))
+                .px(px(S4))
+                .text_color(rgb(TEXT_2))
+                .children(group.mark.map(|(path, ink)| icon(path, ICON_SM, ink)))
                 .child(section_words(&label))
         }))
         .children(rows)
         // What an empty list says, in a sentence, where its rows would be.
         .children(group.note.clone().map(|note| {
             components::text_ui()
-                .px(px(SETTINGS_ROW_PAD_X))
-                .text_size(px(FS_META))
-                .line_height(px(LH_META))
-                .text_color(rgb(INK_SUBTLE))
+                .px(px(S4))
+                .text_size(px(T_SM))
+                .line_height(px(LH_SM))
+                .text_color(rgb(TEXT_2))
                 .child(note)
         }))
 }
@@ -466,7 +463,7 @@ fn section_words(label: &str) -> Div {
     let mut line = div().flex().items_center().gap(px(CH));
     for (at, part) in label.split(" · ").enumerate() {
         if at > 0 {
-            line = line.child(div().text_color(rgb(TEXT_FAINT)).child("·"));
+            line = line.child(div().text_color(rgb(TEXT_3)).child("·"));
         }
         line = line.child(SharedString::from(part.to_string()));
     }
@@ -493,11 +490,11 @@ fn setting_row(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
         .items_start()
         .justify_between()
         .gap(px(SETTINGS_ROW_GAP))
-        .px(px(SETTINGS_ROW_PAD_X))
-        .py(px(SETTINGS_ROW_PAD_Y))
+        .px(px(S4))
+        .py(px(S4))
         // A dependent setting stands under its parent, indented.
         .when(row.nested, |line| {
-            line.pl(px(SETTINGS_ROW_PAD_X + SETTINGS_NEST))
+            line.pl(px(S4 + SETTINGS_NEST))
         })
         .child(
             div()
@@ -516,9 +513,9 @@ fn setting_row(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
                 .child(
                     components::text_ui()
                         .truncate()
-                        .text_size(px(FS_TITLE))
-                        .line_height(px(LH_UI))
-                        .text_color(rgb(INK_STRONG))
+                        .text_size(px(T_MD))
+                        .line_height(px(LH_LG))
+                        .text_color(rgb(TEXT))
                         .child(row.title.clone()),
                 )
                 .when(hinted, |text| text.child(hint(row))),
@@ -529,7 +526,7 @@ fn setting_row(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
                 .flex()
                 .items_center()
                 .justify_end()
-                .min_h(px(LH_UI))
+                .min_h(px(LH_LG))
                 .map(|control| match gives_way {
                     GivesWay::Label => control.flex_shrink_0(),
                     GivesWay::FactValue | GivesWay::ActionValue => control.flex_1().min_w_0(),
@@ -539,17 +536,17 @@ fn setting_row(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
-/// A row's description: `INK_SUBTLE` at 13, wrapping to a second line where
+/// A row's description: `TEXT_2` at 13, wrapping to a second line where
 /// it needs one. A row whose hint opens with a chord (`Row::keys`) draws it
 /// as keys first (`components::key_combo`: `⌘B` on macOS, `⌃B` elsewhere).
 fn hint(row: &Row) -> Div {
-    let line = components::text_ui().min_w_0().text_color(rgb(INK_SUBTLE));
+    let line = components::text_ui().min_w_0().text_color(rgb(TEXT_2));
     match &row.keys {
         Some(keys) => line
             .flex()
             .items_center()
             .gap(px(CH))
-            .child(components::key_combo(keys, INK_SUBTLE))
+            .child(components::key_combo(keys, TEXT_2))
             .child(row.hint.clone()),
         None => line.child(row.hint.clone()),
     }
@@ -581,7 +578,7 @@ fn control(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
             )
             .into_any_element(),
         // A choice from a list: the current value and a chevron, as wide as
-        // its value (at most `SETTINGS_MENU_MAX_W`), `paint::RAISED` under
+        // its value (at most `SETTINGS_MENU_MAX_W`), `SEL` under
         // the pointer. The menu keeps every value, the standing one checked.
         Control::Chooser {
             id,
@@ -627,14 +624,14 @@ fn control(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
             checked,
             change,
         } => {
-            let none: gpui::Hsla = gpui::rgba(TRANSPARENT).into();
-            components::faded_button(id, none, none, none, rgb(INK_STRONG).into(), cx)
+            let none: gpui::Hsla = TRANSPARENT.into();
+            components::faded_button(id, none, none, none, rgb(TEXT).into(), cx)
                 .tab_stop(true)
                 .selected(checked)
                 .debug_selector(move || id.into())
                 .accessibility_label(format!("{title}: {}", if checked { "on" } else { "off" }))
                 .h(px(SETTINGS_CONTROL_H))
-                .px(px(SPACE_1))
+                .px(px(S2))
                 .child(components::switch(
                     SharedString::from(format!("{id}-switch")),
                     checked,
@@ -647,7 +644,7 @@ fn control(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
         }
         // A size stepper: `‹ 14px ›` — the ends are tokens (a tab stop
         // each), the value tabular between them in its fixed slot. An end
-        // with nowhere to go is `TEXT_FAINT` and takes no press. The keys
+        // with nowhere to go is `TEXT_3` and takes no press. The keys
         // that do the same ride the hint.
         Control::Stepper {
             id,
@@ -658,10 +655,10 @@ fn control(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
         } => {
             let button = |at: usize, label: &'static str, delta: i32, live: bool| {
                 let step = step.clone();
-                let ink = if live { INK_STRONG } else { TEXT_FAINT };
-                let none: gpui::Hsla = gpui::rgba(TRANSPARENT).into();
+                let ink = if live { TEXT } else { TEXT_3 };
+                let none: gpui::Hsla = TRANSPARENT.into();
                 let (hover, press): (gpui::Hsla, gpui::Hsla) = if live {
-                    (paint::HOVER.into(), paint::PRESS.into())
+                    (HOVER.into(), SEL.into())
                 } else {
                     (none, none)
                 };
@@ -671,7 +668,7 @@ fn control(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
                     .when(!live, |button| button.cursor_default())
                     .debug_selector(move || format!("{id}-{at}"))
                     .h(px(SETTINGS_CONTROL_H))
-                    .px(px(TOKEN_PAD_X))
+                    .px(px(S4))
                     .child(components::text_ui().text_color(rgb(ink)).child(label))
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
@@ -688,7 +685,7 @@ fn control(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
                         .min_w(px(SETTINGS_STEPPER_VALUE_W))
                         .flex()
                         .justify_center()
-                        .child(components::form_label(value.clone(), INK_STRONG)),
+                        .child(components::form_label(value.clone(), TEXT)),
                 ))
                 .child(button(1, "\u{203a}", 1, can_up))
                 .into_any_element()
@@ -705,7 +702,7 @@ fn control(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_1_5))
+                    .gap(px(S3))
                     .flex_shrink_0()
                     .children(acts.into_iter().enumerate().map(|(at, (label, act))| {
                         quiet_button((id, at), label.into(), cx)
@@ -723,7 +720,7 @@ fn control(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
             div()
                 .flex()
                 .items_center()
-                .gap(px(SPACE_1_5))
+                .gap(px(S3))
                 .flex_shrink_0()
                 .children(acts.into_iter().enumerate().map(|(at, (label, act))| {
                     quiet_button((id, nth * count + at), label, cx)
@@ -759,7 +756,7 @@ fn control(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
                     }),
             )
             .into_any_element(),
-        // A read-only fact (About): its value at the right in `INK_SUBTLE`
+        // A read-only fact (About): its value at the right in `TEXT_2`
         // (versions are machine text), wrapping anywhere rather than cut.
         Control::Fact { value } => fact_value(&title, value).into_any_element(),
         // The one button that does something about the row: the primary
@@ -820,11 +817,11 @@ fn control(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
                 .child(
                     icon(
                         if copied { icons::CHECK } else { icons::COPY },
-                        ICON_CHEVRON,
-                        if copied { RUNNING } else { TEXT_FAINT },
+                        ICON_SM,
+                        if copied { OK } else { TEXT_3 },
                     )
                     .flex_shrink_0()
-                    .group_hover(COPY_GROUP, |style| style.text_color(rgb(INK_SUBTLE))),
+                    .group_hover(COPY_GROUP, |style| style.text_color(rgb(TEXT_2))),
                 )
                 .into_any_element()
         }
@@ -835,25 +832,25 @@ fn control(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
 const CLI_DEFAULT_NOTE: &str = "follows the CLI";
 
 /// An action on a row (`Copy`, `Restart`, `Add`, `Remove`): the quiet
-/// bordered button — `INK_STRONG` on nothing in a `FLOAT_EDGE` ring, radius
-/// `R_CONTROL`, `paint::HOVER` under the pointer. Settings has no filled
+/// bordered button — `TEXT` on nothing in a `LINE_2` ring, radius
+/// `R_CTL`, `HOVER` under the pointer. Settings has no filled
 /// button; what changes state is a switch or a segment.
 fn quiet_button(id: impl Into<gpui::ElementId>, label: SharedString, cx: &App) -> Button {
     components::faded_button(
         id,
-        gpui::rgba(TRANSPARENT).into(),
-        paint::HOVER.into(),
-        paint::PRESS.into(),
-        rgb(INK_STRONG).into(),
+        TRANSPARENT.into(),
+        HOVER.into(),
+        SEL.into(),
+        rgb(TEXT).into(),
         cx,
     )
     .tab_stop(true)
-    .h(px(SETTINGS_BUTTON_H))
-    .px(px(SETTINGS_SEGMENT_PAD_X))
-    .rounded(px(R_CONTROL))
+    .h(px(CTL_SM))
+    .px(px(S5))
+    .rounded(px(R_CTL))
     .border_1()
-    .border_color(paint::FLOAT_EDGE)
-    .child(components::form_label(label, INK_STRONG))
+    .border_color(LINE_2)
+    .child(components::form_label(label, TEXT))
 }
 
 /// A path fact's hover reaches its copy mark through this group.
@@ -867,7 +864,7 @@ fn fact_value(title: &SharedString, value: SharedString) -> Div {
         .text_right()
         .font_family(FONT_CODE)
         .font_weight(W_BODY)
-        .text_color(rgb(INK_SUBTLE))
+        .text_color(rgb(TEXT_2))
         .child(value)
 }
 
@@ -881,8 +878,8 @@ mod tests {
     fn the_settings_sheet_is_the_sheet_recipe() {
         let mut drawn = settings_sheet();
         let style = drawn.style();
-        assert_eq!(style.background, Some(paint::FLOAT.into()));
-        assert_eq!(style.border_color, Some(paint::FLOAT_EDGE.into()));
+        assert_eq!(style.background, Some(rgb(SURFACE).into()));
+        assert_eq!(style.border_color, Some(LINE_2.into()));
         assert_eq!(style.box_shadow, Some(components::float_shadow()));
         for head in [settings_head(div()), sheet_head("Project", div())] {
             let mut head = head;
@@ -890,17 +887,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn rows_sit_on_the_grid_and_the_sheet_fits_its_pages() {
-        assert_eq!(SETTINGS_NAV_ROW_H, FLOAT_ROW_H);
-        assert_eq!(SETTINGS_CONTROL_H, ROW);
-        // Checked at compile time: a control never outgrows a row's air.
-        const _: () = assert!(SETTINGS_BUTTON_H <= LH_UI + 2.0 * SETTINGS_ROW_PAD_Y);
-        const _: () = assert!(
-            SETTINGS_W <= 800.0 && SETTINGS_H <= 600.0,
-            "sized to content"
-        );
-    }
+    // A control never outgrows a row's air.
+    const _: () = assert!(CTL_SM <= LH_LG + 2.0 * S4);
 
     /// Search spans every page: a row matches on its label, its hint, an
     /// option label, or the group and page it sits in; each result card is
@@ -1253,7 +1241,7 @@ mod tests {
             ferrite_pane::pane::init_components(cx);
             let mut on = controls::segment(("c", 0), "Claude", true, false, cx);
             let mut off = controls::segment(("c", 1), "Codex", false, false, cx);
-            assert_eq!(on.style().background, Some(paint::FLOAT_SEL.into()));
+            assert_eq!(on.style().background, Some(SEL.into()));
             assert_eq!(off.style().background, None);
         });
     }

@@ -38,17 +38,17 @@ impl WorkflowsView {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(SPACE_2))
+                .gap(px(S4))
                 .child(
                     div()
                         .font_weight(W_LABEL)
-                        .text_color(rgb(INK_STRONG))
+                        .text_color(rgb(TEXT))
                         .child("No workflows yet"),
                 )
                 .child(
                     div()
-                        .text_size(px(FS_META))
-                        .text_color(rgb(INK_SUBTLE))
+                        .text_size(px(T_SM))
+                        .text_color(rgb(TEXT_2))
                         .child(
                             "A workflow is your process: agents in order. Start Blank or from \
                              the Issue to reviewed PR template.",
@@ -71,29 +71,29 @@ impl WorkflowsView {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(SPACE_2))
-            .h(px(CONTROL_H + SPACE_4))
-            .px(px(SPACE_4))
+            .gap(px(S4))
+            .h(px(CTL + S6))
+            .px(px(S6))
             .border_b_1()
-            .border_color(paint::LINE)
+            .border_color(LINE)
             .child(
                 div()
                     .id("workflow-picker")
                     .debug_selector(|| "workflow-picker".into())
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_1))
-                    .px(px(SPACE_2))
-                    .h(px(CONTROL_H))
-                    .rounded(px(R_CONTROL))
+                    .gap(px(S2))
+                    .px(px(S4))
+                    .h(px(CTL))
+                    .rounded(px(R_CTL))
                     .cursor_pointer()
-                    .hover(|picker| picker.bg(paint::HOVER))
+                    .hover(|picker| picker.bg(HOVER))
                     .font_weight(W_LABEL)
                     .child(SharedString::from(inputs.title.clone()))
                     .child(ferrite_ui::icons::icon(
                         ferrite_ui::icons::CHEVRON_DOWN,
-                        ROW_ICON,
-                        INK_SUBTLE,
+                        ICON,
+                        TEXT_2,
                     ))
                     .relative()
                     .child(picker.probe())
@@ -111,12 +111,12 @@ impl WorkflowsView {
             .child(
                 div()
                     .debug_selector(|| "workflow-version".into())
-                    .px(px(SPACE_1_5))
-                    .rounded(px(R_CONTROL))
+                    .px(px(S3))
+                    .rounded(px(R_CTL))
                     .border_1()
-                    .border_color(paint::LINE)
-                    .text_size(px(FS_META))
-                    .text_color(rgb(INK_SUBTLE))
+                    .border_color(LINE)
+                    .text_size(px(T_SM))
+                    .text_color(rgb(TEXT_2))
                     .child(SharedString::from(version)),
             )
             .child(div().flex_1())
@@ -155,13 +155,13 @@ impl WorkflowsView {
                 .flex()
                 .flex_col()
                 .flex_shrink_0()
-                .gap(px(SPACE_0_5))
-                .px(px(SPACE_4))
-                .py(px(SPACE_2))
+                .gap(px(S1))
+                .px(px(S6))
+                .py(px(S4))
                 .border_b_1()
-                .border_color(paint::LINE)
-                .text_size(px(FS_META))
-                .child(div().font_weight(W_LABEL).text_color(rgb(ATTENTION)).child(
+                .border_color(LINE)
+                .text_size(px(T_SM))
+                .child(div().font_weight(W_LABEL).text_color(rgb(WARN)).child(
                     SharedString::from(match problems.len() {
                         1 => "1 problem: it cannot be saved or run until fixed".to_string(),
                         n => format!("{n} problems: it cannot be saved or run until fixed"),
@@ -173,7 +173,7 @@ impl WorkflowsView {
                     div()
                         .id(SharedString::from(format!("workflow-problem-{at}")))
                         .debug_selector(move || format!("workflow-problem-{at}"))
-                        .text_color(rgb(INK_STRONG))
+                        .text_color(rgb(TEXT))
                         .when(step.is_some(), |row| row.cursor_pointer())
                         .child(SharedString::from(problem.message.clone()))
                         .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
@@ -214,21 +214,21 @@ impl WorkflowsView {
             .debug_selector(|| "workflow-new".into())
             .flex()
             .items_center()
-            .gap(px(CONTROL_CHIP_GAP))
-            .h(px(CONTROL_H))
-            .pl(px(CONTROL_CHIP_PAD_X))
-            .pr(px(CONTROL_PAD_X))
-            .rounded(px(R_CONTROL))
-            .bg(paint::RAISED)
-            .hover(|button| button.bg(paint::SELECTED))
+            .gap(px(S3))
+            .h(px(CTL))
+            .pl(px(S4))
+            .pr(px(S4))
+            .rounded(px(R_CTL))
+            .bg(SEL)
+            .hover(|button| button.bg(SEL))
             .cursor_pointer()
-            .text_size(px(FS_LABEL))
+            .text_size(px(T_MD))
             .font_weight(W_LABEL)
-            .text_color(rgb(INK_STRONG))
+            .text_color(rgb(TEXT))
             .child(ferrite_ui::icons::icon(
                 ferrite_ui::icons::PLUS,
-                CONTROL_CHIP_ICON,
-                INK_STRONG,
+                ICON,
+                TEXT,
             ))
             .child("New workflow")
             .relative()
@@ -274,10 +274,10 @@ impl WorkflowsView {
             .flex_shrink_0()
             .w(px(OUTLINE_W))
             .min_h_0()
-            .gap(px(SPACE_1))
-            .p(px(SPACE_4))
+            .gap(px(S2))
+            .p(px(S6))
             .border_r_1()
-            .border_color(paint::LINE)
+            .border_color(LINE)
             .overflow_y_scroll()
             .track_scroll(&self.outline_scroll)
             .on_key_down(cx.listener(|editor, event: &gpui::KeyDownEvent, _, cx| {
@@ -294,16 +294,16 @@ impl WorkflowsView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(SPACE_1))
+                    .gap(px(S2))
                     .children(self.input(&name_field, "Workflow name", window, cx))
                     .child(self.start_row(inputs, cx))
                     .child(
                         div()
                             .flex()
-                            .gap(px(SPACE_2))
-                            .pt(px(SPACE_2))
-                            .text_size(px(FS_META))
-                            .text_color(rgb(INK_SUBTLE))
+                            .gap(px(S4))
+                            .pt(px(S4))
+                            .text_size(px(T_SM))
+                            .text_color(rgb(TEXT_2))
                             .child(div().font_weight(W_LABEL).child("Agents, in order"))
                             .child("\u{201c}Next agent\u{201d} follows this order"),
                     ),
@@ -344,25 +344,25 @@ impl WorkflowsView {
                         }
                         .into()
                     })
-                    .mt(px(SPACE_2))
+                    .mt(px(S4))
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_2))
-                    .px(px(SPACE_2))
-                    .h(px(ROW + SPACE_2))
-                    .rounded(px(R_CONTROL))
+                    .gap(px(S4))
+                    .px(px(S4))
+                    .h(px(LH_LG + S4))
+                    .rounded(px(R_CTL))
                     .cursor_pointer()
-                    .when(approval_shown, |row| row.bg(paint::SELECTED))
-                    .when(!approval_shown, |row| row.hover(|row| row.bg(paint::HOVER)))
+                    .when(approval_shown, |row| row.bg(SEL))
+                    .when(!approval_shown, |row| row.hover(|row| row.bg(HOVER)))
                     .child(div().font_weight(W_LABEL).child("Approval"))
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(FS_META))
+                            .text_size(px(T_SM))
                             .text_color(rgb(if approval_flagged {
-                                BLOCKED
+                                DANGER
                             } else {
-                                INK_SUBTLE
+                                TEXT_2
                             }))
                             .child(SharedString::from(decides)),
                     )
@@ -372,7 +372,7 @@ impl WorkflowsView {
                     })),
             )
             .child(
-                div().pt(px(SPACE_2)).child(
+                div().pt(px(S4)).child(
                     ferrite_ui::components::ghost_button("outline-add", "+ Add agent", cx)
                         .debug_selector(|| "outline-add".into())
                         .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
@@ -430,13 +430,13 @@ impl WorkflowsView {
             div()
                 .flex()
                 .items_center()
-                .gap(px(SPACE_2))
-                .text_size(px(FS_META))
+                .gap(px(S4))
+                .text_size(px(T_SM))
                 .child(
                     div()
                         .w(px(132.))
                         .flex_shrink_0()
-                        .text_color(rgb(INK_SUBTLE))
+                        .text_color(rgb(TEXT_2))
                         .child(kind.label()),
                 )
                 .child(
@@ -445,24 +445,24 @@ impl WorkflowsView {
                         .debug_selector(move || selector.clone())
                         .flex()
                         .items_center()
-                        .gap(px(SPACE_1))
-                        .px(px(SPACE_1))
-                        .rounded(px(R_CONTROL))
+                        .gap(px(S2))
+                        .px(px(S2))
+                        .rounded(px(R_CTL))
                         .cursor_pointer()
-                        .hover(|route| route.bg(paint::HOVER))
-                        .text_color(rgb(if broken { BLOCKED } else { INK_STRONG }))
+                        .hover(|route| route.bg(HOVER))
+                        .text_color(rgb(if broken { DANGER } else { TEXT }))
                         .when(broken, |route| {
                             route.child(ferrite_ui::icons::icon(
                                 ferrite_ui::icons::WARNING,
-                                ROW_ICON,
-                                BLOCKED,
+                                ICON,
+                                DANGER,
                             ))
                         })
                         .child(SharedString::from(label))
                         .child(ferrite_ui::icons::icon(
                             ferrite_ui::icons::CHEVRON_DOWN,
-                            ROW_ICON,
-                            INK_SUBTLE,
+                            ICON,
+                            TEXT_2,
                         ))
                         .relative()
                         .child(trigger.probe())
@@ -502,23 +502,23 @@ impl WorkflowsView {
                 move || key.clone()
             })
             .flex()
-            .gap(px(SPACE_2))
-            .px(px(SPACE_2))
-            .py(px(SPACE_2))
-            .rounded(px(R_CONTROL))
+            .gap(px(S4))
+            .px(px(S4))
+            .py(px(S4))
+            .rounded(px(R_CTL))
             .cursor_pointer()
             .map(|row| {
                 if selected {
-                    row.bg(paint::SELECTED)
+                    row.bg(SEL)
                 } else {
-                    row.hover(|row| row.bg(paint::HOVER))
+                    row.hover(|row| row.bg(HOVER))
                 }
             })
             .on_drag(drag, |drag: &StepDrag, _, _, cx| {
                 let name = drag.name.clone();
                 cx.new(|_| StepDragPreview(name))
             })
-            .drag_over::<StepDrag>(|style, _, _, _| style.bg(paint::SELECTED))
+            .drag_over::<StepDrag>(|style, _, _, _| style.bg(SEL))
             .on_drop(cx.listener(move |_, drag: &StepDrag, _, cx| {
                 cx.emit(WorkflowsEvent::Drop {
                     drag: drag.clone(),
@@ -533,9 +533,9 @@ impl WorkflowsView {
             )
             .child(
                 div()
-                    .w(px(SPACE_4))
+                    .w(px(S6))
                     .flex_shrink_0()
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_color(rgb(TEXT_2))
                     .child(SharedString::from((at + 1).to_string())),
             )
             .child(
@@ -544,39 +544,39 @@ impl WorkflowsView {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(SPACE_1))
+                    .gap(px(S2))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(SPACE_2))
+                            .gap(px(S4))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
                                     .font_weight(W_LABEL)
-                                    .text_color(rgb(INK_STRONG))
+                                    .text_color(rgb(TEXT))
                                     .child(SharedString::from(name)),
                             )
                             .when(flagged, |line| {
                                 line.child(ferrite_ui::icons::icon(
                                     ferrite_ui::icons::WARNING,
-                                    ROW_ICON,
-                                    ATTENTION,
+                                    ICON,
+                                    WARN,
                                 ))
                             })
                             .child(
                                 div()
                                     .id(SharedString::from(more_key.clone()))
                                     .debug_selector(move || more_key.clone())
-                                    .px(px(SPACE_1))
-                                    .rounded(px(R_CONTROL))
-                                    .hover(|more| more.bg(paint::HOVER))
+                                    .px(px(S2))
+                                    .rounded(px(R_CTL))
+                                    .hover(|more| more.bg(HOVER))
                                     .child(ferrite_ui::icons::icon(
                                         ferrite_ui::icons::ELLIPSIS,
-                                        ROW_ICON,
-                                        INK_SUBTLE,
+                                        ICON,
+                                        TEXT_2,
                                     ))
                                     .relative()
                                     .child(more.probe())
@@ -597,9 +597,9 @@ impl WorkflowsView {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(SPACE_1))
-                            .text_size(px(FS_META))
-                            .text_color(rgb(INK_SUBTLE))
+                            .gap(px(S2))
+                            .text_size(px(T_SM))
+                            .text_color(rgb(TEXT_2))
                             .child(provider_mark(step.agent.provider))
                             .child(SharedString::from(meta.join(" \u{b7} "))),
                     )
@@ -630,23 +630,23 @@ impl WorkflowsView {
             .debug_selector(move || key.into())
             .flex()
             .items_center()
-            .gap(px(SPACE_2))
-            .px(px(SPACE_2))
-            .py(px(SPACE_1_5))
-            .rounded(px(R_CONTROL))
+            .gap(px(S4))
+            .px(px(S4))
+            .py(px(S3))
+            .rounded(px(R_CTL))
             .cursor_pointer()
             .map(|row| {
                 if selected {
-                    row.bg(paint::SELECTED)
+                    row.bg(SEL)
                 } else {
-                    row.hover(|row| row.bg(paint::HOVER))
+                    row.hover(|row| row.bg(HOVER))
                 }
             })
             .child(
                 div()
                     .flex_shrink_0()
                     .font_weight(W_LABEL)
-                    .text_color(rgb(INK_STRONG))
+                    .text_color(rgb(TEXT))
                     .child("Tasks start"),
             )
             .child(
@@ -654,8 +654,8 @@ impl WorkflowsView {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(FS_META))
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_size(px(T_SM))
+                    .text_color(rgb(TEXT_2))
                     .child(SharedString::from(said)),
             )
             .on_mouse_down(

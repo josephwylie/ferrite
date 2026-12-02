@@ -42,7 +42,7 @@ impl PlacementView {
         } else {
             let change = components::secondary_button("placement-change", None, "Change…", cx)
                 .debug_selector(|| "placement-change".into())
-                .h(px(FORM_CONTROL_H - 2.0 - 2.0 * SPACE_1))
+                .h(px(FORM_CONTROL_H - 2.0 - 2.0 * S2))
                 .px(px(FORM_BUTTON_PAD_X))
                 .on_click(cx.listener(|sheet: &mut Self, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
@@ -81,7 +81,7 @@ impl PlacementView {
         let right = div()
             .flex()
             .items_center()
-            .gap(px(SPACE_2))
+            .gap(px(S4))
             .child(
                 components::ghost_button("placement-dismiss", dismiss, cx)
                     .debug_selector(|| "placement-dismiss".into())
@@ -134,11 +134,11 @@ impl PlacementView {
             .and_then(|copy| Some((copy.standing(back)?, &copy.phase)));
         let (text, ink, selector, leads): (String, u32, &'static str, bool) =
             match (self.refusal.as_ref().or(self.unfit.as_ref()), standing) {
-                (Some(refusal), _) => (refusal.to_string(), BLOCKED, "placement-refusal", false),
-                (None, Some(((text, _), Phase::Occupied { .. }))) => (text, BLOCKED, "placement-occupied", false),
+                (Some(refusal), _) => (refusal.to_string(), DANGER, "placement-refusal", false),
+                (None, Some(((text, _), Phase::Occupied { .. }))) => (text, DANGER, "placement-occupied", false),
                 (None, Some(((text, failed), phase))) => (
                     text,
-                    if failed { BLOCKED } else { INK_STRONG },
+                    if failed { DANGER } else { TEXT },
                     match phase {
                         Phase::Cancelled { .. } => "placement-cancelled",
                         _ => "placement-failed",
@@ -147,7 +147,7 @@ impl PlacementView {
                 ),
                 _ if self.resumes(cx) => (
                     format!("An unfinished copy of {} is here.", self.placing.title),
-                    INK_SUBTLE,
+                    TEXT_2,
                     "placement-unfinished",
                     false,
                 ),
@@ -238,7 +238,7 @@ impl PlacementView {
         let stopping = matches!(copy.phase, Phase::Stopping { .. });
         content = content.child(
             note(line)
-                .h(px(LH_UI))
+                .h(px(LH_LG))
                 .truncate()
                 .debug_selector(move || if stopping { "placement-stopping" } else { "placement-file" }.into()),
         );
@@ -246,7 +246,7 @@ impl PlacementView {
         let right = div()
             .flex()
             .items_center()
-            .gap(px(SPACE_2))
+            .gap(px(S4))
             .when(cancels, |right| {
                 right.child(
                     components::ghost_button("placement-cancel", "Cancel", cx)
@@ -276,7 +276,7 @@ impl PlacementView {
         let machine = &self.placing.machine_name;
         let mark = div()
             .debug_selector(|| "placement-done-mark".into())
-            .child(ferrite_ui::icons::icon(ferrite_ui::icons::CHECK_CIRCLE, ICON_BUTTON_GLYPH, RUNNING));
+            .child(ferrite_ui::icons::icon(ferrite_ui::icons::CHECK_CIRCLE, ICON, OK));
         // Named as its toast names it.
         let title = format!("Copied {} to {machine}", self.placing.title);
         let head = ferrite_ui::sheet::sheet_head_marked(mark, title, self.close(cx))
@@ -331,7 +331,7 @@ impl PlacementView {
         let right = div()
             .flex()
             .items_center()
-            .gap(px(SPACE_2))
+            .gap(px(S4))
             .children(chat)
             .child(done);
         (head, content, ferrite_ui::form::footer(div(), right))
@@ -340,11 +340,11 @@ impl PlacementView {
 
 /// How many characters of the file being sent fit on its line: the
 /// compact card's width inside its padding and edge.
-const FILE_CELLS: usize = ((ferrite_ui::form::COMPACT_WIDTH - 2.0 * MODAL_PAD - 2.0) / (FS_UI * CODE_ADVANCE)) as usize;
+const FILE_CELLS: usize = ((ferrite_ui::form::COMPACT_WIDTH - 2.0 * S6 - 2.0) / (T_MD * CODE_ADVANCE)) as usize;
 
 /// A face's column: its rows a half row apart.
 fn column() -> Div {
-    div().flex().flex_col().gap(px(HALF_ROW))
+    div().flex().flex_col().gap(px(S4))
 }
 
 /// `text` in at most `cells` characters, its middle cut for an ellipsis:

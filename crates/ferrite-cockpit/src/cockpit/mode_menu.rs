@@ -53,8 +53,8 @@ impl CockpitView {
         Some(
             anchored()
                 .anchor(gpui::Anchor::BottomLeft)
-                .position(gpui::point(trigger.left(), trigger.top() - px(FLOAT_OFFSET)))
-                .snap_to_window_with_margin(px(GRID_PAD))
+                .position(gpui::point(trigger.left(), trigger.top() - px(S3)))
+                .snap_to_window_with_margin(px(WINDOW_PAD))
                 .child(self.popup_face(face, "mode-menu-in", surface, ferrite_ui::motion::Opens::Up, cx))
                 .into_any_element(),
         )
@@ -75,8 +75,8 @@ impl CockpitView {
         Some(
             anchored()
                 .anchor(gpui::Anchor::BottomRight)
-                .position(gpui::point(trigger.right(), trigger.top() - px(FLOAT_OFFSET)))
-                .snap_to_window_with_margin(px(GRID_PAD))
+                .position(gpui::point(trigger.right(), trigger.top() - px(S3)))
+                .snap_to_window_with_margin(px(WINDOW_PAD))
                 .child(ferrite_ui::components::on_bounds(
                     div().child(self.popup_face(
                         face,
@@ -137,9 +137,9 @@ impl ModeSegments {
         let mut track = div()
             .debug_selector(|| "mode-segments".into())
             .flex()
-            .rounded(px(SEGMENT_TRACK_R))
-            .bg(rgba(SEGMENT_TRACK))
-            .p(px(SEGMENT_TRACK_PAD));
+            .rounded(px(R_CARD))
+            .bg(HOVER)
+            .p(px(S1));
         for (at, choice) in modes.iter().enumerate() {
             let value = choice.value.clone();
             let hovered = value.clone();
@@ -154,19 +154,19 @@ impl ModeSegments {
                     .min_w_0()
                     .items_center()
                     .justify_center()
-                    .h(px(SEGMENT_H))
-                    .px(px(SPACE_2))
+                    .h(px(CTL_SM))
+                    .px(px(S4))
                     .when(at == 0, |segment| {
-                        segment.rounded_tl(px(R_CONTROL)).rounded_bl(px(R_CONTROL))
+                        segment.rounded_tl(px(R_CTL)).rounded_bl(px(R_CTL))
                     })
                     .when(at == last, |segment| {
-                        segment.rounded_tr(px(R_CONTROL)).rounded_br(px(R_CONTROL))
+                        segment.rounded_tr(px(R_CTL)).rounded_br(px(R_CTL))
                     })
-                    .text_size(px(FS_BADGE))
-                    .text_color(rgb(if checked { INK_STRONG } else { INK_SUBTLE }))
-                    .when(checked, |segment| segment.bg(rgba(SEGMENT_CHECKED)))
+                    .text_size(px(T_SM))
+                    .text_color(rgb(if checked { TEXT } else { TEXT_2 }))
+                    .when(checked, |segment| segment.bg(SEL))
                     .cursor_pointer()
-                    .hover(|style| style.text_color(rgb(INK_STRONG)))
+                    .hover(|style| style.text_color(rgb(TEXT)))
                     .on_hover(cx.listener(move |view, over: &bool, _, cx| {
                         let Some(preview) = view.mode_preview_mut() else {
                             return;
@@ -197,18 +197,18 @@ impl ModeSegments {
             .debug_selector(|| "mode-preview".into())
             .flex()
             .flex_col()
-            .gap(px(SPACE_0_5))
-            .min_h(px(MODE_PREVIEW_MIN_H))
+            .gap(px(S1))
+            .min_h(px(BAR))
             .child(
                 div()
-                    .text_size(px(FS_UI))
-                    .text_color(rgb(if shown == current { INK_STRONG } else { INK_SUBTLE }))
+                    .text_size(px(T_MD))
+                    .text_color(rgb(if shown == current { TEXT } else { TEXT_2 }))
                     .child(pane::permission_mode_label(&shown, &modes)),
             )
             .children(ferrite_ui::theme::mode_note(&shown).map(|note| {
                 div()
-                    .text_size(px(FS_BADGE))
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_size(px(T_SM))
+                    .text_color(rgb(TEXT_2))
                     .child(note)
             }));
         let menu = ferrite_ui::menu::float()
@@ -217,15 +217,15 @@ impl ModeSegments {
             .w(px(MODE_MENU_W))
             .flex()
             .flex_col()
-            .gap(px(SPACE_1_5))
-            .px(px(SPACE_2))
-            .py(px(SPACE_1_5))
+            .gap(px(S3))
+            .px(px(S4))
+            .py(px(S3))
             .font_family(FONT_UI)
             .child(
                 div()
-                    .text_size(px(FS_BADGE))
+                    .text_size(px(T_SM))
                     .font_weight(W_LABEL)
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_color(rgb(TEXT_2))
                     .child("Permissions"),
             )
             .child(track)

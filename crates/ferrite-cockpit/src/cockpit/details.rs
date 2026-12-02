@@ -158,8 +158,8 @@ impl CockpitView {
             .into_iter()
             .filter(|(index, _)| self.details_standing(*index, cx))
             .map(|(_, pane)| {
-                let right = pane.x + pane.w - DETAILS_GAP;
-                let width = (pane.w - 2. * DETAILS_GAP).clamp(0., DETAILS_W);
+                let right = pane.x + pane.w - S5;
+                let width = (pane.w - 2. * S5).clamp(0., DETAILS_W);
                 (right - width, right)
             })
             .collect();

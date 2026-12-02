@@ -41,7 +41,7 @@ use ferrite_ui::source::Source;
 use ferrite_ui::stop::Semantics;
 use gpui::prelude::*;
 use gpui::{
-    actions, div, px, rgb, rgba, AnyElement, AnyView, ClickEvent, Context, Div, Entity, EventEmitter,
+    actions, div, px, rgb, AnyElement, AnyView, ClickEvent, Context, Div, Entity, EventEmitter,
     FocusHandle, ScrollHandle, SharedString, Window,
 };
 
@@ -316,12 +316,12 @@ impl PrsView {
         let crumb = |text: SharedString, current: bool| {
             div()
                 .flex_shrink_0()
-                .text_size(px(t::FS_TITLE))
+                .text_size(px(t::T_MD))
                 .when(current, |crumb| crumb.font_weight(t::W_LABEL))
                 .text_color(rgb(if current {
-                    t::INK_STRONG
+                    t::TEXT
                 } else {
-                    t::INK_SUBTLE
+                    t::TEXT_2
                 }))
                 .child(text)
         };
@@ -329,7 +329,7 @@ impl PrsView {
         let separator = || {
             div()
                 .flex_shrink_0()
-                .text_color(rgb(t::INK_SUBTLE))
+                .text_color(rgb(t::TEXT_2))
                 .child("/")
                 .into_any_element()
         };
@@ -353,7 +353,7 @@ impl PrsView {
             .flex_shrink(1.)
             .min_w_0()
             .items_center()
-            .gap(px(t::HEAD_CRUMB_GAP))
+            .gap(px(t::S5))
             .children(crumbs)
             .into_any_element()]
     }
@@ -391,11 +391,11 @@ impl PrsView {
             .min_h_0()
             .overflow_hidden()
             .rounded(px(R_CARD))
-            .bg(paint::CARD)
+            .bg(rgb(GROUND))
             .font_family(FONT_UI)
-            .text_size(px(FS_UI))
-            .line_height(px(LH_UI))
-            .text_color(rgb(INK_STRONG))
+            .text_size(px(T_MD))
+            .line_height(px(LH_LG))
+            .text_color(rgb(TEXT))
             .child(body)
     }
 
@@ -408,18 +408,18 @@ impl PrsView {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(SPACE_2))
-            .child(icon(icons::GIT_PULL_REQUEST, SPACE_6, INK_SUBTLE))
+            .gap(px(S4))
+            .child(icon(icons::GIT_PULL_REQUEST, S7, TEXT_2))
             .child(
                 div()
                     .font_weight(W_LABEL)
-                    .text_color(rgb(INK_STRONG))
+                    .text_color(rgb(TEXT))
                     .child("No project to read pull requests from"),
             )
             .child(
                 div()
-                    .text_size(px(FS_META))
-                    .text_color(rgb(INK_SUBTLE))
+                    .text_size(px(T_SM))
+                    .text_color(rgb(TEXT_2))
                     .child("Add a project, and its repository's pull requests list here."),
             )
             .child(
@@ -455,13 +455,13 @@ impl PrsView {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .h(px(SURFACE_TAB_H))
-            .px(px(PR_SEGMENT_PAD_X))
-            .rounded(px(R_CONTROL))
-            .text_color(rgb(if on { INK_STRONG } else { INK_SUBTLE }))
+            .h(px(CTL_SM))
+            .px(px(S4))
+            .rounded(px(R_CTL))
+            .text_color(rgb(if on { TEXT } else { TEXT_2 }))
             .map(|segment| {
                 if on {
-                    segment.bg(rgba(PR_SEGMENT_PRESSED))
+                    segment.bg(SEL)
                 } else {
                     segment.hover_raised(key)
                 }
@@ -487,10 +487,10 @@ impl PrsView {
                 .debug_selector(move || selector.into())
                 .flex()
                 .flex_wrap()
-                .gap(px(SPACE_0_5))
-                .p(px(SPACE_0_5))
-                .rounded(px(PR_GROUP_R))
-                .bg(rgba(PR_GROUP_GROUND))
+                .gap(px(S1))
+                .p(px(S1))
+                .rounded(px(R_CARD))
+                .bg(HOVER)
                 .children(segments)
         };
         let scope = projects
@@ -523,11 +523,11 @@ impl PrsView {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(SPACE_3))
+            .gap(px(S5))
             .h_auto()
-            .min_h(px(CONTROL_H + SPACE_4))
-            .px(px(SPACE_4))
-            .py(px(SPACE_2))
+            .min_h(px(CTL + S6))
+            .px(px(S6))
+            .py(px(S4))
             .child(div().flex_1().min_w_0().child(group(scope, "prs-projects")))
             .child(group(filters, "prs-filters"))
     }
@@ -556,8 +556,8 @@ impl PrsView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(FS_LABEL))
-                .text_color(rgb(INK_SUBTLE))
+                .text_size(px(T_MD))
+                .text_color(rgb(TEXT_2))
                 .child(text)
         };
         let content = match (list, failure) {
@@ -567,11 +567,11 @@ impl PrsView {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(SPACE_2))
+                .gap(px(S4))
                 .child(
                     div()
                         .debug_selector(|| "prs-failed".into())
-                        .text_color(rgb(RED))
+                        .text_color(rgb(DANGER))
                         .child(SharedString::from(format!(
                             "{}. {}",
                             failure.list_headline(),
@@ -613,8 +613,8 @@ impl PrsView {
                     .flex_col()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .px(px(SPACE_2))
-                    .pb(px(SPACE_3))
+                    .px(px(S4))
+                    .pb(px(S5))
                     .children(rows)
                     .children(more)
                     .into_any_element()
@@ -626,10 +626,10 @@ impl PrsView {
                 .flex()
                 .flex_shrink_0()
                 .items_center()
-                .gap(px(SPACE_2))
-                .px(px(SPACE_4))
-                .py(px(SPACE_1))
-                .text_color(rgb(RED))
+                .gap(px(S4))
+                .px(px(S6))
+                .py(px(S2))
+                .text_color(rgb(DANGER))
                 .child(SharedString::from(format!(
                     "{}. Showing the last read. {}",
                     failure.list_headline(),
@@ -640,9 +640,9 @@ impl PrsView {
         let refreshing = (list.is_some() && reading).then(|| {
             div()
                 .debug_selector(|| "prs-refreshing".into())
-                .px(px(SPACE_4))
-                .py(px(SPACE_1))
-                .text_color(rgb(INK_SUBTLE))
+                .px(px(S6))
+                .py(px(S2))
+                .text_color(rgb(TEXT_2))
                 .child("Refreshing\u{2026}")
         });
         div()
@@ -691,10 +691,10 @@ impl PrsView {
             .flex()
             .flex_shrink_0()
             .items_start()
-            .gap(px(SPACE_3))
-            .px(px(SPACE_2))
-            .py(px(SPACE_2))
-            .rounded(px(R_CONTROL))
+            .gap(px(S5))
+            .px(px(S4))
+            .py(px(S4))
+            .rounded(px(R_CTL))
             .map(|line| {
                 if marked {
                     line.hover_carried(key)
@@ -702,9 +702,9 @@ impl PrsView {
                     line.hover_raised(key)
                 }
             })
-            .child(div().flex_shrink_0().mt(px(SPACE_0_5)).child(icon(
+            .child(div().flex_shrink_0().mt(px(S1)).child(icon(
                 tone.glyph(),
-                ICON_CHEVRON,
+                ICON_SM,
                 tone.ink(),
             )))
             .child(
@@ -718,15 +718,15 @@ impl PrsView {
                             .min_w_0()
                             .truncate()
                             .font_weight(W_LABEL)
-                            .text_color(rgb(INK_STRONG))
+                            .text_color(rgb(TEXT))
                             .child(SharedString::from(row.title.clone())),
                     )
                     .child(
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(FS_META))
-                            .text_color(rgb(INK_SUBTLE))
+                            .text_size(px(T_SM))
+                            .text_color(rgb(TEXT_2))
                             .child(SharedString::from(format!("#{number} \u{b7} {meta}"))),
                     ),
             )
@@ -768,15 +768,15 @@ impl PrsView {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(SPACE_1))
-            .h(px(SURFACE_TAB_H))
-            .px(px(PR_SEGMENT_PAD_X))
-            .rounded(px(R_CONTROL))
-            .text_color(rgb(INK_SUBTLE))
+            .gap(px(S2))
+            .h(px(CTL_SM))
+            .px(px(S4))
+            .rounded(px(R_CTL))
+            .text_color(rgb(TEXT_2))
             .hover_raised(ferrite_ui::pointer::hover_key(&gpui::ElementId::from(
                 "prs-back",
             )))
-            .child(icon(icons::BACK, ICON_CHEVRON, INK_SUBTLE))
+            .child(icon(icons::BACK, ICON_SM, TEXT_2))
             .child("Pull requests")
             .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
@@ -789,12 +789,12 @@ impl PrsView {
                 .flex()
                 .flex_shrink_0()
                 .items_center()
-                .gap(px(SPACE_1))
+                .gap(px(S2))
                 .cursor_pointer()
-                .text_color(rgb(INK_SUBTLE))
+                .text_color(rgb(TEXT_2))
                 .hover(|link| link.underline())
                 .child("Open on the forge")
-                .child(icon(icons::EXTERNAL, PR_LINK_GLYPH, INK_SUBTLE))
+                .child(icon(icons::EXTERNAL, ICON_SM, TEXT_2))
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.open_url(&url)))
         });
         div()
@@ -803,17 +803,17 @@ impl PrsView {
             .flex()
             .flex_col()
             .min_h_0()
-            .text_size(px(FS_BADGE))
+            .text_size(px(T_SM))
             .child(
                 div()
                     .flex()
                     .flex_shrink_0()
                     .items_center()
-                    .gap(px(SPACE_2))
-                    .h(px(CONTROL_H + SPACE_4))
-                    .px(px(SPACE_2))
+                    .gap(px(S4))
+                    .h(px(CTL + S6))
+                    .px(px(S4))
                     .border_b(px(HAIRLINE_W))
-                    .border_color(crate::pull_request::soft_line())
+                    .border_color(ferrite_ui::theme::LINE)
                     .child(back)
                     .child(div().flex_1())
                     .children(open)
@@ -867,17 +867,17 @@ fn pr_more_link(
         .debug_selector(move || id.into())
         .flex()
         .items_center()
-        .gap(px(SPACE_1))
-        .px(px(SPACE_2))
-        .py(px(SPACE_2))
-        .text_color(rgb(INK_SUBTLE))
+        .gap(px(S2))
+        .px(px(S4))
+        .py(px(S4))
+        .text_color(rgb(TEXT_2))
         .when_some(index, |link, index| {
             link.cursor_pointer()
                 .hover(|link| link.underline())
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.open_url(&index)))
         })
         .child(SharedString::from(said))
-        .child(icon(icons::EXTERNAL, PR_LINK_GLYPH, INK_SUBTLE))
+        .child(icon(icons::EXTERNAL, ICON_SM, TEXT_2))
         .into_any_element()
 }
 

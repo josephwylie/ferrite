@@ -425,19 +425,19 @@ fn close_button(cx: &App) -> Button {
 }
 
 /// The quiet text control under the list that adds a directory (`+ Add
-/// directory`, or `+ Add main directory` while there is none): `INK_SUBTLE`,
-/// `INK_STRONG` on `paint::RAISED` under the pointer, on the text's own edge.
+/// directory`, or `+ Add main directory` while there is none): `TEXT_2`,
+/// `TEXT` on `SEL` under the pointer, on the text's own edge.
 fn add_directory(label: &'static str, cx: &App) -> Button {
     components::form_button("add-project-directory", cx)
         .debug_selector(|| "project-add-directory".into())
         .group(ADD_GROUP)
-        .h(px(ROW))
+        .h(px(LH_LG))
         .ml(px(-CH))
         .px(px(CH))
         .child(
             components::text_ui()
-                .text_color(rgb(INK_SUBTLE))
-                .group_hover(ADD_GROUP, |style| style.text_color(rgb(INK_STRONG)))
+                .text_color(rgb(TEXT_2))
+                .group_hover(ADD_GROUP, |style| style.text_color(rgb(TEXT)))
                 .child(label),
         )
 }
@@ -445,9 +445,9 @@ fn add_directory(label: &'static str, cx: &App) -> Button {
 const ADD_GROUP: &str = "project-add-directory";
 
 /// One directory: its name, `main` beside the first, and its path under
-/// it as the operator reads it (`shown`, home spelled `~`) in `INK_SUBTLE`,
+/// it as the operator reads it (`shown`, home spelled `~`) in `TEXT_2`,
 /// one line cut from its start — a path's end names it — and whole in the
-/// tooltip. Under the pointer the row takes `paint::RAISED`, hung a cell
+/// tooltip. Under the pointer the row takes `SEL`, hung a cell
 /// outside the text's edge, so the text stays on the sheet's column.
 fn directory_row(
     index: usize,
@@ -474,7 +474,7 @@ fn directory_row(
         .flex_shrink_0()
         .ml(px(-CH))
         .px(px(CH))
-        .py(px(SPACE_1))
+        .py(px(S2))
         .gap(px(2.0 * CH))
         .hover_raised(format!("project-directory-row-{index}"))
         .tooltip(ferrite_ui::menu::tooltip(path.clone()))
@@ -496,14 +496,14 @@ fn directory_row(
                             components::text_ui()
                                 .min_w_0()
                                 .truncate()
-                                .text_color(rgb(INK_STRONG))
+                                .text_color(rgb(TEXT))
                                 .child(name),
                         )
                         .when(main, |line| {
                             line.child(
                                 components::text_ui()
                                     .flex_shrink_0()
-                                    .text_color(rgb(INK_SUBTLE))
+                                    .text_color(rgb(TEXT_2))
                                     .debug_selector(|| "project-directory-main".into())
                                     .child("main"),
                             )
@@ -515,7 +515,7 @@ fn directory_row(
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis_start()
-                        .text_color(rgb(INK_SUBTLE))
+                        .text_color(rgb(TEXT_2))
                         .child(shown),
                 ),
         )

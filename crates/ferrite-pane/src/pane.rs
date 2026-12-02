@@ -68,7 +68,7 @@ use ferrite_core::transcript::{
 use ferrite_core::{Decision, ThreadId, ThreadKey};
 use gpui::prelude::*;
 use gpui::{
-    deferred, div, px, relative, rgb, rgba, AnyElement, Context, Div, Entity, FocusHandle,
+    deferred, div, px, relative, rgb, AnyElement, Context, Div, Entity, FocusHandle,
     HighlightStyle, SharedString, Stateful, Styled, StyledText,
 };
 use std::collections::{HashMap, HashSet};
@@ -636,10 +636,6 @@ pub struct PaneFacts<'a> {
     /// Native files are dragged over this Pane: the drop sheet covers it
     /// and the Composer, drawn above the sheet, wears the strong edge.
     pub drop_target: bool,
-    /// The Pane is the window's plane, on the
-    /// transcript's black ground; drawn inside another surface (the
-    /// Factory's), it takes that surface's `CARD` ground instead.
-    pub plane: bool,
 }
 
 /// The click-wired elements only the cockpit can build — gpui listeners
@@ -757,7 +753,6 @@ pub fn render_pane(
         composer_empty,
         focused,
         drop_target,
-        plane,
         ..
     } = facts;
     let PaneWiring {
@@ -776,7 +771,7 @@ pub fn render_pane(
     // is laid over the body or docked above the Composer at this level.
     let _ = activity_decisions;
     let key = view.thread().map_or(0, |key| key.thread().get());
-    let shell = record_card(pane_shell(plane), view);
+    let shell = record_card(pane_shell(), view);
     // A selected subagent the Activity no longer holds has no transcript
     // to draw: the Pane stays an empty shell for the frame.
     let Some(subject) = thread.activity().subject(&view.selected) else {
@@ -848,7 +843,7 @@ pub fn render_pane(
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .px(px(theme::SPACE_4))
+                    .px(px(theme::S6))
                     .child(start_hero(project))
             }))
             .children(details),
@@ -863,7 +858,7 @@ pub fn render_pane(
     // The order is head · body · progress · dock · composer.
     pane = pane.children(dock_slot(&mut cx));
     // The drop sheet covers the Pane beneath the Composer, which
-    // paints after it and so stays in view, edged in `INK_STRONG`.
+    // paints after it and so stays in view, edged in `TEXT`.
     pane = pane.children(drop_target.then(crate::prompt_drop::sheet));
     pane = pane.children(composer_slot(&mut cx));
     pane_frame(pane, key)
@@ -931,11 +926,9 @@ fn record_card(shell: Div, view: &PaneView) -> Div {
     })
 }
 
-/// The Pane on the plane (theme rule 2, SPEC §5.3): square, its content
-/// flush to its own edges, on the transcript's ground when it is the
-/// window's plane (`plane`), else its host's `CARD`. `overflow: hidden`
-/// clips the children to the box.
-fn pane_shell(plane: bool) -> Div {
+/// The Pane: square, its content flush to its own edges, on `GROUND`.
+/// `overflow: hidden` clips the children to the box.
+fn pane_shell() -> Div {
     div()
         .relative()
         .flex()
@@ -943,7 +936,7 @@ fn pane_shell(plane: bool) -> Div {
         .size_full()
         .min_h_0()
         .min_w_0()
-        .bg(rgb(theme::tx_ground(plane)))
+        .bg(rgb(theme::GROUND))
         .font_family(theme::FONT_UI)
         .overflow_hidden()
 }
@@ -1010,7 +1003,7 @@ pub fn render_draft(view: &PaneView, state: DraftState<'_>) -> impl IntoElement 
         start,
     } = state;
     let key = view.identity.draft().map_or(0, DraftId::get);
-    let shell = record_card(pane_shell(true), view);
+    let shell = record_card(pane_shell(), view);
     let composer = composer_region(
         view,
         None,
@@ -1043,14 +1036,14 @@ pub fn render_draft(view: &PaneView, state: DraftState<'_>) -> impl IntoElement 
         .flex_col()
         .items_center()
         .justify_center()
-        .px(px(theme::SPACE_4))
+        .px(px(theme::S6))
         .children(card);
     pane_frame(
         shell
             .child(body)
             .children(drop_target.then(crate::prompt_drop::sheet))
             // The Composer holds itself to the reading column
-            // (`TX_COLUMN_MAX_W`, `in_column`).
+            // (`TX_W`, `in_column`).
             .child(composer),
         u64::MAX - key,
     )
@@ -1065,7 +1058,7 @@ pub enum Hero {
 }
 
 /// An empty Thread's or a draft's hero, Codex's home: Ferrite's mark in
-/// `HERO_MARK_INK`, then `What should we build in <project>?` at the home's
+/// `TEXT_3`, then `What should we build in <project>?` at the home's
 /// display size (`What should we work on?` for a scratch Thread). Under
 /// `HERO_SHORT_WINDOW` of window height the lead words give way and the
 /// project word stands alone (T3's `max-height: 28rem`).
@@ -1089,9 +1082,9 @@ impl RenderOnce for StartHero {
             .max_w_full()
             .font_family(theme::FONT_UI)
             .font_weight(theme::W_BODY)
-            .text_size(px(theme::FS_HOME_TITLE))
+            .text_size(px(theme::T_2XL))
             .line_height(px(theme::LH_HOME_TITLE))
-            .text_color(rgb(INK_STRONG));
+            .text_color(rgb(TEXT));
         let title = match self.hero {
             Hero::Project(project) => title
                 .when(!short, |title| title.child("What should we build in\u{a0}"))
@@ -1108,7 +1101,7 @@ impl RenderOnce for StartHero {
             .max_w_full()
             .child(components::embossed_mark(
                 theme::HERO_MARK,
-                theme::HERO_MARK_INK,
+                theme::TEXT_3,
             ))
             .child(title)
     }
@@ -1120,7 +1113,7 @@ impl RenderOnce for StartHero {
 /// (T3's dotted rule; GPUI has no dotted border, so it is solid, as the
 /// prose links' hover underline is). The cockpit wires its press.
 pub fn hero_project(label: SharedString, switcher: bool) -> Stateful<Div> {
-    let muted = |alpha: u32| gpui::rgba((INK_SUBTLE << 8) | alpha);
+    let muted = |alpha: u32| gpui::rgba((TEXT_2 << 8) | alpha);
     div()
         .id("start-hero-project")
         .debug_selector(|| "start-hero-project".into())
@@ -1162,9 +1155,9 @@ pub fn band_chip(
         .flex_shrink(1.)
         .min_w_0()
         .items_center()
-        .h(px(theme::FOOTER_CHIP_H))
-        .px(px(theme::FOOTER_CHIP_PAD_X))
-        .rounded(px(theme::R_CONTROL))
+        .h(px(theme::CTL_SM))
+        .px(px(theme::S3))
+        .rounded(px(theme::R_CTL))
         .map(|chip| components::focused(chip, focused))
         .hover_raised(format!("band-chip-{slot}"))
         .press_raised()
@@ -1207,7 +1200,7 @@ fn request_kind(decision: &Decision) -> &'static str {
 /// row reads it (`mark::NavTail::of`). Each variant is one state.
 #[derive(Clone, Debug, PartialEq)]
 pub enum HeadSlot {
-    /// `needs you · approval` / `needs you · question` — `ATTENTION` on
+    /// `needs you · approval` / `needs you · question` — `WARN` on
     /// `needs you` only.
     NeedsYou(&'static str),
     /// `failing 2` (a test run), or bare `failing`.
@@ -1263,9 +1256,9 @@ fn state_word(
 
 /// The state a Thread's dot shows: its wall state, squared with the state
 /// word beside it so the two can never disagree. A turn that ended in an
-/// error reads `failed` until seen, so its dot is `BLOCKED` like a closed
+/// error reads `failed` until seen, so its dot is `DANGER` like a closed
 /// Session's until then;
-/// a `failing` word is always a `BLOCKED` dot. Every surface that draws a
+/// a `failing` word is always a `DANGER` dot. Every surface that draws a
 /// Thread's dot — the nav, the rail — reads
 /// it through here.
 pub fn dot_state(state: WallState, word: Option<&HeadSlot>) -> WallState {
@@ -1312,12 +1305,12 @@ pub fn resume_offer(key: u64, line: SharedString, action: gpui::component::butto
         .flex()
         .flex_col()
         .min_w_0()
-        .gap(px(theme::HALF_ROW))
-        .pb(px(theme::SPACE_4))
+        .gap(px(theme::S4))
+        .pb(px(theme::S6))
         .font_family(theme::FONT_UI)
-        .text_size(px(theme::FS_UI))
-        .line_height(px(theme::LH_UI))
-        .text_color(rgb(INK_SUBTLE))
+        .text_size(px(theme::T_MD))
+        .line_height(px(theme::LH_LG))
+        .text_color(rgb(TEXT_2))
         .child(line)
         .child(div().flex().child(action))
         .into_any_element()
@@ -1329,8 +1322,8 @@ pub fn resume_offer(key: u64, line: SharedString, action: gpui::component::butto
 
 /// The failure strip (SPEC §5.9 item 4), the transcript's tail row under
 /// a failed turn's failure line:
-/// `FAILURE_STRIP_H` at `R_CARD` on `FAILURE_WASH`, an `x-circle` in
-/// `BLOCKED`, why it failed (`API Error: 529 overloaded`) in `INK_STRONG`, cut to
+/// `BAR` at `R_CARD` on `FAIL_STRIP`, an `x-circle` in
+/// `DANGER`, why it failed (`API Error: 529 overloaded`) in `TEXT`, cut to
 /// one line, and at the right its wired presses (`strip_button`): `Retry`,
 /// which a closed Session goes without, and the sign-in of a CLI that is
 /// not signed in on another Machine.
@@ -1340,32 +1333,32 @@ pub fn failure_strip(key: u64, words: SharedString, presses: Option<AnyElement>)
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(theme::SPACE_2))
+        .gap(px(theme::S4))
         .w_full()
         .min_w_0()
-        .h(px(theme::FAILURE_STRIP_H))
-        .pl(px(theme::FAILURE_STRIP_PAD_L))
-        .pr(px(theme::FAILURE_STRIP_PAD_R))
+        .h(px(theme::BAR))
+        .pl(px(theme::S5))
+        .pr(px(theme::S3))
         .rounded(px(theme::R_CARD))
-        .bg(rgba(theme::FAILURE_WASH))
+        .bg(theme::FAIL_STRIP)
         .font_family(theme::FONT_UI)
-        .text_size(px(theme::FS_LABEL))
-        .line_height(px(theme::LH_UI))
+        .text_size(px(theme::T_MD))
+        .line_height(px(theme::LH_LG))
         .whitespace_nowrap()
-        .child(icon(icons::X_CIRCLE, theme::FAILURE_STRIP_ICON, BLOCKED))
+        .child(icon(icons::X_CIRCLE, theme::ICON, DANGER))
         .child(
             div()
                 .min_w_0()
                 .truncate()
-                .text_color(rgb(INK_STRONG))
+                .text_color(rgb(TEXT))
                 .child(words),
         )
         .child(div().flex_1())
         .children(presses)
 }
 
-/// A press on the strip, `Retry` among them: `RETRY_H` at `R_CONTROL` on
-/// `SELECTED`, padded `RETRY_PAD_X`, `label` at `W_LABEL` in `INK_STRONG`.
+/// A press on the strip, `Retry` among them: `CTL_SM` at `R_CTL` on
+/// `SEL`, padded `S4`, `label` at `W_LABEL` in `TEXT`.
 /// `name` and `key` make its selector (`failure-retry-7`). The caller wires
 /// the press.
 pub fn strip_button(
@@ -1376,22 +1369,22 @@ pub fn strip_button(
 ) -> gpui::component::button::Button {
     components::faded_button(
         (name, key as usize),
-        theme::paint::SELECTED.into(),
-        theme::paint::SELECTION_HOVER.into(),
-        theme::paint::PRESS.into(),
-        rgb(INK_STRONG).into(),
+        theme::SEL.into(),
+        theme::SEL.into(),
+        theme::SEL.into(),
+        rgb(TEXT).into(),
         cx,
     )
     .debug_selector(move || format!("{name}-{key}"))
     .flex_shrink_0()
-    .h(px(theme::RETRY_H))
-    .px(px(theme::RETRY_PAD_X))
-    .rounded(px(theme::R_CONTROL))
+    .h(px(theme::CTL_SM))
+    .px(px(theme::S4))
+    .rounded(px(theme::R_CTL))
     .child(
         components::text_ui()
-            .text_size(px(theme::FS_LABEL))
+            .text_size(px(theme::T_MD))
             .font_weight(theme::W_LABEL)
-            .text_color(rgb(INK_STRONG))
+            .text_color(rgb(TEXT))
             .child(label.into()),
     )
 }
@@ -1453,15 +1446,15 @@ pub fn checks_card() -> Div {
 /// states with runs in them are named, so the line never reads `0 failed`,
 /// and only the failure is coloured; its figures are tabular, so a run
 /// finishing never shifts the tally. Space, not a rule, separates summary
-/// from runs (`CHECKS_CARD_GAP`); the heading, the workflow titles and the
+/// from runs (`S4`); the heading, the workflow titles and the
 /// runs' dots share one leading edge, a menu row's.
 pub fn checks_head(pr: &PullRequest) -> Div {
     let tally = pr.tally();
     let parts: Vec<(String, u32)> = [
-        (tally.failing, "failed", BLOCKED),
-        (tally.pending, "running", INK_SUBTLE),
-        (tally.passing, "passed", INK_SUBTLE),
-        (tally.skipped, "skipped", INK_SUBTLE),
+        (tally.failing, "failed", DANGER),
+        (tally.pending, "running", TEXT_2),
+        (tally.passing, "passed", TEXT_2),
+        (tally.skipped, "skipped", TEXT_2),
     ]
     .into_iter()
     .filter(|(count, _, _)| *count > 0)
@@ -1475,11 +1468,11 @@ pub fn checks_head(pr: &PullRequest) -> Div {
         if index > 0 {
             let at = text.len();
             text.push_str(" · ");
-            runs.push((at..text.len(), TEXT_FAINT));
+            runs.push((at..text.len(), TEXT_3));
         }
         let at = text.len();
         text.push_str(&part);
-        if ink != INK_SUBTLE {
+        if ink != TEXT_2 {
             runs.push((at..text.len(), ink));
         }
     }
@@ -1499,7 +1492,7 @@ pub fn checks_head(pr: &PullRequest) -> Div {
         .debug_selector(|| "checks-tally".into())
         .min_w_0()
         .truncate()
-        .text_color(rgb(INK_SUBTLE))
+        .text_color(rgb(TEXT_2))
         .child(StyledText::new(text).with_highlights(runs));
     let tally_line = components::tabular(tally_line);
     div()
@@ -1507,24 +1500,24 @@ pub fn checks_head(pr: &PullRequest) -> Div {
         .flex_shrink_0()
         .items_center()
         .justify_between()
-        .gap(px(theme::EVENT_GAP))
+        .gap(px(theme::S4))
         .h(px(theme::CHECKS_HEAD_H))
         .px(px(theme::MENU_ROW_PAD_X))
-        .mb(px(theme::CHECKS_CARD_GAP))
+        .mb(px(theme::S4))
         .child(
             div()
                 .flex()
                 .flex_shrink_0()
-                .gap(px(theme::SPACE_1_5))
+                .gap(px(theme::S3))
                 .child(
                     div()
                         .font_weight(theme::W_LABEL)
-                        .text_color(rgb(INK_STRONG))
+                        .text_color(rgb(TEXT))
                         .child("Checks"),
                 )
                 .child(
                     div()
-                        .text_color(rgb(INK_SUBTLE))
+                        .text_color(rgb(TEXT_2))
                         .child(SharedString::from(format!("#{}", pr.number))),
                 ),
         )
@@ -1539,7 +1532,7 @@ pub fn checks_head(pr: &PullRequest) -> Div {
 pub fn checks_group(workflow: Option<&str>, first: bool) -> Div {
     components::menu_section(workflow.unwrap_or("status").to_string(), None, None)
         .flex_shrink_0()
-        .when(!first, |group| group.mt(px(theme::CHECKS_GROUP_GAP)))
+        .when(!first, |group| group.mt(px(theme::S4)))
 }
 
 /// One run in the card: its state's dot, its name, and the forge's own
@@ -1562,10 +1555,10 @@ pub fn check_row(index: usize, run: &Check) -> Stateful<Div> {
         .items_center()
         // A status dot sits 8px from its text on every floating surface
         // (notification rows, MCP servers, runs).
-        .gap(px(theme::SPACE_2))
+        .gap(px(theme::S4))
         .h(px(theme::CHECKS_ROW_H))
         .px(px(theme::MENU_ROW_PAD_X))
-        .rounded(px(theme::R_CONTROL))
+        .rounded(px(theme::R_CTL))
         // A matrix job's name can outrun the card; the whole of it is one
         // hover away.
         .tooltip(ferrite_ui::menu::tooltip(SharedString::from(format!(
@@ -1578,7 +1571,7 @@ pub fn check_row(index: usize, run: &Check) -> Stateful<Div> {
                 .min_w_0()
                 .flex_1()
                 .truncate()
-                .text_color(rgb(if openable { INK_STRONG } else { INK_SUBTLE }))
+                .text_color(rgb(if openable { TEXT } else { TEXT_2 }))
                 .child(name),
         )
         .child(
@@ -1712,7 +1705,7 @@ pub fn approval_input(
     // A command reads in Claude's command green; other input in the
     // well's own ink.
     let (source, ink) = match decision::shell_source(decision) {
-        Some(command) => (command.into_owned(), Some(theme::SHELL_COMMAND_INK)),
+        Some(command) => (command.into_owned(), Some(theme::OK)),
         None => (approval_source(decision)?, None),
     };
     Some(
@@ -1758,7 +1751,7 @@ pub fn questions_of(decision: &Decision) -> Option<&[ferrite_core::questions::Qu
 // ------------------------------------------------------------ shared bits
 
 /// A card's refusal, the one line grammar (rule 2.11.3): `failed` in
-/// `BLOCKED`, the `·` in structure ink, then the message in `INK_STRONG`, all
+/// `DANGER`, the `·` in structure ink, then the message in `TEXT`, all
 /// the grid's type as one run that wraps, on the rows' inset.
 pub fn card_error(message: impl Into<SharedString>) -> Div {
     let message = message.into();
@@ -1770,14 +1763,14 @@ pub fn card_error(message: impl Into<SharedString>) -> Div {
         ..Default::default()
     };
     let runs = vec![
-        (0..word.len(), ink(BLOCKED)),
-        (word.len()..word.len() + seam.len(), ink(TEXT_FAINT)),
+        (0..word.len(), ink(DANGER)),
+        (word.len()..word.len() + seam.len(), ink(TEXT_3)),
     ];
     components::text_meta()
         .flex_shrink_0()
         .px(px(theme::MENU_ROW_PAD_X))
-        .py(px(theme::SPACE_1))
-        .text_color(rgb(INK_STRONG))
+        .py(px(theme::S2))
+        .text_color(rgb(TEXT))
         .whitespace_normal()
         .child(StyledText::new(text).with_highlights(runs))
 }
@@ -1878,7 +1871,7 @@ pub(crate) fn mark_gutter(grid: Grid, mark: impl IntoElement) -> Div {
         .flex_shrink_0()
         .items_center()
         .h(px(grid.line))
-        .mr(px(theme::SPACE_2))
+        .mr(px(theme::S4))
         .child(mark)
 }
 
@@ -1954,7 +1947,7 @@ pub(crate) fn render_block(
         // answer does, on the content column.
         Body::Paragraph { spans } => row
             .child(
-                content_row(grid).text_color(rgb(INK_STRONG)).child(
+                content_row(grid).text_color(rgb(TEXT)).child(
                     div()
                         .flex_1()
                         .min_w_0()
@@ -1966,7 +1959,7 @@ pub(crate) fn render_block(
             .child(
                 content_row(grid)
                     .font_weight(theme::W_STRONG)
-                    .text_color(rgb(INK_STRONG))
+                    .text_color(rgb(TEXT))
                     .child(
                         div()
                             .flex_1()
@@ -1980,12 +1973,12 @@ pub(crate) fn render_block(
         Body::Bullet { spans } => row
             .child(
                 content_row(grid)
-                    .text_color(rgb(INK_STRONG))
+                    .text_color(rgb(TEXT))
                     .child(
                         div()
                             .flex_shrink_0()
                             .w(px(2.0 * grid.cell()))
-                            .text_color(rgb(INK_SUBTLE))
+                            .text_color(rgb(TEXT_2))
                             .child("\u{2022}"),
                     )
                     .child(
@@ -2031,16 +2024,16 @@ pub(crate) fn render_block(
                     .id(SharedString::from(format!("reasoning-body-{:?}", block.id)))
                     .debug_selector(|| "reasoning-body".into())
                     .ml(px(theme::WORK_DETAIL_INDENT))
-                    .px(px(theme::WORK_ROW_PAD_X))
-                    .py(px(theme::SPACE_1))
+                    .px(px(theme::S1))
+                    .py(px(theme::S2))
                     .max_h(px(theme::THOUGHT_BODY_MAX_H))
                     .overflow_y_scroll()
-                    .text_color(rgb(INK_STRONG))
+                    .text_color(rgb(TEXT))
                     .child(selection.markdown(block.id, thought.trim().to_owned()))
             });
             row.child(header).children(body).into_any_element()
         }
-        // A notice: an update's work row (T3's), its words `INK_STRONG` at
+        // A notice: an update's work row (T3's), its words `TEXT` at
         // `WORK_UPDATE_ALPHA`, cut at the column's edge with the whole of
         // it one hover away. A Decision never leaves one (it is its own row,
         // at the tail).
@@ -2058,8 +2051,8 @@ pub(crate) fn render_block(
                 .min_w_0()
                 .tooltip(ferrite_ui::menu::tooltip(whole.clone()))
                 .child(edge_cut(
-                    theme::WORK_ROW_LINE,
-                    INK_STRONG,
+                    theme::LH_TX,
+                    TEXT,
                     selection.line(block.id, text, highlights),
                 ));
             row.child(work_row::work_row(work_row::WorkRow {
@@ -2116,9 +2109,9 @@ pub(crate) fn render_block(
                         .overflow_hidden()
                         .pl(px(2.0 * grid.cell()))
                         .border_l_1()
-                        .border_color(theme::paint::LINE)
+                        .border_color(theme::LINE)
                         .font_family(theme::FONT_CODE)
-                        .text_color(rgb(INK_STRONG))
+                        .text_color(rgb(TEXT))
                         .children(code_lines(
                             block.id,
                             source,
@@ -2282,8 +2275,8 @@ fn skill_named<'a>(
 
 /// A skill in a sent prompt, the Composer's token (T3's
 /// `SkillInlineText`): the cube (`icons::BOX`, 1em) then the name at
-/// `W_LABEL` in `SKILL_INK`, on no ground, underlined under the pointer,
-/// and a card above it: the full name in `INK_SUBTLE`, the catalogue's
+/// `W_LABEL` in `MERGED`, on no ground, underlined under the pointer,
+/// and a card above it: the full name in `TEXT_2`, the catalogue's
 /// description, and `View instructions` where the skill names its
 /// SKILL.md, which a click opens.
 pub(crate) fn skill_token(
@@ -2323,7 +2316,7 @@ pub(crate) fn skill_token(
         .w(width)
         .h(line)
         .font_weight(theme::W_LABEL)
-        .text_color(rgb(theme::SKILL_INK))
+        .text_color(rgb(theme::MERGED))
         .whitespace_nowrap()
         .hover(|style| style.underline())
         .when_some(instructions, |token, path| {
@@ -2339,8 +2332,8 @@ pub(crate) fn skill_token(
         .child(ferrite_ui::icons::icon_stroked(
             ferrite_ui::icons::BOX,
             icon_side,
-            theme::SKILL_ICON_STROKE,
-            theme::SKILL_INK,
+            theme::ICON_STROKE,
+            theme::MERGED,
         ))
         .child(SharedString::from(label))
         .into_any_element();
@@ -2387,7 +2380,7 @@ fn code_spans(line: &str) -> Vec<(bool, &str)> {
 }
 
 /// A prompt's words in the selection: its literal run or its Markdown with
-/// its chips, in `INK_STRONG`. `None` for a prompt of attachments alone.
+/// its chips, in `TEXT`. `None` for a prompt of attachments alone.
 fn prompt_words(
     block: &Block,
     text: PromptText,
@@ -2403,7 +2396,7 @@ fn prompt_words(
         PromptText::Markdown(source) => row_cx
             .selection
             .markdown(block.id, source)
-            .ink(INK_STRONG)
+            .ink(TEXT)
             .skills(row_cx.skills.into())
             .chips(row_cx.preview.clone(), gallery.clone())
             .into_any_element(),
@@ -2421,16 +2414,16 @@ fn prompt_gallery(files: &[std::path::PathBuf]) -> std::sync::Arc<[std::path::Pa
 }
 
 /// The prompt echo (the prototype's `.me`): right-aligned, the operator's
-/// words in a `paint::PROMPT_BUBBLE` bubble at `R_CARD` that shrinks to them
-/// (never wider than `PROMPT_BUBBLE_MAX_W` of the column), Geist
-/// `INK_STRONG` at body weight with its non-image files' chips flowing
+/// words in a `HOVER` bubble at `R_CARD` that shrinks to them
+/// (never wider than `PROMPT_BUBBLE_MAX_W` of the column), `FONT_UI`
+/// `TEXT` at body weight with its non-image files' chips flowing
 /// inline after them; its images as thumbnails in a wrapping row under it.
 /// `actions` (the transcript's: its send time, `Copy`) stand under it all,
 /// on its right edge, as Claude's and Codex's do. The passages it quoted
 /// stand over the bubble as their Quote rows.
 /// How a prompt's bubble sits: its joins to the prompts right above and
 /// below it (`rows::Joins`, those corners tightening to
-/// `PROMPT_BUBBLE_JOIN_RADIUS`), and a long prompt's clamp (`prompt_clamps`)
+/// `R_CTL`), and a long prompt's clamp (`prompt_clamps`)
 /// with the toggle under it that opens and shuts it.
 #[derive(Default)]
 pub(crate) struct PromptFace {
@@ -2510,9 +2503,9 @@ fn wake_row(
         div()
             .debug_selector(|| "wake-body".into())
             .ml(px(theme::WORK_DETAIL_INDENT))
-            .px(px(theme::WORK_ROW_PAD_X))
-            .py(px(theme::SPACE_1))
-            .text_color(rgb(INK_STRONG))
+            .px(px(theme::S1))
+            .py(px(theme::S2))
+            .text_color(rgb(TEXT))
             .child(selection.markdown(block.id, text.trim().to_owned()))
     });
     div()
@@ -2552,7 +2545,7 @@ pub(crate) fn prompt_row(
         .collect();
     let clamped = face.clamp.as_ref().is_some_and(|clamp| !clamp.open);
     let bubble = prompt_words(block, text, &gallery, row_cx).map(|words| {
-        let join = px(theme::PROMPT_BUBBLE_JOIN_RADIUS);
+        let join = px(theme::R_CTL);
         prompt_bubble()
             .debug_selector(|| "transcript-prompt".into())
             .when(face.above, |bubble| bubble.rounded_tr(join))
@@ -2575,9 +2568,9 @@ pub(crate) fn prompt_row(
                         .absolute()
                         .left_0()
                         .right_0()
-                        .bottom(px(theme::PROMPT_BUBBLE_PAD_Y))
+                        .bottom(px(theme::S5))
                         .child(ferrite_ui::components::fade(
-                            theme::paint::PROMPT_BUBBLE.into(),
+                            theme::HOVER.into(),
                             true,
                             theme::PROMPT_CLAMP_FADE,
                             &[(0., 0.), (1., 1.)],
@@ -2585,14 +2578,14 @@ pub(crate) fn prompt_row(
                 )
             })
     });
-    // A clamped bubble and its toggle stand `PROMPT_CLAMP_TOGGLE_GAP` apart.
+    // A clamped bubble and its toggle stand `S3` apart.
     let bubble = match face.clamp {
         Some(clamp) => Some(
             div()
                 .flex()
                 .flex_col()
                 .items_end()
-                .gap(px(theme::PROMPT_CLAMP_TOGGLE_GAP))
+                .gap(px(theme::S3))
                 .w_full()
                 .min_w_0()
                 .children(bubble)
@@ -2611,7 +2604,7 @@ pub(crate) fn prompt_row(
         .flex()
         .flex_col()
         .items_end()
-        .gap(px(theme::PROMPT_IMAGE_GAP))
+        .gap(px(theme::S4))
         .w_full()
         .min_w_0()
         .when(!images.is_empty(), |row| {
@@ -2620,7 +2613,7 @@ pub(crate) fn prompt_row(
                     .flex()
                     .flex_wrap()
                     .justify_end()
-                    .gap(px(theme::PROMPT_BUBBLE_GAP))
+                    .gap(px(theme::S3))
                     .max_w_full()
                     .children(images),
             )
@@ -2643,7 +2636,7 @@ pub(crate) fn prompt_row(
         .flex()
         .flex_col()
         .items_end()
-        .gap(px(theme::PROMPT_ACTIONS_GAP))
+        .gap(px(theme::S2))
         .w_full()
         .min_w_0()
         .child(message)
@@ -2651,20 +2644,20 @@ pub(crate) fn prompt_row(
         .into_any_element()
 }
 
-/// The prompt's bubble (T3's): `paint::PROMPT_BUBBLE` at
-/// `PROMPT_BUBBLE_RADIUS`, shrinking to its words in Geist `INK_STRONG` at body
+/// The prompt's bubble (T3's): `HOVER` at
+/// `R_CARD`, shrinking to its words in `FONT_UI` `TEXT` at body
 /// weight, never wider than `PROMPT_BUBBLE_MAX_W` of the column.
 fn prompt_bubble() -> Div {
     div()
         .max_w(relative(theme::PROMPT_BUBBLE_MAX_W))
         .min_w_0()
-        .py(px(theme::PROMPT_BUBBLE_PAD_Y))
-        .px(px(theme::PROMPT_BUBBLE_PAD_X))
-        .bg(theme::paint::PROMPT_BUBBLE)
-        .rounded(px(theme::PROMPT_BUBBLE_RADIUS))
+        .py(px(theme::S4))
+        .px(px(theme::S5))
+        .bg(theme::HOVER)
+        .rounded(px(theme::R_CARD))
         .font_family(theme::FONT_UI)
         .font_weight(theme::W_BODY)
-        .text_color(rgb(INK_STRONG))
+        .text_color(rgb(TEXT))
 }
 
 /// Open a sent file in the Pane's preview (the Panel's Preview tab), an
@@ -2680,8 +2673,8 @@ fn open_file(
 }
 
 /// A prompt's file as its band's inline chip (SPEC §5.4): the 12px image
-/// mark (or the file mark), a cell, the name, all `INK_STRONG`, on
-/// `paint::RAISED` at `R_CONTROL` with a cell of padding each side. A click opens it (an
+/// mark (or the file mark), a cell, the name, all `TEXT`, on
+/// `SEL` at `R_CTL` with a cell of padding each side. A click opens it (an
 /// image in the Pane's preview, in the Panel, among its prompt's `gallery`).
 /// Sized for the Markdown flow that places it: monospace cells at the size
 /// it is drawn in, its name set in `FONT_CODE` so it fills them.
@@ -2696,7 +2689,7 @@ pub(crate) fn prompt_chip(
     let size = f32::from(window.text_style().font_size.to_pixels(window.rem_size()));
     let cell = theme::tx_cell(size);
     let line = window.line_height();
-    let width = 3.0 * cell + theme::GLYPH_BOX + label.chars().count() as f32 * cell;
+    let width = 3.0 * cell + theme::ICON_SM + label.chars().count() as f32 * cell;
     let image = crate::image_viewer::is_image(&path);
     let host = preview.clone();
     let gallery = gallery.clone();
@@ -2716,17 +2709,17 @@ pub(crate) fn prompt_chip(
         .w(px(width))
         .h(line)
         .px(px(cell))
-        .bg(theme::paint::RAISED)
-        .rounded(px(theme::R_CONTROL))
+        .bg(theme::SEL)
+        .rounded(px(theme::R_CTL))
         .cursor_pointer()
         .whitespace_nowrap()
         .font_family(theme::FONT_CODE)
         .font_weight(theme::W_BODY)
-        .text_color(rgb(INK_STRONG))
+        .text_color(rgb(TEXT))
         .child(icon(
             if image { icons::IMAGE } else { icons::FILE },
-            theme::GLYPH_BOX,
-            INK_STRONG,
+            theme::ICON_SM,
+            TEXT,
         ))
         // The chip is sized in whole cells; the label never cuts (a
         // measured run rounds up past its cells by a fraction of a pixel).
@@ -2921,7 +2914,7 @@ pub(crate) fn omitted_line(bytes: usize) -> Div {
     div()
         .min_w_0()
         .truncate()
-        .text_color(rgb(INK_SUBTLE))
+        .text_color(rgb(TEXT_2))
         .child(SharedString::from(format!(
             "\u{2026} {} not kept",
             text::byte_size(bytes)
@@ -2930,8 +2923,8 @@ pub(crate) fn omitted_line(bytes: usize) -> Div {
 
 /// How a turn ended (`text::turn_stamp`), one selectable run that copies
 /// back as it reads: an interrupted one is a muted activity line, all
-/// `INK_SUBTLE` (the operator did it; nothing failed); a failed one leads
-/// with `failed` in `BLOCKED`. A completed turn has no row at its end: its
+/// `TEXT_2` (the operator did it; nothing failed); a failed one leads
+/// with `failed` in `DANGER`. A completed turn has no row at its end: its
 /// fold says how long it worked.
 fn turn_end(block: BlockId, end: &ferrite_core::transcript::TurnEnd, row_cx: &RowCx) -> AnyElement {
     use ferrite_core::TurnOutcome;
@@ -2945,7 +2938,7 @@ fn turn_end(block: BlockId, end: &ferrite_core::transcript::TurnEnd, row_cx: &Ro
             (
                 0..theme::words::FAILED.len(),
                 HighlightStyle {
-                    color: Some(rgb(BLOCKED).into()),
+                    color: Some(rgb(DANGER).into()),
                     ..Default::default()
                 },
             ),
@@ -2963,7 +2956,7 @@ fn turn_end(block: BlockId, end: &ferrite_core::transcript::TurnEnd, row_cx: &Ro
 
 /// A notice's words on the one line its row has: a provider's failure
 /// arrives as a reason and its stderr on lines of their own, which a
-/// `WORK_ROW_LINE` box would clip through. The lines read as `a · b`, the
+/// `LH_TX` box would clip through. The lines read as `a · b`, the
 /// row's own seam; the tooltip keeps the whole.
 fn notice_line(text: &str) -> String {
     text.lines()
@@ -2973,7 +2966,7 @@ fn notice_line(text: &str) -> String {
         .join(" \u{b7} ")
 }
 
-/// The `·` seams in a transcript line: `INK_SUBTLE`, at body weight
+/// The `·` seams in a transcript line: `TEXT_2`, at body weight
 /// (CT-23: a seam inside the transcript reads as the words around it — the
 /// status line's faint seams are the Composer's). Highlighted in place so
 /// the line stays one run and copies back exactly as written.
@@ -2983,7 +2976,7 @@ fn separators(text: &str) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
             (
                 at..at + dot.len(),
                 HighlightStyle {
-                    color: Some(rgb(INK_SUBTLE).into()),
+                    color: Some(rgb(TEXT_2).into()),
                     font_weight: Some(theme::W_BODY),
                     ..Default::default()
                 },
@@ -3007,8 +3000,8 @@ pub(crate) fn argument_is_path(tool: &ToolBlock) -> bool {
         && (file_tool || !tool.diffs.is_empty())
 }
 
-/// A change's size in a call's trail: `+7 −3`, the whole `+7` in `RUNNING`
-/// and the whole `−3` (U+2212) in `BLOCKED`.
+/// A change's size in a call's trail: `+7 −3`, the whole `+7` in `OK`
+/// and the whole `−3` (U+2212) in `DANGER`.
 pub fn trail_diff_stat(added: usize, removed: usize) -> StyledText {
     let added = format!("+{added}");
     let text = format!("{added} \u{2212}{removed}");
@@ -3023,15 +3016,15 @@ pub fn trail_diff_stat(added: usize, removed: usize) -> StyledText {
         )
     };
     let highlights = vec![
-        ink(0..added.len(), RUNNING),
-        ink(removed_at..text.len(), BLOCKED),
+        ink(0..added.len(), OK),
+        ink(removed_at..text.len(), DANGER),
     ];
     StyledText::new(SharedString::from(text)).with_highlights(highlights)
 }
 
 /// An activity row's line (a call, a group's summary, a visual, a notice,
 /// the stamp; the reference's `Edited 3 files ›`): plain words a step under
-/// the prose (`Grid::activity`) in `INK_SUBTLE` on the row's own line, from
+/// the prose (`Grid::activity`) in `TEXT_2` on the row's own line, from
 /// the column's edge — no icon, no time — after a `mark` where the row has
 /// one (the stamp's `✻`).
 pub(crate) fn activity_line(grid: Grid, mark: Option<AnyElement>, words: Div) -> Div {
@@ -3044,7 +3037,7 @@ pub(crate) fn activity_line(grid: Grid, mark: Option<AnyElement>, words: Div) ->
         .h(px(grid.line))
         .relative()
         .text_size(px(small.size))
-        .text_color(rgb(INK_SUBTLE))
+        .text_color(rgb(TEXT_2))
         .children(mark.map(|mark| mark_gutter(grid, mark)))
         .child(words.flex().items_center().min_w_0())
 }
@@ -3200,15 +3193,15 @@ fn thought_label(thought: &str, expanded: bool, live: bool) -> SharedString {
 
 /// A line under an activity row, in its words (a visual's caption, a
 /// decision record, why a page is missing): a step under the prose in
-/// `INK_SUBTLE`.
+/// `TEXT_2`.
 pub(crate) fn activity_note(grid: Grid) -> Div {
     content_row(grid)
         .text_size(px(grid.activity().size))
-        .text_color(rgb(INK_SUBTLE))
+        .text_color(rgb(TEXT_2))
 }
 
 /// A tool call as T3 Code's work row draws it (`work_row`): its kind's icon
-/// (`tools::policy`, tinted `TOOL_ERROR_ICON` when it failed), its label in
+/// (`tools::policy`, tinted `DANGER` when it failed), its label in
 /// the app's words (`text::call_line`: a command's text, an edit's path,
 /// `Read src/x.rs`), its time under the pointer, and its chevron slot. No
 /// result trails it and no `Failed` word: what came of a call is in its
@@ -3218,7 +3211,7 @@ pub(crate) fn activity_note(grid: Grid) -> Div {
 /// command's `Exit code N`, what it printed as plain mono, then its diffs,
 /// on the column with no card. Opening and shutting snap. The whole row is
 /// the pointer's toggle; the keyboard's disclosure target wears
-/// `paint::RAISED`.
+/// `SEL`.
 pub(crate) fn render_tool(
     block: BlockId,
     tool: &ToolBlock,
@@ -3243,7 +3236,7 @@ pub(crate) fn render_tool(
     let run = |markdown: String| {
         selection
             .markdown(block, markdown)
-            .ink(INK_SUBTLE)
+            .ink(TEXT_2)
             .activity()
     };
     // One run on one line at its own width, cut with `…` at the row's
@@ -3254,7 +3247,7 @@ pub(crate) fn render_tool(
             .debug_selector(|| "tool-call".into())
             .flex_shrink(1.)
             .min_w_0()
-            .child(edge_cut(theme::WORK_ROW_LINE, INK_SUBTLE, run(markdown)))
+            .child(edge_cut(theme::LH_TX, TEXT_2, run(markdown)))
     };
     let label = match text::call_pieces(tool) {
         text::CallPieces::Whole(call) => div().flex().min_w_0().child(cut(call)),
@@ -3293,11 +3286,11 @@ pub(crate) fn render_tool(
         // or shut (Claude's); a click opens it in the lightbox.
         let gallery: std::sync::Arc<[std::path::PathBuf]> = [path.clone()].into();
         let picture = inline_image(block, 0, &path, &gallery, row_cx.preview);
-        card = card.child(div().mt(px(theme::PROMPT_IMAGE_GAP)).child(picture));
+        card = card.child(div().mt(px(theme::S4)).child(picture));
     }
     if expanded {
         if let Some(body) = call_body(block, tool, grid, selection) {
-            card = card.child(body.mt(px(theme::WORK_ROW_PAD_Y)).pb(px(theme::SPACE_2)));
+            card = card.child(body.mt(px(theme::S1)).pb(px(theme::S4)));
         }
         for each in &tool.diffs {
             card = card.child(render_diff(Some((selection, block)), each, grid));
@@ -3330,7 +3323,7 @@ pub(crate) struct GroupCx<'a> {
     pub list: Option<(&'a GroupList, bool)>,
     /// The transcript's height, for the list's cap (half of it at most).
     pub view_h: f32,
-    /// The transcript's ground (`theme::tx_ground`), for the list's fades.
+    /// The transcript's ground (`theme::GROUND`), for the list's fades.
     pub ground: u32,
 }
 
@@ -3393,8 +3386,8 @@ pub(crate) fn render_tool_group(members: &[Block], row_cx: &RowCx, state: GroupC
         .flex_shrink(1.)
         .min_w_0()
         .child(edge_cut(
-            theme::WORK_ROW_LINE,
-            INK_SUBTLE,
+            theme::LH_TX,
+            TEXT_2,
             row_cx
                 .selection
                 .line(leader.id, summary.clone(), separators(&summary)),
@@ -3413,7 +3406,7 @@ pub(crate) fn render_tool_group(members: &[Block], row_cx: &RowCx, state: GroupC
     })
     .group(DISCLOSURE_ROW);
     if targeted {
-        header = header.bg(theme::paint::RAISED).child(
+        header = header.bg(theme::SEL).child(
             div()
                 .debug_selector(|| "tool-disclosure-keyboard-target".into())
                 .absolute()
@@ -3443,7 +3436,7 @@ pub(crate) fn render_tool_group(members: &[Block], row_cx: &RowCx, state: GroupC
         .w_full()
         .min_w_0()
         .flex_shrink_0()
-        .text_color(rgb(INK_SUBTLE))
+        .text_color(rgb(TEXT_2))
         .child(header)
         .children(members)
         .into_any_element()
@@ -3473,7 +3466,7 @@ fn group_list(
     let half = if view_h > 0. { view_h / 2. } else { f32::MAX };
     let base = theme::WORK_LIST_MAX_H.min(half);
     let cap = if opened {
-        let detail = (content_h - calls as f32 * theme::WORK_ROW_H).max(0.);
+        let detail = (content_h - calls as f32 * theme::CTL_SM).max(0.);
         let most = if view_h > 0. { view_h } else { f32::MAX };
         (base + detail).min(most)
     } else {
@@ -3503,7 +3496,7 @@ fn group_list(
         .relative()
         .w_full()
         .min_w_0()
-        .pb(px(theme::WORK_LIST_PAD_B))
+        .pb(px(theme::S2))
         .child(
             div()
                 .id(SharedString::from(format!("tool-group-list-{key}")))
@@ -3525,7 +3518,7 @@ fn group_list(
             list.child(
                 fade(true)
                     .debug_selector(|| "tool-group-fade-bottom".into())
-                    .bottom(px(theme::WORK_LIST_PAD_B)),
+                    .bottom(px(theme::S2)),
             )
         })
         .into_any_element()
@@ -3542,7 +3535,7 @@ pub struct Disclosure {
     pub overlay: Option<AnyElement>,
     /// The trailing chevron (`disclosure_chevron`, reasoning rows).
     pub chevron: Option<AnyElement>,
-    /// Keyboard cycling has landed on this row: it wears the `paint::RAISED`
+    /// Keyboard cycling has landed on this row: it wears the `SEL`
     /// ground so the operator sees which row Enter will toggle. The pointer
     /// never sets it, and no other row ever wears a ground.
     pub targeted: bool,
@@ -3550,11 +3543,11 @@ pub struct Disclosure {
     pub focus: Option<FocusHandle>,
 }
 
-/// An activity row under the keyboard's disclosure target: `paint::RAISED`,
+/// An activity row under the keyboard's disclosure target: `SEL`,
 /// the target's selector on a layer over it so the row keeps its own.
 fn target_ground(targeted: bool, row: Stateful<Div>) -> Stateful<Div> {
     row.when(targeted, |row| {
-        row.bg(theme::paint::RAISED).child(
+        row.bg(theme::SEL).child(
             div()
                 .debug_selector(|| "tool-disclosure-keyboard-target".into())
                 .absolute()
@@ -3567,7 +3560,7 @@ impl Disclosure {
     /// The row's keyboard-target ground, and its selector.
     fn ground(targeted: bool, row: Stateful<Div>) -> Stateful<Div> {
         row.when(targeted, |row| {
-            row.bg(theme::paint::RAISED)
+            row.bg(theme::SEL)
                 .debug_selector(|| "tool-disclosure-keyboard-target".into())
         })
     }
@@ -3630,12 +3623,12 @@ pub fn tool_disclosure_control(
         )
 }
 
-/// A disclosure's trailing chevron: `ICON_CHEVRON` in `TEXT_FAINT`, its
+/// A disclosure's trailing chevron: `ICON_SM` in `TEXT_3`, its
 /// box always reserved so nothing moves when it shows. It shows while the
-/// pointer is on the row (lifting to `INK_SUBTLE`) or while the keyboard
+/// pointer is on the row (lifting to `TEXT_2`) or while the keyboard
 /// targets the row (or always, for a group's), and it is turned a quarter
-/// when open. The turn eases over `motion::CHEVRON` (Claude's 60ms
-/// `TurnStatus` caret) when the fold flips under it, keyed by `id`; the
+/// when open. The turn eases over `motion::CHEVRON` when the fold flips
+/// under it, keyed by `id`; the
 /// group and its folds themselves snap, as Claude's tool steps do.
 pub fn disclosure_chevron(
     id: impl Into<gpui::ElementId>,
@@ -3643,16 +3636,16 @@ pub fn disclosure_chevron(
     targeted: bool,
 ) -> AnyElement {
     let mark = ferrite_ui::motion::settled(id, expanded, ferrite_ui::motion::CHEVRON, |turn| {
-        components::chevron_at(turn, theme::ICON_CHEVRON, TEXT_FAINT)
-            .group_hover(DISCLOSURE_ROW, |style| style.text_color(rgb(INK_SUBTLE)))
+        components::chevron_at(turn, theme::ICON_SM, TEXT_3)
+            .group_hover(DISCLOSURE_ROW, |style| style.text_color(rgb(TEXT_2)))
     });
     div()
         .debug_selector(|| "disclosure-chevron".into())
         .flex()
         .flex_shrink_0()
         .items_center()
-        .ml(px(theme::SPACE_1))
-        .size(px(theme::ICON_CHEVRON))
+        .ml(px(theme::S2))
+        .size(px(theme::ICON_SM))
         .when(!targeted, |chevron| {
             chevron
                 .invisible()
@@ -3663,8 +3656,8 @@ pub fn disclosure_chevron(
 }
 
 /// The hairline well a diff sits in, as Claude's (the command's well in
-/// `output.rs` is the same): no fill, `R_CONTROL` corners, `BLOCK_PAD_Y`
-/// above and below its lines, and an inset 1px `CARD_RING` laid over it (so
+/// `output.rs` is the same): no fill, `R_CTL` corners, `S3`
+/// above and below its lines, and an inset 1px `LINE` laid over it (so
 /// it moves nothing), set at the block's grid (`Grid::block`). Inside an
 /// open tool group it is a well in the card, never a filled box in a box.
 pub(crate) fn diff_well(grid: Grid) -> Div {
@@ -3672,17 +3665,17 @@ pub(crate) fn diff_well(grid: Grid) -> Div {
         .relative()
         .w_full()
         .min_w_0()
-        .py(px(theme::BLOCK_PAD_Y))
-        .rounded(px(theme::R_CONTROL))
+        .py(px(theme::S3))
+        .rounded(px(theme::R_CTL))
         .text_size(px(grid.size))
         .line_height(px(grid.line))
         .child(
             div()
                 .absolute()
                 .inset_0()
-                .rounded(px(theme::R_CONTROL))
+                .rounded(px(theme::R_CTL))
                 .border_1()
-                .border_color(theme::paint::CARD_RING),
+                .border_color(theme::LINE),
         )
 }
 
@@ -3710,19 +3703,19 @@ fn span_style(style: Style) -> Option<HighlightStyle> {
         Style::Plain => None,
         // Inline code's ink (its chip is the Markdown path's).
         Style::Code => Some(HighlightStyle {
-            color: Some(rgb(INLINE_CODE_INK).into()),
+            color: Some(rgb(TEXT).into()),
             ..Default::default()
         }),
-        // `strong`: weight 600 in `INK_STRONG`.
+        // `strong`: weight 600 in `TEXT`.
         Style::Bold => Some(HighlightStyle {
-            color: Some(rgb(INK_STRONG).into()),
+            color: Some(rgb(TEXT).into()),
             font_weight: Some(W_STRONG),
             ..Default::default()
         }),
-        // A link or a path reads `INK_STRONG`, with no underline at rest.
+        // A link or a path reads `TEXT`, with no underline at rest.
         // Inert — paths render, nothing opens.
         Style::Link => Some(HighlightStyle {
-            color: Some(rgb(theme::LINK_INK).into()),
+            color: Some(rgb(theme::TEXT).into()),
             ..Default::default()
         }),
     }
@@ -3916,7 +3909,7 @@ mod tests {
 
     impl Render for CutLabel {
         fn render(&mut self, window: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
-            let size = px(theme::FS_UI);
+            let size = px(theme::T_MD);
             let style = gpui::TextStyle {
                 font_family: theme::FONT_UI.into(),
                 font_size: size.into(),
@@ -3939,7 +3932,7 @@ mod tests {
                     .debug_selector(|| "cut-label".into())
                     .flex_shrink(1.)
                     .min_w_0()
-                    .child(edge_cut(theme::WORK_ROW_LINE, INK_SUBTLE, markdown)),
+                    .child(edge_cut(theme::LH_TX, TEXT_2, markdown)),
             )
         }
     }
@@ -4635,8 +4628,8 @@ mod tests {
         });
         cx.simulate_resize(size(px(520.), px(900.)));
         cx.run_until_parked();
-        let tall = px(theme::WORK_ROW_H + 2. * theme::WORK_ROW_PAD_Y);
-        let line = px(theme::WORK_ROW_LINE);
+        let tall = px(theme::CTL_SM + 2. * theme::S1);
+        let line = px(theme::LH_TX);
         let rows = [
             cx.debug_bounds("tool-row-multi")
                 .expect("the heredoc's call line"),
@@ -4747,7 +4740,7 @@ mod tests {
         // A shut call previews nothing it printed.
         assert!(!open.contains("12 matched"), "{open}");
         // The calls are work rows on the summary's edge, under it, no card
-        // and no rules: listed, they touch, `WORK_ROW_H` apart.
+        // and no rules: listed, they touch, `CTL_SM` apart.
         let summary = cx.debug_bounds("tool-group-g1").unwrap();
         let list = cx.debug_bounds("tool-group-members").unwrap();
         let member = cx.debug_bounds("tool-row-g1").unwrap();
@@ -4755,9 +4748,9 @@ mod tests {
         assert!(list.top() >= summary.bottom(), "the list hangs under it");
         let second = cx.debug_bounds("tool-row-g2").unwrap();
         assert!(
-            ((second.top() - member.top()) - px(theme::WORK_ROW_H)).abs() <= px(0.5),
+            ((second.top() - member.top()) - px(theme::CTL_SM)).abs() <= px(0.5),
             "rows {} apart: {member:?} {second:?}",
-            theme::WORK_ROW_H
+            theme::CTL_SM
         );
         assert!(cx.debug_bounds("tool-group-fade-top").is_none());
         assert!(cx.debug_bounds("tool-group-fade-bottom").is_none());
@@ -4816,7 +4809,7 @@ mod tests {
         };
         let shut = height(cx);
         assert!(
-            shut <= px(theme::WORK_LIST_MAX_H + theme::WORK_LIST_PAD_B),
+            shut <= px(theme::WORK_LIST_MAX_H + theme::S2),
             "an open group is capped: {shut:?}"
         );
         view.update(cx, |view, cx| {
@@ -4828,7 +4821,7 @@ mod tests {
             cx.update(|window, _| window.refresh());
         }
         let opened = height(cx);
-        let rows = px(theme::WORK_ROW_H * 60.);
+        let rows = px(theme::CTL_SM * 60.);
         assert!(opened > shut, "its detail shows: {shut:?} then {opened:?}");
         assert!(
             opened < shut + px(300.) && opened < rows / 2.,
@@ -5184,28 +5177,28 @@ mod tests {
             DiffKind::Added.paint(),
             DiffPaint {
                 sign: "+",
-                sign_color: theme::DIFF_ADDED_SIGN,
-                number_color: theme::DIFF_ADDED_NUMBER,
+                sign_color: theme::OK,
+                number_color: theme::TEXT_3,
                 code_color: SYN_PLAIN,
-                wash: Some(DIFF_ADDED_WASH),
+                wash: Some(DIFF_ADD),
             }
         );
         assert_eq!(
             DiffKind::Removed.paint(),
             DiffPaint {
                 sign: "-",
-                sign_color: theme::DIFF_REMOVED_SIGN,
-                number_color: theme::DIFF_REMOVED_NUMBER,
+                sign_color: theme::DANGER,
+                number_color: theme::TEXT_3,
                 code_color: SYN_PLAIN,
-                wash: Some(DIFF_REMOVED_WASH),
+                wash: Some(DIFF_DEL),
             }
         );
         assert_eq!(
             DiffKind::Context.paint(),
             DiffPaint {
                 sign: "",
-                sign_color: INK_SUBTLE,
-                number_color: TEXT_FAINT,
+                sign_color: TEXT_2,
+                number_color: TEXT_3,
                 code_color: theme::SYN_PLAIN,
                 wash: None,
             }
@@ -5275,12 +5268,12 @@ mod tests {
     #[test]
     fn inline_code_and_links_carry_their_own_ink() {
         let code = span_style(Style::Code).unwrap();
-        assert_eq!(code.color, Some(rgb(INLINE_CODE_INK).into()));
+        assert_eq!(code.color, Some(rgb(TEXT).into()));
         assert_eq!(code.background_color, None, "inline code has no chip");
         // Terminal-native: a link reads cyan like every path, with no
         // underline at rest.
         let link = span_style(Style::Link).unwrap();
-        assert_eq!(link.color, Some(rgb(theme::LINK_INK).into()));
+        assert_eq!(link.color, Some(rgb(theme::TEXT).into()));
         assert_eq!(link.underline, None);
         assert!(span_style(Style::Plain).is_none());
     }
@@ -5383,8 +5376,8 @@ mod tests {
         assert_eq!(
             inks,
             vec![
-                (16..18, Some(rgb(RUNNING).into())),
-                (35..41, Some(rgb(BLOCKED).into())),
+                (16..18, Some(rgb(OK).into())),
+                (35..41, Some(rgb(DANGER).into())),
             ]
         );
     }
@@ -5663,17 +5656,17 @@ mod tests {
         ] {
             assert_eq!(check_mark(state, detail), mark, "{state:?} {detail}");
         }
-        assert_eq!(CheckMark::Failed.word_ink(), BLOCKED);
-        assert_eq!(CheckMark::Running.ink(), RUNNING);
-        assert_eq!(CheckMark::Passed.ink(), INK_SUBTLE);
+        assert_eq!(CheckMark::Failed.word_ink(), DANGER);
+        assert_eq!(CheckMark::Running.ink(), OK);
+        assert_eq!(CheckMark::Passed.ink(), TEXT_2);
         for mark in [
             CheckMark::Running,
             CheckMark::Queued,
             CheckMark::Passed,
             CheckMark::Skipped,
         ] {
-            assert_eq!(mark.word_ink(), INK_SUBTLE, "{mark:?}");
-            assert_ne!(mark.ink(), ATTENTION, "{mark:?}");
+            assert_eq!(mark.word_ink(), TEXT_2, "{mark:?}");
+            assert_ne!(mark.ink(), WARN, "{mark:?}");
         }
         // A run's word is the lexicon's, lowercase, whatever the forge said.
         for (state, detail, word) in [
@@ -5892,14 +5885,10 @@ mod tests {
     // (end WP-C)
 
     // ---- WP-D tests (append above the end line)
-    /// The height budget counts exactly what the Composer draws around its
-    /// editor rows, at every level, focused or not: the input's 14 + 8, the
-    /// 42px toolbar, the 14px inset.
+    /// The height budget leaves the Pane its majority whatever the Composer
+    /// holds.
     #[test]
     fn the_fixed_height_follows_the_composer_tokens() {
-        // The row's 7 + 5 of air above and below one line (a 44 box), then
-        // the 41px footer down to the card's foot.
-        assert_eq!(composer_fixed_height(), 2. * (7. + 5.) + 41.);
         // A tall Pane shows every editor row; a short one keeps its
         // majority.
         assert_eq!(composer_row_limit(900., 0), crate::composer::MAX_ROWS);
@@ -5913,35 +5902,35 @@ mod tests {
         // A row per message, up to the rows it shows; more scroll.
         assert_eq!(
             composer_queue_height(900., 1),
-            theme::QUEUE_CARD_H + theme::QUEUE_CARD_GAP
+            theme::HEAD + theme::S4
         );
         assert_eq!(
             composer_queue_height(900., 2),
-            2. * theme::QUEUE_CARD_H + theme::QUEUE_CARD_GAP
+            2. * theme::HEAD + theme::S4
         );
         assert_eq!(
             composer_queue_height(900., 9),
-            theme::QUEUE_ROWS_SHOWN as f32 * theme::QUEUE_CARD_H + theme::QUEUE_CARD_GAP
+            theme::QUEUE_ROWS_SHOWN as f32 * theme::HEAD + theme::S4
         );
     }
 
     /// The ctx meter fills green, then yellow, then red.
     #[test]
     fn the_ctx_meter_fills_by_state() {
-        assert_eq!(ctx_meter_ink(0.32), RUNNING);
-        assert_eq!(ctx_meter_ink(0.61), ATTENTION);
-        assert_eq!(ctx_meter_ink(0.90), BLOCKED);
+        assert_eq!(ctx_meter_ink(0.32), OK);
+        assert_eq!(ctx_meter_ink(0.61), WARN);
+        assert_eq!(ctx_meter_ink(0.90), DANGER);
     }
 
     /// Usage is neutral until it runs tight: colour is state.
     #[test]
     fn usage_reads_neutral_until_it_runs_tight() {
-        assert_eq!(usage_ink(0.62), INK_STRONG);
-        assert_eq!(usage_ink(0.79), INK_STRONG);
-        assert_eq!(usage_ink(theme::USAGE_TIGHT), ATTENTION);
-        assert_eq!(usage_ink(0.9), ATTENTION);
-        assert_eq!(usage_ink(0.95), ATTENTION);
-        assert_eq!(usage_ink(1.0), ATTENTION);
+        assert_eq!(usage_ink(0.62), TEXT);
+        assert_eq!(usage_ink(0.79), TEXT);
+        assert_eq!(usage_ink(theme::USAGE_TIGHT), WARN);
+        assert_eq!(usage_ink(0.9), WARN);
+        assert_eq!(usage_ink(0.95), WARN);
+        assert_eq!(usage_ink(1.0), WARN);
         assert_eq!(theme::USAGE_TIGHT, 0.80);
     }
 

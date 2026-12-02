@@ -178,16 +178,16 @@ fn search_and_the_parked_shelf_hold_every_machines_threads(cx: &mut TestAppConte
     let glyph = debug_bounds(cx, format!("nav-card-machine-{}", on(on_box, parked_there)))
         .expect("the slim row wears its machine's glyph");
     assert!(row.contains(&glyph.center()), "{glyph:?} on {row:?}");
-    assert_eq!(glyph.size.width, px(ferrite_ui::theme::NAV_MACHINE_GLYPH));
+    assert_eq!(glyph.size.width, px(ferrite_ui::theme::ICON));
     let time = debug_bounds(cx, format!("nav-slim-time-{}", on(on_box, parked_there)))
         .expect("its age");
     assert_eq!(
         time.right(),
-        row.right() - px(ferrite_ui::theme::NAV_SLIM_PAD_X),
+        row.right() - px(ferrite_ui::theme::S4),
         "the age ends the row's right column"
     );
     assert_eq!(
-        glyph.right() + px(ferrite_ui::theme::SPACE_1),
+        glyph.right() + px(ferrite_ui::theme::S2),
         time.left(),
         "the glyph stands just before it"
     );

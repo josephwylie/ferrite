@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: proposed, amended 2026-12-03 (one dark palette)
 date: 2026-10-09
 ---
 
@@ -134,3 +134,11 @@ cockpit its feel. It can:
   feels at fractional display scales (125/150%) or with keyboard focus.
 - ADR 0001's argument still holds for the app itself: there is no IPC tier
   and no web UI; Chromium only ever draws pixels the agent asked for.
+
+## Amendment (2026-12-03): one dark palette
+
+On the operator's decision, Ferrite is dark only (ADR 0033's 2026-12-03
+amendment). Pages get one palette on `:root`: the `--ferrite-*` values are
+the theme's base block, `--ferrite-scheme` is always `dark`, and
+`[data-ferrite-scheme=…]` scopes are gone. The token names and the
+reading-size restyle are unchanged.

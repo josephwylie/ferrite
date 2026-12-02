@@ -2,12 +2,12 @@
 //! image preview share. The Settings sheet's rules live in `theme.rs`
 //! (`Settings sheet`, WP-E).
 //!
-//! **The sheet recipe**: a `VEIL` over the Cockpit; the sheet is the
-//! float's shell at sheet size — `paint::FLOAT`, radius `R_FLOAT`, a 1px
-//! `FLOAT_EDGE` ring, the float shadow; a `MODAL_HEAD_H` head (the title
-//! in `INK_STRONG` at `W_LABEL` and the one close control, `×` with the
-//! tooltip `Close esc`) over a `FLOAT_EDGE` rule; a scrolling body; a footer
-//! pinned under a `FLOAT_EDGE` rule. Inside: rows and rules, words for controls.
+//! **The sheet recipe**: a `VEIL` over the Cockpit; the sheet is
+//! `SURFACE` at sheet size, radius `R_PANE`, a 1px `LINE_2` ring, the
+//! float shadow; a `MODAL_HEAD_H` head (the title
+//! in `TEXT` at `W_LABEL` and the one close control, `×` with the
+//! tooltip `Close esc`) over a `LINE_2` rule; a scrolling body; a footer
+//! pinned under a `LINE_2` rule. Inside: rows and rules, words for controls.
 
 use gpui::prelude::*;
 use gpui::{div, px, rgb, AnyElement, App, Div, SharedString, Stateful};
@@ -61,14 +61,14 @@ fn sheet_frame(width: f32) -> Div {
         .w(px(width))
         .max_w(gpui::relative(MODAL_VIEWPORT_FRACTION))
         .overflow_hidden()
-        .rounded(px(R_FLOAT))
-        .bg(paint::FLOAT)
+        .rounded(px(R_PANE))
+        .bg(rgb(SURFACE))
         .border_1()
-        .border_color(paint::FLOAT_EDGE)
+        .border_color(LINE_2)
         .shadow(components::float_shadow())
 }
 
-/// A sheet's head: its title, then the close button, over a `FLOAT_EDGE` rule.
+/// A sheet's head: its title, then the close button, over a `LINE_2` rule.
 /// The close button's tooltip names `esc`; no keycap repeats it.
 pub fn sheet_head(title: impl Into<SharedString>, close: impl IntoElement) -> Div {
     head(
@@ -77,20 +77,20 @@ pub fn sheet_head(title: impl Into<SharedString>, close: impl IntoElement) -> Di
             .flex_1()
             .truncate()
             .font_weight(W_LABEL)
-            .text_color(rgb(INK_STRONG))
+            .text_color(rgb(TEXT))
             .child(title.into()),
         close,
     )
 }
 
-/// `sheet_head` with `mark` before its title, `SPACE_2` apart: what the
+/// `sheet_head` with `mark` before its title, `S4` apart: what the
 /// sheet tells of at a glance, a finish's check.
 pub fn sheet_head_marked(mark: impl IntoElement, title: impl Into<SharedString>, close: impl IntoElement) -> Div {
     head(
         div()
             .flex()
             .items_center()
-            .gap(px(SPACE_2))
+            .gap(px(S4))
             .min_w_0()
             .flex_1()
             .child(mark)
@@ -99,7 +99,7 @@ pub fn sheet_head_marked(mark: impl IntoElement, title: impl Into<SharedString>,
                     .min_w_0()
                     .truncate()
                     .font_weight(W_LABEL)
-                    .text_color(rgb(INK_STRONG))
+                    .text_color(rgb(TEXT))
                     .child(title.into()),
             ),
         close,
@@ -113,8 +113,8 @@ fn head(title: Div, close: impl IntoElement) -> Div {
         .items_center()
         .gap(px(MODAL_GAP))
         .h(px(MODAL_HEAD_H))
-        .pl(px(MODAL_PAD))
-        .pr(px(SPACE_1))
+        .pl(px(S6))
+        .pr(px(S2))
         .child(title)
         // The kit button's own tooltip takes only a string; the chord
         // suffix rides a wrapper, as on every keyed control.
@@ -126,7 +126,7 @@ fn head(title: Div, close: impl IntoElement) -> Div {
                 .child(close),
         )
         .border_b_1()
-        .border_color(paint::FLOAT_EDGE)
+        .border_color(LINE_2)
 }
 
 /// A sheet's close button, the one close control on every sheet: the
@@ -137,7 +137,7 @@ pub fn sheet_close(id: &'static str, label: &'static str, cx: &App) -> Button {
     components::icon_button(id, icons::CLOSE, components::IconSize::Standard, label, cx)
 }
 
-/// The pinned footer under a `FLOAT_EDGE` rule: secondary actions left, the
+/// The pinned footer under a `LINE_2` rule: secondary actions left, the
 /// completing action right. It never scrolls with the body.
 pub fn sheet_footer(left: impl IntoElement, right: impl IntoElement) -> Div {
     div()
@@ -146,10 +146,10 @@ pub fn sheet_footer(left: impl IntoElement, right: impl IntoElement) -> Div {
         .items_center()
         .justify_between()
         .gap(px(MODAL_GAP))
-        .px(px(MODAL_PAD))
+        .px(px(S6))
         .py(px(MODAL_GAP))
         .border_t_1()
-        .border_color(paint::FLOAT_EDGE)
+        .border_color(LINE_2)
         .child(left)
         .child(right)
 }
@@ -159,16 +159,16 @@ mod tests {
     use super::*;
 
     /// A sheet is the float's shell at sheet size — the float ground, the
-    /// `FLOAT_EDGE` ring, radius `R_FLOAT`, the one float shadow — over the
+    /// `LINE_2` ring, radius `R_PANE`, the one float shadow — over the
     /// veil.
     #[test]
     fn the_sheet_is_the_float_over_the_veil() {
         let mut drawn = sheet(SETTINGS_W, SETTINGS_H);
         let style = drawn.style();
-        assert_eq!(style.background, Some(paint::FLOAT.into()));
-        assert_eq!(style.border_color, Some(paint::FLOAT_EDGE.into()));
+        assert_eq!(style.background, Some(rgb(SURFACE).into()));
+        assert_eq!(style.border_color, Some(LINE_2.into()));
         assert_eq!(style.box_shadow, Some(components::float_shadow()));
-        assert_eq!(style.corner_radii.top_left, Some(px(R_FLOAT).into()));
-        assert_eq!(veil().style().background, Some(gpui::rgba(VEIL).into()));
+        assert_eq!(style.corner_radii.top_left, Some(px(R_PANE).into()));
+        assert_eq!(veil().style().background, Some(VEIL.into()));
     }
 }

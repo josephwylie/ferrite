@@ -2,7 +2,7 @@
 //! lays a plane or a floating surface, draws a status mark or a shortcut,
 //! builds a control or a menu row, and runs the few loops the terminal
 //! grammar allows (the working mark, the shimmer, the caret
-//! blink — theme rule 8). Longbridge owns the control mechanics; `theme.rs`
+//! blink). Longbridge owns the control mechanics; `theme.rs`
 //! is the only token source.
 //!
 //! Frozen after the foundation (F3): a package that needs something new
@@ -16,7 +16,7 @@ use gpui::component::button::{Button, ButtonVariants};
 use gpui::component::{FocusableExt, Sizable};
 use gpui::prelude::*;
 use gpui::{
-    div, point, px, rgb, rgba, AnyElement, App, BoxShadow, Div, ElementId, FontFeatures,
+    div, point, px, rgb, AnyElement, App, BoxShadow, Div, ElementId, FontFeatures,
     HighlightStyle, Hsla, SharedString, StyleRefinement, Window,
 };
 
@@ -34,17 +34,17 @@ pub fn button(id: impl Into<ElementId>) -> Button {
         .focus_ring(false)
         .border_0()
         .focus_visible(control_focus)
-        .rounded(px(theme::R_CONTROL))
+        .rounded(px(theme::R_CTL))
         .font_family(theme::FONT_UI)
         .cursor_pointer()
 }
 
-/// Keyboard focus, the one recipe: a `FOCUS_RING_W` (1px) inset
-/// `FOCUS_RING` outline. It survives hover's border/background refinements
+/// Keyboard focus, the one recipe: a `HAIRLINE_W` (1px) inset
+/// `PRIMARY_RING` outline. It survives hover's border/background refinements
 /// and stays inside clipped forms without taking any layout space, so a
 /// control never swaps a border to say it has focus.
 pub fn control_focus(style: StyleRefinement) -> StyleRefinement {
-    focus_outline(style, rgba(theme::FOCUS_RING).into())
+    focus_outline(style, theme::PRIMARY_RING.into())
 }
 
 fn focus_outline(style: StyleRefinement, ink: Hsla) -> StyleRefinement {
@@ -53,7 +53,7 @@ fn focus_outline(style: StyleRefinement, ink: Hsla) -> StyleRefinement {
         color: ink,
         offset: point(px(0.), px(0.)),
         blur_radius: px(0.),
-        spread_radius: px(theme::FOCUS_RING_W),
+        spread_radius: px(theme::HAIRLINE_W),
     }])
 }
 
@@ -68,7 +68,7 @@ pub fn focused<E: Styled>(mut element: E, focused: bool) -> E {
 }
 
 /// One hover blend for a kit `Button` (rule 2.10.2): its ground blends
-/// `rest → hover` over `motion::HOVER_FADE` (Claude's 60ms) under a key
+/// `rest → hover` over `motion::HOVER_FADE` under a key
 /// derived from its id, the kit's own hover is held at that ground
 /// (`pointer::button_variant`) so it never snaps over the blend, and the
 /// press lands at once on `press` while the button squishes and springs
@@ -150,7 +150,7 @@ impl Tip for Button {
 /// A control that opens a menu, as a macOS pull-down does: `press` runs as
 /// the pointer goes down on it and from Enter or Space when it has focus,
 /// and the same press shuts the menu again. While `open` it wears
-/// `paint::CHIP_OPEN`, as the Composer's chips do under their menus, and
+/// `CONTROL_HOVER`, as the Composer's chips do under their menus, and
 /// has no tooltip, which would be drawn over the menu; shut, `tip` gives it
 /// one. `record` gets its bounds as laid out, for the menu to hang from.
 pub trait MenuButton: Styled + InteractiveElement + ParentElement + Sized {
@@ -173,7 +173,7 @@ fn menu_face<E: Styled + InteractiveElement + ParentElement>(
     press: MenuPress,
 ) -> E {
     let face = if open {
-        face.bg(theme::paint::CHIP_OPEN)
+        face.bg(theme::CONTROL_HOVER)
     } else {
         tip(face)
     };
@@ -287,7 +287,7 @@ impl MenuDoor {
 }
 
 /// A rename editor with its keys beside it while it edits: `↵ save · esc
-/// cancel` in mono `INK_SUBTLE`, the `·` in structure ink. The keys live
+/// cancel` in mono `TEXT_2`, the `·` in structure ink. The keys live
 /// here, where they act, rather than on the menu row that opened it.
 pub fn rename_field(editor: impl IntoElement, hint: bool) -> Div {
     let text = "↵ save · esc cancel";
@@ -299,14 +299,14 @@ pub fn rename_field(editor: impl IntoElement, hint: bool) -> Div {
         .child(gpui::StyledText::new(text).with_highlights(vec![(
             at..at + " · ".len(),
             gpui::HighlightStyle {
-                color: Some(gpui::rgb(theme::TEXT_FAINT).into()),
+                color: Some(gpui::rgb(theme::TEXT_3).into()),
                 ..Default::default()
             },
         )]));
     div()
         .flex()
         .items_center()
-        .gap(px(theme::SPACE_2))
+        .gap(px(theme::S4))
         .min_w_0()
         .flex_1()
         .child(
@@ -327,11 +327,11 @@ pub fn surface_bar() -> Div {
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(SPACE_1))
+        .gap(px(S2))
         .h(px(SURFACE_BAR_H))
-        .px(px(SIDE_CHAT_INSET))
+        .px(px(S4))
         .border_b(px(HAIRLINE_W))
-        .border_color(paint::LINE)
+        .border_color(LINE)
 }
 
 /// A row's context menu, as a right click opens one on macOS: `press` runs
@@ -353,45 +353,45 @@ pub trait ContextPress: InteractiveElement + Sized {
 
 impl<E: InteractiveElement> ContextPress for E {}
 
-/// A form action: nothing at rest, `paint::HOVER` under the pointer
-/// (blended), `paint::PRESS` pressed.
+/// A form action: nothing at rest, `HOVER` under the pointer
+/// (blended), `SEL` pressed.
 pub fn form_button(id: impl Into<ElementId>, cx: &App) -> Button {
-    form_button_on(id, theme::Paint(theme::TRANSPARENT), cx)
+    form_button_on(id, theme::TRANSPARENT, cx)
 }
 
 /// `form_button` resting on its own `rest` ground (a filled field-like
-/// control): the same blend and press. A filled rest steps to `RAISED`;
+/// control): the same blend and press. A filled rest steps to `SEL`;
 /// the hover overlay would replace, not lie over, its own ground.
 pub fn form_button_on(id: impl Into<ElementId>, rest: theme::Paint, cx: &App) -> Button {
     let hover = if rest.is_opaque() {
-        theme::paint::RAISED
+        theme::SEL
     } else {
-        theme::paint::HOVER
+        theme::HOVER
     };
     faded_button(
         id,
         rest.into(),
         hover.into(),
-        theme::paint::PRESS.into(),
-        rgb(theme::INK_STRONG).into(),
+        theme::SEL.into(),
+        rgb(theme::TEXT).into(),
         cx,
     )
     .tab_stop(true)
 }
 
 /// The completing action: the strongest ink as a fill (`PRIMARY`) with
-/// dark `ON_PRIMARY` ink, stepping down to `PRIMARY_HOVER` under the pointer and
-/// pressed; disabled is `SELECTION` with `INK_SUBTLE` ink. On the filled face
-/// the focus outline is `INK_STRONG`.
+/// dark `TEXT` ink, stepping down to `PRIMARY_HOVER` under the pointer and
+/// pressed; disabled is `SELECTION` with `TEXT_2` ink. On the filled face
+/// the focus outline is `TEXT`.
 pub fn primary_button(id: impl Into<ElementId>, disabled: bool, cx: &App) -> Button {
     use gpui::component::Disableable;
-    let face: Hsla = rgb(primary_face(disabled)).into();
+    let face: Hsla = primary_face(disabled).into();
     let (hover, press) = if disabled {
         (face, face)
     } else {
         (
-            rgb(theme::PRIMARY_HOVER).into(),
-            rgb(theme::PRIMARY_HOVER).into(),
+            theme::PRIMARY_HOVER.into(),
+            theme::PRIMARY_HOVER.into(),
         )
     };
     faded_button(
@@ -409,15 +409,15 @@ pub fn primary_button(id: impl Into<ElementId>, disabled: bool, cx: &App) -> But
     .when(disabled, |button| button.cursor_default())
 }
 
-/// A primary button's keyboard focus: the outline in `INK_STRONG`, which
-/// reads on its steel face where `FOCUS_RING` would not.
+/// A primary button's keyboard focus: the outline in `TEXT`, which
+/// reads on its steel face where `PRIMARY_RING` would not.
 fn primary_focus(style: StyleRefinement) -> StyleRefinement {
-    focus_outline(style, rgb(theme::INK_STRONG).into())
+    focus_outline(style, rgb(theme::TEXT).into())
 }
 
-fn primary_face(disabled: bool) -> u32 {
+fn primary_face(disabled: bool) -> theme::Paint {
     if disabled {
-        theme::SELECTED
+        theme::SEL
     } else {
         theme::PRIMARY
     }
@@ -425,9 +425,9 @@ fn primary_face(disabled: bool) -> u32 {
 
 fn primary_ink(disabled: bool) -> u32 {
     if disabled {
-        theme::INK_SUBTLE
+        theme::TEXT_2
     } else {
-        theme::ON_PRIMARY
+        theme::TEXT
     }
 }
 
@@ -436,39 +436,39 @@ fn primary_ink(disabled: bool) -> u32 {
 pub fn form_label(text: impl Into<SharedString>, ink: u32) -> impl IntoElement {
     div()
         .font_weight(theme::W_BODY)
-        .text_size(px(theme::FS_UI))
-        .line_height(gpui::px(theme::LH_UI))
+        .text_size(px(theme::T_MD))
+        .line_height(gpui::px(theme::LH_LG))
         .text_color(rgb(ink))
         .child(text.into())
 }
 
 // ------------------------------------------------------------------- type
 
-/// A line of the grid: `FONT_UI` · `FS_UI` 14 on `LH_UI` 20 · `INK_STRONG`.
+/// A line of the grid: `FONT_UI` · `T_MD` 14 on `LH_LG` 20 · `TEXT`.
 pub fn text_ui() -> Div {
     div()
         .font_family(theme::FONT_UI)
-        .text_size(px(theme::FS_UI))
-        .line_height(px(theme::LH_UI))
-        .text_color(rgb(theme::INK_STRONG))
+        .text_size(px(theme::T_MD))
+        .line_height(px(theme::LH_LG))
+        .text_color(rgb(theme::TEXT))
 }
 
-/// Metadata: the same grid line in `INK_SUBTLE` (one size per surface:
+/// Metadata: the same grid line in `TEXT_2` (one size per surface:
 /// metadata is ink, not a smaller size).
 pub fn text_meta() -> Div {
     div()
         .font_family(theme::FONT_UI)
-        .text_size(px(theme::FS_UI))
-        .line_height(px(theme::LH_UI))
-        .text_color(rgb(theme::INK_SUBTLE))
+        .text_size(px(theme::T_MD))
+        .line_height(px(theme::LH_LG))
+        .text_color(rgb(theme::TEXT_2))
 }
 
-/// A group's title inside a surface: the grid's type, `W_LABEL` `INK_SUBTLE`,
+/// A group's title inside a surface: the grid's type, `W_LABEL` `TEXT_2`,
 /// written as-is (terminal case, no rule), 8px above what it heads.
 pub fn section_label(text: impl Into<SharedString>) -> Div {
     text_meta()
         .font_weight(theme::W_LABEL)
-        .pb(px(theme::SPACE_2))
+        .pb(px(theme::S4))
         .child(text.into())
 }
 
@@ -501,10 +501,10 @@ pub fn tabular<E: Styled>(mut element: E) -> E {
     element
 }
 
-fn layer(color: u32, y: f32, blur: f32, spread: f32) -> BoxShadow {
+fn layer(color: theme::Paint, y: f32, blur: f32, spread: f32) -> BoxShadow {
     BoxShadow {
         inset: false,
-        color: rgba(color).into(),
+        color: color.into(),
         offset: point(px(0.), px(y)),
         blur_radius: px(blur),
         spread_radius: px(spread),
@@ -588,66 +588,46 @@ pub fn shadow_faded(shadow: Vec<BoxShadow>, k: f32) -> Vec<BoxShadow> {
         .collect()
 }
 
-/// The one cast shadow (theme rule 2): CSS `0 6px 14px` at 50%, under
-/// every floating surface but the palette's dialog (which deepens it,
-/// `palette::dialog`) and nothing else.
+/// The one cast shadow, the prototype's `--lift` drop, under every
+/// floating surface (gpui's blur is half a CSS blur).
 pub fn float_shadow() -> Vec<BoxShadow> {
-    vec![layer(
-        theme::SHADOW_FLOAT,
-        theme::SHADOW_FLOAT_Y,
-        theme::SHADOW_FLOAT_BLUR,
-        0.,
-    )]
+    vec![lift()]
 }
 
-/// The Scroll to end pill's small shadow (T3's `shadow-sm`, gpui's blur
-/// being half a CSS blur): `0 1px 3px` and `0 1px 2px -1px`, `SHADOW_PILL`.
-pub fn pill_shadow() -> Vec<BoxShadow> {
-    vec![
-        layer(theme::SHADOW_PILL, 1., 1.5, 0.),
-        layer(theme::SHADOW_PILL, 1., 1., -1.),
-    ]
+fn lift() -> BoxShadow {
+    layer(theme::LIFT, theme::LIFT_Y, theme::LIFT_BLUR / 2.0, theme::LIFT_SPREAD)
 }
 
-/// The palette's dialog's shadows (SPEC §5.8): its 1px `FLOAT_EDGE`
-/// ring as a spread, then the float's shadow deepened (`SHADOW_PALETTE_*`).
-/// The dialog clips its rows to its radius, which would clip an
-/// `outer_ring` overlay, so its ring is a shadow: the same 1px outside.
+/// A float that clips its rows to its radius, which would clip an
+/// `outer_ring` overlay: `--lift` whole, its `LINE_2` ring as a spread.
 pub fn dialog_shadow() -> Vec<BoxShadow> {
-    vec![
-        layer(theme::paint::FLOAT_EDGE.rgba(), 0., 0., theme::FOCUS_RING_W),
-        layer(
-            theme::SHADOW_PALETTE,
-            theme::SHADOW_PALETTE_Y,
-            theme::SHADOW_PALETTE_BLUR,
-            0.,
-        ),
-    ]
+    vec![layer(theme::LINE_2, 0., 0., theme::HAIRLINE_W), lift()]
 }
 
 /// **The outer ring**: a 1px ring in `ink` just outside its parent's box of
 /// `radius` (the mockups' `box-shadow: 0 0 0 1px`), an overlay
-/// `FOCUS_RING_W` past every edge, rounded to match. It takes no layout and
+/// `HAIRLINE_W` past every edge, rounded to match. It takes no layout and
 /// no pointer, so the box keeps its size and a state change moves nothing.
 /// The parent is `relative` and does not clip. A Pane's card
 /// (`pane::card_ring`), the Solo and the compact Composer wear it.
 pub fn outer_ring(radius: f32, ink: impl Into<Hsla>) -> Div {
-    let out = px(-theme::FOCUS_RING_W);
+    let out = px(-theme::HAIRLINE_W);
     div()
         .absolute()
         .top(out)
         .left(out)
         .right(out)
         .bottom(out)
-        .rounded(px(radius + theme::FOCUS_RING_W))
+        .rounded(px(radius + theme::HAIRLINE_W))
         .border_1()
         .border_color(ink.into())
 }
 
 /// A floating surface (menu, picker, popover, card, toast, sheet; SPEC
 /// §5.8's shell at the float's scale): the float's opaque ground
-/// (`paint::FLOAT`; floats cannot frost, theme WP-E FL-15), radius
-/// `R_FLOAT`, a 1px `FLOAT_EDGE` ring, the float shadow, `FLOAT_PAD`
+/// (`FLOAT`; floats cannot frost, theme WP-E FL-15), radius
+/// `R_CARD` (the prototype's `.pop`), a 1px `LINE_2` ring, the float
+/// shadow, `S2`
 /// inside, the UI type. It occludes what it covers and owns its cursor.
 /// The caller states its width and position. (The palette's dialog is the
 /// same shell at its own scale, `palette::dialog`.)
@@ -662,17 +642,17 @@ pub fn float_ground() -> Div {
     text_ui()
         .flex()
         .flex_col()
-        .p(px(theme::FLOAT_PAD))
-        .rounded(px(theme::R_FLOAT))
-        .bg(theme::paint::FLOAT)
+        .p(px(theme::S2))
+        .rounded(px(theme::R_CARD))
+        .bg(rgb(theme::FLOAT))
         .border_1()
-        .border_color(theme::paint::FLOAT_EDGE)
+        .border_color(theme::LINE_2)
         .shadow(float_shadow())
 }
 
 /// The modal veil: covers its parent, takes every press, centres its child.
 pub fn veil() -> Div {
-    veil_frame().occlude().bg(rgba(theme::VEIL))
+    veil_frame().occlude().bg(theme::VEIL)
 }
 
 /// The veil's box alone — covering its parent, centring its child — with no
@@ -702,9 +682,8 @@ pub fn css_px(x: f32) -> f32 {
 /// A glyph set as the prototype's browser sets it: text, in the line's
 /// face, size and weight, on the line's baseline, the platform's font
 /// fallback supplying what Geist Mono lacks — on macOS Menlo for
-/// `❯ ◆ ✓ ✗ ▾ ▸ ⌘ ⌥ ⌃ ✢ ✳ ✶ ✻ ✽`, STIX Two Math for `⏵ ⏸`
-/// (theme rule 10). It starts where its cell does;
-/// its advance is its face's.
+/// `❯ ◆ ✓ ✗ ▾ ▸ ⌘ ⌥ ⌃ ✢ ✳ ✶ ✻ ✽`, STIX Two Math for `⏵ ⏸`. It starts
+/// where its cell does; its advance is its face's.
 pub fn glyph(text: impl Into<SharedString>, ink: u32) -> Div {
     div()
         .flex_shrink_0()
@@ -725,7 +704,7 @@ pub fn status_ring(ink: u32) -> Div {
 
 // ------------------------------------------------------------------ loops
 //
-// The few loops the terminal grammar allows (theme rule 8). Each rides the
+// The few loops the terminal grammar allows. Each rides the
 // shared pulse clock (`motion::loop_phase`: one timer on a ~30fps grid for
 // the whole window, parked when nothing loops), declaring how its picture
 // moves so the view that paints it is drawn only when it changes, and holds
@@ -745,21 +724,21 @@ mod loops {
         ferrite_core::cadence::frame_at(phase, frames)
     }
 
-    /// The app's one running glyph (theme rule 8): four white orbs
+    /// The app's one running glyph: four white orbs
     /// swapping corners in pairs (`working_mark`). It marks
     /// a working Thread (the nav, Pane heads, subagent tabs), the working
     /// line, a plan's current step and a running check, so a board of them
     /// shares one clock.
     pub use crate::working_mark::working_mark;
 
-    /// The colour a shine crests at over `base`: over `INK_SUBTLE`, T3's
-    /// foreground (`INK_STRONG`); another ink lifted toward white by
+    /// The colour a shine crests at over `base`: over `TEXT_2`, T3's
+    /// foreground (`TEXT`); another ink lifted toward white by
     /// `SHIMMER_LIFT`.
     pub fn shimmer_crest(base: u32) -> Hsla {
-        if base == theme::INK_SUBTLE {
-            rgb(theme::INK_STRONG).into()
+        if base == theme::TEXT_2 {
+            rgb(theme::TEXT).into()
         } else {
-            motion::mix(rgb(base).into(), rgb(0xffffff).into(), theme::SHIMMER_LIFT)
+            motion::mix(rgb(base).into(), rgb(theme::INK).into(), theme::SHIMMER_LIFT)
         }
     }
 
@@ -807,7 +786,7 @@ mod loops {
             })
     }
 
-    /// A running call's live label (`Shine::Tool`, theme rule 8): `text` in
+    /// A running call's live label (`Shine::Tool`): `text` in
     /// `base` under `shimmer_crest(base)`, its ink graded per device column
     /// as the browser's text-clipped gradient grades it (`ShimmerText`), the
     /// window stepping across every `MOTION_SHIMMER_MS` in `SHIMMER_STEPS`
@@ -1032,7 +1011,7 @@ mod loops {
 }
 
 /// Ferrite's mark as a flat watermark in its `body` ink: nothing is lit or
-/// embossed (theme rule 2). It takes no pointer.
+/// embossed. It takes no pointer.
 pub fn embossed_mark(size: f32, body: u32) -> Div {
     div().relative().flex_shrink_0().size(px(size)).child(
         gpui::svg()
@@ -1121,24 +1100,25 @@ pub fn key_selector(keys: &str) -> &'static str {
     }
 }
 
-/// One key on its own cap (Claude's `Esc` in its search's footer, its
-/// `⌘` `↩` after `Allow once`): the glyph in `FS_META` on a `KEY_CAP`
-/// square, at least, at `KEY_CAP_R`, edged 1px in `edge`, no fill.
-pub fn key_cap(key: impl Into<SharedString>, ink: impl Into<Hsla>, edge: impl Into<Hsla>) -> Div {
+/// One key on its own cap, the prototype's `.cap`: the glyph in
+/// `FONT_CODE` `T_2XS` `TEXT_2` on a `CAP` square `MARK` high, at least as
+/// wide, at `R_CAP`.
+pub fn key_cap(key: impl Into<SharedString>) -> Div {
     div()
         .flex()
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .min_w(px(theme::KEY_CAP))
-        .h(px(theme::KEY_CAP))
-        .px(px(theme::SPACE_0_5))
-        .border_1()
-        .border_color(edge.into())
-        .rounded(px(theme::KEY_CAP_R))
-        .text_size(px(theme::FS_META))
-        .line_height(px(theme::KEY_CAP))
-        .text_color(ink.into())
+        .min_w(px(theme::MARK))
+        .h(px(theme::MARK))
+        .px(px(theme::S1))
+        .rounded(px(theme::R_CAP))
+        .bg(theme::CAP)
+        .font_family(theme::FONT_CODE)
+        .text_size(px(theme::T_2XS))
+        .font_weight(theme::W_LABEL)
+        .line_height(px(theme::MARK))
+        .text_color(rgb(theme::TEXT_2))
         .child(key.into())
 }
 
@@ -1159,8 +1139,8 @@ pub fn chord_text(keys: &str) -> String {
 /// semibold weight in one character cell, as the prototype's `.g` sets it:
 /// the face the platform falls back to draws it (`glyph`). The transcript
 /// prompt, the Composer, the nav cursor and every selection bar share it;
-/// `ink` is `INK_STRONG` where it marks the live input or the selected row,
-/// `INK_SUBTLE` where it does not.
+/// `ink` is `TEXT` where it marks the live input or the selected row,
+/// `TEXT_2` where it does not.
 pub fn prompt_mark(ink: u32) -> AnyElement {
     div()
         .flex_shrink_0()
@@ -1171,33 +1151,33 @@ pub fn prompt_mark(ink: u32) -> AnyElement {
 }
 
 /// An on/off switch's face (theme `SWITCH_*`): a pill track, `PRIMARY` on
-/// and `SWITCH_OFF` off, its round knob at the end that says which —
-/// `ON_PRIMARY` on, `INK_SUBTLE` off. A flip slides the knob over
+/// and `CONTROL_HOVER` off, its round knob at the end that says which —
+/// `TEXT` on, `TEXT_2` off. A flip slides the knob over
 /// `motion::SWITCH` (a slight overshoot, `motion::settled`) while the track
 /// and the knob's ink take the new state at once, as Claude's do; under
 /// reduced motion the knob lands at once too. The caller makes it a control
 /// (a tab stop that flips on a press, Enter or Space).
 pub fn switch(id: impl Into<ElementId>, on: bool) -> impl IntoElement {
     motion::settled(id, on, motion::SWITCH, move |t| {
-        let knob = theme::SWITCH_H - 2.0 * theme::SWITCH_INSET;
+        let knob = theme::MARK - 2.0 * theme::S1;
         let (track, ink): (Hsla, u32) = if on {
-            (rgb(theme::PRIMARY).into(), theme::ON_PRIMARY)
+            (theme::PRIMARY.into(), theme::TEXT)
         } else {
-            (theme::SWITCH_OFF.into(), theme::INK_SUBTLE)
+            (theme::CONTROL_HOVER.into(), theme::TEXT_2)
         };
         div()
             .relative()
             .flex_shrink_0()
             .w(px(theme::SWITCH_W))
-            .h(px(theme::SWITCH_H))
+            .h(px(theme::MARK))
             .rounded_full()
             .bg(track)
             .child(
                 div()
                     .absolute()
-                    .top(px(theme::SWITCH_INSET))
+                    .top(px(theme::S1))
                     .left(px(
-                        theme::SWITCH_INSET + t * (theme::SWITCH_W - theme::SWITCH_H)
+                        theme::S1 + t * (theme::SWITCH_W - theme::MARK)
                     ))
                     .size(px(knob))
                     .rounded_full()
@@ -1218,15 +1198,15 @@ pub fn greeting() -> Div {
         .flex_col()
         .items_center()
         .flex_shrink_0()
-        .gap(px(theme::HOME_MARK_GAP))
+        .gap(px(theme::S6))
         .child(steel_mark(theme::HOME_MARK_H))
         .child(
             div()
                 .font_family(theme::FONT_UI)
-                .text_size(px(theme::FS_HOME_TITLE))
+                .text_size(px(theme::T_2XL))
                 .line_height(px(theme::LH_HOME_TITLE))
                 .font_weight(theme::W_LABEL)
-                .text_color(rgb(theme::INK_STRONG))
+                .text_color(rgb(theme::TEXT))
                 .whitespace_nowrap()
                 .child(GREETING),
         )
@@ -1436,33 +1416,33 @@ pub fn key_word(key: &str) -> String {
     }
 }
 
-/// A quiet text control: `CONTROL_H`, the grid's type, `W_BODY` `INK_STRONG`;
-/// hover `paint::HOVER`, press `paint::PRESS`. A button is read like any
+/// A quiet text control: `CTL`, the grid's type, `W_BODY` `TEXT`;
+/// hover `HOVER`, press `SEL`. A button is read like any
 /// row, so it never takes the heading weight.
 pub fn ghost_button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Button {
     faded_button(
         id,
-        rgba(theme::TRANSPARENT).into(),
-        theme::paint::HOVER.into(),
-        theme::paint::PRESS.into(),
-        rgb(theme::INK_STRONG).into(),
+        theme::TRANSPARENT.into(),
+        theme::HOVER.into(),
+        theme::SEL.into(),
+        rgb(theme::TEXT).into(),
         cx,
     )
-    .h(px(theme::CONTROL_H))
-    .px(px(theme::CONTROL_PAD_X))
+    .h(px(theme::CTL))
+    .px(px(theme::S4))
     .child(
         text_ui()
             .font_weight(theme::W_BODY)
-            .text_color(rgb(theme::INK_STRONG))
+            .text_color(rgb(theme::TEXT))
             .child(label.into()),
     )
 }
 
-/// A secondary button (SPEC §5.2, §5.3): `CONTROL_H` at `R_CONTROL` on
-/// `paint::RAISED`, stepping to `paint::SELECTED` under the pointer and
-/// `paint::PRESS` pressed; its label `FS_LABEL` at `W_LABEL` in
-/// `INK_STRONG`, led by a `CONTROL_CHIP_ICON` glyph when it has one (then
-/// padded 10 / 12, the icon `CONTROL_CHIP_GAP` before the label).
+/// A secondary button (SPEC §5.2, §5.3): `CTL` at `R_CTL` on
+/// `SEL`, stepping to `SEL` under the pointer and
+/// `SEL` pressed; its label `T_MD` at `W_LABEL` in
+/// `TEXT`, led by a `ICON` glyph when it has one (then
+/// padded 10 / 12, the icon `S3` before the label).
 pub fn secondary_button(
     id: impl Into<ElementId>,
     glyph: Option<&'static str>,
@@ -1471,30 +1451,30 @@ pub fn secondary_button(
 ) -> Button {
     faded_button(
         id,
-        theme::paint::RAISED.into(),
-        theme::paint::SELECTED.into(),
-        theme::paint::PRESS.into(),
-        rgb(theme::INK_STRONG).into(),
+        theme::SEL.into(),
+        theme::SEL.into(),
+        theme::SEL.into(),
+        rgb(theme::TEXT).into(),
         cx,
     )
-    .h(px(theme::CONTROL_H))
-    .rounded(px(theme::R_CONTROL))
+    .h(px(theme::CTL))
+    .rounded(px(theme::R_CTL))
     .pl(px(if glyph.is_some() {
-        theme::CONTROL_CHIP_PAD_X
+        theme::S4
     } else {
-        theme::CONTROL_PAD_X
+        theme::S4
     }))
-    .pr(px(theme::CONTROL_PAD_X))
+    .pr(px(theme::S4))
     .child(
         text_ui()
             .flex()
             .items_center()
-            .gap(px(theme::CONTROL_CHIP_GAP))
-            .text_size(px(theme::FS_LABEL))
+            .gap(px(theme::S3))
+            .text_size(px(theme::T_MD))
             .font_weight(theme::W_LABEL)
-            .text_color(rgb(theme::INK_STRONG))
+            .text_color(rgb(theme::TEXT))
             .children(
-                glyph.map(|glyph| icons::icon(glyph, theme::CONTROL_CHIP_ICON, theme::INK_STRONG)),
+                glyph.map(|glyph| icons::icon(glyph, theme::ICON, theme::TEXT)),
             )
             .child(label.into()),
     )
@@ -1505,14 +1485,14 @@ pub fn secondary_button(
 pub enum IconSize {
     /// 20px around a 12px glyph: a button inside a field (search's clear).
     Inline,
-    /// `NAV_HEADING_BUTTON` (22px) around a `HEAD_CHEVRON` glyph: beside a
+    /// `CTL_XS` (22px) around a `ICON` glyph: beside a
     /// heading (the title's chevron).
     Compact,
-    /// `ICON_BUTTON` (28px) around an `ICON_BUTTON_GLYPH`: a bar's or a
+    /// `CTL` (28px) around an `ICON`: a bar's or a
     /// head's button.
     Standard,
-    /// `NAV_FOOT_BUTTON` (32px) at `NAV_FOOT_BUTTON_R` around an
-    /// `ICON_BUTTON_GLYPH`: the nav's foot.
+    /// `BAR` (32px) at `R_CARD` around an
+    /// `ICON`: the nav's foot.
     Large,
 }
 
@@ -1521,16 +1501,16 @@ impl IconSize {
     fn metrics(self) -> (f32, f32, f32) {
         match self {
             IconSize::Inline => (
-                theme::NAV_SEARCH_CLEAR_GLYPH + 2.0 * theme::NAV_SEARCH_ROW_GAP,
-                theme::NAV_SEARCH_CLEAR_GLYPH,
-                theme::R_CONTROL,
+                theme::ICON_SM + 2.0 * theme::S2,
+                theme::ICON_SM,
+                theme::R_CTL,
             ),
-            IconSize::Compact => (theme::NAV_HEADING_BUTTON, theme::HEAD_CHEVRON, theme::R_CONTROL),
-            IconSize::Standard => (theme::ICON_BUTTON, theme::ICON_BUTTON_GLYPH, theme::R_CONTROL),
+            IconSize::Compact => (theme::CTL_XS, theme::ICON, theme::R_CTL),
+            IconSize::Standard => (theme::CTL, theme::ICON, theme::R_CTL),
             IconSize::Large => (
-                theme::NAV_FOOT_BUTTON,
-                theme::ICON_BUTTON_GLYPH,
-                theme::NAV_FOOT_BUTTON_R,
+                theme::BAR,
+                theme::ICON,
+                theme::R_CARD,
             ),
         }
     }
@@ -1541,18 +1521,18 @@ impl IconSize {
 /// one value cannot be two states at once.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IconState {
-    /// Quiet ink rising to `INK_STRONG` under the pointer.
+    /// Quiet ink rising to `TEXT` under the pointer.
     Plain,
     /// It turns something on and off (the Panel, the details) and says
-    /// whether it is pressed: on, it rests on `paint::SELECTED` and steps to
-    /// `SELECTION_HOVER` under the pointer.
+    /// whether it is pressed: on, it rests on `SEL` and steps to
+    /// `SEL` under the pointer.
     Toggle(bool),
-    /// What it marks is done (a staged file, a reviewed one): `GREEN`.
+    /// What it marks is done (a staged file, a reviewed one): `OK`.
     Done,
-    /// Its next press destroys something (the side chat's trash): `RED`.
+    /// Its next press destroys something (the side chat's trash): `DANGER`.
     Armed,
-    /// A mode it started is running (an annotation): `SEND_LIT` on
-    /// `paint::LIT_WASH`.
+    /// A mode it started is running (an annotation): `ACCENT` on
+    /// `ACCENT_SOFT`.
     Lit,
     /// It cannot act now: its glyph at `ICON_DISABLED_OPACITY`, no hover
     /// ground, no press and no keyboard stop. Given why, its tooltip is
@@ -1578,28 +1558,28 @@ struct IconFace {
 
 impl IconFace {
     fn of(state: &IconState) -> Self {
-        let clear: Hsla = rgba(theme::TRANSPARENT).into();
-        let quiet: Hsla = rgba(theme::NAV_ICON_INK).into();
+        let clear: Hsla = theme::TRANSPARENT.into();
+        let quiet: Hsla = rgb(theme::TEXT_2).into();
         let still = |rest: Hsla, hover: Hsla, ink: Hsla| IconFace { rest, hover, ink, hover_ink: ink };
         match state {
             IconState::Plain | IconState::Toggle(false) => IconFace {
                 rest: clear,
-                hover: theme::paint::ICON_HOVER.into(),
+                hover: theme::HOVER.into(),
                 ink: quiet,
-                hover_ink: rgb(theme::INK_STRONG).into(),
+                hover_ink: rgb(theme::TEXT).into(),
             },
             IconState::Toggle(true) => IconFace {
-                rest: theme::paint::SELECTED.into(),
-                hover: theme::paint::SELECTION_HOVER.into(),
+                rest: theme::SEL.into(),
+                hover: theme::SEL.into(),
                 ink: quiet,
-                hover_ink: rgb(theme::INK_STRONG).into(),
+                hover_ink: rgb(theme::TEXT).into(),
             },
-            IconState::Done => still(clear, theme::paint::ICON_HOVER.into(), rgb(theme::GREEN).into()),
-            IconState::Armed => still(clear, theme::paint::ICON_HOVER.into(), rgb(theme::RED).into()),
+            IconState::Done => still(clear, theme::HOVER.into(), rgb(theme::OK).into()),
+            IconState::Armed => still(clear, theme::HOVER.into(), rgb(theme::DANGER).into()),
             IconState::Lit => still(
-                theme::paint::LIT_WASH.into(),
-                theme::paint::LIT_WASH.into(),
-                rgb(theme::SEND_LIT).into(),
+                theme::ACCENT_SOFT.into(),
+                theme::ACCENT_SOFT.into(),
+                rgb(theme::ACCENT).into(),
             ),
             IconState::Disabled(_) => still(clear, clear, quiet.opacity(theme::ICON_DISABLED_OPACITY)),
         }
@@ -1619,7 +1599,7 @@ pub fn icon_button(
 
 /// The one icon-only button: `glyph` centred in a `size` square, drawn as
 /// `state` says, its ground blending to its hover face under the pointer
-/// and to `paint::PRESS` pressed (`faded_button`). Live, it is a tab stop
+/// and to `SEL` pressed (`faded_button`). Live, it is a tab stop
 /// with the focus ring that Enter and Space press. A press on it never
 /// drags the slot or tab it sits on. `label` is its name to assistive
 /// technology; its id is its `debug_selector`. The caller adds a tooltip
@@ -1650,8 +1630,8 @@ pub fn icon_button_as(
             id,
             face.rest,
             face.hover,
-            theme::paint::PRESS.into(),
-            rgb(theme::INK_STRONG).into(),
+            theme::SEL.into(),
+            rgb(theme::TEXT).into(),
             cx,
         )
         .tab_stop(true),
@@ -1673,7 +1653,7 @@ pub fn icon_button_as(
         .size(px(edge))
         .p_0()
         .rounded(px(radius))
-        .child(icons::icon(glyph, glyph_size, theme::INK_STRONG).text_color(ink))
+        .child(icons::icon(glyph, glyph_size, theme::TEXT).text_color(ink))
 }
 
 // --------------------------------------------------------------- progress
@@ -1694,7 +1674,7 @@ pub fn progress_bar(id: impl Into<ElementId>, done: Option<f32>) -> gpui::compon
 /// track: the plan-usage ring, and a draft's environment chip while its
 /// Project is copied.
 pub fn progress_ring(size: f32, fraction: f32, ink: Hsla) -> Div {
-    let track: Hsla = rgb(theme::USAGE_POP_TRACK).into();
+    let track: Hsla = theme::SEL.into();
     div().flex_shrink_0().size(px(size)).child(
         gpui::canvas(
             |_, _, _| {},
@@ -1736,19 +1716,19 @@ pub fn progress_ring(size: f32, fraction: f32, ink: Hsla) -> Div {
 #[derive(Clone, Debug, Default)]
 pub struct MenuItem {
     pub label: SharedString,
-    /// Fuzzy-match runs in `label`, drawn in `INK_STRONG` at `W_LABEL`.
+    /// Fuzzy-match runs in `label`, drawn in `TEXT` at `W_LABEL`.
     pub matched: Vec<Range<usize>>,
     /// An aligned name column's width, when the rows share one.
     pub label_w: Option<f32>,
     /// A 12px leading mark and its ink.
     pub leading: Option<(&'static str, u32)>,
     /// A trailing detail: Ferrite's description of the row, or an `@`
-    /// row's directory (`INK_SUBTLE` in every state), in the row's UI face
+    /// row's directory (`TEXT_2` in every state), in the row's UI face
     /// as Claude's pickers draw both.
     pub detail: Option<SharedString>,
     /// The key that does the same thing, faint at the right edge.
     pub shortcut: Option<SharedString>,
-    /// A one-line description under the label (`INK_SUBTLE`, the meta size):
+    /// A one-line description under the label (`TEXT_2`, the meta size):
     /// the row grows to `FLOAT_ROW_NOTE_H` (a mode's "Always ask before
     /// making changes").
     pub note: Option<SharedString>,
@@ -1760,7 +1740,7 @@ pub struct MenuItem {
     pub tag: Option<SharedString>,
     pub checked: bool,
     /// Arms before it runs: at rest it reads like any row; armed, its label
-    /// turns `BLOCKED` and asks for the second press.
+    /// turns `DANGER` and asks for the second press.
     pub destructive: bool,
     pub disabled: bool,
     /// Why a disabled row is disabled, in its tooltip: a row stays one
@@ -1847,42 +1827,30 @@ pub struct RowInks {
 }
 
 /// The row state table, as data: rest, cursor, disabled, armed — every
-/// menu row's inks (`menu::row_face`). The name is
-/// content (`INK_STRONG`) in every live state, as Claude's menus; the
-/// description and key are meta (`INK_SUBTLE`), lifted to `INK_STRONG` on
-/// the filled cursor (or armed) row, where meta falls under its floor. A
-/// destructive row's label is `BLOCKED` in every live state, as Claude's
-/// red `Delete`; armed, it also holds the cursor's `paint::FLOAT_SEL`
-/// ground — colour on the word, never a wash (rule 2.2.4).
+/// menu row's inks (`menu::row_face`), the prototype's `.mi`: `TEXT_2` at
+/// rest, `TEXT` on the cursor row's `HOVER` ground, `TEXT_3` disabled. A
+/// destructive row's label is `DANGER` in every live state; armed, it also
+/// holds the cursor's ground — colour on the word, never a wash.
 pub fn row_inks(item: &MenuItem, cursor: bool, armed: bool) -> RowInks {
     if item.disabled {
         return RowInks {
-            label: theme::INK_SUBTLE,
-            detail: theme::INK_SUBTLE,
-            shortcut: theme::INK_SUBTLE,
+            label: theme::TEXT_3,
+            detail: theme::TEXT_3,
+            shortcut: theme::TEXT_3,
             ground: None,
         };
     }
     let filled = cursor || armed;
-    let label = if armed || item.destructive {
-        theme::BLOCKED
-    } else {
-        theme::INK_STRONG
-    };
-    let meta = if filled {
-        theme::INK_STRONG
-    } else {
-        theme::INK_SUBTLE
-    };
+    let ink = if filled { theme::TEXT } else { theme::TEXT_2 };
     RowInks {
-        label,
-        detail: meta,
-        shortcut: meta,
-        ground: filled.then_some(theme::paint::FLOAT_SEL.rgba()),
+        label: if armed || item.destructive { theme::DANGER } else { ink },
+        detail: ink,
+        shortcut: ink,
+        ground: filled.then_some(theme::HOVER.rgba()),
     }
 }
 
-/// Fuzzy-match runs as highlights (the prototype's `.m`): `INK_STRONG` at
+/// Fuzzy-match runs as highlights (the prototype's `.m`): `TEXT` at
 /// `W_LABEL`, in every float that filters — the palette, the `/` and `@`
 /// menus. One face, so the heavier run never moves a column. A disabled
 /// row paints none.
@@ -1899,7 +1867,7 @@ pub fn match_highlights(
             (
                 range.clone(),
                 HighlightStyle {
-                    color: Some(rgb(theme::INK_STRONG).into()),
+                    color: Some(rgb(theme::TEXT).into()),
                     font_weight: Some(theme::W_LABEL),
                     ..Default::default()
                 },
@@ -1922,7 +1890,7 @@ pub fn home_relative(path: &std::path::Path) -> String {
 /// A fold's chevron, every surface's (the nav's sections, the
 /// panel's file blocks, the usage card's folds): `chevron-right` while
 /// folded, a quarter turn down while open. The turn eases over
-/// `motion::CHEVRON` (Claude's 60ms) when the fold flips under it, keyed
+/// `motion::CHEVRON` when the fold flips under it, keyed
 /// by `id`; first paint lands (`motion::settled`).
 pub fn fold_chevron(id: impl Into<ElementId>, open: bool, size: f32, ink: u32) -> impl IntoElement {
     motion::settled(id, open, motion::CHEVRON, move |turn| {
@@ -1937,10 +1905,10 @@ pub fn chevron_at(turn: f32, size: f32, ink: u32) -> gpui::Svg {
     ))
 }
 
-/// A menu section title: the grid's type, `W_LABEL` `INK_SUBTLE`, an optional
+/// A menu section title: the grid's type, `W_LABEL` `TEXT_2`, an optional
 /// leading mark and an optional note after it. Its mark and title share the
 /// rows' leading edge. A section that follows rows is set apart from them
-/// by `.mt(MENU_GROUP_GAP)` (space), never a rule.
+/// by `S4` of space, never a rule.
 pub fn menu_section(
     title: impl Into<SharedString>,
     leading: Option<(&'static str, u32)>,
@@ -1952,19 +1920,19 @@ pub fn menu_section(
     text_meta()
         .flex()
         .items_end()
-        .h(px(theme::FLOAT_SECTION_H))
+        .h(px(theme::CTL_SM))
         .px(px(theme::MENU_ROW_PAD_X))
-        .pb(px(theme::SPACE_1))
+        .pb(px(theme::S2))
         .cursor_default()
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(theme::SPACE_2))
-                .h(px(theme::LH_UI))
+                .gap(px(theme::S4))
+                .h(px(theme::LH_LG))
                 .min_w_0()
                 .when_some(leading, |line, (path, ink)| {
-                    line.child(icons::icon(path, theme::STATUS_LOGO, ink))
+                    line.child(icons::icon(path, theme::ICON_SM, ink))
                 })
                 .child(div().font_weight(theme::W_LABEL).child(title.into()))
                 .children(note),
@@ -2122,10 +2090,10 @@ impl Choice {
 }
 
 /// The limits a summoned surface rests within (rule 2.4.3): `floor` is the
-/// edge a surface opening upward rests `FLOAT_OFFSET` above so that edge
+/// edge a surface opening upward rests `S3` above so that edge
 /// stays whole — the bar's top for a status-line trigger, a Pane's Composer
 /// for its own; `limit_right` is the right edge it never crosses — the
-/// window's margin, or the Pane's inner edge (`PANE_PAD_X` in).
+/// window's margin, or the Pane's inner edge (`S6` in).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FloatPlace {
     pub floor: f32,
@@ -2134,8 +2102,8 @@ pub struct FloatPlace {
 
 impl FloatPlace {
     /// A card's anchor point, from its trigger's bounds and never the
-    /// pointer: opening up, its foot rests `FLOAT_OFFSET` above the floor;
-    /// opening down, its head `FLOAT_OFFSET` under the trigger. It hangs by
+    /// pointer: opening up, its foot rests `S3` above the floor;
+    /// opening down, its head `S3` under the trigger. It hangs by
     /// its right corner at the trigger's right edge, pulled left to stay
     /// inside `limit_right`.
     pub fn card_corner(
@@ -2145,9 +2113,9 @@ impl FloatPlace {
     ) -> gpui::Point<gpui::Pixels> {
         let x = f32::from(trigger.right()).min(self.limit_right);
         let y = if up {
-            self.floor - theme::FLOAT_OFFSET
+            self.floor - theme::S3
         } else {
-            f32::from(trigger.bottom()) + theme::FLOAT_OFFSET
+            f32::from(trigger.bottom()) + theme::S3
         };
         point(px(x), px(y))
     }
@@ -2205,10 +2173,10 @@ pub fn scrollbar_bar(
 
 /// A CI check's state, one vocabulary for every surface that lists checks
 /// (the Pane head's checks card), so a state reads the same a click apart. Colour is state (rule 6):
-/// a failure is `BLOCKED`; a run still going the working mark, its orbs
-/// white; a pass is done, a shape (`check-circle`) in `INK_SUBTLE`, never
+/// a failure is `DANGER`; a run still going the working mark, its orbs
+/// white; a pass is done, a shape (`check-circle`) in `TEXT_2`, never
 /// the green a running one wears; a queued run a hollow ring and a skipped
-/// one the ring crossed by a dash, both in `TEXT_FAINT` — they claim
+/// one the ring crossed by a dash, both in `TEXT_3` — they claim
 /// nothing. Only a failure colours its word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CheckMark {
@@ -2223,22 +2191,22 @@ impl CheckMark {
     /// The mark's ink.
     pub fn ink(self) -> u32 {
         match self {
-            CheckMark::Failed => theme::BLOCKED,
-            CheckMark::Running => theme::RUNNING,
-            CheckMark::Passed => theme::INK_SUBTLE,
-            CheckMark::Queued | CheckMark::Skipped => theme::TEXT_FAINT,
+            CheckMark::Failed => theme::DANGER,
+            CheckMark::Running => theme::OK,
+            CheckMark::Passed => theme::TEXT_2,
+            CheckMark::Queued | CheckMark::Skipped => theme::TEXT_3,
         }
     }
 
     /// The state word's ink: only a failure is coloured.
     pub fn word_ink(self) -> u32 {
         match self {
-            CheckMark::Failed => theme::BLOCKED,
-            _ => theme::INK_SUBTLE,
+            CheckMark::Failed => theme::DANGER,
+            _ => theme::TEXT_2,
         }
     }
 
-    /// The mark in its `CHECK_MARK` box.
+    /// The mark in its `ICON` box.
     pub fn element(self) -> AnyElement {
         let ink = self.ink();
         let ring = || {
@@ -2253,12 +2221,12 @@ impl CheckMark {
         };
         let drawn = match self {
             CheckMark::Failed => {
-                icons::icon(icons::X_CIRCLE, theme::CHECK_MARK, ink).into_any_element()
+                icons::icon(icons::X_CIRCLE, theme::ICON, ink).into_any_element()
             }
             CheckMark::Passed => {
-                icons::icon(icons::CHECK_CIRCLE, theme::CHECK_MARK, ink).into_any_element()
+                icons::icon(icons::CHECK_CIRCLE, theme::ICON, ink).into_any_element()
             }
-            CheckMark::Running => working_mark(theme::CHECK_MARK, theme::INK_STRONG),
+            CheckMark::Running => working_mark(theme::ICON, theme::TEXT),
             CheckMark::Queued => ring().into_any_element(),
             CheckMark::Skipped => ring()
                 .child(div().w(px(theme::CHECK_SKIP_DASH)).h(px(1.)).bg(rgb(ink)))
@@ -2269,7 +2237,7 @@ impl CheckMark {
             .flex_shrink_0()
             .items_center()
             .justify_center()
-            .size(px(theme::CHECK_MARK))
+            .size(px(theme::ICON))
             .child(drawn)
             .into_any_element()
     }
@@ -2281,9 +2249,9 @@ impl CheckMark {
 /// then back. The check alone says it: gpui hides a tooltip on the press
 /// and builds the next one once, so a swapped tooltip would show late and
 /// outlive the hold. The door is `size` square at
-/// `radius` holding a `glyph`-sized icon in `INK_SUBTLE`; its hover is the
-/// raised blend, or, on a ground already `RAISED` (`on_raised`), a step up
-/// to `SELECTED`. It keeps its own moment of having copied (keyed by `id`),
+/// `radius` holding a `glyph`-sized icon in `TEXT_2`; its hover is the
+/// raised blend, or, on a ground already `SEL` (`on_raised`), a step up
+/// to `SEL`. It keeps its own moment of having copied (keyed by `id`),
 /// so a caller holds no state for it. A press on it is its own: it never
 /// reaches the row under it.
 #[derive(IntoElement)]
@@ -2304,8 +2272,8 @@ pub fn copy_button(id: impl Into<ElementId>, text: impl Into<SharedString>) -> C
         text: text.into(),
         tooltip: "Copy".into(),
         size: theme::MESSAGE_ACTION,
-        glyph: theme::MESSAGE_ACTION_GLYPH,
-        radius: theme::R_CONTROL,
+        glyph: theme::ICON_SM,
+        radius: theme::R_CTL,
         on_raised: false,
     }
 }
@@ -2326,8 +2294,8 @@ impl CopyButton {
         self
     }
 
-    /// The door stands on a `RAISED` ground: its hover steps up to
-    /// `SELECTED`.
+    /// The door stands on a `SEL` ground: its hover steps up to
+    /// `SEL`.
     pub fn on_raised(mut self) -> Self {
         self.on_raised = true;
         self
@@ -2357,8 +2325,8 @@ impl gpui::RenderOnce for CopyButton {
             door.cursor_pointer()
                 .bg(motion::hover_blend(
                     &key,
-                    theme::paint::RAISED.into(),
-                    theme::paint::SELECTED.into(),
+                    theme::SEL.into(),
+                    theme::SEL.into(),
                 ))
                 .on_hover(motion::hover_listener(key))
         } else {
@@ -2393,7 +2361,7 @@ impl gpui::RenderOnce for CopyButton {
             .child(icons::icon(
                 if shown { icons::CHECK } else { icons::COPY },
                 self.glyph,
-                theme::INK_SUBTLE,
+                theme::TEXT_2,
             ))
     }
 }
@@ -2407,17 +2375,18 @@ mod tests {
         rgb(value).into()
     }
 
-    /// Theme rule 2: the one cast shadow, down and small, never inset.
+    /// The one cast shadow, down and small, never inset.
     #[test]
     fn the_float_shadow_is_one_small_cast() {
         let layers = float_shadow();
         assert_eq!(layers.len(), 1);
         let shadow = &layers[0];
         assert!(!shadow.inset);
-        assert_eq!(shadow.color, rgba(theme::SHADOW_FLOAT).into());
-        assert_eq!(shadow.offset.y, px(theme::SHADOW_FLOAT_Y));
-        assert_eq!(shadow.blur_radius, px(theme::SHADOW_FLOAT_BLUR));
-        assert_eq!(shadow.spread_radius, px(0.));
+        assert_eq!(shadow.color, theme::LIFT.into());
+        assert_eq!(shadow.offset.y, px(theme::LIFT_Y));
+        // gpui's blur radius is half a CSS blur.
+        assert_eq!(shadow.blur_radius, px(theme::LIFT_BLUR / 2.0));
+        assert_eq!(shadow.spread_radius, px(theme::LIFT_SPREAD));
     }
 
     #[test]
@@ -2429,11 +2398,9 @@ mod tests {
     fn a_floating_surface_wears_the_float_ground_the_strong_line_and_the_shadow() {
         let mut surface = floating_surface();
         let style = surface.style();
-        assert_eq!(style.background, Some(Fill::from(theme::paint::FLOAT)));
-        assert_eq!(style.border_color, Some(theme::paint::FLOAT_EDGE.into()));
-        // Floats are opaque (FL-15).
-        assert!(theme::paint::FLOAT.is_opaque() && theme::paint::FLOAT_SEL.is_opaque());
-        assert_eq!(style.corner_radii.top_left, Some(px(theme::R_FLOAT).into()));
+        assert_eq!(style.background, Some(Fill::from(rgb(theme::FLOAT))));
+        assert_eq!(style.border_color, Some(theme::LINE_2.into()));
+        assert_eq!(style.corner_radii.top_left, Some(px(theme::R_CARD).into()));
         assert_eq!(style.box_shadow, Some(float_shadow()));
         assert_eq!(style.text.font_family, Some(theme::FONT_UI.into()));
     }
@@ -2444,16 +2411,16 @@ mod tests {
             (
                 text_ui(),
                 theme::FONT_UI,
-                theme::FS_UI,
-                theme::LH_UI,
-                theme::INK_STRONG,
+                theme::T_MD,
+                theme::LH_LG,
+                theme::TEXT,
             ),
             (
                 text_meta(),
                 theme::FONT_UI,
-                theme::FS_UI,
-                theme::LH_UI,
-                theme::INK_SUBTLE,
+                theme::T_MD,
+                theme::LH_LG,
+                theme::TEXT_2,
             ),
         ] {
             let text = &run.style().text;
@@ -2469,77 +2436,73 @@ mod tests {
         let focus = control_focus(StyleRefinement::default());
         let shadow = &focus.box_shadow.clone().expect("an inset outline")[0];
         assert!(shadow.inset);
-        assert_eq!(shadow.color, rgba(theme::FOCUS_RING).into());
-        assert_eq!(shadow.spread_radius, px(theme::FOCUS_RING_W));
-        assert_eq!(theme::FOCUS_RING_W, 1.);
+        assert_eq!(shadow.color, theme::PRIMARY_RING.into());
+        assert_eq!(shadow.spread_radius, px(theme::HAIRLINE_W));
+        assert_eq!(theme::HAIRLINE_W, 1.);
         let mut ringed = focused(div(), true);
         assert_eq!(ringed.style().box_shadow, focus.box_shadow);
         let mut plain = focused(div(), false);
         assert_eq!(plain.style().box_shadow, None);
         let primary = primary_focus(StyleRefinement::default());
         let shadow = &primary.box_shadow.expect("an inset outline")[0];
-        assert_eq!(shadow.color, rgb(theme::INK_STRONG).into());
+        assert_eq!(shadow.color, rgb(theme::TEXT).into());
         assert_eq!(primary_face(false), theme::PRIMARY);
-        assert_eq!(primary_ink(false), theme::ON_PRIMARY);
-        assert_eq!(primary_face(true), theme::SELECTED);
-        assert_eq!(primary_ink(true), theme::INK_SUBTLE);
+        assert_eq!(primary_ink(false), theme::TEXT);
+        assert_eq!(primary_face(true), theme::SEL);
+        assert_eq!(primary_ink(true), theme::TEXT_2);
     }
 
     #[test]
     fn marks_hold_their_boxes() {
         // The dots are the face's own glyphs, typed in their ink.
-        let mut dot = status_dot(theme::RUNNING);
+        let mut dot = status_dot(theme::OK);
         assert_eq!(
             dot.style().text.color,
-            Some(rgb(theme::RUNNING).into()),
+            Some(rgb(theme::OK).into()),
             "● in its ink"
         );
         assert_eq!(dot.style().background, None, "typed, not painted");
-        let mut ring = status_ring(theme::TEXT_FAINT);
-        assert_eq!(ring.style().text.color, Some(rgb(theme::TEXT_FAINT).into()));
+        let mut ring = status_ring(theme::TEXT_3);
+        assert_eq!(ring.style().text.color, Some(rgb(theme::TEXT_3).into()));
     }
 
     #[test]
     fn menu_rows_follow_the_state_table() {
         let rest = MenuItem::new("Rename");
-        let fill = theme::paint::FLOAT_SEL.rgba();
+        let fill = theme::HOVER.rgba();
         assert_eq!(
             row_inks(&rest, false, false),
             RowInks {
-                label: theme::INK_STRONG,
-                detail: theme::INK_SUBTLE,
-                shortcut: theme::INK_SUBTLE,
+                label: theme::TEXT_2,
+                detail: theme::TEXT_2,
+                shortcut: theme::TEXT_2,
                 ground: None
             }
         );
-        // The cursor row lifts its meta to content on its fill.
+        // The cursor row lifts its inks to content on its fill.
         let cursor = row_inks(&rest, true, false);
         assert_eq!(
             cursor,
             RowInks {
-                label: theme::INK_STRONG,
-                detail: theme::INK_STRONG,
-                shortcut: theme::INK_STRONG,
+                label: theme::TEXT,
+                detail: theme::TEXT,
+                shortcut: theme::TEXT,
                 ground: Some(fill)
             }
         );
         let delete = MenuItem::new("Delete thread").destructive();
-        assert_eq!(row_inks(&delete, false, false).label, theme::BLOCKED);
-        assert_eq!(row_inks(&delete, true, false).label, theme::BLOCKED);
+        assert_eq!(row_inks(&delete, false, false).label, theme::DANGER);
+        assert_eq!(row_inks(&delete, true, false).label, theme::DANGER);
         let armed = row_inks(&delete, false, true);
-        assert_eq!((armed.label, armed.ground), (theme::BLOCKED, Some(fill)));
+        assert_eq!((armed.label, armed.ground), (theme::DANGER, Some(fill)));
         let dead = MenuItem::new("Reveal").disabled(true);
         let inks = row_inks(&dead, true, false);
-        assert_eq!((inks.label, inks.ground), (theme::INK_SUBTLE, None));
-        // TEXT_FAINT is never text, in any state.
-        for inks in [row_inks(&rest, false, false), cursor, armed, inks] {
-            assert!(![inks.label, inks.detail, inks.shortcut].contains(&theme::TEXT_FAINT));
-        }
+        assert_eq!((inks.label, inks.ground), (theme::TEXT_3, None));
         assert_eq!(MenuItem::new("x").shortcut("").shortcut, None);
         assert!(match_highlights(std::slice::from_ref(&(0..2)), true).is_empty());
         let lit = match_highlights(std::slice::from_ref(&(0..2)), false);
         assert_eq!(lit[0].1.font_weight, Some(theme::W_LABEL));
-        assert_eq!(lit[0].1.color, Some(rgb(theme::INK_STRONG).into()));
+        assert_eq!(lit[0].1.color, Some(rgb(theme::TEXT).into()));
     }
 
     #[test]
@@ -2566,7 +2529,7 @@ mod tests {
         };
         assert_eq!(
             row_inks(&dead.item(true), false, false).label,
-            theme::INK_SUBTLE
+            theme::TEXT_3
         );
         // A menu row is neutral whatever it names: `Manual`'s amber is
         // its footer chip's alone (Claude's).
@@ -2576,7 +2539,7 @@ mod tests {
         };
         assert_eq!(
             row_inks(&manual.item(false), false, false).label,
-            theme::INK_STRONG
+            theme::TEXT_2
         );
     }
 
@@ -2622,10 +2585,10 @@ mod tests {
         assert!((shine_lift(Activity, left + 10.8, 200.0, 15) - 0.12).abs() < 1e-3);
         assert!((shine_lift(Activity, left + 25.2, 200.0, 15) - 0.55).abs() < 1e-3);
         assert!((shine_lift(Activity, left + 36.0, 200.0, 15) - 1.0).abs() < 1e-3);
-        // Over `INK_SUBTLE` it crests at `INK_STRONG`.
+        // Over `TEXT_2` it crests at `TEXT`.
         assert_eq!(
-            shimmer_crest(theme::INK_SUBTLE),
-            Hsla::from(rgb(theme::INK_STRONG))
+            shimmer_crest(theme::TEXT_2),
+            Hsla::from(rgb(theme::TEXT))
         );
     }
 
@@ -2667,8 +2630,8 @@ mod tests {
         impl gpui::Render for Board {
             fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
                 div()
-                    .child(working_mark(theme::CHECK_MARK, theme::RUNNING))
-                    .child(shimmer("Working", theme::INK_SUBTLE))
+                    .child(working_mark(theme::ICON, theme::OK))
+                    .child(shimmer("Working", theme::TEXT_2))
             }
         }
         let window = cx.add_window(|_, _| Board);
@@ -2687,7 +2650,7 @@ mod tests {
         struct Line;
         impl gpui::Render for Line {
             fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-                div().child(shine("Thinking", theme::INK_SUBTLE, Shine::Activity))
+                div().child(shine("Thinking", theme::TEXT_2, Shine::Activity))
             }
         }
         let window = cx.add_window(|_, _| Line);
@@ -2711,7 +2674,7 @@ mod tests {
             fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
                 div().flex().w(px(80.)).child(shimmer(
                     "Checking the supplied arguments",
-                    theme::INK_SUBTLE,
+                    theme::TEXT_2,
                 ))
             }
         }
@@ -2755,7 +2718,7 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let button = cx.debug_bounds("icon-under-test").expect("the button, under its id");
-        assert_eq!(button.size, gpui::size(px(theme::ICON_BUTTON), px(theme::ICON_BUTTON)));
+        assert_eq!(button.size, gpui::size(px(theme::CTL), px(theme::CTL)));
         cx.simulate_click(button.center(), Modifiers::default());
         assert_eq!(presses.get(), 1, "a press runs its handler");
         assert_eq!(keyed.get(), 0);
@@ -2785,27 +2748,27 @@ mod tests {
     /// is the rest ink faded with no hover face.
     #[test]
     fn each_icon_state_draws_the_themes_ink_and_ground() {
-        let clear: Hsla = rgba(theme::TRANSPARENT).into();
-        let quiet: Hsla = rgba(theme::NAV_ICON_INK).into();
-        let strong: Hsla = rgb(theme::INK_STRONG).into();
-        let hover: Hsla = theme::paint::ICON_HOVER.into();
+        let clear: Hsla = theme::TRANSPARENT.into();
+        let quiet: Hsla = rgb(theme::TEXT_2).into();
+        let strong: Hsla = rgb(theme::TEXT).into();
+        let hover: Hsla = theme::HOVER.into();
         let face = |rest, hover, ink, hover_ink| IconFace { rest, hover, ink, hover_ink };
         let cases = [
             (IconState::Plain, face(clear, hover, quiet, strong)),
             (IconState::Toggle(false), face(clear, hover, quiet, strong)),
             (
                 IconState::Toggle(true),
-                face(theme::paint::SELECTED.into(), theme::paint::SELECTION_HOVER.into(), quiet, strong),
+                face(theme::SEL.into(), theme::SEL.into(), quiet, strong),
             ),
-            (IconState::Done, face(clear, hover, rgb(theme::GREEN).into(), rgb(theme::GREEN).into())),
-            (IconState::Armed, face(clear, hover, rgb(theme::RED).into(), rgb(theme::RED).into())),
+            (IconState::Done, face(clear, hover, rgb(theme::OK).into(), rgb(theme::OK).into())),
+            (IconState::Armed, face(clear, hover, rgb(theme::DANGER).into(), rgb(theme::DANGER).into())),
             (
                 IconState::Lit,
                 face(
-                    theme::paint::LIT_WASH.into(),
-                    theme::paint::LIT_WASH.into(),
-                    rgb(theme::SEND_LIT).into(),
-                    rgb(theme::SEND_LIT).into(),
+                    theme::ACCENT_SOFT.into(),
+                    theme::ACCENT_SOFT.into(),
+                    rgb(theme::ACCENT).into(),
+                    rgb(theme::ACCENT).into(),
                 ),
             ),
             (
@@ -2863,7 +2826,7 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let button = cx.debug_bounds("icon-under-test").expect("the button, under its id");
-        assert_eq!(button.size, gpui::size(px(theme::ICON_BUTTON), px(theme::ICON_BUTTON)));
+        assert_eq!(button.size, gpui::size(px(theme::CTL), px(theme::CTL)));
         cx.simulate_click(button.center(), Modifiers::default());
         assert_eq!(presses.get(), 0, "a press does nothing");
         assert_eq!(beneath.get(), 0, "nor reaches what it sits on");
@@ -2904,7 +2867,7 @@ mod tests {
                     div()
                         .id("stage")
                         .debug_selector(|| "stage".into())
-                        .size(px(theme::ICON_BUTTON))
+                        .size(px(theme::CTL))
                         .tooltip(move |window, cx| {
                             built.borrow_mut().push(words);
                             crate::menu::tooltip(words)(window, cx)
