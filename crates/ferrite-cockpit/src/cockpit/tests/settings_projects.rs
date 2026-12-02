@@ -133,8 +133,7 @@ fn a_refused_thread_delete_is_said_on_the_projects_row(cx: &mut TestAppContext) 
         assert_eq!(view.nav_notice.text(), None, "said on the page, not behind it");
     });
     assert_eq!(row(&view, atlas, cx), Some(at));
-    let said = text(cx, &refusal);
-    assert!(said.starts_with("1 thread not deleted: "), "{said}");
+    assert_eq!(text(cx, &refusal), "1 thread could not be deleted.");
     assert_eq!(text(cx, &count), "No threads", "an unreadable log records no Project");
 
     press(cx, &format!("project-remove-{at}"));

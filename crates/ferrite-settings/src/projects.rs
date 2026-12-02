@@ -9,6 +9,7 @@
 //! it hears as `answered`.
 
 use std::collections::HashSet;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -39,26 +40,25 @@ pub enum ProjectsEvent {
     Remove(ProjectKey),
 }
 
-/// Why the window's removal of a Project stopped short.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Why the window's removal of a Project stopped short. The Servers' own
+/// words are the diagnostics log's, not the page's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// Its Servers refused `count` of its Threads' deletes, the last for
-    /// `last`: the Project stays, with the Threads that went no longer
-    /// counted.
-    Threads { count: usize, last: String },
-    /// Its Server refused the Project itself.
-    Project(String),
+    /// This many of its Threads could not be deleted: the Project stays,
+    /// with the Threads that went no longer counted.
+    Threads(NonZeroUsize),
+    /// Its Server would not remove the Project itself.
+    Project,
 }
 
 impl Refusal {
-    /// The line said under the Project's row.
-    fn said(&self) -> SharedString {
+    /// The one plain line said under the Project's row.
+    fn said(self) -> SharedString {
         match self {
-            Refusal::Threads { count: 1, last } => format!("1 thread not deleted: {last}"),
-            Refusal::Threads { count, last } => format!("{count} threads not deleted, last: {last}"),
-            Refusal::Project(error) => format!("Project not removed: {error}"),
+            Refusal::Threads(count) if count.get() == 1 => "1 thread could not be deleted.".into(),
+            Refusal::Threads(count) => format!("{count} threads could not be deleted.").into(),
+            Refusal::Project => "Could not be removed.".into(),
         }
-        .into()
     }
 }
 
@@ -72,7 +72,7 @@ pub struct ProjectsView {
     removing: HashSet<ProjectKey>,
     /// The Project whose last removal stopped short, and why: said under
     /// its row until that row's Remove is pressed again.
-    refused: Option<(ProjectKey, SharedString)>,
+    refused: Option<(ProjectKey, Refusal)>,
 }
 
 impl EventEmitter<ProjectsEvent> for ProjectsView {}
@@ -102,7 +102,7 @@ impl ProjectsView {
     pub fn answered(&mut self, project: ProjectKey, refusal: Option<Refusal>, cx: &mut Context<Self>) {
         self.removing.remove(&project);
         if let Some(refusal) = refusal {
-            self.refused = Some((project, refusal.said()));
+            self.refused = Some((project, refusal));
         }
         cx.notify();
     }
@@ -197,9 +197,8 @@ impl ProjectsView {
                 action,
                 refusal: self
                     .refused
-                    .as_ref()
                     .filter(|(project, _)| *project == key)
-                    .map(|(_, reason)| reason.clone()),
+                    .map(|(_, refusal)| refusal.said()),
             }),
         )
     }
@@ -406,8 +405,8 @@ mod tests {
         assert_eq!(heard.take(), [ProjectsEvent::Remove(empty)]);
     }
 
-    /// A removal that stopped short says why under its own row, until that
-    /// row's Remove is pressed again.
+    /// A removal that stopped short says so in one plain line under its
+    /// own row, until that row's Remove is pressed again.
     #[gpui::test]
     fn a_refusal_is_said_under_its_row_until_it_is_pressed_again(cx: &mut TestAppContext) {
         let (host, _kept, cx) = open(four(), cx);
@@ -416,20 +415,17 @@ mod tests {
         let refuse = |refusal: Refusal, cx: &mut VisualTestContext| {
             page.update(cx, |page, cx| page.answered(solo, Some(refusal), cx));
             cx.run_until_parked();
+            let line = cx
+                .update(|window, _| window.debug_bounds("project-refusal-3"))
+                .expect("said under its row");
+            let row = ferrite_ui::theme::SPACE_1 + ferrite_ui::theme::LH_META;
+            assert_eq!(line.size.height, px(row), "on one line");
             text(cx, "project-refusal-3")
         };
-        assert_eq!(
-            refuse(Refusal::Project("in use".into()), cx),
-            "Project not removed: in use"
-        );
-        assert_eq!(
-            refuse(Refusal::Threads { count: 3, last: "gone".into() }, cx),
-            "3 threads not deleted, last: gone"
-        );
-        assert_eq!(
-            refuse(Refusal::Threads { count: 1, last: "unreadable".into() }, cx),
-            "1 thread not deleted: unreadable"
-        );
+        let threads = |count| Refusal::Threads(NonZeroUsize::new(count).unwrap());
+        assert_eq!(refuse(Refusal::Project, cx), "Could not be removed.");
+        assert_eq!(refuse(threads(3), cx), "3 threads could not be deleted.");
+        assert_eq!(refuse(threads(1), cx), "1 thread could not be deleted.");
         assert!(!shows(cx, "project-refusal-0"));
 
         click(cx, "project-remove-0");

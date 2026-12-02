@@ -7,9 +7,12 @@
 //! once all have answered the Project goes. Its Server refuses a Project
 //! any Thread still records, so a refused delete leaves the Project, and
 //! the next press deletes what is left. How a removal went goes back to
-//! the page (`answered`), which says why one stopped short under the
-//! Project's row. Whether a Project can go now, and whether its last
+//! the page (`answered`), which says in a plain line under the Project's
+//! row that one stopped short; the Servers' own words go to the
+//! diagnostics log. Whether a Project can go now, and whether its last
 //! removal is still being answered, are the page's.
+
+use std::num::NonZeroUsize;
 
 use super::*;
 use ferrite_settings::projects::{ListedProject, ProjectsEvent, ProjectsView, Refusal};
@@ -65,14 +68,17 @@ impl CockpitView {
             move |view, deleted, cx| {
                 view.sync_panes(cx);
                 view.parked_changed(cx);
-                let refused: Vec<String> = deleted
+                let refused: Vec<_> = deleted
                     .into_iter()
-                    .filter_map(|(_, deleted)| deleted.err())
-                    .map(|error| error.to_string())
+                    .filter_map(|(thread, deleted)| Some((thread, deleted.err()?)))
                     .collect();
-                if let Some(last) = refused.last() {
-                    let count = refused.len();
-                    answer(Some(Refusal::Threads { count, last: last.clone() }), cx);
+                // The page says how many; why is the diagnostics log's.
+                for (thread, error) in &refused {
+                    let thread = thread.thread();
+                    ferrite_core::log!("removing a project: thread {thread} was not deleted: {error}");
+                }
+                if let Some(count) = NonZeroUsize::new(refused.len()) {
+                    answer(Some(Refusal::Threads(count)), cx);
                     cx.notify();
                     return;
                 }
@@ -85,7 +91,11 @@ impl CockpitView {
                         if removed.is_ok() && view.nav_filter == Some(project) {
                             view.nav_filter = None;
                         }
-                        answer(removed.err().map(|error| Refusal::Project(error.to_string())), cx);
+                        let refusal = removed.err().map(|error| {
+                            ferrite_core::log!("a project was not removed: {error}");
+                            Refusal::Project
+                        });
+                        answer(refusal, cx);
                         cx.notify();
                     },
                     cx,
