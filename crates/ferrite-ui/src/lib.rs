@@ -1,6 +1,7 @@
 // Ferrite's shared UI: what the Cockpit and the Pane both draw with.
 pub mod age;
 pub mod answer;
+pub mod art;
 pub mod components;
 pub mod controls;
 #[cfg(any(test, feature = "test-support"))]
