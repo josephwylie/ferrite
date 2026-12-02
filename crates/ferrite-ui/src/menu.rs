@@ -129,8 +129,9 @@ pub fn key_label(keys: &str) -> Div {
 /// A row's face with no id and no pointer role, the prototype's `.mi`:
 /// `ROW` high, `MENU_ROW_PAD_X` either side, its parts `S4` apart, radius
 /// `R_CTL`; a leading mark, the label (strong on its fuzzy matches), the
-/// description after it, a 12px check on the standing choice in the row's
-/// ink, and the key hard right (`.kbd`). The cursor (or an armed) row is `HOVER`; its
+/// description after it, the 12px ringed check (the prototype's `check`)
+/// on the standing choice in the row's ink, and the key hard right
+/// (`.kbd`). The cursor (or an armed) row is `HOVER`; its
 /// inks are `components::row_inks`.
 pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
     let inks = components::row_inks(item, cursor, armed);
@@ -243,7 +244,7 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
                     .flex()
                     .flex_shrink_0()
                     .debug_selector(|| "float-check".into())
-                    .child(icons::icon(icons::CHECK, ICON_SM, ink)),
+                    .child(icons::icon(icons::CHECK_CIRCLE, ICON_SM, ink)),
             )
         })
         .when_some(item.shortcut.clone(), |row, keys| {
@@ -1113,6 +1114,14 @@ impl ChoiceContent {
             .child(surface)
             .children(side)
             .children(further);
+        // It comes in as every menu does (`motion::MENU`), in place: a
+        // placed menu measures its own box.
+        let menus = crate::motion::float_in(
+            crate::motion::MENU,
+            ("choice-menu-in", self.state.entity_id().as_u64() as usize),
+            menus,
+            crate::motion::Opens::InPlace,
+        );
         let Some(place) = self.place else {
             return menus.into_any_element();
         };

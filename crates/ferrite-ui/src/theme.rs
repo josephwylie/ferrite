@@ -1347,7 +1347,7 @@ pub const COMPOSER_TEXT_PAD_Y: f32 = (CTL - COMPOSER_ROW_H) / 2.0;
 /// The plan-usage popover a click on the ring opens (the prototype's usage
 /// float): `USAGE_POP_W` wide. Its foot rests `S4` above the ring's box,
 /// its right edge on the box's.
-pub const USAGE_POP_W: f32 = 22.0 * S6;
+pub const USAGE_POP_W: f32 = 260.0;
 pub const CONTEXT_RING: f32 = ICON;
 pub const CONTEXT_RING_STROKE: f32 = 2.0;
 // ----------------------------------------- menus, sheets and notifications
@@ -1365,12 +1365,12 @@ pub const SLASH_MENU_W: f32 = 30.0 * S6;
 pub const WORKSPACE_MENU_W: f32 = 21.0 * S6;
 /// The `/`, `@` and `$` drawer's cap (T3's `max-h-72`); its rows scroll.
 pub const SLASH_MENU_MAX_H: f32 = 18.0 * S6;
-/// The Composer's menus at Claude's widths: an effort ladder, the
-/// permission menu (its segmented modes over the hovered mode's line), and
-/// the `+` menu. A submenu opens `S1` beside its menu.
+/// The Composer's menus: an effort ladder at Claude's width, then the
+/// permission menu and the `+` menu at the prototype's (its mode and attach
+/// floats). A submenu opens `S1` beside its menu.
 pub const EFFORT_MENU_W: f32 = 20.0 * S6;
-pub const MODE_MENU_W: f32 = 20.0 * S6;
-pub const ATTACH_MENU_W: f32 = 14.0 * S6;
+pub const MODE_MENU_W: f32 = 220.0;
+pub const ATTACH_MENU_W: f32 = 228.0;
 /// The model picker (T3's docked `ProviderModelPicker`): one popover over
 /// the Composer with no padding of its own, its columns a provider rail
 /// (`w-11`, `p-1 gap-1`), the searchable list (rail and list together

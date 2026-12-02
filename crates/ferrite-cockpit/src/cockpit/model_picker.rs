@@ -768,12 +768,14 @@ impl ModelPickerView {
                             cx.emit(ModelPickerEvent::Pick(Picked::Rung(at)));
                         }),
                     )
+                    // The `.mi` inks: `TEXT_2`, `TEXT` chosen or under the cursor.
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_color(rgb(TEXT))
+                            .text_size(px(T_MD))
+                            .text_color(rgb(if rung.active || cursor { TEXT } else { TEXT_2 }))
                             .child(rung.name.clone()),
                     )
                     .map(|row| {
@@ -928,7 +930,7 @@ fn model_row(
         )
         .children(face.provider.map(|provider| {
             let (path, ink) = ferrite_ui::provider::mark(provider);
-            ferrite_ui::icons::icon(path, ICON_LG, ink)
+            ferrite_ui::icons::icon(path, ICON, ink)
         }))
         .child(
             div()
@@ -941,7 +943,7 @@ fn model_row(
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_color(rgb(TEXT))
+                        .text_color(rgb(if row.active || face.cursor { TEXT } else { TEXT_2 }))
                         .child(row.name.clone()),
                 )
                 .when(row.active, |name| {

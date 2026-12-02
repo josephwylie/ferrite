@@ -149,7 +149,7 @@ fn plan_usage_card(limits: RateLimits, plan: Option<SharedString>, now: SystemTi
                             .child(reading),
                     )),
             )
-            .child(components::meter(used, usage_bar_ink(used)))
+            .child(components::meter(used, usage_bar_ink(used)).mt(px(theme::S3)))
             .children(reset_label(limit.resets_at, span, now).map(|reset| {
                 div()
                     .text_size(px(theme::T_XS))

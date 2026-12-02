@@ -140,7 +140,7 @@ impl ModeSegments {
             .w(px(MODE_MENU_W))
             .child(
                 ferrite_ui::menu::section("Permissions", None, None)
-                    .child(ferrite_ui::menu::key_label("shift-tab").flex_shrink_0()),
+                    .child(ferrite_ui::menu::key_label(&ferrite_ui::components::spell_chord("shift-tab")).flex_shrink_0()),
             );
         // The prototype's mode float: a row per mode, the one in force
         // selected and checked.
@@ -154,9 +154,14 @@ impl ModeSegments {
                 &modes,
             ))
             .checked(checked);
+            // Its hover is the row's own style: the listener below is the
+            // preview's.
             menu = menu.child(
-                ferrite_ui::menu::item_row(SharedString::from(selector.clone()), &item, checked, false)
+                ferrite_ui::menu::row_face(&item, checked, false)
+                    .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
+                    .cursor_pointer()
+                    .hover(|row| row.bg(HOVER))
                     .on_hover(cx.listener(move |view, over: &bool, _, cx| {
                         let Some(preview) = view.mode_preview_mut() else {
                             return;

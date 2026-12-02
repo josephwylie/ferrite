@@ -491,6 +491,7 @@ fn chip_face(_index: Option<usize>, reply: &Reply) -> Vec<AnyElement> {
         div()
             .min_w_0()
             .truncate()
+            .text_size(px(theme::T_SM))
             .child(SharedString::from(reply_label(reply)))
             .into_any_element(),
     ];

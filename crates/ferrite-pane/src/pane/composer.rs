@@ -90,16 +90,17 @@ pub fn toolbar_chip(
     components::picker(id, face, open, cx)
 }
 
-/// The toolbar's `+` (`components::icon_button`, the prototype's `.ib`):
-/// attaches files, pressed while its menu is `open`.
+/// The toolbar's `+` (`components::icon_frame`, the prototype's `.ib`):
+/// attaches files, pressed while its menu is `open`. Its press reaches the
+/// menu's popover.
 pub fn attach_button(open: bool, cx: &gpui::App) -> gpui::component::button::Button {
-    components::icon_button_as(
+    components::icon_frame(
         "composer-attach",
-        icons::PLUS,
         components::IconSize::Standard,
         "Attach files",
         components::IconState::Toggle(open),
         cx,
+        |ink| icon(icons::PLUS, theme::ICON, TEXT).text_color(ink).into_any_element(),
     )
     .tip_unless_open(open, "Attach files")
 }

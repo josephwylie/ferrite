@@ -24,8 +24,9 @@ use crate::icons;
 use crate::motion;
 use crate::theme;
 
-/// A compact, neutral button. Supply content with its own typography so
-/// upstream control sizes and hover foregrounds cannot recolour the label.
+/// A compact, neutral button. Supply content with its own typography: the
+/// kit sets its xsmall size (0.75rem) on the content, over anything set on
+/// the button, and hover foregrounds would recolour an unset label.
 pub fn button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
         .ghost()
@@ -197,6 +198,7 @@ pub fn text_button(
             .items_center()
             .gap(px(theme::S3))
             .whitespace_nowrap()
+            .text_size(px(theme::T_SM))
             .child(label),
     )
 }
@@ -1308,6 +1310,7 @@ pub fn picker(id: impl Into<ElementId>, label: impl IntoElement, open: bool, cx:
                 .items_center()
                 .gap(px(theme::S3))
                 .whitespace_nowrap()
+                .text_size(px(theme::T_SM))
                 .child(label)
                 .child(icons::icon(icons::CHEVRON_DOWN, theme::ICON_SM, theme::TEXT).text_color(ink)),
         )
@@ -1345,6 +1348,7 @@ pub fn row_button(
                 .min_w_0()
                 .items_center()
                 .gap(px(theme::S4))
+                .text_size(px(theme::T_MD))
                 .child(content),
         )
 }
@@ -1701,7 +1705,7 @@ fn control_button(id: ElementId, rest: Hsla, hover: Hsla, ink: Hsla, cx: &App) -
 /// blending to their hover face over `MOTION_CONTROL_HOVER`, squishing to
 /// `MOTION_CONTROL_PRESS` pressed. Live, it is a tab stop with the focus
 /// ring that Enter and Space press. A press on it never drags the slot or
-/// tab it sits on. `label` is its name to assistive technology; its id is
+/// tab it sits on (`icon_frame` lets it through). `label` is its name to assistive technology; its id is
 /// its `debug_selector`. The caller adds a tooltip (`Tip`) and the press
 /// (`on_click`), or makes it a menu's button (`MenuButton`).
 pub fn icon_button_as(
@@ -1718,11 +1722,15 @@ pub fn icon_button_as(
             .text_color(ink)
             .into_any_element()
     })
+    // The kit lets the press go on to the parent, which would pick up the
+    // slot or tab the button sits on as a drag.
+    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
 /// [`icon_button_as`] around a mark the caller draws (`mark`, handed the
 /// glyph's ink of the moment): a live reading in the `.ib` square, as the
-/// Composer's plan-usage ring is.
+/// Composer's plan-usage ring is. Its press goes on to what holds it, so it
+/// can be a popover's trigger (the Composer's `+`, the ring).
 pub fn icon_frame(
     id: impl Into<SharedString>,
     size: IconSize,
@@ -1756,9 +1764,6 @@ pub fn icon_frame(
             },
             Button::toggled,
         )
-        // The kit lets the press go on to the parent, which would pick up the
-        // slot or tab the button sits on as a drag.
-        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .flex_shrink_0()
         .size(px(edge))
         .p_0()
@@ -2408,8 +2413,8 @@ impl CheckMark {
 /// then back. The check alone says it: gpui hides a tooltip on the press
 /// and builds the next one once, so a swapped tooltip would show late and
 /// outlive the hold. The door is `size` square at
-/// `radius` holding a `glyph`-sized icon in `TEXT_2`; its hover is the
-/// raised blend, or, on a ground already `SEL` (`on_raised`), a step up
+/// `radius` holding a `glyph`-sized icon in the icon button's inks
+/// (`TEXT_3`, `TEXT` under the pointer); its hover is the raised blend, or, on a ground already `SEL` (`on_raised`), a step up
 /// to `SEL`. It keeps its own moment of having copied (keyed by `id`),
 /// so a caller holds no state for it. A press on it is its own: it never
 /// reaches the row under it.
@@ -2471,6 +2476,12 @@ impl gpui::RenderOnce for CopyButton {
         );
         let shown = copied.read(cx).is_some();
         let key = crate::pointer::hover_key(&self.id);
+        // The `.ib`'s glyph: `TEXT_3`, lifting to `TEXT` with the hover.
+        let ink = motion::mix(
+            rgb(theme::TEXT_3).into(),
+            rgb(theme::TEXT).into(),
+            motion::hover_t(&key),
+        );
         let text = self.text;
         let door = div()
             .id(self.id)
@@ -2517,11 +2528,14 @@ impl gpui::RenderOnce for CopyButton {
                 })
                 .detach();
             })
-            .child(icons::icon(
-                if shown { icons::CHECK } else { icons::COPY },
-                self.glyph,
-                theme::TEXT_2,
-            ))
+            .child(
+                icons::icon(
+                    if shown { icons::CHECK } else { icons::COPY },
+                    self.glyph,
+                    theme::TEXT_3,
+                )
+                .text_color(ink),
+            )
     }
 }
 

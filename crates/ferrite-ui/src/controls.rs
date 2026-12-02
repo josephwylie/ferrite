@@ -71,6 +71,7 @@ pub fn chooser(
                 .items_center()
                 .min_w_0()
                 .gap(px(S3))
+                .text_size(px(T_SM))
                 .when(look.full_width, |row| row.w_full())
                 .child(
                     div()
@@ -113,10 +114,9 @@ pub fn tab(id: impl Into<ElementId>, label: impl IntoElement, selected: bool, cx
         .toggled(selected)
         .h(px(CTL))
         .px(px(S4))
-        .text_size(px(T_MD))
         .font_weight(W_LABEL)
         .text_color(ink)
-        .child(label)
+        .child(div().text_size(px(T_MD)).child(label))
 }
 
 /// One segment of `segments`: a `tab`, selected as `{id}-{at}`; full
