@@ -1380,7 +1380,7 @@ def prepare(look, sid, panel):
 
 def settle(look, sid):
     """Undo what a state leaves that the next would show."""
-    if sid == "scroll-end":  # the fold closed again, the transcript at its tail
+    if sid in ("steps", "scroll-end"):  # the fold closed again, the transcript at its tail
         look.run.click("turn-fold", check=False)
         transcript_key(look, "end")
     if sid == "panel-maximized" and look.run.find("panel-restore"):
