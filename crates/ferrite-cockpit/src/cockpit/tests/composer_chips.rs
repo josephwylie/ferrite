@@ -172,16 +172,14 @@ fn a_draft_band_menu_hangs_off_its_chip_in_the_bar(cx: &mut TestAppContext) {
             .band_menu()
             .is_some_and(|open| open.kind.chip == pane::BandChip::Project));
     });
-    let rows = cx
-        .debug_bounds("composer-menu-rows")
-        .expect("the menu is drawn");
+    let menu = cx.debug_bounds("composer-menu").expect("the menu is drawn");
     assert!(
-        (rows.left() - chip.left()).abs() <= px(1.5),
-        "the menu stands on its chip: {rows:?} / {chip:?}"
+        (menu.left() - chip.left()).abs() <= px(1.5),
+        "the menu stands on its chip: {menu:?} / {chip:?}"
     );
     assert!(
-        rows.bottom() <= chip.top() - px(ferrite_ui::theme::S3),
-        "it rests above its chip: {rows:?} / {chip:?}"
+        menu.bottom() <= chip.top() - px(ferrite_ui::theme::S3),
+        "it rests above its chip: {menu:?} / {chip:?}"
     );
 }
 

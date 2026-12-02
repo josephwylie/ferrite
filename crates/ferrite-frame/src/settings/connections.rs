@@ -91,6 +91,8 @@ fn field(
 
 /// How to reach the environment: a setting card that presses, its mark,
 /// name and what it means; the chosen one `SEL` in a `LINE_2` hairline.
+/// In a `compact` form it drops its meaning to a tooltip and hugs its
+/// mark.
 fn mode_card(
     mode: ConnectionMode,
     selected: bool,
@@ -122,7 +124,7 @@ fn mode_card(
         .tab_stop(!busy)
         .flex_1()
         .min_w_0()
-        .h(px(SETTINGS_CARD_H))
+        .h(px(if compact { SETTINGS_ICON + 2.0 * S2 } else { SETTINGS_CARD_H }))
         .px(px(S5))
         .justify_start()
         .rounded(px(R_CARD))
@@ -482,7 +484,7 @@ pub(super) fn form(form: ConnectionForm, window: &Window, cx: &App) -> AnyElemen
                 div()
                     .id("connection-prompt-scroll")
                     .debug_selector(|| "connection-prompt".into())
-                    .max_h(px(4.0 * ROW))
+                    .max_h(px(4.0 * LH_LG))
                     .overflow_y_scroll()
                     .child(components::text_ui().child(verification.prompt)),
             )

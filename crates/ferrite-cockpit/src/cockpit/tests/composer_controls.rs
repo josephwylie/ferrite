@@ -612,9 +612,9 @@ fn a_sent_prompt_shows_stop_before_its_first_event(cx: &mut TestAppContext) {
     );
 }
 
-/// T3's primary actions: while a turn runs with something typed, stop (a
-/// 28 circle) stands beside send (a 32 circle), so the operator can steer
-/// or interrupt from the same row. Each does its own act.
+/// The primary actions: while a turn runs with something typed, stop
+/// stands beside send, each a `CTL` square, so the operator can steer or
+/// interrupt from the same row. Each does its own act.
 #[gpui::test]
 fn a_running_turn_with_text_shows_stop_beside_send(cx: &mut TestAppContext) {
     let (mut core, fake) = cockpit("stop-beside-send", 1);
@@ -634,8 +634,8 @@ fn a_running_turn_with_text_shows_stop_beside_send(cx: &mut TestAppContext) {
     let stop = cx.debug_bounds("composer-stop").expect("stop stays");
     let send = cx.debug_bounds("composer-send").expect("send joins it");
     assert!(stop.right() <= send.left(), "stop before send: {stop:?} / {send:?}");
-    assert_eq!(stop.size.width, px(28.));
-    assert_eq!(send.size.width, px(32.));
+    assert_eq!(stop.size.width, px(ferrite_ui::theme::CTL));
+    assert_eq!(send.size.width, px(ferrite_ui::theme::CTL));
     cx.simulate_click(stop.center(), gpui::Modifiers::none());
     tick(cx);
     assert_eq!(*fake.interrupts.borrow(), 1, "stop interrupts");
@@ -655,15 +655,11 @@ fn the_model_chip_leads_with_its_providers_mark(cx: &mut TestAppContext) {
     tick(cx);
     let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
     let chip = debug_bounds(cx, format!("model-picker-{}", thread.thread().get())).expect("the chip");
-    let mark = debug_bounds(
-        cx,
-        format!("model-chip-{:?}-mark", PaneIdentity::Thread(thread)),
-    )
-    .expect("the provider's mark");
+    let mark = debug_bounds(cx, "model-chip-mark".into()).expect("the provider's mark");
     assert!(chip.contains(&mark.center()), "{mark:?} in {chip:?}");
-    assert_eq!(mark.size.width, px(ferrite_ui::theme::ICON_LG));
+    assert_eq!(mark.size.width, px(ferrite_ui::theme::ICON));
     assert!(
-        mark.left() - chip.left() <= px(ferrite_ui::theme::S3 + 1.),
+        mark.left() - chip.left() <= px(ferrite_ui::theme::S4 + 1.),
         "the mark leads: {mark:?} / {chip:?}"
     );
 }

@@ -134,7 +134,7 @@ impl ModeSegments {
             current,
             shown,
         } = self;
-        let mut menu = ferrite_ui::menu::float()
+        let mut menu = ferrite_ui::components::floating_surface()
             .id("mode-menu")
             .debug_selector(|| "mode-menu".into())
             .w(px(MODE_MENU_W))

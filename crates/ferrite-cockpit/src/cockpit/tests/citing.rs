@@ -842,8 +842,8 @@ fn cite_opens_an_anchored_comment_popover_without_growing_the_tray(cx: &mut Test
         "there is no second Add comment step"
     );
     let field = cx.debug_bounds("cite-comment-field").unwrap();
-    assert!(field.size.height >= px(64.));
-    assert_eq!(cx.debug_bounds("cite-save").unwrap().size.height, px(28.));
+    assert!(field.size.height >= px(ferrite_ui::theme::CTL), "a field a control high: {field:?}");
+    assert_eq!(cx.debug_bounds("cite-save").unwrap().size.height, px(ferrite_ui::theme::CTL));
     assert!(
         popup.bottom() < line_before.top(),
         "the popup floats by the selected answer"

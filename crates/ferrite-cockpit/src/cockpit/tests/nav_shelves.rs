@@ -276,7 +276,7 @@ fn the_search_highlight_follows_its_thread_through_live_updates(cx: &mut TestApp
     );
 }
 
-/// The foot: Settings, Pull requests and Usage at 32px; a Park stands
+/// The foot: Settings, Pull requests and Usage, `CTL` squares; a Park stands
 /// the undo notice in the free middle, and ⌘Z (the list holding the
 /// keys) revives what it parked.
 #[gpui::test]
@@ -289,7 +289,7 @@ fn the_foot_offers_undo_for_a_park(cx: &mut TestAppContext) {
     tick(cx);
     for button in ["nav-settings", "nav-pull-requests", "nav-usage"] {
         let bounds = cx.debug_bounds(button).expect(button);
-        assert_eq!(bounds.size.height, px(ferrite_ui::theme::BAR));
+        assert_eq!(bounds.size.height, px(ferrite_ui::theme::CTL));
     }
     assert!(cx.debug_bounds("nav-undo-notice").is_none());
     view.update(cx, |view, cx| view.park_listed(&[threads[1]], cx));

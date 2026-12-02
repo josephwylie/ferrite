@@ -418,8 +418,7 @@ mod tests {
             let line = cx
                 .update(|window, _| window.debug_bounds("project-refusal-3"))
                 .expect("said under its row");
-            let row = ferrite_ui::theme::S2 + ferrite_ui::theme::LH_SM;
-            assert_eq!(line.size.height, px(row), "on one line");
+            assert_eq!(line.size.height, px(ferrite_ui::theme::LH_SM), "on one line");
             text(cx, "project-refusal-3")
         };
         let threads = |count| Refusal::Threads(NonZeroUsize::new(count).unwrap());

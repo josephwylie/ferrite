@@ -35,11 +35,12 @@ pub type Item = MenuItem;
 
 // ------------------------------------------------------------ the grammar
 
-/// The float, `components::floating_surface`: its rows sit in its `S2`,
-/// a line's text `FLOAT_PAD_X` further in. The caller states its width and
-/// position.
+/// A float that lays out its own inside (the find bar, a card, a toast):
+/// `components::floating_surface` with no inset. A menu of rows is the
+/// floating surface itself, its rows in its `S2`. The caller states its
+/// width and position.
 pub fn float() -> Div {
-    components::floating_surface()
+    components::floating_surface().p(px(0.))
 }
 
 /// The nav's glass card (its hover card and PR popover): the menu glass,

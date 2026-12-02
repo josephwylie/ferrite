@@ -336,10 +336,7 @@ pub(crate) fn card(
         })
         .child(body);
     let drawn = pane.read(cx).details.drawn.clone();
-    // The measure is inside the card's 1px edge.
-    let card = ferrite_ui::components::on_bounds(card, move |bounds, _, _| {
-        drawn.set(Some(bounds.dilate(px(1.))))
-    });
+    let card = ferrite_ui::components::on_bounds(card, move |bounds, _, _| drawn.set(Some(bounds)));
     let card = match standing {
         Standing::Leaving(left) => {
             motion::float_out(left, motion::DIALOG, card, DETAILS_ORIGIN).into_any_element()

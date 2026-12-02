@@ -1304,7 +1304,7 @@ impl CockpitView {
             .map_or(field.left(), |chip| chip.left());
         let viewport = f32::from(window.viewport_size().width);
         let width = (MODEL_PICKER_LIST_W + REASONING_W).min(viewport - 2. * WINDOW_PAD);
-        let surface = ferrite_ui::menu::float()
+        let surface = ferrite_ui::components::floating_surface()
             .debug_selector(|| "model-picker".into())
             .w(px(width))
             .flex()

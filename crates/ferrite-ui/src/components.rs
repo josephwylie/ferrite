@@ -1595,7 +1595,8 @@ pub enum IconSize {
     /// `CTL_XS` (20) around an `ICON_SM` glyph: on a row or a chip (a
     /// sidebar row's actions, a chip's remove).
     Inline,
-    /// 22 around an `ICON`: the find bar's arrows.
+    /// `CTL_XS` (20) around an `ICON`: a strip's or a title's small button
+    /// (a tab's close, the tab row's chevrons, the title's menu).
     Compact,
     /// `CTL` (28) around an `ICON`: a head's, a bar's or a foot's button.
     Standard,
@@ -1608,7 +1609,7 @@ impl IconSize {
     fn metrics(self) -> (f32, f32) {
         match self {
             IconSize::Inline => (theme::CTL_XS, theme::ICON_SM),
-            IconSize::Compact => (theme::CTL_XS + theme::S1, theme::ICON),
+            IconSize::Compact => (theme::CTL_XS, theme::ICON),
             IconSize::Standard | IconSize::Large => (theme::CTL, theme::ICON),
         }
     }
@@ -2649,7 +2650,7 @@ mod tests {
         assert_eq!(style.size.width, Some(px(28.).into()));
         assert_eq!(style.size.height, Some(px(16.).into()));
         assert_eq!(style.background, Some(Fill::from(rgb(theme::ACCENT))));
-        assert_eq!(style.justify_content, Some(gpui::JustifyContent::FlexEnd));
+        assert_eq!(style.justify_content, Some(gpui::JustifyContent::End));
         let mut off = toggle(false);
         let style = off.style();
         assert_eq!(style.background, Some(Fill::from(theme::LINE_2)));

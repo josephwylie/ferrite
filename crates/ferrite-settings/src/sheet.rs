@@ -1444,7 +1444,8 @@ mod tests {
         click(cx, "settings-page-connections");
         click(cx, "connection-add");
         assert!(shows(cx, "connection-dialog"));
-        click(cx, "settings-page-about");
+        sheet.update(cx, |sheet, cx| sheet.show(PageKey::About, cx));
+        cx.run_until_parked();
         click(cx, "settings-page-connections");
         assert!(!shows(cx, "connection-dialog"), "another page dropped the editor");
         assert!(shows(cx, "connection-add"));

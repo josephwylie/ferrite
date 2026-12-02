@@ -333,7 +333,9 @@ fn band_chips(
             }),
         );
         match door {
-            Some(door) => door.hung(chip_element).into_any_element(),
+            Some(door) => door
+                .hung(div().flex().min_w_0().child(chip_element))
+                .into_any_element(),
             None => chip_element.into_any_element(),
         }
     });

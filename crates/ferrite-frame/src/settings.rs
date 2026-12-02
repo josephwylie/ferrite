@@ -203,7 +203,7 @@ fn body(
         .py(px(S4))
         .px(px(S2))
         .bg(rgb(SUNKEN))
-        .child(search_field(search, window, cx))
+        .child(search_field(search))
         .children(PageKey::ALL.map(|key| nav_row(key, cx)));
 
     // The first heading is the page's own when its first group has none.
@@ -282,11 +282,9 @@ fn sub_line(text: impl Into<SharedString>) -> Div {
 /// The search line atop the sidebar, the prototype's search field
 /// (`.nav-search .field`): the `search` icon, then the field, on a `HOVER`
 /// box `CTL` high at `R_CTL`, `S4` in.
-fn search_field(search: &Entity<InputState>, window: &Window, cx: &App) -> Div {
-    let focused = gpui::Focusable::focus_handle(search.read(cx), cx).is_focused(window);
+fn search_field(search: &Entity<InputState>) -> Div {
     div()
         .debug_selector(|| "settings-search".into())
-        .when(focused, |field| field.debug_selector(|| "settings-search-focused".into()))
         .flex()
         .flex_shrink_0()
         .items_center()
@@ -1028,7 +1026,7 @@ mod tests {
         );
         assert_eq!(
             cx.debug_bounds("connection-mode-ssh").unwrap().size.height,
-            px(96.)
+            px(SETTINGS_CARD_H)
         );
         cx.simulate_resize(gpui::size(px(640.), px(420.)));
         for selected in [ConnectionMode::Ssh, ConnectionMode::Remote] {
@@ -1211,10 +1209,11 @@ mod tests {
         assert!(value.right() <= px(ROW_W), "the value ends inside the row");
     }
 
-    /// "Sync my setup"'s switch stands under the environment's own, with
-    /// its presses before it.
+    /// "Sync my setup"'s switch stands on the card's line before the
+    /// environment's own, as the prototype's card draws it, with its
+    /// presses before it.
     #[gpui::test]
-    fn the_sync_switch_lines_up_with_the_environments(cx: &mut gpui::TestAppContext) {
+    fn the_sync_switch_stands_before_the_environments(cx: &mut gpui::TestAppContext) {
         use ferrite_ui::frame::settings::{ConnectionAction, ConnectionRow, ConnectionSync};
         struct Host;
         impl Render for Host {
@@ -1254,8 +1253,9 @@ mod tests {
         };
         let environment = bounds(cx, "connection-toggle-0");
         let sync = bounds(cx, "connection-sync-0");
-        assert_eq!(sync.right(), environment.right(), "{sync:?} under {environment:?}");
-        assert_eq!(sync.size.width, environment.size.width);
+        assert!(sync.right() <= environment.left(), "{sync:?} before {environment:?}");
+        assert_eq!(sync.center().y, environment.center().y, "on one line");
+        assert_eq!(sync.size, environment.size);
         let anyway = bounds(cx, "connection-sync-anyway-0");
         assert!(anyway.right() <= sync.left(), "its presses before it");
     }

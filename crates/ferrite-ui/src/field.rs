@@ -102,7 +102,6 @@ fn field(
         .flex_shrink_0()
         .flex()
         .flex_col()
-        .gap(px(S2))
         .child(components::section_label(label).pb(px(0.)))
         .child(
             div()

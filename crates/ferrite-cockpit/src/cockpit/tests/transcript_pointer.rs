@@ -541,7 +541,7 @@ fn a_selections_cite_becomes_a_tray_card_and_sends(cx: &mut TestAppContext) {
     });
     let chip = cx.debug_bounds("cite-chip-0").expect("a tray chip");
     assert!(
-        (chip.size.height - px(ferrite_ui::theme::ATTACH_CHIP_H)).abs() < px(1.),
+        (chip.size.height - px(ferrite_ui::theme::CTL_SM)).abs() < px(1.),
         "a one-line chip, not a tile: {chip:?}"
     );
     save_comment(cx);
