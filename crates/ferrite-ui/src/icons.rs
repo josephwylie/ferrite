@@ -295,8 +295,8 @@ pub const DIFF: &str = "icons/diff.svg";
 // ---- UI refresh icon names (SPEC §3.7; the phases after 0 draw them)
 /// The right panel's toggle.
 pub const PANEL_RIGHT: &str = "icons/panel-right.svg";
-/// The Thread details card's toggle: a window with its small card at the
-/// top right.
+/// A window with its small card at the top right: the details card's
+/// Context row.
 pub const DETAILS: &str = "icons/details.svg";
 /// The nav's `Search` view and the palette's input.
 pub const SEARCH: &str = "icons/search.svg";
@@ -356,7 +356,8 @@ pub const GLOBE: &str = "icons/globe.svg";
 pub const MINIMIZE: &str = "icons/minimize.svg";
 /// Files: collapse every folder.
 pub const COLLAPSE_ALL: &str = "icons/chevrons-down-up.svg";
-/// Files: the tree's door; Changes: its file list.
+/// Files: the tree's door; Changes: its file list; the sidebar's
+/// project filter and the Thread details card's toggle.
 pub const LIST: &str = "icons/list.svg";
 /// A source file in the Files tree (Claude's `<>`).
 pub const CODE: &str = "icons/code.svg";

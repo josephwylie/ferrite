@@ -279,6 +279,8 @@ fn draw(
         .items_center()
         .gap(px(S4))
         .h(px(ROW))
+        // A hairline to whatever follows, as `.nrow`'s margin.
+        .mb(px(HAIRLINE_W))
         .px(px(S4))
         .rounded(px(R_CTL))
         .cursor_pointer()

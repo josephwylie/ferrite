@@ -1032,15 +1032,19 @@ mod tests {
         assert_eq!(panel_w(&showing(SurfaceId::Overview, 600.), window, nav), 600.);
     }
 
+    /// The content card ends a window's pad from the right edge, and starts
+    /// one from the left with the nav folded.
     #[test]
     fn maximized_leaves_the_board_its_least() {
+        use ferrite_ui::theme::WINDOW_PAD;
         let window = 1900.;
+        let most = window - SIDEBAR_W - WINDOW_PAD - DOCK_THREAD_MIN_W;
         let mut state = showing(SurfaceId::Overview, 0.);
         state.maximized = true;
-        assert_eq!(panel_w(&state, window, SIDEBAR_W), window - SIDEBAR_W - DOCK_THREAD_MIN_W);
-        assert_eq!(panel_w(&state, 1440., 0.), 1440. - DOCK_THREAD_MIN_W);
+        assert_eq!(panel_w(&state, window, SIDEBAR_W), most);
+        assert_eq!(panel_w(&state, 1440., 0.), 1440. - 2. * WINDOW_PAD - DOCK_THREAD_MIN_W);
         state.maximized = false;
         state.width = 5000.;
-        assert_eq!(panel_w(&state, window, SIDEBAR_W), window - SIDEBAR_W - DOCK_THREAD_MIN_W);
+        assert_eq!(panel_w(&state, window, SIDEBAR_W), most);
     }
 }

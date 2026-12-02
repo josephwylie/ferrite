@@ -185,7 +185,7 @@ impl CockpitView {
         let card = self.focused_details(cx).map(|(_, index)| index);
         let door = icon_button_as(
             "details-toggle",
-            ferrite_ui::icons::DETAILS,
+            ferrite_ui::icons::LIST,
             IconSize::Standard,
             "Toggle thread details",
             IconState::Toggle(self.details_open(cx)),

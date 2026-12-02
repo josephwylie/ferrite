@@ -140,14 +140,12 @@ pub fn factory_button(needs_you: bool, cx: &App) -> Button {
 
 // --------------------------------------------------------- the results
 
-/// The results that replace the list while the field holds text, rows
-/// 1px apart.
+/// The results that replace the list while the field holds text.
 pub fn results(rows: Vec<AnyElement>) -> Div {
     div()
         .debug_selector(|| "nav-results".into())
         .flex()
         .flex_col()
-        .gap(px(HAIRLINE_W))
         .children(rows)
 }
 

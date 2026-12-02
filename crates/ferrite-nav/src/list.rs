@@ -13,9 +13,9 @@ use ferrite_ui::{components, motion};
 
 use super::{chord_glyphs, row, Shelf};
 
-/// The list: at least the scroll area's height, so the spacer can push
-/// the shelves to its foot; rows 1px apart; the ghosts of rows that left
-/// are placed over it.
+/// The list (the prototype's `.nav-list`): at least the scroll area's
+/// height, so the spacer can push the shelves to its foot, `S4` under its
+/// last; the ghosts of rows that left are placed over it.
 pub fn body() -> Div {
     div()
         .debug_selector(|| "nav-list-body".into())
@@ -24,7 +24,7 @@ pub fn body() -> Div {
         .flex_col()
         .flex_shrink_0()
         .min_h_full()
-        .gap(px(HAIRLINE_W))
+        .pb(px(S4))
 }
 
 /// What stands before the first shelf present (the prototype's `.grow`):
