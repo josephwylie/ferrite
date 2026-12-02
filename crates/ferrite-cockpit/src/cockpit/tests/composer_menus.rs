@@ -3,7 +3,7 @@
 use super::*;
 
 #[gpui::test]
-fn focused_placeholder_starts_just_clear_of_the_caret(cx: &mut TestAppContext) {
+fn focused_placeholder_starts_where_the_text_does(cx: &mut TestAppContext) {
     let fake = Fake::default();
     let store = Store::open(scratch("placeholder-caret-gap")).unwrap();
     let core = Cockpit::new(store, Box::new(fake));
@@ -13,14 +13,10 @@ fn focused_placeholder_starts_just_clear_of_the_caret(cx: &mut TestAppContext) {
 
     let editor = cx.debug_bounds("focused-prompt-editor").unwrap();
     let placeholder = cx.debug_bounds("prompt-placeholder").unwrap();
-    // SPEC §5.5: Solo's box has no `❯` and its caret is a bar; the
-    // placeholder starts a caret and a hair past where typed text would,
-    // so the blinking bar never sits on its first glyph (`↵`).
+    // The placeholder starts where typed text would, as a field's does
+    // (the prototype's textarea): the caret stands on its first glyph.
     let gap = placeholder.left() - editor.left();
-    assert!(
-        (gap - px(ferrite_ui::theme::S3)).abs() <= px(0.5),
-        "the placeholder starts clear of the caret: {gap:?}"
-    );
+    assert!(gap.abs() <= px(0.5), "the placeholder starts with the text: {gap:?}");
 }
 
 #[gpui::test]

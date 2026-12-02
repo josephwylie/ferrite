@@ -154,7 +154,7 @@ use ferrite_pane::decision;
 use ferrite_pane::cell::footer::{effort_chip_label, effort_in_force, tuning_hold, turn_running};
 #[cfg(test)]
 use ferrite_pane::cell::footer::{plugins, TUNING_BUSY_HINT, TUNING_PENDING_HINT};
-use ferrite_pane::cell::{band_trigger, PaneDrag, HERO_TRIGGER};
+use ferrite_pane::cell::{band_trigger, PaneDrag};
 use ferrite_pane::pane::{self, PaneView};
 use ferrite_ui::menu;
 use ferrite_pane::select::TranscriptText;

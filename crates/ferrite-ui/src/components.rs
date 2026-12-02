@@ -1853,17 +1853,18 @@ pub fn progress_bar(id: impl Into<ElementId>, done: Option<f32>) -> gpui::compon
         .loading(done.is_none())
 }
 
-/// `fraction` of a turn round a ring `size` across, in `ink` on its
-/// track: the plan-usage ring, and a draft's environment chip while its
-/// Project is copied.
+/// `fraction` of a turn round a ring in a box `size` across, drawn as the
+/// prototype's `ring` icon: a circle `RING_R` of the box, stroked as every
+/// icon is (`ICON_STROKE`), its track `ink` at `RING_TRACK`. The plan-usage
+/// ring, and a draft's environment chip while its Project is copied.
 pub fn progress_ring(size: f32, fraction: f32, ink: Hsla) -> Div {
-    let track: Hsla = theme::SEL.into();
+    let track = ink.opacity(theme::RING_TRACK);
     div().flex_shrink_0().size(px(size)).child(
         gpui::canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
-                let stroke = px(theme::CONTEXT_RING_STROKE);
-                let r = (bounds.size.width.min(bounds.size.height) - stroke) / 2.;
+                let stroke = px(theme::ICON_STROKE);
+                let r = bounds.size.width.min(bounds.size.height) * theme::RING_R;
                 let c = bounds.center();
                 let at = |turn: f32| {
                     let a = std::f32::consts::TAU * turn - std::f32::consts::FRAC_PI_2;

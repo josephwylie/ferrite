@@ -37,7 +37,7 @@ use super::surfaces::SurfaceAction;
 use super::{CockpitView, MenuTarget, Submit};
 use ferrite_pane::cell::{
     band_trigger, CellAsk, CellInputs, CellSlot, CellView, ControlsInputs, DetailsAsk, Doors, DraftInputs, KindInputs,
-    PaneAsk, PaneEvent, QueuedAct, ThreadInputs, HERO_TRIGGER,
+    PaneAsk, PaneEvent, QueuedAct, ThreadInputs,
 };
 use ferrite_core::ThreadKey;
 use ferrite_ui::components::MenuDoor;
@@ -222,9 +222,9 @@ impl CockpitView {
                 self.close_composer_menu(cx);
                 cx.notify();
             }
-            PaneAsk::BandMenu { chip, from_hero } => {
+            PaneAsk::BandMenu { chip } => {
                 self.focus_pane(index, cx);
-                self.open_band_menu(chip, from_hero, cx);
+                self.open_band_menu(chip, cx);
             }
             PaneAsk::Send => {
                 self.focus_pane(index, cx);
@@ -433,7 +433,7 @@ impl CockpitView {
     }
 
     /// The doors of the menus Pane `identity`'s cell opens, for what it
-    /// draws: a draft's band chips and hero word, the model chip of a Main
+    /// draws: a draft's band chips, the model chip of a Main
     /// Composer's `controls`, and a Thread's mode chip.
     fn cell_doors(&self, identity: PaneIdentity, kind: &KindInputs, controls: bool) -> Doors {
         use ferrite_pane::pane::BandChip;
@@ -442,18 +442,17 @@ impl CockpitView {
         let band = self
             .band_menu()
             .filter(|menu| menu.pane == identity)
-            .map(|menu| (menu.kind.chip, menu.kind.from_hero));
+            .map(|menu| menu.kind.chip);
         let draft = matches!(kind, KindInputs::Draft(_));
         let thread = matches!(kind, KindInputs::Thread(Some(_)));
         Doors {
             bands: match draft {
                 true => [BandChip::Project, BandChip::Workspace, BandChip::Environment]
                     .into_iter()
-                    .map(|chip| (chip, door(band == Some((chip, false)), band_trigger(chip))))
+                    .map(|chip| (chip, door(band == Some(chip), band_trigger(chip))))
                     .collect(),
                 false => Vec::new(),
             },
-            hero: draft.then(|| door(band == Some((BandChip::Project, true)), HERO_TRIGGER.into())),
             model: controls.then(|| {
                 door(self.model_picker_open(identity), ferrite_pane::cell::model_chip_trigger(identity))
             }),
@@ -479,23 +478,21 @@ impl CockpitView {
             .map(|project| gpui::SharedString::from(project.title.clone()))
             .unwrap_or_else(|| "Project".into());
         let machine = draft.binding.project().machine();
+        let mark = if self.elsewhere(machine, cx) {
+            ferrite_ui::icons::SERVER
+        } else {
+            ferrite_ui::icons::LAPTOP
+        };
         let environment = self.environment_chip_shown(index, cx).then(|| {
-            if let Some(chip) = self.copy_chip(index, cx) {
-                return chip;
-            }
-            let mark = if self.elsewhere(machine, cx) {
-                ferrite_ui::icons::SERVER
-            } else {
-                ferrite_ui::icons::LAPTOP
-            };
-            (ferrite_pane::pane::ChipMark::Icon(mark), self.environment_name(machine, cx))
+            self.copy_chip(index, cx).unwrap_or_else(|| {
+                (ferrite_pane::pane::ChipMark::Icon(mark), self.environment_name(machine, cx))
+            })
         });
         DraftInputs {
             project,
             machine: environment
                 .is_none()
-                .then(|| self.machine_label(machine, cx))
-                .flatten(),
+                .then(|| (mark, self.environment_name(machine, cx))),
             environment,
             copy_live: self.waited_on(index, cx).map(|(_, copy)| copy.phase.live()),
             mode: self

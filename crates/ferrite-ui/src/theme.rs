@@ -301,6 +301,8 @@ pub const THUMB: f32 = 56.0;
 pub const WINDOW_PAD: f32 = 8.0;
 /// A row's age, right-aligned in its column.
 pub const AGE_W: f32 = 28.0;
+/// The logomark on a provider's badge (`provider::badge`, the `.prov`'s 9px).
+pub const PROVIDER_BADGE_GLYPH: f32 = 9.0;
 /// How far a glass surface blurs what is behind it (`backdrop-filter:
 /// blur()`); the launch screen's Enter blurs less (`LAUNCH.enter_blur`).
 pub const GLASS_BLUR: f32 = 14.0;
@@ -1214,12 +1216,13 @@ pub const HOME_MARK_H: f32 = 2.0 * LH_LG;
 pub const LH_HOME_TITLE: f32 = T_2XL * 1.2;
 /// The empty board: one column, the reading column's `TX_W`
 /// wide as the Composer is (narrower in a narrow board, `EMPTY_PAD` clear
-/// of its edges), centred and lifted `EMPTY_LIFT` over the middle (the
-/// optical centre is above the measured one). Under the
+/// of its edges), centred over a foot `EMPTY_LIFT` of the window's height
+/// (the prototype's `8vh`: the optical centre is above the measured one).
+/// Under the
 /// greeting, `S3` down, the CLIs found in `T_SM`; then,
 /// `EMPTY_SECTION_GAP` apart, the start actions and the recent Threads.
 pub const EMPTY_PAD: f32 = S7;
-pub const EMPTY_LIFT: f32 = 4.0 * S6;
+pub const EMPTY_LIFT: f32 = 0.08;
 pub const EMPTY_SECTION_GAP: f32 = S7 + S4;
 /// A home row (an action or a recent Thread): `EMPTY_ROW_H`, radius
 /// `R_CTL`, `S5` in; an `EMPTY_ICON_W` column for its
@@ -1237,51 +1240,31 @@ pub const EMPTY_RECENT_MAX: usize = 4;
 /// Under this window height the hero's lead words give way and the project
 /// word stands alone (T3's `max-height: 28rem`).
 pub const HERO_SHORT_WINDOW: f32 = 28.0 * S6;
-/// The Project switcher's word and rule as alphas of `TEXT_2` (T3's
-/// muted at 60% over a rule at 35%; 80% and 60% under the pointer).
-pub const HERO_SWITCHER_INK: u32 = 0x99;
-pub const HERO_SWITCHER_INK_HOVER: u32 = 0xcc;
-pub const HERO_SWITCHER_RULE: u32 = 0x59;
-pub const HERO_SWITCHER_RULE_HOVER: u32 = 0x99;
 // --------------------------------------------- composer, pickers and usage
 
-/// **The Composer is a box in the card** (SPEC §5.5). In Solo it stands
-/// under the reading column: at most `TX_W` wide, centred as
-/// the transcript is, and never nearer the card's sides and foot than
-/// `S5` (the shelf keeps the same column):
-/// `FLOAT` at `R_CARD`, a 1px `LINE_2` laid outside it (it takes
-/// no layout).
+/// **The Composer is a card**, the prototype's `.composer` (SPEC §5.5): at
+/// most `COMPOSER_W` wide, centred under the reading column, `S5` above
+/// the Pane's foot, `FLOAT` at `R_CARD` in a 1px `LINE_2` laid outside it
+/// (`FLOAT_GLASS` over a draft's art). Top to bottom (`pane::box_composer`):
 ///
-/// - **The working line** is not the stack's: it is the transcript's last
-///   row while a turn runs (`pane::working_tail`), spaced as the work is.
-/// - **The shelf** stands `S2` above the box its files are for:
-///   pending files at left, background tasks at right, chips
-///   `SHELF_CHIP_H` high at `R_CTL` on `SEL`, `T_SM`.
-/// - **The queue strip** (Claude's, when anything is queued): its own card
-///   at `R_CARD` on `SEL`, as wide as the box and
-///   `S4` over it, a `HEAD` row per message in the
-///   order they go. `N messages queued` at `W_LABEL` leads the first;
-///   each message in `TEXT_2` on one cut line, then its own
-///   `CTL_XS` icon buttons: send now, edit, remove. ↑ and ⌫ act
-///   on the latest.
-/// - **The input** is SF Pro `T_LG` on `COMPOSER_ROW_H`, padded
-///   `S5` / `S5` / `S4`,
-///   growing to `composer::MAX_ROWS` rows. No `❯`: the box says "type
-///   here". The placeholder (`TEXT_3`) overlays its first row.
-/// - **The caret is a bar** `CARET_W` wide and a row high at the cursor's
-///   shaped x, in `TEXT`, blinking softly (`MOTION_CARET_BLINK_MS`,
-///   `components::caret_blink`) in Solo and the focused board Pane whoever
-///   holds the keyboard; an unfocused board Pane draws none (SPEC §5.9).
-///   Typing restarts the blink solid.
-/// - **The toolbar** (`BAR_LG`, `S4`): the `+` attach button (`CTL`), a
-///   draft's Project and Workspace chips, the permission mode chip, a
-///   spacer, the model chip, the effort chip, and the send circle
-///   (`BAR`, `ACCENT`, `COMPOSER_SEND_GAP` after the chips).
-///   A chip is `T_MD`, `SEL` under the pointer; its menu
-///   rests above it.
+/// - **The head** (a draft's, an empty Thread's): a `ROW` over a `LINE`
+///   holding where the work runs, its pickers `S1` apart.
+/// - **The pending files**, `S4` in, as chips.
+/// - **The queue** (when anything is queued): `N messages queued`, then a
+///   `ROW` per message over a `LINE`, `T_SM`, each with its `CTL_XS`
+///   icon buttons: send now, edit, remove. ↑ and ⌫ act on the latest.
+/// - **The input**: Inter `T_LG` on `COMPOSER_ROW_H`, padded `S5` / `S5` /
+///   `S2`, growing to `composer::MAX_ROWS` rows. The placeholder
+///   (`TEXT_3`) overlays its first row.
+/// - **The foot**: `BAR_LG`, padded `S2` / `S4` / `S4`, its controls `S1`
+///   apart: the `+` and the permission picker, then at the right the
+///   plan-usage ring, the model picker and Send, `S2` after it.
 ///
-/// A Group Pane's Composer is the compact box (`COMPACT_COMPOSER_*`, SPEC
-/// §5.9).
+/// **The caret is a bar** `CARET_W` wide and a row high at the cursor's
+/// shaped x, in `TEXT`, blinking softly (`MOTION_CARET_BLINK_MS`,
+/// `components::caret_blink`) in Solo and the focused board Pane whoever
+/// holds the keyboard; an unfocused board Pane draws none (SPEC §5.9).
+/// Typing restarts the blink solid.
 ///
 /// Any pad or line change here must update `pane::composer_fixed_height` in
 /// the same commit.
@@ -1351,35 +1334,36 @@ pub const IMAGE_ZOOM_MAX: f32 = IMAGE_ZOOM_STOPS[IMAGE_ZOOM_STOPS.len() - 1];
 /// 3px — how far a press on an image travels before it is a pan rather
 /// than a click.
 pub const IMAGE_DRAG_SLOP: f32 = 3.0;
-/// A pending file (`components::chip`; in Solo inside the box, over the
-/// input): the file mark and the name in `TEXT`, cut at 32 cells, then its
-/// remove (`components::chip_remove`).
+/// A pending file (`components::chip`, inside the card over the input):
+/// its mark and the name in `TEXT`, cut at 32 cells, then its remove
+/// (`components::chip_remove`). An image's mark is its own picture,
+/// `ATTACH_MINI` square at `R_CAP`, as far in from the chip's left as from
+/// its top (the prototype's `.chip.img .mini`).
 pub const ATTACH_CHIP_H: f32 = SHELF_CHIP_H;
 pub const ATTACH_CHIP_MAX_W: f32 = 32.0 * CH;
+pub const ATTACH_MINI: f32 = CTL_SM - S3;
 /// The pending tray never grows past this: a narrow Pane wraps its chips
 /// into more rows, and the rows scroll here so the field and Send stay on
-/// screen. A shut tray is one `ATTACH_CHIP_H` row, its count.
+/// screen.
 pub const ATTACH_TRAY_MAX_H: f32 = 7.0 * S7;
 /// A shelf chip: 24 high.
 pub const SHELF_CHIP_H: f32 = S7;
 pub const QUEUE_ROWS_SHOWN: usize = 3;
-/// The hero box's line (a draft's, an empty Thread's: Codex's home
-/// composer, codex/home.png y932–986): at least 54 high over its toolbar
-/// row, so the box stands two rows tall, 96 in all (Codex's 98).
-pub const COMPOSER_HERO_INPUT_H: f32 = 7.0 * S4;
 /// The widest a lead chip (the permission mode, a draft's Project and
 /// Workspace) stands in the Solo toolbar. Lead chips never give way to the
 /// model chip, whose label cuts instead, so the permission in force stays
 /// readable; a longer label (a provider's native mode) cuts here
 /// (`pane::composer_toolbar`).
 pub const TOOLBAR_LEAD_MAX_W: f32 = 11.0 * S6;
-pub const COMPOSER_TEXT_PAD_Y: f32 = (CTL - COMPOSER_ROW_H) / 2.0;
 /// The plan-usage popover a click on the ring opens (the prototype's usage
 /// float): `USAGE_POP_W` wide. Its foot rests `S4` above the ring's box,
 /// its right edge on the box's.
 pub const USAGE_POP_W: f32 = 260.0;
 pub const CONTEXT_RING: f32 = ICON;
-pub const CONTEXT_RING_STROKE: f32 = 2.0;
+/// The prototype's `ring` icon (`components::progress_ring`): its circle's
+/// radius as a share of its box (7.5 on 24), its track's opacity.
+pub const RING_R: f32 = 7.5 / 24.0;
+pub const RING_TRACK: f32 = 0.3;
 // ----------------------------------------- menus, sheets and notifications
 
 pub const FLOAT_FOOT_H: f32 = ROW + 1.0;
@@ -1439,8 +1423,7 @@ pub const TOAST_TOP: f32 = S4;
 /// `TOAST_FOOT` over the window's foot, `TOAST_BOX_RIGHT` in from the
 /// board's right edge, clear of where a draft's Composer and band would
 /// be.
-pub const TOAST_FOOT: f32 =
-    BAR_LG + COMPOSER_HERO_INPUT_H + BAR_LG + BAR_LG + TOAST_TOP;
+pub const TOAST_FOOT: f32 = 4.0 * HEAD + TOAST_TOP;
 /// A kit toast at its tallest: its title, a bar or two lines, and the
 /// caption row its buttons end.
 pub const TOAST_KIT_H: f32 = 7.0 * S6;

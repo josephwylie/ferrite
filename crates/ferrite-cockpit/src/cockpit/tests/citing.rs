@@ -326,8 +326,8 @@ fn go_to_source_returns_to_the_message_or_says_it_is_gone(cx: &mut TestAppContex
     );
 }
 
-/// A narrow Pane wraps its chips into rows, but the tray stays bounded and
-/// shuts to its count: the line and its field stay on screen.
+/// A narrow Pane wraps its chips into rows, but the tray stays bounded:
+/// the line and its field stay on screen.
 #[gpui::test]
 fn the_tray_stays_bounded_in_a_narrow_pane(cx: &mut TestAppContext) {
     let (view, cx) = conversation("cite-narrow", cx, PARAGRAPHS);
@@ -362,13 +362,6 @@ fn the_tray_stays_bounded_in_a_narrow_pane(cx: &mut TestAppContext) {
         editor.bottom() <= px(700.),
         "the line is on screen: {editor:?}"
     );
-
-    click(cx, "tray-toggle");
-    assert!(cx.debug_bounds("pending-attachment-body").is_none(), "shut");
-    assert!(cx.debug_bounds("tray-toggle").is_some(), "to its count");
-    assert!(cx.debug_bounds("cite-chip-0").is_none());
-    click(cx, "tray-toggle");
-    assert!(cx.debug_bounds("cite-chip-0").is_some());
 }
 
 /// A comment still open in its field when Send is pressed goes with its

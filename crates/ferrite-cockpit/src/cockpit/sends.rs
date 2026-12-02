@@ -486,7 +486,7 @@ impl CockpitView {
             .map(|draft| draft.band_focus)
         {
             match band_focus {
-                Some(chip) => self.open_band_menu(chip, false, cx),
+                Some(chip) => self.open_band_menu(chip, cx),
                 None if self.typed_import(window, cx) => {}
                 None => self.bootstrap_draft(cx),
             }

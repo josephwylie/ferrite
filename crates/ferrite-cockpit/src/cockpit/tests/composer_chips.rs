@@ -125,8 +125,8 @@ fn the_model_picker_hangs_over_the_box_from_its_chip(cx: &mut TestAppContext) {
     assert_eq!(row.size.height, px(ferrite_ui::theme::ROW));
 }
 
-/// A tray image that cannot be read is a red-ringed `Failed` tile; one that
-/// can is its picture.
+/// A tray image that cannot be read says so in its chip, in `DANGER`; one
+/// that can shows its picture.
 #[gpui::test]
 fn an_unreadable_tray_image_says_failed(cx: &mut TestAppContext) {
     const PNG: [u8; 70] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0, 0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0x89, 0x99, 0x3d, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82];
@@ -149,10 +149,10 @@ fn an_unreadable_tray_image_says_failed(cx: &mut TestAppContext) {
     assert!(gone.contains(&failed.center()) && !picture.contains(&failed.center()));
 }
 
-/// A draft's Project menu hangs off its chip in the Composer's toolbar
-/// (SPEC §5.5): its left edge at the chip's, resting above it.
+/// A draft's Project menu hangs off its chip in the card's head: its left
+/// edge at the chip's, dropping under it.
 #[gpui::test]
-fn a_draft_band_menu_hangs_off_its_chip_in_the_bar(cx: &mut TestAppContext) {
+fn a_draft_band_menu_hangs_off_its_chip_in_the_head(cx: &mut TestAppContext) {
     let (core, _fake) = cockpit("band-menu-place", 1);
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
@@ -178,8 +178,8 @@ fn a_draft_band_menu_hangs_off_its_chip_in_the_bar(cx: &mut TestAppContext) {
         "the menu stands on its chip: {menu:?} / {chip:?}"
     );
     assert!(
-        menu.bottom() <= chip.top() - px(ferrite_ui::theme::S3),
-        "it rests above its chip: {menu:?} / {chip:?}"
+        menu.top() >= chip.bottom() + px(ferrite_ui::theme::S3),
+        "it drops under its chip: {menu:?} / {chip:?}"
     );
 }
 
@@ -355,11 +355,12 @@ fn the_plus_menu_opens_each_plugins_commands(cx: &mut TestAppContext) {
     });
 }
 
-/// An image in the tray is its picture, a `THUMB` card (Claude's),
-/// not a chip: a click opens it in the lightbox among the tray's images,
-/// and its corner `×` removes it alone. Any other file keeps its chip.
+/// An image in the tray is a chip like any other file (the prototype's
+/// `.chip.img`), led by its own picture, in the draft's order: a click
+/// opens it in the lightbox among the tray's images, and its `×` removes
+/// it alone.
 #[gpui::test]
-fn a_tray_image_is_a_thumbnail_card(cx: &mut TestAppContext) {
+fn a_tray_image_is_a_chip_with_its_picture(cx: &mut TestAppContext) {
     let (core, _fake) = cockpit("tray-thumbnail", 1);
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
@@ -375,25 +376,19 @@ fn a_tray_image_is_a_thumbnail_card(cx: &mut TestAppContext) {
             .update(cx, |composer, cx| composer.add_files(&files, cx));
     });
     tick(cx);
-    let card = cx
+    let chip = cx
         .debug_bounds("tray-image-0")
-        .expect("the first image's card");
-    let thumb = px(ferrite_ui::theme::THUMB);
-    assert_eq!((card.size.width, card.size.height), (thumb, thumb));
-    assert!(cx.debug_bounds("tray-image-2").is_some(), "the second's");
+        .expect("the first image's chip");
+    let note = cx.debug_bounds("tray-file-1").expect("the file's chip");
+    let last = cx.debug_bounds("tray-image-2").expect("the second image's");
+    assert_eq!(chip.size.height, px(ferrite_ui::theme::CTL_SM));
     assert!(
-        cx.debug_bounds("tray-image-1").is_none(),
-        "a file is no card"
+        chip.top() == note.top() && note.top() == last.top(),
+        "one row: {chip:?} {note:?} {last:?}"
     );
-    let tray = cx
-        .debug_bounds("pending-attachment-tray")
-        .expect("the tray");
-    assert!(
-        tray.size.height > thumb,
-        "the file's chip rides under the cards"
-    );
+    assert!(chip.right() < note.left() && note.right() < last.left(), "in order");
 
-    cx.simulate_click(card.center(), gpui::Modifiers::none());
+    cx.simulate_click(chip.center(), gpui::Modifiers::none());
     tick(cx);
     assert!(
         cx.debug_bounds("image-viewer").is_some(),
@@ -402,15 +397,10 @@ fn a_tray_image_is_a_thumbnail_card(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     tick(cx);
 
-    cx.simulate_mouse_move(card.center(), None, gpui::Modifiers::none());
-    tick(cx);
     let remove = cx
         .debug_bounds("tray-image-0-remove")
-        .expect("the card's ×, under the pointer");
-    assert!(
-        remove.right() <= card.right() && remove.top() >= card.top(),
-        "in the corner: {remove:?} / {card:?}"
-    );
+        .expect("the chip's ×");
+    assert!(chip.contains(&remove.center()), "in the chip: {remove:?} / {chip:?}");
     cx.simulate_click(remove.center(), gpui::Modifiers::none());
     tick(cx);
     view.read_with(cx, |view, cx| {

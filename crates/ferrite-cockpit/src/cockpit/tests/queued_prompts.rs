@@ -49,7 +49,7 @@ fn queued_prompts_pile_up_a_row_each(cx: &mut TestAppContext) {
     let count = cx
         .debug_bounds("queued-count-2")
         .expect("the strip counts both");
-    assert!(first.left() >= count.right(), "{first:?} follows {count:?}");
+    assert!(first.top() >= count.bottom(), "{first:?} under {count:?}");
     assert!(
         latest.top() >= first.bottom(),
         "a row each, in the order they go: {first:?} / {latest:?}"

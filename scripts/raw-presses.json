@@ -47,7 +47,6 @@
   "crates/ferrite-pane/src/attachments.rs": 1,
   "crates/ferrite-pane/src/cell.rs": 3,
   "crates/ferrite-pane/src/cell/footer.rs": 3,
-  "crates/ferrite-pane/src/cell/hero.rs": 1,
   "crates/ferrite-pane/src/composer/citations.rs": 1,
   "crates/ferrite-pane/src/decision/cards/approval.rs": 2,
   "crates/ferrite-pane/src/details.rs": 2,

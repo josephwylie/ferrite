@@ -743,10 +743,10 @@ fn the_second_panes_cell_asks_for_itself(cx: &mut TestAppContext) {
     tick(cx);
     let draft = view.read_with(cx, |view, cx| view.panes[view.focused(cx)].identity);
     assert!(matches!(draft, PaneIdentity::Draft(_)), "a draft, the third Pane");
-    press(cx, "start-hero-project".into());
+    press(cx, "band-chip-0".into());
     tick(cx);
     view.read_with(cx, |view, _| {
-        let menu = view.band_menu().expect("the hero word drops a menu");
+        let menu = view.band_menu().expect("the Project picker drops a menu");
         assert_eq!((menu.pane, menu.kind.chip), (draft, ferrite_pane::pane::BandChip::Project));
     });
 }

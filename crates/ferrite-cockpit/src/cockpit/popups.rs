@@ -80,7 +80,7 @@ impl Popup {
                 hit(&ferrite_pane::cell::model_chip_trigger(picker.pane))
                     || picker.mode.is_some() && hit(PICKER_MODE)
             }
-            Popup::Band(menu) => hit(&menu.kind.trigger()),
+            Popup::Band(menu) => hit(&band_trigger(menu.kind.chip)),
             Popup::ContextMenu(menu) => {
                 menu.sub.is_some() && hit(context_menu::SUBMENU)
                     || menu.from_door && hit(&menu_button::Door::key(menu.target))

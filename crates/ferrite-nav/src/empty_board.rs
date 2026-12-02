@@ -271,7 +271,7 @@ impl EmptyBoardView {
 
 impl Render for EmptyBoardView {
     /// The board with no Pane on it (see the module doc).
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use ferrite_ui::theme::*;
         let Some(EmptyBoardInputs {
             cli_versions,
@@ -412,7 +412,12 @@ impl Render for EmptyBoardView {
             // to the top once it no longer fits.
             .child(div().flex_1().min_h_0())
             .child(column)
-            .child(div().flex_1().min_h_0().pb(px(EMPTY_LIFT)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .pb(window.viewport_size().height * EMPTY_LIFT),
+            )
     }
 }
 

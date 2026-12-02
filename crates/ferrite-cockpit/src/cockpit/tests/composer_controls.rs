@@ -338,7 +338,7 @@ fn the_toolbar_chips_open_their_pickers_with_and_without_a_session(cx: &mut Test
             tick(cx);
         }
         let toolbar = cx
-            .debug_bounds("composer-footer")
+            .debug_bounds("composer-toolbar")
             .expect("the Solo box draws its footer");
         let chip = |name: &str, cx: &mut gpui::VisualTestContext| {
             let chip = debug_bounds(cx, format!("{name}-{}", thread.thread().get()))
@@ -384,10 +384,10 @@ fn the_toolbar_chips_open_their_pickers_with_and_without_a_session(cx: &mut Test
     }
 }
 
-/// SPEC §5.5: however narrow the box, send (once there is text, Claude's:
-/// an empty box shows none) stands whole inside it, its row's padding from
-/// the box's end, and under the box the model word never runs under the
-/// mode's.
+/// SPEC §5.5: however narrow the card, Send (there in an empty card too,
+/// as the prototype's always is) stands whole inside it, its foot's
+/// padding from the card's end, and the mode's word at the foot's left
+/// never runs under the model's at its right.
 #[gpui::test]
 fn the_send_circle_stays_inside_a_narrow_box(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("toolbar-narrow", 1);
@@ -401,8 +401,8 @@ fn the_send_circle_stays_inside_a_narrow_box(cx: &mut TestAppContext) {
         .unwrap();
     tick(cx);
     assert!(
-        cx.debug_bounds("composer-send").is_none(),
-        "no send in an empty box"
+        cx.debug_bounds("composer-send").is_some(),
+        "Send stands in an empty card"
     );
     view.update(cx, |view, cx| {
         view.panes[0]
@@ -422,8 +422,8 @@ fn the_send_circle_stays_inside_a_narrow_box(cx: &mut TestAppContext) {
         let mode = debug_bounds(cx, format!("mode-picker-{}", thread.thread().get())).expect("mode");
         let model = debug_bounds(cx, format!("model-picker-{}", thread.thread().get())).expect("model");
         assert!(
-            model.right() <= mode.left(),
-            "at {width}px the model never runs under the mode: {mode:?} / {model:?}"
+            mode.right() <= model.left(),
+            "at {width}px the mode never runs under the model: {mode:?} / {model:?}"
         );
     }
 }
@@ -452,9 +452,9 @@ fn the_model_gives_way_before_the_permission_mode(cx: &mut TestAppContext) {
     tick(cx);
     let roomy = debug_bounds(cx, format!("mode-picker-{}", thread.thread().get())).expect("mode");
     let roomy_model = debug_bounds(cx, format!("model-picker-{}", thread.thread().get())).expect("model");
-    // Narrow until the model has had to give some of its label. Its env
-    // words now stand over the box (`env_strip`), so the footer is roomy
-    // and the model starts to cut only in a narrow window.
+    // Narrow until the model has had to give some of its label. The env
+    // words stand in the card's head (`composer_head`), so the foot is
+    // roomy and the model starts to cut only in a narrow window.
     let mut width = 1600.;
     loop {
         width -= 20.;
@@ -544,10 +544,10 @@ fn the_queued_row_drops_and_the_send_circle_sends_or_stops(cx: &mut TestAppConte
     });
 }
 
-/// Claude's queue strip: a card of its own over the box (44 high, 8 above
-/// it), whose edit takes the latest back into the Composer as ↑ does and
-/// whose send now stops the running turn so the queue goes out, as Escape
-/// does.
+/// The queue, the prototype's `.queued` rows inside the card over the
+/// input (`ROW` a message), whose edit takes the latest back into the
+/// Composer as ↑ does and whose send now stops the running turn so the
+/// queue goes out, as Escape does.
 #[gpui::test]
 fn the_queue_strip_edits_and_sends_now(cx: &mut TestAppContext) {
     let (mut core, fake) = cockpit("queue-strip-acts", 1);
@@ -568,11 +568,11 @@ fn the_queue_strip_edits_and_sends_now(cx: &mut TestAppContext) {
         .debug_bounds(format!("composer-queue-{namespace}").leak())
         .expect("the strip");
     let block = cx.debug_bounds("composer-block").expect("the box");
-    assert_eq!(strip.size.height, px(ferrite_ui::theme::HEAD));
-    assert_eq!(
-        block.top() - strip.bottom(),
-        px(ferrite_ui::theme::S4),
-        "its own card, over the box"
+    assert_eq!(strip.size.height, px(ferrite_ui::theme::ROW));
+    let input = cx.debug_bounds("composer-row").expect("the input");
+    assert!(
+        block.top() < strip.top() && strip.bottom() <= input.top(),
+        "inside the card, over the input: {strip:?} / {block:?}"
     );
     assert_eq!(
         (strip.left(), strip.size.width),

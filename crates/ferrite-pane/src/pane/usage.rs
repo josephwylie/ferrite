@@ -175,10 +175,10 @@ fn plan_usage_card(limits: RateLimits, plan: Option<SharedString>, now: SystemTi
         .children(plan_windows(limits).map(window))
 }
 
-/// A usage ring (Claude's, measured on claude/answer-done.png): a
-/// `CONTEXT_RING` circle, its track `SEL`, `fraction` drawn
-/// round it from the top in the popover bar's ink (`usage_bar_ink`: accent
-/// blue, `WARN` once the window runs tight). `fraction` is clamped.
+/// A usage ring, the prototype's `ring` icon in a `CONTEXT_RING` box
+/// (`components::progress_ring`): `fraction` drawn round it from the top
+/// in an icon button's ink (`TEXT_3`), `WARN` once the window runs tight
+/// (`usage_bar_ink`). `fraction` is clamped.
 /// A new reading sweeps the arc there over `motion::USAGE_ARC` and moves
 /// the ink over `motion::USAGE_INK`, as Claude's `UsageRing` does; the
 /// first draw lands (`motion::settle`).
@@ -198,11 +198,7 @@ impl RenderOnce for UsageRing {
         let fraction = motion::settle(at("arc"), target, motion::USAGE_ARC, window, cx);
         let tight = (usage_bar_ink(target) == WARN) as u8 as f32;
         let tight = motion::settle(at("ink"), tight, motion::USAGE_INK, window, cx);
-        let ink = motion::mix(
-            rgb(theme::TEXT_2).into(),
-            rgb(WARN).into(),
-            tight,
-        );
+        let ink = motion::mix(rgb(theme::TEXT_3).into(), rgb(WARN).into(), tight);
         ferrite_ui::components::progress_ring(theme::CONTEXT_RING, fraction, ink)
     }
 }

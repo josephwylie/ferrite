@@ -239,7 +239,7 @@ fn discovery_updates_an_open_draft_picker_without_starting_a_session(cx: &mut Te
     cx.simulate_resize(gpui::size(px(1000.), px(700.)));
     tick(cx);
     view.update(cx, |view, cx| {
-        view.open_band_menu(pane::BandChip::Provider, false, cx)
+        view.open_band_menu(pane::BandChip::Provider, cx)
     });
     let models = vec![ferrite_core::ModelInfo {
         value: "gpt-future-model".into(),
@@ -515,7 +515,7 @@ fn a_draft_inherits_the_focused_provider_model_and_only_announced_models(cx: &mu
             ).now())
             .unwrap();
         view.open_draft(DraftTarget::Main, cx);
-        view.open_band_menu(pane::BandChip::Provider, false, cx);
+        view.open_band_menu(pane::BandChip::Provider, cx);
     });
 
     view.update(cx, |view, cx| {
@@ -972,8 +972,9 @@ fn ferrites_effort_row_replaces_the_providers_and_a_typed_level_is_honoured(
     );
 }
 
-/// A new thread's footer says its permission mode, as a live Thread's does:
-/// the mode a new Thread starts in, beside the model, with no menu yet.
+/// A new thread's foot says its permission mode where a live Thread's
+/// picker stands, at the foot's left, the model at its right: the mode a
+/// new Thread starts in, with no menu yet.
 #[gpui::test]
 fn a_draft_says_its_permission_mode(cx: &mut TestAppContext) {
     let (core, _fake) = cockpit("draft-mode", 0);
@@ -986,7 +987,7 @@ fn a_draft_says_its_permission_mode(cx: &mut TestAppContext) {
         .debug_bounds(Box::leak(format!("draft-mode-{index}").into_boxed_str()))
         .expect("the draft's permission word");
     let model = cx.debug_bounds("draft-model-picker").expect("the model chip");
-    assert!(mode.left() > model.right(), "it follows the model: {mode:?} {model:?}");
+    assert!(mode.right() < model.left(), "it leads the model: {mode:?} {model:?}");
 }
 
 
@@ -1056,7 +1057,7 @@ fn clicking_the_footer_chip_opens_the_provider_picker(cx: &mut TestAppContext) {
     cx.simulate_resize(gpui::size(px(1000.), px(700.)));
     tick(cx);
 
-    let toolbar = cx.debug_bounds("composer-footer").unwrap();
+    let toolbar = cx.debug_bounds("composer-toolbar").unwrap();
     let row = toolbar.center().y;
     let right = f32::from(toolbar.right());
     let mut opened = false;

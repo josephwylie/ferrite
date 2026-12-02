@@ -131,14 +131,12 @@ pub(super) enum Kind<'a> {
     Thread(ThreadKey, &'a ThreadInputs),
 }
 
-/// The Solo Composer's controls (SPEC §5.5, Claude's): the `+` that
-/// attaches files and the send circle on the box's row; under the box,
-/// where the work runs at the left (a draft's Project and Workspace
-/// pickers, an empty Thread's Project and branch), and at the right the
-/// model and effort and a Thread's permission mode as plain words, then
-/// the plan-usage ring. A board Pane's compact Composer (SPEC §5.9) has
-/// only the send circle, on the focused Pane; a Subagent's tab has none
-/// (its footer stands in). Either carries the queue strip's acts.
+/// The Composer's controls (SPEC §5.5), where the card lays them
+/// (`pane::ComposerControls`): in its foot the `+`, the permission mode (a
+/// Thread's picker, a draft's word), the plan-usage ring, the model and
+/// effort, stop and send; in its head where the work runs (a draft's
+/// Project, Workspace and environment pickers, an empty Thread's Project
+/// and branch). A Subagent's tab has none. Either carries the queue's acts.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn toolbar(
     index: usize,
@@ -168,7 +166,7 @@ pub(super) fn toolbar(
         )
     };
     let attach = attach.render(asks, cx);
-    let (env, mut words, mode, ring, waits) = match kind {
+    let (head, model_chip, mode, ring, waits) = match kind {
         Kind::Draft(draft) => {
             // A draft has no Session to ask: its mode is the one a new
             // Thread starts in (Settings), and its ring the provider's
@@ -186,13 +184,11 @@ pub(super) fn toolbar(
                 )
             });
             (
-                Some(band_chips(draft, doors, pane, asks, cx)),
+                band_chips(draft, doors, pane, asks, cx),
                 doors
                     .model
                     .take()
-                    .and_then(|door| draft_model_chip(controls, door, pane, model, asks, cx))
-                    .into_iter()
-                    .collect::<Vec<_>>(),
+                    .and_then(|door| draft_model_chip(controls, door, pane, model, asks, cx)),
                 Some(draft_mode_word(index, &draft.mode)),
                 ring.map(IntoElement::into_any_element),
                 draft.copy_live.is_some(),
@@ -204,17 +200,19 @@ pub(super) fn toolbar(
             // An empty Thread says where its work runs, as a draft does;
             // its Project and checkout are settled, so as words.
             let empty = open.is_some_and(|open| pane::offers_import(Some(open.transcript())));
-            let env = inputs.facts.as_ref().filter(|_| empty).map(|(project, branch)| {
-                [
-                    (ferrite_ui::icons::FOLDER, project.clone()),
-                    (ferrite_ui::icons::BRANCH, branch.clone()),
-                ]
-                .into_iter()
-                .filter_map(|(mark, word)| {
-                    word.map(|word| pane::env_word(mark, word).into_any_element())
+            let head = inputs
+                .facts
+                .as_ref()
+                .filter(|_| empty)
+                .map(|(project, branch)| {
+                    [(None, project.clone()), (Some(ferrite_ui::icons::BRANCH), branch.clone())]
+                        .into_iter()
+                        .filter_map(|(mark, word)| {
+                            word.map(|word| pane::head_word(mark, word).into_any_element())
+                        })
+                        .collect()
                 })
-                .collect()
-            });
+                .unwrap_or_default();
             let ring = open.and_then(|open| {
                 pane::plan_usage_ring(
                     ("plan-usage-ring", thread.thread().get() as usize),
@@ -226,31 +224,26 @@ pub(super) fn toolbar(
             });
             let chip = open.and_then(|open| ModeChip::of(thread, open));
             (
-                env,
+                head,
                 doors
                     .model
                     .take()
-                    .and_then(|door| model_chip(thread, controls, door, model, asks, cx))
-                    .into_iter()
-                    .collect(),
+                    .and_then(|door| model_chip(thread, controls, door, model, asks, cx)),
                 chip.zip(doors.mode.take()).map(|(chip, door)| chip.render(door, asks, cx)),
                 ring.map(IntoElement::into_any_element),
                 false,
             )
         }
     };
-    // The model's word gives way first; the effort and the mode hold.
-    let model_word = (!words.is_empty()).then(|| words.remove(0));
-    words.extend(mode);
     pane::ComposerControls {
         attach: Some(attach),
+        mode,
+        ring,
+        model: model_chip,
         stop: stop_button(running, line_empty, asks, cx),
         // A draft waiting on a copy is sent there once it is in.
         send: send_button(running, line_empty, asks, cx).filter(|_| !waits),
-        footer: Some(pane::composer_footer(model_word, words, ring).into_any_element()),
-        env: env
-            .filter(|chips: &Vec<AnyElement>| !chips.is_empty())
-            .map(|chips| pane::env_strip(chips).into_any_element()),
+        head,
         queue,
     }
 }
@@ -269,10 +262,12 @@ fn running_and_empty(
     (running, pane.read(cx).composer.read(cx).is_empty())
 }
 
-/// The draft's setup chips (#29) — Project and Workspace, and where it
-/// runs — for the strip over the Composer (`env_strip`), wired to their
-/// popovers, which hang above them (`band_menu_element`). A chip click
-/// shares `open_band_popover` with ↵ on a tab-focused chip.
+/// The draft's setup chips (#29) for the card's head (`composer_head`), the
+/// prototype's order: Project, Workspace, then where it runs — a chip while
+/// there is more than one environment to choose or a copy to wait on, else
+/// the machine's word. Each is wired to its menu, which drops under it
+/// (`band_menu_element`). A chip click shares `open_band_menu` with ↵ on a
+/// tab-focused chip.
 fn band_chips(
     inputs: &DraftInputs,
     doors: &mut Doors,
@@ -291,47 +286,30 @@ fn band_chips(
             ferrite_ui::icons::FOLDER_GIT_EXISTING,
             SharedString::from(format!("Previous worktree ({branch})")),
         ),
-        DraftTarget::New => (ferrite_ui::icons::FOLDER_GIT, SharedString::from("New worktree")),
+        DraftTarget::New => (ferrite_ui::icons::BRANCH, SharedString::from("New worktree")),
     };
-    // Where the draft runs: a chip while there is more than one
-    // environment to choose, or a copy to wait on, else a word for a
-    // machine.
-    let environment = inputs
-        .environment
-        .clone()
-        .map(|(mark, label)| (pane::BandChip::Environment, 2, mark, label));
-    let word = inputs
-        .machine
-        .clone()
-        .map(|name| pane::env_machine(name.into()).into_any_element());
-    let chips = environment.into_iter().chain([
-        (
-            pane::BandChip::Project,
-            0,
-            pane::ChipMark::Icon(ferrite_ui::icons::FOLDER),
-            pane::band_chip_label(&inputs.project),
-        ),
-        (
+    let chips = [
+        Some((pane::BandChip::Project, 0, None, inputs.project.clone())),
+        Some((
             pane::BandChip::Workspace,
             1,
-            pane::ChipMark::Icon(workspace_mark),
-            pane::band_chip_label(&workspace_label),
-        ),
-    ]);
-    let chips = chips.map(|(chip, slot, mark, label)| {
+            Some(pane::ChipMark::Icon(workspace_mark)),
+            workspace_label,
+        )),
+        inputs
+            .environment
+            .clone()
+            .map(|(mark, label)| (pane::BandChip::Environment, 2, Some(mark), label)),
+    ];
+    let chips = chips.into_iter().flatten().map(|(chip, slot, mark, label)| {
         let focused = draft.band_focus == Some(chip);
         let door = doors.band(chip);
         let open = door.as_ref().is_some_and(ferrite_ui::components::MenuDoor::up);
         // The chip is this Pane's: the root lands on it first, then
         // toggles. The press stops here, so the root's dismissal cannot
         // close what it opens.
-        let chip_element = pane::band_chip(slot, mark, label, focused, open, cx).on_mouse_down(
-            MouseButton::Left,
-            asks.press(PaneAsk::BandMenu {
-                chip,
-                from_hero: false,
-            }),
-        );
+        let chip_element = pane::band_chip(slot, mark, label, focused, open, cx)
+            .on_mouse_down(MouseButton::Left, asks.press(PaneAsk::BandMenu { chip }));
         match door {
             Some(door) => door
                 .hung(div().flex().min_w_0().child(chip_element))
@@ -339,13 +317,14 @@ fn band_chips(
             None => chip_element.into_any_element(),
         }
     });
-    let mut chips: Vec<AnyElement> = word.into_iter().chain(chips).collect();
+    let word = inputs
+        .machine
+        .clone()
+        .map(|(mark, name)| pane::head_machine(mark, name).into_any_element());
     // Why Send is not there, beside the copy's chip, while it waits on a
     // copy.
-    if let Some(live) = inputs.copy_live {
-        chips.insert(1, copy_waits_note(live).into_any_element());
-    }
-    chips
+    let waits = inputs.copy_live.map(|live| copy_waits_note(live).into_any_element());
+    chips.chain(word).chain(waits).collect()
 }
 
 /// The draft's model chip (#29), where a live Thread's stands and as it
@@ -383,7 +362,7 @@ fn draft_model_chip(
         .flatten();
     let picker_up = door.up();
     let face = pane::model_effort_chip(pane::ModelChip {
-        mark: ferrite_ui::provider::mark(provider),
+        provider,
         model: model_label,
         effort: effort.map(|effort| pane::sentence_case(&effort).into()),
         loading: false,
@@ -426,7 +405,7 @@ fn model_chip(
     let key = thread.thread().get() as usize;
     let picker_up = door.up();
     let face = pane::model_effort_chip(pane::ModelChip {
-        mark: ferrite_ui::provider::mark(provider),
+        provider,
         model: label,
         effort: effort.map(|effort| pane::sentence_case(&effort).into()),
         loading: open.starting(),
@@ -480,8 +459,7 @@ fn queue_acts(
         .collect()
 }
 
-/// Send: Enter's act, steering a running turn. It stands only once there
-/// is something to send (an empty box shows none).
+/// Send: Enter's act, steering a running turn (`pane::primary_actions`).
 fn send_button(running: bool, empty: bool, asks: &PaneAsks, cx: &App) -> Option<AnyElement> {
     if !pane::primary_actions(running, empty).send {
         return None;
@@ -748,8 +726,7 @@ fn submenus(
 }
 
 /// A Thread's permission mode chip (SPEC §5.5, §D.7), as it reads: the
-/// mode's label (`pane::permission_mode_label`), in `WARN`
-/// for `Manual` (`theme::mode_is_manual`). Always shown once the Thread
+/// mode's label (`pane::permission_mode_label`). Always shown once the Thread
 /// has a list or a mode, so the mode can be changed, from the cached
 /// answers when no Session runs (ADR 0032). It opens the permission menu
 /// (`mode_menu.rs`); ⇧⇥ still cycles (`cycle_mode`). A Session that cannot
@@ -757,7 +734,6 @@ fn submenus(
 pub(super) struct ModeChip {
     thread: ThreadKey,
     generation: u64,
-    mode: String,
     label: SharedString,
     /// Whether the Session switches modes, so the chip opens the menu.
     switches: bool,
@@ -770,12 +746,11 @@ impl ModeChip {
         if modes.is_empty() && open.permission_mode().is_none() {
             return None;
         }
-        let mode = open.permission_mode().unwrap_or("default").to_string();
+        let mode = open.permission_mode().unwrap_or("default");
         Some(Self {
             thread,
             generation: open.generation(),
-            label: pane::permission_mode_label(&mode, &modes),
-            mode,
+            label: pane::permission_mode_label(mode, &modes),
             switches: !modes.is_empty() && open.supports_control(ControlKind::SetPermissionMode),
         })
     }
@@ -787,7 +762,7 @@ impl ModeChip {
             thread, generation, ..
         } = self;
         let key = thread.thread().get() as usize;
-        let face = pane::mode_chip(self.label, &self.mode);
+        let face = pane::mode_chip(self.label);
         let trigger = pane::toolbar_chip(("mode-picker", key), face, door.up(), cx)
             .debug_selector(move || format!("mode-picker-{key}"))
             .tip_unless_open(door.up(), "Permission mode");
@@ -823,7 +798,7 @@ pub(super) fn draft_mode_word(index: usize, mode: &str) -> AnyElement {
         .text_size(px(ferrite_ui::theme::T_SM))
         .font_weight(ferrite_ui::theme::W_LABEL)
         .text_color(gpui::rgb(ferrite_ui::theme::TEXT_2))
-        .child(pane::mode_chip(label, mode))
+        .child(pane::mode_chip(label))
         .into_any_element()
 }
 

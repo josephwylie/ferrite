@@ -32,13 +32,13 @@ pub use block::{code, Grid};
 #[cfg(any(test, feature = "test-support"))]
 pub use composer::model_label;
 pub use composer::{
-    attach_button, composer_footer, composer_row_limit, env_machine, env_strip, env_word,
-    mode_chip, model_effort_chip, offers_import, ChipMark, ModelChip, permission_mode_label, queued_close, queued_count,
+    attach_button, composer_row_limit, head_machine, head_word, mode_chip, model_effort_chip,
+    offers_import, ChipMark, ModelChip, permission_mode_label, queued_close, queued_count,
     primary_actions, queued_edit, queued_send_now, queued_sends_now, queued_takes_back, send_button,
     stop_button,
     toolbar_chip, ComposerControls, PrimaryActions,
 };
-use composer::{composer_region, env_face, ComposerStack};
+use composer::{composer_region, head_face, ComposerStack};
 pub use menus::{menu_item, menu_popover, menu_row, picker_row, MenuRow};
 use output::{call_body, render_diff, running_tests, step_diff, step_diff_lines};
 pub use output::{diff_number_cells, test_elbow, trail_diff_stat, DiffKind, DiffPaint, TestElbow};
@@ -624,9 +624,6 @@ impl PaneView {
 /// the four the window alone can answer.
 pub struct PaneFacts<'a> {
     pub thread: ThreadView<'a>,
-    /// Whether the Composer line is empty — what decides the idle
-    /// placeholder, read where the cockpit has a `cx` to read it with.
-    pub composer_empty: bool,
     pub focused: bool,
     /// This Thread finished and the operator has not seen it since (an
     /// unread Notice): its head's mark is the done check until they do.
@@ -729,7 +726,6 @@ pub(crate) struct PaneCtx<'a> {
     /// the plain Decision card steps aside.
     pub has_activity_decisions: bool,
     pub queued: &'a [ferrite_core::prompt_queue::QueueItem],
-    pub composer_empty: bool,
     pub suggestion: Option<&'a str>,
     /// Native files hover this Pane (`PaneFacts::drop_target`).
     pub drop_target: bool,
@@ -752,7 +748,6 @@ pub fn render_pane(
 ) -> impl IntoElement {
     let PaneFacts {
         thread,
-        composer_empty,
         focused,
         drop_target,
         ..
@@ -790,7 +785,6 @@ pub fn render_pane(
         decision,
         has_activity_decisions,
         queued: thread.queue(),
-        composer_empty,
         suggestion: thread.suggestion(),
         drop_target,
         attachments,
@@ -835,18 +829,15 @@ pub fn render_pane(
                     .pr(px(details_lane_width))
                     .child(retained_transcript.expect("the transcript entity is wired by CockpitView")),
             )
-            .children(start.map(|project| {
-                // An empty Thread, as a draft: the hero at the
-                // body's centre.
+            // An empty Thread wears a draft's hero at the body's centre,
+            // until its first prompt; its Composer stays docked.
+            .children(start.map(|hero| {
                 div()
                     .absolute()
                     .inset_0()
                     .flex()
                     .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .px(px(theme::S6))
-                    .child(start_hero(project))
+                    .child(start_block(hero, None))
             }))
             .children(details),
         // The card is placed on the bounds the frame before measured:
@@ -900,7 +891,6 @@ fn composer_slot(cx: &mut PaneCtx) -> Option<AnyElement> {
             ComposerStack {
                 decision: cx.decision,
                 queued: cx.queued,
-                empty: cx.composer_empty,
                 attachments: cx.attachments.take(),
                 menu: cx.menu.take(),
                 draft: false,
@@ -979,7 +969,6 @@ pub struct DraftState<'a> {
     pub attachments: Option<AnyElement>,
     /// The open `/` or `@` menu, hung above the Composer like every menu.
     pub menu: Option<AnyElement>,
-    pub composer_empty: bool,
     pub focused: bool,
     /// A failed bootstrap's words, shown where the band is.
     pub error: Option<&'a SharedString>,
@@ -987,8 +976,9 @@ pub struct DraftState<'a> {
     pub drop_target: bool,
     /// The box's controls (`PaneWiring::toolbar`).
     pub toolbar: Option<ComposerControls>,
-    /// The hero (`Hero`), its project word wired in the cockpit to the
-    /// Project picker.
+    /// The hero (`Hero`) over the Composer, centred; None docks the
+    /// Composer at the foot, as under the sheets, so a card over the draft
+    /// has the room above its band.
     pub start: Option<Hero>,
 }
 
@@ -1001,7 +991,6 @@ pub fn render_draft(view: &PaneView, state: DraftState<'_>) -> impl IntoElement 
     let DraftState {
         attachments,
         menu,
-        composer_empty,
         focused,
         error,
         drop_target,
@@ -1016,7 +1005,6 @@ pub fn render_draft(view: &PaneView, state: DraftState<'_>) -> impl IntoElement 
         ComposerStack {
             decision: None,
             queued: &[],
-            empty: composer_empty,
             attachments,
             menu,
             draft: true,
@@ -1029,120 +1017,109 @@ pub fn render_draft(view: &PaneView, state: DraftState<'_>) -> impl IntoElement 
             offer: None,
         },
     );
-    // Codex's home: at the body's centre the hero, and the Composer at the
-    // foot, where the Thread it becomes keeps it: two rows tall, Codex's,
-    // until the first send makes it Claude's one-row box.
-    let card = start.map(start_hero);
-    let body = div()
-        .debug_selector(|| "draft-empty".into())
-        .flex_1()
-        .min_h_0()
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .px(px(theme::S6))
-        .children(card);
-    pane_frame(
-        shell
-            .child(body)
-            .children(drop_target.then(crate::prompt_drop::sheet))
-            // The Composer holds itself to the reading column
-            // (`TX_W`, `in_column`).
-            .child(composer),
-        u64::MAX - key,
-    )
+    let shell = shell.children(drop_target.then(crate::prompt_drop::sheet));
+    // Over the drop sheet, so the Composer stays in view.
+    let shell = match start {
+        Some(hero) => shell.child(start_block(hero, Some(composer.into_any_element())).under_head()),
+        None => shell.child(div().flex_1()).child(composer),
+    };
+    pane_frame(shell, u64::MAX - key)
 }
 
-/// What an empty Thread's or a draft's hero asks: a Project's word
-/// (`hero_project`, wired in the cockpit), or none for a scratch Thread,
-/// which has no Project to build in.
+/// What an empty Thread's or a draft's hero asks: what should be built in
+/// its Project, or what to work on in a scratch Thread, which has none.
 pub enum Hero {
-    Project(AnyElement),
+    Project(SharedString),
     Scratch,
 }
 
-/// An empty Thread's or a draft's hero, Codex's home: `What should we build
-/// in <project>?` at the home's display size (`What should we work on?` for
-/// a scratch Thread). Under
-/// `HERO_SHORT_WINDOW` of window height the lead words give way and the
-/// project word stands alone (T3's `max-height: 28rem`).
-pub fn start_hero(hero: Hero) -> StartHero {
-    StartHero { hero }
-}
-
-#[derive(IntoElement)]
-pub struct StartHero {
-    hero: Hero,
-}
-
-impl RenderOnce for StartHero {
-    fn render(self, window: &mut gpui::Window, _: &mut gpui::App) -> impl IntoElement {
-        let short = f32::from(window.viewport_size().height) < theme::HERO_SHORT_WINDOW;
-        let title = div()
-            .flex()
-            .flex_wrap()
-            .justify_center()
-            .items_baseline()
-            .max_w_full()
-            .font_family(theme::FONT_UI)
-            .font_weight(theme::W_BODY)
-            .text_size(px(theme::T_2XL))
-            .line_height(px(theme::LH_HOME_TITLE))
-            .text_color(rgb(TEXT));
-        let title = match self.hero {
-            Hero::Project(project) => title
-                .when(!short, |title| title.child("What should we build in\u{a0}"))
-                .child(project)
-                .when(!short, |title| title.child("?")),
-            Hero::Scratch => title.child("What should we work on?"),
-        };
-        div()
-            .debug_selector(|| "start-hero".into())
-            .flex()
-            .flex_col()
-            .items_center()
-            .max_w_full()
-            .child(title)
+/// A draft's or an empty Thread's centre, the prototype's `.empty`: the
+/// hero, `S6` over a draft's Composer, centred less `EMPTY_LIFT` of the
+/// window's height at its foot (the optical centre is above the measured
+/// one).
+fn start_block(hero: Hero, composer: Option<AnyElement>) -> StartBlock {
+    StartBlock {
+        hero,
+        composer,
+        under_head: false,
     }
 }
 
-/// The hero's project word, in `W_LABEL` (T3's `font-medium`): the Project's
-/// name, and while it can still change (a draft's) a switcher: the word in
-/// muted 60% over a 1px rule at muted 35%, both lifting under the pointer
-/// (T3's dotted rule; GPUI has no dotted border, so it is solid, as the
-/// prose links' hover underline is). The cockpit wires its press.
-pub fn hero_project(label: SharedString, switcher: bool) -> Stateful<Div> {
-    let muted = |alpha: u32| gpui::rgba((TEXT_2 << 8) | alpha);
-    div()
-        .id("start-hero-project")
-        .debug_selector(|| "start-hero-project".into())
-        .min_w_0()
-        .truncate()
-        .font_weight(theme::W_LABEL)
-        .when(switcher, |word| {
-            word.cursor_pointer()
-                .border_b_1()
-                .border_color(muted(theme::HERO_SWITCHER_RULE))
-                .text_color(muted(theme::HERO_SWITCHER_INK))
-                .hover(|word| {
-                    word.border_color(muted(theme::HERO_SWITCHER_RULE_HOVER))
-                        .text_color(muted(theme::HERO_SWITCHER_INK_HOVER))
-                })
-        })
-        .child(label)
+#[derive(IntoElement)]
+struct StartBlock {
+    hero: Hero,
+    composer: Option<AnyElement>,
+    under_head: bool,
 }
 
-/// A draft's Project or Workspace chip on the strip over the box
-/// (`env_strip`, Codex's): a picker (`toolbar_chip`) of its mark and the
-/// choice, lit while its popover is `open`, ringed by the one focus recipe
-/// (`components::focused`) while tab rests on it, because the popover
-/// opens on ↵ and the chip must say where ↵ will land. In a narrow Pane
-/// its label cuts first.
+impl StartBlock {
+    /// Centred in the whole card, the view head's room too: a draft's
+    /// head names nothing, and the prototype's draft has none.
+    fn under_head(mut self) -> Self {
+        self.under_head = true;
+        self
+    }
+}
+
+impl RenderOnce for StartBlock {
+    fn render(self, window: &mut gpui::Window, _: &mut gpui::App) -> impl IntoElement {
+        let height = f32::from(window.viewport_size().height);
+        div()
+            .debug_selector(|| "draft-empty".into())
+            .flex_1()
+            .min_h_0()
+            .when(self.under_head, |block| block.mt(px(-theme::HEAD)))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .pb(px(height * theme::EMPTY_LIFT))
+            .child(
+                start_hero(self.hero, height)
+                    .when(self.composer.is_some(), |hero| hero.mb(px(theme::S6))),
+            )
+            .children(self.composer)
+    }
+}
+
+/// The hero, the prototype's `.ask-h`: `What should we build in
+/// <project>?` (`What should we work on?` for a scratch Thread) in `T_2XL`
+/// at `W_LABEL`, centred. Under `HERO_SHORT_WINDOW` of window height the
+/// lead words give way and the project's name stands alone.
+fn start_hero(hero: Hero, height: f32) -> Div {
+    let words = match hero {
+        Hero::Project(project) if height < theme::HERO_SHORT_WINDOW => project,
+        Hero::Project(project) => format!("What should we build in {project}?").into(),
+        Hero::Scratch => components::GREETING.into(),
+    };
+    div()
+        .debug_selector(|| "start-hero".into())
+        .flex()
+        .flex_shrink_0()
+        .justify_center()
+        .px(px(theme::S6))
+        .font_family(theme::FONT_UI)
+        .font_weight(theme::W_LABEL)
+        .text_size(px(theme::T_2XL))
+        .line_height(px(theme::LH_HOME_TITLE))
+        .text_color(rgb(TEXT))
+        .child(
+            div()
+                .debug_selector(|| "start-hero-words".into())
+                .min_w_0()
+                .text_center()
+                .child(words),
+        )
+}
+
+/// A draft's Project, Workspace or environment picker in the card's head
+/// (`toolbar_chip`): its mark, if it has one, and the choice, lit while
+/// its menu is `open`, ringed by the one focus recipe
+/// (`components::focused`) while tab rests on it, because the menu opens
+/// on ↵ and the chip must say where ↵ will land. In a narrow Pane its
+/// label cuts first.
 pub fn band_chip(
     slot: usize,
-    mark: ChipMark,
+    mark: Option<ChipMark>,
     label: SharedString,
     focused: bool,
     open: bool,
@@ -1151,15 +1128,10 @@ pub fn band_chip(
     // The label truncates in a narrow Pane; the tooltip keeps the whole
     // choice reachable and names the keys that change it.
     let tooltip = SharedString::from(format!("{label} \u{b7} Tab, then \u{21b5} to change"));
-    toolbar_chip(("band-chip", slot), env_face(mark, label), open, cx)
+    toolbar_chip(("band-chip", slot), head_face(mark, label), open, cx)
         .tip_unless_open(open, tooltip)
         .debug_selector(move || format!("band-chip-{slot}"))
         .map(|chip| components::focused(chip, focused))
-}
-
-/// A band chip's text: the choice itself (the chip draws its own chevron).
-pub fn band_chip_label(choice: &str) -> SharedString {
-    SharedString::from(choice.to_owned())
 }
 
 /// A draft's model chip: the live Composer's own picker, lit while its
@@ -1916,7 +1888,7 @@ mod tests {
                     div()
                         .debug_selector(move || selector.into())
                         .child(model_effort_chip(ModelChip {
-                            mark: ferrite_ui::provider::mark(Provider::Claude),
+                            provider: Provider::Claude,
                             model: "Sonnet 4.5".into(),
                             effort: None,
                             loading,
@@ -3638,20 +3610,14 @@ mod tests {
             composer_fixed_height() + limit * theme::COMPOSER_ROW_H
                 <= 300. * theme::COMPOSER_MAX_PANE_FRACTION
         );
-        // The queue is a 44px row per message and its 8 gap.
-        assert_eq!(composer_queue_height(900., 0), 0.);
-        // A row per message, up to the rows it shows; more scroll.
+        // The queue is its count's row and a row per message, up to the
+        // rows it shows; more scroll.
+        assert_eq!(composer_queue_height(0), 0.);
+        assert_eq!(composer_queue_height(1), 2. * theme::ROW);
+        assert_eq!(composer_queue_height(2), 3. * theme::ROW);
         assert_eq!(
-            composer_queue_height(900., 1),
-            theme::HEAD + theme::S4
-        );
-        assert_eq!(
-            composer_queue_height(900., 2),
-            2. * theme::HEAD + theme::S4
-        );
-        assert_eq!(
-            composer_queue_height(900., 9),
-            theme::QUEUE_ROWS_SHOWN as f32 * theme::HEAD + theme::S4
+            composer_queue_height(9),
+            (1 + theme::QUEUE_ROWS_SHOWN) as f32 * theme::ROW
         );
     }
 
