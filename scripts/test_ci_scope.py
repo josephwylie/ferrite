@@ -265,7 +265,8 @@ class SelectionTests(unittest.TestCase):
     def test_vendored_crates_are_members_kept_out_of_package_runs(self):
         self.assertEqual(
             self.vendored,
-            ["gpui-base", "gpui-component", "gpui-pre", "gpui-pre-macos", "gpui-pre-platform", "gpui-pre-windows", "taffy"],
+            ["gpui-base", "gpui-component", "gpui-pre", "gpui-pre-apple", "gpui-pre-macos", "gpui-pre-platform",
+             "gpui-pre-windows", "taffy"],
         )
         self.assertFalse(set(self.vendored) & set(self.ferrite))
 
