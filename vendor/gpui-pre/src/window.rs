@@ -6,23 +6,24 @@ use crate::Inspector;
 use crate::profiler;
 use crate::{
     Action, AnyDrag, AnyElement, AnyImageCache, AnyTooltip, AnyView, App, AppContext, Arena, Asset,
-    AsyncWindowContext, AtlasTile, AvailableSpace, Background, BorderStyle, Bounds, BoxShadow,
-    Capslock, Context, Corners, CursorHideMode, CursorStyle, Decorations, DevicePixels,
-    DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity,
-    EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId, GlyphId, GpuSpecs,
-    Hsla, InputHandler, IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent, Keystroke,
-    KeystrokeEvent, LayoutId, LineLayoutIndex, Modifiers, ModifiersChangedEvent, MonochromeSprite,
-    MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent, Path, Pixels, PlatformAtlas,
-    PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite,
-    Priority, PromptButton, PromptLevel, Quad, Render, RenderGlyphParams, RenderImage,
-    RenderImageParams, RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR,
-    SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, Size,
-    StrikethroughStyle, Style, SubpixelSprite, SubscriberSet, Subscription, SystemWindowTab,
-    SystemWindowTabController, TabStopMap, TaffyLayoutEngine, Task, TextInputConfiguration,
-    TextInputStateChange, TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState,
-    TransformationMatrix, Underline, UnderlineStyle, WindowAppearance, WindowBackgroundAppearance,
-    WindowBounds, WindowControls, WindowDecorations, WindowOptions, WindowParams, WindowTextSystem,
-    point, prelude::*, px, rems, size, transparent_black,
+    AsyncWindowContext, AtlasTextureId, AtlasTile, AvailableSpace, BackdropBlur, Background,
+    BorderStyle, Bounds, BoxShadow, Capslock, Context, Corners, CursorHideMode, CursorStyle,
+    CustomShader, Decorations, DevicePixels, DispatchActionListener, DispatchNodeId, DispatchTree,
+    DisplayId, Edges, Effect, Entity, EntityId, EventEmitter, FileDropEvent, FontId, Global,
+    GlobalElementId, GlyphId, GpuSpecs, Hsla, InputHandler, IsZero, KeyBinding, KeyContext,
+    KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex, Modifiers,
+    ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent,
+    PaintShader, Path, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler,
+    PlatformWindow, Point, PolychromeSprite, Priority, PromptButton, PromptLevel, Quad, Render,
+    RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams, Replay, ResizeEdge,
+    SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow,
+    SharedString, Size, StrikethroughStyle, Style, SubpixelSprite, SubscriberSet, Subscription,
+    SystemWindowTab, SystemWindowTabController, TabStopMap, TaffyLayoutEngine, Task,
+    TextInputConfiguration, TextInputStateChange, TextRenderingMode, TextStyle,
+    TextStyleRefinement, ThermalState, TransformationMatrix, Underline, UnderlineStyle,
+    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControls, WindowDecorations,
+    WindowOptions, WindowParams, WindowTextSystem, point, prelude::*, px, rems, size,
+    transparent_black,
 };
 
 use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
@@ -4839,10 +4840,29 @@ impl Window {
         font_size: Pixels,
         color: Hsla,
     ) -> Result<()> {
+        self.paint_glyph_blurred(origin, font_id, glyph_id, font_size, color, Pixels::ZERO)
+    }
+
+    /// Paints a monochrome glyph as [`Self::paint_glyph`] does, blurred by a
+    /// Gaussian whose standard deviation is `blur` (CSS `filter: blur()`),
+    /// quantized to half a device pixel. A blurred glyph sits on whole device
+    /// pixels and is never subpixel-rendered. Each blur of a glyph is
+    /// rasterized once into the sprite atlas, so keep to a few distinct
+    /// values (Ferrite's patch).
+    pub fn paint_glyph_blurred(
+        &mut self,
+        origin: Point<Pixels>,
+        font_id: FontId,
+        glyph_id: GlyphId,
+        font_size: Pixels,
+        color: Hsla,
+        blur: Pixels,
+    ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
         let element_opacity = self.element_opacity();
         let scale_factor = self.scale_factor();
+        let blur = (blur.0 * scale_factor * 2.0).round().clamp(0.0, 255.0) as u8;
         let glyph_origin = origin.scale(scale_factor);
 
         // Half up, as a browser rounds a glyph to its subpixel position
@@ -4853,12 +4873,20 @@ impl Window {
             round_half_up(glyph_origin.y.0 * SUBPIXEL_VARIANTS_Y as f32)
                 / SUBPIXEL_VARIANTS_Y as f32,
         );
+        // The blur hides a subpixel offset, so each blur keeps one raster a
+        // glyph instead of four.
+        let quantized_origin = if blur == 0 {
+            quantized_origin
+        } else {
+            quantized_origin.map(|c| c.round())
+        };
         let subpixel_variant = Point::new(
             (quantized_origin.x.fract() * SUBPIXEL_VARIANTS_X as f32) as u8,
             (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
         );
         let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
-        let subpixel_rendering = self.should_use_subpixel_rendering(font_id, font_size);
+        let subpixel_rendering =
+            blur == 0 && self.should_use_subpixel_rendering(font_id, font_size);
         let dilation = self.text_system().glyph_dilation_for_color(color);
         let params = RenderGlyphParams {
             font_id,
@@ -4869,6 +4897,7 @@ impl Window {
             is_emoji: false,
             subpixel_rendering,
             dilation,
+            blur,
         };
 
         let raster_bounds = self.text_system().raster_bounds(&params)?;
@@ -4909,6 +4938,106 @@ impl Window {
             }
         }
         Ok(())
+    }
+
+    /// Rasterizes a monochrome glyph into the sprite atlas, sharp and offset
+    /// `subpixel_x` quarters of a device pixel to the right, for a
+    /// [`CustomShader`] that draws glyphs itself from the atlas texture.
+    /// Returns the glyph's tile and where its raster's top left sits from
+    /// the glyph's origin on the baseline, in device pixels; `None` for a
+    /// glyph with no ink (Ferrite's patch).
+    pub fn rasterized_glyph(
+        &mut self,
+        font_id: FontId,
+        glyph_id: GlyphId,
+        font_size: Pixels,
+        subpixel_x: u8,
+    ) -> Result<Option<(AtlasTile, Point<DevicePixels>)>> {
+        let params = RenderGlyphParams {
+            font_id,
+            glyph_id,
+            font_size,
+            subpixel_variant: Point::new(subpixel_x.min(SUBPIXEL_VARIANTS_X - 1), 0),
+            scale_factor: self.scale_factor(),
+            is_emoji: false,
+            subpixel_rendering: false,
+            dilation: 0,
+            blur: 0,
+        };
+        let raster_bounds = self.text_system().raster_bounds(&params)?;
+        if raster_bounds.is_zero() {
+            return Ok(None);
+        }
+        let tile = self
+            .sprite_atlas
+            .get_or_insert_with(&params.clone().into(), &mut || {
+                let (size, bytes) = self.text_system().rasterize_glyph(&params)?;
+                Ok(Some((size, Cow::Owned(bytes))))
+            })?
+            .expect("Callback above only errors or returns Some");
+        Ok(Some((tile, raster_bounds.origin)))
+    }
+
+    /// Blurs what is already painted under `bounds` by a Gaussian whose
+    /// standard deviation is `blur`, clipped to `corner_radii` and the
+    /// content mask: CSS `backdrop-filter: blur(<blur>)`. Paint the
+    /// surface's tint after it. A renderer that cannot blur draws nothing
+    /// for it, which leaves the tint (Ferrite's patch).
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_backdrop_blur(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        blur: Pixels,
+    ) {
+        self.invalidator.debug_assert_paint();
+
+        let scale_factor = self.scale_factor();
+        self.insert_primitive(BackdropBlur {
+            order: 0,
+            blur: ScaledPixels(blur.0 * scale_factor),
+            opacity: self.element_opacity(),
+            bounds: self.snap_bounds(bounds),
+            content_mask: self.snapped_content_mask(),
+            corner_radii: corner_radii.scale(scale_factor),
+        });
+    }
+
+    /// Draws `instance_count` instances of an application's shader over
+    /// `bounds`, in this element's place in the draw order. See
+    /// [`CustomShader`] for what the shader receives. Returns whether the
+    /// window's renderer runs the shader: when it does not, nothing is
+    /// painted and the caller paints its own fallback (Ferrite's patch).
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    #[must_use = "paint a fallback where the renderer cannot run the shader"]
+    pub fn paint_shader(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        shader: &'static CustomShader,
+        instance_count: u32,
+        uniforms: Arc<[u8]>,
+        data: Arc<[u8]>,
+        texture: Option<AtlasTextureId>,
+    ) -> bool {
+        self.invalidator.debug_assert_paint();
+
+        if !self.platform_window.draws_custom_shaders() {
+            return false;
+        }
+        self.insert_primitive(PaintShader {
+            order: 0,
+            bounds: bounds.scale(self.scale_factor()),
+            content_mask: self.snapped_content_mask(),
+            opacity: self.element_opacity(),
+            shader,
+            instance_count,
+            uniforms,
+            data,
+            texture,
+        });
+        true
     }
 
     fn should_use_subpixel_rendering(&self, font_id: FontId, font_size: Pixels) -> bool {
@@ -4959,6 +5088,7 @@ impl Window {
             is_emoji: true,
             subpixel_rendering: false,
             dilation: 0,
+            blur: 0,
         };
 
         let raster_bounds = self.text_system().raster_bounds(&params)?;

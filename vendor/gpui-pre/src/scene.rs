@@ -13,6 +13,7 @@ use std::{
     iter::Peekable,
     ops::{Add, Range, Sub},
     slice,
+    sync::Arc,
 };
 
 #[allow(non_camel_case_types, unused)]
@@ -50,6 +51,8 @@ pub struct Scene {
     pub subpixel_sprites: Vec<SubpixelSprite>,
     pub polychrome_sprites: Vec<PolychromeSprite>,
     pub surfaces: Vec<PaintSurface>,
+    pub backdrop_blurs: Vec<BackdropBlur>,
+    pub shaders: Vec<PaintShader>,
 }
 
 #[expect(missing_docs)]
@@ -66,6 +69,8 @@ impl Scene {
         self.subpixel_sprites.clear();
         self.polychrome_sprites.clear();
         self.surfaces.clear();
+        self.backdrop_blurs.clear();
+        self.shaders.clear();
     }
 
     pub fn len(&self) -> usize {
@@ -133,6 +138,14 @@ impl Scene {
                 surface.order = order;
                 self.surfaces.push(surface.clone());
             }
+            Primitive::BackdropBlur(backdrop_blur) => {
+                backdrop_blur.order = order;
+                self.backdrop_blurs.push(*backdrop_blur);
+            }
+            Primitive::Shader(shader) => {
+                shader.order = order;
+                self.shaders.push(shader.clone());
+            }
         }
         self.paint_operations
             .push(PaintOperation::Primitive(primitive));
@@ -160,6 +173,9 @@ impl Scene {
         self.polychrome_sprites
             .sort_by_key(|sprite| (sprite.order, sprite.tile.texture_id.index));
         self.surfaces.sort_by_key(|surface| surface.order);
+        self.backdrop_blurs
+            .sort_by_key(|backdrop_blur| backdrop_blur.order);
+        self.shaders.sort_by_key(|shader| shader.order);
     }
 
     #[cfg_attr(
@@ -170,6 +186,27 @@ impl Scene {
         allow(dead_code)
     )]
     pub fn batches(&self) -> impl Iterator<Item = PrimitiveBatch> + '_ {
+        self.batch_iterator(&[], &[])
+            .filter_map(|batch| match batch {
+                SceneBatch::Primitives(batch) => Some(batch),
+                SceneBatch::BackdropBlurs(_) | SceneBatch::Shaders(_) => None,
+            })
+    }
+
+    /// The batches of [`Self::batches`] with the backdrop blurs and
+    /// application shaders in their places among them, for a renderer that
+    /// draws those. `batches` leaves them out, so a renderer that knows
+    /// nothing of them draws the rest as before: the caller's tint without
+    /// a blur, and nothing for a shader (Ferrite's patch).
+    pub fn all_batches(&self) -> impl Iterator<Item = SceneBatch> + '_ {
+        self.batch_iterator(&self.backdrop_blurs, &self.shaders)
+    }
+
+    fn batch_iterator<'a>(
+        &'a self,
+        backdrop_blurs: &'a [BackdropBlur],
+        shaders: &'a [PaintShader],
+    ) -> BatchIterator<'a> {
         BatchIterator {
             shadows_start: 0,
             shadows_iter: self.shadows.iter().peekable(),
@@ -187,6 +224,10 @@ impl Scene {
             polychrome_sprites_iter: self.polychrome_sprites.iter().peekable(),
             surfaces_start: 0,
             surfaces_iter: self.surfaces.iter().peekable(),
+            backdrop_blurs_start: 0,
+            backdrop_blurs_iter: backdrop_blurs.iter().peekable(),
+            shaders_start: 0,
+            shaders_iter: shaders.iter().peekable(),
         }
     }
 }
@@ -200,6 +241,9 @@ impl Scene {
     allow(dead_code)
 )]
 pub(crate) enum PrimitiveKind {
+    /// First, so that in a layer, where every primitive shares one draw
+    /// order, a backdrop blurs what lies under the layer.
+    BackdropBlur,
     Shadow,
     #[default]
     Quad,
@@ -209,6 +253,7 @@ pub(crate) enum PrimitiveKind {
     SubpixelSprite,
     PolychromeSprite,
     Surface,
+    Shader,
 }
 
 pub(crate) enum PaintOperation {
@@ -228,6 +273,8 @@ pub enum Primitive {
     SubpixelSprite(SubpixelSprite),
     PolychromeSprite(PolychromeSprite),
     Surface(PaintSurface),
+    BackdropBlur(BackdropBlur),
+    Shader(PaintShader),
 }
 
 #[expect(missing_docs)]
@@ -242,6 +289,8 @@ impl Primitive {
             Primitive::SubpixelSprite(sprite) => &sprite.bounds,
             Primitive::PolychromeSprite(sprite) => &sprite.bounds,
             Primitive::Surface(surface) => &surface.bounds,
+            Primitive::BackdropBlur(backdrop_blur) => &backdrop_blur.bounds,
+            Primitive::Shader(shader) => &shader.bounds,
         }
     }
 
@@ -255,6 +304,8 @@ impl Primitive {
             Primitive::SubpixelSprite(sprite) => &sprite.content_mask,
             Primitive::PolychromeSprite(sprite) => &sprite.content_mask,
             Primitive::Surface(surface) => &surface.content_mask,
+            Primitive::BackdropBlur(backdrop_blur) => &backdrop_blur.content_mask,
+            Primitive::Shader(shader) => &shader.content_mask,
         }
     }
 
@@ -314,6 +365,16 @@ impl Primitive {
                 bounds(&mut surface.bounds);
                 mask(&mut surface.content_mask);
             }
+            Primitive::BackdropBlur(backdrop_blur) => {
+                bounds(&mut backdrop_blur.bounds);
+                mask(&mut backdrop_blur.content_mask);
+                backdrop_blur.blur = length(&backdrop_blur.blur);
+                backdrop_blur.corner_radii = backdrop_blur.corner_radii.map(length);
+            }
+            Primitive::Shader(shader) => {
+                bounds(&mut shader.bounds);
+                mask(&mut shader.content_mask);
+            }
         }
     }
 }
@@ -358,10 +419,14 @@ struct BatchIterator<'a> {
     polychrome_sprites_iter: Peekable<slice::Iter<'a, PolychromeSprite>>,
     surfaces_start: usize,
     surfaces_iter: Peekable<slice::Iter<'a, PaintSurface>>,
+    backdrop_blurs_start: usize,
+    backdrop_blurs_iter: Peekable<slice::Iter<'a, BackdropBlur>>,
+    shaders_start: usize,
+    shaders_iter: Peekable<slice::Iter<'a, PaintShader>>,
 }
 
 impl<'a> Iterator for BatchIterator<'a> {
-    type Item = PrimitiveBatch;
+    type Item = SceneBatch;
 
     fn next(&mut self) -> Option<Self::Item> {
         let mut orders_and_kinds = [
@@ -391,6 +456,14 @@ impl<'a> Iterator for BatchIterator<'a> {
                 self.surfaces_iter.peek().map(|s| s.order),
                 PrimitiveKind::Surface,
             ),
+            (
+                self.backdrop_blurs_iter.peek().map(|b| b.order),
+                PrimitiveKind::BackdropBlur,
+            ),
+            (
+                self.shaders_iter.peek().map(|s| s.order),
+                PrimitiveKind::Shader,
+            ),
         ];
         orders_and_kinds.sort_by_key(|(order, kind)| (order.unwrap_or(u32::MAX), *kind));
 
@@ -403,6 +476,36 @@ impl<'a> Iterator for BatchIterator<'a> {
         };
 
         match batch_kind {
+            PrimitiveKind::BackdropBlur => {
+                let backdrop_blurs_start = self.backdrop_blurs_start;
+                let mut backdrop_blurs_end = backdrop_blurs_start + 1;
+                self.backdrop_blurs_iter.next();
+                while self
+                    .backdrop_blurs_iter
+                    .next_if(|backdrop_blur| (backdrop_blur.order, batch_kind) < max_order_and_kind)
+                    .is_some()
+                {
+                    backdrop_blurs_end += 1;
+                }
+                self.backdrop_blurs_start = backdrop_blurs_end;
+                return Some(SceneBatch::BackdropBlurs(
+                    backdrop_blurs_start..backdrop_blurs_end,
+                ));
+            }
+            PrimitiveKind::Shader => {
+                let shaders_start = self.shaders_start;
+                let mut shaders_end = shaders_start + 1;
+                self.shaders_iter.next();
+                while self
+                    .shaders_iter
+                    .next_if(|shader| (shader.order, batch_kind) < max_order_and_kind)
+                    .is_some()
+                {
+                    shaders_end += 1;
+                }
+                self.shaders_start = shaders_end;
+                return Some(SceneBatch::Shaders(shaders_start..shaders_end));
+            }
             PrimitiveKind::Shadow => {
                 let shadows_start = self.shadows_start;
                 let mut shadows_end = shadows_start + 1;
@@ -537,7 +640,21 @@ impl<'a> Iterator for BatchIterator<'a> {
                 Some(PrimitiveBatch::Surfaces(surfaces_start..surfaces_end))
             }
         }
+        .map(SceneBatch::Primitives)
     }
+}
+
+/// A batch of [`Scene::all_batches`]: one of [`Scene::batches`], or a run of
+/// backdrop blurs or application shaders, which only some renderers draw
+/// (Ferrite's patch).
+#[derive(Debug)]
+pub enum SceneBatch {
+    /// A batch every renderer draws.
+    Primitives(PrimitiveBatch),
+    /// A range of [`Scene::backdrop_blurs`].
+    BackdropBlurs(Range<usize>),
+    /// A range of [`Scene::shaders`].
+    Shaders(Range<usize>),
 }
 
 #[derive(Debug)]
@@ -854,6 +971,93 @@ impl From<PaintSurface> for Primitive {
     }
 }
 
+/// What is already drawn under `bounds`, blurred by a Gaussian and clipped
+/// to `corner_radii`: CSS `backdrop-filter: blur()`. The blur reads only the
+/// pixels inside `bounds` and the clip, mirrored at their edges (Ferrite's
+/// patch).
+#[derive(Debug, Copy, Clone)]
+#[repr(C)]
+pub struct BackdropBlur {
+    /// Set by the scene.
+    pub order: DrawOrder,
+    /// The Gaussian's standard deviation (CSS `blur(<length>)`).
+    pub blur: ScaledPixels,
+    /// How much of the blurred backdrop shows, the element's opacity.
+    pub opacity: f32,
+    /// The blurred box.
+    pub bounds: Bounds<ScaledPixels>,
+    /// The clip.
+    pub content_mask: ContentMask<ScaledPixels>,
+    /// The box's corners.
+    pub corner_radii: Corners<ScaledPixels>,
+}
+
+impl From<BackdropBlur> for Primitive {
+    fn from(backdrop_blur: BackdropBlur) -> Self {
+        Primitive::BackdropBlur(backdrop_blur)
+    }
+}
+
+/// A shader program the application brings, for a picture GPUI's primitives
+/// cannot draw cheaply, drawn with [`crate::Window::paint_shader`] (Ferrite's
+/// patch). The Metal renderer compiles `msl` the first time it draws the
+/// shader and keeps the pipeline; other renderers cannot run it.
+///
+/// Each draw is `instance_count` instances of six vertices (two triangles),
+/// blended over what is drawn before it as a quad is: the fragment function
+/// returns straight, not premultiplied, alpha. Both functions may read:
+/// - `buffer(0)`: the unit quad's six vertices (`float2`, 0 to 1);
+/// - `buffer(1)`: the draw's uniforms, as given;
+/// - `buffer(2)`: the draw's data, as given;
+/// - `buffer(3)`: the viewport size in device pixels (`uint2`);
+/// - `buffer(4)`: `struct { float4 bounds; float4 content_mask; float opacity; }`,
+///   the draw's box and clip as origin and size in device pixels, and the
+///   element's opacity, which the shader multiplies its alpha by;
+/// - `texture(0)`: the sprite atlas texture given, if any.
+///
+/// The uniforms and data are each padded with zeros to a multiple of 16
+/// bytes.
+#[derive(Debug)]
+pub struct CustomShader {
+    /// Names the pipeline in GPU captures and log lines.
+    pub label: &'static str,
+    /// Metal Shading Language source holding both functions.
+    pub msl: &'static str,
+    /// The vertex function's name in `msl`.
+    pub vertex_function: &'static str,
+    /// The fragment function's name in `msl`.
+    pub fragment_function: &'static str,
+}
+
+/// An instanced draw through a [`CustomShader`] (Ferrite's patch).
+#[derive(Clone, Debug)]
+pub struct PaintShader {
+    /// Set by the scene.
+    pub order: DrawOrder,
+    /// The draw's box.
+    pub bounds: Bounds<ScaledPixels>,
+    /// The clip.
+    pub content_mask: ContentMask<ScaledPixels>,
+    /// The element's opacity.
+    pub opacity: f32,
+    /// The program.
+    pub shader: &'static CustomShader,
+    /// How many instances to draw.
+    pub instance_count: u32,
+    /// Small per-draw values (`buffer(1)`).
+    pub uniforms: Arc<[u8]>,
+    /// Larger tables the shader indexes (`buffer(2)`).
+    pub data: Arc<[u8]>,
+    /// The sprite atlas texture the shader samples (`texture(0)`), if any.
+    pub texture: Option<AtlasTextureId>,
+}
+
+impl From<PaintShader> for Primitive {
+    fn from(shader: PaintShader) -> Self {
+        Primitive::Shader(shader)
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 #[expect(missing_docs)]
 pub struct PathId(pub usize);
@@ -1020,5 +1224,98 @@ impl PathVertex<Pixels> {
             st_position: self.st_position,
             content_mask: self.content_mask.scale(factor),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{bounds, point, size};
+
+    static SHADER: CustomShader = CustomShader {
+        label: "test",
+        msl: "",
+        vertex_function: "vertex_main",
+        fragment_function: "fragment_main",
+    };
+
+    fn square() -> Bounds<ScaledPixels> {
+        bounds(
+            point(ScaledPixels(0.), ScaledPixels(0.)),
+            size(ScaledPixels(10.), ScaledPixels(10.)),
+        )
+    }
+
+    fn quad() -> Quad {
+        Quad {
+            bounds: square(),
+            content_mask: ContentMask { bounds: square() },
+            ..Default::default()
+        }
+    }
+
+    fn label(batch: &SceneBatch) -> String {
+        match batch {
+            SceneBatch::Primitives(batch) => batch.label(),
+            SceneBatch::BackdropBlurs(range) => format!("backdrop blurs ({})", range.len()),
+            SceneBatch::Shaders(range) => format!("shaders ({})", range.len()),
+        }
+    }
+
+    #[test]
+    fn a_renderer_that_draws_no_backdrop_blurs_or_shaders_batches_as_before() {
+        let mut plain = Scene::default();
+        let mut with_both = Scene::default();
+        for scene in [&mut plain, &mut with_both] {
+            scene.insert_primitive(quad());
+        }
+        with_both.insert_primitive(BackdropBlur {
+            order: 0,
+            blur: ScaledPixels(4.),
+            opacity: 1.,
+            bounds: square(),
+            content_mask: ContentMask { bounds: square() },
+            corner_radii: Corners::default(),
+        });
+        for scene in [&mut plain, &mut with_both] {
+            scene.insert_primitive(quad());
+        }
+        with_both.insert_primitive(PaintShader {
+            order: 0,
+            bounds: square(),
+            content_mask: ContentMask { bounds: square() },
+            opacity: 1.,
+            shader: &SHADER,
+            instance_count: 1,
+            uniforms: Arc::new([]),
+            data: Arc::new([]),
+            texture: None,
+        });
+        for scene in [&mut plain, &mut with_both] {
+            scene.insert_primitive(quad());
+            scene.finish();
+        }
+
+        let labels = |scene: &Scene| {
+            scene
+                .batches()
+                .map(|batch| batch.label())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(labels(&with_both), labels(&plain));
+        assert_eq!(labels(&plain), ["quads (3)"]);
+        assert_eq!(
+            with_both
+                .all_batches()
+                .map(|batch| label(&batch))
+                .collect::<Vec<_>>(),
+            [
+                "quads (1)",
+                "backdrop blurs (1)",
+                "quads (1)",
+                "shaders (1)",
+                "quads (1)"
+            ]
+        );
     }
 }
