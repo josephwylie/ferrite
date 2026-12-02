@@ -2624,7 +2624,7 @@ mod tests {
         };
         let shut = height(cx);
         assert!(
-            shut <= px(theme::WORK_LIST_MAX_H + theme::S2),
+            shut <= px(theme::STEP_LIST_MAX_H),
             "an open group is capped: {shut:?}"
         );
         view.update(cx, |view, cx| {

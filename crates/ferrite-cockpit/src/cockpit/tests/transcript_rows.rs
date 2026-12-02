@@ -341,8 +341,8 @@ fn transcript_rows_share_one_content_edge_and_the_gap_table(cx: &mut TestAppCont
         })
         .unwrap();
     tick(cx);
-    // The settled turn's fold heads it, shut, its work folded away; the
-    // answer stands its padding under the fold's rule. A press opens it.
+    // The settled turn's fold heads it, shut, its work folded away. A press
+    // opens it.
     assert!(cx.debug_bounds("turn-stamp").is_none(), "no stamp at the end");
     assert!(cx.debug_bounds("tool-group-spacing-0").is_none());
     let fold = cx.debug_bounds("turn-fold-words").expect("the turn's fold");
@@ -354,43 +354,26 @@ fn transcript_rows_share_one_content_edge_and_the_gap_table(cx: &mut TestAppCont
         let fold = cx.debug_bounds("turn-fold").unwrap();
         let tools = cx.debug_bounds("tool-group-spacing-0").unwrap();
         let answer = cx.debug_bounds("transcript-answer").unwrap();
-        // The fold stands T3's row padding under the prompt's actions,
-        // the opened work its padding under the fold's rule; consecutive
-        // calls fold into one summary line.
-        use ferrite_ui::theme::{S2, S6};
-        assert_eq!(
-            fold.top() - prompt.bottom(),
-            px(S2 + ferrite_ui::theme::MESSAGE_ACTION + S6 + S2)
-        );
-        let rule = fold.bottom() + px(ferrite_ui::theme::TURN_FOLD_TEXT_B + 1.);
-        assert_eq!(tools.top() - rule, px(ferrite_ui::theme::S3));
+        // The blocks stand `S7` apart: the fold under the prompt's foot
+        // (its bubble's padding, then the foot its hover row hangs in), the
+        // opened work under the fold, the answer under the work;
+        // consecutive calls fold into one summary row.
+        use ferrite_ui::theme::{ICON_SM, S4, S7};
+        assert_eq!(fold.top() - prompt.bottom(), px(S4 + S7));
+        assert_eq!(tools.top() - fold.bottom(), px(S7));
         assert!(
             cx.debug_bounds("tool-row-spacing-1").is_none(),
             "a shut group draws no call rows"
         );
-        // The turn's last prose is its answer, the work log's padding
-        // under the work.
-        assert_eq!(
-            answer.top() - tools.bottom(),
-            px(ferrite_ui::theme::S4)
-        );
-        // Its actions stand under it, the first icon's ink on the prose's
-        // edge.
+        assert_eq!(answer.top() - tools.bottom(), px(S7));
+        // Its actions hang in its foot, on the prose's edge.
         let actions = cx.debug_bounds("answer-actions").unwrap();
-        assert_eq!(
-            actions.top() - answer.bottom(),
-            px(ferrite_ui::theme::S3)
-        );
-        use ferrite_ui::theme::{MESSAGE_ACTION, ICON_SM};
-        assert_eq!(
-            actions.left(),
-            answer.left() - px((MESSAGE_ACTION - ICON_SM) / 2.)
-        );
+        assert_eq!(actions.top(), answer.bottom());
+        assert_eq!(actions.left(), answer.left());
         // One content edge: the group's row and the answer's prose start
-        // on the content column, the summary past the row's icon gutter
-        // (the prompt's bubble keeps to the right).
-        use ferrite_ui::theme::{S3, WORK_GUTTER, S1};
-        let label = px(S1 + WORK_GUTTER + S3);
+        // on the content column, the summary past the row's icon and its
+        // gap (the prompt's bubble keeps to the right).
+        let label = px(ICON_SM + S4);
         let tools_start = caret(&view, cx, 1, 0).x;
         let answer_start = caret(&view, cx, 3, 0).x;
         assert_eq!(answer_start + label, tools_start, "answer prose sits on C1");

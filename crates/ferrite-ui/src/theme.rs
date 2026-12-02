@@ -273,6 +273,19 @@ pub const ACTIONS_H: f32 = 22.0;
 pub const ACTIONS_H_ANSWER: f32 = 18.0;
 /// The failure strip's room before its mark.
 pub const FAIL_STRIP_PAD_L: f32 = 10.0;
+/// An open step's body, in from the column to stand under its label.
+pub const STEP_BODY_INDENT: f32 = 22.0;
+/// An open group's list: its rows' room past its hairline, and how tall it
+/// grows before it scrolls in itself.
+pub const STEP_LIST_PAD_L: f32 = 13.0;
+pub const STEP_LIST_MAX_H: f32 = 288.0;
+/// The working mark on the live row.
+pub const LIVE_MARK: f32 = 10.0;
+/// A fence's head row (the prototype's `.chead`): the language and its
+/// actions over the code.
+pub const CODE_HEAD_H: f32 = 30.0;
+/// The most of its row a subagent's task takes, as a fraction.
+pub const AGENT_TITLE_MAX: f32 = 0.46;
 pub const COMPOSER_W: f32 = 640.0;
 pub const PALETTE_W: f32 = 560.0;
 pub const SETTINGS_W: f32 = 820.0;
@@ -487,11 +500,6 @@ pub const SYN_COMMENT: u32 = TEXT_3;
 /// Everything the highlighter leaves unclassed, punctuation with it.
 pub const SYN_PLAIN: u32 = TEXT;
 pub const SYN_PUNCT: u32 = SYN_PLAIN;
-
-/// Answer prose's ink: `TEXT` at 90%.
-pub fn prose_ink() -> gpui::Hsla {
-    gpui::Hsla::from(gpui::rgb(TEXT)).opacity(0.9)
-}
 
 /// A diff row's changed words: the row's hue at this alpha, over the row's
 /// own wash (`DIFF_ADD`, `DIFF_DEL`).
@@ -822,24 +830,10 @@ pub fn tx_gutter(size: f32) -> f32 {
     2.0 * tx_cell(size)
 }
 
-/// The space between an answer's paragraphs (and its other blocks): T3's
-/// 0.65rem (10.4) on the Standard line, whole, so an answer reads as one
-/// piece rather than as terminal output with a blank line between blocks.
-pub fn tx_paragraph_gap(line: f32) -> f32 {
-    (line * 10. / LH_TX).round()
-}
-
 /// The pressable pill's height: its line, padding and hairline border, set
 /// outright because a kit button keeps its own height otherwise.
 pub const PARENT_PILL_H: f32 = LH_SM + 2.0 * (S2 + HAIRLINE_W);
 pub const PARENT_DETAIL_W: f32 = 20.0 * S6;
-
-pub const AGENT_AVATAR: f32 = S7;
-pub const AGENT_RING: f32 = 2.0 * HAIRLINE_W;
-pub const AGENT_DOT: f32 = S4;
-pub const AGENT_AVATARS: usize = 3;
-pub const AGENT_AVATAR_OVERLAP: f32 = S3;
-pub const AGENT_CARD_SETTLED_OPACITY: f32 = 0.55;
 
 /// A Standard-size step at reading size `reading`, whole pixels.
 pub fn tx_scaled(step: f32, reading: f32) -> f32 {
@@ -891,23 +885,6 @@ pub const IMAGE_CELLS: f32 = 48.0;
 pub const TEST_BAR_CELLS: f32 = 20.0;
 pub const TEST_BAR_H: f32 = S3;
 pub const TEST_BAR_EASE_MS: u64 = 300;
-pub const TURN_FOLD_TEXT_B: f32 = S4;
-pub const WORK_GUTTER: f32 = CTL_SM;
-pub const WORK_ICON_ALPHA: f32 = 0.7;
-pub const WORK_UPDATE_ALPHA: f32 = 0.8;
-pub const TOOL_ERROR_ALPHA: f32 = 0.4;
-/// **A work row's detail** (T3's `WorkLogDetails`): a thought's body and an
-/// error's message stand `WORK_DETAIL_INDENT` in, past the icon gutter, a
-/// thought's at most `THOUGHT_BODY_MAX_H` tall and scrolling in itself.
-pub const WORK_DETAIL_INDENT: f32 = S7 + S4;
-pub const THOUGHT_BODY_MAX_H: f32 = 24.0 * S6;
-/// **An open group's list** (T3's `ExpandedWorkGroupEntries`): its rows
-/// plainly, no card, no rules, at most `WORK_LIST_MAX_H` (or half the view,
-/// whichever is less) plus what its opened rows add, scrolling in itself;
-/// `WORK_LIST_FADE` fades at whichever edge has rows past it, and
-/// `S2` under it.
-pub const WORK_LIST_MAX_H: f32 = 18.0 * S6;
-pub const WORK_LIST_FADE: f32 = S7;
 /// **Message actions**: a prompt's (its send time, `Edit from here` and
 /// `Copy`, `S2` under its bubble's right edge) and a turn's
 /// answer's meta (`Copy`, `Fork` and the time it finished,
@@ -979,19 +956,9 @@ pub const QUOTE_RULE_W: f32 = S1;
 /// A Quote row (a selection's Reply, over the draft and the sent
 /// prompt) shows at most this many of its passage's lines.
 pub const QUOTE_ROW_LINES: usize = 2;
-/// A fence's code sits this many cells (at the fence's size) in from the
-/// block's sides. Its header — the language at the left, html `Preview` and
-/// `Copy`/`Copied` at the right — keeps the same inset on both sides and
-/// stands in the block's top (`CODE_HEADER_H` high, `S3` down). The
-/// header is an overlay over the whole block, always laid out; the language
-/// shows at rest, the actions only under the pointer (the 100ms hover
-/// blend), while their keys have focus, or while the caret or a selection is
-/// inside the block — those two instantly.
+/// A diff's lines sit this many cells (at the diff's size) in from its
+/// well's sides.
 pub const CODE_PAD_CELLS: f32 = 2.0;
-/// A fence's header row: one `LH_LG` line of its own over the code, with
-/// `S2` between it and the first line. The block's top padding makes
-/// room for it.
-pub const CODE_HEADER_H: f32 = LH_LG + S2;
 /// Code actions keep a stable target when Copy becomes Copied.
 pub const CODE_ACTION_MIN_W: f32 = 7.0 * S4;
 /// A reading dialog (the html preview, What's New): the reading column's

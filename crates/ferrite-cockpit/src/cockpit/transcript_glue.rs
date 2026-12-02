@@ -60,10 +60,7 @@ pub(super) fn rewind_gate(
 /// (its latest progress summary) while it runs or waits; once it has ended,
 /// its last words as its result. Every Subject's transcript reads the same
 /// faces: a subagent's own agent calls open its children.
-pub(super) fn agent_faces(
-    activity: ActivityView<'_>,
-    provider: ferrite_core::provider::Provider,
-) -> AgentFaces {
+pub(super) fn agent_faces(activity: ActivityView<'_>) -> AgentFaces {
     let mut faces = AgentFaces::default();
     for (call, agent) in activity.invocations() {
         let run = agent_run(agent);
@@ -80,7 +77,6 @@ pub(super) fn agent_faces(
         faces.insert(
             call,
             AgentFace {
-                provider,
                 run,
                 summary,
                 result,
@@ -581,7 +577,7 @@ impl CockpitView {
                 focused,
                 reduce_motion,
             });
-            let mut agents = transcript_glue::agent_faces(open.activity(), open.provider());
+            let mut agents = transcript_glue::agent_faces(open.activity());
             for (call, face) in delegates {
                 agents.insert(call, face);
             }

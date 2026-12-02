@@ -327,7 +327,7 @@ fn wake_icon(wake: &ferrite_core::wake::WakeNote) -> ferrite_core::transcript::t
 /// (`#412: checks failed, new comments`) in an update's ink, by the eye of
 /// a watch or the bot of Delegates (T3's `workEntryIconName`), or the alert
 /// when the news is a failure; opened, the whole text it woke the agent
-/// with, past the icon gutter.
+/// with, under its label (`tools::step_body`).
 pub(super) fn wake_row(
     block: &Block,
     wake: &ferrite_core::wake::WakeNote,
@@ -342,6 +342,7 @@ pub(super) fn wake_row(
     let header = work_row::work_row(work_row::WorkRow {
         key: SharedString::from(format!("wake-row-{:?}", block.id)),
         icon: wake_icon(wake),
+        mark: None,
         failed: false,
         error: false,
         label: div()
@@ -350,20 +351,16 @@ pub(super) fn wake_row(
             .truncate()
             .child(selection.line(block.id, summary, Vec::new()))
             .into_any_element(),
-        ink: work_row::update_ink(),
+        tail: None,
         at: block.sent_at.clone().or_else(|| block.at.clone()),
-        slot: work_row::Slot::Chevron { open: expanded },
-        listed: false,
+        open: Some(expanded),
         press: overlay,
     })
     .group(DISCLOSURE_ROW);
     let header = Disclosure::ground(targeted, header);
     let body = expanded.then(|| {
-        div()
+        super::tools::step_body()
             .debug_selector(|| "wake-body".into())
-            .ml(px(theme::WORK_DETAIL_INDENT))
-            .px(px(theme::S1))
-            .py(px(theme::S2))
             .text_color(rgb(TEXT))
             .child(selection.markdown(block.id, text.trim().to_owned()))
     });

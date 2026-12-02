@@ -2330,7 +2330,7 @@ fn tool_groups(label: &str) -> Scene {
     scene
 }
 
-/// One group of twenty reads in a turn still running, opened: its list is capped (`WORK_LIST_MAX_H`)
+/// One group of twenty reads in a turn still running, opened: its list is capped (`STEP_LIST_MAX_H`)
 /// and scrolls inside, faded at the bottom edge where more lies behind it.
 fn tool_group_overflow() -> Scene {
     let mut scene = Scene::new("toolgroup-overflow");

@@ -175,12 +175,12 @@ fn row_words() -> Div {
     )
 }
 
-/// The running turn's header (T3's `WorkingTimelineRow`): `Working for
-/// 11m 24s` under its prompt, over the fold's rule (`turn_rule`), its
-/// clock ticking once a second on its own. It does not shimmer, and has no
-/// mark, count or chevron. Before the turn's start is known it reads
-/// `Working...`; while the provider compacts, `Compacting for …` after the
-/// minimize mark.
+/// The running turn's header (the prototype's `.whead`): `Working for
+/// 11m 24s` in `T_SM` `TEXT_3`, then a hairline running to the column's
+/// edge, `LINE_2` fading out, its clock ticking once a second on its own.
+/// It does not shimmer, and has no mark, count or chevron. Before the
+/// turn's start is known it reads `Working...`; while the provider
+/// compacts, `Compacting for …` after the minimize mark.
 fn turn_header(header: &Header) -> Div {
     let clock = || match (&header.seconds, header.started) {
         (Some(seconds), _) => Some(div().child(SharedString::from(seconds.clone())).into_any_element()),
@@ -192,13 +192,13 @@ fn turn_header(header: &Header) -> Div {
             .flex()
             .items_center()
             .gap(px(theme::S4))
-            .child(icon(icons::MINIMIZE, theme::ICON_SM, TEXT_2))
+            .child(icon(icons::MINIMIZE, theme::ICON_SM, TEXT_3))
             .child(
                 div()
                     .flex()
                     .child(components::shine(
                         "Compacting for\u{a0}",
-                        TEXT_2,
+                        TEXT_3,
                         components::Shine::Activity,
                     ))
                     .child(clock),
@@ -207,33 +207,26 @@ fn turn_header(header: &Header) -> Div {
             .flex()
             .items_center()
             .gap(px(theme::S4))
-            .child(icon(icons::MINIMIZE, theme::ICON_SM, TEXT_2))
+            .child(icon(icons::MINIMIZE, theme::ICON_SM, TEXT_3))
             .child("Compacting\u{2026}"),
         (false, Some(clock)) => div().flex().child("Working for\u{a0}").child(clock),
         (false, None) => div().child("Working..."),
     };
-    turn_rule(
-        row_words()
-            .debug_selector(|| "turn-working".into())
-            .h(px(theme::CTL_SM))
-            .px(px(theme::S2))
-            .whitespace_nowrap()
-            .child(words),
-    )
-}
-
-/// The frame a turn's header and its fold share: `S2` over
-/// the row, `TURN_FOLD_TEXT_B` under it to a 1px rule of `LINE`
-/// the column's width.
-pub(crate) fn turn_rule(row: impl IntoElement) -> Div {
-    div()
+    let fading = gpui::Hsla::from(theme::LINE_2);
+    row_words()
+        .debug_selector(|| "turn-working".into())
         .w_full()
-        .min_w_0()
-        .pt(px(theme::S2))
-        .pb(px(theme::TURN_FOLD_TEXT_B))
-        .border_b_1()
-        .border_color(theme::LINE)
-        .child(row)
+        .gap(px(theme::S4))
+        .h(px(theme::LH_TX))
+        .min_h(px(theme::LH_TX))
+        .whitespace_nowrap()
+        .text_color(rgb(TEXT_3))
+        .child(words)
+        .child(div().flex_1().h(px(theme::HAIRLINE_W)).bg(gpui::linear_gradient(
+            90.,
+            gpui::linear_color_stop(fading, 0.),
+            gpui::linear_color_stop(fading.opacity(0.), 1.),
+        )))
 }
 
 /// What a settled turn's fold row draws (`turn_fold`).
@@ -249,104 +242,82 @@ pub(crate) struct FoldFace<'a> {
     pub targeted: Option<&'a gpui::FocusHandle>,
 }
 
-/// A settled turn's fold (T3's turn fold, MessagesTimeline.tsx:1621-1652),
-/// on the header's frame (`turn_rule`): `Worked for 24m 55s` and its
-/// chevron, right while shut and down while open (the glyphs cross-fading,
-/// never turning), the whole row a press target with no ground, the words not
-/// selectable. Under the pointer they go `TEXT_2` → `TEXT` over
-/// `motion::HOVER_REVEAL`, and the turn's start time (`8:01 pm`) snaps in at
-/// the row's end, taking no room until it shows.
+/// A settled turn's fold (the prototype's `.worked`): `Worked for 24m 55s`
+/// in `T_SM` `TEXT_3` and, `S2` after it, its `ICON_SM` chevron, turned a
+/// quarter over `MOTION_CHEVRON` while open; one line tall, no rule, the
+/// whole row a press target with no ground, the words not selectable.
+/// Under the pointer it goes `TEXT` over `motion::HOVER_REVEAL`, and the
+/// turn's start time (`8:01 pm`) fades in at the row's far end.
 pub(crate) fn turn_fold(
     face: FoldFace,
     toggle: Option<Rc<dyn Fn(&mut gpui::Window, &mut gpui::App)>>,
 ) -> AnyElement {
     use ferrite_ui::motion;
     let row_key = SharedString::from(format!("{}-row", face.key));
-    let button_key = SharedString::from(format!("{}-words", face.key));
-    let hovered = motion::hover_t(&row_key) > 0.;
     let t = if face.targeted.is_some() {
         1.
     } else {
-        motion::hover_t(&button_key)
+        motion::hover_t(&row_key)
     };
-    let ink = motion::mix(rgb(TEXT_2).into(), rgb(TEXT).into(), t);
+    let ink = motion::mix(rgb(TEXT_3).into(), rgb(TEXT).into(), t);
     let open = face.open;
-    let chevron = motion::settled(
-        SharedString::from(format!("{}-chevron", face.key)),
-        open,
-        motion::CHEVRON,
-        move |down| {
-            let glyph = |path, opacity: f32| {
-                div()
-                    .absolute()
-                    .inset_0()
-                    .opacity(opacity)
-                    .child(icon(path, theme::ICON, TEXT_2).text_color(ink))
-            };
-            div()
-                .debug_selector(move || {
-                    if open {
-                        "turn-fold-open".into()
-                    } else {
-                        "turn-fold-shut".into()
-                    }
-                })
-                .relative()
-                .flex_shrink_0()
-                .size(px(theme::ICON))
-                .child(glyph(icons::CHEVRON_RIGHT, 1. - down))
-                .child(glyph(icons::CHEVRON_DOWN, down))
-        },
-    );
+    let chevron = div()
+        .debug_selector(move || {
+            if open {
+                "turn-fold-open".into()
+            } else {
+                "turn-fold-shut".into()
+            }
+        })
+        .flex()
+        .flex_shrink_0()
+        .child(motion::settled(
+            SharedString::from(format!("{}-chevron", face.key)),
+            open,
+            motion::CHEVRON,
+            move |turn| components::chevron_at(turn, theme::ICON_SM, TEXT_3).text_color(ink),
+        ));
     let words = div()
-        .id(button_key.clone())
         .debug_selector(|| "turn-fold-words".into())
         .flex()
         .flex_shrink_0()
         .items_center()
         .gap(px(theme::S2))
-        .px(px(theme::S2))
-        .rounded(px(theme::R_CTL))
         .whitespace_nowrap()
-        .text_color(ink)
         .child(SharedString::from(face.label.to_owned()))
-        .child(chevron)
-        .on_hover(motion::hover_listener_with(
-            button_key,
-            motion::HOVER_REVEAL,
-            motion::HOVER_REVEAL,
-        ));
-    let time = face
-        .started
-        .filter(|_| hovered || face.targeted.is_some())
-        .map(|stamp| {
-            let time = div()
-                .id(SharedString::from(format!("{}-time", face.key)))
-                .debug_selector(|| "turn-fold-time".into())
-                .ml_auto()
-                .mr(px(theme::S2))
-                .flex_shrink_0()
-                .rounded(px(theme::R_CTL))
-                .text_size(px(theme::T_SM))
-                .text_color(rgb(TEXT_2));
-            match ferrite_core::clock::parse_local(stamp) {
-                Some(at) => time
-                    .child(SharedString::from(ferrite_core::clock::day_aware_label(
-                        at,
-                        ferrite_core::clock::now(),
-                    )))
-                    .tooltip(ferrite_ui::menu::tooltip(ferrite_core::clock::day_aware_tooltip(at))),
-                // A log from before stamps were kept: the time it printed.
-                None => time.child(SharedString::from(stamp.to_owned())),
-            }
-        });
+        .child(chevron);
+    let time = face.started.map(|stamp| {
+        let time = div()
+            .id(SharedString::from(format!("{}-time", face.key)))
+            .debug_selector(|| "turn-fold-time".into())
+            .ml_auto()
+            .flex_shrink_0()
+            .text_color(rgb(TEXT_3))
+            .opacity(t);
+        match ferrite_core::clock::parse_local(stamp) {
+            Some(at) => time
+                .child(SharedString::from(ferrite_core::clock::day_aware_label(
+                    at,
+                    ferrite_core::clock::now(),
+                )))
+                .tooltip(ferrite_ui::menu::tooltip(ferrite_core::clock::day_aware_tooltip(at))),
+            // A log from before stamps were kept: the time it printed.
+            None => time.child(SharedString::from(stamp.to_owned())),
+        }
+    });
     let mut row = row_words()
         .id(row_key.clone())
         .debug_selector(|| "turn-fold".into())
-        .h(px(theme::CTL_SM))
-        .pr(px(theme::S1))
+        .w_full()
+        .h(px(theme::LH_TX))
+        .min_h(px(theme::LH_TX))
         .gap(px(theme::S2))
-        .on_hover(motion::hover_row(row_key))
+        .text_color(ink)
+        .on_hover(motion::hover_listener_with(
+            row_key,
+            motion::HOVER_REVEAL,
+            motion::HOVER_REVEAL,
+        ))
         .child(words)
         .children(time);
     // The whole row is the press, as its hover time is the whole row's.
@@ -373,7 +344,7 @@ pub(crate) fn turn_fold(
             .track_focus(focus)
             .key_context("ToolDisclosure");
     }
-    turn_rule(row).into_any_element()
+    row.into_any_element()
 }
 
 /// The live row at a running turn's tail (T3's `work-live` and `Thinking`
@@ -417,12 +388,15 @@ fn live_row(live: &Live, work: &[Block], disclosure: Option<LineDisclosure>) -> 
         } else {
             components::Shine::Activity
         };
-        components::shine(SharedString::from(words), TEXT_2, shine)
+        components::shine(SharedString::from(words), TEXT_3, shine)
     } else {
         div().min_w_0().truncate().child(words).into_any_element()
     };
     let mut row = row_words()
         .debug_selector(move || selector.into())
+        .h(px(theme::CTL_SM))
+        .gap(px(theme::S4))
+        .text_size(px(theme::T_MD))
         .child(working_mark(live.spinning))
         .child(face);
     if let Some(disclosure) = disclosure {
@@ -446,13 +420,14 @@ fn live_row(live: &Live, work: &[Block], disclosure: Option<LineDisclosure>) -> 
                 .debug_selector(|| "live-thought".into())
                 .items_start()
                 .gap(px(theme::S4))
+                .text_color(rgb(TEXT_3))
                 .child(
                     div()
                         .flex()
                         .flex_shrink_0()
                         .items_center()
                         .h(px(theme::LH_TX))
-                        .child(icon(icons::BRAIN, theme::ICON_SM, TEXT_2)),
+                        .child(icon(icons::BRAIN, theme::ICON_SM, TEXT_3)),
                 )
                 .child(
                     div()
@@ -464,10 +439,10 @@ fn live_row(live: &Live, work: &[Block], disclosure: Option<LineDisclosure>) -> 
         .child(row)
 }
 
-/// The live row's gutter: the app's one running glyph
-/// (`components::working_mark`), its orbs white, in a `CTL_SM`
-/// box; under reduced motion it holds still. Its selector says which. (The
-/// row's step icons, T3's, take this gutter later.)
+/// The live row's mark: the app's one running glyph
+/// (`components::working_mark`) `LIVE_MARK` wide, its orbs `TEXT`, where
+/// a step row's icon stands; under reduced motion it holds still. Its
+/// selector says which.
 fn working_mark(live: bool) -> AnyElement {
     div()
         .debug_selector(move || {
@@ -481,8 +456,8 @@ fn working_mark(live: bool) -> AnyElement {
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .size(px(theme::CTL_SM))
-        .child(components::working_mark(theme::ICON_SM, TEXT))
+        .size(px(theme::ICON_SM))
+        .child(components::working_mark(theme::LIVE_MARK, TEXT))
         .into_any_element()
 }
 
@@ -500,19 +475,22 @@ pub(super) fn starting_line(still: bool) -> Div {
     } else {
         div()
             .debug_selector(|| "starting-mark-live".into())
-            .child(components::working_mark(theme::ICON_SM, TEXT))
+            .child(components::working_mark(theme::LIVE_MARK, TEXT))
             .into_any_element()
     };
-    let grid = Grid::of(Default::default());
     row_words()
         .debug_selector(|| "transcript-starting".into())
         .w_full()
+        .h(px(theme::CTL_SM))
+        .gap(px(theme::S4))
+        .text_size(px(theme::T_MD))
         .child(
             div()
                 .flex()
                 .flex_shrink_0()
                 .items_center()
-                .w(px(grid.gutter()))
+                .justify_center()
+                .size(px(theme::ICON_SM))
                 .child(mark),
         )
         .child(div().min_w_0().truncate().child("Starting"))

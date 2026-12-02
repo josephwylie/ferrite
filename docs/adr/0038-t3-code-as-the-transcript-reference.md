@@ -70,12 +70,16 @@ card, no art, no Rewind and no Fork:
   address opens in the Thread's browser, and an `.html` file opens in the
   system's browser. Section 15 and gap 13 of
   `docs/design/t3-reference/transcript.md` no longer apply.
-- **No Rewind or Fork in the transcript.** A sent prompt keeps its time,
-  its Edit and its Copy. An answer keeps its Copy and its `⋯`. The message
-  menus offer Copy message, Copy message as Markdown and Attach message as
-  context, and an answer's menu adds Pin as chapter. Fork stays in the
+- **No Rewind or Fork in the transcript.** A sent prompt keeps its time
+  and its Edit, an answer its time and its `⋯`; Copy is in the message
+  menus. The message menus offer Copy message, Copy message as Markdown
+  and Attach message as context, and an answer's menu adds Pin as
+  chapter. Fork stays in the
   Thread's title menu and the palette (`Fork thread`). Rewind stays in the
   palette (`Rewind to last message`), which opens the latest prompt's
   Rewind menu.
 - **No mark over the start hero.** An empty Thread's hero, and a draft's,
   is its words alone.
+- **No subagent card.** The new rows above lose the subagent card.
+  Subagents are step rows, under one group row when started together
+  (ADR 0002's 2026-12-03 amendment).

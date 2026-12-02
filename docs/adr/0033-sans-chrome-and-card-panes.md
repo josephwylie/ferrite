@@ -241,3 +241,6 @@ On the operator's decision, Ferrite takes the look prototype
   follow the prototype's custom properties. Every other token is defined
   from it. The README's motion rows are base timings.
 - **Dark only.** There is no light palette and no light branch anywhere.
+- **No status dot on an agent's transcript row.** An agent's row shows
+  how it stands by its mark (ADR 0002's 2026-12-03 amendment). The
+  2026-11-23 dot stays in Lineage.

@@ -102,11 +102,9 @@ impl RowCx<'_> {
 }
 
 /// A tool row's disclosure state: whether its details (its output fold,
-/// its diffs) are open, whether it stands in a group's list, the keyboard's
-/// target and toggle, and when it began.
+/// its diffs) are open, the keyboard's target and toggle, and when it began.
 pub(crate) struct ToolCx {
     pub expanded: bool,
-    pub grouped: bool,
     pub disclosure: Option<Disclosure>,
     /// Its work running in the background: `View live output ▸`, pressed
     /// to open the Background tasks pane (`working::background_link`).
@@ -194,15 +192,16 @@ pub(crate) fn render_block(
         Body::Thinking(thought) if thought.trim().is_empty() => div().into_any_element(),
         // A thought (T3's): the brain, the thought flattened to one line
         // and cut, always with its chevron. Open, the row reads `Thinking`
-        // while it is `live`, then `Thought` (`thought_label`), and the whole thought stands under it past the icon gutter, at
-        // full ink, at most `THOUGHT_BODY_MAX_H` tall and scrolling in
-        // itself.
+        // while it is `live`, then `Thought` (`thought_label`), and the
+        // whole thought stands under its label (`tools::step_body`) in
+        // `T_SM` `TEXT_3` (the prototype's `.tht`).
         Body::Thinking(thought) => {
             let (overlay, _, targeted) = disclosure_parts(disclosure);
             let label = thought_label(thought, expanded, live);
             let header = work_row::work_row(work_row::WorkRow {
                 key: SharedString::from(format!("reasoning-row-{:?}", block.id)),
                 icon: ferrite_core::transcript::tools::ToolIcon::Brain,
+                mark: None,
                 failed: false,
                 error: false,
                 label: div()
@@ -211,31 +210,24 @@ pub(crate) fn render_block(
                     .truncate()
                     .child(label)
                     .into_any_element(),
-                ink: work_row::tool_ink(),
+                tail: None,
                 at: block.at.clone(),
-                slot: work_row::Slot::Chevron { open: expanded },
-                listed: false,
+                open: Some(expanded),
                 press: overlay,
             })
             .group(DISCLOSURE_ROW);
             let header = Disclosure::ground(targeted, header);
             let body = expanded.then(|| {
-                div()
-                    .id(SharedString::from(format!("reasoning-body-{:?}", block.id)))
+                super::tools::step_body()
                     .debug_selector(|| "reasoning-body".into())
-                    .ml(px(theme::WORK_DETAIL_INDENT))
-                    .px(px(theme::S1))
-                    .py(px(theme::S2))
-                    .max_h(px(theme::THOUGHT_BODY_MAX_H))
-                    .overflow_y_scroll()
-                    .text_color(rgb(TEXT))
+                    .text_size(px(theme::T_SM))
+                    .text_color(rgb(TEXT_3))
                     .child(selection.markdown(block.id, thought.trim().to_owned()))
             });
             row.child(header).children(body).into_any_element()
         }
-        // A notice: an update's work row (T3's), its words `TEXT` at
-        // `WORK_UPDATE_ALPHA`, cut at the column's edge with the whole of
-        // it one hover away. A Decision never leaves one (it is its own row,
+        // A notice: a step row (T3's update row), cut at the column's edge
+        // with the whole of it one hover away. A Decision never leaves one (it is its own row,
         // at the tail).
         Body::Notice(whole) => {
             let text = notice_line(whole);
@@ -252,19 +244,19 @@ pub(crate) fn render_block(
                 .tooltip(ferrite_ui::menu::tooltip(whole.clone()))
                 .child(edge_cut(
                     theme::LH_TX,
-                    TEXT,
+                    TEXT_2,
                     selection.line(block.id, text, highlights),
                 ));
             row.child(work_row::work_row(work_row::WorkRow {
                 key: SharedString::from(format!("notice-row-{:?}", block.id)),
                 icon: ferrite_core::transcript::tools::ToolIcon::Zap,
+                mark: None,
                 failed: false,
                 error: false,
                 label: label.into_any_element(),
-                ink: work_row::update_ink(),
+                tail: None,
                 at: block.at.clone(),
-                slot: work_row::Slot::Empty,
-                listed: false,
+                open: None,
                 press: None,
             }))
             .into_any_element()
@@ -320,7 +312,6 @@ pub(crate) fn render_block(
             row_cx,
             ToolCx {
                 expanded,
-                grouped: false,
                 disclosure,
                 live: None,
                 at: block.at.clone(),

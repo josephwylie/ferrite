@@ -214,16 +214,16 @@ pub(crate) fn activity_note(grid: Grid) -> Div {
         .text_color(rgb(TEXT_2))
 }
 
-/// A tool call as T3 Code's work row draws it (`work_row`): its kind's icon
-/// (`tools::policy`, tinted `DANGER` when it failed), its label in
-/// the app's words (`text::call_line`: a command's text, an edit's path,
-/// `Read src/x.rs`), its time under the pointer, and its chevron slot. No
-/// result trails it and no `Failed` word: what came of a call is in its
+/// A tool call as its step row (`work_row`): its kind's icon
+/// (`tools::policy`, in `DANGER` when it failed), its label in the app's
+/// words (`text::call_pieces`: a command's text, an edit's file name,
+/// `Read x.rs`), an edit's `+14 −31`, its time under the pointer, and its
+/// chevron when it opens. No `Failed` word: what came of a call is in its
 /// open body. Under it while it runs: a suite's bar.
 ///
-/// Open, a call shows its body (`call_body`): its input, a failed
-/// command's `Exit code N`, what it printed as plain mono, then its diffs,
-/// on the column with no card. Opening and shutting snap. The whole row is
+/// Open, a call shows its body (`call_body`) under its label
+/// (`step_body`): its input, a failed command's `Exit code N`, what it
+/// printed as plain mono, then its diffs. Opening and shutting snap. The whole row is
 /// the pointer's toggle; the keyboard's disclosure target wears
 /// `SEL`.
 pub(crate) fn render_tool(
@@ -236,17 +236,12 @@ pub(crate) fn render_tool(
     let selection = row_cx.selection;
     let ToolCx {
         expanded,
-        grouped,
         disclosure,
         live,
         at,
     } = state;
     let (overlay, _, targeted) = disclosure_parts(disclosure);
-    let slot = if overlay.is_some() {
-        work_row::Slot::Chevron { open: expanded }
-    } else {
-        work_row::Slot::Empty
-    };
+    let open = overlay.is_some().then_some(expanded);
     let run = |markdown: String| {
         selection
             .markdown(block, markdown)
@@ -272,16 +267,23 @@ pub(crate) fn render_tool(
             .child(div().flex_shrink_0().whitespace_nowrap().child(verb))
             .child(cut(path)),
     };
+    let tail = (!tool.diffs.is_empty()).then(|| {
+        let (added, removed) = tool
+            .diffs
+            .iter()
+            .fold((0, 0), |(added, removed), diff| (added + diff.added, removed + diff.removed));
+        super::trail_diff_stat(added, removed).into_any_element()
+    });
     let row = work_row::work_row(work_row::WorkRow {
         key: SharedString::from(format!("tool-row-{}", tool.call)),
         icon: ferrite_core::transcript::tools::policy(&tool.name).icon,
+        mark: None,
         failed: text::call_failed(tool),
         error: false,
         label: label.into_any_element(),
-        ink: work_row::tool_ink(),
+        tail,
         at,
-        slot,
-        listed: grouped,
+        open,
         press: overlay,
     })
     .group(DISCLOSURE_ROW)
@@ -300,14 +302,14 @@ pub(crate) fn render_tool(
         // or shut (Claude's); a click opens it in the lightbox.
         let gallery: std::sync::Arc<[std::path::PathBuf]> = [path.clone()].into();
         let picture = inline_image(block, 0, &path, &gallery, row_cx.preview);
-        card = card.child(div().mt(px(theme::S4)).child(picture));
+        card = card.child(step_body().child(picture));
     }
     if expanded {
         if let Some(body) = call_body(block, tool, grid, selection) {
-            card = card.child(body.mt(px(theme::S1)).pb(px(theme::S4)));
+            card = card.child(step_body().child(body));
         }
         for each in &tool.diffs {
-            card = card.child(render_diff(Some((selection, block)), each, grid));
+            card = card.child(step_body().child(render_diff(Some((selection, block)), each, grid)));
         }
     }
     div()
@@ -318,6 +320,16 @@ pub(crate) fn render_tool(
         .into_any_element()
 }
 
+/// Where an open step's body stands (the prototype's `.sbody .out`):
+/// under its label, `STEP_BODY_INDENT` in, `S1` above and `S3` below.
+pub(crate) fn step_body() -> Div {
+    div()
+        .min_w_0()
+        .mt(px(theme::S1))
+        .mb(px(theme::S3))
+        .pl(px(theme::STEP_BODY_INDENT))
+}
+
 /// The file a call that read a picture shows: the one its summary names,
 /// when it names one whole (the provider's own paths are absolute).
 fn shown_image(tool: &ToolBlock) -> Option<std::path::PathBuf> {
@@ -326,9 +338,9 @@ fn shown_image(tool: &ToolBlock) -> Option<std::path::PathBuf> {
 }
 
 /// A group's disclosure state: the keyboard's target and the pointer's
-/// toggle over its header, how its members draw — every member while open;
+/// toggle over its summary, how its members draw — every member while open;
 /// while shut, the call still working (`text::group_live`) — and, open,
-/// the list's scroll (`GroupList`). Members draw after the header, so
+/// the list's scroll (`GroupList`). Members draw after the summary, so
 /// their text registers after its own.
 pub(crate) struct GroupCx<'a> {
     pub disclosure: Option<Disclosure>,
@@ -337,8 +349,6 @@ pub(crate) struct GroupCx<'a> {
     pub list: Option<(&'a GroupList, bool)>,
     /// The transcript's height, for the list's cap (half of it at most).
     pub view_h: f32,
-    /// The transcript's ground (`theme::GROUND`), for the list's fades.
-    pub ground: u32,
 }
 
 /// An open group's list scroll, kept by the transcript per group, so its
@@ -361,23 +371,22 @@ impl GroupList {
     }
 }
 
-/// A run of work under one summary (`text::group_summary`), T3 Code's
-/// group: its header a work row (the group's icon, the summary, its time
-/// under the pointer, no chevron: the whole row is the toggle), and, open,
-/// its members as plain work rows touching in a list — no card, no rules —
-/// at most `WORK_LIST_MAX_H` or half the transcript tall (while a member is
-/// opened in it, that plus the member's detail, never past the transcript's
-/// height, so an open member is shown whole yet never unbounded), scrolling
-/// in itself, `WORK_LIST_FADE` fades at whichever edge has rows past it,
-/// pinned to its end while it is there. Shut, a working call alone stands
-/// under it, so a live suite's bar stays in view. Opening and shutting snap.
+/// A run of work under one summary (`text::group_summary`): its summary a
+/// step row (the group's icon, the summary, its time under the pointer, its
+/// chevron), and, open, its members as step rows touching in a list (the
+/// prototype's `.sbody.list`): `S3` in from the column behind a 1px `LINE`
+/// hairline, `STEP_LIST_PAD_L` past it, `S1` above and `S3` below, at most
+/// `STEP_LIST_MAX_H` or half the transcript tall (while a member is opened
+/// in it, that plus the member's body, never past the transcript's height),
+/// scrolling in itself, pinned to its end while it is there. Shut, a
+/// working call alone stands under it, so a live suite's bar stays in view.
+/// Opening and shutting snap.
 pub(crate) fn render_tool_group(members: &[Block], row_cx: &RowCx, state: GroupCx) -> AnyElement {
     let GroupCx {
         disclosure,
         members: draw_members,
         list,
         view_h,
-        ground,
     } = state;
     let Some(leader) = members.first() else {
         return div().into_any_element();
@@ -409,13 +418,13 @@ pub(crate) fn render_tool_group(members: &[Block], row_cx: &RowCx, state: GroupC
     let mut header = work_row::work_row(work_row::WorkRow {
         key: SharedString::from(format!("tool-group-{leader_key}")),
         icon: work_row::group_icon(members),
+        mark: None,
         failed: false,
         error: false,
         label: label.into_any_element(),
-        ink: work_row::tool_ink(),
+        tail: None,
         at: leader.at.clone(),
-        slot: work_row::Slot::None,
-        listed: false,
+        open: Some(list.is_some()),
         press: overlay,
     })
     .group(DISCLOSURE_ROW);
@@ -441,7 +450,7 @@ pub(crate) fn render_tool_group(members: &[Block], row_cx: &RowCx, state: GroupC
             .children(drawn);
         match list {
             None => rows.into_any_element(),
-            Some((list, opened)) => group_list(&leader_key, list, opened, view_h, ground, calls, rows),
+            Some((list, opened)) => group_list(&leader_key, list, opened, view_h, calls, rows),
         }
     });
     div()
@@ -456,15 +465,28 @@ pub(crate) fn render_tool_group(members: &[Block], row_cx: &RowCx, state: GroupC
         .into_any_element()
 }
 
-/// An open group's list (T3's `ExpandedWorkGroupEntries`): its rows in a
-/// box that scrolls in itself past its cap, fading at an edge only while
-/// rows lie past it, and following its end while it is there.
+/// An open group's rows (the prototype's `.sbody.list`): `S3` in from the
+/// column behind a 1px `LINE` hairline, `STEP_LIST_PAD_L` past it, `S1`
+/// above and `S3` below.
+pub(crate) fn step_list() -> Div {
+    div()
+        .min_w_0()
+        .mt(px(theme::S1))
+        .mb(px(theme::S3))
+        .ml(px(theme::S3))
+        .pl(px(theme::STEP_LIST_PAD_L))
+        .border_l_1()
+        .border_color(theme::LINE)
+}
+
+/// An open group's list (T3's `ExpandedWorkGroupEntries`): its rows behind
+/// the hairline in a box that scrolls in itself past its cap, following its
+/// end while it is there.
 fn group_list(
     key: &str,
     list: &GroupList,
     opened: bool,
     view_h: f32,
-    ground: u32,
     calls: usize,
     rows: Div,
 ) -> AnyElement {
@@ -478,7 +500,7 @@ fn group_list(
     list.steady.set((content_h - list.seen_h.get()).abs() < 0.5);
     list.seen_h.set(content_h);
     let half = if view_h > 0. { view_h / 2. } else { f32::MAX };
-    let base = theme::WORK_LIST_MAX_H.min(half);
+    let base = theme::STEP_LIST_MAX_H.min(half);
     let cap = if opened {
         let detail = (content_h - calls as f32 * theme::CTL_SM).max(0.);
         let most = if view_h > 0. { view_h } else { f32::MAX };
@@ -486,18 +508,8 @@ fn group_list(
     } else {
         base
     };
-    let fade = |rising: bool| {
-        components::fade(
-            rgb(ground).into(),
-            rising,
-            theme::WORK_LIST_FADE,
-            &[(0., 1.), (1., 0.)],
-        )
-        .absolute()
-        .left_0()
-        .right_0()
-    };
-    div()
+    step_list()
+        .id(SharedString::from(format!("tool-group-list-{key}")))
         .debug_selector(|| "tool-group-members".into())
         .on_scroll_wheel({
             let handle = handle.clone();
@@ -507,34 +519,10 @@ fn group_list(
                 }
             }
         })
-        .relative()
-        .w_full()
-        .min_w_0()
-        .pb(px(theme::S2))
-        .child(
-            div()
-                .id(SharedString::from(format!("tool-group-list-{key}")))
-                .w_full()
-                .min_w_0()
-                .max_h(px(cap))
-                .overflow_y_scroll()
-                .track_scroll(handle)
-                .child(rows),
-        )
-        .when(scrolled > 1., |list| {
-            list.child(
-                fade(false)
-                    .debug_selector(|| "tool-group-fade-top".into())
-                    .top_0(),
-            )
-        })
-        .when(max - scrolled > 1., |list| {
-            list.child(
-                fade(true)
-                    .debug_selector(|| "tool-group-fade-bottom".into())
-                    .bottom(px(theme::S2)),
-            )
-        })
+        .max_h(px(cap))
+        .overflow_y_scroll()
+        .track_scroll(handle)
+        .child(rows)
         .into_any_element()
 }
 

@@ -288,11 +288,12 @@ pub(crate) fn call_markdown(tool: &ToolBlock) -> String {
     call_line(tool).markdown(argument_is_path(tool))
 }
 
-/// A call's label as the row draws it. A call on a file (`Read src/x.rs`)
-/// has its path in a run of its own, a link painted over the row's press
-/// overlay so that a click opens the file instead of folding the row; the
-/// verb before it is chrome (`Read `), not text a selection takes, so
-/// copying the row gives the path. Any other call is one run.
+/// A call's label as the row draws it. A call on a file (`Read x.rs`) has
+/// the file's name alone (never its path) in a run of its own, a link to
+/// the file painted over the row's press overlay so that a click opens it
+/// instead of folding the row; the verb before it is chrome (`Read `), not
+/// text a selection takes, so copying the row gives the name. Any other
+/// call is one run.
 pub(crate) enum CallPieces {
     Whole(String),
     File {
@@ -307,8 +308,12 @@ pub(crate) fn call_pieces(tool: &ToolBlock) -> CallPieces {
         return CallPieces::Whole(call_markdown(tool));
     }
     let line = call_line(tool);
+    let name = std::path::Path::new(&line.argument)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(&line.argument);
     CallPieces::File {
-        path: path_link(&line.argument, &line.argument),
+        path: path_link(name, &line.argument),
         verb: line.verb,
     }
 }

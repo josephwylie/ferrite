@@ -145,3 +145,15 @@ the live tabs overflow the strip, their tail folds into the same menu under
 a `Live` heading and the button reads `N more ▾`; `Main` and the selected
 tab always show. Tabs keep a fixed width while shown, and still carry no
 close button.
+
+## Amendment (2026-12-03): subagents are step rows
+
+On the operator's decision, the transcript follows the look prototype
+(`docs/design/look/prototype.html`). A subagent's call draws as one step
+row: its standing's mark (the working mark while it works or waits, a
+check once done, an x when it failed or stopped), its task, what it does,
+how long it has run and a `›`. Two or more started together sit under one
+step row (`3 subagents`, `1 working · 2 done`) that opens on their rows in
+the step list. There is no card, no avatar, no status word and no
+provider mark: a row does not say whether Claude or Codex runs the agent.
+A press still opens the agent's own transcript.

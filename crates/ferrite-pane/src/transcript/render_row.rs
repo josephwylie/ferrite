@@ -218,10 +218,9 @@ impl TranscriptView {
         }
         if let Some(source) = row.source() {
             let first = answer_first(blocks);
-            // Prose on the column's edge, narration (more work follows it
-            // in its turn) at the answer's full ink, as both reference apps
-            // draw it: it is the content, not a footnote to the work. A
-            // turn's answer carries its actions under it (narration is the
+            // Prose on the column's edge; narration (more work follows it
+            // in its turn) in `TEXT_2`, the work's ink (the prototype's
+            // `.t2`). A turn's answer carries its actions under it (narration is the
             // work's, and copies with it) once it is written: the answer
             // still streaming above the working row has none, so the
             // working line stands right under its words.
@@ -285,6 +284,11 @@ impl TranscriptView {
                     .h(px(self.foot()))
                     .children(actions)
             });
+            let prose = selection
+                .answer(first, self.linked.answer(first, source))
+                .streaming(streaming && !ferrite_ui::motion::reduced_motion(cx))
+                .landing(landing);
+            let prose = if narration { prose.ink(theme::TEXT_2) } else { prose };
             let right_id = row.id().clone();
             let right_source = source.to_owned();
             return div()
@@ -314,12 +318,7 @@ impl TranscriptView {
                         .w_full()
                         .flex_1()
                         .min_w_0()
-                        .child(
-                            selection
-                                .answer(first, self.linked.answer(first, source))
-                                .streaming(streaming && !ferrite_ui::motion::reduced_motion(cx))
-                                .landing(landing),
-                        ),
+                        .child(prose),
                 )
                 .children(foot)
                 .into_any_element();
@@ -428,7 +427,7 @@ impl TranscriptView {
                 view.as_ref()
                     .map_or_else(Vec::new, |view| wrap_up_steps(wrap, view, cx)),
             ),
-            _ => self.render_work(block, &row_cx, view.as_ref(), false),
+            _ => self.render_work(block, &row_cx, view.as_ref()),
         }
     }
 
@@ -440,10 +439,9 @@ impl TranscriptView {
         block: &ferrite_core::transcript::Block,
         row_cx: &pane::block::RowCx,
         view: Option<&Entity<Self>>,
-        grouped: bool,
     ) -> AnyElement {
         if let Body::Tool(tool) = &block.body {
-            return self.render_call(block, tool, row_cx, view, grouped);
+            return self.render_call(block, tool, row_cx, view);
         }
         let call = match &block.body {
             Body::Thinking(text) if !text.trim().is_empty() => Some(DisclosureId::Reasoning(block.id)),
@@ -478,15 +476,13 @@ impl TranscriptView {
 
     /// One call as its row draws it, alone or in a group: its disclosure
     /// (the whole line the pointer's toggle, its `›`, the keyboard's
-    /// target, its folds) when it has details to open. `grouped`: it stands
-    /// in a group's card, so its open body takes no card of its own.
+    /// target, its folds) when it has details to open.
     fn render_call(
         &self,
         stamped: &ferrite_core::transcript::Block,
         tool: &ferrite_core::transcript::ToolBlock,
         row_cx: &pane::block::RowCx,
         view: Option<&Entity<Self>>,
-        grouped: bool,
     ) -> AnyElement {
         let block = stamped.id;
         if self.input.presentation.agents.draws(tool) {
@@ -508,7 +504,6 @@ impl TranscriptView {
                     face,
                     open,
                     targeted,
-                    ground: theme::GROUND,
                 },
             );
         }
@@ -523,7 +518,6 @@ impl TranscriptView {
             row_cx,
             pane::block::ToolCx {
                 expanded,
-                grouped,
                 disclosure,
                 live: background_opener(tool, view),
                 at: stamped.at.clone(),
@@ -575,7 +569,7 @@ impl TranscriptView {
             let rows = if expanded {
                 row.blocks()
                     .iter()
-                    .map(|block| self.render_work(block, row_cx, view.as_ref(), true))
+                    .map(|block| self.render_work(block, row_cx, view.as_ref()))
                     .collect()
             } else {
                 Vec::new()
@@ -587,11 +581,7 @@ impl TranscriptView {
                     disclosure,
                     open: expanded,
                     clock,
-                    providers: pane::group_tools(row.blocks())
-                        .map(|tool| Some(self.input.presentation.agents.get(&tool.call)?.provider))
-                        .collect(),
                     rows,
-                    ground: theme::GROUND,
                 },
             );
         }
@@ -612,7 +602,7 @@ impl TranscriptView {
             };
             drawn
                 .into_iter()
-                .map(|block| self.render_work(block, row_cx, view.as_ref(), true))
+                .map(|block| self.render_work(block, row_cx, view.as_ref()))
                 .collect()
         };
         let group = pane::tools::render_tool_group(
@@ -623,7 +613,6 @@ impl TranscriptView {
                 members: Box::new(members),
                 list: list.as_deref().map(|list| (list, opened)),
                 view_h: self.list_h.get(),
-                ground: theme::GROUND,
             },
         );
         if let (Some(list), Some(window)) = (list.as_deref(), window) {

@@ -748,7 +748,7 @@ fn an_agent_row_runs_with_its_agent_and_opens_it(cx: &mut TestAppContext) {
             .thread(view.panes[0].thread().unwrap())
             .unwrap()
             .activity();
-        let faces = crate::cockpit::transcript_glue::agent_faces(activity, ferrite_core::provider::Provider::Claude);
+        let faces = crate::cockpit::transcript_glue::agent_faces(activity);
         let face = faces.get("Atlas").unwrap();
         assert_eq!(face.run, ferrite_pane::pane::AgentRun::Running);
         assert_eq!(face.summary.as_deref(), Some("Reading nav.rs"));
@@ -854,7 +854,7 @@ fn an_agents_face_reads_its_agents_state_as_t3s(cx: &mut TestAppContext) {
             .thread(view.panes[0].thread().unwrap())
             .unwrap()
             .activity();
-        let faces = crate::cockpit::transcript_glue::agent_faces(activity, ferrite_core::provider::Provider::Claude);
+        let faces = crate::cockpit::transcript_glue::agent_faces(activity);
         let read = |call: &str| {
             let face = faces.get(call).unwrap();
             (face.run, face.summary.clone(), face.result.clone())
@@ -903,7 +903,7 @@ fn a_finished_background_agent_keeps_its_own_time(cx: &mut TestAppContext) {
             .thread(view.panes[0].thread().unwrap())
             .unwrap()
             .activity();
-        crate::cockpit::transcript_glue::agent_faces(activity, ferrite_core::provider::Provider::Claude)
+        crate::cockpit::transcript_glue::agent_faces(activity)
             .get("Atlas")
             .unwrap()
             .clock
@@ -939,9 +939,9 @@ fn a_background_agents_row_has_no_live_output_link(cx: &mut TestAppContext) {
     });
 }
 
-/// Agents started together draw T3's subagent card: shut, its trigger
-/// alone over 24px avatars; pressed, it snaps open on their rows, the
-/// working one's dot running, each row the way into its agent.
+/// Agents started together draw one group row: shut, it stands alone;
+/// pressed, it snaps open on their rows, the working one's mark running,
+/// each row the way into its agent.
 #[gpui::test]
 fn agents_started_together_draw_one_card_that_opens_on_their_rows(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("subagents-card", 1);
@@ -969,41 +969,13 @@ fn agents_started_together_draw_one_card_that_opens_on_their_rows(cx: &mut TestA
         let bounds = cx.debug_bounds(row).unwrap_or_else(|| panic!("{row}"));
         assert!(panel.contains(&bounds.center()), "{row} in the panel");
     }
-    let dot = cx.debug_bounds("agent-running").expect("the working agent's dot");
-    assert_eq!(dot.size.width, px(ferrite_ui::theme::AGENT_DOT));
+    assert!(cx.debug_bounds("agent-running").is_some(), "the working agent's mark");
     let open = cx.debug_bounds("agent-open-Birch").expect("the row opens");
     cx.simulate_click(open.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     view.read_with(cx, |view, cx| {
         assert_eq!(view.panes[0].read(cx).selected, Subject::Subagent(key("Birch")));
     });
-}
-
-/// T3's trigger: the avatars keep their own width and the words start one
-/// gap past them, for two avatars and for a full stack and its `+N`.
-#[gpui::test]
-fn a_cards_avatars_stand_beside_its_words(cx: &mut TestAppContext) {
-    use ferrite_ui::theme::{AGENT_AVATAR, AGENT_AVATAR_OVERLAP, S4};
-    let (core, fake) = cockpit("subagents-card-stack", 1);
-    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    cx.simulate_resize(gpui::size(px(1280.), px(800.)));
-    let check = |names: &[&str], discs: f32, cx: &mut gpui::VisualTestContext| {
-        for name in names {
-            agent_call(&fake, name);
-            child(&fake, name, AgentStatus::Working);
-        }
-        tick(cx);
-        let stack = cx.debug_bounds("agent-card-avatars").expect("the stack");
-        let title = cx.debug_bounds("agent-card-title").expect("the title");
-        assert_eq!(
-            stack.size.width,
-            px(discs * AGENT_AVATAR - (discs - 1.) * AGENT_AVATAR_OVERLAP),
-            "{discs} discs"
-        );
-        assert_eq!(title.left(), stack.right() + px(S4), "{discs} discs");
-    };
-    check(&["Atlas", "Birch"], 2., cx);
-    check(&["Cedar", "Delta", "Ember"], 4., cx);
 }
 
 /// The keyboard reaches an agent's row: Tab lands on it, ↵ opens its

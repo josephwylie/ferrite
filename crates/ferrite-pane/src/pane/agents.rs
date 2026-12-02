@@ -1,6 +1,6 @@
-//! Subagents in the transcript that started them: T3's subagent card over
-//! two or more started together, one agent row per call, each row the way
-//! into that agent's own transcript. A Delegate's start (`delegate_task`,
+//! Subagents in the transcript that started them: one step row per call,
+//! each the way into that agent's own transcript, under one group row when
+//! two or more started together (the prototype's `.arow2` and its group). A Delegate's start (`delegate_task`,
 //! ADR 0047) is one of these rows too, as T3 draws a task in a linked
 //! environment, saying the machine it runs `on`.
 //!
@@ -9,11 +9,10 @@
 //! the agent works on. So the cockpit hands the transcript each agent's
 //! standing ([`AgentFaces`]), and the calls take it on before they are
 //! grouped and drawn ([`AgentFaces::apply`]): the group's tense, its failure
-//! count and the shut card's live rows then read as any group's do.
+//! count and the shut group's live rows then read as any group's do.
 use super::*;
 use super::block::RowCx;
 use super::tools::{Disclosure, DISCLOSURE_ROW};
-use ferrite_core::provider::Provider;
 use std::collections::BTreeMap;
 
 /// How a subagent stands, for its call's row (T3's subagent statuses).
@@ -31,12 +30,10 @@ pub enum AgentRun {
 
 /// One subagent as its call's row shows it: how it stands, what it is
 /// doing (its latest progress summary, Claude's `task_progress.summary`),
-/// what it answered once its turn ended, how long it has run, and the
-/// provider running it (its avatar's mark). A Delegate's also names the
-/// machine it runs `on` (T3's `on {environment}`).
+/// what it answered once its turn ended, and how long it has run. A
+/// Delegate's also names the machine it runs `on` (T3's `on {environment}`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentFace {
-    pub provider: Provider,
     pub run: AgentRun,
     pub summary: Option<String>,
     pub result: Option<String>,
@@ -203,9 +200,8 @@ pub(crate) fn is_agent(tool: &ToolBlock, started: impl Fn(&str) -> bool) -> bool
 }
 
 /// What an agent's row says (T3's `SubagentTimelineLink`), before it is
-/// drawn: its task, its detail line (progress while it runs, its result once
-/// settled, else its status word), and its status word again at the right
-/// when the detail line holds something else and it has not completed.
+/// drawn: its task and its detail (progress while it runs, its result once
+/// settled, else its status word).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AgentRow {
     pub standing: Standing,
@@ -213,7 +209,6 @@ pub(crate) struct AgentRow {
     /// `on pc`: the machine a Delegate runs on.
     pub on: Option<String>,
     pub detail: String,
-    pub label: Option<&'static str>,
 }
 
 /// The row of the agent `tool` started, as `face` says it stands; with no
@@ -236,10 +231,6 @@ pub(crate) fn agent_row(tool: &ToolBlock, face: Option<&AgentFace>) -> AgentRow 
         standing,
         title: text::agent_title(tool),
         on: face.and_then(|face| face.on.as_ref()).map(|on| format!("on {}", on.machine)),
-        label: detail
-            .as_ref()
-            .filter(|_| standing != Standing::Done)
-            .map(|_| standing.word()),
         detail: detail.unwrap_or_else(|| standing.word().to_owned()),
     }
 }
@@ -283,118 +274,78 @@ fn unlink(text: &str) -> String {
     out
 }
 
-/// An agent call's row, alone or in its card (T3's `SubagentTimelineLink`):
-/// the agent's avatar with its status dot, its task (and a Delegate's `on
-/// pc` beside it) over what it does
-/// (its progress while it runs, else its standing), the standing again at
-/// the right while it is not done, how long it has run, and a `›` that
-/// brightens under the pointer ([`agent_row`] says which words). `open`,
-/// laid over the whole row, opens the agent's own transcript. `targeted`: the keyboard's walk has landed on
-/// the row (its focus, whose keys open the agent and stop it); it wears
-/// `SEL`, as a targeted disclosure does.
+/// An agent call's row, alone or in its group: a step row (the prototype's
+/// `.arow2`): an `ICON`-wide mark (the working mark while it works or
+/// waits, a check in `TEXT_3` once done, an x in `DANGER` failed or
+/// `TEXT_3` stopped), its task in `TEXT` while it works and `TEXT_2` after,
+/// at most `AGENT_TITLE_MAX` of the row (and a Delegate's `on pc` beside
+/// it), what it does in `T_SM` `TEXT_3` (its progress while it runs, else
+/// its result or standing), how long it has run, and a `›` ([`agent_row`]
+/// says which words). It says nothing of which provider runs it. `open`,
+/// laid over the whole row, opens the agent's own transcript. `targeted`:
+/// the keyboard's walk has landed on the row (its focus, whose keys open
+/// the agent and stop it); it wears `SEL`, as a targeted disclosure does.
 pub(crate) fn render_agent(
     block: BlockId,
     tool: &ToolBlock,
     row_cx: &RowCx,
     face: AgentRowCx,
 ) -> AnyElement {
-    let AgentRowCx {
-        face,
-        open,
-        targeted,
-        ground,
-    } = face;
+    let AgentRowCx { face, open, targeted } = face;
     let selection = row_cx.selection;
     let AgentRow {
         standing,
         title,
         on,
         detail,
-        label,
     } = agent_row(tool, face);
-    let clock = face.and_then(|face| face.clock);
-    // T3: the status reads muted, destructive once it failed.
-    let ink = if standing == Standing::Failed {
-        theme::DANGER
-    } else {
-        TEXT_2
-    };
     let title = div()
         .debug_selector(|| "agent-call".into())
-        .min_w_0()
+        .flex_shrink_0()
+        .max_w(gpui::relative(theme::AGENT_TITLE_MAX))
         .truncate()
-        .text_size(px(theme::T_SM))
-        .line_height(px(theme::LH_SM))
-        .font_weight(theme::W_LABEL)
-        .text_color(rgb(TEXT))
+        .text_color(rgb(if standing == Standing::Running { TEXT } else { TEXT_2 }))
+        .group_hover(work_row::WORK_ROW, |style| style.text_color(rgb(TEXT)))
         .child(selection.line(block, title, Vec::new()));
-    // T3: the title, then `on pc` muted at the same size, kept whole.
-    let title = div()
+    let words = div()
         .flex()
-        .items_baseline()
+        .items_center()
         .gap(px(theme::S4))
         .min_w_0()
+        .w_full()
         .child(title)
         .children(on.map(|on| {
             div()
                 .debug_selector(|| "agent-on".into())
                 .flex_shrink_0()
                 .text_size(px(theme::T_SM))
-                .line_height(px(theme::LH_SM))
-                .text_color(rgb(TEXT_2))
+                .text_color(rgb(TEXT_3))
                 .child(on)
-        }));
-    let detail_line = div()
-        .debug_selector(|| "agent-detail".into())
-        .min_w_0()
-        .truncate()
-        .text_size(px(theme::T_XS))
-        .line_height(px(theme::LH_CODE))
-        .text_color(rgb(ink))
-        .child(selection.line(block, detail, Vec::new()));
-    let label = label.map(|word| {
-        div()
-            .debug_selector(move || format!("agent-status-{word}"))
-            .flex_shrink_0()
-            .text_size(px(theme::T_SM))
-            .line_height(px(theme::LH_SM))
-            .text_color(rgb(ink))
-            .child(word)
-    });
-    let elapsed = clock.map(|clock| elapsed("agent-elapsed", clock));
-    let opens = open.is_some();
-    let row_selector = format!("agent-row-{}", tool.call);
-    let row = div()
-        .id(SharedString::from(row_selector.clone()))
-        .debug_selector(move || row_selector.clone())
-        .group(DISCLOSURE_ROW)
-        .relative()
-        .flex()
-        .items_center()
-        .gap(px(theme::S4))
-        .w_full()
-        .min_w_0()
-        .px(px(theme::S4))
-        .py(px(theme::S3))
-        .rounded(px(theme::R_CTL))
-        .when(opens, |row| row.hover(|style| style.bg(theme::HOVER)))
-        .child(avatar(face.map(|face| face.provider), Some(standing), ground, false))
+        }))
         .child(
             div()
-                .flex()
-                .flex_col()
+                .debug_selector(|| "agent-detail".into())
                 .flex_1()
                 .min_w_0()
-                .child(title)
-                .child(detail_line),
-        )
-        .children(label)
-        .children(elapsed)
-        .children(opens.then(|| {
-            icons::icon(icons::CHEVRON_RIGHT, theme::ICON, theme::TEXT_3)
-                .group_hover(DISCLOSURE_ROW, |style| style.text_color(rgb(TEXT)))
-        }))
-        .children(open);
+                .truncate()
+                .text_size(px(theme::T_SM))
+                .text_color(rgb(TEXT_3))
+                .child(selection.line(block, detail, Vec::new())),
+        );
+    let row = work_row::work_row(work_row::WorkRow {
+        key: SharedString::from(format!("agent-row-{}", tool.call)),
+        icon: ferrite_core::transcript::tools::ToolIcon::Bot,
+        mark: Some(standing_mark(standing)),
+        failed: false,
+        error: false,
+        label: words.into_any_element(),
+        tail: face
+            .and_then(|face| face.clock)
+            .map(|clock| elapsed("agent-elapsed", clock).into_any_element()),
+        at: None,
+        open: open.is_some().then_some(false),
+        press: open,
+    });
     match targeted {
         Some(focus) => row
             .bg(theme::SEL)
@@ -411,22 +362,40 @@ pub(crate) fn render_agent(
     }
 }
 
+/// An agent's mark in its row's `ICON`-wide slot.
+fn standing_mark(standing: Standing) -> AnyElement {
+    let mark = match standing {
+        Standing::Running | Standing::Waiting => div()
+            .debug_selector(|| "agent-running".into())
+            .child(ferrite_ui::components::working_mark(theme::LIVE_MARK, TEXT))
+            .into_any_element(),
+        Standing::Done => icons::icon(icons::CHECK_CIRCLE, theme::ICON_SM, TEXT_3).into_any_element(),
+        Standing::Failed => icons::icon(icons::CLOSE, theme::ICON_SM, theme::DANGER).into_any_element(),
+        Standing::Stopped => icons::icon(icons::CLOSE, theme::ICON_SM, TEXT_3).into_any_element(),
+    };
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .w(px(theme::ICON))
+        .child(mark)
+        .into_any_element()
+}
+
 /// What an agent row draws besides its call: how its agent stands (none
-/// when no agent answers for the call), its opener, the keyboard's target,
-/// and the ground its avatar's ring is cut from.
+/// when no agent answers for the call), its opener and the keyboard's
+/// target.
 pub(crate) struct AgentRowCx<'a> {
     pub face: Option<&'a AgentFace>,
     pub open: Option<AnyElement>,
     pub targeted: Option<&'a gpui::FocusHandle>,
-    pub ground: u32,
 }
 
-/// Two or more agents started together (T3's `V2SubagentGroup`): a
-/// trigger row (up to `AGENT_AVATARS` stacked avatars and `+N`, `3
-/// subagents` over how they stand, how long they have run, a chevron that
-/// turns when it opens), and open, a panel of their rows that snaps open.
-/// The trigger recedes to `AGENT_CARD_SETTLED_OPACITY` once every agent is
-/// done and it is shut, coming up under the pointer ([`receding`]).
+/// Two or more agents started together: a step row (the bot, `3
+/// subagents`, how they stand in `T_SM` `TEXT_3`, how long they have run,
+/// a chevron that turns when it opens), and open, their rows in a step
+/// list (`tools::step_list`) that snaps open.
 pub(crate) fn render_agent_card(
     members: &[Block],
     row_cx: &RowCx,
@@ -436,17 +405,12 @@ pub(crate) fn render_agent_card(
         disclosure,
         open,
         clock,
-        providers,
         rows,
-        ground,
     } = card;
     let Some(leader) = members.first() else {
         return div().into_any_element();
     };
     let tools: Vec<&ToolBlock> = text::group_tools(members).collect();
-    let standings: Vec<Standing> = tools.iter().map(|tool| Standing::of(tool)).collect();
-    let active = standings.contains(&Standing::Running);
-    let failed = standings.contains(&Standing::Failed);
     let (overlay, targeted, focus) = match disclosure {
         Some(Disclosure {
             overlay,
@@ -459,88 +423,41 @@ pub(crate) fn render_agent_card(
     let key = tools
         .first()
         .map_or_else(|| format!("{:?}", leader.id), |tool| tool.call.clone());
-    let more = tools.len().saturating_sub(theme::AGENT_AVATARS);
-    let receded = !open && !active;
-    let stack = div()
-        .debug_selector(|| "agent-card-avatars".into())
-        .flex()
-        .flex_shrink_0()
-        .children(providers.iter().take(theme::AGENT_AVATARS).enumerate().map(|(at, provider)| {
-            avatar(*provider, None, ground, receded)
-                .when(at > 0, |avatar| avatar.ml(px(-theme::AGENT_AVATAR_OVERLAP)))
-        }))
-        .children((more > 0).then(|| {
-            ringed(
-                disc()
-                    .text_size(px(theme::T_2XS))
-                    .font_weight(theme::W_LABEL)
-                    .text_color(rgb(TEXT_2))
-                    .child(SharedString::from(format!("+{more}"))),
-                ground,
-                receded,
-            )
-            .ml(px(-theme::AGENT_AVATAR_OVERLAP))
-        }));
-    let status_ink = match () {
-        _ if active => theme::STEEL,
-        _ if failed => theme::DANGER,
-        _ => TEXT_2,
-    };
     let words = div()
         .flex()
-        .flex_col()
-        .flex_1()
+        .items_center()
+        .gap(px(theme::S4))
         .min_w_0()
+        .w_full()
         .child(
             div()
                 .debug_selector(|| "agent-card-title".into())
-                .text_size(px(theme::T_SM))
-                .line_height(px(theme::LH_SM))
-                .font_weight(theme::W_STRONG)
+                .flex_shrink_0()
                 .child(row_cx.selection.line(leader.id, text::agent_card_title(&tools), Vec::new())),
         )
         .child(
             div()
                 .debug_selector(|| "agent-card-status".into())
+                .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(theme::T_2XS))
-                .line_height(px(theme::LH_SM))
-                .text_color(rgb(status_ink))
+                .text_size(px(theme::T_SM))
+                .text_color(rgb(TEXT_3))
                 .child(row_cx.selection.line(leader.id, text::agent_card_status(&tools), Vec::new())),
         );
-    let trigger_key = SharedString::from(format!("agent-card-{key}"));
-    let mut trigger = div()
-        .id(trigger_key.clone())
-        .debug_selector(move || trigger_key.to_string())
-        .group(DISCLOSURE_ROW)
-        .relative()
-        .flex()
-        .items_center()
-        .gap(px(theme::S4))
-        .w_full()
-        .min_w_0()
-        .py(px(theme::S4))
-        .pr(px(theme::S5))
-        .text_color(rgb(if receded { TEXT_2 } else { TEXT }))
-        .child(stack)
-        .child(receding(words, receded))
-        .children(clock.map(|clock| receding(elapsed("agent-card-elapsed", clock), receded)))
-        .child(receding(
-            div().flex_shrink_0().child(ferrite_ui::motion::settled(
-                SharedString::from(format!("agent-card-chevron-{key}")),
-                open,
-                ferrite_ui::motion::CHEVRON,
-                |turn| {
-                    icons::icon(icons::CHEVRON_DOWN, theme::ICON, TEXT_2)
-                        .with_transformation(gpui::Transformation::rotate(gpui::radians(
-                            std::f32::consts::PI * turn,
-                        )))
-                },
-            )),
-            receded,
-        ))
-        .children(overlay);
+    let mut trigger = work_row::work_row(work_row::WorkRow {
+        key: SharedString::from(format!("agent-card-{key}")),
+        icon: ferrite_core::transcript::tools::ToolIcon::Bot,
+        mark: None,
+        failed: false,
+        error: false,
+        label: words.into_any_element(),
+        tail: clock.map(|clock| elapsed("agent-card-elapsed", clock).into_any_element()),
+        at: None,
+        open: Some(open),
+        press: overlay,
+    })
+    .group(DISCLOSURE_ROW);
     if targeted {
         trigger = trigger.bg(theme::SEL).child(
             div()
@@ -553,18 +470,10 @@ pub(crate) fn render_agent_card(
         }
     }
     let panel = open.then(|| {
-        div()
+        super::tools::step_list()
             .debug_selector(|| "agent-card-panel".into())
             .flex()
             .flex_col()
-            .w_full()
-            .min_w_0()
-            .my(px(theme::S2))
-            .p(px(theme::S2))
-            .rounded(px(theme::R_CARD))
-            .border_1()
-            .border_color(gpui::Hsla::from(theme::LINE).opacity(0.6))
-            .bg(gpui::Hsla::from(rgb(theme::GROUND)).opacity(0.3))
             .children(rows)
     });
     div()
@@ -578,17 +487,13 @@ pub(crate) fn render_agent_card(
         .into_any_element()
 }
 
-/// What a subagent card draws besides its calls: its disclosure, whether
-/// it is open, how long its agents have run, the provider of each (none for
-/// a call no agent answers), their rows (open), and the ground its avatars'
-/// rings are cut from.
+/// What a subagent group draws besides its calls: its disclosure, whether
+/// it is open, how long its agents have run, and their rows (open).
 pub(crate) struct AgentCardCx {
     pub disclosure: Option<Disclosure>,
     pub open: bool,
     pub clock: Option<AgentClock>,
-    pub providers: Vec<Option<Provider>>,
     pub rows: Vec<AnyElement>,
-    pub ground: u32,
 }
 
 /// An agent's standing as its row and its card count it.
@@ -638,115 +543,14 @@ impl Standing {
             Self::Stopped => "Stopped",
         }
     }
-
-    /// Its status dot's ink: info while it runs or waits, success done,
-    /// destructive failed, muted stopped.
-    fn ink(self) -> u32 {
-        match self {
-            Self::Running | Self::Waiting => theme::STEEL,
-            Self::Done => theme::OK,
-            Self::Failed => theme::DANGER,
-            Self::Stopped => theme::TEXT_3,
-        }
-    }
 }
 
-/// A subagent's avatar (T3's `SubagentAvatar`): an `AGENT_AVATAR` disc
-/// holding its provider's mark (the bot when no agent answers for the call),
-/// ringed in the ground; with a `standing`, its ringed status dot at the
-/// disc's lower right.
-fn avatar(
-    provider: Option<Provider>,
-    standing: Option<Standing>,
-    ground: u32,
-    receded: bool,
-) -> Div {
-    let (mark, ink) = provider.map_or((icons::BOT, TEXT_2), ferrite_ui::provider::mark);
-    ringed(
-        disc()
-            .border_1()
-            .border_color(gpui::Hsla::from(theme::LINE).opacity(0.7))
-            .child(icons::icon(mark, theme::ICON, ink)),
-        ground,
-        receded,
-    )
-    .children(standing.map(|_| ring(theme::AGENT_DOT, ground)))
-    .children(standing.map(|standing| {
-        div()
-            .when(standing == Standing::Running, |dot| {
-                dot.debug_selector(|| "agent-running".into())
-            })
-            .absolute()
-            .right_0()
-            .bottom_0()
-            .size(px(theme::AGENT_DOT))
-            .rounded_full()
-            .bg(rgb(standing.ink()))
-    }))
-}
-
-/// The disc an avatar and T3's borderless `+N` share.
-fn disc() -> Div {
-    div()
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .size(px(theme::AGENT_AVATAR))
-        .rounded_full()
-        .bg(theme::HOVER)
-}
-
-/// `disc` on its ring, in a slot of its size that a status dot can sit in.
-/// The ring and the dot are layers beside the disc, not its shadow and
-/// child: GPUI paints a border over children, which would run the disc's
-/// edge through the dot, and a shadow's spread keeps the disc's radius, so
-/// the ring would not come out round. Only the disc recedes: the ring stays
-/// solid, to hide the avatar it overlaps.
-fn ringed(disc: Div, ground: u32, receded: bool) -> Div {
-    div()
-        .relative()
-        .flex_shrink_0()
-        .size(px(theme::AGENT_AVATAR))
-        .child(ring(theme::AGENT_AVATAR, ground))
-        .child(receding(disc, receded))
-}
-
-/// A settled card's part at `AGENT_CARD_SETTLED_OPACITY`, whole under the
-/// pointer. Each part fades on its own because GPUI's opacity multiplies
-/// every primitive under it rather than compositing them as a group, so
-/// fading the whole card would show one avatar through the next one's ring.
-fn receding(part: Div, receded: bool) -> Div {
-    part.when(receded, |part| {
-        part.opacity(theme::AGENT_CARD_SETTLED_OPACITY)
-            .group_hover(DISCLOSURE_ROW, |style| style.opacity(1.))
-    })
-}
-
-/// T3's `ring-2 ring-background` round a `size` mark at its slot's lower
-/// right: the ground, `AGENT_RING` wider on every side.
-fn ring(size: f32, ground: u32) -> Div {
-    div()
-        .absolute()
-        .right(px(-theme::AGENT_RING))
-        .bottom(px(-theme::AGENT_RING))
-        .size(px(size + 2. * theme::AGENT_RING))
-        .rounded_full()
-        .bg(rgb(ground))
-}
-
-/// How long it has run, at a row's or card's right (T3's `text-xs
-/// tabular-nums`).
+/// How long it has run, in its row's tail in `TEXT_3`.
 fn elapsed(selector: &'static str, clock: AgentClock) -> Div {
-    ferrite_ui::components::tabular(
-        div()
-            .debug_selector(move || selector.into())
-            .flex_shrink_0()
-            .text_size(px(theme::T_SM))
-            .line_height(px(theme::LH_SM))
-            .text_color(rgb(TEXT_2)),
-    )
-    .child(clock.face())
+    div()
+        .debug_selector(move || selector.into())
+        .text_color(rgb(TEXT_3))
+        .child(clock.face())
 }
 
 /// How long an agent has run, as T3's `AgentElapsed` reads: `45s`, `2m 05s`,
@@ -897,7 +701,6 @@ mod tests {
 
     fn face(run: AgentRun, summary: Option<&str>, result: Option<&str>) -> AgentFace {
         AgentFace {
-            provider: Provider::Claude,
             run,
             summary: summary.map(Into::into),
             result: result.map(Into::into),
@@ -908,42 +711,41 @@ mod tests {
 
     /// A subagent's row in each state reads as T3's `SubagentTimelineLink`:
     /// its task over its progress while it runs (its result once settled),
-    /// else its status word; the status again at the right when the detail
-    /// line holds something else and it has not completed.
+    /// else its status word.
     #[test]
     fn an_agent_row_reads_as_t3s_in_every_state() {
         let blocks = agents(&[("a", "Agent")]);
         let call = tool(&blocks[0]);
         let row = |run, summary, result| agent_row(call, Some(&face(run, summary, result)));
-        let read = |row: AgentRow| (row.standing, row.detail, row.label);
+        let read = |row: AgentRow| (row.standing, row.detail);
         use Standing::*;
         assert_eq!(row(AgentRun::Running, None, None).title, "Count files");
         assert_eq!(
             read(row(AgentRun::Running, Some("Reading nav.rs"), None)),
-            (Running, "Reading nav.rs".into(), Some("Running"))
+            (Running, "Reading nav.rs".into())
         );
-        assert_eq!(read(row(AgentRun::Running, None, None)), (Running, "Running".into(), None));
+        assert_eq!(read(row(AgentRun::Running, None, None)), (Running, "Running".into()));
         assert_eq!(
             read(row(AgentRun::Waiting, Some("Asks to run cargo"), None)),
-            (Waiting, "Asks to run cargo".into(), Some("Waiting"))
+            (Waiting, "Asks to run cargo".into())
         );
-        assert_eq!(read(row(AgentRun::Waiting, None, None)), (Waiting, "Waiting".into(), None));
+        assert_eq!(read(row(AgentRun::Waiting, None, None)), (Waiting, "Waiting".into()));
         assert_eq!(
             read(row(AgentRun::Done, Some("Reading"), Some("Found `3` in [the docs](https://x.y/z)\n- a.rs\n- b.rs"))),
-            (Done, "Found 3 in the docs a.rs b.rs".into(), None),
+            (Done, "Found 3 in the docs a.rs b.rs".into()),
             "settled, its result, flat"
         );
-        assert_eq!(read(row(AgentRun::Done, None, None)), (Done, "Completed".into(), None));
+        assert_eq!(read(row(AgentRun::Done, None, None)), (Done, "Completed".into()));
         assert_eq!(
             read(row(AgentRun::Failed, None, Some("No such file"))),
-            (Failed, "No such file".into(), Some("Failed"))
+            (Failed, "No such file".into())
         );
-        assert_eq!(read(row(AgentRun::Failed, None, None)), (Failed, "Failed".into(), None));
+        assert_eq!(read(row(AgentRun::Failed, None, None)), (Failed, "Failed".into()));
         assert_eq!(
             read(row(AgentRun::Stopped, Some("Reading nav.rs"), None)),
-            (Stopped, "Reading nav.rs".into(), Some("Stopped"))
+            (Stopped, "Reading nav.rs".into())
         );
-        assert_eq!(read(row(AgentRun::Stopped, None, None)), (Stopped, "Stopped".into(), None));
+        assert_eq!(read(row(AgentRun::Stopped, None, None)), (Stopped, "Stopped".into()));
     }
 
     /// A Delegate's start is T3's row for a task in a linked environment:
@@ -971,8 +773,8 @@ mod tests {
         assert!(!face.opens(), "a machine this window does not reach opens nothing");
         let row = agent_row(&call, Some(&face));
         assert_eq!(
-            (row.title.as_str(), row.on.as_deref(), row.detail.as_str(), row.label),
-            ("Run the login test", Some("on pc"), "All green.", None)
+            (row.title.as_str(), row.on.as_deref(), row.detail.as_str()),
+            ("Run the login test", Some("on pc"), "All green.")
         );
     }
 
@@ -1024,8 +826,8 @@ mod tests {
         call.result_line = Some("All 12 files read".into());
         let row = agent_row(&call, None);
         assert_eq!(
-            (row.standing, row.detail, row.label),
-            (Standing::Done, "All 12 files read".into(), None)
+            (row.standing, row.detail),
+            (Standing::Done, "All 12 files read".into())
         );
     }
 }
