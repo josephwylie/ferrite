@@ -1415,6 +1415,7 @@ impl CockpitView {
             veil_box()
                 .debug_selector(|| "palette-veil".into())
                 .bg(ferrite_ui::theme::VEIL)
+                .child(ferrite_ui::art::wash(ferrite_ui::theme::ART.veil))
                 .occlude()
                 .on_mouse_down(
                     MouseButton::Left,

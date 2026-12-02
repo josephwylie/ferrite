@@ -138,6 +138,7 @@ impl ModeSegments {
             .id("mode-menu")
             .debug_selector(|| "mode-menu".into())
             .w(px(MODE_MENU_W))
+            .child(ferrite_ui::art::wash(ferrite_ui::theme::ART.pop))
             .child(
                 ferrite_ui::menu::section("Permissions", None, None)
                     .child(ferrite_ui::menu::key_label(&ferrite_ui::components::spell_chord("shift-tab")).flex_shrink_0()),

@@ -704,9 +704,13 @@ pub fn float_ground() -> Div {
         .shadow(lift())
 }
 
-/// The modal veil: covers its parent, takes every press, centres its child.
+/// The modal veil: covers its parent under its faint wash, takes every
+/// press, centres its child.
 pub fn veil() -> Div {
-    veil_frame().occlude().bg(theme::VEIL)
+    veil_frame()
+        .occlude()
+        .bg(theme::VEIL)
+        .child(crate::art::wash(theme::ART.veil))
 }
 
 /// The veil's box alone — covering its parent, centring its child — with no
