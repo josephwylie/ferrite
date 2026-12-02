@@ -876,6 +876,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn schedule_frame(&self) {}
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
     fn is_subpixel_rendering_supported(&self) -> bool;
+    /// Whether this window's renderer runs a [`CustomShader`](crate::CustomShader). One that does
+    /// not draws nothing for it, and `Window::paint_shader` says so to its
+    /// caller (Ferrite's patch).
+    fn draws_custom_shaders(&self) -> bool {
+        false
+    }
 
     // macOS specific methods
     fn get_title(&self) -> String {
@@ -1019,6 +1025,12 @@ pub trait PlatformHeadlessRenderer {
 
     /// Returns the sprite atlas used by this renderer.
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
+
+    /// Whether this renderer runs a [`CustomShader`](crate::CustomShader), as
+    /// [`PlatformWindow::draws_custom_shaders`] (Ferrite's patch).
+    fn draws_custom_shaders(&self) -> bool {
+        false
+    }
 }
 
 /// Type alias for runnables with metadata.

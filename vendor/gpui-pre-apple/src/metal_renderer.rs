@@ -7,8 +7,9 @@ use cocoa::{
     quartzcore::AutoresizingMask,
 };
 use gpui::{
-    AtlasTextureId, Background, Bounds, ContentMask, DevicePixels, PaintSurface, Path, Point,
-    PrimitiveBatch, ScaledPixels, Scene, Size, point, size,
+    AtlasTextureId, BackdropBlur, Background, Bounds, ContentMask, CustomShader, DevicePixels,
+    PaintShader, PaintSurface, Path, Point, PrimitiveBatch, ScaledPixels, Scene, SceneBatch, Size,
+    point, size,
 };
 #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
 use image::RgbaImage;
@@ -25,7 +26,10 @@ use metal::{
 use objc::{self, msg_send, sel, sel_impl};
 use parking_lot::Mutex;
 
-use std::{cell::Cell, ffi::c_void, mem, mem::MaybeUninit, ops::Range, ptr, slice, sync::Arc};
+use std::{
+    cell::Cell, collections::HashMap, ffi::c_void, mem, mem::MaybeUninit, ops::Range, ptr, slice,
+    sync::Arc,
+};
 
 // Exported to metal
 pub(crate) type PointF = gpui::Point<f32>;
@@ -40,6 +44,9 @@ const PATH_SAMPLE_COUNT: u32 = 4;
 /// Metal requires the offset a buffer is bound at to be 256-byte aligned.
 const INSTANCE_BUFFER_ALIGNMENT: usize = 256;
 const MAX_INSTANCE_BUFFER_SIZE: usize = 256 * 1024 * 1024;
+/// How many frames with a backdrop blur a free pair of blur textures waits to
+/// be taken again before it is dropped.
+const BACKDROP_BLUR_TEXTURES_IDLE_FRAMES: u64 = 3;
 
 pub type Context = Arc<Mutex<InstanceBufferPool>>;
 pub type Renderer = MetalRenderer;
@@ -109,6 +116,59 @@ impl InstanceBufferPool {
     }
 }
 
+/// The small textures backdrop blurs render through, kept across frames: a
+/// frame takes a pair of the size it needs and gives it back when the GPU has
+/// finished with it. A pair left untaken for
+/// `BACKDROP_BLUR_TEXTURES_IDLE_FRAMES` frames with a backdrop blur is
+/// dropped, so a box that changes size every frame (a menu scaling in)
+/// leaves nothing behind (Ferrite's patch).
+#[derive(Default)]
+struct BackdropBlurTexturePool {
+    /// Frames with a backdrop blur so far.
+    frame: u64,
+    /// Free pairs, each with the frame it was given back in.
+    free: Vec<(u64, BackdropBlurTextures)>,
+}
+
+/// A backdrop blur's two targets; the blurred box ends in `first`.
+struct BackdropBlurTextures {
+    first: metal::Texture,
+    second: metal::Texture,
+}
+
+impl BackdropBlurTexturePool {
+    fn next_frame(&mut self) {
+        self.frame += 1;
+        let frame = self.frame;
+        self.free
+            .retain(|(released, _)| frame - released <= BACKDROP_BLUR_TEXTURES_IDLE_FRAMES);
+    }
+
+    fn acquire(&mut self, device: &metal::DeviceRef, size: Size<u64>) -> BackdropBlurTextures {
+        let fits = |(_, textures): &(u64, BackdropBlurTextures)| {
+            textures.first.width() == size.width && textures.first.height() == size.height
+        };
+        if let Some(index) = self.free.iter().position(fits) {
+            return self.free.swap_remove(index).1;
+        }
+        let descriptor = metal::TextureDescriptor::new();
+        descriptor.set_width(size.width);
+        descriptor.set_height(size.height);
+        descriptor.set_pixel_format(MTLPixelFormat::BGRA8Unorm);
+        descriptor.set_storage_mode(metal::MTLStorageMode::Private);
+        descriptor
+            .set_usage(metal::MTLTextureUsage::RenderTarget | metal::MTLTextureUsage::ShaderRead);
+        BackdropBlurTextures {
+            first: device.new_texture(&descriptor),
+            second: device.new_texture(&descriptor),
+        }
+    }
+
+    fn release(&mut self, textures: BackdropBlurTextures) {
+        self.free.push((self.frame, textures));
+    }
+}
+
 pub struct MetalRenderer {
     device: metal::Device,
     layer: Option<metal::MetalLayer>,
@@ -126,6 +186,14 @@ pub struct MetalRenderer {
     monochrome_sprites_pipeline_state: metal::RenderPipelineState,
     polychrome_sprites_pipeline_state: metal::RenderPipelineState,
     surfaces_pipeline_state: metal::RenderPipelineState,
+    backdrop_blur_downsample_pipeline_state: metal::RenderPipelineState,
+    backdrop_blur_gaussian_pipeline_state: metal::RenderPipelineState,
+    backdrop_blurs_pipeline_state: metal::RenderPipelineState,
+    #[allow(clippy::arc_with_non_send_sync)]
+    backdrop_blur_texture_pool: Arc<Mutex<BackdropBlurTexturePool>>,
+    /// Application shaders, compiled when first drawn, keyed by their
+    /// address; `None` for one that failed, so it is not compiled again.
+    custom_pipeline_states: HashMap<usize, Option<metal::RenderPipelineState>>,
     unit_vertices: metal::Buffer,
     #[allow(clippy::arc_with_non_send_sync)]
     instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
@@ -323,6 +391,26 @@ impl MetalRenderer {
             "surface_fragment",
             MTLPixelFormat::BGRA8Unorm,
         );
+        let backdrop_blur_downsample_pipeline_state = build_backdrop_blur_pass_pipeline_state(
+            &device,
+            &library,
+            "backdrop_blur_downsample",
+            "backdrop_blur_downsample_fragment",
+        );
+        let backdrop_blur_gaussian_pipeline_state = build_backdrop_blur_pass_pipeline_state(
+            &device,
+            &library,
+            "backdrop_blur_gaussian",
+            "backdrop_blur_gaussian_fragment",
+        );
+        let backdrop_blurs_pipeline_state = build_pipeline_state(
+            &device,
+            &library,
+            "backdrop_blurs",
+            "backdrop_blur_vertex",
+            "backdrop_blur_fragment",
+            MTLPixelFormat::BGRA8Unorm,
+        );
 
         let command_queue = device.new_command_queue();
         let sprite_atlas = Arc::new(MetalAtlas::new(device.clone(), is_apple_gpu));
@@ -345,6 +433,11 @@ impl MetalRenderer {
             monochrome_sprites_pipeline_state,
             polychrome_sprites_pipeline_state,
             surfaces_pipeline_state,
+            backdrop_blur_downsample_pipeline_state,
+            backdrop_blur_gaussian_pipeline_state,
+            backdrop_blurs_pipeline_state,
+            backdrop_blur_texture_pool: Arc::default(),
+            custom_pipeline_states: HashMap::new(),
             unit_vertices,
             instance_buffer_pool,
             sprite_atlas,
@@ -459,6 +552,13 @@ impl MetalRenderer {
             (viewport_size.width.ceil() as i32).into(),
             (viewport_size.height.ceil() as i32).into(),
         );
+        // A backdrop blur reads what the frame has drawn so far, which a
+        // framebuffer-only drawable forbids: only such frames give it up.
+        let readable =
+            cfg!(any(test, feature = "test-support")) || !scene.backdrop_blurs.is_empty();
+        if layer.framebuffer_only() == readable {
+            layer.set_framebuffer_only(!readable);
+        }
         let drawable = if let Some(drawable) = layer.next_drawable() {
             drawable
         } else {
@@ -667,7 +767,63 @@ impl MetalRenderer {
             Some(metal::MTLClearColor::new(0., 0., 0., alpha)),
         );
 
-        for batch in scene.batches() {
+        if !scene.backdrop_blurs.is_empty() {
+            self.backdrop_blur_texture_pool.lock().next_frame();
+        }
+        for batch in scene.all_batches() {
+            let batch = match batch {
+                SceneBatch::Primitives(batch) => batch,
+                SceneBatch::BackdropBlurs(range) => {
+                    command_encoder.end_encoding();
+                    let blurred: Vec<_> = scene.backdrop_blurs[range.clone()]
+                        .iter()
+                        .map(|backdrop_blur| {
+                            self.blur_backdrop(
+                                backdrop_blur,
+                                texture,
+                                viewport_size,
+                                command_buffer,
+                            )
+                        })
+                        .collect();
+                    command_encoder = new_command_encoder_for_texture(
+                        command_buffer,
+                        texture,
+                        viewport_size,
+                        None,
+                    );
+                    self.draw_backdrop_blurs(
+                        range,
+                        &blurred,
+                        instance_bindings,
+                        viewport_size,
+                        command_encoder,
+                    );
+                    let pool = self.backdrop_blur_texture_pool.clone();
+                    let blurred = Cell::new(Some(blurred));
+                    let block = ConcreteBlock::new(move |_| {
+                        if let Some(blurred) = blurred.take() {
+                            let mut pool = pool.lock();
+                            for (textures, _) in blurred.into_iter().flatten() {
+                                pool.release(textures);
+                            }
+                        }
+                    });
+                    command_buffer.add_completed_handler(&block.copy());
+                    continue;
+                }
+                SceneBatch::Shaders(range) => {
+                    for shader in &scene.shaders[range] {
+                        if let Err(error) =
+                            self.draw_shader(shader, writer, viewport_size, command_encoder)
+                        {
+                            command_encoder.end_encoding();
+                            return Err(error);
+                        }
+                    }
+                    continue;
+                }
+            };
             match batch {
                 PrimitiveBatch::Shadows(range) => {
                     self.draw_shadows(range, instance_bindings, viewport_size, command_encoder)
@@ -1115,6 +1271,269 @@ impl MetalRenderer {
         );
     }
 
+    /// Blurs the box under `backdrop_blur` from what `texture` holds so far
+    /// into a small texture: averaged down, then two separable Gaussian
+    /// passes. `None` when nothing of the box is visible.
+    fn blur_backdrop(
+        &self,
+        backdrop_blur: &BackdropBlur,
+        texture: &metal::TextureRef,
+        viewport_size: Size<DevicePixels>,
+        command_buffer: &metal::CommandBufferRef,
+    ) -> Option<(BackdropBlurTextures, BackdropBlurPass)> {
+        let viewport = Bounds {
+            origin: point(0., 0.),
+            size: size(viewport_size.width.0 as f32, viewport_size.height.0 as f32),
+        };
+        // Only what lies under the box and inside the clip is sure to be
+        // drawn before the blur (a later draw order).
+        let visible = backdrop_blur
+            .bounds
+            .intersect(&backdrop_blur.content_mask.bounds)
+            .map(|value| value.0)
+            .intersect(&viewport);
+        if visible.is_empty() {
+            return None;
+        }
+        let area_origin = point(visible.origin.x.floor(), visible.origin.y.floor());
+        let area_end = point(
+            visible.bottom_right().x.ceil(),
+            visible.bottom_right().y.ceil(),
+        );
+        let area_size = size(area_end.x - area_origin.x, area_end.y - area_origin.y);
+
+        let sigma = backdrop_blur.blur.0.max(0.);
+        let factor: f32 = if sigma >= 16. {
+            4.
+        } else if sigma >= 6. {
+            2.
+        } else {
+            1.
+        };
+        // Averaging down and the bilinear read back blur a little too; the
+        // Gaussian makes up the rest.
+        let small_sigma = (sigma * sigma - (factor * factor - 1.) / 12. - factor * factor / 6.)
+            .max(0.25)
+            .sqrt()
+            / factor;
+        let small_size = size(
+            (area_size.width / factor).ceil().max(1.) as u64,
+            (area_size.height / factor).ceil().max(1.) as u64,
+        );
+        let textures = self
+            .backdrop_blur_texture_pool
+            .lock()
+            .acquire(&self.device, small_size);
+
+        let area = BackdropBlurPass {
+            area_origin_x: area_origin.x,
+            area_origin_y: area_origin.y,
+            area_size_x: area_size.width,
+            area_size_y: area_size.height,
+            direction_x: 0.,
+            direction_y: 0.,
+            sigma: small_sigma,
+            factor,
+        };
+        let small = BackdropBlurPass {
+            area_origin_x: 0.,
+            area_origin_y: 0.,
+            area_size_x: small_size.width as f32,
+            area_size_y: small_size.height as f32,
+            ..area
+        };
+        let (first, second): (&metal::TextureRef, &metal::TextureRef) =
+            (&textures.first, &textures.second);
+        let passes = [
+            (
+                &self.backdrop_blur_downsample_pipeline_state,
+                texture,
+                first,
+                area,
+            ),
+            (
+                &self.backdrop_blur_gaussian_pipeline_state,
+                first,
+                second,
+                BackdropBlurPass {
+                    direction_x: 1.,
+                    ..small
+                },
+            ),
+            (
+                &self.backdrop_blur_gaussian_pipeline_state,
+                second,
+                first,
+                BackdropBlurPass {
+                    direction_y: 1.,
+                    ..small
+                },
+            ),
+        ];
+        for (pipeline, source, target, pass) in passes {
+            let descriptor = metal::RenderPassDescriptor::new();
+            let attachment = descriptor.color_attachments().object_at(0).unwrap();
+            attachment.set_texture(Some(target));
+            attachment.set_load_action(metal::MTLLoadAction::DontCare);
+            attachment.set_store_action(metal::MTLStoreAction::Store);
+            let encoder = command_buffer.new_render_command_encoder(descriptor);
+            encoder.set_render_pipeline_state(pipeline);
+            encoder.set_fragment_bytes(
+                BackdropBlurInputIndex::Pass as u64,
+                mem::size_of::<BackdropBlurPass>() as u64,
+                &pass as *const BackdropBlurPass as *const _,
+            );
+            encoder.set_fragment_texture(BackdropBlurInputIndex::Source as u64, Some(source));
+            encoder.draw_primitives(metal::MTLPrimitiveType::Triangle, 0, 3);
+            encoder.end_encoding();
+        }
+        Some((textures, area))
+    }
+
+    /// Draws each blurred box back over the frame, clipped to its corners.
+    fn draw_backdrop_blurs(
+        &self,
+        backdrop_blurs: Range<usize>,
+        blurred: &[Option<(BackdropBlurTextures, BackdropBlurPass)>],
+        instance_bindings: &InstanceBindings,
+        viewport_size: Size<DevicePixels>,
+        command_encoder: &metal::RenderCommandEncoderRef,
+    ) {
+        command_encoder.set_render_pipeline_state(&self.backdrop_blurs_pipeline_state);
+        command_encoder.set_vertex_buffer(
+            BackdropBlurInputIndex::Vertices as u64,
+            Some(&self.unit_vertices),
+            0,
+        );
+        command_encoder.set_vertex_buffer(
+            BackdropBlurInputIndex::BackdropBlurs as u64,
+            Some(&instance_bindings.backdrop_blurs.buffer),
+            instance_bindings.backdrop_blurs.offset as u64,
+        );
+        command_encoder.set_fragment_buffer(
+            BackdropBlurInputIndex::BackdropBlurs as u64,
+            Some(&instance_bindings.backdrop_blurs.buffer),
+            instance_bindings.backdrop_blurs.offset as u64,
+        );
+        command_encoder.set_vertex_bytes(
+            BackdropBlurInputIndex::ViewportSize as u64,
+            mem::size_of_val(&viewport_size) as u64,
+            &viewport_size as *const Size<DevicePixels> as *const _,
+        );
+        for (index, blurred) in backdrop_blurs.zip(blurred) {
+            let Some((textures, pass)) = blurred else {
+                continue;
+            };
+            command_encoder.set_fragment_bytes(
+                BackdropBlurInputIndex::Pass as u64,
+                mem::size_of::<BackdropBlurPass>() as u64,
+                pass as *const BackdropBlurPass as *const _,
+            );
+            command_encoder
+                .set_fragment_texture(BackdropBlurInputIndex::Source as u64, Some(&textures.first));
+            command_encoder.draw_primitives_instanced_base_instance(
+                metal::MTLPrimitiveType::Triangle,
+                0,
+                6,
+                1,
+                index as u64,
+            );
+        }
+    }
+
+    /// Draws an application shader, compiling it the first time.
+    fn draw_shader(
+        &mut self,
+        shader: &PaintShader,
+        writer: &mut InstanceBufferWriter,
+        viewport_size: Size<DevicePixels>,
+        command_encoder: &metal::RenderCommandEncoderRef,
+    ) -> Result<()> {
+        if shader.instance_count == 0 {
+            return Ok(());
+        }
+        let key = shader.shader as *const CustomShader as usize;
+        let device = &self.device;
+        let pipeline = self.custom_pipeline_states.entry(key).or_insert_with(|| {
+            build_custom_pipeline_state(device, shader.shader)
+                .inspect_err(|error| {
+                    log::error!("application shader {}: {error:#}", shader.shader.label)
+                })
+                .ok()
+        });
+        let Some(pipeline) = pipeline else {
+            return Ok(());
+        };
+        let uniforms = writer.write_padded(&shader.uniforms)?;
+        let data = writer.write_padded(&shader.data)?;
+        let viewport = [viewport_size.width.0 as u32, viewport_size.height.0 as u32];
+        let draw = CustomShaderDraw {
+            bounds: [
+                shader.bounds.origin.x.0,
+                shader.bounds.origin.y.0,
+                shader.bounds.size.width.0,
+                shader.bounds.size.height.0,
+            ],
+            content_mask: [
+                shader.content_mask.bounds.origin.x.0,
+                shader.content_mask.bounds.origin.y.0,
+                shader.content_mask.bounds.size.width.0,
+                shader.content_mask.bounds.size.height.0,
+            ],
+            opacity: shader.opacity,
+            padding: [0.; 3],
+        };
+
+        command_encoder.set_render_pipeline_state(pipeline);
+        command_encoder.set_vertex_buffer(
+            CustomShaderInputIndex::Vertices as u64,
+            Some(&self.unit_vertices),
+            0,
+        );
+        for (index, binding) in [
+            (CustomShaderInputIndex::Uniforms, &uniforms),
+            (CustomShaderInputIndex::Data, &data),
+        ] {
+            command_encoder.set_vertex_buffer(
+                index as u64,
+                Some(&binding.buffer),
+                binding.offset as u64,
+            );
+            command_encoder.set_fragment_buffer(
+                index as u64,
+                Some(&binding.buffer),
+                binding.offset as u64,
+            );
+        }
+        for (index, length, bytes) in [
+            (
+                CustomShaderInputIndex::ViewportSize,
+                mem::size_of_val(&viewport),
+                viewport.as_ptr() as *const c_void,
+            ),
+            (
+                CustomShaderInputIndex::Draw,
+                mem::size_of_val(&draw),
+                &draw as *const CustomShaderDraw as *const c_void,
+            ),
+        ] {
+            command_encoder.set_vertex_bytes(index as u64, length as u64, bytes);
+            command_encoder.set_fragment_bytes(index as u64, length as u64, bytes);
+        }
+        if let Some(texture_id) = shader.texture {
+            let texture = self.sprite_atlas.metal_texture(texture_id);
+            command_encoder.set_vertex_texture(0, Some(&texture));
+            command_encoder.set_fragment_texture(0, Some(&texture));
+        }
+        command_encoder.draw_primitives_instanced(
+            metal::MTLPrimitiveType::Triangle,
+            0,
+            6,
+            shader.instance_count as u64,
+        );
+        Ok(())
+    }
+
     fn draw_surfaces(
         &mut self,
         surfaces: &[PaintSurface],
@@ -1202,6 +1621,72 @@ impl MetalRenderer {
             );
         }
     }
+}
+
+/// An application shader's pipeline, blended as a quad's is.
+fn build_custom_pipeline_state(
+    device: &metal::DeviceRef,
+    shader: &CustomShader,
+) -> Result<metal::RenderPipelineState> {
+    let library = device
+        .new_library_with_source(shader.msl, &metal::CompileOptions::new())
+        .map_err(anyhow::Error::msg)
+        .context("does not compile")?;
+    let function = |name: &str| {
+        library
+            .get_function(name, None)
+            .map_err(anyhow::Error::msg)
+            .with_context(|| format!("has no function {name}"))
+    };
+    let vertex_fn = function(shader.vertex_function)?;
+    let fragment_fn = function(shader.fragment_function)?;
+
+    let descriptor = metal::RenderPipelineDescriptor::new();
+    descriptor.set_label(shader.label);
+    descriptor.set_vertex_function(Some(vertex_fn.as_ref()));
+    descriptor.set_fragment_function(Some(fragment_fn.as_ref()));
+    let color_attachment = descriptor.color_attachments().object_at(0).unwrap();
+    color_attachment.set_pixel_format(MTLPixelFormat::BGRA8Unorm);
+    color_attachment.set_blending_enabled(true);
+    color_attachment.set_rgb_blend_operation(metal::MTLBlendOperation::Add);
+    color_attachment.set_alpha_blend_operation(metal::MTLBlendOperation::Add);
+    color_attachment.set_source_rgb_blend_factor(metal::MTLBlendFactor::SourceAlpha);
+    color_attachment.set_source_alpha_blend_factor(metal::MTLBlendFactor::One);
+    color_attachment.set_destination_rgb_blend_factor(metal::MTLBlendFactor::OneMinusSourceAlpha);
+    color_attachment.set_destination_alpha_blend_factor(metal::MTLBlendFactor::One);
+
+    device
+        .new_render_pipeline_state(&descriptor)
+        .map_err(anyhow::Error::msg)
+        .context("has no pipeline")
+}
+
+/// A backdrop blur pass: one triangle over the whole of a small target,
+/// unblended.
+fn build_backdrop_blur_pass_pipeline_state(
+    device: &metal::DeviceRef,
+    library: &metal::LibraryRef,
+    label: &str,
+    fragment_fn_name: &str,
+) -> metal::RenderPipelineState {
+    let vertex_fn = library
+        .get_function("backdrop_blur_pass_vertex", None)
+        .expect("error locating vertex function");
+    let fragment_fn = library
+        .get_function(fragment_fn_name, None)
+        .expect("error locating fragment function");
+
+    let descriptor = metal::RenderPipelineDescriptor::new();
+    descriptor.set_label(label);
+    descriptor.set_vertex_function(Some(vertex_fn.as_ref()));
+    descriptor.set_fragment_function(Some(fragment_fn.as_ref()));
+    let color_attachment = descriptor.color_attachments().object_at(0).unwrap();
+    color_attachment.set_pixel_format(MTLPixelFormat::BGRA8Unorm);
+    color_attachment.set_blending_enabled(false);
+
+    device
+        .new_render_pipeline_state(&descriptor)
+        .expect("could not create render pipeline state")
 }
 
 fn new_command_encoder_for_texture<'a>(
@@ -1386,6 +1871,7 @@ struct InstanceBindings {
     monochrome_sprites: InstanceBinding,
     polychrome_sprites: InstanceBinding,
     surfaces: InstanceBinding,
+    backdrop_blurs: InstanceBinding,
 }
 
 fn write_instances(scene: &Scene, writer: &mut InstanceBufferWriter) -> Result<InstanceBindings> {
@@ -1399,6 +1885,7 @@ fn write_instances(scene: &Scene, writer: &mut InstanceBufferWriter) -> Result<I
             bounds: surface.bounds,
             content_mask: surface.content_mask,
         }))?,
+        backdrop_blurs: writer.write(&scene.backdrop_blurs)?,
     })
 }
 
@@ -1459,6 +1946,23 @@ impl InstanceBufferWriter {
                 values.len(),
             );
         }
+        Ok(binding)
+    }
+
+    /// Writes `bytes` padded with zeros to a whole number of 16-byte words,
+    /// at least one, so a shader never reads past what was bound.
+    fn write_padded(&mut self, bytes: &[u8]) -> Result<InstanceBinding> {
+        let (binding, destination) =
+            self.allocate::<u8>(bytes.len().next_multiple_of(16).max(16))?;
+        let (written, padding) = destination.split_at_mut(bytes.len());
+        unsafe {
+            ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                written.as_mut_ptr().cast::<u8>(),
+                bytes.len(),
+            );
+        }
+        padding.fill(MaybeUninit::new(0));
         Ok(binding)
     }
 
@@ -1574,6 +2078,54 @@ enum SurfaceInputIndex {
 }
 
 #[repr(C)]
+enum BackdropBlurInputIndex {
+    Vertices = 0,
+    BackdropBlurs = 1,
+    ViewportSize = 2,
+    Pass = 3,
+    Source = 4,
+}
+
+/// One pass of a backdrop blur: the area it reads (in the frame for the
+/// first pass, in the small texture after), the direction of a Gaussian
+/// pass, the blur in small texels and how many frame pixels a small texel
+/// holds across.
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+pub struct BackdropBlurPass {
+    pub area_origin_x: f32,
+    pub area_origin_y: f32,
+    pub area_size_x: f32,
+    pub area_size_y: f32,
+    pub direction_x: f32,
+    pub direction_y: f32,
+    pub sigma: f32,
+    pub factor: f32,
+}
+
+/// Where a [`CustomShader`] finds its inputs (documented there).
+#[derive(Clone, Copy)]
+#[repr(C)]
+enum CustomShaderInputIndex {
+    Vertices = 0,
+    Uniforms = 1,
+    Data = 2,
+    ViewportSize = 3,
+    Draw = 4,
+}
+
+/// What a [`CustomShader`] reads at `buffer(4)`: its box and clip, origin
+/// and size in device pixels, and the element's opacity. Padded to the size
+/// Metal gives the struct.
+#[repr(C)]
+struct CustomShaderDraw {
+    bounds: [f32; 4],
+    content_mask: [f32; 4],
+    opacity: f32,
+    padding: [f32; 3],
+}
+
+#[repr(C)]
 enum PathRasterizationInputIndex {
     Vertices = 0,
     ViewportSize = 1,
@@ -1620,7 +2172,378 @@ impl gpui::PlatformHeadlessRenderer for MetalHeadlessRenderer {
         self.renderer.render_scene(scene, size)
     }
 
+    fn draws_custom_shaders(&self) -> bool {
+        true
+    }
+
     fn sprite_atlas(&self) -> Arc<dyn gpui::PlatformAtlas> {
         self.renderer.sprite_atlas().clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Corners, Hsla, Quad, black, white};
+
+    /// Draws a red rectangle per instance, across its bounds in equal
+    /// columns, colored from the data and faded by the element's opacity.
+    static COLUMNS: CustomShader = CustomShader {
+        label: "columns",
+        msl: r#"
+            #include <metal_stdlib>
+            using namespace metal;
+            struct Draw { float4 bounds; float4 content_mask; float opacity; };
+            struct Varyings { float4 position [[position]]; uint instance [[flat]]; };
+            vertex Varyings columns_vertex(
+                uint vertex_id [[vertex_id]], uint instance [[instance_id]],
+                constant float2 *unit [[buffer(0)]], constant uint *columns [[buffer(1)]],
+                constant uint2 *viewport [[buffer(3)]], constant Draw *draw [[buffer(4)]]) {
+              float width = draw->bounds.z / float(columns[0]);
+              float2 at = draw->bounds.xy + float2(width * (float(instance) + unit[vertex_id].x),
+                                                    draw->bounds.w * unit[vertex_id].y);
+              float2 clip = at / float2(*viewport) * float2(2., -2.) + float2(-1., 1.);
+              return Varyings{float4(clip, 0., 1.), instance};
+            }
+            fragment float4 columns_fragment(
+                Varyings input [[stage_in]], constant float4 *colors [[buffer(2)]],
+                constant Draw *draw [[buffer(4)]]) {
+              float4 color = colors[input.instance];
+              return float4(color.rgb, color.a * draw->opacity);
+            }
+        "#,
+        vertex_function: "columns_vertex",
+        fragment_function: "columns_fragment",
+    };
+
+    static BROKEN: CustomShader = CustomShader {
+        label: "broken",
+        msl: "not metal",
+        vertex_function: "vertex_main",
+        fragment_function: "fragment_main",
+    };
+
+    const SIZE: Size<DevicePixels> = Size {
+        width: DevicePixels(64),
+        height: DevicePixels(32),
+    };
+
+    fn renderer() -> Option<MetalRenderer> {
+        metal::Device::system_default()?;
+        Some(MetalRenderer::new_headless(Arc::default()))
+    }
+
+    fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<ScaledPixels> {
+        Bounds {
+            origin: point(ScaledPixels(x), ScaledPixels(y)),
+            size: size(ScaledPixels(width), ScaledPixels(height)),
+        }
+    }
+
+    fn quad(bounds: Bounds<ScaledPixels>, color: Hsla) -> Quad {
+        Quad {
+            bounds,
+            content_mask: ContentMask { bounds },
+            background: color.into(),
+            ..Default::default()
+        }
+    }
+
+    /// One-pixel black and white columns over the whole frame.
+    fn stripes(scene: &mut Scene) {
+        scene.insert_primitive(quad(rect(0., 0., 64., 32.), black()));
+        for x in (0..64).step_by(2) {
+            scene.insert_primitive(quad(rect(x as f32, 0., 1., 32.), white()));
+        }
+    }
+
+    fn backdrop_blur(bounds: Bounds<ScaledPixels>, opacity: f32) -> BackdropBlur {
+        BackdropBlur {
+            order: 0,
+            blur: ScaledPixels(4.),
+            opacity,
+            bounds,
+            content_mask: ContentMask {
+                bounds: rect(0., 0., 64., 32.),
+            },
+            corner_radii: Corners::all(ScaledPixels(8.)),
+        }
+    }
+
+    fn red(image: &RgbaImage, x: u32, y: u32) -> u8 {
+        image.get_pixel(x, y).0[0]
+    }
+
+    #[test]
+    fn a_backdrop_blur_greys_what_lies_under_its_box_and_nothing_else() {
+        let Some(mut renderer) = renderer() else {
+            return;
+        };
+        let mut scene = Scene::default();
+        stripes(&mut scene);
+        scene.insert_primitive(backdrop_blur(rect(16., 0., 32., 32.), 1.));
+        scene.finish();
+        let image = renderer.render_scene_to_image(&scene, SIZE).unwrap();
+
+        for x in 20..44 {
+            let value = red(&image, x, 16);
+            assert!(
+                value.abs_diff(128) <= 8,
+                "column {x} is {value} inside the blur"
+            );
+        }
+        for x in (0..16).chain(48..64) {
+            let stripe = if x % 2 == 0 { 255 } else { 0 };
+            assert_eq!(red(&image, x, 16), stripe, "column {x} outside the blur");
+        }
+        // The rounded corner keeps the sharp stripes outside its curve.
+        assert_eq!(red(&image, 16, 0), 255);
+        assert_eq!(red(&image, 17, 0), 0);
+    }
+
+    #[test]
+    fn a_backdrop_blur_fades_with_its_element() {
+        let Some(mut renderer) = renderer() else {
+            return;
+        };
+        let draw = |renderer: &mut MetalRenderer, opacity: Option<f32>| {
+            let mut scene = Scene::default();
+            stripes(&mut scene);
+            if let Some(opacity) = opacity {
+                scene.insert_primitive(backdrop_blur(rect(16., 0., 32., 32.), opacity));
+            }
+            scene.finish();
+            renderer.render_scene_to_image(&scene, SIZE).unwrap()
+        };
+        let sharp = draw(&mut renderer, None);
+        assert_eq!(draw(&mut renderer, Some(0.)), sharp);
+        let half = draw(&mut renderer, Some(0.5));
+        assert!(
+            red(&half, 30, 16).abs_diff(192) <= 6,
+            "{}",
+            red(&half, 30, 16)
+        );
+        assert!(
+            red(&half, 31, 16).abs_diff(64) <= 6,
+            "{}",
+            red(&half, 31, 16)
+        );
+    }
+
+    #[test]
+    fn an_application_shader_draws_its_instances_in_draw_order() {
+        let Some(mut renderer) = renderer() else {
+            return;
+        };
+        let colors: [[f32; 4]; 2] = [[1., 0., 0., 1.], [0., 1., 0., 1.]];
+        let data: Vec<u8> = colors
+            .iter()
+            .flatten()
+            .flat_map(|c| c.to_ne_bytes())
+            .collect();
+        let mut scene = Scene::default();
+        scene.insert_primitive(PaintShader {
+            order: 0,
+            bounds: rect(8., 8., 32., 16.),
+            content_mask: ContentMask {
+                bounds: rect(0., 0., 64., 32.),
+            },
+            opacity: 0.5,
+            shader: &COLUMNS,
+            instance_count: 2,
+            uniforms: 2u32.to_ne_bytes().into(),
+            data: data.into(),
+            texture: None,
+        });
+        // Painted after the shader, over its right edge.
+        scene.insert_primitive(quad(rect(36., 8., 8., 16.), white()));
+        scene.finish();
+        let image = renderer.render_scene_to_image(&scene, SIZE).unwrap();
+
+        let pixel = |x, y| image.get_pixel(x, y).0;
+        assert_eq!(pixel(4, 16), [0, 0, 0, 255], "outside the draw");
+        assert!(pixel(12, 16)[0].abs_diff(128) <= 1 && pixel(12, 16)[1] == 0);
+        assert!(pixel(28, 16)[1].abs_diff(128) <= 1 && pixel(28, 16)[0] == 0);
+        assert_eq!(pixel(38, 16), [255, 255, 255, 255], "under the later quad");
+    }
+
+    #[test]
+    fn an_application_shader_that_does_not_compile_draws_nothing() {
+        let Some(mut renderer) = renderer() else {
+            return;
+        };
+        let mut scene = Scene::default();
+        scene.insert_primitive(PaintShader {
+            order: 0,
+            bounds: rect(0., 0., 64., 32.),
+            content_mask: ContentMask {
+                bounds: rect(0., 0., 64., 32.),
+            },
+            opacity: 1.,
+            shader: &BROKEN,
+            instance_count: 1,
+            uniforms: Arc::new([]),
+            data: Arc::new([]),
+            texture: None,
+        });
+        scene.finish();
+        for _ in 0..2 {
+            let image = renderer.render_scene_to_image(&scene, SIZE).unwrap();
+            assert!(image.pixels().all(|pixel| pixel.0 == [0, 0, 0, 255]));
+        }
+    }
+
+    #[test]
+    fn backdrop_blur_textures_are_reused_by_size_and_dropped_when_idle() {
+        let Some(device) = metal::Device::system_default() else {
+            return;
+        };
+        let mut pool = BackdropBlurTexturePool::default();
+        pool.next_frame();
+        let first = pool.acquire(&device, size(40, 26));
+        let texture = first.first.as_ptr();
+        pool.release(first);
+
+        pool.next_frame();
+        let again = pool.acquire(&device, size(40, 26));
+        assert_eq!(again.first.as_ptr(), texture);
+        let other = pool.acquire(&device, size(41, 26));
+        assert_ne!(other.first.as_ptr(), texture);
+        pool.release(again);
+        pool.release(other);
+        assert_eq!(pool.free.len(), 2);
+
+        for _ in 0..=BACKDROP_BLUR_TEXTURES_IDLE_FRAMES {
+            pool.next_frame();
+        }
+        assert!(pool.free.is_empty());
+    }
+}
+
+/// The whole path `ferrite --headless` takes: a window painting through
+/// `Window`, drawn off-screen by `MetalHeadlessRenderer`.
+#[cfg(all(test, feature = "test-support"))]
+mod headless_window_tests {
+    use super::*;
+    use gpui::{
+        AppContext as _, Context, Corners, HeadlessAppContext, IntoElement, NoopTextSystem,
+        ParentElement as _, Render, Styled as _, Window, black, canvas, div, px, white,
+    };
+    use std::rc::Rc;
+
+    /// Fills its draw's bounds with the color in its uniforms.
+    static FILL: CustomShader = CustomShader {
+        label: "fill",
+        msl: r#"
+            #include <metal_stdlib>
+            using namespace metal;
+            struct Draw { float4 bounds; float4 content_mask; float opacity; };
+            vertex float4 fill_vertex(
+                uint vertex_id [[vertex_id]], constant float2 *unit [[buffer(0)]],
+                constant uint2 *viewport [[buffer(3)]], constant Draw *draw [[buffer(4)]]) {
+              float2 at = draw->bounds.xy + draw->bounds.zw * unit[vertex_id];
+              return float4(at / float2(*viewport) * float2(2., -2.) + float2(-1., 1.), 0., 1.);
+            }
+            fragment float4 fill_fragment(constant float4 *color [[buffer(1)]]) {
+              return *color;
+            }
+        "#,
+        vertex_function: "fill_vertex",
+        fragment_function: "fill_fragment",
+    };
+
+    /// Stripes, glass over their middle and a blue shader in the corner.
+    struct Glass {
+        drew_shader: Rc<Cell<Option<bool>>>,
+    }
+
+    impl Render for Glass {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let drew_shader = self.drew_shader.clone();
+            div().size_full().child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        window.paint_quad(gpui::fill(bounds, black()));
+                        for x in 0..32 {
+                            let stripe = gpui::Bounds::new(
+                                gpui::point(px(x as f32), px(0.)),
+                                gpui::size(px(0.5), px(16.)),
+                            );
+                            window.paint_quad(gpui::fill(stripe, white()));
+                        }
+                        let glass = gpui::Bounds::new(
+                            gpui::point(px(8.), px(0.)),
+                            gpui::size(px(16.), px(16.)),
+                        );
+                        window.paint_backdrop_blur(glass, Corners::all(px(4.)), px(2.));
+                        let corner = gpui::Bounds::new(
+                            gpui::point(px(28.), px(12.)),
+                            gpui::size(px(4.), px(4.)),
+                        );
+                        let blue: [f32; 4] = [0., 0., 1., 1.];
+                        let uniforms: Vec<u8> = blue.iter().flat_map(|c| c.to_ne_bytes()).collect();
+                        drew_shader.set(Some(window.paint_shader(
+                            corner,
+                            &FILL,
+                            1,
+                            uniforms.into(),
+                            Arc::new([]),
+                            None,
+                        )));
+                    },
+                )
+                .size_full(),
+            )
+        }
+    }
+
+    fn shoot(
+        renderer: impl Fn() -> Option<Box<dyn gpui::PlatformHeadlessRenderer>> + 'static,
+    ) -> (Option<bool>, Option<RgbaImage>) {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(NoopTextSystem::new()),
+            Arc::new(()),
+            renderer,
+        );
+        let drew_shader = Rc::new(Cell::new(None));
+        let window = cx
+            .open_window(gpui::size(px(32.), px(16.)), |_, cx| {
+                cx.new(|_| Glass {
+                    drew_shader: drew_shader.clone(),
+                })
+            })
+            .unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            let _ = window.draw(cx);
+        })
+        .unwrap();
+        let image = cx.capture_screenshot(window.into()).ok();
+        (drew_shader.get(), image)
+    }
+
+    #[test]
+    fn a_headless_window_draws_backdrop_blurs_and_shaders() {
+        if metal::Device::system_default().is_none() {
+            return;
+        }
+        let (drew_shader, image) = shoot(|| Some(Box::new(MetalHeadlessRenderer::new())));
+        let image = image.expect("a shot");
+        assert_eq!(drew_shader, Some(true));
+        assert_eq!((image.width(), image.height()), (64, 32));
+
+        let red = |x, y| image.get_pixel(x, y).0[0];
+        for x in 20..44 {
+            assert!(red(x, 16).abs_diff(128) <= 8, "column {x}: {}", red(x, 16));
+        }
+        assert_eq!(red(4, 16), 255);
+        assert_eq!(red(5, 16), 0);
+        assert_eq!(image.get_pixel(60, 28).0, [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn paint_shader_tells_its_caller_when_the_renderer_cannot_run_it() {
+        let (drew_shader, _) = shoot(|| None);
+        assert_eq!(drew_shader, Some(false));
     }
 }

@@ -343,7 +343,18 @@ impl TextSystem {
             Ok(*bounds)
         } else {
             let mut raster_bounds = RwLockUpgradableReadGuard::upgrade(raster_bounds);
-            let bounds = self.platform_text_system.glyph_raster_bounds(params)?;
+            let bounds = if params.blur == 0 {
+                self.platform_text_system.glyph_raster_bounds(params)?
+            } else {
+                let sharp = self
+                    .platform_text_system
+                    .glyph_raster_bounds(&params.sharp())?;
+                if sharp.size.width.0 == 0 || sharp.size.height.0 == 0 {
+                    sharp
+                } else {
+                    sharp.dilate(DevicePixels(blur_reach(params.blur) as i32))
+                }
+            };
             raster_bounds.insert(params.clone(), bounds);
             Ok(bounds)
         }
@@ -353,9 +364,15 @@ impl TextSystem {
         &self,
         params: &RenderGlyphParams,
     ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
-        let raster_bounds = self.raster_bounds(params)?;
-        self.platform_text_system
-            .rasterize_glyph(params, raster_bounds)
+        if params.blur == 0 {
+            let raster_bounds = self.raster_bounds(params)?;
+            return self
+                .platform_text_system
+                .rasterize_glyph(params, raster_bounds);
+        }
+        let sharp = params.sharp();
+        let (size, bytes) = self.rasterize_glyph(&sharp)?;
+        Ok(blur_raster(size, &bytes, params.blur))
     }
 
     /// Returns the dilation level to use for a glyph painted in the given color.
@@ -1071,6 +1088,11 @@ pub struct RenderGlyphParams {
     pub is_emoji: bool,
     pub subpixel_rendering: bool,
     pub dilation: u8,
+    /// A Gaussian blur's standard deviation in half device pixels; 0 is
+    /// sharp. Blurred in common code over the platform's sharp raster, so
+    /// every platform blurs alike (Ferrite's patch, for text that sharpens
+    /// as it arrives).
+    pub blur: u8,
 }
 
 impl Eq for RenderGlyphParams {}
@@ -1085,7 +1107,75 @@ impl Hash for RenderGlyphParams {
         self.is_emoji.hash(state);
         self.subpixel_rendering.hash(state);
         self.dilation.hash(state);
+        self.blur.hash(state);
     }
+}
+
+impl RenderGlyphParams {
+    fn sharp(&self) -> Self {
+        Self {
+            blur: 0,
+            ..self.clone()
+        }
+    }
+}
+
+/// How far a blur of `blur` half pixels reaches: three standard deviations.
+fn blur_reach(blur: u8) -> usize {
+    (blur as f32 * 0.5 * 3.0).ceil() as usize
+}
+
+/// A monochrome raster blurred by a Gaussian of `blur` half pixels, grown by
+/// the blur's reach on every side. Two separable passes.
+fn blur_raster(size: Size<DevicePixels>, bytes: &[u8], blur: u8) -> (Size<DevicePixels>, Vec<u8>) {
+    let sigma = blur as f32 * 0.5;
+    let reach = blur_reach(blur);
+    let kernel: Vec<f32> = {
+        let raw: Vec<f32> = (0..=2 * reach)
+            .map(|i| {
+                let x = i as f32 - reach as f32;
+                (-(x * x) / (2.0 * sigma * sigma)).exp()
+            })
+            .collect();
+        let sum: f32 = raw.iter().sum();
+        raw.into_iter().map(|w| w / sum).collect()
+    };
+    let (width, height) = (size.width.0 as usize, size.height.0 as usize);
+    let (out_width, out_height) = (width + 2 * reach, height + 2 * reach);
+    // Rows first, into the grown width; source rows sit `reach` rows down.
+    let mut rows = vec![0f32; out_width * out_height];
+    for y in 0..height {
+        let source = &bytes[y * width..(y + 1) * width];
+        let row = &mut rows[(y + reach) * out_width..(y + reach + 1) * out_width];
+        for (x, &value) in source.iter().enumerate() {
+            if value == 0 {
+                continue;
+            }
+            let value = value as f32;
+            for (k, weight) in kernel.iter().enumerate() {
+                row[x + k] += value * weight;
+            }
+        }
+    }
+    let mut out = vec![0u8; out_width * out_height];
+    for x in 0..out_width {
+        for y in 0..out_height {
+            let mut sum = 0.0;
+            for (k, weight) in kernel.iter().enumerate() {
+                let source_y = y + k;
+                if source_y < reach || source_y >= out_height + reach {
+                    continue;
+                }
+                sum += rows[(source_y - reach) * out_width + x] * weight;
+            }
+            out[y * out_width + x] = sum.round().min(255.0) as u8;
+        }
+    }
+    let size = Size {
+        width: DevicePixels(out_width as i32),
+        height: DevicePixels(out_height as i32),
+    };
+    (size, out)
 }
 
 /// The configuration details for identifying a specific font.
@@ -1244,5 +1334,29 @@ pub fn font_name_with_fallbacks_shared<'a>(
         ".ZedSans" | "Zed Plex Sans" => const { &SharedString::new_static("IBM Plex Sans") },
         ".ZedMono" | "Zed Plex Mono" => const { &SharedString::new_static("Lilex") },
         _ => name,
+    }
+}
+
+#[cfg(test)]
+mod blur_tests {
+    use super::*;
+
+    #[test]
+    fn a_blurred_raster_grows_by_its_reach_and_keeps_its_ink() {
+        let size = Size {
+            width: DevicePixels(3),
+            height: DevicePixels(3),
+        };
+        let block = vec![255u8; 9];
+        // Four half pixels: a standard deviation of 2 pixels, reaching 6.
+        let (blurred_size, blurred) = blur_raster(size, &block, 4);
+        assert_eq!(blurred_size.width.0, 15);
+        assert_eq!(blurred_size.height.0, 15);
+        // Rounding to bytes drops only the faintest tails.
+        let ink: i32 = blurred.iter().map(|&value| value as i32).sum();
+        assert!((ink - 9 * 255).abs() <= 9 * 255 / 100, "ink {ink}");
+        let centre = blurred[7 * 15 + 7];
+        assert_eq!(blurred.iter().copied().max(), Some(centre));
+        assert_eq!(blurred[7 * 15 + 10], blurred[7 * 15 + 4]);
     }
 }

@@ -1277,3 +1277,127 @@ float4 fill_color(Background background,
 
   return color;
 }
+
+// Backdrop blur (CSS `backdrop-filter: blur()`, Ferrite's patch): the box
+// under a backdrop blur is averaged down into a small texture, blurred there
+// in two separable Gaussian passes and drawn back clipped to the box's
+// corners. Reads mirror at the box's edges.
+
+struct BackdropBlurPassOutput {
+  float4 position [[position]];
+};
+
+// One triangle over the whole pass target.
+vertex BackdropBlurPassOutput
+backdrop_blur_pass_vertex(uint vertex_id [[vertex_id]]) {
+  float2 uv = float2((vertex_id << 1) & 2, vertex_id & 2);
+  return BackdropBlurPassOutput{
+      float4(uv * float2(2., -2.) + float2(-1., 1.), 0., 1.)};
+}
+
+int mirror_index(int index, int start, int end) {
+  int length = max(end - start, 1);
+  int period = 2 * length;
+  int offset = (index - start) % period;
+  if (offset < 0) {
+    offset += period;
+  }
+  if (offset >= length) {
+    offset = period - 1 - offset;
+  }
+  return start + offset;
+}
+
+// Averages `factor` x `factor` frame pixels of the area into one texel.
+fragment float4 backdrop_blur_downsample_fragment(
+    BackdropBlurPassOutput input [[stage_in]],
+    constant BackdropBlurPass *pass [[buffer(BackdropBlurInputIndex_Pass)]],
+    texture2d<float> source [[texture(BackdropBlurInputIndex_Source)]]) {
+  int factor = int(pass->factor);
+  int2 texel = int2(input.position.xy);
+  int2 start = int2(pass->area_origin_x, pass->area_origin_y);
+  int2 end = start + int2(pass->area_size_x, pass->area_size_y);
+  float4 sum = float4(0.);
+  for (int y = 0; y < factor; y++) {
+    for (int x = 0; x < factor; x++) {
+      int2 at = start + texel * factor + int2(x, y);
+      at = int2(mirror_index(at.x, start.x, end.x),
+                mirror_index(at.y, start.y, end.y));
+      sum += source.read(uint2(at));
+    }
+  }
+  return sum / float(factor * factor);
+}
+
+// One separable Gaussian pass along (direction_x, direction_y).
+fragment float4 backdrop_blur_gaussian_fragment(
+    BackdropBlurPassOutput input [[stage_in]],
+    constant BackdropBlurPass *pass [[buffer(BackdropBlurInputIndex_Pass)]],
+    texture2d<float> source [[texture(BackdropBlurInputIndex_Source)]]) {
+  int2 texel = int2(input.position.xy);
+  int2 size = int2(pass->area_size_x, pass->area_size_y);
+  int2 direction = int2(pass->direction_x, pass->direction_y);
+  float sigma = pass->sigma;
+  int reach = int(ceil(sigma * 3.));
+  float4 sum = float4(0.);
+  float weights = 0.;
+  for (int k = -reach; k <= reach; k++) {
+    float weight = exp(-float(k * k) / (2. * sigma * sigma));
+    int2 at = texel + direction * k;
+    at = int2(mirror_index(at.x, 0, size.x), mirror_index(at.y, 0, size.y));
+    sum += source.read(uint2(at)) * weight;
+    weights += weight;
+  }
+  return sum / weights;
+}
+
+struct BackdropBlurVertexOutput {
+  float4 position [[position]];
+  uint backdrop_blur_id [[flat]];
+  float clip_distance [[clip_distance]][4];
+};
+
+struct BackdropBlurFragmentInput {
+  float4 position [[position]];
+  uint backdrop_blur_id [[flat]];
+};
+
+vertex BackdropBlurVertexOutput backdrop_blur_vertex(
+    uint unit_vertex_id [[vertex_id]], uint backdrop_blur_id [[instance_id]],
+    constant float2 *unit_vertices [[buffer(BackdropBlurInputIndex_Vertices)]],
+    constant BackdropBlur *backdrop_blurs
+    [[buffer(BackdropBlurInputIndex_BackdropBlurs)]],
+    constant Size_DevicePixels *viewport_size
+    [[buffer(BackdropBlurInputIndex_ViewportSize)]]) {
+  float2 unit_vertex = unit_vertices[unit_vertex_id];
+  BackdropBlur backdrop_blur = backdrop_blurs[backdrop_blur_id];
+  float4 device_position =
+      to_device_position(unit_vertex, backdrop_blur.bounds, viewport_size);
+  float4 clip_distance = distance_from_clip_rect(
+      unit_vertex, backdrop_blur.bounds, backdrop_blur.content_mask.bounds);
+  return BackdropBlurVertexOutput{
+      device_position,
+      backdrop_blur_id,
+      {clip_distance.x, clip_distance.y, clip_distance.z, clip_distance.w}};
+}
+
+// Draws the blurred box back, clipped to its rounded corners.
+fragment float4 backdrop_blur_fragment(
+    BackdropBlurFragmentInput input [[stage_in]],
+    constant BackdropBlur *backdrop_blurs
+    [[buffer(BackdropBlurInputIndex_BackdropBlurs)]],
+    constant BackdropBlurPass *pass [[buffer(BackdropBlurInputIndex_Pass)]],
+    texture2d<float> blurred [[texture(BackdropBlurInputIndex_Source)]]) {
+  BackdropBlur backdrop_blur = backdrop_blurs[input.backdrop_blur_id];
+  constexpr sampler blurred_sampler(mag_filter::linear, min_filter::linear,
+                                    address::clamp_to_edge);
+  float2 area_origin = float2(pass->area_origin_x, pass->area_origin_y);
+  float2 covered =
+      float2(blurred.get_width(), blurred.get_height()) * pass->factor;
+  float2 uv = (input.position.xy - area_origin) / covered;
+  float4 color = blurred.sample(blurred_sampler, uv);
+  float distance = quad_sdf(input.position.xy, backdrop_blur.bounds,
+                            backdrop_blur.corner_radii);
+  color.a *= saturate(0.5 - distance) * backdrop_blur.opacity;
+  return color;
+}
