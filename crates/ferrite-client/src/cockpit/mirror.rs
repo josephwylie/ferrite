@@ -829,6 +829,12 @@ impl<'a> ThreadView<'a> {
         }
     }
 
+    /// ADR 0015's working: Main works, or only the work behind it does,
+    /// and no Decision holds it.
+    pub fn at_work(&self) -> bool {
+        (self.working() || self.background_work()) && self.pending().is_none()
+    }
+
     /// Whether a model or effort change waits on the provider's answer:
     /// the pickers hold until it lands.
     pub fn tuning(&self) -> bool {

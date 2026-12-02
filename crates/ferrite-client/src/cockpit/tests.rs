@@ -353,6 +353,42 @@ fn an_open_thread_keeps_its_project_without_local_header() {
         .any(|entry| entry.id == project.project()));
 }
 
+/// What Settings › Projects counts and removes: every Thread, open or
+/// parked, under the Project it records, each open one saying whether it
+/// works (ADR 0015).
+#[test]
+fn threads_by_project_holds_each_projects_threads_open_or_parked() {
+    let (mut core, fake) = cockpit("threads-by-project");
+    let other = scratch("threads-by-project-other");
+    std::fs::create_dir_all(&other).unwrap();
+    let machine = core.first_machine();
+    let working = core.open(machine, Provider::Claude, main_choice()).unwrap();
+    let parked = core.open(machine, Provider::Claude, main_choice()).unwrap();
+    core.park(parked).now().unwrap();
+    let elsewhere = core
+        .open(machine, Provider::Claude, WorkspaceChoice::Main { checkout: other })
+        .unwrap();
+    let home = core.project_of(working).unwrap();
+    let away = core.project_of(elsewhere).unwrap();
+    assert_ne!(home, away);
+
+    let by_project: std::collections::HashMap<_, std::collections::HashSet<_>> = core
+        .threads_by_project()
+        .into_iter()
+        .map(|(project, threads)| (project, threads.into_iter().collect()))
+        .collect();
+    assert_eq!(
+        by_project,
+        [(home, [working, parked].into()), (away, [elsewhere].into())].into()
+    );
+
+    let _ = core.send(working, "hello".into());
+    fake.streams.borrow()[0].send(text("hi")).unwrap();
+    core.pump();
+    assert!(core.thread(working).is_some_and(|open| open.at_work()));
+    assert!(core.thread(elsewhere).is_some_and(|open| !open.at_work()));
+}
+
 /// An empty store was never worked in; otherwise the answer is the
 /// most recently used Thread's Project. A registry lost by hand
 /// orphans nothing, so the Threads keep their headers — but a Project
@@ -1423,6 +1459,26 @@ fn deleting_a_main_bound_thread_leaves_the_checkout_alone() {
         std::fs::read_to_string(repo.join("operator.txt")).unwrap(),
         "the operator's own\n"
     );
+}
+
+/// The nav's Delete of a parked Thread whose log no longer reads deletes
+/// it: its files leave the store, and its Server lists it no more.
+#[test]
+fn deleting_a_thread_whose_log_does_not_read_removes_it() {
+    let (mut cockpit, _fake) = cockpit("delete-unreadable");
+    let thread = cockpit
+        .open(cockpit.first_machine(), Provider::Claude, main_choice())
+        .unwrap();
+    cockpit.park(thread).now().unwrap();
+    assert_eq!(cockpit.parked().unwrap(), vec![thread]);
+    let files = cockpit.engine().store().dir().join(thread.thread().to_string());
+    std::fs::write(files.join("log.jsonl"), "not a log\n").unwrap();
+
+    cockpit.delete(thread).now().unwrap();
+    cockpit.pump();
+
+    assert!(!files.exists(), "its files left the store");
+    assert_eq!(cockpit.parked().unwrap(), vec![]);
 }
 
 #[test]

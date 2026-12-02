@@ -122,9 +122,7 @@ impl CockpitView {
             .into_iter()
             .filter(|thread| on(thread.machine()))
             .filter_map(|thread| self.cockpit.read(cx).thread(thread))
-            .filter(|thread| {
-                (thread.working() || thread.background_work()) && thread.pending().is_none()
-            })
+            .filter(|thread| thread.at_work())
             .count();
         in_flight(working, waiting)
     }

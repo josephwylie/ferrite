@@ -608,18 +608,6 @@ impl CockpitView {
             .collect()
     }
 
-    /// Whether any Thread, open or parked, records this Project.
-    pub(super) fn project_in_use(&self, project: ProjectKey, cx: &gpui::App) -> bool {
-        self.cockpit
-            .read(cx)
-            .threads()
-            .into_iter()
-            .chain(self.facts.parked().iter().copied())
-            .any(|thread| {
-                self.cockpit.read(cx).project_of(thread) == Some(project)
-            })
-    }
-
     /// A Thread's effective cwd.
     pub(super) fn target_path(&self, target: MenuTarget, cx: &gpui::App) -> Option<std::path::PathBuf> {
         match target {
@@ -666,8 +654,8 @@ impl CockpitView {
     }
 
     /// Delete every Thread the Parked section lists. Each is its own act
-    /// against the core, so one that refuses (a dirty legacy worktree, an
-    /// unreadable log) does not stop the rest; the refusals are counted
+    /// against the core, so one that refuses (a dirty legacy worktree,
+    /// files another program holds) does not stop the rest; the refusals are counted
     /// into the nav's banner, with the last reason, and the survivors stay
     /// listed where the operator can deal with them one at a time.
     pub(super) fn delete_parked_threads(&mut self, cx: &mut Context<Self>) {

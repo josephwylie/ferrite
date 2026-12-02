@@ -64,6 +64,7 @@ mod session_card;
 mod session_control;
 mod new_task;
 mod project_editor_view;
+mod projects_view;
 mod settings_view;
 mod setup_sync;
 mod sheets;

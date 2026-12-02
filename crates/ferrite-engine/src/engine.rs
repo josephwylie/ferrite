@@ -46,6 +46,8 @@ use ferrite_core::{Decision, DecisionAnswer, ModelInfo, SessionEvent, ThreadId};
 
 mod announced;
 mod commands;
+#[cfg(test)]
+mod delete_tests;
 mod history;
 #[cfg(any(test, feature = "test-support"))]
 mod probe;
@@ -325,8 +327,6 @@ pub enum DeleteError {
     DirtyWorktree {
         path: std::path::PathBuf,
     },
-    /// The Thread could not be loaded to learn its binding.
-    Load(LoadError),
     /// A git operation failed.
     Git(git_read::GitError),
     Io(io::Error),
@@ -340,7 +340,6 @@ impl std::fmt::Display for DeleteError {
                 "worktree at {} has uncommitted work; commit, stash or discard it first",
                 path.display()
             ),
-            DeleteError::Load(e) => write!(f, "could not load the thread: {e}"),
             DeleteError::Git(e) => write!(f, "{e}"),
             DeleteError::Io(e) => write!(f, "io error deleting thread: {e}"),
         }
@@ -2248,21 +2247,35 @@ impl Engine {
     /// worktrees survive as durable, adoptable workspace inventory. Only a
     /// legacy unregistered worktree binding is removed, and then only when
     /// clean (`git status` defines clean); its branch is never deleted.
+    /// A Thread whose log does not read names no binding: its directory
+    /// alone goes, and the Thread is deleted only once it has.
     pub fn delete(&mut self, thread: ThreadId) -> Result<(), DeleteError> {
         self.parked_listing.moved();
         if self.bootstraps.contains_key(&thread) {
             return self.park(thread).map_err(DeleteError::Io);
         }
-        let meta = self.store.peek(thread).map_err(DeleteError::Load)?;
+        // Damaged, from a newer Ferrite, missing or held by another
+        // program: whatever keeps a log from reading, the store's delete
+        // below says whether its files went.
+        let legacy = match self.store.peek(thread) {
+            Ok(meta) => match (meta.project_id, meta.workspace) {
+                (None, Some(WorkspaceBinding::Worktree { repo, path })) => Some((repo, path)),
+                _ => None,
+            },
+            Err(error) => {
+                ferrite_core::log!(
+                    "thread {thread}: its log does not read, its directory alone goes: {error}"
+                );
+                None
+            }
+        };
         let live = self
             .threads
             .get(&thread)
             .is_some_and(|state| state.session.is_some());
 
         let deleted = (|| {
-            if let (None, Some(WorkspaceBinding::Worktree { repo, path })) =
-                (meta.project_id, meta.workspace)
-            {
+            if let Some((repo, path)) = legacy {
                 // A worktree already gone by hand leaves nothing to check or
                 // remove; the log's deletion below is all that is left to do.
                 if path.exists() {

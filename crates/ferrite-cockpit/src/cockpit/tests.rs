@@ -79,6 +79,7 @@ mod retention;
 mod review;
 mod row_menu;
 mod session_import;
+mod settings_projects;
 mod settings_window;
 mod sheets;
 mod side_chat;

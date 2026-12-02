@@ -16,6 +16,9 @@ mod mockup_scenes;
 #[path = "cockpit/visual_reference/feature_scenes.rs"]
 mod feature_scenes;
 
+#[path = "cockpit/visual_reference/project_scenes.rs"]
+mod project_scenes;
+
 #[path = "cockpit/visual_reference/live.rs"]
 mod live;
 pub use live::capture as live_capture;
@@ -543,6 +546,7 @@ fn all_states() -> impl Iterator<Item = (&'static str, &'static [&'static str])>
     STATES.iter().copied().chain(
         feature_scenes::STATES
             .iter()
+            .chain(project_scenes::STATES)
             .map(|state| (*state, &["app"] as &'static [&'static str])),
     )
 }
@@ -746,6 +750,7 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
     match state {
         state if mockup_scenes::handles(state) => mockup_scenes::build(state),
         state if feature_scenes::handles(state) => feature_scenes::build(state),
+        state if project_scenes::handles(state) => project_scenes::build(state),
         "conversation" => (conversation(label), none),
         "running" => (running_turn(false), none),
         "answer" => (running_turn(true), none),

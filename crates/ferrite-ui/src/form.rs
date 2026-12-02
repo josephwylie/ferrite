@@ -137,7 +137,7 @@ pub fn primary_button(
 /// `INK_SUBTLE` in a `paint::FLOAT_EDGE` box and takes no face.
 pub fn destructive_button(
     id: impl Into<gpui::ElementId>,
-    label: &'static str,
+    label: impl Into<SharedString>,
     disabled: bool,
     cx: &App,
 ) -> Button {
@@ -164,7 +164,7 @@ pub fn destructive_button(
             components::text_ui()
                 .font_weight(W_BODY)
                 .text_color(rgb(ink))
-                .child(label),
+                .child(Into::<SharedString>::into(label)),
         )
 }
 

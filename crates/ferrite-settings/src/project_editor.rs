@@ -14,7 +14,7 @@ use ferrite_core::roster::PaneIdentity;
 use ferrite_core::{MachineId, ProjectKey};
 use ferrite_pane::band::Band;
 use ferrite_pane::composer::{Composer, Role};
-use ferrite_ui::components::{self, home_relative, Tip as _};
+use ferrite_ui::components::{self, home_relative};
 use ferrite_ui::pointer::Pointer;
 use ferrite_ui::sheet;
 use ferrite_ui::source::Source;
@@ -71,8 +71,6 @@ pub struct ProjectEditorInputs {
     /// directories, the main one first. `None` while creating, or once it
     /// is gone.
     pub project: Option<(String, Vec<PathBuf>)>,
-    /// Some Thread, open or parked, records the Project being edited.
-    pub in_use: bool,
 }
 
 /// What the card asks of the window.
@@ -82,7 +80,6 @@ pub enum ProjectEditorEvent {
     Adopt(PathBuf),
     /// Remove an existing Project's directory, by its place in the list.
     RemoveDirectory(ProjectKey, usize),
-    RemoveProject(ProjectKey),
     /// Create or Done, pressed while the card can commit.
     Confirm,
     /// The close button closed it.
@@ -259,7 +256,7 @@ impl ProjectEditorView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<ferrite_ui::sheet::Drawn> {
-        let ProjectEditorInputs { project, in_use } = self.inputs.read(&self.target, cx)?;
+        let ProjectEditorInputs { project } = self.inputs.read(&self.target, cx)?;
         // An editing card whose Project was removed underneath it has
         // nothing left to edit.
         if self.target.is_some() && project.is_none() {
@@ -365,22 +362,7 @@ impl ProjectEditorView {
                 },
             )))),
         };
-        let mut left = div().flex().items_center();
-        if let Some(project) = editing {
-            left = left.child(
-                // The verb stays the verb while it cannot run; why it cannot
-                // is the tooltip's to say.
-                ferrite_ui::form::destructive_button("remove-project", "Remove project", in_use, cx)
-                    .debug_selector(|| "remove-project".into())
-                    .when(in_use, |button| {
-                        button.tip("Park or move its threads first")
-                    })
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        cx.emit(ProjectEditorEvent::RemoveProject(project));
-                    })),
-            );
-        }
+        let left = div().flex().items_center();
         let ready = self.ready();
         let right = div().flex().items_center().child(
             ferrite_ui::form::primary_button(
@@ -573,11 +555,10 @@ mod tests {
     }
 
     /// What the window keeps of its Projects, as a test keeps it: each
-    /// one's title and directories, whether a Thread records it, each
-    /// Project the card asked about, and the presses that reached it.
+    /// one's title and directories, each Project the card asked about, and
+    /// the presses that reached it.
     struct Kept {
         projects: HashMap<ProjectKey, (String, Vec<PathBuf>)>,
-        in_use: bool,
         asked: Rc<RefCell<Vec<Option<ProjectKey>>>>,
         behind: Rc<Cell<usize>>,
     }
@@ -592,7 +573,6 @@ mod tests {
                 app(),
                 ("app".to_string(), vec![PathBuf::from("/src/app"), PathBuf::from("/src/app-docs")]),
             )]),
-            in_use: false,
             asked: Rc::default(),
             behind: Rc::default(),
         }
@@ -613,7 +593,6 @@ mod tests {
             kept.asked.borrow_mut().push(*target);
             Some(ProjectEditorInputs {
                 project: target.and_then(|target| kept.projects.get(&target).cloned()),
-                in_use: kept.in_use,
             })
         });
         let title = target.map(|_| "app".to_string());
@@ -710,8 +689,8 @@ mod tests {
     }
 
     /// An existing Project's card draws its directories as the window has
-    /// them; its main one stays, another's Remove and Remove project are
-    /// asked of the window, and Done confirms.
+    /// them; its main one stays, another's Remove is asked of the window,
+    /// and Done confirms. The Project itself goes from Settings › Projects.
     #[gpui::test]
     fn an_existing_projects_card_asks_the_window(cx: &mut TestAppContext) {
         let (card, kept, cx) = open(kept(), Some(app()), None, cx);
@@ -721,14 +700,13 @@ mod tests {
         assert!(shows(cx, "project-directory:/src/app-docs"));
         assert!(!shows(cx, "remove-project-directory-0"), "the main directory is fixed");
         assert_eq!(kept.read_with(cx, |kept, _| kept.asked.borrow().last().copied()), Some(Some(app())));
+        assert!(!shows(cx, "remove-project"));
         click(cx, "remove-project-directory-1");
-        click(cx, "remove-project");
         click(cx, "project-confirm");
         assert_eq!(
             heard.take(),
             [
                 ProjectEditorEvent::RemoveDirectory(app(), 1),
-                ProjectEditorEvent::RemoveProject(app()),
                 ProjectEditorEvent::Confirm,
             ]
         );
@@ -765,17 +743,6 @@ mod tests {
         redraw(&creating, cx);
         assert!(!shows(cx, "project-editor-card"), "the window went");
         let _ = card;
-    }
-
-    /// While a Thread records the Project, Remove project is there but
-    /// takes no press.
-    #[gpui::test]
-    fn remove_project_takes_no_press_while_the_project_is_in_use(cx: &mut TestAppContext) {
-        let (card, _kept, cx) = open(Kept { in_use: true, ..kept() }, Some(app()), None, cx);
-        let heard = record(cx, &card, ProjectEditorEvent::clone);
-        assert!(shows(cx, "remove-project"));
-        click(cx, "remove-project");
-        assert_eq!(heard.take(), []);
     }
 
     /// The close button closes it.
