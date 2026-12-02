@@ -60,7 +60,7 @@ pub fn begin(window: &Window, owner: EntityId) {
 /// its rings run up to the Composer centred over it. In a view that hosts
 /// it under an [`ArtLayer`] it marks its place at prepaint; otherwise it
 /// paints a still frame itself.
-pub fn magnet() -> impl IntoElement {
+pub fn magnet() -> gpui::Canvas<bool> {
     gpui::canvas(
         |bounds, window, _| {
             let id = window.window_handle().window_id();

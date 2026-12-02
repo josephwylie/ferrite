@@ -1009,7 +1009,7 @@ pub fn render_draft(view: &PaneView, state: DraftState<'_>) -> impl IntoElement 
         start,
     } = state;
     let key = view.identity.draft().map_or(0, DraftId::get);
-    let shell = record_card(pane_box(), view).child(ferrite_ui::art::magnet());
+    let shell = record_card(pane_box(), view);
     let composer = composer_region(
         view,
         None,

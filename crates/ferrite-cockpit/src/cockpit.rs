@@ -1914,6 +1914,11 @@ impl CockpitView {
         let board_top = ferrite_ui::frame::board_top();
         let panel_w = self.panel_column_w(cx);
         let frame = || div().flex_1().min_w_0().min_h_0().pt(px(board_top));
+        // New thread and the empty board stand over the magnet, which
+        // fills the whole card, its head too (the prototype's `.pane`).
+        let over_art = || {
+            frame().child(ferrite_ui::art::magnet().top(px(ferrite_ui::theme::WINDOW_PAD)))
+        };
         let visible = self.visible_indices(cx);
         // The empty board names the provider CLIs it found: ask once.
         if self.cockpit.read(cx).environment_available()
@@ -1943,12 +1948,13 @@ impl CockpitView {
         } else if visible.is_empty() {
             // Nothing open: the board says how to start instead of lying
             // blank.
-            frame().flex().child(self.empty_board_over_art())
+            over_art().flex().child(self.empty_board.clone())
         } else {
             // The shown Pane, the whole board. No tree lays out slots
             // here, so none of its sizes stands.
             self.slot_drag.laid_out([]);
-            frame()
+            let draft = self.panes[visible[0]].read(cx).draft().is_some();
+            if draft { over_art() } else { frame() }
                 .flex()
                 .flex_col()
                 .child(self.pane_slot(visible[0], window, cx))
