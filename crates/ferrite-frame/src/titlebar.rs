@@ -33,14 +33,15 @@
 use gpui::prelude::*;
 use gpui::{div, px, rgb, Div, MouseButton, Stateful, WindowControlArea};
 
-use ferrite_ui::frame::CUSTOM;
+use ferrite_ui::frame::{board_top, CUSTOM};
 
 use ferrite_ui::icons::{self, icon};
 use ferrite_ui::pointer::{Pointer, PointerPressed};
 use ferrite_ui::theme::*;
 
-/// It is the window's titlebar and no more: the strip the window drags by
-/// and, on Windows, the caption buttons at its right end.
+/// It is the window's titlebar and no more: the strip the window drags by,
+/// down to the foot of the head rows (`board_top`), and, on Windows, the
+/// caption buttons at its right end.
 ///
 /// `draggable` is false while a menu, popover or the settings panel is
 /// open. Such an overlay can reach into the band, and the drag would take
@@ -52,7 +53,7 @@ pub fn strip(draggable: bool, maximized: bool) -> Div {
         .top_0()
         .left_0()
         .right_0()
-        .h(px(HEAD))
+        .h(px(board_top()))
         .flex()
         .flex_row()
         .child(stretch)
@@ -233,14 +234,14 @@ mod tests {
     }
 
     /// The strip claims the band the window already leaves empty — it must
-    /// take no layout of its own, or every Pane would move down by
-    /// `HEAD`.
+    /// take no layout of its own, or every Pane would move down by its
+    /// height.
     #[gpui::test]
     fn the_strip_is_an_overlay_of_the_band(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             ferrite_pane::pane::init_components(cx);
             let mut strip = strip(true, false);
-            assert_eq!(strip.style().size.height, Some(px(HEAD).into()));
+            assert_eq!(strip.style().size.height, Some(px(board_top()).into()));
             assert_eq!(strip.style().position, Some(gpui::Position::Absolute));
         });
     }

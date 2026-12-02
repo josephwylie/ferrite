@@ -50,7 +50,6 @@ impl From<NavMenu> for MenuTarget {
             NavMenu::Thread(thread) => MenuTarget::Thread(thread),
             NavMenu::Snooze(thread) => MenuTarget::Snooze(thread),
             NavMenu::Parked => MenuTarget::Parked,
-            NavMenu::PrLink(thread) => MenuTarget::PrLink(thread),
             NavMenu::Filter => MenuTarget::NavFilter,
             NavMenu::Factory => MenuTarget::NavFactory,
         }
@@ -63,7 +62,6 @@ fn nav_menu(target: MenuTarget) -> Option<NavMenu> {
         MenuTarget::Thread(thread) => NavMenu::Thread(thread),
         MenuTarget::Snooze(thread) => NavMenu::Snooze(thread),
         MenuTarget::Parked => NavMenu::Parked,
-        MenuTarget::PrLink(thread) => NavMenu::PrLink(thread),
         MenuTarget::NavFilter => NavMenu::Filter,
         MenuTarget::NavFactory => NavMenu::Factory,
         _ => return None,
@@ -496,9 +494,7 @@ impl CockpitView {
             }
             NavEvent::Wake(key) => self.snooze_thread(key, None, cx),
             NavEvent::Park(keys) => self.park_listed(&keys, cx),
-            NavEvent::Unpin(key) => self.set_pinned(key, false, cx),
             NavEvent::Rename(key) => self.start_rename(RenameTarget::Thread(key), cx),
-            NavEvent::OpenPr(key, how) => self.open_pr_as(key, how, window, cx),
             NavEvent::Menu(menu, at) => match at {
                 MenuAt::Point(at) => self.open_context_menu(menu.into(), at, cx),
                 MenuAt::Under(row) => self.open_context_menu_under(menu.into(), row, cx),
@@ -819,10 +815,6 @@ impl CockpitView {
             .and_then(|facts| facts.last_used)
             .map(|at| ferrite_ui::age::since_label(at, now))
             .unwrap_or_default();
-        let working = matches!(
-            status,
-            nav::RowStatus::Working | nav::RowStatus::Failing
-        );
         let row = nav::ThreadRow {
             key,
             name: self.facts.name(key),
@@ -837,9 +829,6 @@ impl CockpitView {
                 .map(|open| open.provider())
                 .or_else(|| facts.and_then(|facts| facts.provider)),
             activity_at: facts.and_then(|facts| facts.last_used),
-            working_since: open
-                .filter(|_| working)
-                .and_then(|open| open.turn().started),
             pinned: self.pins(cx).contains(&key),
             retitling: open.is_some_and(|open| open.titling()),
             // The nav wears its own picks (`NavView::card_picked`).
@@ -850,13 +839,12 @@ impl CockpitView {
         drawn::record_row(
             key,
             format!(
-                "{:?} {:?} branch={:?} pr={:?} provider={:?} receded={} {}",
+                "{:?} {:?} branch={:?} pr={:?} provider={:?} {}",
                 row.status,
                 row.tail,
                 row.branch,
                 row.pr.as_ref().map(|pr| (pr.number, pr.state)),
                 row.provider,
-                row.receded(),
                 row.name,
             ),
         );

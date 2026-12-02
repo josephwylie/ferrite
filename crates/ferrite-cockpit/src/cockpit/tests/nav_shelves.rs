@@ -133,7 +133,7 @@ fn a_resorted_card_slides_and_a_parked_one_leaves_a_ghost(cx: &mut TestAppContex
                 .read(cx)
                 .motion
                 .borrow()
-                .offset(ferrite_nav::view::NavKey::Card(moving), now)
+                .offset(ferrite_nav::view::NavKey::Listed(moving), now)
         })
     };
     leap(cx, Duration::from_millis(400));
@@ -472,7 +472,7 @@ fn a_hovered_card_shows_its_detail_card(cx: &mut TestAppContext) {
         "{detail:?} right of {row:?}"
     );
     assert!((detail.top() - row.top()).abs() <= px(0.5), "top-aligned");
-    assert!(detail.size.width <= px(ferrite_ui::theme::NAV_HOVER_CARD_MAX_W));
+    assert!(detail.size.width <= px(ferrite_ui::theme::TOOLTIP_MAX_W));
     let prs = cx
         .debug_bounds("nav-hover-card-prs")
         .expect("its pull request");
@@ -491,12 +491,12 @@ fn a_hovered_card_shows_its_detail_card(cx: &mut TestAppContext) {
     );
 }
 
-/// A parked slim row is 36px; under the pointer its age fades out and
-/// Revive fades in over 150ms, not at once.
+/// A parked row is one `ROW` line; under the pointer its age gives way
+/// to Revive.
 #[gpui::test]
-fn a_slim_row_fades_its_age_into_revive(cx: &mut TestAppContext) {
+fn a_parked_rows_age_gives_way_to_revive(cx: &mut TestAppContext) {
     ferrite_ui::motion::testing::drive();
-    let (mut core, _fake) = cockpit("nav-slim-hover", 2);
+    let (mut core, _fake) = cockpit("nav-shelved-hover", 2);
     let threads = sorted_threads(&core);
     core.park(threads[0]).now().unwrap();
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
@@ -510,36 +510,19 @@ fn a_slim_row_fades_its_age_into_revive(cx: &mut TestAppContext) {
         cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
     }
-    let slim = threads[0];
-    let row = cx.debug_bounds(card(threads[0])).expect("its slim row");
-    assert_eq!(row.size.height, px(ferrite_ui::theme::BAR));
-    assert_eq!(
-        nav::testing::drawn_slim(slim),
-        Some(0.0),
-        "its age at rest"
-    );
-    let revive: &'static str = format!("nav-revive-{}", threads[0].thread().get()).leak();
+    let parked = threads[0];
+    let row = cx.debug_bounds(card(parked)).expect("its row");
+    assert_eq!(row.size.height, px(ferrite_ui::theme::ROW));
+    assert!(nav::testing::drawn_row(parked).is_some_and(|row| !row.actions), "its age at rest");
+    let revive: &'static str = format!("nav-revive-{}", parked.thread().get()).leak();
     assert!(cx.debug_bounds(revive).is_none(), "no Revive at rest");
 
     cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
-    cx.run_until_parked();
-    let rising = nav::testing::drawn_slim(slim).unwrap();
-    assert!(rising < 1.0, "it fades, not snaps: {rising}");
     cx.executor().advance_clock(Duration::from_millis(200));
-    cx.run_until_parked();
-    // The frame its fade asks for: a window notify that moves nothing the
-    // nav reads no longer redraws it.
     cx.update(|window, cx| window.simulate_next_frame(cx));
     cx.run_until_parked();
-    assert_eq!(
-        nav::testing::drawn_slim(slim),
-        Some(1.0),
-        "Revive after 150ms"
-    );
-    assert!(
-        cx.debug_bounds(revive).is_some(),
-        "Revive in the age's place"
-    );
+    assert!(nav::testing::drawn_row(parked).is_some_and(|row| row.actions));
+    assert!(cx.debug_bounds(revive).is_some(), "Revive in the age's place");
 }
 
 /// A window resize is not a change to the list: a shelf's rows stay under
@@ -557,7 +540,7 @@ fn a_resize_does_not_send_shelf_rows_travelling(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| view.set_shelf_open(nav::Shelf::Parked, true, cx));
     tick(cx);
     leap(cx, Duration::from_millis(400));
-    let key = ferrite_nav::view::NavKey::Slim(threads[0]);
+    let key = ferrite_nav::view::NavKey::Shelved(threads[0]);
     let travel = |view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext| {
         view.read_with(cx, |view, cx| {
             let now = cx.background_executor().now();

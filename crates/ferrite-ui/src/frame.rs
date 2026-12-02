@@ -51,10 +51,11 @@ pub fn active() -> &'static dyn Frame {
 /// hiding it there would take the traffic lights with it.
 pub const CUSTOM: bool = cfg!(target_os = "windows");
 
-/// Where the board's cards start: under the head row (SPEC §4), on every
-/// platform — the row is the slot the view head fills.
+/// Where the board's cards start: under the content card's head row
+/// (SPEC §4), the window's pad down, on every platform — the row is the
+/// slot the view head fills. The titlebar's strip is this tall.
 pub fn board_top() -> f32 {
-    crate::theme::HEAD
+    crate::theme::WINDOW_PAD + crate::theme::HEAD
 }
 
 // ------------------------------------------------------------ free disk
@@ -131,9 +132,10 @@ mod tests {
         );
     }
 
-    /// The cards start under the head row on every platform (SPEC §4).
+    /// The cards start under the content card's head row on every
+    /// platform (SPEC §4).
     #[test]
     fn the_board_starts_under_the_head_row() {
-        assert_eq!(board_top(), crate::theme::HEAD);
+        assert_eq!(board_top(), crate::theme::WINDOW_PAD + crate::theme::HEAD);
     }
 }

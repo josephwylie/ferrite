@@ -360,8 +360,6 @@ impl CockpitView {
                 cx,
             )
         };
-        // The title bar's tools keep the row's right end.
-        let toggle = TITLE_TOOLS_W + S2;
         div()
             .debug_selector(|| "panel-head".into())
             .flex()
@@ -370,7 +368,7 @@ impl CockpitView {
             .gap(px(S2))
             .h(px(HEAD))
             .pl(px(S4))
-            .pr(px(super::tools_inset() + toggle))
+            .pr(px(super::tools_inset()))
             .child(
                 div()
                     .flex()

@@ -1306,8 +1306,8 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
             });
             (scene, setup)
         }
-        // The pointer over a slim row on the open Parked shelf: Revive in
-        // place of its age.
+        // The pointer over a row on the open Parked shelf: Revive in place
+        // of its age.
         "navhover" => {
             let (scene, branches) = nav();
             let setup: Setup = Box::new(|view, window, cx| {
@@ -1325,10 +1325,7 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
                     .find(|row| row.name.as_ref() == "Codex resume handshake")
                     .expect("the fixture's parked Thread")
                     .tag();
-                let key = ferrite_nav::card_key(parked);
-                for key in [ferrite_nav::list::slim_fade_key(&key), key] {
-                    ferrite_ui::motion::hover_row(key)(&true, window, cx);
-                }
+                ferrite_ui::motion::hover_row(ferrite_nav::row_key(parked))(&true, window, cx);
                 cx.notify();
             });
             (scene, setup)
@@ -1388,7 +1385,7 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
                 let harness = named_thread(view, "Screenshot harness", cx);
                 view.facts
                     .pr_answered(harness, Some(fixture_pr(415, PrState::Open, false)));
-                ferrite_nav::card_hover(ferrite_nav::card_key(ferrite_nav::RowTag::of(harness, false)), false, None)(&true, window, cx);
+                ferrite_ui::motion::hover_row(ferrite_nav::row_key(ferrite_nav::RowTag::of(harness, false)))(&true, window, cx);
                 cx.notify();
             });
             (scene, setup)
@@ -1422,7 +1419,7 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
                     view.facts.pr_answered(thread, Some(reading));
                 }
                 let running = named_thread(view, "Retained transcript rendering", cx);
-                ferrite_nav::card_hover(ferrite_nav::card_key(ferrite_nav::RowTag::of(running, false)), true, None)(&true, window, cx);
+                ferrite_ui::motion::hover_row(ferrite_nav::row_key(ferrite_nav::RowTag::of(running, false)))(&true, window, cx);
                 cx.notify();
             });
             (scene, setup)

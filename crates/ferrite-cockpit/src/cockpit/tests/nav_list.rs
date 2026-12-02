@@ -8,12 +8,12 @@ fn sorted_threads(core: &Cockpit) -> Vec<ThreadKey> {
     threads
 }
 
-/// Under the pointer a card's status gives way to its strip — Snooze and
-/// Park — at once; Snooze opens the Snooze menu, and the strip stays up
+/// Under the pointer a row's age gives way to its actions — Snooze and
+/// Park — at once; Snooze opens the Snooze menu, and the actions stay up
 /// while that menu is open; Park parks the Thread.
 #[gpui::test]
 fn under_the_pointer_the_status_gives_way_to_snooze_and_park(cx: &mut TestAppContext) {
-    let (core, _) = cockpit("nav-card-strip", 2);
+    let (core, _) = cockpit("nav-row-actions", 2);
     let threads = sorted_threads(&core);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     hide_panel(&view, cx);
@@ -21,17 +21,17 @@ fn under_the_pointer_the_status_gives_way_to_snooze_and_park(cx: &mut TestAppCon
     tick(cx);
     let thread = threads[0];
     let key = |name: &str| -> &'static str { format!("{name}-{}", thread.thread().get()).leak() };
-    assert!(cx.debug_bounds(key("nav-card-park")).is_none(), "no strip at rest");
-    let card = cx.debug_bounds(key("nav-thread")).expect("the card");
+    assert!(cx.debug_bounds(key("nav-park")).is_none(), "no actions at rest");
+    let card = cx.debug_bounds(key("nav-thread")).expect("the row");
     cx.simulate_mouse_move(card.center(), None, gpui::Modifiers::none());
     tick(cx);
-    let snooze = cx.debug_bounds(key("nav-card-snooze")).expect("Snooze stands");
-    assert!(cx.debug_bounds(key("nav-card-park")).is_some(), "and Park");
+    let snooze = cx.debug_bounds(key("nav-snooze")).expect("Snooze stands");
+    assert!(cx.debug_bounds(key("nav-park")).is_some(), "and Park");
     assert!(
-        cx.debug_bounds(key("nav-state")).is_none(),
-        "in place of the status"
+        cx.debug_bounds(key("nav-row-time")).is_none(),
+        "in place of the age"
     );
-    assert!(nav::testing::drawn_card(thread).is_some_and(|card| card.strip));
+    assert!(nav::testing::drawn_row(thread).is_some_and(|row| row.actions));
 
     cx.simulate_click(snooze.center(), gpui::Modifiers::none());
     tick(cx);
@@ -40,23 +40,23 @@ fn under_the_pointer_the_status_gives_way_to_snooze_and_park(cx: &mut TestAppCon
         Some(MenuTarget::Snooze(thread)),
         "the Snooze menu"
     );
-    // The pointer leaves for the menu: the strip holds.
+    // The pointer leaves for the menu: the actions hold.
     cx.simulate_mouse_move(gpui::point(px(900.), px(650.)), None, gpui::Modifiers::none());
     tick(cx);
     assert!(
-        cx.debug_bounds(key("nav-card-park")).is_some(),
-        "the strip stays up while its menu is open"
+        cx.debug_bounds(key("nav-park")).is_some(),
+        "the actions stay up while its menu is open"
     );
     view.update(cx, |view, cx| {
         view.close_popup(cx);
     });
     tick(cx);
-    assert!(cx.debug_bounds(key("nav-card-park")).is_none());
+    assert!(cx.debug_bounds(key("nav-park")).is_none());
 
-    let card = cx.debug_bounds(key("nav-thread")).expect("the card");
+    let card = cx.debug_bounds(key("nav-thread")).expect("the row");
     cx.simulate_mouse_move(card.center(), None, gpui::Modifiers::none());
     tick(cx);
-    let park = cx.debug_bounds(key("nav-card-park")).expect("Park stands");
+    let park = cx.debug_bounds(key("nav-park")).expect("Park stands");
     cx.simulate_click(park.center(), gpui::Modifiers::none());
     tick(cx);
     assert!(
@@ -97,7 +97,7 @@ fn a_park_press_swept_across_three_cards_parks_all_three(cx: &mut TestAppContext
     let (first, a) = cards[0];
     cx.simulate_mouse_move(a.center(), None, gpui::Modifiers::none());
     tick(cx);
-    let park: &'static str = format!("nav-card-park-{}", first.thread().get()).leak();
+    let park: &'static str = format!("nav-park-{}", first.thread().get()).leak();
     let park = cx.debug_bounds(park).expect("Park under the pointer");
     cx.simulate_mouse_down(park.center(), MouseButton::Left, gpui::Modifiers::none());
     tick(cx);
@@ -171,45 +171,20 @@ fn cmd_and_shift_click_pick_cards_and_park_takes_the_pick(cx: &mut TestAppContex
     assert!(view.read_with(cx, |view, cx| view.cockpit.read(cx).thread(cards[3].0).is_some()));
 }
 
-/// A working card says how long its run has worked — `42s`, `12m`,
-/// `1h 5m` — from the turn's start, in the working blue; a working card
-/// not shown recedes to 70% and comes up to full under the pointer over
-/// 150ms.
+/// A working Thread's row wears the working ring in its mark slot (the
+/// prototype's `.d-working`), at full strength whether or not it is the
+/// one shown; the shown Thread at rest draws no mark.
 #[gpui::test]
-fn a_working_card_counts_its_run_and_recedes(cx: &mut TestAppContext) {
-    use ferrite_ui::theme::{NAV_CARD_RECEDED_OPACITY, WORK};
+fn a_working_row_wears_the_working_ring(cx: &mut TestAppContext) {
+    use ferrite_ui::status_mark::Mark;
     ferrite_ui::motion::testing::drive();
-    let clock = hold_wall_clock();
-    let (mut core, _) = cockpit("nav-card-working", 2);
+    let (mut core, _) = cockpit("nav-row-working", 2);
     let threads = sorted_threads(&core);
     let _ = core.send(threads[0], "work".into());
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     hide_panel(&view, cx);
     cx.simulate_resize(gpui::size(px(1000.), px(700.)));
     view.update(cx, |view, cx| view.focus_thread(threads[1], cx));
-    tick(cx);
-    let label = |view: &CockpitView, cx: &gpui::App| {
-        let row = view.thread_row(threads[0], cx);
-        nav::status_label(
-            &row,
-            ferrite_core::clock::instant(),
-            ferrite_core::clock::system_time(),
-        )
-        .expect("a label")
-    };
-    let started = view.read_with(cx, |view, cx| view.thread_row(threads[0], cx).working_since);
-    assert!(started.is_some(), "the run's start is on the row");
-    let first = view.read_with(cx, |view, cx| label(view, cx));
-    assert_eq!(first.ink, WORK);
-    for (by, text) in [
-        (42, "Working 42s"),
-        (12 * 60 - 42, "Working 12m"),
-        (65 * 60 - 12 * 60, "Working 1h 5m"),
-    ] {
-        clock.advance(Duration::from_secs(by));
-        assert_eq!(view.read_with(cx, |view, cx| label(view, cx)).text, text);
-    }
-
     view.update(cx, |view, cx| view.set_shelf_open(nav::Shelf::Working, true, cx));
     for _ in 0..3 {
         cx.executor()
@@ -217,31 +192,11 @@ fn a_working_card_counts_its_run_and_recedes(cx: &mut TestAppContext) {
         cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
     }
-    let keys = [threads[0], threads[1]];
-    let drawn = nav::testing::drawn_card(keys[0]).expect("drawn");
-    assert!(drawn.receded);
-    assert_eq!(drawn.opacity, NAV_CARD_RECEDED_OPACITY, "70% at rest");
-    let key: &'static str = format!("nav-thread-{}", threads[0].thread().get()).leak();
-    let card = cx.debug_bounds(key).expect("the card");
-    cx.simulate_mouse_move(card.center(), None, gpui::Modifiers::none());
-    cx.run_until_parked();
-    let rising = nav::testing::drawn_card(keys[0]).unwrap().opacity;
-    assert!(rising < 1.0, "it fades, not snaps: {rising}");
-    cx.executor().advance_clock(Duration::from_millis(200));
-    cx.run_until_parked();
-    // The frame its fade asks for: a window notify that moves nothing the
-    // nav reads no longer redraws it.
-    cx.update(|window, cx| window.simulate_next_frame(cx));
-    cx.run_until_parked();
-    assert_eq!(
-        nav::testing::drawn_card(keys[0]).unwrap().opacity,
-        1.0,
-        "full under the pointer after 150ms"
-    );
-    assert!(
-        !nav::testing::drawn_card(keys[1]).unwrap().receded,
-        "the shown Thread never recedes"
-    );
+    let working = nav::testing::drawn_row(threads[0]).expect("drawn");
+    assert_eq!(working.mark, Some(Mark::Working));
+    assert_eq!(working.opacity, 1.0, "it does not recede");
+    let shown = nav::testing::drawn_row(threads[1]).expect("drawn");
+    assert_eq!(shown.mark, None, "at rest: no mark");
 }
 
 /// C8 and ADR 0040: while Threads wait, their own cards say so — what

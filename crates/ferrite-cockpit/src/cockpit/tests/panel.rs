@@ -145,28 +145,29 @@ fn toggle_panel_flips_the_saved_setting(cx: &mut TestAppContext) {
     assert!(saved(&view, cx));
 }
 
-/// The title tools stay at the window's edge whether the column shows or
-/// not (Claude's do not move); the head stops at the panel while it shows
-/// and runs under the tools once it is hidden.
+/// The head's tools stand at its right end (ADR 0039): against the
+/// panel while it shows, at the content card's edge once it is hidden.
 fn toggle_sits_in_one_place(
     view: &Entity<CockpitView>,
     cx: &mut gpui::VisualTestContext,
     which: &str,
 ) {
     use crate::cockpit::panel::least_w;
+    use ferrite_ui::theme::{S4, WINDOW_PAD};
     let panel = cx.debug_bounds("panel").expect("shown");
     let tools = cx.debug_bounds("title-tools").expect("the tools");
     assert!(cx.debug_bounds("panel-toggle").is_some(), "{which}: the rail's door");
-    assert!(tools.left() > panel.left(), "{which}: over the panel's own corner");
     let head = cx.debug_bounds("view-head").expect("the view head");
-    assert_eq!(head.right(), px(1600. - least_w()), "{which}: head stops");
+    assert_eq!(head.right(), px(1600. - WINDOW_PAD - least_w()), "{which}: head stops");
+    assert_eq!(head.right(), panel.left(), "{which}: at the panel");
+    assert_eq!(tools.right(), head.right() - px(S4), "{which}: at the head's end");
     view.update(cx, |view, cx| view.toggle_panel_now(cx));
     tick(cx);
     assert!(cx.debug_bounds("panel").is_none());
-    let hidden = cx.debug_bounds("title-tools").expect("the tools stay");
-    assert_eq!(hidden, tools, "{which}: they do not move");
     let head = cx.debug_bounds("view-head").unwrap();
-    assert!(head.right() >= hidden.right(), "{which}: head runs under them");
+    assert_eq!(head.right(), px(1600. - WINDOW_PAD), "{which}: the head runs to the card's edge");
+    let hidden = cx.debug_bounds("title-tools").expect("the tools stay");
+    assert_eq!(hidden.right(), head.right() - px(S4), "{which}: and its tools with it");
     view.update(cx, |view, cx| view.toggle_panel_now(cx));
     tick(cx);
 }
@@ -388,10 +389,10 @@ fn connectors_ease_and_turn_round_from_where_they_are(cx: &mut TestAppContext) {
     assert_eq!(body(cx), open, "and opens fully");
 }
 
-/// The branch is the panel's, so while the panel is hidden the head says
-/// it after the title's ▾, and while it shows the head does not.
+/// The branch is the panel's and the details card's: the head never says
+/// it, whether or not the panel shows.
 #[gpui::test]
-fn the_head_says_the_branch_while_the_panel_is_hidden(cx: &mut TestAppContext) {
+fn the_head_never_says_the_branch(cx: &mut TestAppContext) {
     let (view, cx) = solo("panel-head-branch", 1, 1600., cx);
     view.update(cx, |view, cx| {
         let thread = view.panes[0].thread().unwrap();
@@ -406,15 +407,10 @@ fn the_head_says_the_branch_while_the_panel_is_hidden(cx: &mut TestAppContext) {
     });
     tick(cx);
     assert!(cx.debug_bounds("panel").is_some(), "the premise: it shows");
-    assert!(
-        cx.debug_bounds("view-branch").is_none(),
-        "the panel says it"
-    );
+    assert!(cx.debug_bounds("view-branch").is_none(), "the panel says it");
 
     cx.simulate_keystrokes("cmd-alt-b");
     tick(cx);
     assert!(cx.debug_bounds("panel").is_none());
-    let menu = cx.debug_bounds("view-title-menu").expect("the ▾");
-    let branch = cx.debug_bounds("view-branch").expect("the head says it");
-    assert!(branch.left() >= menu.right(), "after the ▾");
+    assert!(cx.debug_bounds("view-branch").is_none(), "nor the head, hidden");
 }

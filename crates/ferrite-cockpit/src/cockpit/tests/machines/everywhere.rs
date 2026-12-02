@@ -151,17 +151,11 @@ fn search_and_the_parked_shelf_hold_every_machines_threads(cx: &mut TestAppConte
     every.sort();
     assert_eq!(found, every, "the search holds every machine's Threads");
     for thread in [open_there, parked_there] {
-        let result = debug_bounds(cx, format!("nav-result-{}", on(on_box, thread)))
-            .expect("box's result");
-        let glyph = debug_bounds(cx, format!("nav-card-machine-{}", on(on_box, thread)))
-            .expect("a result wears its machine's glyph");
-        assert!(result.contains(&glyph.center()), "{glyph:?} on {result:?}");
-        assert_eq!(tooltip_at(cx, glyph.center()).as_deref(), Some("box"), "it names box");
+        assert!(
+            debug_bounds(cx, format!("nav-result-{}", on(on_box, thread))).is_some(),
+            "box's result"
+        );
     }
-    assert!(
-        debug_bounds(cx, format!("nav-card-machine-{}", mine.thread().get())).is_none(),
-        "this computer's result draws none"
-    );
     cx.simulate_keystrokes("escape");
     tick(cx);
 
@@ -175,23 +169,13 @@ fn search_and_the_parked_shelf_hold_every_machines_threads(cx: &mut TestAppConte
     assert_eq!(delete, parked, "Delete parked threads takes what the shelf lists");
     let row = debug_bounds(cx, format!("nav-thread-{}", on(on_box, parked_there)))
         .expect("its row on the shelf");
-    let glyph = debug_bounds(cx, format!("nav-card-machine-{}", on(on_box, parked_there)))
-        .expect("the slim row wears its machine's glyph");
-    assert!(row.contains(&glyph.center()), "{glyph:?} on {row:?}");
-    assert_eq!(glyph.size.width, px(ferrite_ui::theme::ICON));
-    let time = debug_bounds(cx, format!("nav-slim-time-{}", on(on_box, parked_there)))
+    let time = debug_bounds(cx, format!("nav-row-time-{}", on(on_box, parked_there)))
         .expect("its age");
     assert_eq!(
         time.right(),
         row.right() - px(ferrite_ui::theme::S4),
         "the age ends the row's right column"
     );
-    assert_eq!(
-        glyph.right() + px(ferrite_ui::theme::S2),
-        time.left(),
-        "the glyph stands just before it"
-    );
-    assert_eq!(tooltip_at(cx, glyph.center()).as_deref(), Some("box"), "it names box");
     cx.simulate_click(row.center(), gpui::Modifiers::none());
     until_said(cx, "box's parked Thread never revived", |cx| {
         view.read_with(cx, |view, cx| view.cockpit.read(cx).thread(parked_there).is_some())

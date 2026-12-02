@@ -1,33 +1,33 @@
-//! The view head (SPEC §5.2): the head row's slot over the board.
+//! The view head (SPEC §5.2): the content card's head row over the board
+//! (the prototype's `.head`).
 //!
-//! Solo names the focused Thread with T3's breadcrumb (`solo_head`): its
-//! Project, a side chat's parent, then its title (a double-click renames it),
-//! taking the row's free width, and its ▾ (the Thread's menu, as Claude's
-//! title carries one, shown under the pointer); the branch is the panel's,
-//! so while the panel is hidden the branch follows the ▾ in the quiet ink
-//! (`head_branch`). There is no layout switch and no PR button.
-//! The title bar keeps two tools (ADR 0039, `title_tools_element`): the
-//! details card's toggle and the Panel's, at the row's right end at the
-//! window's edge, where they stay whatever the Panel holds. Everything
-//! else the old tools opened is a Surface of the Panel, opened from its
-//! `+` menu or its chord. The head leaves the toggles their room.
+//! Solo names the focused Thread with a breadcrumb (`solo_head`): its
+//! Project and a side chat's parent in `TEXT_3`, then its title. The title
+//! is the door to the Thread's menu (a press hangs it under the title, a
+//! double-click renames the Thread in place). While the Pane shows a
+//! subagent the Thread's title steps back into the crumbs and the agent's
+//! name is the title. The head's two tools stand at its right end (ADR
+//! 0039): the details card's toggle and the Panel's. Everything else the
+//! old tools opened is a Surface of the Panel, opened from its `+` menu or
+//! its chord.
 //!
-//! The head is an overlay laid after the titlebar's drag strip
-//! (the frame's titlebar), over the frame the board column already paints
-//! (the plane): it paints nothing and adds no layout. Only
-//! its controls occlude, so a press anywhere else in the row still lands on
-//! the strip beneath and drags the window (on Windows, the controls take
-//! their region out of the strip's `Drag` hit test the same way).
+//! The head is an overlay laid after the titlebar's drag strip (the
+//! frame's titlebar), over the card the board already paints: it paints
+//! nothing and adds no layout. Only its controls occlude, so a press
+//! anywhere else in the row still lands on the strip beneath and drags the
+//! window (on Windows, the controls take their region out of the strip's
+//! `Drag` hit test the same way).
 
 use super::*;
+use ferrite_core::activity::Subject;
 use ferrite_factory::board::Surface;
-use super::menu_button::{Door, Doors, Edge};
-use ferrite_ui::components::{bound_chord, icon_button, icon_button_as, IconSize, IconState, Tip};
+use super::menu_button::{Door, Edge};
+use ferrite_ui::components::{bound_chord, icon_button_as, IconSize, IconState, Tip};
 use ferrite_ui::{icons, theme};
 
 impl CockpitView {
     /// The head over the board: the shown Thread's name, when the board
-    /// shows one.
+    /// shows one, and its tools.
     pub(super) fn view_head(&self, cx: &mut Context<Self>) -> AnyElement {
         #[cfg(test)]
         drawn::built_head();
@@ -44,13 +44,9 @@ impl CockpitView {
         } else if !self.empty_board_shown(cx) {
             parts.extend(self.solo_head(cx).into_iter().flatten());
         }
-        // The head runs to the column's edge (or the window's), clear of
-        // the tools that stand against it.
-        let right = self.view_head_end(cx);
         let menu_thread = self
             .focused_thread(cx)
-            .filter(|_| !self.empty_board_shown(cx) && !self.destination_shown())
-            ;
+            .filter(|_| !self.empty_board_shown(cx) && !self.destination_shown());
         div()
             .debug_selector(|| "view-head".into())
             .when_some(menu_thread, |head, thread| {
@@ -63,87 +59,61 @@ impl CockpitView {
                 )
             })
             .absolute()
-            .top_0()
-            .left(px(self.nav_width()))
-            .right(px(right))
+            .top(px(theme::WINDOW_PAD))
+            .left(px(self.card_left()))
+            .right(px(self.view_head_end(cx)))
             .h(px(theme::HEAD))
             .flex()
             .items_center()
-            .gap(px(theme::S4))
+            .gap(px(theme::S2))
             .pl(px(self.view_head_pad_l()))
-            .pr(px(self.view_head_pad_r(right, cx)))
+            .pr(px(theme::S4))
             .font_family(theme::FONT_UI)
             .text_size(px(theme::T_MD))
+            .font_weight(theme::W_BODY)
             .line_height(px(theme::LH_LG))
             .whitespace_nowrap()
             .children(parts)
+            .children(self.head_tools(cx))
             .into_any_element()
     }
 
     /// Where the view head ends, in from the window's right edge: the
-    /// board's edge, or — with no column, on Windows — short of the
-    /// caption buttons.
+    /// board's edge, or — with no Panel, on Windows — short of the caption
+    /// buttons.
     fn view_head_end(&self, cx: &gpui::App) -> f32 {
+        let right = self.board_right(cx);
         if self.panel_drawn_pane(cx).is_none() && ferrite_ui::frame::CUSTOM {
-            super::panel::tools_inset()
+            right.max(super::panel::tools_inset())
         } else {
-            self.board_right(cx)
+            right
         }
     }
 
-    /// How far in from the window's right edge the title tools end: always
-    /// the window's own edge (clear of the caption buttons on Windows),
-    /// whichever column is open beside the board, as Claude's stay put.
-    fn title_tools_right(&self) -> f32 {
-        super::panel::tools_inset()
-    }
-
-    /// The head's padding at its end, which keeps its content clear of
-    /// the tools (`right` is where the head ends).
-    fn view_head_pad_r(&self, right: f32, cx: &gpui::App) -> f32 {
-        if !self.panel_toggle_shown(cx) {
-            return theme::S7;
-        }
-        (self.title_tools_right() + theme::TITLE_TOOLS_W + theme::S7 - right)
-            .max(theme::S7)
-    }
-
+    /// The head's padding at its start: `S6`, or clear of the history
+    /// arrows while the folded sidebar leaves them over the card.
     fn view_head_pad_l(&self) -> f32 {
         let arrows_end = theme::HISTORY_X + 2.0 * theme::CTL;
-        theme::S7.max(arrows_end + theme::S4 - self.nav_width())
+        theme::S6.max(arrows_end + theme::S4 - self.card_left())
     }
 
+    /// The history arrows over the card's head while the sidebar is
+    /// folded; open, its own head holds them.
     pub(super) fn history_arrows_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.columns.nav_folded() {
-            return Some(
-                div()
-                    .debug_selector(|| "nav-titlebar".into())
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w(px(self.nav_width()))
-                    .h(px(theme::HEAD))
-                    .bg(rgb(theme::GROUND))
-                    .flex()
-                    .items_center()
-                    .pl(px(theme::HISTORY_X))
-                    .font_family(theme::FONT_UI)
-                    .text_color(rgb(theme::TEXT))
-                    .child(nav::list::grain(0.0))
-                    .child(nav::head(self.history_arrows(cx)))
-                    .into_any_element(),
-            );
+            return None;
         }
-        let arrows = div()
-            .absolute()
-            .top_0()
-            .left(px(theme::HISTORY_X))
-            .h(px(theme::HEAD))
-            .flex()
-            .items_center()
-            .child(self.history_arrows(cx))
-            .into_any_element();
-        Some(arrows)
+        Some(
+            div()
+                .absolute()
+                .top(px(theme::WINDOW_PAD))
+                .left(px(theme::HISTORY_X))
+                .h(px(theme::HEAD))
+                .flex()
+                .items_center()
+                .child(self.history_arrows(cx))
+                .into_any_element(),
+        )
     }
 
     /// Back and forward (`history`), each disabled at its end. Its tooltip
@@ -183,8 +153,8 @@ impl CockpitView {
             .into_any_element()
     }
 
-    /// Whether the title bar shows the Panel's toggle: for a Thread, not a
-    /// draft or the empty board.
+    /// Whether the head shows its tools: for a Thread, not a draft or the
+    /// empty board.
     fn panel_toggle_shown(&self, cx: &gpui::App) -> bool {
         !self.empty_board_shown(cx) && !self.destination_shown() && self.focused_thread(cx).is_some()
     }
@@ -205,13 +175,8 @@ impl CockpitView {
         let crumb = |text: SharedString, current: bool| {
             div()
                 .flex_shrink_0()
-                .text_size(px(theme::T_MD))
                 .when(current, |crumb| crumb.font_weight(theme::W_LABEL))
-                .text_color(rgb(if current {
-                    theme::TEXT
-                } else {
-                    theme::TEXT_2
-                }))
+                .text_color(rgb(if current { theme::TEXT } else { theme::TEXT_3 }))
                 .child(text)
         };
         let task = self
@@ -235,21 +200,12 @@ impl CockpitView {
                     .into_any_element(),
             );
         }
-        vec![div()
-            .debug_selector(|| "view-breadcrumb".into())
-            .flex()
-            .flex_shrink(1.)
-            .min_w_0()
-            .items_center()
-            .gap(px(theme::S5))
-            .children(crumbs)
-            .into_any_element()]
+        vec![breadcrumb(crumbs)]
     }
 
-    /// The title bar's one tool (ADR 0039), laid by the frame at the row's
-    /// right end at the window's edge (`title_tools_right`): the Panel's
-    /// toggle (T3's "Toggle right panel"), pressed while the Panel shows.
-    pub(super) fn title_tools_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The head's tools at its right end (ADR 0039): the details card's
+    /// toggle and the Panel's, each pressed while its column shows.
+    fn head_tools(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.panel_toggle_shown(cx) {
             return None;
         }
@@ -270,11 +226,9 @@ impl CockpitView {
         Some(
             div()
                 .debug_selector(|| "title-tools".into())
-                .absolute()
-                .top_0()
-                .right(px(self.title_tools_right()))
-                .h(px(theme::HEAD))
                 .flex()
+                .flex_shrink_0()
+                .ml_auto()
                 .items_center()
                 .gap(px(theme::S2))
                 .child(self.details_toggle(cx))
@@ -283,11 +237,10 @@ impl CockpitView {
         )
     }
 
-    /// Solo: T3's breadcrumb, `/` between its items — the Project (its
-    /// badge and name, a click starts a new Thread in it), a side chat's
-    /// parent Thread, then the Thread's title with its chevron — then
-    /// where a machine runs it (`From` the machine), the branch while the
-    /// panel that says it is hidden, and a spacer.
+    /// Solo: the breadcrumb, `/` between its items — the Project (a click
+    /// starts a new Thread in it), a side chat's parent Thread, then the
+    /// Thread's title; or, while the Pane shows a subagent, the Thread's
+    /// title as a crumb back to it and the agent's name.
     fn solo_head(&self, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
         let thread = self.focused_thread(cx)?;
         let mut crumbs = Vec::new();
@@ -298,72 +251,81 @@ impl CockpitView {
         if let Some(parent) = parent {
             crumbs.extend([self.head_parent(parent, cx), separator()]);
         }
-        crumbs.push(self.view_title(thread, cx));
-        let mut parts = vec![div()
-            .debug_selector(|| "view-breadcrumb".into())
-            .flex()
-            .flex_shrink(1.)
-            .min_w_0()
-            .items_center()
-            .gap(px(theme::S5))
-            .children(crumbs)
-            .into_any_element()];
-        if let Some(machine) = self.cockpit.read(cx).bridge(thread.machine()) {
-            parts.push(environment_badge(machine.name()));
+        match self.shown_agent(thread, cx) {
+            Some(agent) => crumbs.extend([self.head_thread(thread, cx), separator(), agent_title(agent)]),
+            None => crumbs.push(self.view_title(thread, cx)),
         }
-        let branch = self
-            .panel_pane(cx)
-            .is_none()
-            .then(|| self.head_branch(thread))
-            .flatten();
-        parts.extend(branch);
-        let spare = div().flex_1().h_full();
-        parts.push(match parent {
-            Some(parent) => spare.child(self.parent_room_probe(parent, cx)).into_any_element(),
-            None => spare.into_any_element(),
-        });
+        let mut parts = vec![breadcrumb(crumbs)];
+        if let Some(parent) = parent {
+            parts.push(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .child(self.parent_room_probe(parent, cx))
+                    .into_any_element(),
+            );
+        }
         Some(parts)
     }
 
-    /// The breadcrumb's Project: its badge at `ICON` then its name,
-    /// at most `HEAD_PROJECT_MAX_W`, in `TEXT_2` lifting to
-    /// `TEXT` under the pointer. A click starts a new Thread there.
+    /// The name of the subagent `thread`'s Pane shows, while it shows one.
+    fn shown_agent(&self, thread: ThreadKey, cx: &gpui::App) -> Option<SharedString> {
+        let index = self.pane_for(thread)?;
+        let subject = &self.panes[index].read(cx).selected;
+        if *subject == Subject::Main {
+            return None;
+        }
+        let open = self.cockpit.read(cx).thread(thread)?;
+        let agent = open
+            .activity()
+            .children()
+            .into_iter()
+            .find(|agent| agent.subject() == *subject)?;
+        Some(super::subagents::agent_name(agent.info()).into())
+    }
+
+    /// The breadcrumb's Project, a crumb: a click starts a new Thread
+    /// there.
     fn head_project(&self, thread: ThreadKey, cx: &mut Context<Self>) -> Option<AnyElement> {
         let facts = self.facts.get(thread)?;
         let (project, name) = (facts.project?, facts.project_label.clone()?);
-        let badge = ferrite_ui::project_badge::project_badge(&name)
-            .size(px(theme::ICON))
-            .rounded(px(theme::ICON / 4.0));
         Some(
-            div()
-                .id(("view-head-project", thread.thread().get() as usize))
-                .debug_selector(|| "view-head-project".into())
-                .occlude()
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .gap(px(theme::S3))
-                .max_w(px(theme::HEAD_PROJECT_MAX_W))
-                .cursor_pointer()
-                .text_size(px(theme::T_MD))
-                .font_weight(theme::W_LABEL)
-                .text_color(rgb(theme::TEXT_2))
-                .hover(|style| style.text_color(rgb(theme::TEXT)))
-                .child(badge)
-                .child(div().min_w_0().truncate().child(name.clone()))
-                .tooltip(ferrite_ui::menu::tooltip(format!("New thread in {name}")))
-                .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+            crumb(
+                ("view-head-project", thread.thread().get() as usize),
+                "view-head-project",
+                format!("New thread in {name}").into(),
+                cx.listener(move |view, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     view.open_draft_in_project(project, cx);
-                }))
-                .into_any_element(),
+                }),
+            )
+            .flex_shrink_0()
+            .child(div().min_w_0().truncate().child(name))
+            .into_any_element(),
         )
     }
 
-    /// A side chat's parent Thread, muted: a click opens it. While the row
-    /// overflows it collapses to a literal `...` (T3's), its room measured
-    /// as the row's width changes (`ParentRoom`); its tooltip keeps the
-    /// whole title.
+    /// The Thread's title as a crumb while its Pane shows a subagent: a
+    /// click takes the Pane back to the Thread's own chat.
+    fn head_thread(&self, thread: ThreadKey, cx: &mut Context<Self>) -> AnyElement {
+        let title = self.facts.name(thread).clone();
+        crumb(
+            ("view-head-thread", thread.thread().get() as usize),
+            "view-head-thread",
+            title.clone(),
+            cx.listener(move |view, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                view.select_subject(thread, Subject::Main, window, cx);
+            }),
+        )
+        .child(div().min_w_0().truncate().child(title))
+        .into_any_element()
+    }
+
+    /// A side chat's parent Thread, a crumb: a click opens it. While the
+    /// row overflows it collapses to a literal `...`, its room measured as
+    /// the row's width changes (`ParentRoom`); its tooltip keeps the whole
+    /// title.
     fn head_parent(&self, parent: ThreadKey, cx: &mut Context<Self>) -> AnyElement {
         let title = self.facts.name(parent).clone();
         let mut room = self.head_parent_room.get();
@@ -377,44 +339,38 @@ impl CockpitView {
             div().min_w_0().truncate().child(title.clone())
         };
         let probe = self.head_parent_room.clone();
-        div()
-            .id(("view-head-parent", parent.thread().get() as usize))
-            .debug_selector(|| "view-head-parent".into())
-            .relative()
-            .occlude()
-            .flex()
-            .flex_shrink(1.)
-            .min_w_0()
-            .cursor_pointer()
-            .text_size(px(theme::T_MD))
-            .font_weight(theme::W_LABEL)
-            .text_color(rgb(theme::TEXT_2))
-            .hover(|style| style.text_color(rgb(theme::TEXT)))
-            .aria_label(format!("Open parent thread: {title}"))
-            .child(shown)
-            .child(
-                gpui::canvas(
-                    move |bounds, _, _| {
-                        let mut room = probe.get();
-                        room.parent = f32::from(bounds.size.width);
-                        probe.set(room);
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            )
-            .tooltip(ferrite_ui::menu::tooltip(title))
-            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+        crumb(
+            ("view-head-parent", parent.thread().get() as usize),
+            "view-head-parent",
+            title.clone(),
+            cx.listener(move |view, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 view.focus_thread(parent, cx);
-            }))
-            .into_any_element()
+            }),
+        )
+        .aria_label(format!("Open parent thread: {title}"))
+        .child(shown)
+        .child(
+            gpui::canvas(
+                move |bounds, _, _| {
+                    let mut room = probe.get();
+                    room.parent = f32::from(bounds.size.width);
+                    probe.set(room);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        )
+        .into_any_element()
     }
 
     /// The parent's title drawn whole, as wide as the head would draw it.
     fn parent_title_w(&self, parent: ThreadKey, cx: &gpui::App) -> f32 {
-        ferrite_nav::Measure::Text(cx, self.nav_expanded_width()).ui(self.facts.name(parent).as_ref(), theme::T_MD, theme::W_LABEL)
+        let title = self.facts.name(parent);
+        ferrite_nav::Measure::Text(cx, self.nav_expanded_width())
+            .ui(title.as_ref(), theme::T_MD, theme::W_BODY)
+            .min(theme::CRUMB_MAX_W)
     }
 
     /// The head's spare width after the breadcrumb, laid out: once it says
@@ -437,32 +393,16 @@ impl CockpitView {
         .size_full()
     }
 
-    /// The Thread's branch in the quiet ink, for a head whose panel is
-    /// hidden. None while its checkout says no branch.
-    fn head_branch(&self, thread: ThreadKey) -> Option<AnyElement> {
-        let branch = Self::checkout_branch(self.facts.get(thread)?)?;
-        Some(
-            div()
-                .debug_selector(|| "view-branch".into())
-                .min_w_0()
-                .truncate()
-                .text_size(px(theme::T_MD))
-                .font_weight(theme::W_BODY)
-                .text_color(rgb(theme::TEXT_2))
-                .child(branch)
-                .into_any_element(),
-        )
-    }
-
-    /// The Thread's title at the view's weight, the breadcrumb's current
-    /// item, at least `VIEW_TITLE_MIN_W`, its chevron shown only under the
-    /// pointer (T3's). A click opens the Thread's menu under the chevron;
-    /// a double-click renames it in place.
+    /// The Thread's title, the breadcrumb's current item at `W_LABEL` in
+    /// `TEXT`, at least `VIEW_TITLE_MIN_W`: the door to the Thread's menu,
+    /// which a press hangs under it; a double-click renames it in place.
     fn view_title(&self, thread: ThreadKey, cx: &mut Context<Self>) -> AnyElement {
         if let Some((RenameTarget::ViewTitle(editing), editor)) = self.rename.shown() {
             if editing == thread {
                 return rename_field(editor.clone(), true)
                     .occlude()
+                    .font_weight(theme::W_LABEL)
+                    .text_color(rgb(theme::TEXT))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
@@ -471,18 +411,21 @@ impl CockpitView {
             }
         }
         let name = self.facts.name(thread).clone();
-        let hover = SharedString::from(format!("view-title-hover-{}", thread.thread().get()));
-        let shown = ferrite_ui::motion::hover_t(&hover) > 0.0;
+        let door = title_door(thread);
+        let up = self.doors().is_up(door);
         let title = div()
             .id(("view-title", thread.thread().get() as usize))
             .debug_selector(|| "view-title".into())
+            .relative()
+            .occlude()
+            .flex_shrink(1.)
             .min_w(px(theme::VIEW_TITLE_MIN_W))
             .truncate()
-            .text_size(px(theme::T_MD))
+            .cursor_pointer()
             .font_weight(theme::W_LABEL)
             .text_color(rgb(theme::TEXT))
             .child(name.clone())
-            .tooltip(ferrite_ui::menu::tooltip(name))
+            .when(!up, |title| title.tooltip(ferrite_ui::menu::tooltip(name)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |view, event: &MouseDownEvent, _, cx| {
@@ -491,31 +434,18 @@ impl CockpitView {
                         view.close_popup(cx);
                         view.start_rename(RenameTarget::ViewTitle(thread), cx);
                     } else {
-                        // The chevron's menu, hung under it: at the pointer
-                        // it would lie over the title and take a
-                        // double-click's second press.
-                        view.toggle_door(title_door(thread), cx);
+                        view.toggle_door(door, cx);
                     }
                 }),
-            );
-        div()
-            .id(("view-title-item", thread.thread().get() as usize))
-            .occlude()
-            .flex()
-            .flex_shrink(1.)
-            .min_w_0()
-            .items_center()
-            .gap(px(theme::S2))
-            .on_hover(ferrite_ui::motion::hover_row(hover))
+            )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |view, event: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                     view.open_context_menu(MenuTarget::Thread(thread), event.position, cx);
                 }),
-            )
-            .child(title)
-            .child(title_menu(&self.doors(), thread, shown, cx))
+            );
+        ferrite_ui::components::on_bounds(title, self.record_trigger(Door::key(door.target)))
             .into_any_element()
     }
 }
@@ -538,36 +468,61 @@ fn history_arrow(
         .into_any_element()
 }
 
-/// The title's chevron (T3's, `CHEVRON_DOWN` at 14 in `TEXT_2`):
-/// the Thread's menu (`MenuTarget::Thread`: rename, park, copy its
-/// path…) under it, its left edge on the chevron's. It keeps its place,
-/// seen only while the title is under the pointer (`shown`) or its menu
-/// is up.
-/// The title's chevron, which opens the Thread's menu under itself.
+/// The title as the door to the Thread's menu, which hangs under it from
+/// its left edge.
 fn title_door(key: ThreadKey) -> Door {
     Door::new(MenuTarget::Thread(key), Edge::Left)
 }
 
-fn title_menu(doors: &Doors, key: ThreadKey, shown: bool, cx: &mut Context<CockpitView>) -> AnyElement {
-    let door = title_door(key);
-    let shown = shown || doors.is_up(door);
-    let chevron = icon_button(
-        "view-title-menu",
-        icons::CHEVRON_DOWN,
-        IconSize::Compact,
-        "Thread actions",
-        cx,
-    )
-    .debug_selector(move || {
-        if shown {
-            "view-title-chevron-shown"
-        } else {
-            "view-title-menu"
-        }
-        .into()
-    })
-    .opacity(if shown { 1.0 } else { 0.0 });
-    control(doors.button(chevron, door, "Thread actions", cx))
+/// The breadcrumb: its items `S2` apart, giving way before the tools.
+fn breadcrumb(crumbs: Vec<AnyElement>) -> AnyElement {
+    div()
+        .debug_selector(|| "view-breadcrumb".into())
+        .flex()
+        .flex_shrink(1.)
+        .min_w_0()
+        .items_center()
+        .gap(px(theme::S2))
+        .children(crumbs)
+        .into_any_element()
+}
+
+/// A crumb before the title (the prototype's `.crumb`): `TEXT_3`, at most
+/// `CRUMB_MAX_W`, lifting to `TEXT` under the pointer; `tip` its tooltip,
+/// `press` its click. It takes its box out of the drag strip beneath.
+fn crumb(
+    id: impl Into<gpui::ElementId>,
+    selector: &'static str,
+    tip: SharedString,
+    press: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || selector.into())
+        .relative()
+        .occlude()
+        .flex()
+        .flex_shrink(1.)
+        .min_w_0()
+        .max_w(px(theme::CRUMB_MAX_W))
+        .cursor_pointer()
+        .text_color(rgb(theme::TEXT_3))
+        .hover(|style| style.text_color(rgb(theme::TEXT)))
+        .tooltip(ferrite_ui::menu::tooltip(tip))
+        .on_click(press)
+}
+
+/// A subagent's name, the title while its Pane shows it.
+fn agent_title(name: SharedString) -> AnyElement {
+    div()
+        .debug_selector(|| "view-head-agent".into())
+        .flex_shrink(1.)
+        .min_w(px(theme::VIEW_TITLE_MIN_W))
+        .truncate()
+        .font_weight(theme::W_LABEL)
+        .text_color(rgb(theme::TEXT))
+        .child(name)
+        .into_any_element()
 }
 
 /// The breadcrumb parent's room as the last frame laid it out.
@@ -598,39 +553,13 @@ impl ParentRoom {
     }
 }
 
-/// The breadcrumb's `/`, in the muted icon ink.
+/// The breadcrumb's `/`, in `TEXT_3`.
 fn separator() -> AnyElement {
     div()
         .debug_selector(|| "view-head-separator".into())
         .flex_shrink_0()
-        .text_size(px(theme::T_MD))
-        .text_color(rgb(theme::TEXT_2))
+        .text_color(rgb(theme::TEXT_3))
         .child("/")
-        .into_any_element()
-}
-
-/// T3's environment badge after the title: `From` the machine while the
-/// window runs a machine's Threads.
-fn environment_badge(machine: &str) -> AnyElement {
-    div()
-        .debug_selector(|| "view-head-environment".into())
-        .flex_shrink_0()
-        .px(px(theme::S3))
-        .rounded(px(theme::R_CTL))
-        .bg(theme::SEL)
-        .text_size(px(theme::T_SM))
-        .text_color(rgb(theme::STEEL))
-        .child(SharedString::from(format!("From {machine}")))
-        .into_any_element()
-}
-
-/// A control in the head row: it takes its box out of the drag strip
-/// beneath (`occlude`), so a press there is the control's alone.
-fn control(button: impl IntoElement) -> AnyElement {
-    div()
-        .flex_shrink_0()
-        .occlude()
-        .child(button)
         .into_any_element()
 }
 
@@ -660,4 +589,3 @@ mod tests {
         );
     }
 }
-

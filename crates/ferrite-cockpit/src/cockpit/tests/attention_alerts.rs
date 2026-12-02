@@ -1003,7 +1003,7 @@ fn working_shelf_starts_folded_and_opens_to_cards(cx: &mut TestAppContext) {
     tick(cx);
     assert_eq!(
         cx.debug_bounds(key).unwrap().size.height,
-        px(ferrite_ui::theme::NAV_CARD_H_SHORT)
+        px(ferrite_ui::theme::ROW)
     );
     let heading = cx.debug_bounds("nav-shelf-working").unwrap();
     cx.simulate_click(heading.center(), gpui::Modifiers::none());

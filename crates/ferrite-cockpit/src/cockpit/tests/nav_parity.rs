@@ -19,9 +19,9 @@ fn the_nav_scrollbar_sits_beside_the_rows(cx: &mut TestAppContext) {
     hide_panel(&view, cx);
     cx.simulate_resize(gpui::size(px(1000.), px(700.)));
     tick(cx);
-    let card = cx.debug_bounds("nav-card").expect("the card");
+    let column = cx.debug_bounds("nav-column").expect("the column");
     let bar = cx.debug_bounds("nav-scrollbar").expect("the scrollbar");
-    assert_eq!(bar.right(), card.right(), "at the card's edge");
+    assert_eq!(bar.right(), column.right(), "in the column's padding, at its edge");
     let strip = bar.right() - px(NAV_SCROLLBAR_GUTTER);
     for thread in threads {
         let row = cx
@@ -31,59 +31,66 @@ fn the_nav_scrollbar_sits_beside_the_rows(cx: &mut TestAppContext) {
     }
 }
 
+/// The window (the prototype's `.win`): the sidebar on the bare ground
+/// from the window's edge, its top and foot the window's pad in; the one
+/// content card from the sidebar's edge to the window's pad, its `LINE`
+/// ring a hairline outside it. Folded, the card takes the window's pad
+/// from its left edge too.
 #[gpui::test]
-fn the_board_starts_past_the_card(cx: &mut TestAppContext) {
+fn the_content_card_starts_at_the_sidebars_edge(cx: &mut TestAppContext) {
+    use ferrite_ui::theme::{HAIRLINE_W, WINDOW_PAD};
     let (core, _fake) = cockpit("nav-one-seam", 1);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1400.), px(700.)));
     tick(cx);
     let column = cx.debug_bounds("nav-column").expect("the column");
-    let card = cx.debug_bounds("nav-card").expect("the card");
     assert!(cx.debug_bounds("nav-seam").is_none(), "no seam");
-    assert!(cx.debug_bounds("chrome-seam").is_none(), "no seam");
-    assert_eq!(card.left(), px(0.), "at the window edge");
-    assert_eq!(card.bottom(), px(700.), "at the window foot");
-    assert_eq!(card.top(), px(ferrite_ui::theme::HEAD), "under the sidebar topbar");
-    view.read_with(cx, |view, _| {
-        assert!(
-            (view.nav_width() - f32::from(column.right())).abs() < 0.5,
-            "the board starts at the column's edge"
-        );
-        assert!(
-            (view.nav_width() - f32::from(card.right())).abs() < 0.5,
-            "the sidebar meets the board"
-        );
-    });
+    assert_eq!(column.left(), px(0.), "at the window edge");
+    assert_eq!(column.top(), px(0.));
+    assert_eq!(column.bottom(), px(700.), "its pad inside it");
+    let width = view.read_with(cx, |view, _| view.nav_width());
+    assert!((width - f32::from(column.right())).abs() < 0.5, "the column is the nav's width");
+    let board = cx.debug_bounds("board").expect("the board");
+    assert_eq!(board.left(), column.right(), "the board starts at the column's edge");
+    let ring = cx.debug_bounds("content-card").expect("the card's ring");
+    assert_eq!(ring.left(), column.right() - px(HAIRLINE_W), "a hairline outside the card");
+    assert_eq!(ring.top(), px(WINDOW_PAD - HAIRLINE_W));
+    assert_eq!(ring.bottom(), px(700. - WINDOW_PAD + HAIRLINE_W));
+    assert_eq!(ring.right(), px(1400. - WINDOW_PAD + HAIRLINE_W));
     view.update(cx, |view, cx| view.set_nav_collapsed(true, cx));
     tick(cx);
-    assert!(cx.debug_bounds("nav-card").is_none(), "folded, no card");
+    assert!(cx.debug_bounds("nav-column").is_none(), "folded, no column");
     view.read_with(cx, |view, _| {
-        assert_eq!(view.nav_width(), 0.0, "folded, the board has the window's edge");
+        assert_eq!(view.nav_width(), 0.0, "folded");
     });
+    let board = cx.debug_bounds("board").expect("the board");
+    assert_eq!(board.left(), px(WINDOW_PAD), "folded, the card takes the window's pad");
 }
 
 #[gpui::test]
 fn the_edge_tab_folds_and_opens_the_nav(cx: &mut TestAppContext) {
-    use ferrite_ui::theme::{HISTORY_X, NAV_EDGE_TAB_W};
+    use ferrite_ui::theme::{HAIRLINE_W, HEAD, HISTORY_X, NAV_EDGE_TAB_W, WINDOW_PAD};
     let (core, _fake) = cockpit("nav-edge-tab", 2);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     hide_panel(&view, cx);
     cx.simulate_resize(gpui::size(px(1440.), px(900.)));
     tick(cx);
-    let card = cx.debug_bounds("nav-card").expect("open, the card");
+    let column = cx.debug_bounds("nav-column").expect("open, the column");
     let tab = cx.debug_bounds("nav-edge-tab").expect("the tab");
-    assert!((tab.left() - card.right()).abs() <= px(1.), "on the card's edge: {tab:?}");
-    assert!((tab.center().y - card.center().y).abs() <= px(0.5), "at its mid-height");
+    assert!((tab.left() - column.right()).abs() <= px(HAIRLINE_W), "on the card's edge: {tab:?}");
+    let middle = (WINDOW_PAD + HEAD + 900. - WINDOW_PAD) / 2.;
+    assert!((tab.center().y - px(middle)).abs() <= px(0.5), "at the card's mid-height under its head");
     let back = cx.debug_bounds("history-back").expect("the back arrow");
-    assert!(back.bottom() <= card.top(), "open, back sits in the titlebar: {back:?}");
+    assert!(back.bottom() <= px(WINDOW_PAD + HEAD), "open, back sits in the sidebar's head: {back:?}");
+    assert!(back.right() <= column.right(), "inside the sidebar");
     assert!(cx.debug_bounds("nav-collapse").is_none(), "no other fold control");
 
     cx.simulate_click(tab.center(), gpui::Modifiers::none());
     tick(cx);
     assert!(view.read_with(cx, |view, _| view.columns.nav_folded()), "the tab folds it");
-    assert!(cx.debug_bounds("nav-card").is_none(), "folded, the card goes away");
+    assert!(cx.debug_bounds("nav-column").is_none(), "folded, the column goes away");
     let tab = cx.debug_bounds("nav-edge-tab").expect("the tab stays");
-    assert_eq!(tab.left(), px(0.), "at the window's edge");
+    assert_eq!(tab.left(), px(WINDOW_PAD - HAIRLINE_W), "on the card's edge at the window's pad");
     assert_eq!(tab.size.width, px(NAV_EDGE_TAB_W));
     let back = cx.debug_bounds("history-back").expect("the back arrow");
     assert_eq!(back.left(), px(HISTORY_X), "beside the traffic lights");
@@ -91,7 +98,7 @@ fn the_edge_tab_folds_and_opens_the_nav(cx: &mut TestAppContext) {
     cx.simulate_click(tab.center(), gpui::Modifiers::none());
     tick(cx);
     assert!(!view.read_with(cx, |view, _| view.columns.nav_folded()), "and opens it");
-    assert!(cx.debug_bounds("nav-card").is_some());
+    assert!(cx.debug_bounds("nav-column").is_some());
 }
 
 /// A point on the resize rail clear of the edge tab, which hangs at the
@@ -117,7 +124,7 @@ fn resizing_the_sidebar_persists_and_resets_without_losing_collapse(cx: &mut Tes
     hold_nav_open(&view, cx);
     cx.simulate_resize(gpui::size(px(1440.0), px(900.0)));
     tick(cx);
-    let before = cx.debug_bounds("nav-card").unwrap();
+    let before = cx.debug_bounds("nav-column").unwrap();
     let title_width = cx.debug_bounds(title).unwrap().size.width;
     assert_eq!(before.size.width, px(WIDTH));
     let dragged = WIDTH + 64.0;
@@ -126,7 +133,7 @@ fn resizing_the_sidebar_persists_and_resets_without_losing_collapse(cx: &mut Tes
     cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::none());
     cx.simulate_mouse_move(end, Some(MouseButton::Left), gpui::Modifiers::none());
     tick(cx);
-    assert_eq!(cx.debug_bounds("nav-card").unwrap().size.width, px(dragged));
+    assert_eq!(cx.debug_bounds("nav-column").unwrap().size.width, px(dragged));
     assert_eq!(cx.debug_bounds(title).unwrap().size.width, title_width + px(64.0));
     assert_eq!(view.read_with(cx, |view, _| view.prefs.settings.nav_width_px), None);
     cx.simulate_event(MouseUpEvent {
@@ -137,22 +144,21 @@ fn resizing_the_sidebar_persists_and_resets_without_losing_collapse(cx: &mut Tes
     });
     tick(cx);
     assert_eq!(ferrite_core::settings::Settings::load(&dir).unwrap().nav_width_px, Some(dragged));
-    assert_eq!(cx.debug_bounds("nav-titlebar").unwrap().size.width, px(dragged));
     assert_eq!(cx.debug_bounds("board").unwrap().left(), px(dragged));
 
     cx.simulate_resize(gpui::size(px(900.0), px(900.0)));
     tick(cx);
-    assert_eq!(cx.debug_bounds("nav-card").unwrap().size.width, px(260.0));
+    assert_eq!(cx.debug_bounds("nav-column").unwrap().size.width, px(260.0));
     assert_eq!(ferrite_core::settings::Settings::load(&dir).unwrap().nav_width_px, Some(dragged));
     cx.simulate_resize(gpui::size(px(1440.0), px(900.0)));
     tick(cx);
-    assert_eq!(cx.debug_bounds("nav-card").unwrap().size.width, px(dragged));
+    assert_eq!(cx.debug_bounds("nav-column").unwrap().size.width, px(dragged));
     view.update(cx, |view, cx| view.set_nav_collapsed(true, cx));
     tick(cx);
     assert!(cx.debug_bounds("nav-resize-rail").is_none());
     view.update(cx, |view, cx| view.set_nav_collapsed(false, cx));
     tick(cx);
-    assert_eq!(cx.debug_bounds("nav-card").unwrap().size.width, px(dragged));
+    assert_eq!(cx.debug_bounds("nav-column").unwrap().size.width, px(dragged));
 
     let at = rail_grip(cx);
     cx.simulate_event(MouseDownEvent {
@@ -169,7 +175,7 @@ fn resizing_the_sidebar_persists_and_resets_without_losing_collapse(cx: &mut Tes
         click_count: 2,
     });
     tick(cx);
-    assert_eq!(cx.debug_bounds("nav-card").unwrap().size.width, px(WIDTH));
+    assert_eq!(cx.debug_bounds("nav-column").unwrap().size.width, px(WIDTH));
     assert_eq!(ferrite_core::settings::Settings::load(&dir).unwrap().nav_width_px, None);
     assert!(!view.read_with(cx, |view, _| view.columns.nav_folded()));
 }
@@ -187,7 +193,7 @@ fn collapsing_the_sidebar_cancels_an_uncommitted_resize(cx: &mut TestAppContext)
     cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::none());
     cx.simulate_mouse_move(start + gpui::point(px(80.0), px(0.0)), Some(MouseButton::Left), gpui::Modifiers::none());
     tick(cx);
-    assert_eq!(cx.debug_bounds("nav-card").unwrap().size.width, px(380.0));
+    assert_eq!(cx.debug_bounds("nav-column").unwrap().size.width, px(380.0));
     view.update(cx, |view, cx| {
         view.set_nav_collapsed(true, cx);
         view.finish_nav_resize(cx);
@@ -196,5 +202,5 @@ fn collapsing_the_sidebar_cancels_an_uncommitted_resize(cx: &mut TestAppContext)
     tick(cx);
     view.update(cx, |view, cx| view.set_nav_collapsed(false, cx));
     tick(cx);
-    assert_eq!(cx.debug_bounds("nav-card").unwrap().size.width, px(300.0));
+    assert_eq!(cx.debug_bounds("nav-column").unwrap().size.width, px(300.0));
 }

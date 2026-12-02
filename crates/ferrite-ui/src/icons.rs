@@ -191,6 +191,16 @@ icons![
     "text-wrap",
     "pilcrow",
     "flask-conical-off",
+    // The prototype's own glyphs (`docs/design/look/prototype.html`'s
+    // `IC`): the sidebar's foot, its search row and a row's actions, the
+    // working ring, and its 12px carets.
+    "sliders",
+    "pen-line",
+    "park",
+    "clock-face",
+    "caret-right",
+    "caret-down",
+    "spin-ring",
 ];
 
 pub const SIDEBAR: &str = "icons/sidebar.svg";
@@ -416,6 +426,16 @@ pub const COLUMNS: &str = "icons/columns-2.svg";
 pub const TEXT_WRAP: &str = "icons/text-wrap.svg";
 pub const PILCROW: &str = "icons/pilcrow.svg";
 pub const FLASK_OFF: &str = "icons/flask-conical-off.svg";
+/// The prototype's glyphs: Settings' sliders, New thread's pen, Park's
+/// box, Snooze's clock, the carets a shelf and the history arrows point
+/// with, and the working ring (`status_mark`).
+pub const SLIDERS: &str = "icons/sliders.svg";
+pub const PEN_LINE: &str = "icons/pen-line.svg";
+pub const PARK: &str = "icons/park.svg";
+pub const CLOCK_FACE: &str = "icons/clock-face.svg";
+pub const CARET_RIGHT: &str = "icons/caret-right.svg";
+pub const CARET_DOWN: &str = "icons/caret-down.svg";
+pub const SPIN_RING: &str = "icons/spin-ring.svg";
 
 pub struct Assets;
 

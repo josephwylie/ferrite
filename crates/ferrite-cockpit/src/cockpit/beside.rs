@@ -839,9 +839,9 @@ pub(super) fn head_drag(leaf: Leaf, face: GhostFace) -> impl FnOnce(Div) -> AnyE
 
 impl CockpitView {
     /// The board the cards lay out in, in window coordinates (theme WP-C):
-    /// flush right of the nav, from under the head row
-    /// (`frame::board_top`) to the window's foot, and `board_right` short
-    /// of its right edge (the panel, or the gutter).
+    /// the content card's, from its left edge (`card_left`) and from under
+    /// its head row (`frame::board_top`) to its foot, `board_right` short
+    /// of the window's right edge (the panel and the window's pad).
     pub(super) fn board_bounds(&self, window: &Window, cx: &gpui::App) -> layout::Rect {
         let bounds = self.board_rect(window.viewport_size(), cx);
         self.board.set(bounds);
@@ -852,14 +852,13 @@ impl CockpitView {
     /// nowhere: what a read of the root may take.
     pub(super) fn board_rect(&self, viewport: gpui::Size<Pixels>, cx: &gpui::App) -> layout::Rect {
         let top = ferrite_ui::frame::board_top();
-        let left = self.nav_width();
-        let bounds = layout::Rect {
+        let left = self.card_left();
+        layout::Rect {
             x: left,
             y: top,
             w: (f32::from(viewport.width) - left - self.board_right(cx)).max(0.0),
-            h: (f32::from(viewport.height) - top).max(0.0),
-        };
-        bounds
+            h: (f32::from(viewport.height) - top - ferrite_ui::theme::WINDOW_PAD).max(0.0),
+        }
     }
 
     /// The board on screen, when a tree lays it out: the shown Pane's,
@@ -933,9 +932,9 @@ impl CockpitView {
     /// A board: Panes and readers at their tree rects as this frame draws
     /// them (`slid_tree`: a reader sliding takes the room it has so far),
     /// seams over the gaps, the drop preview on top. Coordinates are the
-    /// board's own — the frame is `relative`, its origin the nav's right
-    /// edge — so the rects the tree computes for the window are shifted
-    /// back by that origin.
+    /// board's own — the frame is `relative`, its origin the content
+    /// card's left edge — so the rects the tree computes for the window are
+    /// shifted back by that origin.
     pub(super) fn tree_board(
         &self,
         on: Board,
@@ -944,7 +943,7 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) -> Div {
         let bounds = self.board_bounds(window, cx);
-        let origin_x = self.nav_width();
+        let origin_x = self.card_left();
         let local = |rect: layout::Rect| layout::Rect {
             x: rect.x - origin_x,
             ..rect

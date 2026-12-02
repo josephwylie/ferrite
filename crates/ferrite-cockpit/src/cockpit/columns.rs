@@ -213,7 +213,7 @@ impl CockpitView {
     }
 
     pub(super) fn measure_nav_width(&mut self, window: &Window, cx: &mut Context<Self>) {
-        use ferrite_ui::theme::{FONT_UI, T_MD, HISTORY_X, CTL, TEXT, S2, W_LABEL};
+        use ferrite_ui::theme::{FONT_UI, T_MD, TEXT, W_STRONG};
         let previous = self.nav_expanded_width();
         let width = f32::from(window.viewport_size().width);
         if self.columns.nav_viewport_width != width {
@@ -226,7 +226,7 @@ impl CockpitView {
             &[gpui::TextRun {
                 len: "Ferrite".len(),
                 font: gpui::Font {
-                    weight: W_LABEL,
+                    weight: W_STRONG,
                     ..gpui::font(FONT_UI)
                 },
                 color: rgb(TEXT).into(),
@@ -236,8 +236,7 @@ impl CockpitView {
             }],
             None,
         );
-        self.columns.nav_brand_width =
-            HISTORY_X + f32::from(brand.width) + S2 + 2.0 * CTL + 12.0 + 1.0;
+        self.columns.nav_brand_width = nav::head_width(f32::from(brand.width));
         let width = self.nav_expanded_width();
         if previous != width {
             // The Cockpit is drawing: the nav takes the width as it is.
@@ -495,21 +494,63 @@ impl CockpitView {
         cx.notify();
     }
 
+    /// Where the content card starts: the nav's edge, or the window's pad
+    /// while the nav is folded.
+    pub(super) fn card_left(&self) -> f32 {
+        self.nav_width().max(ferrite_ui::theme::WINDOW_PAD)
+    }
+
+    /// The content card's edges (the prototype's `.content` and
+    /// `.panel`): a `LINE` ring `HAIRLINE_W` outside the card at `R_PANE`,
+    /// and the Panel's `LINE` hairline at its left, the card's height. They
+    /// paint over the regions and take no pointer, so a region needs no
+    /// edge of its own.
+    pub(super) fn card_seams(&self, panel_w: f32) -> gpui::Div {
+        use ferrite_ui::theme::{HAIRLINE_W, LINE, R_PANE, WINDOW_PAD};
+        let ring = WINDOW_PAD - HAIRLINE_W;
+        div()
+            .debug_selector(|| "card-seams".into())
+            .absolute()
+            .inset_0()
+            .child(
+                div()
+                    .debug_selector(|| "content-card".into())
+                    .absolute()
+                    .top(px(ring))
+                    .bottom(px(ring))
+                    .left(px(self.card_left() - HAIRLINE_W))
+                    .right(px(ring))
+                    .rounded(px(R_PANE + HAIRLINE_W))
+                    .border(px(HAIRLINE_W))
+                    .border_color(LINE),
+            )
+            .when(panel_w > 0.0, |seams| {
+                seams.child(
+                    div()
+                        .debug_selector(|| "panel-seam".into())
+                        .absolute()
+                        .top(px(WINDOW_PAD))
+                        .bottom(px(WINDOW_PAD))
+                        .right(px(WINDOW_PAD + panel_w - HAIRLINE_W))
+                        .w(px(HAIRLINE_W))
+                        .bg(LINE),
+                )
+            })
+    }
+
     /// The nav column as far in as it is this frame, its face pinned to the
-    /// board's edge and clipped as it slides, under a veil that takes the
+    /// card's edge and clipped as it slides, under a veil that takes the
     /// pointer while it slides out.
-    pub(super) fn nav(&self) -> Option<AnyElement> {
+    pub(super) fn nav(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let drawn = self.nav_width();
         if drawn <= 0.0 {
             return None;
         }
-        let width = self.nav_expanded_width();
-        let face = nav::column()
-            .w(px(width))
+        let face = nav::column(nav::head(self.history_arrows(cx)), self.nav_rows())
+            .w(px(self.nav_expanded_width()))
             .absolute()
             .top_0()
-            .right_0()
-            .child(nav::card(self.nav_rows()).w(px(width)));
+            .right_0();
         Some(
             div()
                 .relative()
@@ -523,17 +564,17 @@ impl CockpitView {
         )
     }
 
+    /// The sidebar's edge tab on the content card's left edge, halfway down
+    /// the card under its head, riding the edge as the nav slides.
     pub(super) fn nav_edge_tab(&self, cx: &mut Context<Self>) -> AnyElement {
-        use ferrite_ui::theme::NAV_INSET_Y;
+        use ferrite_ui::theme::{HAIRLINE_W, WINDOW_PAD};
 
         let open = !self.columns.nav_folded();
-        let left = (self.nav_expanded_width() - ferrite_ui::theme::HAIRLINE_W)
-            * self.nav_width() / self.nav_expanded_width();
         div()
             .absolute()
-            .top(px(nav::CARD_TOP))
-            .bottom(px(NAV_INSET_Y))
-            .left(px(left))
+            .top(px(ferrite_ui::frame::board_top()))
+            .bottom(px(WINDOW_PAD))
+            .left(px(self.card_left() - HAIRLINE_W))
             .flex()
             .items_center()
             .child(nav::edge_tab(open).on_mouse_down(

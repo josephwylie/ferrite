@@ -205,7 +205,7 @@ fn a_page_card_opens_the_page_beside_the_transcript(cx: &mut TestAppContext) {
     tick(cx);
     let expanded = f32::from(cx.debug_bounds("panel").unwrap().size.width);
     use ferrite_ui::theme::DOCK_THREAD_MIN_W;
-    assert!(cx.debug_bounds("nav-card").is_none(), "the nav folds");
+    assert!(cx.debug_bounds("nav-column").is_none(), "the nav folds");
     let most = 1600. - DOCK_THREAD_MIN_W;
     assert!(expanded > wide, "expanded is wider: {expanded} vs {wide}");
     assert!((expanded - most).abs() < 1., "{expanded} vs {most}");

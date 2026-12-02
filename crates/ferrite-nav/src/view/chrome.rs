@@ -1,8 +1,7 @@
 //! The nav's chrome, wired (`crate::chrome`): the search row — the inline
-//! field and its results, the Filter menu (a Project to filter by), Add
-//! project and New thread — and the foot — Settings, Pull
-//! requests, Usage, the undo notice behind ⌘Z, free disk and the update
-//! door.
+//! field and its results, Factory, the Filter menu (a Project to filter
+//! by), Add project and New thread — the undo bar behind ⌘Z, and the foot
+//! — Settings, Pull requests, Usage, free disk and the update door.
 
 use ferrite_core::ThreadKey;
 use ferrite_pane::composer::{Composer, Edited, Role};
@@ -33,19 +32,16 @@ pub enum UndoAct {
 }
 
 impl NavUndo {
-    /// The notice's words, the key read from the keymap.
+    /// What was done.
     fn words(&self) -> SharedString {
-        let done = match self.act {
+        match self.act {
             UndoAct::Parked(_) => "Parked",
             UndoAct::Snoozed(_) => "Snoozed",
-        };
-        let key = ferrite_ui::components::bound_chord_in("nav::Undo", Some("NavTree"))
-            .map(|keys| ferrite_ui::components::chord_text(&keys).to_uppercase())
-            .unwrap_or_default();
-        format!("{done}, Undo {key}").trim_end().to_string().into()
+        }
+        .into()
     }
 
-    /// The notice's opacity at `now`: in over `UNDO_NOTICE`, out over it
+    /// The bar's opacity at `now`: in over `UNDO_NOTICE`, out over it
     /// again before it goes.
     fn opacity(&self, now: std::time::Instant) -> f32 {
         let fade = std::time::Duration::from_millis(MOTION_UNDO_NOTICE.ms);
@@ -147,13 +143,13 @@ impl NavView {
             self.door(chrome::factory_button(needs_you, cx), NavMenu::Factory, "Factory", inputs, cx)
                 .into_any_element()
         });
-        let add = icon_button("nav-add-project", icons::FOLDER_PLUS, IconSize::Standard, "Add project", cx)
+        let add = icon_button("nav-add-project", icons::PLUS, IconSize::Standard, "Add project", cx)
             .nav_tooltip("Add project")
             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 cx.emit(NavEvent::AddProject);
             }));
-        let new = icon_button("nav-new-thread", icons::SQUARE_PEN, IconSize::Standard, "New thread", cx)
+        let new = icon_button("nav-new-thread", icons::PEN_LINE, IconSize::Standard, "New thread", cx)
             .nav_action_tooltip("New thread", "cockpit::NewThread")
             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
@@ -178,6 +174,7 @@ impl NavView {
         let matches = self.search_matches(state, cx);
         let wall = ferrite_core::clock::system_time();
         let cursor = self.search_cursor(&matches);
+        let width = self.inputs().map_or(crate::WIDTH, |inputs| inputs.width);
         let rows: Vec<AnyElement> = matches
             .iter()
             .enumerate()
@@ -185,10 +182,10 @@ impl NavView {
                 let thread = row.key;
                 let age = row
                     .activity_at
-                    .map(|at| crate::card_age(at, wall))
+                    .map(|at| crate::row_age(at, wall))
                     .unwrap_or_default();
                 let lit = cursor == Some(at);
-                chrome::result_row(row, age, lit)
+                crate::row::result_row(row, age, lit, &crate::Measure::Text(cx, width))
                     .children(lit.then(|| self.search_reveal()))
                     .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                         cx.emit(NavEvent::OpenResult(thread));
@@ -246,11 +243,29 @@ impl NavView {
 
     // ------------------------------------------------------------ the foot
 
+    /// The undo bar over the foot while the last Park or Snooze can be
+    /// taken back: what was done, and `Undo` with its chord.
+    pub(super) fn undo_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let undo = self.undo.as_ref()?;
+        let now = cx.background_executor().now();
+        let opacity = undo.opacity(now);
+        if opacity < 1.0 {
+            ferrite_ui::motion::request_frame(window);
+        }
+        let chord = ferrite_ui::components::bound_chord_in("nav::Undo", Some("NavTree"))
+            .map(|keys| ferrite_ui::components::chord_text(&keys).to_uppercase().into());
+        let button = chrome::undo_button(chord, cx).on_click(cx.listener(|nav, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            nav.undo_nav(cx);
+        }));
+        Some(chrome::undo_bar(undo.words(), button, opacity))
+    }
+
     /// The foot: Settings, Pull requests (the shown Thread's PR in the
-    /// Panel, else the destination), Usage (the shown Provider's plan), the
-    /// undo notice, free disk and the update door.
-    pub(super) fn foot(&self, inputs: &NavInputs, window: &Window, cx: &mut Context<Self>) -> Div {
-        let settings = icon_button("nav-settings", icons::GEAR, IconSize::Large, "Settings", cx)
+    /// Panel, else the destination), Usage (the shown Provider's plan),
+    /// free disk and the update door.
+    pub(super) fn foot(&self, inputs: &NavInputs, cx: &mut Context<Self>) -> Div {
+        let settings = icon_button("nav-settings", icons::SLIDERS, IconSize::Standard, "Settings", cx)
             .nav_action_tooltip("Settings", "cockpit::OpenSettings")
             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
@@ -259,7 +274,7 @@ impl NavView {
         let pulls = icon_button(
             "nav-pull-requests",
             icons::GIT_PULL_REQUEST,
-            IconSize::Large,
+            IconSize::Standard,
             "Pull requests",
             cx,
         )
@@ -271,18 +286,11 @@ impl NavView {
         let usage = ferrite_pane::pane::plan_usage_popover(
             "nav-usage",
             // The popover opens it from the pointer only, so Tab passes it.
-            icon_button("nav-usage", icons::CHART_NO_AXES_COLUMN, IconSize::Large, "Usage", cx)
+            icon_button("nav-usage", icons::CHART_NO_AXES_COLUMN, IconSize::Standard, "Usage", cx)
                 .tab_stop(false)
                 .nav_tooltip("Usage"),
             inputs.limits.clone(),
         );
-        let now = cx.background_executor().now();
-        let notice = self.undo.as_ref().map(|undo| {
-            if undo.opacity(now) < 1.0 {
-                ferrite_ui::motion::request_frame(window);
-            }
-            chrome::undo_notice(undo.words(), undo.opacity(now)).into_any_element()
-        });
         let mut end = Vec::new();
         if let Some((words, ink)) = inputs.free_disk.and_then(ferrite_ui::frame::free_disk_words) {
             end.push(chrome::free_disk(words, ink).into_any_element());
@@ -296,12 +304,11 @@ impl NavView {
                 pulls.into_any_element(),
                 usage.into_any_element(),
             ],
-            notice,
             end,
         )
     }
 
-    /// Stand the undo notice for `act`, fading out after
+    /// Stand the undo bar for `act`, fading out after
     /// `NAV_UNDO_SHOWN_MS`.
     pub fn offer_undo(&mut self, act: UndoAct, cx: &mut Context<Self>) {
         let at = cx.background_executor().now();
@@ -323,8 +330,8 @@ impl NavView {
         cx.notify();
     }
 
-    /// ⌘Z while the list holds the keys: the last Park revives, the last
-    /// Snooze wakes, and the notice goes.
+    /// ⌘Z while the list holds the keys, or the bar's Undo: the last Park
+    /// revives, the last Snooze wakes, and the bar goes.
     pub(super) fn undo_nav(&mut self, cx: &mut Context<Self>) {
         let Some(undo) = self.undo.take() else {
             return;
@@ -337,7 +344,7 @@ impl NavView {
 /// The update door, at the foot's right while a release is downloaded or
 /// waiting: its press restarts onto it, as Settings' button does.
 fn update_door(tip: SharedString, cx: &mut Context<NavView>) -> AnyElement {
-    icon_button("nav-update", icons::ARROW_UP, IconSize::Large, tip.clone(), cx)
+    icon_button("nav-update", icons::ARROW_UP, IconSize::Standard, tip.clone(), cx)
         .nav_tooltip(tip)
         .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
             cx.stop_propagation();

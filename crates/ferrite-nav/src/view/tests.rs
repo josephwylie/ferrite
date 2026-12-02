@@ -70,7 +70,6 @@ impl Kept {
             pr: None,
             provider: self.providers.get(&number).copied(),
             activity_at: None,
-            working_since: None,
             pinned: false,
             retitling: false,
             picked: false,
@@ -403,7 +402,7 @@ fn a_park_press_sweeps_and_its_release_parks(cx: &mut TestAppContext) {
     let listed = [1, 2, 3].map(|number| (number, Section::Active));
     let (_view, _kept, heard, _doors, cx) = open(kept(&listed), cx);
     hover(cx, "nav-thread-1");
-    let park = center(cx, "nav-card-park-1".into());
+    let park = center(cx, "nav-park-1".into());
     cx.simulate_mouse_down(park, MouseButton::Left, Modifiers::none());
     let over = center(cx, "nav-thread-3".into());
     cx.simulate_mouse_move(over, MouseButton::Left, Modifiers::none());
@@ -487,7 +486,7 @@ fn a_menu_button_asks_for_its_menu_and_records_where_it_stands(cx: &mut TestAppC
     click(cx, "nav-filter");
     click(cx, "nav-factory");
     hover(cx, "nav-thread-1");
-    click(cx, "nav-card-snooze-1");
+    click(cx, "nav-snooze-1");
     let snooze = NavMenu::Snooze(thread(1));
     assert_eq!(heard.take(), ["door Filter".to_string(), "door Factory".into(), format!("door {snooze:?}")]);
     assert!(doors.borrow().contains(&snooze), "the card's, as it stood");
@@ -574,13 +573,12 @@ fn a_hover_card_names_the_model_as_the_window_does(cx: &mut TestAppContext) {
     }
 }
 
-/// A Thread's row is its card (sidebar.md §3): a 78px box with its
-/// checkout line — 8 + 20, 4, 20, 2, 16 + 8 — its content 10px in, and a
-/// card with nothing for line 3 hugs its two lines (60). Cards pitch at
-/// their 2px item padding.
+/// A Thread's row is one line (the prototype's `.nrow.t`): `ROW` high
+/// whatever its checkout says, a hairline from the next, its age `AGE_W`
+/// wide against the row's `S4` padding.
 #[gpui::test]
-fn a_thread_card_is_three_lines_in_a_fixed_box(cx: &mut TestAppContext) {
-    use ferrite_ui::theme::{NAV_CARD_H, NAV_CARD_H_SHORT, S4};
+fn a_thread_row_is_one_line_a_hairline_from_the_next(cx: &mut TestAppContext) {
+    use ferrite_ui::theme::{AGE_W, HAIRLINE_W, ROW, S4};
     let mut first = kept(&[(1, Section::Active), (2, Section::Active)]);
     first.branches.insert(1, "t3/improve-sidebar-architecture");
     let (_view, _kept, _heard, _doors, cx) = open(first, cx);
@@ -588,31 +586,15 @@ fn a_thread_card_is_three_lines_in_a_fixed_box(cx: &mut TestAppContext) {
         let key: &'static str = format!("{name}-{number}").leak();
         cx.debug_bounds(key).unwrap_or_else(|| panic!("{key} drawn"))
     };
-    let card = at(cx, "nav-thread", 1);
-    let line1 = at(cx, "nav-card-line1", 1);
-    let line2 = at(cx, "nav-card-line2", 1);
-    let line3 = at(cx, "nav-card-line3", 1);
-    let title = at(cx, "nav-title", 1);
-    assert_eq!(card.size.height, px(NAV_CARD_H));
-    assert_eq!(line1.top() - card.top(), px(8.0), "8px over line 1");
-    assert_eq!(line1.size.height, px(20.0));
-    assert_eq!(line2.top() - line1.bottom(), px(4.0));
-    assert_eq!(line2.size.height, px(20.0));
-    assert_eq!(line3.top() - line2.bottom(), px(2.0));
-    assert_eq!(line3.size.height, px(16.0));
-    assert_eq!(card.bottom() - line3.bottom(), px(8.0), "8px under line 3");
-    assert!(
-        (title.left() - (card.left() + px(S4))).abs() < px(0.5),
-        "the title 10px in: {title:?} in {card:?}"
-    );
+    let branched = at(cx, "nav-thread", 1);
     let bare = at(cx, "nav-thread", 2);
-    assert_eq!(bare.size.height, px(NAV_CARD_H_SHORT), "no checkout: it hugs");
-    assert!(!shows(cx, "nav-card-line3-2"));
-    let (upper, lower) = if card.top() < bare.top() { (card, bare) } else { (bare, card) };
-    assert!(
-        lower.top() - upper.bottom() >= px(4.0),
-        "2px item padding above and below each card"
-    );
+    assert_eq!(branched.size.height, px(ROW), "a branch adds no line");
+    assert_eq!(bare.size.height, px(ROW));
+    let (upper, lower) = if branched.top() < bare.top() { (branched, bare) } else { (bare, branched) };
+    assert_eq!(lower.top() - upper.bottom(), px(HAIRLINE_W));
+    let age = at(cx, "nav-row-time", 1);
+    assert_eq!(age.size.width, px(AGE_W));
+    assert_eq!(branched.right() - age.right(), px(S4));
 }
 
 /// A wheel turn over the list, `y` pixels.

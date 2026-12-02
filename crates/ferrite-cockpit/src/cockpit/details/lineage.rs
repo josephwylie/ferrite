@@ -86,7 +86,7 @@ pub(super) fn lineage<F: Fn(&ServerId) -> Option<Serving>>(
             .copied()
             .flatten()
             .filter(|_| state != Dot::Failed)
-            .map(|clock| ferrite_nav::working_for(clock.elapsed()));
+            .map(|clock| working_for(clock.elapsed()));
         let row = Relative {
             leads: Leads::Subject(agent.subject()),
             title: agent_name(agent.info()),
@@ -192,6 +192,17 @@ fn status_label(status: Status) -> &'static str {
     }
 }
 
+/// How long a running agent has worked: `42s`, `12m`, then `1h 5m` (T3's
+/// `WorkingDuration`).
+fn working_for(elapsed: std::time::Duration) -> String {
+    let secs = elapsed.as_secs();
+    match secs {
+        s if s < 60 => format!("{s}s"),
+        s if s < 3600 => format!("{}m", s / 60),
+        s => format!("{}h {}m", s / 3600, s % 3600 / 60),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,6 +210,17 @@ mod tests {
     use ferrite_core::delegate::DelegateId;
     use ferrite_core::provider::Provider;
     use ferrite_core::ThreadId;
+
+    /// T3's working clock: seconds, then minutes, then hours and minutes.
+    #[test]
+    fn a_working_agent_counts_seconds_then_minutes_then_hours() {
+        let secs = std::time::Duration::from_secs;
+        assert_eq!(working_for(secs(0)), "0s");
+        assert_eq!(working_for(secs(42)), "42s");
+        assert_eq!(working_for(secs(60)), "1m");
+        assert_eq!(working_for(secs(12 * 60 + 59)), "12m");
+        assert_eq!(working_for(secs(3600 + 5 * 60 + 30)), "1h 5m");
+    }
 
     fn delegated(id: u32, title: Option<&str>, status: Status) -> Delegated {
         Delegated {

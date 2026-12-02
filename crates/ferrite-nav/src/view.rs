@@ -27,7 +27,6 @@ use ferrite_core::provider::Provider;
 use ferrite_core::transcript::RateLimits;
 use ferrite_core::{MachineId, ProjectKey, ThreadKey};
 use ferrite_pane::composer::Composer;
-use ferrite_pane::link_target::Open;
 use ferrite_ui::components::{MenuButton, MenuDoor};
 use ferrite_ui::motion::Reveal;
 use ferrite_ui::source::Source;
@@ -219,8 +218,6 @@ pub enum NavMenu {
     Snooze(ThreadKey),
     /// The Parked shelf's header.
     Parked,
-    /// A row's PR chip.
-    PrLink(ThreadKey),
     /// The search row's Filter button: a Project to filter by.
     Filter,
     /// The search row's Factory button: a Project's board to open.
@@ -248,9 +245,7 @@ pub enum NavEvent {
     Revive(ThreadKey),
     Wake(ThreadKey),
     Park(Vec<ThreadKey>),
-    Unpin(ThreadKey),
     Rename(ThreadKey),
-    OpenPr(ThreadKey, Open),
     Menu(NavMenu, MenuAt),
     /// A press on a menu button: its menu opens under it, or shuts.
     Door(NavMenu),

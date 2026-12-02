@@ -713,14 +713,12 @@ fn a_machines_card_opens_its_threads_menu_and_wears_its_pin(cx: &mut TestAppCont
         })
     };
     assert_eq!(inbox(cx), 1);
-    assert!(debug_bounds(cx, format!("nav-card-pin-{}", on(on_box, theirs))).is_none());
+    let pinned = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |view, cx| view.thread_row(theirs, cx).pinned);
+    assert!(!pinned(cx));
     cx.simulate_keystrokes("p");
     tick(cx);
     assert_eq!(inbox(cx), 0, "pinned, it leaves the Inbox");
-    assert!(
-        debug_bounds(cx, format!("nav-card-pin-{}", on(on_box, theirs))).is_some(),
-        "its Pinned card wears the pin"
-    );
+    assert!(pinned(cx), "its row is pinned, as its hover card says");
     view.read_with(cx, |view, cx| {
         assert_eq!(view.pins(cx), [theirs]);
         assert_eq!(
@@ -943,8 +941,8 @@ fn a_machines_row_has_its_branch_and_a_local_rows_height(cx: &mut TestAppContext
         })
     });
     tick(cx);
-    let card = debug_bounds(cx, format!("nav-thread-{}", on(on_box, theirs))).expect("box's card");
-    assert_eq!(card.size.height, px(ferrite_ui::theme::NAV_CARD_H));
+    let row = debug_bounds(cx, format!("nav-thread-{}", on(on_box, theirs))).expect("box's row");
+    assert_eq!(row.size.height, px(ferrite_ui::theme::ROW));
 }
 
 /// Removing box asks first, then lets box go; this computer's Pane stays.
@@ -1000,12 +998,11 @@ fn removing_a_connection_forgets_where_copies_to_it_went(cx: &mut TestAppContext
     assert_eq!(ferrite_core::placement::placements(&kept), []);
 }
 
-/// Both machines' Threads are cards in the one list, box's after this
-/// computer's as they arrived: box's ends its meta line with the server
-/// glyph, at the card's right, and resting the pointer on it shows its
-/// detail, which names box.
+/// Both machines' Threads are rows in the one list, box's after this
+/// computer's as they arrived; resting the pointer on box's shows its
+/// hover card, which names box.
 #[gpui::test]
-fn a_machines_threads_sit_in_the_one_list_with_its_icon(cx: &mut TestAppContext) {
+fn a_machines_threads_sit_in_the_one_list_and_name_it_on_hover(cx: &mut TestAppContext) {
     let (mut core, _fake, machines, _agents) = two_machines("one-list", 1);
     let mine = core.threads()[0];
     let on_box = machines.held(1).unwrap();
@@ -1024,12 +1021,7 @@ fn a_machines_threads_sit_in_the_one_list_with_its_icon(cx: &mut TestAppContext)
     let project = |thread| active.iter().find(|(key, _)| *key == thread).map(|(_, project)| project);
     assert!(project(mine).is_some() && project(theirs).is_some(), "{active:?}");
     assert!(project(theirs).unwrap().is_some(), "box's card names its Project: {active:?}");
-    let card = debug_bounds(cx, format!("nav-thread-{}", on(on_box, theirs))).expect("box's card");
-    let glyph = debug_bounds(cx, format!("nav-card-machine-{}", on(on_box, theirs)))
-        .expect("its server glyph");
-    assert!(card.contains(&glyph.center()), "{glyph:?} on {card:?}");
-    assert!(glyph.left() > card.center().x, "at the line's right end");
-    assert_eq!(glyph.size.width, px(ferrite_ui::theme::ICON));
+    let card = debug_bounds(cx, format!("nav-thread-{}", on(on_box, theirs))).expect("box's row");
 
     cx.simulate_mouse_move(card.center(), None, gpui::Modifiers::none());
     tick(cx);
@@ -1099,12 +1091,11 @@ fn an_unopened_machines_thread_names_its_model(cx: &mut TestAppContext) {
     assert_eq!(said.last().map(String::as_str), Some("Haiku 4.5"), "{said:?}");
 }
 
-/// A machine's notice sits on the grid of the cards under it: its dot on
-/// the edge the Project badge starts at, its words where the Project name
-/// starts, in both of its states' words.
+/// A machine's notice sits on the grid of the rows under it: its dot in
+/// the mark's slot, its words on the title's edge.
 #[gpui::test]
-fn a_machines_notice_sits_on_a_cards_grid(cx: &mut TestAppContext) {
-    use ferrite_ui::theme::{MARK, S3};
+fn a_machines_notice_sits_on_a_rows_grid(cx: &mut TestAppContext) {
+    use ferrite_ui::theme::{ICON, S4};
     let (mut core, _fake) = cockpit("machines-notice-grid", 1);
     let here = core.this_computer().unwrap();
     let mine = core
@@ -1117,27 +1108,23 @@ fn a_machines_notice_sits_on_a_cards_grid(cx: &mut TestAppContext) {
     until(cx, |cx| view.read_with(cx, |view, _| view.pane_for(mine).is_some()));
     tick(cx);
     assert_eq!(machine_notices(&view, cx), ["Sign in to box"]);
-    let project = debug_bounds(cx, format!("nav-card-project-{}", mine.thread().get()))
-        .expect("the row's Project name");
+    let row = debug_bounds(cx, format!("nav-thread-{}", mine.thread().get())).expect("the row");
+    let title = debug_bounds(cx, format!("nav-title-{}", mine.thread().get())).expect("its title");
     let words = cx.debug_bounds("nav-notice-words").expect("the notice's words");
     let dot = cx.debug_bounds("nav-notice-dot").expect("the notice's dot");
-    assert_eq!(words.left(), project.left(), "its words on the Project name's edge");
-    assert_eq!(
-        dot.left(),
-        project.left() - px(MARK + S3),
-        "its dot on the badge's edge"
-    );
+    assert_eq!(words.left(), title.left(), "its words on the title's edge");
+    let slot = row.left() + px(S4 + ICON / 2.0);
+    assert!((dot.center().x - slot).abs() <= px(0.5), "its dot in the mark's slot: {dot:?}");
 }
 
-/// This computer's rows keep their bare ids and draw no glyph, beside
+/// This computer's rows keep their bare ids and name no machine, beside
 /// another machine's.
 #[gpui::test]
-fn this_computers_rows_draw_no_icon(cx: &mut TestAppContext) {
+fn this_computers_rows_name_no_machine(cx: &mut TestAppContext) {
     let (mut core, _fake, machines, _agents) = two_machines("no-icon", 1);
     let mine = core.threads()[0];
     let on_box = machines.held(1).unwrap();
     let theirs = open_on(&mut core, on_box);
-    let here = core.this_computer().unwrap();
     let (view, cx) = window_of(cx, core, machines, Preferences::ephemeral());
     cx.simulate_resize(gpui::size(px(1400.), px(900.)));
     until(cx, |cx| view.read_with(cx, |view, _| view.pane_for(theirs).is_some()));
@@ -1146,8 +1133,6 @@ fn this_computers_rows_draw_no_icon(cx: &mut TestAppContext) {
         .expect("this computer's card, its id bare");
     cx.simulate_mouse_move(card.center(), None, gpui::Modifiers::none());
     tick(cx);
-    assert!(debug_bounds(cx, format!("nav-card-machine-{}", mine.thread().get())).is_none());
-    assert!(debug_bounds(cx, format!("nav-card-machine-{}", on(here, mine))).is_none());
     assert!(cx.debug_bounds("nav-hover-card").is_some(), "its detail");
     assert!(
         !ferrite_nav::testing::drawn_hover_card().iter().any(|line| line == "box"),
@@ -1940,8 +1925,8 @@ fn a_lost_machine_holds_only_its_own_panes(cx: &mut TestAppContext) {
     });
     assert_ne!(connection(&view, 1, cx), Connection::Online, "Settings says so");
     assert_eq!(connection(&view, 0, cx), Connection::Online);
-    let card = |thread| ferrite_nav::testing::drawn_card(thread).expect("its card").opacity;
-    assert!(card(theirs) <= ferrite_ui::theme::MACHINE_LOST_OPACITY, "box's card, dimmed");
+    let card = |thread| ferrite_nav::testing::drawn_row(thread).expect("its row").opacity;
+    assert!(card(theirs) <= ferrite_ui::theme::MACHINE_LOST_OPACITY, "box's row, dimmed");
     assert_eq!(card(mine), 1.0, "this computer's, not");
     assert!(machine_notices(&view, cx).is_empty(), "nothing said within T3's grace");
     cx.executor().advance_clock(ferrite_nav::view::RECONNECT_GRACE);

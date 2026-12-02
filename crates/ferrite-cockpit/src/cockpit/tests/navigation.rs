@@ -63,7 +63,7 @@ fn the_arrows_lead_the_head_and_step_on_a_click(cx: &mut TestAppContext) {
         .debug_bounds("history-forward")
         .expect("the forward arrow");
     let title = cx.debug_bounds("view-title").expect("the title");
-    let card = cx.debug_bounds("nav-card").expect("the nav's card");
+    let card = cx.debug_bounds("nav-column").expect("the nav's card");
     assert!(
         back.bottom() <= card.top() && forward.bottom() <= card.top(),
         "open, the arrows sit in the sidebar titlebar"

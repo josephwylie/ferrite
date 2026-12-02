@@ -1,15 +1,14 @@
 //! The nav's one list, wired (ADR 0040): every machine's Threads in it
-//! (ADR 0045) — Pinned and Active cards from the top, under the notice of
+//! (ADR 0045) — Pinned and Active rows from the top, under the notice of
 //! any machine the window cannot reach, then the Working, Snoozed and
 //! Parked shelves anchored over the foot. Each row rides the list's
-//! motion (`crate::flip`), keyed by its Thread and its kind, so a card that
+//! motion (`crate::flip`), keyed by its Thread and its kind, so a row that
 //! moves from Active to Working slides there while one that parks leaves
-//! as a ghost and enters the Parked shelf as a slim row.
+//! as a ghost and enters the Parked shelf as a shelved row.
 
 use std::time::Instant;
 
 use ferrite_core::ThreadKey;
-use ferrite_pane::link_target::Open;
 use ferrite_ui::motion::{fold_body, Reveal, FOLD};
 use gpui::prelude::*;
 use gpui::{
@@ -20,20 +19,22 @@ use gpui::{
 use super::{MenuAt, NavEvent, NavInputs, NavMenu, NavView};
 use crate::flip::{self, Update};
 use crate::notifications::Verb;
-use crate::{list, NavItem, Shelf, SHELVES};
+use crate::{list, NavItem, RowKind, Shelf, SHELVES};
 
-/// A row of the list as its motion keys it.
+/// A row of the list as its motion keys it: listed, or on a shelf.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NavKey {
-    Card(ThreadKey),
-    Slim(ThreadKey),
+    Listed(ThreadKey),
+    Shelved(ThreadKey),
 }
 
-/// What a row last looked like, for its ghost.
+/// What a row last looked like, for its ghost: the row, its kind and what
+/// its right column said.
 #[derive(Clone)]
-pub enum NavFace {
-    Card(crate::ThreadRow),
-    Slim(crate::ThreadRow, list::SlimTime),
+pub struct NavFace {
+    row: crate::ThreadRow,
+    kind: RowKind,
+    time: SharedString,
 }
 
 /// The list's motion, shared with its elements.
@@ -50,7 +51,7 @@ impl NavView {
             self.list(inputs, window, cx)
         };
         let list = self.sweep_release(list, cx);
-        crate::content().w(px(inputs.width))
+        crate::content()
             .child(self.search_row(inputs, window, cx))
             // Over the list, outside its keys: the field's ⏎ and Esc are its own.
             .children(self.snooze_field(inputs))
@@ -65,7 +66,8 @@ impl NavView {
                     .children(crate::edge_fades(&self.scroll))
                     .child(crate::scrollbar(&self.scroll, self.hovered)),
             )
-            .child(self.foot(inputs, window, cx))
+            .children(self.undo_bar(window, cx))
+            .child(self.foot(inputs, cx))
     }
 
     /// How far `shelf`'s body is open on screen, 0 to 1: it follows the
@@ -148,12 +150,12 @@ impl NavView {
                 .into_any_element()
         }));
         for row in &state.pinned {
-            rows.push(self.card(inputs, row, None, &mut faces, cx));
+            rows.push(self.listed(inputs, row, None, &mut faces, cx));
         }
-        // The Inbox's order: a request's card opens at its request.
+        // The Inbox's order: a request's row opens at its request.
         for notice in &inputs.inbox {
             if let Some(row) = state.active.iter().find(|row| row.key == notice.thread) {
-                rows.push(self.card(inputs, row, Some(notice.open_verb()), &mut faces, cx));
+                rows.push(self.listed(inputs, row, Some(notice.open_verb()), &mut faces, cx));
             }
         }
         if state.pinned.is_empty() && state.active.is_empty() {
@@ -191,8 +193,8 @@ impl NavView {
             };
             for row in self.rows_of(state, shelf, shown > 0.0) {
                 let face = match shelf {
-                    Shelf::Working => self.card(inputs, row, None, &mut faces, cx),
-                    Shelf::Snoozed | Shelf::Parked => self.slim(inputs, row, shelf, &mut faces, cx),
+                    Shelf::Working => self.listed(inputs, row, None, &mut faces, cx),
+                    Shelf::Snoozed | Shelf::Parked => self.shelved(inputs, row, shelf, &mut faces, cx),
                 };
                 if row.selected {
                     clip(&mut body, &mut rows);
@@ -225,10 +227,8 @@ impl NavView {
         let measure = crate::Measure::Text(cx, inputs.width);
         let ghosts = ghosts.into_iter().map(|ghost| {
             let (top, opacity) = ghost.at(now);
-            let face = match &ghost.face {
-                NavFace::Card(row) => crate::ghost_card(row, &measure),
-                NavFace::Slim(row, time) => list::ghost_slim(row, time.clone(), &measure),
-            };
+            let face = &ghost.face;
+            let face = crate::ghost_row(&face.row, face.kind, face.time.clone(), &measure);
             div()
                 .absolute()
                 .left_0()
@@ -245,17 +245,11 @@ impl NavView {
             .child(flip::flip_list(&self.motion, body))
     }
 
-    /// The list with nothing above its shelves: T3's words, centred, and
-    /// Ferrite's way forward under them.
+    /// The list with nothing above its shelves: its words, and Ferrite's
+    /// way forward under them.
     fn empty(&self, inputs: &NavInputs, cx: &mut Context<Self>) -> AnyElement {
         let state = &inputs.state;
-        let anything = !(state.working.is_empty() && state.snoozed.is_empty())
-            || !state.parked.is_empty();
-        let words = if inputs.filtered.is_none() && anything {
-            "Nothing needs you".to_string()
-        } else {
-            list::empty_words(inputs.filtered.as_deref())
-        };
+        let words = list::empty_words(inputs.filtered.as_deref());
         let parked = (!state.parked.is_empty() && !inputs.shelf_open(Shelf::Parked)).then(|| {
             list::parked_link()
                 .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
@@ -290,10 +284,11 @@ impl NavView {
             .into_any_element()
     }
 
-    /// A Thread's card, wired, riding the list's motion: a press opens it
-    /// (`open`, a request's own door, else its Thread), ⌘/⇧ picks it, a
-    /// right press opens its menu, and a drag carries it onto the board.
-    fn card(
+    /// A listed Thread's row, wired, riding the list's motion: a press
+    /// opens it (`open`, a request's own door, else its Thread), ⌘/⇧ picks
+    /// it, a right press opens its menu, and a drag carries it onto the
+    /// board.
+    fn listed(
         &self,
         inputs: &NavInputs,
         row: &crate::ThreadRow,
@@ -302,19 +297,24 @@ impl NavView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let thread = row.key;
-        faces.push((NavKey::Card(thread), NavFace::Card(row.clone())));
-        let title = self.thread_title(inputs, row, true, cx);
-        let card = crate::thread_card(
+        let time = row
+            .activity_at
+            .map(|at| crate::row_age(at, ferrite_core::clock::system_time()))
+            .unwrap_or_default();
+        faces.push((NavKey::Listed(thread), self.face(row, RowKind::Listed, &time)));
+        let face = crate::thread_row(
             row,
-            title,
-            self.card_doors(inputs, row, cx),
+            RowKind::Listed,
+            time,
+            self.thread_title(inputs, row, true, cx),
+            self.listed_doors(inputs, row, cx),
             renaming(inputs, thread),
             &crate::Measure::Text(cx, inputs.width),
         )
         .children(self.cursor_reveal(NavItem::Thread(thread)))
         .children(self.shown_reveal(row))
         .children(self.hover_card(inputs, row, cx));
-        let card = self.pickable_card(card, thread, cx)
+        let face = self.pickable_card(face, thread, cx)
             .on_click(cx.listener(move |nav, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 if nav.pick_card(thread, event.modifiers(), cx) {
@@ -335,74 +335,49 @@ impl NavView {
                     cx.emit(NavEvent::Menu(NavMenu::Thread(thread), MenuAt::Point(event.position)));
                 }),
             );
-        flip::flip_row(&self.motion, NavKey::Card(thread), card).into_any_element()
+        flip::flip_row(&self.motion, NavKey::Listed(thread), face).into_any_element()
     }
 
-    /// What a Thread's card wires (`crate::CardDoors`): its hover strip —
-    /// Snooze, whose menu opens under it (hidden while a turn is queued),
-    /// and Park — for an open Thread; the pin's unpin; and the PR chip,
-    /// whose press opens the PR in the Panel's preview (⌘-press, in the
-    /// browser). Pin stays in the context menu.
-    fn card_doors(&self, inputs: &NavInputs, row: &crate::ThreadRow, cx: &mut Context<Self>) -> crate::CardDoors {
+    /// What a row last looked like, for its ghost.
+    fn face(&self, row: &crate::ThreadRow, kind: RowKind, time: &SharedString) -> NavFace {
+        NavFace {
+            row: row.clone(),
+            kind,
+            time: time.clone(),
+        }
+    }
+
+    /// A listed row's actions, for an open Thread: Snooze, whose menu
+    /// opens under it (hidden while a turn is queued), and Park, whose
+    /// press held across rows sweeps them.
+    fn listed_doors(&self, inputs: &NavInputs, row: &crate::ThreadRow, cx: &mut Context<Self>) -> crate::RowDoors {
         let thread = row.key;
         let id = row.tag();
-        let held = inputs.menu == Some(NavMenu::Snooze(thread));
-        let strip = inputs.open.get(&thread).map(|open| {
-            let mut buttons = Vec::new();
-            if !open.queued {
-                buttons.push(
-                    self.door(crate::snooze_button(id), NavMenu::Snooze(thread), "Snooze thread", inputs, cx)
-                        .into_any_element(),
-                );
-            }
-            buttons.push(
-                crate::park_button(id)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |nav, _: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            nav.arm_park_sweep(thread, cx);
-                        }),
-                    )
-                    .on_click(|_, _, cx| cx.stop_propagation())
+        let Some(open) = inputs.open.get(&thread) else {
+            return crate::RowDoors::default();
+        };
+        let mut actions = Vec::new();
+        if !open.queued {
+            actions.push(
+                self.door(crate::snooze_button(id, cx), NavMenu::Snooze(thread), "Snooze thread", inputs, cx)
                     .into_any_element(),
             );
-            crate::strip(buttons, crate::strip_w(!open.queued, &crate::Measure::Text(cx, inputs.width)))
-        });
-        let pin = crate::pin_glyph(id, true)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |_, _: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    cx.emit(NavEvent::Unpin(thread));
-                }),
-            )
-            .on_click(|_, _, cx| cx.stop_propagation())
-            .into_any_element();
-        let pr = row.pr.as_ref().map(|pr| {
-            crate::pr_chip(id, pr)
+        }
+        actions.push(
+            crate::park_button(id, cx)
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |_, event: &MouseDownEvent, _, cx| {
+                    cx.listener(move |nav, _: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
-                        cx.emit(NavEvent::OpenPr(thread, Open::of_modifiers(event.modifiers)));
-                    }),
-                )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |_, event: &MouseDownEvent, _, cx| {
-                        cx.stop_propagation();
-                        cx.emit(NavEvent::Menu(NavMenu::PrLink(thread), MenuAt::Point(event.position)));
+                        nav.arm_park_sweep(thread, cx);
                     }),
                 )
                 .on_click(|_, _, cx| cx.stop_propagation())
-                .into_any_element()
-        });
-        crate::CardDoors {
-            strip,
-            strip_held: held,
-            pr,
-            pin: Some(pin),
+                .into_any_element(),
+        );
+        crate::RowDoors {
+            actions,
+            held: inputs.menu == Some(NavMenu::Snooze(thread)),
         }
     }
 
@@ -442,23 +417,25 @@ impl NavView {
             .into_any_element()
     }
 
-    /// A card's hover detail, while the pointer rests on it — never during
-    /// a drag or with its Snooze menu open.
+    /// A row's hover card, while the pointer rests on it — never during a
+    /// drag or with its Snooze menu open.
     fn hover_card(&self, inputs: &NavInputs, row: &crate::ThreadRow, cx: &gpui::App) -> Option<AnyElement> {
         let snoozing = matches!(inputs.menu, Some(NavMenu::Snooze(_)));
         if snoozing
             || cx.has_active_drag()
-            || ferrite_ui::motion::hover_t(&crate::card_key(row.tag())) < 1.0
+            || ferrite_ui::motion::hover_t(&crate::row_key(row.tag())) < 1.0
         {
             return None;
         }
-        // T3's row tooltip: another machine's Thread names its machine
-        // first, after its Project.
-        let mut lines: Vec<_> = row
-            .elsewhere
-            .iter()
-            .map(|elsewhere| (ferrite_ui::icons::SERVER, elsewhere.machine.clone()))
-            .collect();
+        let mut lines = Vec::new();
+        if row.pinned {
+            lines.push((ferrite_ui::icons::PIN, "Pinned".into()));
+        }
+        // Another machine's Thread names its machine first, after its
+        // Project.
+        if let Some(elsewhere) = &row.elsewhere {
+            lines.push((ferrite_ui::icons::SERVER, elsewhere.machine.clone()));
+        }
         if let Some(branch) = &row.branch {
             lines.push((ferrite_ui::icons::BRANCH, branch.clone()));
         }
@@ -473,10 +450,10 @@ impl NavView {
         ))
     }
 
-    /// A Snoozed or Parked shelf's slim row, wired: a press opens (a
-    /// parked one revives), its action wakes or revives it, a right press
-    /// opens its menu.
-    fn slim(
+    /// A Snoozed or Parked shelf's row, wired: a press opens (a parked one
+    /// revives), its action wakes or revives it, a right press opens its
+    /// menu.
+    fn shelved(
         &self,
         inputs: &NavInputs,
         row: &crate::ThreadRow,
@@ -494,61 +471,55 @@ impl NavView {
                     .get(&thread)
                     .and_then(|open| open.snooze_until)
                     .unwrap_or(wall);
-                let wake = list::wake_button(id)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |_, _: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            cx.emit(NavEvent::Wake(thread));
-                        }),
-                    )
-                    .on_click(|_, _, cx| cx.stop_propagation());
-                (
-                    list::SlimTime::Snoozed(list::until_wake(until, wall)),
-                    wake.into_any_element(),
-                )
+                let wake = crate::wake_button(id, cx).on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(NavEvent::Wake(thread));
+                }));
+                (list::until_wake(until, wall), wake.into_any_element())
             }
             _ => {
-                let revive = list::revive_button(id)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |_, _: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            cx.emit(NavEvent::Revive(thread));
-                        }),
-                    )
-                    .on_click(|_, _, cx| cx.stop_propagation());
+                let revive = crate::revive_button(id, cx).on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(NavEvent::Revive(thread));
+                }));
                 let age = row
                     .activity_at
-                    .map(|at| crate::card_age(at, wall))
+                    .map(|at| crate::row_age(at, wall))
                     .unwrap_or_default();
-                (list::SlimTime::Parked(age), revive.into_any_element())
+                (age, revive.into_any_element())
             }
         };
-        faces.push((NavKey::Slim(thread), NavFace::Slim(row.clone(), time.clone())));
-        let title = if renaming(inputs, thread) {
-            list::SlimTitle::Editor(self.thread_title(inputs, row, false, cx))
-        } else {
-            list::SlimTitle::Row
-        };
-        let slim = list::slim_row(row, title, time, action, &crate::Measure::Text(cx, inputs.width))
-            .children(self.cursor_reveal(NavItem::Thread(thread)))
-            .children(self.shown_reveal(row))
-            .on_click(cx.listener(move |nav, _: &ClickEvent, window, cx| {
+        faces.push((NavKey::Shelved(thread), self.face(row, RowKind::Shelved, &time)));
+        let face = crate::thread_row(
+            row,
+            RowKind::Shelved,
+            time,
+            self.thread_title(inputs, row, false, cx),
+            crate::RowDoors {
+                actions: vec![action],
+                held: false,
+            },
+            renaming(inputs, thread),
+            &crate::Measure::Text(cx, inputs.width),
+        )
+        .children(self.cursor_reveal(NavItem::Thread(thread)))
+        .children(self.shown_reveal(row))
+        .children(self.hover_card(inputs, row, cx))
+        .on_click(cx.listener(move |nav, _: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            nav.close_snooze(cx);
+            cx.emit(NavEvent::Open(thread));
+            window.blur(cx);
+        }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |nav, event: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
-                nav.close_snooze(cx);
-                cx.emit(NavEvent::Open(thread));
-                window.blur(cx);
-            }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |nav, event: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    nav.pick_for_menu(thread, cx);
-                    cx.emit(NavEvent::Menu(NavMenu::Thread(thread), MenuAt::Point(event.position)));
-                }),
-            );
-        flip::flip_row(&self.motion, NavKey::Slim(thread), slim).into_any_element()
+                nav.pick_for_menu(thread, cx);
+                cx.emit(NavEvent::Menu(NavMenu::Thread(thread), MenuAt::Point(event.position)));
+            }),
+        );
+        flip::flip_row(&self.motion, NavKey::Shelved(thread), face).into_any_element()
     }
 }
 

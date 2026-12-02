@@ -1397,32 +1397,6 @@ impl CockpitView {
         self.cockpit.read(cx).roster().focused_thread()
     }
 
-    /// The one plane's seams: a `LINE` hairline closing the
-    /// head row from the nav's edge across (Claude's: the sidebar's head
-    /// has none), and from it down to the window's foot, one at the nav's
-    /// edge and one at the panel's. They
-    /// paint over the regions and take no pointer, so a region needs no
-    /// edge of its own.
-    fn plane_seams(&self, panel_w: f32) -> gpui::Div {
-        use ferrite_ui::theme::{HAIRLINE_W, HEAD, LINE};
-        let line = || div().absolute().bg(LINE);
-        let column = |at: gpui::Div| at.top(px(HEAD)).bottom_0().w(px(HAIRLINE_W));
-        div()
-            .debug_selector(|| "plane-seams".into())
-            .absolute()
-            .inset_0()
-            .child(
-                line()
-                    .left_0()
-                    .right_0()
-                    .top(px(HEAD - HAIRLINE_W))
-                    .h(px(HAIRLINE_W)),
-            )
-            .when(panel_w > 0.0, |seams| {
-                seams.child(column(line().right(px(panel_w))))
-            })
-    }
-
     /// Ferrite's own words to one Pane: a Notice in a Thread's transcript,
     /// or the error line under a draft's band.
     fn say_to(&mut self, pane: PaneIdentity, message: String, cx: &mut gpui::App) {
@@ -1939,15 +1913,7 @@ impl CockpitView {
         // the panel (`board_bounds`), riding or at rest.
         let board_top = ferrite_ui::frame::board_top();
         let panel_w = self.panel_column_w(cx);
-        let frame_right = self.board_right(cx) - panel_w;
-        let frame = || {
-            div()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .pt(px(board_top))
-                .pr(px(frame_right))
-        };
+        let frame = || div().flex_1().min_w_0().min_h_0().pt(px(board_top));
         let visible = self.visible_indices(cx);
         // The empty board names the provider CLIs it found: ask once.
         if self.cockpit.read(cx).environment_available()
@@ -2246,18 +2212,18 @@ impl CockpitView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .children(self.nav())
-                    // The board lies from its own left edge — the column's
-                    // width this frame — so it rides cmd-B with the column,
-                    // every frame (F-12).
+                    .children(self.nav(cx))
+                    // The board lies from the content card's left edge —
+                    // the column's width this frame — so it rides cmd-B
+                    // with the column, every frame (F-12).
                     .child(
                         div()
                             .debug_selector(|| "board".into())
                             .absolute()
                             .top_0()
-                            .bottom_0()
-                            .right(px(panel_w))
-                            .left(px(self.nav_width()))
+                            .bottom(px(ferrite_ui::theme::WINDOW_PAD))
+                            .right(px(self.board_right(cx)))
+                            .left(px(self.card_left()))
                             .flex()
                             .child(grid),
                     ),
@@ -2273,11 +2239,9 @@ impl CockpitView {
             .when(!self.columns.nav_folded(), |root| root.child(self.nav_resize_rail(cx)))
             .child(self.nav_edge_tab(cx))
             // The panel over the strip's right end: its tabs take
-            // their presses, the gaps between them still drag. Its toggle
-            // over both heads, in one place.
+            // their presses, the gaps between them still drag.
             .children(self.panel_element(window, cx))
-            .child(self.plane_seams(panel_w))
-            .children(self.title_tools_element(cx))
+            .child(self.card_seams(panel_w))
             .children(self.popup_element(window, cx))
             .child(self.sheets.clone())
             .child(self.toast_float())

@@ -1,7 +1,6 @@
-//! Every door to a link opens the one destination it names: a PR badge in
-//! the nav (press, ⌘-press, right-click, Copy), and a link in an answer.
+//! Every door to a link opens the one destination it names: a PR link's
+//! menu, the row's Thread link, and a link in an answer.
 use super::*;
-use crate::cockpit::surfaces::SurfaceId;
 
 const REPO_A: &str = "https://github.com/o/repo-a/pull/101";
 const REPO_B: &str = "https://github.com/o/repo-b/pull/202";
@@ -55,55 +54,10 @@ fn press(selector: String, button: MouseButton, modifiers: gpui::Modifiers, cx: 
     tick(cx);
 }
 
-fn badge(thread: ThreadKey) -> String {
-    format!("nav-card-pr-{}", thread.thread().get())
-}
-
-fn clipboard(cx: &mut gpui::VisualTestContext) -> Option<String> {
-    cx.read_from_clipboard().and_then(|item| item.text())
-}
-
-/// The audit's NAV-01: A is shown, its panel hidden, and B's PR badge is
-/// pressed. B's PR is what shows.
+/// The row keeps the Thread's menu, whose link is named for what it is.
 #[gpui::test]
-fn another_threads_pr_badge_shows_that_threads_pr(cx: &mut TestAppContext) {
-    let (view, [a, b], cx) = two_prs("link-pr-badge-b", Some(REPO_B), cx);
-    assert!(cx.debug_bounds("pr-header").is_none(), "nothing of a PR shows yet");
-    assert_eq!(view.read_with(cx, |view, cx| view.focused_thread(cx)), Some(a));
-
-    press(badge(b), MouseButton::Left, gpui::Modifiers::none(), cx);
-
-    assert_eq!(view.read_with(cx, |view, cx| view.focused_thread(cx)), Some(b));
-    let shown = view.read_with(cx, |view, _| view.panel.surfaces.get(b).map(|s| (s.open, s.active.clone())));
-    assert_eq!(shown, Some((true, Some(SurfaceId::PullRequest(202)))));
-    assert!(cx.debug_bounds("pr-header").is_some(), "its native detail is drawn");
-    assert_eq!(cx.opened_url(), None, "nothing left Ferrite");
-}
-
-/// Copy on the badge's own menu is the forge address of the PR pressed;
-/// the rest of the row keeps the Thread's menu, whose link is named for
-/// what it is.
-#[gpui::test]
-fn the_badges_menu_copies_the_pr_and_the_row_copies_the_thread(cx: &mut TestAppContext) {
-    let (view, [a, b], cx) = two_prs("link-pr-badge-menu", Some(REPO_B), cx);
-
-    press(badge(b), MouseButton::Right, gpui::Modifiers::none(), cx);
-    let labels: Vec<String> = view.read_with(cx, |view, cx| {
-        view.context_rows(MenuTarget::PrLink(b), cx)
-            .into_iter()
-            .flatten()
-            .map(|(item, _)| item.label.to_string())
-            .collect()
-    });
-    assert_eq!(
-        labels,
-        ["Open pull request", "Open in integrated browser", "Open in system browser", "Copy link address"]
-    );
-    let copy = debug_bounds(cx, "context-menu-row-4".into()).expect("Copy link address, under the rule");
-    cx.simulate_click(copy.center(), gpui::Modifiers::none());
-    tick(cx);
-    assert_eq!(clipboard(cx).as_deref(), Some(REPO_B), "B's forge URL");
-
+fn the_rows_menu_names_the_thread_link(cx: &mut TestAppContext) {
+    let (view, [a, _], cx) = two_prs("link-row-menu", Some(REPO_B), cx);
     press(format!("nav-thread-{}", a.thread().get()), MouseButton::Right, gpui::Modifiers::none(), cx);
     let labels: Vec<String> = view.read_with(cx, |view, cx| {
         view.context_rows(MenuTarget::Thread(a), cx)
@@ -115,19 +69,6 @@ fn the_badges_menu_copies_the_pr_and_the_row_copies_the_thread(cx: &mut TestAppC
     assert!(cx.debug_bounds("context-menu").is_some(), "the row's own menu opens");
     assert!(labels.contains(&"Copy thread link".to_string()), "{labels:?}");
     assert!(!labels.contains(&"Copy link".to_string()), "the label is not ambiguous");
-}
-
-#[gpui::test]
-fn a_command_press_on_the_badge_opens_the_forge_in_the_system_browser(cx: &mut TestAppContext) {
-    let (view, [a, b], cx) = two_prs("link-pr-badge-system", Some(REPO_B), cx);
-    let secondary = if cfg!(target_os = "macos") {
-        gpui::Modifiers::command()
-    } else {
-        gpui::Modifiers::control()
-    };
-    press(badge(b), MouseButton::Left, secondary, cx);
-    assert_eq!(cx.opened_url().as_deref(), Some(REPO_B));
-    assert_eq!(view.read_with(cx, |view, cx| view.focused_thread(cx)), Some(a), "the Thread stays");
 }
 
 /// A PR the forge has not given an address for opens natively, and says

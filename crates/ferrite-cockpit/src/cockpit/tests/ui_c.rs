@@ -145,14 +145,14 @@ fn subagents(fake: &Fake, stream: usize, count: usize) {
     }
 }
 
-/// A card's title takes its whole line. At the nav's own width, a Thread
-/// on a long worktree branch that runs five subagents
-/// is a 78px card: its title pinned to the card's text width, its branch
-/// cut in its middle on line 3 inside the card, so a long branch can
-/// never squeeze the title. The subagent count is never on the card.
+/// A row's title takes what its line leaves. At the nav's own width, a
+/// Thread on a long worktree branch that runs five subagents is one `ROW`
+/// line: its mark, the title from the mark's slot to the age, and no
+/// branch — a long branch can never squeeze the title. The branch and the
+/// subagent count are the hover card's, not the row's.
 #[gpui::test]
-fn a_card_title_takes_its_line_and_the_branch_its_own(cx: &mut TestAppContext) {
-    use ferrite_ui::theme::{NAV_CARD_H, S4};
+fn a_row_title_takes_its_line_and_the_branch_stays_off_it(cx: &mut TestAppContext) {
+    use ferrite_ui::theme::{AGE_W, ICON, ROW, S4};
     let (core, fake) = cockpit("nav-title-first", 2);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1440.), px(900.)));
@@ -200,26 +200,17 @@ fn a_card_title_takes_its_line_and_the_branch_its_own(cx: &mut TestAppContext) {
     for thread in &threads {
         let id = thread.thread().get();
         let title = bounds(cx, format!("nav-title-{id}"));
-        let card = bounds(cx, format!("nav-thread-{id}"));
-        assert_eq!(card.size.height, px(NAV_CARD_H), "three lines");
-        // One flat list (ADR 0040): every card's title starts at its pad
-        // and takes the rest of the line.
-        let pad = S4;
-        let expected = card.size.width - px(2.0 * pad);
+        let row = bounds(cx, format!("nav-thread-{id}"));
+        let age = bounds(cx, format!("nav-row-time-{id}"));
+        assert_eq!(row.size.height, px(ROW), "one line");
+        let start = row.left() + px(S4 + ICON + S4);
         assert!(
-            (title.size.width - expected).abs() < px(0.5),
-            "the title takes its line: {title:?}, {expected:?}"
+            (title.left() - start).abs() < px(0.5),
+            "the title starts past the mark's slot: {title:?} in {row:?}"
         );
-        assert!(
-            (title.left() - (card.left() + px(pad))).abs() < px(0.5),
-            "the title starts at the card's pad"
-        );
-        let branch = bounds(cx, format!("nav-card-branch-{id}"));
-        assert!(
-            branch.right() <= card.right() - px(S4) + px(0.5),
-            "the branch is cut inside the card: {branch:?}"
-        );
-        assert!(branch.top() >= title.bottom(), "on line 3");
+        assert!(title.right() <= age.left() - px(S4) + px(0.5), "and ends before the age");
+        assert_eq!(age.size.width, px(AGE_W));
+        assert!(debug_bounds(cx, format!("nav-card-branch-{id}")).is_none(), "no branch line");
         for gone in ["nav-subagents", "nav-mark"] {
             assert!(
                 debug_bounds(cx, format!("{gone}-{id}")).is_none(),

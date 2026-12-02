@@ -225,7 +225,7 @@ impl CockpitView {
     /// in its corner: short of the panel, an open Task's, and the Details
     /// cards standing there.
     fn toast_board_right(&self, window: &Window, cx: &gpui::App) -> f32 {
-        self.panel_column_w(cx) + self.task_panel_w(cx) + self.details_toast_inset(window, cx)
+        self.board_right(cx) + self.task_panel_w(cx) + self.details_toast_inset(window, cx)
     }
 }
 

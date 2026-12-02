@@ -278,6 +278,8 @@ pub const TOAST_W: f32 = 240.0;
 pub const THUMB: f32 = 56.0;
 /// Between the window's edge and its cards.
 pub const WINDOW_PAD: f32 = 8.0;
+/// A row's age, right-aligned in its column.
+pub const AGE_W: f32 = 28.0;
 
 // ----------------------------------------------------------------- motion
 
@@ -322,6 +324,8 @@ pub const MOTION_CHIP_IN: Timing = Timing { ms: 300, ease: EASE_CHIP };
 pub const MOTION_CHIP_OUT: Timing = Timing { ms: 160, ease: EASE };
 pub const MOTION_CHIP_FROM: f32 = 0.95;
 pub const MOTION_LIGHTBOX: Timing = Timing { ms: 260, ease: EASE_OUT };
+/// One turn of the working ring, linear (`.d-working`'s `spin`).
+pub const MOTION_SPIN_MS: u64 = 1_200;
 
 // ============================================================= end of base
 
@@ -562,15 +566,15 @@ pub const FALLBACK_GLYPHS: &[char] = &[
 
 /// The narrowest the sidebar resizes to.
 pub const NAV_MIN_W: f32 = SIDEBAR_W - 2.0 * S6;
-/// The head's project crumb, cut past this; a title never narrower.
-pub const HEAD_PROJECT_MAX_W: f32 = 10.0 * S6;
+/// The head's crumbs before the title, cut past this; a title never
+/// narrower than `VIEW_TITLE_MIN_W`.
+pub const CRUMB_MAX_W: f32 = 260.0;
 pub const VIEW_TITLE_MIN_W: f32 = 5.0 * S4;
-/// The title bar's two tools, the details card's toggle and the panel's.
-pub const TITLE_TOOLS_W: f32 = 2.0 * CTL + S2;
-/// The host traffic-light group: its close button's place in the head, and
-/// the group's width (three `ICON` buttons `S3` apart).
-pub const TRAFFIC_X: f32 = S5;
-pub const TRAFFIC_Y: f32 = (HEAD - ICON) / 2.0;
+/// The host traffic-light group: its close button's place in the
+/// sidebar's head (inside the window's pad, `S4` in), and the group's
+/// width (three `ICON` buttons `S3` apart).
+pub const TRAFFIC_X: f32 = WINDOW_PAD + S4;
+pub const TRAFFIC_Y: f32 = WINDOW_PAD + (HEAD - ICON) / 2.0;
 pub const TRAFFIC_W: f32 = 3.0 * ICON + 2.0 * S3;
 /// The history arrows in the head row, past the traffic lights.
 pub const HISTORY_X: f32 = TRAFFIC_X + TRAFFIC_W + S4;
@@ -1002,10 +1006,6 @@ pub const LIGHTBOX_BAR_H: f32 = S7 * 2.;
 pub const LIGHTBOX_SIDE: f32 = S7 * 2. + S6;
 pub const LIGHTBOX_FOOT_H: f32 = S7 + S6;
 pub const LIGHTBOX_ARROW: f32 = S7 + S5;
-/// **The line-end fade** (Claude's sidebar titles): a line too long for its
-/// box fades into the ground over its last `LINE_FADE`, where it would
-/// otherwise end in "…" (the nav's `fade::title_line`).
-pub const LINE_FADE: f32 = S7;
 pub const SELECTION_CITE_EDGE: f32 = S4;
 pub const SELECTION_CITE_NEAR: f32 = S4;
 pub const SELECTION_CITE_BELOW: f32 = S2;
@@ -1539,9 +1539,6 @@ pub const QUESTION_OTHER_H: f32 = LH_LG;
 // truncating box is pinned to what its row leaves it, measured from the
 // face's own advances (`nav::Measure`).
 
-pub const NAV_INSET: f32 = 0.0;
-pub const NAV_INSET_Y: f32 = 0.0;
-pub const NAV_R: f32 = 0.0;
 pub const NAV_EDGE_TAB_W: f32 = S5 + S1;
 /// The parked mark's `terminal`, at half ink.
 pub const NAV_PARKED_OPACITY: f32 = 0.5;
@@ -1553,70 +1550,23 @@ pub const NAV_AUTO_FOLD_BOARD_W: f32 = 35.0 * S6;
 pub const NAV_AUTO_FOLD_PANE_W: f32 = 12.0 * S6;
 pub const NAV_AUTO_FOLD_HYSTERESIS: f32 = 24.0;
 
-// **The Thread card** (`nav::card`, T3 Code's `SidebarThreadRow`,
-// docs/design/t3-reference/sidebar.md §3). Three lines in a fixed 78px
-// box: line 1 the Project badge, the Project's name and the status slot
-// (12px); line 2 the title (14px); line 3 the checkout — worktree,
-// branch, PR chip, Provider logo (12px). With nothing for line 3 the box
-// hugs lines 1 and 2 (60px) and the logo ends line 2. At rest a card has
-// no fill and no border: it is a fill only under the pointer (8% white),
-// for the shown Thread (11%) or selected (7%), and every fill snaps.
-//
-// **Colour is state, on line 1 alone.** Working is blue (a static dashed
-// ring, `Working 12m`), Done green (`CircleCheck`, `Done`), needs-you
-// amber (approval, plan) or indigo (a question), failed red; idle says
-// its age in the secondary label grey. Project hues live on badges only.
-// Busy cards recede so what needs the operator reads brightest: a
-// working card paints at 70% and comes up over 150ms under the pointer,
-// and every receded card's title is 400 at 75% ink.
+// A Thread's row (`nav::row`, the prototype's `.nrow.t`) is the base set
+// throughout: `ROW` high, `S4` in and between, `R_CTL`, the status mark's
+// `ICON` × `MARK` slot, the title `T_MD` in `TEXT_ROW` (`TEXT` under the
+// pointer, `W_LABEL` on the shown Thread), the Project's tag `T_2XS` mono
+// `W_LABEL` in `TEXT_3`, the age `AGE_W` wide in `T_SM` `TEXT_3`; `HOVER`
+// under the pointer, `SEL` shown or picked.
 
-/// A card's two lines, its box without a checkout line, and with one.
-pub const NAV_CARD_LINE1_H: f32 = LH_LG;
-pub const NAV_CARD_LINE2_H: f32 = LH_LG;
-pub const NAV_CARD_H_SHORT: f32 = 2.0 * S4 + NAV_CARD_LINE1_H + S2 + NAV_CARD_LINE2_H;
-pub const NAV_CARD_H: f32 = NAV_CARD_H_SHORT + S1 + MARK;
-/// A working card's opacity while it recedes; it comes up to 1 under the
-/// pointer over `MOTION_HOVER_REVEAL`.
-pub const NAV_CARD_RECEDED_OPACITY: f32 = 0.70;
 /// The title while the titler rewrites it.
-pub const NAV_CARD_RETITLING_OPACITY: f32 = 0.55;
-/// The status slot: at least 32px wide, its icon 16px, 4px before the word.
-pub const NAV_STATUS_MIN_W: f32 = 2.0 * S6;
-pub const NAV_PROVIDER_OPACITY: f32 = 0.60;
-/// A branch's kept tail (`nav::middle_truncate`): the last `/` segment up
-/// to 16 characters, else the last 10 snapped to a word boundary, never
-/// under 4; no cut while the branch is within 4 of its tail.
-pub const NAV_BRANCH_SEGMENT_MAX: usize = 16;
-pub const NAV_BRANCH_TAIL: usize = 10;
-pub const NAV_BRANCH_TAIL_MIN: usize = 4;
-/// A branch is cut only when it runs this many characters past its tail.
-pub const NAV_BRANCH_MIN_CUT: usize = 4;
-
-// --- The nav's one list (ADR 0040; `docs/design/t3-reference/sidebar.md`
-// §0-2, §4-13): cards stacked from the top, the Working, Snoozed and
-// Parked shelves anchored over the foot.
-
-/// 12px — the list's edge fade (T3's `--fade-size: .75rem`), not the
-/// transcript's `EDGE_FADE`.
+pub const NAV_RETITLING_OPACITY: f32 = 0.55;
+/// 12px — the list's edge fade, not the transcript's `EDGE_FADE`.
 pub const NAV_EDGE_FADE: f32 = S5;
-/// The column's surface grain (T3's `surface-grain`): a fractal-noise tile
-/// this wide, painted over the whole column.
-pub const NAV_GRAIN_TILE: f32 = 256.0;
 /// The first `NAV_PARKED_PAGE_FIRST` parked rows show, then `Show 25 more`
-/// pages `NAV_PARKED_PAGE` at a time (T3's settled tail).
+/// pages `NAV_PARKED_PAGE` at a time.
 pub const NAV_PARKED_PAGE_FIRST: usize = 10;
 pub const NAV_PARKED_PAGE: usize = 25;
-pub const NAV_SLIM_BADGE_OPACITY: f32 = 0.40;
-pub const NAV_SLIM_SLOT_MIN_W: f32 = 2.0 * S6;
-/// How long the undo notice stands before it fades out.
+/// How long the undo bar stands before it fades out.
 pub const NAV_UNDO_SHOWN_MS: u64 = 5000;
-pub const NAV_RESULT_AGE_W: f32 = 2.0 * S6;
-pub const NAV_RESULT_AGE_OPACITY: f32 = 0.55;
-/// The empty list's words: 12px in the muted ink at 60%, centred, 8px ×
-/// 24px padding, 8px between lines.
-pub const NAV_EMPTY_OPACITY: f32 = 0.60;
-pub const NAV_EMPTY_PAD_X: f32 = S7;
-pub const NAV_HOVER_CARD_MAX_W: f32 = 20.0 * S6;
 pub const NAV_TOOLTIP_DELAY_MS: u64 = 150;
 pub const NAV_TOOLTIP_HANDOFF_MS: u64 = 400;
 /// A list move travels at most this far (T3's `travel(h) = min(h, 40)`).

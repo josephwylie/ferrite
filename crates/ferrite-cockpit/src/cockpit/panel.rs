@@ -605,9 +605,9 @@ impl CockpitView {
     }
 
     /// What the board leaves at its right: the panel's column as far in as
-    /// it is (SPEC §4).
+    /// it is (SPEC §4), inside the content card's edge the window's pad in.
     pub(super) fn board_right(&self, cx: &gpui::App) -> f32 {
-        self.panel_column_w(cx)
+        self.panel_column_w(cx) + ferrite_ui::theme::WINDOW_PAD
     }
 
     /// ⌥⌘B, the View menu, the palette and the title bar's toggle: show or
@@ -731,10 +731,11 @@ impl CockpitView {
 
     // ------------------------------------------------------------ drawing
 
-    /// The panel's column, while it shows: laid over the window's right
-    /// edge from the top of the head row to the bar, after the head row's
-    /// drag strip, so its tabs take their presses and the gaps between them
-    /// still drag the window.
+    /// The panel's column, while it shows: inside the content card at its
+    /// right (the prototype's `.panel`), from the card's top to its foot,
+    /// after the head row's drag strip, so its tabs take their presses and
+    /// the gaps between them still drag the window. Its left hairline is
+    /// the card's (`card_seams`).
     pub(super) fn panel_element(
         &self,
         window: &mut Window,
@@ -804,11 +805,9 @@ impl CockpitView {
             div()
                 .debug_selector(|| "panel".into())
                 .absolute()
-                .top_0()
-                .right_0()
-                // A hairline short of the window's foot, as it stood
-                // above the old bottom bar's rule.
-                .bottom(px(ferrite_ui::theme::HAIRLINE_W))
+                .top(px(WINDOW_PAD))
+                .right(px(WINDOW_PAD))
+                .bottom(px(WINDOW_PAD))
                 .w(px(self.panel_column_w(cx)))
                 .overflow_hidden()
                 .bg(rgb(GROUND))
@@ -938,9 +937,9 @@ fn reads_panel_keys(tab: Option<&SurfaceId>) -> bool {
     matches!(tab, None | Some(SurfaceId::Files))
 }
 
-/// How far in from the window's right edge the title tools' right edge sits
-/// with no column to stand against: the panel's own padding, or on Windows
-/// just left of the caption buttons.
+/// How far in from the window's right edge a head's content ends at the
+/// window's edge: the panel's own padding, or on Windows just left of the
+/// caption buttons.
 pub(super) fn tools_inset() -> f32 {
     ferrite_ui::theme::S6 + ferrite_ui::theme::CAPTION_ALLOWANCE
 }

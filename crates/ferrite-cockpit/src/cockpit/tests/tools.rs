@@ -252,7 +252,7 @@ fn maximize_with_the_nav_folded_takes_its_room(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| view.set_nav_collapsed(true, cx));
     cx.simulate_resize(gpui::size(px(1440.), px(900.)));
     tick(cx);
-    assert!(cx.debug_bounds("nav-card").is_none(), "the nav is folded");
+    assert!(cx.debug_bounds("nav-column").is_none(), "the nav is folded");
     let rest = cx.debug_bounds("panel").unwrap().size.width;
     let door = cx.debug_bounds("panel-maximize").expect("in the head row");
     cx.simulate_click(door.center(), gpui::Modifiers::none());
@@ -323,7 +323,7 @@ fn the_tabs_survive_a_restart(cx: &mut TestAppContext) {
     assert_eq!(tabs, [SurfaceId::Overview, SurfaceId::Changes, SurfaceId::Background]);
     assert_eq!(active, Some(SurfaceId::Changes));
     assert!(cx.debug_bounds("changes").is_some(), "its body, read again");
-    assert!(cx.debug_bounds("nav-card").is_none());
+    assert!(cx.debug_bounds("nav-column").is_none());
     let width = cx.debug_bounds("panel").unwrap().size.width;
     assert_eq!(width, px(1900. - DOCK_THREAD_MIN_W), "maximized");
 }

@@ -154,7 +154,7 @@ fn the_view_titles_menu_button_owns_its_menu(cx: &mut TestAppContext) {
     tick(cx);
     let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
     let door = Door {
-        button: "view-title-chevron-shown".into(),
+        button: "view-title".into(),
         target: MenuTarget::Thread(thread),
         rows: labels(&[
             "Open in",
@@ -210,7 +210,7 @@ fn a_nav_cards_snooze_button_owns_its_menu(cx: &mut TestAppContext) {
     tick(cx);
     let thread = threads[0];
     let door = Door {
-        button: format!("nav-card-snooze-{}", thread.thread().get()),
+        button: format!("nav-snooze-{}", thread.thread().get()),
         target: MenuTarget::Snooze(thread),
         // The rows follow the clock: "Today at 6 pm" is offered only before then.
         rows: view.read_with(cx, |view, _| {
@@ -220,7 +220,7 @@ fn a_nav_cards_snooze_button_owns_its_menu(cx: &mut TestAppContext) {
     };
     let card = format!("nav-thread-{}", thread.thread().get());
     let show = move |cx: &mut gpui::VisualTestContext| {
-        if debug_bounds(cx, format!("nav-card-snooze-{}", thread.thread().get())).is_none() {
+        if debug_bounds(cx, format!("nav-snooze-{}", thread.thread().get())).is_none() {
             let card = bounds(cx, card.clone());
             cx.simulate_mouse_move(card.center(), None, gpui::Modifiers::none());
             tick(cx);
