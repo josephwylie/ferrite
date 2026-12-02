@@ -99,7 +99,7 @@ impl Kept {
         }
         state.active.sort_by_key(|row| asked.arrivals.latest_first(row.key));
         state.parked = self.parked.iter().map(|&number| self.row(number)).collect();
-        // Each Active card comes in the Inbox's order, as its row: here
+        // Each Active row comes in the Inbox's order, as its row: here
         // none asks anything, so each opens its Thread.
         let inbox = state
             .active
@@ -283,7 +283,7 @@ fn a_thread_back_in_active_comes_first(cx: &mut TestAppContext) {
     assert_eq!(names(&view, cx)[0], "Thread 3", "it arrived last");
 }
 
-/// A card's press asks for its Thread; a right press asks for its menu at
+/// A row's press asks for its Thread; a right press asks for its menu at
 /// the pointer; a slim row's Revive, a snoozed one's Wake, a shelf's
 /// header and New thread ask for theirs.
 #[gpui::test]
@@ -310,9 +310,9 @@ fn its_presses_say_what_they_ask(cx: &mut TestAppContext) {
     assert_eq!(heard.take(), ["NewThread"]);
 }
 
-/// Handed the keys, the list walks its rows in its order, cards then each
+/// Handed the keys, the list walks its rows in its order, rows then each
 /// shelf's header and rows, and stops at its ends; ⏎ on a header folds
-/// it, ⏎ on a card asks for it and gives the keys back.
+/// it, ⏎ on a row asks for it and gives the keys back.
 #[gpui::test]
 fn its_keys_walk_its_rows_and_open_the_one_chosen(cx: &mut TestAppContext) {
     let mut first = kept(&[(1, Section::Active), (2, Section::Active), (3, Section::Working)]);
@@ -337,7 +337,7 @@ fn its_keys_walk_its_rows_and_open_the_one_chosen(cx: &mut TestAppContext) {
     assert_eq!(cursor(cx), None);
 }
 
-/// The list takes the keys, its cursor on its first card, as ⌘I hands
+/// The list takes the keys, its cursor on its first row, as ⌘I hands
 /// them.
 fn hold_keys(view: &Entity<NavView>, cx: &mut VisualTestContext) {
     view.update_in(cx, |nav, window, cx| {
@@ -358,9 +358,9 @@ fn hover(cx: &mut VisualTestContext, selector: &str) {
     cx.run_until_parked();
 }
 
-/// ⌘-click toggles a card into the pick and ⇧-click spans it in the
-/// order the list draws; a menu on a picked card acts on the pick, on any
-/// other card on that card alone, which lets the pick go. A plain press
+/// ⌘-click toggles a row into the pick and ⇧-click spans it in the
+/// order the list draws; a menu on a picked row acts on the pick, on any
+/// other row on that row alone, which lets the pick go. A plain press
 /// clears it and opens.
 #[gpui::test]
 fn picks_span_the_drawing_order_and_a_menu_takes_them(cx: &mut TestAppContext) {
@@ -395,7 +395,7 @@ fn picks_span_the_drawing_order_and_a_menu_takes_them(cx: &mut TestAppContext) {
     assert_eq!(heard.take(), ["press 2"]);
 }
 
-/// A press on a card's Park sweeps across the cards the pointer is dragged
+/// A press on a row's Park sweeps across the rows the pointer is dragged
 /// over, and the release parks them all.
 #[gpui::test]
 fn a_park_press_sweeps_and_its_release_parks(cx: &mut TestAppContext) {
@@ -441,7 +441,7 @@ fn the_snooze_field_asks_the_window_and_waits_for_its_answer(cx: &mut TestAppCon
     assert_eq!(error(cx), None, "done, it closes");
 }
 
-/// A Park or a Snooze leaves the undo notice, which ⌘Z takes back while it
+/// A Park or a Snooze leaves the undo bar, which ⌘Z takes back while it
 /// stands, once; it fades out on its own after `NAV_UNDO_SHOWN_MS`.
 #[gpui::test]
 fn the_undo_notice_takes_back_the_last_act_while_it_stands(cx: &mut TestAppContext) {
@@ -473,7 +473,7 @@ fn the_undo_notice_takes_back_the_last_act_while_it_stands(cx: &mut TestAppConte
 
 /// Each menu button records where it stands for its menu to hang from,
 /// and its press asks for its own menu: the Filter's, the Factory's, a
-/// card's Snooze. Shut, it gives a tooltip at rest; with its menu up from
+/// row's Snooze. Shut, it gives a tooltip at rest; with its menu up from
 /// it, none, which would be drawn over the menu.
 #[gpui::test]
 fn a_menu_button_asks_for_its_menu_and_records_where_it_stands(cx: &mut TestAppContext) {

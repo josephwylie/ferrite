@@ -292,8 +292,8 @@ impl CockpitView {
             .absolute()
             .top_0()
             .bottom_0()
-            .left(px(self.nav_width() - 8.0))
-            .w(px(16.0))
+            .left(px(self.nav_width() - ferrite_ui::theme::S4))
+            .w(px(2.0 * ferrite_ui::theme::S4))
             .occlude()
             .cursor(gpui::CursorStyle::ResizeLeftRight)
             .on_mouse_down(

@@ -171,7 +171,7 @@ pub const SHELVES: [Shelf; 3] = [Shelf::Working, Shelf::Snoozed, Shelf::Parked];
 /// cockpit assembles it from O(1) reads plus its caches.
 #[derive(Clone, Default, PartialEq)]
 pub struct NavState {
-    /// Pinned cards (`Settings::pinned_threads`), in pin order.
+    /// Pinned rows (`Settings::pinned_threads`), in pin order.
     pub pinned: Vec<ThreadRow>,
     /// The Inbox: open Threads awaiting the operator, pending Decisions
     /// first, oldest request first, then the latest to arrive.
@@ -1134,7 +1134,7 @@ pub mod testing {
     }
 
     /// The lines under the title of the hover detail last drawn: what it
-    /// says beyond the card, in order.
+    /// says beyond the row, in order.
     pub fn drawn_hover_card() -> Vec<String> {
         DRAWN_HOVER_CARD.with(|drawn| drawn.borrow().clone())
     }

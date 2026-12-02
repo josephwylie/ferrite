@@ -314,7 +314,7 @@ impl NavView {
         .children(self.cursor_reveal(NavItem::Thread(thread)))
         .children(self.shown_reveal(row))
         .children(self.hover_card(inputs, row, cx));
-        let face = self.pickable_card(face, thread, cx)
+        let face = self.pickable_row(face, thread, cx)
             .on_click(cx.listener(move |nav, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 if nav.pick_card(thread, event.modifiers(), cx) {

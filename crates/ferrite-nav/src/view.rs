@@ -1,6 +1,6 @@
 //! The nav as a view of its own (ADR 0041). It owns what only the nav
 //! reads: its list's motion and folds, its scroll, its keyboard and
-//! cursor, its search, the cards picked or swept, the undo notice, the
+//! cursor, its search, the rows picked or swept, the undo bar, the
 //! Snooze field, and when each Thread came into its section. It reads
 //! what it draws (`NavInputs`) through the `Source`s the window makes
 //! over itself (`NavSources`), as often as the window says (`watch`: its
@@ -126,21 +126,21 @@ pub struct NavView {
     reveal: Rc<Cell<bool>>,
     /// Where the cursor's row was last drawn: ⇧F10 opens its menu there.
     cursor_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    /// The Thread whose card last scrolled into view for being shown
+    /// The Thread whose row last scrolled into view for being shown
     /// (`shown_reveal`): a focus change scrolls the new one's.
     shown: Rc<Cell<Option<ThreadKey>>>,
     /// The search field (`chrome`), and the Thread its ↑/↓ stand on: a
     /// Thread, not a place in the results, which live updates reorder.
     pub search: Entity<Composer>,
     pub search_pick: Cell<Option<ThreadKey>>,
-    /// The foot's undo notice: what the last Park or Snooze did, until it
+    /// The foot's undo bar: what the last Park or Snooze did, until it
     /// fades.
     pub undo: Option<NavUndo>,
-    /// The cards ⌘- and ⇧-click picked (`pick`), in picking order.
+    /// The rows ⌘- and ⇧-click picked (`pick`), in picking order.
     pub picked: Vec<ThreadKey>,
-    /// A Park press held down and sweeping across cards.
+    /// A Park press held down and sweeping across rows.
     park_sweep: Option<pick::ParkSweep>,
-    /// The Thread cards in the order the list last drew them: what a
+    /// The Thread rows in the order the list last drew them: what a
     /// ⇧-click and a sweep span.
     drawn: RefCell<Vec<ThreadKey>>,
     /// The pointer is over the nav's column: its scrollbar shows.
