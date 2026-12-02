@@ -286,7 +286,9 @@ pub(crate) fn turn_fold(
         .whitespace_nowrap()
         .child(SharedString::from(face.label.to_owned()))
         .child(chevron);
-    let time = face.started.map(|stamp| {
+    // The prototype's `.srow .at`: unseen at rest, fading in under the
+    // pointer; at rest it is not drawn at all.
+    let time = face.started.filter(|_| t > 0.0).map(|stamp| {
         let time = div()
             .id(SharedString::from(format!("{}-time", face.key)))
             .debug_selector(|| "turn-fold-time".into())

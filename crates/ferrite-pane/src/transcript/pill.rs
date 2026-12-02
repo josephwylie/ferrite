@@ -15,8 +15,9 @@ impl TranscriptView {
     }
 
     /// Scroll to end: while the reader is scrolled away from the tail, a
-    /// glass pill (`pill::Pill::ToEnd`) `S7 + S1` over the transcript's
-    /// foot eases back to it. It shows `SCROLL_END_SHOW_DELAY_MS` after it
+    /// glass pill (`pill::Pill::ToEnd`) `S6 + S4` over the transcript's
+    /// foot (the prototype's `.toend{bottom:112px}` over its 88px Composer)
+    /// eases back to it. It shows `SCROLL_END_SHOW_DELAY_MS` after it
     /// is first wanted in this namespace (so a Subject switch never flashes
     /// it), fading in over `FADE_QUICK`, and goes at once; never while the
     /// find bar is open, nor while a programmatic scroll moves.
@@ -80,7 +81,7 @@ impl TranscriptView {
                 .absolute()
                 .left_0()
                 .right_0()
-                .bottom(px(theme::S7 + theme::S1))
+                .bottom(px(theme::S6 + theme::S4))
                 .flex()
                 .justify_center()
                 .child(ferrite_ui::motion::fade_in(

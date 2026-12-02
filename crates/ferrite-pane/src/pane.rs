@@ -2443,7 +2443,7 @@ mod tests {
         });
         cx.simulate_resize(size(px(520.), px(900.)));
         cx.run_until_parked();
-        let tall = px(theme::CTL_SM + 2. * theme::S1);
+        let tall = px(theme::CTL_SM);
         let line = px(theme::LH_TX);
         let rows = [
             cx.debug_bounds("tool-row-multi")
@@ -2554,12 +2554,17 @@ mod tests {
         }
         // A shut call previews nothing it printed.
         assert!(!open.contains("12 matched"), "{open}");
-        // The calls are work rows on the summary's edge, under it, no card
-        // and no rules: listed, they touch, `CTL_SM` apart.
+        // The calls are work rows under the summary, behind the list's
+        // hairline (`S3` in, `STEP_LIST_PAD_L` past it), no card: listed,
+        // they touch, `CTL_SM` apart.
         let summary = cx.debug_bounds("tool-group-g1").unwrap();
         let list = cx.debug_bounds("tool-group-members").unwrap();
         let member = cx.debug_bounds("tool-row-g1").unwrap();
-        assert!((member.left() - summary.left()).abs() <= px(1.0), "{member:?} {summary:?}");
+        let inset = px(theme::S3 + theme::HAIRLINE_W + theme::STEP_LIST_PAD_L);
+        assert!(
+            ((member.left() - summary.left()) - inset).abs() <= px(1.0),
+            "{member:?} {summary:?}"
+        );
         assert!(list.top() >= summary.bottom(), "the list hangs under it");
         let second = cx.debug_bounds("tool-row-g2").unwrap();
         assert!(

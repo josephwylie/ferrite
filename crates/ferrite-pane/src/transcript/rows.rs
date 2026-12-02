@@ -1529,12 +1529,13 @@ mod tests {
                 }
             ]
         );
-        // The new head is a prompt band flush to the top in place of its
-        // blank line: a changed row, re-measured, while the rest keep their
-        // Rcs.
-        assert!(!Rc::ptr_eq(&old[2], rows.get(0).unwrap()));
+        // The new head is a prompt that already stood flush under the
+        // answer before it (an answer carries its space at its foot), so
+        // it is the same row: every row kept keeps its Rc and none is
+        // re-measured.
+        assert!(Rc::ptr_eq(&old[2], rows.get(0).unwrap()));
         assert_eq!(rows.get(0).unwrap().gap(), 0.);
-        assert_eq!(delta.remeasure, vec![0]);
+        assert!(delta.remeasure.is_empty());
         assert!(Rc::ptr_eq(&old[3], rows.get(1).unwrap()));
     }
 

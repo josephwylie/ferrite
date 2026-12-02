@@ -354,12 +354,12 @@ fn transcript_rows_share_one_content_edge_and_the_gap_table(cx: &mut TestAppCont
         let fold = cx.debug_bounds("turn-fold").unwrap();
         let tools = cx.debug_bounds("tool-group-spacing-0").unwrap();
         let answer = cx.debug_bounds("transcript-answer").unwrap();
-        // The blocks stand `S7` apart: the fold under the prompt's foot
-        // (its bubble's padding, then the foot its hover row hangs in), the
-        // opened work under the fold, the answer under the work;
-        // consecutive calls fold into one summary row.
+        // The blocks stand `S7` apart (the prototype's `.tx{gap:20px}`):
+        // the fold under the prompt, the opened work under the fold, the
+        // answer under the work; consecutive calls fold into one summary
+        // row.
         use ferrite_ui::theme::{ICON_SM, S4, S7};
-        assert_eq!(fold.top() - prompt.bottom(), px(S4 + S7));
+        assert_eq!(fold.top() - prompt.bottom(), px(S7));
         assert_eq!(tools.top() - fold.bottom(), px(S7));
         assert!(
             cx.debug_bounds("tool-row-spacing-1").is_none(),
@@ -1430,11 +1430,13 @@ fn wheel_inside_an_expanded_tool_group_only_scrolls_its_tools(cx: &mut TestAppCo
         "the bottom edge must not pass wheel events to the transcript"
     );
 
-    let top_fade = cx.debug_bounds("tool-group-fade-top").unwrap().center();
-    wheel(cx, top_fade, 48.);
+    // The list has no fades (the prototype's `.sbody.list`): its top edge
+    // is the list's as much as its middle.
+    let top_edge = gpui::point(group.center().x, group.top() + px(4.));
+    wheel(cx, top_edge, 48.);
     assert!(
         first_top(cx) > bottom,
-        "the top fade still scrolls the tools"
+        "the list's top edge still scrolls the tools"
     );
     assert_eq!(outer_anchor(), anchor);
     wheel(cx, group.center(), 100000.);
@@ -1447,26 +1449,13 @@ fn wheel_inside_an_expanded_tool_group_only_scrolls_its_tools(cx: &mut TestAppCo
         anchor,
         "the top edge must not pass wheel events to the transcript"
     );
-    let bottom_fade = cx.debug_bounds("tool-group-fade-bottom").unwrap().center();
-    wheel(cx, bottom_fade, -48.);
+    let bottom_edge = gpui::point(group.center().x, group.bottom() - px(4.));
+    wheel(cx, bottom_edge, -48.);
     assert!(
         first_top(cx) < start,
-        "the bottom fade still scrolls the tools"
+        "the list's bottom edge still scrolls the tools"
     );
     assert_eq!(outer_anchor(), anchor);
-
-    let before_padding = first_top(cx);
-    wheel(
-        cx,
-        gpui::point(group.center().x, group.bottom() - px(1.)),
-        -48.,
-    );
-    assert_eq!(first_top(cx), before_padding);
-    assert_eq!(
-        outer_anchor(),
-        anchor,
-        "the group padding must not pass wheel events to the transcript"
-    );
 
     wheel(cx, outside, 48.);
     assert_ne!(

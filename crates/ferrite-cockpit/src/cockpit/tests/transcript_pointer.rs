@@ -323,6 +323,14 @@ fn double_click_selects_the_word_and_triple_click_the_line(cx: &mut TestAppConte
         .unwrap();
     tick(cx);
 
+    // Triple-click takes the rendered run whole. The lower run first: a
+    // selection's Cite hangs below and right of where the mouse went up.
+    let on_honest = caret(&view, cx, 1, 10);
+    press(cx, on_honest, 3);
+    cx.simulate_mouse_up(on_honest, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_keystrokes("cmd-c");
+    assert_eq!(clipboard(cx).as_deref(), Some("keep it honest"));
+
     // Double-click lands mid "make" and takes the whole word.
     let on_make = caret(&view, cx, 0, 2);
     cx.simulate_click(on_make, gpui::Modifiers::none());
@@ -330,13 +338,6 @@ fn double_click_selects_the_word_and_triple_click_the_line(cx: &mut TestAppConte
     cx.simulate_mouse_up(on_make, gpui::MouseButton::Left, gpui::Modifiers::none());
     cx.simulate_keystrokes("cmd-c");
     assert_eq!(clipboard(cx).as_deref(), Some("make"));
-
-    // Triple-click takes the rendered run whole.
-    let on_honest = caret(&view, cx, 1, 10);
-    press(cx, on_honest, 3);
-    cx.simulate_mouse_up(on_honest, gpui::MouseButton::Left, gpui::Modifiers::none());
-    cx.simulate_keystrokes("cmd-c");
-    assert_eq!(clipboard(cx).as_deref(), Some("keep it honest"));
 }
 
 /// #27 fix round: chrome is not selectable ground. A double-click in
@@ -515,14 +516,15 @@ fn a_selections_cite_becomes_a_tray_card_and_sends(cx: &mut TestAppContext) {
     tick(cx);
     assert!(!offered(&view, cx));
 
-    // "al|ph|a" on one line: the button's corner is where the mouse went up,
-    // 24 tall.
+    // "al|ph|a" on one line: the button's corner is `S2` right of and `S5`
+    // under where the mouse went up (the prototype's `.citepill`), 24 tall.
     let (_, to) = drag(&view, cx, (3, 2), (3, 4));
     assert!(offered(&view, cx), "the drag offers its Cite");
     let cite = cx.debug_bounds("selection-reply-quote").expect("Cite draws");
+    let corner = to + gpui::point(px(ferrite_ui::theme::S2), px(ferrite_ui::theme::S5));
     assert!(
-        (cite.left() - to.x).abs() < px(1.) && (cite.top() - to.y).abs() < px(1.),
-        "at the pointer: {cite:?} against {to:?}"
+        (cite.left() - corner.x).abs() < px(1.) && (cite.top() - corner.y).abs() < px(1.),
+        "by the pointer: {cite:?} against {to:?}"
     );
     assert!((cite.size.height - px(ferrite_ui::theme::CTL_SM)).abs() < px(1.));
 

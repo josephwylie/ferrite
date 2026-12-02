@@ -535,8 +535,8 @@ fn scroll_to_end_shows_after_its_delay_and_hides_at_once(cx: &mut TestAppContext
     let list = scroll(&view, cx).bounds();
     assert_eq!(
         list.bottom() - pill.bottom(),
-        px(ferrite_ui::theme::S4),
-        "its foot is `S4` above the Composer's top"
+        px(ferrite_ui::theme::S6 + ferrite_ui::theme::S4),
+        "its foot is 24 above the Composer's box, as the prototype's"
     );
     // Back at the tail: gone on the very next frame.
     transcript(&view, cx).update(cx, |transcript, cx| {

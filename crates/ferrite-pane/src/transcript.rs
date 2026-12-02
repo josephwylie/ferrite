@@ -1006,7 +1006,9 @@ impl TranscriptView {
                 else {
                     return;
                 };
-                let into = (row.gap() - theme::S6).max(0.);
+                // `S6` of room over the bubble: its own gap's, or the foot
+                // of the answer above it when it stands flush.
+                let into = row.gap() - theme::S6;
                 self.send_anchor = Some(row.id().clone());
                 self.runway.set(Runway {
                     jump: Some(into),

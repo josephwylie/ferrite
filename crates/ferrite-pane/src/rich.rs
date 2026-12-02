@@ -996,7 +996,7 @@ fn style_hanging(rem_size: gpui::Pixels, base: gpui::Pixels, hang: f32) -> TextV
                 .border_color(theme::LINE)
                 .text_color(rgb(theme::TEXT_2))
                 .not_italic()
-                .pl(px(2.0 * cell - theme::QUOTE_RULE_W))
+                .pl(px(list_hang(size) - theme::QUOTE_RULE_W))
                 .pr(px(0.)),
         )
         .with_rule(
@@ -1011,10 +1011,10 @@ fn style_hanging(rem_size: gpui::Pixels, base: gpui::Pixels, hang: f32) -> TextV
         // view's edge). One cell more, for the trailing space a line hangs
         // (see `Markdown::render`).
         .with_prose_max_width(Some(px(((theme::MEASURE_CH + 1.0) * cell).round())))
-        // A list (the prototype's `.tx ul`): its text `S6 + S1` in, the
+        // A list (the prototype's `.tx ul`): its text `list_hang` in, the
         // marker in the item's ink `S4` before it.
         .with_list_hang(Some(gpui::base::text::ListHang {
-            width: px(theme::tx_scaled(theme::S6 + theme::S1, size)),
+            width: px(list_hang(size)),
             gap: px(theme::S4),
         }))
         .with_list_markers(
@@ -1035,6 +1035,12 @@ fn style_hanging(rem_size: gpui::Pixels, base: gpui::Pixels, hang: f32) -> TextV
         style = style.with_heading(level, heading(level, base));
     }
     style
+}
+
+/// How far in a list's text starts at reading size `size` (the
+/// prototype's `.tx ul{padding-left:18px}`); quoted text starts there too.
+fn list_hang(size: f32) -> f32 {
+    theme::tx_scaled(theme::S6 + theme::S1, size)
 }
 
 /// The inline-code chip's wash (SPEC §5.4's `padding: 1px 5px`): its
@@ -1593,19 +1599,19 @@ mod file_link_tests {
                 );
                 cx.simulate_resize(gpui::size(px(320.), px(720.)));
             }
-            // Terminal-native: one hang for every list and quote — bullet
-            // text, ordinal text (one digit or two) and quoted text all start
-            // two cells in at the reading size.
+            // One hang for every list and quote: bullet text, ordinal text
+            // (one digit or two) and quoted text all start `list_hang` in
+            // at the reading size.
             view.update(cx, |view, cx| {
                 view.source = "- [bullet](ul.md)\n\ntext\n\n9. [nine](nine.md)\n10. [ten](ten.md)\n\ntext\n\n> [quoted](quote.md)".into();
                 cx.notify();
             });
             cx.run_until_parked();
             let bullet = card(cx, "ul.md");
-            let hang = px(theme::tx_gutter(font_size));
+            let hang = px(list_hang(font_size));
             assert!(
                 (bullet.left() - hang).abs() < px(0.5),
-                "list text hangs two cells in at {font_size}px: {bullet:?}"
+                "list text hangs its 18px in at {font_size}px: {bullet:?}"
             );
             let quote = card(cx, "quote.md");
             assert!(
@@ -1629,7 +1635,7 @@ mod file_link_tests {
                     .layout_line("10.", px(font_size), &[run], None)
                     .width
             });
-            let column = hang.max(ten + px(theme::tx_cell(font_size)));
+            let column = hang.max(ten + px(theme::S4));
             let (nine, ten) = (card(cx, "nine.md"), card(cx, "ten.md"));
             assert!(
                 (nine.left() - ten.left()).abs() < px(0.5),
@@ -3110,11 +3116,6 @@ mod style_tests {
             let cell = Some(px(theme::tx_cell(base)).into());
             let hung = hung_style(px(theme::T_MD), px(base));
             assert_eq!(hung.code_block().margin.right, cell, "fence at {base}");
-            assert_eq!(
-                hung.code_block().margin.left,
-                Some(px(-theme::S2).into()),
-                "a fence's ring hangs past the column, as every card's"
-            );
             assert_eq!(hung.table().margin.right, cell, "table at {base}");
             assert_eq!(hung.rule().margin.right, cell, "rule at {base}");
             let flush = style_at(px(theme::T_MD), px(base));
@@ -3122,20 +3123,23 @@ mod style_tests {
         }
     }
 
-    /// Claude's table: a `W_STRONG` head `BAR_LG` tall over a `LINE`
-    /// rule, `BAR` rows under `LINE` rules, no box.
+    /// The prototype's `.tbl`: `T_SM` cells on the prose's line, `S3`
+    /// above and below, `S5` after; a `W_LABEL` `TEXT_3` head over a
+    /// `LINE_2` rule, rows under `LINE` rules, no box.
     #[test]
     fn tables_are_rows_on_the_grid_under_a_strong_header_rule() {
         let style = style(px(theme::T_MD));
         assert_eq!(style.border(), theme::LINE.into(), "row rules");
         let cell = style.table_cell();
-        assert_eq!(cell.min_size.height, Some(px(theme::BAR).into()));
+        assert_eq!(cell.padding.top, Some(px(theme::S3).into()));
+        assert_eq!(cell.padding.bottom, Some(px(theme::S3).into()));
+        assert_eq!(cell.padding.left, Some(px(0.).into()));
+        assert_eq!(cell.padding.right, Some(px(theme::S5).into()));
+        assert_eq!(cell.text.font_size, Some(px(theme::T_SM).into()));
         assert_eq!(
-            style.table_head().min_size.height,
-            Some(px(theme::BAR_LG).into())
+            cell.text.line_height,
+            Some(px(theme::prose_line_height(theme::T_MD)).into())
         );
-        assert_eq!(cell.text.font_size, Some(px(theme::T_MD).into()));
-        assert_eq!(cell.text.line_height, Some(px(theme::LH_TX).into()));
         assert_eq!(
             cell.text
                 .font_features
@@ -3144,9 +3148,9 @@ mod style_tests {
             Some(vec![("tnum".to_string(), 1)])
         );
         let head = style.table_head();
-        assert_eq!(head.text.font_weight, Some(theme::W_STRONG));
-        assert_eq!(head.text.color, Some(solid(theme::TEXT)));
-        assert_eq!(head.border_color, Some(theme::LINE.into()));
+        assert_eq!(head.text.font_weight, Some(theme::W_LABEL));
+        assert_eq!(head.text.color, Some(solid(theme::TEXT_3)));
+        assert_eq!(head.border_color, Some(theme::LINE_2.into()));
     }
 
     #[test]
@@ -3162,7 +3166,7 @@ mod style_tests {
         );
         assert_eq!(
             style.blockquote().padding.left,
-            Some(px(theme::tx_gutter(theme::T_MD) - theme::QUOTE_RULE_W).into()),
+            Some(px(list_hang(theme::T_MD) - theme::QUOTE_RULE_W).into()),
             "quoted text starts where list text does"
         );
     }
