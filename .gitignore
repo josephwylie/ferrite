@@ -21,3 +21,7 @@ __pycache__/
 # agent instructions (local only)
 CLAUDE.md
 AGENTS.md
+
+# local audit evidence and research notes
+docs/audits/*/evidence/
+docs/research/
