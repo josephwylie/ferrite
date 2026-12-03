@@ -261,21 +261,41 @@ pub(super) fn command_rows(commands: &[ferrite_core::SessionCommand], filter: &s
 }
 
 /// The `@` menu's rows: the walked files through the fuzzy filter, which
-/// runs over the whole relative path.
+/// runs over the whole relative path, best first (`mention_rank`).
 pub(super) fn mention_rows(files: &[String], filter: &str) -> Vec<pane::MenuRow> {
-    let mut scored: Vec<(i64, pane::MenuRow)> = files
+    let mut ranked: Vec<_> = files
         .iter()
-        .filter_map(|file| {
-            let (score, _) = ferrite_ui::fuzzy::matches(filter, file)?;
-            Some((score, file_row(file.clone())))
-        })
+        .filter_map(|file| Some((mention_rank(filter, file)?, file)))
         .collect();
-    scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-    scored
+    ranked.sort_by_key(|(rank, _)| *rank);
+    ranked
         .into_iter()
         .take(MENU_ROWS_MAX)
-        .map(|(_, row)| row)
+        .map(|(_, file)| file_row(file.clone()))
         .collect()
+}
+
+/// Where `file` ranks for `filter`, lower first, or `None` where it does
+/// not match: a name that starts with the filter, then a name that holds
+/// it, then a path that alone does, each by its match. The filter reads a
+/// path from the left, so for `the` it finds `crates/ui/src/theme.rs`'s
+/// letters in `crates` and would rank it under `shelf.rs`.
+fn mention_rank(filter: &str, file: &str) -> Option<(u8, std::cmp::Reverse<i64>)> {
+    let stem = file.strip_suffix('/').unwrap_or(file);
+    let name = &stem[name_at(stem)..];
+    if let Some((score, _)) = ferrite_ui::fuzzy::matches(filter, name) {
+        let leads = name
+            .get(..filter.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(filter));
+        return Some((if leads { 0 } else { 1 }, std::cmp::Reverse(score)));
+    }
+    let (score, _) = ferrite_ui::fuzzy::matches(filter, file)?;
+    Some((2, std::cmp::Reverse(score)))
+}
+
+/// Where the last segment of a relative path with no trailing `/` starts.
+fn name_at(stem: &str) -> usize {
+    stem.rfind('/').map_or(0, |at| at + 1)
 }
 
 /// Preserve provider order, while keeping repository metadata and
@@ -305,8 +325,7 @@ pub(super) fn native_mention_rows(files: &[ferrite_core::prompt_files::FileSugge
 /// name the last segment, that slash kept, its directory everything
 /// before, and the whole path what a pick inserts.
 fn file_row(path: String) -> pane::MenuRow {
-    let stem = path.strip_suffix('/').unwrap_or(&path);
-    let split = stem.rfind('/').map(|at| at + 1).unwrap_or(0);
+    let split = name_at(path.strip_suffix('/').unwrap_or(&path));
     pane::MenuRow {
         name: path[split..].to_string().into(),
         detail: path[..split.saturating_sub(1)].to_string().into(),

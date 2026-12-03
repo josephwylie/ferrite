@@ -289,6 +289,35 @@ fn mention_rows_split_name_from_directory() {
     assert_eq!(rows[0].insert.as_ref(), "src/nested/");
 }
 
+/// A file named for the filter comes before one whose path alone holds
+/// it, however early the path's letters fall; names that start with it
+/// keep the walk's order between them.
+#[test]
+fn mention_rows_rank_a_name_over_a_path() {
+    let files = [
+        "crates/ferrite-nav/src/shelf.rs",
+        "crates/ferrite-ui/src/theme.rs",
+        "docs/design/the-look.md",
+        "crates/ferrite-ui/src/lathe.rs",
+        "crates/ferrite-ui/assets/themes/",
+    ]
+    .map(String::from);
+    let inserts: Vec<_> = mention_rows(&files, "the")
+        .into_iter()
+        .map(|row| row.insert.to_string())
+        .collect();
+    assert_eq!(
+        inserts,
+        [
+            "crates/ferrite-ui/src/theme.rs",
+            "docs/design/the-look.md",
+            "crates/ferrite-ui/assets/themes/",
+            "crates/ferrite-ui/src/lathe.rs",
+            "crates/ferrite-nav/src/shelf.rs",
+        ]
+    );
+}
+
 /// A lone `/` is the line's text: the placeholder goes with the first
 /// key, and nothing is written after the slash.
 #[gpui::test]
