@@ -1530,6 +1530,8 @@ pub fn approval_source(decision: &Decision) -> Option<String> {
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned)
         .or_else(|| decision.input.as_str().map(str::to_owned))
+        // A plan to approve reads as the plan.
+        .or_else(|| decision.input.get("plan").and_then(serde_json::Value::as_str).map(str::to_owned))
         .or_else(|| {
             (!decision.input.is_null()).then(|| {
                 serde_json::to_string_pretty(&decision.input)

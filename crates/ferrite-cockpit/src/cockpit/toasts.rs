@@ -380,9 +380,13 @@ impl CockpitView {
     /// A provider's 5-hour or weekly window rising past one of the
     /// operator's thresholds: one toast per crossing, left up — the
     /// allowance is the account's, and every Thread on it draws it down.
+    /// The prototype drew none: it is a request card's words in the
+    /// card's frame (`decision::notice`), which allowance in its `WARN`
+    /// eyebrow, how much is used as its title.
     pub(super) fn present_allowance_warnings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use ferrite_core::allowance::LimitWindow;
-        use gpui::component::notification::{Notification, NotificationType};
+        use ferrite_ui::theme::{FLOAT, HAIRLINE_W, LINE_2, R_CARD, S5};
+        use gpui::component::notification::Notification;
         use gpui::component::WindowExt as _;
         for warning in self.cockpit.update(cx, |cockpit, _| cockpit.take_allowance_warnings()) {
             let span = match warning.window {
@@ -390,17 +394,21 @@ impl CockpitView {
                 LimitWindow::Weekly => "weekly",
             };
             let provider = ferrite_ui::provider::title(warning.provider);
+            let eyebrow = SharedString::from(format!("{provider} {span} allowance"));
+            let title = SharedString::from(format!("{:.0}% used", warning.used_fraction * 100.0));
+            let note = SharedString::from(format!(
+                "Past your {}% warning. Every {provider} Thread draws on it.",
+                warning.threshold
+            ));
             window.push_notification(
                 Notification::new()
-                    .title(format!(
-                        "{provider} {span} allowance {:.0}% used",
-                        warning.used_fraction * 100.0
-                    ))
-                    .message(format!(
-                        "Past your {}% warning. Every {provider} Thread draws on it.",
-                        warning.threshold
-                    ))
-                    .with_type(NotificationType::Warning)
+                    .content(move |_, _, _| {
+                        ferrite_pane::decision::notice(eyebrow.clone(), title.clone(), note.clone()).into_any_element()
+                    })
+                    .p(px(S5 - HAIRLINE_W))
+                    .rounded(px(R_CARD))
+                    .bg(rgb(FLOAT))
+                    .border_color(LINE_2)
                     .autohide(false),
                 cx,
             );

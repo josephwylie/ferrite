@@ -134,9 +134,9 @@ pub fn context_label(permission_mode: &str, sandbox: Option<&str>) -> SharedStri
 }
 
 /// An approval's ask, as Claude's card words it: `Allow Claude to run
-/// this command?`, `…to edit notes.md?`, `…to fetch <url>?`, else `…to use
-/// <Tool>?` — the provider named (`the agent` when none is known), the tool
-/// as the transcript names it.
+/// this command?`, `…to edit notes.md?`, `…to fetch <url>?`, `…to proceed
+/// with this plan?`, else `…to use <Tool>?` — the provider named (`the
+/// agent` when none is known), the tool as the transcript names it.
 pub fn approval_lead(decision: &Decision, provider: Option<Provider>) -> SharedString {
     let who = provider.map_or("the agent", ferrite_ui::provider::title);
     let url = ["url", "uri"]
@@ -152,6 +152,8 @@ pub fn approval_lead(decision: &Decision, provider: Option<Provider>) -> SharedS
         format!("edit {name}")
     } else if let Some(url) = url {
         format!("fetch {url}")
+    } else if decision.tool_name == "ExitPlanMode" {
+        "proceed with this plan".to_string()
     } else {
         match tool_word(&decision.tool_name) {
             "" => return format!("Allow {who} to go ahead?").into(),
@@ -696,6 +698,29 @@ pub fn card(serial: u64, children: impl IntoIterator<Item = AnyElement>) -> AnyE
         .text_color(rgb(theme::TEXT))
         .children(children);
     ferrite_ui::motion::promote_in(("decision-in", serial as usize), card).into_any_element()
+}
+
+/// A card's words where a toast frames them (the allowance warning): its
+/// `eyebrow`, its `title` and its `note`, `S4` apart in the card's face.
+pub fn notice(
+    eyebrow_text: impl Into<SharedString>,
+    title_text: impl Into<SharedString>,
+    note_text: impl Into<SharedString>,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(theme::S4))
+        .w_full()
+        .min_w_0()
+        .font_family(theme::FONT_UI)
+        .font_weight(theme::W_BODY)
+        .text_size(px(theme::T_MD))
+        .line_height(px(theme::LH_LG))
+        .text_color(rgb(theme::TEXT))
+        .child(eyebrow(eyebrow_text))
+        .child(title(title_text))
+        .child(note(note_text))
 }
 
 /// A part of the card: the card's gap spaces it, and it takes the card's
