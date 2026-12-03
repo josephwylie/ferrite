@@ -25,6 +25,7 @@ from quarantine import quarantined
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "scripts" / "tangle.json"
 ROOT_FILE = "crates/ferrite-cockpit/src/cockpit.rs"
+TESTS = "crates/ferrite-cockpit/src/cockpit/tests"
 RECORD = "python3 scripts/check_tangle.py --write"
 # What is not code: a line comment, the start of a block comment (they
 # nest, so `block_end` finds the end), a raw, plain or byte string, a char.
@@ -87,6 +88,15 @@ def root_fields(root: Path, texts: dict[str, str]) -> int:
     return fields + bool(item.strip())
 
 
+def test_reads(root: Path, texts: dict[str, str]) -> int:
+    """The window tests' reads of the root's Panes and model: each ties a
+    test to the window's insides, so a refactor rewrites it. A test that
+    acts and reads as the operator (`tests/operator.rs`) makes none."""
+    regex = re.compile(r"\bview\.(?:panes|cockpit)\b")
+    return sum(len(regex.findall(text)) for path, text in texts.items()
+               if path == f"{TESTS}.rs" or path.startswith(f"{TESTS}/"))
+
+
 def root_lines(root: Path, texts: dict[str, str]) -> int:
     return (root / ROOT_FILE).read_text(encoding="utf-8").count("\n")
 
@@ -102,6 +112,7 @@ COUNTS: dict[str, Callable[[Path, dict[str, str]], int]] = {
     "CockpitView fields": root_fields,
     "cockpit.rs lines": root_lines,
     "add_cockpit_window calls": calls(r"(?<!fn )\badd_cockpit_window\s*\("),
+    "window tests reading view.panes or view.cockpit": test_reads,
     "quarantined tests": quarantined_tests,
 }
 

@@ -60,6 +60,7 @@ class TangleTests(unittest.TestCase):
             "CockpitView fields": 5,
             "cockpit.rs lines": 14,
             "add_cockpit_window calls": 2,
+            "window tests reading view.panes or view.cockpit": 0,
             "quarantined tests": 0,
         })
 
@@ -79,6 +80,8 @@ class TangleTests(unittest.TestCase):
             "cockpit.rs lines": ("crates/ferrite-cockpit/src/cockpit.rs", ROOT_VIEW + "\n"),
             "add_cockpit_window calls": ("crates/ferrite-cockpit/src/cockpit/tests.rs",
                                          FIXTURE + "fn more() { add_cockpit_window(cx); }\n"),
+            "window tests reading view.panes or view.cockpit":
+                ("crates/ferrite-cockpit/src/cockpit/tests/new.rs", "fn t() { view.panes[0]; }\n"),
             "quarantined tests": (".config/quarantine.toml", ENTRY.format("opens")),
         }
         for name, (relative, text) in rises.items():
