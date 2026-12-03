@@ -20,11 +20,11 @@ use gpui::{div, px, rgb, AnyElement, App, Div, FontWeight, Hsla, SharedString, S
 
 use ferrite_ui::components::{self, icon_button, IconSize};
 use ferrite_ui::icons::{self, icon};
-use ferrite_ui::status_mark::{status_mark, Mark};
+use ferrite_ui::status_mark::status_mark;
 use ferrite_ui::theme::*;
 use ferrite_ui::motion;
 
-use super::{fitted_in, Measure, NavTooltip, RowStatus, RowTag, ThreadRow};
+use super::{fitted_in, Measure, NavTooltip, RowTag, ThreadRow};
 
 /// A Thread's pull request as its hover card reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,21 +93,6 @@ pub fn row_age(at: SystemTime, now: SystemTime) -> SharedString {
 /// mirrors it), and the row's selector.
 pub fn row_key(tag: RowTag) -> SharedString {
     tag.key(ROW_NAME)
-}
-
-/// The row's status mark (the prototype's `MK`): a finish not yet seen is
-/// the `OK` dot, a Decision waiting on an approval or a question the `WARN`
-/// dot (`.d-approval`, `.d-input`), a failure the `DANGER` dot, and work
-/// under way — a turn, work behind an idle Main — the turning ring. A
-/// Thread at rest draws none (ADR 0015).
-pub fn mark_of(status: RowStatus) -> Option<Mark> {
-    match status {
-        RowStatus::Done => Some(Mark::Dot(OK)),
-        RowStatus::NeedsYou => Some(Mark::Dot(WARN)),
-        RowStatus::Failed => Some(Mark::Dot(DANGER)),
-        RowStatus::Working | RowStatus::Failing | RowStatus::Background => Some(Mark::Working),
-        RowStatus::Idle | RowStatus::Parked => None,
-    }
 }
 
 /// Where a row stands: in the list, its mark's slot leading; on a shelf,
@@ -209,7 +194,7 @@ fn draw(
                 row.key,
                 super::testing::DrawnRow {
                     title: (ink, weight),
-                    mark: mark_of(row.status).filter(|_| kind == RowKind::Listed),
+                    mark: row.status.mark().filter(|_| kind == RowKind::Listed),
                     actions: acting,
                     opacity,
                 },
@@ -289,7 +274,7 @@ fn draw(
         .when_some(fill, |frame, fill| frame.bg(fill))
         .when(opacity < 1.0, |frame| frame.opacity(opacity))
         .when(kind == RowKind::Listed, |frame| {
-            frame.child(status_mark(mark_of(row.status)))
+            frame.child(status_mark(row.status.mark()))
         })
         .child(title)
         .children(tag.map(|tag| {
@@ -398,18 +383,5 @@ mod tests {
         assert_eq!(tag_text("ferrite"), "FE");
         assert_eq!(tag_text("Storefront"), "ST");
         assert_eq!(tag_text("x"), "X");
-    }
-
-    /// A row says working, done, waiting or failed, and nothing at rest.
-    #[test]
-    fn a_row_marks_working_done_waiting_or_failed() {
-        for status in [RowStatus::Working, RowStatus::Failing, RowStatus::Background] {
-            assert_eq!(mark_of(status), Some(Mark::Working), "{status:?}");
-        }
-        assert_eq!(mark_of(RowStatus::Done), Some(Mark::Dot(OK)));
-        assert_eq!(mark_of(RowStatus::NeedsYou), Some(Mark::Dot(WARN)));
-        assert_eq!(mark_of(RowStatus::Failed), Some(Mark::Dot(DANGER)));
-        assert_eq!(mark_of(RowStatus::Idle), None);
-        assert_eq!(mark_of(RowStatus::Parked), None);
     }
 }

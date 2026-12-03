@@ -68,15 +68,9 @@ impl CockpitView {
         let recent = recent
             .into_iter()
             .map(|thread| {
-                let nav::ThreadRow {
-                    name,
-                    status,
-                    project,
-                    ..
-                } = self.thread_row(thread, cx);
+                let nav::ThreadRow { name, project, .. } = self.thread_row(thread, cx);
                 RecentRow {
                     thread,
-                    status,
                     name,
                     project,
                     age: self

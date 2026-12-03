@@ -19,7 +19,6 @@ pub mod hunks;
 pub mod image_viewer;
 pub mod line;
 mod link_chip;
-pub mod mark;
 pub mod page;
 pub mod pane;
 pub mod preview;
@@ -27,6 +26,7 @@ pub mod prompt_drop;
 pub mod quote;
 pub mod rich;
 pub mod select;
+pub mod status;
 pub mod transcript;
 pub mod visual;
 
@@ -62,7 +62,6 @@ mod tests {
             ("transcript/pill.rs", include_str!("transcript/pill.rs")),
             ("transcript/render_row.rs", include_str!("transcript/render_row.rs")),
             ("rich.rs", include_str!("rich.rs")),
-            ("mark.rs", include_str!("mark.rs")),
             ("composer.rs", include_str!("composer.rs")),
             ("attachments.rs", include_str!("attachments.rs")),
             ("image_viewer.rs", include_str!("image_viewer.rs")),

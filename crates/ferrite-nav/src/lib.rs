@@ -55,7 +55,7 @@ use gpui::{
     Stateful,
 };
 
-pub use ferrite_pane::mark::{mark, NavTail, RowStatus};
+pub use ferrite_pane::status::{Ask, ThreadState};
 use ferrite_ui::components;
 use ferrite_ui::icons::{self, icon};
 use ferrite_ui::motion;
@@ -71,7 +71,7 @@ mod row;
 pub mod toasts;
 pub mod view;
 pub use row::{
-    ghost_row, mark_of, park_button, pr_line, revive_button, row_age, row_key, snooze_button,
+    ghost_row, park_button, pr_line, revive_button, row_age, row_key, snooze_button,
     tag_text, thread_row, wake_button, NavPr, NavPrState, RowDoors, RowKind,
 };
 
@@ -263,7 +263,7 @@ impl Arrivals {
 
 /// What a set of rows rolls up to: the most urgent of them. `None` for
 /// no rows.
-pub fn roll_up<'a>(rows: impl IntoIterator<Item = &'a ThreadRow>) -> Option<RowStatus> {
+pub fn roll_up<'a>(rows: impl IntoIterator<Item = &'a ThreadRow>) -> Option<ThreadState> {
     rows.into_iter().map(|row| row.status).max()
 }
 
@@ -274,15 +274,13 @@ pub fn roll_up<'a>(rows: impl IntoIterator<Item = &'a ThreadRow>) -> Option<RowS
 pub struct ThreadRow {
     pub key: ThreadKey,
     pub name: SharedString,
-    /// What the Thread is doing right now.
-    pub status: RowStatus,
+    /// Where the Thread stands: its mark, and the palette's word.
+    pub status: ThreadState,
     /// The Project's name, from the facts cache: the badge's monogram and
     /// hue read it.
     pub project: Option<SharedString>,
     /// The board shows this Thread: the row carries the selection.
     pub selected: bool,
-    /// Its state's word (C10), which the palette says.
-    pub tail: NavTail,
     /// The branch its checkout is on.
     pub branch: Option<SharedString>,
     /// Where it works when that is a worktree (`~/…`).
@@ -367,14 +365,13 @@ impl std::fmt::Display for RowTag {
 #[cfg(any(test, feature = "test-support"))]
 impl ThreadRow {
     /// A row with nothing known but its Thread, name and state.
-    pub fn bare(key: ThreadKey, name: impl Into<SharedString>, status: RowStatus) -> Self {
+    pub fn bare(key: ThreadKey, name: impl Into<SharedString>, status: ThreadState) -> Self {
         ThreadRow {
             key,
             name: name.into(),
             status,
             project: None,
             selected: false,
-            tail: NavTail::None,
             branch: None,
             worktree: None,
             pr: None,
@@ -787,7 +784,6 @@ pub fn rename_target_thread(tag: RowTag, title: SharedString) -> Stateful<Div> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferrite_pane::pane::WallState;
 
     /// Rule 10 over the nav's render code (`ferrite_ui::face`).
     #[test]
@@ -806,8 +802,7 @@ mod tests {
         ThreadRow {
             project: Some("ferrite".into()),
             selected,
-            tail: NavTail::Age("2h".into()),
-            ..ThreadRow::bare(ThreadKey::fixture(0, 8), "thread-08", RowStatus::Idle)
+            ..ThreadRow::bare(ThreadKey::fixture(0, 8), "thread-08", ThreadState::Rest)
         }
     }
 
@@ -857,120 +852,6 @@ mod tests {
     fn every_nav_row_uses_the_pointer() {
         let cursor = |mut drawn: Stateful<Div>| drawn.style().mouse_cursor;
         assert_eq!(cursor(listed_row(&thread())), Some(gpui::CursorStyle::PointingHand));
-    }
-
-    /// The word says one thing, in priority order, and the Pane's head slot
-    /// decides it.
-    #[test]
-    fn the_word_is_one_fact_in_priority_order() {
-        use ferrite_pane::pane::HeadSlot;
-        let age = || SharedString::from("40m");
-        fn of(slot: Option<&HeadSlot>) -> NavTail {
-            NavTail::of(RowStatus::Idle, slot, "40m".into())
-        }
-        assert_eq!(
-            of(Some(&HeadSlot::NeedsYou(words::PLAN))),
-            NavTail::Waiting(words::PLAN)
-        );
-        assert_eq!(
-            of(Some(&HeadSlot::Failing(Some(3)))),
-            NavTail::Failing(Some(3))
-        );
-        assert_eq!(of(Some(&HeadSlot::Failed)), NavTail::Failed);
-        assert_eq!(
-            of(Some(&HeadSlot::Working("1m04s".into()))),
-            NavTail::Working("1m04s".into())
-        );
-        assert_eq!(of(Some(&HeadSlot::Working(String::new()))), NavTail::None);
-        assert_eq!(of(Some(&HeadSlot::Done)), NavTail::Done);
-        assert_eq!(
-            NavTail::of(RowStatus::Background, None, age()),
-            NavTail::Background
-        );
-        for quiet in [None, Some(&HeadSlot::Interrupted), Some(&HeadSlot::Parked)] {
-            assert_eq!(of(quiet), NavTail::Age(age()));
-        }
-    }
-
-    /// The word never says `now` (C10).
-    #[test]
-    fn the_word_never_says_now() {
-        let at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10_000);
-        for secs in [0, 1, 30, 59] {
-            let age = ferrite_ui::age::since_label(at, at + std::time::Duration::from_secs(secs));
-            let tail = NavTail::of(RowStatus::Idle, None, age);
-            assert_eq!(tail.text(), None, "{secs}s says nothing");
-        }
-    }
-
-    /// The marks other surfaces draw (`mark`): green only while it works,
-    /// ochre while it waits, red when it failed.
-    #[test]
-    fn status_marks_say_state_and_green_only_means_live() {
-        assert_eq!(RowStatus::Working.ink(), OK);
-        assert_eq!(RowStatus::Background.ink(), OK);
-        assert_eq!(RowStatus::Failing.ink(), DANGER);
-        assert_eq!(RowStatus::Failed.ink(), DANGER);
-        assert_eq!(RowStatus::NeedsYou.ink(), WARN);
-        assert_eq!(RowStatus::Done.ink(), TEXT_2);
-        assert_eq!(RowStatus::Idle.ink(), TEXT_2);
-        assert_eq!(RowStatus::Parked.ink(), TEXT_2);
-    }
-
-    /// Herdr's four states over Ferrite's own, and a roll-up's order.
-    #[test]
-    fn a_row_is_one_of_four_states_and_a_heading_rolls_its_rows_up() {
-        use WallState::*;
-        assert_eq!(
-            RowStatus::of(Done, true, true),
-            RowStatus::Background,
-            "no finish is done while work runs behind Main"
-        );
-        assert_eq!(RowStatus::of(Idle, true, false), RowStatus::Done);
-        assert_eq!(RowStatus::of(Done, false, true), RowStatus::Background);
-        assert_eq!(RowStatus::of(Done, false, false), RowStatus::Idle);
-        assert_eq!(RowStatus::of(Working, true, true), RowStatus::Working);
-        assert_eq!(RowStatus::of(Decision, true, false), RowStatus::NeedsYou);
-        assert_eq!(RowStatus::of(Blocked, true, false), RowStatus::Failed);
-        let all = [
-            RowStatus::Parked,
-            RowStatus::Idle,
-            RowStatus::Failed,
-            RowStatus::Background,
-            RowStatus::Working,
-            RowStatus::Failing,
-            RowStatus::Done,
-            RowStatus::NeedsYou,
-        ];
-        for pair in all.windows(2) {
-            assert!(pair[0] < pair[1]);
-            assert!(pair[0].attention() <= pair[1].attention(), "{pair:?}");
-        }
-    }
-
-    /// For every Pane state and either side of unread, the row's mark says
-    /// what the Pane says: the ring while it works, a dot for a waiting
-    /// Decision, an unseen finish or a failure, nothing at rest.
-    #[test]
-    fn every_pane_state_reads_as_one_mark() {
-        use ferrite_ui::status_mark::Mark;
-        use WallState::*;
-        for (state, unread, mark) in [
-            (Working, false, Some(Mark::Working)),
-            (Failing, false, Some(Mark::Working)),
-            (Decision, false, Some(Mark::Dot(WARN))),
-            (Blocked, false, Some(Mark::Dot(DANGER))),
-            (Done, true, Some(Mark::Dot(OK))),
-            (Done, false, None),
-            (Idle, false, None),
-            (Parked, false, None),
-        ] {
-            assert_eq!(
-                mark_of(RowStatus::of(state, unread, false)),
-                mark,
-                "{state:?} unread={unread}"
-            );
-        }
     }
 
     /// The sidebar stands on the bare ground, `SIDEBAR_W` wide and `S4` in

@@ -431,8 +431,6 @@ pub mod words {
     pub const INTERRUPTED: &str = "interrupted";
     /// Live work.
     pub const WORKING: &str = "working";
-    /// Main is idle while its Subagents or background tasks still work.
-    pub const BACKGROUND: &str = "background";
     /// What a waiting agent needs: its plan approved.
     pub const PLAN: &str = "plan";
     /// Not working and nothing unseen.
@@ -1462,8 +1460,6 @@ pub const QUESTION_OTHER_H: f32 = LH_LG;
 // face's own advances (`nav::Measure`).
 
 pub const NAV_EDGE_TAB_W: f32 = S5 + S1;
-/// The parked mark's `terminal`, at half ink.
-pub const NAV_PARKED_OPACITY: f32 = 0.5;
 pub const NAV_SCROLLBAR_GUTTER: f32 = S4;
 const _: () = assert!(NAV_SCROLLBAR_GUTTER == 2. * HAIRLINE_W + SCROLLBAR_THUMB_W_HOVER);
 pub const NAV_AUTO_FOLD_BOARD_W: f32 = 35.0 * S6;

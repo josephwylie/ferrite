@@ -138,7 +138,7 @@ impl FactoryView {
                     .gap(px(S4))
                     .text_size(px(T_SM))
                     .text_color(rgb(TEXT_2))
-                    .child(ferrite_ui::components::status_dot(status_ink(task.status)))
+                    .child(ferrite_ui::status_mark::dot(status_ink(task.status)))
                     .child(task.status.word())
                     .child("\u{b7}")
                     .child(SharedString::from(factory_board::agent_label(&task.agent)))

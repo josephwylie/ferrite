@@ -39,9 +39,10 @@ use gpui::{
 };
 
 use crate::cockpit::Attention;
-use ferrite_nav::RowStatus;
+use ferrite_nav::ThreadState;
 use ferrite_pane::composer::{Composer, Edited, Role};
 use ferrite_ui::components;
+use ferrite_ui::status_mark::status_mark;
 use ferrite_ui::pointer::{Pointer, PointerPressed};
 use ferrite_ui::theme::*;
 
@@ -277,10 +278,10 @@ pub(crate) struct Row {
     /// The muted words after the name: a Thread's `perf sweep · working`,
     /// a command's description. Part of what the query matches.
     pub context: SharedString,
-    /// A Thread's state, or a Project's roll-up: its still mark
-    /// (`RowStatus::face`) and what the status filters read. `None` holds
-    /// the 2-cell column empty and passes every filter.
-    pub status: Option<RowStatus>,
+    /// A Thread's state, or a Project's roll-up: its mark and what the
+    /// status filters read. `None` holds the mark's column empty and
+    /// passes every filter.
+    pub status: Option<ThreadState>,
     /// The footer's line while the cursor is on the row: a Thread's working
     /// directory.
     pub detail: Option<SharedString>,
@@ -1025,7 +1026,7 @@ pub(crate) fn footer_row(left: impl IntoElement, right: SharedString) -> gpui::D
 /// mark, else the command's icon, else nothing.
 fn mark(row: &Row) -> Option<gpui::AnyElement> {
     match (row.status, &row.act) {
-        (Some(status), _) => Some(ferrite_nav::mark(status, false)),
+        (Some(status), _) => Some(status_mark(status.mark()).into_any_element()),
         (None, Act::Command(command)) => command.icon().map(|icon| {
             ferrite_ui::icons::icon(icon, ICON_LG, TEXT).into_any_element()
         }),
@@ -1121,10 +1122,10 @@ mod tests {
     use super::*;
 
     fn thread(name: &str, context: &str, id: u64) -> Row {
-        state_thread(name, context, id, RowStatus::Working)
+        state_thread(name, context, id, ThreadState::Working)
     }
 
-    fn state_thread(name: &str, context: &str, id: u64, status: RowStatus) -> Row {
+    fn state_thread(name: &str, context: &str, id: u64, status: ThreadState) -> Row {
         Row {
             section: Section::Threads,
             name: name.to_string().into(),
@@ -1236,23 +1237,22 @@ mod tests {
     }
 
     /// A one-letter line keeps the rows in its one of the four states —
-    /// failed reads as idle, background work as working — and every
-    /// command, which has no state; `a` keeps every row.
+    /// failed reads as idle — and every command, which has no state; `a`
+    /// keeps every row.
     #[test]
     fn a_status_letter_keeps_its_states_rows_and_every_command() {
         let rows = vec![
-            state_thread("waits", "", 1, RowStatus::NeedsYou),
-            state_thread("broke", "", 2, RowStatus::Failed),
-            state_thread("runs", "", 3, RowStatus::Working),
-            state_thread("behind", "", 4, RowStatus::Background),
-            state_thread("finished", "", 5, RowStatus::Done),
-            state_thread("quiet", "", 6, RowStatus::Idle),
-            state_thread("shelved", "", 7, RowStatus::Parked),
+            state_thread("waits", "", 1, ThreadState::Waiting(ferrite_nav::Ask::Approval)),
+            state_thread("broke", "", 2, ThreadState::Failed),
+            state_thread("runs", "", 3, ThreadState::Working),
+            state_thread("finished", "", 5, ThreadState::Done),
+            state_thread("quiet", "", 6, ThreadState::Rest),
+            state_thread("shelved", "", 7, ThreadState::Parked),
             command("settings", "", Command::Settings),
         ];
         let kept = |query| names(&rows, &filter(&rows, query, PaletteScope::All, Tab::All));
         assert_eq!(kept("b"), ["waits", "settings"]);
-        assert_eq!(kept("w"), ["runs", "behind", "settings"]);
+        assert_eq!(kept("w"), ["runs", "settings"]);
         assert_eq!(kept("d"), ["finished", "settings"]);
         assert_eq!(kept("i"), ["broke", "quiet", "shelved", "settings"]);
         assert_eq!(kept("a").len(), rows.len());
@@ -1263,8 +1263,8 @@ mod tests {
     #[test]
     fn a_second_letter_searches_every_state() {
         let rows = vec![
-            state_thread("debug crash", "", 1, RowStatus::Idle),
-            state_thread("wire up", "", 2, RowStatus::Done),
+            state_thread("debug crash", "", 1, ThreadState::Rest),
+            state_thread("wire up", "", 2, ThreadState::Done),
         ];
         let kept = |query| names(&rows, &filter(&rows, query, PaletteScope::All, Tab::All));
         assert_eq!(kept("d"), ["wire up"]);

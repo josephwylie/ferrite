@@ -28,14 +28,19 @@ pub fn status_mark(mark: Option<Mark>) -> Div {
         .w(px(theme::ICON))
         .h(px(theme::MARK))
         .children(mark.map(|mark| match mark {
-            Mark::Dot(hue) => div()
-                .debug_selector(|| "status-dot".into())
-                .size(px(theme::DOT))
-                .rounded_full()
-                .bg(rgb(hue))
-                .into_any_element(),
+            Mark::Dot(hue) => dot(hue).into_any_element(),
             Mark::Working => working_ring(),
         }))
+}
+
+/// A state's dot (the prototype's `.dt`): `DOT` across, painted in `hue`.
+pub fn dot(hue: u32) -> Div {
+    div()
+        .debug_selector(|| "status-dot".into())
+        .flex_shrink_0()
+        .size(px(theme::DOT))
+        .rounded_full()
+        .bg(rgb(hue))
 }
 
 /// The working ring: a circle `S1` wider than a dot, stroked

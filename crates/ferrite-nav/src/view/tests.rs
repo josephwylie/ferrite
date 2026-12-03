@@ -7,7 +7,7 @@ use gpui::{px, Focusable, KeyBinding, Modifiers, MouseButton, TestAppContext, Vi
 
 use super::*;
 use crate::notifications::{Detail, RowTarget, State};
-use crate::{NavItem, NavTail, RowStatus, ThreadRow};
+use crate::{NavItem, ThreadRow, ThreadState};
 
 /// What the window keeps that the nav draws, as a test keeps it.
 struct Kept {
@@ -61,10 +61,9 @@ impl Kept {
         ThreadRow {
             key: thread(number),
             name: name.into(),
-            status: RowStatus::Idle,
+            status: ThreadState::Rest,
             project: None,
             selected: self.shown == Some(number),
-            tail: NavTail::None,
             branch: self.branches.get(&number).map(|&branch| branch.into()),
             worktree: None,
             pr: None,
