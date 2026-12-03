@@ -879,12 +879,12 @@ fn the_prompt_heads_its_turn_at_prose_size(cx: &mut TestAppContext) {
         })
     };
     // Measured, not just declared: the first turn's answer to the second
-    // prompt is the answer's foot, where its actions hang, and the bubble's
-    // padding.
-    use ferrite_ui::theme::{S4, S7};
+    // prompt is the answer's foot (its actions `S3` under it, then the
+    // blocks' `S7`) and the bubble's padding.
+    use ferrite_ui::theme::{ACTIONS_H_ANSWER, S3, S4, S7};
     assert_eq!(
         line(prompts[1]).top() - answer.bottom(),
-        px(S7 + S4),
+        px(S3 + ACTIONS_H_ANSWER + S7 + S4),
         "turns sit the answer's foot and the bubble's padding apart"
     );
 }

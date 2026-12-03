@@ -2226,7 +2226,7 @@ mod tests {
         );
         assert_eq!(
             rows.get(2).unwrap().gap(),
-            ferrite_ui::theme::tx_scaled(ferrite_ui::theme::S5, large)
+            ferrite_ui::theme::tx_scaled(ferrite_ui::theme::S7, large)
         );
     }
 
@@ -2252,8 +2252,8 @@ mod tests {
         let gaps: Vec<_> = rows.rows().iter().map(|row| row.gap()).collect();
         assert_eq!(
             gaps,
-            vec![0., 0., ferrite_ui::theme::S5],
-            "the narration stands on the prompt's foot, and the work off the narration"
+            vec![0., 0., ferrite_ui::theme::S7],
+            "the narration stands on the prompt's foot, and the running turn's work a block off it"
         );
     }
 

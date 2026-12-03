@@ -369,9 +369,9 @@ fn transcript_rows_share_one_content_edge_and_the_gap_table(cx: &mut TestAppCont
             "a shut group draws no call rows"
         );
         assert_eq!(answer.top() - tools.bottom(), px(S7));
-        // Its actions hang in its foot, on the prose's edge.
+        // Its actions hang in its foot `S3` under the prose, on its edge.
         let actions = cx.debug_bounds("answer-actions").unwrap();
-        assert_eq!(actions.top(), answer.bottom());
+        assert_eq!(actions.top(), answer.bottom() + px(ferrite_ui::theme::S3));
         assert_eq!(actions.left(), answer.left());
         // One content edge: the group's row and the answer's prose start
         // on the content column, the summary past the row's icon and its

@@ -709,8 +709,9 @@ fn escape_on_a_subagent_stops_only_that_subagent_or_goes_back(cx: &mut TestAppCo
 }
 
 /// A Main `Agent` call reads as Claude's row (`Ran agent <task>`), runs
-/// with its agent — the line under the turn never names it a second time —
-/// and a press on it opens that agent in the Pane (`open_agent_from`).
+/// with its agent, the live row under the turn naming it as the
+/// prototype's does, and a press on it opens that agent in the Pane
+/// (`open_agent_from`).
 /// While it runs its time counts on its own clock, not only when something
 /// else redraws the transcript.
 #[gpui::test]
@@ -754,8 +755,8 @@ fn an_agent_row_runs_with_its_agent_and_opens_it(cx: &mut TestAppContext) {
         assert_eq!(face.summary.as_deref(), Some("Reading nav.rs"));
     });
     assert!(
-        cx.debug_bounds("live-call").is_none(),
-        "one running row"
+        cx.debug_bounds("live-call").is_some(),
+        "the live row at the tail names the running agent, as the prototype's"
     );
     let row = cx.debug_bounds("agent-row-Atlas").expect("the row opens");
     cx.simulate_click(row.center(), gpui::Modifiers::none());

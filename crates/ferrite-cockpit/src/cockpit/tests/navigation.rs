@@ -421,7 +421,7 @@ fn click_at(cx: &mut gpui::VisualTestContext, at: gpui::Point<Pixels>, count: us
     tick(cx);
 }
 
-/// A click on the view title opens the Thread's menu; a double-click
+/// A click on the view title opens its menu; a double-click
 /// renames the Thread in place: the first click's menu leaves the title
 /// clear, so the second press is the title's.
 #[gpui::test]
@@ -437,8 +437,8 @@ fn a_double_click_on_the_view_title_renames_the_thread(cx: &mut TestAppContext) 
     view.read_with(cx, |view, _| {
         assert!(
             view.context_menu()
-                .is_some_and(|menu| menu.target == MenuTarget::Thread(thread)),
-            "a click opens the Thread's menu"
+                .is_some_and(|menu| menu.target == MenuTarget::Title(thread)),
+            "a click opens the title menu"
         );
     });
     click_at(cx, at, 2);
