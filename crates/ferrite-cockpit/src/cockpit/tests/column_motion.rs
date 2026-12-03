@@ -245,10 +245,6 @@ fn show(view: &Entity<CockpitView>, id: SurfaceId, cx: &mut gpui::VisualTestCont
     settle(cx);
 }
 
-fn drawn_w(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> f32 {
-    view.read_with(cx, |view, cx| view.panel_target_w(cx))
-}
-
 /// Visiting Files, then Overview again, leaves the compact panel as it
 /// was, through closing, reopening and a restart: a tool's floor is drawn,
 /// never saved as the operator's width.
@@ -256,29 +252,23 @@ fn drawn_w(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> f32 
 fn a_tools_floor_is_not_the_operators_width(cx: &mut TestAppContext) {
     let (view, cx) = window("column-floor", 1600., cx);
     let thread = thread(&view, cx);
-    assert_eq!(drawn_w(&view, cx), least_w());
+    assert_eq!(panel_w(cx), least_w());
 
     show(&view, SurfaceId::Files, cx);
-    let files = drawn_w(&view, cx);
+    let files = panel_w(cx);
     assert!(files > 700.0, "Files takes most of the window: {files}");
     show(&view, SurfaceId::Overview, cx);
-    assert_eq!(drawn_w(&view, cx), least_w(), "back to the compact width");
+    assert_eq!(panel_w(cx), least_w(), "back to the compact width");
 
     toggle_panel(&view, cx);
     toggle_panel(&view, cx);
     settle(cx);
-    assert_eq!(drawn_w(&view, cx), least_w(), "closed and reopened");
+    assert_eq!(panel_w(cx), least_w(), "closed and reopened");
 
     view.update(cx, |view, cx| view.flush_panel_persistence(cx));
-    let (saved, dir) = view.read_with(cx, |view, _| {
-        (
-            view.panel.surfaces.get(thread).map(|state| state.width),
-            view.prefs.dir.clone(),
-        )
-    });
-    assert_eq!(saved, Some(0.0), "no width was ever chosen");
+    let dir = view.read_with(cx, |view, _| view.prefs.dir.clone());
     let restarted = Surfaces::saved_in(&dir, thread.thread());
-    assert_eq!(restarted.map(|state| state.width), Some(0.0));
+    assert_eq!(restarted.map(|state| state.width), Some(0.0), "no width was ever chosen");
 }
 
 /// A width the operator dragged is theirs: a tool's floor draws over it
@@ -290,15 +280,15 @@ fn a_dragged_width_survives_a_visit_to_a_wider_tool(cx: &mut TestAppContext) {
     drag_edge(1600. - WINDOW_PAD - 480., cx);
     settle(cx);
     assert_eq!(
-        drawn_w(&view, cx),
+        panel_w(cx),
         480.0,
         "the panel follows the pointer at once"
     );
 
     show(&view, SurfaceId::Files, cx);
-    assert!(drawn_w(&view, cx) > 700.0);
+    assert!(panel_w(cx) > 700.0);
     show(&view, SurfaceId::Overview, cx);
-    assert_eq!(drawn_w(&view, cx), 480.0);
+    assert_eq!(panel_w(cx), 480.0);
 
     // A restart follows a quit, and a quit flushes what the background
     // writer has not yet saved.
@@ -315,11 +305,11 @@ fn a_wide_tool_in_a_narrow_window_leaves_the_board_its_least(cx: &mut TestAppCon
     let width = 900. + CAPTION_ALLOWANCE;
     let (view, cx) = window("column-narrow", width, cx);
     show(&view, SurfaceId::Files, cx);
-    let files = drawn_w(&view, cx);
+    let files = panel_w(cx);
     assert!(files <= width - DOCK_THREAD_MIN_W, "{files}");
     assert!(card_right(&view, cx) >= DOCK_THREAD_MIN_W - 1.0);
     show(&view, SurfaceId::Overview, cx);
-    assert_eq!(drawn_w(&view, cx), least_w());
+    assert_eq!(panel_w(cx), least_w());
 }
 
 /// The keyboard inside a Panel that slides shut is taken back at once: what
