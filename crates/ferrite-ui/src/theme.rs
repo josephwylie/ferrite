@@ -1379,25 +1379,26 @@ pub const MENU_PATH_TAIL: usize = 48;
 // ---------------------------------------------------------- Settings sheet
 //
 // **The Settings sheet** is the prototype's `.sheet`: the sheet recipe
-// (`SURFACE`, `R_PANE`, the `lift`) with no head.
+// (`SURFACE`, `R_PANE`, the `lift`) with no head and no close control;
+// Escape and a press on the veil close it.
 //
 // - **Sidebar** (`SETTINGS_SIDEBAR_W`, the prototype's `aside` on
-//   `SUNKEN`): the search field on top, then one `SETTINGS_NAV_ROW_H`
-//   float row per page (`components::row_button`), the page shown lit.
-//   ↑/↓ step pages while the sheet holds focus.
-// - **Content**, `S7` in: a group's heading (`components::section_label`,
-//   the page's own name atop a page whose first group has none), then its
-//   settings, each a card (`.set`, `SETTINGS_CARD_H` at least): the name
-//   over its description (12px `TEXT_3`) at the left, the control at the
-//   right. A dependent setting (`Row::nested`) stands `SETTINGS_NEST` in.
+//   `SUNKEN`): one `SETTINGS_NAV_ROW_H` float row per page, About last
+//   among them (`components::row_button`), the page shown lit. ↑/↓ step
+//   pages while the sheet holds focus.
+// - **Content**, `S7` in: when the page is about another machine, a line
+//   saying so (12px `TEXT_3`); then a group's heading
+//   (`components::section_label`, the page's own name atop a page whose
+//   first group has none), then its settings, each a card (`.set`,
+//   `SETTINGS_CARD_H` at least): the name over its description (12px
+//   `TEXT_3`) at the left, the control at the right. A dependent setting
+//   (`Row::nested`) stands `SETTINGS_NEST` in.
 // - **Controls**: an on/off setting is the toggle; a choice of two or
 //   three is a row of tabs (`controls::segments`); a longer list is the
 //   value and a chevron on the plain button (`controls::chooser`); an
 //   action is the plain button; a size is `‹ 14px ›`.
 // - **About** is a list of facts: the key at the left, the value at the
 //   right in `TEXT_2`. A path copies on click.
-// - **Search** filters every page at once: matching rows keep their groups,
-//   each labelled `Page · Group`; pages with no match read `TEXT_3`.
 pub const SETTINGS_SIDEBAR_W: f32 = 168.0;
 pub const SETTINGS_NAV_ROW_H: f32 = ROW;
 /// A setting's card at its least (`.set`), and its mark (`.set .ico`).

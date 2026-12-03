@@ -3141,10 +3141,7 @@ fn settings_on_a_machine_edit_its_defaults_not_this_computers(cx: &mut TestAppCo
     };
     assert_eq!(shown(cx), there.server_defaults(), "the machine's, not ours");
 
-    let search = cx.debug_bounds("settings-search").unwrap();
-    cx.simulate_click(search.center(), gpui::Modifiers::none());
-    cx.simulate_input("at once");
-    tick(cx);
+    ferrite_ui::testing::reach_setting(cx, "settings-factory-limit-1");
     let at = cx.debug_bounds("settings-factory-limit-1").unwrap().center();
     cx.simulate_click(at, gpui::Modifiers::none());
     until(cx, |cx| {
@@ -3153,11 +3150,7 @@ fn settings_on_a_machine_edit_its_defaults_not_this_computers(cx: &mut TestAppCo
                 .is_some_and(|shown| shown.factory_tasks_at_once == 6)
         })
     });
-    let search = cx.debug_bounds("settings-search").unwrap();
-    cx.simulate_click(search.center(), gpui::Modifiers::none());
-    cx.simulate_keystrokes(&ferrite_ui::keymap::PLATFORM.chord("a"));
-    cx.simulate_input("follow-up");
-    tick(cx);
+    ferrite_ui::testing::reach_setting(cx, "settings-placeholder-suggestions");
     let at = cx
         .debug_bounds("settings-placeholder-suggestions")
         .unwrap()
@@ -3170,11 +3163,7 @@ fn settings_on_a_machine_edit_its_defaults_not_this_computers(cx: &mut TestAppCo
         })
     });
 
-    let search = cx.debug_bounds("settings-search").unwrap();
-    cx.simulate_click(search.center(), gpui::Modifiers::none());
-    cx.simulate_keystrokes(&ferrite_ui::keymap::PLATFORM.chord("a"));
-    cx.simulate_input("name threads");
-    tick(cx);
+    ferrite_ui::testing::reach_setting(cx, "settings-auto-title");
     let at = cx.debug_bounds("settings-auto-title").unwrap().center();
     cx.simulate_click(at, gpui::Modifiers::none());
     until(cx, |cx| {
@@ -3217,10 +3206,7 @@ fn two_quick_edits_to_a_machines_defaults_both_land(cx: &mut TestAppContext) {
         ..Default::default()
     };
     let (view, cx, remote) = settings_on_a_machine(cx, "rd-quick", &there);
-    let search = cx.debug_bounds("settings-search").unwrap();
-    cx.simulate_click(search.center(), gpui::Modifiers::none());
-    cx.simulate_input("at once");
-    tick(cx);
+    ferrite_ui::testing::reach_setting(cx, "settings-factory-limit-1");
     let more = cx.debug_bounds("settings-factory-limit-1").unwrap().center();
     cx.simulate_click(more, gpui::Modifiers::none());
     cx.simulate_click(more, gpui::Modifiers::none());
@@ -3244,10 +3230,7 @@ fn a_machine_that_cannot_save_its_defaults_says_so(cx: &mut TestAppContext) {
     };
     let (view, cx, remote) = settings_on_a_machine(cx, "rd-readonly", &there);
     let blocked = refuse_writes(&remote);
-    let search = cx.debug_bounds("settings-search").unwrap();
-    cx.simulate_click(search.center(), gpui::Modifiers::none());
-    cx.simulate_input("at once");
-    tick(cx);
+    ferrite_ui::testing::reach_setting(cx, "settings-factory-limit-1");
     let more = cx.debug_bounds("settings-factory-limit-1").unwrap().center();
     cx.simulate_click(more, gpui::Modifiers::none());
     // Said on each page that shows the defaults: the sheet's own test.
@@ -3313,10 +3296,7 @@ fn a_saved_edit_clears_an_earlier_refusal(cx: &mut TestAppContext) {
     };
     let (view, cx, remote) = settings_on_a_machine(cx, "rd-resave", &there);
     let blocked = refuse_writes(&remote);
-    let search = cx.debug_bounds("settings-search").unwrap();
-    cx.simulate_click(search.center(), gpui::Modifiers::none());
-    cx.simulate_input("at once");
-    tick(cx);
+    ferrite_ui::testing::reach_setting(cx, "settings-factory-limit-1");
     let more = cx.debug_bounds("settings-factory-limit-1").unwrap().center();
     cx.simulate_click(more, gpui::Modifiers::none());
     until(cx, |cx| matches!(defaults_said(&view, cx), (Ok(5), Some(said)) if said.contains("Not saved on box")));

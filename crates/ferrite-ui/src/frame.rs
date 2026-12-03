@@ -11,10 +11,9 @@
 
 use std::sync::OnceLock;
 
-use gpui::{AnyElement, App, Entity, FocusHandle, Window};
+use gpui::{AnyElement, App, FocusHandle, Window};
 
 use crate::keymap::Binding;
-use gpui::component::input::InputState;
 
 pub mod settings;
 
@@ -94,14 +93,11 @@ pub fn free_disk_words(bytes: u64) -> Option<(String, u32)> {
 pub struct SettingsSheet {
     pub pages: Vec<settings::Page>,
     pub selected: settings::PageKey,
-    pub search: Entity<InputState>,
     /// The sheet's focus; ↑/↓ step the pages while it holds it.
     pub focus: FocusHandle,
     /// Show a page (`select`), or the page `delta` rows away (`step`).
     pub select: std::rc::Rc<dyn Fn(settings::PageKey, &mut Window, &mut App)>,
     pub step: Box<dyn Fn(isize, &mut Window, &mut App)>,
-    /// The close button.
-    pub close: Box<dyn Fn(&mut Window, &mut App)>,
 }
 
 #[cfg(test)]

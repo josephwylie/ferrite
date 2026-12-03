@@ -295,16 +295,8 @@ fn discovery_updates_an_open_draft_picker_without_starting_a_session(cx: &mut Te
         cx.notify();
     });
     tick(cx);
-    let search = cx
-        .debug_bounds("settings-search")
-        .expect("the search field tops the sidebar");
-    cx.simulate_click(search.center(), gpui::Modifiers::none());
-    cx.simulate_input("Future Model");
-    tick(cx);
-    let choice = cx
-        .debug_bounds("settings-codex-model")
-        .expect("Settings search indexes models inside the chooser")
-        .center();
+    ferrite_ui::testing::reach_setting(cx, "settings-codex-model");
+    let choice = cx.debug_bounds("settings-codex-model").unwrap().center();
     cx.simulate_click(choice, gpui::Modifiers::none());
     cx.run_until_parked();
     cx.simulate_keystrokes("down down enter");

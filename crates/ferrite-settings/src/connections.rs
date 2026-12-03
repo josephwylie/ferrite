@@ -1183,7 +1183,6 @@ impl ConnectionsView {
         let mut remote = vec![settings::Row::new(
             "Add environment",
             "SSH host alias username port",
-            vec![],
             settings::Control::ConnectionForm(form),
         )];
         for Listed {
@@ -1382,7 +1381,6 @@ fn connection_row(row: settings::ConnectionRow) -> settings::Row {
     settings::Row::new(
         row.name.clone(),
         row.target.clone(),
-        vec![row.status.clone()],
         settings::Control::ConnectionRow(row),
     )
 }

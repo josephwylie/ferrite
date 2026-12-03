@@ -358,10 +358,7 @@ fn settings_bound_how_many_tasks_work_at_once(cx: &mut TestAppContext) {
     });
     cx.simulate_keystrokes("cmd-,");
     cx.run_until_parked();
-    let search = cx.debug_bounds("settings-search").unwrap();
-    cx.simulate_click(search.center(), gpui::Modifiers::none());
-    cx.simulate_input("Tasks working at once");
-    tick(cx);
+    ferrite_ui::testing::reach_setting(cx, "settings-factory-limit-1");
     let more = cx
         .debug_bounds("settings-factory-limit-1")
         .expect("the limit's stepper")

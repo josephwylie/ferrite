@@ -173,7 +173,7 @@ fn a_toast_stands_over_the_settings_sheet(cx: &mut TestAppContext) {
     settles(cx);
     let card = bounds(cx, "notification-card".into());
     assert_eq!(card, home, "a sheet moves no toast");
-    for control in ["settings-close", "connection-add", "connection-toggle-local"] {
+    for control in ["connection-add", "connection-toggle-local"] {
         let at = bounds(cx, control.into());
         assert!(!card.intersects(&at), "the toast at {card:?} covers {control} at {at:?}");
     }

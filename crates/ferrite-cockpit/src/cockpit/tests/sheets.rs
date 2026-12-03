@@ -33,8 +33,9 @@ fn opening_one_sheet_over_the_other_leaves_one_up(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("settings-card").is_some());
 }
 
-/// Escape, the sheet's own close button and a press on the veil each
-/// close either sheet.
+/// Escape and a press on the veil each close either sheet, and the
+/// project editor's own close button closes it; Settings has none (the
+/// prototype's sheet has no head).
 #[gpui::test]
 fn escape_the_close_button_and_the_veil_each_close_a_sheet(cx: &mut TestAppContext) {
     let (core, _fake) = cockpit("sheets-close", 1);
@@ -44,10 +45,8 @@ fn escape_the_close_button_and_the_veil_each_close_a_sheet(cx: &mut TestAppConte
     tick(cx);
     let outside = gpui::point(px(20.), px(650.));
 
-    for (open, close) in [
-        (true, "settings-close"),
-        (false, "project-editor-close"),
-    ] {
+    for (open, close) in [(true, None), (false, Some("project-editor-close"))] {
+        let name = close.unwrap_or("settings");
         let show = |cx: &mut gpui::VisualTestContext| {
             view.update(cx, |view, cx| {
                 if open {
@@ -57,24 +56,30 @@ fn escape_the_close_button_and_the_veil_each_close_a_sheet(cx: &mut TestAppConte
                 }
             });
             cx.run_until_parked();
-            assert_ne!(up(&view, cx), (false, false), "{close}: the sheet is up");
+            assert_ne!(up(&view, cx), (false, false), "{name}: the sheet is up");
         };
 
         show(cx);
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        assert_eq!(up(&view, cx), (false, false), "{close}: escape closes it");
+        assert_eq!(up(&view, cx), (false, false), "{name}: escape closes it");
 
         show(cx);
-        let button = cx.debug_bounds(close).expect(close).center();
-        cx.simulate_click(button, gpui::Modifiers::none());
-        cx.run_until_parked();
-        assert_eq!(up(&view, cx), (false, false), "{close}: its close button closes it");
+        match close {
+            Some(close) => {
+                let button = cx.debug_bounds(close).expect(close).center();
+                cx.simulate_click(button, gpui::Modifiers::none());
+                cx.run_until_parked();
+                assert_eq!(up(&view, cx), (false, false), "{name}: its close button closes it");
+                show(cx);
+            }
+            None => assert!(cx.debug_bounds("settings-close").is_none(), "Settings has no close button"),
+        }
 
         show(cx);
         cx.simulate_click(outside, gpui::Modifiers::none());
         cx.run_until_parked();
-        assert_eq!(up(&view, cx), (false, false), "{close}: a press on the veil closes it");
+        assert_eq!(up(&view, cx), (false, false), "{name}: a press on the veil closes it");
     }
 }
 
@@ -114,15 +119,6 @@ fn closing_settings_drops_the_connection_editor(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| view.toggle_settings(cx));
     tick(cx);
     dropped(&connections, cx, "cmd-,");
-
-    let connections = editing(cx);
-    view.update(cx, |view, cx| {
-        view.settings_sheet(cx)
-            .unwrap()
-            .update(cx, |_, cx| cx.emit(ferrite_settings::sheet::SettingsEvent::Closed))
-    });
-    tick(cx);
-    dropped(&connections, cx, "the close button");
 
     let connections = editing(cx);
     view.update(cx, |view, cx| {

@@ -1316,8 +1316,7 @@ def toggle_suggestions(look):
     run = look.run
     run.key("cmd-,")
     run.wait("settings-card")
-    run.click("settings-search")
-    run.type("Suggest")
+    run.click("settings-page-behaviour")
     run.wait("settings-placeholder-suggestions")
     run.click("settings-placeholder-suggestions")
     time.sleep(0.4)

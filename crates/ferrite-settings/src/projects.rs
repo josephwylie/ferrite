@@ -188,7 +188,6 @@ impl ProjectsView {
         settings::Row::new(
             title,
             "",
-            vec![path.clone()],
             settings::Control::Project(ProjectRow {
                 index,
                 path,

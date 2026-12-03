@@ -2,12 +2,12 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, rgb, AnyElement, App, Div, Entity, KeyDownEvent, MouseButton, SharedString,
+    div, px, rgb, AnyElement, App, Div, KeyDownEvent, MouseButton, SharedString,
     Window,
 };
 
 use gpui::component::button::Button;
-use gpui::component::input::{Input, InputState};
+use gpui::component::input::Input;
 use gpui::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui::component::{Disableable, Selectable, Sizable};
 
@@ -17,7 +17,7 @@ use ferrite_ui::frame::settings::{Control, GivesWay, Group, Page, PageKey, Row, 
 use ferrite_ui::frame::SettingsSheet;
 use ferrite_ui::icons::{self, icon};
 use ferrite_ui::pointer::Pointer;
-use ferrite_ui::sheet::{sheet, sheet_close, Drawn};
+use ferrite_ui::sheet::{sheet, Drawn};
 use ferrite_ui::theme::*;
 
 mod connections;
@@ -25,25 +25,23 @@ mod projects;
 
 /// The Settings sheet, the prototype's `.sheet`: the sheet recipe at
 /// `SETTINGS_W` × `SETTINGS_H` (capped to the window), its sidebar beside
-/// its page and no head.
+/// its page, no head and no close control: Escape and a press on the veil
+/// close it (the Cockpit's sheet host).
 fn settings_sheet() -> Div {
     sheet(SETTINGS_W, SETTINGS_H).flex_row()
 }
 
-/// The searchable Settings sheet's card, for the Cockpit's sheet host to
-/// lay over its veil, and the connection form above both while one is
-/// being edited. The close button closes it; ↑/↓ step the sidebar's pages
-/// while the sheet itself holds focus (a field or a control keeps its own
-/// arrows).
+/// The Settings sheet's card, for the Cockpit's sheet host to lay over its
+/// veil, and the connection form above both while one is being edited.
+/// ↑/↓ step the sidebar's pages while the sheet itself holds focus (a
+/// field or a control keeps its own arrows).
 pub fn draw(sheet: SettingsSheet, window: &mut Window, cx: &mut App) -> Drawn {
     let SettingsSheet {
         pages,
         selected,
-        search,
         focus,
         select,
         step,
-        close,
     } = sheet;
     let connection_form = pages
         .iter()
@@ -55,7 +53,7 @@ pub fn draw(sheet: SettingsSheet, window: &mut Window, cx: &mut App) -> Drawn {
             ) => Some(form.clone()),
             _ => None,
         });
-    let body = body(pages, selected, &search, select, window, cx);
+    let body = body(pages, selected, select, window, cx);
     let card = settings_sheet()
         .id("settings-card")
         .debug_selector(|| "settings-card".into())
@@ -73,121 +71,26 @@ pub fn draw(sheet: SettingsSheet, window: &mut Window, cx: &mut App) -> Drawn {
             cx.stop_propagation();
             step(delta, window, cx);
         })
-        .relative()
-        .child(body)
-        // The prototype's sheet has no head; its one close control keeps
-        // the page's top right corner.
-        .child(
-            div().absolute().top(px(S4)).right(px(S4)).child(
-                sheet_close("settings-close", "Close settings", cx).on_click(
-                    move |_, window, cx| {
-                        cx.stop_propagation();
-                        close(window, cx);
-                    },
-                ),
-            ),
-        );
+        .child(body);
     Drawn {
         card,
         above: connection_form.map(|form| connections::form(form, window, cx)),
     }
 }
 
-/// What the content column shows: the selected page, or, while the search
-/// holds a query, every matching row of every page, each group labelled
-/// `Page · Group`.
-struct Shown {
-    title: SharedString,
-    /// What the page's settings apply to; a search's results say none.
-    scope: Option<SharedString>,
-    groups: Vec<(Option<SharedString>, Group)>,
-    /// The pages with a match (all of them without a query).
-    hit: Vec<PageKey>,
-}
-
-fn shown(pages: &[Page], selected: PageKey, query: &str) -> Shown {
-    if query.is_empty() {
-        let page = pages.iter().find(|page| page.key == selected);
-        return Shown {
-            title: selected.title().into(),
-            scope: page.and_then(|page| page.scope.clone()),
-            groups: page
-                .map(|page| {
-                    page.groups
-                        .iter()
-                        .map(|group| (group.title.map(SharedString::from), group.clone()))
-                        .collect()
-                })
-                .unwrap_or_default(),
-            hit: PageKey::ALL.to_vec(),
-        };
-    }
-    let mut groups = Vec::new();
-    let mut hit = Vec::new();
-    for page in pages {
-        for group in &page.groups {
-            let rows: Vec<Row> = group
-                .rows
-                .iter()
-                .filter(|row| row.matches(query, page.key.title(), group.title))
-                .cloned()
-                .collect();
-            // An empty list is found by its page and group, as its rows
-            // would be, and says that it is empty.
-            let empty_named = group.rows.is_empty()
-                && group.note.is_some()
-                && std::iter::once(page.key.title())
-                    .chain(group.title)
-                    .any(|name| name.to_lowercase().contains(&query.to_lowercase()));
-            if rows.is_empty() && !empty_named {
-                continue;
-            }
-            if !hit.contains(&page.key) {
-                hit.push(page.key);
-            }
-            let label = match group.title {
-                Some(title) => format!("{} · {title}", page.key.title()),
-                None => page.key.title().to_string(),
-            };
-            groups.push((
-                Some(label.into()),
-                Group {
-                    rows,
-                    ..group.clone()
-                },
-            ));
-        }
-    }
-    Shown {
-        title: "Search results".into(),
-        scope: None,
-        groups,
-        hit,
-    }
-}
-
-/// The Settings body: the sidebar (the search line, then the pages) beside
-/// the selected page, or the search's results.
+/// The Settings body: the sidebar (the prototype's `aside`: the pages) beside
+/// the selected page (its `main`).
 fn body(
     pages: Vec<Page>,
     selected: PageKey,
-    search: &Entity<InputState>,
     select: Rc<dyn Fn(PageKey, &mut Window, &mut App)>,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
-    let query = search.read(cx).value().trim().to_string();
-    let shown = shown(&pages, selected, &query);
-    let searching = !query.is_empty();
+    let page = pages.into_iter().find(|page| page.key == selected);
     let nav_row = |key: PageKey, cx: &App| {
         let select = select.clone();
-        nav_row(
-            key,
-            !searching && key == selected,
-            shown.hit.contains(&key),
-            cx,
-        )
-        .on_click(move |_, window, cx| {
+        nav_row(key, key == selected, cx).on_click(move |_, window, cx| {
             cx.stop_propagation();
             select(key, window, cx);
         })
@@ -203,11 +106,11 @@ fn body(
         .py(px(S4))
         .px(px(S2))
         .bg(rgb(SUNKEN))
-        .child(search_field(search))
         .children(PageKey::ALL.map(|key| nav_row(key, cx)));
 
+    let (scope, groups) = page.map_or((None, Vec::new()), |page| (page.scope, page.groups));
     // The first heading is the page's own when its first group has none.
-    let untitled = shown.groups.first().is_none_or(|(label, _)| label.is_none());
+    let untitled = groups.first().is_none_or(|group| group.title.is_none());
     let content = div()
         .id("settings-content")
         .flex()
@@ -218,19 +121,11 @@ fn body(
         .overflow_y_scroll()
         .p(px(S7))
         .gap(px(S4))
-        .when(untitled, |page| {
-            page.child(components::section_label(shown.title.clone()).pb_0())
-        })
-        // Atop the page, as T3 Code's settings say the environment they
-        // apply to.
-        .children(shown.scope.clone().map(|scope| {
-            sub_line(scope).debug_selector(|| "settings-scope".into())
-        }))
-        .when(searching && shown.groups.is_empty(), |list| {
-            list.child(sub_line("No matching settings"))
-        })
-        .children(shown.groups.iter().enumerate().map(|(at, (label, group))| {
-            group_rows(label.clone(), group, at > 0 || untitled, window, cx)
+        // The other machine the page is about, atop it.
+        .children(scope.map(|scope| sub_line(scope).debug_selector(|| "settings-scope".into())))
+        .when(untitled, |page| page.child(heading(selected.title())))
+        .children(groups.iter().enumerate().map(|(at, group)| {
+            group_rows(group, at > 0 || untitled, window, cx)
         }));
 
     // The page scrolls under a fade at its foot, so a row cut by the
@@ -279,61 +174,30 @@ fn sub_line(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-/// The search line atop the sidebar, the prototype's search field
-/// (`.nav-search .field`): the `search` icon, then the field, on a `HOVER`
-/// box `CTL` high at `R_CTL`, `S4` in.
-fn search_field(search: &Entity<InputState>) -> Div {
-    div()
-        .debug_selector(|| "settings-search".into())
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(S3))
-        .h(px(CTL))
-        .mb(px(S2))
-        .px(px(S4))
-        .rounded(px(R_CTL))
-        .bg(HOVER)
-        .text_size(px(T_SM))
-        .child(icon(icons::SEARCH, ICON_SM, TEXT_3))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(Input::new(search).appearance(false).small().cleanable(true)),
-        )
-}
-
 /// A sidebar row, the float's row (`components::row_button`): the page's
-/// name, the page shown lit. While a search runs, a page with no match
-/// reads `TEXT_3`.
-fn nav_row(key: PageKey, selected: bool, hit: bool, cx: &App) -> Button {
-    let name = div()
-        .when(!hit, |name| name.text_color(rgb(TEXT_3)))
-        .child(key.title());
-    components::row_button(key.selector(), name, selected, cx)
+/// name, the page shown lit.
+fn nav_row(key: PageKey, selected: bool, cx: &App) -> Button {
+    components::row_button(key.selector(), key.title(), selected, cx)
         .debug_selector(move || key.selector().into())
         .accessibility_label(key.title())
 }
 
-/// A group: its label (and a provider's mark) as the page's heading
-/// (`components::section_label`, `S5` above it after another group), then
-/// its rows, each a setting card (`set_card`).
-fn group_rows(
-    label: Option<SharedString>,
-    group: &Group,
-    after: bool,
-    window: &mut Window,
-    cx: &mut App,
-) -> Div {
-    let heading = label.map(|label| {
-        components::section_label("")
-            .pb_0()
+/// A page's heading, the prototype's `.sheet h3` (`components::section_label`,
+/// the list's gap under it).
+fn heading(title: impl Into<SharedString>) -> Div {
+    components::section_label(title).pb_0()
+}
+
+/// A group: its title (after a provider's mark) as the page's heading, `S5`
+/// above it after another group, then its rows, each a setting card
+/// (`set_card`).
+fn group_rows(group: &Group, after: bool, window: &mut Window, cx: &mut App) -> Div {
+    let heading = group.title.map(|title| {
+        heading(title)
             .flex()
             .items_center()
             .gap(px(S3))
             .children(group.mark.map(|(path, ink)| icon(path, ICON_SM, ink)))
-            .child(section_words(&label))
     });
     let list = div()
         .flex()
@@ -372,18 +236,6 @@ fn set_card() -> Div {
         .py(px(S4))
         .rounded(px(R_CARD))
         .shadow(components::inset_ring(LINE))
-}
-
-/// `Page · Group`, the `·` in structure ink.
-fn section_words(label: &str) -> Div {
-    let mut line = div().flex().items_center().gap(px(CH));
-    for (at, part) in label.split(" · ").enumerate() {
-        if at > 0 {
-            line = line.child(div().text_color(rgb(TEXT_3)).child("·"));
-        }
-        line = line.child(SharedString::from(part.to_string()));
-    }
-    line
 }
 
 /// A setting card's mark, the prototype's `.set .ico`: `glyph` in
@@ -805,91 +657,6 @@ mod tests {
     // A control never outgrows a setting's card.
     const _: () = assert!(CTL <= SETTINGS_CARD_H - 2.0 * S4);
 
-    /// Search spans every page: a row matches on its label, its hint, an
-    /// option label, or the group and page it sits in; each result card is
-    /// labelled `Page · Group`, and only pages with a hit stay lit.
-    #[test]
-    fn search_filters_every_page_and_labels_each_result() {
-        use ferrite_ui::frame::settings::page;
-        let row = |title: &'static str, hint: &'static str, words: &[&'static str]| {
-            Row::new(
-                title,
-                hint,
-                words.iter().map(|word| SharedString::from(*word)).collect(),
-                Control::Fact {
-                    value: SharedString::default(),
-                },
-            )
-        };
-        let pages = vec![
-            page(
-                PageKey::NewThreads,
-                vec![
-                    Group::new(None).rows([row("Provider", "What a new thread starts on", &[])]),
-                    Group::new(Some("Codex")).rows([row("Model", "", &["GPT Future Model"])]),
-                ],
-            ),
-            page(
-                PageKey::Behaviour,
-                vec![Group::new(Some("Reading")).rows([row("Solo answer size", "", &[])])],
-            ),
-        ];
-        let at_rest = shown(&pages, PageKey::Behaviour, "");
-        assert_eq!(at_rest.title.as_ref(), "Behaviour");
-        assert_eq!(at_rest.groups.len(), 1);
-        assert_eq!(at_rest.hit, PageKey::ALL.to_vec());
-
-        let found = shown(&pages, PageKey::Behaviour, "future model");
-        assert_eq!(found.hit, vec![PageKey::NewThreads]);
-        assert_eq!(found.groups.len(), 1);
-        assert_eq!(
-            found.groups[0].0.as_deref(),
-            Some("New threads · Codex"),
-            "a result names its page and group"
-        );
-        let by_hint = shown(&pages, PageKey::NewThreads, "STARTS ON");
-        assert_eq!(by_hint.groups[0].0.as_deref(), Some("New threads"));
-        let by_group = shown(&pages, PageKey::NewThreads, "codex");
-        assert_eq!(by_group.groups.len(), 1);
-        assert_eq!(by_group.groups[0].1.rows.len(), 1);
-        assert!(shown(&pages, PageKey::NewThreads, "nothing like it")
-            .groups
-            .is_empty());
-    }
-
-    #[test]
-    fn ssh_search_finds_the_connections_page() {
-        use ferrite_ui::frame::settings::page;
-        let pages = vec![page(
-            PageKey::Connections,
-            vec![Group::new(Some("Remote environments")).rows([Row::new(
-                "Add environment",
-                "SSH host alias username port",
-                vec![],
-                Control::Fact { value: "".into() },
-            )])],
-        )];
-        let found = shown(&pages, PageKey::About, "SSH");
-        assert_eq!(found.hit, vec![PageKey::Connections]);
-        assert_eq!(
-            found.groups[0].0.as_deref(),
-            Some("Connections · Remote environments")
-        );
-    }
-
-    #[test]
-    fn an_empty_projects_page_is_found_by_its_name() {
-        use ferrite_ui::frame::settings::page;
-        let pages = vec![page(
-            PageKey::Projects,
-            vec![Group::new(None).note("No projects")],
-        )];
-        let found = shown(&pages, PageKey::NewThreads, "projects");
-        assert_eq!(found.hit, vec![PageKey::Projects]);
-        assert_eq!(found.groups[0].1.note.as_deref(), Some("No projects"));
-        assert!(shown(&pages, PageKey::NewThreads, "labs").hit.is_empty());
-    }
-
     #[gpui::test]
     fn a_busy_connection_form_disables_submit_but_keeps_cancel_live(cx: &mut gpui::TestAppContext) {
         use ferrite_ui::frame::settings::{ConnectionFields, ConnectionForm};
@@ -1174,7 +941,6 @@ mod tests {
                     Row::new(
                         title,
                         "Not checked for updates yet",
-                        Vec::new(),
                         Control::Action {
                             id,
                             value: value.into(),
@@ -1277,7 +1043,6 @@ mod tests {
                 let row = Row::new(
                     "Model",
                     "",
-                    Vec::new(),
                     Control::Chooser {
                         id: "model",
                         selected: OPTIONS[now].into(),
