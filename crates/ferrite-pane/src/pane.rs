@@ -1057,8 +1057,8 @@ pub enum Hero {
 }
 
 /// An empty Thread's or a draft's hero, Codex's home: `What should we build
-/// in <project>?` at the home's display size (`What should we work on?` for
-/// a scratch Thread). Under
+/// in <project>?` at the home's display size in `W_LABEL` (the prototype's
+/// `.ask-h`; `What should we work on?` for a scratch Thread). Under
 /// `HERO_SHORT_WINDOW` of window height the lead words give way and the
 /// project word stands alone (T3's `max-height: 28rem`).
 pub fn start_hero(hero: Hero) -> StartHero {
@@ -1080,7 +1080,7 @@ impl RenderOnce for StartHero {
             .items_baseline()
             .max_w_full()
             .font_family(theme::FONT_UI)
-            .font_weight(theme::W_BODY)
+            .font_weight(theme::W_LABEL)
             .text_size(px(theme::T_2XL))
             .line_height(px(theme::LH_HOME_TITLE))
             .text_color(rgb(TEXT));
@@ -1101,9 +1101,9 @@ impl RenderOnce for StartHero {
     }
 }
 
-/// The hero's project word, in `W_LABEL` (T3's `font-medium`): the Project's
-/// name, and while it can still change (a draft's) a switcher: the word in
-/// muted 60% over a 1px rule at muted 35%, both lifting under the pointer
+/// The hero's project word: the Project's name, and while it can still
+/// change (a draft's) a switcher: the word in muted 60% over a 1px rule at
+/// muted 35%, both lifting under the pointer
 /// (T3's dotted rule; GPUI has no dotted border, so it is solid, as the
 /// prose links' hover underline is). The cockpit wires its press.
 pub fn hero_project(label: SharedString, switcher: bool) -> Stateful<Div> {
@@ -1113,7 +1113,6 @@ pub fn hero_project(label: SharedString, switcher: bool) -> Stateful<Div> {
         .debug_selector(|| "start-hero-project".into())
         .min_w_0()
         .truncate()
-        .font_weight(theme::W_LABEL)
         .when(switcher, |word| {
             word.cursor_pointer()
                 .border_b_1()
