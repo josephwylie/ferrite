@@ -471,14 +471,14 @@ fn settings_opens_with_the_keyboard_and_afresh_each_time(cx: &mut TestAppContext
     assert_eq!(page(cx), settings::PageKey::Permissions);
     cx.simulate_keystrokes("down down down down down down down");
     tick(cx);
-    let threads = cx
-        .debug_bounds("settings-fact-Threads")
-        .expect("About lists the threads directory")
+    let diagnostics = cx
+        .debug_bounds("settings-copy-diagnostics")
+        .expect("About offers the diagnostics")
         .center();
-    cx.simulate_click(threads, gpui::Modifiers::none());
-    tick(cx);
+    cx.simulate_click(diagnostics, gpui::Modifiers::none());
+    cx.run_until_parked();
     let first = sheet(cx);
-    assert_eq!(first.read_with(cx, |sheet, _| sheet.copied()), Some("Threads"));
+    assert!(first.read_with(cx, |sheet, _| sheet.copied()));
     assert!(view.read_with(cx, |view, cx| view.settings_open(cx)));
 
     cx.simulate_keystrokes("escape");
@@ -487,7 +487,7 @@ fn settings_opens_with_the_keyboard_and_afresh_each_time(cx: &mut TestAppContext
     cx.run_until_parked();
     assert_ne!(sheet(cx), first, "a sheet of its own");
     assert_eq!(page(cx), settings::PageKey::NewThreads);
-    assert_eq!(sheet(cx).read_with(cx, |sheet, _| sheet.copied()), None);
+    assert!(!sheet(cx).read_with(cx, |sheet, _| sheet.copied()));
 }
 
 /// The sheet draws what the window has (`settings_inputs`), and the
@@ -525,8 +525,9 @@ fn the_settings_sheet_reads_and_answers_the_window(cx: &mut TestAppContext) {
         ferrite_ui::testing::reach_setting(cx, selector)
     };
     let place = view.read_with(cx, |view, cx| view.machine_place(cx));
-    seek("settings-fact-Applies to", cx);
-    assert_eq!(text("settings-fact-Applies to", cx), place.as_ref());
+    seek("settings-factory-limit-1", cx);
+    let said = text("settings-card", cx);
+    assert!(said.contains(&format!("Applies to {place}")), "the machine defaults name their machine: {said}");
     seek("settings-text-size-1", cx);
     assert_eq!(text("settings-text-size-value", cx), "18px");
     click("settings-text-size-1", cx);
@@ -550,7 +551,7 @@ fn the_settings_sheet_reads_and_answers_the_window(cx: &mut TestAppContext) {
     );
     assert!(cx.debug_bounds("settings-server-restart").is_none(), "no server of its own to restart");
     // Each CLI's row says the version the window gave it.
-    for (version, row) in [("2.3.1 (Claude Code)", "settings-update-claude"), ("codex-cli 0.61.0", "settings-update-codex")] {
+    for (version, row) in [("2.3.1 (Claude Code)", "settings-label-Claude CLI"), ("codex-cli 0.61.0", "settings-label-Codex CLI")] {
         seek(row, cx);
         assert!(text("settings-card", cx).contains(version), "{row}: {}", text("settings-card", cx));
     }
@@ -559,7 +560,7 @@ fn the_settings_sheet_reads_and_answers_the_window(cx: &mut TestAppContext) {
     let version = format!("{} · dev", env!("CARGO_PKG_VERSION"));
     assert!(about.contains(&version), "{version}: {about}");
     let threads = view.read_with(cx, |view, _| view.prefs.dir.join("threads").display().to_string());
-    click("settings-fact-Threads", cx);
+    click("settings-copy-Threads", cx);
     assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()), Some(threads), "the window's own directory");
     click("settings-copy-diagnostics", cx);
     let report = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();

@@ -76,7 +76,6 @@ fn escape_the_close_button_and_the_veil_each_close_a_sheet(cx: &mut TestAppConte
             None => assert!(cx.debug_bounds("settings-close").is_none(), "Settings has no close button"),
         }
 
-        show(cx);
         cx.simulate_click(outside, gpui::Modifiers::none());
         cx.run_until_parked();
         assert_eq!(up(&view, cx), (false, false), "{name}: a press on the veil closes it");

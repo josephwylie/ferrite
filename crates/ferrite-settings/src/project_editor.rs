@@ -563,6 +563,12 @@ mod tests {
             .join("\n")
     }
 
+    /// Whether the row of `path` is tagged main.
+    fn main_is(path: &str, cx: &mut VisualTestContext) -> bool {
+        cx.update(|window, _| window.debug_text(&format!("project-directory:{path}")))
+            .is_some_and(|text| text.iter().any(|run| run == "main"))
+    }
+
     fn redraw(card: &Entity<ProjectEditorView>, cx: &mut VisualTestContext) {
         card.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
@@ -582,8 +588,7 @@ mod tests {
 
         card.update(cx, |card, cx| card.stage("/src/primary".into(), cx));
         cx.run_until_parked();
-        assert!(shows(cx, "project-directory:/src/primary"));
-        assert!(shows(cx, "project-directory-main"));
+        assert!(main_is("/src/primary", cx));
         assert!(card_text(cx).contains("+ Add directory"));
         click(cx, "project-confirm");
         assert_eq!(heard.take(), [ProjectEditorEvent::Confirm]);
@@ -635,8 +640,7 @@ mod tests {
         click(cx, "remove-project-directory-0");
         assert_eq!(card.read_with(cx, |card, _| card.staged.clone()), [PathBuf::from("/src/extra")]);
         assert!(!shows(cx, "project-directory:/src/primary"));
-        assert!(shows(cx, "project-directory:/src/extra"));
-        assert!(shows(cx, "project-directory-main"), "the next is main");
+        assert!(main_is("/src/extra", cx), "the next is main");
         assert_eq!(heard.take(), [], "nothing is asked of the window");
     }
 

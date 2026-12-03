@@ -1256,6 +1256,7 @@ mod tests {
         kept(&kept_by, cx, |inputs| {
             inputs.cli_versions = Some(("2.3.1 (Claude Code)".into(), "codex-cli 0.61.0".into()))
         });
+        reach_setting(cx, "settings-label-Codex CLI");
         let said = says(cx);
         assert!(said.contains("codex-cli 0.61.0") && said.contains("Codex is up to date"), "{said}");
         assert!(!said.contains("checking…"));
@@ -1280,6 +1281,7 @@ mod tests {
         click(cx, "settings-page-about");
         assert!(!shows(cx, "settings-sign-in-claude") && !shows(cx, "settings-sign-in-codex"));
         kept(&kept_by, cx, |inputs| inputs.providers[1].signed_out = true);
+        reach_setting(cx, "settings-sign-in-codex");
         assert!(says(cx).contains("Sign in to Codex on box"), "{}", says(cx));
         assert!(!shows(cx, "settings-sign-in-claude"));
         click(cx, "settings-sign-in-codex");

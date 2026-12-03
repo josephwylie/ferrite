@@ -565,8 +565,7 @@ fn control(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
 /// What a chooser's `CLI default` row says about itself.
 const CLI_DEFAULT_NOTE: &str = "follows the CLI";
 
-/// A path fact's hover reaches its copy mark through this group.
-
+/// A fact's value, at the row's end in the code face.
 fn fact_value(title: &SharedString, value: SharedString) -> Div {
     let title = title.clone();
     components::text_ui()
