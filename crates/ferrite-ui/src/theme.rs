@@ -136,6 +136,8 @@ pub const CONTROL_HOVER: Paint = mix(INK, 0.10);
 pub const CONTROL_RING_HOVER: Paint = mix(INK, 0.26);
 /// A file chip's, the Enter button's and the undo bar's fill.
 pub const GLASS: Paint = mix(INK, 0.06);
+/// A file chip's fill under the pointer.
+pub const GLASS_HOVER: Paint = mix(INK, 0.11);
 /// A key cap's fill.
 pub const CAP: Paint = mix(INK, 0.12);
 /// The primary button: fill and inset ring, at rest and under the pointer.
@@ -253,11 +255,19 @@ pub const BAR: f32 = 32.0;
 /// The Composer's foot, the palette's query, the failure strip.
 pub const BAR_LG: f32 = 40.0;
 
-/// Icons: 14 drawn, 16 in a row's lead, 12 small; every stroke 1.5 of 24.
+/// Icons: 14 drawn, 16 in a row's lead, 12 small.
 pub const ICON: f32 = 14.0;
 pub const ICON_LG: f32 = 16.0;
 pub const ICON_SM: f32 = 12.0;
+/// A line icon's stroke, of a 24-unit box (the prototype's `svg.i`): what
+/// it draws scales with the icon (`icon_stroke`).
 pub const ICON_STROKE: f32 = 1.5;
+
+/// The stroke a line icon drawn `size` px wide draws, in px: 0.875 at
+/// `ICON`, 0.75 at `ICON_SM`.
+pub const fn icon_stroke(size: f32) -> f32 {
+    ICON_STROKE * size / 24.0
+}
 /// A status dot.
 pub const DOT: f32 = 7.0;
 
@@ -306,6 +316,15 @@ pub const PROVIDER_BADGE_GLYPH: f32 = 9.0;
 /// How far a glass surface blurs what is behind it (`backdrop-filter:
 /// blur()`); the launch screen's Enter blurs less (`LAUNCH.enter_blur`).
 pub const GLASS_BLUR: f32 = 14.0;
+/// A list row of two lines (the prototype's `.prrow`).
+pub const ROW_TALL: f32 = 44.0;
+/// A board's lane (the prototype's `.col6`), and its head.
+pub const LANE_W: f32 = 280.0;
+pub const LANE_HEAD: f32 = 36.0;
+/// A comment hung in a diff (`.cmt`): its card in from the diff's left
+/// edge, and its line, `T_MD` at 1.4 (18.2), whole.
+pub const COMMENT_INDENT: f32 = 48.0;
+pub const LH_COMMENT: f32 = 18.0;
 
 // ----------------------------------------------------------------- motion
 
@@ -331,6 +350,16 @@ pub const MOTION_STREAM: Timing = Timing { ms: 500, ease: EASE_OUT };
 pub const MOTION_BUBBLE: Timing = Timing { ms: 450, ease: EASE_OVERSHOOT };
 pub const MOTION_BUBBLE_FROM: f32 = 0.92;
 pub const MOTION_BUBBLE_RISE: f32 = 6.0;
+/// A step row arriving in a running turn (`.srow`): it fades in rising
+/// `MOTION_RISE_DROP`.
+pub const MOTION_RISE: Timing = Timing { ms: 350, ease: EASE_OUT };
+/// What a turn's end brings (`.fin`): its `Worked for` fold and its
+/// wrap-up rise the same way, slower.
+pub const MOTION_RISE_FIN: Timing = Timing { ms: 450, ease: EASE_OUT };
+pub const MOTION_RISE_DROP: f32 = 5.0;
+/// A turn's work folding away under its `Worked for` at its end
+/// (`.work.folding`).
+pub const MOTION_FOLD_AWAY: Timing = Timing { ms: 380, ease: EASE_STANDARD };
 pub const MOTION_CHEVRON: Timing = Timing { ms: 200, ease: EASE_STANDARD };
 /// Buttons: hover, and the press.
 pub const MOTION_BUTTON_HOVER: Timing = Timing { ms: 150, ease: EASE };
@@ -345,8 +374,6 @@ pub const MOTION_MENU_IN: Timing = Timing { ms: 100, ease: EASE };
 pub const MOTION_MENU_OUT: Timing = Timing { ms: 80, ease: EASE };
 /// The Composer's `/`, `@` and `$` menu rising in over its card.
 pub const MOTION_COMPOSER_MENU: Timing = Timing { ms: 180, ease: EASE_OUT };
-/// How far a surface rises into its place (the prototype's `rise-in`).
-pub const MOTION_RISE: f32 = 5.0;
 pub const MOTION_POPOVER_IN: Timing = Timing { ms: 120, ease: EASE };
 pub const MOTION_POPOVER_OUT: Timing = Timing { ms: 100, ease: EASE };
 pub const MOTION_DIALOG: Timing = Timing { ms: 200, ease: EASE };
@@ -551,15 +578,13 @@ pub mod words {
     pub const INTERRUPTED: &str = "interrupted";
     /// Live work.
     pub const WORKING: &str = "working";
-    /// Main is idle while its Subagents or background tasks still work.
-    pub const BACKGROUND: &str = "background";
     /// What a waiting agent needs: its plan approved.
     pub const PLAN: &str = "plan";
     /// Not working and nothing unseen.
     pub const IDLE: &str = "idle";
     /// Waiting on the operator: the status filter's name for it.
     pub const BLOCKED: &str = "blocked";
-    /// The nav card's word where T3's differs: a question waits on the
+    /// The nav card's words where T3's differ: a question waits on the
     /// operator's input.
     pub const INPUT: &str = "input";
     /// An answer is on its way to the provider.
@@ -631,8 +656,6 @@ pub const SYN_PUNCT: u32 = SYN_PLAIN;
 /// A diff row's changed words: the row's hue at this alpha, over the row's
 /// own wash (`DIFF_ADD`, `DIFF_DEL`).
 pub const DIFF_WORD_ALPHA: f32 = 0.26;
-pub const DIFF_ADDED_WORD: Paint = mix(OK, DIFF_WORD_ALPHA);
-pub const DIFF_REMOVED_WORD: Paint = mix(DANGER, DIFF_WORD_ALPHA);
 /// How far a shimmer over an ink other than `TEXT_2` lifts it toward
 /// white at its crest (`components::shimmer_crest`); over `TEXT_2` it
 /// crests at `TEXT`.
@@ -665,6 +688,22 @@ pub fn heading_scale(_level: u8) -> f32 {
 /// A transcript size's line height, whole (`LH_TX` at `T_MD`).
 pub fn prose_line_height(size: f32) -> f32 {
     (size * TX_LINE_RATIO).round()
+}
+
+/// Code's line: the prototype's 1.6.
+const CODE_LINE_RATIO: f32 = 1.6;
+
+/// A code size's line height, whole (`LH_CODE` at `T_SM`).
+pub fn code_line_height(size: f32) -> f32 {
+    (size * CODE_LINE_RATIO).round()
+}
+
+/// A Review diff's line: the prototype's 1.7 (`.diff`).
+const DIFF_LINE_RATIO: f32 = 1.7;
+
+/// A Review diff size's line height, whole (20 at `T_SM`).
+pub fn diff_line_height(size: f32) -> f32 {
+    (size * DIFF_LINE_RATIO).round()
 }
 
 /// 0.6em, Geist Mono's advance width (600/1000 em): every glyph's cell.
@@ -707,8 +746,6 @@ pub const VIEW_TITLE_MIN_W: f32 = 5.0 * S4;
 pub const TRAFFIC_X: f32 = WINDOW_PAD + S4;
 pub const TRAFFIC_Y: f32 = WINDOW_PAD + (HEAD - ICON) / 2.0;
 pub const TRAFFIC_W: f32 = 3.0 * ICON + 2.0 * S3;
-/// The history arrows in the head row, past the traffic lights.
-pub const HISTORY_X: f32 = TRAFFIC_X + TRAFFIC_W + S4;
 /// Between Panes on the board, both axes.
 pub const GRID_GAP: f32 = ferrite_core::layout::GRID_GAP;
 
@@ -750,15 +787,9 @@ pub const CHECK_SKIP_DASH: f32 = S3 - HAIRLINE_W;
 
 /// The Pane body's bottom padding: Solo's (the prototype's `.tx`), and a
 /// Group Pane's over its compact Composer.
-pub const BODY_PAD_B: f32 = S6;
-pub const BODY_PAD_B_GROUP: f32 = S5;
-
 pub fn body_pad_b(solo: bool) -> f32 {
-    if solo { BODY_PAD_B } else { BODY_PAD_B_GROUP }
+    if solo { S6 } else { S5 }
 }
-/// The text column of every transcript and Composer row: a small glyph and
-/// its gap.
-pub const GUTTER_W: f32 = ICON_SM + S4;
 
 // --------------------------------------------------------------- controls
 
@@ -773,6 +804,10 @@ pub const FLOAT_PAD_X: f32 = MENU_ROW_PAD_X;
 /// The context menu's least width, and any floating list's height cap
 /// before it scrolls.
 pub const MENU_W: f32 = 10.0 * S6;
+/// The rows' width of a menu the prototype draws at its own width (its
+/// `.pop`'s content): the snooze menu's and an answer's, the title's.
+pub const MENU_ROWS_W: f32 = 230.0;
+pub const TITLE_MENU_ROWS_W: f32 = 210.0;
 pub const MENU_MAX_H: f32 = 15.0 * ROW;
 
 /// Install Longbridge once per app, then map its semantic theme to Ferrite's
@@ -942,19 +977,14 @@ pub const OUTPUT_INLINE_BYTES: usize = 8 * 1024;
 /// be the transcript rather than a note in it.
 pub const HUNK_MAX_ROWS: usize = 24;
 
-/// 20px — an invisible hit area, not a drawn thing: a disclosure's gutter
-/// target (the whole row toggles too) and a prompt action's button.
-pub const TOOL_DISCLOSURE_HIT: f32 = GUTTER_W;
-/// One cell of the transcript grid at reading size `size`: Geist Mono's
-/// advance (`CODE_ADVANCE`), 7.8px at Standard.
+/// 20px — an invisible hit area, not a drawn thing: a step's disclosure
+/// target over its icon (the whole row toggles too) and a prompt action's
+/// button.
+pub const TOOL_DISCLOSURE_HIT: f32 = ICON_SM + S4;
+/// One mono cell at reading size `size`: Geist Mono's advance
+/// (`CODE_ADVANCE`), 7.8px at Standard; a unit only inside code.
 pub fn tx_cell(size: f32) -> f32 {
     size * CODE_ADVANCE
-}
-
-/// The transcript's 2-cell glyph gutter at reading size `size`: the row's
-/// mark in its first cell, the content column after its second.
-pub fn tx_gutter(size: f32) -> f32 {
-    2.0 * tx_cell(size)
 }
 
 /// The pressable pill's height: its line, padding and hairline border, set
@@ -1092,6 +1122,12 @@ pub const CODE_ACTION_MIN_W: f32 = 9.0 * S4;
 pub const READING_DIALOG_MAX_H: f32 = 32.0 * S6;
 pub const INLINE_FILE_MIN_W: f32 = CH;
 pub const INLINE_FILE_MAX_W: f32 = 18.0 * S6;
+/// The prose line a file chip stands on at transcript size `size`: the
+/// prototype's `.fchip`, `CTL_XS` high and raised 1px, grows a `T_MD` line
+/// to 22.5.
+pub fn file_chip_line(size: f32) -> f32 {
+    22.5 * size / T_MD
+}
 /// **Scrollbars** are a thin overlay with no track, never in layout: a
 /// hit strip at the scroller's right edge; while scrolling a `TEXT_3`
 /// thumb, wider and `TEXT_2` under the pointer (or dragged); idle, nothing.
@@ -1101,12 +1137,12 @@ pub const SCROLLBAR_THUMB_W_HOVER: f32 = S3;
 pub const SCROLLBAR_GUTTER: f32 = 2.0 * S1 + SCROLLBAR_THUMB_W_HOVER;
 // ---------------------------------------------------- pane frame and board
 //
-// **One card** (SPEC §4). The window is the nav on the bare ground and
-// the content card beside it, `WINDOW_PAD` in from the window's other
-// edges, `R_PANE`, ringed in `LINE` (the Cockpit's `card_seams`), the
-// board under its head row (`HEAD`). The board starts at the card's left
-// edge, which moves with the nav's width when cmd-B folds it, at once.
-// A Pane fills it flush, square and unringed. Cells on a
+// **One card**. The window is a row of the nav on the bare ground and
+// the content card (the Cockpit's `window_row`), `WINDOW_PAD` in from the
+// window's other edges, `R_PANE`, a `LINE` ring a hairline outside it. The
+// card is a row of the pane column (its head row, `HEAD`, over the board)
+// and the side panel, and clips them. A Pane fills the board flush,
+// square and unringed. Cells on a
 // board are `BOARD_SEAM` apart; a seam is the gutter's centre line and its
 // 9px grab band (`SEAM_GRAB` in the cockpit) that resizes its two sides,
 // clamped to 22–78% of the board. A default grid's aligned seams are one
@@ -1120,11 +1156,11 @@ pub const SCROLLBAR_GUTTER: f32 = 2.0 * S1 + SCROLLBAR_THUMB_W_HOVER;
 // **Solo's head** is the card's head row: the Thread's crumbs and its
 // tools (the Cockpit's `view_head`); the body starts under it.
 //
-// **The window chrome** (ADR 0014, SPEC §4). The head rows are the nav's
-// head (the traffic lights' row) and the card's, the window's drag strip
-// down to their foot (`frame::board_top`), and the slot the view head and
-// the panel's tabs fill; the cards start below it. There
-// is no bottom bar: the view switcher sits in the nav's foot.
+// **The window chrome** (ADR 0014). The head rows are the nav's head (the
+// traffic lights' row), the card's and the panel's tabs, over the window's
+// drag strip down to their foot (`frame::board_top`): a press no control
+// in a row takes drags the window. There is no bottom bar: the view
+// switcher sits in the nav's foot.
 //
 // **Text rasterisation** (F-17). The prototype's glyphs are greyscale with
 // no stem darkening (`-webkit-font-smoothing: antialiased`); gpui-pre-macos
@@ -1422,25 +1458,26 @@ pub const MENU_PATH_TAIL: usize = 48;
 // ---------------------------------------------------------- Settings sheet
 //
 // **The Settings sheet** is the prototype's `.sheet`: the sheet recipe
-// (`SURFACE`, `R_PANE`, the `lift`) with no head.
+// (`SURFACE`, `R_PANE`, the `lift`) with no head and no close control;
+// Escape and a press on the veil close it.
 //
 // - **Sidebar** (`SETTINGS_SIDEBAR_W`, the prototype's `aside` on
-//   `SUNKEN`): the search field on top, then one `SETTINGS_NAV_ROW_H`
-//   float row per page (`components::row_button`), the page shown lit.
-//   ↑/↓ step pages while the sheet holds focus.
-// - **Content**, `S7` in: a group's heading (`components::section_label`,
-//   the page's own name atop a page whose first group has none), then its
-//   settings, each a card (`.set`, `SETTINGS_CARD_H` at least): the name
-//   over its description (12px `TEXT_3`) at the left, the control at the
-//   right. A dependent setting (`Row::nested`) stands `SETTINGS_NEST` in.
+//   `SUNKEN`): one `SETTINGS_NAV_ROW_H` float row per page, About last
+//   among them (`components::row_button`), the page shown lit. ↑/↓ step
+//   pages while the sheet holds focus.
+// - **Content**, `S7` in: when the page is about another machine, a line
+//   saying so (12px `TEXT_3`); then a group's heading
+//   (`components::section_label`, the page's own name atop a page whose
+//   first group has none), then its settings, each a card (`.set`,
+//   `SETTINGS_CARD_H` at least): the name over its description (12px
+//   `TEXT_3`) at the left, the control at the right. A dependent setting
+//   (`Row::nested`) stands `SETTINGS_NEST` in.
 // - **Controls**: an on/off setting is the toggle; a choice of two or
 //   three is a row of tabs (`controls::segments`); a longer list is the
 //   value and a chevron on the plain button (`controls::chooser`); an
 //   action is the plain button; a size is `‹ 14px ›`.
 // - **About** is a list of facts: the key at the left, the value at the
 //   right in `TEXT_2`. A path copies on click.
-// - **Search** filters every page at once: matching rows keep their groups,
-//   each labelled `Page · Group`; pages with no match read `TEXT_3`.
 pub const SETTINGS_SIDEBAR_W: f32 = 168.0;
 pub const SETTINGS_NAV_ROW_H: f32 = ROW;
 /// A setting's card at its least (`.set`), and its mark (`.set .ico`).
@@ -1473,27 +1510,17 @@ pub const SETTINGS_FIELD_W: f32 = 12.0 * S6;
 /// approval's box is at most `DECISION_CARD_W` wide, on the column's left
 /// (Claude's 480); its head band is 48 (`LH_LG` and `S5`
 /// above and below), its body inside 16 of padding.
-///
-/// Where a card still docks over the transcript's foot (the requests
-/// overlay) it lies on the plane, `DECISION_PAD_Y` inside.
-pub const DECISION_PAD_Y: f32 = S4;
 pub const DECISION_CARD_W: f32 = 30.0 * S6;
 pub const DECISION_MENU_W: f32 = 19.0 * S6;
 /// 24px — the well to the answer row (Claude's approval).
 pub const DECISION_ACTIONS_GAP: f32 = S7;
-/// Option rows sit flush; a description adds a line under the label.
-pub const DECISION_ROW_GAP: f32 = 0.0;
 /// A question's text to its rows, and one question to the next.
 pub const DECISION_QUESTION_GAP: f32 = S4;
 pub const DECISION_WELL_MIN_H: f32 = LH_LG + 2.0 * S3;
 pub const DECISION_INPUT_MAX_H: f32 = 10.0 * S6;
-/// A question body's scroll cap inside the card (head and footer stay
+/// A form body's scroll cap inside the card (head and footer stay
 /// pinned); container-relative, never a window fraction.
 pub const DECISION_BODY_MAX_H: f32 = 20.0 * S6;
-/// Below a 360px Pane the body caps at two described option rows and
-/// scrolls, so the head and the answer row always stay in reach.
-pub const DECISION_SHORT_PANE_H: f32 = 22.0 * S6;
-pub const DECISION_SHORT_BODY_MAX_H: f32 = 2.0 * (CTL + LH_LG) + DECISION_ROW_GAP;
 /// The scroll gutter a body keeps free for its thumb.
 pub const DECISION_SCROLL_GUTTER: f32 = S2;
 /// A question's own answer (rule 2.8.6) is not a second field: it is one
@@ -1503,15 +1530,8 @@ pub const DECISION_SCROLL_GUTTER: f32 = S2;
 pub const QUESTION_OTHER_H: f32 = LH_LG;
 
 // ----------------------------------------------------------------- sidebar
-//
-// **Titles truncate against a definite width.** gpui only measures an
-// ellipsis against a width it knows on the line's first measure, so every
-// truncating box is pinned to what its row leaves it, measured from the
-// face's own advances (`nav::Measure`).
 
 pub const NAV_EDGE_TAB_W: f32 = S5 + S1;
-/// The parked mark's `terminal`, at half ink.
-pub const NAV_PARKED_OPACITY: f32 = 0.5;
 pub const NAV_SCROLLBAR_GUTTER: f32 = S4;
 const _: () = assert!(NAV_SCROLLBAR_GUTTER == 2. * HAIRLINE_W + SCROLLBAR_THUMB_W_HOVER);
 pub const NAV_AUTO_FOLD_BOARD_W: f32 = 35.0 * S6;
@@ -1529,11 +1549,9 @@ pub const NAV_AUTO_FOLD_HYSTERESIS: f32 = 24.0;
 
 /// The title while the titler rewrites it.
 pub const NAV_RETITLING_OPACITY: f32 = 0.55;
-/// 12px — the list's edge fade, not the transcript's `EDGE_FADE`.
-pub const NAV_EDGE_FADE: f32 = S5;
 /// The first `NAV_PARKED_PAGE_FIRST` parked rows show, then `Show 25 more`
-/// pages `NAV_PARKED_PAGE` at a time.
-pub const NAV_PARKED_PAGE_FIRST: usize = 10;
+/// pages `NAV_PARKED_PAGE` at a time (the prototype's Parked shelf).
+pub const NAV_PARKED_PAGE_FIRST: usize = 4;
 pub const NAV_PARKED_PAGE: usize = 25;
 /// How long the undo bar stands before it fades out.
 pub const NAV_UNDO_SHOWN_MS: u64 = 5000;
@@ -1614,8 +1632,8 @@ pub const MOTION_SLOT_CLOSE: Timing = Timing { ms: 200, ease: EASE_SNAP };
 /// The image viewer's zoom between fit and actual size.
 pub const MOTION_IMAGE_ZOOM: Timing = Timing { ms: 240, ease: EASE_EXPO };
 /// What a row shows under the pointer: a turn fold's words brightening, a
-/// receded nav card coming up to full, a slim row's time giving way to its
-/// action.
+/// message's actions fading in, a receded nav card coming up to full, a
+/// slim row's time giving way to its action.
 pub const MOTION_HOVER_REVEAL: Timing = Timing { ms: 150, ease: EASE_STANDARD };
 /// A nav fold (a Project, a Group, a shelf) opening and shutting.
 pub const MOTION_FOLD: Timing = Timing { ms: 150, ease: EASE_OUT_CSS };
@@ -1632,8 +1650,6 @@ pub const MOTION_SCROLL_MAX_MS: u64 = 200;
 /// Scroll to end shows this long after it is first wanted, so it never
 /// flashes through a thread switch; it hides at once.
 pub const SCROLL_END_SHOW_DELAY_MS: u64 = 150;
-/// A message's actions under the pointer, in and out.
-pub const MOTION_ACTIONS: Timing = Timing { ms: 200, ease: EASE_STANDARD };
 /// A toast comes in sliding its own height out from under its edge, and
 /// leaves shrinking to `MOTION_TOAST_OUT_SCALE` as it fades.
 pub const MOTION_TOAST: Timing = Timing { ms: 200, ease: EASE_OUT };

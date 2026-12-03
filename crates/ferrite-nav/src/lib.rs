@@ -12,7 +12,7 @@
 //!   shelf starts folded and remembers its fold (`Settings::open_shelves`);
 //!   folded, it still shows the shown Thread's row. Every row is one line
 //!   (`row::thread_row`); Snoozed and Parked rows have no status mark, and
-//!   Parked shows ten at first and then `Show 25 more`.
+//!   Parked shows four at first and then `Show 25 more`.
 //! - **The foot**: the undo bar after a Park or a Snooze, then Settings,
 //!   Pull requests and Usage, and at the right free disk and the update
 //!   door.
@@ -42,7 +42,6 @@
 //! 0041). Nothing here names the Cockpit, so an edit to one builds and
 //! tests without it.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::SystemTime;
 
@@ -50,18 +49,14 @@ use ferrite_core::provider::Provider;
 use ferrite_core::ThreadKey;
 
 use gpui::prelude::*;
-use gpui::{
-    div, px, rgb, AnyElement, App, Div, FontWeight, Hsla, ScrollHandle, SharedString,
-    Stateful,
-};
+use gpui::{div, px, rgb, App, Div, Hsla, ScrollHandle, SharedString, Stateful};
 
-pub use ferrite_pane::mark::{mark, NavTail, RowStatus};
+pub use ferrite_pane::status::{Ask, ThreadState};
 use ferrite_ui::components;
 use ferrite_ui::icons::{self, icon};
 use ferrite_ui::motion;
 use ferrite_ui::theme::*;
 
-mod fade;
 pub mod chrome;
 pub mod empty_board;
 pub mod flip;
@@ -71,7 +66,7 @@ mod row;
 pub mod toasts;
 pub mod view;
 pub use row::{
-    ghost_row, mark_of, park_button, pr_line, revive_button, row_age, row_key, snooze_button,
+    ghost_row, park_button, pr_line, revive_button, row_age, row_key, snooze_button,
     tag_text, thread_row, wake_button, NavPr, NavPrState, RowDoors, RowKind,
 };
 
@@ -155,9 +150,6 @@ impl NavCursor {
         }
     }
 }
-
-#[cfg(any(test, feature = "test-support"))]
-const INNER_W: f32 = WIDTH - 2.0 * S4;
 
 /// A shelf at the foot of the list (ADR 0040), in drawing order.
 pub use ferrite_core::settings::NavShelf as Shelf;
@@ -263,7 +255,7 @@ impl Arrivals {
 
 /// What a set of rows rolls up to: the most urgent of them. `None` for
 /// no rows.
-pub fn roll_up<'a>(rows: impl IntoIterator<Item = &'a ThreadRow>) -> Option<RowStatus> {
+pub fn roll_up<'a>(rows: impl IntoIterator<Item = &'a ThreadRow>) -> Option<ThreadState> {
     rows.into_iter().map(|row| row.status).max()
 }
 
@@ -274,15 +266,13 @@ pub fn roll_up<'a>(rows: impl IntoIterator<Item = &'a ThreadRow>) -> Option<RowS
 pub struct ThreadRow {
     pub key: ThreadKey,
     pub name: SharedString,
-    /// What the Thread is doing right now.
-    pub status: RowStatus,
+    /// Where the Thread stands: its mark, and the palette's word.
+    pub status: ThreadState,
     /// The Project's name, from the facts cache: the badge's monogram and
     /// hue read it.
     pub project: Option<SharedString>,
     /// The board shows this Thread: the row carries the selection.
     pub selected: bool,
-    /// Its state's word (C10), which the palette says.
-    pub tail: NavTail,
     /// The branch its checkout is on.
     pub branch: Option<SharedString>,
     /// Where it works when that is a worktree (`~/…`).
@@ -367,14 +357,13 @@ impl std::fmt::Display for RowTag {
 #[cfg(any(test, feature = "test-support"))]
 impl ThreadRow {
     /// A row with nothing known but its Thread, name and state.
-    pub fn bare(key: ThreadKey, name: impl Into<SharedString>, status: RowStatus) -> Self {
+    pub fn bare(key: ThreadKey, name: impl Into<SharedString>, status: ThreadState) -> Self {
         ThreadRow {
             key,
             name: name.into(),
             status,
             project: None,
             selected: false,
-            tail: NavTail::None,
             branch: None,
             worktree: None,
             pr: None,
@@ -388,123 +377,11 @@ impl ThreadRow {
     }
 }
 
-// ------------------------------------------------------------- measuring
-
-/// The faces' own widths, a character at a time as each lays out alone:
-/// what gpui's truncation sums (`LineWrapper::width_for_char`), and what a
-/// truncating box is pinned against. Never the glyph's bare advance: the
-/// system face lays out wider than its advances at the UI's sizes (its
-/// optical size and tracking), so a box sized from them cut a name that
-/// fits (`ferri…` for `ferrite`). A sum without kerning errs wide, which
-/// keeps a name whole.
-///
-/// Each character's width is laid out once per face and size and kept
-/// (`ADVANCES`): a CoreText line per character on every nav build was most
-/// of the nav's draw time.
-#[derive(Clone, Copy)]
-pub enum Measure<'a> {
-    Text(&'a App, f32),
-    /// A fixed advance per character, for unit tests.
-    #[cfg(any(test, feature = "test-support"))]
-    Cells(f32),
-}
-
-impl Measure<'_> {
-    pub fn inner_width(&self) -> f32 {
-        match self {
-            Self::Text(_, width) => *width - 2.0 * S4,
-            #[cfg(any(test, feature = "test-support"))]
-            Self::Cells(_) => INNER_W,
-        }
-    }
-
-    /// `text` in the platform UI font at `size` and `weight`.
-    pub fn ui(&self, text: &str, size: f32, weight: FontWeight) -> f32 {
-        self.width(FONT_UI, text, size, weight)
-    }
-
-    /// `text` in the code face at `size` and `weight`.
-    pub fn code(&self, text: &str, size: f32, weight: FontWeight) -> f32 {
-        self.width(FONT_CODE, text, size, weight)
-    }
-
-    fn width(&self, family: &'static str, text: &str, size: f32, weight: FontWeight) -> f32 {
-        match self {
-            Measure::Text(cx, _) => {
-                let system = cx.text_system();
-                let font = gpui::Font {
-                    weight,
-                    ..gpui::font(family)
-                };
-                let id = system.resolve_font(&font);
-                ADVANCES.with_borrow_mut(|advances| {
-                    text.chars()
-                        .map(|ch| {
-                            *advances.entry((id, size.to_bits(), ch)).or_insert_with(|| {
-                                #[cfg(any(test, feature = "test-support"))]
-                                testing::SHAPED.with(|shaped| shaped.set(shaped.get() + 1));
-                                f32::from(system.layout_width(id, px(size), ch))
-                            })
-                        })
-                        .sum()
-                })
-            }
-            #[cfg(any(test, feature = "test-support"))]
-            Measure::Cells(advance) => text.chars().count() as f32 * advance,
-        }
-    }
-}
-
-thread_local! {
-    /// `Measure::Text`'s width of each character, by face, size and character.
-    static ADVANCES: RefCell<HashMap<(gpui::FontId, u32, char), f32>> = RefCell::default();
-}
-
-/// A line pinned to `width`, cut with an ellipsis where it runs past.
-///
-/// A pinned line needs a **definite** width on its very first measure.
-/// gpui caches a nowrap line's first measure permanently, and taffy only
-/// hands a text leaf a definite width when the leaf's flex container is a
-/// **column** whose own available width is definite — which taffy derives
-/// from the child's own min/max width. Hence: flex **column**, with min and
-/// max width pinned to the box. A rename field in the box takes it whole.
-fn fitted_in(
-    width: f32,
-    size: f32,
-    ink: Hsla,
-    weight: FontWeight,
-    text: impl IntoElement,
-) -> Div {
-    div()
-        .relative()
-        .flex()
-        .flex_col()
-        .flex_shrink(1.)
-        .min_w_0()
-        .w(px(width.max(0.0)))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .min_w(px(width.max(0.0)))
-                .max_w(px(width.max(0.0)))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(size))
-                .font_weight(weight)
-                .line_height(px(LH_LG))
-                .text_color(ink)
-                .child(text),
-        )
-}
-
 // ------------------------------------------------------------- the column
 
 /// The sidebar (the prototype's `.nav`): `WIDTH` wide on the bare ground,
-/// from the window's pad at its top to the pad at its foot, `S4` in from
-/// either side, under its still glyph wash; its head, then the nav's own
-/// column (`content`).
+/// the window's height inside its pad, `S4` in from either side, under its
+/// still glyph wash; its head, then the nav's own column (`content`).
 pub fn column(head: impl IntoElement, body: impl IntoElement) -> Div {
     div()
         .debug_selector(|| "nav-column".into())
@@ -514,17 +391,12 @@ pub fn column(head: impl IntoElement, body: impl IntoElement) -> Div {
         .flex_shrink_0()
         .h_full()
         .w(px(WIDTH))
-        .py(px(WINDOW_PAD))
         .px(px(S4))
         .font_family(FONT_UI)
         .text_size(px(T_MD))
         .line_height(px(LH_MD))
         .text_color(rgb(TEXT))
-        .child(
-            ferrite_ui::art::wash(ART.nav)
-                .top(px(WINDOW_PAD))
-                .bottom(px(WINDOW_PAD)),
-        )
+        .child(ferrite_ui::art::wash(ART.nav))
         .child(head)
         .child(body)
 }
@@ -538,8 +410,8 @@ pub fn content(width: f32) -> Div {
 
 /// The sidebar's head (the prototype's `.nav-head`): `HEAD` high, the
 /// window's traffic lights in their slot, the brand, and at the right
-/// `arrows`.
-pub fn head(arrows: impl IntoElement) -> Div {
+/// the history `arrows` while they stand here.
+pub fn head(arrows: Option<impl IntoElement>) -> Div {
     div()
         .debug_selector(|| "nav-head".into())
         .flex()
@@ -559,7 +431,7 @@ pub fn head(arrows: impl IntoElement) -> Div {
                 .child("Ferrite"),
         )
         .child(div().flex_1())
-        .child(arrows)
+        .children(arrows)
 }
 
 /// The narrowest the sidebar holds its head whole, the brand `brand` wide:
@@ -653,39 +525,7 @@ pub fn scrollbar(scroll: &ScrollHandle, revealed: bool) -> Div {
         )
 }
 
-/// The list's edge fades, each drawn while rows run past its edge. Laid
-/// after the scroller, so each reads the scroll this frame's layout left.
-pub fn edge_fades(scroll: &ScrollHandle) -> [AnyElement; 2] {
-    let fill: gpui::Hsla = rgb(GROUND).into();
-    let top = div()
-        .debug_selector(|| "nav-fade-top".into())
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .child(components::edge_fade_over(fill, false, NAV_EDGE_FADE));
-    let foot = div()
-        .debug_selector(|| "nav-fade-foot".into())
-        .absolute()
-        .bottom_0()
-        .left_0()
-        .right_0()
-        .child(components::edge_fade_over(fill, true, NAV_EDGE_FADE));
-    [
-        // As `f32`: the scroller clamps a list that fits to `-0`, which
-        // `Pixels`' total order puts below zero.
-        fade::past_edge(scroll, |scroll| f32::from(scroll.offset().y) < 0., top)
-            .into_any_element(),
-        fade::past_edge(
-            scroll,
-            |scroll| scroll.max_offset().y + scroll.offset().y > px(0.),
-            foot,
-        )
-        .into_any_element(),
-    ]
-}
-
-/// A Thread's listed row at rest, laid out with fixed advances.
+/// A Thread's listed row at rest.
 #[cfg(any(test, feature = "test-support"))]
 pub fn listed_row(row: &ThreadRow) -> Stateful<Div> {
     thread_row(
@@ -695,7 +535,6 @@ pub fn listed_row(row: &ThreadRow) -> Stateful<Div> {
         row.name.clone(),
         RowDoors::default(),
         false,
-        &Measure::Cells(7.0),
     )
 }
 
@@ -795,7 +634,6 @@ pub fn rename_target_thread(tag: RowTag, title: SharedString) -> Stateful<Div> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferrite_pane::pane::WallState;
 
     /// Rule 10 over the nav's render code (`ferrite_ui::face`).
     #[test]
@@ -814,8 +652,7 @@ mod tests {
         ThreadRow {
             project: Some("ferrite".into()),
             selected,
-            tail: NavTail::Age("2h".into()),
-            ..ThreadRow::bare(ThreadKey::fixture(0, 8), "thread-08", RowStatus::Idle)
+            ..ThreadRow::bare(ThreadKey::fixture(0, 8), "thread-08", ThreadState::Rest)
         }
     }
 
@@ -867,133 +704,17 @@ mod tests {
         assert_eq!(cursor(listed_row(&thread())), Some(gpui::CursorStyle::PointingHand));
     }
 
-    /// The word says one thing, in priority order, and the Pane's head slot
-    /// decides it.
+    /// The sidebar stands on the bare ground, `SIDEBAR_W` wide and `S4` in
+    /// from either side.
     #[test]
-    fn the_word_is_one_fact_in_priority_order() {
-        use ferrite_pane::pane::HeadSlot;
-        let age = || SharedString::from("40m");
-        fn of(slot: Option<&HeadSlot>) -> NavTail {
-            NavTail::of(RowStatus::Idle, slot, "40m".into())
-        }
-        assert_eq!(
-            of(Some(&HeadSlot::NeedsYou(words::PLAN))),
-            NavTail::Waiting(words::PLAN)
-        );
-        assert_eq!(
-            of(Some(&HeadSlot::Failing(Some(3)))),
-            NavTail::Failing(Some(3))
-        );
-        assert_eq!(of(Some(&HeadSlot::Failed)), NavTail::Failed);
-        assert_eq!(
-            of(Some(&HeadSlot::Working("1m04s".into()))),
-            NavTail::Working("1m04s".into())
-        );
-        assert_eq!(of(Some(&HeadSlot::Working(String::new()))), NavTail::None);
-        assert_eq!(of(Some(&HeadSlot::Done)), NavTail::Done);
-        assert_eq!(
-            NavTail::of(RowStatus::Background, None, age()),
-            NavTail::Background
-        );
-        for quiet in [None, Some(&HeadSlot::Interrupted), Some(&HeadSlot::Parked)] {
-            assert_eq!(of(quiet), NavTail::Age(age()));
-        }
-    }
-
-    /// The word never says `now` (C10).
-    #[test]
-    fn the_word_never_says_now() {
-        let at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10_000);
-        for secs in [0, 1, 30, 59] {
-            let age = ferrite_ui::age::since_label(at, at + std::time::Duration::from_secs(secs));
-            let tail = NavTail::of(RowStatus::Idle, None, age);
-            assert_eq!(tail.text(), None, "{secs}s says nothing");
-        }
-    }
-
-    /// The marks other surfaces draw (`mark`): green only while it works,
-    /// ochre while it waits, red when it failed.
-    #[test]
-    fn status_marks_say_state_and_green_only_means_live() {
-        assert_eq!(RowStatus::Working.ink(), OK);
-        assert_eq!(RowStatus::Background.ink(), OK);
-        assert_eq!(RowStatus::Failing.ink(), DANGER);
-        assert_eq!(RowStatus::Failed.ink(), DANGER);
-        assert_eq!(RowStatus::NeedsYou.ink(), WARN);
-        assert_eq!(RowStatus::Done.ink(), TEXT_2);
-        assert_eq!(RowStatus::Idle.ink(), TEXT_2);
-        assert_eq!(RowStatus::Parked.ink(), TEXT_2);
-    }
-
-    /// Herdr's four states over Ferrite's own, and a roll-up's order.
-    #[test]
-    fn a_row_is_one_of_four_states_and_a_heading_rolls_its_rows_up() {
-        use WallState::*;
-        assert_eq!(
-            RowStatus::of(Done, true, true),
-            RowStatus::Background,
-            "no finish is done while work runs behind Main"
-        );
-        assert_eq!(RowStatus::of(Idle, true, false), RowStatus::Done);
-        assert_eq!(RowStatus::of(Done, false, true), RowStatus::Background);
-        assert_eq!(RowStatus::of(Done, false, false), RowStatus::Idle);
-        assert_eq!(RowStatus::of(Working, true, true), RowStatus::Working);
-        assert_eq!(RowStatus::of(Decision, true, false), RowStatus::NeedsYou);
-        assert_eq!(RowStatus::of(Blocked, true, false), RowStatus::Failed);
-        let all = [
-            RowStatus::Parked,
-            RowStatus::Idle,
-            RowStatus::Failed,
-            RowStatus::Background,
-            RowStatus::Working,
-            RowStatus::Failing,
-            RowStatus::Done,
-            RowStatus::NeedsYou,
-        ];
-        for pair in all.windows(2) {
-            assert!(pair[0] < pair[1]);
-            assert!(pair[0].attention() <= pair[1].attention(), "{pair:?}");
-        }
-    }
-
-    /// For every Pane state and either side of unread, the row's mark says
-    /// what the Pane says: the ring while it works or waits, a dot for an
-    /// unseen finish or a failure, nothing at rest.
-    #[test]
-    fn every_pane_state_reads_as_one_mark() {
-        use ferrite_ui::status_mark::Mark;
-        use WallState::*;
-        for (state, unread, mark) in [
-            (Working, false, Some(Mark::Working)),
-            (Failing, false, Some(Mark::Working)),
-            (Decision, false, Some(Mark::Working)),
-            (Blocked, false, Some(Mark::Dot(DANGER))),
-            (Done, true, Some(Mark::Dot(OK))),
-            (Done, false, None),
-            (Idle, false, None),
-            (Parked, false, None),
-        ] {
-            assert_eq!(
-                mark_of(RowStatus::of(state, unread, false)),
-                mark,
-                "{state:?} unread={unread}"
-            );
-        }
-    }
-
-    /// The sidebar stands on the bare ground, `SIDEBAR_W` wide, between the
-    /// window's pads and `S4` in from either side.
-    #[test]
-    fn the_nav_is_a_bare_column_in_the_window_pad() {
+    fn the_nav_is_a_bare_column() {
         let mut column = column(div(), div());
         let style = column.style();
         assert_eq!(style.size.width, Some(px(WIDTH).into()));
-        assert_eq!(style.padding.top, Some(px(WINDOW_PAD).into()));
-        assert_eq!(style.padding.bottom, Some(px(WINDOW_PAD).into()));
         assert_eq!(style.padding.left, Some(px(S4).into()));
         assert_eq!(style.padding.right, Some(px(S4).into()));
         assert_eq!(style.background, None, "the ground shows through");
-        let mut head = head(div());
+        let mut head = head(Some(div()));
         let style = head.style();
         assert_eq!(style.size.height, Some(px(HEAD).into()));
         assert_eq!(style.padding.left, Some(px(S4).into()));
@@ -1102,13 +823,7 @@ pub mod testing {
     use ferrite_core::ThreadKey;
     use gpui::{FontWeight, Hsla, SharedString};
 
-    /// How many characters `Measure::Text` has laid out on this thread.
-    pub fn shaped() -> usize {
-        SHAPED.with(Cell::get)
-    }
-
     thread_local! {
-        pub(super) static SHAPED: Cell<usize> = const { Cell::new(0) };
         pub(super) static DRAWN_HOVER: RefCell<HashMap<SharedString, f32>> =
             RefCell::new(HashMap::new());
         pub(super) static DRAWN_ROWS: RefCell<HashMap<ThreadKey, DrawnRow>> =

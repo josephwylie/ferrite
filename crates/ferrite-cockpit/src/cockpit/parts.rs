@@ -385,7 +385,11 @@ impl CockpitView {
                     .read(cx)
                     .thread(thread)
                     .is_some()
-                    .then(|| self.thread_inputs(index, thread, ask.viewport, cx)),
+                    .then(|| {
+                        #[cfg(test)]
+                        self.meter_slot(index, ask.viewport, cx);
+                        self.thread_inputs(thread)
+                    }),
             ),
         };
         // A Thread the model has not got yet draws an empty shell.
@@ -503,50 +507,35 @@ impl CockpitView {
         }
     }
 
-    /// What Thread Pane `index`'s cell reads of the window, at a window of
-    /// `viewport`'s size.
-    fn thread_inputs(
-        &self,
-        index: usize,
-        thread: ferrite_core::ThreadKey,
-        viewport: gpui::Size<gpui::Pixels>,
-        cx: &gpui::App,
-    ) -> ThreadInputs {
-        use ferrite_ui::theme;
+    /// Records the width Pane `index`'s slot was laid out at, in a window
+    /// of `viewport`'s size: the slot's width as the board laid it out this
+    /// frame (a dragged seam included), else the Pane's rect's.
+    #[cfg(test)]
+    fn meter_slot(&self, index: usize, viewport: gpui::Size<gpui::Pixels>, cx: &gpui::App) {
+        let identity = self.panes[index].identity;
         let board = self.board_rect(viewport, cx);
         let rect = self
             .pane_rects_in(board, cx)
             .into_iter()
             .find(|(at, _)| *at == index)
             .map(|(_, rect)| rect);
-        // Below the short-Pane height a question body keeps two option
-        // rows and scrolls, so its head and answer row stay in reach.
-        let short = rect.is_some_and(|rect| rect.h < theme::DECISION_SHORT_PANE_H);
-        let decisions = self.decision_cards(index, true, short, cx).map(|mut cards| {
-            if rect.is_some() {
-                cards.inset = theme::S6;
-            }
-            cards
-        });
-        // The slot's width as the board laid it out this frame (a dragged
-        // seam included), else the Pane's rect's: what the meter says the
-        // cell was drawn at.
-        #[cfg(test)]
         super::drawn::laid_out(
-            self.panes[index].identity,
+            identity,
             self.slot_drag
-                .size(super::beside::pane_leaf(self.panes[index].identity))
+                .size(super::beside::pane_leaf(identity))
                 .map(|(w, _)| w)
                 .or_else(|| rect.map(|rect| rect.w))
                 .unwrap_or(board.w),
         );
+    }
+
+    /// What `thread`'s cell reads of the window.
+    fn thread_inputs(&self, thread: ferrite_core::ThreadKey) -> ThreadInputs {
         ThreadInputs {
             facts: self
                 .facts
                 .get(thread)
                 .map(|facts| (facts.project_label.clone(), facts.branch.clone())),
-            decisions,
-            details_inline_open: self.details_inline_open(index),
             details_menu_up: self
                 .context_menu()
                 .is_some_and(|menu| menu.target == super::MenuTarget::Details(thread)),

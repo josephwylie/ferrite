@@ -8,18 +8,23 @@
 //! it, so any path an on-disk source could resolve would be the developer's
 //! worktree, not the shipped program's.
 //!
-//! The seven line icons carry `fill`, `stroke`, `stroke-width` and the two
-//! `stroke-linecap`/`linejoin` attributes on their root element. In the
-//! prototype those come from a `.stroke` class in the page's stylesheet;
-//! resvg parses a standalone file and never sees it, so an icon without
-//! them renders as a filled blob. Every line icon strokes
-//! `theme::ICON_STROKE` at whatever size it is drawn: `icon()` names the
-//! size in the key (`drawn_at`), and `Assets` rewrites the baked
-//! `stroke-width` against the viewBox for it (`stroke_at`). A baked width
-//! alone scales with the box: Lucide's 2 on 24 is 1.33px at 16, 1.17 at 14.
-//! `codex.svg` and `claude.svg` are fill
-//! logomarks with no stroke at all, their path data copied verbatim from
-//! the prototype.
+//! The line icons (`LINE_ICONS`) carry `fill`, `stroke`, `stroke-width` and
+//! the two `stroke-linecap`/`linejoin` attributes on their root element. In
+//! the prototype those come from its `svg.i` class; resvg parses a
+//! standalone file and never sees it, so an icon without them renders as a
+//! filled blob. Every line icon strokes as the prototype's do,
+//! `theme::ICON_STROKE` of a 24-unit box, so its drawn stroke scales with
+//! its size (`theme::icon_stroke`): `Assets` sets the root's
+//! `stroke-width` in the file's own viewBox (`restroke`), whatever width it
+//! was drawn with (Lucide ships 2). Where the prototype draws a glyph (its
+//! `IC`), the file is that drawing on its 24-unit box; the others keep
+//! Lucide's shapes.
+//!
+//! The marks (`MARKS`) are drawn as their files draw them: the fill
+//! logomarks (`codex.svg` and `claude.svg`, their path data copied verbatim
+//! from the prototype), Ferrite's mark, the working ring (the prototype's
+//! `.d-working`, a 1.5px ring 9px across) and the window's caption glyphs
+//! (the platform's 1px).
 //!
 //! An `svg()` with no text color in scope paints **nothing, silently**:
 //! `icon()` always sets one.
@@ -32,8 +37,8 @@ use gpui::{div, px, rgb, svg, AnyElement, AssetSource, SharedString, Svg};
 use crate::theme;
 
 macro_rules! icons {
-    ($($name:literal),* $(,)?) => {
-        const ICONS: &[(&str, &[u8])] = &[
+    ($list:ident: $($name:literal),* $(,)?) => {
+        const $list: &[(&str, &[u8])] = &[
             $((
                 concat!("icons/", $name, ".svg"),
                 include_bytes!(concat!("../assets/icons/", $name, ".svg")),
@@ -43,6 +48,7 @@ macro_rules! icons {
 }
 
 icons![
+    LINE_ICONS:
     "sidebar",
     "chevron-down",
     "chevron-right",
@@ -52,19 +58,10 @@ icons![
     "pencil",
     "check",
     "branch",
-    "codex",
-    "claude",
-    "ferrite-upper",
-    "ferrite-lower",
     "gear",
     "subagents",
-    "window-minimize",
-    "window-maximize",
-    "window-restore",
-    "window-close",
     "copy",
     "resend",
-    "ferrite-mono",
     // ---- WP-A icons (append names above the end line)
 
     // (end WP-A)
@@ -99,8 +96,7 @@ icons![
     "forward",
     "diff",
     // (end title bar)
-    // ---- UI refresh icons (SPEC §3.7): Lucide's shapes on a 24 grid,
-    // stroked 2 as Lucide ships them (`icon()` restrokes them to 1px).
+    // ---- UI refresh icons (SPEC §3.7), on a 24 grid.
     "panel-right",
     "details",
     "search",
@@ -192,17 +188,29 @@ icons![
     "pilcrow",
     "flask-conical-off",
     // The prototype's own glyphs (`docs/design/look/prototype.html`'s
-    // `IC`): the sidebar's foot, its search row and a row's actions, the
-    // working ring, and its 12px carets.
+    // `IC`): the sidebar's foot, its search row and a row's actions, and
+    // its 12px caret.
     "sliders",
     "pen-line",
     "park",
     "clock-face",
     "caret-right",
-    "caret-down",
+];
+
+icons![
+    MARKS:
+    "codex",
+    "claude",
+    "ferrite-upper",
+    "ferrite-lower",
+    "ferrite-mono",
     "spin-ring",
     "tick",
     "layers",
+    "window-minimize",
+    "window-maximize",
+    "window-restore",
+    "window-close",
 ];
 
 pub const SIDEBAR: &str = "icons/sidebar.svg";
@@ -258,8 +266,8 @@ pub const BELL: &str = "icons/bell.svg";
 // (end WP-C)
 
 // ---- WP-D icon names (append consts above the end line)
-/// An image attachment's mark (the prototype's `#image` symbol): a frame,
-/// a ridge and a sun, in the 16-unit line family.
+/// An image attachment's mark (the prototype's `img`): a frame, a ridge
+/// and a sun.
 pub const IMAGE: &str = "icons/image.svg";
 // (end WP-D)
 
@@ -269,13 +277,13 @@ pub const BOARD: &str = "icons/board.svg";
 // (end WP-E)
 
 // ---- WP-F icon names (append consts above the end line)
-/// The machine a Thread runs on (the Panel's Details: Environment), Lucide's
-/// laptop on the 24 grid.
+/// The machine a Thread runs on (the Panel's Details: Environment), the
+/// prototype's laptop.
 pub const LAPTOP: &str = "icons/laptop.svg";
 /// An MCP server (the Panel's Details: Connectors), Lucide's plug.
 pub const PLUG: &str = "icons/plug.svg";
 /// Another machine (the nav row of a Thread that lives on one, and its
-/// hover card), Lucide's server: T3 Code's `EnvironmentMachineIcon`.
+/// hover card), the prototype's server.
 pub const SERVER: &str = "icons/server.svg";
 
 /// A machine's icon, T3 Code's `EnvironmentMachineIcon`: this computer's
@@ -290,11 +298,11 @@ pub const fn machine(here: bool) -> &'static str {
 // (end WP-F)
 
 // ---- Title-bar icon names (Wave 2 lane N)
-/// The head's history arrows: Claude's chevrons, taller than
-/// `CHEVRON_RIGHT` (16 of the 24 grid, 11pt at the doors' 16).
+/// The head's history arrows: the prototype's `right`, and turned round
+/// for Back.
 pub const BACK: &str = "icons/back.svg";
 pub const FORWARD: &str = "icons/forward.svg";
-/// Review the branch's changes: Claude's `±` in a rounded square.
+/// Review the branch's changes: the prototype's `±`.
 pub const DIFF: &str = "icons/diff.svg";
 // (end title bar)
 
@@ -322,11 +330,13 @@ pub const CIRCLE_DASHED: &str = "icons/circle-dashed.svg";
 pub const CIRCLE_MINUS: &str = "icons/circle-minus.svg";
 /// Checks still running, or awaiting approval: a dot in a ring.
 pub const CIRCLE_DOT: &str = "icons/circle-dot.svg";
-/// A row's more menu: `⋯`, under the pointer.
+/// A row's more menu: `⋯`, under the pointer (the prototype's `dots`,
+/// heavier than the family so its dots read).
 pub const ELLIPSIS: &str = "icons/ellipsis.svg";
 /// The permission mode.
 pub const SHIELD: &str = "icons/shield.svg";
-/// The send circle while a turn runs and nothing is typed.
+/// The send circle while a turn runs and nothing is typed (the
+/// prototype's `stop`, an outline).
 pub const STOP: &str = "icons/stop.svg";
 /// Send; a commit not pushed.
 pub const ARROW_UP: &str = "icons/arrow-up.svg";
@@ -396,7 +406,7 @@ pub const FOLDER_PLUS: &str = "icons/folder-plus.svg";
 pub const LIST_FILTER: &str = "icons/list-filter.svg";
 pub const FACTORY: &str = "icons/factory.svg";
 pub const CHART_NO_AXES_COLUMN: &str = "icons/chart-no-axes-column.svg";
-/// A transcript work row's glyphs (`tools::ToolIcon`), Lucide's.
+/// A transcript work row's glyphs (`tools::ToolIcon`).
 pub const SQUARE_PEN: &str = "icons/square-pen.svg";
 pub const EYE: &str = "icons/eye.svg";
 /// A watched PR's eye as a press stops it (T3's `EyeOffIcon`).
@@ -409,8 +419,7 @@ pub const ZAP: &str = "icons/zap.svg";
 pub const MESSAGE_CIRCLE: &str = "icons/message-circle.svg";
 pub const LIST_TODO: &str = "icons/list-todo.svg";
 pub const APP_WINDOW: &str = "icons/app-window.svg";
-/// A skill token's cube (Lucide's `box`, T3's skill chip), stroked
-/// `theme::ICON_STROKE`.
+/// A skill token's cube (Lucide's `box`, T3's skill chip).
 pub const BOX: &str = "icons/box.svg";
 /// The send circle while a turn runs: what is typed steers it.
 pub const CORNER_UP_RIGHT: &str = "icons/corner-up-right.svg";
@@ -434,45 +443,34 @@ pub const TEXT_WRAP: &str = "icons/text-wrap.svg";
 pub const PILCROW: &str = "icons/pilcrow.svg";
 pub const FLASK_OFF: &str = "icons/flask-conical-off.svg";
 /// The prototype's glyphs: Settings' sliders, New thread's pen, Park's
-/// box, Snooze's clock, the carets a shelf and the history arrows point
-/// with, and the working ring (`status_mark`).
+/// box, Snooze's clock, and the caret a shelf points with (the
+/// prototype's `right`, drawn as `CHEVRON_RIGHT` is).
 pub const SLIDERS: &str = "icons/sliders.svg";
 pub const PEN_LINE: &str = "icons/pen-line.svg";
 pub const PARK: &str = "icons/park.svg";
 pub const CLOCK_FACE: &str = "icons/clock-face.svg";
 pub const CARET_RIGHT: &str = "icons/caret-right.svg";
-pub const CARET_DOWN: &str = "icons/caret-down.svg";
+/// The working ring (the prototype's `.d-working`), a mark: its file is the
+/// ring's 9px box and 1.5px border, open on its right quarter.
 pub const SPIN_RING: &str = "icons/spin-ring.svg";
 
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
-        let (path, drawn) = match path.rsplit_once('@').and_then(|(path, drawn)| {
-            let (size, stroke) = drawn.split_once('/').unwrap_or((drawn, ""));
-            let stroke = if stroke.is_empty() {
-                theme::ICON_STROKE
-            } else {
-                stroke.parse().ok()?
-            };
-            Some((path, (size.parse::<f32>().ok()?, stroke)))
-        }) {
-            Some((path, drawn)) => (path, Some(drawn)),
-            None => (path, None),
+        let find = |list: &'static [(&'static str, &'static [u8])]| {
+            list.iter().find(|(name, _)| *name == path).map(|(_, bytes)| *bytes)
         };
-        Ok(ICONS
-            .iter()
-            .find(|(name, _)| *name == path)
-            .map(|(_, bytes)| match drawn {
-                Some((size, stroke)) => Cow::Owned(stroke_at(bytes, size, stroke)),
-                None => Cow::Borrowed(*bytes),
-            })
+        Ok(find(LINE_ICONS)
+            .map(|bytes| Cow::Owned(restroke(bytes)))
+            .or_else(|| find(MARKS).map(Cow::Borrowed))
             .or_else(|| gpui::assets::Assets::get(path).map(|asset| asset.data)))
     }
 
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
-        Ok(ICONS
+        Ok(LINE_ICONS
             .iter()
+            .chain(MARKS)
             .filter(|(name, _)| name.starts_with(path))
             .map(|(name, _)| SharedString::new_static(name))
             .collect())
@@ -484,58 +482,35 @@ impl AssetSource for Assets {
 /// every icon here has a square viewBox.
 pub fn icon(path: &'static str, size: f32, color: u32) -> Svg {
     svg()
-        .path(drawn_at(path, size))
+        .path(path)
         .w(px(size))
         .h(px(size))
         .flex_shrink_0()
         .text_color(rgb(color))
 }
 
-/// [`icon`] stroked `stroke` px instead of `theme::ICON_STROKE`: a glyph
-/// whose reference draws it heavier (T3's skill cube, its send arrow).
-pub fn icon_stroked(path: &'static str, size: f32, stroke: f32, color: u32) -> Svg {
-    icon(path, size, color).path(stroked_key(path, size, stroke))
-}
-
-/// The asset key `icon_stroked` draws, for an element that paints the SVG
-/// itself (`Window::paint_svg`).
-pub fn stroked_key(path: &str, size: f32, stroke: f32) -> SharedString {
-    format!("{path}@{size}/{stroke}").into()
-}
-
-/// The key of `path` drawn `size` px square: `Assets` strokes it at
-/// `theme::ICON_STROKE` for that size (or at the stroke after a `/`,
-/// `icon_stroked`). gpui rasterises an SVG per key and device size, and
-/// hands `AssetSource::load` only the key, so the size rides in it.
-fn drawn_at(path: &str, size: f32) -> SharedString {
-    format!("{path}@{size}").into()
-}
-
-/// `svg` with every `stroke-width` set so that, scaled from its viewBox to
-/// `size` px, it strokes `stroke` px. An SVG with no stroke (a fill
-/// logomark) is returned as it is.
-fn stroke_at(svg: &[u8], size: f32, stroke: f32) -> Vec<u8> {
-    let Ok(text) = std::str::from_utf8(svg) else {
+/// A line icon's file with its root's `stroke-width` set to the family's
+/// weight in its own viewBox's units: what an icon drawn as wide as its
+/// viewBox strokes (`theme::icon_stroke`), so the drawn stroke scales with
+/// the icon as the prototype's `svg.i` does. A child's own `stroke-width`
+/// (the dots' heavier one) stands, as it does under the class.
+fn restroke(svg: &[u8]) -> Vec<u8> {
+    let Some((root, body)) = std::str::from_utf8(svg)
+        .ok()
+        .and_then(|text| text.split_at_checked(text.find('>')?))
+    else {
         return svg.to_vec();
     };
-    let view = text
+    let view = root
         .split_once(r#"viewBox=""#)
         .and_then(|(_, rest)| rest.split('"').next())
         .and_then(|view| view.split_whitespace().nth(2)?.parse::<f32>().ok());
-    let Some(view) = view else {
+    let (Some(view), Some((before, rest))) = (view, root.split_once(r#"stroke-width=""#))
+    else {
         return svg.to_vec();
     };
-    let width = format!("{}", stroke * view / size);
-    let mut pieces = text.split(r#"stroke-width=""#);
-    let mut out = pieces.next().unwrap_or_default().to_string();
-    for piece in pieces {
-        let rest = piece.split_once('"').map_or("", |(_, rest)| rest);
-        out.push_str(r#"stroke-width=""#);
-        out.push_str(&width);
-        out.push('"');
-        out.push_str(rest);
-    }
-    out.into_bytes()
+    let after = rest.split_once('"').map_or("", |(_, after)| after);
+    format!(r#"{before}stroke-width="{}"{after}{body}"#, theme::icon_stroke(view)).into_bytes()
 }
 
 /// Ferrite's mark at rest: its two shards, drawn assembled. A finished
@@ -615,85 +590,70 @@ mod tests {
         }
     }
 
-    /// The line icons must carry the `.stroke` class's attributes on the
-    /// root, or resvg renders them as filled blobs; the logomarks must not.
+    /// Every line icon carries the prototype's `svg.i` attributes on its
+    /// root, or resvg renders it as a filled blob, and strokes
+    /// `theme::ICON_STROKE` of a 24-unit box whatever its file's viewBox, so
+    /// the drawn stroke scales with the icon: 0.875px at 14, 0.75 at 12.
+    /// Only the root's stroke changes.
     #[test]
-    fn line_icons_bake_the_stroke_class_and_logomarks_do_not() {
-        // The sidebar toggle is the prototype's own drawing: a 20-unit box,
-        // at the titlebar doors' 15px.
+    fn line_icons_stroke_the_prototypes_weight_at_every_size() {
+        assert!((theme::icon_stroke(theme::ICON) - 0.875).abs() < 1e-6);
+        assert!((theme::icon_stroke(theme::ICON_SM) - 0.75).abs() < 1e-6);
+        // The sidebar toggle is the prototype's own drawing: a 20-unit box.
         let sidebar = Assets.load(SIDEBAR).unwrap().unwrap();
         let sidebar = std::str::from_utf8(&sidebar).unwrap();
-        assert!(sidebar.contains(r#"fill="none""#));
-        assert!(sidebar.contains(r#"stroke="currentColor""#));
         assert!(sidebar.contains(r#"viewBox="0 0 20 20""#));
         assert!(sidebar.contains(r#"<rect x="2.5" y="3" width="15" height="14" rx="2.5"/>"#));
         assert!(sidebar.contains(r#"<path d="M7.5 3v14"/>"#));
 
-        for key in [
-            SIDEBAR,
-            BELL,
-            CHECK,
-            IMAGE,
-            BRANCH,
-            CHEVRON_DOWN,
-            CHEVRON_RIGHT,
-            CLOSE,
-            FOLDER,
-            WARNING,
-            PENCIL,
-            GEAR,
-            SUBAGENTS,
-            COPY,
-            RESEND,
-        ]
-        .into_iter()
-        .chain(REFRESH_ICONS)
-        .chain(TITLE_BAR_ICONS)
-        .chain(WORK_ROW_ICONS)
-        {
+        let unstroked = |svg: &str| {
+            svg.replacen(
+                &format!(r#"stroke-width="{}""#, attr(svg, "stroke-width")),
+                "",
+                1,
+            )
+        };
+        for (key, file) in LINE_ICONS {
             let bytes = Assets.load(key).unwrap().unwrap();
             let svg = std::str::from_utf8(&bytes).unwrap();
             assert!(svg.contains(r#"fill="none""#), "{key} does not fill");
             assert!(svg.contains(r#"stroke="currentColor""#), "{key} strokes");
-            // One drawn weight whatever the viewBox or the size drawn.
-            for size in [10.0, 13.0, 14.0, 15.0, 16.0, 18.0] {
-                let bytes = Assets.load(&drawn_at(key, size)).unwrap().unwrap();
-                let drawn = std::str::from_utf8(&bytes).unwrap();
+            for size in [theme::ICON_SM, theme::ICON, theme::ICON_LG] {
                 assert!(
-                    (drawn_stroke(drawn, size) - theme::ICON_STROKE).abs() < 0.001,
+                    (drawn_stroke(svg, size) - theme::icon_stroke(size)).abs() < 0.001,
                     "{key} draws {} at {size}px, not {}",
-                    drawn_stroke(drawn, size),
-                    theme::ICON_STROKE
-                );
-                let unstroked = |svg: &str| {
-                    svg.replace(
-                        &format!(r#"stroke-width="{}""#, attr(svg, "stroke-width")),
-                        "",
-                    )
-                };
-                assert_eq!(
-                    unstroked(drawn),
-                    unstroked(svg),
-                    "{key} changes only its stroke"
+                    drawn_stroke(svg, size),
+                    theme::icon_stroke(size)
                 );
             }
+            let file = std::str::from_utf8(file).unwrap();
+            assert_eq!(unstroked(svg), unstroked(file), "{key} changes only its stroke");
         }
-        // A logomark has no stroke to change.
-        let claude = Assets.load(&drawn_at(CLAUDE, 14.0)).unwrap().unwrap();
-        assert_eq!(&*claude, &*Assets.load(CLAUDE).unwrap().unwrap());
+        // The dots keep their own heavier stroke, as the prototype's do.
+        let dots = Assets.load(ELLIPSIS).unwrap().unwrap();
+        assert!(std::str::from_utf8(&dots).unwrap().contains(r#"stroke-width="2.4""#));
+    }
 
-        // The image mark is the prototype's `#image` symbol as written:
-        // square-ended, its sun filled.
-        let image = Assets.load(IMAGE).unwrap().unwrap();
-        let image = std::str::from_utf8(&image).unwrap();
-        assert!(!image.contains("stroke-linecap"));
-
+    /// A mark is drawn as its file draws it: the logomarks fill, the
+    /// working ring strokes the prototype's 1.5px border at its 9px, the
+    /// caption glyphs the platform's 1px at theirs.
+    #[test]
+    fn marks_draw_as_their_files_do() {
+        for (key, file) in MARKS {
+            assert_eq!(&*Assets.load(key).unwrap().unwrap(), *file, "{key}");
+        }
         for key in [CODEX, CLAUDE] {
             let bytes = Assets.load(key).unwrap().unwrap();
             let svg = std::str::from_utf8(&bytes).unwrap();
             assert!(svg.contains(r#"fill="currentColor""#), "{key} fills");
             assert!(!svg.contains("stroke"), "{key} is a fill logomark");
         }
+        let ring = Assets.load(SPIN_RING).unwrap().unwrap();
+        let ring = std::str::from_utf8(&ring).unwrap();
+        assert!((drawn_stroke(ring, theme::DOT + theme::S1) - 1.5).abs() < 0.001);
+        let close = Assets.load(WINDOW_CLOSE).unwrap().unwrap();
+        let close = std::str::from_utf8(&close).unwrap();
+        assert!((drawn_stroke(close, theme::CAPTION_GLYPH) - 1.0).abs() < 0.001);
     }
 
     /// The title bar's line icons (Wave 2), in the family.
@@ -712,15 +672,6 @@ mod tests {
         LIST_TODO,
         APP_WINDOW,
     ];
-
-    /// A work row's glyph strokes the prototype's weight at 16.
-    #[test]
-    fn a_work_row_icon_strokes_the_prototypes_weight() {
-        let key = format!("{BRAIN}@16/{}", theme::ICON_STROKE);
-        let bytes = Assets.load(&key).unwrap().unwrap();
-        let drawn = std::str::from_utf8(&bytes).unwrap();
-        assert!((drawn_stroke(drawn, 16.0) - theme::ICON_STROKE).abs() < 0.001);
-    }
 
     /// The UI refresh's line icons (SPEC §3.7), all in the family.
     const REFRESH_ICONS: [&str; 42] = [
@@ -791,6 +742,9 @@ mod tests {
     #[test]
     fn an_unknown_key_is_absent_rather_than_an_error() {
         assert!(Assets.load("icons/nope.svg").unwrap().is_none());
-        assert_eq!(Assets.list("icons/").unwrap().len(), ICONS.len());
+        assert_eq!(
+            Assets.list("icons/").unwrap().len(),
+            LINE_ICONS.len() + MARKS.len()
+        );
     }
 }

@@ -479,7 +479,6 @@ const STATES: &[(&str, &[&str])] = &[
     ("settings-notifications", &["app"]),
     ("settings-about", &["app"]),
     ("settings-server", &["app"]),
-    ("settings-search", &["app"]),
     // (end WP-E)
 
     // ---- WP-F states (append above the end line)
@@ -912,17 +911,6 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
                 view.toggle_settings(cx);
                 if let Some(settings) = view.settings_sheet(cx) {
                     settings.update(cx, |settings, cx| settings.show(page, cx));
-                }
-            });
-            (scene, setup)
-        }
-        "settings-search" => {
-            let scene = conversation(label);
-            let setup: Setup = Box::new(|view, window, cx| {
-                view.environment.cli_versions = Some(("2.3.1 (Claude Code)".into(), "codex-cli 0.61.0".into()));
-                view.toggle_settings(cx);
-                if let Some(settings) = view.settings_sheet(cx) {
-                    settings.update(cx, |settings, cx| settings.search("codex", window, cx));
                 }
             });
             (scene, setup)

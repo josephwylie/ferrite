@@ -1,13 +1,13 @@
 //! A Project's Archive in the window (#226): Completed Tasks leave the
-//! board 7 days after completing, or at once with the board head's Clear
-//! completed. An archived Task opens in the ordinary Task panel, read-only,
-//! with its activity and the Workers it had.
+//! board 7 days after completing, or at once with `ferrite task clear`. An
+//! archived Task opens in the ordinary Task panel, read-only, with its
+//! activity and the Workers it had.
 //!
 //! The Archive's list is `ferrite_factory::archive::ArchiveView`, which the
 //! Factory holds, so it goes when the Factory leaves the board's place. It
 //! reads the archived Tasks that match its search through a `Source` the
-//! root makes over itself (`archive_inputs`); what a row or Board asks it
-//! says as an `ArchiveEvent`. Whether the Archive shows stays the Factory's
+//! root makes over itself (`archive_inputs`); a row's press it says as an
+//! `ArchiveEvent`. Whether the Archive shows stays the Factory's
 //! (`archive_shown`), which sets the list beside the Task panel; reopening
 //! an earlier Worker to be read stays the root's, and the Factory draws
 //! what it said on the panel's Worker tab.
@@ -16,7 +16,6 @@ use super::*;
 use ferrite_factory::board::Surface;
 use super::destination::{Destination, Shows};
 use ferrite_core::factory_board::Task;
-use ferrite_core::protocol::TaskAction;
 use ferrite_core::ThreadKey;
 use ferrite_factory::archive::{ArchiveEvent, ArchiveInputs, ArchiveView, ArchivedRow};
 use ferrite_ui::source::Source;
@@ -44,7 +43,6 @@ impl CockpitView {
                 title: task.title.clone(),
                 completed_ms: task.keeping.completed_ms,
                 archived_ms: task.keeping.archived_ms,
-                result: task.result.clone(),
             })
             .collect();
         Some(ArchiveInputs {
@@ -54,7 +52,7 @@ impl CockpitView {
         })
     }
 
-    /// The Archive's list: a row opens its Task, Board closes it.
+    /// The Archive's list: a row opens its Task.
     fn on_archive_event(
         &mut self,
         _: Entity<ArchiveView>,
@@ -67,7 +65,6 @@ impl CockpitView {
                     self.open_task(machine, task, cx);
                 }
             }
-            ArchiveEvent::Close => self.close_archive(cx),
         }
     }
 
@@ -181,18 +178,5 @@ impl CockpitView {
             return None;
         }
         Some(view.archive().read(cx).focus(cx))
-    }
-
-    /// Clear: the Completed Tasks go to the Archive at once.
-    pub(crate) fn clear_completed(&mut self, cx: &mut Context<Self>) {
-        let Some(project) = self.factory_project() else {
-            return;
-        };
-        self.task_command(
-            TaskAction::Clear {
-                project: project.project(),
-            },
-            cx,
-        );
     }
 }

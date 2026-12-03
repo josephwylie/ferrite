@@ -11,10 +11,9 @@
 
 use std::sync::OnceLock;
 
-use gpui::{AnyElement, App, Entity, FocusHandle, Window};
+use gpui::{AnyElement, App, FocusHandle, Window};
 
 use crate::keymap::Binding;
-use gpui::component::input::InputState;
 
 pub mod settings;
 
@@ -51,9 +50,8 @@ pub fn active() -> &'static dyn Frame {
 /// hiding it there would take the traffic lights with it.
 pub const CUSTOM: bool = cfg!(target_os = "windows");
 
-/// Where the board's cards start: under the content card's head row
-/// (SPEC §4), the window's pad down, on every platform — the row is the
-/// slot the view head fills. The titlebar's strip is this tall.
+/// The foot of the window's head rows, the window's pad down: where the
+/// board starts, on every platform. The titlebar's strip is this tall.
 pub fn board_top() -> f32 {
     crate::theme::WINDOW_PAD + crate::theme::HEAD
 }
@@ -94,14 +92,11 @@ pub fn free_disk_words(bytes: u64) -> Option<(String, u32)> {
 pub struct SettingsSheet {
     pub pages: Vec<settings::Page>,
     pub selected: settings::PageKey,
-    pub search: Entity<InputState>,
     /// The sheet's focus; ↑/↓ step the pages while it holds it.
     pub focus: FocusHandle,
     /// Show a page (`select`), or the page `delta` rows away (`step`).
     pub select: std::rc::Rc<dyn Fn(settings::PageKey, &mut Window, &mut App)>,
     pub step: Box<dyn Fn(isize, &mut Window, &mut App)>,
-    /// The close button.
-    pub close: Box<dyn Fn(&mut Window, &mut App)>,
 }
 
 #[cfg(test)]
@@ -130,12 +125,5 @@ mod tests {
             free_disk_words(4_990_000_000),
             Some(("5.0 GB free".into(), WARN))
         );
-    }
-
-    /// The cards start under the content card's head row on every
-    /// platform (SPEC §4).
-    #[test]
-    fn the_board_starts_under_the_head_row() {
-        assert_eq!(board_top(), crate::theme::WINDOW_PAD + crate::theme::HEAD);
     }
 }

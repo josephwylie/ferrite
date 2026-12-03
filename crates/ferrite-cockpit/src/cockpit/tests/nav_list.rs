@@ -228,14 +228,22 @@ fn two_decisions_head_the_list_and_no_toast(cx: &mut TestAppContext) {
         );
         for at in [0, 2] {
             let row = view.thread_row(threads[at], cx);
-            assert_eq!(row.status, nav::RowStatus::NeedsYou);
+            assert_eq!(row.status, nav::ThreadState::Waiting(nav::Ask::Approval));
             assert_eq!(
-                row.tail,
-                nav::NavTail::Waiting(ferrite_ui::theme::words::APPROVAL),
+                row.status.word(),
+                Some(ferrite_ui::theme::words::APPROVAL),
                 "the word says what it waits for"
             );
+            assert_eq!(
+                row.status.mark(),
+                Some(ferrite_ui::status_mark::Mark::Dot(ferrite_ui::theme::WARN)),
+                "the amber dot"
+            );
         }
-        assert_ne!(view.thread_row(threads[1], cx).status, nav::RowStatus::NeedsYou);
+        assert!(!matches!(
+            view.thread_row(threads[1], cx).status,
+            nav::ThreadState::Waiting(_)
+        ));
     });
     assert!(
         cx.debug_bounds("nav-needs-you").is_none(),
@@ -526,7 +534,7 @@ fn a_working_thread_moves_to_the_working_shelf_and_back(cx: &mut TestAppContext)
     tick(cx);
     assert_eq!(
         view.read_with(cx, |view, cx| view.thread_row(busy, cx).status),
-        nav::RowStatus::Working,
+        nav::ThreadState::Working,
         "the premise: it started work"
     );
     let (active, working) = sections(&view, cx);

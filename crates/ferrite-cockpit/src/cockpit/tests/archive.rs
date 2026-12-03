@@ -8,7 +8,6 @@
 #[allow(unused_imports)]
 use super::*;
 use ferrite_core::factory_board::{Board, Status, Task};
-use ferrite_core::protocol::TaskAction;
 
 fn shows(cx: &mut gpui::VisualTestContext, selector: &str) -> bool {
     debug_bounds(cx, selector.to_string()).is_some()
@@ -97,26 +96,24 @@ fn world<'a>(
     (view, cx, project.project())
 }
 
-/// AC: an archived Task is off the board; Clear completed, in the board's
-/// head, asks the Server to archive the Project's Completed Tasks at once.
+/// AC: an archived Task is off the board, and the Archive and New task
+/// stand in the view head.
 #[gpui::test]
-fn archived_tasks_leave_the_board_and_clear_asks_for_the_rest(cx: &mut TestAppContext) {
-    let (view, cx, project) = world(cx, "archive-clear");
+fn archived_tasks_leave_the_board_and_the_archive_is_in_the_head(cx: &mut TestAppContext) {
+    let (_view, cx, _) = world(cx, "archive-clear");
     assert!(shows(cx, "factory-card-t-2"));
     assert!(shows(cx, "factory-card-t-3"));
     assert!(!shows(cx, "factory-card-t-1"), "archived: off the board");
-    assert!(shows(cx, "factory-archive"), "the Archive is offered");
-    let board = bounds(cx, "factory-board".into());
-    for button in ["factory-clear", "factory-archive", "factory-new-task"] {
+    let head = bounds(cx, "view-head".into());
+    for button in ["factory-archive", "factory-new-task"] {
         let at = bounds(cx, button.into());
         assert!(
-            board.left() <= at.left() && at.right() <= board.right(),
-            "{button} in the head: {at:?} in {board:?}"
+            head.left() <= at.left() && at.right() <= head.right(),
+            "{button} in the head: {at:?} in {head:?}"
         );
     }
-    click(cx, "factory-clear");
-    let asks = view.read_with(cx, |view, cx| view.cockpit.read(cx).fixture_task_asks().to_vec());
-    assert_eq!(asks, vec![TaskAction::Clear { project }]);
+    click(cx, "factory-archive");
+    assert!(shows(cx, "view-head-archive"), "the head names the Archive");
 }
 
 /// What is typed in the search reaches the window: a line no archived Task
@@ -192,7 +189,7 @@ fn the_archive_is_searched_and_opens_a_task_read_only(cx: &mut TestAppContext) {
         "parked again"
     );
 
-    click(cx, "factory-archive-close");
+    click(cx, "factory-tab-board");
     assert!(shows(cx, "factory-card-t-2"), "back on the board");
 }
 

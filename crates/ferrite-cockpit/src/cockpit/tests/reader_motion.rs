@@ -118,7 +118,7 @@ fn the_reader_slides_open_and_shut_beside_its_pane(cx: &mut TestAppContext) {
         opening.w,
         whole.w
     );
-    let head = cx.debug_bounds("reader-head").expect("the reader is in");
+    let head = cx.debug_bounds("review-head").expect("the reader is in");
     assert!(
         near(f32::from(head.size.width), half),
         "the reader is laid out at its final width: {head:?}"
@@ -138,7 +138,7 @@ fn the_reader_slides_open_and_shut_beside_its_pane(cx: &mut TestAppContext) {
         "closed at once"
     );
     assert!(
-        cx.debug_bounds("reader-head").is_some(),
+        cx.debug_bounds("review-head").is_some(),
         "yet still drawn, sliding out"
     );
     at(MOTION_SLOT_CLOSE.ms / 4, cx);
@@ -150,7 +150,7 @@ fn the_reader_slides_open_and_shut_beside_its_pane(cx: &mut TestAppContext) {
     at(MOTION_SLOT_CLOSE.ms, cx);
     frame(cx);
     assert!(near(pane(&view, 0, cx).w, whole.w), "the board as it was");
-    assert!(cx.debug_bounds("reader-head").is_none(), "the slot is gone");
+    assert!(cx.debug_bounds("review-head").is_none(), "the slot is gone");
     assert!(
         view.read_with(cx, |view, _| view.panes[0].review.review().is_none()),
         "and its review let go"
@@ -261,7 +261,7 @@ fn reduced_motion_snaps_the_reader(cx: &mut TestAppContext) {
     assert_eq!(frame(cx), 0);
     close(&view, cx);
     assert!(near(pane(&view, 0, cx).w, whole));
-    assert!(cx.debug_bounds("reader-head").is_none());
+    assert!(cx.debug_bounds("review-head").is_none());
     assert!(view.read_with(cx, |view, _| view.panes[0].review.review().is_none()));
     assert_eq!(frame(cx), 0);
 }

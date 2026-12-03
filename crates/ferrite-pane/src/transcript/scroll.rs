@@ -157,7 +157,7 @@ impl TranscriptScroll {
         self.list.scroll_to_end();
     }
 
-    /// Hold the list at `item_ix`, `offset` into it (a scene's turn band, a
+    /// Hold the list at `item_ix`, `offset` into it (a scene's turn prompt, a
     /// cited row): tail following pauses until the reader returns to the
     /// end.
     pub(crate) fn scroll_to(&self, item_ix: usize, offset: Pixels) {

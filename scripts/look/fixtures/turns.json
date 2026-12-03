@@ -258,7 +258,7 @@
      "use": "limits"
     },
     {
-     "use": "intro"
+     "say": "The theme file holds nine surface greys and five corner sizes. I'll fold them into four surfaces and three corners."
     },
     {
      "use": "reads"
@@ -280,7 +280,7 @@
      "use": "wrap"
     },
     {
-     "use": "answer"
+     "say": "Nav, panel, transcript and composer now read from one token set. Nine surface greys became four and five corner sizes became three. 48 tests pass."
     }
    ]
   },
@@ -561,7 +561,7 @@
    ],
    "actions": [
     {
-     "say": "Folding the surface greys"
+     "use": "thoughts"
     },
     {
      "hold": true
@@ -776,7 +776,29 @@
    ],
    "actions": [
     {
-     "say": "Server::serve now parks on a condvar until a client connects. Idle CPU dropped to zero."
+     "say": "Server::serve can park on a condvar or on the accept itself. One question first."
+    },
+    {
+     "question": [
+      {
+       "question": "What wakes Server::serve?",
+       "header": "Wake",
+       "multiSelect": false,
+       "options": [
+        {
+         "label": "A condvar",
+         "description": "clients notify it"
+        },
+        {
+         "label": "The accept",
+         "description": "the listener blocks"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "say": "Server::serve now parks until a client connects. Idle CPU dropped to zero."
     }
    ]
   },
@@ -787,7 +809,19 @@
    ],
    "actions": [
     {
-     "say": "The cart now survives a declined card: the order rolls back and the items stay."
+     "say": "The cart now survives a declined card. Running the checkout tests."
+    },
+    {
+     "ask": "Bash",
+     "input": {
+      "command": "cargo test -p checkout",
+      "description": "Run the checkout tests"
+     },
+     "description": "Run the checkout tests",
+     "result": "test result: ok. 18 passed"
+    },
+    {
+     "say": "The checkout tests pass."
     }
    ]
   },
@@ -838,11 +872,11 @@
   {
    "id": "search",
    "match": [
-    "Load search results as you type."
+    "Load search results in one request."
    ],
    "actions": [
     {
-     "say": "Search now loads results as you type, debounced at 120ms."
+     "say": "The search page now loads its results in one request."
     }
    ]
   },
@@ -854,6 +888,32 @@
    "actions": [
     {
      "say": "Every item on the 0.16 checklist is done except the changelog."
+    }
+   ]
+  },
+  {
+   "id": "keys",
+   "match": [
+    "Rotate the staging deploy keys."
+   ],
+   "actions": [
+    {
+     "say": "The staging deploy keys are rotated and the old ones revoked."
+    }
+   ]
+  },
+  {
+   "id": "rest",
+   "scene": "rest",
+   "match": [
+    ""
+   ],
+   "actions": [
+    {
+     "say": "Picking this up."
+    },
+    {
+     "hold": true
     }
    ]
   },
@@ -915,10 +975,31 @@
    ]
   },
   {
+   "id": "worker-unable",
+   "match": [
+    "Upgrade Postgres to 18"
+   ],
+   "actions": [
+    {
+     "say": "The image's libpq is too old for Postgres 18."
+    },
+    {
+     "mcp": "report_outcome",
+     "args": {
+      "outcome": "unable",
+      "summary": "The base image's libpq is too old for Postgres 18."
+     }
+    }
+   ]
+  },
+  {
    "id": "worker-done",
    "match": [
     "Checkout keeps the cart",
-    "Toast timing for a finish"
+    "Toast timing for a finish",
+    "Session import picker",
+    "Allowance warning at 80%",
+    "Mermaid diagrams draw on screen"
    ],
    "actions": [
     {

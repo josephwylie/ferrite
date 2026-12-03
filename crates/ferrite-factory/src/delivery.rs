@@ -10,21 +10,6 @@ use gpui::{div, px, rgb, AnyElement, ClickEvent, Context, Div, SharedString};
 use crate::direct::meta;
 use crate::direction::section;
 
-/// The PR's line on a card: `acme/widgets#12 · revision 2`.
-pub fn card_line(task: &Task) -> Option<String> {
-    let pr = task.delivery.pr.as_ref()?;
-    let mut line = pr.label();
-    if let Some(now) = pr.current() {
-        line.push_str(&format!(" \u{b7} revision {}", now.revision));
-    }
-    if pr.merged {
-        line.push_str(" \u{b7} merged");
-    } else if pr.approval_current() {
-        line.push_str(" \u{b7} approved");
-    }
-    Some(line)
-}
-
 /// What Approve is given for: the current revision, said with its head.
 pub fn approving_line(task: &Task) -> Option<String> {
     let pr = task.delivery.pr.as_ref()?;

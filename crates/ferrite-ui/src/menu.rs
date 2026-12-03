@@ -334,12 +334,13 @@ pub fn footer_shell() -> Div {
 
 // --------------------------------------------------------- context menu
 
-/// The context menu's shell: the float over the popovers' faint wash, at
-/// least `MENU_W`, as wide as its longest verb beside its shortcut so no
-/// verb is cut. The caller positions it (`anchored`, which keeps it inside
-/// the window).
+/// The context menu's shell (the prototype's `.pop`): the floating
+/// surface over the popovers' faint wash, its rows in its `S2`, at least
+/// `MENU_W`, as wide as its longest verb beside its shortcut so no verb is
+/// cut. The caller positions it (`anchored`, which keeps it inside the
+/// window).
 pub fn shell() -> Div {
-    float()
+    components::floating_surface()
         .min_w(px(MENU_W))
         .child(crate::art::wash(ART.pop))
 }

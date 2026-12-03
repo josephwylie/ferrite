@@ -27,6 +27,10 @@ Seeding, with no model and no network:
   `codex` (fixtures/bin/codex) only answers --version: it outranks the
   installed Codex, so the model picker shows Ferrite's own Codex list. Both
   are linked from /tmp/ferrite-look/bin-<run>, the path Settings › About shows.
+- The forge is the host's `gh` with a config of the run's own, which sends
+  every request to a Unix socket scenes.py answers (forge.py): the
+  prototype's pull requests, and no PR for any branch. The run's repo has a
+  GitHub origin only while the Pull requests state shows it.
 - The run's repo (Project 1, renamed Ferrite) gets a small Rust tree with a
   branch `feat/one-token-set` three commits ahead of main plus uncommitted
   edits, so Changes, Review and the @ menu have real content. Storefront,
@@ -70,6 +74,8 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+import forge
 
 HERE = Path(__file__).resolve().parent
 CHECKOUT = HERE.parent.parent
@@ -116,6 +122,7 @@ class Run:
         # Links to the fake CLIs, so Settings › About names this path and
         # not the checkout's.
         self.bin = Path(f"/tmp/ferrite-look/bin-{run_id}")
+        self.forge = forge.Forge(f"/tmp/ferrite-look/gh-{run_id}")
         self.evidence = CHECKOUT / "target" / "verify-ferrite" / run_id
         env = dict(os.environ)
         for name in ("FERRITE_SOCKET", "FERRITE_THREAD_ID", "FERRITE_BIN"):
@@ -129,6 +136,7 @@ class Run:
         # The glyph art held where the prototype's shots catch it: New thread
         # and the board at t = 0.001s (a state on its own run may hold another).
         env["FERRITE_ART_TIME"] = "0.001"
+        env.update(forge.env(self.forge.folder))
         env.update(extra_env or {})
         self.env = env
         self.launched = False
@@ -156,6 +164,7 @@ class Run:
         self.bin.mkdir(parents=True)
         for cli in (FIXTURES / "bin").iterdir():
             (self.bin / cli.name).symlink_to(cli)
+        self.forge.start()
         started = time.monotonic()
         self.fv("launch", self.id)
         self.launched = True
@@ -167,6 +176,7 @@ class Run:
             self.launched = False
         shutil.rmtree(self.signals, ignore_errors=True)
         shutil.rmtree(self.bin, ignore_errors=True)
+        self.forge.stop()
 
     def cli(self, *args, check=True):
         done = self.fv("cli", "--", *args, check=check)
@@ -303,6 +313,8 @@ class Look:
             self.parked += 1
             self.shown = None
             self.mains.pop(scene, None)  # parked before: played again
+        if scene == "":
+            self.once("parked-shelf", lambda: fill_parked(self))
         if scene not in self.mains:
             hold = {"live": "working", "agents": "working", "approval": "blocked", "question": "blocked",
                     "ends": None}
@@ -483,31 +495,94 @@ def seed_attachments(look):
 
 PARKED = [("Old sidebar spacing pass", "Ferrite"), ("Spike: glass controls", "Ferrite"),
           ("Invoice PDF fonts", "Storefront"), ("Docs search index", "Docs")]
+# The prototype's Parked count, reached once the main scene plays
+# (`fill_parked`), the last four filler titles on top of the shelf.
+PARKED_SHELF = 37
+FILLER = [("Tooltip delay on the rail", "Ferrite"), ("Coupon codes stack", "Storefront"),
+          ("Disk alert for the build host", "Infra"), ("Keyboard shortcuts page", "Docs"),
+          ("Drag a tab to a new window", "Ferrite"), ("Gift card balance check", "Storefront"),
+          ("Postgres minor upgrade", "Infra"), ("Changelog for 0.15", "Docs"),
+          ("Composer history on arrow up", "Ferrite"), ("Shipping rates by zone", "Storefront"),
+          ("Rotate the CI runner image", "Infra"), ("Install guide for Linux", "Docs"),
+          ("Settings search ranks exact words", "Ferrite"), ("Wishlist sync across devices", "Storefront"),
+          ("Log retention to 30 days", "Infra"), ("Glossary of Ferrite words", "Docs"),
+          ("Bell sound per Project", "Ferrite"), ("Refund emails show the total", "Storefront"),
+          ("DNS for the docs preview", "Infra"), ("Screenshots for the README", "Docs"),
+          ("Minimap click lands mid-turn", "Ferrite"), ("Product page image zoom", "Storefront"),
+          ("Backup bucket lifecycle", "Infra"), ("FAQ on remote machines", "Docs"),
+          ("Thread export as Markdown", "Ferrite"), ("Cart badge counts bundles", "Storefront"),
+          ("Swap file on the build host", "Infra"), ("Typos in the quick start", "Docs"),
+          ("Panel width kept per Thread", "Ferrite"), ("Address autocomplete", "Storefront"),
+          ("Staging TLS on the new box", "Infra"), ("Docs nav keeps its scroll", "Docs"),
+          ("Usage ring rounds to a whole percent", "Ferrite")]
 
-# Bottom row first: each new Thread lands on top.
+# The prototype's list under the main Thread (`needs()` and `recent` in
+# docs/design/look/prototype.html), bottom row first: a Thread lands on top
+# as its turn ends. "rest": stopped mid-turn, so no finish waits to be seen
+# and the row is unmarked (a headless window never has the operator's focus,
+# so a finish it shows is never seen); "done": the green dot; "blocked": a
+# Decision waits, the amber dot. Decisions lead the list, the oldest request
+# first, so the question (the prototype's second row) is asked first.
 SIDEBAR = [
-    ("Release 0.16 checklist", "Ferrite", "Walk the 0.16 release checklist."),
-    ("Search page loads results as you type", "Storefront", "Load search results as you type."),
-    ("Nightly backup restores to a fresh box", "Infra", "Make the nightly backup restore to a fresh box."),
-    ("Panel tabs keep their order", "Ferrite", "Keep panel tabs in the order they were opened."),
-    ("Remote links guide", "Docs", "Write the remote links guide."),
-    ("Find marks native text", "Ferrite", "Make find mark native text."),
-    ("Rotate the staging certificates", "Infra", "Keep working until stopped."),
-    ("Checkout keeps the cart on a failed card", "Storefront", "Keep the cart when a card payment fails."),
-    ("Server::serve sleeps until a client wakes it", "Ferrite", "Make Server::serve sleep until a client wakes it."),
+    ("Release 0.16 checklist", "Ferrite", "Walk the 0.16 release checklist.", "rest"),
+    ("Search page loads in one request", "Storefront", "Load search results in one request.", "rest"),
+    ("Nightly backup restores to a fresh box", "Infra", "Make the nightly backup restore to a fresh box.", "rest"),
+    ("Panel tabs keep their order", "Ferrite", "Keep panel tabs in the order they were opened.", "rest"),
+    ("Remote links guide", "Docs", "Write the remote links guide.", "rest"),
+    ("Find marks native text", "Ferrite", "Make find mark native text.", "rest"),
+    ("Rotate the staging deploy keys", "Infra", "Rotate the staging deploy keys.", "done"),
+    ("Server::serve sleeps until a client wakes it", "Ferrite", "Make Server::serve sleep until a client wakes it.",
+     "blocked"),
+    ("Checkout keeps the cart on a failed card", "Storefront", "Keep the cart when a card payment fails.", "blocked"),
 ]
+# The row the prototype hovers for Snooze and Park, and its done one.
+HOVERED = SIDEBAR[-2][0]
+DONE_ROW = SIDEBAR[-3]
+# The Working shelf, bottom row first, each turn held mid-step. The
+# prototype's last, a failed build, works here: a failed Thread rests in
+# the list.
+WORKING = [("Windows build on DirectX 11", "Ferrite"), ("Titler runs once per Thread", "Docs"),
+           ("Copy a Project to mac-studio", "Ferrite"), ("Review slot resizes with the seam", "Ferrite")]
 SNOOZED = [("Lightbox closes on Escape", "Ferrite"), ("Toast timing for a finish", "Storefront")]
 
 
 def seed_parked(look):
     for title, project in PARKED:
-        tid = look.start(title, project, prompt="Make find mark native text.")
-        look.run.cli("thread", "close", str(tid))
+        park(look, title, project)
+
+
+def park(look, title, project):
+    tid = look.start(title, project, prompt="Make find mark native text.")
+    look.run.cli("thread", "close", str(tid))
+
+
+def fill_parked(look):
+    """The Parked shelf up to the prototype's count, counting the main
+    Threads the scenes before have parked (`Look.main`)."""
+    missing = FILLER[len(FILLER) - max(PARKED_SHELF - len(PARKED) - look.parked, 0):]
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(lambda entry: park(look, *entry), missing[:-4]))
+    for title, project in missing[-4:]:
+        park(look, title, project)
+
+
+def seed_row(look, title, project, prompt, how, focus=False):
+    if how != "rest":
+        return look.start(title, project, prompt=prompt, until="blocked" if how == "blocked" else "done")
+    tid = look.start(title, project, scene="rest", focus=focus)
+    (look.run.signals / "held-hold").unlink(missing_ok=True)
+    look.prompt(tid, prompt, "working")
+    # Long enough on the Working shelf that the list notes it arrive back
+    # when it stops, so the rows keep the order they were seeded in.
+    look.held("hold")
+    look.run.cli("thread", "stop", str(tid))
+    look.run.cli("agent", "wait", str(tid), "--timeout-ms", "20000")
+    time.sleep(1.0)
+    return tid
 
 
 def seed_sidebar(look):
-    first, rest = SIDEBAR[0], SIDEBAR[1:]
-    bottom = look.start(first[0], first[1], prompt=first[2], focus=True)
+    bottom = seed_row(look, *SIDEBAR[0], focus=True)
     look.focus(bottom)
     # Snooze two from their rows' strip, as the user does, while each is
     # the top row and in view.
@@ -518,8 +593,10 @@ def seed_sidebar(look):
         look.run.wait("context-menu")
         look.run.click("context-menu-row-0")
         time.sleep(0.4)
-    for title, project, prompt in rest:
-        look.start(title, project, prompt=prompt, until="working" if "until stopped" in prompt else "done")
+    for title, project in WORKING:
+        look.start(title, project, prompt="Keep working until stopped.", until="working")
+    for row in SIDEBAR[1:]:
+        seed_row(look, *row)
 
 
 # --- states
@@ -597,8 +674,13 @@ def s_live_finished(look):
 def s_agents(look):
     look.main("agents")
     if look.run.find("agent-open-toolu_look_audit") is None:
-        look.run.click("agent-card-title")
+        look.run.click("agent-step-title")
         look.run.wait("agent-open-toolu_look_audit")
+        # The pointer rests left of the column, so the row is not drawn
+        # hovered.
+        row = look.run.find("agent-step-title")
+        look.run.click(x=row["x"] - 60, y=row["y"] + row["height"] / 2)
+        time.sleep(0.4)
 
 
 @state("agent", "A subagent's own view, opened from its row.")
@@ -613,10 +695,10 @@ def s_rich(look):
     look.main("rich")
 
 
-@state("pop-message", "The answer's menu (right press on the answer).", panel=False)
+@state("pop-message", "The answer's menu, from its ⋯.")
 def s_pop_message(look):
     look.main("rich")
-    look.run.click("transcript-answer", right=True)
+    look.run.click("answer-more")
     look.run.wait("answer-menu")
 
 
@@ -751,23 +833,34 @@ def transcript_key(look, key):
 def s_scroll_end(look):
     look.main("")
     open_steps(look)
+    # The prototype opens the thoughts and the reads too: the third
+    # summary's row, then the two above it, bottom up so none moves.
+    last = look.run.find("tool-group-summary")
+    middle = last["y"] + last["height"] / 2
+    for above in (1, 2):
+        look.run.click(x=last["x"] + 40, y=middle - above * 24)
+        time.sleep(0.5)
+    look.run.click(x=last["x"] - 60, y=middle)
     transcript_key(look, "home")
     look.run.wait("scroll-to-end")
 
 
-@state("cite-pill", "Text selected in the answer: the Cite pill.", panel=False)
+@state("cite-pill", "Text selected in the answer: the Cite pill.")
 def s_cite_pill(look):
     look.main("")
     box = look.run.find("transcript-answer")
     if box is None:
         raise Refused("no transcript-answer drawn")
-    x, y = int(box["x"]), int(box["y"] + 10)
-    look.run.cli("window", "drag", "--from-x", x + 2, "--from-y", y, "--to-x", x + 330, "--to-y", y)
+    # The prototype's drag: 8 into the paragraph, from its left edge over
+    # six tenths of its width.
+    x, y = int(box["x"]), int(box["y"] + 8)
+    to = int(box["x"] + 0.6 * box["width"])
+    look.run.cli("window", "drag", "--from-x", x + 1, "--from-y", y, "--to-x", to, "--to-y", y)
     look.run.wait("selection-reply")
     time.sleep(0.3)
 
 
-@state("cite-pop", "The Cite pill pressed: its comment popover.", panel=False)
+@state("cite-pop", "The Cite pill pressed: its comment popover.")
 def s_cite_pop(look):
     s_cite_pill(look)
     look.run.click("selection-reply-quote")
@@ -813,24 +906,38 @@ def s_find(look):
     time.sleep(0.4)
 
 
-@state("review", "Review beside the Thread: the branch's diff.", panel=False)
-def s_review(look):
+def review_open(look):
     look.main("")
     palette(look, "Review branch")
-    look.run.wait("review")
+    look.run.wait("review-lines")
     time.sleep(0.8)
+
+
+@state("review", "Review beside the Thread: the branch's diff, a comment on its first added line.", panel=False)
+def s_review(look):
+    review_open(look)
+    # card.rs opens first, under its row: two lines of context, twelve
+    # removed, then the first added line.
+    look.run.click("review-line-15")
+    look.run.key("c")
+    look.run.wait("review-comment-field")
+    look.run.type("Name these by job, not by depth.")
+    look.run.key("enter")
+    look.run.wait("review-comment")
+    look.run.click("composer-block")
+    time.sleep(0.4)
 
 
 @state("review-bases", "Review's base picker.", panel=False)
 def s_review_bases(look):
-    s_review(look)
+    review_open(look)
     look.run.key("shift-b")
     look.run.wait("review-bases")
 
 
 @state("review-comment", "A comment being written on a Review line.", panel=False)
 def s_review_comment(look):
-    s_review(look)
+    review_open(look)
     look.run.key("c")
     look.run.wait("review-comment-field")
 
@@ -864,7 +971,7 @@ for _sid, _press, _landmark, _note in (
         ("factory-workflows", "factory-tab-workflows", "workflows-empty", "the Workflows tab: none yet"),
         ("factory-archive", "factory-archive", "factory-archive-list", "the Archive"),
         ("factory-new-task", "factory-new-task", "new-task-card", "the New task sheet"),
-        ("factory-task", "factory-card-t-3", "task-panel", "a Task that asks a question, opened")):
+        ("factory-task", "factory-card-t-5", "task-panel", "a Task that asks a question, opened")):
     def _factory_driver(press, landmark):
         def driver(look):
             factory_board(look)
@@ -878,9 +985,11 @@ for _sid, _press, _landmark, _note in (
 @state("prs", "The Pull requests board.", panel=False)
 def s_prs(look):
     look.main("")
+    git(look.run.repo, "remote", "add", "origin", f"{forge.REPOSITORY}.git")
     look.run.click("nav-pull-requests")
     look.run.wait("prs-board")
-    time.sleep(1.0)
+    look.run.wait(f"prs-row-{forge.PULL_REQUESTS[-1][0]}")
+    time.sleep(0.4)
 
 
 @state("settings", "Settings › Connections.", panel=False)
@@ -937,7 +1046,7 @@ def s_pop_title(look):
 @state("pop-snooze", "Snooze on a hovered sidebar row.", panel=False)
 def s_pop_snooze(look):
     look.main("")
-    tid = look.hover_row(SIDEBAR[-1][0])
+    tid = look.hover_row(HOVERED)
     look.run.click(f"nav-snooze-{tid}")
     look.run.wait("context-menu")
 
@@ -945,7 +1054,7 @@ def s_pop_snooze(look):
 @state("nav-hover-card", "The sidebar row's hover card.", panel=False)
 def s_nav_hover_card(look):
     look.main("")
-    look.hover_row(SIDEBAR[-1][0])
+    look.hover_row(HOVERED)
     look.run.wait("nav-hover-card")
     time.sleep(0.6)
 
@@ -953,7 +1062,7 @@ def s_nav_hover_card(look):
 @state("ctx-thread", "A sidebar row's context menu (right press).", panel=False)
 def s_ctx_thread(look):
     look.main("")
-    look.run.click(f"nav-thread-{look.threads[SIDEBAR[-1][0]]}", right=True)
+    look.run.click(f"nav-thread-{look.threads[HOVERED]}", right=True)
     look.run.wait("context-menu")
 
 
@@ -1158,8 +1267,9 @@ for _page in ("new-threads", "permissions", "behaviour", "notifications", "serve
 def s_toast(look):
     look.main("")
     fold_sidebar(look)
-    tid = look.threads[SIDEBAR[0][0]]
-    look.prompt(tid, "Walk the 0.16 release checklist.", "done")
+    title, _, prompt, _ = DONE_ROW
+    tid = look.threads[title]
+    look.prompt(tid, prompt, "done")
     look.run.wait(f"toast-{tid}", seconds=6)
 
 
@@ -1237,7 +1347,7 @@ def s_update_notice(look):
 @state("parked-undo", "Park on a hovered row, the Undo notice up.", panel=False)
 def s_parked_undo(look):
     look.main("")
-    tid = look.hover_row(SIDEBAR[-1][0])
+    tid = look.hover_row(HOVERED)
     look.run.click(f"nav-park-{tid}")
     look.run.wait("nav-undo-notice")
 
@@ -1257,8 +1367,7 @@ def toggle_suggestions(look):
     run = look.run
     run.key("cmd-,")
     run.wait("settings-card")
-    run.click("settings-search")
-    run.type("Suggest")
+    run.click("settings-page-behaviour")
     run.wait("settings-placeholder-suggestions")
     run.click("settings-placeholder-suggestions")
     time.sleep(0.4)
@@ -1275,15 +1384,29 @@ def s_allowance_warning(look):
 
 
 def seed_factory(look):
+    """The prototype's board: two at work at once (Settings › Behaviour), so
+    the Tasks that end, give up or ask go first and free their places, then
+    two hold Working and the last three wait in Queued."""
     def build():
         run = look.run
         project = run.cli("project", "list")["projects"]
         pid = next(p["id"] for p in project if p["label"] == "Storefront")
-        for title in ("Checkout keeps the cart", "Toast timing for a finish", "Which currency for refunds?",
-                      "Push to the release branch", "Rate limit the sign-in route", "Lightbox closes on Escape",
-                      "Tax rounding in the invoice PDF", "Empty state for search", "Nav rail folds at 208px"):
-            run.cli("task", "start", title, "--project", pid)
-        time.sleep(8.0)
+        run.key("cmd-,")
+        run.wait("settings-card")
+        run.click("settings-page-behaviour")
+        run.click("settings-factory-limit-0")
+        run.key("escape")
+        started = {}
+        for title in ("Upgrade Postgres to 18", "Mermaid diagrams draw on screen", "Allowance warning at 80%",
+                      "Session import picker", "Which currency for refunds?", "Push to the release branch",
+                      "Checkout keeps the cart", "Toast timing for a finish", "Rate limit the sign-in route",
+                      "Lightbox closes on Escape", "Tax rounding in the invoice PDF", "Empty state for search",
+                      "Nav rail folds at 208px"):
+            started[title] = run.cli("task", "start", title, "--project", pid)["task"]["id"]
+        time.sleep(10.0)
+        # Unable to go on, it waits on you; stopped, it is the Stopped lane's.
+        run.cli("task", "stop", started["Upgrade Postgres to 18"])
+        time.sleep(1.0)
     look.once("factory", build)
 
 
@@ -1416,6 +1539,8 @@ def settle(look, sid):
         pointer_off_nav(look)
     if sid == "ghost-text":
         toggle_suggestions(look)
+    if sid == "prs":  # the repo off the forge again
+        git(look.run.repo, "remote", "remove", "origin")
     if sid == "shelf-parked":  # the shelf folded on its last row, the list back at its top
         for key in ("cmd-shift-e", "end", "left", "home", "escape"):
             look.run.key(key)
@@ -1464,7 +1589,8 @@ def reopen(look, sid):
     landmark = {"pop-attach": "choice-menu", "pop-mode": "mode-menu", "pop-model": "model-picker",
                 "pop-usage": "plan-usage-card", "pop-title": "context-menu", "pop-message": "answer-menu",
                 "menu-slash": "composer-menu-drawer", "menu-at": "composer-menu-drawer",
-                "menu-skill": "composer-menu-drawer", "palette": "palette", "find": "find-bar"}.get(sid)
+                "menu-skill": "composer-menu-drawer", "palette": "palette", "find": "find-bar",
+                "cite-pill": "selection-reply", "cite-pop": "cite-comment-field"}.get(sid)
     if landmark and look.run.find(landmark) is None:
         STATES[sid][0](look)
         time.sleep(0.4)
@@ -1566,6 +1692,18 @@ def m_slash(look):
     look.focus(tid)
     look.run.click("composer-block")
     return lambda: look.run.type("/")
+
+
+@motion("rowhover", "The pointer coming to rest on a sidebar row (a row's hover blend).")
+def m_rowhover(look):
+    other = look.start("Hover target", prompt="Make find mark native text.")
+    tid = look.start("Row hover", focus=True, prompt="Make find mark native text.")
+    look.focus(tid)
+    look.run.wait(f"nav-thread-{other}")
+    # The slowed clock slows the list's own moves too: let them land.
+    time.sleep(float(look.run.env.get("FERRITE_MOTION_SCALE", "1")) * 0.4)
+    return lambda: look.run.cli("window", "drag", "--from-selector", "composer-block",
+                                "--to-selector", f"nav-thread-{other}")
 
 
 @motion("popover", "The model picker opening.")

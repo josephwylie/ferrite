@@ -6,21 +6,6 @@ use ferrite_nav::empty_board::RecentRow;
 
 use super::*;
 
-/// The board's frame, its cards starting under the head row
-/// (`frame::board_top`). New thread and the empty board stand over the
-/// magnet (`over_art`), which fills the whole card, its head too (the
-/// prototype's `.pane`).
-pub(super) fn board_frame(over_art: bool) -> Div {
-    div()
-        .flex_1()
-        .min_w_0()
-        .min_h_0()
-        .pt(px(ferrite_ui::frame::board_top()))
-        .when(over_art, |frame| {
-            frame.child(ferrite_ui::art::magnet().top(px(ferrite_ui::theme::WINDOW_PAD)))
-        })
-}
-
 impl CockpitView {
     /// Whether the empty board is what the board draws this frame.
     pub(super) fn empty_board_shown(&self, cx: &gpui::App) -> bool {

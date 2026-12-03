@@ -67,6 +67,18 @@ pub(super) enum MenuTarget {
     Lightbox,
 }
 
+impl MenuTarget {
+    /// The width of its rows where the prototype draws the menu at its own
+    /// (its `.pop`'s content): the snooze menu's, the title's.
+    fn rows_w(&self) -> Option<f32> {
+        match self {
+            MenuTarget::Snooze(_) => Some(ferrite_ui::theme::MENU_ROWS_W),
+            MenuTarget::Pane(_) => Some(ferrite_ui::theme::TITLE_MENU_ROWS_W),
+            _ => None,
+        }
+    }
+}
+
 /// One thing a context-menu row does.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum MenuVerb {
@@ -1169,7 +1181,13 @@ impl CockpitView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let mut shell = menu::shell();
+        // The face below casts the float's shadow round the shell and its
+        // submenu together: the shell casts none of its own.
+        let mut shell = menu::shell()
+            .shadow(Vec::new())
+            .when_some(open.target.rows_w(), |shell, rows| {
+                shell.w(px(rows + 2. * ferrite_ui::theme::S2))
+            });
         // Where the open submenu's parent row stands: the submenu's top.
         let mut parent_top = px(ferrite_ui::theme::S2);
         let mut y = parent_top;
@@ -1287,6 +1305,7 @@ impl CockpitView {
         });
         let shell = div()
             .relative()
+            .rounded(px(ferrite_ui::theme::R_CARD))
             .debug_selector(|| "context-menu".into())
             .child(shell)
             .children(side);

@@ -20,11 +20,11 @@ use gpui::{div, px, rgb, AnyElement, App, Div, FontWeight, Hsla, SharedString, S
 
 use ferrite_ui::components::{self, icon_button, IconSize};
 use ferrite_ui::icons::{self, icon};
-use ferrite_ui::status_mark::{status_mark, Mark};
+use ferrite_ui::status_mark::status_mark;
 use ferrite_ui::theme::*;
 use ferrite_ui::motion;
 
-use super::{fitted_in, Measure, NavTooltip, RowStatus, RowTag, ThreadRow};
+use super::{NavTooltip, RowTag, ThreadRow};
 
 /// A Thread's pull request as its hover card reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,22 +95,6 @@ pub fn row_key(tag: RowTag) -> SharedString {
     tag.key(ROW_NAME)
 }
 
-/// The row's status mark (the prototype's `MK`): a finish not yet seen is
-/// `OK`, a failure `DANGER`, and everything still under way — a turn, work
-/// behind an idle Main, a Decision waiting on the operator — the turning
-/// ring. A Thread at rest draws none: the nav says no "needs you"
-/// (ADR 0015); the Decision card and its toast do.
-pub fn mark_of(status: RowStatus) -> Option<Mark> {
-    match status {
-        RowStatus::Done => Some(Mark::Dot(OK)),
-        RowStatus::Failed => Some(Mark::Dot(DANGER)),
-        RowStatus::Working | RowStatus::Failing | RowStatus::Background | RowStatus::NeedsYou => {
-            Some(Mark::Working)
-        }
-        RowStatus::Idle | RowStatus::Parked => None,
-    }
-}
-
 /// Where a row stands: in the list, its mark's slot leading; on a shelf,
 /// without one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,20 +128,19 @@ pub fn thread_row(
     title: impl IntoElement,
     doors: RowDoors,
     editing: bool,
-    measure: &Measure,
 ) -> Stateful<Div> {
-    draw(Some(ROW_NAME), row, kind, time, title.into_any_element(), doors, editing, measure)
+    draw(Some(ROW_NAME), row, kind, time, title.into_any_element(), doors, editing)
 }
 
 /// A search result: a listed row under its own name, `SEL` while the
 /// keyboard's highlight is on it (`lit`).
-pub fn result_row(row: &ThreadRow, age: SharedString, lit: bool, measure: &Measure) -> Stateful<Div> {
+pub fn result_row(row: &ThreadRow, age: SharedString, lit: bool) -> Stateful<Div> {
     let row = ThreadRow {
         picked: lit,
         ..row.clone()
     };
     let title = row.name.clone().into_any_element();
-    draw(Some("nav-result"), &row, RowKind::Listed, age, title, RowDoors::default(), false, measure)
+    draw(Some("nav-result"), &row, RowKind::Listed, age, title, RowDoors::default(), false)
 }
 
 /// A live row's name: its id, selector and blend key.
@@ -166,9 +149,9 @@ const ROW_NAME: &str = "nav-thread";
 /// A row that has left the list, as it was last drawn, for its ghost to
 /// fade (`flip::ListMotion`): no doors, no hover, and none of a live row's
 /// ids or selectors, so nothing addresses it.
-pub fn ghost_row(row: &ThreadRow, kind: RowKind, time: SharedString, measure: &Measure) -> Stateful<Div> {
+pub fn ghost_row(row: &ThreadRow, kind: RowKind, time: SharedString) -> Stateful<Div> {
     let title = div().child(row.name.clone()).into_any_element();
-    draw(None, row, kind, time, title, RowDoors::default(), false, measure)
+    draw(None, row, kind, time, title, RowDoors::default(), false)
 }
 
 /// A row's title ink and weight: `TEXT_ROW` blending to `TEXT` under the
@@ -193,7 +176,6 @@ fn draw(
     title: AnyElement,
     doors: RowDoors,
     editing: bool,
-    measure: &Measure,
 ) -> Stateful<Div> {
     let id = row.tag();
     let live = name.is_some();
@@ -210,7 +192,7 @@ fn draw(
                 row.key,
                 super::testing::DrawnRow {
                     title: (ink, weight),
-                    mark: mark_of(row.status).filter(|_| kind == RowKind::Listed),
+                    mark: row.status.mark().filter(|_| kind == RowKind::Listed),
                     actions: acting,
                     opacity,
                 },
@@ -218,21 +200,6 @@ fn draw(
         });
     }
     let tag = row.project.as_deref().map(tag_text);
-    let tag_w = tag.as_ref().map_or(0.0, |tag| S4 + measure.code(tag, T_2XS, W_LABEL));
-    // The right column: the age, or under the pointer the actions, which
-    // reach `S2` into the padding and draw the tag `S2` closer.
-    let actions_w = doors.actions.len() as f32 * CTL_XS;
-    let end_w = if acting {
-        let tag_pull = if tag.is_some() { S2 } else { 0.0 };
-        tag_w - tag_pull + S4 + actions_w - S2
-    } else {
-        tag_w + S4 + AGE_W
-    };
-    let lead_w = match kind {
-        RowKind::Listed => ICON + S4,
-        RowKind::Shelved => 0.0,
-    };
-    let title_w = measure.inner_width() - 2.0 * S4 - lead_w - end_w;
     let fill: Option<Hsla> = if row.selected || row.picked {
         Some(SEL.into())
     } else if hover > 0.0 {
@@ -240,8 +207,21 @@ fn draw(
     } else {
         None
     };
-    let title = tagged(fitted_in(title_w, T_MD, ink, weight, title), live, "nav-title", id)
+    // The title takes what the row leaves it and cuts with an ellipsis; a
+    // rename field in its place takes it whole.
+    let title = tagged(div(), live, "nav-title", id)
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .text_size(px(T_MD))
+        .line_height(px(LH_LG))
+        .text_color(ink)
+        .child(title)
         .when(row.retitling, |title| title.opacity(NAV_RETITLING_OPACITY));
+    // The right column: the age, or under the pointer the actions, which
+    // reach `S2` into the padding and draw the tag `S2` closer.
     let end: AnyElement = if acting {
         div()
             .flex()
@@ -290,7 +270,7 @@ fn draw(
         .when_some(fill, |frame, fill| frame.bg(fill))
         .when(opacity < 1.0, |frame| frame.opacity(opacity))
         .when(kind == RowKind::Listed, |frame| {
-            frame.child(status_mark(mark_of(row.status)))
+            frame.child(status_mark(row.status.mark()))
         })
         .child(title)
         .children(tag.map(|tag| {
@@ -399,23 +379,5 @@ mod tests {
         assert_eq!(tag_text("ferrite"), "FE");
         assert_eq!(tag_text("Storefront"), "ST");
         assert_eq!(tag_text("x"), "X");
-    }
-
-    /// A row says working, done or failed, and nothing at rest: a Thread
-    /// waiting on the operator turns as a working one does.
-    #[test]
-    fn a_row_marks_working_done_or_failed() {
-        for status in [
-            RowStatus::Working,
-            RowStatus::Failing,
-            RowStatus::Background,
-            RowStatus::NeedsYou,
-        ] {
-            assert_eq!(mark_of(status), Some(Mark::Working), "{status:?}");
-        }
-        assert_eq!(mark_of(RowStatus::Done), Some(Mark::Dot(OK)));
-        assert_eq!(mark_of(RowStatus::Failed), Some(Mark::Dot(DANGER)));
-        assert_eq!(mark_of(RowStatus::Idle), None);
-        assert_eq!(mark_of(RowStatus::Parked), None);
     }
 }

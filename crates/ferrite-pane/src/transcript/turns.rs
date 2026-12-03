@@ -20,7 +20,7 @@ pub(crate) struct Fold {
     /// The prompt it stands under, which keys its open state
     /// (`DisclosureId::Turn`): the turn's, or a steer's.
     pub prompt: BlockId,
-    /// `Worked for 24m 55s`, `Continued for 3s`, `You stopped after 4.1s`.
+    /// `Worked for 24m 55s`, `Continued for 3s`, `You stopped after 4s`.
     pub label: String,
     /// When its work began (its prompt's `sent_at`): the row's hover time.
     pub started: Option<String>,
@@ -156,13 +156,9 @@ pub(crate) fn folds(
             _ => {}
         }
     }
-    let latest = turns.len().checked_sub(1);
     turns
         .into_iter()
-        .enumerate()
-        .flat_map(|(at, (turn, end))| {
-            turn_folds(blocks, &turn, end, Some(at) == latest, &live, &draws)
-        })
+        .flat_map(|(turn, end)| turn_folds(blocks, &turn, end, &live, &draws))
         .collect()
 }
 
@@ -172,7 +168,6 @@ fn turn_folds(
     blocks: &[Block],
     turn: &Turn,
     end: usize,
-    latest: bool,
     live: &HashSet<BlockId>,
     draws: &impl Fn(&Block) -> bool,
 ) -> Vec<Fold> {
@@ -233,7 +228,7 @@ fn turn_folds(
         .map(|ms| ms as f64)
         .or_else(|| span_ms(sent(turn.prompt).as_deref(), stamp.completed_at.as_deref()))
         .map(ferrite_core::progress::format_duration);
-    let label = match (latest && stamp.outcome == TurnOutcome::Interrupted, duration) {
+    let label = match (stamp.outcome == TurnOutcome::Interrupted, duration) {
         (true, Some(duration)) => format!("You stopped after {duration}"),
         (true, None) => "You stopped this response".to_owned(),
         (false, Some(duration)) => format!("Worked for {duration}"),

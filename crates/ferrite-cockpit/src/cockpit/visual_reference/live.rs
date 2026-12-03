@@ -609,7 +609,7 @@ fn scenario(
                 if let Some(index) = view.pane_for(claude) {
                     view.scroll_transcript(
                         index,
-                        ScrollTarget::TurnBand {
+                        ScrollTarget::TurnPrompt {
                             turn: 1,
                             offset: 0.,
                         },

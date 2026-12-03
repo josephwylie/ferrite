@@ -435,14 +435,7 @@ impl gpui::RenderOnce for Markdown {
         );
         // Headings scale with the reading size the answer row set.
         let base = window.text_style().font_size.to_pixels(window.rem_size());
-        // A view of prose runs a cell past its column for a line's trailing
-        // space (below); its blocks take that cell back. A single line
-        // never wraps, so runs on its column.
-        let text_style = if self.single_line {
-            style_at(window.rem_size(), base)
-        } else {
-            hung_style(window.rem_size(), base)
-        };
+        let text_style = style_at(window.rem_size(), base);
         let text_style = if self.muted {
             // A thought stays one step down the ink ladder, headings too.
             (1..=6).fold(
@@ -471,8 +464,8 @@ impl gpui::RenderOnce for Markdown {
             }
             None => text_style,
         };
-        // A prompt's band runs its words the band's whole width (the
-        // prototype's `.prompt .txt` has no measure).
+        // A prompt's bubble runs its words its whole width (the
+        // prototype's `.turn` has no measure).
         let text_style = if self.quiet {
             text_style
                 .with_inline_code(gpui::HighlightStyle {
@@ -520,7 +513,6 @@ impl gpui::RenderOnce for Markdown {
         let link_cwd = cwd.clone();
         let link_preview = preview.clone();
         let link_scope = scope.clone();
-        let hang = theme::tx_cell(f32::from(base));
         // A ```mermaid fence draws as its diagram (`visual::diagram`); the
         // fence's Markdown (the source, moved in) says whether it has closed.
         let diagrams = self
@@ -564,13 +556,6 @@ impl gpui::RenderOnce for Markdown {
             .find(self.find)
             .fresh((self.streaming || self.landing.is_some()).then(|| streamed_paint(self.landing)))
             .font_family(face)
-            // A line's trailing space hangs past its edge, as CSS lets it:
-            // GPUI counts it when wrapping, so a word that ends within a
-            // cell of the edge would wrap a line early. The view runs one
-            // cell past its column; its words still end inside it. A single
-            // line never wraps, and its box must hold all of its words:
-            // `pane::EdgeCut` clips to it.
-            .when(!self.single_line, |view| view.mr(px(-hang)))
             .min_w_0()
             // Use natural height inside the transcript's own scroll container.
             .max_lines(if self.single_line { 1 } else { usize::MAX })
@@ -659,8 +644,6 @@ impl gpui::RenderOnce for Markdown {
                 });
                 actions
             });
-        // A block of the column's width; the view inside it stretches a
-        // cell past it (its negative margin), so a trailing space hangs.
         gpui::div()
             .w_full()
             .min_w_0()
@@ -686,15 +669,16 @@ impl gpui::Render for CodeActions {
         // code with no layout of its own). The block's head (the
         // prototype's `.chead`): `CODE_HEAD_H` over the code, the language
         // at the left in `T_XS` mono `TEXT_3`, `S5` in, the actions at the
-        // right, `S2` in, shown at rest.
+        // right, `S2` in, shown at rest. Its insets count from inside the
+        // block's hairline, which the prototype draws inside its edge.
         let mut actions = gpui::div()
             .key_context("TranscriptCodeActions")
             .track_focus(&self.focus)
             .debug_selector(|| "code-actions".into())
             .absolute()
-            .top_0()
-            .left(px(theme::S5))
-            .right(px(theme::S2))
+            .top(px(-theme::HAIRLINE_W))
+            .left(px(theme::S5 - theme::HAIRLINE_W))
+            .right(px(theme::S2 - theme::HAIRLINE_W))
             .h(px(theme::CODE_HEAD_H))
             .flex()
             .items_center()
@@ -862,27 +846,13 @@ pub fn style(rem_size: gpui::Pixels) -> TextViewStyle {
 /// Markdown's look for prose set at `base`: headings are ratios of it
 /// (`theme::heading_scale`), each on its own pixel line height.
 pub fn style_at(rem_size: gpui::Pixels, base: gpui::Pixels) -> TextViewStyle {
-    style_hanging(rem_size, base, 0.)
-}
-
-/// `style_at` for a view that runs one cell past its column so a line's
-/// trailing space can hang there (`Markdown::render`): its blocks — a
-/// fence, a table, a rule — keep a cell's margin on the right, so they end
-/// on the column's edge with the prompt bubble and the Composer.
-fn hung_style(rem_size: gpui::Pixels, base: gpui::Pixels) -> TextViewStyle {
-    style_hanging(rem_size, base, theme::tx_cell(f32::from(base)))
-}
-
-/// Markdown's look at `base`, its blocks `hang` short of the view's right
-/// edge.
-fn style_hanging(rem_size: gpui::Pixels, base: gpui::Pixels, hang: f32) -> TextViewStyle {
     let rem = |value: f32| rems(value / f32::from(rem_size));
     let size = f32::from(base);
     let line = theme::prose_line_height(size);
     let cell = theme::tx_cell(size);
     // A fence is set a half step under the prose, as a diff is.
     let code_size = size - theme::TX_BLOCK_STEP;
-    let code_line = theme::prose_line_height(code_size);
+    let code_line = theme::code_line_height(code_size);
     let mut style = TextViewStyle::default()
         .with_dark(true)
         .with_foreground(rgb(theme::TEXT).into())
@@ -910,19 +880,17 @@ fn style_hanging(rem_size: gpui::Pixels, base: gpui::Pixels, hang: f32) -> TextV
         // A fence is the block box (the prototype's `.code`): `CODE_FILL`,
         // `R_CARD` corners, a 1px `LINE`, its head (`CODE_HEAD_H`) and `S1`
         // over the code, `S5` at the sides and under it, a step under the
-        // prose.
+        // prose on code's line. The hairline takes room here, so the
+        // padding gives it back.
         .with_code_background(gpui::transparent_black())
         .with_code_block(
             gpui::StyleRefinement::default()
-                .px(px(theme::S5))
-                .pt(px(theme::CODE_HEAD_H + theme::S1))
-                .pb(px(theme::S5))
+                .px(px(theme::S5 - theme::HAIRLINE_W))
+                .pt(px(theme::CODE_HEAD_H + theme::S1 - theme::HAIRLINE_W))
+                .pb(px(theme::S5 - theme::HAIRLINE_W))
                 // A fence holds to the measure too (`max-width: 108ch`).
                 .max_w(px(theme::MEASURE_CH * cell))
-                // Auto, not the vendor's full width, so the margin narrows
-                // it rather than pushing it past the view.
                 .w_auto()
-                .mr(px(hang))
                 .bg(theme::CODE_FILL)
                 .border_1()
                 .border_color(theme::LINE)
@@ -933,9 +901,8 @@ fn style_hanging(rem_size: gpui::Pixels, base: gpui::Pixels, hang: f32) -> TextV
                 .line_height(px(code_line))
                 .text_color(rgb(theme::SYN_PLAIN)),
         )
-        // Inline code is a chip (SPEC §5.4): `TEXT` at body weight
-        // on an `SEL` wash, `R_CTL` corners, `S2` of
-        // room either side.
+        // Inline code is the file chip's face (`inline_code_wash`): mono
+        // `TEXT` at body weight.
         .with_inline_code(gpui::HighlightStyle {
             color: Some(rgb(theme::TEXT).into()),
             font_weight: Some(theme::W_BODY),
@@ -956,10 +923,7 @@ fn style_hanging(rem_size: gpui::Pixels, base: gpui::Pixels, hang: f32) -> TextV
             // No box and no ground.
             let mut table = gpui::StyleRefinement::default()
                 .border_0()
-                // Auto, as the fence's: the vendor's scroll box is full
-                // width, so a margin alone would push it past the view.
                 .w_auto()
-                .mr(px(hang))
                 .bg(gpui::transparent_black());
             table.overflow.x = Some(gpui::Overflow::Scroll);
             table
@@ -983,6 +947,7 @@ fn style_hanging(rem_size: gpui::Pixels, base: gpui::Pixels, hang: f32) -> TextV
         ))
         .with_table_head(
             gpui::StyleRefinement::default()
+                .pt(px(0.))
                 .bg(gpui::transparent_black())
                 .text_color(rgb(theme::TEXT_3))
                 .font_weight(theme::W_LABEL)
@@ -999,21 +964,18 @@ fn style_hanging(rem_size: gpui::Pixels, base: gpui::Pixels, hang: f32) -> TextV
         )
         .with_rule(
             gpui::StyleRefinement::default()
-                .h(px(1.))
+                .h(px(theme::HAIRLINE_W))
                 .bg(theme::LINE)
-                .my(px(theme::S2))
-                .mr(px(hang)),
+                .my(px(theme::S2)),
         )
         // Prose holds to the measure (`MEASURE_CH` cells), left-aligned;
-        // code, tables and rules keep the column (`hang` short of a hung
-        // view's edge). One cell more, for the trailing space a line hangs
-        // (see `Markdown::render`).
-        .with_prose_max_width(Some(px(((theme::MEASURE_CH + 1.0) * cell).round())))
+        // code, tables and rules keep the column.
+        .with_prose_max_width(Some(px((theme::MEASURE_CH * cell).round())))
         // A list (the prototype's `.tx ul`): its text `list_hang` in, the
-        // marker in the item's ink `S4` before it.
+        // marker in the item's ink `MARKER_GAP` before it.
         .with_list_hang(Some(gpui::base::text::ListHang {
             width: px(list_hang(size)),
-            gap: px(theme::S4),
+            gap: px(MARKER_GAP),
         }))
         .with_list_markers(
             gpui::StyleRefinement::default().text_color(rgb(theme::TEXT)),
@@ -1035,15 +997,20 @@ fn style_hanging(rem_size: gpui::Pixels, base: gpui::Pixels, hang: f32) -> TextV
     style
 }
 
+/// A list marker's room before its item's text: where Blink sets the
+/// prototype's disc (`.tx ul`), its ink 11px short of the text.
+const MARKER_GAP: f32 = theme::S4 + theme::S1;
+
 /// How far in a list's text starts at reading size `size` (the
 /// prototype's `.tx ul{padding-left:18px}`); quoted text starts there too.
 fn list_hang(size: f32) -> f32 {
     theme::tx_scaled(theme::S6 + theme::S1, size)
 }
 
-/// The inline-code chip's wash (SPEC §5.4's `padding: 1px 5px`): its
-/// horizontal padding laid out as room either side of the run, so the
-/// text after it moves along, and the ground painted over that room.
+/// The inline-code chip's wash, the prototype's inline file chip
+/// (`.fchip`): `GLASS` at `R_CHIP` in a `LINE_2` ring, its `S3` of
+/// padding laid out as room either side of the run, so the text after it
+/// moves along, and the ground painted over that room.
 pub fn inline_code_wash() -> gpui::base::text::InlineCodeWash {
     gpui::base::text::InlineCodeWash {
         color: theme::GLASS.hsla(),
@@ -1053,6 +1020,7 @@ pub fn inline_code_wash() -> gpui::base::text::InlineCodeWash {
         overhang: px(0.),
         pad: px(theme::S3),
         inset_y: px(0.),
+        ring: Some(theme::LINE_2.hsla()),
     }
 }
 
@@ -1633,7 +1601,7 @@ mod file_link_tests {
                     .layout_line("10.", px(font_size), &[run], None)
                     .width
             });
-            let column = hang.max(ten + px(theme::S4));
+            let column = hang.max(ten + px(MARKER_GAP));
             let (nine, ten) = (card(cx, "nine.md"), card(cx, "ten.md"));
             assert!(
                 (nine.left() - ten.left()).abs() < px(0.5),
@@ -1647,8 +1615,8 @@ mod file_link_tests {
     }
 
     /// A fence is its head row and its code in the block box: `CODE_HEAD_H`
-    /// and `S1` over a line at the block size, `S5` under it, the 1px
-    /// hairline round it. The header overlay takes
+    /// and `S1` over a line of code, `S5` under it, the 1px hairline inside
+    /// that. The header overlay takes
     /// no layout of its own, and revealing the actions from the keyboard
     /// moves nothing.
     #[gpui::test]
@@ -1662,11 +1630,10 @@ mod file_link_tests {
         assert_eq!(
             block.size.height,
             px(
-                theme::prose_line_height(theme::T_MD - theme::TX_BLOCK_STEP)
+                theme::code_line_height(theme::T_MD - theme::TX_BLOCK_STEP)
                     + theme::CODE_HEAD_H
                     + theme::S1
                     + theme::S5
-                    + 2.
             ),
             "a header and one line of code in its box"
         );
@@ -1776,8 +1743,7 @@ mod file_link_tests {
     }
 
     /// Laid out, a fence and a table wider than the column both end on the
-    /// column's edge (the view's own, less the hang cell its prose's
-    /// trailing space runs into), never a cell past it.
+    /// column's edge, never past it.
     #[gpui::test]
     fn wide_blocks_end_on_the_column_edge(cx: &mut TestAppContext) {
         let wide = "X".repeat(120);
@@ -1886,8 +1852,10 @@ mod file_link_tests {
 
     /// A fence's header stands in the block's top: the language at the
     /// left, the code's inset in from the block's edge, and the actions the
-    /// same inset in from the right, on one `LH_LG` line. A fence with no
-    /// language says nothing at the left.
+    /// head's inset in from the right, on one `LH_LG` line. The overlay lies
+    /// inside the block's hairline; the header counts from the block's outer
+    /// edge, as the prototype's inset ring does. A fence with no language
+    /// says nothing at the left.
     #[gpui::test]
     fn a_fences_header_holds_its_language_and_its_actions(cx: &mut TestAppContext) {
         let (view, cx) = fixture(
@@ -1903,15 +1871,15 @@ let count = 2;
             .expect("the block's overlay");
         let row = cx.debug_bounds("code-actions").expect("the header row");
         let language = cx.debug_bounds("code-language").expect("the language");
-        assert_eq!(row.top(), block.top());
-        // Within a pixel's snap: the block's edge stands a hang cell short
-        // of the view's (`hung_style`), off the pixel grid.
+        let ring = px(theme::HAIRLINE_W);
+        assert_eq!(row.top(), block.top() - ring);
+        // Within a pixel's snap.
         assert!(
-            (row.left() - block.left() - px(theme::S5)).abs() < px(0.5),
+            (row.left() - (block.left() - ring) - px(theme::S5)).abs() < px(0.5),
             "the language sits the code's inset in from the left"
         );
         assert!(
-            (block.right() - row.right() - px(theme::S2)).abs() < px(0.5),
+            ((block.right() + ring) - row.right() - px(theme::S2)).abs() < px(0.5),
             "the actions sit the head's inset in from the right"
         );
         assert_eq!(row.size.height, px(theme::CODE_HEAD_H));
@@ -2032,8 +2000,7 @@ let count = 2;
             assert!(selected.contains("Before report after."), "{selected}");
             assert!(selected.contains("notes") && selected.contains("data"));
         });
-        // Narrower than `Before ` and the card, less the cell a trailing
-        // space may hang into.
+        // Narrower than `Before ` and the card.
         cx.simulate_resize(gpui::size(px(110.), px(500.)));
         let narrow = card(cx, "report.md");
         assert!(
@@ -2058,8 +2025,9 @@ let count = 2;
     }
 
     /// A paragraph holding a chip is laid out in the prose's own style, not
-    /// the root's: one line box of the answer's line height, and the text
-    /// before the chip as wide as the recorded style shapes it.
+    /// the root's: one line box, grown to the chip's line (`file_chip_line`)
+    /// as the prototype's is, and the text before the chip as wide as the
+    /// recorded style shapes it.
     #[gpui::test]
     fn a_paragraph_with_a_file_chip_keeps_the_prose_line(cx: &mut TestAppContext) {
         let (view, cx) = fixture(cx, "Before [report](report.md) after.");
@@ -2070,7 +2038,11 @@ let count = 2;
         cx.simulate_resize(gpui::size(px(400.), px(200.)));
         cx.run_until_parked();
         let paragraph = cx.update(|_, cx| testing::bounds("file-link-fixture", 0, cx).unwrap());
-        assert_eq!(paragraph.size.height, px(theme::LH_TX));
+        // On the test window's whole pixels.
+        assert_eq!(
+            paragraph.size.height,
+            px(theme::file_chip_line(theme::T_MD).round())
+        );
         let chip = card(cx, "report.md");
         let before = cx.update(|window, cx| {
             testing::caret("file-link-fixture", 0, 1, "Before ", 7, window, cx).unwrap()
@@ -2211,7 +2183,7 @@ let count = 2;
 
     /// A line of inline code chips and a file chip wraps at what it draws:
     /// the code is measured in its mono face, so the chip after it never
-    /// runs past the view's edge (the column plus its hang cell). The test
+    /// runs past the view's edge. The test
     /// platform shapes every face alike, so `WideCode` widens the code face.
     #[test]
     fn code_before_a_file_chip_wraps_inside_the_column() {
@@ -2221,7 +2193,6 @@ let count = 2;
             crate::pane::init_components(cx);
             ferrite_ui::register_fonts(cx);
         });
-        let edge = px(theme::tx_cell(theme::T_MD));
         let selector = Box::leak(
             format!("file-attachment-{}", std::env::temp_dir().join("f01.txt").display())
                 .into_boxed_str(),
@@ -2251,7 +2222,7 @@ let count = 2;
                 .unwrap()
                 .expect("the file chip");
             assert!(
-                chip.right() <= width + edge,
+                chip.right() <= width,
                 "the chip ends inside the view at {width:?}: {chip:?}"
             );
         }
@@ -2896,6 +2867,7 @@ mod vendor_knob_tests {
                     overhang: px(2.),
                     pad: px(0.),
                     inset_y: px(1.),
+                    ring: None,
                 }))
         }
         for source in [
@@ -3087,13 +3059,10 @@ mod style_tests {
     #[test]
     fn prose_holds_the_measure_and_code_keeps_the_column() {
         let style = style(px(theme::T_MD));
-        // `MEASURE_CH` cells at the Standard reading size, and the cell a
-        // line's trailing space hangs into.
+        // `MEASURE_CH` cells at the Standard reading size.
         assert_eq!(
             style.prose_max_width(),
-            Some(px(((theme::MEASURE_CH + 1.0)
-                * theme::tx_cell(theme::T_MD))
-            .round()))
+            Some(px((theme::MEASURE_CH * theme::tx_cell(theme::T_MD)).round()))
         );
         // A fence holds to the measure; a
         // table keeps the column.
@@ -3102,23 +3071,6 @@ mod style_tests {
             Some(px(theme::MEASURE_CH * theme::tx_cell(theme::T_MD)).into())
         );
         assert_eq!(style.table().max_size.width, None);
-    }
-
-    /// The answer view runs a cell past its column for a line's trailing
-    /// space; its fence, table and rule take that cell back, so they end on
-    /// the column's edge with the prompt bubble and the Composer — at every
-    /// reading size. A view without the hang keeps them flush.
-    #[test]
-    fn blocks_take_back_the_hang_cell() {
-        for base in [theme::T_MD, 18.] {
-            let cell = Some(px(theme::tx_cell(base)).into());
-            let hung = hung_style(px(theme::T_MD), px(base));
-            assert_eq!(hung.code_block().margin.right, cell, "fence at {base}");
-            assert_eq!(hung.table().margin.right, cell, "table at {base}");
-            assert_eq!(hung.rule().margin.right, cell, "rule at {base}");
-            let flush = style_at(px(theme::T_MD), px(base));
-            assert_eq!(flush.code_block().margin.right, Some(px(0.).into()));
-        }
     }
 
     /// The prototype's `.tbl`: `T_SM` cells on the prose's line, `S3`

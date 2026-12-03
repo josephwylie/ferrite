@@ -174,7 +174,6 @@ impl NavView {
         let matches = self.search_matches(state, cx);
         let wall = ferrite_core::clock::system_time();
         let cursor = self.search_cursor(&matches);
-        let width = self.inputs().map_or(crate::WIDTH, |inputs| inputs.width);
         let rows: Vec<AnyElement> = matches
             .iter()
             .enumerate()
@@ -185,7 +184,7 @@ impl NavView {
                     .map(|at| crate::row_age(at, wall))
                     .unwrap_or_default();
                 let lit = cursor == Some(at);
-                crate::row::result_row(row, age, lit, &crate::Measure::Text(cx, width))
+                crate::row::result_row(row, age, lit)
                     .children(lit.then(|| self.search_reveal()))
                     .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                         cx.emit(NavEvent::OpenResult(thread));

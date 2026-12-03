@@ -214,7 +214,13 @@ impl TranscriptView {
     /// The open menu, hung at the press that opened it.
     pub(super) fn message_menu_float(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.message_menu.clone()?;
+        // A message's menu is the prototype's `msg` float, its rows
+        // `MENU_ROWS_W` wide; a link's is as wide as its verbs.
+        let message = !matches!(open.target, Target::Link(_));
         let mut shell = menu::shell()
+            .when(message, |shell| {
+                shell.w(px(theme::MENU_ROWS_W + 2. * theme::S2))
+            })
             .debug_selector(|| "answer-menu".into())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(cx.listener(|view, _: &gpui::MouseDownEvent, _, cx| {
@@ -294,8 +300,9 @@ impl TranscriptView {
 /// The answer's `⋯`'s tooltip, Claude's.
 pub(super) const MORE_LABEL: &str = "Message actions";
 
-/// A message's menu, its top left corner at the press that opened it,
-/// kept inside the window, over everything after it.
+/// A message's menu, its top left corner at `at` (the right press that
+/// opened it, or under its `⋯`), kept inside the window, over everything
+/// after it.
 fn hang_menu(id: &'static str, at: gpui::Point<gpui::Pixels>, shell: gpui::Div) -> AnyElement {
     gpui::deferred(
         gpui::anchored()

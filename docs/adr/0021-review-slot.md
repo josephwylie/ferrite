@@ -222,3 +222,28 @@ and takes line comments; it keeps its slide (`beside.rs`, `ReaderSlides`,
 its Thread. A review line's *Open file at this line* opens the file in the
 Panel, beside the Review rather than over it.
 
+
+## Amendment (2026-12-03): the Review is drawn as the prototype's `.reader`
+
+The look (docs/design/look/prototype.html, state `review`) redraws the slot,
+and where it differs from points 5, 6 and 8 the prototype stands:
+
+- The slot reads `SUNKEN`. Its head is the Review's own
+  (`ReviewView::head`, which the slot places as its drag handle):
+  `Review`, the four scopes and `PR` as tabs, what the shown diff adds up
+  to, and the close. The `Review · branch` title row, the file-count bar
+  and the key-hint footer are gone; the keys are as they were.
+- Each changed file is one row (`ferrite_ui::file_row`, the `.frow`): a
+  fold chevron, its path, its `+N −N`. The first file opens and the rest
+  fold; a press, or ⏎ on its row, opens or folds one.
+- An open file's rows sit on one gutter, the line's number (a removed
+  line's old one) and its sign, in Geist Mono `T_SM` on the prototype's
+  1.7 line, washed added or removed. They are drawn in one ink, without
+  syntax colours or the deeper wash on paired words (`DIFF_*_WORD` are
+  gone).
+- Nothing is picked until asked: the first ↓ picks the first line, a press
+  picks its row. The pick is drawn while the Review holds the keyboard,
+  with a comment button on its last row in place of `+ comment`.
+- A comment hangs under its range's last row as the prototype's `.cmt`
+  card, its × taking it off the shelf; the field opens in the same card,
+  with its add and its cancel.

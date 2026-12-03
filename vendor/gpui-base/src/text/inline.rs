@@ -787,13 +787,17 @@ impl Inline {
                 continue;
             }
             let lines = code_line_bounds(&self.text, text_layout, range.clone(), line_height);
+            let (edges, ring) = match wash.ring {
+                Some(ring) => (Edges::all(px(1.)), ring),
+                None => (Edges::default(), gpui::transparent_black()),
+            };
             for bounds in wash_bounds(&lines, wash) {
                 window.paint_quad(quad(
                     bounds,
                     wash.radius,
                     wash.color,
-                    Edges::default(),
-                    gpui::transparent_black(),
+                    edges,
+                    ring,
                     BorderStyle::default(),
                 ));
             }
@@ -1562,6 +1566,7 @@ mod tests {
             overhang: px(0.),
             pad,
             inset_y: px(1.),
+            ring: None,
         };
         let bounds = super::wash_bounds(&[line], wash)[0];
         let first_glyph = x(2);

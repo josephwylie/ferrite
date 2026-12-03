@@ -110,12 +110,13 @@ impl CockpitView {
         self.place_of(machine, cx)
     }
 
-    /// What Settings' pages about a machine say atop them, as T3 Code's
-    /// say the environment they apply to: `Applying settings on box`.
-    /// With no machine held there is none to name.
+    /// What Settings' pages about a machine say atop them when it is
+    /// another machine: `Applying settings on box`. About this computer,
+    /// or with no machine held, nothing.
     pub(super) fn settings_scope(&self, cx: &gpui::App) -> Option<SharedString> {
-        self.settings_machine(cx)?;
-        Some(format!("Applying settings on {}", self.machine_place(cx)).into())
+        let machine = self.settings_machine(cx)?;
+        self.elsewhere(machine, cx)
+            .then(|| format!("Applying settings on {}", self.machine_place(cx)).into())
     }
 
     /// Whether Settings is about a machine other than this computer, or

@@ -58,8 +58,8 @@ On the operator's decision, the transcript follows the look prototype
 (`docs/design/look/README.md`). It carries no plan card, no changed-files
 card, no art, no Rewind and no Fork:
 
-- **No plan in the transcript.** A completed turn's kept plan
-  (`Body::Plan`) draws no row. The running turn's live row has no task
+- **No plan in the transcript.** A completed turn keeps no plan block:
+  the transcript holds none to draw. The running turn's live row has no task
   list over it, and a turn cut short leaves no plan at the tail. The plan
   belongs to the head. Its plan card (`Popup::Plan`, opened by the
   palette's `Show plan`) reads the plan from the Thread's progress.

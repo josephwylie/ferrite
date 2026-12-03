@@ -46,8 +46,8 @@ fn the_content_card_starts_at_the_sidebars_edge(cx: &mut TestAppContext) {
     let column = cx.debug_bounds("nav-column").expect("the column");
     assert!(cx.debug_bounds("nav-seam").is_none(), "no seam");
     assert_eq!(column.left(), px(0.), "at the window edge");
-    assert_eq!(column.top(), px(0.));
-    assert_eq!(column.bottom(), px(700.), "its pad inside it");
+    assert_eq!(column.top(), px(WINDOW_PAD), "the window's pad in");
+    assert_eq!(column.bottom(), px(700. - WINDOW_PAD));
     let width = view.read_with(cx, |view, _| view.nav_width());
     assert!((width - f32::from(column.right())).abs() < 0.5, "the column is the nav's width");
     let board = cx.debug_bounds("board").expect("the board");
@@ -69,7 +69,7 @@ fn the_content_card_starts_at_the_sidebars_edge(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_edge_tab_folds_and_opens_the_nav(cx: &mut TestAppContext) {
-    use ferrite_ui::theme::{HAIRLINE_W, HEAD, HISTORY_X, NAV_EDGE_TAB_W, WINDOW_PAD};
+    use ferrite_ui::theme::{HAIRLINE_W, HEAD, NAV_EDGE_TAB_W, S4, TRAFFIC_W, TRAFFIC_X, WINDOW_PAD};
     let (core, _fake) = cockpit("nav-edge-tab", 2);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     hide_panel(&view, cx);
@@ -93,7 +93,7 @@ fn the_edge_tab_folds_and_opens_the_nav(cx: &mut TestAppContext) {
     assert_eq!(tab.left(), px(WINDOW_PAD - HAIRLINE_W), "on the card's edge at the window's pad");
     assert_eq!(tab.size.width, px(NAV_EDGE_TAB_W));
     let back = cx.debug_bounds("history-back").expect("the back arrow");
-    assert_eq!(back.left(), px(HISTORY_X), "beside the traffic lights");
+    assert_eq!(back.left(), px(TRAFFIC_X + TRAFFIC_W + S4), "beside the traffic lights");
 
     cx.simulate_click(tab.center(), gpui::Modifiers::none());
     tick(cx);

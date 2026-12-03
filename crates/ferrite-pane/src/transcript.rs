@@ -6,6 +6,7 @@
 mod actions;
 mod arrival;
 pub(crate) mod divider;
+mod fold_away;
 mod message_menu;
 mod find;
 mod pill;
@@ -97,19 +98,19 @@ pub enum Page {
 /// Where the transcript takes its own viewport. Every move of it that is not
 /// the list's native tail follow goes through `TranscriptView::navigate`, which
 /// first revokes whatever else was moving it (an ease, a held send prompt, a
-/// band jump's pending offset), so two movers never compete for the offset.
+/// prompt jump's pending offset), so two movers never compete for the offset.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Navigate {
     /// The reader took the scroll (wheel, scrollbar): nothing automatic
-    /// moves it any more. The room a band jump left stays.
+    /// moves it any more. The room a prompt jump left stays.
     Reader,
     Page { down: bool },
     Top,
     /// The live tail, following it from there: eased (the Scroll to end
     /// pill), or at once (End, a prompt letting go).
     Tail { eased: bool },
-    /// A turn's band at the top of the view, scrolled `offset` px on.
-    Band { turn: usize, offset: f32 },
+    /// A turn's prompt at the top of the view, scrolled `offset` px on.
+    TurnPrompt { turn: usize, offset: f32 },
     /// A cited message's row: where it lies if its top is in view, else
     /// its top at the top.
     Cite { row: usize },
@@ -133,9 +134,9 @@ enum Navigate {
 pub enum ScrollTarget {
     /// The top of the rows.
     Top,
-    /// `offset` pixels below the top of turn `turn`'s prompt band (0 is the
+    /// `offset` pixels below the top of turn `turn`'s prompt (0 is the
     /// first prompt in the window).
-    TurnBand { turn: usize, offset: f32 },
+    TurnPrompt { turn: usize, offset: f32 },
 }
 
 /// The paths a call names, read from the Thread's checkout: inside it,
@@ -308,6 +309,7 @@ impl TranscriptInput {
             earlier: self.presentation.earlier,
             parent: self.presentation.parent.is_some(),
             delegates: self.presentation.agents.delegate_calls(),
+            spent: Default::default(),
         };
         shape.live_open = live_anchor(&self.body.blocks, &shape)
             .is_some_and(|anchor| self.body.expanded.contains(&anchor));
@@ -357,10 +359,12 @@ pub struct TranscriptView {
     input: TranscriptInput,
     rows: TranscriptRows,
     /// Rows appended at the tail while the operator watched, and when: they
-    /// come in over their motion (`arrival_fade`). First paint, a history
-    /// window growing at its head and a row scrolled back into view never
-    /// do.
+    /// come in over their motion (`arrival::Entrance`). First paint, a
+    /// history window growing at its head and a row scrolled back into view
+    /// never do.
     arrivals: HashMap<RowId, Arrival>,
+    /// A turn's work folding away under its fold at its end.
+    fold_away: Option<fold_away::FoldAway>,
     /// When the streaming answer last grew: its new words fade in by the
     /// run (`rich::Markdown::streaming`), and this transcript asks for the
     /// frames until the last has landed.
@@ -385,7 +389,7 @@ pub struct TranscriptView {
     /// The wrap-up boxes a step was pressed on, by call, so a second press
     /// (a double-click) sends nothing before the sent prompt reaches the
     /// transcript and spends the box.
-    used_steps: HashSet<String>,
+    used_steps: std::collections::BTreeSet<String>,
     /// Cited Blocks Go to source found gone from this transcript: their
     /// Quote rows say so.
     missing_sources: HashSet<BlockId>,
@@ -397,7 +401,7 @@ pub struct TranscriptView {
     /// The answers with their path targets linked, against the checkout
     /// and the paths this window's calls named.
     linked: LinkedProse,
-    /// Room past the last row so a band jump can put its band at the top
+    /// Room past the last row so a prompt jump can put its prompt at the top
     /// of a transcript shorter than that (a board Pane with its first prompt
     /// scrolled away, R2): see `Runway`.
     runway: Rc<Cell<Runway>>,
@@ -436,7 +440,7 @@ pub struct TranscriptView {
     pinned: HashSet<BlockId>,
 }
 
-/// The scroll room a band jump adds under the last row: the jump's row and
+/// The scroll room a prompt jump adds under the last row: the jump's row and
 /// its offset into it (until the list has laid it out), the room, and how
 /// tall the rows from the jump's row down were when it was sized — rows
 /// arriving later use the room up, so the tail never floats above it.
@@ -538,6 +542,7 @@ impl TranscriptView {
             input,
             rows,
             arrivals: HashMap::new(),
+            fold_away: None,
             streamed_at: None,
             landed_at: None,
             answer_times: times,
@@ -550,7 +555,7 @@ impl TranscriptView {
             controls_end: cx.focus_handle().tab_stop(true),
             document: gpui::base::TextSelectionDocument::new(scope, cx),
             heights: Default::default(),
-            used_steps: HashSet::new(),
+            used_steps: Default::default(),
             missing_sources: HashSet::new(),
             cited: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -695,12 +700,19 @@ impl TranscriptView {
                 .rev()
                 .find(|row| !matches!(row.kind(), RowKind::Working | RowKind::LiveTail | RowKind::Tail))
                 .map(|row| row.id().clone());
-            let delta = self.rows.reconcile(
-                &self.input.body.blocks,
-                &self.input.shape(),
-                self.grid().size,
-            );
-            self.scroll.reconcile(&delta);
+            let previous = self.rows.clone();
+            if namespace_changed {
+                self.fold_away = None;
+            }
+            self.drop_fold_away();
+            self.reproject();
+            // A turn's end: its fold rises in as its work on screen shuts.
+            if !namespace_changed {
+                self.note_turn_end(&previous, cx);
+                if self.start_fold_away(&previous, cx) {
+                    self.reproject();
+                }
+            }
             let send_pending = std::mem::take(&mut self.jump_to_new_prompt);
             // What was moving the old history's viewport has nothing to
             // move in the new one.
@@ -722,7 +734,7 @@ impl TranscriptView {
             {
                 self.streamed_at = Some(cx.background_executor().now());
             }
-            self.note_arrivals(tail, cx);
+            self.note_arrivals(tail, send_pending && !namespace_changed, cx);
             let live: HashSet<&str> = self
                 .input
                 .body
@@ -767,7 +779,7 @@ impl TranscriptView {
         self.grid().line
     }
 
-    /// The room under the last row a band jump left (`Runway`).
+    /// The room under the last row a prompt jump left (`Runway`).
     #[cfg(any(test, feature = "test-support"))]
     pub fn runway_room(&self) -> f32 {
         self.runway.get().room
@@ -895,7 +907,7 @@ impl TranscriptView {
         };
         // The running turn's trailing work folds into the live row.
         let worked = rows[at + 1..].iter().any(|row| match row.kind() {
-            RowKind::Activity | RowKind::Group | RowKind::Reasoning => true,
+            RowKind::Activity | RowKind::Group | RowKind::Agents | RowKind::Reasoning => true,
             RowKind::LiveTail => !row.blocks().is_empty(),
             _ => false,
         });
@@ -905,7 +917,7 @@ impl TranscriptView {
     }
 
     /// Stop what moved the viewport on its own: an ease on its way, the
-    /// sent prompt's hold, a band jump still sizing its room. The room
+    /// sent prompt's hold, a prompt jump still sizing its room. The room
     /// already under the rows stays, used up as they arrive.
     fn revoke_automatic_movement(&mut self) {
         self.cited = None;
@@ -954,7 +966,7 @@ impl TranscriptView {
                     self.scroll.scroll_to_bottom();
                 }
             }
-            Navigate::Band { turn, offset } => {
+            Navigate::TurnPrompt { turn, offset } => {
                 let Some((index, row)) = self
                     .rows
                     .rows()
@@ -966,7 +978,7 @@ impl TranscriptView {
                     return;
                 };
                 let into = row.gap() + offset;
-                // A band brought to the very top gets the room to get
+                // A prompt brought to the very top gets the room to get
                 // there (the room is sized once the list has laid the rows
                 // out); any other offset is clamped at the end, as a
                 // browser clamps a scroll past it.
@@ -1051,12 +1063,12 @@ impl TranscriptView {
         );
     }
 
-    /// Scroll to `target` (a scene's Solo views): the top, or a turn's band.
+    /// Scroll to `target` (a scene's Solo views): the top, or a turn's prompt.
     pub fn scroll_to(&mut self, target: ScrollTarget, cx: &mut Context<Self>) {
         self.navigate(
             match target {
                 ScrollTarget::Top => Navigate::Top,
-                ScrollTarget::TurnBand { turn, offset } => Navigate::Band { turn, offset },
+                ScrollTarget::TurnPrompt { turn, offset } => Navigate::TurnPrompt { turn, offset },
             },
             cx,
         );
@@ -1161,7 +1173,7 @@ impl TranscriptView {
             let block = &row.blocks()[0];
             let first = block.markdown_run.unwrap_or(block.id);
             let _ = selection.answer(first, self.linked.answer(first, source));
-        } else if row.kind() == RowKind::Group {
+        } else if matches!(row.kind(), RowKind::Group | RowKind::Agents) {
             let Some(group) = Self::group_id(row) else {
                 return;
             };
@@ -1226,6 +1238,7 @@ impl TranscriptView {
         let offered = ferrite_core::wrap_up::offered(&self.input.body.blocks)
             .is_some_and(|wrap| wrap.call == call);
         if offered && self.used_steps.insert(call.to_owned()) {
+            self.reproject();
             cx.emit(TranscriptEvent::Send(words));
             cx.notify();
         }
@@ -1243,6 +1256,28 @@ impl TranscriptView {
     /// The transcript's grid: the reading size on its line.
     fn grid(&self) -> Grid {
         Grid::of(self.input.presentation.reading_size)
+    }
+
+    /// The rows' shape: the input's, with what the view holds of its own:
+    /// a folding turn's fold held open, the wrap-ups a step was pressed on
+    /// spent.
+    fn row_shape(&self) -> RowShape {
+        let mut shape = self.input.shape();
+        if let Some(fold) = &self.fold_away {
+            shape.open_folds.insert(fold.prompt);
+        }
+        shape.spent = self.used_steps.clone();
+        shape
+    }
+
+    /// Project the rows again from the input and the view's own state.
+    fn reproject(&mut self) {
+        let delta = self.rows.reconcile(
+            &self.input.body.blocks,
+            &self.row_shape(),
+            self.grid().size,
+        );
+        self.scroll.reconcile(&delta);
     }
 
     /// A visual's page changed height: the list re-measures its row (off
@@ -1307,7 +1342,7 @@ impl TranscriptView {
                         stops.push(DisclosureId::Turn(fold.prompt));
                     }
                 }
-                RowKind::Group => {
+                RowKind::Group | RowKind::Agents => {
                     let Some(id) = Self::group_id(row) else {
                         continue;
                     };
@@ -1376,6 +1411,7 @@ impl Render for TranscriptView {
             .set_path_scope(self.input.presentation.namespace.clone());
         self.settle_found(window, cx);
         self.settle_cited(window, cx);
+        self.settle_fold_away(cx);
         if self.fading(cx) {
             window.request_animation_frame();
         }
@@ -1393,7 +1429,7 @@ impl Render for TranscriptView {
                 let Some(row) = rows.get(index).cloned() else {
                     return div().into_any_element();
                 };
-                let (element, arrival) = view.update(cx, |view, cx| {
+                let (element, arrival, folding) = view.update(cx, |view, cx| {
                     selection.begin_row();
                     let element =
                         view.render_row(&row, &selection, Some(cx.entity()), Some(window), cx);
@@ -1401,9 +1437,8 @@ impl Render for TranscriptView {
                     if crate::file_links::take_fading() {
                         cx.notify();
                     }
-                    (element, view.arrival(row.id(), cx))
+                    (element, view.arrival(row.id(), cx), view.folding(row.id(), cx))
                 });
-                let bubble = row.kind() == RowKind::Prompt;
                 // Every row is wrapped: a list item is laid out as its own
                 // root, where a bare row's `w_full` has no parent width to
                 // resolve against and shrinks to its text. The wrapper holds
@@ -1416,22 +1451,39 @@ impl Render for TranscriptView {
                 let wrapper = div().w_full().pt(px(gap)).px(px(theme::S6));
                 // A row appended live comes in where it stands (its frames
                 // come from the transcript's render, `fading`): the sent
-                // bubble pops from its right edge, the rest fade.
+                // bubble pops from its right edge, a step and what a turn's
+                // end brings rise, the rest fade.
                 let column = div()
                     .w_full()
                     .max_w(px(theme::TX_TEXT_W))
                     .mx_auto()
                     .child(element);
-                match arrival {
-                    Some(t) if bubble => wrapper.child(ferrite_ui::motion::bubble_face(column, t)),
-                    Some(t) => wrapper.opacity(t).child(column),
-                    None => wrapper.child(column),
+                let wrapper = match (arrival, arrival::Entrance::of(row.kind())) {
+                    (Some(t), arrival::Entrance::Pop) => {
+                        wrapper.child(ferrite_ui::motion::bubble_face(column, t))
+                    }
+                    (Some(t), arrival::Entrance::Rise(_)) => {
+                        wrapper.child(ferrite_ui::motion::rise_face(column, t))
+                    }
+                    (Some(t), arrival::Entrance::Fade) => wrapper.opacity(t).child(column),
+                    (None, _) => wrapper.child(column),
+                };
+                // A turn's work folding away under its fold shuts, its gap
+                // with it.
+                match folding {
+                    None => wrapper.into_any_element(),
+                    Some(fold_away::Folding::Hidden) => div().into_any_element(),
+                    Some(fold_away::Folding::Shutting(t)) => ferrite_ui::motion::fold_body(
+                        SharedString::from(format!("fold-away-{:?}", row.id())),
+                        1. - t,
+                        wrapper,
+                    )
+                    .into_any_element(),
                 }
-                .into_any_element()
             },
         )
         // The bottom padding is the list's own: it counts in the scroll
-        // extent and the tail follow. A band jump's room rides it.
+        // extent and the tail follow. A prompt jump's room rides it.
         .pb(px(
             theme::body_pad_b(self.input.presentation.solo) + self.runway.get().room
         ))
@@ -1471,8 +1523,8 @@ impl Render for TranscriptView {
                         });
                     }
                 }
-                // A band jump's room: enough under the last row for the
-                // band to reach the top, used up as rows arrive under it.
+                // A prompt jump's room: enough under the last row for the
+                // prompt to reach the top, used up as rows arrive under it.
                 // The list was laid out with the room as it was: a room this
                 // layout changed is laid out once more.
                 {
@@ -1888,6 +1940,113 @@ mod tests {
 
     /// `nav.rs` linked to the `src/nav.rs` a call read.
     const NAV: &str = "[nav.rs](<src/nav.rs>)";
+
+    /// Show `transcript` as content revision `revision` with its running
+    /// turn's working tail, as the Pane does, and draw it.
+    fn show_live(
+        view: &gpui::Entity<super::TranscriptView>,
+        transcript: &Transcript,
+        revision: u64,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        view.update(cx, |view, cx| {
+            let presentation = super::TranscriptPresentation {
+                content_revision: (revision, 0),
+                working: crate::pane::working_tail(crate::pane::WorkingFacts {
+                    transcript,
+                    thread: ferrite_core::ThreadId::new(1),
+                    starting: false,
+                    solo: true,
+                    focused: true,
+                    // Still marks: their loops would ask for every frame.
+                    reduce_motion: true,
+                }),
+                ..view.input.presentation.clone()
+            };
+            let body = super::TranscriptBody {
+                blocks: transcript.blocks().to_vec(),
+                preview: view.input.body.preview.clone(),
+                expanded: Default::default(),
+                target: None,
+            };
+            view.reconcile(presentation, || body, crate::select::TranscriptText::default(), cx);
+        });
+        cx.run_until_parked();
+    }
+
+    /// Deliver the frame the last draw asked for: whether it asked, besides
+    /// the frame loops' lease.
+    fn frame(cx: &mut gpui::VisualTestContext) -> bool {
+        let asked = cx.update(|window, cx| {
+            let loops = ferrite_ui::motion::testing::frame_leased(window, cx);
+            window.simulate_next_frame(cx) > usize::from(loops)
+        });
+        cx.run_until_parked();
+        asked
+    }
+
+    /// Deliver frames 16ms apart until the window asks for none.
+    fn settle(cx: &mut gpui::VisualTestContext) {
+        for _ in 0..64 {
+            if !frame(cx) {
+                return;
+            }
+            cx.executor().advance_clock(Duration::from_millis(16));
+        }
+        panic!("the window never stopped asking for frames");
+    }
+
+    /// A new Thread's first prompt pops in too: the transcript was empty,
+    /// but the operator's send put it there.
+    #[gpui::test]
+    fn the_first_prompt_of_an_empty_transcript_arrives(cx: &mut gpui::TestAppContext) {
+        ferrite_ui::motion::testing::drive();
+        let (view, cx) = linking_view("first-prompt-transcript", cx);
+        show(&view, &Transcript::default(), 1, None, cx);
+        view.update(cx, |view, cx| view.scroll_to_new_prompt(cx));
+        let mut transcript = Transcript::default();
+        transcript.apply(Input::Prompt("Fix the nav".into()));
+        show(&view, &transcript, 2, None, cx);
+        assert_eq!(view.read_with(cx, |view, _| view.arrivals()), 1, "the bubble pops");
+    }
+
+    /// A turn's end folds its work away: the call on screen stays, shutting
+    /// under the new `Worked for` (which rises in) over `motion::FOLD_AWAY`;
+    /// then its row goes and nothing asks for frames.
+    #[gpui::test]
+    fn a_turns_work_folds_away_at_its_end(cx: &mut gpui::TestAppContext) {
+        ferrite_ui::motion::testing::drive();
+        let (view, cx) = linking_view("fold-away-transcript", cx);
+        let mut transcript = Transcript::default();
+        transcript.apply(Input::Prompt("Fix the nav".into()));
+        // The call, then prose after it: the call stands as a row of its own.
+        read(&mut transcript, "c1", "src/nav.rs");
+        say(&mut transcript, "Fixed.");
+        show_live(&view, &transcript, 1, cx);
+        settle(cx);
+        transcript.apply(Input::Event(SessionEvent::TurnEnded {
+            outcome: ferrite_core::TurnOutcome::Completed,
+            cost_usd: None,
+        }));
+        transcript.apply(Input::CompletionObservation {
+            elapsed_ms: 2_000,
+            completed_at: "2026-11-09T20:01:30+00:00".into(),
+            input_tokens: None,
+            output_tokens: None,
+        });
+        show_live(&view, &transcript, 2, cx);
+        let folding = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |view, _| view.work_folding_away())
+        };
+        assert!(folding(cx), "the call shuts under the fold");
+        assert!(cx.debug_bounds("turn-fold-shut").is_some(), "the fold stands shut");
+        assert!(frame(cx), "and asks for its frames");
+        cx.executor()
+            .advance_clock(Duration::from_millis(ferrite_ui::theme::MOTION_FOLD_AWAY.ms));
+        settle(cx);
+        assert!(!folding(cx), "shut: the row has gone");
+        assert!(!frame(cx), "landed: no more frames");
+    }
 
     /// An answer drawn before any call named `src/nav.rs` links its
     /// `nav.rs` once one does, though the answer itself did not change.

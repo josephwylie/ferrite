@@ -225,7 +225,9 @@ impl CockpitView {
     /// in its corner: short of the panel, an open Task's, and the Details
     /// cards standing there.
     fn toast_board_right(&self, window: &Window, cx: &gpui::App) -> f32 {
-        self.board_right(cx) + self.task_panel_w(cx) + self.details_toast_inset(window, cx)
+        let board = self.board_bounds(window, cx);
+        let right = f32::from(window.viewport_size().width) - (board.x + board.w);
+        right + self.task_panel_w(cx) + self.details_toast_inset(window, cx)
     }
 }
 
@@ -517,11 +519,6 @@ impl CockpitView {
             Verb::DismissDecision(machine, id) => {
                 self.cockpit
                     .update(cx, |cockpit, _| cockpit.dismiss_decision_notice(machine, &id));
-            }
-            // Every row read on every machine, none removed: titles drop
-            // to plain, the badge clears.
-            Verb::MarkAllRead => {
-                self.cockpit.update(cx, |cockpit, _| cockpit.mark_notices_read());
             }
             Verb::Answer(..) => {}
         }

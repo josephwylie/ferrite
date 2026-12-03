@@ -79,8 +79,8 @@ that happened to touch it, and nothing in the code said whose a field was.
   2026-11-26 amendment; the root's side is `cockpit/prs_view.rs`) owns the
   PRs destination's scope and filter, the lists it has read and the reads still
   out, the marked row and whether its detail shows, the PR view chosen, its
-  scroll and its focus; its keys answer on its own element. It reads the
-  Projects and an open PR through `prs_inputs`. The root holds it for the
+  scroll and its focus; its keys answer on its own element. It reads its
+  stops' handles and an open PR through `prs_inputs`. The root holds it for the
   window's life, so the list is as it was left at the next visit. It emits
   `PrsEvent`: the root asks the forge for a list and hands the answer to the
   view to wait on, reads an opened PR, gives the board back, or opens the
@@ -397,18 +397,18 @@ that happened to touch it, and nothing in the code said whose a field was.
   leaves the board's place, as before. Its render is the Archive's list
   beside the Task panel, reading the archived Tasks that match its search
   and the open Task through `archive_inputs`. It emits `ArchiveEvent`: a
-  row opens its Task, Board gives the board back. Whether the Archive
-  shows stays the Factory's (`archive_shown`), as whether the PRs show is
-  the root's `destination`: opening a Task, the outline and the board
-  head's button decide it. Reopening and parking an earlier Worker are
+  row opens its Task. Whether the Archive shows stays the Factory's
+  (`archive_shown`), as whether the PRs show is the root's `destination`:
+  opening a Task, the outline, the Board tab and the Archive's button in
+  the view head decide it. Reopening and parking an earlier Worker are
   Server calls, so `read_worker` stays the root's and hands the view the
   Worker it opened; the Task panel that draws its transcript and the
-  Workers a Task had, Clear completed and the store's trouble stay the
-  root's drawing. A gone Thread's Worker being read goes with it
-  (`forget_gone_threads`). The rest of the Factory moves leaves first, so
-  the shell's own move is small: Direction (the per-Task answer boxes,
-  whether the open one holds the keyboard, and the Rework and Direct this
-  task sheets as last closed), then Starts, the Workflows editor, the
+  Workers a Task had and the store's trouble stay the root's drawing. A
+  gone Thread's Worker being read goes with it (`forget_gone_threads`).
+  The rest of the Factory moves leaves first, so the shell's own move is
+  small: Direction (the per-Task answer boxes, whether the open one holds
+  the keyboard, and the Rework and Direct this task sheets as last
+  closed), then Starts, the Workflows editor, the
   Coordinator surface, and last the shell, `FactoryView` itself, with
   the Task panel and the board.
 - **Direction is the twenty-third, the Factory's second slice.**
@@ -539,28 +539,28 @@ that happened to touch it, and nothing in the code said whose a field was.
   owns what the Factory keeps for every surface: which surface shows
   (`surface`) and whether the Archive stands in the Board's place, the
   open Task and its panel's tab, the last command's `note`, the New task
-  sheet as last closed (`kept`), the columns' scroll and the column it
-  last brought into view, the skills found, the open picker's rows
+  sheet as last closed (`kept`), the lanes' scroll and the lane it last
+  brought into view, the skills found, the open picker's rows
   (`picks`) and the five leaf views. Until that amendment it had no
   render of its own: the
   Coordinator's Pane and a Worker's are drawn only by the root
   (`pane_slot`), so the root has it draw the board (`board`), reading
-  through `factory_inputs` the Project's title, each Task on the board as
-  its card says it (`TaskCard`), how many the Archive holds, the tabs'
-  counts, the board's width and the store's trouble, and hands in what
+  through `factory_inputs` each Task on the board as its card says it
+  (`TaskCard`) and the store's trouble, and hands in what
   only it draws: the Coordinator's surface round its Pane, and for the
   open Task's panel the Task as the board says it now with, on the Worker
   tab, the Worker's Pane, an earlier Worker read or the Workers it had
-  (`TaskPanel`, `task_panel_inputs`). The view draws the head (the title
-  and count, the surface tabs, the note, Clear completed, the Archive's
-  button, New task), the trouble, and the surface shown: the Workflows
-  editor, the Archive's list, the Board's six columns of cards, each with
-  the Task panel (its status, Stop, Resume, Delete, Close, the tabs, the
-  Overview with the Task's say and pull request, Activity, Context).
+  (`TaskPanel`, `task_panel_inputs`). The view draws the head's tools,
+  which the view head holds (`head_tools`: the note, the surface tabs,
+  the Archive's button, New task), the trouble, and the surface shown:
+  the Workflows editor, the Archive's list, the Board's six lanes of
+  cards, each with the Task panel (its status, Stop, Resume, Delete,
+  Close, the tabs, the Overview with the Task's say and pull request,
+  Activity, Context).
   Dismissing the note, opening the Archive, a card pressed again and
   Close are its own. It emits `FactoryEvent`: a surface tab, which the
   root shows (`factory_surface`, the Board's closing the Archive first),
-  Clear completed and Stop, Resume or Delete (`Command`), Server asks
+  Stop, Resume or Delete (`Command`), Server asks
   sent through `task_command`, New task, whose sheet the sheet host
   shows, a card (`OpenTask`), which `open_task` opens, and a panel's tab
   (`Tab`), as `task_tab`, which hands the Worker's Pane the keyboard.
@@ -1523,8 +1523,8 @@ Cockpit, and each of its tests opened a Cockpit window.
   render now. The reader reads `Source<PrInputs>` (what is shown, its
   read, the `⋯`'s `MenuDoor` and the handles of its stops) and asks
   `Source<bool, PrTarget>` whether an answer is still wanted, so one
-  for a closed tab is let go. The PRs read `Source<PrsInputs>` (the
-  Projects) and hold the window's reader as a child; Code's body for
+  for a closed tab is let go. The PRs read `Source<PrsInputs>` (their
+  stops' handles) and hold the window's reader as a child; Code's body for
   both is a `ferrite_tools::changes::ChangesPane` the root makes, handed
   in as an `AnyView`, since a feature crate does not reach another. The
   reader's stops are handles the root enters in the Panel's row as it

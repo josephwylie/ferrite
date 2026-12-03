@@ -91,14 +91,14 @@ fn panel<'a>(
     (view, cx)
 }
 
-/// AC: the card and the panel show the PR; the panel lists its revisions
-/// with who reported each, which was approved and that the current one
-/// is not; evidence about revision 1 is said to be older; the activity
-/// keeps a tool's result apart, with its revision.
+/// AC: the card's chip and the panel show the PR; the panel lists its
+/// revisions with who reported each, which was approved and that the
+/// current one is not; evidence about revision 1 is said to be older; the
+/// activity keeps a tool's result apart, with its revision.
 #[gpui::test]
 fn the_panel_shows_the_pr_its_revisions_and_which_was_approved(cx: &mut TestAppContext) {
     let (view, cx) = panel(cx, "delivery-panel", Status::Working);
-    assert!(shows(cx, "factory-card-t-1-pr"));
+    assert!(shows(cx, "factory-card-t-1-chip"));
     assert!(shows(cx, "task-pr"));
     assert!(shows(cx, "task-pr-link"));
     assert!(shows(cx, "task-pr-revision-1-approved"));
@@ -106,13 +106,8 @@ fn the_panel_shows_the_pr_its_revisions_and_which_was_approved(cx: &mut TestAppC
     assert!(shows(cx, "task-pr-state"));
     assert!(shows(cx, "task-evidence-0-tool-older"), "about revision 1");
     assert!(shows(cx, "task-evidence-1-conclusion"));
-    view.read_with(cx, |view, cx| {
-        let task = view.open_task_now(cx).unwrap();
-        assert_eq!(
-            ferrite_factory::delivery::card_line(task).as_deref(),
-            Some("acme/widgets#12 \u{b7} revision 2")
-        );
-    });
+    let chip = cx.update(|window, _| window.debug_text("factory-card-t-1-chip"));
+    assert_eq!(chip.map(|lines| lines.join(" ")).as_deref(), Some("#12"), "the card's chip says its PR");
 
     view.update(cx, |view, cx| {
         view.task_tab(ferrite_factory::board::TaskTab::Activity, cx)

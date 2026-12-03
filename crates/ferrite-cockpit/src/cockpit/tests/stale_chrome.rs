@@ -128,7 +128,7 @@ fn a_finish_while_the_window_is_away_is_drawn_done_until_it_returns(cx: &mut Tes
     frames(b.cx, 300);
     assert!(!b.pane(0).unread, "seen: the Pane redraws it read");
     assert!(
-        drawn::row(row).starts_with("Idle "),
+        drawn::row(row).starts_with("Rest "),
         "and so does its nav row: {}",
         drawn::row(row)
     );

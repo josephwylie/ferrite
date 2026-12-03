@@ -10,15 +10,15 @@
     "radius": 0,
     "duration": 14,
     "colour": 1,
-    "face": 1,
-    "size": 19
+    "face": 0,
+    "size": 18
   },
   "ferrite-factory": {
     "radius": 0,
     "duration": 0,
     "colour": 1,
     "face": 0,
-    "size": 9
+    "size": 6
   },
   "ferrite-focus-notify": {
     "radius": 0,
@@ -46,14 +46,14 @@
     "duration": 24,
     "colour": 9,
     "face": 0,
-    "size": 100
+    "size": 99
   },
   "ferrite-prs": {
     "radius": 0,
     "duration": 0,
     "colour": 1,
-    "face": 1,
-    "size": 17
+    "face": 0,
+    "size": 1
   },
   "ferrite-review": {
     "radius": 0,
@@ -98,6 +98,6 @@
     "size": 11
   },
   "theme tokens": {
-    "named": 454
+    "named": 452
   }
 }

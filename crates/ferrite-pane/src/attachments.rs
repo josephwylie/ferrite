@@ -844,10 +844,9 @@ impl RenderOnce for Attachments {
     }
 }
 
-/// A file link in prose, as T3's `MarkdownFileLink`: a chip, the file's
-/// icon and the path as the prose wrote it in medium weight and the mention
-/// accent, a `:line` suffix in `TEXT_2`, underlined only under the
-/// pointer (`link_chip`). It is a path target (`file_links::wire_inline`):
+/// A file link in prose (the prototype's `.fchip`, `link_chip`): the
+/// file's icon and the path as the prose wrote it, a `:line` suffix in
+/// `TEXT_2`. It is a path target (`file_links::wire_inline`):
 /// ⌘-click opens the Thread's preview, and a plain click opens it in the
 /// Pane's preview too, at its `:line`. The native Markdown flow reserves the
 /// returned size and wraps the link atomically, so the width is measured in
@@ -896,7 +895,7 @@ pub fn inline_file(
         location: &location,
     };
     let link_w = chip.width(size_px, window);
-    let line_h = window.line_height();
+    let line_h = crate::link_chip::Chip::line(size_px, window.line_height());
     let size = gpui::size(link_w, line_h);
     let host = preview.cloned();
     let selector = format!("file-attachment-{}", file.path.display());
@@ -947,11 +946,13 @@ pub fn inline_file(
         .key_context("PromptAttachment")
         .accessibility_label(accessibility)
         .absolute()
-        .inset_0()
-        .size_full()
+        .top_0()
+        .left_0()
+        .w_full()
+        .h(crate::link_chip::Chip::height(size_px))
         .min_w_0()
         .p_0()
-        .rounded(px(theme::R_CTL))
+        .rounded(px(theme::R_CHIP))
         .on_click(open);
     let element = gpui::div()
         .id("inline-file")

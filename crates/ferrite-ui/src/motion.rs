@@ -26,7 +26,7 @@
 //! | toasts | [`TOAST`] 200ms ease-out, its own height in / to 0.85 out | the Needs-you toast (FL-18), hung top right under the window's head, slides out from under it ([`toast_in`]); one that goes on its own fades away shrinking, drawn as a face that answers no pointer ([`toast_out`], [`Exits`]). The kit's toasts (the Server and update toasts) move the same way on the same two tokens (`DefaultToastMotion`; the card through Ferrite's patch to the vendored gpui-component) |
 //! | loops | pulse clock / display | the Composer's caret blink and the spinners ride [`loop_phase`] (one timer on a ~30fps grid, woken only when a loop's picture changes, parks) instead of a per-frame repeat; the working marks (the working line, nav, Pane heads, plan steps), whose orbs move at every instant, and the working line's shimmer, whose crest does, ride [`frame_loop`]: the display's rate, one request a frame for the window, only while one can be seen; no dot breathes |
 //! | menus | [`MENU_IN`] 100ms / [`MENU_OUT`] 80ms `ease`, 0.98 → 1 about the edge it hangs on, `MOTION_MENU_SHIFT` off its opener | the context menu and an answer's or an output's menu come in ([`float_in`]); the context menu goes as a face no pointer finds ([`float_gone`]); an answer's and an output's snap shut. Keys select at once |
-//! | Composer menus | [`COMPOSER_MENU`] 180ms ease-out, `MOTION_RISE` | the `/`, `@` and `$` menu rises into place over the Composer's card as it opens ([`rise_in`]); it goes at once, and re-filtering it moves nothing |
+//! | Composer menus | [`COMPOSER_MENU`] 180ms ease-out, `MOTION_RISE_DROP` | the `/`, `@` and `$` menu rises into place over the Composer's card as it opens ([`rise_in`]); it goes at once, and re-filtering it moves nothing |
 //! | popovers | [`POPOVER_IN`] 120ms / [`POPOVER_OUT`] 100ms `ease`, as a menu | the model picker, the permission menu and the plan, checks and session cards come in ([`float_in`]); all but the model picker (its search and focus are its own) go as a face no pointer finds ([`float_gone`]); opening one again draws the open one alone. Under reduced motion all snap |
 //! | dialog | [`DIALOG`] 200ms `ease`, 0.98 ↔ 1 | the Settings and Project sheets, in ([`dialog_in`]) and out ([`dialog_out`]), over their veil fading both ways with them ([`veil_in`], [`veil_out`]) |
 //! | sheet resize | [`DIALOG`] 200ms, width and height | the setup sheet's card (`cockpit/placement_view/card_size.rs`) between its faces (where a copy goes, how far it is, what it did) and as its folder browser opens: an interruptible [`Tween`] each way to the height its content was laid out at, clipped on the way; the new face's content swaps in ([`swap_in`]); reduced motion lands it |
@@ -43,12 +43,14 @@
 //! | (Ferrite's) slot slide | [`SLOT_OPEN`] 240ms / [`SLOT_CLOSE`] 200ms, [`EASE_SNAP`] | the Review beside its Pane, in the reader slot (`cockpit/beside.rs`): a [`Reveal`] on its split's share (`Tree::reveal`) slides it in from its far edge while the Pane narrows, every frame, its content laid out at its resting size and clipped so it never re-wraps; closing slides it out, a little quicker, and only then is the slot removed; a flip mid-slide turns around; a seam drag lands it |
 //! | zoom | [`IMAGE_ZOOM`] 240ms | the image viewer's zoom (`image_viewer.rs`): a click between fit and actual size and ⌘= ⌘- ⌘0 ease the picture's scale with an interruptible [`Tween`] on its logarithm, the point under the pointer held still; a pinch and a pan follow the hand with no ease |
 //! | image in | [`FADE_QUICK`] 150ms | an image that lands in the viewer after its preview is up fades in; one replacing another crossfades with it (opacity only) |
-//! | chevron rotate | [`CHEVRON`] 200ms standard | every disclosure chevron (the transcript's work rows and folds, a subagent card's, the nav's shelves, the Panel's folds) turns its quarter as its fold flips ([`settled`]); the folds themselves snap, as Claude's tool steps do |
-//! | stream fade | [`STREAM_FADE`] 500ms ease-out; a row opacity only, a streamed word also sharpening from a 4px blur and rising 2px (`arrival`) | every transcript row appended at the tail while the operator watches, and each run of words streaming into an answer (`TextView::fresh`); a row's clock starts on the frame that first draws it, and a row that arrives whole plays its whole fade; at turn end a streamed run with more than [`STREAM_LAND`] left lands within it; never first paint, a history window growing at its head, or scroll-back |
-//! | bubble pop | [`BUBBLE_IN`] 450ms overshoot | the operator's prompt bubble appended at the tail: opacity, scale 0.92 → 1 from its right edge, a 6px rise ([`bubble_face`]) |
+//! | chevron rotate | [`CHEVRON`] 200ms standard | every disclosure chevron (the transcript's step rows, a subagent card's, the nav's shelves, the Panel's folds) turns its quarter as its fold flips ([`settled`]); the folds themselves snap, as Claude's tool steps do. A turn's `Worked for` chevron never turns, as the prototype's does not |
+//! | stream fade | [`STREAM_FADE`] 500ms ease-out; a row opacity only, a streamed word also sharpening from a 4px blur and rising 2px (`arrival`) | every other transcript row appended at the tail while the operator watches, and each run of words streaming into an answer (`TextView::fresh`); a row's clock starts on the frame that first draws it, and a row that arrives whole plays its whole fade; at turn end a streamed run with more than [`STREAM_LAND`] left lands within it; never first paint, a history window growing at its head, or scroll-back |
+//! | bubble pop | [`BUBBLE_IN`] 450ms overshoot | the operator's prompt bubble appended at the tail, a new Thread's first included: opacity, scale 0.92 → 1 from its right edge, a 6px rise ([`bubble_face`]) |
+//! | step rise | [`RISE_IN`] 350ms ease-out | a step row (a call, a group, a thought, a note) appended to a running turn fades in rising 5px ([`rise_face`]), the prototype's `.srow` |
+//! | turn end | [`RISE_FIN`] 450ms ease-out, [`FOLD_AWAY`] 380ms standard | the turn's `Worked for` and its wrap-up rise in as its steps fold away under it: each step row on screen shuts with [`fold_body`], its gap with it, and only then do the rows go (the prototype's `.fin` and `.work.folding`) |
 //! | approval promote | [`PROMOTE_IN`] 220ms ease-out cubic | the approval card: from 0.75, 6px above, scale 0.97 from its top ([`promote_in`]) |
 //! | label roll | [`MORPH`] 180ms | the working line's words when they change ([`morph`]) |
-//! | message actions | [`ACTIONS`] 200ms standard, in and out | a message's actions under the pointer ([`hover_listener_with`]) |
+//! | message actions | [`HOVER_REVEAL`] 150ms standard, in and out | a message's actions under the pointer ([`hover_listener_with`]), the prototype's `.hact` |
 //! | send scroll | `MOTION_SCROLL_MAX_MS` 200ms at most, [`EASE_STANDARD`] | a send's prompt eases up to the top of the transcript (`S6` below it) for Chromium's smooth-scroll length, `min(√Δpx, 12) / 60` s, re-measured each frame so rows growing under it are absorbed; any scroll by the operator stops it where it stands; the bubble's pop starts when it lands (`transcript/scroll.rs`) |
 //! | scroll to end | shows `SCROLL_END_SHOW_DELAY_MS` 150ms after it is wanted, hides at once; its click rides the send scroll's ease to the tail | the transcript's Scroll to end pill: no fade either way, its ring blending over [`HOVER_FADE`] |
 //! | chip in | [`CHIP_IN`] 300ms `cubic-bezier(.2,.9,.3,1)`, 0.95 → 1 about its centre | an attachment added to a draft's tray ([`chip_in`]); never what the tray held when it was first drawn, nor a sent prompt's |
@@ -321,6 +323,12 @@ pub const STREAM_FADE: MotionSpec = timed(theme::MOTION_STREAM);
 pub const STREAM_LAND: Duration = Duration::from_millis(theme::MOTION_STREAM_LAND_MS);
 /// The sent bubble's pop (`bubble_face`).
 pub const BUBBLE_IN: MotionSpec = timed(theme::MOTION_BUBBLE);
+/// A step row arriving in a running turn (`rise_face`).
+pub const RISE_IN: MotionSpec = timed(theme::MOTION_RISE);
+/// A turn's `Worked for` and its wrap-up arriving at its end (`rise_face`).
+pub const RISE_FIN: MotionSpec = timed(theme::MOTION_RISE_FIN);
+/// A turn's work folding away at its end (`fold_body`, shutting).
+pub const FOLD_AWAY: MotionSpec = timed(theme::MOTION_FOLD_AWAY);
 pub const FADE_QUICK: MotionSpec = timed(theme::MOTION_FADE_QUICK);
 pub const MENU_IN: MotionSpec = timed(theme::MOTION_MENU_IN);
 pub const MENU_OUT: MotionSpec = timed(theme::MOTION_MENU_OUT);
@@ -357,8 +365,6 @@ pub const HOVER_FADE: MotionSpec = timed(theme::MOTION_BUTTON_HOVER);
 pub const HOVER_ROW: MotionSpec = timed(theme::MOTION_CONTROL_HOVER);
 /// A control's press and release (`pressable`).
 pub const PRESS: MotionSpec = timed(theme::MOTION_PRESS);
-/// A message's actions under the pointer, in and out, with no wait.
-pub const ACTIONS: MotionSpec = timed(theme::MOTION_ACTIONS);
 /// Every disclosure chevron's quarter turn.
 pub const CHEVRON: MotionSpec = timed(theme::MOTION_CHEVRON);
 /// A nav fold opening and shutting (`fold_body`).
@@ -799,7 +805,7 @@ where
     })
 }
 
-/// `rise-in` over `spec`: opacity 0 → 1 while it rises `MOTION_RISE` into
+/// `rise-in` over `spec`: opacity 0 → 1 while it rises `MOTION_RISE_DROP` into
 /// its place, casting `shadow` ramped with the fade (the Composer's menus,
 /// `COMPOSER_MENU`, their glass's ring and lift).
 pub fn rise_in<E>(
@@ -811,11 +817,7 @@ pub fn rise_in<E>(
 where
     E: Styled + IntoElement + 'static,
 {
-    entrance(id, spec, element, move |el, t| {
-        faded(el, t, shadow())
-            .relative()
-            .top(px(theme::MOTION_RISE * (1.0 - t)))
-    })
+    entrance(id, spec, element, move |el, t| risen(faded(el, t, shadow()), t))
 }
 
 /// `code-user-bubble-enter`: the sent bubble `t` along `BUBBLE_IN` (an
@@ -831,6 +833,18 @@ pub fn bubble_face<E: Styled>(el: E, t: f32) -> E {
     )
     .relative()
     .top(px(theme::MOTION_BUBBLE_RISE * (1.0 - t)))
+}
+
+/// The prototype's `rise-in`: `t` along its spec ([`RISE_IN`],
+/// [`RISE_FIN`]), opacity up to 1 as it rises `MOTION_RISE_DROP` into
+/// place. The caller holds the clock and draws its frames.
+pub fn rise_face<E: Styled>(el: E, t: f32) -> E {
+    risen(el.opacity(t.clamp(0.0, 1.0)), t)
+}
+
+/// `t` of the way up the `MOTION_RISE_DROP` a `rise-in` climbs.
+fn risen<E: Styled>(el: E, t: f32) -> E {
+    el.relative().top(px(theme::MOTION_RISE_DROP * (1.0 - t)))
 }
 
 /// A tooltip fading and growing in from `MOTION_FLOAT_FROM_SCALE` about
@@ -2157,8 +2171,8 @@ pub fn hover_row_in(
     hover_listener_in(key, HOVER_ROW, HOVER_ROW, view)
 }
 
-/// [`hover_listener`] blending in over `enter` and out over `leave` (a
-/// message's actions: in after a beat, out at once).
+/// [`hover_listener`] blending in over `enter` and out over `leave`: what
+/// a row reveals under the pointer, slower than a control's own hover.
 pub fn hover_listener_with(
     key: SharedString,
     enter: MotionSpec,
@@ -2542,7 +2556,6 @@ mod tests {
         let mid = delayed.progress_at(ms(160));
         assert!(mid > 0.0 && mid < 1.0, "moving {mid}");
         assert_eq!(delayed.progress_at(ms(220)), 1.0);
-        assert_eq!(ACTIONS.duration(), ms(200), "a message's actions do not wait");
     }
 
     /// What stood leaves as it goes, for its exit and no longer; the same

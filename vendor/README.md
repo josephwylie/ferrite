@@ -271,6 +271,11 @@ browser does, so the same CSS geometry lands on the same device pixels:
   sizes (a text run's width) are rounded up to the next 1/64 instead of the
   next whole pixel. A text measure wraps and truncates with a layout unit of
   slack, so a run laid out at the width it measured never wraps on float error.
+- **Hanging spaces** (`text_system/line_wrapper.rs`, `line_layout.rs`). A
+  space after a line's first word never wraps the line: it hangs past the
+  wrap width, as a browser hangs it, and the line breaks after it. Upstream
+  counted it, so a word ending within a space of the edge went down to the
+  next line with the space. Leading indentation still wraps as upstream's.
 - **Truncation** (`elements/text.rs`, `text_system/line_wrapper.rs`). A
   truncating line is shaped whole first: kept whole when the shaped run fits,
   and otherwise cut from the end where its own glyph positions reach the

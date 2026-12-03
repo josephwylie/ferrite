@@ -74,3 +74,37 @@ pub fn click(cx: &mut VisualTestContext, selector: &str) {
     cx.simulate_click(at.center(), Modifiers::none());
     cx.run_until_parked();
 }
+
+/// Bring the Settings row `selector` into reach, as the operator does: the
+/// sidebar's page that holds it chosen, then the page scrolled until the
+/// row stands inside the sheet, clear of the fade at its foot.
+pub fn reach_setting(cx: &mut VisualTestContext, selector: &str) {
+    use crate::frame::settings::PageKey;
+    use gpui::{point, px, ScrollDelta, ScrollWheelEvent};
+    let bounds = |cx: &mut VisualTestContext, selector: &str| cx.update(|window, _| window.debug_bounds(selector));
+    if !PageKey::ALL.into_iter().any(|page| {
+        click(cx, page.selector());
+        shows(cx, selector)
+    }) {
+        panic!("no Settings page holds {selector}");
+    }
+    let card = bounds(cx, "settings-card").expect("the Settings sheet");
+    let foot = card.bottom() - px(crate::theme::S7);
+    for _ in 0..16 {
+        let row = bounds(cx, selector).unwrap();
+        let by = if row.bottom() > foot {
+            foot - row.bottom()
+        } else if row.top() < card.top() {
+            card.top() - row.top()
+        } else {
+            return;
+        };
+        cx.simulate_event(ScrollWheelEvent {
+            position: point(row.center().x, card.center().y),
+            delta: ScrollDelta::Pixels(point(px(0.), by)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+    panic!("{selector} never came into reach");
+}

@@ -41,9 +41,10 @@ impl TranscriptView {
     }
 
     /// A message action's door (the shared icon button, `IconSize::Inline`)
-    /// — its selector, glyph and label — doing `press` at the press's point,
-    /// or, while it cannot be asked (`allowed`), its glyph faded and its
-    /// tooltip saying why.
+    /// — its selector, glyph and label — doing `press` with the point `S2`
+    /// under its left edge, where the prototype hangs a door's menu
+    /// (`[data-msg]`), or, while it cannot be asked (`allowed`), its glyph
+    /// faded and its tooltip saying why.
     pub(super) fn message_door(
         &self,
         row: &RowId,
@@ -74,14 +75,19 @@ impl TranscriptView {
             .debug_selector(move || selector.into());
         match allowed {
             Err(_) => door.into_any_element(),
-            Ok(()) => door
-                .tip(label)
-                .on_click(move |event, _, cx| {
-                    cx.stop_propagation();
-                    let at = event.position();
-                    view.update(cx, |view, cx| press(view, at, cx));
-                })
-                .into_any_element(),
+            Ok(()) => {
+                let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
+                let measured = bounds.clone();
+                ferrite_ui::components::on_bounds(door, move |at, _, _| measured.set(at))
+                    .tip(label)
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        let door = bounds.get();
+                        let under = gpui::point(door.left(), door.bottom() + px(theme::S2));
+                        view.update(cx, |view, cx| press(view, under, cx));
+                    })
+                    .into_any_element()
+            }
         }
     }
 
@@ -121,13 +127,13 @@ pub(super) fn actions_key(message: &SharedString) -> SharedString {
     format!("actions:{message}").into()
 }
 
-/// The pointer on a message: its actions fade in and out over 200ms with
-/// no wait (`motion::ACTIONS`, T3's).
+/// The pointer on a message: its actions fade in and out with no wait
+/// (`motion::HOVER_REVEAL`, the prototype's `.hact`).
 pub(super) fn actions_listener(message: &SharedString) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
     ferrite_ui::motion::hover_listener_with(
         actions_key(message),
-        ferrite_ui::motion::ACTIONS,
-        ferrite_ui::motion::ACTIONS,
+        ferrite_ui::motion::HOVER_REVEAL,
+        ferrite_ui::motion::HOVER_REVEAL,
     )
 }
 

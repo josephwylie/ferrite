@@ -1451,19 +1451,16 @@ impl TokenKind {
         }
     }
 
-    /// The icon standing where the sigil was (`$`, `@`), and its stroke; a
-    /// command keeps its `/`.
-    fn icon(self, token: &str) -> Option<(&'static str, f32)> {
-        use ferrite_ui::{icons, theme};
+    /// The icon standing where the sigil was (`$`, `@`); a command keeps
+    /// its `/`.
+    fn icon(self, token: &str) -> Option<&'static str> {
+        use ferrite_ui::icons;
         match self {
-            Self::Skill => Some((icons::BOX, theme::ICON_STROKE)),
+            Self::Skill => Some(icons::BOX),
             Self::File => {
                 let path = std::path::Path::new(token.trim_start_matches('@'));
                 let image = crate::image_viewer::is_image(path);
-                Some((
-                    if image { icons::IMAGE } else { icons::FILE },
-                    theme::ICON_STROKE,
-                ))
+                Some(if image { icons::IMAGE } else { icons::FILE })
             }
             Self::Command => None,
         }
@@ -1779,19 +1776,18 @@ impl Layout {
         &self,
         bounds: Bounds<Pixels>,
         scroll: usize,
-    ) -> Vec<(Bounds<Pixels>, &'static str, f32, u32)> {
+    ) -> Vec<(Bounds<Pixels>, &'static str, u32)> {
         let side = px(ferrite_ui::theme::TOKEN_ICON);
         self.tokens
             .iter()
             .filter_map(|token| {
-                let (icon, stroke) = token.kind.icon(&self.source[token.range.clone()])?;
+                let icon = token.kind.icon(&self.source[token.range.clone()])?;
                 let at = self.position(token.range.start);
                 let top = bounds.top() + at.y - self.line_height * scroll
                     + (self.line_height - side) / 2.;
                 Some((
                     Bounds::new(point(bounds.left() + at.x, top), size(side, side)),
                     icon,
-                    stroke,
                     token.kind.ink(),
                 ))
             })
@@ -2238,11 +2234,10 @@ fn paint_text(
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
         // The selection wash and the caret under the glyphs; the tokens'
         // icons in their slots.
-        for (square, icon, stroke, ink) in layout.icons(bounds, scroll) {
-            let side = f32::from(square.size.width);
+        for (square, icon, ink) in layout.icons(bounds, scroll) {
             let _ = window.paint_svg(
                 square,
-                ferrite_ui::icons::stroked_key(icon, side, stroke),
+                icon.into(),
                 None,
                 gpui::TransformationMatrix::unit(),
                 rgb(ink).into(),

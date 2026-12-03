@@ -3,7 +3,6 @@
 //! Keep disclosure/order rules aligned with the row renderer. The native
 //! rendering tests compare both projections, including hidden tool details.
 use super::*;
-use super::block::inline;
 use super::tools::argument_is_path;
 use ferrite_core::transcript::tools::{self, ToolKind};
 
@@ -419,9 +418,9 @@ pub(crate) fn agent_title(tool: &ToolBlock) -> String {
     }
 }
 
-/// A card's title, its agents counted by kind: `3 subagents`, `2 delegates`,
+/// The steps' title, their agents counted by kind: `3 subagents`, `2 delegates`,
 /// `1 subagent and 1 delegate`.
-pub(crate) fn agent_card_title(calls: &[&ToolBlock]) -> String {
+pub(crate) fn agent_steps_title(calls: &[&ToolBlock]) -> String {
     let delegates = calls
         .iter()
         .filter(|call| tools::policy(&call.name).kind == ToolKind::Delegate)
@@ -438,9 +437,9 @@ pub(crate) fn agent_card_title(calls: &[&ToolBlock]) -> String {
     }
 }
 
-/// How a card's agents stand (T3's `subagentDisplay`): `1 working · 2
+/// How the steps' agents stand (T3's `subagentDisplay`): `1 working · 2
 /// done`, counted in that order, then failed and stopped.
-pub(crate) fn agent_card_status(tools: &[&ToolBlock]) -> String {
+pub(crate) fn agent_steps_status(tools: &[&ToolBlock]) -> String {
     use super::agents::Standing::*;
     [(Running, "working"), (Done, "done"), (Failed, "failed"), (Stopped, "stopped")]
         .into_iter()
@@ -692,10 +691,10 @@ pub(crate) fn call_failed(tool: &ToolBlock) -> bool {
 
 /// The calls a shut group shows under its summary while it works, drawn
 /// whole (a suite's bar, a command's live line): its newest running call.
-/// A subagent card shut shows its trigger alone (T3's); settled, a shut
+/// Agent steps shut show their row alone (T3's); settled, a shut
 /// group shows nothing under it.
 pub(crate) fn group_live<'a>(members: &'a [Block], agents: &super::AgentFaces) -> Vec<&'a Block> {
-    if is_agent_card(members, agents) {
+    if is_agent_steps(members, agents) {
         return Vec::new();
     }
     members
@@ -706,9 +705,9 @@ pub(crate) fn group_live<'a>(members: &'a [Block], agents: &super::AgentFaces) -
         .collect()
 }
 
-/// Whether a group is agents started together: T3's subagent card
-/// (`agents::render_agent_card`).
-pub(crate) fn is_agent_card(members: &[Block], agents: &super::AgentFaces) -> bool {
+/// Whether a group is agents started together, drawn as agent steps
+/// (`agents::render_agent_steps`).
+pub(crate) fn is_agent_steps(members: &[Block], agents: &super::AgentFaces) -> bool {
     group_tools(members).next().is_some_and(|tool| agents.draws(tool))
 }
 
@@ -831,10 +830,6 @@ pub(crate) fn collect_block_text(
                 collect();
             }
         }
-        Body::Paragraph { spans } | Body::Heading { spans, .. } | Body::Bullet { spans } => {
-            let (text, _) = inline(spans);
-            let _ = selection.line(block.id, text, Vec::new());
-        }
         // A thought's one-line preview is its label, not text; open, its
         // whole body is.
         Body::Thinking(thought) => {
@@ -855,12 +850,14 @@ pub(crate) fn collect_block_text(
                 let _ = selection.line(block.id, stamp, Vec::new());
             }
         }
-        // A divider, not the conversation: a sweep reads across it. A kept
-        // plan draws no row.
-        Body::Compaction(_) | Body::WrapUp(_) | Body::Plan(_) => {}
-        Body::Code { source, .. } => {
-            let _ = selection.line(block.id, source.clone(), Vec::new());
-        }
+        // A divider, not the conversation: a sweep reads across it. Prose
+        // and code are their Markdown row's (`collect_row_text`).
+        Body::Compaction(_)
+        | Body::WrapUp(_)
+        | Body::Paragraph { .. }
+        | Body::Heading { .. }
+        | Body::Bullet { .. }
+        | Body::Code { .. } => {}
         Body::Tool(tool) => collect_tool_text(block.id, tool, expanded, agents, selection),
     }
 }
@@ -879,10 +876,10 @@ pub(crate) fn collect_group_text(
     let Some(leader) = members.first() else {
         return;
     };
-    if is_agent_card(members, agents) {
+    if is_agent_steps(members, agents) {
         let tools: Vec<_> = group_tools(members).collect();
-        let _ = selection.line(leader.id, agent_card_title(&tools), Vec::new());
-        let _ = selection.line(leader.id, agent_card_status(&tools), Vec::new());
+        let _ = selection.line(leader.id, agent_steps_title(&tools), Vec::new());
+        let _ = selection.line(leader.id, agent_steps_status(&tools), Vec::new());
     } else {
         let _ = selection.line(leader.id, group_summary(members), Vec::new());
     }
