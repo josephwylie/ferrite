@@ -39,12 +39,7 @@ impl WorkflowsView {
                 .items_center()
                 .justify_center()
                 .gap(px(S4))
-                .child(
-                    div()
-                        .font_weight(W_LABEL)
-                        .text_color(rgb(TEXT))
-                        .child("No workflows yet"),
-                )
+                .child(ferrite_ui::components::ask_heading().child("No workflows yet"))
                 .child(
                     div()
                         .text_size(px(T_SM))
@@ -210,45 +205,29 @@ impl WorkflowsView {
             )
     }
 
-    /// `New workflow`: the templates' picker.
+    /// `New workflow` (a plain text button, the prototype's `.btn`): the
+    /// templates' picker, hung under it.
     fn new_workflow_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        use ferrite_ui::theme::*;
+        use ferrite_ui::components::{led, text_button, ButtonKind};
         let trigger = Trigger::default();
-        div()
-            .id("workflow-new")
-            .debug_selector(|| "workflow-new".into())
-            .flex()
-            .items_center()
-            .gap(px(S3))
-            .h(px(CTL))
-            .pl(px(S4))
-            .pr(px(S4))
-            .rounded(px(R_CTL))
-            .bg(SEL)
-            .hover(|button| button.bg(SEL))
-            .cursor_pointer()
-            .text_size(px(T_MD))
-            .font_weight(W_LABEL)
-            .text_color(rgb(TEXT))
-            .child(ferrite_ui::icons::icon(
-                ferrite_ui::icons::PLUS,
-                ICON,
-                TEXT,
-            ))
-            .child("New workflow")
-            .relative()
-            .child(trigger.probe())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |_, event: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    cx.emit(WorkflowsEvent::Picks {
-                        picks: template_picks(),
-                        trigger: trigger.clone(),
-                        at: event.position,
-                    });
-                }),
-            )
+        text_button(
+            "workflow-new",
+            ButtonKind::Plain,
+            led(ferrite_ui::icons::PLUS, "New workflow", ButtonKind::Plain.ink()),
+            false,
+            cx,
+        )
+        .debug_selector(|| "workflow-new".into())
+        .relative()
+        .child(trigger.probe())
+        .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            cx.emit(WorkflowsEvent::Picks {
+                picks: template_picks(),
+                trigger: trigger.clone(),
+                at: event.position(),
+            });
+        }))
     }
 
     /// The outline: the Workflow's name, then each Step's row with its

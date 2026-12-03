@@ -166,7 +166,7 @@ impl Render for ArchiveView {
             .flex()
             .flex_col()
             .gap(px(S2))
-            .px(px(S4))
+            .px(px(S6))
             .pt(px(S2))
             .pb(px(S5))
             .overflow_y_scroll()
@@ -174,9 +174,10 @@ impl Render for ArchiveView {
                 div()
                     .debug_selector(|| "factory-archive-search".into())
                     .mb(px(S3))
-                    .child(ferrite_ui::field::text_field(
-                        "Search titles and instructions".into(),
+                    .child(ferrite_ui::field::search_field(
+                        "Search titles and instructions",
                         search,
+                        query.is_empty(),
                         focused,
                         "factory-archive-search-focused",
                     )),

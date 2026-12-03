@@ -576,9 +576,13 @@ impl TextStyle {
         }
     }
 
-    /// Returns the rounded line height in pixels.
+    /// Returns the line height in pixels as CSS computes it, unrounded:
+    /// what lays lines out snaps it to the device pixel
+    /// (`Window::line_height`), as `StyledText` does (Ferrite's patch;
+    /// upstream rounds it to the whole logical pixel, so 13px at 1.5 drew
+    /// 20 apart where a browser draws 19.5).
     pub fn line_height_in_pixels(&self, rem_size: Pixels) -> Pixels {
-        self.line_height.to_pixels(self.font_size, rem_size).round()
+        self.line_height.to_pixels(self.font_size, rem_size)
     }
 
     /// Convert this text style into a [`TextRun`], for the given length of the text.

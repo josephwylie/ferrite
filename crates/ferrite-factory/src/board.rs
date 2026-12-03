@@ -26,6 +26,7 @@ use ferrite_ui::components::{icon_button, led, text_button, ButtonKind, IconSize
 use ferrite_ui::source::Source;
 use ferrite_ui::status_mark::{status_mark, Mark};
 use ferrite_ui::{icons, theme};
+use gpui::component::Selectable;
 use gpui::prelude::*;
 use gpui::{div, px, rgb, AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, SharedString, Window};
 
@@ -140,6 +141,8 @@ pub enum FactoryEvent {
     /// A surface tab: that surface shows; the Board's gives the Archive
     /// back.
     Surface(Surface),
+    /// Archive: the Archive shows in the Board's place, from any surface.
+    Archive,
     /// New task: its sheet opens, as it was last closed.
     NewTask,
     /// A Task's card: its panel opens.
@@ -375,12 +378,12 @@ impl FactoryView {
     }
 
     /// What the Factory puts at the end of the window's view head (the
-    /// prototype's head): the last command's note, the surface tabs, and
-    /// on the Board the way to the Archive, which rests while the Archive
-    /// shows; New task on every surface.
+    /// prototype's head): the last command's note, the surface tabs, the
+    /// way to the Archive, held while the Archive shows, and New task; the
+    /// same on every surface, so a press never lands on a tab that moved.
     pub fn head_tools(&self, cx: &mut Context<Self>) -> Div {
         use theme::*;
-        let on_board = self.surface == Surface::Board;
+        let in_archive = self.surface == Surface::Board && self.archive_shown;
         let tabs = [
             (Surface::Coordinator, "Coordinator"),
             (Surface::Board, "Board"),
@@ -390,7 +393,7 @@ impl FactoryView {
             let id = format!("factory-tab-{}", word.to_lowercase());
             let selector = id.clone();
             // The Archive is the Board's own view, under none of the tabs.
-            let selected = self.surface == surface && !(surface == Surface::Board && self.archive_shown);
+            let selected = self.surface == surface && !(surface == Surface::Board && in_archive);
             ferrite_ui::controls::tab(SharedString::from(id), word, selected, cx)
                 .debug_selector(move || selector.clone())
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
@@ -398,15 +401,18 @@ impl FactoryView {
                     cx.emit(FactoryEvent::Surface(surface));
                 }))
         });
-        let archive = on_board.then(|| {
-            text_button("factory-archive", ButtonKind::Quiet, "Archive", self.archive_shown, cx)
-                .debug_selector(|| "factory-archive".into())
-                .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    view.open_archive();
-                    cx.notify();
-                }))
-        });
+        // Held in the selected tab's ground while it shows, as a tab is,
+        // under the pointer too: a selected kit button keeps its own layer.
+        let archive = text_button("factory-archive", ButtonKind::Quiet, "Archive", false, cx)
+            .debug_selector(|| "factory-archive".into())
+            .selected(in_archive)
+            .when(in_archive, |archive| archive.bg(SEL).text_color(rgb(TEXT)))
+            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                if !in_archive {
+                    cx.emit(FactoryEvent::Archive);
+                }
+            }));
         let new_task = text_button(
             "factory-new-task",
             ButtonKind::Primary,
@@ -432,7 +438,7 @@ impl FactoryView {
                     .flex_shrink_0()
                     .items_center()
                     .gap(px(S2))
-                    .children(archive)
+                    .child(archive)
                     .child(new_task),
             )
     }
@@ -527,7 +533,9 @@ impl FactoryView {
         }
         let open = self.open.as_deref();
         // The open Task's lane comes into view beside its panel, and again
-        // when the Task moves lane.
+        // when the Task moves lane: first at the lanes' inset, whole lanes
+        // to its left scrolled away and none cut (the scroll stops at the
+        // last lane's end).
         if let Some(task) = open.and_then(|open| inputs.cards.iter().find(|card| card.id == open)) {
             let at = Status::ALL
                 .iter()
@@ -535,7 +543,8 @@ impl FactoryView {
                 .unwrap_or_default();
             let key = (task.id.clone(), at);
             if self.revealed.take().as_ref() != Some(&key) {
-                self.lanes.scroll_to_item(at);
+                let x = -(at as f32) * (LANE_W + S4);
+                self.lanes.set_offset(gpui::point(px(x), self.lanes.offset().y));
             }
             self.revealed.set(Some(key));
         }

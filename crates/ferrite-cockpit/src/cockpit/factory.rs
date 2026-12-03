@@ -91,6 +91,10 @@ impl CockpitView {
                 }
                 self.factory_surface(*surface, cx)
             }
+            FactoryEvent::Archive => {
+                self.factory_surface(Surface::Board, cx);
+                self.open_archive(cx);
+            }
             FactoryEvent::NewTask => self.open_new_task(cx),
             FactoryEvent::OpenTask(task) => {
                 if let Some(machine) = self.factory_machine() {

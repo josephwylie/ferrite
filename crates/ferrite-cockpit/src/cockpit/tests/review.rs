@@ -302,8 +302,8 @@ fn shift_click_ranges_and_the_chip_drops_the_comments(cx: &mut TestAppContext) {
         "the button opens the Review"
     );
     assert!(
-        cx.debug_bounds("panel").is_some(),
-        "the panel stays with the Beside slot open"
+        cx.debug_bounds("panel").is_none(),
+        "the panel gives way to the Review's column"
     );
     let first = cx.debug_bounds("review-line-1").expect("drawn");
     let last = cx.debug_bounds("review-line-3").expect("drawn");
@@ -333,7 +333,7 @@ fn shift_click_ranges_and_the_chip_drops_the_comments(cx: &mut TestAppContext) {
 /// A right-click in the diff opens the context menu on the pick — kept
 /// when the line is in it, else the line picked — and its rows act: copy
 /// takes the lines' text, comment opens the field, and open reads the
-/// line's file in the Panel's preview, the review staying beside the Pane.
+/// line's file in the Panel's Files, which takes the Review's column.
 #[gpui::test]
 fn the_right_click_menu_comments_opens_and_copies(cx: &mut TestAppContext) {
     let (core, _fake, _repo) = edited("review-menu");
@@ -406,8 +406,8 @@ fn the_right_click_menu_comments_opens_and_copies(cx: &mut TestAppContext) {
         .expect("the file opens in Files");
     assert!(path.ends_with("src/nav.rs"), "{path:?}");
     assert!(
-        view.read_with(cx, |view, _| view.panes[0].review.is_open()),
-        "the review stays on the board"
+        view.read_with(cx, |view, _| !view.panes[0].review.is_open()),
+        "the panel shown closes the Review: one column beside the Pane"
     );
     assert!(cx.debug_bounds("files").is_some(), "in the right pane");
 }
@@ -600,8 +600,9 @@ fn create_pr_asks_the_agent_for_a_pull_request(cx: &mut TestAppContext) {
 }
 
 /// The review's close door closes it. A press that starts on the door and
-/// moves off it picks nothing up, where the same press on the head's title
-/// picks the slot up to move it.
+/// moves off it closes nothing and picks nothing up, nor does the same
+/// press on the head's title: the Review is a column of the content card,
+/// with no slot to move.
 #[gpui::test]
 fn the_close_door_closes_the_review_and_never_picks_the_slot_up(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton};
@@ -633,7 +634,7 @@ fn the_close_door_closes_the_review_and_never_picks_the_slot_up(cx: &mut TestApp
         MouseButton::Left,
         Modifiers::none(),
     );
-    assert!(dragging(cx), "the same press on the title picks the slot up");
+    assert!(!dragging(cx), "the title picks nothing up: the Review is a column");
     cx.simulate_mouse_up(title, MouseButton::Left, Modifiers::none());
     tick(cx);
 

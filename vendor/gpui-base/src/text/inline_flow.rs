@@ -663,7 +663,9 @@ fn layout_flow(
     window: &mut Window,
 ) -> InlineFlowLayout {
     let rem_size = window.rem_size();
-    let line_height = text_style.line_height_in_pixels(rem_size);
+    // Ferrite's patch: the line height on the device pixel, as `StyledText`
+    // sets its lines; upstream rounds it to the logical pixel.
+    let line_height = window.pixel_snap(text_style.line_height_in_pixels(rem_size));
     let total_len = items.iter().map(MeasureItem::len).sum::<usize>();
     if total_len == 0 {
         return InlineFlowLayout::default();

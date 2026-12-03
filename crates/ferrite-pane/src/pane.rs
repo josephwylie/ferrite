@@ -983,17 +983,12 @@ pub struct StartHero {
 impl RenderOnce for StartHero {
     fn render(self, window: &mut gpui::Window, _: &mut gpui::App) -> impl IntoElement {
         let short = f32::from(window.viewport_size().height) < theme::HERO_SHORT_WINDOW;
-        let title = div()
+        let title = components::ask_heading()
             .flex()
             .flex_wrap()
             .justify_center()
             .items_baseline()
-            .max_w_full()
-            .font_family(theme::FONT_UI)
-            .font_weight(theme::W_LABEL)
-            .text_size(px(theme::T_2XL))
-            .line_height(px(theme::LH_HOME_TITLE))
-            .text_color(rgb(TEXT));
+            .max_w_full();
         let title = match self.hero {
             Hero::Project(project) => title
                 .when(!short, |title| title.child("What should we build in\u{a0}"))

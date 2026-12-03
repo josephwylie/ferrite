@@ -200,6 +200,10 @@ by its width rounded up to the layout unit, 1/64px, as a browser lays out an
 inline box, so the fragment after a link card starts where the browser's
 would (`layout_unit`).
 
+`InlineFlow` and `TextView`'s line cap set a line on the device pixel
+(`Window::pixel_snap` over `line_height_in_pixels`), as gpui's own text
+does, where upstream rounds it to the logical pixel.
+
 ## GPUI Component
 
 `gpui-component/` is the crates.io `gpui-component` **0.6.0** source (the
@@ -287,6 +291,11 @@ browser does, so the same CSS geometry lands on the same device pixels:
   unrounded box; a cached view, a `List` and `Anchored` lay out and place
   their separately laid-out children from it, and `Anchored` no longer rounds
   its offset.
+- **Line heights** (`style.rs`, `window.rs`). `TextStyle::line_height_in_pixels`
+  returns the line height as CSS computes it, and `Window::line_height`
+  snaps it to the device pixel, as `StyledText` sets its lines. Upstream
+  rounds it to the whole logical pixel, so 13px text at 1.5 stepped 20
+  apart where a browser steps 19.5.
 - **Glyph quantization** (`window.rs`). A glyph's subpixel position rounds
   half up, as a browser's does (upstream rounds half toward zero).
 - **Spans** (`text_system/line.rs`). A run of a line in a new style (ink,
