@@ -18,7 +18,7 @@ fn closing_a_pane_parks_the_thread_rather_than_losing_it(cx: &mut TestAppContext
 
     view.read_with(cx, |view, cx| {
         assert!(!view
-            .inbox_rows(cx)
+            .listed_inbox(cx)
             .iter()
             .any(|row| row.thread == closed));
         assert_eq!(view.panes.len(), 1, "the Pane is gone");
@@ -54,7 +54,7 @@ fn reopening_brings_a_parked_thread_back_with_its_history(cx: &mut TestAppContex
 
     view.read_with(cx, |view, cx| {
         assert!(view
-            .inbox_rows(cx)
+            .listed_inbox(cx)
             .iter()
             .any(|row| row.thread == closed));
         assert_eq!(view.panes.len(), 2, "the Pane is back");

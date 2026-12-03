@@ -55,7 +55,7 @@ fn owned_threads_are_out_of_the_lists_and_ring_nothing(cx: &mut TestAppContext) 
             .chain(&state.parked)
             .any(|row| row.key.thread() == thread.thread())
             || view
-                .inbox_rows(cx)
+                .listed_inbox(cx)
                 .iter()
                 .any(|row| row.thread == thread)
     };

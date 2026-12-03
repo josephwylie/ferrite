@@ -696,7 +696,7 @@ impl CockpitView {
     /// One row per open Thread awaiting handling, independent of Notices.
     /// Requests precede other rows, retaining each machine's attention order.
     #[cfg(test)]
-    pub(super) fn inbox_rows(&self, cx: &gpui::App) -> Vec<NoticeRow> {
+    pub(super) fn listed_inbox(&self, cx: &gpui::App) -> Vec<NoticeRow> {
         self.inbox_rows(&self.nav_state(cx), cx)
     }
 

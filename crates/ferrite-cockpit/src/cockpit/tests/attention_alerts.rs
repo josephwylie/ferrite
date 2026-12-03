@@ -645,7 +645,7 @@ fn inbox_tracks_open_threads_independently_of_notices(cx: &mut TestAppContext) {
     tick(cx);
     let inbox = |cx: &mut gpui::VisualTestContext| {
         view.read_with(cx, |view, cx| {
-            view.inbox_rows(cx)
+            view.listed_inbox(cx)
                 .iter()
                 .map(|row| row.thread)
                 .collect::<Vec<_>>()
@@ -700,7 +700,7 @@ fn the_list_empty_over_working_then_a_decision_parks_from_the_keyboard(cx: &mut 
     cx.simulate_keystrokes("cmd-i");
     tick(cx);
     view.read_with(cx, |view, cx| {
-        assert!(view.inbox_rows(cx).is_empty());
+        assert!(view.listed_inbox(cx).is_empty());
         assert_eq!(view.nav_state(cx).working.len(), 3);
     });
     assert!(cx.debug_bounds("nav-empty").is_some());
@@ -710,7 +710,7 @@ fn the_list_empty_over_working_then_a_decision_parks_from_the_keyboard(cx: &mut 
         .unwrap();
     tick(cx);
     view.update(cx, |view, cx| {
-        let rows = view.inbox_rows(cx);
+        let rows = view.listed_inbox(cx);
         assert_eq!(rows.len(), 1, "Decision takes precedence over work");
         assert_eq!(rows[0].thread, threads[1]);
         if let RowTarget::Decision(id) = &rows[0].target {
@@ -719,14 +719,14 @@ fn the_list_empty_over_working_then_a_decision_parks_from_the_keyboard(cx: &mut 
     });
     tick(cx);
     assert_eq!(
-        view.read_with(cx, |view, cx| view.inbox_rows(cx).len()),
+        view.read_with(cx, |view, cx| view.listed_inbox(cx).len()),
         1
     );
     // Park the only Active card; the two agents still working remain.
     cx.simulate_keystrokes("home cmd-w");
     tick(cx);
     view.read_with(cx, |view, cx| {
-        assert!(view.inbox_rows(cx).is_empty());
+        assert!(view.listed_inbox(cx).is_empty());
         assert_eq!(view.nav_state(cx).working.len(), 2);
         assert_eq!(view.cockpit.read(cx).parked().unwrap(), vec![threads[1]]);
     });
@@ -751,7 +751,7 @@ fn the_keyboard_parks_the_cursors_card_and_the_cursor_follows_it(cx: &mut TestAp
     tick(cx);
     view.read_with(cx, |view, cx| {
         assert_eq!(view.cockpit.read(cx).parked().unwrap(), vec![active[1]]);
-        assert_eq!(view.inbox_rows(cx).len(), 2);
+        assert_eq!(view.listed_inbox(cx).len(), 2);
         assert_eq!(
             view.nav_view.read(cx).cursor.as_ref().map(|cursor| cursor.item),
             Some(nav::NavItem::Thread(active[1])),
@@ -761,13 +761,13 @@ fn the_keyboard_parks_the_cursors_card_and_the_cursor_follows_it(cx: &mut TestAp
     cx.simulate_keystrokes("up down cmd-w");
     tick(cx);
     assert_eq!(
-        view.read_with(cx, |view, cx| view.inbox_rows(cx).len()),
+        view.read_with(cx, |view, cx| view.listed_inbox(cx).len()),
         1
     );
     cx.simulate_keystrokes("home cmd-w");
     tick(cx);
     view.read_with(cx, |view, cx| {
-        assert!(view.inbox_rows(cx).is_empty());
+        assert!(view.listed_inbox(cx).is_empty());
         assert_eq!(view.cockpit.read(cx).parked().unwrap().len(), 3);
     });
 }
@@ -782,7 +782,7 @@ fn inbox_followup_returns_to_work_and_repeated_finishes_stay_one_row(cx: &mut Te
         cx.simulate_input("continue");
         cx.simulate_keystrokes("enter");
         tick(cx);
-        assert!(view.read_with(cx, |view, cx| view.inbox_rows(cx).is_empty()));
+        assert!(view.read_with(cx, |view, cx| view.listed_inbox(cx).is_empty()));
         fake.streams.borrow()[0]
             .send(SessionEvent::TurnEnded {
                 outcome: ferrite_core::TurnOutcome::Completed,
@@ -791,7 +791,7 @@ fn inbox_followup_returns_to_work_and_repeated_finishes_stay_one_row(cx: &mut Te
             .unwrap();
         tick(cx);
         assert_eq!(
-            view.read_with(cx, |view, cx| view.inbox_rows(cx).len()),
+            view.read_with(cx, |view, cx| view.listed_inbox(cx).len()),
             1
         );
     }
@@ -799,7 +799,7 @@ fn inbox_followup_returns_to_work_and_repeated_finishes_stay_one_row(cx: &mut Te
         let id = view.cockpit.read(cx).notifications(view.cockpit.read(cx).first_machine()).notices().next().unwrap().id;
         view.notice_verb(Verb::Dismiss(view.cockpit.read(cx).first_machine(), id), cx);
         assert_eq!(
-            view.inbox_rows(cx).len(),
+            view.listed_inbox(cx).len(),
             1,
             "dismissal is notification housekeeping"
         );
@@ -837,7 +837,7 @@ fn stopped_failures_and_interruptions_remain_inbox(cx: &mut TestAppContext) {
     }
     tick(cx);
     view.read_with(cx, |view, cx| {
-        assert_eq!(view.inbox_rows(cx).len(), 2);
+        assert_eq!(view.listed_inbox(cx).len(), 2);
         assert!(view.nav_state(cx).working.is_empty());
     });
 }
@@ -869,7 +869,7 @@ fn main_completion_waits_for_working_descendants_before_inbox(cx: &mut TestAppCo
         })
         .unwrap();
     tick(cx);
-    assert!(view.read_with(cx, |view, cx| view.inbox_rows(cx).is_empty()));
+    assert!(view.read_with(cx, |view, cx| view.listed_inbox(cx).is_empty()));
     fake.streams.borrow()[0]
         .send(SessionEvent::Activity(ActivityEvent::Status {
             key,
@@ -878,7 +878,7 @@ fn main_completion_waits_for_working_descendants_before_inbox(cx: &mut TestAppCo
         .unwrap();
     tick(cx);
     assert_eq!(
-        view.read_with(cx, |view, cx| view.inbox_rows(cx).len()),
+        view.read_with(cx, |view, cx| view.listed_inbox(cx).len()),
         1
     );
 }
@@ -960,7 +960,7 @@ fn snooze_hides_a_thread_until_woken_and_new_decisions_wake_it(cx: &mut TestAppC
     tick(cx);
     view.read_with(cx, |view, cx| {
         assert!(!view
-            .inbox_rows(cx)
+            .listed_inbox(cx)
             .iter()
             .any(|row| row.thread == threads[0]));
         assert_eq!(view.nav_state(cx).snoozed.len(), 1);
@@ -971,7 +971,7 @@ fn snooze_hides_a_thread_until_woken_and_new_decisions_wake_it(cx: &mut TestAppC
     tick(cx);
     view.read_with(cx, |view, cx| {
         assert!(view
-            .inbox_rows(cx)
+            .listed_inbox(cx)
             .iter()
             .any(|row| row.thread == threads[0]));
         assert!(view.nav_state(cx).snoozed.is_empty());
@@ -1028,14 +1028,14 @@ fn snooze_expiry_returns_threads_without_an_alert(cx: &mut TestAppContext) {
         cx.notify();
     });
     tick(cx);
-    assert!(view.read_with(cx, |view, cx| view.inbox_rows(cx).is_empty()));
+    assert!(view.read_with(cx, |view, cx| view.listed_inbox(cx).is_empty()));
     clock.advance(Duration::from_secs(3601));
     // The in-process Engine wakes a snooze as the pump runs, which an idle
     // window's fallback does (ADR 0041).
     cx.executor().advance_clock(PUMP_FALLBACK);
     tick(cx);
     view.read_with(cx, |view, cx| {
-        assert_eq!(view.inbox_rows(cx).len(), 1);
+        assert_eq!(view.listed_inbox(cx).len(), 1);
         assert!(view.toasts.read(cx).inbox().toasts().is_empty());
     });
 }

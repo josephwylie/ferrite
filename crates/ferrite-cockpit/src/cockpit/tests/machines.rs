@@ -711,7 +711,7 @@ fn a_machines_card_opens_its_threads_menu_and_wears_its_pin(cx: &mut TestAppCont
     assert!(!labels.iter().any(|label| label == "Open in"), "{labels:?}");
     let inbox = |cx: &mut gpui::VisualTestContext| {
         view.read_with(cx, |view, cx| {
-            view.inbox_rows(cx).iter().filter(|row| row.thread == theirs).count()
+            view.listed_inbox(cx).iter().filter(|row| row.thread == theirs).count()
         })
     };
     assert_eq!(inbox(cx), 1);
@@ -2321,7 +2321,7 @@ fn a_machines_decision_rings_once_and_opens_in_place(cx: &mut TestAppContext) {
             .unwrap();
         assert_eq!(row.title.as_ref(), "box \u{203a} Release", "named by its machine");
         let queued = view
-            .inbox_rows(cx)
+            .listed_inbox(cx)
             .into_iter()
             .filter(|row| row.thread == theirs)
             .count();
@@ -2397,7 +2397,7 @@ fn remote_inbox_follows_its_status_and_another_clients_park(cx: &mut TestAppCont
     until(cx, |cx| view.read_with(cx, |view, _| view.pane_for(theirs).is_some()));
     let rows = |cx: &mut gpui::VisualTestContext| {
         view.read_with(cx, |view, cx| {
-            view.inbox_rows(cx)
+            view.listed_inbox(cx)
                 .into_iter()
                 .filter(|row| row.thread == theirs)
                 .count()

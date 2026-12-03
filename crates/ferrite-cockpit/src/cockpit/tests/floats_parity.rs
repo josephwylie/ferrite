@@ -443,7 +443,7 @@ fn cmd_i_walks_the_list_requests_first(cx: &mut TestAppContext) {
         column.contains(&list.origin),
         "in the nav: {list:?} / {column:?}"
     );
-    let rows = view.read_with(cx, |view, cx| view.inbox_rows(cx));
+    let rows = view.read_with(cx, |view, cx| view.listed_inbox(cx));
     let keys: Vec<ThreadKey> = rows.iter().map(|row| row.thread).collect();
     assert_eq!(rows.len(), 6, "idle open Thread is also in Inbox");
     assert!(rows[0].request() && rows[1].request(), "requests first");
