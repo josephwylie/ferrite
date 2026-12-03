@@ -443,7 +443,8 @@ pub const TEXT_WRAP: &str = "icons/text-wrap.svg";
 pub const PILCROW: &str = "icons/pilcrow.svg";
 pub const FLASK_OFF: &str = "icons/flask-conical-off.svg";
 /// The prototype's glyphs: Settings' sliders, New thread's pen, Park's
-/// box, Snooze's clock, and the caret a shelf points with (the
+/// box, the clock of Snooze and of a recent Thread's row (the empty board,
+/// the palette), and the caret a shelf points with (the
 /// prototype's `right`, drawn as `CHEVRON_RIGHT` is).
 pub const SLIDERS: &str = "icons/sliders.svg";
 pub const PEN_LINE: &str = "icons/pen-line.svg";

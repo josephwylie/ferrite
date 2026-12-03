@@ -65,7 +65,7 @@ fn recent_row(row: RecentRow, cx: &App) -> gpui::component::button::Button {
         .min_w_0()
         .items_center()
         .gap(px(S4))
-        .child(icons::icon(icons::CLOCK, ICON_SM, TEXT_2))
+        .child(icons::icon(icons::CLOCK_FACE, ICON_SM, TEXT_2))
         .child(div().flex_1().min_w_0().truncate().text_color(rgb(TEXT)).child(name))
         .children(project.map(|project| div().flex_shrink_0().text_color(rgb(TEXT_3)).child(project)))
         .child(

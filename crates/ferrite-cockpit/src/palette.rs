@@ -754,7 +754,7 @@ pub(crate) fn list(id: &'static str, scroll: &ScrollHandle) -> gpui::Stateful<gp
 fn icon(row: &Row) -> Option<&'static str> {
     use ferrite_ui::icons::*;
     match &row.act {
-        Act::Thread(_) => Some(CLOCK),
+        Act::Thread(_) => Some(CLOCK_FACE),
         Act::Project(_) => Some(FOLDER),
         Act::Factory(_) => Some(FACTORY),
         Act::PullRequests(_) => Some(GIT_PULL_REQUEST),
@@ -974,10 +974,10 @@ mod tests {
     /// commands that start work `edit`, `branch` and `layers`.
     #[test]
     fn headings_and_icons_follow_the_prototype() {
-        use ferrite_ui::icons::{BRANCH, CLOCK, LAYERS, PEN_LINE};
+        use ferrite_ui::icons::{BRANCH, CLOCK_FACE, LAYERS, PEN_LINE};
         assert_eq!(Section::Threads.title(), "Threads");
         assert_eq!(Section::Commands.title(), "Actions");
-        assert_eq!(icon(&thread("a thread", "", 1)), Some(CLOCK));
+        assert_eq!(icon(&thread("a thread", "", 1)), Some(CLOCK_FACE));
         assert_eq!(Command::NewThread.icon(), Some(PEN_LINE));
         assert_eq!(Command::NewWorktreeThread.icon(), Some(BRANCH));
         assert_eq!(Command::ImportSession.icon(), Some(LAYERS));
