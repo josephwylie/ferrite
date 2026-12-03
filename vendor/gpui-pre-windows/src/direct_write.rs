@@ -484,7 +484,8 @@ impl DirectWriteState {
                 .log_err()?
         };
         let total_number = unsafe { font.GetFontCount() };
-        for index in 0..total_number {
+        let regular = unsafe { Self::regular_between_450_and_500(&font, weight) };
+        for index in regular.into_iter().chain(0..total_number) {
             let res = maybe!({
                 let font_face_ref = unsafe { font.GetFontFaceReference(index).log_err()? };
                 let font_face = unsafe { font_face_ref.CreateFontFace().log_err()? };
@@ -509,6 +510,31 @@ impl DirectWriteState {
             }
         }
         None
+    }
+
+    /// The index in `fonts` (DirectWrite's matches, nearest first) of the
+    /// face to take for `weight` before the nearest: macOS resolves a weight
+    /// with font-kit, which answers a request from 450 to 500 that no face
+    /// meets exactly with the family's 400, where DirectWrite, as CSS, takes
+    /// 500. So one `Font` draws the same face on both.
+    unsafe fn regular_between_450_and_500(
+        fonts: &IDWriteFontSet,
+        weight: FontWeight,
+    ) -> Option<u32> {
+        if !(450.0..=500.0).contains(&weight.0) {
+            return None;
+        }
+        let face = |index| unsafe { fonts.GetFontFaceReference(index).ok()?.CreateFontFace().ok() };
+        let nearest = face(0)?;
+        let (nearest_weight, style) = unsafe { (nearest.GetWeight(), nearest.GetStyle()) };
+        if nearest_weight.0 as f32 == weight.0 || nearest_weight == DWRITE_FONT_WEIGHT_NORMAL {
+            return None;
+        }
+        (1..unsafe { fonts.GetFontCount() }).find(|&index| {
+            face(index).is_some_and(|face| unsafe {
+                face.GetWeight() == DWRITE_FONT_WEIGHT_NORMAL && face.GetStyle() == style
+            })
+        })
     }
 
     fn layout_line(
