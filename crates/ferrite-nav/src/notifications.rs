@@ -16,10 +16,9 @@ use std::time::{Duration, Instant};
 use ferrite_core::notifications::{DecisionNoticeId, NoticeId, Notifications, RequestKind};
 use ferrite_core::{MachineId, ThreadId, ThreadKey};
 use gpui::prelude::*;
-use gpui::{div, px, rgb, AnyElement, App, Div, SharedString, Stateful, Window};
+use gpui::{div, px, rgb, AnyElement, App, Div, SharedString, Window};
 
 use ferrite_ui::components;
-use ferrite_ui::pointer::{Pointer, PointerPressed};
 use ferrite_ui::theme::*;
 
 /// One alert as a system notification, which the window posts.
@@ -612,39 +611,21 @@ fn mark(state: State) -> Mark {
 
 // ---------------------------------------------------------------- toasts
 
-/// A quick answer's button: the word (sentence case, a button's) in `ink`,
-/// then its key as a hint in `TEXT_2` (`Allow 1`, `Open ⏎`), on a
-/// `CTL_XS` button of the float's hover fill (`HOVER`), radius
-/// `R_CTL`.
-fn quick_pill(key: &'static str, word: &'static str, ink: gpui::Hsla) -> Div {
-    div()
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .gap(px(S3))
-        .h(px(CTL_XS))
-        .px(px(S4))
-        .rounded(px(R_CTL))
-        .bg(HOVER)
-        .whitespace_nowrap()
-        .child(div().text_color(ink).child(word))
-        .child(components::glyph(key, TEXT_2))
-}
-
-/// A quick answer in a toast: its pill, its word `TEXT`, under the
-/// pointer a step up over the one blend (`hover_quick`).
-fn quick_button(
-    id: impl Into<gpui::ElementId>,
+/// A quick answer in a toast: the shared `.btn` (`ButtonKind::Plain`),
+/// its word then its key on a cap (`Allow 1`, `Open ⏎`).
+fn quick_answer(
+    id: gpui::ElementId,
     key: &'static str,
     word: &'static str,
-) -> Stateful<Div> {
-    let id = id.into();
-    let blend = ferrite_ui::pointer::hover_key(&id);
-    quick_pill(key, word, rgb(TEXT).into())
-        .id(id)
-        .hover_quick(blend)
-        .press_float()
+    cx: &App,
+) -> gpui::component::button::Button {
+    let label = div()
+        .flex()
+        .items_center()
+        .gap(px(S3))
+        .child(word)
+        .child(components::key_cap(key));
+    components::text_button(id, components::ButtonKind::Plain, label, false, cx)
 }
 
 /// A toast (the prototype's `.toast`, FL-18), in the float grammar with no
@@ -653,18 +634,18 @@ fn quick_button(
 /// and the quick answers — `Allow 1` `Deny 3` `Open ⏎` for an approval,
 /// `Open ⏎` alone for a question or a finished turn — on whichever
 /// machine.
-pub fn toast(row: &Row, handle: Handle, width: f32) -> Div {
-    toast_card(row, Some(handle), width)
+pub fn toast(row: &Row, handle: Handle, width: f32, cx: &App) -> Div {
+    toast_card(row, Some(handle), width, cx)
 }
 
-/// A toast on its way out (`ToastStage`): the same card, answering no
-/// pointer — its answers drawn at rest and pressing nothing, nothing under
-/// it occluded, none of the live toast's selectors (`toast-leaving`).
-pub fn toast_face(row: &Row, width: f32) -> Div {
-    toast_card(row, None, width)
+/// A toast on its way out (`ToastStage`): the same card, its answers
+/// pressing nothing and letting a press through, nothing under it
+/// occluded, none of the live toast's selectors (`toast-leaving`).
+pub fn toast_face(row: &Row, width: f32, cx: &App) -> Div {
+    toast_card(row, None, width, cx)
 }
 
-fn toast_card(row: &Row, handle: Option<Handle>, width: f32) -> Div {
+fn toast_card(row: &Row, handle: Option<Handle>, width: f32, cx: &App) -> Div {
     let tag = crate::RowTag::of(row.thread, row.elsewhere);
     let machine = row.thread.machine();
     let word = row.word();
@@ -715,9 +696,9 @@ fn toast_card(row: &Row, handle: Option<Handle>, width: f32) -> Div {
     answers.push(("toast-open", "\u{23ce}", "Open", row.open_verb()));
     let buttons = answers.into_iter().map(|(name, key, word, verb)| {
         let Some(handle) = handle.clone() else {
-            return quick_pill(key, word, rgb(TEXT).into()).into_any_element();
+            return quick_answer(tag.id(&format!("{name}-leaving")), key, word, cx).into_any_element();
         };
-        quick_button(tag.id(name), key, word)
+        quick_answer(tag.id(name), key, word, cx)
             .debug_selector(move || tag.key(name).to_string())
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();

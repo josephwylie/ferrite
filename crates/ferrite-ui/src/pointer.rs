@@ -14,7 +14,7 @@
 //! **Rows snap, controls blend** (Claude's split). A row picked whole —
 //! `hover_row`, `hover_float`, `hover_palette`, `hover_carried` — takes its
 //! hover on the frame the pointer arrives (`motion::hover_row`); a control
-//! — `hover_control`, `hover_raised`, `hover_quick` — blends its ground
+//! — `hover_control`, `hover_raised` — blends its ground
 //! through `motion::hover_blend` over `MOTION_BUTTON_HOVER`. Either
 //! way an `on_hover` listener on the same element drives it, under a
 //! stable `key` the caller
@@ -111,17 +111,6 @@ pub trait Pointer: Styled + InteractiveElement + Sized {
             float_face(),
             Hover::Snap,
         )
-    }
-
-    /// A quick answer on a float (a toast's `1 allow`): a pill of the
-    /// float's hover fill (`HOVER`) at rest, so it reads as a control,
-    /// stepping up to `SEL` under the pointer.
-    fn hover_quick(self, key: impl Into<SharedString>) -> Self {
-        let key = key.into();
-        let ground = motion::hover_blend(&key, HOVER.into(), SEL.into());
-        let mut element = self.cursor_pointer().bg(ground);
-        listen(&mut element, key, Hover::Blend);
-        element
     }
 
     /// A float's cursor row (the arrows' `❯`): `HOVER`, held under the
@@ -315,19 +304,13 @@ mod tests {
         assert_eq!(background(cursor.style()), Some(&Fill::from(HOVER)));
         let mut float_row = div().id("float-row").hover_float("pointer-test-float");
         assert_eq!(background(float_row.style()), None);
-        // The palette's rows step over its frame-grey ground instead; a
-        // toast's quick answer rests on its pill.
+        // The palette's rows step over its frame-grey ground instead.
         let mut cursor = div().id("palette-cursor").palette_cursor();
         assert_eq!(background(cursor.style()), Some(&Fill::from(HOVER)));
         let mut palette_row = div()
             .id("palette-row")
             .hover_palette("pointer-test-palette");
         assert_eq!(background(palette_row.style()), None);
-        let mut quick = div().id("quick").hover_quick("pointer-test-quick");
-        assert_eq!(
-            background(quick.style()),
-            Some(&Fill::from(Hsla::from(HOVER)))
-        );
         assert_eq!(
             float_row.style().mouse_cursor,
             Some(CursorStyle::PointingHand)

@@ -425,12 +425,12 @@ impl Render for ToastsView {
         };
         let leaving = leaving.map(|(row, left)| {
             hang(
-                ferrite_ui::motion::toast_out(left, notifications::toast_face(&row, width))
+                ferrite_ui::motion::toast_out(left, notifications::toast_face(&row, width, cx))
                     .into_any_element(),
             )
         });
         let standing = standing.map(|row| {
-            let toast = notifications::toast(&row, Self::handle(cx), width);
+            let toast = notifications::toast(&row, Self::handle(cx), width, cx);
             hang(
                 ferrite_ui::motion::toast_in(notifications::toast_key(&row), toast)
                     .into_any_element(),
