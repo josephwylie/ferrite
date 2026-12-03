@@ -386,7 +386,11 @@ class Look:
         draws a thread, unless the state says otherwise. The panel's tab is
         the state's: `prepare` puts it back on Overview."""
         if (self.run.find("panel") is not None) != panel:
-            self.run.key("alt-cmd-b")
+            # Windows reads ctrl-alt as AltGr, so the chord never lands there.
+            if WINDOWS:
+                self.run.click("panel-toggle")
+            else:
+                self.run.key("alt-cmd-b")
             time.sleep(0.8)  # opening the panel closes the details card as it goes
         if (self.run.find("details-card") is not None) != details:
             self.run.key("cmd-shift-b")
