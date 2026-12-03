@@ -648,10 +648,11 @@ The Thread details card is the example. What it keeps is each Pane's
 `DetailsCard` (`ferrite-pane`, `details.rs`): whether it is open and its
 exit, and how many `Show more` presses its `Previous agents` has had
 (`previous_pages`, back to none as it opens), which only its own methods
-write, its focus and scroll, its density measurements, and where its
-canvas, card and opener were laid out. Whether it stands beside the
-transcript, and whether its `Previous agents` is unfolded, are the
-Thread's saved Surfaces (`details_inline_open`, `previous_agents_open`). Its rows the root builds in `details_content`
+write, its focus and scroll, and where its card and opener were laid
+out. The card lays itself out over the Pane's body at its top right and
+scrolls past the room it has: nothing measures the body for it. Whether
+its `Previous agents` is unfolded is one of the Thread's saved Surfaces
+(`previous_agents_open`). Its rows the root builds in `details_content`
 into plain values that draw themselves (`ferrite_pane::details::content`); a
 watched PR's eye is one more value on its `PrBlock`, the watch's URL from
 the Thread's digest (`Facts::watched_pr`), and its press calls the root's

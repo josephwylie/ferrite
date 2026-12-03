@@ -17,10 +17,6 @@ pub fn tool_has_details(tool: &ToolBlock) -> bool {
         || !tool.diffs.is_empty()
 }
 
-/// The `group` every disclosable row names, so its trailing chevron shows
-/// under the pointer anywhere on the row.
-pub(crate) const DISCLOSURE_ROW: &str = "disclosure-row";
-
 /// Whether a call's argument is a file path (`Read crates/x.rs`): a path
 /// target.
 pub(crate) fn argument_is_path(tool: &ToolBlock) -> bool {
@@ -235,25 +231,24 @@ pub(crate) fn activity_note(grid: Grid) -> Div {
 ///
 /// Open, a call shows its body (`call_body`) under its label
 /// (`step_body`): its input, a failed command's `Exit code N`, what it
-/// printed as plain mono, then its diffs. Opening and shutting snap. The whole row is
-/// the pointer's toggle; the keyboard's disclosure target wears
-/// `SEL`.
+/// printed as plain mono, then its diffs. Opening and shutting snap. The
+/// whole row is its control (`work_row::step_row`).
 pub(crate) fn render_tool(
     block: BlockId,
     tool: &ToolBlock,
     row_cx: &RowCx,
     state: ToolCx,
+    cx: &gpui::App,
 ) -> AnyElement {
     let grid = row_cx.grid();
     let selection = row_cx.selection;
     let ToolCx {
         expanded,
-        disclosure,
-        live,
+        control,
+        link,
         at,
     } = state;
-    let (overlay, _, targeted) = disclosure_parts(disclosure);
-    let open = overlay.is_some().then_some(expanded);
+    let open = control.press.is_some().then_some(expanded);
     let run = |markdown: String| {
         selection
             .markdown(block, markdown)
@@ -296,16 +291,15 @@ pub(crate) fn render_tool(
         tail,
         at,
         open,
-        press: overlay,
-    })
-    .group(DISCLOSURE_ROW)
-    .children(live);
+        control,
+        link,
+    }, cx);
     let mut card = div()
         .flex()
         .flex_col()
         .w_full()
         .min_w_0()
-        .child(target_ground(targeted, row));
+        .child(row);
     if let Some(progress) = tool.progress.filter(|_| tool.state == ToolState::Running) {
         card = card.child(running_tests(&tool.call, progress, grid));
     }
@@ -349,13 +343,13 @@ fn shown_image(tool: &ToolBlock) -> Option<std::path::PathBuf> {
     (tool.image && path.is_absolute()).then(|| path.to_path_buf())
 }
 
-/// A group's disclosure state: the keyboard's target and the pointer's
-/// toggle over its summary, how its members draw — every member while open;
+/// A group's disclosure state: its summary's control (`work_row::step_row`),
+/// how its members draw — every member while open;
 /// while shut, the call still working (`text::group_live`) — and, open,
 /// the list's scroll (`GroupList`). Members draw after the summary, so
 /// their text registers after its own.
 pub(crate) struct GroupCx<'a> {
-    pub disclosure: Option<Disclosure>,
+    pub control: work_row::StepControl,
     pub members: Box<dyn FnOnce() -> Vec<AnyElement> + 'a>,
     /// Open: the list's scroll, and whether a member is opened in it.
     pub list: Option<(&'a GroupList, bool)>,
@@ -392,29 +386,23 @@ impl GroupList {
 /// in it, that plus the member's body, never past the transcript's height),
 /// scrolling in itself, pinned to its end while it is there. Shut, a
 /// working call alone stands under it, so a live suite's bar stays in view.
-/// Opening and shutting snap.
-pub(crate) fn render_tool_group(members: &[Block], row_cx: &RowCx, state: GroupCx) -> AnyElement {
+/// Opening and shutting snap. `leader` is the first of `members`.
+pub(crate) fn render_tool_group(
+    leader: &Block,
+    members: &[Block],
+    row_cx: &RowCx,
+    state: GroupCx,
+    cx: &gpui::App,
+) -> AnyElement {
     let GroupCx {
-        disclosure,
+        control,
         members: draw_members,
         list,
         view_h,
     } = state;
-    let Some(leader) = members.first() else {
-        return div().into_any_element();
-    };
     let leader_key = text::group_tools(members)
         .next()
         .map_or_else(|| format!("{:?}", leader.id), |tool| tool.call.clone());
-    let (overlay, targeted, focus) = match disclosure {
-        Some(Disclosure {
-            overlay,
-            targeted,
-            focus,
-            ..
-        }) => (overlay, targeted, focus),
-        None => (None, false, None),
-    };
     let summary = text::group_summary(members);
     let label = div()
         .debug_selector(|| "tool-group-summary".into())
@@ -427,7 +415,7 @@ pub(crate) fn render_tool_group(members: &[Block], row_cx: &RowCx, state: GroupC
                 .selection
                 .line(leader.id, summary.clone(), separators(&summary)),
         ));
-    let mut header = work_row::work_row(work_row::WorkRow {
+    let header = work_row::work_row(work_row::WorkRow {
         key: SharedString::from(format!("tool-group-{leader_key}")),
         icon: work_row::group_icon(members),
         mark: None,
@@ -437,20 +425,9 @@ pub(crate) fn render_tool_group(members: &[Block], row_cx: &RowCx, state: GroupC
         tail: None,
         at: leader.at.clone(),
         open: Some(list.is_some()),
-        press: overlay,
-    })
-    .group(DISCLOSURE_ROW);
-    if targeted {
-        header = header.bg(theme::SEL).child(
-            div()
-                .debug_selector(|| "tool-disclosure-keyboard-target".into())
-                .absolute()
-                .inset_0(),
-        );
-        if let Some(focus) = &focus {
-            header = header.track_focus(focus).key_context("ToolDisclosure");
-        }
-    }
+        control,
+        link: None,
+    }, cx);
     let drawn = draw_members();
     let calls = drawn.len();
     let members = (!drawn.is_empty()).then(|| {
@@ -535,134 +512,6 @@ fn group_list(
         .overflow_y_scroll()
         .track_scroll(handle)
         .child(rows)
-        .into_any_element()
-}
-
-/// A disclosable row's parts, built by the transcript for the row renderer:
-/// for a reasoning row the click target over its header and its chevron;
-/// for every row whether the keyboard targets it (and the focus a targeted
-/// tool row tracks).
-pub struct Disclosure {
-    /// The pointer's toggle: over a reasoning row's whole header, so its
-    /// label toggles it too; over a tool row's icon cell alone, so its
-    /// call line stays plain selectable text.
-    pub overlay: Option<AnyElement>,
-    /// The trailing chevron (`disclosure_chevron`, reasoning rows).
-    pub chevron: Option<AnyElement>,
-    /// Keyboard cycling has landed on this row: it wears the `SEL`
-    /// ground so the operator sees which row Enter will toggle. The pointer
-    /// never sets it, and no other row ever wears a ground.
-    pub targeted: bool,
-    /// The focus a targeted tool row tracks (its keys' context).
-    pub focus: Option<FocusHandle>,
-}
-
-/// An activity row under the keyboard's disclosure target: `SEL`,
-/// the target's selector on a layer over it so the row keeps its own.
-fn target_ground(targeted: bool, row: Stateful<Div>) -> Stateful<Div> {
-    row.when(targeted, |row| {
-        row.bg(theme::SEL).child(
-            div()
-                .debug_selector(|| "tool-disclosure-keyboard-target".into())
-                .absolute()
-                .inset_0(),
-        )
-    })
-}
-
-impl Disclosure {
-    /// The row's keyboard-target ground, and its selector.
-    pub(super) fn ground(targeted: bool, row: Stateful<Div>) -> Stateful<Div> {
-        row.when(targeted, |row| {
-            row.bg(theme::SEL)
-                .debug_selector(|| "tool-disclosure-keyboard-target".into())
-        })
-    }
-}
-
-/// Split an optional disclosure into its parts for a row renderer.
-pub(super) fn disclosure_parts(
-    disclosure: Option<Disclosure>,
-) -> (Option<AnyElement>, Option<AnyElement>, bool) {
-    match disclosure {
-        Some(Disclosure {
-            overlay,
-            chevron,
-            targeted,
-            ..
-        }) => (overlay, chevron, targeted),
-        None => (None, None, false),
-    }
-}
-
-/// A step row's click target (a call's, a group's, a thought's): an
-/// overlay over the whole row, so the label toggles it too. The row keeps
-/// its icon; the disclosure is the trailing chevron
-/// (`disclosure_chevron`). Nothing grounds the row under the pointer.
-pub fn tool_disclosure_control(
-    call: &DisclosureId,
-    expanded: bool,
-    targeted: bool,
-    focus: &FocusHandle,
-) -> Div {
-    let tooltip = match (call, expanded) {
-        (DisclosureId::Reasoning(_), false) => "Show reasoning",
-        (DisclosureId::Reasoning(_), true) => "Hide reasoning",
-        (DisclosureId::Group(_), false) => "Show tool calls",
-        (DisclosureId::Group(_), true) => "Hide tool calls",
-        (_, false) => "Show tool details",
-        (_, true) => "Hide tool details",
-    };
-    // The whole row is the target; the named box over the row's icon
-    // carries the tooltip.
-    div()
-        .absolute()
-        .inset_0()
-        .flex()
-        .items_center()
-        .justify_start()
-        .cursor_pointer()
-        .when(targeted, |control| {
-            control.track_focus(focus).key_context("ToolDisclosure")
-        })
-        .child(
-            div()
-                .id(SharedString::from(format!("tool-button-{call}")))
-                .flex_shrink_0()
-                .size(px(theme::TOOL_DISCLOSURE_HIT))
-                .tooltip(ferrite_ui::menu::tooltip(tooltip)),
-        )
-}
-
-/// A disclosure's trailing chevron: `ICON_SM` in `TEXT_3`, its
-/// box always reserved so nothing moves when it shows. It shows while the
-/// pointer is on the row (lifting to `TEXT_2`) or while the keyboard
-/// targets the row (or always, for a group's), and it is turned a quarter
-/// when open. The turn eases over `motion::CHEVRON` when the fold flips
-/// under it, keyed by `id`; the
-/// group and its folds themselves snap, as Claude's tool steps do.
-pub fn disclosure_chevron(
-    id: impl Into<gpui::ElementId>,
-    expanded: bool,
-    targeted: bool,
-) -> AnyElement {
-    let mark = ferrite_ui::motion::settled(id, expanded, ferrite_ui::motion::CHEVRON, |turn| {
-        components::chevron_at(turn, theme::ICON_SM, TEXT_3)
-            .group_hover(DISCLOSURE_ROW, |style| style.text_color(rgb(TEXT_2)))
-    });
-    div()
-        .debug_selector(|| "disclosure-chevron".into())
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .ml(px(theme::S2))
-        .size(px(theme::ICON_SM))
-        .when(!targeted, |chevron| {
-            chevron
-                .invisible()
-                .group_hover(DISCLOSURE_ROW, |style| style.visible())
-        })
-        .child(mark)
         .into_any_element()
 }
 

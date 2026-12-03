@@ -287,15 +287,14 @@ impl TranscriptInput {
                 .presentation
                 .working
                 .as_ref()
-                .and_then(|working| working.header_key()),
+                .and_then(WorkingTail::heading),
             // A pending Decision stands for the turn while it waits, as
             // the prototype's ask card stands under its steps alone.
             live: self
                 .presentation
                 .working
-                .as_ref()
-                .filter(|_| self.presentation.pending_call.is_none())
-                .map(|working| working.key),
+                .clone()
+                .filter(|_| self.presentation.pending_call.is_none()),
             live_open: false,
             open_folds: self
                 .body
@@ -306,12 +305,12 @@ impl TranscriptInput {
                     _ => None,
                 })
                 .collect(),
-            tail: self.presentation.tail.as_ref().map(|tail| tail.key),
+            tail: self.presentation.tail.clone(),
             pending_call: self.presentation.pending_call.clone(),
             thinking: self.presentation.thinking,
             note: self.presentation.note.clone(),
             earlier: self.presentation.earlier,
-            parent: self.presentation.parent.is_some(),
+            parent: self.presentation.parent.clone(),
             delegates: self.presentation.agents.delegate_calls(),
             spent: Default::default(),
         };
@@ -1210,7 +1209,7 @@ impl TranscriptView {
     /// Compare every logical fragment (including offscreen rows) against the
     /// actual renderer, so disclosure and copy projections cannot drift.
     #[cfg(test)]
-    pub(crate) fn assert_text_projection(&self, cx: &mut Context<Self>) {
+    pub(crate) fn assert_text_projection(&self, window: &mut Window, cx: &mut Context<Self>) {
         let selection = self.text_runs();
         let _ = selection.capture_members(|| {
             for row in self.rows.rows() {
@@ -1224,7 +1223,7 @@ impl TranscriptView {
         let _ = selection.capture_members(|| {
             for row in self.rows.rows() {
                 selection.begin_row();
-                let _ = self.render_row(row, &selection, None, None, cx);
+                let _ = self.render_row(row, &selection, None, window, cx);
             }
         });
         assert_eq!(
@@ -1436,7 +1435,7 @@ impl Render for TranscriptView {
                 let (element, arrival, folding) = view.update(cx, |view, cx| {
                     selection.begin_row();
                     let element =
-                        view.render_row(&row, &selection, Some(cx.entity()), Some(window), cx);
+                        view.render_row(&row, &selection, Some(cx.entity()), window, cx);
                     // A path underline mid-fade: draw again next frame.
                     if crate::file_links::take_fading() {
                         cx.notify();

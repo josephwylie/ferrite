@@ -6,14 +6,6 @@ use super::*;
 use super::tools::argument_is_path;
 use ferrite_core::transcript::tools::{self, ToolKind};
 
-/// How a turn's end reads in the transcript, if it says anything: an
-/// interrupted or failed one, as core words it (`failed · 0.1s ·
-/// <message>`). A completed turn says nothing at its end: its fold, at its
-/// top, says how long it worked (`transcript::turns`).
-pub(crate) fn turn_stamp(end: &ferrite_core::transcript::TurnEnd) -> Option<String> {
-    (!end.completed()).then(|| end.text())
-}
-
 /// What a running turn's live row says of its newest call (T3's
 /// `liveWorkEntryLabel`): a command by its program alone, as its state
 /// reads (`Running sed`, `Ran sed`, `Failed sed`, `Stopped sed`); any other
@@ -440,13 +432,13 @@ pub(crate) fn agent_steps_title(calls: &[&ToolBlock]) -> String {
 /// How the steps' agents stand (T3's `subagentDisplay`): `1 working · 2
 /// done`, counted in that order, then failed and stopped.
 pub(crate) fn agent_steps_status(tools: &[&ToolBlock]) -> String {
-    use super::agents::Standing::*;
+    use super::AgentRun::*;
     [(Running, "working"), (Done, "done"), (Failed, "failed"), (Stopped, "stopped")]
         .into_iter()
-        .filter_map(|(standing, word)| {
+        .filter_map(|(run, word)| {
             let count = tools
                 .iter()
-                .filter(|tool| super::agents::Standing::of(tool) == standing)
+                .filter(|tool| super::AgentRun::of(tool) == run)
                 .count();
             (count > 0).then(|| format!("{count} {word}"))
         })
@@ -846,9 +838,7 @@ pub(crate) fn collect_block_text(
             let _ = selection.line(block.id, text.clone(), Vec::new());
         }
         Body::TurnEnd(end) => {
-            if let Some(stamp) = turn_stamp(end) {
-                let _ = selection.line(block.id, stamp, Vec::new());
-            }
+            let _ = selection.line(block.id, end.text(), Vec::new());
         }
         // A divider, not the conversation: a sweep reads across it. Prose
         // and code are their Markdown row's (`collect_row_text`).

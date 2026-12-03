@@ -219,7 +219,7 @@ fn a_delegate_call_is_t3s_task_row_on_its_machine(cx: &mut TestAppContext) {
         })
     );
     assert!(cx.debug_bounds("agent-on").is_some(), "`on pc` beside its title");
-    assert!(cx.debug_bounds("agent-open-call-d").is_none(), "pc is not reached here");
+    assert!(cx.debug_bounds("work-row-chevron").is_none(), "pc is not reached here: no way in");
 
     amend(&view, thread, |delegates| delegates.end(id, Status::Completed, "All green.".into()), cx);
     let done = face(cx);

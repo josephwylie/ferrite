@@ -34,31 +34,36 @@ impl PartialEq for WorkingTail {
 }
 
 impl WorkingTail {
-    /// The header's key while a turn runs; `None` with no turn running (a
-    /// Session starting).
-    pub(crate) fn header_key(&self) -> Option<u64> {
+    /// The running turn's header row, while a turn runs; `None` with no
+    /// turn running (a Session starting).
+    pub(crate) fn heading(&self) -> Option<TurnHeading> {
         match &*self.state {
-            Working::Turn { header, .. } => Some(hash_of(header)),
-            _ => None,
+            Working::Turn { header, .. } => Some(TurnHeading(header.clone())),
+            Working::Starting { .. } => None,
         }
     }
 
-    /// The running turn's header (`turn_header`).
-    pub(crate) fn header(&self) -> AnyElement {
-        match &*self.state {
-            Working::Turn { header, .. } => turn_header(header).into_any_element(),
-            _ => div().into_any_element(),
+    /// A Session starting, `key` its live row's.
+    #[cfg(test)]
+    pub(crate) fn starting(key: u64) -> Self {
+        Self {
+            key,
+            state: Rc::new(Working::Starting { still: true }),
         }
     }
 
     /// The live row at the tail, for the running turn's trailing `work`
     /// (`rows::live_start`); `disclosure` opens that work's rows above it.
-    pub(crate) fn live(&self, work: &[Block], disclosure: Option<LineDisclosure>) -> AnyElement {
-        let row =
-            match &*self.state {
-                Working::Turn { live, .. } => live_row(live, work, disclosure),
-                Working::Starting { still } => starting_line(*still),
-            };
+    pub(crate) fn live(
+        &self,
+        work: &[Block],
+        disclosure: Option<LineDisclosure>,
+        cx: &gpui::App,
+    ) -> AnyElement {
+        let row = match &*self.state {
+            Working::Turn { live, .. } => live_row(live, work, disclosure, cx),
+            Working::Starting { still } => starting_line(*still).into_any_element(),
+        };
         div()
             .debug_selector(|| "transcript-progress".into())
             .w_full()
@@ -81,6 +86,27 @@ fn hash_of(value: &impl std::hash::Hash) -> u64 {
 enum Working {
     Turn { header: Header, live: Live },
     Starting { still: bool },
+}
+
+/// The running turn's header row (`turn_header`) as the transcript's rows
+/// carry it: equal while it draws the same.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TurnHeading(Header);
+
+impl TurnHeading {
+    pub(crate) fn render(&self) -> AnyElement {
+        turn_header(&self.0).into_any_element()
+    }
+
+    /// A header whose clock reads `seconds`.
+    #[cfg(test)]
+    pub(crate) fn reading(seconds: &str) -> Self {
+        Self(Header {
+            started: None,
+            seconds: Some(seconds.to_owned()),
+            compacting: false,
+        })
+    }
 }
 
 /// The running turn's header facts.
@@ -234,24 +260,19 @@ pub(crate) struct FoldFace<'a> {
     /// The turn's start (its prompt's `sent_at`), its hover time.
     pub started: Option<&'a str>,
     pub open: bool,
-    /// The keyboard's target, holding its focus (↵ toggles it): its time
-    /// shows, its words brighten.
-    pub targeted: Option<&'a gpui::FocusHandle>,
 }
 
 /// A settled turn's fold (the prototype's `.worked`): `Worked for 24m 55s`
 /// in `T_SM` `TEXT_3` and, `S2` after it, its `ICON_SM` chevron pointing
 /// right, open or shut (the prototype's never turns); one line tall, no rule, the
-/// whole row a press target with no ground, the words not selectable.
-/// Under the pointer it goes `TEXT` over `motion::HOVER_REVEAL`, and the
+/// whole row its control (`work_row::step_row`), the words not
+/// selectable. Under the pointer, or while the keyboard's walk is on it
+/// (↵ toggles it), it goes `TEXT` over `motion::HOVER_REVEAL`, and the
 /// turn's start time (`8:01 pm`) fades in at the row's far end.
-pub(crate) fn turn_fold(
-    face: FoldFace,
-    toggle: Option<Rc<dyn Fn(&mut gpui::Window, &mut gpui::App)>>,
-) -> AnyElement {
+pub(crate) fn turn_fold(face: FoldFace, control: work_row::StepControl, cx: &gpui::App) -> AnyElement {
     use ferrite_ui::motion;
     let row_key = SharedString::from(format!("{}-row", face.key));
-    let t = if face.targeted.is_some() {
+    let t = if control.targeted.is_some() {
         1.
     } else {
         motion::hover_t(&row_key)
@@ -299,9 +320,8 @@ pub(crate) fn turn_fold(
             None => time.child(SharedString::from(stamp.to_owned())),
         }
     });
-    let mut row = row_words()
+    let row = row_words()
         .id(row_key.clone())
-        .debug_selector(|| "turn-fold".into())
         .w_full()
         .h(px(theme::LH_TX))
         .min_h(px(theme::LH_TX))
@@ -314,31 +334,7 @@ pub(crate) fn turn_fold(
         ))
         .child(words)
         .children(time);
-    // The whole row is the press, as its hover time is the whole row's.
-    if let Some(toggle) = toggle {
-        row = row
-            .cursor_pointer()
-            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                cx.stop_propagation();
-                gpui::base::TextSelection::clear(window, cx);
-                toggle(window, cx);
-            });
-    }
-    if let Some(focus) = face.targeted {
-        row = row
-            .bg(theme::SEL)
-            .rounded(px(theme::R_CTL))
-            .relative()
-            .child(
-                div()
-                    .debug_selector(|| "tool-disclosure-keyboard-target".into())
-                    .absolute()
-                    .inset_0(),
-            )
-            .track_focus(focus)
-            .key_context("ToolDisclosure");
-    }
-    row.into_any_element()
+    work_row::step_row(face.key, "turn-fold".into(), control, None, row, cx)
 }
 
 /// The live row at a running turn's tail (T3's `work-live` and `Thinking`
@@ -349,9 +345,14 @@ pub(crate) fn turn_fold(
 /// work, by name). Its width hugs its words, which shimmer on the Pane
 /// holding the keyboard. A thought in that work stands over it, as its
 /// leading heading or first sentence (`text::live_thought_line`), four
-/// lines at most, until the work is opened; pressed,
-/// it opens the work's rows above it (`disclosure`).
-fn live_row(live: &Live, work: &[Block], disclosure: Option<LineDisclosure>) -> Div {
+/// lines at most, until the work is opened; pressed, it opens the work's
+/// rows above it (`disclosure`).
+fn live_row(
+    live: &Live,
+    work: &[Block],
+    disclosure: Option<LineDisclosure>,
+    cx: &gpui::App,
+) -> AnyElement {
     let open = disclosure.as_ref().is_some_and(|disclosure| disclosure.open);
     let tool = work
         .iter()
@@ -390,22 +391,19 @@ fn live_row(live: &Live, work: &[Block], disclosure: Option<LineDisclosure>) -> 
     } else {
         div().min_w_0().truncate().child(words).into_any_element()
     };
-    let mut row = row_words()
-        .debug_selector(move || selector.into())
+    let row = row_words()
         .h(px(theme::CTL_SM))
-        .gap(px(theme::S4))
         .text_size(px(theme::T_MD))
-        .child(working_mark())
         .child(face);
-    if let Some(disclosure) = disclosure {
-        let toggle = disclosure.toggle;
-        row = row
-            .cursor_pointer()
-            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                cx.stop_propagation();
-                toggle(window, cx);
-            });
-    }
+    let control = work_row::StepControl {
+        press: disclosure.map(|disclosure| {
+            let toggle = disclosure.toggle;
+            work_row::StepPress::new(move |window, cx| toggle(window, cx))
+        }),
+        targeted: None,
+    };
+    let mark = Some(working_mark());
+    let row = work_row::step_row("live-row".into(), selector.into(), control, mark, row, cx);
     div()
         .flex()
         .flex_col()
@@ -435,23 +433,15 @@ fn live_row(live: &Live, work: &[Block], disclosure: Option<LineDisclosure>) -> 
                 )
         }))
         .child(row)
+        .into_any_element()
 }
 
 /// The live row's mark: the app's one running glyph
-/// (`components::working_mark`) in a `LIVE_MARK` slot, its orbs `TEXT`,
-/// where a step row's icon starts (so its words stand the prototype's
-/// `.orbs` nearer than a step's label); under reduced motion it holds
-/// still.
-fn working_mark() -> AnyElement {
-    div()
-        .debug_selector(|| "progress-mark".into())
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .size(px(theme::LIVE_MARK))
-        .child(components::working_mark(theme::LIVE_MARK, TEXT))
-        .into_any_element()
+/// (`work_row::working_orbs`) in a `LIVE_MARK` slot where a step row's icon
+/// starts, so its words stand the prototype's `.orbs` nearer than a step's
+/// label; under reduced motion it holds still.
+fn working_mark() -> work_row::StepMark {
+    work_row::StepMark::new(theme::LIVE_MARK, work_row::working_orbs()).named("progress-mark")
 }
 
 /// The tail's shape while a Session starts: nothing the provider says yet,
@@ -461,15 +451,11 @@ fn working_mark() -> AnyElement {
 /// never shifts when the turn's live step replaces it.
 pub(super) fn starting_line(still: bool) -> Div {
     let mark = if still {
-        div()
+        work_row::mark_slot(theme::ICON_SM, icons::ferrite_icon(theme::ICON_SM))
             .debug_selector(|| "starting-mark-still".into())
-            .child(icons::ferrite_icon(theme::ICON_SM))
-            .into_any_element()
     } else {
-        div()
+        work_row::mark_slot(theme::ICON_SM, work_row::working_orbs())
             .debug_selector(|| "starting-mark-live".into())
-            .child(components::working_mark(theme::LIVE_MARK, TEXT))
-            .into_any_element()
     };
     row_words()
         .debug_selector(|| "transcript-starting".into())
@@ -477,15 +463,7 @@ pub(super) fn starting_line(still: bool) -> Div {
         .h(px(theme::CTL_SM))
         .gap(px(theme::S4))
         .text_size(px(theme::T_MD))
-        .child(
-            div()
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .justify_center()
-                .size(px(theme::ICON_SM))
-                .child(mark),
-        )
+        .child(mark)
         .child(div().min_w_0().truncate().child("Starting"))
 }
 

@@ -3,7 +3,7 @@
 
 use super::*;
 use super::block::RowCx;
-use super::tools::{disclosure_parts, Disclosure, DISCLOSURE_ROW};
+use super::work_row::StepControl;
 
 /// What a prompt's text is: its words as one literal run, or — with
 /// attachments that chip, or `code` quoted in backticks — Markdown whose
@@ -333,10 +333,10 @@ pub(super) fn wake_row(
     text: &str,
     row_cx: &RowCx,
     expanded: bool,
-    disclosure: Option<Disclosure>,
+    control: StepControl,
+    cx: &gpui::App,
 ) -> AnyElement {
     let selection = row_cx.selection;
-    let (overlay, _, targeted) = disclosure_parts(disclosure);
     let summary = SharedString::from(wake.summary.clone());
     let header = work_row::work_row(work_row::WorkRow {
         key: SharedString::from(format!("wake-row-{:?}", block.id)),
@@ -353,10 +353,9 @@ pub(super) fn wake_row(
         tail: None,
         at: block.sent_at.clone().or_else(|| block.at.clone()),
         open: Some(expanded),
-        press: overlay,
-    })
-    .group(DISCLOSURE_ROW);
-    let header = Disclosure::ground(targeted, header);
+        control,
+        link: None,
+    }, cx);
     let body = expanded.then(|| {
         super::tools::step_body()
             .debug_selector(|| "wake-body".into())

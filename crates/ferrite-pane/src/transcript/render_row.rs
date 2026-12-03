@@ -8,36 +8,24 @@ use gpui::{div, prelude::*, px, AnyElement, App, Context, Entity, MouseButton, S
 
 use super::actions::{actions_listener, answer_first, message_actions, message_time, MESSAGE_GROUP};
 use super::divider::{compaction_divider, date_divider, earlier_boundary, note_line, parent_divider};
-use super::rows::{live_anchor, RowKind, TranscriptRow};
+use super::rows::{live_anchor, Held, RowKind, TranscriptRow};
 use super::{message_menu, turns, LineDisclosure, TranscriptEvent, TranscriptView};
 use crate::pane::{self, DisclosureId, DisclosureState};
 use crate::select::TextRuns;
 use ferrite_ui::theme;
 
-/// The press target over an agent call's whole row: it asks the cockpit to
-/// open the agent (`TranscriptEvent::OpenAgent`), whose transcript then
-/// takes the Pane's body; a Delegate's opens its Thread on its machine,
-/// and says so (T3's `Open on pc`).
-fn agent_opener(call: &str, on: Option<&str>, view: Entity<TranscriptView>) -> AnyElement {
+/// An agent call's press: it asks the cockpit to open the agent
+/// (`TranscriptEvent::OpenAgent`), whose transcript then takes the Pane's
+/// body; a Delegate's opens its Thread on its machine, and says so (T3's
+/// `Open on pc`).
+fn agent_opener(call: &str, on: Option<&str>, view: Entity<TranscriptView>) -> pane::StepPress {
     let opened = call.to_owned();
     let tip = on.map_or_else(|| "Open agent".to_owned(), |machine| format!("Open on {machine}"));
-    div()
-        .id(SharedString::from(format!("agent-open-{call}")))
-        .debug_selector({
-            let call = call.to_owned();
-            move || format!("agent-open-{call}")
-        })
-        .absolute()
-        .inset_0()
-        .cursor_pointer()
-        .tooltip(ferrite_ui::menu::tooltip(tip))
-        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-            cx.stop_propagation();
-            gpui::base::TextSelection::clear(window, cx);
-            let opened = opened.clone();
-            view.update(cx, |_, cx| cx.emit(TranscriptEvent::OpenAgent(opened)));
-        })
-        .into_any_element()
+    pane::StepPress::new(move |_, cx| {
+        let opened = opened.clone();
+        view.update(cx, |_, cx| cx.emit(TranscriptEvent::OpenAgent(opened)));
+    })
+    .tip(tip)
 }
 
 /// A background call's `View live output ▸`, live while its work runs:
@@ -136,21 +124,21 @@ impl TranscriptView {
 
     /// A settled turn's fold (`pane::turn_fold`): a press toggles it
     /// (`DisclosureId::Turn`), opening the turn's work in place under it.
-    fn render_fold(&self, fold: &turns::Fold, view: Option<Entity<Self>>) -> AnyElement {
+    fn render_fold(&self, fold: &turns::Fold, view: Option<Entity<Self>>, cx: &App) -> AnyElement {
         let id = DisclosureId::Turn(fold.prompt);
         let open = self.tool_state(&id) == DisclosureState::Expanded;
-        let targeted = self
-            .tool_targeted(&id)
-            .then_some(&self.input.presentation.disclosure_focus);
-        let toggle = view.map(|view| -> Rc<dyn Fn(&mut Window, &mut App)> {
-            let id = id.clone();
-            Rc::new(move |_, cx| {
-                view.update(cx, |view, cx| {
-                    view.clear_output_selection(cx);
-                    view.toggle_disclosure(id.clone(), cx);
+        let control = pane::StepControl {
+            press: view.map(|view| {
+                let id = id.clone();
+                pane::StepPress::new(move |_, cx| {
+                    view.update(cx, |view, cx| {
+                        view.clear_output_selection(cx);
+                        view.toggle_disclosure(id.clone(), cx);
+                    })
                 })
-            })
-        });
+            }),
+            targeted: self.targeted(&id),
+        };
         pane::turn_fold(
             pane::FoldFace {
                 key: SharedString::from(format!(
@@ -160,10 +148,16 @@ impl TranscriptView {
                 label: &fold.label,
                 started: fold.started.as_deref(),
                 open,
-                targeted,
             },
-            toggle,
+            control,
+            cx,
         )
+    }
+
+    /// The focus a row the keyboard's walk is on holds.
+    fn targeted(&self, id: &DisclosureId) -> Option<gpui::FocusHandle> {
+        self.tool_targeted(id)
+            .then(|| self.input.presentation.disclosure_focus.clone())
     }
 
     pub(super) fn render_row(
@@ -171,47 +165,31 @@ impl TranscriptView {
         row: &TranscriptRow,
         selection: &TextRuns,
         view: Option<Entity<Self>>,
-        window: Option<&mut Window>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if row.kind() == RowKind::Working {
-            return match &self.input.presentation.working {
-                Some(working) => working.header(),
-                None => div().into_any_element(),
-            };
-        }
-        if row.kind() == RowKind::Boundary {
-            return earlier_boundary(self.input.presentation.earlier, view);
-        }
-        if row.kind() == RowKind::Parent {
-            return match &self.input.presentation.parent {
-                Some(parent) => parent_divider(parent, view),
-                None => div().into_any_element(),
-            };
-        }
-        if row.kind() == RowKind::LiveTail {
-            return match &self.input.presentation.working {
-                Some(working) => {
+        if let Some(held) = row.held() {
+            return match held {
+                Held::Heading(heading) => heading.render(),
+                Held::Parent(parent) => parent_divider(parent, view),
+                Held::Live(working) => {
                     let disclosure = view.and_then(|view| self.line_disclosure(view));
-                    working.live(row.blocks(), disclosure)
+                    working.live(row.blocks(), disclosure, cx)
                 }
-                None => div().into_any_element(),
-            };
-        }
-        if let Some(fold) = row.fold() {
-            return self.render_fold(fold, view);
-        }
-        if row.kind() == RowKind::Tail {
-            return match (&self.input.presentation.tail, window) {
-                (Some(tail), Some(window)) => div()
+                Held::Tail(tail) => div()
                     .debug_selector(|| "transcript-tail".into())
                     .w_full()
                     .min_w_0()
                     .flex_shrink_0()
                     .child((tail.render)(window, cx))
                     .into_any_element(),
-                _ => div().into_any_element(),
             };
+        }
+        if row.kind() == RowKind::Boundary {
+            return earlier_boundary(self.input.presentation.earlier, view);
+        }
+        if let Some(fold) = row.fold() {
+            return self.render_fold(fold, view, cx);
         }
         let blocks = row.blocks();
         if row.kind() == RowKind::Divider {
@@ -350,7 +328,7 @@ impl TranscriptView {
         }
         let row_cx = self.row_cx(selection);
         if matches!(row.kind(), RowKind::Group | RowKind::Agents) {
-            return self.render_group(row, &row_cx, view, window);
+            return self.render_group(row, &row_cx, view, window, cx);
         }
         if let (Body::Prompt(line), None) = (&block.body, &block.wake) {
             // Its send time and Edit, hung in its foot under the bubble's
@@ -435,7 +413,7 @@ impl TranscriptView {
                 view.as_ref()
                     .map_or_else(Vec::new, |view| wrap_up_steps(wrap, view, cx)),
             ),
-            _ => self.render_work(block, &row_cx, view.as_ref()),
+            _ => self.render_work(block, &row_cx, view.as_ref(), cx),
         }
     }
 
@@ -447,9 +425,10 @@ impl TranscriptView {
         block: &ferrite_core::transcript::Block,
         row_cx: &pane::block::RowCx,
         view: Option<&Entity<Self>>,
+        cx: &App,
     ) -> AnyElement {
         if let Body::Tool(tool) = &block.body {
-            return self.render_call(block, tool, row_cx, view);
+            return self.render_call(block, tool, row_cx, view, cx);
         }
         let call = match &block.body {
             Body::Thinking(text) if !text.trim().is_empty() => Some(DisclosureId::Reasoning(block.id)),
@@ -470,9 +449,11 @@ impl TranscriptView {
             call.as_ref()
                 .is_some_and(|call| self.tool_state(call) == DisclosureState::Expanded),
             live,
-            call.as_ref().and_then(|call| {
-                view.map(|view| self.disclosure_control(call, false, view.clone()))
-            }),
+            call.as_ref()
+                .zip(view)
+                .map(|(call, view)| self.disclosure_control(call, view.clone()))
+                .unwrap_or_default(),
+            cx,
         )
     }
 
@@ -491,45 +472,39 @@ impl TranscriptView {
         tool: &ferrite_core::transcript::ToolBlock,
         row_cx: &pane::block::RowCx,
         view: Option<&Entity<Self>>,
+        cx: &App,
     ) -> AnyElement {
         let block = stamped.id;
+        let call = DisclosureId::Tool(tool.call.clone());
         if self.input.presentation.agents.draws(tool) {
             let face = self.input.presentation.agents.get(&tool.call);
-            let open = view
-                .filter(|_| face.is_some_and(pane::AgentFace::opens))
-                .map(|view| {
-                    let on = face.and_then(|face| face.on.as_ref()).map(|on| on.machine.as_str());
-                    agent_opener(&tool.call, on, view.clone())
-                });
-            let targeted = self
-                .tool_targeted(DisclosureId::Tool(tool.call.clone()))
-                .then_some(&self.input.presentation.disclosure_focus);
-            return pane::render_agent(
-                block,
-                tool,
-                row_cx,
-                pane::AgentRowCx {
-                    face,
-                    open,
-                    targeted,
-                },
-            );
+            let control = pane::StepControl {
+                press: view
+                    .filter(|_| face.is_some_and(pane::AgentFace::opens))
+                    .map(|view| {
+                        let on = face.and_then(|face| face.on.as_ref());
+                        agent_opener(&tool.call, on.map(|on| on.machine.as_str()), view.clone())
+                    }),
+                targeted: self.targeted(&call),
+            };
+            return pane::render_agent(block, tool, row_cx, pane::AgentRowCx { face, control }, cx);
         }
-        let call = DisclosureId::Tool(tool.call.clone());
         let expanded = self.tool_state(&call) == DisclosureState::Expanded;
-        let disclosure = view
+        let control = view
             .filter(|_| pane::tools::tool_has_details(tool))
-            .map(|view| self.disclosure_control(&call, true, view.clone()));
+            .map(|view| self.disclosure_control(&call, view.clone()))
+            .unwrap_or_default();
         pane::tools::render_tool(
             block,
             tool,
             row_cx,
             pane::block::ToolCx {
                 expanded,
-                disclosure,
-                live: background_opener(tool, view),
+                control,
+                link: background_opener(tool, view),
                 at: stamped.at.clone(),
             },
+            cx,
         )
     }
 
@@ -560,15 +535,17 @@ impl TranscriptView {
         row: &TranscriptRow,
         row_cx: &pane::block::RowCx,
         view: Option<Entity<Self>>,
-        window: Option<&mut Window>,
+        window: &mut Window,
+        cx: &App,
     ) -> AnyElement {
-        let Some(id) = Self::group_id(row) else {
+        let (Some(id), Some(leader)) = (Self::group_id(row), row.blocks().first()) else {
             return div().into_any_element();
         };
         let expanded = self.group_expanded(row);
-        let disclosure = view
+        let control = view
             .clone()
-            .map(|view| self.disclosure_control(&id, true, view));
+            .map(|view| self.disclosure_control(&id, view))
+            .unwrap_or_default();
         if pane::is_agent_steps(row.blocks(), &self.input.presentation.agents) {
             let clock = pane::AgentClock::across(
                 pane::group_tools(row.blocks())
@@ -577,20 +554,22 @@ impl TranscriptView {
             let rows = if expanded {
                 row.blocks()
                     .iter()
-                    .map(|block| self.render_work(block, row_cx, view.as_ref()))
+                    .map(|block| self.render_work(block, row_cx, view.as_ref(), cx))
                     .collect()
             } else {
                 Vec::new()
             };
             return pane::render_agent_steps(
+                leader,
                 row.blocks(),
                 row_cx,
                 pane::AgentStepsCx {
-                    disclosure,
+                    control,
                     open: expanded,
                     clock,
                     rows,
                 },
+                cx,
             );
         }
         let opened = expanded
@@ -610,23 +589,23 @@ impl TranscriptView {
             };
             drawn
                 .into_iter()
-                .map(|block| self.render_work(block, row_cx, view.as_ref()))
+                .map(|block| self.render_work(block, row_cx, view.as_ref(), cx))
                 .collect()
         };
         let group = pane::tools::render_tool_group(
+            leader,
             row.blocks(),
             row_cx,
             pane::tools::GroupCx {
-                disclosure,
+                control,
                 members: Box::new(members),
                 list: list.as_deref().map(|list| (list, opened)),
                 view_h: self.list_h.get(),
             },
+            cx,
         );
-        if let (Some(list), Some(window)) = (list.as_deref(), window) {
-            if !list.settled() {
-                window.request_animation_frame();
-            }
+        if list.as_deref().is_some_and(|list| !list.settled()) {
+            window.request_animation_frame();
         }
         group
     }
@@ -639,57 +618,37 @@ impl TranscriptView {
         }
     }
 
-    /// A header's disclosure: the whole header toggles under the pointer,
-    /// its chevron turning; `shown` keeps the chevron in view (a group's,
-    /// whose line is only ever a disclosure) where a reasoning row's shows
-    /// under the pointer.
-    fn disclosure_control(
-        &self,
-        call: &DisclosureId,
-        shown: bool,
-        view: Entity<Self>,
-    ) -> pane::tools::Disclosure {
-        let call = call.clone();
+    /// A disclosure's control: the whole row toggles it, with the tip
+    /// saying which way, and holds the keys while the walk is on it.
+    fn disclosure_control(&self, call: &DisclosureId, view: Entity<Self>) -> pane::StepControl {
+        let expanded = self.tool_state(call) == DisclosureState::Expanded;
+        let tip = match (call, expanded) {
+            (DisclosureId::Reasoning(_), false) => "Show reasoning",
+            (DisclosureId::Reasoning(_), true) => "Hide reasoning",
+            (DisclosureId::Group(_), false) => "Show tool calls",
+            (DisclosureId::Group(_), true) => "Hide tool calls",
+            (_, false) => "Show tool details",
+            (_, true) => "Hide tool details",
+        };
         let clicked = call.clone();
-        let expanded = self.tool_state(&call) == DisclosureState::Expanded;
-        let targeted = self.tool_targeted(&call);
-        let control = pane::tools::tool_disclosure_control(
-            &call,
-            expanded,
-            targeted,
-            &self.input.presentation.disclosure_focus,
-        )
-        // The disclosure overlay fills the rendered header. Keep the handler
-        // on it so the chevron, label, and trailing row text share one target.
-        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-            cx.stop_propagation();
-            gpui::base::TextSelection::clear(window, cx);
+        let press = pane::StepPress::new(move |_, cx| {
             view.update(cx, |view, cx| {
                 view.clear_output_selection(cx);
                 view.toggle_disclosure(clicked.clone(), cx);
-            });
-        });
+            })
+        })
+        .tip(tip);
         #[cfg(any(test, feature = "test-support"))]
-        let control = {
+        let press = {
             let sink = self.disclosure_bounds.clone();
-            let measured = call.clone();
-            control.on_children_prepainted(move |bounds, _, _| {
-                // The hit box is the overlay's last child; a keyboard ring
-                // may precede it.
-                if let Some(bounds) = bounds.last() {
-                    sink.borrow_mut().insert(measured.clone(), *bounds);
-                }
+            let drawn = call.clone();
+            press.drawn(move |bounds| {
+                sink.borrow_mut().insert(drawn.clone(), bounds);
             })
         };
-        pane::tools::Disclosure {
-            overlay: Some(control.into_any_element()),
-            chevron: Some(pane::tools::disclosure_chevron(
-                SharedString::from(format!("chevron-{call:?}")),
-                expanded,
-                targeted || shown,
-            )),
-            targeted,
-            focus: None,
+        pane::StepControl {
+            press: Some(press),
+            targeted: self.targeted(call),
         }
     }
 }

@@ -757,7 +757,7 @@ fn an_agent_row_runs_with_its_agent_and_opens_it(cx: &mut TestAppContext) {
         cx.debug_bounds("live-call").is_none(),
         "one running row"
     );
-    let row = cx.debug_bounds("agent-open-Atlas").expect("the row opens");
+    let row = cx.debug_bounds("agent-row-Atlas").expect("the row opens");
     cx.simulate_click(row.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     view.read_with(cx, |view, cx| {
@@ -931,7 +931,7 @@ fn a_background_agents_row_has_no_live_output_link(cx: &mut TestAppContext) {
     tick(cx);
     assert!(cx.debug_bounds("agent-row-Atlas").is_some());
     assert!(cx.debug_bounds("tool-background-live").is_none(), "no View live output");
-    let row = cx.debug_bounds("agent-open-Atlas").expect("the row opens");
+    let row = cx.debug_bounds("agent-row-Atlas").expect("the row opens");
     cx.simulate_click(row.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     view.read_with(cx, |view, cx| {
@@ -970,7 +970,7 @@ fn agents_started_together_draw_one_card_that_opens_on_their_rows(cx: &mut TestA
         assert!(panel.contains(&bounds.center()), "{row} in the panel");
     }
     assert!(cx.debug_bounds("agent-running").is_some(), "the working agent's mark");
-    let open = cx.debug_bounds("agent-open-Birch").expect("the row opens");
+    let open = cx.debug_bounds("agent-row-Birch").expect("the row opens");
     cx.simulate_click(open.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     view.read_with(cx, |view, cx| {
@@ -1114,7 +1114,7 @@ fn an_agent_row_takes_the_pane_and_back_restores_the_parent(cx: &mut TestAppCont
     });
     let main_width = bounds(cx, "board".into()).size.width;
 
-    let row = bounds(cx, "agent-open-Atlas".into());
+    let row = bounds(cx, "agent-row-Atlas".into());
     cx.simulate_click(row.origin + gpui::point(px(20.), px(8.)), gpui::Modifiers::none());
     cx.run_until_parked();
     assert_eq!(selected(&view, cx), Subject::Subagent(key("Atlas")));
@@ -1157,9 +1157,9 @@ fn a_nested_agent_goes_back_to_its_parent_then_to_main(cx: &mut TestAppContext) 
     grandchild(&fake, "Atlas", "Birch", AgentStatus::Working);
     tick(cx);
 
-    click(cx, "agent-open-Atlas");
+    click(cx, "agent-row-Atlas");
     assert_eq!(selected(&view, cx), Subject::Subagent(key("Atlas")));
-    click(cx, "agent-open-Birch");
+    click(cx, "agent-row-Birch");
     assert_eq!(selected(&view, cx), Subject::Subagent(key("Birch")));
 
     click(cx, "history-back");
@@ -1181,8 +1181,8 @@ fn escape_on_a_nested_agent_goes_to_its_parent(cx: &mut TestAppContext) {
     grandchild(&fake, "Atlas", "Birch", AgentStatus::Idle);
     emit(&fake, ActivityEvent::Status { key: key("Atlas"), state: AgentStatus::Idle });
     tick(cx);
-    click(cx, "agent-open-Atlas");
-    click(cx, "agent-open-Birch");
+    click(cx, "agent-row-Atlas");
+    click(cx, "agent-row-Birch");
     assert_eq!(selected(&view, cx), Subject::Subagent(key("Birch")));
     cx.simulate_keystrokes("escape");
     tick(cx);
@@ -1203,7 +1203,7 @@ fn a_pane_on_an_agent_a_fresh_session_forgot_returns_to_main(cx: &mut TestAppCon
     agent_call(&fake, "Atlas");
     child(&fake, "Atlas", AgentStatus::Idle);
     tick(cx);
-    click(cx, "agent-open-Atlas");
+    click(cx, "agent-row-Atlas");
     assert_eq!(selected(&view, cx), Subject::Subagent(key("Atlas")));
     fake.streams.borrow()[0]
         .send(SessionEvent::ConversationReset {
@@ -1248,7 +1248,7 @@ fn an_evicted_agent_opens_from_its_row_and_loads_its_history(cx: &mut TestAppCon
         .unwrap()
         .retained()));
 
-    click(cx, "agent-open-Atlas");
+    click(cx, "agent-row-Atlas");
     assert_eq!(selected(&view, cx), atlas);
     for _ in 0..8 {
         tick(cx);
@@ -1286,7 +1286,7 @@ fn a_waiting_agent_opened_from_its_row_answers_its_own_request(cx: &mut TestAppC
     tick(cx);
 
     click(cx, "agent-step-Atlas");
-    click(cx, "agent-open-Cedar");
+    click(cx, "agent-row-Cedar");
     assert_eq!(selected(&view, cx), Subject::Subagent(key("Cedar")));
     let serial = view.read_with(cx, |view, cx| {
         view.cockpit

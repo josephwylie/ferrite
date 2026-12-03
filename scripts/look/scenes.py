@@ -688,9 +688,9 @@ def s_live_finished(look):
 @state("agents", "Three subagents: one working, two done.")
 def s_agents(look):
     look.main("agents")
-    if look.run.find("agent-open-toolu_look_audit") is None:
+    if look.run.find("agent-row-toolu_look_audit") is None:
         look.run.click("agent-step-title")
-        look.run.wait("agent-open-toolu_look_audit")
+        look.run.wait("agent-row-toolu_look_audit")
         # The pointer rests left of the column, so the row is not drawn
         # hovered.
         row = look.run.find("agent-step-title")
@@ -701,7 +701,7 @@ def s_agents(look):
 @state("agent", "A subagent's own view, opened from its row.")
 def s_agent(look):
     s_agents(look)
-    look.run.click("agent-open-toolu_look_audit")
+    look.run.click("agent-row-toolu_look_audit")
     time.sleep(0.6)
 
 

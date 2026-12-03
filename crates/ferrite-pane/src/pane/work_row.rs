@@ -5,6 +5,7 @@
 
 use super::*;
 use ferrite_core::transcript::tools::ToolIcon;
+use gpui::component::button::ButtonVariants as _;
 
 /// The group a step row hovers as: its time shows, and a row that opens
 /// goes `TEXT`, while the pointer is on it.
@@ -41,13 +42,206 @@ pub(crate) fn group_icon(members: &[Block]) -> ToolIcon {
     })
 }
 
+/// What a press on a row does, built by the transcript, and the tip the
+/// row shows.
+pub(crate) struct StepPress {
+    act: Box<dyn Fn(&mut gpui::Window, &mut gpui::App)>,
+    tip: Option<SharedString>,
+    #[cfg(any(test, feature = "test-support"))]
+    drawn: Option<Box<dyn Fn(gpui::Bounds<gpui::Pixels>)>>,
+}
+
+impl StepPress {
+    pub(crate) fn new(act: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static) -> Self {
+        Self {
+            act: Box::new(act),
+            tip: None,
+            #[cfg(any(test, feature = "test-support"))]
+            drawn: None,
+        }
+    }
+
+    pub(crate) fn tip(self, tip: impl Into<SharedString>) -> Self {
+        Self {
+            tip: Some(tip.into()),
+            ..self
+        }
+    }
+
+    /// Told where the row was laid out, for a test to press it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn drawn(self, drawn: impl Fn(gpui::Bounds<gpui::Pixels>) + 'static) -> Self {
+        Self {
+            drawn: Some(Box::new(drawn)),
+            ..self
+        }
+    }
+}
+
+/// A row's control: its press, and the focus it holds while the keyboard's
+/// walk is on it.
+#[derive(Default)]
+pub(crate) struct StepControl {
+    pub press: Option<StepPress>,
+    pub targeted: Option<FocusHandle>,
+}
+
+/// What stands where a step row's icon would: `mark` centred in a slot
+/// `width` wide (`ICON_SM`, the icon's own; `ICON` for an agent's).
+pub(crate) fn mark_slot(width: f32, mark: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .w(px(width))
+        .child(mark)
+}
+
+/// What stands where a step row's icon would, drawn over the row rather
+/// than held by its press (`step_row`): an agent's standing, the live
+/// row's working orbs.
+pub(crate) struct StepMark {
+    width: f32,
+    slot: Div,
+}
+
+impl StepMark {
+    /// `mark` in its slot (`mark_slot`).
+    pub(crate) fn new(width: f32, mark: impl IntoElement) -> Self {
+        Self {
+            width,
+            slot: mark_slot(width, mark),
+        }
+    }
+
+    pub(crate) fn named(self, selector: &'static str) -> Self {
+        Self {
+            slot: self.slot.debug_selector(move || selector.into()),
+            ..self
+        }
+    }
+}
+
+/// A working step's mark: the app's one running glyph
+/// (`components::working_mark`), its orbs `LIVE_MARK` wide in `TEXT`.
+pub(crate) fn working_orbs() -> AnyElement {
+    components::working_mark(theme::LIVE_MARK, TEXT)
+}
+
+/// The selector the face of the row the keyboard's walk is on carries.
+pub(crate) const KEYBOARD_TARGET: &str = "tool-disclosure-keyboard-target";
+
+/// A row of the transcript's work (`id`, named `selector`) holding `face`.
+/// With a press the row is the shared button, clear at rest and under the
+/// pointer and taking no press face, and the whole of it is the press: it
+/// clears the window's selection and acts. While the keyboard's walk is on
+/// it, its face wears `SEL` and is named `KEYBOARD_TARGET`, and the row
+/// holds the walk's focus and its keys (`ToolDisclosure`), shown by that
+/// face and no ring. A `mark` stands at the face's start, `S4` before what
+/// follows, drawn over the row: the button clips what it holds, and a
+/// working mark's halo reaches past its box.
+pub(crate) fn step_row<F>(
+    id: SharedString,
+    selector: SharedString,
+    control: StepControl,
+    mark: Option<StepMark>,
+    face: F,
+    cx: &gpui::App,
+) -> AnyElement
+where
+    F: Styled + InteractiveElement + ParentElement + IntoElement + 'static,
+{
+    let StepControl { press, targeted } = control;
+    let face = face
+        .when_some(mark.as_ref(), |face, mark| face.pl(px(mark.width + theme::S4)))
+        .when(targeted.is_some(), |face| {
+            face.bg(theme::SEL)
+                .rounded(px(theme::R_CTL))
+                .debug_selector(|| KEYBOARD_TARGET.into())
+        });
+    let row = pressed(id, selector, press, targeted, face, cx);
+    let Some(mark) = mark else {
+        return row;
+    };
+    div()
+        .relative()
+        .flex_shrink_0()
+        .min_w_0()
+        .max_w_full()
+        .child(row)
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .flex()
+                .items_center()
+                .child(mark.slot),
+        )
+        .into_any_element()
+}
+
+/// `face` held by the row's `press`, or by a plain box with none.
+fn pressed<F>(
+    id: SharedString,
+    selector: SharedString,
+    press: Option<StepPress>,
+    targeted: Option<FocusHandle>,
+    face: F,
+    cx: &gpui::App,
+) -> AnyElement
+where
+    F: IntoElement + 'static,
+{
+    let Some(press) = press else {
+        let row = div()
+            .id(id)
+            .debug_selector(move || selector.to_string())
+            .min_w_0()
+            .max_w_full();
+        return held(row, targeted).child(face).into_any_element();
+    };
+    let act = press.act;
+    let clear = gpui::Hsla::from(theme::TRANSPARENT);
+    let row = components::button(id)
+        .custom(ferrite_ui::pointer::button_variant(clear, rgb(TEXT_2).into(), clear, cx))
+        .focus_visible(|style| style)
+        .debug_selector(move || selector.to_string())
+        .min_w_0()
+        .max_w_full()
+        .h_auto()
+        .p_0()
+        .when_some(press.tip, |row, tip| row.tip(tip))
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            gpui::base::TextSelection::clear(window, cx);
+            act(window, cx);
+        });
+    #[cfg(any(test, feature = "test-support"))]
+    let row = match press.drawn {
+        Some(drawn) => components::on_bounds(row, move |bounds, _, _| drawn(bounds)),
+        None => row,
+    };
+    held(row, targeted).child(face).into_any_element()
+}
+
+/// `row` holding the keyboard walk's focus and its keys while it is on it.
+fn held<E: InteractiveElement>(row: E, targeted: Option<FocusHandle>) -> E {
+    match targeted {
+        Some(focus) => row.track_focus(&focus).key_context("ToolDisclosure"),
+        None => row,
+    }
+}
+
 /// One step row's face.
 pub(crate) struct WorkRow {
     /// The row's element id and selector.
     pub key: SharedString,
     pub icon: ToolIcon,
     /// Drawn where the icon stands, instead of it (an agent's standing).
-    pub mark: Option<AnyElement>,
+    pub mark: Option<StepMark>,
     /// A failed call: its icon in `DANGER`.
     pub failed: bool,
     /// A failure the row reports (an error notice): the alert in
@@ -60,15 +254,18 @@ pub(crate) struct WorkRow {
     pub at: Option<String>,
     /// A row that opens: its chevron, turned a quarter when open.
     pub open: Option<bool>,
-    /// The pointer's toggle over the whole row, laid under the label so a
-    /// link in it (a file name) is pressed itself.
-    pub press: Option<AnyElement>,
+    /// The row's press, the whole row, and the keyboard walk's focus.
+    pub control: StepControl,
+    /// A link of its own after the chevron (a background call's `View live
+    /// output`), pressed itself.
+    pub link: Option<AnyElement>,
 }
 
 /// A step row: `CTL_SM` tall, `S4` between its `ICON_SM` icon, its label
 /// (one line cut with `…`) and its tail, in `TEXT_2`; a row that opens goes
-/// `TEXT` under the pointer. The caller adds its body under it.
-pub(crate) fn work_row(row: WorkRow) -> Stateful<Div> {
+/// `TEXT` under the pointer. The whole row is its control (`step_row`).
+/// The caller adds its body under it.
+pub(crate) fn work_row(row: WorkRow, cx: &gpui::App) -> AnyElement {
     let WorkRow {
         key,
         icon,
@@ -79,40 +276,34 @@ pub(crate) fn work_row(row: WorkRow) -> Stateful<Div> {
         tail,
         at,
         open,
-        press,
+        control,
+        link,
     } = row;
     let opens = open.is_some();
-    let mark = mark.unwrap_or_else(|| {
+    let icon = mark.is_none().then(|| {
         icons::icon(glyph(if error { ToolIcon::Alert } else { icon }), theme::ICON_SM, TEXT_2)
             .debug_selector(|| "work-row-icon".into())
             .flex_shrink_0()
-            .when(error || failed, |mark| mark.text_color(rgb(DANGER)))
-            .when(opens && !error && !failed, |mark| {
-                mark.group_hover(WORK_ROW, |style| style.text_color(rgb(TEXT)))
+            .when(error || failed, |icon| icon.text_color(rgb(DANGER)))
+            .when(opens && !error && !failed, |icon| {
+                icon.group_hover(WORK_ROW, |style| style.text_color(rgb(TEXT)))
             })
-            .into_any_element()
     });
-    let selector = key.clone();
-    div()
-        .id(key.clone())
-        .debug_selector(move || selector.to_string())
+    let face = div()
         .group(WORK_ROW)
-        .relative()
         .flex()
         .items_center()
         .gap(px(theme::S4))
         .w_full()
         .min_w_0()
         .min_h(px(theme::CTL_SM))
-        .rounded(px(theme::R_CTL))
         .font_family(theme::FONT_UI)
         .text_size(px(theme::T_MD))
         .line_height(px(theme::LH_TX))
         .text_color(rgb(TEXT_2))
-        .when(opens, |row| row.hover(|style| style.text_color(rgb(TEXT))))
-        .when(error, |row| row.font_weight(theme::W_LABEL))
-        .children(press)
-        .child(mark)
+        .when(opens, |face| face.hover(|style| style.text_color(rgb(TEXT))))
+        .when(error, |face| face.font_weight(theme::W_LABEL))
+        .children(icon)
         .child(
             div()
                 .debug_selector(|| "work-row-label".into())
@@ -129,6 +320,8 @@ pub(crate) fn work_row(row: WorkRow) -> Stateful<Div> {
         }))
         .children(at.as_deref().and_then(|at| hover_time(&key, at, error)))
         .children(open.map(|open| chevron(&key, open)))
+        .children(link);
+    step_row(key.clone(), key, control, mark, face, cx)
 }
 
 /// A step row's time (T3's `TimelineRowTimestamp`): `T_SM` tabular in

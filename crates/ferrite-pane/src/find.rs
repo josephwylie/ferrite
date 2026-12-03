@@ -36,6 +36,10 @@ pub(crate) const KEY_CONTEXT: &str = "Find";
 /// not drawn.
 pub const REVEAL_FRAMES: u8 = 4;
 
+/// How far down its host the bar's foot stands: hung at its top, `BAR`
+/// tall.
+pub(crate) const BAR_FOOT: f32 = BAR;
+
 /// What the line asks for: its first line (the text a find counts in puts
 /// every run on a line of its own, so a query must not cross one). Smart
 /// case: a capital letter anywhere makes the whole query match case.
