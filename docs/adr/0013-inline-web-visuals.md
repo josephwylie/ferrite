@@ -1,5 +1,5 @@
 ---
-status: proposed, amended 2026-12-03 (one dark palette)
+status: proposed
 date: 2026-10-09
 ---
 
@@ -100,9 +100,10 @@ cockpit its feel. It can:
    (`/font/*.ttf`), so visuals are set in Geist Mono like the transcript.
 6. **Pages are styled by Ferrite's theme.** The `--ferrite-*` token names
    (and what each is for) live once in core beside the tool description that
-   lists them to the agent; the values come from `theme.rs` in the app, for
-   dark and light, plus `[data-ferrite-scheme=…]` scopes. A reading-size
-   change restyles live pages in place.
+   lists them to the agent; their values are the base block of `theme.rs`,
+   one dark palette on `:root`, and `--ferrite-scheme` is always `dark`
+   (Ferrite is dark only, ADR 0033). A reading-size change restyles live
+   pages in place.
 
 ## Consequences
 
@@ -135,10 +136,5 @@ cockpit its feel. It can:
 - ADR 0001's argument still holds for the app itself: there is no IPC tier
   and no web UI; Chromium only ever draws pixels the agent asked for.
 
-## Amendment (2026-12-03): one dark palette
-
-On the operator's decision, Ferrite is dark only (ADR 0033's 2026-12-03
-amendment). Pages get one palette on `:root`: the `--ferrite-*` values are
-the theme's base block, `--ferrite-scheme` is always `dark`, and
-`[data-ferrite-scheme=…]` scopes are gone. The token names and the
-reading-size restyle are unchanged.
+Superseded: a light palette beside the dark one, and
+`[data-ferrite-scheme=…]` scopes; Ferrite is dark only.

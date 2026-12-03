@@ -56,7 +56,7 @@ and background work; the green dot (`OK`) for done; the amber dot (`WARN`,
 question; nothing for idle and parked. Failed keeps its red dot (`DANGER`).
 The amber dot is a mark, not a state: there is no needs-you state or shelf
 in the list, the needs-you toast and the Decision card tell it, and ⌘D
-walks them. This is the operator's decision of 2026-12-03.
+walks them.
 
 **The Inbox.** The nav is one list ([ADR 0040](0040-the-nav-is-the-inbox.md)),
 and which part of it holds a Thread is a view classification, not a fifth

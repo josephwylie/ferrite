@@ -3,16 +3,13 @@ status: accepted
 date: 2026-11-10
 ---
 
-# T3 Code as the transcript reference
+# The transcript's turn grammar, after T3 Code
 
-ADR 0007 made Claude's transcript the reference for both Providers. On
-2026-11-10 the operator compared it with T3 Code (pingdotgg/t3code, open
-source) and chose T3's: its turns read as one quiet header over the
-answer, its work rows say what each step was at a glance, and its
-finished work gets out of the way. T3 Code replaces Claude as the
-reference for how a turn's work is grouped, labelled, folded and timed.
-The measured spec, with T3's file and line for each value, is
-`docs/design/t3-reference/transcript.md`.
+The look prototype is the transcript's reference (ADR 0052). The grammar
+below, which Ferrite took from T3 Code (pingdotgg/t3code, open source) in
+place of Claude's (ADR 0007), is the prototype's too: a turn reads as one
+quiet header over the answer, its work rows say what each step was at a
+glance, and its finished work gets out of the way.
 
 ## What changes
 
@@ -71,9 +68,12 @@ changed-files card, no art, no Rewind and no Fork:
 - **No subagent card.** Subagents are step rows, under one group row when
   started together (ADR 0002).
 
-Superseded: T3's subagent card and changed-files card as new rows, and a
-page card for each page a turn wrote or named. Step rows, the Panel's
-Changes tab and links in the answer stand in their place.
+Superseded: T3 Code, and its measured spec
+(`docs/design/t3-reference/transcript.md`), as the transcript's reference;
+the look prototype is (ADR 0052). T3's subagent card and changed-files
+card as new rows, and a page card for each page a turn wrote or named;
+step rows, the Panel's Changes tab and links in the answer stand in their
+place.
 
 ## What stays from ADR 0007
 
