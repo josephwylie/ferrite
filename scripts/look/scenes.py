@@ -31,8 +31,9 @@ Seeding, with no model and no network:
 - The forge is the host's `gh` with a config of the run's own, which sends
   every request to a Unix socket scenes.py answers (forge.py; Windows has
   none, so there `gh` is signed out): the
-  prototype's pull requests, and no PR for any branch. The run's repo has a
-  GitHub origin only while the Pull requests state shows it.
+  prototype's pull requests, and #566 on feat/one-token-set. Where it is
+  served, the run's repo has its GitHub origin, so the main Thread's branch
+  has the prototype's open pull request.
 - The run's repo (Project 1, renamed Ferrite) gets a small Rust tree with a
   branch `feat/one-token-set` three commits ahead of main plus uncommitted
   edits, so Changes, Review and the @ menu have real content. Storefront,
@@ -452,8 +453,9 @@ def windows_cli(cli):
 
 
 def git(repo, *args):
-    subprocess.run(["git", "-C", str(repo), "-c", "user.name=Look", "-c", "user.email=look@localhost", *args],
-                   check=True, capture_output=True)
+    """What git said, `args` run in `repo`."""
+    return subprocess.run(["git", "-C", str(repo), "-c", "user.name=Look", "-c", "user.email=look@localhost",
+                           *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
 def theme(greys, corners):
@@ -504,6 +506,9 @@ def seed_repo(look):
     git(repo, "commit", "-qam", "Composer reads the float surface")
     path = repo / "crates/ferrite-panel/src/tabs.rs"
     path.write_text(path.read_text().replace("rgb(0x1e1e1e)", "theme::surface::SUNKEN").replace("part_9", "tab_strip"))
+    if look.run.forge.served:
+        git(repo, "remote", "add", "origin", f"{forge.REPOSITORY}.git")
+        forge.HEAD_OIDS["feat/one-token-set"] = git(repo, "rev-parse", "feat/one-token-set")
 
 
 def seed_projects(look):
@@ -521,24 +526,19 @@ def seed_projects(look):
         look.projects[name] = path
 
 
-# The pictures the prototype attaches and reads, cut from a shot: (height,
-# width, top, left) of `thread.jpg`.
-PICTURES = {"sidebar-before.png": (1800, 480, 0, 0), "panel-after.png": (1800, 640, 0, 2240)}
+# The pictures the prototype attaches and reads, cut from a shot: (left,
+# top, right, bottom) of `thread.jpg`. The prototype draws each as the same
+# landscape picture, a sidebar beside lines: the shot's sidebar and its
+# transcript, and its transcript and its panel.
+PICTURES = {"sidebar-before.png": (0, 72, 1440, 972), "panel-after.png": (1440, 72, 2880, 972)}
 
 
 def picture(name, out):
     """`name` of `PICTURES`, written to `out` as a PNG at most 900px."""
-    h, w, y, x = PICTURES[name]
-    if WINDOWS:  # no sips: Pillow, as sheet.py needs
-        from PIL import Image
-        image = Image.open(SHOTS / "thread.jpg").crop((x, y, x + w, y + h))
-        image.thumbnail((900, 900))
-        image.save(out, "PNG")
-        return
-    subprocess.run(["sips", "-s", "format", "png", "--cropToHeightWidth", str(h), str(w), "--cropOffset",
-                    str(y), str(x), str(SHOTS / "thread.jpg"), "--out", str(out)],
-                   check=True, capture_output=True)
-    subprocess.run(["sips", "-Z", "900", str(out)], check=True, capture_output=True)
+    from PIL import Image
+    image = Image.open(SHOTS / "thread.jpg").crop(PICTURES[name])
+    image.thumbnail((900, 900))
+    image.save(out, "PNG")
 
 
 def seed_attachments(look):
@@ -1043,7 +1043,6 @@ def prs_board(look):
     if not look.run.forge.served:
         raise Refused("no forge to list pull requests from (forge.py)")
     look.main("")
-    git(look.run.repo, "remote", "add", "origin", f"{forge.REPOSITORY}.git")
     look.run.click("nav-pull-requests")
     look.run.wait("prs-board")
     look.run.wait(f"prs-row-{forge.PULL_REQUESTS[-1][0]}")
@@ -1805,8 +1804,6 @@ def settle(look, sid):
         pointer_off_nav(look)
     if sid == "ghost-text":
         toggle_suggestions(look)
-    if sid in ("prs", "prs-open"):  # the repo off the forge again
-        git(look.run.repo, "remote", "remove", "origin")
     if sid == "shelf-parked":  # the shelf folded on its last row, the list back at its top
         for key in ("cmd-shift-e", "end", "left", "home", "escape"):
             look.run.key(key)
