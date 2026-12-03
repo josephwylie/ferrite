@@ -102,7 +102,7 @@ pub(crate) fn value(name: &str, reading: ReadingSize) -> Option<String> {
 
 /// The theme block a page gets: every token on `:root`. Changing it
 /// restyles a live page (`WebView::set_theme`).
-pub(crate) fn theme_css(reading: ReadingSize) -> String {
+pub fn theme_css(reading: ReadingSize) -> String {
     let mut css = String::from(":root{");
     for token in TOKENS {
         let name = token.name;

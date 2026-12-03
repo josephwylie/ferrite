@@ -336,7 +336,7 @@ fn browser_annotation_retained_editor_adds_original_evidence_without_a_live_page
 /// while any sheet covers that Composer, and back once the sheet closes.
 #[gpui::test]
 fn a_live_annotation_cannot_send_under_a_sheet(cx: &mut TestAppContext) {
-    use ferrite_pane::visual::web::fake::Call;
+    use ferrite_web::web::fake::Call;
     let (engine, view, _thread, cx) = super::browser_chrome::browser_window(cx, "ba-under-sheet");
     let send_enabled = || {
         engine.journal().iter().rev().find_map(|call| match call {

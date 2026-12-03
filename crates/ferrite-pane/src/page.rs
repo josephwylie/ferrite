@@ -1,6 +1,6 @@
 //! A page beside the transcript (Claude's preview pane): an `.html` file a
 //! turn wrote or named, drawn live by the visuals' engine
-//! (`visual::element::WebView`) in the Panel's Preview tab, or a local
+//! (`ferrite_web::element::WebView`) in the Panel's Preview tab, or a local
 //! address. It opens through `Preview::open_page`.
 //!
 //! The engine draws the agent's own HTML, sandboxed as a visual is: the
@@ -14,8 +14,8 @@ use std::sync::{Arc, OnceLock};
 
 use gpui::{App, Entity, SharedString};
 
-use crate::visual::element::WebView;
-use crate::visual::engine::{Availability, Visuals};
+use ferrite_web::element::WebView;
+use ferrite_web::engine::{Availability, Visuals};
 
 /// Where a page lives.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,9 +131,9 @@ impl PageView {
             Ok(html) => html,
             Err(error) => return Shown::Unshown(error.to_string().into()),
         };
-        let page = crate::visual::web::Page {
+        let page = ferrite_web::web::Page {
             html,
-            theme_css: crate::visual::tokens::theme_css(ferrite_core::settings::ReadingSize::STANDARD),
+            theme_css: ferrite_web::tokens::theme_css(ferrite_core::settings::ReadingSize::STANDARD),
         };
         Shown::Live(
             self.web

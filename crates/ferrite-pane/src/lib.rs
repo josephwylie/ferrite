@@ -28,7 +28,7 @@ pub mod rich;
 pub mod select;
 pub mod status;
 pub mod transcript;
-pub mod visual;
+mod visual;
 
 #[cfg(test)]
 mod tests {

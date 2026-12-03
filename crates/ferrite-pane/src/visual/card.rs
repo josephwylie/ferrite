@@ -24,11 +24,11 @@ use ferrite_core::transcript::BlockId;
 use gpui::prelude::*;
 use gpui::{div, px, rgb, AnyElement, App, Div, Entity, SharedString, Window};
 
-use super::element::{WebView, PLACEHOLDER_HEIGHT};
 use super::{Visual, VisualStatus};
 use crate::pane::{self, Grid};
 use crate::select::TextRuns;
 use ferrite_ui::theme::{self, DANGER, TEXT, TEXT_2, TEXT_3};
+use ferrite_web::element::{WebView, PLACEHOLDER_HEIGHT};
 
 /// The call line's name for every visual.
 pub(crate) const NAME: &str = "Visual";

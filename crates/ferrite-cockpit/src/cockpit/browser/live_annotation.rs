@@ -15,8 +15,8 @@ use ferrite_client::cockpit::Ask;
 use ferrite_core::browser_annotations::{
     Annotation, Capture, LiveFeedback, LiveScreenshot, Selection, Viewport,
 };
-use ferrite_pane::visual::browser_control::CapturedPage;
-use ferrite_pane::visual::live_annotation::{self, Event as LiveEvent, Submission};
+use ferrite_web::browser_control::CapturedPage;
+use ferrite_web::live_annotation::{self, Event as LiveEvent, Submission};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 

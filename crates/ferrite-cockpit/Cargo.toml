@@ -9,7 +9,7 @@ description = "Ferrite's Cockpit: the grid, the nav and the Roster glue"
 doctest = false
 
 [features]
-cef = ["ferrite-pane/cef"]
+cef = ["ferrite-web/cef"]
 # The demo (`demo`): scripted Sessions in an Engine in this process, behind
 # the app's `--demo`, `--load`, `--panes` and `--demo parity`. The Engine is
 # ferrite-client's fixture (ADR 0049), so a released app has neither. The
@@ -38,9 +38,10 @@ headless = [
 # Opt-in native framebuffer artifacts (`cockpit::visual_reference`);
 # excluded from normal application builds. The app's own
 # `visual-reference` feature turns this on.
-visual-reference = ["headless", "ferrite-pane/visual-reference", "ferrite-review/visual-reference"]
+visual-reference = ["headless", "ferrite-pane/visual-reference", "ferrite-web/visual-reference",
+                    "ferrite-review/visual-reference"]
 
-browser-smoke = ["gpui/test-support", "dep:gpui-reference-platform", "ferrite-pane/browser-smoke"]
+browser-smoke = ["gpui/test-support", "dep:gpui-reference-platform", "ferrite-web/browser-smoke"]
 
 [dependencies]
 ferrite-core = { path = "../ferrite-core" }
@@ -54,6 +55,8 @@ ferrite-engine = { path = "../ferrite-engine", optional = true }
 ferrite-ui = { path = "../ferrite-ui" }
 # The Pane: the transcript, the Composer and the Draft.
 ferrite-pane = { path = "../ferrite-pane" }
+# The embedded browser: the Browser's pages, their controls and annotations.
+ferrite-web = { path = "../ferrite-web" }
 # System notifications: herdr-focus-notify, vendored (its README).
 ferrite-focus-notify = { path = "../ferrite-focus-notify" }
 # The Terminal tool: the emulator and its PTY, drawn as a grid.

@@ -523,11 +523,11 @@ impl gpui::RenderOnce for Markdown {
         let link_cwd = cwd.clone();
         let link_preview = preview.clone();
         let link_scope = scope.clone();
-        // A ```mermaid fence draws as its diagram (`visual::diagram`); the
+        // A ```mermaid fence draws as its diagram (`ferrite_web::diagram`); the
         // fence's Markdown (the source, moved in) says whether it has closed.
         let diagrams = self
             .source
-            .contains(crate::visual::diagram::LANGUAGE)
+            .contains(ferrite_web::diagram::LANGUAGE)
             .then_some(self.source);
         let view = TextView::new(&state)
             .link_renderer(move |url, label, window, cx| {
@@ -629,9 +629,9 @@ impl gpui::RenderOnce for Markdown {
                     match fence {
                         Some(fence)
                             if block.lang().as_deref()
-                                == Some(crate::visual::diagram::LANGUAGE) =>
+                                == Some(ferrite_web::diagram::LANGUAGE) =>
                         {
-                            crate::visual::diagram::or_code(
+                            ferrite_web::diagram::or_code(
                                 fence,
                                 block.code().to_string(),
                                 element,
@@ -1681,10 +1681,10 @@ mod file_link_tests {
     /// own height) once drawn.
     #[gpui::test]
     fn a_mermaid_fence_draws_as_its_diagram(cx: &mut TestAppContext) {
-        let engine = std::rc::Rc::new(crate::visual::web::fake::FakeEngine::new());
+        let engine = std::rc::Rc::new(ferrite_web::web::fake::FakeEngine::new());
         cx.update(|cx| {
-            crate::visual::engine::Visuals::install(engine.clone(), cx);
-            crate::visual::diagram::init(true, cx);
+            ferrite_web::engine::Visuals::install(engine.clone(), cx);
+            ferrite_web::diagram::init(true, cx);
         });
         let (_, cx) = fixture(cx, MERMAID);
         cx.simulate_resize(gpui::size(px(1000.), px(800.)));
@@ -1705,7 +1705,7 @@ mod file_link_tests {
         let diagram = cx
             .debug_bounds("mermaid-diagram")
             .expect("the diagram replaces the fence");
-        let height = crate::visual::web::fake::CONTENT_HEIGHT as f32;
+        let height = ferrite_web::web::fake::CONTENT_HEIGHT as f32;
         assert!(
             (diagram.size.height - px(height)).abs() < px(1.),
             "{diagram:?}"
@@ -1720,10 +1720,10 @@ mod file_link_tests {
     /// A fence in a quote closes on a quoted line, and draws all the same.
     #[gpui::test]
     fn a_mermaid_fence_in_a_quote_draws(cx: &mut TestAppContext) {
-        let engine = std::rc::Rc::new(crate::visual::web::fake::FakeEngine::new());
+        let engine = std::rc::Rc::new(ferrite_web::web::fake::FakeEngine::new());
         cx.update(|cx| {
-            crate::visual::engine::Visuals::install(engine.clone(), cx);
-            crate::visual::diagram::init(true, cx);
+            ferrite_web::engine::Visuals::install(engine.clone(), cx);
+            ferrite_web::diagram::init(true, cx);
         });
         let (_, cx) = fixture(cx, "> ```mermaid\n> graph TD\n> ```\n\nAfter");
         cx.simulate_resize(gpui::size(px(1000.), px(800.)));
@@ -1737,7 +1737,7 @@ mod file_link_tests {
     /// Without an engine, or with visuals off, the fence stays code.
     #[gpui::test]
     fn a_mermaid_fence_stays_code_without_visuals(cx: &mut TestAppContext) {
-        cx.update(|cx| crate::visual::diagram::init(true, cx));
+        cx.update(|cx| ferrite_web::diagram::init(true, cx));
         let (_, cx) = fixture(cx, MERMAID);
         cx.simulate_resize(gpui::size(px(1000.), px(800.)));
         cx.run_until_parked();
@@ -1753,10 +1753,10 @@ mod file_link_tests {
 
     #[gpui::test]
     fn a_mermaid_fence_stays_code_with_visuals_off(cx: &mut TestAppContext) {
-        let engine = std::rc::Rc::new(crate::visual::web::fake::FakeEngine::new());
+        let engine = std::rc::Rc::new(ferrite_web::web::fake::FakeEngine::new());
         cx.update(|cx| {
-            crate::visual::engine::Visuals::install(engine.clone(), cx);
-            crate::visual::diagram::init(false, cx);
+            ferrite_web::engine::Visuals::install(engine.clone(), cx);
+            ferrite_web::diagram::init(false, cx);
         });
         let (_, cx) = fixture(cx, MERMAID);
         cx.simulate_resize(gpui::size(px(1000.), px(800.)));

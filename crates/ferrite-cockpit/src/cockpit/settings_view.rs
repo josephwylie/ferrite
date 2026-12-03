@@ -235,7 +235,7 @@ impl CockpitView {
         if let Ok(mut defaults) = self.prefs.defaults.lock() {
             *defaults = ferrite_core::settings::SessionDefaults::from_settings(&self.prefs.settings);
         }
-        ferrite_pane::visual::diagram::set_enabled(
+        ferrite_web::diagram::set_enabled(
             self.prefs.settings.visuals != ferrite_core::visual::Level::Off,
             cx,
         );

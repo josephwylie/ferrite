@@ -19,7 +19,7 @@
 //! The console is page-writable, so a page can spoof the message. It can only
 //! misreport its *own* height, which the host clamps; nothing else listens.
 
-use crate::visual::web::Page;
+use crate::web::Page;
 
 /// Prefix of the console line carrying the content height.
 const HEIGHT_PREFIX: &str = "\u{1}ferrite:height:";

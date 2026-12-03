@@ -132,13 +132,13 @@ pub fn shutdown_on_quit(cx: &mut App) {
 }
 
 /// Start Chromium now, on this thread and without GPUI, from what [`boot`]
-/// found: the headless smoke test's way in (`visual::smoke`).
+/// found: the headless smoke test's way in ([`crate::smoke`]).
 #[cfg(feature = "cef")]
 pub(crate) fn start_now() -> Result<Rc<dyn Engine>, String> {
     match BOOTED.with(|booted| booted.borrow_mut().take()) {
         Some(State::Dormant(dormant)) => Ok(Rc::new(dormant.start()?)),
         Some(State::Unavailable(why)) => Err(why.into()),
-        _ => Err("visual::boot() hasn't run".into()),
+        _ => Err("ferrite_web::boot() hasn't run".into()),
     }
 }
 

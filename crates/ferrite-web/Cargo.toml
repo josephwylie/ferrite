@@ -1,0 +1,60 @@
+[package]
+name = "ferrite-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ferrite's embedded browser: web pages drawn inline by an off-screen engine"
+
+[lib]
+doctest = false
+
+[features]
+# Pages drawn by Chromium (CEF, off-screen; ADR 0013). The app's own `cef`
+# feature turns this on; see its Cargo.toml.
+cef = ["dep:cef", "dep:tungstenite", "dep:getrandom", "dep:base64"]
+# The visuals' own snapshots (`shots`), which the app's reference captures
+# drive.
+visual-reference = ["gpui/test-support"]
+# Bounded packaged acceptance dispatch/completion hooks, absent from releases.
+browser-smoke = []
+
+[dependencies]
+ferrite-core = { path = "../ferrite-core" }
+ferrite-ui = { path = "../ferrite-ui" }
+# The kit facade keeps the renderer, native platform and components on one
+# compatible stack. Keep the gpui import name for derives and existing code.
+gpui = { package = "gpui-kit", version = "=0.6.0" }
+serde_json = { workspace = true }
+url = "2"
+tungstenite = { version = "0.24", default-features = false, features = ["handshake"], optional = true }
+getrandom = { version = "0.3", optional = true }
+base64 = { version = "0.22", optional = true }
+# A rendered frame becomes a gpui RenderImage (which holds image::Frames),
+# and the agent's screenshot is a PNG. Already in the tree via gpui.
+image = { version = "0.25.1", default-features = false, features = ["png"] }
+# The engine's wake -> cx.notify bridge (a channel a foreground task
+# drains). Already in the tree via gpui.
+futures = "0.3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Chromium Embedded Framework bindings (tauri-apps/cef-rs), the `cef`
+# feature's engine. Only the sandbox feature: the bundling helpers
+# (`build-util`) pull in clap/cargo_metadata, and install-app.sh does that job.
+cef = { version = "=154.5.0", default-features = false, features = ["sandbox"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+# The same engine on Windows, without `sandbox`: CEF's Windows sandbox only
+# runs inside its bootstrap launcher (ADR 0013), which Ferrite doesn't use.
+cef = { version = "=154.5.0", default-features = false, features = ["sandbox"], optional = true }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse"] }
+
+[dev-dependencies]
+# The test programs' own temporary folder (ferrite-core/src/test_temp.rs).
+ctor = "1"
+libc = "0.2"
+gpui = { package = "gpui-kit", version = "=0.6.0", features = ["test-support"] }
+ferrite-core = { path = "../ferrite-core", features = ["test-support"] }
+ferrite-ui = { path = "../ferrite-ui", features = ["test-support"] }
+# The browser controller's sockets, tested without the `cef` feature.
+tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
+getrandom = "0.3"

@@ -664,10 +664,10 @@ fn find_counts_what_a_markdown_view_marks(cx: &mut TestAppContext) {
 /// brought into view.
 #[gpui::test]
 fn find_counts_a_fence_drawn_as_its_diagram(cx: &mut TestAppContext) {
-    let engine = std::rc::Rc::new(ferrite_pane::visual::web::fake::FakeEngine::new());
+    let engine = std::rc::Rc::new(ferrite_web::web::fake::FakeEngine::new());
     cx.update(|cx| {
-        ferrite_pane::visual::engine::Visuals::install(engine, cx);
-        ferrite_pane::visual::diagram::init(true, cx);
+        ferrite_web::engine::Visuals::install(engine, cx);
+        ferrite_web::diagram::init(true, cx);
     });
     let pad = "A paragraph that only pads the document.\n\n".repeat(60);
     let source = format!("```mermaid\ngraph TD\n  needle --> B\n```\n\n{pad}The last needle.\n");

@@ -46,11 +46,11 @@ use super::web::{Engine, Frame, Page, Viewport};
 use ferrite_ui::theme;
 
 /// The fence language drawn as a diagram.
-pub(crate) const LANGUAGE: &str = "mermaid";
+pub const LANGUAGE: &str = "mermaid";
 
 /// mermaid.js, vendored (`assets/mermaid/README.md`).
 #[cfg(any(feature = "cef", test))]
-const MERMAID_JS: &str = include_str!("../../assets/mermaid/mermaid.min.js");
+const MERMAID_JS: &str = include_str!("../assets/mermaid/mermaid.min.js");
 /// A build without Chromium never draws a page, so it doesn't carry the
 /// bundle (~5.5 MB).
 #[cfg(not(any(feature = "cef", test)))]
@@ -217,7 +217,7 @@ pub fn set_enabled(enabled: bool, cx: &mut App) {
 /// (the fence's own element). `fence` is the fence's whole Markdown, from
 /// its opening line to its closing one if that has arrived; `code` is
 /// what it holds. `size` is the prose size it sits in, px.
-pub(crate) fn or_code(
+pub fn or_code(
     fence: &str,
     code: String,
     element: AnyElement,
@@ -550,8 +550,8 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
-    use crate::visual::web::fake::{Call, FakeEngine};
-    use crate::visual::web::{Input, Updates, View, Wake};
+    use crate::web::fake::{Call, FakeEngine};
+    use crate::web::{Input, Updates, View, Wake};
 
     /// An engine whose one page reports the heights the test gives it, when
     /// the test gives them (the fake engine always reports a drawn page).

@@ -168,10 +168,10 @@ impl FakeEngine {
 
     /// Deliver a guest event. Cleanup stays pending until the test supplies
     /// `Closed`, so a host cannot accidentally release protection early.
-    pub fn annotation_event(&self, event: crate::visual::live_annotation::Event) {
+    pub fn annotation_event(&self, event: crate::live_annotation::Event) {
         let page = self.page().expect("a browser page is open");
         assert!(page.annotation.get().is_some(), "a live annotation is active");
-        if matches!(event, crate::visual::live_annotation::Event::Closed) {
+        if matches!(event, crate::live_annotation::Event::Closed) {
             page.annotation.set(None);
         }
         page.annotation_events.borrow_mut().push_back(event);
@@ -344,7 +344,7 @@ struct BrowserNavigation {
     annotation: Cell<Option<u64>>,
     annotation_finishing: Cell<bool>,
     annotation_send_enabled: Cell<bool>,
-    annotation_events: RefCell<VecDeque<crate::visual::live_annotation::Event>>,
+    annotation_events: RefCell<VecDeque<crate::live_annotation::Event>>,
     wake: Rc<dyn Fn()>,
 }
 impl View for BrowserHandle {
@@ -395,12 +395,12 @@ impl BrowserView for BrowserHandle {
         self.navigation.annotation.set(Some(generation));
         self.navigation.annotation_finishing.set(false);
         self.navigation.annotation_send_enabled.set(send_enabled);
-        self.navigation.annotation_events.borrow_mut().push_back(crate::visual::live_annotation::Event::Ready);
+        self.navigation.annotation_events.borrow_mut().push_back(crate::live_annotation::Event::Ready);
         self.journal.borrow_mut().push(Call::AnnotationStarted(generation, send_enabled));
         (self.navigation.wake)();
         Ok(())
     }
-    fn take_annotation_event(&self) -> Option<crate::visual::live_annotation::Event> {
+    fn take_annotation_event(&self) -> Option<crate::live_annotation::Event> {
         self.navigation.annotation_events.borrow_mut().pop_front()
     }
     fn set_annotation_send_enabled(&self, enabled: bool) {
@@ -739,7 +739,7 @@ fn parse_bg(css: &str) -> [u8; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::visual::web::Modifiers;
+    use crate::web::Modifiers;
     use std::cell::Cell;
 
     const VIEWPORT: Viewport = Viewport {

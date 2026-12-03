@@ -5,7 +5,7 @@ use super::*;
 
 #[gpui::test]
 fn browser_chrome_keeps_its_geometry_through_loading_empty_and_failure(cx: &mut TestAppContext) {
-    use ferrite_pane::visual::{
+    use ferrite_web::{
         engine::Visuals,
         web::fake::{Call, FakeEngine},
     };
@@ -113,7 +113,7 @@ fn browser_chrome_keeps_its_geometry_through_loading_empty_and_failure(cx: &mut 
 
 #[gpui::test]
 fn a_pending_new_tab_can_be_left_by_its_page_tab_or_escape(cx: &mut TestAppContext) {
-    use ferrite_pane::visual::{engine::Visuals, web::fake::FakeEngine};
+    use ferrite_web::{engine::Visuals, web::fake::FakeEngine};
     let (core, thread, _) = browser_core("bnt-back");
     bind_production_keys(cx);
     let engine = std::rc::Rc::new(FakeEngine::new());
@@ -255,14 +255,14 @@ fn choosing_the_page_tab_puts_back_its_address_over_a_new_tabs_draft(cx: &mut Te
 }
 
 pub(super) type Window<'a> = (
-    std::rc::Rc<ferrite_pane::visual::web::fake::FakeEngine>,
+    std::rc::Rc<ferrite_web::web::fake::FakeEngine>,
     Entity<CockpitView>,
     ThreadKey,
     &'a mut gpui::VisualTestContext,
 );
 
 pub(super) fn browser_window<'a>(cx: &'a mut TestAppContext, name: &str) -> Window<'a> {
-    use ferrite_pane::visual::{engine::Visuals, web::fake::FakeEngine};
+    use ferrite_web::{engine::Visuals, web::fake::FakeEngine};
     let (core, thread, _) = browser_core(name);
     bind_production_keys(cx);
     let engine = std::rc::Rc::new(FakeEngine::new());
@@ -316,9 +316,9 @@ fn tab_count(view: &Entity<CockpitView>, thread: ThreadKey, cx: &mut gpui::Visua
 
 #[gpui::test]
 fn a_new_tab_acts_on_no_page_and_cancel_returns_to_the_page(cx: &mut TestAppContext) {
-    use ferrite_pane::visual::web::fake::Call;
+    use ferrite_web::web::fake::Call;
     let (engine, view, thread, cx) = browser_window(cx, "bnt-cancel");
-    let navigations = |engine: &ferrite_pane::visual::web::fake::FakeEngine| {
+    let navigations = |engine: &ferrite_web::web::fake::FakeEngine| {
         engine
             .journal()
             .iter()
@@ -367,7 +367,7 @@ fn the_only_page_closes_from_the_toolbar_and_a_new_tab_needs_a_page_to_show_a_st
 
 #[gpui::test]
 fn a_page_script_dialog_names_its_origin_and_answers_the_page(cx: &mut TestAppContext) {
-    use ferrite_pane::visual::web::{
+    use ferrite_web::web::{
         fake::Call, DialogAnswer, DialogKind, DialogRequest,
     };
     let (engine, _view, _thread, cx) = browser_window(cx, "bnt-dialog");
@@ -433,7 +433,7 @@ fn a_page_asking_for_a_new_window_gets_a_tab(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_right_click_on_a_link_offers_the_page_menu(cx: &mut TestAppContext) {
-    use ferrite_pane::visual::web::PageContext;
+    use ferrite_web::web::PageContext;
     let (engine, view, thread, cx) = browser_window(cx, "bnt-menu");
     engine.right_click(PageContext {
         link: Some("http://localhost:5173/next".into()),
@@ -490,10 +490,10 @@ fn open_second_page(
     second
 }
 
-fn alert(message: &str) -> ferrite_pane::visual::web::DialogRequest {
-    ferrite_pane::visual::web::DialogRequest {
+fn alert(message: &str) -> ferrite_web::web::DialogRequest {
+    ferrite_web::web::DialogRequest {
         origin: "http://localhost:5173".into(),
-        kind: ferrite_pane::visual::web::DialogKind::Alert,
+        kind: ferrite_web::web::DialogKind::Alert,
         message: message.into(),
     }
 }
@@ -636,7 +636,7 @@ fn a_popup_during_a_new_tab_leaves_what_was_typed_for_the_new_tab(cx: &mut TestA
 fn retry_reloads_a_failed_page(
     cx: &mut TestAppContext,
 ) {
-    use ferrite_pane::visual::web::fake::Call;
+    use ferrite_web::web::fake::Call;
     let (engine, _view, _thread, cx) = browser_window(cx, "bnt-retry");
     let address = cx.debug_bounds("browser-address").unwrap();
     cx.simulate_click(address.center(), gpui::Modifiers::none());
@@ -644,7 +644,7 @@ fn retry_reloads_a_failed_page(
     cx.simulate_input("file:///not-a-page");
     cx.simulate_keystrokes("enter");
     until(cx, |cx| cx.debug_bounds("browser-retry").is_some());
-    let navigations = |engine: &ferrite_pane::visual::web::fake::FakeEngine| {
+    let navigations = |engine: &ferrite_web::web::fake::FakeEngine| {
         engine
             .journal()
             .iter()

@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use cef::*;
 
 use super::{document, input, Global, PageDoc, ViewState, MAX_HEIGHT, SCHEME};
-use crate::visual::web::{DialogKind, DialogRequest, Frame as WebFrame, PageContext};
+use crate::web::{DialogKind, DialogRequest, Frame as WebFrame, PageContext};
 
 /// The native cursor `on_cursor_change` is handed (unused: the view reports
 /// the cursor's kind, and the host draws its own).

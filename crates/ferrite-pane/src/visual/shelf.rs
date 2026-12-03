@@ -27,14 +27,14 @@ use ferrite_core::transcript::BlockId;
 use gpui::{px, AnyElement, App, ClipboardItem, Entity, ListState, Pixels, Subscription, Window};
 
 use super::card::{self, Actions, Stage, MIN_LIVE_WIDTH};
-use super::element::{HeightChanged, Reach, WebView};
-use super::engine::{Availability, Visuals};
-use super::tokens;
-use super::web::Page;
 use super::{Visual, VisualStatus};
 use crate::pane::Grid;
 use crate::select::TextRuns;
 use ferrite_ui::theme;
+use ferrite_web::element::{HeightChanged, Reach, WebView};
+use ferrite_web::engine::{Availability, Visuals};
+use ferrite_web::tokens;
+use ferrite_web::web::Page;
 
 /// Keep views live within this many viewport heights of the screen: they open
 /// (or reload) here, before they scroll in.
@@ -210,7 +210,7 @@ impl Shelf {
         let width = page_width(content);
         let live_width = width >= MIN_LIVE_WIDTH;
         if live_width {
-            super::renderer::note_page_width(width);
+            ferrite_web::renderer::note_page_width(width);
         }
         for (index, visual) in rows.iter().filter(|(_, visual)| shows_page(visual)) {
             let distance = distance(list, *index, span * FAR, height_of);

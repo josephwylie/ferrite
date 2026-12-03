@@ -2324,6 +2324,7 @@ dependencies = [
  "ferrite-pane",
  "ferrite-server",
  "ferrite-ui",
+ "ferrite-web",
  "gpui-kit",
  "gpui-pre-reqwest-client",
  "libc",
@@ -2384,6 +2385,7 @@ dependencies = [
  "ferrite-terminal",
  "ferrite-tools",
  "ferrite-ui",
+ "ferrite-web",
  "futures",
  "gpui-base",
  "gpui-kit",
@@ -2493,24 +2495,20 @@ dependencies = [
 name = "ferrite-pane"
 version = "0.4.0"
 dependencies = [
- "base64 0.22.1",
- "cef",
  "ctor",
  "ferrite-client",
  "ferrite-core",
  "ferrite-reviewr",
  "ferrite-ui",
+ "ferrite-web",
  "futures",
- "getrandom 0.3.4",
  "gpui-base",
  "gpui-kit",
  "image",
  "libc",
  "percent-encoding",
  "serde_json",
- "tungstenite 0.24.0",
  "url",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2632,6 +2630,26 @@ version = "0.4.0"
 dependencies = [
  "ferrite-core",
  "gpui-kit",
+]
+
+[[package]]
+name = "ferrite-web"
+version = "0.4.0"
+dependencies = [
+ "base64 0.22.1",
+ "cef",
+ "ctor",
+ "ferrite-core",
+ "ferrite-ui",
+ "futures",
+ "getrandom 0.3.4",
+ "gpui-kit",
+ "image",
+ "libc",
+ "serde_json",
+ "tungstenite 0.24.0",
+ "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

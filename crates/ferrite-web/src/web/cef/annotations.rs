@@ -1,7 +1,7 @@
 //! A correlated DevTools response is the only authority for guest submissions.
 //! The page cannot access the isolated world or its closed editor shadow root.
 use super::ViewState;
-use crate::visual::live_annotation::{self, Event};
+use crate::live_annotation::{self, Event};
 use cef::*;
 use serde_json::{json, Value};
 use std::collections::VecDeque;

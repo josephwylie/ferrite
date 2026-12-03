@@ -15,7 +15,7 @@ pub(in crate::cockpit) struct Controls {
     active: Option<ActiveControl>,
     #[cfg(feature = "cef")]
     pub(in crate::cockpit) controller:
-        Option<std::sync::Arc<ferrite_pane::visual::browser_control::native::Worker>>,
+        Option<std::sync::Arc<ferrite_web::browser_control::native::Worker>>,
     #[cfg(feature = "cef")]
     capture_queue: std::collections::VecDeque<CaptureRequest>,
     #[cfg(feature = "cef")]
@@ -38,7 +38,7 @@ struct CaptureRequest {
     owner: Owner,
     document: Document,
     reply: std::sync::mpsc::SyncSender<
-        Result<ferrite_pane::visual::browser_control::CapturedPage, String>,
+        Result<ferrite_web::browser_control::CapturedPage, String>,
     >,
     queued: std::time::Instant,
     point: Option<ferrite_core::browser_annotations::Point>,
@@ -51,7 +51,7 @@ struct RunningCapture {
     viewport: BrowserViewport,
     url: String,
     manual: Rc<RefCell<manual::Manual>>,
-    answer: std::sync::mpsc::Receiver<ferrite_pane::visual::browser_control::native::Event>,
+    answer: std::sync::mpsc::Receiver<ferrite_web::browser_control::native::Event>,
 }
 
 #[cfg(feature = "cef")]
@@ -60,7 +60,7 @@ struct ActiveControl {
     native_generation: u64,
     epoch: u64,
     manual: Rc<RefCell<manual::Manual>>,
-    answer: std::sync::mpsc::Receiver<ferrite_pane::visual::browser_control::native::Event>,
+    answer: std::sync::mpsc::Receiver<ferrite_web::browser_control::native::Event>,
     phase: Phase,
 }
 
@@ -70,7 +70,7 @@ enum Phase {
     AwaitingGrant {
         started: std::time::Instant,
         permission:
-            std::sync::mpsc::SyncSender<ferrite_pane::visual::browser_control::native::Permission>,
+            std::sync::mpsc::SyncSender<ferrite_web::browser_control::native::Permission>,
         answer: ferrite_client::cockpit::Ask<u64>,
     },
     Running,
@@ -112,7 +112,7 @@ impl Controls {
         document: Document,
         point: Option<ferrite_core::browser_annotations::Point>,
     ) -> std::sync::mpsc::Receiver<
-        Result<ferrite_pane::visual::browser_control::CapturedPage, String>,
+        Result<ferrite_web::browser_control::CapturedPage, String>,
     > {
         let (reply, answer) = std::sync::mpsc::sync_channel(1);
         #[cfg(feature = "cef")]
@@ -151,7 +151,7 @@ impl Controls {
     #[cfg(feature = "cef")]
     fn pump_captures(&mut self, threads: &Threads, cx: &mut gpui::App) {
         use ferrite_core::browser::{Control, Outcome};
-        use ferrite_pane::visual::browser_control::{
+        use ferrite_web::browser_control::{
             native::{screenshot_bytes, Event as NativeEvent, Worker},
             CapturedPage,
         };
@@ -178,11 +178,11 @@ impl Controls {
                 match running.answer.try_recv() {
                     Ok(NativeEvent::Ready(authorize)) => {
                         let permission = if unchanged() {
-                            ferrite_pane::visual::browser_control::native::Permission::Grant {
+                            ferrite_web::browser_control::native::Permission::Grant {
                                 deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),
                             }
                         } else {
-                            ferrite_pane::visual::browser_control::native::Permission::Deny
+                            ferrite_web::browser_control::native::Permission::Deny
                         };
                         let _ = authorize.send(permission);
                     }
@@ -333,7 +333,7 @@ impl Controls {
                     ..
                 } = &running.phase
                 {
-                    use ferrite_pane::visual::browser_control::native::Permission;
+                    use ferrite_web::browser_control::native::Permission;
                     if !running.unchanged(threads) {
                         let _ = permission.send(Permission::Deny);
                         break Some(running.interrupted("The page or operator state changed while dispatch authorization was pending"));
@@ -371,8 +371,8 @@ impl Controls {
                     }
                 }
                 match running.answer.try_recv() {
-                    Ok(ferrite_pane::visual::browser_control::native::Event::Ready(authorize)) => {
-                        use ferrite_pane::visual::browser_control::native::Permission;
+                    Ok(ferrite_web::browser_control::native::Event::Ready(authorize)) => {
+                        use ferrite_web::browser_control::native::Permission;
                         if !matches!(running.phase, Phase::Attaching)
                             || !running.unchanged(threads)
                         {
@@ -400,7 +400,7 @@ impl Controls {
                             answer,
                         };
                     }
-                    Ok(ferrite_pane::visual::browser_control::native::Event::Finished(outcome)) => {
+                    Ok(ferrite_web::browser_control::native::Event::Finished(outcome)) => {
                         break Some(outcome)
                     }
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -489,7 +489,7 @@ impl Controls {
                     continue;
                 };
                 let worker = self.controller.get_or_insert_with(
-                    ferrite_pane::visual::browser_control::native::Worker::shared,
+                    ferrite_web::browser_control::native::Worker::shared,
                 );
                 let generation = page.native.state().document_generation;
                 let epoch = page.native.control_epoch();

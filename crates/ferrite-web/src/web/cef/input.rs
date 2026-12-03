@@ -1,9 +1,9 @@
-//! Translating the seam's [`Input`](crate::visual::web::Input) pieces into CEF events,
+//! Translating the seam's [`Input`](crate::web::Input) pieces into CEF events,
 //! and CEF cursors back into [`Cursor`].
 
 use cef::{CursorType, KeyEvent, KeyEventType, MouseButtonType, MouseEvent};
 
-use crate::visual::web::{Cursor, Modifiers, MouseButton};
+use crate::web::{Cursor, Modifiers, MouseButton};
 
 // cef_event_flags_t bits.
 const SHIFT: u32 = 1 << 1;

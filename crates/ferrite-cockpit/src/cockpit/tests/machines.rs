@@ -2845,7 +2845,7 @@ pub(super) fn browser_core(name: &str) -> (Cockpit, ThreadKey, ferrite_core::bro
 #[gpui::test]
 fn conversation_browser_shares_the_live_preview_and_new_tab_opens_separately(cx: &mut TestAppContext) {
     use ferrite_core::browser::Action;
-    use ferrite_pane::visual::{engine::Visuals, web::fake::{Call, FakeEngine}};
+    use ferrite_web::{engine::Visuals, web::fake::{Call, FakeEngine}};
     let (core, thread, document) = browser_core("browser-preview");
     bind_production_keys(cx);
     let engine = std::rc::Rc::new(FakeEngine::new());
@@ -2943,7 +2943,7 @@ fn conversation_browser_shares_the_live_preview_and_new_tab_opens_separately(cx:
 fn browser_live_annotation_keeps_focus_and_protection_until_guest_cleanup(cx: &mut TestAppContext) {
     use ferrite_core::browser::Action;
     use ferrite_client::cockpit::{Attach, Endpoint, ServerState};
-    use ferrite_pane::visual::{
+    use ferrite_web::{
         engine::Visuals,
         live_annotation::{Event, Submission},
         web::{fake::{Call, FakeEngine}, Input},

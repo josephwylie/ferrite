@@ -1,7 +1,7 @@
 //! Immediate native pause, followed by the Server's revision-bound gesture.
 //! Pointer holds end on release/cancel; typing/wheel/hover settle after quiet.
 use ferrite_core::browser::Document;
-use ferrite_pane::visual::web::{BrowserView, Input};
+use ferrite_web::web::{BrowserView, Input};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::{Rc, Weak};
@@ -205,7 +205,7 @@ impl Manual {
     pub fn finish(&mut self, reason: Finish) -> Option<(Document, u64)> {
         #[cfg(feature = "browser-smoke")]
         if self.active {
-            ferrite_pane::visual::hold_trace::record(serde_json::json!({
+            ferrite_web::hold_trace::record(serde_json::json!({
                 "kind": "finish",
                 "reason": format!("{reason:?}"),
                 "tab": self.peers.as_ref().map(|(_, tab)| *tab),

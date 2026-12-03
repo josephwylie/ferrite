@@ -52,7 +52,6 @@ mod windows_bootstrap;
 pub use entry::run;
 
 use ferrite_cockpit::{cockpit, cockpit_window, ferrite_update, machines};
-use ferrite_pane::visual;
 use ferrite_ui::keymap::{Hide, HideOthers, Minimize, Quit, ShowAll, Zoom};
 use ferrite_ui::{frame, icons, keymap, motion, platform_text, register_fonts, theme};
 
@@ -101,11 +100,11 @@ pub fn launch() {
     // by Chromium with `--type=…`; it runs the helper and exits here, before
     // any shell, store or window. In the app this only readies Chromium
     // (ADR 0013); it starts on the first visual.
-    visual::boot();
-    // Chromium's headless check, run by CI where it ships (`visual::smoke`).
+    ferrite_web::boot();
+    // Chromium's headless check, run by CI where it ships (`ferrite_web::smoke`).
     #[cfg(feature = "cef")]
     if std::env::args().nth(1).as_deref() == Some("--visual-smoke") {
-        std::process::exit(visual::smoke::run());
+        std::process::exit(ferrite_web::smoke::run());
     }
     // The frame every window of this process wears, captures included.
     frame::install(ferrite_frame::Frame {
@@ -162,10 +161,10 @@ pub fn launch() {
         );
         return;
     }
-    // Visuals' agent screenshots (`visual::shots::snapshots`).
+    // Visuals' agent screenshots (`ferrite_web::shots::snapshots`).
     #[cfg(feature = "visual-reference")]
     if std::env::args().nth(1).as_deref() == Some("--visual-snapshots") {
-        visual::shots::snapshots(
+        ferrite_web::shots::snapshots(
             std::env::args()
                 .nth(2)
                 .expect("an output directory is required"),
@@ -267,9 +266,9 @@ pub fn launch() {
             ferrite_pane::pane::init_components(cx);
             motion::init(cx);
             register_fonts(cx);
-            visual::init(cx);
-            visual::engine::shutdown_on_quit(cx);
-            visual::diagram::init(settings.visuals != ferrite_core::visual::Level::Off, cx);
+            ferrite_web::init(cx);
+            ferrite_web::engine::shutdown_on_quit(cx);
+            ferrite_web::diagram::init(settings.visuals != ferrite_core::visual::Level::Off, cx);
 
             // A refused key is said by the window (`cockpit::user_commands`).
             let (keys, keys_refused) = keymap::with_user_keys(keymap::PLATFORM, &settings.keys);
@@ -298,7 +297,7 @@ pub fn launch() {
                 // The Server's agents' `show_visual` calls are drawn by the
                 // app's off-screen browser (ADR 0013).
                 let renderer: std::sync::Arc<dyn ferrite_core::visual::Renderer> =
-                    std::sync::Arc::new(visual::renderer::start(cx));
+                    std::sync::Arc::new(ferrite_web::renderer::start(cx));
                 // This computer's Server, `--remote`'s machine and every
                 // enabled saved one, held at once (ADR 0026).
                 let mut machines = machines::Machines::new(

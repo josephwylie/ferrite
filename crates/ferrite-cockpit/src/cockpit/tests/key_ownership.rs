@@ -3,8 +3,8 @@
 //! that takes a key from its owner fails the test.
 use super::*;
 use crate::cockpit::surfaces::SurfaceId;
-use ferrite_pane::visual::web::fake::{Call, FakeEngine};
-use ferrite_pane::visual::web::Input;
+use ferrite_web::web::fake::{Call, FakeEngine};
+use ferrite_web::web::Input;
 
 const SENTINEL: &str = "an unsent draft";
 
@@ -333,7 +333,7 @@ fn the_browser_page_gets_the_keys_the_host_binds(cx: &mut TestAppContext) {
     let (core, _, _) = super::machines::browser_core("key-browser");
     bind_production_keys(cx);
     let engine = std::rc::Rc::new(FakeEngine::new());
-    cx.update(|cx| ferrite_pane::visual::engine::Visuals::install(engine.clone(), cx));
+    cx.update(|cx| ferrite_web::engine::Visuals::install(engine.clone(), cx));
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1600.), px(900.)));
     until(cx, |cx| engine.live_views() == 1 && cx.debug_bounds("browser-preview").is_some());

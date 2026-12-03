@@ -3,8 +3,8 @@ fn main() {
     // library; both the app DLL and ordinary executable delay-load it.
     // Without this, a build with no Chromium beside it (a lone
     // `cargo install` copy) would fail to start at all. Delay-loaded, it is
-    // loaded on the first CEF call, which `visual::boot` makes only once it
-    // has seen the DLL there. CEF's own build delay-loads it the same way.
+    // loaded on the first CEF call, which `ferrite_web::boot` makes only once
+    // it has seen the DLL there. CEF's own build delay-loads it the same way.
     let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
     if windows {
         // The production Window overflows Windows' default 1 MiB main stack

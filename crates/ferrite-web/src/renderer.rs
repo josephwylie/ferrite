@@ -47,7 +47,7 @@ static PAGE_WIDTH: AtomicU32 = AtomicU32::new(0);
 
 /// Note the width a transcript lays its pages out at: the agent's
 /// screenshot is taken at it, so it checks what the operator sees.
-pub(crate) fn note_page_width(width: f32) {
+pub fn note_page_width(width: f32) {
     if width >= 1. {
         PAGE_WIDTH.store(width.round() as u32, Ordering::Relaxed);
     }
@@ -300,7 +300,7 @@ pub(super) async fn engine(cx: &AsyncApp) -> Result<Rc<dyn Engine>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::visual::web::fake::{FakeEngine, CONTENT_HEIGHT};
+    use crate::web::fake::{FakeEngine, CONTENT_HEIGHT};
     use gpui::TestAppContext;
 
     #[test]

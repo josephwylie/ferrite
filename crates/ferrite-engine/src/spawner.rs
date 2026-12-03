@@ -30,7 +30,8 @@ pub struct Spawn {
     pub browser: Option<ferrite_core::browser::Client>,
     pub defaults: Arc<Mutex<SessionDefaults>>,
     /// What answers an agent's `show_visual` with a screenshot (the app's
-    /// off-screen browser, `visual::renderer`). `None`: the tool isn't offered.
+    /// off-screen browser, `ferrite_web::renderer`). `None`: the tool isn't
+    /// offered.
     pub renderer: Option<Arc<dyn ferrite_core::visual::Renderer>>,
     /// The Server's API socket, told to each agent (`FERRITE_SOCKET`) so it
     /// can drive other Threads (ADR 0027). `None` where there is no API.

@@ -532,7 +532,7 @@ impl TranscriptView {
         let times = answer_times(&input.body.blocks);
         // Chromium came up (the first visual asked for it): draw the
         // visuals that were waiting.
-        cx.observe_global::<crate::visual::engine::Visuals>(|_, cx| cx.notify())
+        cx.observe_global::<ferrite_web::engine::Visuals>(|_, cx| cx.notify())
             .detach();
         let weak = cx.entity().downgrade();
         let visuals = crate::visual::Shelf::new(Rc::new(move |id: &str, cx: &mut App| {

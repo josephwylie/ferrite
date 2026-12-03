@@ -5,7 +5,7 @@
 //! says what the window saw when the hold went.
 use super::*;
 use ferrite_core::browser::State;
-use ferrite_pane::visual::hold_trace;
+use ferrite_web::hold_trace;
 use std::path::Path;
 
 #[derive(Default)]

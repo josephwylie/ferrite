@@ -20,7 +20,7 @@ unsafe extern "C" fn RunWinMain(
     }
     // SAFETY: only the CEF bootstrap invokes this exported entry, and its
     // broker context remains valid until this function returns.
-    unsafe { ferrite_pane::visual::web::cef::windows_bootstrap(sandbox_info.cast()) };
+    unsafe { ferrite_web::web::cef::windows_bootstrap(sandbox_info.cast()) };
     // Panics must not unwind across the C entry point into the bootstrap.
     match std::panic::catch_unwind(crate::run) {
         Ok(()) => 0,

@@ -22,7 +22,7 @@ use ferrite_core::ThreadKey;
 use ferrite_core::browser::{Action, Document, Lease, Owner, PageState, State, Tab, TabId};
 use ferrite_client::cockpit::Ask;
 use ferrite_pane::composer::{Composer, Role};
-use ferrite_pane::visual::{
+use ferrite_web::{
     element::WebView,
     engine::{Availability, Visuals},
     web::{
@@ -1041,13 +1041,13 @@ impl CockpitView {
                             page.can_forward = current.can_forward;
                             page.error = current.error;
                             page.dirty = match current.dirty {
-                                ferrite_pane::visual::web::BrowserDirty::Clean => {
+                                ferrite_web::web::BrowserDirty::Clean => {
                                     ferrite_core::browser::Dirty::Clean
                                 }
-                                ferrite_pane::visual::web::BrowserDirty::Dirty => {
+                                ferrite_web::web::BrowserDirty::Dirty => {
                                     ferrite_core::browser::Dirty::Dirty
                                 }
-                                ferrite_pane::visual::web::BrowserDirty::Unknown => {
+                                ferrite_web::web::BrowserDirty::Unknown => {
                                     ferrite_core::browser::Dirty::Unknown
                                 }
                             };
@@ -1173,13 +1173,13 @@ impl CockpitView {
                         can_forward: state.can_forward,
                         error: state.error.clone(),
                         dirty: match state.dirty {
-                            ferrite_pane::visual::web::BrowserDirty::Clean => {
+                            ferrite_web::web::BrowserDirty::Clean => {
                                 ferrite_core::browser::Dirty::Clean
                             }
-                            ferrite_pane::visual::web::BrowserDirty::Dirty => {
+                            ferrite_web::web::BrowserDirty::Dirty => {
                                 ferrite_core::browser::Dirty::Dirty
                             }
-                            ferrite_pane::visual::web::BrowserDirty::Unknown => {
+                            ferrite_web::web::BrowserDirty::Unknown => {
                                 ferrite_core::browser::Dirty::Unknown
                             }
                         },
@@ -1389,7 +1389,7 @@ impl CockpitView {
                     && !tab.protected
                     && tab.dirty == ferrite_core::browser::Dirty::Clean
                     && !page.web.read(cx).browser_visible()
-                    && page.native.state().dirty == ferrite_pane::visual::web::BrowserDirty::Clean
+                    && page.native.state().dirty == ferrite_web::web::BrowserDirty::Clean
                     && !(Some(*thread) == focused && Some(tab.id) == browser.state.active)
                     && !browser.asking(tab.id, |waiting| {
                         matches!(waiting, Waiting::Reclaim { .. } | Waiting::Reclaimed { .. })

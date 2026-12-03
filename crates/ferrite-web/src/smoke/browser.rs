@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::{Engine, Frame, Page, View, Viewport, BLUE, GREEN, RED};
-use crate::visual::web::BrowserViewport;
+use crate::web::BrowserViewport;
 
 struct ProbeFile(std::path::PathBuf);
 impl ProbeFile {
@@ -161,7 +161,7 @@ pub(super) fn run(engine: &dyn Engine) -> Result<(), String> {
     let initial = one.state().document_generation;
     let next = format!("http://{address}/next");
     one.navigate(&next)?;
-    if !one.state().loading || one.state().dirty != crate::visual::web::BrowserDirty::Unknown {
+    if !one.state().loading || one.state().dirty != crate::web::BrowserDirty::Unknown {
         return Err("Accepted navigation retained pre-command clean/loading state".into());
     }
     wait_browser(engine, one.as_ref(), |state| {
@@ -225,7 +225,7 @@ pub(super) fn run(engine: &dyn Engine) -> Result<(), String> {
     }
     clean.set_protected(false);
     wait_browser(engine, clean.as_ref(), |state| {
-        !state.loading && state.dirty == crate::visual::web::BrowserDirty::Clean
+        !state.loading && state.dirty == crate::web::BrowserDirty::Clean
     })?;
     let old_target = clean.target_id().ok_or("Clean page has no live target")?;
     let old_generation = clean.state().document_generation;
@@ -235,7 +235,7 @@ pub(super) fn run(engine: &dyn Engine) -> Result<(), String> {
         return Err("Protected page was reclaimed".into());
     }
     clean.set_protected(false);
-    if clean.state().dirty != crate::visual::web::BrowserDirty::Unknown || clean.try_release()? {
+    if clean.state().dirty != crate::web::BrowserDirty::Unknown || clean.try_release()? {
         return Err("Reclamation reused clean evidence from before a protected operation".into());
     }
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -265,7 +265,7 @@ pub(super) fn run(engine: &dyn Engine) -> Result<(), String> {
         Box::new(|| {}),
     )?;
     wait_browser(engine, draft.as_ref(), |state| {
-        !state.loading && state.dirty == crate::visual::web::BrowserDirty::Dirty
+        !state.loading && state.dirty == crate::web::BrowserDirty::Dirty
     })?;
     draft.set_visible(false);
     if draft.try_release()? || draft.target_id().is_none() {
@@ -332,21 +332,21 @@ pub(super) fn run(engine: &dyn Engine) -> Result<(), String> {
         std::thread::sleep(engine.pump().min(Duration::from_millis(5)));
     }
     wait_pixels(engine, &views, &mut frames, [BLUE, GREEN, RED])?;
-    one.input(crate::visual::web::Input::Down {
+    one.input(crate::web::Input::Down {
         x: 100.0,
         y: 10.0,
-        button: crate::visual::web::MouseButton::Left,
+        button: crate::web::MouseButton::Left,
         clicks: 1,
         modifiers: Default::default(),
     });
-    one.input(crate::visual::web::Input::Up {
+    one.input(crate::web::Input::Up {
         x: 100.0,
         y: 10.0,
-        button: crate::visual::web::MouseButton::Left,
+        button: crate::web::MouseButton::Left,
         clicks: 1,
         modifiers: Default::default(),
     });
-    one.input(crate::visual::web::Input::Key {
+    one.input(crate::web::Input::Key {
         key: "x".into(),
         text: Some("x".into()),
         down: true,
@@ -360,7 +360,7 @@ pub(super) fn run(engine: &dyn Engine) -> Result<(), String> {
         std::thread::sleep(engine.pump().min(Duration::from_millis(5)));
     }
     wait_browser(engine, one.as_ref(), |state| {
-        state.dirty == crate::visual::web::BrowserDirty::Dirty
+        state.dirty == crate::web::BrowserDirty::Dirty
     })?;
     one.set_visible(false);
     one.set_protected(false);
@@ -410,8 +410,8 @@ fn wait_pixels(
 
 fn wait_browser(
     engine: &dyn Engine,
-    view: &dyn crate::visual::web::BrowserView,
-    ready: impl Fn(&crate::visual::web::BrowserState) -> bool,
+    view: &dyn crate::web::BrowserView,
+    ready: impl Fn(&crate::web::BrowserState) -> bool,
 ) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -511,7 +511,7 @@ fn select_popup(engine: &dyn Engine, url: &str, selected: &AtomicBool) -> Result
 }
 
 fn pointer_click(view: &dyn View, x: f32, y: f32) {
-    use crate::visual::web::{Input, MouseButton};
+    use crate::web::{Input, MouseButton};
     view.input(Input::Move {
         x,
         y,

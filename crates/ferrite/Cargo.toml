@@ -41,8 +41,8 @@ visual-reference = ["headless", "ferrite-cockpit/visual-reference"]
 # `scripts/package-windows.ps1`) turns it on. Off by default so a plain
 # `cargo build` needs no cmake, ninja or 130-170 MB CEF download; without it
 # a visual shows its title, caption and an open-in-browser fallback instead
-# of the live page. The engine is the Pane's (`visual`, in ferrite-pane).
-cef = ["ferrite-pane/cef", "ferrite-cockpit/cef"]
+# of the live page. The engine is ferrite-web's.
+cef = ["ferrite-web/cef", "ferrite-cockpit/cef"]
 
 browser-smoke = ["cef", "ferrite-cockpit/browser-smoke"]
 
@@ -57,6 +57,9 @@ ferrite-server = { path = "../ferrite-server" }
 ferrite-ui = { path = "../ferrite-ui" }
 # The Pane: the transcript, the Composer and the Draft.
 ferrite-pane = { path = "../ferrite-pane" }
+# The embedded browser: Chromium's boot, its smoke check and the agents'
+# screenshots.
+ferrite-web = { path = "../ferrite-web" }
 # The Cockpit the window shows: the grid, the nav and the Roster glue.
 ferrite-cockpit = { path = "../ferrite-cockpit" }
 # The window's frame around it: the titlebar, the bottom bar, Settings and

@@ -51,7 +51,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, RenderImage, Style, Window,
 };
 
-use crate::visual::web::{
+use crate::web::{
     self, BrowserState, BrowserView, BrowserViewport, Cursor, Engine, Frame, Input, Page, View,
     Viewport,
 };
@@ -446,7 +446,7 @@ impl Inner {
     fn leave(&self, why: Leaving, window: Option<&Window>) {
         #[cfg(feature = "browser-smoke")]
         if self.browser.borrow().is_some() {
-            crate::visual::hold_trace::record(serde_json::json!({
+            crate::hold_trace::record(serde_json::json!({
                 "kind": "leave",
                 "source": format!("{why:?}"),
                 "pressed": self.pressed.get(),
@@ -812,7 +812,7 @@ pub fn pump(engine: Rc<dyn Engine>, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::visual::web::fake::{Call, FakeEngine, CONTENT_HEIGHT};
+    use crate::web::fake::{Call, FakeEngine, CONTENT_HEIGHT};
     use gpui::{
         div, point, Modifiers, MouseButton, ParentElement, Styled, TestAppContext,
         VisualTestContext,

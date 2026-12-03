@@ -630,8 +630,8 @@ fn render(
     cx.update(|cx| {
         ferrite_pane::pane::init_components(cx);
         ferrite_ui::register_fonts(cx);
-        ferrite_pane::visual::init(cx);
-        ferrite_pane::visual::diagram::init(true, cx);
+        ferrite_web::init(cx);
+        ferrite_web::diagram::init(true, cx);
     });
     let mut entity = None;
     let window = cx
@@ -677,7 +677,7 @@ fn render(
     }
     // Visuals' pages render in Chromium's own processes, on the wall clock:
     // pump it until they have drawn (nothing without an engine).
-    ferrite_pane::visual::shots::settle(&mut cx, window.into());
+    ferrite_web::shots::settle(&mut cx, window.into());
     // gpui's `with_animation` runs on the wall clock, not the executor's:
     // a toast's entrance fade is only settled once real time has passed.
     std::thread::sleep(std::time::Duration::from_millis(500));
@@ -2102,7 +2102,7 @@ fn visual_input(title: &str, caption: &str, html: &str) -> serde_json::Value {
     serde_json::json!({ "title": title, "caption": caption, "html": html })
 }
 
-use ferrite_pane::visual::samples::{
+use ferrite_web::samples::{
     MOCKUPS as MOCKUPS_PAGE, STATS as STATS_PAGE, TREEMAP as TREEMAP_PAGE,
 };
 const VISUAL: &str = ferrite_core::visual::CLAUDE_NAME;

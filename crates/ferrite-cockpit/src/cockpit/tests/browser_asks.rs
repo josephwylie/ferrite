@@ -7,7 +7,7 @@ use super::*;
 use ferrite_core::browser::{Action, State};
 use ferrite_client::cockpit::{waits, Attach, Endpoint, ServerState};
 use ferrite_core::machine::{Bridge, Dial, Tunnel};
-use ferrite_pane::visual::{engine::Visuals, web::fake::FakeEngine};
+use ferrite_web::{engine::Visuals, web::fake::FakeEngine};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -253,8 +253,8 @@ fn keys_reach_the_page_though_their_gesture_ended_while_the_server_was_asked(cx:
 }
 
 fn typed_keys_reach_the_page(name: &str, window_active: bool, cx: &mut TestAppContext) {
-    use ferrite_pane::visual::web::fake::Call;
-    use ferrite_pane::visual::web::Input;
+    use ferrite_web::web::fake::Call;
+    use ferrite_web::web::Input;
     let (core, thread, _) = silenceable_browser(name);
     bind_production_keys(cx);
     let engine = std::rc::Rc::new(FakeEngine::new());

@@ -1494,7 +1494,7 @@ impl BrowserView for CefView {
         )?);
         Ok(())
     }
-    fn take_annotation_event(&self) -> Option<crate::visual::live_annotation::Event> {
+    fn take_annotation_event(&self) -> Option<crate::live_annotation::Event> {
         self.0.annotation.borrow_mut().as_mut()?.take_event()
     }
     fn set_annotation_send_enabled(&self, enabled: bool) {
@@ -1614,7 +1614,7 @@ mod tests {
     fn raised() -> DialogRequest {
         DialogRequest {
             origin: "https://site.example".into(),
-            kind: crate::visual::web::DialogKind::Alert,
+            kind: crate::web::DialogKind::Alert,
             message: "Hi".into(),
         }
     }
