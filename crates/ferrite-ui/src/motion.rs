@@ -2137,6 +2137,10 @@ fn press_key(key: &str) -> SharedString {
 /// up, wherever. The scale is painted only, so the press lands where it
 /// rests. Its frames ride the hover blends' (the view that painted the hover
 /// draws them). Reduced motion: no squish.
+///
+/// The release is heard in the capture phase, over the element or off it:
+/// the element's own click runs first in the bubble phase, and a click that
+/// stops the event there would leave the press squashed.
 pub fn pressable<E: InteractiveElement + Styled>(element: E, key: SharedString, pressed: f32) -> E {
     let t = hover_t(&press_key(&key));
     let mut element = scaled(element, lerp(1.0, pressed, t), FROM_CENTRE);
@@ -2145,8 +2149,10 @@ pub fn pressable<E: InteractiveElement + Styled>(element: E, key: SharedString, 
     listeners.on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
         press(&down, true, window, cx)
     });
-    listeners.on_mouse_up(gpui::MouseButton::Left, move |_, window, cx| {
-        press(&up, false, window, cx)
+    listeners.capture_any_mouse_up(move |event, window, cx| {
+        if event.button == gpui::MouseButton::Left {
+            press(&up, false, window, cx)
+        }
     });
     listeners.on_mouse_up_out(gpui::MouseButton::Left, move |_, window, cx| {
         press(&away, false, window, cx)
@@ -3175,6 +3181,31 @@ mod tests {
         cx.update(|_, cx| cx.set_reduce_motion(true));
         cx.update(|window, cx| press(&key, true, window, cx));
         assert_eq!(read(cx), 0.0, "reduced motion: no squish");
+    }
+
+    /// A pressed control springs back on its release though its click
+    /// stops the release there, as most of Ferrite's clicks do.
+    #[gpui::test]
+    fn a_press_springs_back_when_its_click_stops_the_release(cx: &mut TestAppContext) {
+        struct Pressed;
+        impl Render for Pressed {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let control = div()
+                    .id("control")
+                    .size(gpui::px(40.))
+                    .on_click(|_, _, cx| cx.stop_propagation());
+                pressable(control, "pressed".into(), theme::MOTION_CONTROL_PRESS)
+            }
+        }
+        testing::drive();
+        let (_view, cx) = cx.add_window_view(|_, _| Pressed);
+        cx.run_until_parked();
+        cx.simulate_click(gpui::point(gpui::px(20.), gpui::px(20.)), gpui::Modifiers::none());
+        cx.executor()
+            .advance_clock(Duration::from_millis(2 * theme::MOTION_PRESS.ms));
+        let now = cx.executor().now();
+        let t = HOVER_FADES.with(|fades| fades.borrow_mut().value_at(&press_key("pressed"), now));
+        assert_eq!(t, 0.0, "back at rest");
     }
 
     /// Reduced motion holds a loop at its start and leases nothing.
