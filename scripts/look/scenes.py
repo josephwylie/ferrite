@@ -904,7 +904,7 @@ def s_cite_pop(look):
     look.run.wait("cite-comment-field")
 
 
-@state("menu-slash", "The / menu.", panel=False)
+@state("menu-slash", "The / menu.")
 def s_menu_slash(look):
     look.main("")
     look.run.click("composer-block")
@@ -912,7 +912,7 @@ def s_menu_slash(look):
     look.run.wait("composer-menu-drawer")
 
 
-@state("menu-at", "The @ menu filtered by 'the'.", panel=False)
+@state("menu-at", "The @ menu filtered by 'the'.")
 def s_menu_at(look):
     look.main("")
     look.run.click("composer-block")
@@ -921,7 +921,7 @@ def s_menu_at(look):
     time.sleep(0.8)
 
 
-@state("menu-skill", "The $ menu.", panel=False)
+@state("menu-skill", "The $ menu.")
 def s_menu_skill(look):
     look.main("")
     look.run.click("composer-block")
@@ -1038,35 +1038,35 @@ def s_settings(look):
     time.sleep(0.4)
 
 
-@state("palette", "The command palette.", panel=False)
+@state("palette", "The command palette.")
 def s_palette(look):
     look.main("")
     look.run.key("cmd-k")
     look.run.wait("palette")
 
 
-@state("pop-attach", "The + menu.", panel=False)
+@state("pop-attach", "The + menu.")
 def s_pop_attach(look):
     look.main("")
     look.run.click("composer-attach")
     look.run.wait("choice-menu")
 
 
-@state("pop-mode", "The permission mode menu.", panel=False)
+@state("pop-mode", "The permission mode menu.")
 def s_pop_mode(look):
     tid = look.main("")
     look.run.click(f"mode-picker-{tid}")
     look.run.wait("mode-menu")
 
 
-@state("pop-model", "The model picker.", panel=False)
+@state("pop-model", "The model picker.")
 def s_pop_model(look):
     tid = look.main("")
     look.run.click(f"model-picker-{tid}")
     look.run.wait("model-picker")
 
 
-@state("pop-usage", "The usage ring's card.", panel=False)
+@state("pop-usage", "The usage ring's card.")
 def s_pop_usage(look):
     look.main("")
     look.run.click("plan-usage-ring")
