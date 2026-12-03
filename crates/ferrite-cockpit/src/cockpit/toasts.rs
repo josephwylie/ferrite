@@ -636,7 +636,7 @@ impl CockpitView {
             .map(|binding| binding.cwd().to_path_buf());
         Some(ferrite_nav::notifications::Posting {
             tag: system_tag(&saved_as, alert.thread.thread()),
-            needs_you: alert.needs_you(),
+            needs_you: alert.request(),
             word: row.word(),
             title: row.title.to_string(),
             detail: row.detail.text(),
@@ -667,7 +667,7 @@ impl CockpitView {
         }
         // Its entry stays: read now, the next pump takes it out of the
         // notification centre with the rest.
-        let posted = self.toasts.read(cx).needs_you().posted.get(tag).cloned();
+        let posted = self.toasts.read(cx).inbox().posted.get(tag).cloned();
         if let Some(alert) = posted {
             self.notice_verb(alert.open_verb(), cx);
         }
@@ -696,7 +696,7 @@ impl CockpitView {
     /// One row per open Thread awaiting handling, independent of Notices.
     /// Requests precede other rows, retaining each machine's attention order.
     #[cfg(test)]
-    pub(super) fn needs_you_rows(&self, cx: &gpui::App) -> Vec<NoticeRow> {
+    pub(super) fn inbox_rows(&self, cx: &gpui::App) -> Vec<NoticeRow> {
         self.inbox_rows(&self.nav_state(cx), cx)
     }
 

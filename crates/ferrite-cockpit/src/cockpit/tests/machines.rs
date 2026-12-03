@@ -711,7 +711,7 @@ fn a_machines_card_opens_its_threads_menu_and_wears_its_pin(cx: &mut TestAppCont
     assert!(!labels.iter().any(|label| label == "Open in"), "{labels:?}");
     let inbox = |cx: &mut gpui::VisualTestContext| {
         view.read_with(cx, |view, cx| {
-            view.needs_you_rows(cx).iter().filter(|row| row.thread == theirs).count()
+            view.inbox_rows(cx).iter().filter(|row| row.thread == theirs).count()
         })
     };
     assert_eq!(inbox(cx), 1);
@@ -2302,7 +2302,7 @@ fn a_machines_decision_rings_once_and_opens_in_place(cx: &mut TestAppContext) {
     let view = shown(&root, cx);
     ring(cx);
     view.read_with(cx, |view, cx| {
-        assert!(view.toasts.read(cx).needs_you().toasts().is_empty(), "held when first heard");
+        assert!(view.toasts.read(cx).inbox().toasts().is_empty(), "held when first heard");
         assert!(view.chimed.is_empty());
     });
 
@@ -2313,7 +2313,7 @@ fn a_machines_decision_rings_once_and_opens_in_place(cx: &mut TestAppContext) {
     ring(cx);
     view.read_with(cx, |view, cx| {
         assert_eq!(view.chimed, [Sound::NeedsYou], "once");
-        let toasts = view.toasts.read(cx).needs_you().toasts();
+        let toasts = view.toasts.read(cx).inbox().toasts();
         assert_eq!(toasts.len(), 1);
         assert_eq!(toasts[0].alert.thread, theirs);
         let row = view
@@ -2321,7 +2321,7 @@ fn a_machines_decision_rings_once_and_opens_in_place(cx: &mut TestAppContext) {
             .unwrap();
         assert_eq!(row.title.as_ref(), "box \u{203a} Release", "named by its machine");
         let queued = view
-            .needs_you_rows(cx)
+            .inbox_rows(cx)
             .into_iter()
             .filter(|row| row.thread == theirs)
             .count();
@@ -2372,7 +2372,7 @@ fn a_toast_press_opens_its_machines_thread_in_place(cx: &mut TestAppContext) {
     ring(cx);
     ring(cx);
     view.read_with(cx, |view, cx| {
-        assert_eq!(view.toasts.read(cx).needs_you().toasts().len(), 1, "it toasts");
+        assert_eq!(view.toasts.read(cx).inbox().toasts().len(), 1, "it toasts");
         assert!(view.chimed.is_empty(), "Claude is muted");
     });
 
@@ -2397,7 +2397,7 @@ fn remote_inbox_follows_its_status_and_another_clients_park(cx: &mut TestAppCont
     until(cx, |cx| view.read_with(cx, |view, _| view.pane_for(theirs).is_some()));
     let rows = |cx: &mut gpui::VisualTestContext| {
         view.read_with(cx, |view, cx| {
-            view.needs_you_rows(cx)
+            view.inbox_rows(cx)
                 .into_iter()
                 .filter(|row| row.thread == theirs)
                 .count()
@@ -3557,7 +3557,7 @@ fn letting_a_machine_go_forgets_only_its_toasts(cx: &mut TestAppContext) {
     fake.streams.borrow()[1].send(failed()).unwrap();
     let heard = |cx: &mut gpui::VisualTestContext| {
         view.read_with(cx, |view, cx| {
-            let needs_you = view.toasts.read(cx).needs_you();
+            let needs_you = view.toasts.read(cx).inbox();
             let mut toasts: Vec<_> = needs_you.toasts().iter().map(|toast| toast.alert.thread).collect();
             toasts.sort();
             (toasts, needs_you.presented(on_box), needs_you.presented(mine))

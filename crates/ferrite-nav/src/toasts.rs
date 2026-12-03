@@ -4,7 +4,7 @@
 //!
 //! Its state lives in a view of its own (ADR 0041), `ToastsView`: what the
 //! Inbox has heard of each machine, what waits out its delay, the toasts
-//! standing and the system notifications posted (`NeedsYou`), and the
+//! standing and the system notifications posted (`Inbox`), and the
 //! toast on its way out (`ToastStage`). It reads what each machine's
 //! Notices say, and what it must know of an alert (whether it still wants
 //! the operator, whether it is in view, its chime, its system
@@ -31,7 +31,7 @@ use gpui::prelude::*;
 use gpui::{div, px, AnyElement, Context, EventEmitter, Subscription, Window};
 
 use crate::notifications::{
-    self, Alert, Handle, NeedsYou, Posting, QuickAnswer, Row, RowTarget, ToastStage, Verb,
+    self, Alert, Handle, Inbox, Posting, QuickAnswer, Row, RowTarget, ToastStage, Verb,
 };
 
 /// What the toasts ask of the window.
@@ -58,9 +58,9 @@ pub struct Asked {
     /// Each machine's watermark: its Notices at or below it were heard.
     pub presented: HashMap<MachineId, NoticeId>,
     /// The toasts standing, the events waiting and the system
-    /// notifications posted (`NeedsYou::standing`).
+    /// notifications posted (`Inbox::standing`).
     pub standing: Vec<Alert>,
-    /// The events whose delay is up (`NeedsYou::due`): what may ring.
+    /// The events whose delay is up (`Inbox::due`): what may ring.
     pub due: Vec<Alert>,
 }
 
@@ -76,7 +76,7 @@ pub struct Tending {
 }
 
 /// One machine's news: its Notices born after its watermark (id, Thread,
-/// read) and its live requests (id, Thread, read), as `NeedsYou::hear`
+/// read) and its live requests (id, Thread, read), as `Inbox::hear`
 /// takes them. A machine other than this computer is first heard quietly.
 pub struct News {
     pub machine: MachineId,
@@ -139,7 +139,7 @@ pub struct ToastsView {
     sources: ToastSources,
     /// What was heard, what waits, the toasts standing, what is posted.
     /// Whoever changes its toasts has the float look again (`look_again`).
-    needs_you: NeedsYou,
+    inbox: Inbox,
     /// What the float drew last: the toast standing and the one fading out.
     stage: ToastStage,
     /// What the float draws, as it last read it (`look`, `place`). Its
@@ -158,7 +158,7 @@ impl ToastsView {
     pub fn new(sources: ToastSources) -> Self {
         Self {
             sources,
-            needs_you: NeedsYou::new(),
+            inbox: Inbox::new(),
             stage: ToastStage::default(),
             inputs: ToastInputs::default(),
             clock: None,
@@ -174,8 +174,8 @@ impl ToastsView {
     }
 
     /// What was heard, what waits, the toasts standing, what is posted.
-    pub fn needs_you(&self) -> &NeedsYou {
-        &self.needs_you
+    pub fn inbox(&self) -> &Inbox {
+        &self.inbox
     }
 
     /// Hear what every machine's Notices say, ring what waited out its
@@ -189,9 +189,9 @@ impl ToastsView {
     pub fn tend(&mut self, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         let asked = Asked {
-            presented: self.needs_you.watermarks(),
-            standing: self.needs_you.standing(),
-            due: self.needs_you.due(now),
+            presented: self.inbox.watermarks(),
+            standing: self.inbox.standing(),
+            due: self.inbox.due(now),
         };
         let Some(Tending {
             news,
@@ -201,7 +201,7 @@ impl ToastsView {
         else {
             return;
         };
-        let needs_you = &mut self.needs_you;
+        let inbox = &mut self.inbox;
         for News {
             machine,
             quiet_first,
@@ -209,7 +209,7 @@ impl ToastsView {
             requests,
         } in news
         {
-            needs_you.hear(machine, quiet_first, fresh, requests, now);
+            inbox.hear(machine, quiet_first, fresh, requests, now);
         }
         // The window answered each asked alert in the order asked; read
         // the answers by the alert, once.
@@ -226,23 +226,23 @@ impl ToastsView {
         let live = |alert: &Alert| standing_of(alert).and_then(|standing| standing.live);
         // A system notification the operator has since read, or whose
         // request resolved, is taken back out of the notification centre.
-        let withdraw: Vec<String> = needs_you
+        let withdraw: Vec<String> = inbox
             .posted
             .iter()
             .filter(|(_, alert)| live(alert) == Some(false))
             .map(|(tag, _)| tag.clone())
             .collect();
         let (mut sound, mut post) = (None, Vec::new());
-        if needs_you.busy() {
+        if inbox.busy() {
             let in_view = |alert: &Alert| standing_of(alert).is_some_and(|standing| standing.in_view);
-            let ring = needs_you.ring(now, &live, &in_view);
-            // Alerts that ring together chime once, needs-you over done.
+            let ring = inbox.ring(now, &live, &in_view);
+            // Alerts that ring together chime once, a request over a finish.
             sound = ring
                 .rang
                 .iter()
                 .filter(|alert| due_of(alert).is_some_and(|due| due.chimes))
                 .map(|alert| {
-                    if alert.needs_you() {
+                    if alert.request() {
                         Sound::NeedsYou
                     } else {
                         Sound::Done
@@ -256,10 +256,10 @@ impl ToastsView {
                 .collect();
         }
         for tag in &withdraw {
-            needs_you.posted.remove(tag);
+            inbox.posted.remove(tag);
         }
         for (posting, alert) in &post {
-            needs_you.posted.insert(posting.tag.clone(), alert.clone());
+            inbox.posted.insert(posting.tag.clone(), alert.clone());
         }
         self.set_clock(now, cx);
         self.look(cx);
@@ -273,10 +273,10 @@ impl ToastsView {
     }
 
     /// Have `tend` run again when the alerts next have work of the clock's
-    /// own (`NeedsYou::next_due`): a delay up, a toast's end. One timer,
+    /// own (`Inbox::next_due`): a delay up, a toast's end. One timer,
     /// set again only when that time moved.
     fn set_clock(&mut self, now: Instant, cx: &mut Context<Self>) {
-        let due = self.needs_you.next_due(now);
+        let due = self.inbox.next_due(now);
         if self.clock.as_ref().map(|(at, _)| *at) == due {
             return;
         }
@@ -300,7 +300,7 @@ impl ToastsView {
     /// runs as the toasts tend or their toasts change, never in a draw.
     fn look(&mut self, cx: &mut Context<Self>) {
         let row = self
-            .needs_you
+            .inbox
             .toasts()
             .last()
             .and_then(|toast| self.sources.row.read(&toast.alert, cx));
@@ -336,14 +336,14 @@ impl ToastsView {
     /// Take one toast of `machine` down (its button, or the list, acted on
     /// it).
     pub fn drop_toast(&mut self, machine: MachineId, target: &RowTarget, cx: &mut Context<Self>) {
-        self.needs_you.drop_toast(machine, target);
+        self.inbox.drop_toast(machine, target);
         self.look_again(cx);
     }
 
     /// Forget what was heard of each of `machines`: the window let them go.
     pub fn forget(&mut self, machines: &[MachineId], cx: &mut Context<Self>) {
         for machine in machines {
-            self.needs_you.forget(*machine);
+            self.inbox.forget(*machine);
         }
         self.look_again(cx);
     }
@@ -357,7 +357,7 @@ impl ToastsView {
             toasts
                 .update(cx, |toasts, cx| {
                     toasts.tend(cx);
-                    toasts.needs_you.clear_toasts();
+                    toasts.inbox.clear_toasts();
                     toasts.set_clock(cx.background_executor().now(), cx);
                     toasts.look(cx);
                 })

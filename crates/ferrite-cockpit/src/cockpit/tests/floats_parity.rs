@@ -443,7 +443,7 @@ fn cmd_i_walks_the_list_requests_first(cx: &mut TestAppContext) {
         column.contains(&list.origin),
         "in the nav: {list:?} / {column:?}"
     );
-    let rows = view.read_with(cx, |view, cx| view.needs_you_rows(cx));
+    let rows = view.read_with(cx, |view, cx| view.inbox_rows(cx));
     let keys: Vec<ThreadKey> = rows.iter().map(|row| row.thread).collect();
     assert_eq!(rows.len(), 6, "idle open Thread is also in Inbox");
     assert!(rows[0].request() && rows[1].request(), "requests first");
@@ -504,7 +504,7 @@ fn a_toasts_quick_answers_answer_the_request_and_leave(cx: &mut TestAppContext) 
         .borrow()
         .iter()
         .any(|(id, answer)| id == "one" && matches!(answer, DecisionAnswer::Allow { .. })));
-    view.read_with(cx, |view, cx| assert!(view.toasts.read(cx).needs_you().toasts().is_empty()));
+    view.read_with(cx, |view, cx| assert!(view.toasts.read(cx).inbox().toasts().is_empty()));
 
     fake.streams.borrow()[at]
         .send(bash("two", "rm -rf target"))
@@ -520,7 +520,7 @@ fn a_toasts_quick_answers_answer_the_request_and_leave(cx: &mut TestAppContext) 
         .borrow()
         .iter()
         .any(|(id, answer)| id == "two" && matches!(answer, DecisionAnswer::Deny { .. })));
-    view.read_with(cx, |view, cx| assert!(view.toasts.read(cx).needs_you().toasts().is_empty()));
+    view.read_with(cx, |view, cx| assert!(view.toasts.read(cx).inbox().toasts().is_empty()));
 }
 
 /// FL-19 / FL-12: an empty Composer line under a Decision resolves the

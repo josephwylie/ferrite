@@ -8,7 +8,7 @@ use ferrite_ui::testing::{click, mount, record, shows, Heard};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
 use super::*;
-use crate::notifications::{Detail, State, ALERT_DELAY, DONE_TOAST, NEEDS_YOU_TOAST};
+use crate::notifications::{Detail, State, ALERT_DELAY, ASK_TOAST, DONE_TOAST};
 
 /// One machine the window holds, as a test keeps it: its Notices (id,
 /// Thread, read) and its live requests (id, Thread, read).
@@ -142,8 +142,8 @@ impl Kept {
             target: alert.target.clone(),
             thread: alert.thread,
             title: format!("Thread {number}").into(),
-            state: if alert.needs_you() {
-                State::NeedsYou(RequestKind::Permission)
+            state: if alert.request() {
+                State::Ask(RequestKind::Permission)
             } else {
                 State::Done
             },
@@ -161,8 +161,8 @@ fn posting(alert: &Alert) -> Posting {
     let tag = format!("post-{}-{}", alert.thread.machine().get(), alert.thread.thread().get());
     Posting {
         tag,
-        needs_you: alert.needs_you(),
-        word: if alert.needs_you() { "needs you" } else { "done" },
+        needs_you: alert.request(),
+        word: if alert.request() { "needs you" } else { "done" },
         title: format!("Thread {}", alert.thread.thread().get()),
         detail: String::new(),
         agent: None,
@@ -252,7 +252,7 @@ fn finish(kept: &Entity<Kept>, thread: ThreadKey, id: u64, cx: &mut VisualTestCo
 
 fn standing(view: &Entity<ToastsView>, cx: &mut VisualTestContext) -> Vec<(u32, u64)> {
     view.read_with(cx, |view, _| {
-        view.needs_you()
+        view.inbox()
             .toasts()
             .iter()
             .map(|toast| (toast.alert.thread.machine().get(), toast.alert.thread.thread().get()))
@@ -381,7 +381,7 @@ fn a_toast_goes_on_its_own_clock(cx: &mut TestAppContext) {
     ask(&kept, here(3), 1, cx);
     wait(cx, ALERT_DELAY);
     heard.take();
-    wait(cx, NEEDS_YOU_TOAST - TICK);
+    wait(cx, ASK_TOAST - TICK);
     assert!(shows(cx, "toast-3"), "a request stands eight");
     wait(cx, TICK);
     assert!(standing(&view, cx).is_empty() && !shows(cx, "toast-3"));
@@ -523,7 +523,7 @@ fn forgetting_a_machine_takes_its_toasts_down(cx: &mut TestAppContext) {
     let (stays, gone) = (here(2).machine(), on(1, 5).machine());
     let marks = |cx: &mut VisualTestContext| {
         view.read_with(cx, |view, _| {
-            (view.needs_you().presented(stays), view.needs_you().presented(gone))
+            (view.inbox().presented(stays), view.inbox().presented(gone))
         })
     };
     assert_eq!(marks(cx), (Some(notice(1)), Some(notice(1))), "both heard");
