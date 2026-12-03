@@ -1966,11 +1966,17 @@ impl Element for LineElement {
         let focused =
             self.composer.read(cx).focus_handle.is_focused(window) && window.is_window_active();
         let now = cx.background_executor().now();
+        // One caret at a time: another line holding the keyboard (a Review
+        // field, a rename) has it, so this one's lit block goes dark.
+        let elsewhere = !self.composer.read(cx).focus_handle.contains_focused(window, cx)
+            && window
+                .context_stack()
+                .iter()
+                .any(|context| context.contains(KEY_CONTEXT));
         let (blink_from, lit, under_float) = self.composer.update(cx, |composer, cx| {
             composer.sync_focus(focused, now);
-            // One caret at a time: the comment field that holds the keyboard
-            // has it, so the main line's lit one goes dark.
-            let lit = composer.caret_lit && composer.comment_focus(window, cx).is_none();
+            // So does the comment field that holds the keyboard.
+            let lit = composer.caret_lit && !elsewhere && composer.comment_focus(window, cx).is_none();
             (composer.blink_from, lit, composer.caret_under_float)
         });
         // A lit line (Solo's, the focused board Pane's) draws its block
@@ -2949,6 +2955,43 @@ mod tests {
         cx.update(|window, cx| window.focus(&cx.focus_handle(), cx));
         cx.run_until_parked();
         assert_eq!(caret(cx), Some(Caret::Hidden));
+    }
+
+    /// One caret at a time: a lit line (Solo's) goes dark while another
+    /// line, a Review field say, holds the keyboard.
+    #[gpui::test]
+    fn a_lit_caret_goes_dark_while_another_line_holds_the_keyboard(cx: &mut TestAppContext) {
+        struct Two {
+            lit: Entity<Composer>,
+            field: Entity<Composer>,
+        }
+        impl Render for Two {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .w(px(BOX_W))
+                    .line_height(px(ferrite_ui::theme::COMPOSER_ROW_H))
+                    .child(self.lit.clone())
+                    .child(self.field.clone())
+            }
+        }
+        let (two, cx) = cx.add_window_view(|_, cx| Two {
+            lit: cx.new(Composer::new),
+            field: cx.new(Composer::new),
+        });
+        let (lit, field) = two.read_with(cx, |two, _| (two.lit.clone(), two.field.clone()));
+        lit.update(cx, |composer, cx| composer.set_caret_lit(true, false, cx));
+        cx.run_until_parked();
+        let caret = |cx: &mut VisualTestContext| lit.read_with(cx, |c, _| c.last_caret);
+        assert_eq!(caret(cx), Some(Caret::Bar(1.0)), "lit, the keyboard on no line");
+
+        cx.update(|window, cx| {
+            let handle = field.read(cx).focus_handle.clone();
+            window.focus(&handle, cx)
+        });
+        cx.run_until_parked();
+        two.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(caret(cx), Some(Caret::Hidden), "the field holding the keyboard has the caret");
     }
 
     /// The block's alpha on screen at `at`: the last draw at or before it.
