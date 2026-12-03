@@ -263,15 +263,16 @@ fn badge_face(text: SharedString) -> Div {
         .child(text)
 }
 
-/// A row with its pointer role: `HOVER` under the pointer and the
-/// press face; the cursor row keeps its fill under the pointer (hover
-/// never moves the cursor); an armed or disabled row takes
-/// none, a disabled one saying why in its tooltip. Callers add selectors
-/// and handlers only.
+/// A row with its pointer role: under the pointer `HOVER` and its label
+/// `TEXT`, as the cursor row's, and the press face; the cursor row keeps
+/// its fill under the pointer (hover never moves the cursor); an armed or
+/// disabled row takes none, a disabled one saying why in its tooltip.
+/// Callers add selectors and handlers only.
 pub fn item_row(id: impl Into<ElementId>, item: &Item, cursor: bool, armed: bool) -> Stateful<Div> {
     let id = id.into();
     let key = crate::pointer::hover_key(&id);
-    let row = row_face(item, cursor, armed)
+    let lit = cursor || crate::motion::hover_t(&key) > 0.0;
+    let row = row_face(item, lit, armed)
         .id(id)
         .when_some(item.why.clone(), |row, why| row.tooltip(tooltip(why)));
     if item.disabled || armed {
