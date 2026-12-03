@@ -22,7 +22,7 @@ use std::cell::Cell;
 use ferrite_core::factory_board::{self, Status, Task, TaskId};
 use ferrite_core::protocol::TaskAction;
 use ferrite_core::ThreadKey;
-use ferrite_ui::components::{icon_button, inset_ring, led, text_button, ButtonKind, IconSize};
+use ferrite_ui::components::{icon_button, led, text_button, ButtonKind, IconSize};
 use ferrite_ui::source::Source;
 use ferrite_ui::status_mark::{status_mark, Mark};
 use ferrite_ui::{icons, theme};
@@ -602,10 +602,11 @@ impl FactoryView {
             .children(cards.into_iter().map(|card| self.task_card(card, open == Some(card.id.as_str()), cx)))
     }
 
-    /// One Task's card: its title over its chip; the open one keeps the
-    /// ring the pointer gives the others.
+    /// One Task's card (`ferrite_ui::card`): its title over its chip; the
+    /// open one keeps the ring the pointer gives the others. A press opens
+    /// it, or closes it when it is the one open.
     fn task_card(&self, task: &TaskCard, open: bool, cx: &mut Context<Self>) -> AnyElement {
-        use theme::*;
+        use theme::{ICON_SM, TEXT_2};
         let id = task.id.clone();
         let key = format!("factory-card-{}", task.id);
         let chip_key = format!("{key}-chip");
@@ -615,33 +616,9 @@ impl FactoryView {
                 .child(SharedString::from(format!("#{number}"))),
             CardChip::Said(said) => ferrite_ui::components::chip().child(SharedString::from(said.clone())),
         };
-        div()
-            .id(SharedString::from(key.clone()))
+        let chip = chip.debug_selector(move || chip_key.clone()).into_any_element();
+        ferrite_ui::card::card(SharedString::from(key.clone()), task.title.clone(), [chip], open, cx)
             .debug_selector(move || key.clone())
-            .flex()
-            .flex_col()
-            .flex_shrink_0()
-            .w_full()
-            .gap(px(S3))
-            .p(px(S5))
-            .rounded(px(R_CARD))
-            .bg(rgb(SURFACE))
-            .shadow(inset_ring(if open { LINE_2 } else { LINE }))
-            .hover(|card| card.shadow(inset_ring(LINE_2)))
-            .cursor_pointer()
-            .child(
-                div()
-                    .font_weight(W_LABEL)
-                    .line_height(px(LH_LG))
-                    .child(SharedString::from(task.title.clone())),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(S2))
-                    .child(chip.font_weight(W_LABEL).debug_selector(move || chip_key.clone())),
-            )
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
                 if view.open.as_deref() == Some(id.as_str()) {
                     view.open = None;

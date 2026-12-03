@@ -192,22 +192,16 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) {
         let identity = event.pane;
-        // Native files and board slots speak for their drag, which may
-        // have outlived the Pane under it.
+        // Native files speak for their drag, which may have outlived the
+        // Pane under it.
         match event.ask.clone() {
             PaneAsk::FilesOver(over) => {
-                if self.slot_drag.files_moved(identity, over) {
+                if self.files_drag.files_moved(identity, over) {
                     cx.notify();
                 }
                 return;
             }
-            PaneAsk::FilesDropped => self.slot_drag.files_dropped(),
-            PaneAsk::SlotDragged { source, at, bounds } => {
-                return self.slot_dragged(source, super::beside::pane_leaf(identity), at, bounds, cx);
-            }
-            PaneAsk::SlotDropped { source } => {
-                return self.drop_pane(source, super::beside::pane_leaf(identity), cx);
-            }
+            PaneAsk::FilesDropped => self.files_drag.files_dropped(),
             _ => {}
         }
         let Some(index) = self.index_of(identity) else {
@@ -355,8 +349,6 @@ impl CockpitView {
             PaneAsk::Pressed
             | PaneAsk::FilesOver(_)
             | PaneAsk::FilesDropped
-            | PaneAsk::SlotDragged { .. }
-            | PaneAsk::SlotDropped { .. }
             | PaneAsk::BandMenu { .. }
             | PaneAsk::Send
             | PaneAsk::Stop
@@ -425,7 +417,7 @@ impl CockpitView {
             focused,
             lost,
             sheet_up: self.sheet_up(cx),
-            drop_target: self.slot_drag.hovered_by_files(self.panes[index].identity, cx),
+            drop_target: self.files_drag.hovered_by_files(self.panes[index].identity, cx),
             composer_menu: drawn
                 .then(|| self.composer_menu_over(index, cx))
                 .flatten()
@@ -511,25 +503,17 @@ impl CockpitView {
     }
 
     /// Records the width Pane `index`'s slot was laid out at, in a window
-    /// of `viewport`'s size: the slot's width as the board laid it out this
-    /// frame (a dragged seam included), else the Pane's rect's.
+    /// of `viewport`'s size: its rect's, else the board's.
     #[cfg(test)]
     fn meter_slot(&self, index: usize, viewport: gpui::Size<gpui::Pixels>, cx: &gpui::App) {
         let identity = self.panes[index].identity;
         let board = self.board_rect(viewport, cx);
-        let rect = self
+        let width = self
             .pane_rects_in(board, cx)
             .into_iter()
             .find(|(at, _)| *at == index)
-            .map(|(_, rect)| rect);
-        super::drawn::laid_out(
-            identity,
-            self.slot_drag
-                .size(super::beside::pane_leaf(identity))
-                .map(|(w, _)| w)
-                .or_else(|| rect.map(|rect| rect.w))
-                .unwrap_or(board.w),
-        );
+            .map_or(board.w, |(_, rect)| rect.w);
+        super::drawn::laid_out(identity, width);
     }
 
     /// What `thread`'s cell reads of the window.

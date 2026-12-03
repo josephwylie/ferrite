@@ -1,6 +1,6 @@
-//! The status mark (the prototype's `.mk`): a state's dot, or the working
-//! ring turning, centred in an `ICON` × `MARK` slot. A row at rest keeps
-//! the slot and draws nothing in it.
+//! The status mark (the prototype's `.mk`): a state's dot, the working
+//! ring turning, or a kind's glyph, centred in an `ICON` × `MARK` slot. A
+//! row at rest keeps the slot and draws nothing in it.
 
 use std::time::Duration;
 
@@ -16,6 +16,8 @@ pub enum Mark {
     Dot(u32),
     /// The working ring.
     Working,
+    /// A kind's glyph, `ICON` across in this ink: a comment's bubble.
+    Glyph(&'static str, u32),
 }
 
 /// The mark's slot with `mark` centred in it; empty for none.
@@ -30,6 +32,7 @@ pub fn status_mark(mark: Option<Mark>) -> Div {
         .children(mark.map(|mark| match mark {
             Mark::Dot(hue) => dot(hue).into_any_element(),
             Mark::Working => working_ring(),
+            Mark::Glyph(path, ink) => icons::icon(path, theme::ICON, ink).into_any_element(),
         }))
 }
 
@@ -43,9 +46,12 @@ pub fn dot(hue: u32) -> Div {
         .bg(rgb(hue))
 }
 
-/// The working ring: a circle `S1` wider than a dot, its border 1.5px in
+/// The working ring: a circle `S1` wider than a dot, its border 1px in
 /// `WORK` (`icons::SPIN_RING`) and open on its right quarter, turning once
-/// every `MOTION_SPIN_MS` and still under reduced motion. The window's
+/// every `MOTION_SPIN_MS` and still under reduced motion. It is drawn at
+/// that one size wherever a status mark stands — a sidebar row, a pull
+/// request's row, the palette, the panel's rows — as the prototype's
+/// `.d-working` is, a 9px box with its 1.5px border computed to 1px. The window's
 /// loops overlay draws it (`loops_overlay`), so its turning redraws no
 /// view.
 pub fn working_ring() -> AnyElement {

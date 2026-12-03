@@ -919,13 +919,36 @@
    ]
   },
   {
+   "id": "worker-step",
+   "match": [
+    "Plan the change: what moves and what proves it.",
+    "Build what the plan says.",
+    "Run the tests and fix what fails."
+   ],
+   "actions": [
+    {
+     "say": "Done, and the tests pass."
+    },
+    {
+     "mcp": "report_outcome",
+     "args": {
+      "outcome": "finished",
+      "summary": "Done, and the tests pass."
+     }
+    }
+   ]
+  },
+  {
    "id": "worker-working",
    "match": [
-    "Rate limit the sign-in route",
-    "Lightbox closes on Escape",
-    "Tax rounding in the invoice PDF",
-    "Empty state for search",
-    "Nav rail folds at 208px"
+    [
+     "Build what the plan says.",
+     "Rate limit the sign-in route"
+    ],
+    [
+     "Run the tests and fix what fails.",
+     "Lightbox closes on Escape"
+    ]
    ],
    "actions": [
     {
@@ -944,7 +967,10 @@
   {
    "id": "worker-question",
    "match": [
-    "Which currency for refunds?"
+    [
+     "Plan the change: what moves and what proves it.",
+     "Which currency for refunds?"
+    ]
    ],
    "actions": [
     {
@@ -961,7 +987,10 @@
   {
    "id": "worker-push",
    "match": [
-    "Push to the release branch"
+    [
+     "Open the pull request and report its head.",
+     "Push to the release branch"
+    ]
    ],
    "actions": [
     {
@@ -978,7 +1007,10 @@
   {
    "id": "worker-unable",
    "match": [
-    "Upgrade Postgres to 18"
+    [
+     "Build what the plan says.",
+     "Upgrade Postgres to 18"
+    ]
    ],
    "actions": [
     {
@@ -994,23 +1026,141 @@
    ]
   },
   {
-   "id": "worker-done",
+   "id": "worker-ship-8357",
    "match": [
-    "Checkout keeps the cart",
-    "Toast timing for a finish",
-    "Session import picker",
-    "Allowance warning at 80%",
-    "Mermaid diagrams draw on screen"
+    [
+     "Open the pull request and report its head.",
+     "Checkout keeps the cart"
+    ]
    ],
    "actions": [
     {
-     "say": "Done, and the tests pass."
+     "say": "Opened #8357; the tests pass."
+    },
+    {
+     "mcp": "report_revision",
+     "args": {
+      "head": "8a3f2c1",
+      "pr": "look/storefront#8357"
+     }
     },
     {
      "mcp": "report_outcome",
      "args": {
       "outcome": "finished",
-      "summary": "Done, and the tests pass."
+      "summary": "Opened #8357; the tests pass."
+     }
+    }
+   ]
+  },
+  {
+   "id": "worker-ship-559",
+   "match": [
+    [
+     "Open the pull request and report its head.",
+     "Toast timing for a finish"
+    ]
+   ],
+   "actions": [
+    {
+     "say": "Opened #559; the tests pass."
+    },
+    {
+     "mcp": "report_revision",
+     "args": {
+      "head": "1c7e9b4",
+      "pr": "look/storefront#559"
+     }
+    },
+    {
+     "mcp": "report_outcome",
+     "args": {
+      "outcome": "finished",
+      "summary": "Opened #559; the tests pass."
+     }
+    }
+   ]
+  },
+  {
+   "id": "worker-ship-557",
+   "match": [
+    [
+     "Open the pull request and report its head.",
+     "Session import picker"
+    ]
+   ],
+   "actions": [
+    {
+     "say": "Opened #557; the tests pass."
+    },
+    {
+     "mcp": "report_revision",
+     "args": {
+      "head": "5d20f6a",
+      "pr": "look/storefront#557"
+     }
+    },
+    {
+     "mcp": "report_outcome",
+     "args": {
+      "outcome": "finished",
+      "summary": "Opened #557; the tests pass."
+     }
+    }
+   ]
+  },
+  {
+   "id": "worker-ship-552",
+   "match": [
+    [
+     "Open the pull request and report its head.",
+     "Allowance warning at 80%"
+    ]
+   ],
+   "actions": [
+    {
+     "say": "Opened #552; the tests pass."
+    },
+    {
+     "mcp": "report_revision",
+     "args": {
+      "head": "9b41e03",
+      "pr": "look/storefront#552"
+     }
+    },
+    {
+     "mcp": "report_outcome",
+     "args": {
+      "outcome": "finished",
+      "summary": "Opened #552; the tests pass."
+     }
+    }
+   ]
+  },
+  {
+   "id": "worker-ship-548",
+   "match": [
+    [
+     "Open the pull request and report its head.",
+     "Mermaid diagrams draw on screen"
+    ]
+   ],
+   "actions": [
+    {
+     "say": "Opened #548; the tests pass."
+    },
+    {
+     "mcp": "report_revision",
+     "args": {
+      "head": "e62a7d8",
+      "pr": "look/storefront#548"
+     }
+    },
+    {
+     "mcp": "report_outcome",
+     "args": {
+      "outcome": "finished",
+      "summary": "Opened #548; the tests pass."
      }
     }
    ]

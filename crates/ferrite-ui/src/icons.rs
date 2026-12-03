@@ -23,7 +23,7 @@
 //! The marks (`MARKS`) are drawn as their files draw them: the fill
 //! logomarks (`codex.svg` and `claude.svg`, their path data copied verbatim
 //! from the prototype), Ferrite's mark, the working ring (the prototype's
-//! `.d-working`, a 1.5px ring 9px across) and the window's caption glyphs
+//! `.d-working`, a 1px ring 9px across) and the window's caption glyphs
 //! (the platform's 1px).
 //!
 //! An `svg()` with no text color in scope paints **nothing, silently**:
@@ -445,7 +445,9 @@ pub const PARK: &str = "icons/park.svg";
 pub const CLOCK_FACE: &str = "icons/clock-face.svg";
 pub const CARET_RIGHT: &str = "icons/caret-right.svg";
 /// The working ring (the prototype's `.d-working`), a mark: its file is the
-/// ring's 9px box and 1.5px border, open on its right quarter.
+/// ring's 9px box and the 1px border the prototype draws (its 1.5px floored
+/// to the CSS pixel, as Chromium floors a border), open on its right
+/// quarter.
 pub const SPIN_RING: &str = "icons/spin-ring.svg";
 
 pub struct Assets;
@@ -629,7 +631,7 @@ mod tests {
     }
 
     /// A mark is drawn as its file draws it: the logomarks fill, the
-    /// working ring strokes the prototype's 1.5px border at its 9px, the
+    /// working ring strokes the prototype's 1px border at its 9px, the
     /// caption glyphs the platform's 1px at theirs.
     #[test]
     fn marks_draw_as_their_files_do() {
@@ -644,7 +646,7 @@ mod tests {
         }
         let ring = Assets.load(SPIN_RING).unwrap().unwrap();
         let ring = std::str::from_utf8(&ring).unwrap();
-        assert!((drawn_stroke(ring, theme::DOT + theme::S1) - 1.5).abs() < 0.001);
+        assert!((drawn_stroke(ring, theme::DOT + theme::S1) - 1.0).abs() < 0.001);
         let close = Assets.load(WINDOW_CLOSE).unwrap().unwrap();
         let close = std::str::from_utf8(&close).unwrap();
         assert!((drawn_stroke(close, theme::CAPTION_GLYPH) - 1.0).abs() < 0.001);

@@ -247,3 +247,18 @@ and where it differs from points 5, 6 and 8 the prototype stands:
 - A comment hangs under its range's last row as the prototype's `.cmt`
   card, its × taking it off the shelf; the field opens in the same card,
   with its add and its cancel.
+
+## Amendment (2026-12-03): the Review is a column of the content card
+
+The prototype has no reader slot: its `.reader` is the content card's right
+column beside the pane column, as the side panel is. So the slot and the
+board tree that laid it out (`ReaderSlides`, `board_layouts`, its seam and
+its swap drag) are gone. The Review's column (`beside.rs`) stands from the
+card's top to its foot, its head level with the view head, `SUNKEN` with a
+`LINE` hairline at its left, at the prototype's 1.1 : 1 against the pane
+column (`READER_SHARE`). Its left edge drags its share for the session. It
+slides as the side panel does, over `SLIDE` (`SLOT_OPEN` and `SLOT_CLOSE`
+are gone). The panel gives way while it is open, as phase 7a said, and
+showing the panel closes it, so *Open file at this line* closes the Review
+and opens the file in the Panel. A Review opened from the palette takes the
+keyboard from its first frame, since its column is drawn from that frame.

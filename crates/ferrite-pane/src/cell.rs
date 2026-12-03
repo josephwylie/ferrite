@@ -51,15 +51,6 @@ pub enum PaneAsk {
     FilesOver(bool),
     /// Native files dropped on the Pane's Composer, which staged them.
     FilesDropped,
-    /// A board slot (`source`, its leaf) dragged over this Pane's, the
-    /// pointer at `at`; `bounds` the cell's.
-    SlotDragged {
-        source: ThreadId,
-        at: Point<Pixels>,
-        bounds: gpui::Bounds<Pixels>,
-    },
-    /// A dragged slot (`source`) let go over this Pane's.
-    SlotDropped { source: ThreadId },
     /// The resume offer's Start a fresh conversation.
     StartFresh,
     /// A draft's band chip, or its hero's Project word (`from_hero`): its
@@ -226,14 +217,6 @@ pub struct ThreadInputs {
     pub facts: Option<(Option<SharedString>, Option<SharedString>)>,
     /// The details card's menu is up, choosing what the card shows.
     pub details_menu_up: bool,
-}
-
-/// A board slot on the move: its head is the handle. Dropped on another
-/// slot of the same board it swaps with it (the centre) or splits its
-/// slot (an edge). `leaf` is the slot's leaf in the board's tree.
-#[derive(Clone, Copy, Debug)]
-pub struct PaneDrag {
-    pub leaf: ThreadId,
 }
 
 /// The key the start hero's project word records its bounds under, as a
@@ -494,7 +477,6 @@ fn content(
                 })
             }),
         );
-    let cell = slot_drop_target(cell, asks);
     let menu = composer_menu.map(IntoElement::into_any_element);
     let thread_inputs = match kind {
         // A draft Pane (#29): the Composer and its menu instead of a
@@ -661,19 +643,6 @@ fn resume_offer(
     .debug_selector(move || format!("resume-fresh-{key}"))
     .on_mouse_down(MouseButton::Left, asks.press(PaneAsk::StartFresh));
     Some(pane::resume_offer(key, line.into(), action))
-}
-
-/// The cell as a drop target for a board slot dragged by its head: the
-/// moves over it ask for the preview, the release for the drop.
-fn slot_drop_target(cell: Div, asks: &PaneAsks) -> Div {
-    cell.on_drag_move(asks.on(|event: &gpui::DragMoveEvent<PaneDrag>, _, cx| {
-        Some(PaneAsk::SlotDragged {
-            source: event.drag(cx).leaf,
-            at: event.event.position,
-            bounds: event.bounds,
-        })
-    }))
-    .on_drop(asks.on(|drag: &PaneDrag, _, _| Some(PaneAsk::SlotDropped { source: drag.leaf })))
 }
 
 /// What a lost machine still shows (ADR 0026): `element` dimmed under a

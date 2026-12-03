@@ -1,8 +1,9 @@
-//! The two columns beside the board: the nav's and the right panel's.
-//! Each slides open and shut over `SLIDE` (a `motion::Reveal`), the board
-//! following the width on screen every frame. The decisions (the nav's
-//! auto-fold, the panel's floor) read where each slide ends
-//! (`nav_rest_w`, `panel_target_w`), so a width sweeping through a
+//! The columns beside the board: the nav's, the Review's (`beside.rs`)
+//! and the right panel's. Each slides open and shut over `SLIDE` (a
+//! `motion::Reveal`), the board following the width on screen every frame.
+//! The decisions (the nav's auto-fold, the panel's floor) read where each
+//! slide ends (`nav_rest_w`, `review_target_w`, `panel_target_w`), so a
+//! width sweeping through a
 //! threshold never flaps them; a flip mid-slide turns around from the
 //! width on screen, and a column sliding out is drawn under an occluding
 //! veil, taking no input. Pointer drags, maximize and floor changes land
@@ -61,6 +62,10 @@ pub(crate) struct Columns {
     /// Whose panel the slide draws: the Pane whose panel is open, or was
     /// and is sliding shut.
     panel_owner: Option<PaneIdentity>,
+    review: ColumnSlide,
+    /// Whose review the Review's column draws: the Pane whose review is
+    /// open, or was and is sliding shut.
+    review_owner: Option<PaneIdentity>,
     /// The first frame has been tended: what is open by then arrives in
     /// place, with no entrance.
     tended: bool,
@@ -87,6 +92,8 @@ impl Columns {
             nav: ColumnSlide::at_rest(true, now),
             panel: ColumnSlide::at_rest(false, now),
             panel_owner: None,
+            review: ColumnSlide::at_rest(false, now),
+            review_owner: None,
             tended: false,
             nav_collapsed,
             nav_auto_fold: Cell::new(false),
@@ -97,7 +104,17 @@ impl Columns {
 
     /// A column slid this frame: the board moves, so frames keep coming.
     pub(super) fn moving(&self) -> bool {
-        self.nav.moving || self.panel.moving
+        self.nav.moving || self.panel.moving || self.review.moving
+    }
+
+    /// Whose review the Review's column draws, open or sliding shut.
+    pub(super) fn review_owner(&self) -> Option<PaneIdentity> {
+        self.review_owner
+    }
+
+    /// How far in the Review's column is drawn this frame, while it draws.
+    pub(super) fn review_drawn(&self) -> Option<f32> {
+        self.review_owner.map(|_| self.review.drawn)
     }
 
     /// Whether the nav is folded: by the operator, or by a window too
@@ -356,10 +373,53 @@ impl CockpitView {
             }
             None => {}
         }
+
+        let wanted = self.review_pane(cx).map(|index| self.panes[index].identity);
+        let owner_present = self
+            .columns
+            .review_owner
+            .is_some_and(|owner| self.index_of(owner).is_some());
+        let columns = &mut self.columns;
+        match wanted {
+            Some(identity) => {
+                let switched = columns.review_owner.is_some_and(|owner| owner != identity);
+                if first || switched {
+                    columns.review = ColumnSlide::at_rest(true, now);
+                }
+                columns.review.tend(true, now, reduced);
+                columns.review_owner = Some(identity);
+            }
+            None if columns.review_owner.is_some() => {
+                columns.review.tend(false, now, reduced);
+                if !owner_present || columns.review.shut(now, reduced) {
+                    columns.review = ColumnSlide::at_rest(false, now);
+                    columns.review_owner = None;
+                }
+            }
+            None => {}
+        }
+        // A review closed is drawn only while its column slides shut.
+        let owner = self.columns.review_owner;
+        for pane in &mut self.panes {
+            if Some(pane.identity) != owner {
+                pane.review.let_go();
+            }
+        }
     }
 
-    /// A seam grabbed mid-slide: the panel lands where it was going, so the
-    /// drag starts from the board at rest.
+    /// The Review's edge grabbed mid-slide: the column lands where it was
+    /// going, so the drag starts from the card at rest.
+    pub(super) fn land_review(&mut self, cx: &gpui::App) {
+        let now = cx.background_executor().now();
+        let open = self.review_pane(cx).is_some();
+        self.columns.review = ColumnSlide::at_rest(open, now);
+        if !open {
+            self.columns.review_owner = None;
+        }
+    }
+
+    /// The panel's edge grabbed mid-slide: the panel lands where it was
+    /// going, so the drag starts from the board at rest.
     pub(super) fn land_panel(&mut self, cx: &gpui::App) {
         let now = cx.background_executor().now();
         let open = self.panel_pane(cx).is_some();
@@ -418,7 +478,12 @@ impl CockpitView {
         let panel_closing =
             self.panel_pane(cx).is_none() && self.panel.closing_focus.contains_focused(window, cx);
         let nav_closing = self.columns.nav_folded() && self.nav_view.read(cx).focus.contains_focused(window, cx);
-        panel_closing || nav_closing
+        let review_closing = self
+            .columns
+            .review_owner
+            .and_then(|owner| self.index_of(owner))
+            .is_some_and(|index| self.panes[index].review.closing_holds(window, cx));
+        panel_closing || nav_closing || review_closing
     }
 }
 
@@ -439,7 +504,7 @@ impl CockpitView {
         let held = self.columns.nav_auto_folded();
         let slack = if held { NAV_AUTO_FOLD_HYSTERESIS } else { 0.0 };
         let width = f32::from(window.viewport_size().width);
-        let right = self.panel_target_w(cx);
+        let right = self.panel_target_w(cx) + self.columns.measured_with_full_nav(|| self.review_target_w(cx));
         let board = width - self.nav_expanded_width() - right;
         let narrowest = |view: &Self| {
             view.pane_rects(window, cx)
@@ -490,6 +555,45 @@ impl CockpitView {
         self.nav_width().max(ferrite_ui::theme::WINDOW_PAD)
     }
 
+    /// The board in window coordinates, where the shell's row lays it out
+    /// (`content_card`): what has to know it before layout does, the
+    /// auto-fold and the floats anchored to the board.
+    pub(super) fn board_bounds(&self, window: &Window, cx: &gpui::App) -> layout::Rect {
+        let bounds = self.board_rect(window.viewport_size(), cx);
+        self.board.set(bounds);
+        bounds
+    }
+
+    /// The board at a window of `viewport`'s size (`board_bounds`), kept
+    /// nowhere: what a read of the root may take. The content card stands
+    /// the window's pad in from the window's edges and the nav's slot in
+    /// from its left; the board is the card under its head, short of the
+    /// Review's column and the panel's.
+    pub(super) fn board_rect(&self, viewport: gpui::Size<Pixels>, cx: &gpui::App) -> layout::Rect {
+        use ferrite_ui::theme::{HEAD, WINDOW_PAD};
+        let (x, y) = (self.nav_slot_w(), WINDOW_PAD + HEAD);
+        let right = WINDOW_PAD + self.review_column_w(cx) + self.panel_column_w(cx);
+        layout::Rect {
+            x,
+            y,
+            w: (f32::from(viewport.width) - x - right).max(0.0),
+            h: (f32::from(viewport.height) - y - WINDOW_PAD).max(0.0),
+        }
+    }
+
+    /// The shown Pane's rect, in window coordinates: the whole board.
+    pub(super) fn pane_rects(&self, window: &Window, cx: &gpui::App) -> Vec<(usize, layout::Rect)> {
+        self.pane_rects_in(self.board_bounds(window, cx), cx)
+    }
+
+    /// The shown Pane's rect (`pane_rects`) on a board at `bounds`.
+    pub(super) fn pane_rects_in(&self, bounds: layout::Rect, cx: &gpui::App) -> Vec<(usize, layout::Rect)> {
+        self.visible_indices(cx)
+            .first()
+            .map(|index| vec![(*index, bounds)])
+            .unwrap_or_default()
+    }
+
     /// The window (the prototype's `.win`): the nav's slot and the content
     /// card in a row, the window's pad around them but at the nav's side.
     pub(super) fn window_row(&self, card: Div, cx: &mut Context<Self>) -> Div {
@@ -508,11 +612,18 @@ impl CockpitView {
     }
 
     /// The content card (the prototype's `.content`): the pane column (the
-    /// view head over the board) and the side panel in a row, `R_PANE`,
-    /// clipping what it holds. Its `LINE` ring hangs a hairline outside its
-    /// box, as the prototype's box-shadow does: the ring is the border of a
-    /// box a hairline larger all round, which the clip leaves to the ring.
-    pub(super) fn content_card(&self, head: AnyElement, board: Div, panel: Option<AnyElement>) -> Div {
+    /// view head over the board), the Review's column and the side panel in
+    /// a row, `R_PANE`, clipping what it holds. Its `LINE` ring hangs a
+    /// hairline outside its box, as the prototype's box-shadow does: the
+    /// ring is the border of a box a hairline larger all round, which the
+    /// clip leaves to the ring.
+    pub(super) fn content_card(
+        &self,
+        head: AnyElement,
+        board: Div,
+        review: Option<AnyElement>,
+        panel: Option<AnyElement>,
+    ) -> Div {
         use ferrite_ui::theme::{HAIRLINE_W, LINE, R_PANE};
         let pane_column = div()
             .flex()
@@ -541,6 +652,7 @@ impl CockpitView {
             .border_color(LINE)
             .overflow_hidden()
             .child(pane_column)
+            .children(review)
             .children(panel)
     }
 

@@ -2250,11 +2250,11 @@ fn nav_rebuilds_starve_no_review_slide(cx: &mut TestAppContext) {
                 cx,
             )
         });
-        view.panes[0].review.show(review, "main".into());
+        view.panes[0].review.show(review);
         cx.notify();
     });
     cx.run_until_parked();
-    plays_beside_nav_rebuilds(&view, theme::MOTION_SLOT_OPEN.ms, "review open", cx);
+    plays_beside_nav_rebuilds(&view, theme::MOTION_SLIDE.ms, "review open", cx);
 }
 
 /// The palette comes in on `dialog-in` over its veil darkening in: frames
