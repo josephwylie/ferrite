@@ -6,12 +6,14 @@ use super::*;
 /// Reduced motion holds the working line's mark still; otherwise it moves.
 #[gpui::test]
 fn the_working_mark_rests_under_reduced_motion(cx: &mut TestAppContext) {
+    ferrite_ui::motion::testing::drive();
     let (mut core, fake) = cockpit("working-mark-motion", 1);
     let thread = core.threads()[0];
     let _ = core.send(thread, "Inspect progress".into());
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     super::hold_nav_open(&view, cx);
     cx.simulate_resize(gpui::size(px(1000.), px(700.)));
+    cx.update(|window, _| window.activate_window());
     fake.streams.borrow()[0]
         .send(SessionEvent::ReasoningSummaryDelta {
             text: "**Checking marks**".into(),
@@ -19,6 +21,7 @@ fn the_working_mark_rests_under_reduced_motion(cx: &mut TestAppContext) {
         })
         .unwrap();
     tick(cx);
+    settles(cx);
     // A moving loop is drawn by the loops overlay; a still one in place.
     let moving = |cx: &mut gpui::VisualTestContext| {
         let mark = cx.debug_bounds("progress-mark").expect("the working mark");
@@ -29,7 +32,7 @@ fn the_working_mark_rests_under_reduced_motion(cx: &mut TestAppContext) {
     assert!(moving(cx));
 
     cx.update(|_, cx| cx.set_reduce_motion(true));
-    tick(cx);
+    settles(cx);
     assert!(!moving(cx));
 }
 
