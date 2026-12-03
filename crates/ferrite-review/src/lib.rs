@@ -3084,9 +3084,9 @@ mod tests {
         let count = |cx: &mut gpui::VisualTestContext| {
             review.read_with(cx, |r, _| r.find.as_ref().and_then(|find| find.count()))
         };
-        assert_eq!(count(cx), Some("1/2".into()));
+        assert_eq!(count(cx), Some("1 of 2".into()));
         cx.simulate_keystrokes("enter");
-        assert_eq!(count(cx), Some("2/2".into()));
+        assert_eq!(count(cx), Some("2 of 2".into()));
         cx.simulate_keystrokes("escape");
         assert!(review.read_with(cx, |r, _| r.find.is_none()));
     }
