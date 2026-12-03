@@ -2282,7 +2282,6 @@ mod tests {
                 Body::Visual(_) => "visual",
                 Body::WrapUp(_) => "wrap-up",
                 Body::Compaction(_) => "compaction",
-                Body::Plan(_) => "plan",
             })
             .collect();
         for wanted in [

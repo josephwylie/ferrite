@@ -106,11 +106,6 @@ pub enum Body {
     /// The provider compacting the context, and once it has, what it
     /// reported (T3's compaction divider).
     Compaction(Compaction),
-    /// The plan a completed turn ended on, its steps as they stood: the
-    /// checklist the live task card takes away when the turn settles, kept
-    /// inside the turn's fold so the reader can check what was done and
-    /// what was left.
-    Plan(Vec<crate::progress::PlanStep>),
 }
 
 /// A context compaction: running until the provider moves on, then what
@@ -188,23 +183,6 @@ pub fn format_tokens(count: u64) -> String {
         _ => fixed,
     };
     format!("{fixed}{unit}")
-}
-
-/// A kept plan as copy and search read it: a line a step, its status first.
-pub fn plan_text(steps: &[crate::progress::PlanStep]) -> String {
-    use crate::progress::StepStatus;
-    steps
-        .iter()
-        .map(|step| {
-            let mark = match step.status {
-                StepStatus::Completed => "done",
-                StepStatus::InProgress => "in progress",
-                StepStatus::Pending => "pending",
-            };
-            format!("{mark}: {}", step.text)
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 /// The row a finished turn leaves behind.
@@ -2480,7 +2458,9 @@ impl Transcript {
                 self.turn_diff = None;
                 self.turn_outcome = None;
                 self.pending_wrap_up = None;
-                self.progress.begin_turn();
+                // A new turn (not a steer folded into the running one):
+                // the last turn's live state ends.
+                self.progress.end_turn();
                 self.latest_reasoning_part = None;
                 self.progress.phase(Phase::Working);
                 // A Closed session stays closed and a Blocked one stays
@@ -2801,9 +2781,6 @@ impl Transcript {
                     Retire::Foreground
                 });
                 let completed = outcome == TurnOutcome::Completed;
-                if completed && self.progress.plan_touched && !self.progress.plan.is_empty() {
-                    dirty.push(self.push(Body::Plan(self.progress.plan.clone())));
-                }
                 dirty.extend(self.place_wrap_up());
                 // The cost is kept (`last_cost`) but never rendered — no
                 // dollar value appears anywhere (#22 operator amendment); a
@@ -3449,7 +3426,6 @@ pub fn plain_text(blocks: &[Block]) -> String {
             Body::Notice(text) | Body::Meta(text) => text.clone(),
             Body::TurnEnd(end) => end.text(),
             Body::Compaction(compaction) => compaction.text(),
-            Body::Plan(steps) => plan_text(steps),
             // The page is a picture; its words are its title and caption.
             Body::Visual(visual) => format!("● Visual ({})", visual.text().replace('\n', " · ")),
             Body::WrapUp(wrap) => wrap.text(),
@@ -3472,7 +3448,7 @@ pub struct TurnResult {
 
 /// The answer the latest turn ended on, whole: the Markdown sections after
 /// its last tool call, prompt or page, joined as the Pane joins a run. What
-/// trails an answer (the turn's footer, its plan, a notice, thinking) is
+/// trails an answer (the turn's footer, a notice, thinking) is
 /// passed over; `None` when the turn ended on no answer.
 pub fn final_reply(blocks: &[Block]) -> Option<String> {
     let trails = |block: &Block| {
@@ -3481,7 +3457,6 @@ pub fn final_reply(blocks: &[Block]) -> Option<String> {
                 block.body,
                 Body::TurnEnd(_)
                     | Body::Meta(_)
-                    | Body::Plan(_)
                     | Body::Notice(_)
                     | Body::Compaction(_)
                     | Body::Thinking(_)
@@ -4192,7 +4167,6 @@ mod tests {
             Body::Notice(text) | Body::Meta(text) => text.clone(),
             Body::TurnEnd(end) => end.text(),
             Body::Compaction(compaction) => compaction.text(),
-            Body::Plan(steps) => plan_text(steps),
             Body::Visual(visual) => visual.text(),
             Body::WrapUp(wrap) => wrap.text(),
         }

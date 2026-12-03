@@ -118,8 +118,6 @@ impl RowKind {
             Body::Meta(_) => Self::Meta,
             Body::TurnEnd(_) => Self::TurnEnd,
             Body::Compaction(_) => Self::Compaction,
-            // A kept plan draws no row (`draws_nothing`).
-            Body::Plan(_) => Self::Other,
             // Fallback prose (no Markdown source) is agent prose too.
             Body::Paragraph { .. } | Body::Heading { .. } | Body::Bullet { .. } => {
                 Self::Answer { narration: false }
@@ -415,8 +413,7 @@ fn run_of(tool: &ToolBlock, shape: &RowShape) -> Option<Run> {
 /// A block that projects to no row: blank or hidden thinking, an answered
 /// request's record, the `opened in` note, the call a pending Decision
 /// gates, a checklist call that did not fail (`ToolBlock::draws_row`) and
-/// a completed turn's kept plan (the head's plan card shows the plan), a
-/// completed turn's end (its fold says how long it worked). A group of
+/// a completed turn's end (its fold says how long it worked). A group of
 /// calls reads across it.
 fn draws_nothing(block: &Block, shape: &RowShape) -> bool {
     if block.markdown.is_some() {
@@ -428,7 +425,6 @@ fn draws_nothing(block: &Block, shape: &RowShape) -> bool {
         Body::Notice(text) => ferrite_core::transcript::is_opened_notice(text),
         Body::Tool(tool) => is_gated(tool, shape) || !tool.draws_row(),
         Body::TurnEnd(end) => end.completed(),
-        Body::Plan(_) => true,
         _ => false,
     }
 }

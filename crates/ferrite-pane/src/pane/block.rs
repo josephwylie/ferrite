@@ -137,10 +137,9 @@ pub(crate) fn render_block(
     let row = div().w_full().min_w_0().flex_shrink_0();
     match &block.body {
         // A visual's row owns a live page, so the transcript's `Shelf`
-        // draws it, a wrap-up's steps are presses the transcript wires
-        // (`TranscriptView::render_row`), and a kept plan draws no row
-        // (`rows::draws_nothing`): none reaches here.
-        Body::Visual(_) | Body::WrapUp(_) | Body::Plan(_) => row.into_any_element(),
+        // draws it, and a wrap-up's steps are presses the transcript wires
+        // (`TranscriptView::render_row`): none reaches here.
+        Body::Visual(_) | Body::WrapUp(_) => row.into_any_element(),
         Body::Prompt(text) => match &block.wake {
             Some(wake) => wake_row(block, wake, text, row_cx, expanded, disclosure),
             None => prompt_row(block, text, row_cx, PromptFace::default(), None),
