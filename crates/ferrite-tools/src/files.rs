@@ -1125,6 +1125,8 @@ impl FilesView {
             return None;
         }
         files.tab_scroll.settle(cx);
+        // A tab's most is `SURFACE_TAB_MAX_W`, its close button and padding in it.
+        let name_most = SURFACE_TAB_MAX_W - S4 - 2. * S2 - IconSize::Compact.side();
         let tabs = files.strip().iter().zip(files.stops()).enumerate().map(|(at, (tab, (_, semantics)))| {
             let active = files.active == Some(at);
             let dirty = matches!(&tab.body, TabBody::Code(editor) if editor.read(cx).is_dirty());
@@ -1143,7 +1145,9 @@ impl FilesView {
                 .h(px(CTL))
                 .pl(px(S4))
                 .pr(px(S2))
-                .max_w(px(SURFACE_TAB_MAX_W))
+                // Never wider than the row: beside the tree the row can be
+                // narrower than a tab's most.
+                .max_w(gpui::relative(1.))
                 .rounded(px(R_CTL))
                 .text_size(px(T_MD))
                 .text_color(rgb(if active { TEXT } else { TEXT_2 }))
@@ -1151,7 +1155,7 @@ impl FilesView {
                 .when(tab.preview, |tab| tab.italic())
                 .cursor_pointer()
                 .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.select_tab(thread, at, cx)))
-                .child(div().min_w_0().truncate().child(semantics.name.clone()))
+                .child(div().min_w_0().max_w(px(name_most)).truncate().child(semantics.name.clone()))
                 .child(
                     icon_button(
                         format!("files-tab-close-{at}"),
