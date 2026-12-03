@@ -1088,6 +1088,15 @@ impl ChoiceContent {
                 menu.focus.focus(window, cx);
             }
         });
+        // It comes in as every menu does (`motion::MENU`), in place, its
+        // lift under its own rounded edge: a placed menu measures its own
+        // box.
+        let surface = crate::motion::float_in(
+            crate::motion::MENU,
+            ("choice-menu-in", self.state.entity_id().as_u64() as usize),
+            surface,
+            crate::motion::Opens::InPlace,
+        );
         // The menu and its open submenu beside it, feet level; a press on
         // either is a press inside.
         let menus = div()
@@ -1101,14 +1110,6 @@ impl ChoiceContent {
             .child(surface)
             .children(side)
             .children(further);
-        // It comes in as every menu does (`motion::MENU`), in place: a
-        // placed menu measures its own box.
-        let menus = crate::motion::float_in(
-            crate::motion::MENU,
-            ("choice-menu-in", self.state.entity_id().as_u64() as usize),
-            menus,
-            crate::motion::Opens::InPlace,
-        );
         let Some(place) = self.place else {
             return menus.into_any_element();
         };
