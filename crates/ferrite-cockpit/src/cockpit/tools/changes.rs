@@ -6,7 +6,7 @@
 //! says as a `ChangesEvent`. Git and the forge are the window's, so the root
 //! asks them and hands the answers to the view.
 
-use ferrite_tools::changes::{ChangesEvent, ChangesInputs, ChangesView, Diff, Dropdown, Origin};
+use ferrite_tools::changes::{ChangesEvent, ChangesInputs, ChangesView, Diff, Origin};
 use ferrite_ui::source::Source;
 use gpui::{App, AppContext as _, Context, Div, Entity};
 
@@ -55,13 +55,13 @@ impl CockpitView {
             default_branch: thread
                 .and_then(|thread| self.facts.get(thread))
                 .and_then(|facts| facts.default_branch.clone()),
-            more: self.doors().door(MenuTarget::ChangesMore(diff)),
+            scope: self.doors().door(MenuTarget::ChangesScope(diff)),
         }
     }
 
     /// `diff`, made and read the first time it is asked for.
     pub(in crate::cockpit) fn ensure_diff(&mut self, diff: Diff, cx: &mut Context<Self>) {
-        if self.tools.changes.update(cx, |changes, cx| changes.make(diff, cx)) {
+        if self.tools.changes.update(cx, |changes, _| changes.make(diff)) {
             self.read_diff(diff, false, cx);
         }
     }
@@ -149,15 +149,11 @@ impl CockpitView {
                     self.open_in_files(*thread, root.join(path), None, false, cx);
                 }
             }
-            ChangesEvent::Menu { dropdown, diff, at } => {
-                let target = match dropdown {
-                    Dropdown::Scope => MenuTarget::ChangesScope(*diff),
-                    Dropdown::Base => MenuTarget::ChangesBase(*diff),
-                };
-                self.open_context_menu(target, *at, cx)
+            ChangesEvent::Scope { diff } => {
+                self.toggle_door(Door::new(MenuTarget::ChangesScope(*diff), Edge::Left), cx)
             }
-            ChangesEvent::More { diff } => {
-                self.toggle_door(Door::new(MenuTarget::ChangesMore(*diff), Edge::Right), cx)
+            ChangesEvent::Base { diff, at } => {
+                self.open_context_menu(MenuTarget::ChangesBase(*diff), *at, cx)
             }
         }
     }

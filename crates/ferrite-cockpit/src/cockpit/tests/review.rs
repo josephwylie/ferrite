@@ -498,76 +498,9 @@ fn the_last_turn_reads_what_changed_since_the_prompt(cx: &mut TestAppContext) {
     });
 }
 
-/// The panel's file block unfolds to its hunks, read through the Review
-/// core's Uncommitted scope off the UI thread: right after the click the
-/// read is still out (it answers only when the executor's clock steps),
-/// and the next frames draw the edit with its line of context either side.
-#[gpui::test]
-fn unfolding_a_panel_file_reads_its_hunks_off_the_ui_thread(cx: &mut TestAppContext) {
-    use ferrite_pane::hunks::{Shown, Sign};
-    let (mut core, fake, repo) = edited("panel-hunks");
-    tidied(&mut core, &fake, &repo);
-    bind_production_keys(cx);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    hold_nav_open(&view, cx);
-    cx.simulate_resize(gpui::size(px(1600.), px(900.)));
-    tick(cx);
-    assert!(
-        cx.debug_bounds("panel-file-0").is_some(),
-        "the premise: nav.rs's block"
-    );
-    assert!(
-        cx.debug_bounds("panel-hunks-0").is_none(),
-        "folded by default"
-    );
-    let fold = cx
-        .debug_bounds("panel-file-fold-0")
-        .expect("the head's chevron");
-    cx.simulate_click(fold.center(), gpui::Modifiers::none());
-    cx.run_until_parked();
-    let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
-    let path = view.read_with(cx, |view, _| {
-        view.facts.get(thread).unwrap().changed_files[0]
-            .path
-            .clone()
-    });
-    assert!(
-        view.read_with(cx, |view, cx| view.panel_hunks(thread, &path, cx).is_none()),
-        "the read is out on the background executor, not done in the click"
-    );
-    until(cx, |cx| cx.debug_bounds("panel-hunk-0-3").is_some());
-    let lines = view.read_with(cx, |view, cx| match view.panel_hunks(thread, &path, cx) {
-        Some(Shown::Hunks(hunks)) => hunks
-            .iter()
-            .flatten()
-            .map(|line| {
-                let sign = match line.sign {
-                    Sign::Context => ' ',
-                    Sign::Added => '+',
-                    Sign::Removed => '-',
-                };
-                format!("{sign}{}", line.text)
-            })
-            .collect::<Vec<_>>(),
-        other => panic!("hunks, not {other:?}"),
-    });
-    assert_eq!(
-        lines,
-        [
-            " fn row() {",
-            "-    let wide = 1;",
-            "+    let wide = 2;",
-            " }"
-        ]
-    );
-    cx.simulate_click(fold.center(), gpui::Modifiers::none());
-    tick(cx);
-    assert!(cx.debug_bounds("panel-hunks-0").is_none(), "folded again");
-}
-
-/// `Create PR` ends the Changes line until a pull request exists (Claude's
+/// `Create PR` ends the Changes group until a pull request exists (Claude's
 /// panel): a press asks the Thread's agent to open one, naming its branch,
-/// and does not fold the files open under it.
+/// and does not open the Changes tab its row opens.
 #[gpui::test]
 fn create_pr_asks_the_agent_for_a_pull_request(cx: &mut TestAppContext) {
     let (mut core, fake, repo) = edited("panel-create-pr");
@@ -580,10 +513,10 @@ fn create_pr_asks_the_agent_for_a_pull_request(cx: &mut TestAppContext) {
     let button = cx
         .debug_bounds("panel-create-pr")
         .expect("no pull request yet: the button");
-    let summary = cx.debug_bounds("panel-changes-section").unwrap();
+    let group = cx.debug_bounds("panel-changes").unwrap();
     assert!(
-        button.right() <= summary.right() && button.top() >= summary.top(),
-        "at the end of the summary line"
+        button.right() <= group.right() && button.bottom() <= group.bottom(),
+        "at the end of the Changes group"
     );
     let before = fake.sent.borrow().len();
     cx.simulate_click(button.center(), gpui::Modifiers::none());
@@ -593,8 +526,9 @@ fn create_pr_asks_the_agent_for_a_pull_request(cx: &mut TestAppContext) {
     let prompt = sent.last().unwrap();
     assert!(prompt.starts_with("Create a pull request for the changes in this session."));
     assert!(prompt.contains("`gh pr create`"));
-    assert!(
-        cx.debug_bounds("panel-hunks-0").is_none(),
+    assert_eq!(
+        view.read_with(cx, |view, _| view.active_surface(view.panes[0].thread().unwrap())),
+        Some(crate::cockpit::surfaces::SurfaceId::Overview),
         "the press stops at the button"
     );
 }

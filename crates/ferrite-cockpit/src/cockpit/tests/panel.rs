@@ -292,15 +292,15 @@ fn the_context_section_reads_the_shown_threads_context(cx: &mut TestAppContext) 
     view.update(cx, |view, cx| view.focus_thread(threads[1], cx));
     tick(cx);
     let head = cx.debug_bounds("panel-context-head").expect("its head");
-    let context = cx.debug_bounds("panel-context").expect("its reading");
+    let context = cx.debug_bounds("context-usage-current-99000").expect("its reading");
     let environment = cx.debug_bounds("panel-environment-head").unwrap();
     assert!(environment.top() < head.top() && head.top() < context.top());
 }
 
-/// Connectors folds, as Claude's: its head says how many are connected,
-/// and a press on it opens the servers' lines, and shuts them again.
+/// Connectors, the prototype's: a row each server, `MCP · connected`
+/// under its name, the word coloured only when it needs the operator.
 #[gpui::test]
-fn connectors_fold_under_their_count(cx: &mut TestAppContext) {
+fn connectors_list_each_server(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("panel-connectors", 1);
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
@@ -324,76 +324,9 @@ fn connectors_fold_under_their_count(cx: &mut TestAppContext) {
     let head = cx
         .debug_bounds("panel-connectors-head")
         .expect("Connectors, with a server");
-    assert!(
-        cx.debug_bounds("panel-connector-0").is_none(),
-        "folded at first"
-    );
-    cx.simulate_click(head.center(), gpui::Modifiers::none());
-    tick(cx);
-    assert!(cx.debug_bounds("panel-connector-0").is_some());
-    assert!(cx.debug_bounds("panel-connector-1").is_some());
-    cx.simulate_click(head.center(), gpui::Modifiers::none());
-    tick(cx);
-    assert!(cx.debug_bounds("panel-connector-0").is_none(), "shut again");
-}
-
-/// Connectors eases open and shut over `FOLD`, and a press mid-way turns it
-/// round from where it is, not from either end.
-#[gpui::test]
-fn connectors_ease_and_turn_round_from_where_they_are(cx: &mut TestAppContext) {
-    ferrite_ui::motion::testing::drive();
-    let (core, fake) = cockpit("panel-connectors-ease", 1);
-    bind_production_keys(cx);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    own_settings(&view, "panel-connectors-ease", cx);
-    hold_nav_open(&view, cx);
-    cx.simulate_resize(gpui::size(px(1600.), px(900.)));
-    let server = |name: &str| ferrite_core::McpServer {
-        name: name.into(),
-        status: ferrite_core::McpStatus::Connected,
-        error: None,
-    };
-    fake.streams.borrow()[0]
-        .send(SessionEvent::McpServers {
-            servers: vec![server("github"), server("linear")],
-        })
-        .unwrap();
-    tick(cx);
-    let head = cx.debug_bounds("panel-connectors-head").unwrap();
-    let body = |cx: &mut gpui::VisualTestContext| {
-        cx.debug_bounds("panel-connectors-body")
-            .map_or(0.0, |body| f32::from(body.size.height))
-    };
-    let step = |ms: u64, cx: &mut gpui::VisualTestContext| {
-        cx.executor().advance_clock(Duration::from_millis(ms));
-        cx.update(|window, cx| window.simulate_next_frame(cx));
-        cx.run_until_parked();
-    };
-    cx.simulate_click(head.center(), gpui::Modifiers::none());
-    cx.run_until_parked();
-    step(20, cx);
-    step(20, cx);
-    let part = body(cx);
-    assert!(part > 0.0, "opening: {part}");
-    step(ferrite_ui::theme::MOTION_FOLD.ms, cx);
-    let open = body(cx);
-    assert!(open > part, "open: {open} after {part}");
-    cx.simulate_click(head.center(), gpui::Modifiers::none());
-    cx.run_until_parked();
-    step(20, cx);
-    step(20, cx);
-    let closing = body(cx);
-    assert!(closing > 0.0 && closing < open, "closing: {closing} of {open}");
-    cx.simulate_click(head.center(), gpui::Modifiers::none());
-    cx.run_until_parked();
-    step(1, cx);
-    assert!(
-        body(cx) >= closing - 1.0 && body(cx) < open,
-        "a reversal starts from where it is: {} from {closing}",
-        body(cx)
-    );
-    step(ferrite_ui::theme::MOTION_FOLD.ms, cx);
-    assert_eq!(body(cx), open, "and opens fully");
+    let github = cx.debug_bounds("panel-connector-0").expect("its first row");
+    let linear = cx.debug_bounds("panel-connector-1").expect("its second row");
+    assert!(head.bottom() <= github.top() && github.bottom() <= linear.top());
 }
 
 /// The branch is the panel's and the details card's: the head never says

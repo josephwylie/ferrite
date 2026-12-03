@@ -368,13 +368,7 @@ impl PrsView {
                     cx.open_url(&url);
                 })
         });
-        let state = tone.map(|tone| {
-            ferrite_ui::components::chip()
-                .debug_selector(|| "prs-state".into())
-                .text_color(rgb(tone.ink()))
-                .child(icons::icon(tone.glyph(), ferrite_ui::theme::ICON_SM, tone.ink()))
-                .child(tone.label())
-        });
+        let state = tone.map(|tone| tone.chip().debug_selector(|| "prs-state".into()));
         div()
             .flex()
             .items_center()

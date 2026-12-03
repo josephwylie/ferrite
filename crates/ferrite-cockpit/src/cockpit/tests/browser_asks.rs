@@ -145,9 +145,7 @@ fn a_browsers_asks_never_wait_on_the_windows_thread(cx: &mut TestAppContext) {
     step(cx, "a click protects the page", |cx| shown(&view, thread, cx).0.tabs.iter().any(|tab| tab.protected));
     step(cx, "the click settles", |cx| !shown(&view, thread, cx).0.tabs.iter().any(|tab| tab.protected));
 
-    let new_tab = cx.debug_bounds("browser-new-tab").unwrap().center();
-    cx.simulate_click(new_tab, gpui::Modifiers::none());
-    tick(cx);
+    super::browser_chrome::press_page_menu(&view, thread, "New tab", cx);
     cx.simulate_input("http://localhost:5173/second");
     cx.simulate_keystrokes("enter");
     step(cx, "a second tab loads", |cx| loaded(&view, thread, "http://localhost:5173/second", cx));
@@ -181,7 +179,7 @@ fn a_server_that_never_answers_a_browser_ask_leaves_the_window_responsive(cx: &m
 
     silent.store(true, Ordering::SeqCst);
     waits::start();
-    let reload = cx.debug_bounds("browser-reload").unwrap().center();
+    let reload = super::browser_chrome::page_menu_row(&view, thread, "Reload", cx);
     let pressed = std::time::Instant::now();
     cx.simulate_click(reload, gpui::Modifiers::none());
     let press = pressed.elapsed();

@@ -136,8 +136,11 @@ pub fn key_label(keys: &str) -> Div {
 /// `R_CTL`; a leading mark, the label (strong on its fuzzy matches), the
 /// description after it, the 12px ringed check (the prototype's `check`)
 /// on the standing choice in the row's ink, and the key hard right
-/// (`.kbd`). The cursor (or an armed) row is `HOVER`; its
-/// inks are `components::row_inks`.
+/// (`.kbd`). A note takes the row's width under its label, `T_XS` on
+/// `LH_XS` and wrapping, the label on `LH_MD`, and the row stands
+/// `FLOAT_ROW_NOTE_PAD_Y` in above and below (the prototype's `.mi.tall`).
+/// The cursor (or an armed) row is `HOVER`; its inks are
+/// `components::row_inks`.
 pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
     let inks = components::row_inks(item, cursor, armed);
     let (ink, dim) = (inks.label, inks.detail);
@@ -164,9 +167,8 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
             cell.w(px(width)).flex_shrink_0()
         })
         .child(gpui::StyledText::new(label).with_highlights(highlights));
-    // A badge rides the label's line; a note (the prototype's `.mi.tall`
-    // second line, `T_XS` `TEXT_3`) wraps under it, and the row grows to
-    // hold both.
+    // A badge rides the label's line; a note takes the lines under it, and
+    // the row grows to hold both.
     let label = match (&item.badge, &item.note) {
         (None, None) => label.into_any_element(),
         (badge, note) => div()
@@ -174,6 +176,7 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
             .flex_col()
             .min_w_0()
             .flex_shrink(1.)
+            .when(note.is_some(), |column| column.flex_1().line_height(px(LH_MD)))
             .child(
                 div()
                     .flex()
@@ -188,8 +191,8 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
                     .min_w_0()
                     .whitespace_normal()
                     .text_size(px(T_XS))
-                    .line_height(px(LH_SM))
-                    .text_color(rgb(TEXT_3))
+                    .line_height(px(LH_XS))
+                    .text_color(rgb(dim))
                     .child(note)
             }))
             .into_any_element(),
@@ -200,7 +203,7 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
         .gap(px(S4))
         .min_w_0()
         .map(|row| match item.note {
-            Some(_) => row.min_h(px(FLOAT_ROW_NOTE_H)).py(px(S2)),
+            Some(_) => row.py(px(FLOAT_ROW_NOTE_PAD_Y)),
             None => row.h(px(ROW)),
         })
         .px(px(MENU_ROW_PAD_X))
@@ -241,7 +244,8 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
                     .text_color(rgb(dim))
                     .child(detail),
             ),
-            None => row.child(div().flex_1()),
+            None if item.note.is_none() => row.child(div().flex_1()),
+            None => row,
         })
         .when_some(item.tag.clone(), |row, tag| row.child(badge_face(tag)))
         .when(item.checked, |row| {

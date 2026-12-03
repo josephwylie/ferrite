@@ -284,10 +284,10 @@ fn a_narrow_draft_keeps_its_controls_inside_the_composer(cx: &mut TestAppContext
 }
 
 /// A question's own answer is not a second field (rule 2.8.6): one bare
-/// line, a list line's text height, its text starting on the option
-/// labels' column — the glyph column holds its digit as it holds theirs.
+/// line, a list line's text height, in a row of its own under the options,
+/// its text where their marks start.
 #[gpui::test]
-fn the_own_answer_is_one_bare_line_on_the_label_column(cx: &mut TestAppContext) {
+fn the_own_answer_is_one_bare_line_in_an_options_row(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("own-answer-field", 1);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1280.), px(900.)));
@@ -305,16 +305,13 @@ fn the_own_answer_is_one_bare_line_on_the_label_column(cx: &mut TestAppContext) 
         ))
         .expect("the own-answer field");
     let choice = cx.debug_bounds("question-choice-0-0").expect("an option");
-    assert_eq!(field.size.height, px(ferrite_ui::theme::QUESTION_OTHER_H));
-    // An option reads `1  label` (SPEC §5.9): its padding, the key's
-    // one mono cell, the gap, then the label.
-    let labels = choice.left()
-        + px(ferrite_ui::theme::S4
-            + ferrite_ui::theme::T_SM * ferrite_ui::theme::CODE_ADVANCE
-            + ferrite_ui::theme::S4);
+    assert_eq!(field.size.height, px(ferrite_ui::theme::LH_LG));
+    // The prototype's `Or type your own answer…` row: an option's row with
+    // no mark, its words `S4` in, where the options' marks start.
+    let words = choice.left() + px(ferrite_ui::theme::S4);
     assert!(
-        (field.left() - labels).abs() <= px(0.5),
-        "the line's text starts on the labels' column: {:?} / {labels:?}",
+        (field.left() - words).abs() <= px(0.5),
+        "the line's text starts where the options' marks do: {:?} / {words:?}",
         field.left()
     );
 }

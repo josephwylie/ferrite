@@ -151,7 +151,7 @@ fn group(name: &'static str, row: &Row, asks: &PaneAsks, cx: &gpui::App) -> AnyE
     };
     let face = group_row(
         selector.clone(),
-        Some(Mark::Glyph(row.glyph, TEXT_3)),
+        Some(Mark::Icon(row.glyph, TEXT_3)),
         line,
         row.under.clone().unwrap_or_default(),
         cx,

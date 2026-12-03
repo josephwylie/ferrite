@@ -792,7 +792,7 @@ impl Render for ChildStop {
         let handle = self
             .focus
             .register(PanelControl::PrPrimary, semantics.clone(), cx);
-        crate::cockpit::panel::controls::focusable(
+        ferrite_ui::stop::focusable(
             div().id("child-stop").child("child"),
             &handle,
             &semantics,

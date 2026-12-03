@@ -34,6 +34,10 @@ MODELS = {
     "haiku": "claude-haiku-5-5",
     "fable": "claude-fable-5-2",
 }
+# What every model call reads, as the CLI reports it; with a call's own
+# output it is the context the Session holds, of a WINDOW-token window.
+READ = {"input_tokens": 4, "cache_creation_input_tokens": 2100, "cache_read_input_tokens": 107700}
+WINDOW = 400000
 
 
 class Interrupted(Exception):
@@ -160,6 +164,9 @@ class Session:
         elif sub == "set_model":
             self.model = MODELS.get(str(body.get("model", "")).split("[")[0], self.model)
             self.answer(rid, {})
+        elif sub == "get_context_usage":
+            self.answer(rid, {"totalTokens": sum(READ.values()) + 90, "rawMaxTokens": WINDOW,
+                              "isAutoCompactEnabled": True})
         elif sub == "mcp_status":
             self.answer(rid, {"mcpServers": [{"name": "ferrite", "status": "connected"}]})
         elif sub == "get_context_usage":
@@ -231,13 +238,12 @@ class Session:
             self.emit({"type": "prompt_suggestion", "session_id": self.sid, "suggestion": script["suggest"]})
 
     def result(self, started, uids, interrupted=False):
-        usage = {"input_tokens": 4, "cache_creation_input_tokens": 2100, "cache_read_input_tokens": 107800,
-                 "output_tokens": 912}
+        usage = {**READ, "output_tokens": 912}
         value = {"type": "result", "subtype": "success", "is_error": False, "terminal_reason": "completed",
                  "duration_ms": int((time.monotonic() - started) * 1000), "duration_api_ms": 0, "num_turns": 1,
                  "result": self.last_text, "stop_reason": "end_turn", "session_id": self.sid,
                  "total_cost_usd": 0.0, "usage": usage,
-                 "modelUsage": {self.model: {"inputTokens": 4, "outputTokens": 912, "contextWindow": 400000,
+                 "modelUsage": {self.model: {"inputTokens": 4, "outputTokens": 912, "contextWindow": WINDOW,
                                              "maxOutputTokens": 64000}},
                  "permission_denials": [], "user_message_uuids": uids, "queued_turn_count": 0,
                  "uuid": str(uuid.uuid4())}
@@ -257,8 +263,7 @@ class Session:
         return f"msg_look_{os.getpid()}_{next(self.ids)}"
 
     def assistant(self, block, parent=None, mid=None):
-        usage = {"input_tokens": 4, "cache_creation_input_tokens": 2100, "cache_read_input_tokens": 107800,
-                 "output_tokens": 90}
+        usage = {**READ, "output_tokens": 90}
         self.frame("assistant", parent, message={"model": self.model, "id": mid or self.message_id(),
                                                  "type": "message", "role": "assistant", "content": [block],
                                                  "stop_reason": None, "usage": usage})
@@ -324,7 +329,8 @@ class Session:
         elicit: an MCP elicitation (`mode` form or url).
         mcp: a call to Ferrite's own tool (`update_plan`, `wrap_up`, …) with `args`.
         agents: subagents run under Agent calls; one with `hold` stays working.
-        background: a Bash command left running in the background.
+        background: a Bash command launched into the background; with `exit`
+          its task ends at once with that code.
         limits: a rate_limit_event (`five_hour`, `seven_day` as fractions).
         use: the steps of a named block. until: hold until a signal file.
         sleep (ms), hold (true: until interrupted), run (a shell command),
@@ -470,8 +476,15 @@ class Session:
             f.write(spec.get("output", ""))
         self.frame("system", subtype="task_started", task_id=task, tool_use_id=tid, description=args["description"],
                    is_backgrounded=True, task_type="local_bash")
-        self.tool_result(tid, f"Command running in background with ID: {task}. Output is being written to: {output}.",
-                         parent)
+        self.tool_result(tid, {"content": f"Command running in background with ID: {task}. "
+                                          f"Output is being written to: {output}.",
+                               "tool_use_result": {"stdout": "", "stderr": "", "interrupted": False, "isImage": False,
+                                                   "backgroundTaskId": task}}, parent)
+        if "exit" in spec:
+            status = "completed" if spec["exit"] == 0 else "failed"
+            self.frame("system", subtype="task_notification", task_id=task, tool_use_id=tid, status=status,
+                       output_file=output,
+                       summary=f'Background command "{args["description"]}" {status} (exit code {spec["exit"]})')
 
 
 def main(argv):

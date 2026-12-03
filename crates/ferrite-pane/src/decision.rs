@@ -1,13 +1,13 @@
 //! The Decision: approvals and questions, answerable with one key from
 //! anywhere. Owned by WP-F.
 //!
-//! A Decision is the transcript's tail row, drawn as a box (SPEC §5.9):
-//! the head band, the command well, then the answers (an approval's `Deny`
-//! and split `Allow once`, a question's options over its Skip and Send).
-//! The keys live on the buttons and the option rows, never in a hint line.
-//! Every approval offers exactly three options — `1 Allow`, `2 Allow
-//! <pattern> for this thread`, `3 Deny, and tell <Provider> what to do
-//! instead` — and the first is pre-selected: the cursor's row `SEL`.
+//! A Decision is the transcript's tail row, drawn as the prototype's
+//! request card (`.ask`, SPEC §5.9): its ask as the title, the command,
+//! then the answers (an approval's `Deny` and `Allow once`, a question's
+//! options over its Skip and Send). Every approval offers exactly three
+//! answers — `1 Allow`, `2 Allow <pattern> for this thread`, `3 Deny, and
+//! tell <Provider> what to do instead` — on its keys and in `Allow once`'s
+//! menu.
 //!
 //! Presentation and pure rules only — no cockpit state. The cockpit's
 //! answer paths (`cockpit::decisions`) read the rows and the patterns from
@@ -20,12 +20,9 @@ use std::path::Path;
 use ferrite_core::provider::Provider;
 use ferrite_core::{Decision, DecisionKind, ThreadKey};
 use gpui::prelude::*;
-use gpui::{
-    actions, deferred, div, px, rgb, AnyElement, App, Div, ElementId, SharedString, Stateful,
-};
+use gpui::{actions, div, px, rgb, AnyElement, App, Div, ElementId, SharedString, Stateful};
 
-use ferrite_ui::components;
-use ferrite_ui::pointer::{Pointer, PointerPressed};
+use ferrite_ui::{choice, components};
 use ferrite_ui::theme;
 
 mod cards;
@@ -135,10 +132,10 @@ pub fn context_label(permission_mode: &str, sandbox: Option<&str>) -> SharedStri
     }
 }
 
-/// An approval head's ask, as Claude's card words it: `Allow Claude to run
-/// this command?`, `…to edit notes.md?`, `…to fetch <url>?`, else `…to use
-/// <Tool>?` — the provider named (`the agent` when none is known), the tool
-/// as the transcript names it.
+/// An approval's ask, as Claude's card words it: `Allow Claude to run
+/// this command?`, `…to edit notes.md?`, `…to fetch <url>?`, `…to proceed
+/// with this plan?`, else `…to use <Tool>?` — the provider named (`the
+/// agent` when none is known), the tool as the transcript names it.
 pub fn approval_lead(decision: &Decision, provider: Option<Provider>) -> SharedString {
     let who = provider.map_or("the agent", ferrite_ui::provider::title);
     let url = ["url", "uri"]
@@ -154,6 +151,8 @@ pub fn approval_lead(decision: &Decision, provider: Option<Provider>) -> SharedS
         format!("edit {name}")
     } else if let Some(url) = url {
         format!("fetch {url}")
+    } else if decision.tool_name == "ExitPlanMode" {
+        "proceed with this plan".to_string()
     } else {
         match tool_word(&decision.tool_name) {
             "" => return format!("Allow {who} to go ahead?").into(),
@@ -353,21 +352,6 @@ pub fn prose_beyond_subject(decision: &Decision, command: Option<&str>) -> Optio
         .filter(|part| !part.is_empty() && !said(part))
         .collect();
     (!rest.is_empty()).then(|| rest.join(" \u{b7} "))
-}
-
-/// What an approval's prose says, as Claude's card does: the tool's own
-/// description of the call (a Bash call's `description` input, `List a
-/// directory that doesn't exist`), else what the agent's reason says
-/// beyond the head and the well (`prose_beyond_subject`).
-pub fn approval_prose(decision: &Decision, command: Option<&str>) -> Option<String> {
-    decision
-        .input
-        .get("description")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|description| !description.is_empty())
-        .map(str::to_owned)
-        .or_else(|| prose_beyond_subject(decision, command))
 }
 
 // ------------------------------------------------------------ the patterns
@@ -677,35 +661,16 @@ pub fn step_cursor(enabled: &[bool], at: usize, step: isize) -> usize {
     at.min(count - 1)
 }
 
-// ------------------------------------------------------------------ frame
+// ------------------------------------------------------------------- card
 
-/// The Decision box (SPEC §5.9 item 3, Claude's card): on the plane, no
-/// ground of its own, at `R_CARD` inside the transcript cards' 1px
-/// `LINE`, in Geist 13/20, across the
-/// transcript column. Its first child is its head (`head`,
-/// `question_head`), laid as a band across the top; the rest are its body,
-/// padded `S6`, `S4` apart. It keeps the
-/// `question-island` selector every kind has always answered to.
+/// The request card, the prototype's `.ask`: `FLOAT` at `R_CARD` in a 1px
+/// `LINE_2` ring just outside it, `S5` in, its parts `S4` apart, across the
+/// transcript column in Inter 13 `TEXT` on the transcript's line: an
+/// `eyebrow` where it has something to say first, its `title`, then what it
+/// asks and its answers. It rises in once as it mounts, as a step row does
+/// (`motion::rise_in`).
+/// Every kind answers to `question-island`.
 pub fn card(serial: u64, children: impl IntoIterator<Item = AnyElement>) -> AnyElement {
-    frame(serial, None, children)
-}
-
-/// An approval's box (Claude's): `card`, at most `DECISION_CARD_W` wide,
-/// on the column's left edge.
-pub fn approval_card(serial: u64, children: impl IntoIterator<Item = AnyElement>) -> AnyElement {
-    frame(serial, Some(theme::DECISION_CARD_W), children)
-}
-
-/// The box, settling in once as it mounts (`motion::promote_in`, Claude's
-/// `code-approval-promote`: 220ms ease-out cubic from 0.75, 6px above and
-/// 0.97 about its top; painted only, so its row's height never moves).
-fn frame(
-    serial: u64,
-    max_w: Option<f32>,
-    children: impl IntoIterator<Item = AnyElement>,
-) -> AnyElement {
-    let mut children = children.into_iter();
-    let head = children.next();
     let card = div()
         .id(("question-island", serial as usize))
         .debug_selector(|| "question-island".into())
@@ -713,35 +678,48 @@ fn frame(
         .flex()
         .flex_col()
         .flex_shrink_0()
+        .gap(px(theme::S4))
         .w_full()
         .min_w_0()
-        .when_some(max_w, |card, w| card.max_w(px(w)))
-        .cursor_default()
-        .border_1()
-        .border_color(theme::LINE)
+        .p(px(theme::S5))
         .rounded(px(theme::R_CARD))
+        .bg(rgb(theme::FLOAT))
+        .cursor_default()
+        .font_family(theme::FONT_UI)
+        .font_weight(theme::W_BODY)
+        .text_size(px(theme::T_MD))
+        .line_height(px(theme::LH_TX))
+        .text_color(rgb(theme::TEXT))
+        .child(components::outer_ring(theme::R_CARD, theme::LINE_2))
+        .children(children);
+    ferrite_ui::motion::rise_in(("decision-in", serial as usize), card).into_any_element()
+}
+
+/// A card's words where a toast frames them (the allowance warning): its
+/// `eyebrow`, its `title` and its `note`, `S4` apart in the card's face.
+pub fn notice(
+    eyebrow_text: impl Into<SharedString>,
+    title_text: impl Into<SharedString>,
+    note_text: impl Into<SharedString>,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(theme::S4))
+        .w_full()
+        .min_w_0()
         .font_family(theme::FONT_UI)
         .font_weight(theme::W_BODY)
         .text_size(px(theme::T_MD))
         .line_height(px(theme::LH_LG))
         .text_color(rgb(theme::TEXT))
-        .children(head)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .gap(px(theme::S4))
-                // The ring is inset: its pixel is the padding's first.
-                .p(px(theme::S6 - 1.0))
-                .children(children),
-        );
-    ferrite_ui::motion::promote_in(("decision-in", serial as usize), card).into_any_element()
+        .child(eyebrow(eyebrow_text))
+        .child(title(title_text))
+        .child(note(note_text))
 }
 
-/// A section of the box: the box's gap spaces it.
+/// A part of the card: the card's gap spaces it, and it takes the card's
+/// width.
 pub fn section(element: impl IntoElement) -> Div {
     div()
         .flex()
@@ -752,385 +730,90 @@ pub fn section(element: impl IntoElement) -> Div {
         .child(element)
 }
 
-/// The approval head (`Allow Claude to run this command?`): the ask in
-/// `TEXT` at `W_LABEL`, and at the right the context in 12
-/// `TEXT_2`, then a status, on the card's head band (`head_line`). One
-/// line; a long context ends in an ellipsis.
-pub fn head(
-    lead: impl Into<SharedString>,
-    detail: Option<SharedString>,
-    status: Option<AnyElement>,
-) -> Div {
-    head_line(lead.into(), false, detail, status)
+/// What a card says before it asks (`.ask .eyebrow`), 12 at `W_LABEL` in
+/// `WARN`: what kind of request a form or a link is, that work goes on
+/// meanwhile, an owner the provider did not name.
+pub fn eyebrow(text: impl Into<SharedString>) -> Div {
+    div()
+        .debug_selector(|| "decision-eyebrow".into())
+        .flex()
+        .flex_shrink_0()
+        .min_w_0()
+        .text_size(px(theme::T_SM))
+        .font_weight(theme::W_LABEL)
+        .text_color(rgb(theme::WARN))
+        .child(text.into())
 }
 
-/// A question's head: the question in the lead's type, wrapping.
-pub fn question_head(
-    text: impl Into<SharedString>,
-    detail: Option<SharedString>,
-    status: Option<AnyElement>,
-) -> Div {
-    head_line(text.into(), true, detail, status)
-}
-
-/// The card's head band (Claude's): a `HOVER` fill across the
-/// card's top, its own `S6` of air, the card's body under it. It
-/// carries no mark: the `Needs your input` pill over the card says the
-/// card waits (`needs_input`). `card` lays it across its top.
-fn head_line(
-    lead: SharedString,
-    wraps: bool,
-    detail: Option<SharedString>,
-    status: Option<AnyElement>,
-) -> Div {
+/// The card's ask (`Allow Claude to run this command?`, a question):
+/// `W_LABEL`, wrapping.
+pub fn title(text: impl Into<SharedString>) -> Div {
     div()
         .debug_selector(|| "decision-head".into())
-        .flex()
         .flex_shrink_0()
-        .items_start()
-        .gap(px(theme::S4))
+        .w_full()
         .min_w_0()
-        .min_h(px(theme::LH_LG))
-        // A band across the card (inside its 1px ring), its words on the
-        // body's text edge.
-        .px(px(theme::S6 - 1.0))
-        .py(px(theme::S5))
-        .rounded_t(px(theme::R_CARD - 1.0))
-        .bg(theme::HOVER)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .font_weight(theme::W_LABEL)
-                .text_color(rgb(theme::TEXT))
-                .when(!wraps, |line| line.truncate())
-                .child(lead),
-        )
-        .children(detail.map(|detail| {
-            div()
-                .flex_shrink(1.)
-                .min_w_0()
-                .truncate()
-                .text_size(px(theme::T_SM))
-                .text_color(rgb(theme::TEXT_2))
-                .child(detail)
-        }))
-        .children(status.map(|status| div().flex_shrink_0().child(status)))
-}
-
-/// The attention marker over a waiting card (Claude's `Needs your
-/// input`): a dot and the words in `WARN`, in a pill outlined at
-/// `WARN` — the one place the card's state takes a hue.
-pub fn needs_input() -> Div {
-    div().flex().flex_shrink_0().child(
-        div()
-            .debug_selector(|| "decision-needs-input".into())
-            .flex()
-            .items_center()
-            .gap(px(theme::S3))
-            .h(px(theme::CTL_XS))
-            .px(px(theme::S4))
-            .rounded_full()
-            .border_1()
-            .border_color(gpui::rgb(theme::WARN))
-            .font_family(theme::FONT_UI)
-            .text_size(px(theme::T_SM))
-            .line_height(px(theme::LH_SM))
-            .text_color(rgb(theme::WARN))
-            .child(ferrite_ui::status_mark::dot(theme::WARN))
-            .child(theme::words::NEEDS_INPUT),
-    )
-}
-
-/// A head's right-hand status (`answer when ready`, `work continues`).
-pub fn status(text: impl Into<SharedString>) -> Div {
-    div()
-        .debug_selector(|| "decision-status".into())
-        .flex_shrink_0()
-        .text_color(rgb(theme::TEXT_2))
+        .font_weight(theme::W_LABEL)
         .child(text.into())
 }
 
-/// An answer in flight: a still `OK` dot and `sending`, `TEXT_2`.
-/// Nothing on it moves — a Decision is static (rule 2.10.4).
-pub fn sending() -> Div {
-    div()
-        .debug_selector(|| "decision-status".into())
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(theme::CH))
-        .text_color(rgb(theme::TEXT_2))
-        .child(ferrite_ui::status_mark::dot(theme::OK))
-        .child(theme::words::SENDING)
-}
-
-/// One question of several: `W_LABEL` `TEXT` on the grid, on the
-/// prose measure.
+/// One question of several, over its options: the title's face.
 pub fn question_text(text: impl Into<SharedString>) -> Div {
     div()
+        .flex_shrink_0()
         .w_full()
         .min_w_0()
-        .max_w(px(theme::MEASURE_CH * theme::CH))
-        .flex_shrink_0()
         .font_weight(theme::W_LABEL)
-        .text_color(rgb(theme::TEXT))
         .child(text.into())
 }
 
-/// What an approval asks, in prose — a reason the command does not say:
-/// `TEXT_2` (Claude's description ink) on the grid, on the prose
-/// measure.
-pub fn prose(text: impl Into<SharedString>) -> Div {
-    div()
-        .w_full()
-        .min_w_0()
-        .flex_shrink_0()
-        .max_w(px(theme::MEASURE_CH * theme::CH))
-        .text_color(rgb(theme::TEXT_2))
-        .child(text.into())
-}
-
-/// A UI aside (`choose any`, a form field's hint).
+/// A UI aside (`choose any`, a form field's hint): `TEXT_3`.
 pub fn note(text: impl Into<SharedString>) -> Div {
     div()
         .flex_shrink_0()
-        .text_color(rgb(theme::TEXT_2))
+        .text_color(rgb(theme::TEXT_3))
         .child(text.into())
 }
 
-/// The command well (SPEC §5.9): the exact input in `FONT_CODE` `T_MD`
-/// `TEXT` on `SUNKEN` at `R_CTL`, padded `S4` /
-/// `_Y`. A shell command reads `$ gh issue close 212`: the `$ ` is
-/// `TEXT_2` and outside the selectable text, so a copy gives the command
-/// alone. A long input scrolls inside it. A shell command is drawn as
-/// `approval-prompt`, the command beside the `$ `.
+/// The command (`.ask pre`): the exact input in Geist Mono 12 on
+/// `LH_PRE`, `S4` in, on `HOVER` at `R_CTL`. A long input scrolls inside
+/// it; a shell command's answers to `approval-prompt`.
 pub fn well(prompt: bool, child: impl IntoElement) -> Div {
     div()
+        .when(prompt, |well| well.debug_selector(|| "approval-prompt".into()))
         .flex()
-        .items_start()
+        .flex_col()
         .w_full()
         .min_w_0()
         .flex_shrink_1()
-        .min_h(px(theme::DECISION_WELL_MIN_H))
         .overflow_hidden()
+        .p(px(theme::S4))
         .rounded(px(theme::R_CTL))
-        .bg(rgb(theme::SUNKEN))
-        .px(px(theme::S4))
-        .py(px(theme::S3))
+        .bg(theme::HOVER)
         .font_family(theme::FONT_CODE)
-        .text_size(px(theme::T_MD))
+        .font_weight(theme::W_CODE)
+        .text_size(px(theme::T_SM))
+        .line_height(px(theme::LH_PRE))
         .text_color(rgb(theme::TEXT))
-        .when(prompt, |well| {
-            well.child(
-                div()
-                    .flex_shrink_0()
-                    .text_color(rgb(theme::TEXT_2))
-                    .child("$\u{a0}"),
-            )
-        })
-        .child(
-            div()
-                .when(prompt, |command| {
-                    command.debug_selector(|| "approval-prompt".into())
-                })
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .max_h_full()
-                .child(child),
-        )
+        .child(child)
 }
 
-// ------------------------------------------------------------------- rows
-
-/// What one option row shows.
-#[derive(Default)]
-pub struct Row {
-    /// The key that picks it, dim before the label; `None` leaves no key.
-    pub key: Option<SharedString>,
-    pub label: SharedString,
-    /// A byte range of `label` drawn in Geist Mono (a pattern).
-    pub code: Option<Range<usize>>,
-    pub description: Option<SharedString>,
-    pub recommended: bool,
-    /// The row under the cursor: `SEL`, its label `TEXT`.
-    pub cursor: bool,
-    /// A question's pick (a multi-select's checked option): a trailing
-    /// strong check.
-    pub picked: bool,
-    pub enabled: bool,
-}
-
-/// One option row (SPEC §5.9) on `gpui_base::Button` (tab stop,
-/// Enter/Space, focus ring): `CTL` at `R_CTL`, padded
-/// `S4`; the key in Geist Mono 12 `TEXT_2` in a
-/// one-cell column, `S4` before the label in Geist 13
-/// `TEXT` (`TEXT_2` disabled), a pattern
-/// in Geist Mono 12. The cursor's row is `SEL` (selector
-/// `decision-cursor`); under the pointer `SEL`. No `❯`, no keycaps.
-/// The key and the trailing word stand on the label's first line, as a
-/// list's number does, when a description (or a wrap) adds lines under it.
-pub fn option_row(id: impl Into<ElementId>, row: Row) -> gpui_base::Button {
-    let id = id.into();
-    let hover = ferrite_ui::pointer::hover_key(&id);
-    let ink = match (row.enabled, row.cursor) {
-        (false, _) => theme::TEXT_2,
-        (true, _) => theme::TEXT,
-    };
-    let accessibility = SharedString::from(format!(
-        "{}{}",
-        row.label,
-        if row.picked { ", selected" } else { "" }
-    ));
-    let mono = |text: SharedString| {
-        div()
-            .flex_shrink_0()
-            .font_family(theme::FONT_CODE)
-            .text_size(px(theme::T_SM))
-            .child(text)
-    };
-    // The label's runs: a pattern in the code face between plain words.
-    let label = row.label.clone();
-    let code = row
-        .code
-        .clone()
-        .filter(|code| !code.is_empty() && code.end <= label.len());
-    let mut words = div()
-        .flex()
-        .items_center()
-        .flex_wrap()
-        .min_w_0()
-        .whitespace_nowrap();
-    match code {
-        Some(code) => {
-            let part = |range: Range<usize>| SharedString::from(label[range].to_string());
-            words = words
-                .child(part(0..code.start))
-                .child(mono(part(code.clone())))
-                .child(part(code.end..label.len()));
-        }
-        None => words = words.child(label),
-    }
-    // `Recommended` follows its label, a quiet word in the meta size, so it
-    // reads as part of the option rather than a column at the far edge.
-    if row.recommended {
-        words = words.child(
-            div()
-                .debug_selector(|| "decision-recommended".into())
-                .flex_shrink_0()
-                .pl(px(theme::CH))
-                .text_size(px(theme::T_SM))
-                .text_color(rgb(theme::TEXT_2))
-                .child("Recommended"),
-        );
-    }
-    let keyed = row.key.is_some();
-    let key = row.key.filter(|_| row.enabled);
-    let trailing = || {
-        div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .h(px(theme::LH_LG))
-            .pl(px(theme::CH))
-    };
-    let cursor = row.enabled && row.cursor;
-    gpui_base::Button::new(id)
-        .tab_stop(row.enabled)
-        .disabled(!row.enabled)
-        .accessibility_label(accessibility)
-        .w_full()
-        .min_w_0()
-        .min_h(px(theme::CTL))
-        .flex_shrink_0()
-        .justify_start()
-        .items_start()
-        .gap(px(theme::S4))
-        .px(px(theme::S4))
-        .py(px((theme::CTL - theme::LH_LG) / 2.0))
-        .rounded(px(theme::R_CTL))
-        .font_family(theme::FONT_UI)
-        .font_weight(theme::W_BODY)
-        .text_size(px(theme::T_MD))
-        .line_height(px(theme::LH_LG))
-        .text_color(rgb(ink))
-        // The cursor's fill is a keyboard change: at once.
-        .map(|button| match (row.enabled, row.cursor) {
-            (_, true) => button.bg(theme::SEL).cursor_pointer(),
-            (false, false) => button.cursor_default(),
-            (true, false) => button.hover_raised(hover).press_raised(),
-        })
-        .focus_visible(components::control_focus)
-        // The cursor's row answers to `decision-cursor` (the caller names
-        // the button itself).
-        .when(cursor, |button| {
-            button.relative().child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .debug_selector(|| "decision-cursor".into()),
-            )
-        })
-        .children(keyed.then(|| {
-            div()
-                .flex_shrink_0()
-                .w(px(theme::T_SM * theme::CODE_ADVANCE))
-                .font_family(theme::FONT_CODE)
-                .text_size(px(theme::T_SM))
-                .text_color(rgb(theme::TEXT_2))
-                .children(key)
-        }))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .child(words)
-                .children(
-                    row.description
-                        .filter(|text| !text.is_empty())
-                        .map(|text| div().text_color(rgb(theme::TEXT_2)).child(text)),
-                ),
-        )
-        .when(row.picked, |button| {
-            button.child(trailing().child(components::glyph("\u{2713}", theme::TEXT)))
-        })
-}
-
-/// The amend note under the options (⇥): `note` dim on the options' text
-/// column, then the one-line field that holds the keyboard.
+/// The amend note (⇥): `note` in `TEXT_3`, then the one-line field that
+/// holds the keyboard, on the row the operator types in
+/// (`choice::words_row`).
 pub fn note_row(field: impl IntoElement) -> Div {
-    div()
+    choice::words_row()
         .debug_selector(|| "decision-note".into())
-        .flex()
-        .flex_shrink_0()
-        .items_start()
-        .w_full()
-        .min_w_0()
-        .min_h(px(theme::LH_LG))
-        .pl(px(theme::S4))
         .child(
             div()
                 .flex_shrink_0()
-                .pr(px(theme::CH))
-                .text_color(rgb(theme::TEXT_2))
+                .text_color(rgb(theme::TEXT_3))
                 .child("note"),
         )
-        .child(
-            div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .text_color(rgb(theme::TEXT))
-                .child(field),
-        )
+        .child(div().flex().flex_1().min_w_0().child(field))
 }
 
-// ---------------------------------------------------------------- footer
+// ---------------------------------------------------------------- answers
 
 /// The one error line: the typed `✗` and `lead` in `DANGER` (only that
 /// phrase carries the hue), then `· detail` in `TEXT_2`.
@@ -1163,64 +846,29 @@ pub fn error_line(lead: &'static str, detail: impl Into<SharedString>) -> Div {
         )
 }
 
-/// The answer row of a form or a question: its actions at the right.
-pub fn footer(actions: impl IntoIterator<Item = AnyElement>) -> Div {
+/// The answer row (the prototype's `.row` after a `.grow`): its buttons
+/// at the right, `S4` apart, the primary last. `stacked` (the compact
+/// inspector's narrow column) lays them full width, one over the next.
+pub fn footer(actions: impl IntoIterator<Item = AnyElement>, stacked: bool) -> Div {
     div()
+        .debug_selector(|| "decision-actions".into())
         .flex()
         .flex_shrink_0()
-        .items_center()
-        .justify_end()
-        .gap(px(theme::S4))
+        .w_full()
         .min_w_0()
+        .gap(px(theme::S4))
+        .map(|row| {
+            if stacked {
+                row.flex_col()
+            } else {
+                row.items_center().justify_end()
+            }
+        })
         .children(actions)
 }
 
-/// The completing action (`Send`, `Complete`): the primary, its label at
-/// `W_BODY`. `enter` adds the key that sends — a mono `↵` at
-/// `TEXT` 70% — so the key lives on the button.
-pub fn send_button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    disabled: bool,
-    enter: bool,
-    cx: &App,
-) -> gpui::component::button::Button {
-    let ink = if disabled {
-        theme::TEXT_2
-    } else {
-        theme::TEXT
-    };
-    components::primary_button(id, disabled, cx)
-        .h(px(theme::CTL))
-        .px(px(theme::S4))
-        .child(
-            components::text_ui()
-                .flex()
-                .items_center()
-                .gap(px(theme::CH))
-                .text_color(rgb(ink))
-                .child(label.into())
-                .when(enter, |label| {
-                    label.child(
-                        div()
-                            .font_family(theme::FONT_CODE)
-                            .map(|key| {
-                                if disabled {
-                                    key.text_color(rgb(theme::TEXT_2))
-                                } else {
-                                    key.text_color(rgb(theme::ON_ACCENT))
-                                }
-                            })
-                            .child("\u{21b5}"),
-                    )
-                }),
-        )
-}
-
-// --------------------------------------------------------- approval actions
-
-/// The chord bound to a Decision act, as a button prints it (`⌘⇧⏎`); none
-/// when nothing binds it, so a button never names a key that would not act.
+/// The chord bound to a Decision act, as a menu row prints it (`⌘⇧⏎`);
+/// none when nothing binds it, so nothing names a key that would not act.
 pub fn decision_chord(action: &str) -> Option<SharedString> {
     components::bound_chord_in(action, Some("Decision"))
         .map(|keys| components::chord_text(&keys).into())
@@ -1243,10 +891,10 @@ pub fn chord_keys(action: &str, context: &str) -> Vec<SharedString> {
         .collect()
 }
 
-/// A button's label, the prototype's `.btn` (`T_SM` `W_LABEL`), and its
-/// keys, each on its own `key_cap` (Claude's two-cap `⌘` `↩`), the caps
-/// touching (`.cap+.cap` pulls each back over the space between them).
-fn labelled(label: SharedString, keys: Vec<SharedString>) -> Div {
+/// A button's words, the prototype's `.btn` (`T_SM` `W_LABEL`), and its
+/// keys (`Allow once ⌘ ⏎`), each on its own `key_cap`, the caps touching
+/// (`.cap+.cap` pulls each back over the space between them).
+pub fn labelled(label: impl Into<SharedString>, keys: Vec<SharedString>) -> Div {
     let caps = (!keys.is_empty()).then(|| {
         div()
             .debug_selector(|| "decision-key-caps".into())
@@ -1260,190 +908,80 @@ fn labelled(label: SharedString, keys: Vec<SharedString>) -> Div {
         .items_center()
         .gap(px(theme::S3))
         .whitespace_nowrap()
-        .child(label)
+        .child(label.into())
         .children(caps)
 }
 
-/// A secondary action (Claude's `Deny`): the shared `.btn`
-/// (`ButtonKind::Plain`, a faint tint in a hairline), `TEXT`. Full width
-/// when the actions stack.
-pub fn secondary_action(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    keys: Vec<SharedString>,
-    stacked: bool,
-    disabled: bool,
-    cx: &App,
-) -> gpui::component::button::Button {
-    components::text_button_face(id, components::ButtonKind::Plain, disabled, cx)
-        .rounded(px(theme::R_CTL))
-        .when(stacked, |button| button.w_full())
-        .child(labelled(label.into(), keys))
-}
-
-/// A primary action and its chord's keys: the shared `.btn.pri`, as
-/// `Allow once` wears it.
-pub fn primary_action(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    keys: Vec<SharedString>,
-    cx: &App,
-) -> gpui::component::button::Button {
-    components::primary_button(id, false, cx)
-        .rounded(px(theme::R_CTL))
-        .child(labelled(label.into(), keys))
-}
-
-/// `Deny` (Claude's).
-pub fn deny_button(
-    id: impl Into<ElementId>,
-    stacked: bool,
-    disabled: bool,
-    cx: &App,
-) -> gpui::component::button::Button {
-    secondary_action(id, "Deny", chord_keys("cockpit::DenyOnce", "Decision"), stacked, disabled, cx)
-}
-
-/// The split primary's face: `Allow once` and its chord (`⌘⏎`) on
-/// `PRIMARY`, rounded at the left; its `▾` half (`more_button`) closes the
-/// right. The narrow answer is the default; the standing one waits in the
-/// menu.
+/// `Allow once` (the prototype's `.btn.pri`): its words and `⌘` `⏎`, then
+/// `more`, the `⌄` that opens the other answers, inside the same face and
+/// `S4` from its end as its own `⌄` stands. A press on the face allows
+/// once.
 pub fn allow_button(
     id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    more: impl IntoElement,
     stacked: bool,
     disabled: bool,
     cx: &App,
 ) -> gpui::component::button::Button {
-    components::primary_button(id, disabled, cx)
-        .h(px(theme::CTL))
-        .px(px(theme::S4))
-        .rounded_l(px(theme::R_CTL))
-        .rounded_r(px(0.))
-        .when(stacked, |button| button.flex_1())
-        .child(labelled(
-            "Allow once".into(),
-            chord_keys("cockpit::AllowOnce", "Decision"),
-        ))
+    components::text_button_face(id, components::ButtonKind::Primary, disabled, cx)
+        // `more`'s square is `CTL_XS` round an `ICON_SM` glyph.
+        .pr(px(theme::S4 - (theme::CTL_XS - theme::ICON_SM) / 2.0))
+        .when(stacked, |button| button.w_full())
+        .child(
+            labelled(label, chord_keys("cockpit::AllowOnce", "Decision"))
+                // `more`'s glyph, not its square, stands `S3` from the keys.
+                .child(div().ml(px(-(theme::CTL_XS - theme::ICON_SM) / 2.0)).child(more)),
+        )
 }
 
-/// The split primary's `▾` half: it opens the menu of the broader allows.
-pub fn more_button(
-    id: impl Into<ElementId>,
-    disabled: bool,
-    cx: &App,
-) -> gpui::component::button::Button {
-    components::primary_button(id, disabled, cx)
-        .h(px(theme::CTL))
-        .w(px(theme::CTL))
-        .p_0()
-        .rounded_r(px(theme::R_CTL))
-        .rounded_l(px(0.))
-        .border_l_1()
-        .border_color(theme::LINE)
-        .child(ferrite_ui::icons::icon(
-            ferrite_ui::icons::CHEVRON_DOWN,
-            theme::ICON_SM,
-            theme::TEXT,
-        ))
-}
-
-/// The approval's answer row: `deny`, then the split primary (`allow`,
-/// `more`) — inline at the card's right, or `stacked` full width (a narrow
-/// column, Claude's), Deny over the primary — `DECISION_ACTIONS_GAP` under
-/// the well. `menu` hangs under the split button while it is open,
-/// deferred so it escapes the card's clip.
-pub fn approval_actions(
-    deny: AnyElement,
-    allow: AnyElement,
-    more: AnyElement,
-    menu: Option<AnyElement>,
-    stacked: bool,
-) -> Div {
-    let split = div()
-        .relative()
-        .flex()
-        .flex_shrink_0()
-        .when(stacked, |split| split.w_full())
-        .child(allow)
-        .child(more)
-        .children(menu.map(|menu| {
-            deferred(
-                div()
-                    .absolute()
-                    .top(gpui::relative(1.))
-                    .right_0()
-                    .mt(px(theme::S3))
-                    .child(menu),
-            )
-            .with_priority(ferrite_ui::layer::MENU)
-        }));
-    div()
-        .debug_selector(|| "decision-actions".into())
-        .flex()
-        .flex_shrink_0()
-        .w_full()
-        .min_w_0()
-        .mt(px(theme::DECISION_ACTIONS_GAP - theme::S4))
-        .gap(px(theme::S4))
-        .map(|row| {
-            if stacked {
-                row.flex_col()
-            } else {
-                row.items_center().justify_end()
-            }
-        })
-        .child(deny)
-        .child(split)
-}
-
-/// The split button's menu (Claude's): a float `DECISION_MENU_W` wide of
-/// `rows` (`allow_menu_row`).
+/// The card's menu of answers (the prototype's allow pop): a float of
+/// `rows` (`allow_menu_row`) `ALLOW_MENU_W` wide, `S2` in.
 pub fn allow_menu(rows: Vec<AnyElement>) -> Div {
     ferrite_ui::menu::float()
         .debug_selector(|| "decision-allow-menu".into())
-        .w(px(theme::DECISION_MENU_W))
-        .py(px(theme::S2))
+        .w(px(theme::ALLOW_MENU_W + 2. * theme::S2))
+        .p(px(theme::S2))
         .children(rows)
 }
 
-/// One row of the allow menu: its verb, its chord at the right, and a
-/// one-line note under it when the verb needs one (`Always allow gh issue
-/// *` — what the pattern covers; `Allow and switch to Accept edits` — what
-/// the switch does).
+/// One row of the allow menu, which `press` answers: its words, its
+/// chord at the right, and a line under them when the answer needs one
+/// (`Always allow git push` — what the pattern covers). `cursor` is the
+/// row ⏎ would pick.
 pub fn allow_menu_row(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     key: Option<SharedString>,
     note: Option<SharedString>,
+    cursor: bool,
+    press: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let mut item = ferrite_ui::menu::Item::new(label);
     if let Some(key) = key {
         item = item.shortcut(key);
     }
     item.note = note;
-    ferrite_ui::menu::item_row(id, &item, false, false)
+    choice::answer(id, &item, cursor, press)
 }
 
-/// The menu's standing answer: `Always allow <pattern>` (bare `Always
-/// allow` when there is no pattern) and the note saying what it covers.
+/// The menu's standing answer: `Always allow <pattern>`, a prefix rule
+/// named by its prefix (`git push *` reads `Always allow git push`, as the
+/// prototype's), bare `Always allow` when there is no pattern; and the note
+/// saying what it covers.
 pub fn always_allow_words(pattern: &str) -> (SharedString, SharedString) {
-    let label = match pattern {
+    let covered = pattern
+        .strip_suffix(" *")
+        .or_else(|| pattern.strip_suffix(":*"))
+        .unwrap_or(pattern);
+    let label = match covered {
         "" => "Always allow".to_string(),
-        pattern => format!("Always allow {pattern}"),
+        covered => format!("Always allow {covered}"),
     };
     (
         label.into(),
         "Matching calls run without asking for the rest of this thread.".into(),
     )
-}
-
-/// The declining action (`Skip`, `Cancel`): a ghost with no key.
-pub fn skip_button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    cx: &App,
-) -> gpui::component::button::Button {
-    components::ghost_button(id, label, cx).tab_stop(true)
 }
 
 // -------------------------------------------------------------------- L2
@@ -1460,6 +998,7 @@ pub fn key_action(
     verb: &'static str,
     with_verb: bool,
 ) -> Stateful<Div> {
+    use ferrite_ui::pointer::{Pointer as _, PointerPressed as _};
     div()
         .id(id)
         .group(id)
@@ -1527,40 +1066,6 @@ mod tests {
             .collect()
     }
 
-    /// An approval's prose is the tool's own description where it has one
-    /// (Claude's card: `List a directory that doesn't exist`); the agent's
-    /// reason only where it has none.
-    #[test]
-    fn an_approval_says_the_tools_description_first() {
-        let described = Decision {
-            description: "Inspect the fixture without modifying files.".into(),
-            ..approval(
-                "Bash",
-                serde_json::json!({
-                    "command": "ls /definitely-missing-dir",
-                    "description": "List a directory that doesn't exist",
-                }),
-                vec![],
-            )
-        };
-        let command = Some("ls /definitely-missing-dir");
-        assert_eq!(
-            approval_prose(&described, command).as_deref(),
-            Some("List a directory that doesn't exist")
-        );
-        let reasoned = Decision {
-            description: "Inspect the fixture without modifying files.".into(),
-            ..bash("ls /definitely-missing-dir")
-        };
-        assert_eq!(
-            approval_prose(&reasoned, command).as_deref(),
-            Some("Inspect the fixture without modifying files.")
-        );
-        assert_eq!(approval_prose(&bash("ls"), Some("ls")), None);
-    }
-
-    /// D-3: every approval offers exactly three options, keyed 1–3, in the
-    /// prototype's words; the pattern is drawn as inline code.
     #[test]
     fn an_approval_always_offers_the_three_options() {
         let rows = approval_rows(
@@ -1845,13 +1350,13 @@ mod tests {
     }
 
     /// The standing answer waits in the split's menu, named with its
-    /// pattern; its note says what that covers.
+    /// pattern, a prefix rule by its prefix; its note says what that
+    /// covers.
     #[test]
     fn always_allow_names_its_pattern() {
-        assert_eq!(
-            always_allow_words("gh issue *").0,
-            "Always allow gh issue *"
-        );
+        assert_eq!(always_allow_words("gh issue *").0, "Always allow gh issue");
+        assert_eq!(always_allow_words("git push:*").0, "Always allow git push");
+        assert_eq!(always_allow_words("cargo test").0, "Always allow cargo test");
         assert_eq!(always_allow_words("").0, "Always allow");
         assert!(always_allow_words("gh issue *")
             .1

@@ -69,6 +69,7 @@ pub fn file_row(
                 .gap(px(theme::S4))
                 .whitespace_nowrap()
                 .font_family(theme::FONT_CODE)
+                .font_weight(theme::W_CODE)
                 .text_size(px(theme::T_SM))
                 .line_height(px(theme::LH_MD))
                 .children(parts),

@@ -2,15 +2,15 @@
 //! calls a Thread launched into the background (`ToolBlock::background`,
 //! HD64), read off its transcript's rows, the one source of truth.
 //!
-//! - **The rail's section**, after Changes: each piece of work still
-//!   running, its title, its clock from the launch and a stop square where
-//!   the Session can stop it, then `N finished`. A row opens the pane.
-//! - **The Surface** (`bg-pane-running.png`, `bg-card-*.png`): a tab of the
-//!   Thread's Panel (ADR 0039), `Background`, its tab's × closing it.
-//!   `Running N`, a card per piece of work: its `▾`, title, clock and
-//!   stop, open on its output in mono (`$ command`, the lines so far, or
-//!   `No output yet`); then `Finished N`, a card each, closed, with how
-//!   long it took, opening on its output and `[exited with code 0]`.
+//! - **The Overview's group**, last: each piece of work still running, its
+//!   title over what it runs and its clock from the launch. A row opens
+//!   the Surface.
+//! - **The Surface**: a tab of the Thread's Panel (ADR 0039),
+//!   `Background`. `Running N`, a row per piece of work, its stop under
+//!   the pointer, a command's opening on its output in mono (`$ command`,
+//!   the lines so far, or `No output yet`); then `Finished N`, a row each
+//!   with how long it took, opening on its output and
+//!   `[exited with code 0]`.
 //!
 //! There is no shelf over the Composer: running work lives here, in the
 //! line under the transcript, and a command's own row (`pane::background_link`,
@@ -18,6 +18,9 @@
 //! agent, as T3 Code's does.
 
 use super::*;
+use ferrite_ui::group::{group, group_row, groups};
+use ferrite_ui::status_mark::Mark;
+use ferrite_ui::theme::*;
 use crate::cockpit::background_work::{BackgroundEvent, BackgroundInputs, BackgroundView, StopTarget, Work};
 use crate::cockpit::surfaces::SurfaceId;
 use ferrite_core::ThreadKey;
@@ -36,199 +39,136 @@ impl CockpitView {
 }
 
 impl BackgroundView {
-    /// The Overview's `Background tasks` section; none until the Thread has
-    /// launched background work.
+    /// The Overview's `Background tasks` group: each piece of work still
+    /// running, a press on it opening the Background Surface; none while
+    /// nothing runs.
     pub(in crate::cockpit) fn section(&self, inputs: &BackgroundInputs, cx: &mut Context<Self>) -> Option<Div> {
         let thread = inputs.thread;
-        let finished = inputs.finished.len();
-        if inputs.running.is_empty() && finished == 0 {
+        if inputs.running.is_empty() {
             return None;
         }
-        let mut section = div()
-            .flex()
-            .flex_col()
-            .child(panel_section_head("panel-background-head", "Background tasks"));
-        for (index, work) in inputs.running.iter().enumerate() {
-            let launched = work.task.launched;
-            let row = sections::detail_row(
-                SharedString::from(format!("panel-background-{index}")),
-                glyph(work),
-                work.task.label.clone(),
-                None,
-            )
-            .cursor_pointer()
-            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                cx.emit(BackgroundEvent::Open(thread));
-            }))
-            .children(launched.map(|launched| {
-                div()
-                    .flex_shrink_0()
-                    .ml_auto()
-                    .text_size(px(ferrite_ui::theme::T_SM))
-                    .child(ferrite_pane::pane::background_clock(launched))
-            }))
-            .children(stop_square(inputs, work, cx));
-            section = section.child(row);
-        }
-        if finished > 0 {
-            section = section.child(
-                sections::detail_row(
-                    "panel-background-finished",
-                    icons::SUBAGENTS,
-                    format!("{finished} finished"),
-                    None,
-                )
-                .cursor_pointer()
-                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                    cx.emit(BackgroundEvent::Open(thread));
-                })),
-            );
-        }
-        Some(section)
+        let count = Some(inputs.running.len().to_string());
+        Some(group("panel-background", "Background tasks", count).children(
+            inputs.running.iter().enumerate().map(|(index, work)| {
+                running_row(SharedString::from(format!("panel-background-{index}")), inputs, work, cx)
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.emit(BackgroundEvent::Open(thread));
+                    }))
+            }),
+        ))
     }
 
-    /// The Background Surface's body: Running and Finished.
+    /// The Background Surface's body: `Running N` and `Finished N`, a row
+    /// each. A command's row opens on its output and shuts again; an
+    /// agent's opens the agent. Under the pointer a running row shows its
+    /// stop where the Session can stop it.
     pub(in crate::cockpit) fn pane(&self, inputs: &BackgroundInputs, cx: &mut Context<Self>) -> Div {
-        use ferrite_ui::theme::*;
-        let mut body = div()
-            .debug_selector(|| "background-pane".into())
-            .flex()
-            .flex_col()
-            .gap(px(S4));
+        let thread = inputs.thread;
+        let mut list = groups().debug_selector(|| "background-pane".into());
         if !inputs.running.is_empty() {
-            body = body.child(group_label(format!("Running {}", inputs.running.len())));
-            for (index, work) in inputs.running.iter().enumerate() {
-                let call = work.call.as_ref().and_then(|call| inputs.calls.get(call));
-                let tail = div()
-                    .flex()
-                    .items_center()
-                    .gap(px(S4))
-                    .children(work.task.launched.map(|launched| {
-                        ferrite_pane::pane::background_clock(launched).text_size(px(T_SM))
-                    }))
-                    .children(open_agent_button(inputs.thread, work, cx))
-                    .children(stop_square(inputs, work, cx));
-                let id = SharedString::from(format!("background-running-{index}"));
-                let output = call.map(|call| output_block(call, false, true));
-                body = body.child(self.card(
-                    inputs.thread,
-                    id,
-                    work.handle(),
-                    work_title(work),
-                    output,
-                    true,
-                    tail,
-                    cx,
-                ));
-            }
+            let count = Some(inputs.running.len().to_string());
+            list = list.child(group("background-running", "Running", count).children(
+                inputs.running.iter().enumerate().map(|(index, work)| {
+                    let id = SharedString::from(format!("background-running-{index}"));
+                    let call = work.call.clone();
+                    let agent = work.task.kind == WorkKind::Subagent;
+                    let open = call.as_ref().is_some_and(|call| !agent && self.is_turned(thread, call));
+                    let row = running_row(id.clone(), inputs, work, cx).on_click(cx.listener(
+                        move |view, _: &ClickEvent, _, cx| match (&call, agent) {
+                            (Some(call), true) => cx.emit(BackgroundEvent::OpenAgent { thread, call: call.clone() }),
+                            (Some(call), false) => view.turn(thread, call.clone(), cx),
+                            (None, _) => {}
+                        },
+                    ));
+                    let output = work
+                        .call
+                        .as_ref()
+                        .and_then(|call| inputs.calls.get(call))
+                        .filter(|_| open)
+                        .map(|call| output_block(call, false, true));
+                    with_stop(id, row, stop_square(inputs, work, cx), output)
+                }),
+            ));
         }
         if !inputs.finished.is_empty() {
-            body = body.child(group_label(format!("Finished {}", inputs.finished.len())));
-            for (index, finished) in inputs.finished.iter().rev().enumerate() {
-                let tail = div()
-                    .text_size(px(T_SM))
-                    .text_color(rgb(TEXT_2))
-                    .children(finished.took.clone());
-                let id = SharedString::from(format!("background-finished-{index}"));
-                let output = inputs
-                    .calls
-                    .get(&finished.call)
-                    .map(|call| output_block(call, true, true));
-                body = body.child(self.card(
-                    inputs.thread,
-                    id,
-                    finished.call.clone(),
-                    finished.title.clone(),
-                    output,
-                    false,
-                    tail,
-                    cx,
-                ));
-            }
+            let count = Some(inputs.finished.len().to_string());
+            list = list.child(group("background-finished", "Finished", count).children(
+                inputs.finished.iter().rev().enumerate().map(|(index, finished)| {
+                    let call = inputs.calls.get(&finished.call);
+                    let failed = call.and_then(|call| match &call.state {
+                        ToolState::Failed(reason) => Some(reason.clone()),
+                        _ => None,
+                    });
+                    let mark = Mark::Dot(if failed.is_some() { DANGER } else { OK });
+                    let sub = failed.or_else(|| finished.took.clone()).unwrap_or_default();
+                    let id = SharedString::from(format!("background-finished-{index}"));
+                    let key = finished.call.clone();
+                    let open = self.is_turned(thread, &key);
+                    let row = group_row(id.clone(), Some(mark), finished.title.clone(), sub, cx).on_click(
+                        cx.listener(move |view, _: &ClickEvent, _, cx| view.turn(thread, key.clone(), cx)),
+                    );
+                    let output = call.filter(|_| open).map(|call| output_block(call, true, true));
+                    with_stop(id, row, None, output)
+                }),
+            ));
         }
-        body
-    }
-
-    /// One piece of work's card: its disclosure, title and `tail` (clock and
-    /// stop, or how long it took), open on its output. Running work opens
-    /// by default, finished work is closed; a press on the head turns it.
-    #[allow(clippy::too_many_arguments)]
-    fn card(
-        &self,
-        thread: ThreadKey,
-        id: SharedString,
-        key: String,
-        title: SharedString,
-        output: Option<Div>,
-        running: bool,
-        tail: Div,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        use ferrite_ui::theme::*;
-        let open = running != self.is_turned(thread, &key);
-        let target = key;
-        let head_id = format!("{id}-head");
-        let head = div()
-            .id(SharedString::from(head_id.clone()))
-            .debug_selector(move || head_id.clone())
-            .flex()
-            .items_center()
-            .gap(px(S4))
-            .h(px(BAR))
-            .cursor_pointer()
-            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                view.turn(thread, target.clone(), cx);
-            }))
-            .child(ferrite_ui::components::chevron_at(
-                if open { 1. } else { 0. },
-                ICON_SM,
-                TEXT_2,
-            ))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(rgb(TEXT))
-                    .child(title),
-            )
-            .child(tail);
-        div()
-            .id(id.clone())
-            .debug_selector(move || id.to_string())
-            .flex()
-            .flex_col()
-            .px(px(S5))
-            .when(open, |card| card.pb(px(S4)))
-            .rounded(px(R_CARD))
-            .bg(SEL)
-            .child(head)
-            .children(output.filter(|_| open).map(|output| output.pl(px(S6))))
+        list
     }
 }
 
-/// `Open` on an agent's card: the agent in the Panel.
-fn open_agent_button(
-    thread: ThreadKey,
+/// A running piece of work's row: the working ring, its title, and under
+/// it what it runs and how long it has (`npm run dev · 14m`).
+fn running_row(
+    id: SharedString,
+    inputs: &BackgroundInputs,
     work: &Work,
     cx: &mut Context<BackgroundView>,
-) -> Option<AnyElement> {
-    let call = work.call.clone().filter(|_| work.task.kind == WorkKind::Subagent)?;
-    Some(
-        ferrite_pane::pane::inline_button(
-            SharedString::from(format!("background-tab-open-{call}")),
-            "Open",
+) -> gpui::component::button::Button {
+    let title = work_title(work);
+    let what = work
+        .call
+        .as_ref()
+        .and_then(|call| inputs.calls.get(call))
+        .map(|call| SharedString::from(call.summary.clone()))
+        .filter(|what| !what.is_empty() && *what != title);
+    let between = what.is_some();
+    let sub = div()
+        .flex()
+        .min_w_0()
+        .children(what.map(|what| div().min_w_0().truncate().child(what)))
+        .children(work.task.launched.map(|launched| {
+            div()
+                .flex()
+                .flex_shrink_0()
+                .when(between, |clock| clock.child(" \u{b7} "))
+                .child(ferrite_pane::pane::background_clock(launched).text_color(rgb(TEXT_3)))
+        }));
+    group_row(id, Some(Mark::Working), title, sub, cx)
+}
+
+/// A row with what it holds: its stop laid over its end under the pointer,
+/// and its output under it while it is open.
+fn with_stop(id: SharedString, row: gpui::component::button::Button, stop: Option<AnyElement>, output: Option<Div>) -> Div {
+    let hover = SharedString::from(format!("{id}-hover"));
+    div()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .relative()
+                .group(hover.clone())
+                .child(row)
+                .children(stop.map(|stop| {
+                    div()
+                        .absolute()
+                        .top(px(S3))
+                        .right(px(S3))
+                        .invisible()
+                        .group_hover(hover, |style| style.visible())
+                        .child(stop)
+                })),
         )
-        .debug_selector({
-            let call = call.clone();
-            move || format!("background-tab-open-{call}")
-        })
-        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-            cx.stop_propagation();
-            cx.emit(BackgroundEvent::OpenAgent { thread, call: call.clone() });
-        }))
-        .into_any_element(),
-    )
+        .children(output.map(|output| output.pl(px(S4 + ICON + S4)).pr(px(S4)).pb(px(S4))))
 }
 
 /// The white square that stops a piece of work, where the Session can.
@@ -243,7 +183,7 @@ fn stop_square(
         ferrite_ui::components::icon_button(
             SharedString::from(format!("background-stop-{}", work.handle())),
             icons::STOP,
-            ferrite_ui::components::IconSize::Standard,
+            ferrite_ui::components::IconSize::Inline,
             "Stop",
             cx,
         )
@@ -271,26 +211,6 @@ fn work_title(work: &Work) -> SharedString {
 /// the call ran.
 pub(in crate::cockpit) fn label(call: &ToolBlock) -> SharedString {
     call.title.clone().unwrap_or_else(|| call.summary.clone()).into()
-}
-
-fn glyph(work: &Work) -> &'static str {
-    match work.task.kind {
-        WorkKind::Subagent | WorkKind::Delegate => icons::SUBAGENTS,
-        WorkKind::Command => icons::TERMINAL,
-        WorkKind::Monitor => icons::EYE,
-    }
-}
-
-fn group_label(words: String) -> Div {
-    use ferrite_ui::theme::*;
-    div()
-        .flex_shrink_0()
-        .h(px(BAR))
-        .flex()
-        .items_center()
-        .text_size(px(T_SM))
-        .text_color(rgb(TEXT_2))
-        .child(words)
 }
 
 /// A command's output in mono, as Claude's pane has it: `$ command`, its
@@ -322,6 +242,7 @@ pub(in crate::cockpit) fn output_block(call: &ToolBlock, settled: bool, command:
         .flex_col()
         .min_w_0()
         .font_family(FONT_CODE)
+        .font_weight(W_CODE)
         .text_size(px(T_SM))
         .text_color(rgb(TEXT_2))
         .children(

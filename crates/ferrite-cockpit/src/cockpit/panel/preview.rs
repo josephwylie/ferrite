@@ -18,9 +18,6 @@
 //! it holds the keyboard closes it. ⌘F finds in it (`PreviewFind`, the
 //! transcript's bar).
 //!
-//! While a File shows the Panel is at least a reading width (`panel`'s
-//! floor, the theme's `PANEL_PREVIEW_*`).
-//!
 //! A page (`ferrite_pane::page`: an `.html` file or a local address, opened
 //! from its card in the transcript) reads live in the same card: its head
 //! names it by its title, a press there opening its menu (reload, open in
@@ -418,9 +415,10 @@ impl FileSurfaceView {
             }
             None => body.into_any_element(),
         };
-        // The browser's page strip is its own head, under the panel's
-        // Browser tab.
-        let head = (!matches!(document.body, Body::Browser)).then(|| {
+        // The browser's address row is its own head, under the panel's
+        // Browser tab, and its page its own card.
+        let browser = matches!(document.body, Body::Browser);
+        let head = (!browser).then(|| {
             let page = document.page().map(|page| page.source().clone());
             let title = match &page {
                 Some(page) => page.title(),
@@ -489,7 +487,7 @@ impl FileSurfaceView {
             .line_height(px(LH_LG))
             .children(head)
             .child(body)
-            .child(pane::card_ring(LINE))
+            .when(!browser, |card| card.child(pane::card_ring(LINE)))
             .on_action(cx.listener(move |_, _: &Close, _, cx| {
                 cx.emit(FileSurfaceEvent::Close(owner));
             }))
@@ -1042,9 +1040,9 @@ impl CockpitView {
     }
 }
 
-/// A file's lines, numbered (F-14), in the code face on the grid's cells
-/// (`CH`) — monospaced, so the numbers stand in tabular columns: a
-/// `READER_NUMBER_W` column of numbers, right-aligned and dim,
+/// A file's lines, numbered (F-14), in the code face — monospaced, so
+/// the numbers stand in tabular columns: a
+/// `READER_NUMBER_W` gutter of numbers, right-aligned and dim,
 /// `READER_NUMBER_GAP` before the code, the code in its syntax colours
 /// (`highlight_tokens` for the path's language). The target line lies on
 /// `SEL` with its number in `TEXT`. A line wider than
@@ -1135,6 +1133,7 @@ fn numbered_lines(
     .w_full()
     .py(px(S4))
     .font_family(FONT_CODE)
+    .font_weight(W_CODE)
     .text_size(px(T_SM))
     .line_height(px(LH_LG))
 }

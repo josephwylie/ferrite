@@ -46,8 +46,7 @@ pub use prompt::{prompt_text, PromptText};
 pub(crate) use text::{collect_block_text, collect_group_text, group_live, group_tools, is_agent_steps};
 pub use turn_end::{failure_strip, strip_button};
 pub use usage::{
-    compact_count, context_meter_segments, context_segments, context_summary, context_usage, ctx_meter_ink,
-    plan_usage_fraction, plan_usage_popover, plan_usage_ring, usage_ink,
+    compact_count, context_ink, context_reading, plan_usage_fraction, plan_usage_popover, plan_usage_ring, usage_ink,
 };
 pub(crate) use work_row::{StepControl, StepPress};
 pub(crate) use working::{turn_fold, FoldFace, TurnHeading};
@@ -57,7 +56,7 @@ pub(crate) use wrap_up::render_wrap_up;
 use {
     composer::{composer_fixed_height, composer_queue_height, placeholder, queued_preview},
     output::{changed_words, result_highlights},
-    usage::{category_ink, reset_label},
+    usage::reset_label,
     working::starting_line,
 };
 
@@ -1319,6 +1318,8 @@ pub fn approval_source(decision: &Decision) -> Option<String> {
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned)
         .or_else(|| decision.input.as_str().map(str::to_owned))
+        // A plan to approve reads as the plan.
+        .or_else(|| decision.input.get("plan").and_then(serde_json::Value::as_str).map(str::to_owned))
         .or_else(|| {
             (!decision.input.is_null()).then(|| {
                 serde_json::to_string_pretty(&decision.input)
@@ -1399,16 +1400,13 @@ pub fn approval_input(
 ) -> Option<AnyElement> {
     use gpui::component::scroll::ScrollableElement as _;
 
-    // A command reads in Claude's command green; other input in the
-    // well's own ink.
-    let (source, ink) = match decision::shell_source(decision) {
-        Some(command) => (command.into_owned(), Some(theme::OK)),
-        None => (approval_source(decision)?, None),
+    let source = match decision::shell_source(decision) {
+        Some(command) => command.into_owned(),
+        None => approval_source(decision)?,
     };
     Some(
         div()
             .debug_selector(|| "approval-input".into())
-            .when_some(ink, |input, ink| input.text_color(rgb(ink)))
             .w_full()
             .min_w_0()
             .flex_shrink_0()
@@ -3140,14 +3138,15 @@ mod tests {
         );
     }
 
-    /// The card's numbers are only as precise as they need to be.
+    /// The card's numbers are only as precise as they need to be, as the
+    /// prototype's `109.9k / 400k`.
     #[test]
     fn card_counts_read_compactly() {
         assert_eq!(compact_count(640), "640");
         assert_eq!(compact_count(1_500), "1.5k");
         assert_eq!(compact_count(2_000), "2k");
         assert_eq!(compact_count(64_000), "64k");
-        assert_eq!(compact_count(124_400), "124k");
+        assert_eq!(compact_count(109_900), "109.9k");
         assert_eq!(compact_count(200_000), "200k");
         assert_eq!(compact_count(1_000_000), "1M");
         assert_eq!(compact_count(1_200_000), "1.2M");
@@ -3387,12 +3386,12 @@ mod tests {
         );
     }
 
-    /// The ctx meter fills green, then yellow, then red.
+    /// The context meter fills in `TEXT_2`, then yellow, then red.
     #[test]
-    fn the_ctx_meter_fills_by_state() {
-        assert_eq!(ctx_meter_ink(0.32), OK);
-        assert_eq!(ctx_meter_ink(0.61), WARN);
-        assert_eq!(ctx_meter_ink(0.90), DANGER);
+    fn the_context_meter_fills_by_state() {
+        assert_eq!(context_ink(0.27), TEXT_2);
+        assert_eq!(context_ink(0.61), WARN);
+        assert_eq!(context_ink(0.90), DANGER);
     }
 
     /// Usage is neutral until it runs tight: colour is state.
@@ -3407,36 +3406,11 @@ mod tests {
         assert_eq!(theme::USAGE_TIGHT, 0.80);
     }
 
-    /// Past the warning the foot's meter turns the state's ink, while the
-    /// category segments the Context tab draws keep the inks its legend
-    /// shows.
-    #[test]
-    fn past_the_warning_only_the_foot_recolours() {
-        let details = ferrite_core::ContextDetails {
-            categories: vec![
-                ferrite_core::ContextCategory {
-                    name: "System prompt".into(),
-                    tokens: 30_000,
-                },
-                ferrite_core::ContextCategory {
-                    name: "Messages".into(),
-                    tokens: 100_000,
-                },
-            ],
-            ..Default::default()
-        };
-        let foot = context_meter_segments(130_000, 200_000, Some(&details));
-        assert!(foot.iter().all(|(ink, _)| *ink == ctx_meter_ink(0.65)));
-        let tab = context_segments(&details.categories, 200_000);
-        assert_eq!(tab[0].0, category_ink("System prompt"));
-        assert_eq!(tab[1].0, category_ink("Messages"));
-    }
-
     /// Claude's breakdown, as the owner's panel read it with no window
-    /// reported: each share is of the 400k window, as `/context` shows it,
-    /// which Free space completes; never of the categories alone.
+    /// reported: the window is 400k, as `/context` shows it, which Free
+    /// space completes; never the categories alone.
     #[test]
-    fn context_shares_are_of_the_window_free_space_completes() {
+    fn the_context_window_is_what_free_space_completes() {
         let categories: Vec<_> = [
             ("System prompt", 1_800),
             ("System tools", 8_500),
@@ -3467,10 +3441,6 @@ mod tests {
             None,
             "without Free space the window is unknown, never guessed"
         );
-        let segments = context_segments(&categories, 400_000);
-        let messages = segments[6].1;
-        assert!((messages - 0.2725).abs() < 1e-4, "{messages}");
-        assert!(segments.iter().map(|(_, share)| share).sum::<f32>() <= 1.);
     }
 
     // (end WP-D)

@@ -561,8 +561,7 @@
          "description": "controls, cards, panes"
         },
         {
-         "label": "4, 8 and 12",
-         "description": "chips, cards, panes"
+         "label": "4, 8 and 12"
         }
        ]
       }
@@ -719,6 +718,29 @@
       "command": "npm run dev",
       "description": "dev server",
       "output": "  ready on http://localhost:3000\n"
+     }
+    },
+    {
+     "background": {
+      "command": "cargo watch -x check",
+      "description": "cargo watch",
+      "output": "[Running 'cargo check']\n    Checking ferrite-pane v0.4.0\n"
+     }
+    },
+    {
+     "background": {
+      "command": "cargo clippy --workspace",
+      "description": "clippy",
+      "output": "warning: unused import: `rgb`\nwarning: `ferrite-nav` (lib) generated 2 warnings\n",
+      "exit": 1
+     }
+    },
+    {
+     "background": {
+      "command": "cargo nextest run -p ferrite-ui",
+      "description": "nextest ferrite-ui",
+      "output": "     Summary [   3.104s] 48 tests run: 48 passed, 0 skipped\n",
+      "exit": 0
      }
     },
     {
@@ -1197,6 +1219,17 @@
     },
     {
      "say": "Five-hour use is at 86%."
+    }
+   ]
+  },
+  {
+   "id": "side-ask",
+   "match": [
+    "Why three corners and not two?"
+   ],
+   "actions": [
+    {
+     "say": "Controls, cards and panes nest inside each other, so each needs its own size."
     }
    ]
   },

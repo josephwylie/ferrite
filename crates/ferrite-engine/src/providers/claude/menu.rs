@@ -14,6 +14,8 @@
 //! line — one per turn — names the typeable commands as well; one naming
 //! an `mcp__…` the menu lacks asks initialize again, which covers a server
 //! that connected late, was toggled on with `/mcp`, or was reconnected.
+//! Every `mcp_status` answer also announces the servers as they stand, so
+//! a Thread's Connectors are known without a refresh.
 //!
 //! Request ids here are `ferrite_mcp_…`, apart from the Session's own
 //! `req_N` counter, so a stub reading the pipe positionally can tell them
@@ -70,7 +72,7 @@ impl McpMenu {
         self.pending.remove(request_id)
     }
 
-    /// Fold the answer to a taken step in; the menu event it earns, if any.
+    /// Fold the answer to a taken step in; the event it earns, if any.
     pub fn answered(
         &mut self,
         step: Step,
@@ -84,7 +86,8 @@ impl McpMenu {
                 if response["subtype"] != "success" {
                     return None;
                 }
-                let servers = response["response"]["mcpServers"].as_array()?;
+                let listed = &response["response"]["mcpServers"];
+                let servers = listed.as_array()?;
                 // No MCP servers: nothing will ever join the menu.
                 if servers.is_empty() {
                     return None;
@@ -94,7 +97,9 @@ impl McpMenu {
                 } else {
                     self.initialize(stdin);
                 }
-                None
+                Some(SessionEvent::McpServers {
+                    servers: super::mcp_servers(listed),
+                })
             }
             Step::Initialize => {
                 self.initializing = false;

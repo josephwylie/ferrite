@@ -1,23 +1,24 @@
-//! An approval's card: its head, the command or edit it asks for, its
-//! three options and the note sent with one.
+//! An approval's card: what it asks, the command or edit, the note sent
+//! with an answer, and its answers.
 
 use super::*;
 
 impl Cards {
-    /// An approval (D-1…D-7), as Claude's card: the ask on the head band,
-    /// the prose, the command band (or the edit's diff), the amend note
-    /// while it is open, then `Deny` and the split `Allow once` whose menu
-    /// holds `Always allow <pattern>` (its note says what that covers) and
-    /// `Allow and switch to …` — inline, or stacked in the compact
-    /// inspector's narrow column (`narrow`). The keys are on the buttons (⌘⏎ on `Allow once`, ⇧⌘⏎
-    /// on the menu's `Always allow`, esc); 1–3, ↑↓ and ⏎ still act.
+    /// An approval (D-1…D-7), the prototype's approval card: the ask as its
+    /// title, the command (or the edit's diff), the amend note while it is
+    /// open, then `Deny` and `Allow once` with its `⌘` `⏎`. `Allow once`'s
+    /// `⌄` opens the menu of every answer (`Allow once`, `Always allow
+    /// <pattern>` with what that covers, `Allow and switch to …`, and
+    /// `Deny, and tell … what to do instead`). The compact inspector's
+    /// narrow column (`narrow`) stacks the answers. ⌘⏎, ⇧⌘⏎, esc, 1–3, ↑↓
+    /// and ⏎ still act.
     pub(super) fn approval_card(&self, request: PendingDecision, cx: &gpui::App) -> AnyElement {
         let thread = self.thread;
         let handle = request.handle.clone();
         let serial = handle.serial;
-        let (head, title, error) = self.preamble(&request);
-        let mut children = vec![head.into_any_element()];
-        children.extend(title.map(|title| decision::section(title).into_any_element()));
+        let (eyebrow, title, error) = self.preamble(&request);
+        let mut children: Vec<AnyElement> = eyebrow.into_iter().map(IntoElement::into_any_element).collect();
+        children.push(title.into_any_element());
         let asked = self
             .asked
             .iter()
@@ -69,14 +70,20 @@ impl Cards {
                 switch: None,
             })
         };
+        let id = |what: &str| SharedString::from(format!("request-{what}-{}-{serial}", thread.thread().get()));
         let stacked = self.narrow;
-        let deny = decision::deny_button(
-            SharedString::from(format!("request-deny-{}-{serial}", thread.thread().get())),
-            stacked,
+        let deny = components::text_button(
+            id("deny"),
+            ButtonKind::Plain,
+            "Deny",
             !enabled(decision::ApprovalChoice::DenyAndSteer),
             cx,
         )
-        .debug_selector(move || format!("request-deny-{}-{serial}", thread.thread().get()))
+        .debug_selector({
+            let id = id("deny");
+            move || id.to_string()
+        })
+        .when(stacked, |button| button.w_full())
         .on_click(answer(decision::ApprovalChoice::DenyAndSteer))
         .relative()
         // The deny control has always answered to this name.
@@ -86,63 +93,81 @@ impl Cards {
                 .inset_0()
                 .debug_selector(|| "decision-deny".into()),
         );
+        let open = self.forms.menu(&handle);
+        let submitting = request.submitting;
+        // Where the `⌄` was laid out: a press there is its own, which shuts
+        // the menu, not a press outside it.
+        let door: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>> = Rc::default();
+        let more = {
+            let forms = self.forms.clone();
+            let toggled = handle.clone();
+            let owner = self.owner.clone();
+            let door = door.clone();
+            let state = if submitting { IconState::Disabled(None) } else { IconState::Plain };
+            components::icon_frame(id("more"), IconSize::Inline, "More answers", state, cx, |_| {
+                icons::icon(icons::CHEVRON_DOWN, theme::ICON_SM, theme::TEXT).into_any_element()
+            })
+            .menu_button(
+                open,
+                |button| button.tip("More answers"),
+                move |bounds, _, _| door.set(Some(bounds)),
+                move |_, cx| {
+                    if !submitting {
+                        forms.set_menu(&toggled, !forms.menu(&toggled));
+                        refresh(&owner, cx);
+                    }
+                },
+            )
+        };
         let allow = decision::allow_button(
-            SharedString::from(format!("request-allow-{}-{serial}", thread.thread().get())),
+            id("allow"),
+            if submitting { "Sending\u{2026}" } else { "Allow once" },
+            more,
             stacked,
             !enabled(decision::ApprovalChoice::Allow),
             cx,
         )
-        .debug_selector(move || format!("request-allow-{}-{serial}", thread.thread().get()))
+        .debug_selector({
+            let id = id("allow");
+            move || id.to_string()
+        })
         .on_click(answer(decision::ApprovalChoice::Allow));
-        let open = self.forms.menu(&handle);
-        let forms = self.forms.clone();
-        let toggled = handle.clone();
-        let owner = self.owner.clone();
-        // Where the `▾` was laid out: a press there is its own, which shuts
-        // the menu, not a press outside it.
-        let door: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>> = Rc::default();
-        let submitting = request.submitting;
-        let more = decision::more_button(
-            SharedString::from(format!("request-more-{}-{serial}", thread.thread().get())),
-            submitting,
-            cx,
-        )
-        .debug_selector(move || format!("request-more-{}-{serial}", thread.thread().get()))
-        .menu_button(
-            open,
-            |button| button,
-            {
-                let door = door.clone();
-                move |bounds, _, _| door.set(Some(bounds))
-            },
-            move |_, cx| {
-                if !submitting {
-                    forms.set_menu(&toggled, !forms.menu(&toggled));
-                    refresh(&owner, cx);
-                }
-            },
-        );
         let menu = open.then(|| {
-            let mut rows = Vec::new();
+            let mut items: Vec<AnyElement> = Vec::new();
+            if enabled(decision::ApprovalChoice::Allow) {
+                items.push(
+                    decision::allow_menu_row(
+                        id("once"),
+                        "Allow once",
+                        decision::decision_chord("cockpit::AllowOnce"),
+                        None,
+                        true,
+                        shutting(&self.forms, &handle, answer(decision::ApprovalChoice::Allow)),
+                    )
+                    .debug_selector({
+                        let id = id("once");
+                        move || id.to_string()
+                    })
+                    .into_any_element(),
+                );
+            }
             if enabled(decision::ApprovalChoice::AllowForThread) {
-                let forms = self.forms.clone();
-                let closing = handle.clone();
-                let always = answer(decision::ApprovalChoice::AllowForThread);
                 let (label, note) = decision::always_allow_words(&decision::option_two_pattern(
                     &request.decision,
                     self.workspace.as_deref(),
                 ));
-                rows.push(
+                items.push(
                     decision::allow_menu_row(
-                        SharedString::from(format!("request-always-{}-{serial}", thread.thread().get())),
+                        id("always"),
                         label,
-                        decision::decision_chord("cockpit::AlwaysAllow"),
+                        None,
                         Some(note),
+                        false,
+                        shutting(&self.forms, &handle, answer(decision::ApprovalChoice::AllowForThread)),
                     )
-                    .debug_selector(move || format!("request-always-{}-{serial}", thread.thread().get()))
-                    .on_click(move |event, window, cx| {
-                        forms.set_menu(&closing, false);
-                        always(event, window, cx);
+                    .debug_selector({
+                        let id = id("always");
+                        move || id.to_string()
                     })
                     .into_any_element(),
                 );
@@ -153,28 +178,46 @@ impl Cards {
                 .filter(|_| enabled(decision::ApprovalChoice::Allow))
             {
                 let pick = request.clone();
-                let forms = self.forms.clone();
-                let closing = handle.clone();
-                let what = ferrite_ui::theme::mode_note(&mode).map(SharedString::from);
-                rows.push(
+                let act = self.act(move || DecisionEvent::Approve {
+                    thread,
+                    request: pick.clone(),
+                    choice: decision::ApprovalChoice::Allow,
+                    switch: Some((mode.clone(), generation)),
+                });
+                items.push(
                     decision::allow_menu_row(
-                        SharedString::from(format!("request-switch-{}-{serial}", thread.thread().get())),
+                        id("switch"),
                         format!("Allow and switch to {label}"),
                         None,
-                        what,
+                        None,
+                        false,
+                        shutting(&self.forms, &handle, act),
                     )
-                    .debug_selector(move || format!("request-switch-{}-{serial}", thread.thread().get()))
-                    .on_click({
-                        let act = self.act(move || DecisionEvent::Approve {
-                            thread,
-                            request: pick.clone(),
-                            choice: decision::ApprovalChoice::Allow,
-                            switch: Some((mode.clone(), generation)),
-                        });
-                        move |event, window, cx| {
-                            forms.set_menu(&closing, false);
-                            act(event, window, cx);
-                        }
+                    .debug_selector({
+                        let id = id("switch");
+                        move || id.to_string()
+                    })
+                    .into_any_element(),
+                );
+            }
+            if let Some(steer) = rows
+                .iter()
+                .find(|row| row.choice == decision::ApprovalChoice::DenyAndSteer)
+                .filter(|_| enabled(decision::ApprovalChoice::DenyAndSteer))
+            {
+                items.push(ferrite_ui::menu::rule().into_any_element());
+                items.push(
+                    decision::allow_menu_row(
+                        id("steer"),
+                        steer.label.clone(),
+                        None,
+                        None,
+                        false,
+                        shutting(&self.forms, &handle, answer(decision::ApprovalChoice::DenyAndSteer)),
+                    )
+                    .debug_selector({
+                        let id = id("steer");
+                        move || id.to_string()
                     })
                     .into_any_element(),
                 );
@@ -183,7 +226,7 @@ impl Cards {
             let forms = self.forms.clone();
             let closing = handle.clone();
             let owner = self.owner.clone();
-            decision::allow_menu(rows)
+            decision::allow_menu(items)
                 .on_mouse_down_out(move |event, _, cx| {
                     if !door.get().is_some_and(|door| door.contains(&event.position)) {
                         forms.set_menu(&closing, false);
@@ -192,13 +235,26 @@ impl Cards {
                 })
                 .into_any_element()
         });
-        let mut actions = decision::approval_actions(
-            deny.into_any_element(),
-            allow.into_any_element(),
-            more.into_any_element(),
-            menu,
-            stacked,
-        );
+        // The menu hangs from `Allow once`'s left edge, `S3` under it,
+        // deferred so it escapes the card's clip.
+        let allow = div()
+            .relative()
+            .flex()
+            .flex_shrink_0()
+            .when(stacked, |allow| allow.w_full())
+            .child(allow)
+            .children(menu.map(|menu| {
+                deferred(
+                    div()
+                        .absolute()
+                        .top(gpui::relative(1.))
+                        .left_0()
+                        .mt(px(theme::S3))
+                        .child(menu),
+                )
+                .with_priority(ferrite_ui::layer::MENU)
+            }));
+        let mut actions = decision::footer([deny.into_any_element(), allow.into_any_element()], stacked);
         // Allow and Deny: what must stay in sight at a transcript's foot.
         if let Some(geometry) = self.kept_in.clone() {
             actions = ferrite_ui::components::on_bounds(actions, move |at, _, _| {
@@ -208,7 +264,7 @@ impl Cards {
             });
         }
         children.push(decision::section(actions).into_any_element());
-        self.frame(decision::approval_card(serial, children))
+        self.frame(decision::card(serial, children))
             .into_any_element()
     }
 
@@ -277,5 +333,18 @@ impl Cards {
         letter!(PickOption3, "3");
         letter!(PickOption4, "4");
         field.child(decision::note_row(note)).into_any_element()
+    }
+}
+
+/// A menu row's press: the menu shuts, then `act` answers.
+fn shutting(
+    forms: &RequestForms,
+    handle: &DecisionHandle,
+    act: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static {
+    let (forms, handle) = (forms.clone(), handle.clone());
+    move |event, window, cx| {
+        forms.set_menu(&handle, false);
+        act(event, window, cx);
     }
 }

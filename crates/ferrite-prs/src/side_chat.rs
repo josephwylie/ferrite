@@ -4,12 +4,12 @@
 //! (Side chat, S) opens one beside the Thread, which reflows narrower; the
 //! tab's × ends it.
 //!
-//! Its head (T3's `SideChatPane`, 36 tall) holds the title, Bring back and
-//! Trash. Bring back puts the side chat's latest run into the main
-//! Thread's next message, quoted in its composer, once the main Thread is
-//! idle and the side chat holds a finished reply (each reason its
-//! tooltip); Trash ends the chat as the tab's × does, after a second press
-//! when deletes are confirmed.
+//! Its foot, the prototype's, holds Bring back and Delete. Bring back puts
+//! the side chat's latest run into the main Thread's next message, quoted
+//! in its composer, once the main Thread is idle and the side chat holds a
+//! finished reply (each reason its tooltip, the words dim till then);
+//! Delete ends the chat as closing its tab does, after a second press when
+//! deletes are confirmed.
 //!
 //! A tab's conversation is a fork of the Thread (`Cockpit::fork`, the
 //! whole of it): the agent's own context, none of the Thread's state. The
@@ -46,7 +46,6 @@ use ferrite_pane::composer::{Composer, Role, SentDraft};
 use ferrite_pane::pane::PaneView;
 use ferrite_pane::transcript::{TranscriptEvent, TranscriptView};
 use ferrite_ui::icons::{self, icon};
-use ferrite_ui::pointer::Pointer as _;
 use ferrite_ui::source::Source;
 use gpui::prelude::*;
 use gpui::{
@@ -545,9 +544,11 @@ impl SideChatView {
             .font_family(FONT_UI)
             .text_size(px(T_MD))
             .line_height(px(LH_LG))
+            // The Panel holds its rows to one line; a conversation wraps.
+            .whitespace_normal()
             .text_color(rgb(TEXT))
-            .child(self.head(inputs, tab, cx))
             .child(body)
+            .child(self.foot(inputs, tab, cx))
             .child(self.composer(tab, cx))
             .into_any_element()
     }
@@ -561,72 +562,52 @@ impl SideChatView {
         }
     }
 
-    /// T3's side chat head, under the tab strip: the title, Bring back and
-    /// Trash. The tab's × closes it, so the head has none.
-    fn head(&self, inputs: &SideChatInputs, tab: &Tab, cx: &mut Context<Self>) -> Div {
-        use ferrite_ui::components::{icon_button_as, IconSize, IconState, Tip as _};
+    /// The foot, the prototype's: `Bring back` and `Delete` (quiet; armed,
+    /// it asks again in `DANGER`), `S4` over and under, `S5` in.
+    fn foot(&self, inputs: &SideChatInputs, tab: &Tab, cx: &mut Context<Self>) -> Div {
+        use ferrite_ui::components::{text_button, ButtonKind, Tip as _};
         use ferrite_ui::theme::*;
         let owner = inputs.owner;
         let id = tab.id;
         let blocked = inputs.blocked;
         let confirm = inputs.confirm_delete;
         let armed = self.trash_armed == Some(id);
-        let back_key = ferrite_ui::pointer::hover_key(&gpui::ElementId::from("side-chat-bring-back"));
-        let back = div()
-            .id("side-chat-bring-back")
-            .debug_selector(|| "side-chat-bring-back".into())
+        let back = text_button(
+            "side-chat-bring-back",
+            ButtonKind::Plain,
+            div().when(blocked.is_some(), |words| words.text_color(rgb(TEXT_3))).child("Bring back"),
+            false,
+            cx,
+        )
+        .debug_selector(|| "side-chat-bring-back".into())
+        .tip(blocked.unwrap_or("Adds this side chat to the main thread's next message."))
+        .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            if let Some(fork) = view.fork(owner, id) {
+                cx.emit(SideChatEvent::BringBack { owner, fork });
+            }
+        }));
+        let (kind, words) = if armed {
+            (ButtonKind::Danger, "Delete? Press again")
+        } else {
+            (ButtonKind::Quiet, "Delete")
+        };
+        let delete = text_button("side-chat-trash", kind, words, false, cx)
+            .debug_selector(|| "side-chat-trash".into())
+            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                view.trash(owner, id, confirm, cx);
+            }));
+        div()
+            .debug_selector(|| "side-chat-foot".into())
             .flex()
             .flex_shrink_0()
             .items_center()
-            .h(px(CTL_SM))
-            .px(px(S4))
-            .rounded(px(R_CTL))
-            .font_weight(W_LABEL)
-            .text_color(rgb(TEXT_2))
-            .when(blocked.is_some(), |back| back.opacity(0.64))
-            .when(blocked.is_none(), |back| back.hover_control(back_key).text_color(rgb(TEXT)))
-            .tooltip(ferrite_ui::menu::tooltip(
-                blocked.unwrap_or("Adds this side chat to the main thread's next message."),
-            ))
-            .child("Bring back")
-            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                if let Some(fork) = view.fork(owner, id) {
-                    cx.emit(SideChatEvent::BringBack { owner, fork });
-                }
-            }));
-        let trash = icon_button_as(
-            "side-chat-trash",
-            icons::TRASH,
-            IconSize::Compact,
-            "Delete side chat",
-            if armed { IconState::Armed } else { IconState::Plain },
-            cx,
-        )
-        .tip(if armed {
-            "Delete side chat? Press again"
-        } else {
-            "Delete side chat"
-        })
-        .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-            cx.stop_propagation();
-            view.trash(owner, id, confirm, cx);
-        }));
-        ferrite_ui::components::surface_bar()
-            .debug_selector(|| "side-chat-head".into())
-            .pl(px(S5))
-            .pr(px(S2))
-            .text_size(px(T_SM))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_weight(W_LABEL)
-                    .child(tab.title.clone()),
-            )
+            .gap(px(S4))
+            .px(px(S5))
+            .py(px(S4))
             .child(back)
-            .child(trash)
+            .child(delete)
     }
 
     /// The composer at the foot: a `FLOAT` card with the line, its

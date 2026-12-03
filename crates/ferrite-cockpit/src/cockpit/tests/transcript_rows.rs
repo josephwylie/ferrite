@@ -1,6 +1,7 @@
 //! How transcript rows draw: reasoning, tool output and the prompt echo.
 #[allow(unused_imports)]
 use super::*;
+use crate::cockpit::surfaces::SurfaceId;
 
 #[gpui::test]
 fn short_reasoning_has_no_empty_disclosure(cx: &mut TestAppContext) {
@@ -955,7 +956,7 @@ fn native_progress_follows_the_tail_and_metadata_refreshes_the_wall(cx: &mut Tes
 }
 
 #[gpui::test]
-fn edited_files_are_in_the_panel_and_one_click_away(cx: &mut TestAppContext) {
+fn edited_files_are_counted_in_the_panel_and_one_click_from_changes(cx: &mut TestAppContext) {
     let (core, fake, workspace) = bound_cockpit("thread-documents", Provider::Claude);
     let document = workspace.join("docs").join("generated.md");
     let source = workspace.join("src").join("generated.rs");
@@ -1019,42 +1020,21 @@ fn edited_files_are_in_the_panel_and_one_click_away(cx: &mut TestAppContext) {
     drop(stream);
     tick(cx);
 
-    // The files are the panel's Changes tab, beside the Pane: what
+    // The files are the Overview's Changes line, beside the Pane: what
     // the Thread has done, apart from what is being typed.
-    let section = cx
-        .debug_bounds("panel-changes-section")
+    let row = cx
+        .debug_bounds("panel-changes-row")
         .expect("the panel counts the edited files");
     let card = cx.update(|window, cx| view.read(cx).pane_rects(window, cx))[0].1;
-    assert!(
-        f32::from(section.left()) >= card.x + card.w,
-        "beside the Pane, not in it"
-    );
-    let link = cx
-        .debug_bounds("panel-file-0")
-        .expect("the edited Markdown file is listed in its Thread");
-    cx.simulate_click(link.center(), gpui::Modifiers::none());
+    assert!(f32::from(row.left()) >= card.x + card.w, "beside the Pane, not in it");
+    let edited = view.read_with(cx, |view, _| view.facts.get(view.panes[0].thread().unwrap()).unwrap().changed_files.len());
+    assert_eq!(edited, 2, "both edits, the Markdown and the code");
+    cx.simulate_click(row.center(), gpui::Modifiers::none());
     tick(cx);
     assert_eq!(
-        view.read_with(cx, |view, cx| view.tools.files.read(cx).active_path(view.panes[0].thread().unwrap())),
-        Some(document)
-    );
-    assert!(
-        cx.debug_bounds("panel").is_some(),
-        "the preview is the Panel's"
-    );
-    // Back to the list the way the operator goes: its Overview tab (ADR
-    // 0039: the file opened in the Files tab, not over the Pane).
-    let overview = cx.debug_bounds("panel-tab-Overview").expect("the Overview tab");
-    cx.simulate_click(overview.center(), gpui::Modifiers::none());
-    tick(cx);
-    let code = cx
-        .debug_bounds("panel-file-1")
-        .expect("a non-Markdown file is listed too");
-    cx.simulate_click(code.center(), gpui::Modifiers::none());
-    tick(cx);
-    assert_eq!(
-        view.read_with(cx, |view, cx| view.tools.files.read(cx).active_path(view.panes[0].thread().unwrap())),
-        Some(source)
+        view.read_with(cx, |view, _| view.active_surface(view.panes[0].thread().unwrap())),
+        Some(SurfaceId::Changes),
+        "one click away: the Changes tab"
     );
 }
 

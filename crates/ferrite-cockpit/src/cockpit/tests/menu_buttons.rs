@@ -3,7 +3,6 @@
 //! drawn over it, and Escape gives the keyboard back to what had it.
 #[allow(unused_imports)]
 use super::*;
-use crate::cockpit::panel::Opener;
 
 /// Which of the button's edges the menu's own lines up with.
 #[derive(Clone, Copy, Debug)]
@@ -165,26 +164,6 @@ fn the_view_titles_menu_button_owns_its_menu(cx: &mut TestAppContext) {
         tick(cx);
     };
     no_faults(faults(&view, door, show, cx));
-}
-
-#[gpui::test]
-fn the_files_more_door_owns_its_menu(cx: &mut TestAppContext) {
-    let (core, _fake, _checkout) = bound_cockpit("menu-button-files-more", Provider::Claude);
-    bind_production_keys(cx);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    hold_nav_open(&view, cx);
-    cx.simulate_resize(gpui::size(px(1900.), px(900.)));
-    tick(cx);
-    let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
-    view.update(cx, |view, cx| view.run_opener(thread, Opener::Files, cx));
-    tick(cx);
-    let door = Door {
-        button: "files-more".into(),
-        target: MenuTarget::FilesMore(thread),
-        rows: labels(&["Show file tree", "Preview tabs", "Auto save", "Word wrap", "Tab size"]),
-        edge: Edge::Right,
-    };
-    no_faults(faults(&view, door, |_| {}, cx));
 }
 
 #[gpui::test]

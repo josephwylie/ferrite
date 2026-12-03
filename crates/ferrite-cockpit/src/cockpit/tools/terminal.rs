@@ -14,7 +14,6 @@ use ferrite_ui::source::Source;
 use gpui::{AppContext as _, Context, Entity, Window};
 
 use crate::cockpit::context_menu::MenuTarget;
-use crate::cockpit::menu_button::{Door, Edge};
 use crate::cockpit::surfaces::SurfaceId;
 use crate::cockpit::CockpitView;
 use ferrite_core::ThreadKey;
@@ -60,9 +59,6 @@ impl CockpitView {
             }
             TerminalsEvent::Menu { thread, at } => {
                 self.open_context_menu(MenuTarget::Terminal(*thread), *at, cx)
-            }
-            TerminalsEvent::More { thread } => {
-                self.toggle_door(Door::new(MenuTarget::TerminalMore(*thread), Edge::Right), cx)
             }
             TerminalsEvent::Open { thread, address } => self.open_terminal_address(*thread, address, cx),
             TerminalsEvent::Retry { thread, number } => {
@@ -137,7 +133,6 @@ impl CockpitView {
             thread,
             number: self.shown_terminal(thread)?,
             focused: self.focused_thread(cx) == Some(thread),
-            more: self.doors().door(MenuTarget::TerminalMore(thread)),
         })
     }
 }

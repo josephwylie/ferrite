@@ -29,7 +29,8 @@ Seeding, with no model and no network:
   are linked from /tmp/ferrite-look/bin-<run> (on Windows, batch files in
   ~/ferrite-look/bin-<run>), the path Settings › About shows.
 - The forge is the host's `gh` with a config of the run's own, which sends
-  every request to a Unix socket scenes.py answers (forge.py): the
+  every request to a Unix socket scenes.py answers (forge.py; Windows has
+  none, so there `gh` is signed out): the
   prototype's pull requests, and no PR for any branch. The run's repo has a
   GitHub origin only while the Pull requests state shows it.
 - The run's repo (Project 1, renamed Ferrite) gets a small Rust tree with a
@@ -109,7 +110,9 @@ LANDMARKS = [
     "panel", "panel-head", "panel-tabs", "panel-body", "panel-context", "details-card",
     "question-island", "approval-prompt", "decision-actions", "find-bar", "palette", "settings-card",
     "context-menu", "mode-menu", "model-picker", "plan-usage-card", "choice-menu", "answer-menu",
-    "decision-allow-menu", "composer-menu-drawer", "lightbox", "review", "prs-board", "factory-board",
+    "decision-allow-menu", "composer-menu-drawer", "panel-tab-Overview", "panel-plus", "panel-maximize",
+    "panel-environment", "decision-head", "approval-well",
+    "question-choice-0-0", "question-choice-0-1", "decision-eyebrow", "lightbox", "review", "prs-board", "factory-board",
     "nav-undo-notice", "nav-hover-card", "empty-board", "start-hero", "draft-empty",
 ]
 
@@ -215,8 +218,9 @@ class Run:
         else:
             args += ["--x", round(x), "--y", round(y)]
         args += ["--right"] * right + ["--double"] * double + ["--command"] * command
-        # A row still sliding into the list is drawn clipped for a moment.
-        deadline = time.monotonic() + 2.0
+        # A row still sliding into the list (or a panel opening) is drawn
+        # clipped for a moment, longer on a slowed clock.
+        deadline = time.monotonic() + 2.0 * self.slowed
         while True:
             try:
                 return self.cli(*args, check=check)
@@ -224,6 +228,15 @@ class Run:
                 if "out of sight" not in str(why) or time.monotonic() > deadline:
                     raise
                 time.sleep(0.25)
+
+    @property
+    def slowed(self):
+        """How many times slower than real the window's motion runs."""
+        return float(self.env.get("FERRITE_MOTION_SCALE", "1"))
+
+    def wait_motion(self, seconds):
+        """Wait out a motion `seconds` long on the real clock."""
+        time.sleep(seconds * self.slowed)
 
     def find(self, selector):
         answer = self.cli("window", "find", "--", selector, check=False)
@@ -264,6 +277,7 @@ class Look:
         self.threads = {}  # title -> id
         self.mains = {}  # scene -> id
         self.shown = None  # the main variant on screen
+        self.strips = set()  # Threads whose panel strip opens as the prototype's
         self.parked = 0  # main variants parked since
         self.projects = {}
 
@@ -357,7 +371,26 @@ class Look:
         if self.run.find(f"view-thread-{tid}") is None:
             self.focus(tid)
         self.nav_top()
+        self.strip(tid)
         return tid
+
+    def strip(self, tid):
+        """The shown Thread's panel strip as the prototype opens it
+        (`open:['overview','changes']`): Changes beside Overview, Overview
+        shown. Once per Thread, before a state acts; the panel is left as
+        it was and the pointer off the tab it pressed."""
+        if tid in self.strips:
+            return
+        self.strips.add(tid)
+        if self.run.find("panel-tab-Changes") is None:
+            was_open = self.run.find("panel") is not None
+            self.run.key("cmd-shift-d")
+            self.run.wait("panel-tab-Changes")
+            self.run.click("panel-tab-Overview")
+            if not was_open:
+                self.run.key("alt-cmd-b")
+                self.run.wait_motion(0.8)
+        pointer_off_nav(self)
 
     # chrome
 
@@ -378,10 +411,10 @@ class Look:
         the state's: `prepare` puts it back on Overview."""
         if (self.run.find("panel") is not None) != panel:
             self.run.key("alt-cmd-b")
-            time.sleep(0.8)  # opening the panel closes the details card as it goes
+            self.run.wait_motion(0.8)  # opening the panel closes the details card as it goes
         if (self.run.find("details-card") is not None) != details:
             self.run.key("cmd-shift-b")
-            time.sleep(0.5)
+            self.run.wait_motion(0.5)
 
     def hover_row(self, title, back_to=None):
         """The pointer resting on a sidebar row, the main Thread still shown:
@@ -761,10 +794,11 @@ def s_pop_allow(look):
     raise Refused("no request-more-<thread>-<serial> drawn")
 
 
-@state("question", "An AskUserQuestion Decision, a prompt queued behind it.")
+@state("question", "An AskUserQuestion Decision, a prompt queued behind it, its first option picked.")
 def s_question(look):
     look.main("question")
     queue_message(look)
+    look.run.click("question-choice-0-0")
 
 
 def queue_message(look):
@@ -1213,6 +1247,15 @@ for _tab, _key, _note in (("tab-changes", "cmd-shift-d", "Changes"), ("tab-files
             look.main("")
             look.run.key(key)
             time.sleep(1.2)
+            if key == "cmd-shift-f":  # the prototype's Files shows one file open beside the tree
+                look.run.click("files-row-0")
+                time.sleep(0.6)
+                look.run.click("files-row-1")
+                time.sleep(0.6)
+                look.run.click("files-row-2")
+                time.sleep(0.6)
+                look.run.click("files-row-3")
+                time.sleep(1.0)
         return driver
     state(_tab, f"The side panel's {_note} tab.")(_make(_key))
 
@@ -1229,16 +1272,37 @@ def s_tab_terminal(look):
     time.sleep(1.0)
 
 
-@state("tab-side", "The side panel's Side chat tab.")
+# The prototype's side chat: one quick question, answered.
+SIDE_QUESTION = "Why three corners and not two?"
+SIDE_ANSWER = "Controls, cards and panes nest inside each other, so each needs its own size."
+
+
+@state("tab-side", "The side panel's Side chat tab, a quick question answered.")
 def s_tab_side(look):
     # A scene of its own: the fork leaves a "forked into a new Thread" row
     # in the main transcript, which later states must not show.
     surface(look, "Side chat", scene="side")
+    look.run.click("side-chat-composer")
+    look.run.type(SIDE_QUESTION)
+    look.run.key("enter")
+    deadline = time.monotonic() + 30
+    while SIDE_ANSWER not in " ".join(look.run.text("side-chat") or []):
+        if time.monotonic() > deadline:
+            raise Refused("the side chat's answer never came")
+        time.sleep(0.3)
+    pointer_off_nav(look)
 
 
-@state("tab-background", "The side panel's Background tab.")
+@state("tab-background", "The side panel's Background tab: two commands running, two finished.")
 def s_tab_background(look):
-    surface(look, "Background")
+    side_thread(look, "Dev server", "Start the dev server.", until=None)
+    look.run.wait("background-details", seconds=20)
+    look.chrome(panel=True)
+    look.run.click("panel-plus")
+    look.run.wait("context-menu")
+    pick_row(look, "context-menu", "Background")
+    # The pick leaves the pointer over a Finished row.
+    pointer_off_nav(look)
 
 
 @state("tab-browser", "The side panel's Browser tab (CEF is off headless).")
@@ -1297,6 +1361,7 @@ def side_thread(look, title, prompt, until="done", project="Ferrite"):
     tid = look.threads.get(title) or look.start(title, project, focus=True, prompt=prompt, until=until)
     look.focus(tid)
     look.nav_top()
+    look.strip(tid)
     return tid
 
 
@@ -1728,8 +1793,9 @@ def settle(look, sid):
         look.run.click("panel-restore")
     if sid.startswith("toast") and look.run.find("nav-column") is None:
         look.run.key("cmd-b")  # the sidebar back, folded for the toast
-    if sid.startswith("tab-") and look.run.find("panel-tab-Overview"):  # the next tab opens beside Overview alone
+    if sid.startswith("tab-") and look.run.find("panel-tab-Overview"):  # the next tab opens beside Overview and Changes
         close_other_tabs(look, sid)
+        look.strips.discard(look.mains.get(look.shown))  # Changes went with the others
     if sid == "ctx-multiselect":
         look.run.key("escape")
     if sid in ("nav-multiselect", "ctx-multiselect"):  # each row pressed again leaves the pick
@@ -1903,7 +1969,7 @@ def m_rowhover(look):
     look.focus(tid)
     look.run.wait(f"nav-thread-{other}")
     # The slowed clock slows the list's own moves too: let them land.
-    time.sleep(float(look.run.env.get("FERRITE_MOTION_SCALE", "1")) * 0.4)
+    look.run.wait_motion(0.4)
     return lambda: look.run.cli("window", "drag", "--from-selector", "composer-block",
                                 "--to-selector", f"nav-thread-{other}")
 
@@ -1935,6 +2001,53 @@ def m_chips(look):
 def m_lightbox(look):
     look.main("attach")
     return lambda: look.run.click("sent-image")
+
+
+@motion("tab", "A side panel tab switch, Overview to Changes.")
+def m_tab(look):
+    look.main("")
+    look.chrome(panel=True)
+    look.run.key("cmd-shift-d")
+    look.run.wait("panel-tab-Changes")
+    look.run.click("panel-tab-Overview")
+    time.sleep(0.6)
+    return lambda: look.run.click("panel-tab-Changes")
+
+
+@motion("panel-close", "The side panel closing (alt-cmd-b).")
+def m_panel_close(look):
+    look.main("")
+    look.chrome(panel=True)
+    return lambda: look.run.key("alt-cmd-b")
+
+
+@motion("panel-open", "The side panel opening (alt-cmd-b).")
+def m_panel_open(look):
+    look.main("")
+    look.chrome(panel=False)
+    return lambda: look.run.key("alt-cmd-b")
+
+
+@motion("maximize", "The side panel maximised from its button.")
+def m_maximize(look):
+    look.main("")
+    look.chrome(panel=True)
+    look.run.wait("panel-maximize")
+    return lambda: look.run.click("panel-maximize")
+
+
+@motion("card-in", "A permission request card arriving at the transcript's foot.")
+def m_card_in(look):
+    tid = look.start(MAIN_TITLE, scene="approval", focus=True)
+    look.focus(tid)
+    return lambda: look.prompt(tid, MAIN_PROMPT, None)
+
+
+@motion("pick", "A question's first option picked.")
+def m_pick(look):
+    look.main("question")
+    look.run.wait("question-choice-0-0")
+    return lambda: look.run.click("question-choice-0-0")
 
 
 def cmd_record(args):

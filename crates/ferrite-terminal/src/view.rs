@@ -448,7 +448,7 @@ impl Element for TerminalElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        let pad = point(px(theme::S5), px(theme::S4));
+        let pad = point(px(theme::S5), px(theme::S2));
         let grid = Bounds::new(
             bounds.origin + pad,
             size(bounds.size.width - pad.x * 2., bounds.size.height - pad.y),
@@ -462,12 +462,12 @@ impl Element for TerminalElement {
             .unwrap_or(px(7.));
         let metrics = Metrics {
             cell_width,
-            line_height: px(theme::LH_MD),
+            line_height: px(theme::LH_DIFF),
         };
         let columns = ((grid.size.width / cell_width) as u16).max(2);
         let lines = ((grid.size.height / metrics.line_height) as u16).max(1);
         let scheme = self.view.update(cx, |view, _| {
-            view.terminal.resize(columns, lines, f32::from(cell_width) as u16, theme::LH_MD as u16);
+            view.terminal.resize(columns, lines, f32::from(cell_width) as u16, theme::LH_DIFF as u16);
             view.bounds = Some(grid);
             view.terminal.with(|term| frame(term, &face))
         });

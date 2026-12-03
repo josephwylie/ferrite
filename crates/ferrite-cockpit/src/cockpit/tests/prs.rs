@@ -267,9 +267,12 @@ fn a_project_pr_reads_published_code_without_a_thread(cx: &mut TestAppContext) {
             .read_with(cx, |view, cx| view.tools.changes.read(cx).files_read(Diff::PullRequest(target)))
             == Some(1)
     });
+    let row = cx.debug_bounds("changes-file-0").expect("the file's row");
+    cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
+    cx.run_until_parked();
     assert!(!shows(cx, "changes-stage-0"));
     assert!(!shows(cx, "changes-open-0"));
-    assert!(shows(cx, "changes-reviewed-0"));
+    assert!(shows(cx, "changes-reviewed-0"), "its review mark under the pointer");
     click(cx, "pr-tab-Timeline");
     assert!(shows(cx, "pr-snippet-0"));
     assert!(shows(cx, "pr-reply-0-0"));

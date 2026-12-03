@@ -1,10 +1,12 @@
-//! The Browser's chrome (ADR 0041): the tab strip and the toolbar above the
-//! page, and the address field each Thread's Browser keeps, with whether a
-//! new tab is being entered. It has no render of its own: the root has it
-//! draw the strip and the toolbar (`browser_body`), handing it the Thread's
-//! tabs and what its page allows with `browser_chrome_inputs`. What a press
-//! asks of the pages it says as a `BrowserChromeEvent`. The pages, the
-//! Server's answers and the engine are the root's.
+//! The Browser's chrome (ADR 0041): the tab strip and the address row
+//! above the page, and the address field each Thread's Browser keeps, with
+//! whether a new tab is being entered. It has no render of its own: the
+//! root has it draw the strip and the row (`browser_body`), handing it the
+//! Thread's tabs and what its page allows with `browser_chrome_inputs`.
+//! What a press asks of the pages it says as a `BrowserChromeEvent`. The
+//! pages, the Server's answers and the engine are the root's; Back,
+//! Forward, Reload, New tab, Close tab and Open in system browser are the
+//! page's menu (`page_menu`).
 use super::*;
 
 /// What the address field acts on when submitted. A new tab acts on no
@@ -32,8 +34,7 @@ pub(in crate::cockpit) struct BrowserChromeView {
 
 /// What a press in the chrome asks of the window.
 pub(in crate::cockpit) enum BrowserChromeEvent {
-    /// A tab, Back, Forward, Reload, Go or a tab's close: an action on the
-    /// Thread's pages.
+    /// A tab, Go or a tab's close: an action on the Thread's pages.
     Act(ThreadKey, Action),
     /// The annotate button: begin an annotation, or close the one open.
     Annotate { thread: ThreadKey, begin: bool },
@@ -54,7 +55,7 @@ pub(in crate::cockpit) struct BrowserChromeInputs {
 }
 
 /// The chrome as drawn: the strip, while there is a choice of tabs, and the
-/// toolbar.
+/// address row.
 pub(in crate::cockpit) struct ChromeParts {
     pub(super) strip: Option<AnyElement>,
     pub(super) toolbar: AnyElement,
@@ -139,6 +140,21 @@ impl BrowserChromeView {
         chrome.address_shown = Some(shown);
     }
 
+    /// New tab: the field empties and takes the keyboard, and what it
+    /// sends opens a tab of its own.
+    pub(super) fn begin_new_tab(&mut self, thread: ThreadKey, window: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(BrowserChromeEvent::NewTab(thread));
+        if let Some(chrome) = self.threads.get_mut(&thread) {
+            chrome.entry = Entry::NewTab;
+            chrome
+                .address
+                .update(cx, |field, cx| field.set(String::new(), cx));
+            let focus = chrome.address.read(cx).focus_target(window, cx);
+            window.focus(&focus, cx);
+            cx.notify();
+        }
+    }
+
     /// Leave a pending new tab, or put back what an edit replaced of the
     /// active page's address, `active`. False when the address held nothing
     /// to cancel.
@@ -156,7 +172,9 @@ impl BrowserChromeView {
         true
     }
 
-    /// `thread`'s tab strip and toolbar.
+    /// `thread`'s tab strip and address row, the prototype's: the address
+    /// a `ROW` high Geist Mono 12 line on `HOVER`, Annotate beside it, `S4`
+    /// in from the Panel's sides over the page.
     pub(super) fn bar(
         &mut self,
         thread: ThreadKey,
@@ -251,6 +269,8 @@ impl BrowserChromeView {
                 .flex()
                 .flex_shrink_0()
                 .items_center()
+                .px(px(S4))
+                .pb(px(S2))
                 .overflow_x_scroll()
                 .children(chips.collect::<Vec<_>>())
                 .when(entry == Entry::NewTab, |strip| {
@@ -281,52 +301,6 @@ impl BrowserChromeView {
                 })
                 .into_any_element()
         });
-        let mut toolbar = div()
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .h(px(40.))
-            .px(px(8.));
-        let document = shown.map(|tab| tab.document());
-        for (id, glyph, label, enabled, kind) in [
-            (
-                "browser-back",
-                icons::BACK,
-                "Back",
-                shown.is_some_and(|tab| tab.can_back),
-                0,
-            ),
-            (
-                "browser-forward",
-                icons::FORWARD,
-                "Forward",
-                shown.is_some_and(|tab| tab.can_forward),
-                1,
-            ),
-            (
-                "browser-reload",
-                icons::REFRESH,
-                "Reload",
-                shown.is_some(),
-                2,
-            ),
-        ] {
-            toolbar = toolbar.child(
-                icon_button_as(id, glyph, IconSize::Standard, label, IconState::live(enabled), cx)
-                    .tip(label)
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        let Some(document) = document else { return };
-                        cx.emit(BrowserChromeEvent::Act(
-                            thread,
-                            match kind {
-                                0 => Action::Back { document },
-                                1 => Action::Forward { document },
-                                _ => Action::Reload { document },
-                            },
-                        ));
-                    })),
-            );
-        }
         let loading = shown.is_some_and(|tab| tab.loading);
         let annotatable = !loading && shown.is_some() && realized;
         let address_empty = chrome.address.read(cx).text().is_empty();
@@ -345,9 +319,13 @@ impl BrowserChromeView {
         // What a press acts on is read as it lands: a new tab entered since
         // this frame acts on no page.
         let active_document = active_tab.map(Tab::document);
-        let active_url = active_tab.map(|tab| tab.url.clone());
-        let cancel_url = active_url.clone();
-        toolbar = toolbar
+        let cancel_url = active_tab.map(|tab| tab.url.clone());
+        let toolbar = div()
+            .flex()
+            .items_center()
+            .gap(px(S4))
+            .px(px(S4))
+            .pb(px(S4))
             .child(
                 div()
                     .debug_selector(|| "browser-address".into())
@@ -356,12 +334,13 @@ impl BrowserChromeView {
                     .items_center()
                     .flex_1()
                     .min_w_0()
-                    .h(px(CTL))
+                    .h(px(ROW))
                     .px(px(S4))
                     .rounded(px(R_CTL))
-                    .border_1()
-                    .border_color(LINE_2)
-                    .bg(rgb(FLOAT))
+                    .bg(HOVER)
+                    .font_family(FONT_CODE)
+                    .text_size(px(T_SM))
+                    .text_color(rgb(TEXT_2))
                     .child(div().flex_1().min_w_0().child(chrome.address.clone()))
                     .when(address_empty, |field| {
                         field.child(
@@ -384,7 +363,7 @@ impl BrowserChromeView {
             .child(
                 icon_button_as(
                     "browser-annotate",
-                    icons::SQUARE_PEN,
+                    icons::PEN_LINE,
                     IconSize::Standard,
                     "Annotate preview",
                     annotate,
@@ -403,64 +382,8 @@ impl BrowserChromeView {
                         begin: !annotating,
                     })
                 })),
-            )
-            .child(
-                icon_button("browser-go", icons::FORWARD, IconSize::Standard, "Go to address", cx)
-                    .tip("Go to address")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.go(thread, active_document, cx)
-                    })),
-            )
-            .child(
-                icon_button("browser-new-tab", icons::PLUS, IconSize::Standard, "New tab", cx)
-                    .tip("New tab")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.emit(BrowserChromeEvent::NewTab(thread));
-                        if let Some(chrome) = this.threads.get_mut(&thread) {
-                            chrome.entry = Entry::NewTab;
-                            chrome
-                                .address
-                                .update(cx, |field, cx| field.set(String::new(), cx));
-                            let focus = chrome.address.read(cx).focus_target(window, cx);
-                            window.focus(&focus, cx);
-                            cx.notify();
-                        }
-                    })),
-            )
-            .child(
-                icon_button_as(
-                    "browser-open-external",
-                    icons::EXTERNAL,
-                    IconSize::Standard,
-                    "Open in system browser",
-                    IconState::live(shown.is_some()),
-                    cx,
-                )
-                .tip("Open in system browser")
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(url) = active_url.as_ref().filter(|_| !this.new_tab(thread)) {
-                        cx.open_url(url);
-                    }
-                })),
-            )
-            .child(
-                icon_button_as(
-                    "browser-close-page",
-                    icons::CLOSE,
-                    IconSize::Standard,
-                    "Close tab",
-                    IconState::live(shown.is_some()),
-                    cx,
-                )
-                .tip("Close tab")
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(document) = active_document.filter(|_| !this.new_tab(thread)) {
-                        let tab = document.tab;
-                        cx.emit(BrowserChromeEvent::Act(thread, Action::Close { tab }));
-                    }
-                })),
             );
-        // The progress line sits on the toolbar's lower edge, so it moves no
+        // The progress line sits on the row's lower edge, so it moves no
         // control.
         let toolbar = div()
             .relative()

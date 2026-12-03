@@ -263,7 +263,7 @@ fn set_icon(glyph: &'static str, mark: Option<Mark>) -> Div {
             match mark {
                 Mark::Dot(hue) => ringed(DOT).child(status_mark::dot(hue)),
                 Mark::Working => ringed(DOT + S1).child(status_mark::working_ring()),
-                Mark::Glyph(path, ink) => ringed(ICON).child(ferrite_ui::icons::icon(path, ICON, ink)),
+                Mark::Icon(glyph, ink) => ringed(ICON_SM).child(ferrite_ui::icons::icon(glyph, ICON_SM, ink)),
             }
         }))
 }

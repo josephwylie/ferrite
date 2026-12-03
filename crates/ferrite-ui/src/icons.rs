@@ -271,13 +271,13 @@ pub const BOARD: &str = "icons/board.svg";
 // (end WP-E)
 
 // ---- WP-F icon names (append consts above the end line)
-/// The machine a Thread runs on (the Panel's Details: Environment), the
-/// prototype's laptop.
+/// The machine a Thread runs on (the Overview's Environment): the
+/// prototype's laptop, a screen over its base.
 pub const LAPTOP: &str = "icons/laptop.svg";
 /// An MCP server (the Panel's Details: Connectors), Lucide's plug.
 pub const PLUG: &str = "icons/plug.svg";
 /// Another machine (the nav row of a Thread that lives on one, and its
-/// hover card), the prototype's server.
+/// hover card) and an MCP server: the prototype's two stacked units.
 pub const SERVER: &str = "icons/server.svg";
 
 /// A machine's icon, T3 Code's `EnvironmentMachineIcon`: this computer's
@@ -296,7 +296,7 @@ pub const fn machine(here: bool) -> &'static str {
 /// for Back.
 pub const BACK: &str = "icons/back.svg";
 pub const FORWARD: &str = "icons/forward.svg";
-/// Review the branch's changes: the prototype's `±`.
+/// Changes, and the branch's Review: the prototype's `±`.
 pub const DIFF: &str = "icons/diff.svg";
 // (end title bar)
 

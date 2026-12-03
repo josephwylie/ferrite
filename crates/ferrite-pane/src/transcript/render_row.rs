@@ -62,16 +62,10 @@ fn wrap_up_steps(
                     "cockpit::SendNextStep",
                     ferrite_ui::keymap::WRAP_UP_EMPTY,
                 );
-                crate::decision::primary_action(id.clone(), step.clone(), keys, cx)
+                ferrite_ui::components::text_button_face(id.clone(), ferrite_ui::components::ButtonKind::Primary, false, cx)
+                    .child(crate::decision::labelled(step.clone(), keys))
             } else {
-                crate::decision::secondary_action(
-                    id.clone(),
-                    step.clone(),
-                    Vec::new(),
-                    false,
-                    false,
-                    cx,
-                )
+                ferrite_ui::components::text_button(id.clone(), ferrite_ui::components::ButtonKind::Plain, step.clone(), false, cx)
             };
             let view = view.clone();
             let (call, words) = (wrap.call.clone(), step.clone());

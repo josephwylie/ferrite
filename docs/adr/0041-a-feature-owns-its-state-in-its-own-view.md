@@ -141,7 +141,7 @@ that happened to touch it, and nothing in the code said whose a field was.
   owns every diff the window has read, a Thread's Changes and each pull
   request's Code: its scope, the files read and the read still out, the
   folds and reviewed marks, the wrap, whitespace and test-file toggles,
-  the filter field, the list's scroll, and the last stage git refused.
+  the list's scroll, and the last stage git refused.
   One view for the window, with no render of its own: the root draws a
   diff wherever it shows (`changes_pane`), as the Panel's Changes Surface,
   a PR's Code in the Panel or the PRs' detail, since two of them can
@@ -169,11 +169,10 @@ that happened to touch it, and nothing in the code said whose a field was.
   Panel draws it as the Files Surface's body. The file tabs are stops of
   the Panel's row that the view declares (`tab_stops`) and the root
   enters as it draws the body, handing each tab its handle back. It reads
-  the Thread, whether the tree fits beside the editor, the `⋯` Menu
-  button, the tabs' handles and the diffs read (for `Show changes`)
+  the Thread, the tabs' handles and the diffs read (for `Show changes`)
   through a `Source` the root makes over `files_inputs`. It emits
-  `FilesEvent`: a file
-  opened from the tree, `Show changes`, Attach, ⌘P, a menu, the `⋯`.
+  `FilesEvent`: a file opened from the tree, `Show changes`, Attach, a
+  row's menu, the Files menu.
   A file opened from the tree goes through the root's `open_in_files`,
   the one way into a tab, since opening shows the Surface; a local image
   goes to the Pane's lightbox instead. The root makes a Thread's Files
@@ -279,13 +278,14 @@ that happened to touch it, and nothing in the code said whose a field was.
   address it last took from the Server, which tells an edit from it, and
   whether a new tab is being entered, while no page's controls apply. One
   view for the window, by Thread, with no render of its own: the root has
-  it draw the tab strip and the toolbar above the page (`browser_body`),
-  reading the Thread's tabs, the active one, whether a live page stands for
-  it and whether an annotation is open through `browser_chrome_inputs`. Go,
-  escape in the field, New tab and Cancel new tab are its own. It emits
-  `BrowserChromeEvent`: an action on the pages (a tab, Back, Forward,
-  Reload, Go, a tab's close), the annotate button, and New tab, which stops
-  a capture under way. An action is a Server call, so the root's
+  it draw the tab strip and the address row above the page
+  (`browser_body`), reading the Thread's tabs, the active one, whether a
+  live page stands for it and whether an annotation is open through
+  `browser_chrome_inputs`. Go, escape in the field, New tab (which the
+  page's menu asks of it) and Cancel new tab are its own. It emits
+  `BrowserChromeEvent`: an action on the pages (a tab, Go, a tab's
+  close), the annotate button, and New tab, which stops a capture under
+  way. An action is a Server call, so the root's
   `browser_action` sends it and tells the view it landed, and the root's
   pump has the field follow the active page's address. The page's dialog,
   its menu and an annotation read the new tab through the view. A gone

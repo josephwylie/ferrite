@@ -18,7 +18,7 @@ ferrite-core = { path = "../ferrite-core" }
 ferrite-ui = { path = "../ferrite-ui" }
 # The Terminal's grid.
 ferrite-terminal = { path = "../ferrite-terminal" }
-# The Changes' filter field and the hunks a diff draws.
+# The hunks a diff draws, Files' fields and the find bar.
 ferrite-pane = { path = "../ferrite-pane" }
 # The Review core's diff of a file's two sides.
 ferrite-reviewr = { path = "../ferrite-reviewr" }
@@ -30,8 +30,6 @@ futures = "0.3"
 # Files' saved tabs (files.json) and the editor's settings in them.
 serde = { workspace = true }
 serde_json = { workspace = true }
-# A local file opened in its own app (`Open`).
-url = "2"
 
 [dev-dependencies]
 # `ThreadKey::fixture`: a Thread with no Cockpit behind it.

@@ -173,8 +173,8 @@ fn a_second_terminal_is_a_second_tab_and_cmd_j_shows_the_last(cx: &mut TestAppCo
     assert_eq!(panel_tabs(&view, thread, cx).1, Some(SurfaceId::Terminal(1)), "its neighbour");
 }
 
-/// What the `⋯` menu sets is the window's: the menu shows it the next time
-/// it opens, whichever shell it opens over.
+/// What the menu's settings set is the window's: the menu shows it the
+/// next time it opens, whichever shell it opens over.
 #[gpui::test]
 fn a_more_menu_choice_shows_when_the_menu_opens_again(cx: &mut TestAppContext) {
     let (view, thread, cx) = window("terminal-more-choice", cx);
@@ -188,13 +188,13 @@ fn a_more_menu_choice_shows_when_the_menu_opens_again(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
             for verb in verbs {
-                view.run_menu_verb(MenuTarget::TerminalMore(thread), MenuVerb::Terminal(verb), window, cx);
+                view.run_menu_verb(MenuTarget::Terminal(thread), MenuVerb::Terminal(verb), window, cx);
             }
         })
     });
     opened(&view, cx);
     view.update(cx, |view, cx| {
-        view.open_context_menu(MenuTarget::TerminalMore(thread), gpui::point(px(1700.), px(60.)), cx)
+        view.open_context_menu(MenuTarget::Terminal(thread), gpui::point(px(1700.), px(60.)), cx)
     });
     let rows = view.read_with(cx, |view, _| {
         view.context_menu()
@@ -202,6 +202,7 @@ fn a_more_menu_choice_shows_when_the_menu_opens_again(cx: &mut TestAppContext) {
             .rows
             .iter()
             .flatten()
+            .skip(4)
             .map(|(item, _)| (item.label.to_string(), item.checked, item.detail.as_ref().map(|d| d.to_string())))
             .collect::<Vec<_>>()
     });
@@ -261,17 +262,18 @@ fn a_shell_added_from_the_plus_menu_takes_the_next_key(cx: &mut TestAppContext) 
     );
 }
 
-/// The `⋯` menu hangs at the window's right edge, so a submenu has no room
-/// on its right: it opens left of the menu, level with its row, inside the
+/// A menu opened at the window's right edge has no room on its right for
+/// a submenu: it opens left of the menu, level with its row, inside the
 /// window.
 #[gpui::test]
-fn a_more_menu_submenu_opens_left_when_the_right_has_no_room(cx: &mut TestAppContext) {
+fn a_menu_submenu_opens_left_when_the_right_has_no_room(cx: &mut TestAppContext) {
     let (view, _, cx) = window("terminal-more-submenu", cx);
     opened(&view, cx);
-    let more = cx.debug_bounds("terminal-more").expect("the Menu button");
-    cx.simulate_click(more.center(), gpui::Modifiers::none());
+    let grid = cx.debug_bounds("terminal").expect("the grid");
+    let edge = gpui::point(grid.right() - px(2.), grid.center().y);
+    cx.simulate_mouse_down(edge, gpui::MouseButton::Right, gpui::Modifiers::none());
     tick(cx);
-    let parent = cx.debug_bounds("context-menu-row-0").expect("Cursor style");
+    let parent = cx.debug_bounds("context-menu-row-6").expect("Cursor style");
     cx.simulate_mouse_move(parent.center(), None, gpui::Modifiers::none());
     tick(cx);
     let menu = cx.debug_bounds("context-menu").expect("the menu");
@@ -318,7 +320,8 @@ fn a_selection_offers_attach_and_attaches_as_a_reply_tile(cx: &mut TestAppContex
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     assert!(cx.debug_bounds("terminal-attach").is_some(), "the pill hangs over the selection");
-    // The right-click menu: Attach first, then Copy, Paste, Select all, Clear.
+    // The right-click menu: Attach first, then Copy, Paste, Select all,
+    // Clear, then the settings.
     let grid = cx.debug_bounds("terminal").unwrap();
     cx.simulate_mouse_down(grid.center(), gpui::MouseButton::Right, gpui::Modifiers::none());
     tick(cx);
@@ -337,6 +340,10 @@ fn a_selection_offers_attach_and_attaches_as_a_reply_tile(cx: &mut TestAppContex
             ("Paste".into(), false),
             ("Select all".into(), false),
             ("Clear terminal".into(), false),
+            ("Cursor style".into(), false),
+            ("Blink cursor".into(), false),
+            ("Copy on select".into(), false),
+            ("Scrollback".into(), false),
         ]
     );
     view.update(cx, |view, cx| {

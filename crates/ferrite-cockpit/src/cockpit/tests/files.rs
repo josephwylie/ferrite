@@ -39,7 +39,7 @@ fn the_door_opens_files_with_its_empty_word_and_the_tree(cx: &mut TestAppContext
     view.update(cx, |view, cx| view.run_opener(thread, Opener::Files, cx));
     tick(cx);
     assert!(cx.debug_bounds("files-empty").is_some(), "Open files appear here");
-    assert!(cx.debug_bounds("files-filter-placeholder").is_some());
+    assert!(cx.debug_bounds("files-filter").is_none(), "no filter until Go to file");
     // Folders first: `src`, then README.md.
     assert!(cx.debug_bounds("files-row-0").is_some());
     assert!(cx.debug_bounds("files-row-1").is_some());
@@ -243,10 +243,16 @@ fn twenty_tabs_at_a_narrow_width_are_all_reachable(cx: &mut TestAppContext) {
         Some(PanelControl::FileTab(checkout.join("file-number-3.rs"))),
         "the keyboard moved to the neighbour"
     );
-    for _ in 0..19 {
+    for _ in 0..18 {
         super::panel_focus::press("backspace", cx);
     }
-    assert!(tab_names(&view, thread, cx).is_empty(), "every tab closed by key");
+    assert_eq!(tab_names(&view, thread, cx).len(), 1, "every tab but the last closed by key");
+    let focused = cx.update(|window, cx| view.read(cx).panel.focus.focused(window));
+    assert_eq!(
+        focused,
+        Some(PanelControl::Tab(SurfaceId::Files)),
+        "one file draws no tabs: the keyboard goes back to Files' own"
+    );
 }
 
 /// ⌫ on an edited file's tab closes it once its write lands, and the
@@ -256,8 +262,8 @@ fn twenty_tabs_at_a_narrow_width_are_all_reachable(cx: &mut TestAppContext) {
 fn a_dirty_tab_closed_by_key_hands_the_keyboard_on_once_its_write_lands(cx: &mut TestAppContext) {
     use crate::cockpit::panel::PanelControl;
     let (view, thread, checkout, cx) = files_window("files-close-dirty-key", cx);
-    let (a, b) = (checkout.join("a.rs"), checkout.join("b.rs"));
-    for file in [&a, &b] {
+    let (a, b, c) = (checkout.join("a.rs"), checkout.join("b.rs"), checkout.join("c.rs"));
+    for file in [&a, &b, &c] {
         std::fs::write(file, "x\n").unwrap();
         open(&view, thread, file, true, cx);
     }
@@ -270,7 +276,11 @@ fn a_dirty_tab_closed_by_key_hands_the_keyboard_on_once_its_write_lands(cx: &mut
     super::panel_focus::press("backspace", cx);
     tick(cx);
     assert_eq!(std::fs::read_to_string(&a).unwrap(), "// hi\nx\n", "the close wrote it");
-    assert_eq!(tab_names(&view, thread, cx), [("b.rs".to_string(), false)], "then closed it");
+    assert_eq!(
+        tab_names(&view, thread, cx),
+        [("b.rs".to_string(), false), ("c.rs".to_string(), false)],
+        "then closed it"
+    );
     let focused = cx.update(|window, cx| view.read(cx).panel.focus.focused(window));
     assert_eq!(focused, Some(PanelControl::FileTab(b)), "the keyboard went on to b.rs");
 }
@@ -364,8 +374,8 @@ fn a_rows_menu_opens_in_the_window_and_attach_reaches_the_composer(cx: &mut Test
     );
 }
 
-/// A changed file's tab offers `Show changes`, which opens the Changes
-/// column on it; an unchanged file's tab has only `Open`.
+/// A changed file offers `Show changes`, which opens the Changes column
+/// on it; an unchanged file does not.
 #[gpui::test]
 fn a_changed_files_tab_offers_show_changes(cx: &mut TestAppContext) {
     let (view, thread, checkout, cx) = files_window("files-show-changes", cx);
@@ -385,7 +395,6 @@ fn a_changed_files_tab_offers_show_changes(cx: &mut TestAppContext) {
         view.read_with(cx, |view, cx| view.tools.changes.read(cx).files_read(Diff::Changes(thread)).is_some())
     });
     open(&view, thread, &checkout.join("src/lib.rs"), true, cx);
-    assert!(cx.debug_bounds("files-open").is_some());
     assert!(cx.debug_bounds("files-show-changes").is_none(), "unchanged");
     open(&view, thread, &checkout.join("fresh.rs"), true, cx);
     let link = cx.debug_bounds("files-show-changes").expect("a changed file");
@@ -600,10 +609,6 @@ fn remote_files_use_remote_tree_text_saves_conflicts_and_reload_when_local_paths
     assert_eq!(
         view.read_with(cx, |view, cx| view.tools.files.read(cx).status_for_test(thread, &path)),
         Some(crate::cockpit::tools::FileStatus::Modified)
-    );
-    assert!(
-        cx.debug_bounds("files-open").is_none(),
-        "a remote path has no local app action"
     );
     editor.update(cx, |editor, cx| {
         editor.type_text("edit ", cx);
@@ -865,17 +870,14 @@ fn remote_files_inline_transcript_chip_uses_remote_bytes_despite_local_collision
     );
 }
 
-/// The Files bar's doors press by the pointer: `Go to file` gives the
-/// filter the keyboard, the tree's door hides the tree and shows it again,
-/// and `⋯` opens the Files settings, whose row acts on Files.
+/// ⌘P gives the tree's filter the keyboard, and a right-click in the
+/// tree off its rows opens the Files menu there, whose row acts on Files.
 #[gpui::test]
-fn the_files_bars_doors_press_by_the_pointer(cx: &mut TestAppContext) {
-    let (view, thread, _checkout, cx) = files_window("files-doors", cx);
+fn go_to_file_and_the_files_menu_reach_the_tree(cx: &mut TestAppContext) {
+    let (view, thread, _checkout, cx) = files_window("files-menu", cx);
     view.update(cx, |view, cx| view.run_opener(thread, Opener::Files, cx));
     tick(cx);
-    let go = cx.debug_bounds("files-go").expect("the bar's go-to-file door");
-    cx.simulate_click(go.center(), gpui::Modifiers::none());
-    tick(cx);
+    super::panel_focus::press("cmd-p", cx);
     cx.simulate_input("lib");
     tick(cx);
     assert_eq!(
@@ -883,21 +885,21 @@ fn the_files_bars_doors_press_by_the_pointer(cx: &mut TestAppContext) {
         "lib",
         "the filter has the keyboard"
     );
-    for shown in [false, true] {
-        let toggle = cx.debug_bounds("files-tree-toggle").expect("the tree's door");
-        cx.simulate_click(toggle.center(), gpui::Modifiers::none());
-        tick(cx);
-        assert_eq!(cx.debug_bounds("files-tree-column").is_some(), shown);
-    }
-    let more = cx.debug_bounds("files-more").expect("the bar's more door");
-    cx.simulate_click(more.center(), gpui::Modifiers::none());
+    let tree = cx.debug_bounds("files-tree-column").expect("the tree");
+    let below = gpui::point(tree.center().x, tree.bottom() - px(20.));
+    cx.simulate_mouse_down(below, gpui::MouseButton::Right, gpui::Modifiers::none());
     tick(cx);
-    let names = view.read_with(cx, |view, _| {
-        let rows = &view.context_menu().expect("the more menu opened").rows;
-        rows.iter().flatten().map(|(item, _)| item.label.to_string()).collect::<Vec<_>>()
+    let rows = view.read_with(cx, |view, _| {
+        let rows = &view.context_menu().expect("the Files menu opened").rows;
+        rows.iter().map(|row| row.as_ref().map(|(item, _)| item.label.to_string())).collect::<Vec<_>>()
     });
-    assert_eq!(names, ["Show file tree", "Preview tabs", "Auto save", "Word wrap", "Tab size"]);
-    let row = cx.debug_bounds("context-menu-row-0").expect("Show file tree");
+    assert_eq!(
+        rows.iter().flatten().map(String::as_str).collect::<Vec<_>>(),
+        ["Refresh file tree", "Collapse all folders", "Show file tree", "Preview tabs", "Auto save", "Word wrap", "Tab size"]
+    );
+    let at = rows.iter().position(|row| row.as_deref() == Some("Show file tree")).unwrap();
+    let selector: &'static str = Box::leak(format!("context-menu-row-{at}").into_boxed_str());
+    let row = cx.debug_bounds(selector).expect("Show file tree");
     cx.simulate_click(row.center(), gpui::Modifiers::none());
     tick(cx);
     assert!(cx.debug_bounds("files-tree-column").is_none(), "its row hides the tree");

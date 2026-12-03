@@ -193,8 +193,10 @@ pub const T_2XL: f32 = 20.0;
 
 /// Line heights. gpui sets a line on the device pixel, as a browser does,
 /// so the transcript's `T_MD` at `TX_LINE_RATIO` draws 19.5 apart at 2x.
-/// The rows' `T_SM` and `T_MD` at 1.2 (14.4, 15.6) and code's `T_SM` at
-/// 1.6 (19.2) stand whole, as every row's height was measured on them.
+/// The rows' `T_XS`, `T_SM` and `T_MD` at 1.2 (13.2, 14.4, 15.6) and code's
+/// `T_SM` at 1.6 (19.2) stand whole, as every row's height was measured on
+/// them.
+pub const LH_XS: f32 = 13.0;
 pub const LH_SM: f32 = 14.0;
 pub const LH_MD: f32 = 16.0;
 pub const LH_TX: f32 = T_MD * TX_LINE_RATIO;
@@ -205,6 +207,10 @@ pub const LH_CODE: f32 = 19.0;
 /// A toast's title: `T_MD` at the prototype's `.toast` 1.35 (17.55),
 /// whole. The line under it, `T_SM` at 1.35 (16.2), draws on `LH_MD`.
 pub const LH_TOAST: f32 = 18.0;
+/// Code at `T_SM` on 1.7 (20.4), the prototype's `.diff` and `.term`.
+pub const LH_DIFF: f32 = 20.0;
+/// Code at `T_SM` on 1.5, the request card's command (`.ask pre`).
+pub const LH_PRE: f32 = 18.0;
 
 /// What is read.
 pub const W_BODY: FontWeight = FontWeight(450.0);
@@ -212,6 +218,8 @@ pub const W_BODY: FontWeight = FontWeight(450.0);
 pub const W_LABEL: FontWeight = FontWeight::MEDIUM;
 /// The brand, `**strong**`, headings.
 pub const W_STRONG: FontWeight = FontWeight::SEMIBOLD;
+/// Code in Geist Mono: a diff, a file's row and lines, a command.
+pub const W_CODE: FontWeight = FontWeight::NORMAL;
 
 // ------------------------------------------------------------------ space
 
@@ -325,6 +333,15 @@ pub const THUMB: f32 = 56.0;
 pub const WINDOW_PAD: f32 = 8.0;
 /// A row's age, right-aligned in its column.
 pub const AGE_W: f32 = 28.0;
+/// A meter under its reading (`.meter`'s top margin).
+pub const METER_GAP: f32 = 7.0;
+/// A choice's radio (`.radio`): its side, and its ring at rest and picked.
+pub const RADIO: f32 = 14.0;
+pub const RADIO_RING: f32 = 1.5;
+pub const RADIO_RING_ON: f32 = 4.0;
+/// A request card's menu of answers: its rows' width (the prototype's
+/// allow pop).
+pub const ALLOW_MENU_W: f32 = 300.0;
 /// A list row of two lines (the prototype's `.prrow`).
 pub const ROW_TALL: f32 = 44.0;
 /// A board's lane (the prototype's `.col6`), and its head.
@@ -442,9 +459,6 @@ pub fn mode_note(mode: &str) -> Option<&'static str> {
 pub mod words {
     /// A request's toast leads with it (`◆ needs you`, `WARN`).
     pub const NEEDS_YOU: &str = "needs you";
-    /// The pill over a waiting Decision card (Claude's words; a pill's
-    /// label, so sentence case).
-    pub const NEEDS_INPUT: &str = "Needs your input";
     /// What a waiting agent needs: a permission request.
     pub const APPROVAL: &str = "approval";
     /// What a waiting agent needs: an answer.
@@ -468,8 +482,6 @@ pub mod words {
     /// The nav card's words where T3's differ: a question waits on the
     /// operator's input.
     pub const INPUT: &str = "input";
-    /// An answer is on its way to the provider.
-    pub const SENDING: &str = "sending";
 }
 
 /// A machine whose Server went (ADR 0026): what it last showed stays, at
@@ -636,23 +648,6 @@ pub const SURFACE_TAB_SCROLL_SHARE: f32 = 0.75;
 /// A Surface's own row under the head (the Files editor's tabs and doors,
 /// the Terminal's `⋯`).
 pub const SURFACE_BAR_H: f32 = BAR + S2;
-/// "Open a surface": the empty panel's column.
-pub const SURFACE_EMPTY_W: f32 = 20.0 * S6;
-/// The file preview beside the panel: its share of the window, within these.
-pub const PANEL_PREVIEW_SHARE: f32 = 0.42;
-pub const PANEL_PREVIEW_MIN_W: f32 = 26.0 * S6;
-pub const PANEL_PREVIEW_MAX_W: f32 = 51.0 * S6;
-/// A panel file block's two-line head: its icon on the content edge, its
-/// text one `ROW` in.
-pub const PANEL_ROW_H: f32 = 2.0 * CTL_SM;
-pub const PANEL_ROW_ICON_X: f32 = 0.0;
-pub const PANEL_ROW_ICON_Y: f32 = S4;
-pub const PANEL_ROW_TEXT_X: f32 = ROW;
-/// A changed file's actions, laid over its diffstat under the pointer.
-pub const PANEL_FILE_ACTION: f32 = CTL_XS;
-/// A hunk's inset and its sign column, in code cells.
-pub const PANEL_HUNK_INSET_CELLS: f32 = 1.0;
-pub const PANEL_HUNK_SIGN_CELLS: f32 = 2.5;
 
 // ---------------------------------------------------------------- checks
 
@@ -671,8 +666,12 @@ pub fn body_pad_b(solo: bool) -> f32 {
 
 /// A disabled icon button's glyph, faded to this of its rest ink.
 pub const ICON_DISABLED_OPACITY: f32 = 0.35;
-/// A row with a one-line note under its label (a mode's description).
-pub const FLOAT_ROW_NOTE_H: f32 = LH_LG + LH_SM + 2.0 * S2;
+/// A menu row with a note under its label (the prototype's `.mi.tall`)
+/// stands this far in above and below.
+pub const FLOAT_ROW_NOTE_PAD_Y: f32 = 5.0;
+/// Such a row with a one-line note: its label on `LH_MD`, the note on
+/// `LH_XS`.
+pub const FLOAT_ROW_NOTE_H: f32 = LH_MD + LH_XS + 2.0 * FLOAT_ROW_NOTE_PAD_Y;
 /// A menu row's inline padding; a float's text sits there inside the
 /// float's own `S2`.
 pub const MENU_ROW_PAD_X: f32 = S4;
@@ -684,6 +683,8 @@ pub const MENU_W: f32 = 10.0 * S6;
 /// `.pop`'s content): the snooze menu's and an answer's, the title's.
 pub const MENU_ROWS_W: f32 = 230.0;
 pub const TITLE_MENU_ROWS_W: f32 = 210.0;
+/// The Panel's `+` menu: its openers' rows.
+pub const PLUS_MENU_ROWS_W: f32 = 200.0;
 pub const MENU_MAX_H: f32 = 15.0 * ROW;
 
 /// Install Longbridge once per app, then map its semantic theme to Ferrite's
@@ -963,15 +964,9 @@ pub const TERMINAL_FIRST_ROWS: f32 = 40.0;
 pub const TERMINAL_SCROLLBACK: usize = 10_000;
 /// How far over its selection the `Attach as context` pill hangs.
 pub const TERMINAL_PILL_LIFT: f32 = S7 + S4;
-/// The least the editor beside the tree keeps; a Panel narrower than the
-/// tree and this has the tree as a page over the editor.
-pub const FILES_EDITOR_MIN_W: f32 = 16.0 * S6;
-/// The Panel's least width while Files or Changes shows (`files-code.png`:
-/// the column 1000 of 1666, the thread 666): `FILES_SHARE` of the room
-/// right of the nav, never under `FILES_MIN_W`. Wide or maximized, the
-/// thread keeps at least `DOCK_THREAD_MIN_W`.
-pub const FILES_SHARE: f32 = 0.6;
-pub const FILES_MIN_W: f32 = 26.0 * S6;
+/// Files' tree at the Panel's left (the prototype's 150).
+pub const FILES_TREE_W: f32 = 150.0;
+/// What a wide or maximized Panel leaves the thread.
 pub const DOCK_THREAD_MIN_W: f32 = 30.0 * S6;
 // ------------------------------------------------- markdown and scrollbars
 
@@ -1081,11 +1076,11 @@ pub const CHECKS_CARD_MAX_W: f32 = 26.0 * S6;
 pub const CHECKS_HEAD_H: f32 = ROW;
 pub const CHECKS_ROW_H: f32 = ROW;
 
-/// A file's numbered lines in the Panel's preview (`cockpit/panel/
-/// preview.rs`): line numbers in a 6-cell column, right-aligned, two cells
-/// before the code.
-pub const READER_NUMBER_W: f32 = 6.0 * CH;
-pub const READER_NUMBER_GAP: f32 = 2.0 * CH;
+/// A file's numbered lines in the Panel (the Files editor, the preview),
+/// the prototype's `.diff` row ` 1  code`: `S6` in, the number
+/// right-aligned in two cells of the `T_SM` code, two more before the code.
+pub const READER_NUMBER_W: f32 = S6 + 4.0 * T_SM * CODE_ADVANCE;
+pub const READER_NUMBER_GAP: f32 = 2.0 * T_SM * CODE_ADVANCE;
 /// The share of the content card the Review's column takes until its edge
 /// is dragged: the prototype's `.reader` at flex 1.1 beside the pane
 /// column's 1.
@@ -1170,7 +1165,7 @@ pub const HERO_SWITCHER_RULE_HOVER: u32 = 0x99;
 /// Any pad or line change here must update `pane::composer_fixed_height` in
 /// the same commit.
 pub const COMPOSER_ROW_H: f32 = LH_LG;
-/// The context meter's state steps (`pane::ctx_meter_ink`):
+/// The context meter's state steps (`pane::context_ink`):
 /// `WARN` from `CTX_METER_WARN`, `DANGER` from `CTX_METER_FULL`.
 pub const CTX_METER_WARN: f32 = 0.60;
 pub const CTX_METER_FULL: f32 = 0.85;
@@ -1185,7 +1180,6 @@ pub const TOKEN_ICON: f32 = T_LG;
 pub const TOKEN_ICON_GAP_EM: f32 = 0.2;
 /// The skill's card above it: the description wraps at this width.
 pub const SKILL_TIP_W: f32 = 16.0 * S6;
-pub const USAGE_CARD_BAR_H: f32 = S2;
 /// Where a usage reading turns from neutral to `WARN` (80%) — a fraction
 /// of the window, not a count — on the status line's
 /// account windows and the card alike.
@@ -1195,22 +1189,6 @@ pub const USAGE_TIGHT: f32 = 0.80;
 /// its state and two quiet actions (`needs sign-in`, `Sign in`,
 /// `Reconnect`).
 pub const SESSION_CARD_W: f32 = 26.0 * S6;
-pub const USAGE_LEGEND_TEXT_X: f32 = S7;
-pub const USAGE_SHARE_W: f32 = 44.0;
-/// What fills the context window, one ink per category in the stacked bar
-/// and its legend: Claude's saturated category hues (sampled on
-/// claude/side-panel.png) — blue messages, orange-red system tools, teal
-/// MCP tools, amber system prompt — and its light grey for every other
-/// category (skills, memory files, any it names anew), a dark grey for the
-/// autocompact buffer and the deferred tools, the track's for free space.
-pub const CTX_MESSAGES: u32 = STEEL;
-pub const CTX_TOOLS: u32 = OXIDE;
-pub const CTX_MCP: u32 = OK;
-pub const CTX_PROMPT: u32 = WARN;
-pub const CTX_OTHER: u32 = TEXT_2;
-pub const CTX_BUFFER: u32 = TEXT_3;
-pub const CTX_FREE: u32 = SUNKEN;
-pub const CTX_DEFERRED: u32 = CTX_BUFFER;
 /// 28px — the air a fitted image keeps from its preview card's edges (the
 /// image viewer): a Solo transcript's text inset. Zoomed past the card,
 /// the picture pans right to them.
@@ -1389,40 +1367,15 @@ pub const SETTINGS_STEPPER_VALUE_W: f32 = 3.0 * S6;
 pub const SETTINGS_MENU_MAX_W: f32 = 14.0 * S6;
 // --------------------------------------------------------------- decisions
 
-/// The Decision (approvals, questions, forms, links — Main's and a
-/// Subagent's alike, rule 2.8) is the transcript's tail row, drawn as a box
-/// (SPEC §5.9 item 3) across the transcript column, Solo's and a Group
-/// Pane's alike: on the plane at `R_CARD`, an inset 1px `LINE` (the
-/// transcript cards' one ring), padded `S6`, its sections
-/// `S4` apart, its answer row `DECISION_ACTIONS_GAP` under the
-/// rest, in SF Pro. The head (a `shield` in
-/// `WARN`, a question's `?`; the lead 13 at `W_LABEL` `TEXT`;
-/// the context at the right in 12 `TEXT_2`), the command well (`SUNKEN`
-/// at `R_CTL`, Geist Mono 12.5, a `TEXT_2` `$ `), then the options:
-/// `CTL` rows at `R_CTL`, the key in Geist Mono 12 `TEXT_2`,
-/// the label in SF Pro 13, the cursor's row `SEL` and `TEXT`.
-/// No hint line: the keys are on the buttons and the option rows. An
-/// approval's box is at most `DECISION_CARD_W` wide, on the column's left
-/// (Claude's 480); its head band is 48 (`LH_LG` and `S5`
-/// above and below), its body inside 16 of padding.
-pub const DECISION_CARD_W: f32 = 30.0 * S6;
-pub const DECISION_MENU_W: f32 = 19.0 * S6;
-/// 24px — the well to the answer row (Claude's approval).
-pub const DECISION_ACTIONS_GAP: f32 = S7;
-/// A question's text to its rows, and one question to the next.
-pub const DECISION_QUESTION_GAP: f32 = S4;
-pub const DECISION_WELL_MIN_H: f32 = LH_LG + 2.0 * S3;
+/// The Decision's card is the prototype's `.ask` (`ferrite_pane::decision`,
+/// built from the base tokens); these are its caps where it holds more
+/// than the prototype drew. A long command scrolls in its block.
 pub const DECISION_INPUT_MAX_H: f32 = 10.0 * S6;
 /// A form body's scroll cap inside the card (head and footer stay
 /// pinned); container-relative, never a window fraction.
 pub const DECISION_BODY_MAX_H: f32 = 20.0 * S6;
 /// The scroll gutter a body keeps free for its thumb.
 pub const DECISION_SCROLL_GUTTER: f32 = S2;
-/// A question's own answer (rule 2.8.6) is not a second field: it is one
-/// bare input line on the option labels' column and in their face (SF Pro,
-/// SPEC §5.9), `LH_LG` high, placeholder `Or type your own answer…` in
-/// `TEXT_2`; the digit one past the last option arms it.
-pub const QUESTION_OTHER_H: f32 = LH_LG;
 
 // ----------------------------------------------------------------- sidebar
 
@@ -1478,8 +1431,6 @@ pub const EASE_EXPO: [f32; 4] = [0.16, 1.0, 0.3, 1.0];
 pub const EASE_SNAP: [f32; 4] = [0.32, 0.72, 0.0, 1.0];
 /// The working line's label roll.
 pub const EASE_MORPH: [f32; 4] = [0.2, 0.0, 0.0, 1.0];
-/// The approval card settling.
-pub const EASE_OUT_CUBIC: [f32; 4] = [0.215, 0.61, 0.355, 1.0];
 
 /// The Composer's box easing to its new height as its text gains or loses
 /// a row.
@@ -1489,13 +1440,6 @@ pub const MOTION_ROW_IN: Timing = Timing { ms: 180, ease: EASE_EXPO };
 /// When a turn ends, a streamed run with more than this left is sped up
 /// to land within it.
 pub const MOTION_STREAM_LAND_MS: u64 = 120;
-/// The approval card settles in from `MOTION_PROMOTE_FROM_OPACITY`,
-/// `MOTION_PROMOTE_DROP` above its place and `MOTION_PROMOTE_FROM_SCALE`
-/// from its top.
-pub const MOTION_PROMOTE: Timing = Timing { ms: 220, ease: EASE_OUT_CUBIC };
-pub const MOTION_PROMOTE_FROM_OPACITY: f32 = 0.75;
-pub const MOTION_PROMOTE_DROP: f32 = S3;
-pub const MOTION_PROMOTE_FROM_SCALE: f32 = 0.97;
 /// The working line's label rolls when its words change: the old face
 /// leaves `MOTION_MORPH_SHIFT` up as the new one comes in from as far
 /// below.

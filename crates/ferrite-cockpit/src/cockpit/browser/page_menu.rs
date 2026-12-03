@@ -11,6 +11,8 @@ pub(in crate::cockpit) enum PageVerb {
     Back,
     Forward,
     Reload,
+    NewTab,
+    CloseTab,
     CopyAddress,
     OpenExternal,
 }
@@ -53,6 +55,9 @@ impl CockpitView {
         ));
         rows.push(row("Reload", PageVerb::Reload, tab.is_some()));
         rows.push(None);
+        rows.push(row("New tab", PageVerb::NewTab, true));
+        rows.push(row("Close tab", PageVerb::CloseTab, tab.is_some()));
+        rows.push(None);
         rows.push(row("Copy page address", PageVerb::CopyAddress, tab.is_some()));
         rows.push(row(
             "Open in system browser",
@@ -66,6 +71,7 @@ impl CockpitView {
         &mut self,
         thread: ThreadKey,
         verb: PageVerb,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let new_tab = self.browsers.chrome.read(cx).new_tab(thread);
@@ -85,6 +91,15 @@ impl CockpitView {
             PageVerb::CopyLink => copy(context.link, cx),
             PageVerb::CopySelection => copy(context.selection, cx),
             PageVerb::CopyAddress => copy(address, cx),
+            PageVerb::NewTab => self
+                .browsers
+                .chrome
+                .update(cx, |chrome, cx| chrome.begin_new_tab(thread, window, cx)),
+            PageVerb::CloseTab => {
+                if let Some(document) = document {
+                    self.browser_action(thread, Action::Close { tab: document.tab }, cx);
+                }
+            }
             PageVerb::OpenExternal => {
                 if let Some(url) = address {
                     cx.open_url(&url);

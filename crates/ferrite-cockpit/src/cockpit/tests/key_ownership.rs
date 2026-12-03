@@ -36,7 +36,7 @@ fn the_launcher_opens_its_highlighted_tool_on_enter(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| view.close_surface(thread, &SurfaceId::Overview, cx));
     tick(cx);
     sentinel_draft(&view, cx);
-    let head = cx.debug_bounds("panel-empty-head").expect("the launcher shows");
+    let head = cx.debug_bounds("panel-empty-list-head").expect("the launcher shows");
     cx.simulate_click(head.center(), gpui::Modifiers::none());
     tick(cx);
     cx.simulate_keystrokes("down enter");
