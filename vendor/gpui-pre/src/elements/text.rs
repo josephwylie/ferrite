@@ -1,6 +1,6 @@
 use crate::{
     ActiveTooltip, AnyView, App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId,
-    HighlightStyle, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId,
+    HighlightStyle, Hitbox, Hsla, HitboxBehavior, InspectorElementId, IntoElement, LayoutId,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Size, TextOverflow,
     RunPadding, TextRun, TextStyle, TooltipId, TruncateFrom, WhiteSpace, Window, WrappedLine,
     WrappedLineLayout, register_tooltip_mouse_handlers, set_tooltip_on_window,
@@ -783,6 +783,7 @@ impl TextLayout {
                         &runs,
                         pads,
                         wrap_width,            // Wrap if we know the width.
+                        text_style.text_wrap,
                         text_style.line_clamp, // Limit the number of lines if line_clamp is set.
                     )
                     .log_err()
@@ -969,6 +970,27 @@ impl TextLayout {
             .iter()
             .map(|line| line.layout.clone())
             .collect()
+    }
+
+    /// Ferrite's patch: every line painted again with each glyph in `ink`
+    /// ([`WrappedLine::paint_inked`]), for a caller that masks it to part of
+    /// the text.
+    pub fn paint_inked(&self, ink: Hsla, window: &mut Window, cx: &mut App) {
+        let element_state = self.0.borrow();
+        let Some(element_state) = element_state.as_ref() else {
+            return;
+        };
+        let Some(bounds) = element_state.bounds else {
+            return;
+        };
+        let line_height = element_state.line_height;
+        let align = window.text_style().text_align;
+        let mut line_origin = bounds.origin;
+        for line in &element_state.lines {
+            line.paint_inked(line_origin, line_height, align, Some(bounds), ink, window, cx)
+                .log_err();
+            line_origin.y += line.size(line_height).height;
+        }
     }
 
     /// The bounds of this layout.

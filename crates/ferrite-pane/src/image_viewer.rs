@@ -1,16 +1,15 @@
-//! The image viewer: the lightbox's stage (`preview::Lightbox`; the
-//! lightbox, `cockpit/lightbox.rs`, gives it its dim, the file's name, the
-//! ← → doors, `1 of N`, zoom, save and the ×). Every way an image opens
-//! comes through `Preview::open`: a sent image under its prompt or the
-//! prompt's chip, a chip on the Composer's shelf, a file link in an answer,
-//! a ⌘-clicked path. Another image swaps in place; ← → step among the
+//! The image viewer: the lightbox's picture (`preview::Lightbox`; the
+//! lightbox, `cockpit/lightbox.rs`, sizes it to the image and gives it its
+//! dim, its caption, the ← → doors and its right-click menu). Every way an
+//! image opens comes through `Preview::open`: a sent image under its
+//! prompt, a chip on the Composer's shelf, a file link in an answer, a
+//! ⌘-clicked path. Another image swaps in place; ← → step among the
 //! images it was opened with (a prompt's); esc closes the lightbox.
 //!
-//! The image lies centred on the stage, fitted inside
-//! `IMAGE_INSET` and never drawn past its own size (an image pixel to a
-//! point), at `R_CTL` with a 1px white-at-10% ring
-//! (`LINE`) for its edge on the dark ground. A click
-//! toggles fit and actual size, holding the point under the pointer still;
+//! Fitted, the image fills the stage the lightbox sized to it, never drawn
+//! past its own size (an image pixel to a point), at `R_CARD`: the
+//! lightbox's ring is its edge. A click toggles fit and actual size,
+//! holding the point under the pointer still;
 //! ⌘= and ⌘- step through `IMAGE_ZOOM_STOPS` and ⌘0 fits again — each easing
 //! the scale over `motion::IMAGE_ZOOM`, interruptibly (a zoom mid-flight
 //! turns around from the scale on screen). A pinch zooms around the fingers
@@ -483,14 +482,14 @@ impl Render for ImageViewer {
                         .child("Could not read this image"),
                 )
                 .child(
-                    ferrite_ui::components::form_button("image-viewer-open-original", cx)
+                    ferrite_ui::components::text_button(
+                        "image-viewer-open-original",
+                        ferrite_ui::components::ButtonKind::Plain,
+                        "open original",
+                        false,
+                        cx,
+                    )
                         .debug_selector(|| "image-viewer-open-original".into())
-                        .h(px(theme::LH_LG))
-                        .px(px(theme::CH))
-                        .child(ferrite_ui::components::form_label(
-                            "open original",
-                            theme::TEXT_2,
-                        ))
                         .on_click(move |_, window, cx| {
                             cx.stop_propagation();
                             crate::preview::open_original(&original, window, cx);
@@ -559,33 +558,18 @@ fn offset(by: Point<Pixels>) -> Point<f32> {
     point(f32::from(by.x), f32::from(by.y))
 }
 
-/// One picture `size` large: the image filling it at `R_CTL`, its edge
-/// ringed just inside by the strong hairline (white at 10%), so it holds
-/// its shape on the dark ground whatever its own edge is.
+/// One picture `size` large: the image filling it at `R_CARD`, the
+/// lightbox's corner.
 fn picture(path: PathBuf, size: Size<Pixels>, opacity: f32) -> AnyElement {
-    let radius = px(theme::R_CTL);
     let id = gpui::SharedString::from(format!("image-viewer-{}", path.display()));
-    div()
+    gpui::img(path)
+        .object_fit(gpui::ObjectFit::Fill)
+        .id(id)
         .debug_selector(|| "image-viewer-picture".into())
-        .relative()
         .w(size.width)
         .h(size.height)
+        .rounded(px(theme::R_CARD))
         .opacity(opacity)
-        .child(
-            gpui::img(path)
-                .object_fit(gpui::ObjectFit::Fill)
-                .id(id)
-                .size_full()
-                .rounded(radius),
-        )
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded(radius)
-                .border_1()
-                .border_color(theme::LINE),
-        )
         .into_any_element()
 }
 
@@ -611,10 +595,10 @@ struct Frame {
 }
 
 impl Frame {
-    /// The scale that fits the image inside the stage's `IMAGE_INSET`,
-    /// never past its own size.
+    /// The scale that fits the image inside the stage, never past its own
+    /// size.
     fn fit(&self) -> f32 {
-        let room = |side: Pixels| (f32::from(side) - 2.0 * theme::IMAGE_INSET).max(1.0);
+        let room = |side: Pixels| f32::from(side).max(1.0);
         (room(self.stage.size.width) / self.natural.width.max(1.0))
             .min(room(self.stage.size.height) / self.natural.height.max(1.0))
             .min(1.0)
@@ -810,14 +794,13 @@ mod tests {
         (a - b).abs() < 0.01
     }
 
-    /// Fitted, an image keeps the inset and its own proportions, centred;
-    /// one smaller than the room is never drawn past its own size.
+    /// Fitted, an image fills the stage at its own proportions, centred;
+    /// one smaller than the stage is never drawn past its own size.
     #[test]
     fn the_fit_contains_the_image_and_never_upscales() {
         let wide = frame(2000., 1000.);
         let rect = wide.lay(wide.fit(), point(0.5, 0.5));
-        let room = 1000. - 2. * theme::IMAGE_INSET;
-        assert!(close(f32::from(rect.size.width), room), "{rect:?}");
+        assert!(close(f32::from(rect.size.width), 1000.), "{rect:?}");
         assert!(close(
             f32::from(rect.size.width) / f32::from(rect.size.height),
             2.0
@@ -893,7 +876,7 @@ mod tests {
     /// ⌘= and ⌘- walk the stops from the fit, and ⌘- lands back on it.
     #[test]
     fn keys_step_the_zoom_through_its_stops() {
-        let frame = frame(4000., 2800.);
+        let frame = frame(4400., 3080.);
         let now = Instant::now();
         let mut zoom = Zoom::default();
         let fit = frame.fit();

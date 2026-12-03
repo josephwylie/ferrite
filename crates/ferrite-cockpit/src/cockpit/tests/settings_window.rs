@@ -282,7 +282,7 @@ fn connections_say_nothing_of_a_closed_settings_sheet(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn reconnect_leaves_search_and_rejects_another_saved_target(cx: &mut TestAppContext) {
+fn reconnect_rejects_another_saved_target(cx: &mut TestAppContext) {
     use ferrite_core::machine::Machine;
     let (core, _fake) = cockpit("connection-collision", 1);
     bind_production_keys(cx);
@@ -294,12 +294,7 @@ fn reconnect_leaves_search_and_rejects_another_saved_target(cx: &mut TestAppCont
         Machine::new("first.example"),
         Machine::new("second.example"),
     ];
-    view.update_in(cx, |view, window, cx| {
-        view.prefs.settings.machines = saved.clone();
-        view.settings_sheet(cx)
-            .unwrap()
-            .update(cx, |sheet, cx| sheet.search("first.example", window, cx));
-    });
+    view.update(cx, |view, _| view.prefs.settings.machines = saved.clone());
     let dir = view.read_with(cx, |view, _| view.prefs.dir.clone());
     connections_view(&view, cx).update_in(cx, |connections, window, cx| {
         connections.edit(Some(saved[0].clone()), &dir, window, cx)
@@ -307,9 +302,6 @@ fn reconnect_leaves_search_and_rejects_another_saved_target(cx: &mut TestAppCont
     view.read_with(cx, |view, cx| {
         assert_eq!(view.settings_sheet(cx).unwrap().read(cx).page(), settings::PageKey::Connections);
     });
-    tick(cx);
-    let search = cx.update(|window, _| window.debug_text("settings-search")).expect("the search field");
-    assert!(!search.iter().any(|said| said.contains("first.example")), "the search ended: {search:?}");
     tick(cx);
     let fields = connection_fields(&view, cx);
     cx.update(|window, cx| {
@@ -479,14 +471,14 @@ fn settings_opens_with_the_keyboard_and_afresh_each_time(cx: &mut TestAppContext
     assert_eq!(page(cx), settings::PageKey::Permissions);
     cx.simulate_keystrokes("down down down down down down down");
     tick(cx);
-    let threads = cx
-        .debug_bounds("settings-fact-Threads")
-        .expect("About lists the threads directory")
+    let diagnostics = cx
+        .debug_bounds("settings-copy-diagnostics")
+        .expect("About offers the diagnostics")
         .center();
-    cx.simulate_click(threads, gpui::Modifiers::none());
-    tick(cx);
+    cx.simulate_click(diagnostics, gpui::Modifiers::none());
+    cx.run_until_parked();
     let first = sheet(cx);
-    assert_eq!(first.read_with(cx, |sheet, _| sheet.copied()), Some("Threads"));
+    assert!(first.read_with(cx, |sheet, _| sheet.copied()));
     assert!(view.read_with(cx, |view, cx| view.settings_open(cx)));
 
     cx.simulate_keystrokes("escape");
@@ -495,7 +487,7 @@ fn settings_opens_with_the_keyboard_and_afresh_each_time(cx: &mut TestAppContext
     cx.run_until_parked();
     assert_ne!(sheet(cx), first, "a sheet of its own");
     assert_eq!(page(cx), settings::PageKey::NewThreads);
-    assert_eq!(sheet(cx).read_with(cx, |sheet, _| sheet.copied()), None);
+    assert!(!sheet(cx).read_with(cx, |sheet, _| sheet.copied()));
 }
 
 /// The sheet draws what the window has (`settings_inputs`), and the
@@ -528,28 +520,27 @@ fn the_settings_sheet_reads_and_answers_the_window(cx: &mut TestAppContext) {
         cx.simulate_click(hit, gpui::Modifiers::none());
         cx.run_until_parked();
     };
-    // The card is the sheet's height: a row low on a page is found.
-    let seek = |query: &'static str, cx: &mut gpui::VisualTestContext| {
-        let sheet = view.read_with(cx, |view, cx| view.settings_sheet(cx).expect("Settings is up"));
-        sheet.update_in(cx, |sheet, window, cx| sheet.search(query, window, cx));
-        cx.run_until_parked();
+    // The card is the sheet's height: a row low on a page is scrolled to.
+    let seek = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        ferrite_ui::testing::reach_setting(cx, selector)
     };
     let place = view.read_with(cx, |view, cx| view.machine_place(cx));
-    seek("Applies to", cx);
-    assert!(text("settings-card", cx).contains(place.as_ref()), "Applies to {place}");
-    seek("Text size", cx);
+    seek("settings-factory-limit-1", cx);
+    let said = text("settings-card", cx);
+    assert!(said.contains(&format!("Applies to {place}")), "the machine defaults name their machine: {said}");
+    seek("settings-text-size-1", cx);
     assert_eq!(text("settings-text-size-value", cx), "18px");
     click("settings-text-size-1", cx);
-    seek("Tasks working at once", cx);
+    seek("settings-factory-limit-1", cx);
     assert_eq!(text("settings-factory-limit-value", cx), "5", "the machine's defaults");
     click("settings-factory-limit-1", cx);
-    seek("Name threads automatically", cx);
+    seek("settings-auto-title", cx);
     click("settings-auto-title", cx);
     let saved = view.read_with(cx, |view, _| Settings::load(&view.prefs.dir).unwrap());
     assert_eq!(saved.reading_size, ReadingSize::nearest(18).step(1));
     assert_eq!(saved.factory_tasks_at_once, 6, "a step of the machine's own");
     assert!(!saved.auto_title, "a default, changed where it lives");
-    seek("Tasks working at once", cx);
+    seek("settings-factory-limit-1", cx);
     assert_eq!(text("settings-factory-limit-value", cx), "6", "and drawn again");
 
     click("settings-page-server", cx);
@@ -559,17 +550,17 @@ fn the_settings_sheet_reads_and_answers_the_window(cx: &mut TestAppContext) {
         text("settings-card", cx)
     );
     assert!(cx.debug_bounds("settings-server-restart").is_none(), "no server of its own to restart");
-    // Each CLI's row, found by the version the window gave it.
-    for (version, row) in [("2.3.1 (Claude Code)", "Claude CLI"), ("codex-cli 0.61.0", "Codex CLI")] {
-        seek(version, cx);
-        assert!(text("settings-card", cx).contains(row), "{version}: {}", text("settings-card", cx));
+    // Each CLI's row says the version the window gave it.
+    for (version, row) in [("2.3.1 (Claude Code)", "settings-label-Claude CLI"), ("codex-cli 0.61.0", "settings-label-Codex CLI")] {
+        seek(row, cx);
+        assert!(text("settings-card", cx).contains(version), "{row}: {}", text("settings-card", cx));
     }
     click("settings-page-about", cx);
     let about = text("settings-card", cx);
     let version = format!("{} · dev", env!("CARGO_PKG_VERSION"));
     assert!(about.contains(&version), "{version}: {about}");
     let threads = view.read_with(cx, |view, _| view.prefs.dir.join("threads").display().to_string());
-    click("settings-fact-Threads", cx);
+    click("settings-copy-Threads", cx);
     assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()), Some(threads), "the window's own directory");
     click("settings-copy-diagnostics", cx);
     let report = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
@@ -653,31 +644,9 @@ fn settings_open_on_cmd_comma_and_every_change_saves(cx: &mut TestAppContext) {
     view.read_with(cx, |view, cx| {
         assert!(view.settings_open(cx), "cmd-, opens the panel")
     });
-    let search = cx
-        .debug_bounds("settings-search")
-        .expect("the search field tops the sidebar");
-    cx.simulate_click(search.center(), gpui::Modifiers::none());
-    cx.simulate_input("Suggest follow-up prompts");
-    tick(cx);
-    assert!(
-        cx.debug_bounds("settings-placeholder-suggestions")
-            .is_some(),
-        "Behaviour exposes the follow-up suggestion toggle"
-    );
-    assert!(
-        cx.debug_bounds("settings-provider-0").is_none()
-            && cx.debug_bounds("settings-confirm-delete").is_none(),
-        "search filters out every row that does not match"
-    );
-    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
-        "cmd-a backspace"
-    } else {
-        "ctrl-a backspace"
-    });
-    tick(cx);
     assert!(
         cx.debug_bounds("settings-provider-0").is_some(),
-        "an empty search shows the selected page whole"
+        "Settings opens on its first page"
     );
     let card = cx.debug_bounds("settings-card").unwrap();
     let behaviour = cx.debug_bounds("settings-page-behaviour").unwrap();
@@ -685,13 +654,13 @@ fn settings_open_on_cmd_comma_and_every_change_saves(cx: &mut TestAppContext) {
         .debug_bounds("settings-page-about")
         .expect("About is a sidebar row");
     assert!(
-        about_row.top() > behaviour.bottom() + px(ferrite_ui::theme::SETTINGS_NAV_ROW_H),
-        "About is pinned to the sidebar's foot, apart from the settings"
+        about_row.top() > behaviour.bottom() + px(ferrite_ui::theme::ROW),
+        "About ends the sidebar's pages"
     );
     assert!(about_row.bottom() <= card.bottom());
     assert_eq!(
         behaviour.size.height,
-        px(ferrite_ui::theme::SETTINGS_NAV_ROW_H)
+        px(ferrite_ui::theme::ROW)
     );
     cx.simulate_click(about_row.center(), gpui::Modifiers::none());
     tick(cx);
@@ -732,13 +701,7 @@ fn settings_open_on_cmd_comma_and_every_change_saves(cx: &mut TestAppContext) {
             "the restyled component must save through the real settings action"
         );
     });
-    // Click the native search field in the Settings sidebar.
-    let search = cx
-        .debug_bounds("settings-search")
-        .expect("the search field tops the sidebar");
-    cx.simulate_click(search.center(), gpui::Modifiers::none());
-    cx.simulate_input("Text size");
-    tick(cx);
+    ferrite_ui::testing::reach_setting(cx, "settings-text-size-1");
     // The stepper's `+` twice: two steps up from the standard size.
     let larger = ferrite_core::settings::ReadingSize::STANDARD.step(2);
     for _ in 0..2 {
@@ -758,14 +721,7 @@ fn settings_open_on_cmd_comma_and_every_change_saves(cx: &mut TestAppContext) {
             larger
         );
     });
-    cx.simulate_click(search.center(), gpui::Modifiers::none());
-    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
-        "cmd-a backspace"
-    } else {
-        "ctrl-a backspace"
-    });
-    cx.simulate_input("Confirm before deleting");
-    tick(cx);
+    ferrite_ui::testing::reach_setting(cx, "settings-confirm-delete");
     let toggle = cx.debug_bounds("settings-confirm-delete").unwrap().center();
     cx.simulate_click(toggle, gpui::Modifiers::none());
     cx.run_until_parked();
@@ -777,18 +733,18 @@ fn settings_open_on_cmd_comma_and_every_change_saves(cx: &mut TestAppContext) {
                 .confirm_delete
         );
     });
-    cx.simulate_click(search.center(), gpui::Modifiers::none());
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     view.read_with(cx, |view, cx| {
-        assert!(!view.settings_open(cx), "escape from search closes Settings")
+        assert!(!view.settings_open(cx), "escape closes Settings")
     });
     cx.simulate_keystrokes("cmd-,");
     cx.run_until_parked();
-    let close = cx.debug_bounds("settings-close").unwrap().center();
-    cx.simulate_click(close, gpui::Modifiers::none());
+    cx.simulate_click(gpui::point(px(20.), px(650.)), gpui::Modifiers::none());
     cx.run_until_parked();
-    view.read_with(cx, |view, cx| assert!(!view.settings_open(cx)));
+    view.read_with(cx, |view, cx| {
+        assert!(!view.settings_open(cx), "a press on the veil closes Settings")
+    });
     // The gear left the bar (SPEC §5.7) for the nav's foot; ⌘, (and
     // macOS' app menu, and the palette's `settings`) still opens it,
     // folded or not.

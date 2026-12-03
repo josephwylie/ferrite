@@ -271,6 +271,11 @@ browser does, so the same CSS geometry lands on the same device pixels:
   sizes (a text run's width) are rounded up to the next 1/64 instead of the
   next whole pixel. A text measure wraps and truncates with a layout unit of
   slack, so a run laid out at the width it measured never wraps on float error.
+- **Hanging spaces** (`text_system/line_wrapper.rs`, `line_layout.rs`). A
+  space after a line's first word never wraps the line: it hangs past the
+  wrap width, as a browser hangs it, and the line breaks after it. Upstream
+  counted it, so a word ending within a space of the edge went down to the
+  next line with the space. Leading indentation still wraps as upstream's.
 - **Truncation** (`elements/text.rs`, `text_system/line_wrapper.rs`). A
   truncating line is shaped whole first: kept whole when the shaped run fits,
   and otherwise cut from the end where its own glyph positions reach the
@@ -477,6 +482,15 @@ unchanged; registry cache markers and lockfiles omitted.
   test support, where it answered `None`.
 
 Remove these when upstream gpui offers a headless renderer on Windows.
+
+- **A weight from 450 to 500 takes the family's 400** (`gpui-pre-windows`,
+  `direct_write.rs`, `make_font_from_font_collection`). DirectWrite answers
+  a weight no face meets as CSS does, with the 500 face, where macOS's
+  font-kit answers it with the family's 400; Ferrite's body text asks 450,
+  so Windows drew Geist Mono Medium where macOS draws Regular. In that range
+  the family's 400 of the same style now comes before DirectWrite's nearest,
+  so one `Font` draws the same face on both. Remove it when gpui resolves a
+  weight the same way on every platform.
 
 ## Taffy
 

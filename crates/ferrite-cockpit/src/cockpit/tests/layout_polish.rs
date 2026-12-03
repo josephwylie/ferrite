@@ -58,9 +58,12 @@ fn keyboard_disclosure_target_is_visible_across_three_targets_and_reverse(cx: &m
     assert_eq!(fake.sent.borrow().as_slice(), ["Inspect output"]);
 }
 
-/// A pointer click only opens or closes a disclosure: it draws no keyboard
-/// ring on the row and leaves the Composer holding the keyboard. The ring
-/// is Tab's alone, and Tab still draws it after a click.
+/// A step row is its own control (the prototype's `.srow`). A press
+/// anywhere on it, past its words or on them, only opens or folds it: it
+/// draws no keyboard ring on the row and leaves the Composer holding the
+/// keyboard. The ring is Tab's alone, and Tab still draws it after a
+/// click: the walk lands on the row itself, its `SEL` ground the whole
+/// row, and Enter and Space reach it.
 #[gpui::test]
 fn clicking_a_disclosure_opens_it_without_a_keyboard_ring(cx: &mut TestAppContext) {
     let (mut core, fake) = cockpit("polish-disclosure-click", 1);
@@ -95,18 +98,13 @@ fn clicking_a_disclosure_opens_it_without_a_keyboard_ring(cx: &mut TestAppContex
     tick(cx);
     open_folds(&view, cx);
     let group = pane::DisclosureId::Group("clicked-a".into());
-    let at = view.read_with(cx, |view, cx| {
-        view.panes[0]
-            .read(cx).tool_bounds(group.clone(), cx)
-            .unwrap()
-            .center()
-    });
-    cx.simulate_click(at, gpui::Modifiers::none());
+    let row = cx.debug_bounds("tool-group-clicked-a").expect("the group's row");
+    cx.simulate_click(gpui::point(row.right() - px(4.), row.center().y), gpui::Modifiers::none());
     tick(cx);
     view.read_with(cx, |view, cx| {
         assert!(
             view.panes[0].read(cx).tool_expanded(group.clone()),
-            "the click opens the group"
+            "a press past its words opens the group"
         );
         assert!(
             !view.panes[0].read(cx).has_tool_target(),
@@ -123,26 +121,41 @@ fn clicking_a_disclosure_opens_it_without_a_keyboard_ring(cx: &mut TestAppContex
     });
     // The transcript sits on its foot (SPEC §5.4): opening the group grew
     // it upward, so the second click finds the row where it now is.
-    let at = view.read_with(cx, |view, cx| {
-        view.panes[0]
-            .read(cx).tool_bounds(group.clone(), cx)
-            .unwrap()
-            .center()
-    });
-    cx.simulate_click(at, gpui::Modifiers::none());
+    let row = cx.debug_bounds("tool-group-clicked-a").unwrap();
+    cx.simulate_click(gpui::point(row.left() + px(40.), row.center().y), gpui::Modifiers::none());
     tick(cx);
-    view.read_with(cx, |view, cx| {
-        assert!(
-            !view.panes[0].read(cx).tool_expanded(group.clone()),
-            "a second click closes it"
-        );
-    });
+    let expanded = |cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |view, cx| view.panes[0].read(cx).tool_expanded(group.clone()))
+    };
+    assert!(!expanded(cx), "a press on its words folds it");
     cx.simulate_keystrokes("tab");
     tick(cx);
     assert!(
         cx.debug_bounds("tool-disclosure-keyboard-target").is_some(),
         "Tab still draws the ring"
     );
+    for _ in 0..3 {
+        let on_group = view.read_with(cx, |view, cx| {
+            view.panes[0].read(cx).targeted_tool() == Some(&group)
+        });
+        if on_group {
+            break;
+        }
+        cx.simulate_keystrokes("tab");
+        tick(cx);
+    }
+    assert_eq!(
+        cx.debug_bounds("tool-disclosure-keyboard-target"),
+        cx.debug_bounds("tool-group-clicked-a"),
+        "the walk lands on the group's row, its ground the whole row"
+    );
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    assert!(expanded(cx), "Enter reaches the row and opens it");
+    cx.simulate_keystrokes("space");
+    tick(cx);
+    assert!(!expanded(cx), "Space folds it");
+    assert_eq!(fake.sent.borrow().as_slice(), ["Inspect output"]);
 }
 
 /// The keyboard walks a group as the pointer sees it: Tab lands on the

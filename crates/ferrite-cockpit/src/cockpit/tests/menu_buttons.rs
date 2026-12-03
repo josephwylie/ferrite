@@ -3,7 +3,6 @@
 //! drawn over it, and Escape gives the keyboard back to what had it.
 #[allow(unused_imports)]
 use super::*;
-use crate::cockpit::panel::Opener;
 
 /// Which of the button's edges the menu's own lines up with.
 #[derive(Clone, Copy, Debug)]
@@ -154,20 +153,9 @@ fn the_view_titles_menu_button_owns_its_menu(cx: &mut TestAppContext) {
     tick(cx);
     let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
     let door = Door {
-        button: "view-title-chevron-shown".into(),
-        target: MenuTarget::Thread(thread),
-        rows: labels(&[
-            "Open in",
-            "Pin",
-            "Rename",
-            "New thread in this project",
-            "Copy path",
-            "Copy thread link",
-            "Refresh PR status",
-            "Snooze",
-            "Park thread",
-            "Delete thread",
-        ]),
+        button: "view-title".into(),
+        target: MenuTarget::Title(thread),
+        rows: labels(&["Rename", "Pin", "Snooze", "Park thread", "Fork"]),
         edge: Edge::Left,
     };
     let show = |cx: &mut gpui::VisualTestContext| {
@@ -176,26 +164,6 @@ fn the_view_titles_menu_button_owns_its_menu(cx: &mut TestAppContext) {
         tick(cx);
     };
     no_faults(faults(&view, door, show, cx));
-}
-
-#[gpui::test]
-fn the_files_more_door_owns_its_menu(cx: &mut TestAppContext) {
-    let (core, _fake, _checkout) = bound_cockpit("menu-button-files-more", Provider::Claude);
-    bind_production_keys(cx);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    hold_nav_open(&view, cx);
-    cx.simulate_resize(gpui::size(px(1900.), px(900.)));
-    tick(cx);
-    let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
-    view.update(cx, |view, cx| view.run_opener(thread, Opener::Files, cx));
-    tick(cx);
-    let door = Door {
-        button: "files-more".into(),
-        target: MenuTarget::FilesMore(thread),
-        rows: labels(&["Show file tree", "Preview tabs", "Auto save", "Word wrap", "Tab size"]),
-        edge: Edge::Right,
-    };
-    no_faults(faults(&view, door, |_| {}, cx));
 }
 
 #[gpui::test]
@@ -210,7 +178,7 @@ fn a_nav_cards_snooze_button_owns_its_menu(cx: &mut TestAppContext) {
     tick(cx);
     let thread = threads[0];
     let door = Door {
-        button: format!("nav-card-snooze-{}", thread.thread().get()),
+        button: format!("nav-snooze-{}", thread.thread().get()),
         target: MenuTarget::Snooze(thread),
         // The rows follow the clock: "Today at 6 pm" is offered only before then.
         rows: view.read_with(cx, |view, _| {
@@ -220,7 +188,7 @@ fn a_nav_cards_snooze_button_owns_its_menu(cx: &mut TestAppContext) {
     };
     let card = format!("nav-thread-{}", thread.thread().get());
     let show = move |cx: &mut gpui::VisualTestContext| {
-        if debug_bounds(cx, format!("nav-card-snooze-{}", thread.thread().get())).is_none() {
+        if debug_bounds(cx, format!("nav-snooze-{}", thread.thread().get())).is_none() {
             let card = bounds(cx, card.clone());
             cx.simulate_mouse_move(card.center(), None, gpui::Modifiers::none());
             tick(cx);

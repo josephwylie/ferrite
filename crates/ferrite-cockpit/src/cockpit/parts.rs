@@ -29,15 +29,14 @@ use std::collections::HashMap;
 
 use ferrite_core::roster::PaneIdentity;
 use gpui::{
-    div, prelude::*, px, AnyElement, AnyView, Context, Div, Entity, StyleRefinement, Window,
+    div, prelude::*, AnyElement, AnyView, Context, Div, Entity, StyleRefinement, Window,
 };
 
 use super::popups::Popup;
-use super::surfaces::SurfaceAction;
 use super::{CockpitView, MenuTarget, Submit};
 use ferrite_pane::cell::{
     band_trigger, CellAsk, CellInputs, CellSlot, CellView, ControlsInputs, DetailsAsk, Doors, DraftInputs, KindInputs,
-    PaneAsk, PaneEvent, QueuedAct, ThreadInputs, HERO_TRIGGER,
+    PaneAsk, PaneEvent, QueuedAct, ThreadInputs,
 };
 use ferrite_core::ThreadKey;
 use ferrite_ui::components::MenuDoor;
@@ -151,7 +150,8 @@ impl CockpitView {
 
     /// The nav's column of rows: its view, cached as a part with parts on.
     pub(super) fn nav_rows(&self) -> Div {
-        let frame = div().flex_shrink_0().h_full().w(px(self.nav_expanded_width()));
+        // The column's room under its head: the nav's list scrolls inside it.
+        let frame = div().flex_1().min_h_0();
         if !self.parts.borrow().on {
             return frame.child(self.nav_view.clone());
         }
@@ -191,22 +191,16 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) {
         let identity = event.pane;
-        // Native files and board slots speak for their drag, which may
-        // have outlived the Pane under it.
+        // Native files speak for their drag, which may have outlived the
+        // Pane under it.
         match event.ask.clone() {
             PaneAsk::FilesOver(over) => {
-                if self.slot_drag.files_moved(identity, over) {
+                if self.files_drag.files_moved(identity, over) {
                     cx.notify();
                 }
                 return;
             }
-            PaneAsk::FilesDropped => self.slot_drag.files_dropped(),
-            PaneAsk::SlotDragged { source, at, bounds } => {
-                return self.slot_dragged(source, super::beside::pane_leaf(identity), at, bounds, cx);
-            }
-            PaneAsk::SlotDropped { source } => {
-                return self.drop_pane(source, super::beside::pane_leaf(identity), cx);
-            }
+            PaneAsk::FilesDropped => self.files_drag.files_dropped(),
             _ => {}
         }
         let Some(index) = self.index_of(identity) else {
@@ -221,9 +215,9 @@ impl CockpitView {
                 self.close_composer_menu(cx);
                 cx.notify();
             }
-            PaneAsk::BandMenu { chip, from_hero } => {
+            PaneAsk::BandMenu { chip } => {
                 self.focus_pane(index, cx);
-                self.open_band_menu(chip, from_hero, cx);
+                self.open_band_menu(chip, cx);
             }
             PaneAsk::Send => {
                 self.focus_pane(index, cx);
@@ -271,7 +265,11 @@ impl CockpitView {
                 if self.model_picker_open(identity) {
                     self.close_popup(cx);
                 } else {
-                    self.open_model_picker(identity, super::model_picker::Column::List, cx);
+                    self.open_model_picker(
+                        super::model_picker::Target::Pane(identity),
+                        super::model_picker::Column::List,
+                        cx,
+                    );
                 }
             }
             ask => {
@@ -327,12 +325,6 @@ impl CockpitView {
             }
             PaneAsk::CloseDetails => self.close_details(thread, window, cx),
             PaneAsk::Surface(open) => self.upsert_surface(thread, open.into(), cx),
-            PaneAsk::CreatePr => self.create_pr(thread, cx),
-            PaneAsk::StopWatching { url } => self.watch_pr(thread, url, false, cx),
-            PaneAsk::PreviousAgents => {
-                self.apply_surface(thread, SurfaceAction::TogglePreviousAgents);
-                cx.notify();
-            }
             PaneAsk::MorePreviousAgents => {
                 self.panes[index].read(cx).details.show_more();
                 cx.notify();
@@ -354,8 +346,6 @@ impl CockpitView {
             PaneAsk::Pressed
             | PaneAsk::FilesOver(_)
             | PaneAsk::FilesDropped
-            | PaneAsk::SlotDragged { .. }
-            | PaneAsk::SlotDropped { .. }
             | PaneAsk::BandMenu { .. }
             | PaneAsk::Send
             | PaneAsk::Stop
@@ -384,7 +374,7 @@ impl CockpitView {
                     .read(cx)
                     .thread(thread)
                     .is_some()
-                    .then(|| self.thread_inputs(index, thread, ask.viewport, cx)),
+                    .then(|| self.thread_inputs(thread)),
             ),
         };
         // A Thread the model has not got yet draws an empty shell.
@@ -420,7 +410,7 @@ impl CockpitView {
             focused,
             lost,
             sheet_up: self.sheet_up(cx),
-            drop_target: self.slot_drag.hovered_by_files(self.panes[index].identity, cx),
+            drop_target: self.files_drag.hovered_by_files(self.panes[index].identity, cx),
             composer_menu: drawn
                 .then(|| self.composer_menu_over(index, cx))
                 .flatten()
@@ -432,7 +422,7 @@ impl CockpitView {
     }
 
     /// The doors of the menus Pane `identity`'s cell opens, for what it
-    /// draws: a draft's band chips and hero word, the model chip of a Main
+    /// draws: a draft's band chips, the model chip of a Main
     /// Composer's `controls`, and a Thread's mode chip.
     fn cell_doors(&self, identity: PaneIdentity, kind: &KindInputs, controls: bool) -> Doors {
         use ferrite_pane::pane::BandChip;
@@ -441,18 +431,17 @@ impl CockpitView {
         let band = self
             .band_menu()
             .filter(|menu| menu.pane == identity)
-            .map(|menu| (menu.kind.chip, menu.kind.from_hero));
+            .map(|menu| menu.kind.chip);
         let draft = matches!(kind, KindInputs::Draft(_));
         let thread = matches!(kind, KindInputs::Thread(Some(_)));
         Doors {
             bands: match draft {
                 true => [BandChip::Project, BandChip::Workspace, BandChip::Environment]
                     .into_iter()
-                    .map(|chip| (chip, door(band == Some((chip, false)), band_trigger(chip))))
+                    .map(|chip| (chip, door(band == Some(chip), band_trigger(chip))))
                     .collect(),
                 false => Vec::new(),
             },
-            hero: draft.then(|| door(band == Some((BandChip::Project, true)), HERO_TRIGGER.into())),
             model: controls.then(|| {
                 door(self.model_picker_open(identity), ferrite_pane::cell::model_chip_trigger(identity))
             }),
@@ -478,23 +467,21 @@ impl CockpitView {
             .map(|project| gpui::SharedString::from(project.title.clone()))
             .unwrap_or_else(|| "Project".into());
         let machine = draft.binding.project().machine();
+        let mark = if self.elsewhere(machine, cx) {
+            ferrite_ui::icons::SERVER
+        } else {
+            ferrite_ui::icons::LAPTOP
+        };
         let environment = self.environment_chip_shown(index, cx).then(|| {
-            if let Some(chip) = self.copy_chip(index, cx) {
-                return chip;
-            }
-            let mark = if self.elsewhere(machine, cx) {
-                ferrite_ui::icons::SERVER
-            } else {
-                ferrite_ui::icons::LAPTOP
-            };
-            (ferrite_pane::pane::ChipMark::Icon(mark), self.environment_name(machine, cx))
+            self.copy_chip(index, cx).unwrap_or_else(|| {
+                (ferrite_pane::pane::ChipMark::Icon(mark), self.environment_name(machine, cx))
+            })
         });
         DraftInputs {
             project,
             machine: environment
                 .is_none()
-                .then(|| self.machine_label(machine, cx))
-                .flatten(),
+                .then(|| (mark, self.environment_name(machine, cx))),
             environment,
             copy_live: self.waited_on(index, cx).map(|(_, copy)| copy.phase.live()),
             mode: self
@@ -505,50 +492,13 @@ impl CockpitView {
         }
     }
 
-    /// What Thread Pane `index`'s cell reads of the window, at a window of
-    /// `viewport`'s size.
-    fn thread_inputs(
-        &self,
-        index: usize,
-        thread: ferrite_core::ThreadKey,
-        viewport: gpui::Size<gpui::Pixels>,
-        cx: &gpui::App,
-    ) -> ThreadInputs {
-        use ferrite_ui::theme;
-        let board = self.board_rect(viewport, cx);
-        let rect = self
-            .pane_rects_in(board, cx)
-            .into_iter()
-            .find(|(at, _)| *at == index)
-            .map(|(_, rect)| rect);
-        // Below the short-Pane height a question body keeps two option
-        // rows and scrolls, so its head and answer row stay in reach.
-        let short = rect.is_some_and(|rect| rect.h < theme::DECISION_SHORT_PANE_H);
-        let decisions = self.decision_cards(index, true, short, cx).map(|mut cards| {
-            if let Some(rect) = rect {
-                cards.inset = theme::tx_inset_at(rect.w, true);
-            }
-            cards
-        });
-        // The slot's width as the board laid it out this frame (a dragged
-        // seam included), else the Pane's rect's: what the meter says the
-        // cell was drawn at.
-        #[cfg(test)]
-        super::drawn::laid_out(
-            self.panes[index].identity,
-            self.slot_drag
-                .size(super::beside::pane_leaf(self.panes[index].identity))
-                .map(|(w, _)| w)
-                .or_else(|| rect.map(|rect| rect.w))
-                .unwrap_or(board.w),
-        );
+    /// What `thread`'s cell reads of the window.
+    fn thread_inputs(&self, thread: ferrite_core::ThreadKey) -> ThreadInputs {
         ThreadInputs {
             facts: self
                 .facts
                 .get(thread)
                 .map(|facts| (facts.project_label.clone(), facts.branch.clone())),
-            decisions,
-            details_inline_open: self.details_inline_open(index),
             details_menu_up: self
                 .context_menu()
                 .is_some_and(|menu| menu.target == super::MenuTarget::Details(thread)),

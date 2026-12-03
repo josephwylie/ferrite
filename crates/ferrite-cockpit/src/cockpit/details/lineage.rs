@@ -7,7 +7,7 @@ use super::super::subagents::{agent_name, parent_of, state_word};
 use super::super::transcript_glue::agent_clock;
 use ferrite_core::activity::{ActivityView, AgentStatus, Subject, SubjectView};
 use ferrite_core::delegate::{Delegated, Delegating, Status};
-use ferrite_pane::details::lineage::{Dot, Leads, Lineage, Relative};
+use ferrite_pane::details::lineage::{Leads, Lineage, Relative, State};
 use ferrite_core::server::ServerId;
 use ferrite_core::TurnOutcome;
 use ferrite_pane::pane::AgentClock;
@@ -53,17 +53,15 @@ pub(super) fn lineage<F: Fn(&ServerId) -> Option<Serving>>(
         let status = parent_status(view);
         Some(Relative {
             meta: state_word(status, view.fresh()).to_owned(),
-            timed: false,
-            state: Dot::of(status, view.fresh()),
+            state: State::of(status, view.fresh()),
             leads: Leads::Subject(parent),
             title,
-            provider: None,
             tooltip: None,
         })
     });
-    // An agent's clock is the one its card row reads. Its spawning call comes
-    // first: a later `SendMessage` to it is named by the agent too, and that
-    // call's own time is not the agent's.
+    // A running agent's clock is the one its card row reads. Its spawning
+    // call comes first: a later `SendMessage` to it is named by the agent
+    // too, and that call's own time is not the agent's.
     let mut clocks: HashMap<Subject, Option<AgentClock>> = HashMap::new();
     for (call, agent) in activity.invocations() {
         clocks
@@ -80,20 +78,17 @@ pub(super) fn lineage<F: Fn(&ServerId) -> Option<Serving>>(
         ..Lineage::default()
     };
     for agent in own {
-        let state = Dot::of(agent.status(), agent.fresh());
         let clock = clocks
             .get(&agent.subject())
             .copied()
             .flatten()
-            .filter(|_| state != Dot::Failed)
-            .map(|clock| ferrite_nav::working_for(clock.elapsed()));
+            .filter(|_| agent.running())
+            .map(|clock| working_for(clock.elapsed()));
         let row = Relative {
             leads: Leads::Subject(agent.subject()),
             title: agent_name(agent.info()),
-            timed: clock.is_some(),
             meta: clock.unwrap_or_else(|| state_word(agent.status(), agent.fresh()).to_owned()),
-            state,
-            provider: None,
+            state: State::of(agent.status(), agent.fresh()),
             tooltip: None,
         };
         if agent.running() {
@@ -119,9 +114,9 @@ pub(super) fn lineage<F: Fn(&ServerId) -> Option<Serving>>(
 }
 
 /// T3's `RemoteSubagentRow`: its title (else `Delegate`, where T3 says
-/// `Subagent`), and `on pc · Running`, its dot in T3's status inks. One
-/// held up says why under the pointer, in its Server's words: following
-/// it, or a stop that has not reached it.
+/// `Subagent`), and `on pc · Running`, its mark its status's. One held up
+/// says why under the pointer, in its Server's words: following it, or a
+/// stop that has not reached it.
 fn delegate_row(delegate: &Delegated, reached: bool) -> Relative {
     let title = delegate.title.clone().unwrap_or_else(|| "Delegate".to_owned());
     // T3's hint, pressable or not: this window has no read of a Thread
@@ -137,12 +132,11 @@ fn delegate_row(delegate: &Delegated, reached: bool) -> Relative {
                 .join("\n"),
         ),
         meta: format!("on {} \u{b7} {}", delegate.machine, status_label(delegate.status)),
-        timed: false,
         state: match delegate.status {
-            Status::Starting | Status::Running | Status::Waiting => Dot::Running,
-            Status::Failed => Dot::Failed,
-            Status::Completed => Dot::Done,
-            Status::Cancelled | Status::Interrupted => Dot::Idle,
+            Status::Starting | Status::Running | Status::Waiting => State::Running,
+            Status::Failed => State::Failed,
+            Status::Completed => State::Done,
+            Status::Cancelled | Status::Interrupted => State::Idle,
         },
         leads: Leads::Elsewhere {
             server: delegate.server.clone(),
@@ -150,7 +144,6 @@ fn delegate_row(delegate: &Delegated, reached: bool) -> Relative {
             reached,
             cancel: (!delegate.status.ended()).then_some(delegate.id),
         },
-        provider: delegate.provider,
         title,
     }
 }
@@ -168,14 +161,12 @@ fn delegated_from(from: Delegator) -> Relative {
     Relative {
         tooltip: Some(format!("{}\n{hint}", from.title)),
         meta: format!("on {}", from.machine),
-        timed: false,
-        state: Dot::Idle,
+        state: State::Idle,
         leads: Leads::Delegator {
             server: from.server,
             thread: from.thread,
             reached: from.reached,
         },
-        provider: None,
         title: from.title,
     }
 }
@@ -192,6 +183,17 @@ fn status_label(status: Status) -> &'static str {
     }
 }
 
+/// How long a running agent has worked: `42s`, `12m`, then `1h 5m` (T3's
+/// `WorkingDuration`).
+fn working_for(elapsed: std::time::Duration) -> String {
+    let secs = elapsed.as_secs();
+    match secs {
+        s if s < 60 => format!("{s}s"),
+        s if s < 3600 => format!("{}m", s / 60),
+        s => format!("{}h {}m", s / 3600, s % 3600 / 60),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,6 +201,17 @@ mod tests {
     use ferrite_core::delegate::DelegateId;
     use ferrite_core::provider::Provider;
     use ferrite_core::ThreadId;
+
+    /// T3's working clock: seconds, then minutes, then hours and minutes.
+    #[test]
+    fn a_working_agent_counts_seconds_then_minutes_then_hours() {
+        let secs = std::time::Duration::from_secs;
+        assert_eq!(working_for(secs(0)), "0s");
+        assert_eq!(working_for(secs(42)), "42s");
+        assert_eq!(working_for(secs(60)), "1m");
+        assert_eq!(working_for(secs(12 * 60 + 59)), "12m");
+        assert_eq!(working_for(secs(3600 + 5 * 60 + 30)), "1h 5m");
+    }
 
     fn delegated(id: u32, title: Option<&str>, status: Status) -> Delegated {
         Delegated {
@@ -250,17 +263,18 @@ mod tests {
     /// reads as it did, and what one was doing no longer claims to go on.
     #[test]
     fn how_an_agent_ended_outlives_a_restart() {
-        let read = |status| (state_word(status, false), Dot::of(status, false));
-        assert_eq!(read(AgentStatus::Interrupted), ("Stopped", Dot::Idle));
-        assert_eq!(read(AgentStatus::Failed), ("Failed", Dot::Failed));
-        assert_eq!(read(AgentStatus::Idle), ("Done", Dot::Done));
-        assert_eq!(read(AgentStatus::Working), ("Unavailable", Dot::Idle));
+        let read = |status| (state_word(status, false), State::of(status, false));
+        assert_eq!(read(AgentStatus::Interrupted), ("Stopped", State::Idle));
+        assert_eq!(read(AgentStatus::Failed), ("Failed", State::Failed));
+        assert_eq!(read(AgentStatus::Idle), ("Done", State::Done));
+        assert_eq!(read(AgentStatus::Working), ("Unavailable", State::Idle));
     }
 
-    /// A `SendMessage` is named by the agent it reached, and takes no time
-    /// of the agent's: the row keeps the run its card row reads.
+    /// A finished agent's row reads how it ended, not how long it ran (the
+    /// prototype's `Done`), and a `SendMessage` to it is named by the agent:
+    /// it adds no row of its own.
     #[test]
-    fn a_message_to_an_agent_leaves_its_clock() {
+    fn a_finished_agent_reads_how_it_ended_not_its_clock() {
         use ferrite_core::activity::{ActivityEvent, AgentInfo, AgentKey, TranscriptCoverage};
         use ferrite_core::transcript::Input;
         use ferrite_core::{SessionEvent, ToolResult};
@@ -312,7 +326,13 @@ mod tests {
                 serving: |_: &ServerId| None,
             },
         );
-        assert_eq!(read.previous[0].meta, "57s");
+        assert!(read.running.is_empty());
+        let rows: Vec<_> = read
+            .previous
+            .iter()
+            .map(|row| (row.title.as_str(), row.meta.as_str()))
+            .collect();
+        assert_eq!(rows, [("Atlas", "Stopped")], "57s ran, and it was stopped");
     }
 
     /// A parent at rest reads as its last turn ended: stopped, not Done.
@@ -336,8 +356,8 @@ mod tests {
 
     /// T3's `RemoteSubagentRow`: the title (`Delegate` when it has none),
     /// `on pc · Running` in T3's status words, open ones after the agents
-    /// and ended ones under `Previous agents`, each in the order they
-    /// started; the heading counts the running ones alone.
+    /// and ended ones among the finished, each in the order they started;
+    /// the head counts the running ones alone.
     #[test]
     fn a_delegate_is_t3s_remote_row_in_t3s_words() {
         let lineage = main_lineage(
@@ -359,21 +379,20 @@ mod tests {
         assert_eq!(
             rows(&lineage.running),
             [
-                ("Fix the tests".to_owned(), "on pc \u{b7} Running".to_owned(), Dot::Running),
-                ("Delegate".to_owned(), "on pc \u{b7} Waiting".to_owned(), Dot::Running),
+                ("Fix the tests".to_owned(), "on pc \u{b7} Running".to_owned(), State::Running),
+                ("Delegate".to_owned(), "on pc \u{b7} Waiting".to_owned(), State::Running),
             ]
         );
         assert_eq!(
             rows(&lineage.previous),
             [
-                ("Lint".to_owned(), "on pc \u{b7} Done".to_owned(), Dot::Done),
-                ("Docs".to_owned(), "on pc \u{b7} Stopped".to_owned(), Dot::Idle),
-                ("Bench".to_owned(), "on pc \u{b7} Failed".to_owned(), Dot::Failed),
+                ("Lint".to_owned(), "on pc \u{b7} Done".to_owned(), State::Done),
+                ("Docs".to_owned(), "on pc \u{b7} Stopped".to_owned(), State::Idle),
+                ("Bench".to_owned(), "on pc \u{b7} Failed".to_owned(), State::Failed),
             ]
         );
         assert_eq!(lineage.running_count, 1, "T3 counts the running alone");
         let open = &lineage.running[0];
-        assert_eq!(open.provider, Some(Provider::Codex));
         assert_eq!(
             open.leads,
             Leads::Elsewhere {
@@ -412,7 +431,7 @@ mod tests {
             open.tooltip.as_deref(),
             Some("Fix the tests\nOpen on pc\npc did not answer: no route to host")
         );
-        assert_eq!(open.state, Dot::Running, "T3's dot is its status's");
+        assert_eq!(open.state, State::Running, "its mark is its status's");
         assert_eq!(
             lineage.previous[0].tooltip.as_deref(),
             Some("Lint\nOpen on pc\nIt could not be stopped on pc and may still run there: pc did not answer")

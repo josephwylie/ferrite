@@ -7,77 +7,6 @@ fn up(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> (bool, bo
     view.read_with(cx, |view, cx| (view.settings_open(cx), view.project_card(cx).is_some()))
 }
 
-/// Opening one sheet over the other leaves exactly one up, and only that
-/// one is drawn.
-#[gpui::test]
-fn opening_one_sheet_over_the_other_leaves_one_up(cx: &mut TestAppContext) {
-    let (core, _fake) = cockpit("sheets-one-up", 1);
-    bind_production_keys(cx);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    cx.simulate_resize(gpui::size(px(1000.), px(700.)));
-    tick(cx);
-
-    cx.simulate_keystrokes("cmd-,");
-    tick(cx);
-    assert_eq!(up(&view, cx), (true, false));
-    view.update(cx, |view, cx| view.open_project_creator(cx));
-    tick(cx);
-    assert_eq!(up(&view, cx), (false, true), "the card replaces Settings");
-    assert!(cx.debug_bounds("settings-card").is_none(), "with no exit");
-    assert!(cx.debug_bounds("project-editor-card").is_some());
-
-    cx.simulate_keystrokes("cmd-,");
-    tick(cx);
-    assert_eq!(up(&view, cx), (true, false), "Settings replaces the card");
-    assert!(cx.debug_bounds("project-editor-card").is_none());
-    assert!(cx.debug_bounds("settings-card").is_some());
-}
-
-/// Escape, the sheet's own close button and a press on the veil each
-/// close either sheet.
-#[gpui::test]
-fn escape_the_close_button_and_the_veil_each_close_a_sheet(cx: &mut TestAppContext) {
-    let (core, _fake) = cockpit("sheets-close", 1);
-    bind_production_keys(cx);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    cx.simulate_resize(gpui::size(px(1000.), px(700.)));
-    tick(cx);
-    let outside = gpui::point(px(20.), px(650.));
-
-    for (open, close) in [
-        (true, "settings-close"),
-        (false, "project-editor-close"),
-    ] {
-        let show = |cx: &mut gpui::VisualTestContext| {
-            view.update(cx, |view, cx| {
-                if open {
-                    view.toggle_settings(cx)
-                } else {
-                    view.open_project_creator(cx)
-                }
-            });
-            cx.run_until_parked();
-            assert_ne!(up(&view, cx), (false, false), "{close}: the sheet is up");
-        };
-
-        show(cx);
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-        assert_eq!(up(&view, cx), (false, false), "{close}: escape closes it");
-
-        show(cx);
-        let button = cx.debug_bounds(close).expect(close).center();
-        cx.simulate_click(button, gpui::Modifiers::none());
-        cx.run_until_parked();
-        assert_eq!(up(&view, cx), (false, false), "{close}: its close button closes it");
-
-        show(cx);
-        cx.simulate_click(outside, gpui::Modifiers::none());
-        cx.run_until_parked();
-        assert_eq!(up(&view, cx), (false, false), "{close}: a press on the veil closes it");
-    }
-}
-
 /// Closing Settings, by any way out, drops the connection being edited
 /// at the close, though the view lives on through the sheet's fade.
 #[gpui::test]
@@ -117,15 +46,6 @@ fn closing_settings_drops_the_connection_editor(cx: &mut TestAppContext) {
 
     let connections = editing(cx);
     view.update(cx, |view, cx| {
-        view.settings_sheet(cx)
-            .unwrap()
-            .update(cx, |_, cx| cx.emit(ferrite_settings::sheet::SettingsEvent::Closed))
-    });
-    tick(cx);
-    dropped(&connections, cx, "the close button");
-
-    let connections = editing(cx);
-    view.update(cx, |view, cx| {
         view.sheets.update(cx, |_, cx| cx.emit(crate::cockpit::sheets::Dismissed))
     });
     tick(cx);
@@ -151,67 +71,6 @@ fn open_dialog(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) {
     });
     tick(cx);
     assert!(dialog_up(view, cx), "the dialog is up");
-}
-
-/// The `Background work` dialog and each other sheet replace one another,
-/// with no exit.
-#[gpui::test]
-fn the_background_work_dialog_and_each_other_sheet_replace_one_another(cx: &mut TestAppContext) {
-    let (core, _fake) = cockpit("sheets-background-dialog", 1);
-    bind_production_keys(cx);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    cx.simulate_resize(gpui::size(px(1000.), px(700.)));
-    tick(cx);
-
-    open_dialog(&view, cx);
-    assert!(cx.debug_bounds("background-dialog").is_some());
-    cx.simulate_keystrokes("cmd-,");
-    tick(cx);
-    assert_eq!(up(&view, cx), (true, false), "Settings replaces the dialog");
-    assert!(!dialog_up(&view, cx));
-    assert!(cx.debug_bounds("background-dialog").is_none(), "with no exit");
-
-    open_dialog(&view, cx);
-    assert_eq!(up(&view, cx), (false, false), "the dialog replaces Settings");
-    assert!(cx.debug_bounds("settings-card").is_none());
-    assert!(cx.debug_bounds("background-dialog").is_some());
-
-    view.update(cx, |view, cx| view.open_project_creator(cx));
-    tick(cx);
-    assert_eq!(up(&view, cx), (false, true), "the card replaces the dialog");
-    assert!(!dialog_up(&view, cx));
-    assert!(cx.debug_bounds("background-dialog").is_none());
-
-    open_dialog(&view, cx);
-    assert_eq!(up(&view, cx), (false, false), "the dialog replaces the card");
-    assert!(cx.debug_bounds("project-editor-card").is_none());
-}
-
-/// Escape, its close button and a press on the veil each close the
-/// `Background work` dialog.
-#[gpui::test]
-fn escape_the_close_button_and_the_veil_each_close_the_background_work_dialog(cx: &mut TestAppContext) {
-    let (core, _fake) = cockpit("sheets-background-dialog-close", 1);
-    bind_production_keys(cx);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    cx.simulate_resize(gpui::size(px(1000.), px(700.)));
-    tick(cx);
-
-    open_dialog(&view, cx);
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    assert!(!dialog_up(&view, cx), "escape closes it");
-
-    open_dialog(&view, cx);
-    let button = cx.debug_bounds("background-dialog-close").expect("its close button").center();
-    cx.simulate_click(button, gpui::Modifiers::none());
-    cx.run_until_parked();
-    assert!(!dialog_up(&view, cx), "its close button closes it");
-
-    open_dialog(&view, cx);
-    cx.simulate_click(gpui::point(px(20.), px(650.)), gpui::Modifiers::none());
-    cx.run_until_parked();
-    assert!(!dialog_up(&view, cx), "a press on the veil closes it");
 }
 
 /// While the dialog is up the keyboard is its, not the Composer's under the
@@ -425,57 +284,211 @@ fn leaving_the_factory_takes_the_new_task_sheet_and_its_words(cx: &mut TestAppCo
     assert_eq!(new_task_typed(&view, cx), Some((String::new(), String::new())));
 }
 
-/// Escape, its close button and a press on the veil each close the New
-/// task sheet. A menu it opened closes before it does.
-#[gpui::test]
-fn escape_the_close_button_and_the_veil_each_close_the_new_task_sheet(cx: &mut TestAppContext) {
-    let (view, cx) = factory_window(cx, "sheets-new-task-close");
-    let open = |cx: &mut gpui::VisualTestContext| {
-        view.update(cx, |view, cx| view.open_new_task(cx));
-        tick(cx);
-        assert!(new_task_up(cx), "the sheet is up");
-    };
-
-    open(cx);
-    press(cx, "new-task-process");
-    assert!(cx.debug_bounds("context-menu").is_some(), "the Process menu");
-    cx.simulate_keystrokes("escape");
-    tick(cx);
-    assert!(cx.debug_bounds("context-menu").is_none(), "escape closes the menu first");
-    assert!(new_task_up(cx), "and leaves the sheet up");
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    assert!(!new_task_up(cx), "escape closes it");
-
-    open(cx);
-    press(cx, "new-task-close");
-    cx.run_until_parked();
-    assert!(!new_task_up(cx), "its close button closes it");
-
-    open(cx);
-    cx.simulate_click(gpui::point(px(20.), px(880.)), gpui::Modifiers::none());
-    cx.run_until_parked();
-    assert!(!new_task_up(cx), "a press on the veil closes it");
+/// A sheet as the operator meets it: how it is put up, the card it draws,
+/// its own buttons that close it, a menu it opens over itself, and what a
+/// test types into it to see kept.
+#[derive(Clone, Copy)]
+struct Kind {
+    name: &'static str,
+    open: fn(&Entity<CockpitView>, &mut gpui::VisualTestContext),
+    card: &'static str,
+    closes: &'static [&'static str],
+    menu: Option<&'static str>,
+    typed: Option<fn(&Entity<CockpitView>, &mut gpui::VisualTestContext) -> String>,
 }
 
-/// The New task sheet and Settings replace one another with no exit, and
-/// what was typed stays for the sheet's next opening.
-#[gpui::test]
-fn the_new_task_sheet_and_another_sheet_replace_one_another(cx: &mut TestAppContext) {
-    let (view, cx) = factory_window(cx, "sheets-new-task-replace");
-    view.update(cx, |view, cx| view.open_new_task(cx));
-    tick(cx);
-    cx.simulate_input("Kept");
-    tick(cx);
-    cx.simulate_keystrokes("cmd-,");
-    tick(cx);
-    assert_eq!(up(&view, cx), (true, false), "Settings replaces the sheet");
-    assert!(!new_task_up(cx), "with no exit");
-    assert!(view.read_with(cx, |view, cx| view.new_task(cx).is_none()));
+const SETTINGS: Kind = Kind {
+    name: "Settings",
+    open: |_, cx| {
+        cx.simulate_keystrokes("cmd-,");
+        tick(cx);
+    },
+    card: "settings-card",
+    closes: &[],
+    menu: None,
+    typed: None,
+};
 
-    view.update(cx, |view, cx| view.open_new_task(cx));
-    tick(cx);
-    assert_eq!(up(&view, cx), (false, false), "the sheet replaces Settings");
-    assert!(cx.debug_bounds("settings-card").is_none());
-    assert_eq!(new_task_typed(&view, cx), Some(("Kept".into(), String::new())));
+const PROJECT_CARD: Kind = Kind {
+    name: "the Project card",
+    open: |view, cx| {
+        view.update(cx, |view, cx| view.open_project_creator(cx));
+        tick(cx);
+    },
+    card: "project-editor-card",
+    closes: &["project-editor-close"],
+    menu: None,
+    typed: None,
+};
+
+const BACKGROUND_DIALOG: Kind = Kind {
+    name: "the Background work dialog",
+    open: |view, cx| {
+        view.update(cx, |view, cx| {
+            let thread = view.focused_thread(cx).unwrap();
+            view.open_background_dialog(thread, cx)
+        });
+        tick(cx);
+    },
+    card: "background-dialog",
+    closes: &["background-dialog-close"],
+    menu: None,
+    typed: None,
+};
+
+const NEW_TASK: Kind = Kind {
+    name: "the New task sheet",
+    open: |view, cx| {
+        view.update(cx, |view, cx| view.open_new_task(cx));
+        tick(cx);
+    },
+    card: "new-task-card",
+    closes: &["new-task-close"],
+    menu: Some("new-task-process"),
+    typed: Some(|view, cx| new_task_typed(view, cx).unwrap_or_default().0),
+};
+
+const REWORK: Kind = Kind {
+    name: "the Rework sheet",
+    open: |view, cx| {
+        view.update(cx, |view, cx| view.open_direct_sheet(DirectSheet::Rework, cx));
+        tick(cx);
+    },
+    card: "rework-sheet",
+    closes: &["direct-close", "direct-cancel"],
+    menu: Some("rework-to"),
+    typed: Some(direct_typed),
+};
+
+const REDIRECT: Kind = Kind {
+    name: "the Direct this task sheet",
+    open: |view, cx| {
+        view.update(cx, |view, cx| view.open_direct_sheet(DirectSheet::Redirect, cx));
+        tick(cx);
+    },
+    card: "redirect-sheet",
+    closes: &["direct-close", "direct-cancel"],
+    menu: None,
+    typed: None,
+};
+
+use ferrite_factory::direct::DirectSheet;
+
+/// What the Task sheet up holds in its field, as typed.
+fn direct_typed(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> String {
+    view.read_with(cx, |view, cx| {
+        view.direct_sheet(cx)
+            .map(|sheet| sheet.read(cx).typed(cx))
+            .unwrap_or_default()
+    })
+}
+
+fn sheet_up(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> bool {
+    view.read_with(cx, |view, cx| view.sheet_up(cx))
+}
+
+/// A window every sheet can come up in: a Factory whose Task waits on the
+/// operator's approval, its panel open, so its Rework and Direct this task
+/// sheets can be put up as well as the window's own.
+fn every_sheet_window<'a>(
+    cx: &'a mut TestAppContext,
+    name: &str,
+) -> (Entity<CockpitView>, &'a mut gpui::VisualTestContext) {
+    super::direction::panel(
+        cx,
+        name,
+        ferrite_core::factory_board::Status::Approval,
+        serde_json::json!({ "result": "Checks pass" }),
+    )
+}
+
+/// Escape, each of a sheet's own close buttons and a press on the veil
+/// each close every sheet. Settings has no close button (the prototype's
+/// sheet has no head). A menu a sheet opened closes before the sheet does.
+#[gpui::test]
+fn escape_the_close_buttons_and_the_veil_each_close_every_sheet(cx: &mut TestAppContext) {
+    let (view, cx) = every_sheet_window(cx, "sheets-close");
+    let veil = gpui::point(px(20.), px(780.));
+    for kind in [SETTINGS, PROJECT_CARD, BACKGROUND_DIALOG, NEW_TASK, REWORK, REDIRECT] {
+        let name = kind.name;
+        let open = |cx: &mut gpui::VisualTestContext| {
+            (kind.open)(&view, cx);
+            assert!(cx.debug_bounds(kind.card).is_some(), "{name}: its card is drawn");
+        };
+
+        open(cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!sheet_up(&view, cx), "{name}: escape closes it");
+
+        for button in kind.closes.iter().copied() {
+            open(cx);
+            press(cx, button);
+            assert!(!sheet_up(&view, cx), "{name}: {button} closes it");
+        }
+        open(cx);
+        if kind.closes.is_empty() {
+            assert!(cx.debug_bounds("settings-close").is_none(), "{name} has no close button");
+        }
+        cx.simulate_click(veil, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(!sheet_up(&view, cx), "{name}: a press on the veil closes it");
+
+        if let Some(menu) = kind.menu {
+            open(cx);
+            press(cx, menu);
+            assert!(cx.debug_bounds("context-menu").is_some(), "{name}: {menu} opens its menu");
+            cx.simulate_keystrokes("escape");
+            tick(cx);
+            assert!(cx.debug_bounds("context-menu").is_none(), "{name}: escape closes the menu first");
+            assert!(cx.debug_bounds(kind.card).is_some(), "{name}: and leaves the sheet up");
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(!sheet_up(&view, cx), "{name}: the next escape closes it");
+        }
+    }
+}
+
+/// A sheet put up over another replaces it at once, with no exit: only the
+/// new card is drawn. What was typed in the one replaced is there again at
+/// its next opening.
+#[gpui::test]
+fn a_sheet_put_up_over_another_replaces_it(cx: &mut TestAppContext) {
+    let (view, cx) = every_sheet_window(cx, "sheets-replace");
+    for (under, over) in [
+        (SETTINGS, PROJECT_CARD),
+        (PROJECT_CARD, SETTINGS),
+        (BACKGROUND_DIALOG, SETTINGS),
+        (SETTINGS, BACKGROUND_DIALOG),
+        (BACKGROUND_DIALOG, PROJECT_CARD),
+        (PROJECT_CARD, BACKGROUND_DIALOG),
+        (NEW_TASK, SETTINGS),
+        (SETTINGS, NEW_TASK),
+        (REWORK, SETTINGS),
+        (SETTINGS, REWORK),
+        (REWORK, NEW_TASK),
+        (NEW_TASK, REWORK),
+    ] {
+        let pair = format!("{} over {}", over.name, under.name);
+        (under.open)(&view, cx);
+        let typed = under.typed.map(|typed| {
+            cx.simulate_input(" kept");
+            tick(cx);
+            let words = typed(&view, cx);
+            assert!(words.ends_with(" kept"), "{pair}: typed into {}", under.name);
+            words
+        });
+        (over.open)(&view, cx);
+        assert!(cx.debug_bounds(over.card).is_some(), "{pair}: its card is drawn");
+        assert!(cx.debug_bounds(under.card).is_none(), "{pair}: with no exit for the one under");
+
+        if let (Some(words), Some(read)) = (typed, under.typed) {
+            (under.open)(&view, cx);
+            assert!(cx.debug_bounds(over.card).is_none(), "{pair}: and back");
+            assert_eq!(read(&view, cx), words, "{pair}: {} keeps what was typed", under.name);
+        }
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!sheet_up(&view, cx), "{pair}: closed for the next pair");
+    }
 }

@@ -79,7 +79,8 @@ impl PlanCard {
         for (index, step) in self.steps.into_iter().enumerate() {
             let mark = match step.mark {
                 StepMark::Done => {
-                    ferrite_ui::components::glyph("\u{2713}", TEXT_2).into_any_element()
+                    ferrite_ui::icons::icon(ferrite_ui::icons::CHECK, ICON_SM, TEXT_2)
+                        .into_any_element()
                 }
                 StepMark::Working => ferrite_ui::components::prompt_mark(TEXT),
                 StepMark::Open => div()

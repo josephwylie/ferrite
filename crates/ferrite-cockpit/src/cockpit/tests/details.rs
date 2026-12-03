@@ -14,14 +14,29 @@ fn solo<'a>(
     ThreadKey,
     &'a mut gpui::VisualTestContext,
 ) {
-    let (core, _fake, _checkout) = bound_cockpit(name, Provider::Claude);
+    let (view, thread, _fake, cx) = solo_with_fake(name, width, cx);
+    (view, thread, cx)
+}
+
+/// `solo`, with the fake provider its Thread's Session talks to.
+fn solo_with_fake<'a>(
+    name: &str,
+    width: f32,
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<CockpitView>,
+    ThreadKey,
+    Fake,
+    &'a mut gpui::VisualTestContext,
+) {
+    let (core, fake, _checkout) = bound_cockpit(name, Provider::Claude);
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     hold_nav_open(&view, cx);
     cx.simulate_resize(gpui::size(px(width), px(900.)));
     tick(cx);
     let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
-    (view, thread, cx)
+    (view, thread, fake, cx)
 }
 
 fn composer_focused(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> bool {
@@ -205,56 +220,6 @@ fn a_narrow_pane_keeps_the_panels_files_and_floats_the_card(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn inline_details_persist_beside_the_conversation(cx: &mut TestAppContext) {
-    let (_view, _, cx) = solo("details-inline", 2400., cx);
-    assert!(
-        cx.debug_bounds("details-card").is_some(),
-        "inline starts visible"
-    );
-    let card = cx.debug_bounds("details-card").unwrap();
-    assert_eq!(card.size.width, px(ferrite_ui::theme::DETAILS_W));
-    cx.simulate_keystrokes("escape");
-    tick(cx);
-    assert!(
-        cx.debug_bounds("details-card").is_some(),
-        "Escape keeps inline context"
-    );
-    let toggle = cx.debug_bounds("details-toggle").unwrap();
-    cx.simulate_click(toggle.center(), gpui::Modifiers::none());
-    tick(cx);
-    assert!(cx.debug_bounds("details-card").is_none());
-    cx.simulate_click(toggle.center(), gpui::Modifiers::none());
-    tick(cx);
-    assert!(cx.debug_bounds("details-card").is_some());
-    cx.simulate_resize(gpui::size(px(1000.), px(900.)));
-    tick(cx);
-    assert!(
-        cx.debug_bounds("details-card").is_none(),
-        "narrow popover starts closed"
-    );
-    cx.simulate_keystrokes("cmd-shift-b");
-    tick(cx);
-    assert!(
-        cx.debug_bounds("details-card").is_some(),
-        "narrow context is available on demand"
-    );
-    cx.simulate_keystrokes("escape");
-    tick(cx);
-    cx.simulate_resize(gpui::size(px(2400.), px(900.)));
-    tick(cx);
-    assert!(
-        cx.debug_bounds("details-card").is_some(),
-        "inline context returns without toggling"
-    );
-    cx.simulate_resize(gpui::size(px(2400.), px(200.)));
-    tick(cx);
-    assert!(
-        cx.debug_bounds("details-card").is_none(),
-        "short canvases cannot reserve an inline card"
-    );
-}
-
-#[gpui::test]
 fn the_page_keys_leave_the_transcript_alone_while_the_card_has_them(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("details-page-keys", 1);
     bind_production_keys(cx);
@@ -366,47 +331,77 @@ fn the_card_leaves_with_its_exit_and_snaps_when_motion_is_reduced(cx: &mut TestA
     );
 }
 
+/// The card is the prototype's `.dcard`: `DETAILS_W` wide, its groups in
+/// its order (Environment, Branch, Changes, then Context once the menu
+/// shows it) over `Choose what to show`; Environment names this computer,
+/// and Context reads the window as `27% used · 109.9k / 400k`.
 #[gpui::test]
-fn inline_visibility_outlives_pane_recreation(cx: &mut TestAppContext) {
-    let (view, thread, cx) = solo("details-durable-inline", 2400., cx);
-    cx.simulate_keystrokes("cmd-shift-b");
-    tick(cx);
-    assert!(cx.debug_bounds("details-card").is_none());
+fn the_card_draws_its_groups_in_the_prototypes_order(cx: &mut TestAppContext) {
+    use ferrite_core::checkout::{BranchDiff, BranchStatus, DiffBase};
+    use ferrite_core::settings::ContextCardItem;
+    let (view, thread, fake, cx) = solo_with_fake("details-groups", 1440., cx);
+    fake.streams.borrow()[0]
+        .send(SessionEvent::ContextUsage {
+            total_tokens: 109_900,
+            context_window: Some(400_000),
+        })
+        .unwrap();
     view.update(cx, |view, cx| {
-        view.flush_panel_persistence(cx);
-        let value = ferrite_pane::details::DetailsCard::new(cx);
-        view.panes[0].update(cx, |pane, _| pane.details = value);
-        assert!(!view.panel.surfaces.get(thread).unwrap().details_inline_open);
-        let restored = crate::cockpit::surfaces::Surfaces::saved_in(&view.prefs.dir, thread.thread()).unwrap();
-        assert!(!restored.details_inline_open);
+        view.change_settings(
+            |settings| settings.context_card_preferences.set(ContextCardItem::Context, true),
+            cx,
+        );
+        view.facts.set_branches(vec![(
+            thread,
+            Some(BranchStatus {
+                branch: Some("feat/one-token-set".into()),
+                changes: Some(BranchDiff {
+                    against: DiffBase::Uncommitted,
+                    added: 212,
+                    removed: 340,
+                }),
+                ..BranchStatus::default()
+            }),
+        )]);
         cx.notify();
     });
     tick(cx);
-    assert!(
-        cx.debug_bounds("details-card").is_none(),
-        "rebuilding the pane keeps the thread's choice"
-    );
-    cx.simulate_resize(gpui::size(px(1000.), px(900.)));
-    tick(cx);
     cx.simulate_keystrokes("cmd-shift-b");
     tick(cx);
-    assert!(open(&view, cx));
-    cx.simulate_resize(gpui::size(px(2400.), px(900.)));
-    tick(cx);
-    assert!(
-        !open(&view, cx),
-        "inline mode clears transient popover visibility"
-    );
-    assert!(
-        cx.debug_bounds("details-card").is_none(),
-        "popover does not change the inline choice"
+    let card = cx.debug_bounds("details-card").expect("the card");
+    assert_eq!(card.size.width, px(ferrite_ui::theme::DETAILS_W));
+    let tops: Vec<_> = [
+        "details-environment",
+        "details-branch",
+        "details-changes",
+        "details-context",
+        "details-choose",
+    ]
+    .into_iter()
+    .map(|group| cx.debug_bounds(group).unwrap_or_else(|| panic!("{group}")).top())
+    .collect();
+    assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "{tops:?}");
+    let words = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, _| window.debug_text(selector)).unwrap_or_default()
+    };
+    let environment = words("details-environment", cx);
+    assert!(environment.iter().any(|line| line == "This computer"), "{environment:?}");
+    assert_eq!(
+        words("details-context", cx),
+        ["27% used \u{b7} 109.9k / 400k"]
     );
 }
 
+/// The card's menu chooses among its groups, and `Choose what to show`
+/// at its foot opens it: a card with every group hidden keeps that row,
+/// and `Reset to default` brings the groups back.
 #[gpui::test]
 fn details_preferences_can_empty_and_restore_the_card(cx: &mut TestAppContext) {
     use ferrite_core::settings::{ContextCardItem, Settings};
     let (view, thread, cx) = solo("details-item-preferences", 2400., cx);
+    cx.simulate_keystrokes("cmd-shift-b");
+    tick(cx);
+    assert!(cx.debug_bounds("details-environment").is_some(), "Environment shows by default");
     view.update(cx, |view, cx| {
         view.change_settings(
             |settings| {
@@ -418,8 +413,9 @@ fn details_preferences_can_empty_and_restore_the_card(cx: &mut TestAppContext) {
         );
     });
     tick(cx);
+    assert!(cx.debug_bounds("details-environment").is_none());
     let choose = cx
-        .debug_bounds("details-choose-items")
+        .debug_bounds("details-choose")
         .expect("an empty card can be refilled");
     cx.simulate_click(choose.center(), gpui::Modifiers::none());
     tick(cx);
@@ -427,44 +423,54 @@ fn details_preferences_can_empty_and_restore_the_card(cx: &mut TestAppContext) {
         let menu = view.context_menu().unwrap();
         assert_eq!(menu.target, MenuTarget::Details(thread));
         let items: Vec<_> = menu.rows.iter().flatten().collect();
-        assert_eq!(items.len(), 13);
-        assert!(items[..12].iter().all(|(item, _)| !item.checked));
-        assert!(!items[12].0.disabled);
+        let labels: Vec<_> = items.iter().map(|(item, _)| item.label.to_string()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Environment and worktree",
+                "Branch and pull request",
+                "Changes",
+                "Lineage",
+                "Context window",
+                "Reset to default",
+            ],
+            "a row for each group the card draws"
+        );
+        assert!(items[..5].iter().all(|(item, _)| !item.checked));
+        assert!(!items[5].0.disabled);
         let saved = Settings::load(&view.prefs.dir).unwrap();
         assert!(ContextCardItem::ALL
             .into_iter()
             .all(|item| !saved.context_card_preferences.visible(item)));
     });
-    let reset = cx.debug_bounds("context-menu-row-13").unwrap();
+    let reset = cx.debug_bounds("context-menu-row-6").unwrap();
     cx.simulate_click(reset.center(), gpui::Modifiers::none());
     tick(cx);
-    assert!(cx.debug_bounds("details-choose-items").is_none());
-    assert!(cx.debug_bounds("details-item-environment-0").is_some());
+    assert!(cx.debug_bounds("details-environment").is_some());
+    assert!(cx.debug_bounds("details-choose").is_some(), "the row stays at the foot");
     view.read_with(cx, |view, _| {
         let saved = Settings::load(&view.prefs.dir).unwrap();
         assert!(saved.context_card_preferences.is_default());
-        assert!(!saved
-            .context_card_preferences
-            .visible(ContextCardItem::Usage));
         assert!(!saved
             .context_card_preferences
             .visible(ContextCardItem::Context));
     });
 }
 
-/// Lineage as T3 draws it: a quiet `Lineage · N running` heading, a row per
-/// running agent, and the finished ones folded under one counted
-/// `Previous agents` row; the fold is the Thread's, so a re-render keeps it,
-/// and the card grows and shrinks with it. A Subagent's card instead leads
-/// back to its parent: a press on that row returns the Pane to Main.
+/// Lineage as the prototype draws it: a `Lineage · N running` head, a row
+/// per running agent, then one per finished agent, newest first, each a
+/// `ROW` high and its title cut on a whole line. A Subagent's card instead
+/// leads back to its parent: a press on that row returns the Pane to Main.
 #[gpui::test]
-fn lineage_lists_running_agents_and_folds_the_previous_ones(cx: &mut TestAppContext) {
+fn lineage_lists_running_agents_then_the_finished_ones(cx: &mut TestAppContext) {
     use ferrite_core::activity::{ActivityEvent, AgentInfo, AgentKey, AgentStatus, Subject};
-    let (core, fake) = cockpit("details-lineage-fold", 1);
+    let (core, fake) = cockpit("details-lineage-rows", 1);
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     hold_nav_open(&view, cx);
     cx.simulate_resize(gpui::size(px(2400.), px(900.)));
+    tick(cx);
+    cx.simulate_keystrokes("cmd-shift-b");
     let emit = |event| {
         fake.streams.borrow()[0]
             .send(SessionEvent::Activity(event))
@@ -486,48 +492,24 @@ fn lineage_lists_running_agents_and_folds_the_previous_ones(cx: &mut TestAppCont
         });
     }
     tick(cx);
-    let height = |cx: &mut gpui::VisualTestContext| {
-        f32::from(cx.debug_bounds("details-card").unwrap().size.height)
-    };
     assert!(
         cx.debug_bounds("details-lineage-running-1").is_some(),
-        "the heading says how many run"
+        "the head says how many run"
     );
-    assert!(cx.debug_bounds("details-lineage-agent-Atlas").is_some());
+    let row = |name: &str, cx: &mut gpui::VisualTestContext| {
+        cx.debug_bounds(format!("details-lineage-agent-{name}").leak())
+    };
+    let rows: Vec<_> = ["Atlas", "Cedar", "Birch"]
+        .into_iter()
+        .map(|name| row(name, cx).unwrap_or_else(|| panic!("{name}'s row")))
+        .collect();
+    assert!(
+        rows.windows(2).all(|pair| pair[0].top() < pair[1].top()),
+        "the running agent first, then the finished ones, newest first"
+    );
+    assert_eq!(rows[0].size.height, px(ferrite_ui::theme::ROW));
     let title = cx.debug_bounds("details-lineage-title-Atlas").expect("its title");
-    assert_eq!(title.size.height, px(16.), "T3's `leading-4`: a whole line box");
-    assert!(
-        cx.debug_bounds("details-lineage-previous-count-2").is_some(),
-        "the finished agents fold under their count"
-    );
-    for row in ["details-lineage-agent-Birch", "details-lineage-agent-Cedar"] {
-        assert!(cx.debug_bounds(row).is_none(), "{row} is folded at first");
-    }
-    let folded = height(cx);
-
-    let previous = cx.debug_bounds("details-lineage-previous").unwrap();
-    cx.simulate_click(previous.center(), gpui::Modifiers::none());
-    tick(cx);
-    for row in ["details-lineage-agent-Birch", "details-lineage-agent-Cedar"] {
-        assert!(cx.debug_bounds(row).is_some(), "a press opens {row}");
-    }
-    assert!(height(cx) > folded, "the card grows with the fold");
-
-    emit(ActivityEvent::Status {
-        key: key("Atlas"),
-        state: AgentStatus::Waiting,
-    });
-    tick(cx);
-    assert!(
-        cx.debug_bounds("details-lineage-agent-Cedar").is_some(),
-        "the fold outlives a re-render"
-    );
-
-    let previous = cx.debug_bounds("details-lineage-previous").unwrap();
-    cx.simulate_click(previous.center(), gpui::Modifiers::none());
-    tick(cx);
-    assert!(cx.debug_bounds("details-lineage-agent-Birch").is_none());
-    assert_eq!(height(cx), folded, "and shrinks when it shuts");
+    assert_eq!(title.size.height, px(ferrite_ui::theme::LH_SM), "a whole line box");
 
     let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
     cx.update(|window, app| {
@@ -537,7 +519,7 @@ fn lineage_lists_running_agents_and_folds_the_previous_ones(cx: &mut TestAppCont
     });
     tick(cx);
     assert!(
-        cx.debug_bounds("details-lineage-agent-Atlas").is_none(),
+        row("Atlas", cx).is_none(),
         "a Subagent's card lists its own agents, not its siblings"
     );
     let parent = cx
@@ -552,18 +534,19 @@ fn lineage_lists_running_agents_and_folds_the_previous_ones(cx: &mut TestAppCont
     assert!(cx.debug_bounds("details-lineage-parent").is_none());
 }
 
-/// `Previous agents` pages as T3's does: six at first, then a
-/// `Show N more` row that adds twelve a press, N never more than are left.
-/// The card grows with each page, and a card opened afresh starts again at
-/// six.
+/// The finished agents page: six at first, then a `Show N more` row that
+/// adds twelve a press, N never more than are left. The card grows with
+/// each page, and a card opened afresh starts again at six.
 #[gpui::test]
-fn previous_agents_show_six_then_twelve_more_a_press(cx: &mut TestAppContext) {
+fn finished_agents_show_six_then_twelve_more_a_press(cx: &mut TestAppContext) {
     use ferrite_core::activity::{ActivityEvent, AgentInfo, AgentKey, AgentStatus, Subject};
     let (core, fake) = cockpit("details-lineage-pages", 1);
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     hold_nav_open(&view, cx);
     cx.simulate_resize(gpui::size(px(2400.), px(1400.)));
+    tick(cx);
+    cx.simulate_keystrokes("cmd-shift-b");
     let emit = |event| {
         fake.streams.borrow()[0]
             .send(SessionEvent::Activity(event))
@@ -580,9 +563,6 @@ fn previous_agents_show_six_then_twelve_more_a_press(cx: &mut TestAppContext) {
             state: AgentStatus::Idle,
         });
     }
-    tick(cx);
-    let previous = cx.debug_bounds("details-lineage-previous").unwrap();
-    cx.simulate_click(previous.center(), gpui::Modifiers::none());
     tick(cx);
     let height = |cx: &mut gpui::VisualTestContext| {
         f32::from(cx.debug_bounds("details-card").unwrap().size.height)
@@ -631,6 +611,8 @@ fn a_lineage_row_opens_its_agent_in_the_pane(cx: &mut TestAppContext) {
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     hold_nav_open(&view, cx);
     cx.simulate_resize(gpui::size(px(2400.), px(900.)));
+    tick(cx);
+    cx.simulate_keystrokes("cmd-shift-b");
     let key = AgentKey::new(Provider::Claude, "ui-fixture", "toolu_a");
     let mut info = AgentInfo::new(key.clone());
     info.name = Some("Atlas".into());

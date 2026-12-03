@@ -521,7 +521,7 @@ fn small_tool_output_copies_blank_lines_and_trailing_spaces_exactly(cx: &mut Tes
 #[gpui::test]
 fn received_reasoning_is_shown_once_during_live_to_settled_handoff(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("reasoning-once", 1);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new_thinking(core, cx));
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1000.), px(800.)));
     let text = "Checking the supplied spacing and tool results";
     let historical_count = |cx: &gpui::VisualTestContext, source: &str| {
@@ -691,8 +691,8 @@ fn long_subagent_approval_keeps_allow_and_deny_inside_the_island(cx: &mut TestAp
             .serial
     });
     let mut previous = None;
-    // The box stops at `DECISION_CARD_W`, so the narrow width must cut
-    // well under it before the title wraps again.
+    // The card stops at the transcript's column, so the narrow width must
+    // cut well under it before the command wraps again.
     for width in [900., 640., 900.] {
         cx.simulate_resize(gpui::size(px(width), px(600.)));
         tick(cx);
@@ -700,14 +700,10 @@ fn long_subagent_approval_keeps_allow_and_deny_inside_the_island(cx: &mut TestAp
         let input = cx.debug_bounds("approval-input").unwrap();
         let allow = bounds(cx, format!("request-allow-{}-{serial}", thread.thread().get()));
         let deny = bounds(cx, format!("request-deny-{}-{serial}", thread.thread().get()));
-        let title = bounds(cx, format!("request-title-{}-{serial}", thread.thread().get()));
-        assert!(
-            title.size.height >= px(ferrite_ui::theme::LH_LG * 3.),
-            "the repro must retain a title spanning at least three lines: {title:?}"
-        );
+        let title = cx.debug_bounds("decision-head").unwrap();
         assert!(
             title.bottom() <= input.top(),
-            "the title wraps above the command: title={title:?} input={input:?}"
+            "the ask stands above the command: title={title:?} input={input:?}"
         );
         for (label, button) in [("Allow", allow), ("Deny", deny)] {
             assert!(
@@ -718,21 +714,20 @@ fn long_subagent_approval_keeps_allow_and_deny_inside_the_island(cx: &mut TestAp
                 "{label} must sit inside the island: button={button:?} island={island:?}"
             );
         }
-        // The verbs are option rows under the command well: Allow first,
-        // close under the well; Deny last, directly under it. A short Pane
-        // scrolls the command inside its well rather than push them out.
+        // The answers stand under the command's block. A short Pane scrolls
+        // the command inside its block rather than push them out.
         let well = cx.debug_bounds("approval-well").unwrap();
         assert!(
             input.top() >= well.top() && well.bottom() <= input.bottom() + px(8.),
             "the command starts in its well: {well:?} / {input:?}"
         );
-        // Under the well, the answer row's own gap on: the buttons (what
+        // Under the block, the card's own gap, then the buttons (what
         // `Always allow` covers is the menu row's note, not a body line).
         let gap = allow.top() - well.bottom();
-        let most = ferrite_ui::theme::DECISION_ACTIONS_GAP + 1.;
+        let most = ferrite_ui::theme::S4 + 1.;
         assert!(
             gap >= px(0.) && gap <= px(most),
-            "the command-to-Allow gap must stay near the well's design gap: {gap:?}"
+            "the command-to-Allow gap must stay the card's gap: {gap:?}"
         );
         let row_h = ferrite_ui::theme::CTL;
         assert!(

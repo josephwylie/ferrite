@@ -9,7 +9,6 @@
 //! cell builds and tests without it.
 
 pub mod footer;
-mod hero;
 #[cfg(test)]
 mod tests;
 
@@ -23,7 +22,7 @@ use ferrite_ui::components::{FloatPlace, MenuDoor};
 use ferrite_ui::source::Source;
 use gpui::prelude::*;
 use gpui::{
-    div, AnyElement, AnyView, App, Context, Div, Entity, FocusHandle, Focusable, MouseButton,
+    div, AnyElement, AnyView, App, Context, Div, Entity, FocusHandle, MouseButton,
     MouseDownEvent, Pixels, Point, SharedString, WeakEntity, Window,
 };
 
@@ -51,20 +50,10 @@ pub enum PaneAsk {
     FilesOver(bool),
     /// Native files dropped on the Pane's Composer, which staged them.
     FilesDropped,
-    /// A board slot (`source`, its leaf) dragged over this Pane's, the
-    /// pointer at `at`; `bounds` the cell's.
-    SlotDragged {
-        source: ThreadId,
-        at: Point<Pixels>,
-        bounds: gpui::Bounds<Pixels>,
-    },
-    /// A dragged slot (`source`) let go over this Pane's.
-    SlotDropped { source: ThreadId },
     /// The resume offer's Start a fresh conversation.
     StartFresh,
-    /// A draft's band chip, or its hero's Project word (`from_hero`): its
-    /// menu.
-    BandMenu { chip: pane::BandChip, from_hero: bool },
+    /// A draft's band chip: its menu.
+    BandMenu { chip: pane::BandChip },
     /// A queued prompt's act, the prompt named by its id.
     Queued { id: String, act: QueuedAct },
     /// The send circle: Enter's act.
@@ -94,13 +83,7 @@ pub enum PaneAsk {
     CloseDetails,
     /// A details row: what it opens in the Panel.
     Surface(DetailsOpen),
-    /// The details card's Create PR.
-    CreatePr,
-    /// The watched PR's eye: stop watching `url`.
-    StopWatching { url: String },
-    /// Lineage's `Previous agents` fold.
-    PreviousAgents,
-    /// Lineage's `Show more` previous agents.
+    /// Lineage's `Show more` finished agents.
     MorePreviousAgents,
     /// A Lineage row for a Subject in this Pane: its parent's selects it
     /// (`parent`), an agent's opens it.
@@ -116,13 +99,11 @@ pub enum PaneAsk {
     CancelDelegate(DelegateId),
 }
 
-/// What a details row opens in the Panel: the pull request, the Changes,
-/// or a side chat by its tab's id.
+/// What a details row opens in the Panel: the pull request or the Changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DetailsOpen {
     PullRequest(u64),
     Changes,
-    SideChat(u64),
 }
 
 /// A queued prompt's three acts.
@@ -182,8 +163,6 @@ pub struct ControlsInputs {
 pub struct Doors {
     /// A draft's band chips': Project, Workspace, where it runs.
     pub bands: Vec<(pane::BandChip, MenuDoor)>,
-    /// An empty draft's hero word's: its Project menu.
-    pub hero: Option<MenuDoor>,
     /// A Main Composer's model chip's: the model picker.
     pub model: Option<MenuDoor>,
     /// A Thread's mode chip's: the permission menu.
@@ -212,8 +191,9 @@ pub struct DraftInputs {
     /// The environment chip, while there is more than one environment to
     /// choose or a copy to wait on.
     pub environment: Option<(pane::ChipMark, SharedString)>,
-    /// Where it runs as a word, while no chip says: a machine's name.
-    pub machine: Option<String>,
+    /// Where it runs as a word, while no chip says: the machine's mark
+    /// and name (`Local` for this computer).
+    pub machine: Option<(&'static str, SharedString)>,
     /// The copy it waits on: whether that still runs.
     pub copy_live: Option<bool>,
     /// The mode a new Thread starts in (Settings).
@@ -224,26 +204,9 @@ pub struct DraftInputs {
 pub struct ThreadInputs {
     /// Its Project's and branch's words, once its facts are known.
     pub facts: Option<(Option<SharedString>, Option<SharedString>)>,
-    /// The Decision cards on its plane, which the cell draws.
-    pub decisions: Option<crate::decision::Cards>,
-    /// Its details card stands beside the transcript when there is room
-    /// (`ThreadSurfaces::details_inline_open`).
-    pub details_inline_open: bool,
     /// The details card's menu is up, choosing what the card shows.
     pub details_menu_up: bool,
 }
-
-/// A board slot on the move: its head is the handle. Dropped on another
-/// slot of the same board it swaps with it (the centre) or splits its
-/// slot (an edge). `leaf` is the slot's leaf in the board's tree.
-#[derive(Clone, Copy, Debug)]
-pub struct PaneDrag {
-    pub leaf: ThreadId,
-}
-
-/// The key the start hero's project word records its bounds under, as a
-/// float trigger (`draft_hero`).
-pub const HERO_TRIGGER: &str = "start-hero-project";
 
 /// The key a draft's band chip records its bounds under, for the menu it
 /// opens.
@@ -314,7 +277,7 @@ impl Render for CellView {
             .size_full()
             .flex()
             .flex_col()
-            .child(cell(inputs, &self.model, &details, &asks, window, cx))
+            .child(cell(inputs, &self.model, &details, &asks, cx))
             .into_any_element()
     }
 }
@@ -413,12 +376,11 @@ fn cell(
     model: &Entity<Cockpit>,
     details: &DetailsRead,
     asks: &PaneAsks,
-    window: &mut Window,
     cx: &mut App,
 ) -> Div {
     let lost = inputs.lost;
     let pane = inputs.view.clone();
-    let cell = live_cell(inputs, &pane, model, details, asks, window, cx);
+    let cell = live_cell(inputs, &pane, model, details, asks, cx);
     match lost {
         Some(machine) => held(cell, format!("machine-lost-{}", machine.get())),
         None => cell,
@@ -431,13 +393,12 @@ fn live_cell(
     model: &Entity<Cockpit>,
     details: &DetailsRead,
     asks: &PaneAsks,
-    window: &mut Window,
     cx: &mut App,
 ) -> Div {
     #[cfg(any(test, feature = "test-support"))]
-    testing::built_pane(inputs.identity);
+    ferrite_ui::testing::built(format!("pane {:?}", inputs.identity));
     let sheet_up = inputs.sheet_up;
-    let content = content(inputs, pane, model, details, asks, window, cx);
+    let content = content(inputs, pane, model, details, asks, cx);
     if sheet_up {
         return content;
     }
@@ -460,7 +421,6 @@ fn content(
     model: &Entity<Cockpit>,
     details: &DetailsRead,
     asks: &PaneAsks,
-    window: &mut Window,
     cx: &mut App,
 ) -> Div {
     let CellInputs {
@@ -499,21 +459,15 @@ fn content(
                 })
             }),
         );
-    let cell = slot_drop_target(cell, asks);
     let menu = composer_menu.map(IntoElement::into_any_element);
     let thread_inputs = match kind {
         // A draft Pane (#29): the Composer and its menu instead of a
         // transcript — nothing in core exists to read yet.
         KindInputs::Draft(draft) => {
-            // A Pane under the sheets shows no hero: the veil dims what is
-            // under it, and the hero's words, as wide as the board and
-            // centred on it, would read past the edge of any card narrower
-            // than them.
-            let start = doors
-                .hero
-                .take()
-                .and_then(|door| hero::draft_hero(&draft.project, pane, door, asks, cx))
-                .filter(|_| !sheet_up);
+            // Under the sheets the hero goes, its words as wide as the
+            // board reading past a narrower card, and the Composer docks
+            // so the card has the room over its band.
+            let start = (!sheet_up).then(|| pane::Hero::Project(draft.project.clone()));
             let toolbar = controls.as_ref().map(|controls| {
                 footer::toolbar(
                     index,
@@ -536,7 +490,6 @@ fn content(
                     start,
                     attachments: Composer::attachments(&view.composer, &view.preview, cx),
                     menu,
-                    composer_empty: view.composer.read(cx).is_empty(),
                     focused,
                     error: draft.error.as_ref(),
                     drop_target,
@@ -552,7 +505,7 @@ fn content(
     let cell = cell.debug_selector(move || format!("view-thread-{}", thread.thread().get()));
     // Over a link, the roster can list a Thread a frame before its facts
     // land: the cell stays an empty shell until they do.
-    let Some(mut inputs) = thread_inputs else {
+    let Some(inputs) = thread_inputs else {
         return cell;
     };
     let retained_transcript = pane.read(cx).transcript().map(|transcript| {
@@ -570,11 +523,10 @@ fn content(
             .into_any_element()
     });
     let attachments = Composer::attachments(&pane.read(cx).composer, &pane.read(cx).preview, cx);
-    let activity_decisions = inputs.decisions.take().and_then(|cards| cards.render(window, cx));
     let details_card = crate::details::card(
         thread,
         pane,
-        (inputs.details_inline_open, inputs.details_menu_up),
+        inputs.details_menu_up,
         details,
         asks,
         cx,
@@ -598,47 +550,28 @@ fn content(
         return cell;
     };
     let facts = pane::PaneFacts {
-        composer_empty: pane.read(cx).composer.read(cx).is_empty(),
         focused,
-        unread: model
-            .read(cx)
-            .notifications(thread.machine())
-            .attention(thread.thread()),
-        reduce_motion: cx.reduce_motion(),
-        editing: focused
-            && window.is_window_active()
-            && pane.read(cx).composer.read(cx).focus_handle(cx).is_focused(window),
         drop_target,
         thread: open,
     };
-    #[cfg(any(test, feature = "test-support"))]
-    testing::record_pane(
-        identity,
-        testing::Drawn {
-            focused,
-            unread: facts.unread,
-            drop_target: facts.drop_target,
-            editing: facts.editing,
-            reduce_motion: facts.reduce_motion,
-            clock: open.turn().elapsed().map(ferrite_core::progress::live_seconds),
-        },
-    );
     let wiring = pane::PaneWiring {
         transcript: retained_transcript,
         attachments,
         menu,
-        activity_decisions,
         details: details_card,
-        details_lane_width: crate::details::lane_width(&pane.read(cx).details, inputs.details_inline_open),
         toolbar,
         resume_offer,
-        // An empty Thread wears the draft's start card until its first
-        // prompt.
-        start: if pane.read(cx).is_main() && open.transcript().blocks().is_empty() {
-            hero::thread_hero(inputs.facts.as_ref()).filter(|_| !sheet_up)
-        } else {
-            None
-        },
+        // An empty Thread wears the draft's hero until its first prompt:
+        // its Project's, or the scratch words for a Thread with none. None
+        // while its facts are unknown.
+        start: inputs
+            .facts
+            .as_ref()
+            .filter(|_| !sheet_up && pane.read(cx).is_main() && open.transcript().blocks().is_empty())
+            .map(|(project, _)| match project.clone() {
+                Some(project) => pane::Hero::Project(project),
+                None => pane::Hero::Scratch,
+            }),
     };
     cell.child(pane::render_pane(pane.read(cx), facts, wiring))
 }
@@ -659,28 +592,16 @@ fn resume_offer(
     let key = thread.thread().get();
     let line = "A fresh conversation starts from the transcript's latest turns, sent as \
                 context with your next prompt. It will not remember the rest.";
-    let action = ferrite_ui::components::secondary_button(
+    let action = ferrite_ui::components::text_button(
         SharedString::from(format!("resume-fresh-{key}")),
-        None,
+        ferrite_ui::components::ButtonKind::Plain,
         "Start a fresh conversation",
+        false,
         cx,
     )
     .debug_selector(move || format!("resume-fresh-{key}"))
     .on_mouse_down(MouseButton::Left, asks.press(PaneAsk::StartFresh));
     Some(pane::resume_offer(key, line.into(), action))
-}
-
-/// The cell as a drop target for a board slot dragged by its head: the
-/// moves over it ask for the preview, the release for the drop.
-fn slot_drop_target(cell: Div, asks: &PaneAsks) -> Div {
-    cell.on_drag_move(asks.on(|event: &gpui::DragMoveEvent<PaneDrag>, _, cx| {
-        Some(PaneAsk::SlotDragged {
-            source: event.drag(cx).leaf,
-            at: event.event.position,
-            bounds: event.bounds,
-        })
-    }))
-    .on_drop(asks.on(|drag: &PaneDrag, _, _| Some(PaneAsk::SlotDropped { source: drag.leaf })))
 }
 
 /// What a lost machine still shows (ADR 0026): `element` dimmed under a
@@ -699,50 +620,4 @@ fn held(element: Div, id: impl Into<SharedString>) -> Div {
                 .inset_0()
                 .occlude(),
         )
-}
-
-/// What each Pane's cell last drew and how often each was built: the
-/// window's stale-chrome tests read what is on screen, not the model, and
-/// its frame budgets count the work each cell did.
-#[cfg(any(test, feature = "test-support"))]
-pub mod testing {
-    use std::cell::RefCell;
-    use std::collections::HashMap;
-
-    use ferrite_core::roster::PaneIdentity;
-
-    /// What a Pane's cell drew of itself.
-    #[derive(Clone, Debug, Default, PartialEq)]
-    pub struct Drawn {
-        pub focused: bool,
-        pub unread: bool,
-        pub drop_target: bool,
-        pub editing: bool,
-        pub reduce_motion: bool,
-        /// The working clock its lines read (`12s`).
-        pub clock: Option<String>,
-    }
-
-    thread_local! {
-        static PANES: RefCell<HashMap<PaneIdentity, Drawn>> = RefCell::new(HashMap::new());
-        static PANE_RENDERS: RefCell<HashMap<PaneIdentity, usize>> = RefCell::new(HashMap::new());
-    }
-
-    pub(crate) fn built_pane(identity: PaneIdentity) {
-        PANE_RENDERS.with(|renders| *renders.borrow_mut().entry(identity).or_default() += 1);
-    }
-
-    pub(crate) fn record_pane(identity: PaneIdentity, drawn: Drawn) {
-        PANES.with(|panes| panes.borrow_mut().insert(identity, drawn));
-    }
-
-    /// Pane `identity`'s cell as last drawn, once it has been.
-    pub fn drawn(identity: PaneIdentity) -> Option<Drawn> {
-        PANES.with(|panes| panes.borrow().get(&identity).cloned())
-    }
-
-    /// How many times this Pane's cell has been built on this thread.
-    pub fn pane_renders(identity: PaneIdentity) -> usize {
-        PANE_RENDERS.with(|renders| renders.borrow().get(&identity).copied().unwrap_or(0))
-    }
 }

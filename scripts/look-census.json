@@ -9,16 +9,16 @@
   "ferrite-cockpit": {
     "radius": 0,
     "duration": 14,
-    "colour": 5,
-    "face": 1,
-    "size": 31
+    "colour": 0,
+    "face": 0,
+    "size": 11
   },
   "ferrite-factory": {
     "radius": 0,
     "duration": 0,
     "colour": 1,
     "face": 0,
-    "size": 9
+    "size": 5
   },
   "ferrite-focus-notify": {
     "radius": 0,
@@ -30,30 +30,30 @@
   "ferrite-frame": {
     "radius": 0,
     "duration": 0,
-    "colour": 3,
-    "face": 8,
-    "size": 74
+    "colour": 0,
+    "face": 0,
+    "size": 0
   },
   "ferrite-nav": {
     "radius": 0,
     "duration": 2,
     "colour": 0,
-    "face": 2,
-    "size": 1
+    "face": 0,
+    "size": 0
   },
   "ferrite-pane": {
-    "radius": 11,
+    "radius": 0,
     "duration": 24,
-    "colour": 13,
+    "colour": 8,
     "face": 0,
-    "size": 141
+    "size": 41
   },
   "ferrite-prs": {
     "radius": 0,
     "duration": 0,
-    "colour": 1,
-    "face": 1,
-    "size": 17
+    "colour": 0,
+    "face": 0,
+    "size": 1
   },
   "ferrite-review": {
     "radius": 0,
@@ -74,7 +74,7 @@
     "duration": 0,
     "colour": 0,
     "face": 0,
-    "size": 2
+    "size": 0
   },
   "ferrite-terminal": {
     "radius": 0,
@@ -95,9 +95,9 @@
     "duration": 2,
     "colour": 2,
     "face": 1,
-    "size": 12
+    "size": 10
   },
   "theme tokens": {
-    "named": 517
+    "named": 413
   }
 }

@@ -1307,12 +1307,13 @@ mod tests {
         );
     }
 
-    /// #22 B: the seeds deal the Wall board's census — every state the wall
-    /// can draw appears somewhere in one cycle, instead of N identical
-    /// permission-waits.
+    /// #22 B: the seeds deal every state a Thread's row can show — a
+    /// finish read as not yet seen — somewhere in one cycle, instead of N
+    /// identical permission-waits.
     #[test]
-    fn the_demo_seeds_deal_the_wall_census() {
-        use ferrite_pane::pane::{wall_state, Turn, WallCard, WallState};
+    fn the_demo_seeds_deal_every_thread_state() {
+        use ferrite_pane::pane::Turn;
+        use ferrite_pane::status::{Ask, ThreadState};
         let mut census = Vec::new();
         for variant in 0..SEEDS {
             let mut transcript = Transcript::default();
@@ -1323,15 +1324,12 @@ mod tests {
                 }
                 transcript.apply(Input::Event(step.event));
             }
-            let card = WallCard::of(&transcript, None);
-            census.push(wall_state(
-                Some(&Turn::of(&transcript)),
-                pending,
-                card.tests_failing,
-            ));
+            let turn = Turn::of(&transcript);
+            let unread = turn.completed();
+            census.push(ThreadState::read(&turn, pending.then_some(Ask::Approval), false, unread));
         }
-        use WallState::*;
-        for wanted in [Working, Failing, Decision, Blocked, Done, Idle] {
+        use ThreadState::*;
+        for wanted in [Working, Waiting(Ask::Approval), Failed, Done, Rest] {
             assert!(census.contains(&wanted), "no {wanted:?} in {census:?}");
         }
     }
@@ -1375,23 +1373,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_demo_script_opens_a_session_and_stops_on_a_decision() {
-        let steps = script();
-
-        assert!(matches!(
-            steps.first().unwrap().event,
-            SessionEvent::Init { .. }
-        ));
-        assert!(matches!(
-            steps.last().unwrap().event,
-            SessionEvent::DecisionRequested { .. }
-        ));
-    }
-
     // The Pane's own readings of the demo's Decision.
     use ferrite_pane::decision;
-    use ferrite_pane::pane::{approval_input, shell_command, wall_state, Turn, WallState};
+    use ferrite_pane::pane::{approval_input, shell_command, Turn};
+    use ferrite_pane::status::{Ask, ThreadState};
     use gpui::prelude::*;
     use gpui::{div, px, size, Context, Render, TestAppContext};
 
@@ -1414,45 +1399,15 @@ mod tests {
                 .text_size(px(ferrite_ui::theme::T_MD))
                 .line_height(px(ferrite_ui::theme::LH_LG))
                 .children(self.decisions.iter().enumerate().map(|(at, decision)| {
-                    let rows = decision::approval_rows(decision, None, None)
-                        .into_iter()
-                        .enumerate()
-                        .map(|(row_at, row)| {
-                            decision::option_row(
-                                ("decision-row", at * 16 + row_at),
-                                decision::Row {
-                                    key: Some(row.key),
-                                    label: row.label,
-                                    code: row.code,
-                                    cursor: row_at == 0,
-                                    enabled: row.enabled,
-                                    ..Default::default()
-                                },
-                            )
-                            .into_any_element()
-                        });
                     decision::card(
                         at as u64,
-                        [
-                            decision::head(
-                                decision::kind_word(decision),
-                                Some(decision.tool_name.clone().into()),
-                                None,
-                            )
-                            .into_any_element(),
-                            decision::prose(ferrite_core::digest::decision_subject(decision))
-                                .into_any_element(),
-                        ]
-                        .into_iter()
-                        .chain(
-                            approval_input(decision, &self.cache, "decision-reference".into()).map(
-                                |input| {
-                                    decision::well(shell_command(decision), input)
-                                        .into_any_element()
-                                },
+                        [decision::title(decision::approval_lead(decision, None)).into_any_element()]
+                            .into_iter()
+                            .chain(
+                                approval_input(decision, &self.cache, "decision-reference".into()).map(
+                                    |input| decision::well(shell_command(decision), input).into_any_element(),
+                                ),
                             ),
-                        )
-                        .chain(rows),
                     )
                 }))
         }
@@ -1487,66 +1442,50 @@ mod tests {
         cx.run_until_parked();
     }
 
-    /// glance.md §4's wall matrix, one assertion per row — the selection
-    /// logic the wall cell renders from.
+    /// What a Thread's row shows over a turn's life, one assertion per
+    /// state: at rest, working, waiting on a request, done until seen,
+    /// failed until seen, and failed for good once its Session closed.
     #[test]
-    fn the_wall_state_matrix_reads_exactly_as_the_glance_spec() {
-        use WallState::*;
+    fn a_threads_state_follows_its_turn() {
+        use ThreadState::*;
+        let read = |transcript: &Transcript, waiting, unread| {
+            ThreadState::read(&Turn::of(transcript), waiting, false, unread)
+        };
         let mut transcript = Transcript::default();
-        assert_eq!(wall_state(Some(&Turn::of(&transcript)), false, false), Idle);
+        assert_eq!(read(&transcript, None, false), Rest);
         transcript.apply(Input::Prompt("go".into()));
-        // Working, focused or not, is the streaming Thread.
+        assert_eq!(read(&transcript, None, false), Working);
         assert_eq!(
-            wall_state(Some(&Turn::of(&transcript)), false, false),
-            Working
+            read(&transcript, Some(Ask::Question), false),
+            Waiting(Ask::Question),
+            "a request pending anywhere waits"
         );
-        // Failing tests stay a working Thread — red text, not a ring.
-        assert_eq!(
-            wall_state(Some(&Turn::of(&transcript)), true, false),
-            Decision
-        );
-        assert_eq!(
-            wall_state(Some(&Turn::of(&transcript)), false, true),
-            Failing
-        );
-        // A Decision waits: pending flag or Blocked status, either way.
+        // A Decision blocks the turn: waiting, with or without the request
+        // in hand.
         let decision = script()
             .into_iter()
             .map(|step| step.event)
             .find(|event| matches!(event, SessionEvent::DecisionRequested { .. }))
             .unwrap();
         transcript.apply(Input::Event(decision));
-        assert_eq!(
-            wall_state(Some(&Turn::of(&transcript)), false, false),
-            Decision
-        );
-        // Only successful outcomes read Done, regardless of cost.
+        assert_eq!(read(&transcript, None, false), Waiting(Ask::Approval));
+        // Only a completed turn is done, and only until seen; an error is
+        // failed until seen; whatever its cost.
         for cost_usd in [None, Some(0.038)] {
-            for (outcome, expected) in [
+            for (outcome, unseen) in [
                 (ferrite_core::TurnOutcome::Completed, Done),
-                (ferrite_core::TurnOutcome::Interrupted, Idle),
-                (ferrite_core::TurnOutcome::Error("failed".into()), Idle),
+                (ferrite_core::TurnOutcome::Interrupted, Done),
+                (ferrite_core::TurnOutcome::Error("failed".into()), Failed),
             ] {
                 transcript.apply(Input::Event(SessionEvent::TurnEnded { outcome, cost_usd }));
-                assert_eq!(
-                    wall_state(Some(&Turn::of(&transcript)), false, false),
-                    expected
-                );
+                assert_eq!(read(&transcript, None, true), unseen);
+                assert_eq!(read(&transcript, None, false), Rest, "seen");
             }
         }
-        // A closed Session is the red hard-blocker.
-        transcript.apply(Input::Event(SessionEvent::TurnEnded {
-            outcome: ferrite_core::TurnOutcome::Completed,
-            cost_usd: None,
-        }));
+        // A closed Session stays failed, seen or not.
         transcript.apply(Input::Event(SessionEvent::Closed {
             reason: "Session exited".into(),
         }));
-        assert_eq!(
-            wall_state(Some(&Turn::of(&transcript)), false, false),
-            Blocked
-        );
-        // No transcript at all — the cockpit could not open the Thread.
-        assert_eq!(wall_state(None, false, false), Parked);
+        assert_eq!(read(&transcript, None, false), Failed);
     }
 }

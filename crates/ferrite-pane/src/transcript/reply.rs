@@ -5,7 +5,8 @@
 //! card in the Pane's tray). A passage too long to quote offers a disabled
 //! `Shorten selection` instead.
 //!
-//! The button is placed where the mouse went up, inside the window by
+//! The button is placed just past where the mouse went up (`S2` right,
+//! `S5` down: the prototype's `.citepill`), inside the window by
 //! `SELECTION_CITE_EDGE`; where the pointer is not on the selection (a
 //! keyboard or a far release) it stands at the selection's last line's end,
 //! `SELECTION_CITE_BELOW` under it. It shows at once, or
@@ -270,7 +271,7 @@ impl TranscriptView {
     }
 
     /// Each render while a landing is due: scroll the passage into the
-    /// reading band once it has painted (`settle_hit`). The settle is this
+    /// reading line once it has painted (`settle_hit`). The settle is this
     /// landing's own movement, so the mark it set survives it.
     pub(super) fn settle_cited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(cited) = self.cited.as_mut() else {
@@ -423,8 +424,7 @@ impl TranscriptView {
         // On the press, not the click: the press clears the selection,
         // and with it this button, before a release could land on it.
         let cite = match passage {
-            Some(passage) => glass_button(&namespace, "selection-reply-quote", "Cite", true)
-                .cursor_pointer()
+            Some(passage) => cite_pill(&namespace, Some(icons::QUOTE), "Cite")
                 .when(!fading, |button| {
                     let weak = weak.clone();
                     button.on_mouse_down(
@@ -438,13 +438,9 @@ impl TranscriptView {
                         },
                     )
                 }),
-            None => glass_button(
-                &namespace,
-                "selection-reply-quote",
-                "Shorten selection",
-                false,
-            )
-            .opacity(0.5)
+            None => cite_pill(&namespace, None, "Shorten selection")
+                .cursor_default()
+                .opacity(0.5)
             .tooltip(ferrite_ui::menu::tooltip("Selection is too long to cite")),
         };
         let row = gpui::div()
@@ -456,7 +452,12 @@ impl TranscriptView {
             .on_mouse_down_out(move |_, _, cx| {
                 let _ = away.update(cx, |view, cx| view.dismiss_reply(cx));
             })
-            .child(cite);
+            .child(motion::fade_in(
+                SharedString::from(format!("selection-reply-in-{namespace}")),
+                cite,
+                motion::POPOVER_IN,
+                1.,
+            ));
         Some(
             gpui::deferred(
                 gpui::anchored()
@@ -472,8 +473,8 @@ impl TranscriptView {
 }
 
 /// T3's `resolveSelectionActionPosition` then its layout clamp: the button's
-/// top-left is the pointer where the pointer is on the selection (within
-/// `SELECTION_CITE_NEAR` of a line of it), else the last line's end,
+/// top-left is `S2` right of and `S5` under the pointer where the pointer
+/// is on the selection (within `SELECTION_CITE_NEAR` of a line of it), else the last line's end,
 /// `SELECTION_CITE_BELOW` under it; held in `column`, then
 /// `SELECTION_CITE_EDGE` inside the window with the button's `size`.
 fn cite_place(
@@ -495,7 +496,7 @@ fn cite_place(
             last.right(),
             last.bottom() + px(theme::SELECTION_CITE_BELOW),
         ),
-        _ => pointer,
+        _ => pointer + gpui::point(px(theme::S2), px(theme::S5)),
     };
     let edge = px(theme::SELECTION_CITE_EDGE);
     let held = |value: Pixels, low: Pixels, high: Pixels, limit: Pixels, extent: Pixels| {
@@ -520,9 +521,8 @@ fn cite_place(
     )
 }
 
-/// The button's size: `CTL_SM` tall, its words shaped at
-/// `T_SM` after Cite's icon, each side padded `S3`
-/// inside a 1px ring.
+/// The pill's size (`pill::Pill::Cite`): `CTL_SM` tall, its words shaped
+/// at `T_SM` after Cite's icon, each side padded `S4`.
 fn cite_size(too_long: bool, window: &mut Window) -> Size<Pixels> {
     let mut face = window.text_style();
     face.font_family = theme::FONT_UI.into();
@@ -537,61 +537,26 @@ fn cite_size(too_long: bool, window: &mut Window) -> Size<Pixels> {
             None,
         )
         .width()
-        + px(2. * theme::S3 + 2.);
+        + px(2. * theme::S4);
     if !too_long {
-        width += px(theme::ICON + theme::S3);
+        width += px(theme::ICON_SM + theme::S3);
     }
     gpui::size(width.ceil(), px(theme::CTL_SM))
 }
 
-/// T3's `Button size="xs" variant="glass"`: `CTL_SM` tall, 12px
-/// medium words, fully rounded inside a 1px `LINE_2` ring, a small
-/// shadow, on `FLOAT` (GPUI has no backdrop blur to give the glass).
-/// `quote`: the Quote icon leads it. Lit `HOVER` under the pointer.
-fn glass_button(
+/// The Cite pill (`pill::Pill::Cite`).
+fn cite_pill(
     namespace: &str,
-    selector: &'static str,
+    glyph: Option<&'static str>,
     label: &'static str,
-    quote: bool,
-) -> gpui::Stateful<gpui::Div> {
-    let id = gpui::ElementId::from(SharedString::from(format!("{selector}-{namespace}")));
-    let key = ferrite_ui::pointer::hover_key(&id);
-    let t = motion::hover_t(&key);
-    if t > 0. && t < 1. {
-        crate::file_links::mark_fading();
-    }
-    gpui::div()
-        .id(id)
-        .debug_selector(move || selector.into())
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(px(theme::S3))
-        .h(px(theme::CTL_SM))
-        .px(px(theme::S3))
-        .rounded_full()
-        .border_1()
-        .border_color(theme::LINE_2)
-        .shadow(ferrite_ui::components::float_shadow())
-        .bg(motion::mix(
-            gpui::rgb(theme::FLOAT).into(),
-            theme::HOVER.into(),
-            t,
-        ))
-        .font_family(theme::FONT_UI)
-        .text_size(px(theme::T_SM))
-        .font_weight(theme::W_LABEL)
-        .text_color(gpui::rgb(theme::TEXT))
-        .whitespace_nowrap()
-        .on_hover(motion::hover_listener(key))
-        .when(quote, |button| {
-            button.child(icons::icon(
-                icons::QUOTE,
-                theme::ICON,
-                theme::TEXT_2,
-            ))
-        })
-        .child(label)
+) -> gpui::Stateful<ferrite_ui::glass::GlassSurface> {
+    ferrite_ui::pill::glass_pill(
+        SharedString::from(format!("selection-reply-quote-{namespace}")),
+        ferrite_ui::pill::Pill::Cite,
+        glyph,
+        label,
+    )
+    .debug_selector(|| "selection-reply-quote".into())
 }
 
 #[cfg(test)]
@@ -613,9 +578,9 @@ mod tests {
     }
 
     #[test]
-    fn the_button_stands_at_the_pointer_on_the_selection() {
+    fn the_button_stands_just_past_the_pointer_on_the_selection() {
         let at = place(&[bounds(200., 100., 60., 20.)], (250., 110.));
-        assert_eq!((at.x, at.y), (px(250.), px(110.)));
+        assert_eq!((at.x, at.y), (px(250. + theme::S2), px(110. + theme::S5)));
     }
 
     #[test]
@@ -631,7 +596,7 @@ mod tests {
     fn it_is_held_in_the_column_and_inside_the_window() {
         let rects = [bounds(200., 100., 60., 20.)];
         let left = place(&rects, (195., 110.));
-        assert_eq!(left.x, px(195.), "the pointer, a little left of the text");
+        assert_eq!(left.x, px(195. + theme::S2), "the pointer, a little left of the text");
         let far = cite_place(
             bounds(0., 0., 1000., 700.),
             &[bounds(950., 680., 40., 15.)],
@@ -647,6 +612,6 @@ mod tests {
             gpui::size(px(80.), px(24.)),
             gpui::size(px(1000.), px(700.)),
         );
-        assert_eq!((corner.x, corner.y), (px(8.), px(8.)));
+        assert_eq!((corner.x, corner.y), (px(8.), px(theme::S5)));
     }
 }

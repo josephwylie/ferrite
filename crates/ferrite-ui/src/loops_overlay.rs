@@ -78,7 +78,7 @@ thread_local! {
 }
 
 /// The priorities of the `deferred` draws whose loops the overlay draws:
-/// every one the app's floats use (`layer::LIGHTBOX` is the highest).
+/// every one the app's floats use (`layer::MENU` is the highest).
 const LAYERS: std::ops::RangeInclusive<usize> = 0..=8;
 
 fn with_marks<R>(window: WindowId, f: impl FnOnce(&mut WindowMarks) -> R) -> R {
@@ -98,8 +98,10 @@ fn with_overlay_marks(window: &Window, f: impl FnOnce(&mut WindowMarks)) {
 }
 
 /// `owner` (the Cockpit, a cached part of it, a Composer) starts rendering:
-/// its loops go to the overlay, laid out afresh, so forget its last ones.
+/// its loops go to the overlay, and its art to the art layer, laid out
+/// afresh, so forget its last ones.
 pub fn begin(window: &Window, owner: EntityId) {
+    crate::art::begin(window, owner);
     with_overlay_marks(window, |marks| {
         marks.owners.insert(owner, Vec::new());
     });
@@ -168,6 +170,7 @@ fn refinement(style: &TextStyle) -> TextStyleRefinement {
         underline: style.underline,
         strikethrough: style.strikethrough,
         white_space: Some(style.white_space),
+        text_wrap: Some(style.text_wrap),
         text_overflow: style.text_overflow.clone(),
         text_align: Some(style.text_align),
         line_clamp: style.line_clamp,
@@ -369,7 +372,7 @@ pub struct LoopsOverlay;
 impl Render for LoopsOverlay {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(any(test, feature = "test-support"))]
-        testing::OVERLAY_RENDERS.with(|renders| renders.set(renders.get() + 1));
+        crate::testing::built("overlay");
         // Under reduced motion it hosts nothing (`hosting`): the blink it
         // declared before must not keep the clock armed.
         if crate::motion::reduced_motion(cx) {
@@ -550,17 +553,6 @@ impl Element for Layer {
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing {
-    use std::cell::Cell;
-
-    thread_local! {
-        pub(super) static OVERLAY_RENDERS: Cell<usize> = const { Cell::new(0) };
-    }
-
-    /// How many times this thread's overlays have drawn.
-    pub fn overlay_renders() -> usize {
-        OVERLAY_RENDERS.with(Cell::get)
-    }
-
     /// Each loop the overlay draws in `window` now: its box, and the
     /// bounds of the content mask it is drawn under (what clips it).
     pub fn hosted(

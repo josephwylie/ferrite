@@ -19,12 +19,11 @@
 //! empty board has none. There are no other size rules: hidden, the board
 //! takes its width; shown, the board gives it up, however narrow.
 //!
-//! Its width is one per Thread: the operator's, dragged from the column's
-//! left edge, saved as dragged. It draws at least the shown kind's floor
-//! (`floor_w`), which is the tool's and never saved, so a visit to Files
-//! leaves an Overview as compact as it was; maximized, it takes all the
-//! content area but `DOCK_THREAD_MIN_W` of the board. It slides open and
-//! shut (`columns.rs`); a drag, a maximize and a floor change snap.
+//! Its width is one per Thread, whatever tab shows: the operator's, dragged
+//! from the column's left edge, saved as dragged, never under
+//! `SIDE_PANEL_W`; maximized, it takes all the content area but
+//! `DOCK_THREAD_MIN_W` of the board. It slides open and shut
+//! (`columns.rs`); a drag and a maximize snap.
 //!
 //! The title bar keeps one tool, the Panel's toggle (`view_head`), at the
 //! window's right edge; the head row ends short of it.
@@ -33,7 +32,6 @@ pub(in crate::cockpit) mod background;
 mod changes;
 pub(in crate::cockpit) mod overview;
 mod persistence;
-pub(crate) mod hunks;
 pub(crate) mod preview;
 pub(in crate::cockpit) mod pr_action;
 pub(in crate::cockpit) mod pull_request;
@@ -44,7 +42,7 @@ pub(in crate::cockpit) mod controls;
 use ferrite_prs::PrTab;
 use super::surfaces::{Close, CloseSelection, Restart, SurfaceAction, SurfaceId, Surfaces, ThreadSurfaces};
 use ferrite_core::Rehold;
-use ferrite_ui::icons::{self, icon};
+use ferrite_ui::icons;
 use super::*;
 
 pub(crate) use controls::{PanelControl, PanelFocus, Semantics};
@@ -204,55 +202,39 @@ struct TabPress {
     dragging: bool,
 }
 
-/// The least width the Panel shows `active` at, in a window `window` wide
-/// beside a nav drawn `nav` wide (ADR 0039's floor per kind): a reading
-/// width for a file, the browser or a pull request; most of the content
-/// area for Files and Changes; `SIDE_PANEL_W` for the rest. Each with the
-/// `CAPTION_ALLOWANCE`.
-fn floor_w(active: Option<&SurfaceId>, window: f32, nav: f32) -> f32 {
-    use ferrite_ui::theme::*;
-    CAPTION_ALLOWANCE + match active {
-        None
-        | Some(
-            SurfaceId::Overview
-            | SurfaceId::Background
-            | SurfaceId::Terminal(_)
-            | SurfaceId::SideChat(_),
-        ) => SIDE_PANEL_W,
-        Some(SurfaceId::File(_) | SurfaceId::Browser | SurfaceId::PullRequest(_)) => {
-            (window * PANEL_PREVIEW_SHARE).clamp(PANEL_PREVIEW_MIN_W, PANEL_PREVIEW_MAX_W)
-        }
-        Some(SurfaceId::Files | SurfaceId::Changes) => {
-            ((window - nav).max(0.) * FILES_SHARE).max(FILES_MIN_W)
-        }
-    }
-}
-
-/// The least the Panel ever draws: the sections' floor.
+/// The least the Panel ever draws, and what it draws until dragged wider.
 pub(in crate::cockpit) fn least_w() -> f32 {
     ferrite_ui::theme::SIDE_PANEL_W + ferrite_ui::theme::CAPTION_ALLOWANCE
 }
 
+/// All the Panel can take: the content card (from the nav's edge, or the
+/// window's pad with the nav folded, to the pad at the right) less the
+/// thread's least.
 fn most_w(window: f32, nav: f32) -> f32 {
-    (window - nav - ferrite_ui::theme::DOCK_THREAD_MIN_W).max(least_w())
+    use ferrite_ui::theme::{DOCK_THREAD_MIN_W, WINDOW_PAD};
+    (window - nav.max(WINDOW_PAD) - WINDOW_PAD - DOCK_THREAD_MIN_W).max(least_w())
 }
 
 /// How wide a Thread's Panel draws: maximized, all it can take; else its
-/// width, at least its shown kind's floor, at most all it can take.
+/// width, at least `least_w`, at most all it can take.
 fn panel_w(state: &ThreadSurfaces, window: f32, nav: f32) -> f32 {
     let most = most_w(window, nav);
     if state.maximized {
         most
     } else {
-        state.width.max(floor_w(state.active.as_ref(), window, nav)).min(most)
+        state.width.max(least_w()).min(most)
     }
 }
 
 impl CockpitView {
-    /// The Pane whose panel shows this frame (see the module doc), if any.
+    /// The Pane whose panel shows this frame (see the module doc), if any:
+    /// none while its Review holds the side of the content card.
     pub(super) fn panel_pane(&self, cx: &gpui::App) -> Option<usize> {
         let index = self.panel_candidate_index(cx)?;
         let pane = &self.panes[index];
+        if pane.review.is_open() {
+            return None;
+        }
         match pane.thread() {
             Some(thread) => self.panel_open(thread),
             None => pane.read(cx).preview.is_open(),
@@ -311,6 +293,13 @@ impl CockpitView {
     }
 
     pub(super) fn apply_surface(&mut self, thread: ThreadKey, action: SurfaceAction) -> bool {
+        // Shown, the panel takes the side of the content card back from
+        // the Review (`beside.rs`).
+        if matches!(action, SurfaceAction::Open(_) | SurfaceAction::Reopen | SurfaceAction::SetOpen(true)) {
+            if let Some(index) = self.pane_for(thread) {
+                self.panes[index].review.close();
+            }
+        }
         self.panel.surfaces.apply(thread, self.prefs.settings.panel_shown, action)
     }
 
@@ -349,10 +338,13 @@ impl CockpitView {
         self.apply_surface(thread, SurfaceAction::Reveal { id, seen })
     }
 
-    /// A tab pressed: its Surface shows.
+    /// A tab pressed: its Surface shows, Files and the Overview read afresh
+    /// as when they open.
     pub(super) fn activate_surface(&mut self, thread: ThreadKey, id: &SurfaceId, cx: &mut Context<Self>) {
-        if *id == SurfaceId::Files {
-            self.tools.files.update(cx, |files, cx| files.refresh(thread, cx));
+        match id {
+            SurfaceId::Files => self.tools.files.update(cx, |files, cx| files.refresh(thread, cx)),
+            SurfaceId::Overview => self.refresh_context(thread, cx),
+            _ => {}
         }
         self.apply_surface(thread, SurfaceAction::Activate(id.clone()));
         cx.notify();
@@ -583,17 +575,15 @@ impl CockpitView {
         }
     }
 
-    /// How wide the panel of Pane `index` rests: its Thread's width, a
-    /// draft's preview's reading width.
+    /// How wide the panel of Pane `index` rests: its Thread's width; a
+    /// draft's preview, the least.
     pub(super) fn panel_rest_w(&self, index: usize) -> f32 {
-        let window = self.panel.window_w;
-        let nav = self.nav_rest_w();
-        match self.panes[index].thread() {
-            Some(thread) => match self.panel.surfaces.get(thread) {
-                Some(state) => panel_w(state, window, nav),
-                None => floor_w(Some(&SurfaceId::Overview), window, nav).min(most_w(window, nav)),
-            },
-            None => floor_w(Some(&SurfaceId::Browser), window, nav).min(most_w(window, nav)),
+        let state = self.panes[index]
+            .thread()
+            .and_then(|thread| self.panel.surfaces.get(thread));
+        match state {
+            Some(state) => panel_w(state, self.panel.window_w, self.nav_rest_w()),
+            None => least_w(),
         }
     }
 
@@ -602,12 +592,6 @@ impl CockpitView {
     pub(super) fn panel_target_w(&self, cx: &gpui::App) -> f32 {
         self.panel_pane(cx)
             .map_or(0., |index| self.panel_rest_w(index))
-    }
-
-    /// What the board leaves at its right: the panel's column as far in as
-    /// it is (SPEC §4).
-    pub(super) fn board_right(&self, cx: &gpui::App) -> f32 {
-        self.panel_column_w(cx)
     }
 
     /// ⌥⌘B, the View menu, the palette and the title bar's toggle: show or
@@ -620,13 +604,15 @@ impl CockpitView {
     /// are, and the operator's choice is what a Thread's Panel next starts
     /// as. A draft's Panel, shown for its preview alone, puts the preview
     /// away. Showing asks the Thread's Session for a fresh context reading.
+    /// With the Review open, the panel shows in its place.
     pub(super) fn toggle_panel_now(&mut self, cx: &mut Context<Self>) {
         let Some(owner) = self.panel_candidate(cx) else {
             return;
         };
         let shown = match owner.thread() {
             Some(thread) => {
-                let shown = !self.panel_open(thread);
+                let reviewing = self.pane_for(thread).is_some_and(|index| self.panes[index].review.is_open());
+                let shown = reviewing || !self.panel_open(thread);
                 self.apply_surface(thread, SurfaceAction::SetOpen(shown));
                 if shown {
                     self.refresh_context(thread, cx);
@@ -706,7 +692,9 @@ impl CockpitView {
         };
         let window = self.panel.window_w;
         let nav = self.nav_rest_w();
-        let width = (window - f32::from(position.x)).clamp(least_w(), most_w(window, nav));
+        // The column ends on the content card's edge, the window's pad in.
+        let right = window - ferrite_ui::theme::WINDOW_PAD;
+        let width = (right - f32::from(position.x)).clamp(least_w(), most_w(window, nav));
         self.apply_surface(thread, SurfaceAction::Resize(width));
         cx.notify();
     }
@@ -731,10 +719,11 @@ impl CockpitView {
 
     // ------------------------------------------------------------ drawing
 
-    /// The panel's column, while it shows: laid over the window's right
-    /// edge from the top of the head row to the bar, after the head row's
-    /// drag strip, so its tabs take their presses and the gaps between them
-    /// still drag the window.
+    /// The panel's column, while it shows: the content card's last child
+    /// (the prototype's `.panel`), as wide as its slide has it, with a
+    /// `LINE` hairline at its left. Its face keeps its rest width, pinned
+    /// to the card's right edge and clipped as it slides. Its tabs take
+    /// their presses; the gaps between them drag the window.
     pub(super) fn panel_element(
         &self,
         window: &mut Window,
@@ -750,10 +739,14 @@ impl CockpitView {
         self.register_prs_stops(cx);
         let (index, owner) = (index?, owner?);
         let sliding_out = self.panel_pane(cx).is_none();
+        // Inside the panel's left hairline, which the face's first pixel
+        // lies under, as the prototype's `.panel` holds its body inside its
+        // border.
         let column = div()
             .size_full()
             .flex()
             .flex_col()
+            .pl(px(HAIRLINE_W))
             .font_family(FONT_UI)
             .text_size(px(T_MD))
             .line_height(px(LH_LG))
@@ -763,7 +756,7 @@ impl CockpitView {
             Some(thread) => {
                 let active = self.active_surface(thread);
                 let head = self.surface_head(thread, cx);
-                let body = self.surface_body(owner, thread, active, window, cx);
+                let body = self.surface_body(owner, thread, active, cx);
                 column.child(head).child(body)
             }
             // A draft's preview, alone: no Thread, no tabs.
@@ -800,18 +793,15 @@ impl CockpitView {
                     }),
                 )
         });
+        let drawn = self.panel_column_w(cx);
         Some(
             div()
                 .debug_selector(|| "panel".into())
-                .absolute()
-                .top_0()
-                .right_0()
-                // A hairline short of the window's foot, as it stood
-                // above the old bottom bar's rule.
-                .bottom(px(ferrite_ui::theme::HAIRLINE_W))
-                .w(px(self.panel_column_w(cx)))
+                .relative()
+                .flex_shrink_0()
+                .w(px(drawn))
                 .overflow_hidden()
-                .bg(rgb(GROUND))
+                .when(drawn > 0., |panel| panel.border_l(px(HAIRLINE_W)).border_color(LINE))
                 .child(
                     div()
                         .absolute()
@@ -839,7 +829,6 @@ impl CockpitView {
         owner: PaneIdentity,
         thread: ThreadKey,
         active: Option<SurfaceId>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         use ferrite_ui::theme::*;
@@ -880,37 +869,19 @@ impl CockpitView {
             None => self.surface_empty(thread, cx),
             Some(SurfaceId::Overview) => {
                 let scroll = self.panel.overview.update(cx, |overview, _| overview.scroll(thread));
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .pl(px(S6))
-                    .pr(px(S6))
-                    .pb(px(S4))
-                    .child(panel_body(self.overview_sections(thread, window, cx), &scroll))
-                    .into_any_element()
+                panel_body(self.overview_sections(thread, cx), &scroll).into_any_element()
             }
             Some(SurfaceId::Background) => {
                 let scroll = self.panel.overview.update(cx, |overview, _| overview.scroll(thread));
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .pl(px(S6))
-                    .pr(px(S6))
-                    .pb(px(S4))
-                    .child(panel_body(
-                        self.background_inputs(thread, true, cx)
-                            .map(|inputs| self.background.update(cx, |background, cx| background.pane(&inputs, cx)))
-                            .unwrap_or_else(div)
-                            .into_any_element(),
-                        &scroll,
-                    ))
-                    .into_any_element()
+                let body = self
+                    .background_inputs(thread, true, cx)
+                    .map(|inputs| self.background.update(cx, |background, cx| background.pane(&inputs, cx)))
+                    .unwrap_or_else(div);
+                panel_body(body.into_any_element(), &scroll).into_any_element()
             }
-            Some(SurfaceId::File(_) | SurfaceId::Browser) => padded(self.panel_preview(owner, cx)),
+            Some(SurfaceId::File(_)) => padded(self.panel_preview(owner, cx)),
+            // The Browser's address row and page bring their own insets.
+            Some(SurfaceId::Browser) => filled(self.panel_preview(owner, cx)),
             Some(SurfaceId::Files) => {
                 self.register_files_stops(thread, cx);
                 self.tools.files.clone().into_any_element()
@@ -938,36 +909,18 @@ fn reads_panel_keys(tab: Option<&SurfaceId>) -> bool {
     matches!(tab, None | Some(SurfaceId::Files))
 }
 
-/// How far in from the window's right edge the title tools' right edge sits
-/// with no column to stand against: the panel's own padding, or on Windows
-/// just left of the caption buttons.
+/// How far in from the window's right edge a head's content ends at the
+/// window's edge: the panel's own padding, or on Windows just left of the
+/// caption buttons.
 pub(super) fn tools_inset() -> f32 {
     ferrite_ui::theme::S6 + ferrite_ui::theme::CAPTION_ALLOWANCE
 }
 
-/// A section's head, the prototype's `.gh`: its name `ROW` high in
-/// `T_MD` `W_LABEL` `TEXT_3` on the content edge — Environment's, Changes'
-/// and Context's alike; Connectors' folds (`sections::connectors`).
-pub(super) fn panel_section_head(selector: &'static str, name: &'static str) -> Div {
-    use ferrite_ui::theme::*;
-    div()
-        .debug_selector(move || selector.into())
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .h(px(ROW))
-        .px(px(PANEL_ROW_ICON_X))
-        .text_size(px(T_MD))
-        .font_weight(W_LABEL)
-        .text_color(rgb(TEXT_3))
-        .child(name)
-}
-
-/// The sections' scroll, under the head, on the Thread's own `scroll`, its
-/// overlay thumb in the column's right padding (`S2`)
-/// beside the rows rather than over them.
+/// A list's scroll under the head (the Overview's, the Background's), on
+/// the Thread's own `scroll`, its overlay thumb in the list's right
+/// padding beside the rows rather than over them.
 fn panel_body(body: AnyElement, scroll: &ScrollHandle) -> Div {
-    use ferrite_ui::theme::{S6, S2};
+    use ferrite_ui::theme::{S2, S4};
     div()
         .relative()
         .flex()
@@ -988,11 +941,7 @@ fn panel_body(body: AnyElement, scroll: &ScrollHandle) -> Div {
         )
         .child(
             ferrite_ui::components::scrollbar_layer()
-                .right(px(-S6))
-                .child(
-                    ferrite_ui::components::scrollbar_bar("panel-scrollbar", scroll)
-                        .gutter(px(S6), px(S2)),
-                ),
+                .child(ferrite_ui::components::scrollbar_bar("panel-scrollbar", scroll).gutter(px(S4), px(S2))),
         )
 }
 
@@ -1008,34 +957,31 @@ mod tests {
         state
     }
 
-    /// Each kind has its floor; a wider width stands.
+    /// Every tab draws at the Thread's width, never under the least.
     #[test]
-    fn the_panel_is_never_under_its_kinds_floor() {
+    fn every_tab_draws_at_the_threads_width() {
         let window = 1900.;
         let nav = SIDEBAR_W;
-        let extra = CAPTION_ALLOWANCE;
-        assert_eq!(panel_w(&showing(SurfaceId::Overview, 0.), window, nav), least_w());
-        assert_eq!(panel_w(&showing(SurfaceId::Terminal(1), 0.), window, nav), SIDE_PANEL_W + extra);
-        assert_eq!(
-            panel_w(&showing(SurfaceId::File("a".into()), 0.), window, nav),
-            (window * PANEL_PREVIEW_SHARE).clamp(PANEL_PREVIEW_MIN_W, PANEL_PREVIEW_MAX_W) + extra
-        );
-        let files = panel_w(&showing(SurfaceId::Files, 0.), window, nav);
-        assert!((files - 0.6 * (window - SIDEBAR_W) - extra).abs() < 1., "{files}");
-        let folded = panel_w(&showing(SurfaceId::Files, 0.), window, 0.);
-        assert!((folded - 0.6 * window - extra).abs() < 1., "{folded}");
-        assert_eq!(panel_w(&showing(SurfaceId::Overview, 600.), window, nav), 600.);
+        for kind in [SurfaceId::Overview, SurfaceId::Files, SurfaceId::Changes, SurfaceId::File("a".into())] {
+            assert_eq!(panel_w(&showing(kind.clone(), 0.), window, nav), least_w(), "{kind:?}");
+            assert_eq!(panel_w(&showing(kind, 600.), window, nav), 600.);
+        }
+        assert_eq!(least_w(), SIDE_PANEL_W + CAPTION_ALLOWANCE);
     }
 
+    /// The content card ends a window's pad from the right edge, and starts
+    /// one from the left with the nav folded.
     #[test]
     fn maximized_leaves_the_board_its_least() {
+        use ferrite_ui::theme::WINDOW_PAD;
         let window = 1900.;
+        let most = window - SIDEBAR_W - WINDOW_PAD - DOCK_THREAD_MIN_W;
         let mut state = showing(SurfaceId::Overview, 0.);
         state.maximized = true;
-        assert_eq!(panel_w(&state, window, SIDEBAR_W), window - SIDEBAR_W - DOCK_THREAD_MIN_W);
-        assert_eq!(panel_w(&state, 1440., 0.), 1440. - DOCK_THREAD_MIN_W);
+        assert_eq!(panel_w(&state, window, SIDEBAR_W), most);
+        assert_eq!(panel_w(&state, 1440., 0.), 1440. - 2. * WINDOW_PAD - DOCK_THREAD_MIN_W);
         state.maximized = false;
         state.width = 5000.;
-        assert_eq!(panel_w(&state, window, SIDEBAR_W), window - SIDEBAR_W - DOCK_THREAD_MIN_W);
+        assert_eq!(panel_w(&state, window, SIDEBAR_W), most);
     }
 }

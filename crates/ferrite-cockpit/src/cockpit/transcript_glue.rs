@@ -5,9 +5,8 @@
 //! reading — copy and resend the prompt in view, scroll to a target, open a
 //! path in a reader.
 //!
-//! The prompt band answers nothing under the pointer, so copy and resend
-//! are commands here (the palette and the keymap call them), acting on the
-//! latest prompt.
+//! Copy and resend are commands here as well as the bubble's own actions
+//! (the palette and the keymap call them), acting on the latest prompt.
 
 use std::path::PathBuf;
 
@@ -15,7 +14,7 @@ use ferrite_core::activity::{ActivityView, AgentStatus};
 use ferrite_core::transcript::BlockId;
 use ferrite_core::ThreadKey;
 use ferrite_pane::pane::{AgentClock, AgentFace, AgentFaces, AgentRun};
-use ferrite_pane::transcript::{PromptAction, ScrollTarget, TranscriptTail};
+use ferrite_pane::transcript::{ScrollTarget, TranscriptTail};
 use gpui::{App, ClipboardItem, Context, SharedString, Window};
 
 use super::*;
@@ -29,8 +28,8 @@ pub(super) enum Handoff {
     Queued,
 }
 
-/// Whether a sent prompt's Edit, Rewind and Fork can be asked of `open`
-/// now (`TranscriptPresentation::rewind`): not drawn when its agent offers none,
+/// Whether a sent prompt's Edit can be asked of `open` now
+/// (`TranscriptPresentation::rewind`): not drawn when its agent cannot rewind,
 /// disabled with the reason while a turn runs, prompts wait, a request
 /// waits for an answer, or the agent is changing — the cut never races
 /// them. Core refuses the same, in the same words.
@@ -60,10 +59,7 @@ pub(super) fn rewind_gate(
 /// (its latest progress summary) while it runs or waits; once it has ended,
 /// its last words as its result. Every Subject's transcript reads the same
 /// faces: a subagent's own agent calls open its children.
-pub(super) fn agent_faces(
-    activity: ActivityView<'_>,
-    provider: ferrite_core::provider::Provider,
-) -> AgentFaces {
+pub(super) fn agent_faces(activity: ActivityView<'_>) -> AgentFaces {
     let mut faces = AgentFaces::default();
     for (call, agent) in activity.invocations() {
         let run = agent_run(agent);
@@ -80,7 +76,6 @@ pub(super) fn agent_faces(
         faces.insert(
             call,
             AgentFace {
-                provider,
                 run,
                 summary,
                 result,
@@ -240,11 +235,12 @@ impl CockpitView {
     }
 
     /// The failure strip (SPEC §5.9 item 4) under Main's transcript when the
-    /// Thread's last turn failed: why (`failure_words`), and `Retry`, which
-    /// re-sends the failed turn's prompt (`retry_failed_turn`) — none for a
-    /// closed Session, which has nothing to send to. A turn that failed for
-    /// its CLI not being signed in on another Machine offers that sign-in
-    /// beside it (`sign_in_cli`).
+    /// Thread's last turn failed: why (`failure_words`; a Session that
+    /// closed mid-turn tips its words with the reason it closed), and
+    /// `Retry`, which re-sends the failed turn's prompt
+    /// (`retry_failed_turn`), a closed Session starting again as any send
+    /// starts it. A turn that failed for its CLI not being signed in on
+    /// another Machine offers that sign-in beside it (`sign_in_cli`).
     fn failure_tail(&self, index: usize, owner: gpui::WeakEntity<Self>, cx: &App) -> Option<TranscriptTail> {
         use ferrite_core::transcript::Status;
         let pane = self.panes.get(index)?;
@@ -260,8 +256,22 @@ impl CockpitView {
         if turn.status == Status::Streaming {
             return None;
         }
-        let closed = turn.status == Status::Closed;
         let words = failure_words(message);
+        let blocks = open.transcript().blocks();
+        let end = blocks
+            .iter()
+            .rposition(|block| matches!(block.body, ferrite_core::transcript::Body::TurnEnd(_)));
+        let why = end
+            .filter(|_| message == ferrite_core::transcript::TurnEnd::UNFINISHED)
+            .and_then(|end| match &blocks.get(end + 1)?.body {
+                ferrite_core::transcript::Body::Notice(reason) => Some(SharedString::from(reason.clone())),
+                _ => None,
+            });
+        let when = end
+            .map(|end| &blocks[end])
+            .and_then(|block| block.at.as_deref())
+            .and_then(ferrite_core::clock::parse_local)
+            .map(|at| ferrite_core::clock::day_aware_label(at, ferrite_core::clock::now()));
         let machine = thread.machine();
         let provider = open.provider();
         let sign_in = (self.elsewhere(machine, cx) && ferrite_core::sign_in::signed_out(provider, message))
@@ -269,7 +279,7 @@ impl CockpitView {
         let key = {
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            ("failure", thread, words.as_ref(), closed, sign_in.as_deref()).hash(&mut hasher);
+            ("failure", thread, words.as_ref(), why.as_deref(), sign_in.as_deref()).hash(&mut hasher);
             hasher.finish()
         };
         let geometry = pane.read(cx).geometry.clone();
@@ -284,20 +294,20 @@ impl CockpitView {
                         let _ = owner.update(cx, |view, cx| view.sign_in_cli(machine, provider, cx));
                     })
                 });
-                let retry = (!closed).then(|| {
+                let retry = {
                     let owner = owner.clone();
                     ferrite_pane::pane::strip_button("failure-retry", strip, "Retry", cx).on_click(move |_, _, cx| {
                         let _ = owner.update(cx, |view, cx| view.retry_failed_turn(thread, cx));
                     })
-                });
-                let presses = (sign_in.is_some() || retry.is_some()).then(|| {
+                };
+                let presses = {
                     let geometry = geometry.clone();
                     let presses = gpui::div()
                         .flex()
                         .flex_shrink_0()
                         .gap(gpui::px(ferrite_ui::theme::S4))
                         .children(sign_in)
-                        .children(retry);
+                        .child(retry);
                     // The presses are what the operator answers here.
                     ferrite_ui::components::on_bounds(presses, move |at, _, _| {
                         let kept = geometry.get();
@@ -305,8 +315,9 @@ impl CockpitView {
                         geometry.set(ferrite_pane::pane::PaneGeometry { answers, ..kept })
                     })
                     .into_any_element()
-                });
-                ferrite_pane::pane::failure_strip(strip, words.clone(), presses).into_any_element()
+                };
+                ferrite_pane::pane::failure_strip(strip, words.clone(), why.clone(), when.clone(), presses)
+                    .into_any_element()
             }),
         })
     }
@@ -406,38 +417,13 @@ impl CockpitView {
         true
     }
 
-    /// A press on a sent prompt's Edit, Rewind or Fork in Pane `index`:
-    /// Edit and Fork ask at once; Rewind opens its menu at `at`, whose rows
-    /// say what the cut does not bring back.
-    pub(super) fn prompt_action(
-        &mut self,
-        index: usize,
-        block: BlockId,
-        action: PromptAction,
-        at: gpui::Point<gpui::Pixels>,
-        cx: &mut Context<Self>,
-    ) {
-        self.focus_pane(index, cx);
-        let Some(thread) = self.panes[index].thread() else {
-            return;
-        };
-        match action {
-            PromptAction::Rewind => {
-                self.open_context_menu(super::MenuTarget::Prompt { thread, block }, at, cx)
-            }
-            PromptAction::Edit | PromptAction::Fork => {
-                self.cut_at_prompt(thread, block, action, false, cx)
-            }
-        }
-    }
-
-    /// Ask `thread` for `action` at the prompt Block `block` (its files
-    /// too when `files`); a refusal is said in its Pane.
+    /// Take `thread` back to before the prompt Block `block`, its files
+    /// too when `files`, its words back in the Composer: a prompt's Edit,
+    /// and its Rewind menu's rows. A refusal is said in its Pane.
     pub(super) fn cut_at_prompt(
         &mut self,
         thread: ThreadKey,
         block: BlockId,
-        action: PromptAction,
         files: bool,
         cx: &mut Context<Self>,
     ) {
@@ -451,14 +437,7 @@ impl CockpitView {
         }) else {
             return;
         };
-        let asked = match action {
-            PromptAction::Edit => self.cockpit.update(cx, |cockpit, _| cockpit.rewind(thread, &prompt, false, true)),
-            // Claude's "Takes this and what follows out of the
-            // conversation": its words come back to the Composer, to edit
-            // and send again.
-            PromptAction::Rewind => self.cockpit.update(cx, |cockpit, _| cockpit.rewind(thread, &prompt, files, true)),
-            PromptAction::Fork => return self.fork_thread(thread, Some(prompt), None, cx),
-        };
+        let asked = self.cockpit.update(cx, |cockpit, _| cockpit.rewind(thread, &prompt, files, true));
         self.when_answered(
             asked,
             move |view, asked, cx| {
@@ -473,17 +452,11 @@ impl CockpitView {
         cx.notify();
     }
 
-    /// A new Thread from `thread`'s conversation before the prompt `before`
-    /// names, or all of it, `draft` in its Composer; it opens focused once
-    /// the agent answers (`Engine::fork`). A refusal is said in `thread`.
-    pub(super) fn fork_thread(
-        &mut self,
-        thread: ThreadKey,
-        before: Option<String>,
-        draft: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        let asked = self.cockpit.update(cx, |cockpit, _| cockpit.fork(thread, before.as_deref(), draft));
+    /// A new Thread holding all of `thread`'s conversation; it opens
+    /// focused once the agent answers (`Engine::fork`). A refusal is said
+    /// in `thread`.
+    pub(super) fn fork_thread(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
+        let asked = self.cockpit.update(cx, |cockpit, _| cockpit.fork(thread, None, None));
         self.when_answered(
             asked,
             move |view, asked, cx| {
@@ -498,21 +471,6 @@ impl CockpitView {
             cx,
         );
         cx.notify();
-    }
-
-    /// An answer's Fork: the conversation through the answer ending at
-    /// `after` — before the next prompt, or all of it when the answer is
-    /// the latest.
-    pub(super) fn fork_after(&mut self, thread: ThreadKey, after: BlockId, cx: &mut Context<Self>) {
-        let next = self.cockpit.read(cx).thread(thread).and_then(|open| {
-            open.transcript()
-                .blocks()
-                .iter()
-                .skip_while(|shown| shown.id != after)
-                .skip(1)
-                .find_map(|shown| shown.prompt_id.clone())
-        });
-        self.fork_thread(thread, next, None, cx);
     }
 
     /// `thread`'s latest prompt a rewind can name.
@@ -634,7 +592,7 @@ impl CockpitView {
                 focused,
                 reduce_motion,
             });
-            let mut agents = transcript_glue::agent_faces(open.activity(), open.provider());
+            let mut agents = transcript_glue::agent_faces(open.activity());
             for (call, face) in delegates {
                 agents.insert(call, face);
             }
@@ -860,8 +818,11 @@ impl CockpitView {
             ferrite_pane::transcript::TranscriptEvent::OpenAgent(call) => {
                 self.open_agent_from(index, call.clone(), cx);
             }
-            ferrite_pane::transcript::TranscriptEvent::Prompt { block, action, at } => {
-                self.prompt_action(index, *block, *action, *at, cx);
+            ferrite_pane::transcript::TranscriptEvent::Edit(block) => {
+                self.focus_pane(index, cx);
+                if let Some(thread) = self.panes[index].thread() {
+                    self.cut_at_prompt(thread, *block, false, cx);
+                }
             }
             // The reply waits in the Pane's tray as a quote chip, naming its
             // source; the focus pump hands the Composer the keyboard.
@@ -875,11 +836,6 @@ impl CockpitView {
                     .composer(cx)
                     .update(cx, |composer, cx| composer.cite_with_comment(reply, anchor.clone(), cx));
                 cx.notify();
-            }
-            ferrite_pane::transcript::TranscriptEvent::Fork { after } => {
-                if let Some(thread) = self.panes[index].thread() {
-                    self.fork_after(thread, *after, cx);
-                }
             }
             ferrite_pane::transcript::TranscriptEvent::CopyFullHistory => {
                 if let Some(thread) = self.panes[index].thread() {
@@ -919,26 +875,6 @@ impl CockpitView {
                     self.open_background(thread, cx);
                 }
             }
-            ferrite_pane::transcript::TranscriptEvent::OpenChanges(path) => {
-                self.focus_pane(index, cx);
-                let Some(thread) = self.panes[index].thread() else {
-                    return;
-                };
-                match path {
-                    Some(path) => {
-                        let root = self.thread_path(thread, cx);
-                        let relative = root
-                            .as_deref()
-                            .and_then(|root| std::path::Path::new(path).strip_prefix(root).ok())
-                            .map_or_else(|| path.clone(), |path| path.display().to_string());
-                        self.show_changes_of(thread, &relative, cx);
-                    }
-                    None => {
-                        self.upsert_surface(thread, surfaces::SurfaceId::Changes, cx);
-                        cx.notify();
-                    }
-                }
-            }
         }
     }
 
@@ -956,9 +892,7 @@ impl CockpitView {
             .and_then(|open| open.activity().subject(&self.panes[index].read(cx).selected))
             .map(|subject| subject.transcript())
         {
-            let blocks = transcript.blocks();
-            let mut turn_start = 0;
-            for (at, block) in blocks.iter().enumerate() {
+            for block in transcript.blocks() {
                 match &block.body {
                     ferrite_core::transcript::Body::Tool(tool) => {
                         valid.insert(pane::DisclosureId::Tool(tool.call.clone()));
@@ -973,23 +907,6 @@ impl CockpitView {
                     ferrite_core::transcript::Body::Prompt(_) => {
                         valid.insert(pane::DisclosureId::Turn(block.id));
                         valid.insert(pane::DisclosureId::Prompt(block.id));
-                        if !block.steer {
-                            turn_start = at;
-                        }
-                    }
-                    // A changed-files card's Expand all and its folders.
-                    ferrite_core::transcript::Body::TurnEnd(_) => {
-                        valid.insert(pane::DisclosureId::Changes(block.id));
-                        for output in ferrite_core::transcript::outputs::of_turn(&blocks[turn_start..at]) {
-                            if let ferrite_core::transcript::outputs::Output::Changes(changes) = output {
-                                valid.extend(
-                                    ferrite_pane::transcript::changes_folders(&changes, self.thread_path(thread, cx).as_deref())
-                                        .into_iter()
-                                        .map(|folder| pane::DisclosureId::Folder(block.id, folder)),
-                                );
-                            }
-                        }
-                        turn_start = at + 1;
                     }
                     _ => {}
                 }

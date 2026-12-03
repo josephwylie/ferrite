@@ -120,12 +120,6 @@ impl Sweep {
         true
     }
 
-    /// When the watchdog last swept.
-    #[cfg(test)]
-    pub(super) fn swept_at(&self) -> Instant {
-        self.at
-    }
-
     /// The next pump at `now` sweeps, without the clock moving.
     #[cfg(test)]
     pub(super) fn fall_due(&mut self, now: Instant) {

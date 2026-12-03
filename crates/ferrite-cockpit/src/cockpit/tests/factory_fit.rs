@@ -92,10 +92,11 @@ fn every_column(project: ProjectId) -> Board {
     }
 }
 
-/// V1, V2: at 1440x900 with the sidebar open the six columns fit the board
-/// the window measures for them, and with a Task's panel open its card,
-/// the panel and the head's buttons are inside the window. How the columns
-/// share the board and follow the open Task is `ferrite_factory::board`'s.
+/// V1, V2: at 1440x900 with the sidebar open the lanes start at the
+/// board's edge and scroll past it, the head tools are in the view head
+/// inside the window, and with a Task's panel open its card, the panel and
+/// New task are inside the window. How the lanes follow the open Task is
+/// `ferrite_factory::board`'s.
 #[gpui::test]
 fn the_board_fits_the_window_beside_the_sidebar_and_the_panel(cx: &mut TestAppContext) {
     let (mut core, _fake) = cockpit("fit-board", 1);
@@ -108,25 +109,13 @@ fn the_board_fits_the_window_beside_the_sidebar_and_the_panel(cx: &mut TestAppCo
     let board = bounds(cx, "factory-board".into());
     assert!(board.left() > px(150.), "the sidebar is open: {board:?}");
     let columns = bounds(cx, "factory-columns".into());
-    for key in [
-        "queued",
-        "working",
-        "needs_human",
-        "approval",
-        "stopped",
-        "completed",
-    ] {
-        let column = bounds(cx, format!("factory-column-{key}"));
-        assert!(
-            inside(column, columns),
-            "{key} in view, panel closed: {column:?} in {columns:?}"
-        );
+    let queued = bounds(cx, "factory-column-queued".into());
+    assert!(inside(queued, columns), "the first lane in view: {queued:?} in {columns:?}");
+    let head = bounds(cx, "view-head".into());
+    for control in ["factory-tab-board", "factory-archive", "factory-new-task"] {
+        let at = bounds(cx, control.into());
+        assert!(inside(at, head) && inside(at, window_bounds()), "{control} in the view head: {at:?}");
     }
-    let clear = bounds(cx, "factory-clear".into());
-    assert!(
-        inside(clear, board) && inside(clear, window_bounds()),
-        "{clear:?}"
-    );
 
     view.update(cx, |view, cx| view.open_task(view.cockpit.read(cx).first_machine(), "t-6", cx));
     tick(cx);
@@ -139,14 +128,8 @@ fn the_board_fits_the_window_beside_the_sidebar_and_the_panel(cx: &mut TestAppCo
         inside(card, columns),
         "t-6's card in view beside its panel: {card:?} in {columns:?}"
     );
-    let board = bounds(cx, "factory-board".into());
-    for control in ["factory-clear", "factory-new-task"] {
-        let at = bounds(cx, control.into());
-        assert!(
-            inside(at, board) && inside(at, window_bounds()),
-            "{control} with t-6 open: {at:?}"
-        );
-    }
+    let at = bounds(cx, "factory-new-task".into());
+    assert!(inside(at, window_bounds()), "New task with t-6 open: {at:?}");
 }
 
 /// V3: an empty Project is not in the Factory menu, but its Factory is one
@@ -454,7 +437,8 @@ fn the_title_bar_names_the_factory_and_its_open_task(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| view.open_factory(project, cx));
     tick(cx);
     assert!(!shows(cx, "view-title"), "not the Thread behind the board");
-    assert!(!shows(cx, "title-tools"), "nor its Panel's toggle");
+    assert!(!shows(cx, "panel-toggle"), "nor its Panel's toggle");
+    assert!(shows(cx, "factory-new-task"), "the Factory's own tools in their place");
     assert!(shows(cx, "view-head-factory"));
     assert!(!shows(cx, "view-head-task"));
     view.update(cx, |view, cx| view.open_task(view.cockpit.read(cx).first_machine(), "t-2", cx));
@@ -739,7 +723,7 @@ fn the_workflow_menus_offer_what_applies_and_keep_the_selection_in_view(cx: &mut
     );
 }
 
-/// O5: the Coordinator's settings fit beside each other in the window.
+/// O5: the Coordinator's model chip fits in the window.
 #[gpui::test]
 fn the_coordinators_settings_fit_the_window(cx: &mut TestAppContext) {
     let fake = Fake::default();
@@ -759,14 +743,8 @@ fn the_coordinators_settings_fit_the_window(cx: &mut TestAppContext) {
     });
     tick(cx);
     let board = bounds(cx, "factory-board".into());
-    for chooser in [
-        "coordinator-provider",
-        "coordinator-model",
-        "coordinator-effort",
-    ] {
-        let at = bounds(cx, chooser.into());
-        assert!(inside(at, board), "{chooser}: {at:?} in {board:?}");
-    }
+    let at = bounds(cx, "coordinator-model".into());
+    assert!(inside(at, board), "the model chip: {at:?} in {board:?}");
 }
 
 /// #238 round 2: the New task sheet's Process menu opens over the sheet,
@@ -849,8 +827,7 @@ fn a_long_model_menu_opens_down_and_fits(cx: &mut TestAppContext) {
     assert!(inside(menu, window_bounds()), "in the window: {menu:?}");
 }
 
-/// #238 round 2: the Archive is left by the Board tab, as by its own
-/// Board button.
+/// #238 round 2: the Archive is left by the Board tab.
 #[gpui::test]
 fn the_board_tab_leaves_the_archive(cx: &mut TestAppContext) {
     let (mut core, _fake) = cockpit("fit-archive-tab", 1);

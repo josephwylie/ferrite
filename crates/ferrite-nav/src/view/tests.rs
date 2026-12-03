@@ -2,12 +2,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use ferrite_ui::testing::{click, mount, record, shows, Heard};
+use ferrite_ui::testing::{builds, click, mount, record, shows, Heard};
 use gpui::{px, Focusable, KeyBinding, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
 use super::*;
 use crate::notifications::{Detail, RowTarget, State};
-use crate::{NavItem, NavTail, RowStatus, ThreadRow};
+use crate::{NavItem, ThreadRow, ThreadState};
 
 /// What the window keeps that the nav draws, as a test keeps it.
 struct Kept {
@@ -61,16 +61,14 @@ impl Kept {
         ThreadRow {
             key: thread(number),
             name: name.into(),
-            status: RowStatus::Idle,
+            status: ThreadState::Rest,
             project: None,
             selected: self.shown == Some(number),
-            tail: NavTail::None,
             branch: self.branches.get(&number).map(|&branch| branch.into()),
             worktree: None,
             pr: None,
             provider: self.providers.get(&number).copied(),
             activity_at: None,
-            working_since: None,
             pinned: false,
             retitling: false,
             picked: false,
@@ -100,7 +98,7 @@ impl Kept {
         }
         state.active.sort_by_key(|row| asked.arrivals.latest_first(row.key));
         state.parked = self.parked.iter().map(|&number| self.row(number)).collect();
-        // Each Active card comes in the Inbox's order, as its row: here
+        // Each Active row comes in the Inbox's order, as its row: here
         // none asks anything, so each opens its Thread.
         let inbox = state
             .active
@@ -139,6 +137,7 @@ impl Kept {
                 notice: None,
                 filtered: None,
                 factory: self.factory.then_some(false),
+                screen: None,
                 menu: self.menu,
                 door_up: self.door_up,
                 open,
@@ -255,14 +254,14 @@ fn it_draws_what_the_window_lists_and_redraws_only_as_that_moves(cx: &mut TestAp
     for selector in ["nav-thread-1", "nav-thread-2", "nav-thread-3", "nav-thread-4", "nav-shelf-working"] {
         assert!(shows(cx, selector), "{selector}");
     }
-    let drawn = crate::testing::nav_renders();
+    let drawn = builds("nav");
     change(&kept, cx, |_| {});
     change(&kept, cx, |_| {});
-    assert_eq!(crate::testing::nav_renders(), drawn, "nothing moved");
+    assert_eq!(builds("nav"), drawn, "nothing moved");
     change(&kept, cx, |kept| {
         kept.names.insert(1, "Fold regression");
     });
-    assert!(crate::testing::nav_renders() > drawn, "a name moved");
+    assert!(builds("nav") > drawn, "a name moved");
     assert!(names(&view, cx).contains(&"Fold regression".to_string()));
     change(&kept, cx, |kept| {
         kept.answers = false;
@@ -284,7 +283,7 @@ fn a_thread_back_in_active_comes_first(cx: &mut TestAppContext) {
     assert_eq!(names(&view, cx)[0], "Thread 3", "it arrived last");
 }
 
-/// A card's press asks for its Thread; a right press asks for its menu at
+/// A row's press asks for its Thread; a right press asks for its menu at
 /// the pointer; a slim row's Revive, a snoozed one's Wake, a shelf's
 /// header and New thread ask for theirs.
 #[gpui::test]
@@ -295,8 +294,8 @@ fn its_presses_say_what_they_ask(cx: &mut TestAppContext) {
     let (_view, _kept, heard, _doors, cx) = open(first, cx);
     click(cx, "nav-thread-1");
     assert_eq!(heard.take(), ["press 1"]);
-    let card = cx.debug_bounds("nav-thread-1").unwrap().center();
-    cx.simulate_mouse_down(card, MouseButton::Right, Modifiers::none());
+    let row = cx.debug_bounds("nav-thread-1").unwrap().center();
+    cx.simulate_mouse_down(row, MouseButton::Right, Modifiers::none());
     cx.run_until_parked();
     assert_eq!(heard.take(), [format!("menu {:?} at the pointer", NavMenu::Thread(thread(1)))]);
     hover(cx, "nav-thread-2");
@@ -311,9 +310,9 @@ fn its_presses_say_what_they_ask(cx: &mut TestAppContext) {
     assert_eq!(heard.take(), ["NewThread"]);
 }
 
-/// Handed the keys, the list walks its rows in its order, cards then each
+/// Handed the keys, the list walks its rows in its order, rows then each
 /// shelf's header and rows, and stops at its ends; ⏎ on a header folds
-/// it, ⏎ on a card asks for it and gives the keys back.
+/// it, ⏎ on a row asks for it and gives the keys back.
 #[gpui::test]
 fn its_keys_walk_its_rows_and_open_the_one_chosen(cx: &mut TestAppContext) {
     let mut first = kept(&[(1, Section::Active), (2, Section::Active), (3, Section::Working)]);
@@ -338,11 +337,11 @@ fn its_keys_walk_its_rows_and_open_the_one_chosen(cx: &mut TestAppContext) {
     assert_eq!(cursor(cx), None);
 }
 
-/// The list takes the keys, its cursor on its first card, as ⌘I hands
+/// The list takes the keys, its cursor on its first row, as ⌘I hands
 /// them.
 fn hold_keys(view: &Entity<NavView>, cx: &mut VisualTestContext) {
     view.update_in(cx, |nav, window, cx| {
-        let start = nav.first_card(nav.inputs().unwrap());
+        let start = nav.first_thread(nav.inputs().unwrap());
         nav.take_keys(start, window, cx)
     });
     cx.run_until_parked();
@@ -359,9 +358,9 @@ fn hover(cx: &mut VisualTestContext, selector: &str) {
     cx.run_until_parked();
 }
 
-/// ⌘-click toggles a card into the pick and ⇧-click spans it in the
-/// order the list draws; a menu on a picked card acts on the pick, on any
-/// other card on that card alone, which lets the pick go. A plain press
+/// ⌘-click toggles a row into the pick and ⇧-click spans it in the
+/// order the list draws; a menu on a picked row acts on the pick, on any
+/// other row on that row alone, which lets the pick go. A plain press
 /// clears it and opens.
 #[gpui::test]
 fn picks_span_the_drawing_order_and_a_menu_takes_them(cx: &mut TestAppContext) {
@@ -377,33 +376,33 @@ fn picks_span_the_drawing_order_and_a_menu_takes_them(cx: &mut TestAppContext) {
         cx.simulate_click(at, modifiers);
         cx.run_until_parked();
     };
-    press(cx, 1, Modifiers::command());
+    press(cx, 1, Modifiers::secondary_key());
     press(cx, 3, Modifiers::shift());
     assert_eq!(picked(cx), [1, 2, 3]);
     assert!(heard.take().is_empty(), "a pick opens nothing");
-    press(cx, 2, Modifiers::command());
+    press(cx, 2, Modifiers::secondary_key());
     assert_eq!(picked(cx), [1, 3], "it takes it back out");
     assert_eq!(view.read_with(cx, |nav, _| nav.menu_threads(thread(3))), [thread(1), thread(3)]);
     assert_eq!(view.read_with(cx, |nav, _| nav.menu_threads(thread(4))), [thread(4)]);
-    let card = center(cx, "nav-thread-4".into());
-    cx.simulate_mouse_down(card, MouseButton::Right, Modifiers::none());
+    let row = center(cx, "nav-thread-4".into());
+    cx.simulate_mouse_down(row, MouseButton::Right, Modifiers::none());
     cx.run_until_parked();
     assert!(picked(cx).is_empty(), "a menu off the pick lets it go");
     heard.take();
-    press(cx, 1, Modifiers::command());
+    press(cx, 1, Modifiers::secondary_key());
     press(cx, 2, Modifiers::none());
     assert!(picked(cx).is_empty());
     assert_eq!(heard.take(), ["press 2"]);
 }
 
-/// A press on a card's Park sweeps across the cards the pointer is dragged
+/// A press on a row's Park sweeps across the rows the pointer is dragged
 /// over, and the release parks them all.
 #[gpui::test]
 fn a_park_press_sweeps_and_its_release_parks(cx: &mut TestAppContext) {
     let listed = [1, 2, 3].map(|number| (number, Section::Active));
     let (_view, _kept, heard, _doors, cx) = open(kept(&listed), cx);
     hover(cx, "nav-thread-1");
-    let park = center(cx, "nav-card-park-1".into());
+    let park = center(cx, "nav-park-1".into());
     cx.simulate_mouse_down(park, MouseButton::Left, Modifiers::none());
     let over = center(cx, "nav-thread-3".into());
     cx.simulate_mouse_move(over, MouseButton::Left, Modifiers::none());
@@ -442,7 +441,7 @@ fn the_snooze_field_asks_the_window_and_waits_for_its_answer(cx: &mut TestAppCon
     assert_eq!(error(cx), None, "done, it closes");
 }
 
-/// A Park or a Snooze leaves the undo notice, which ⌘Z takes back while it
+/// A Park or a Snooze leaves the undo bar, which ⌘Z takes back while it
 /// stands, once; it fades out on its own after `NAV_UNDO_SHOWN_MS`.
 #[gpui::test]
 fn the_undo_notice_takes_back_the_last_act_while_it_stands(cx: &mut TestAppContext) {
@@ -458,7 +457,11 @@ fn the_undo_notice_takes_back_the_last_act_while_it_stands(cx: &mut TestAppConte
     let chord = if cfg!(target_os = "macos") { "⌘Z" } else { "⌃Z" };
     let words = cx.update(|window, _| window.debug_text("nav-undo-notice"));
     let words: Vec<String> = words.expect("the notice").iter().map(ToString::to_string).collect();
-    assert_eq!(words, [format!("Parked, Undo {chord}")], "its key, as bound");
+    assert_eq!(
+        words,
+        ["Parked".to_string(), "Undo".into(), chord.into()],
+        "what it undoes, its button and the key it is bound to"
+    );
     hold_keys(&view, cx);
     cx.simulate_keystrokes("cmd-z cmd-z");
     assert_eq!(heard.take(), [format!("undo {parked:?}")], "once");
@@ -474,7 +477,7 @@ fn the_undo_notice_takes_back_the_last_act_while_it_stands(cx: &mut TestAppConte
 
 /// Each menu button records where it stands for its menu to hang from,
 /// and its press asks for its own menu: the Filter's, the Factory's, a
-/// card's Snooze. Shut, it gives a tooltip at rest; with its menu up from
+/// row's Snooze. Shut, it gives a tooltip at rest; with its menu up from
 /// it, none, which would be drawn over the menu.
 #[gpui::test]
 fn a_menu_button_asks_for_its_menu_and_records_where_it_stands(cx: &mut TestAppContext) {
@@ -487,10 +490,10 @@ fn a_menu_button_asks_for_its_menu_and_records_where_it_stands(cx: &mut TestAppC
     click(cx, "nav-filter");
     click(cx, "nav-factory");
     hover(cx, "nav-thread-1");
-    click(cx, "nav-card-snooze-1");
+    click(cx, "nav-snooze-1");
     let snooze = NavMenu::Snooze(thread(1));
     assert_eq!(heard.take(), ["door Filter".to_string(), "door Factory".into(), format!("door {snooze:?}")]);
-    assert!(doors.borrow().contains(&snooze), "the card's, as it stood");
+    assert!(doors.borrow().contains(&snooze), "the row's, as it stood");
     rest_on(cx, "nav-filter");
     assert!(shows(cx, "tooltip"), "shut: its tooltip");
     hover(cx, "nav-thread-1");
@@ -569,18 +572,55 @@ fn a_hover_card_names_the_model_as_the_window_does(cx: &mut TestAppContext) {
     let (_view, _kept, _heard, _doors, cx) = open(first, cx);
     for (number, named) in [(1, "Claude's model of 1"), (2, "Codex's model of 2")] {
         rest_on(cx, &format!("nav-thread-{number}"));
-        let card = crate::testing::drawn_hover_card();
-        assert!(card.iter().any(|line| line == named), "{named} in {card:?}");
+        let card = cx.update(|window, _| window.debug_text("nav-hover-card")).expect("its card");
+        assert!(card.iter().any(|line| line.as_ref() == named), "{named} in {card:?}");
     }
 }
 
-/// A Thread's row is its card (sidebar.md §3): a 78px box with its
-/// checkout line — 8 + 20, 4, 20, 2, 16 + 8 — its content 10px in, and a
-/// card with nothing for line 3 hugs its two lines (60). Cards pitch at
-/// their 2px item padding.
+/// A hover card leaves as a popover does: once the pointer goes it stays
+/// drawn until `MOTION_POPOVER_OUT` has passed, then is gone.
 #[gpui::test]
-fn a_thread_card_is_three_lines_in_a_fixed_box(cx: &mut TestAppContext) {
-    use ferrite_ui::theme::{NAV_CARD_H, NAV_CARD_H_SHORT, S4};
+fn a_hover_card_leaves_as_a_popover_does(cx: &mut TestAppContext) {
+    use ferrite_ui::motion;
+    use ferrite_ui::theme::{MOTION_CONTROL_HOVER, MOTION_POPOVER_OUT, ROW};
+    motion::testing::drive();
+    let (_view, _kept, _heard, _doors, cx) = open(kept(&[(1, Section::Active)]), cx);
+    // A frame as the window's root draws one: the hover clock stamped at
+    // its top, the views still fading at the last frame's tail notified
+    // with it, and the blends ticked at its tail.
+    let frame = |cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.update(|_, cx| {
+            motion::hover_frame_start(cx);
+            motion::hover_fading_views().into_iter().for_each(|view| cx.notify(view));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            motion::hover_fades_active();
+        });
+        cx.run_until_parked();
+    };
+    let frames = |ms: u64, cx: &mut VisualTestContext| (0..=ms / 16 + 1).for_each(|_| frame(cx));
+    let at = center(cx, "nav-thread-1".into());
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    frames(MOTION_CONTROL_HOVER.ms, cx);
+    assert!(shows(cx, "nav-hover-card"), "under the pointer");
+    let row = cx.debug_bounds("nav-thread-1").expect("its row");
+    let away = gpui::point(row.center().x, row.bottom() + px(3. * ROW));
+    cx.simulate_mouse_move(away, None, Modifiers::none());
+    frame(cx);
+    assert!(shows(cx, "nav-hover-card"), "leaving");
+    frames(MOTION_POPOVER_OUT.ms, cx);
+    assert!(!shows(cx, "nav-hover-card"), "gone once it has left");
+}
+
+/// A Thread's row is one line (the prototype's `.nrow.t`): `ROW` high
+/// whatever its checkout says, a hairline from the next, its age `AGE_W`
+/// wide against the row's `S4` padding.
+#[gpui::test]
+fn a_thread_row_is_one_line_a_hairline_from_the_next(cx: &mut TestAppContext) {
+    use ferrite_ui::theme::{AGE_W, HAIRLINE_W, ROW, S4};
     let mut first = kept(&[(1, Section::Active), (2, Section::Active)]);
     first.branches.insert(1, "t3/improve-sidebar-architecture");
     let (_view, _kept, _heard, _doors, cx) = open(first, cx);
@@ -588,82 +628,13 @@ fn a_thread_card_is_three_lines_in_a_fixed_box(cx: &mut TestAppContext) {
         let key: &'static str = format!("{name}-{number}").leak();
         cx.debug_bounds(key).unwrap_or_else(|| panic!("{key} drawn"))
     };
-    let card = at(cx, "nav-thread", 1);
-    let line1 = at(cx, "nav-card-line1", 1);
-    let line2 = at(cx, "nav-card-line2", 1);
-    let line3 = at(cx, "nav-card-line3", 1);
-    let title = at(cx, "nav-title", 1);
-    assert_eq!(card.size.height, px(NAV_CARD_H));
-    assert_eq!(line1.top() - card.top(), px(8.0), "8px over line 1");
-    assert_eq!(line1.size.height, px(20.0));
-    assert_eq!(line2.top() - line1.bottom(), px(4.0));
-    assert_eq!(line2.size.height, px(20.0));
-    assert_eq!(line3.top() - line2.bottom(), px(2.0));
-    assert_eq!(line3.size.height, px(16.0));
-    assert_eq!(card.bottom() - line3.bottom(), px(8.0), "8px under line 3");
-    assert!(
-        (title.left() - (card.left() + px(S4))).abs() < px(0.5),
-        "the title 10px in: {title:?} in {card:?}"
-    );
+    let branched = at(cx, "nav-thread", 1);
     let bare = at(cx, "nav-thread", 2);
-    assert_eq!(bare.size.height, px(NAV_CARD_H_SHORT), "no checkout: it hugs");
-    assert!(!shows(cx, "nav-card-line3-2"));
-    let (upper, lower) = if card.top() < bare.top() { (card, bare) } else { (bare, card) };
-    assert!(
-        lower.top() - upper.bottom() >= px(4.0),
-        "2px item padding above and below each card"
-    );
-}
-
-/// A wheel turn over the list, `y` pixels.
-fn wheel(cx: &mut VisualTestContext, y: f32) {
-    cx.simulate_event(gpui::ScrollWheelEvent {
-        position: gpui::point(px(100.), px(200.)),
-        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(y))),
-        ..Default::default()
-    });
-    cx.run_until_parked();
-}
-
-fn active(count: u64) -> Kept {
-    let listed: Vec<_> = (1..=count).map(|number| (number, Section::Active)).collect();
-    kept(&listed)
-}
-
-/// The list fades at whichever edge has rows past it, 12px deep, never
-/// slicing a row against the head or the foot: the foot while rows remain
-/// below, the top once it has scrolled, and neither edge with nothing past
-/// it.
-#[gpui::test]
-fn the_list_fades_at_the_edges_rows_pass(cx: &mut TestAppContext) {
-    let (_view, _kept, _heard, _doors, cx) = open(active(24), cx);
-    cx.simulate_resize(gpui::size(px(1000.), px(320.)));
-    cx.run_until_parked();
-    assert!(shows(cx, "nav-fade-foot"), "rows below: the foot fades");
-    assert_eq!(
-        cx.debug_bounds("nav-fade-foot").unwrap().size.height,
-        px(ferrite_ui::theme::NAV_EDGE_FADE)
-    );
-    assert!(!shows(cx, "nav-fade-top"), "at the top: nothing above");
-    wheel(cx, -40.);
-    assert!(shows(cx, "nav-fade-top"), "scrolled: the top fades");
-    assert!(shows(cx, "nav-fade-foot"));
-    wheel(cx, -40_000.);
-    assert!(shows(cx, "nav-fade-top"));
-    assert!(!shows(cx, "nav-fade-foot"), "at the end: nothing below");
-}
-
-/// A list scrolled in a short window and grown back until it fits has
-/// nothing above it: its top fade goes with the frame that clamps the
-/// scroll, whatever the render before it read.
-#[gpui::test]
-fn a_list_grown_back_to_fit_drops_its_top_fade(cx: &mut TestAppContext) {
-    let (_view, _kept, _heard, _doors, cx) = open(active(6), cx);
-    cx.simulate_resize(gpui::size(px(1000.), px(320.)));
-    cx.run_until_parked();
-    wheel(cx, -40_000.);
-    assert!(shows(cx, "nav-fade-top"), "scrolled: the top fades");
-    cx.simulate_resize(gpui::size(px(1000.), px(1200.)));
-    cx.run_until_parked();
-    assert!(!shows(cx, "nav-fade-top"), "it all fits: no fade stays");
+    assert_eq!(branched.size.height, px(ROW), "a branch adds no line");
+    assert_eq!(bare.size.height, px(ROW));
+    let (upper, lower) = if branched.top() < bare.top() { (branched, bare) } else { (bare, branched) };
+    assert_eq!(lower.top() - upper.bottom(), px(HAIRLINE_W));
+    let age = at(cx, "nav-row-time", 1);
+    assert_eq!(age.size.width, px(AGE_W));
+    assert_eq!(branched.right() - age.right(), px(S4));
 }

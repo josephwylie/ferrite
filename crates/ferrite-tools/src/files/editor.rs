@@ -1,6 +1,6 @@
-//! The Files editor (Claude's, `files-code.png`): one file as numbered lines
-//! in the code face, the caret's line on a wash with its number bright,
-//! soft-wrapped, in syntax colour, and **editable** — it types, selects,
+//! The Files editor: one file as numbered lines in the prototype's code
+//! face (`.diff`, Geist Mono 12 on `LH_DIFF`), the caret's line on a wash
+//! with its number bright while it has the keyboard, soft-wrapped, in syntax colour, and **editable** — it types, selects,
 //! cuts, copies, pastes, undoes, indents and saves, by itself after a
 //! pause (`Auto save`) or on ⌘S.
 //!
@@ -585,7 +585,7 @@ impl Editor {
 
     fn page(&self) -> isize {
         let viewport = self.list.viewport_bounds().size.height;
-        ((viewport / px(theme::LH_LG)) as isize - 1).max(1)
+        ((viewport / px(theme::LH_DIFF)) as isize - 1).max(1)
     }
 
     fn line_start(&mut self, select: bool, cx: &mut Context<Self>) {
@@ -753,8 +753,8 @@ impl Editor {
         div()
             .flex()
             .w_full()
-            .min_h(px(theme::LH_LG))
-            .when(current, |row| row.bg(theme::SEL))
+            .min_h(px(theme::LH_DIFF))
+            .when(current && focused, |row| row.bg(theme::SEL))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
@@ -769,7 +769,7 @@ impl Editor {
                     .w(px(theme::READER_NUMBER_W))
                     .pr(px(theme::READER_NUMBER_GAP))
                     .text_size(px(theme::T_SM))
-                    .text_color(rgb(if current {
+                    .text_color(rgb(if current && focused {
                         theme::TEXT
                     } else {
                         theme::TEXT_2
@@ -906,8 +906,9 @@ impl Render for Editor {
             .flex_col()
             .size_full()
             .font_family(theme::FONT_CODE)
-            .text_size(px(theme::T_MD))
-            .line_height(px(theme::LH_LG))
+            .font_weight(theme::W_CODE)
+            .text_size(px(theme::T_SM))
+            .line_height(px(theme::LH_DIFF))
             .text_color(rgb(theme::SYN_PLAIN))
             .on_mouse_move(
                 cx.listener(|editor, event: &MouseMoveEvent, _, cx| editor.drag(event, cx)),
@@ -1001,10 +1002,10 @@ impl Render for Editor {
             .w_full()
             .flex_1()
             .min_h_0()
-            .py(px(theme::S4)),
+            .pb(px(theme::S4)),
         )
         .children(self.status_bar(cx))
-        .children(self.find.as_ref().map(|find| find.bar()))
+        .children(self.find.as_ref().map(|find| find.bar(cx)))
     }
 }
 
@@ -1191,7 +1192,7 @@ impl Element for CodeLine {
                 };
                 window.paint_quad(fill(
                     Bounds::from_corners(point(left, top), point(right, top + line_height)),
-                    theme::ACCENT_SOFT,
+                    theme::SELECTION,
                 ));
                 top += line_height;
             }

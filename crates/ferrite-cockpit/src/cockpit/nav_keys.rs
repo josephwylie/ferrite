@@ -21,7 +21,7 @@ impl CockpitView {
             nav.items(inputs)
                 .into_iter()
                 .find(|cursor| matches!(cursor.item, NavItem::Thread(thread) if Some(thread) == shown))
-                .or_else(|| nav.first_card(inputs))
+                .or_else(|| nav.first_thread(inputs))
         });
         self.focus_nav_on(start, window, cx);
     }
@@ -40,10 +40,10 @@ impl CockpitView {
             .update(cx, |nav, cx| nav.take_keys(start, window, cx));
     }
 
-    /// The nav's first card, as ⌘I's cursor starts on it.
-    pub(super) fn first_nav_card(&self, cx: &App) -> Option<NavCursor> {
+    /// The nav's first Thread, as ⌘I's cursor starts on it.
+    pub(super) fn first_nav_thread(&self, cx: &App) -> Option<NavCursor> {
         let nav = self.nav_view.read(cx);
-        nav.first_card(nav.inputs()?)
+        nav.first_thread(nav.inputs()?)
     }
 
     /// ⌘W while the list holds the keys: the cursor's Thread parks, and

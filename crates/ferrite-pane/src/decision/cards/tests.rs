@@ -132,10 +132,7 @@ fn open(
         rich: TextCache::default(),
         forms,
         request_error: None,
-        short: false,
-        overlay: true,
         narrow: false,
-        inset: theme::tx_inset_at(900., true),
         requests: requests.into_iter().map(|request| (request, false)).collect(),
         kept_in: None,
     };

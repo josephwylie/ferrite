@@ -1,4 +1,6 @@
-use crate::{FontId, GlyphId, Pixels, PlatformTextSystem, Point, SharedString, Size, point, px};
+use crate::{
+    FontId, GlyphId, Pixels, PlatformTextSystem, Point, SharedString, Size, TextWrap, point, px,
+};
 use collections::FxHashMap;
 use parking_lot::{Mutex, RwLock, RwLockUpgradableReadGuard};
 use smallvec::SmallVec;
@@ -191,12 +193,17 @@ impl LineLayout {
         &self,
         text: &str,
         wrap_width: Pixels,
+        text_wrap: TextWrap,
         max_lines: Option<usize>,
     ) -> SmallVec<[WrapBoundary; 1]> {
         let mut boundaries = SmallVec::new();
         let mut first_non_whitespace_ix = None;
         let mut last_candidate_ix = None;
         let mut last_candidate_x = px(0.);
+        // Ferrite's patch (`TextWrap::Pretty`): the line's break candidate
+        // before its last, and the last word of the line before this one.
+        let mut candidate_before_last = None;
+        let mut last_word_of_line_before = None;
         let mut last_boundary = WrapBoundary {
             run_ix: 0,
             glyph_ix: 0,
@@ -226,16 +233,16 @@ impl LineLayout {
 
             // Here is very similar to `LineWrapper::wrap_line` to determine text wrapping,
             // but there are some differences, so we have to duplicate the code here.
-            if LineWrapper::is_word_char(ch) {
-                if prev_ch == ' ' && ch != ' ' && first_non_whitespace_ix.is_some() {
-                    last_candidate_ix = Some(boundary);
-                    last_candidate_x = x;
-                }
+            let is_candidate = if LineWrapper::is_word_char(ch) {
+                prev_ch == ' ' && first_non_whitespace_ix.is_some()
             } else {
-                if ch != ' ' && first_non_whitespace_ix.is_some() {
-                    last_candidate_ix = Some(boundary);
-                    last_candidate_x = x;
-                }
+                ch != ' ' && first_non_whitespace_ix.is_some()
+            };
+            if is_candidate {
+                candidate_before_last = last_candidate_ix
+                    .replace(boundary)
+                    .map(|ix| (ix, last_candidate_x));
+                last_candidate_x = x;
             }
 
             if ch != ' ' && first_non_whitespace_ix.is_none() {
@@ -244,8 +251,11 @@ impl LineLayout {
 
             let next_x = glyphs.peek().map_or(self.width, |(_, _, x)| *x);
             let width = next_x - last_boundary_x;
+            // Ferrite's patch: a space after the line's first word hangs, as
+            // in `LineWrapper::wrap_line`.
+            let hangs = ch == ' ' && first_non_whitespace_ix.is_some();
 
-            if width > wrap_width && boundary > last_boundary {
+            if width > wrap_width && boundary > last_boundary && !hangs {
                 // When used line_clamp, we should limit the number of lines.
                 if let Some(max_lines) = max_lines
                     && boundaries.len() >= max_lines.saturating_sub(1)
@@ -253,6 +263,7 @@ impl LineLayout {
                     break;
                 }
 
+                last_word_of_line_before = candidate_before_last.take();
                 if let Some(last_candidate_ix) = last_candidate_ix.take() {
                     last_boundary = last_candidate_ix;
                     last_boundary_x = last_candidate_x;
@@ -263,6 +274,17 @@ impl LineLayout {
                 boundaries.push(last_boundary);
             }
             prev_ch = ch;
+        }
+
+        // A last line with no break candidate holds one word; it starts on
+        // the line before's last word instead, if the two fit.
+        if text_wrap == TextWrap::Pretty
+            && last_candidate_ix.is_none()
+            && let Some((word, word_x)) = last_word_of_line_before
+            && self.width - word_x <= wrap_width
+            && let Some(last) = boundaries.last_mut()
+        {
+            *last = word;
         }
 
         boundaries
@@ -598,7 +620,7 @@ impl LineLayoutCache {
     }
 
     /// Lay out a line that wraps at `wrap_width`. Ferrite: with room either
-    /// side of some ranges (`RunPadding`).
+    /// side of some ranges (`RunPadding`), breaking as `text_wrap` says.
     pub fn layout_wrapped_line<Text>(
         &self,
         text: Text,
@@ -606,6 +628,7 @@ impl LineLayoutCache {
         runs: &[FontRun],
         pads: &[RunPadding],
         wrap_width: Option<Pixels>,
+        text_wrap: TextWrap,
         max_lines: Option<usize>,
     ) -> Arc<WrappedLineLayout>
     where
@@ -618,6 +641,7 @@ impl LineLayoutCache {
             runs,
             pads,
             wrap_width,
+            text_wrap,
             force_width: None,
         } as &dyn AsCacheKeyRef;
 
@@ -640,7 +664,12 @@ impl LineLayoutCache {
             let unwrapped_layout =
                 self.layout_line_padded::<&SharedString>(&text, font_size, runs, pads, None);
             let wrap_boundaries = if let Some(wrap_width) = wrap_width {
-                unwrapped_layout.compute_wrap_boundaries(text.as_ref(), wrap_width, max_lines)
+                unwrapped_layout.compute_wrap_boundaries(
+                    text.as_ref(),
+                    wrap_width,
+                    text_wrap,
+                    max_lines,
+                )
             } else {
                 SmallVec::new()
             };
@@ -655,6 +684,7 @@ impl LineLayoutCache {
                 runs: SmallVec::from(runs),
                 pads: pads.iter().cloned().collect(),
                 wrap_width,
+                text_wrap,
                 force_width: None,
             });
 
@@ -700,6 +730,7 @@ impl LineLayoutCache {
             runs,
             pads,
             wrap_width: None,
+            text_wrap: TextWrap::Greedy,
             force_width,
         } as &dyn AsCacheKeyRef;
 
@@ -730,6 +761,7 @@ impl LineLayoutCache {
                 runs: SmallVec::from(runs),
                 pads: pads.iter().cloned().collect(),
                 wrap_width: None,
+                text_wrap: TextWrap::Greedy,
                 force_width,
             });
             let layout = Arc::new(layout);
@@ -984,6 +1016,7 @@ struct CacheKey {
     runs: SmallVec<[FontRun; 1]>,
     pads: SmallVec<[RunPadding; 1]>,
     wrap_width: Option<Pixels>,
+    text_wrap: TextWrap,
     force_width: Option<Pixels>,
 }
 
@@ -994,6 +1027,7 @@ struct CacheKeyRef<'a> {
     runs: &'a [FontRun],
     pads: &'a [RunPadding],
     wrap_width: Option<Pixels>,
+    text_wrap: TextWrap,
     force_width: Option<Pixels>,
 }
 
@@ -1087,6 +1121,7 @@ impl AsCacheKeyRef for CacheKey {
             runs: self.runs.as_slice(),
             pads: self.pads.as_slice(),
             wrap_width: self.wrap_width,
+            text_wrap: self.text_wrap,
             force_width: self.force_width,
         }
     }
@@ -1233,5 +1268,89 @@ mod tests {
 
         let positions = glyph_x_positions(&layout);
         assert_eq!(positions, vec![0.5, 0.5]);
+    }
+
+    /// `text`'s lines, set 10px a character and wrapped `width` characters
+    /// wide.
+    fn wrap(text: &str, width: usize, text_wrap: TextWrap) -> Vec<&str> {
+        let layout = LineLayout {
+            width: px(10. * text.chars().count() as f32),
+            runs: vec![ShapedRun {
+                font_id: FontId(0),
+                glyphs: text
+                    .char_indices()
+                    .enumerate()
+                    .map(|(n, (index, _))| glyph_at(10. * n as f32, index))
+                    .collect(),
+            }],
+            len: text.len(),
+            ..LineLayout::default()
+        };
+        let mut start = 0;
+        let mut lines: Vec<&str> = layout
+            .compute_wrap_boundaries(text, px(10. * width as f32), text_wrap, None)
+            .iter()
+            .map(|boundary| {
+                let end = layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix].index;
+                let line = text[start..end].trim_end();
+                start = end;
+                line
+            })
+            .collect();
+        lines.push(&text[start..]);
+        lines
+    }
+
+    #[test]
+    fn pretty_wrap_pulls_the_word_before_a_lone_last_word_down() {
+        assert_eq!(
+            wrap(
+                "nine greys became four surfaces and three corners.",
+                23,
+                TextWrap::Pretty
+            ),
+            ["nine greys became four", "surfaces and", "three corners."]
+        );
+    }
+
+    #[test]
+    fn pretty_wrap_leaves_a_last_line_of_two_words() {
+        assert_eq!(
+            wrap("four surfaces and three corners.", 20, TextWrap::Pretty),
+            ["four surfaces and", "three corners."]
+        );
+    }
+
+    #[test]
+    fn pretty_wrap_leaves_a_one_line_paragraph() {
+        assert_eq!(wrap("corners.", 20, TextWrap::Pretty), ["corners."]);
+    }
+
+    #[test]
+    fn pretty_wrap_keeps_a_lone_last_word_after_a_line_of_one_word() {
+        assert_eq!(
+            wrap("surfaces corners.", 10, TextWrap::Pretty),
+            ["surfaces", "corners."]
+        );
+    }
+
+    #[test]
+    fn pretty_wrap_skips_the_pull_when_the_last_line_would_not_fit() {
+        assert_eq!(
+            wrap("to overwhelmingly verbose", 18, TextWrap::Pretty),
+            ["to overwhelmingly", "verbose"]
+        );
+    }
+
+    #[test]
+    fn greedy_wrap_keeps_a_lone_last_word() {
+        assert_eq!(
+            wrap(
+                "nine greys became four surfaces and three corners.",
+                23,
+                TextWrap::Greedy
+            ),
+            ["nine greys became four", "surfaces and three", "corners."]
+        );
     }
 }

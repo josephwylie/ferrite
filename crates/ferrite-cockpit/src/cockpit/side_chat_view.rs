@@ -445,13 +445,4 @@ impl CockpitView {
         );
         cx.notify();
     }
-
-    /// Whether side chat `id`'s fork is answering.
-    pub(super) fn side_chat_running(&self, owner: ThreadKey, id: u64, cx: &gpui::App) -> bool {
-        self.panel.side_chat
-            .read(cx)
-            .fork(owner, id)
-            .and_then(|fork| self.cockpit.read(cx).thread(fork.thread))
-            .is_some_and(|open| open.transcript().status() == ferrite_core::transcript::Status::Streaming)
-    }
 }

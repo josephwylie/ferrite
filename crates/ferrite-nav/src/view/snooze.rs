@@ -4,8 +4,10 @@
 use ferrite_core::snooze;
 use ferrite_core::ThreadKey;
 use ferrite_pane::composer::Composer;
+use ferrite_ui::components;
+use ferrite_ui::theme::*;
 use gpui::prelude::*;
-use gpui::{div, px, Context, Div, Entity, Focusable, SharedString, Window};
+use gpui::{div, px, rgb, Context, Div, Entity, Focusable, SharedString, Window};
 
 use super::{NavEvent, NavInputs, NavView};
 
@@ -95,25 +97,50 @@ impl NavView {
     }
 }
 
+/// The field over the list, in the search field's face: what it snoozes,
+/// the line on `HOVER` with the focus ring, and how to write a time.
 fn field(field: &Editor, title: SharedString) -> Div {
+    let note = || {
+        div()
+            .px(px(S4))
+            .text_size(px(T_XS))
+            .line_height(px(LH_SM))
+            .text_color(rgb(TEXT_3))
+    };
     div()
+        .debug_selector(|| "nav-snooze-field".into())
         .flex()
         .flex_col()
+        .flex_shrink_0()
         .min_w_0()
-        .gap(px(ferrite_ui::theme::S4))
-        .px(px(ferrite_ui::theme::S4))
-        .py(px(ferrite_ui::theme::S4))
+        .gap(px(S2))
+        .mb(px(S5))
+        .text_size(px(T_SM))
         .child(
-            ferrite_ui::components::text_meta()
-                .child(format!("Snooze {title}"))
-                .truncate(),
+            div()
+                .px(px(S4))
+                .truncate()
+                .font_weight(W_LABEL)
+                .text_color(rgb(TEXT_2))
+                .child(format!("Snooze {title}")),
         )
-        .child(field.line.clone())
+        .child(components::focused(
+            div()
+                .flex()
+                .items_center()
+                .h(px(CTL))
+                .px(px(S4))
+                .rounded(px(R_CTL))
+                .bg(HOVER)
+                .text_color(rgb(TEXT))
+                .child(field.line.clone()),
+            true,
+        ))
         .child(
-            ferrite_ui::components::text_meta()
+            note()
                 .whitespace_normal()
                 .child("Local date/time: YYYY-MM-DD HH:MM, or a duration: 30m, 3h, 2d"),
         )
-        .child(ferrite_ui::components::text_meta().child("↵ snooze · esc cancel"))
+        .child(note().child("\u{21b5} snooze \u{b7} esc cancel"))
         .children(field.error.as_ref().map(|error| crate::notice(error.clone())))
 }

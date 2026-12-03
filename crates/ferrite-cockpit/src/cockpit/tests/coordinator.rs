@@ -61,32 +61,29 @@ fn the_coordinator_is_empty_until_the_operator_speaks(cx: &mut TestAppContext) {
     assert!(shows(cx, "coordinator-field"));
     assert!(!shows(cx, "coordinator-pane"));
     assert!(!shows(cx, "coordinator-proposals"), "no proposals yet");
-    for chooser in [
-        "coordinator-provider",
-        "coordinator-model",
-        "coordinator-effort",
-    ] {
-        assert!(shows(cx, chooser), "{chooser}");
-    }
+    assert!(!shows(cx, "coordinator-provider") && !shows(cx, "coordinator-effort"));
 
-    // Settings: Codex, chosen from the provider chooser.
-    click(cx, "coordinator-provider");
-    assert!(shows(cx, "context-menu"));
+    // Settings: Codex, chosen in the shared model picker its chip opens.
+    click(cx, "coordinator-model");
+    assert!(shows(cx, "model-picker"), "the chip opens the shared picker");
     let codex = view.read_with(cx, |view, cx| {
-        view.factory()
+        view.model_picker_view(cx)
             .unwrap()
-            .read(cx)
-            .picks()
+            .rows
             .iter()
-            .position(|(_, pick)| {
-                *pick
-                    == crate::cockpit::workflows::Pick::Coordinator(
-                        ferrite_factory::picker::CoordinatorPick::Provider(Provider::Codex),
-                    )
+            .position(|row| {
+                matches!(
+                    &row.consequence,
+                    crate::cockpit::menu_rows::Consequence::Provision(choice)
+                        if choice.provider == Provider::Codex
+                )
             })
-            .unwrap()
+            .expect("a Codex row")
     });
-    click(cx, &format!("context-menu-row-{codex}"));
+    view.update(cx, |view, cx| {
+        view.pick_in_model_picker(crate::cockpit::model_picker::Picked::Model(codex), cx)
+    });
+    tick(cx);
     view.read_with(cx, |view, cx| {
         let agent = view
             .cockpit
@@ -98,7 +95,10 @@ fn the_coordinator_is_empty_until_the_operator_speaks(cx: &mut TestAppContext) {
             .clone();
         assert_eq!(agent.map(|agent| agent.provider), Some(Provider::Codex));
         assert_eq!(view.coordinator_agent(cx).provider, Provider::Codex);
+        assert!(view.model_picker().is_some(), "a pick keeps the picker open");
     });
+    click(cx, "coordinator-model");
+    view.read_with(cx, |view, _| assert!(view.model_picker().is_none(), "its chip shuts it"));
 
     // The first words start it.
     click(cx, "coordinator-field");

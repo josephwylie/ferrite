@@ -69,7 +69,7 @@ fn annotation_editor_pointer_feedback_preserves_capture(cx: &mut TestAppContext)
     let rectangle = cx
         .debug_bounds("annotation-tool-Rectangle")
         .expect("Rectangle tool");
-    assert_eq!(rectangle.size.height, px(32.), "T3 drawing tool height");
+    assert_eq!(rectangle.size.height, px(ferrite_ui::theme::CTL), "a drawing tool is a tab");
     cx.simulate_click(rectangle.center(), Modifiers::none());
     let bounds = editor.read_with(cx, |editor, _| editor.picture_bounds().unwrap());
     let from = bounds.origin + point(bounds.size.width * 0.25, bounds.size.height * 0.25);
@@ -102,12 +102,12 @@ fn annotation_editor_pointer_feedback_preserves_capture(cx: &mut TestAppContext)
     // Every drawing tool reaches the same public feedback collection through
     // its real toolbar and pointer handlers; no native BrowserView is involved.
     let options = cx.debug_bounds("annotation-options").unwrap();
-    assert_eq!(options.size, size(px(32.), px(32.)));
+    assert_eq!(options.size, size(px(ferrite_ui::theme::CTL), px(ferrite_ui::theme::CTL)));
     cx.simulate_click(options.center(), Modifiers::none());
     let blue = cx.debug_bounds("annotation-ink-Blue").unwrap();
     cx.simulate_click(blue.center(), Modifiers::none());
     let width = cx.debug_bounds("annotation-width-6").unwrap();
-    assert_eq!(width.size.height, px(28.), "T3 style control height");
+    assert_eq!(width.size.height, px(ferrite_ui::theme::CTL), "a style is a tab");
     cx.simulate_click(width.center(), Modifiers::none());
     for (name, selector) in [
         ("Pen", "annotation-tool-Pen"),

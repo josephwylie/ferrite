@@ -243,6 +243,12 @@ fn window_size() -> (f32, f32) {
         .unwrap_or(SIZE)
 }
 
+/// `FERRITE_HEADLESS_LAUNCH=1`: open on the launch screen, as the app
+/// does; otherwise on the Cockpit at once.
+fn launch_screen() -> bool {
+    std::env::var("FERRITE_HEADLESS_LAUNCH").is_ok_and(|value| value.trim() == "1")
+}
+
 /// One off-screen Cockpit window and the hands that drive it.
 pub struct Driver {
     cx: HeadlessAppContext,
@@ -273,8 +279,13 @@ impl Driver {
                 gpui::size(gpui::px(width), gpui::px(height)),
                 |window, cx| {
                     let cockpit = cx.new(build);
-                    let content =
-                        cx.new(|cx| crate::cockpit_window::CockpitWindow::new(cockpit, window, cx));
+                    let content = cx.new(|cx| {
+                        if launch_screen() {
+                            crate::cockpit_window::CockpitWindow::launching(cockpit, window, cx)
+                        } else {
+                            crate::cockpit_window::CockpitWindow::new(cockpit, window, cx)
+                        }
+                    });
                     shell = Some(content.clone());
                     cx.new(|cx| {
                         gpui::component::Root::new(content, window, cx)

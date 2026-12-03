@@ -1,11 +1,11 @@
-//! Thread context has separate inline and popover visibility. Wide canvases
-//! reserve a conversation lane beside the persistent card; narrow canvases
-//! expose the same card through its title bar control.
+//! The Thread details card (the prototype's `.dcard`): laid over the
+//! Pane's body, opened and shut by its head control, ⌘⇧B or the palette.
 
 pub(super) mod content;
 mod lineage;
 
 use super::*;
+use ferrite_core::settings::ContextCardItem;
 use ferrite_ui::theme::*;
 
 /// How far left of the board's right edge (`board`) a toast moves so it is
@@ -36,12 +36,6 @@ impl CockpitView {
         let Some((thread, pane)) = self.focused_details(cx) else {
             return;
         };
-        if self.details_inline(pane, cx) {
-            self.panes[pane].read(cx).details.reset_pages();
-            self.apply_surface(thread, surfaces::SurfaceAction::ToggleDetails);
-            cx.notify();
-            return;
-        }
         if self.panes[pane].read(cx).details.is_open() {
             self.close_details(thread, window, cx);
             return;
@@ -86,33 +80,9 @@ impl CockpitView {
         cx.notify();
     }
 
-    /// Inline context requires a readable conversation lane and 160px of usable height.
-    pub(super) fn details_inline(&self, index: usize, cx: &gpui::App) -> bool {
-        ferrite_pane::details::inline(&self.panes[index].read(cx).details)
-    }
-
     /// A card open in a Pane that no longer holds the focus shuts: Escape
     /// only reaches the focused Pane's card.
     pub(super) fn tend_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let targets = self.columns.measured_at_rest(|| self.pane_rects(window, cx));
-        let current_rects = self.pane_rects(window, cx);
-        for (index, target) in targets {
-            let pane = &self.panes[index];
-            let current = current_rects
-                .iter()
-                .find(|(pane, _)| *pane == index)
-                .map_or(target.w, |(_, rect)| rect.w);
-            let width = current.min(target.w);
-            let fit = if self.columns.moving() {
-                pane.read(cx).details
-                    .fit_width
-                    .get()
-                    .map_or(width, |held| held.min(width))
-            } else {
-                width
-            };
-            pane.read(cx).details.fit_width.set(Some(fit));
-        }
         let focused = self.focused(cx);
         let stale: Vec<ThreadKey> = self
             .panes
@@ -140,38 +110,21 @@ impl CockpitView {
     /// Whether Pane `index` has a card to draw: only a Pane showing a
     /// Thread does.
     fn details_standing(&self, index: usize, cx: &gpui::App) -> bool {
-        if self.panes[index].thread().is_none() {
-            return false;
-        }
-        if self.details_inline(index, cx) {
-            self.details_inline_open(index)
-        } else {
-            self.panes[index].read(cx).details.is_open()
-        }
+        self.panes[index].thread().is_some() && self.panes[index].read(cx).details.is_open()
     }
 
     /// How much further in from the board's right edge a toast stands to
-    /// clear the Details cards open on the board.
+    /// clear the Details cards drawn on the board.
     pub(super) fn details_toast_inset(&self, window: &Window, cx: &gpui::App) -> f32 {
         let cards = self
             .pane_rects(window, cx)
             .into_iter()
             .filter(|(index, _)| self.details_standing(*index, cx))
-            .map(|(_, pane)| {
-                let right = pane.x + pane.w - S5;
-                let width = (pane.w - 2. * S5).clamp(0., DETAILS_W);
-                (right - width, right)
-            })
+            .filter_map(|(index, _)| self.panes[index].read(cx).details.drawn.get())
+            .map(|card| (f32::from(card.left()), f32::from(card.right())))
             .collect();
         let board = self.board_bounds(window, cx);
         toast_inset(cards, board.x + board.w)
-    }
-
-    pub(super) fn details_inline_open(&self, index: usize) -> bool {
-        self.panes[index]
-            .thread()
-            .and_then(|thread| self.panel.surfaces.get(thread))
-            .is_none_or(|state| state.details_inline_open)
     }
 
     pub(super) fn details_hold_focus(&self, window: &Window, cx: &gpui::App) -> bool {
@@ -185,7 +138,7 @@ impl CockpitView {
         let card = self.focused_details(cx).map(|(_, index)| index);
         let door = icon_button_as(
             "details-toggle",
-            ferrite_ui::icons::DETAILS,
+            ferrite_ui::icons::LIST,
             IconSize::Standard,
             "Toggle thread details",
             IconState::Toggle(self.details_open(cx)),
@@ -204,9 +157,11 @@ impl CockpitView {
         ferrite_ui::components::on_bounds(door, move |bounds, _, _| opener.set(Some(bounds)))
     }
 
+    /// The card's menu: a row for each of its groups, checked while shown,
+    /// then `Reset to default`.
     pub(super) fn details_menu_rows(&self) -> Vec<Option<(menu::Item, MenuVerb)>> {
         let prefs = &self.prefs.settings.context_card_preferences;
-        let mut rows: Vec<_> = ferrite_core::settings::ContextCardItem::ALL
+        let mut rows: Vec<_> = ContextCardItem::ALL
             .into_iter()
             .map(|item| {
                 Some((
@@ -223,7 +178,6 @@ impl CockpitView {
         rows
     }
 }
-
 
 #[cfg(test)]
 mod tests {

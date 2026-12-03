@@ -79,8 +79,8 @@ that happened to touch it, and nothing in the code said whose a field was.
   2026-11-26 amendment; the root's side is `cockpit/prs_view.rs`) owns the
   PRs destination's scope and filter, the lists it has read and the reads still
   out, the marked row and whether its detail shows, the PR view chosen, its
-  scroll and its focus; its keys answer on its own element. It reads the
-  Projects and an open PR through `prs_inputs`. The root holds it for the
+  scroll and its focus; its keys answer on its own element. It reads its
+  stops' handles and an open PR through `prs_inputs`. The root holds it for the
   window's life, so the list is as it was left at the next visit. It emits
   `PrsEvent`: the root asks the forge for a list and hands the answer to the
   view to wait on, reads an opened PR, gives the board back, or opens the
@@ -141,7 +141,7 @@ that happened to touch it, and nothing in the code said whose a field was.
   owns every diff the window has read, a Thread's Changes and each pull
   request's Code: its scope, the files read and the read still out, the
   folds and reviewed marks, the wrap, whitespace and test-file toggles,
-  the filter field, the list's scroll, and the last stage git refused.
+  the list's scroll, and the last stage git refused.
   One view for the window, with no render of its own: the root draws a
   diff wherever it shows (`changes_pane`), as the Panel's Changes Surface,
   a PR's Code in the Panel or the PRs' detail, since two of them can
@@ -169,11 +169,10 @@ that happened to touch it, and nothing in the code said whose a field was.
   Panel draws it as the Files Surface's body. The file tabs are stops of
   the Panel's row that the view declares (`tab_stops`) and the root
   enters as it draws the body, handing each tab its handle back. It reads
-  the Thread, whether the tree fits beside the editor, the `⋯` Menu
-  button, the tabs' handles and the diffs read (for `Show changes`)
+  the Thread, the tabs' handles and the diffs read (for `Show changes`)
   through a `Source` the root makes over `files_inputs`. It emits
-  `FilesEvent`: a file
-  opened from the tree, `Show changes`, Attach, ⌘P, a menu, the `⋯`.
+  `FilesEvent`: a file opened from the tree, `Show changes`, Attach, a
+  row's menu, the Files menu.
   A file opened from the tree goes through the root's `open_in_files`,
   the one way into a tab, since opening shows the Surface; a local image
   goes to the Pane's lightbox instead. The root makes a Thread's Files
@@ -227,13 +226,12 @@ that happened to touch it, and nothing in the code said whose a field was.
   A gone Thread's folds, hunks and scroll go with it.
 - **The toasts are the fourteenth.** `ToastsView` (`ferrite_nav::toasts`
   since the 2026-11-25 amendment; the root's side is `cockpit/toasts.rs`)
-  owns the Inbox's alerts (`NeedsYou`): what it heard of each machine,
+  owns the Inbox's alerts (`Inbox`): what it heard of each machine,
   what waits out its delay, the toasts standing and the system
   notifications posted, and the toast fading out. Its render is the toast
   float, drawing the newest toast's row as it read it and where the
   window placed it (the amendment below). It emits
-  `ToastEvent`: a quick answer, or what a toast opens, each taking the
-  toast down at once. It hears the Notices and the machines and rings
+  `ToastEvent`: what a toast opens, taking the toast down at once. It hears the Notices and the machines and rings
   them itself, and hands the chime and the system notifications to the
   root (the amendment below, the toasts hear for themselves). Taking a
   toast down when the list opens what it was about stays the root's. The window carries the view's alerts
@@ -280,13 +278,14 @@ that happened to touch it, and nothing in the code said whose a field was.
   address it last took from the Server, which tells an edit from it, and
   whether a new tab is being entered, while no page's controls apply. One
   view for the window, by Thread, with no render of its own: the root has
-  it draw the tab strip and the toolbar above the page (`browser_body`),
-  reading the Thread's tabs, the active one, whether a live page stands for
-  it and whether an annotation is open through `browser_chrome_inputs`. Go,
-  escape in the field, New tab and Cancel new tab are its own. It emits
-  `BrowserChromeEvent`: an action on the pages (a tab, Back, Forward,
-  Reload, Go, a tab's close), the annotate button, and New tab, which stops
-  a capture under way. An action is a Server call, so the root's
+  it draw the tab strip and the address row above the page
+  (`browser_body`), reading the Thread's tabs, the active one, whether a
+  live page stands for it and whether an annotation is open through
+  `browser_chrome_inputs`. Go, escape in the field, New tab (which the
+  page's menu asks of it) and Cancel new tab are its own. It emits
+  `BrowserChromeEvent`: an action on the pages (a tab, Go, a tab's
+  close), the annotate button, and New tab, which stops a capture under
+  way. An action is a Server call, so the root's
   `browser_action` sends it and tells the view it landed, and the root's
   pump has the field follow the active page's address. The page's dialog,
   its menu and an annotation read the new tab through the view. A gone
@@ -380,20 +379,14 @@ that happened to touch it, and nothing in the code said whose a field was.
   the view's state but a ready question's answers, and answer the Server,
   ⌘⏎ from across the room too. The open Decision is core's, and its reply
   error the Pane's. A gone Thread's rules go with it.
-- **The empty board is the twenty-first.** `EmptyBoardView`
-  (`ferrite_nav::empty_board` since the 2026-11-25 amendment; the root's
-  side is `cockpit/empty_board.rs`) owns the home's selected row and its list's
-  focus; its keys (↑ ↓ ⏎ under `EmptyBoard`) answer on its own element,
-  as the PRs' do. The root holds it for the window's life, so the row
-  stays where it was left at the next visit. It reads the CLIs' versions,
-  the ways to start that would do something now and the Threads used last
-  (each as its nav row names it) through `empty_board_inputs`. It emits `EmptyBoardEvent`: a way to
-  start's action, which the root dispatches, or a recent Thread, which the
-  root focuses when a Pane shows it and brings back when none does.
-  Whether it shows (no Pane on the board), the probe of the CLIs' versions,
-  which Settings reads too, and the focus pump that hands it the keyboard
-  stay the root's. It keeps nothing by Thread or Pane, so a gone Thread or
-  a dropped Pane leaves it nothing to free.
+- **The empty board was the twenty-first, and is no view now.** It owned
+  the home's selected row and its list's focus while the home listed ways
+  to start with ↑ ↓ ⏎ under `EmptyBoard`. The prototype's home asks its
+  question over the Threads used last and nothing more (⌘N, ⌘⇧N and ⌘K
+  start work from anywhere), so it has no state to own:
+  `ferrite_nav::empty_board::empty_board` draws the recent Threads the
+  root hands it, and a press calls back into the root, which focuses the
+  Thread when a Pane shows it and brings it back when none does.
 - **The Archive is the twenty-second, and the Factory's first slice.**
   `ArchiveView` (`ferrite_factory::archive` since the 2026-11-25
   amendment; the root's side is `cockpit/archive.rs`) owns a Factory's
@@ -403,18 +396,18 @@ that happened to touch it, and nothing in the code said whose a field was.
   leaves the board's place, as before. Its render is the Archive's list
   beside the Task panel, reading the archived Tasks that match its search
   and the open Task through `archive_inputs`. It emits `ArchiveEvent`: a
-  row opens its Task, Board gives the board back. Whether the Archive
-  shows stays the Factory's (`archive_shown`), as whether the PRs show is
-  the root's `destination`: opening a Task, the outline and the board
-  head's button decide it. Reopening and parking an earlier Worker are
+  row opens its Task. Whether the Archive shows stays the Factory's
+  (`archive_shown`), as whether the PRs show is the root's `destination`:
+  opening a Task, the outline, the Board tab and the Archive's button in
+  the view head decide it. Reopening and parking an earlier Worker are
   Server calls, so `read_worker` stays the root's and hands the view the
   Worker it opened; the Task panel that draws its transcript and the
-  Workers a Task had, Clear completed and the store's trouble stay the
-  root's drawing. A gone Thread's Worker being read goes with it
-  (`forget_gone_threads`). The rest of the Factory moves leaves first, so
-  the shell's own move is small: Direction (the per-Task answer boxes,
-  whether the open one holds the keyboard, and the Rework and Direct this
-  task sheets as last closed), then Starts, the Workflows editor, the
+  Workers a Task had and the store's trouble stay the root's drawing. A
+  gone Thread's Worker being read goes with it (`forget_gone_threads`).
+  The rest of the Factory moves leaves first, so the shell's own move is
+  small: Direction (the per-Task answer boxes, whether the open one holds
+  the keyboard, and the Rework and Direct this task sheets as last
+  closed), then Starts, the Workflows editor, the
   Coordinator surface, and last the shell, `FactoryView` itself, with
   the Task panel and the board.
 - **Direction is the twenty-third, the Factory's second slice.**
@@ -545,28 +538,28 @@ that happened to touch it, and nothing in the code said whose a field was.
   owns what the Factory keeps for every surface: which surface shows
   (`surface`) and whether the Archive stands in the Board's place, the
   open Task and its panel's tab, the last command's `note`, the New task
-  sheet as last closed (`kept`), the columns' scroll and the column it
-  last brought into view, the skills found, the open picker's rows
+  sheet as last closed (`kept`), the lanes' scroll and the lane it last
+  brought into view, the skills found, the open picker's rows
   (`picks`) and the five leaf views. Until that amendment it had no
   render of its own: the
   Coordinator's Pane and a Worker's are drawn only by the root
   (`pane_slot`), so the root has it draw the board (`board`), reading
-  through `factory_inputs` the Project's title, each Task on the board as
-  its card says it (`TaskCard`), how many the Archive holds, the tabs'
-  counts, the board's width and the store's trouble, and hands in what
+  through `factory_inputs` each Task on the board as its card says it
+  (`TaskCard`) and the store's trouble, and hands in what
   only it draws: the Coordinator's surface round its Pane, and for the
   open Task's panel the Task as the board says it now with, on the Worker
   tab, the Worker's Pane, an earlier Worker read or the Workers it had
-  (`TaskPanel`, `task_panel_inputs`). The view draws the head (the title
-  and count, the surface tabs, the note, Clear completed, the Archive's
-  button, New task), the trouble, and the surface shown: the Workflows
-  editor, the Archive's list, the Board's six columns of cards, each with
-  the Task panel (its status, Stop, Resume, Delete, Close, the tabs, the
-  Overview with the Task's say and pull request, Activity, Context).
+  (`TaskPanel`, `task_panel_inputs`). The view draws the head's tools,
+  which the view head holds (`head_tools`: the note, the surface tabs,
+  the Archive's button, New task), the trouble, and the surface shown:
+  the Workflows editor, the Archive's list, the Board's six lanes of
+  cards, each with the Task panel (its status, Stop, Resume, Delete,
+  Close, the tabs, the Overview with the Task's say and pull request,
+  Activity, Context).
   Dismissing the note, opening the Archive, a card pressed again and
   Close are its own. It emits `FactoryEvent`: a surface tab, which the
   root shows (`factory_surface`, the Board's closing the Archive first),
-  Clear completed and Stop, Resume or Delete (`Command`), Server asks
+  Stop, Resume or Delete (`Command`), Server asks
   sent through `task_command`, New task, whose sheet the sheet host
   shows, a card (`OpenTask`), which `open_task` opens, and a panel's tab
   (`Tab`), as `task_tab`, which hands the Worker's Pane the keyboard.
@@ -613,8 +606,8 @@ that happened to touch it, and nothing in the code said whose a field was.
   view.** `ModelPickerView` (`cockpit/model_picker.rs`) owns what the
   provider, model and effort picker keeps while it is up: every Provider's
   model rows, each carrying its pick, and which of them the tab or the
-  search lists, the Reasoning column's rungs, the tab and the rail pill's
-  slide, the column the arrows act in and each column's cursor, the list's
+  search lists, the Reasoning column's rungs, the tab, the column the
+  arrows act in and each column's cursor, the list's
   scroll, the search line, and the favourites it ranks by. The popup slot
   holds it (`Popup::ModelPicker`), made as the picker opens, so it goes
   as the popup does, as the floats hold the palette. What it lists the
@@ -633,10 +626,8 @@ that happened to touch it, and nothing in the code said whose a field was.
   the window's settings and hands back. A pick from a picker fading out
   is dropped. The slot keeps what is the slot's (ADR 0043): the Pane the
   picker hangs over, opening it, closing it on esc or a press outside,
-  where the keyboard goes back, and the permission mode menu nested in
-  it, which only the root opens and closes. The footer stays the root's
-  drawing, since the permission mode is the Session's: the root hangs the
-  view and the footer in one surface over the Composer (`model_picker_element`).
+  and where the keyboard goes back. The root hangs the view in its
+  surface over the Composer (`model_picker_element`).
   It keeps nothing by Thread, so a gone Thread leaves it nothing to free.
 
 ## What does not get a view
@@ -649,10 +640,11 @@ The Thread details card is the example. What it keeps is each Pane's
 `DetailsCard` (`ferrite-pane`, `details.rs`): whether it is open and its
 exit, and how many `Show more` presses its `Previous agents` has had
 (`previous_pages`, back to none as it opens), which only its own methods
-write, its focus and scroll, its density measurements, and where its
-canvas, card and opener were laid out. Whether it stands beside the
-transcript, and whether its `Previous agents` is unfolded, are the
-Thread's saved Surfaces (`details_inline_open`, `previous_agents_open`). Its rows the root builds in `details_content`
+write, its focus and scroll, and where its card and opener were laid
+out. The card lays itself out over the Pane's body at its top right and
+scrolls past the room it has: nothing measures the body for it. Whether
+its `Previous agents` is unfolded is one of the Thread's saved Surfaces
+(`previous_agents_open`). Its rows the root builds in `details_content`
 into plain values that draw themselves (`ferrite_pane::details::content`); a
 watched PR's eye is one more value on its `PrBlock`, the watch's URL from
 the Thread's digest (`Facts::watched_pr`), and its press calls the root's
@@ -670,13 +662,14 @@ slot (ADR 0043).
 
 The image lightbox is the second. What it keeps is each Pane's preview's
 `Lightbox` (`ferrite-pane`, `preview.rs`): the image viewer, the gallery
-and the image shown in it, where it grew from and whether its zoom menu
-is open, which only the preview's own methods write (`open`,
-`step_image`, `set_zoom_menu`, `close_lightbox`); the viewer is an entity
-of its own, which keeps the zoom and the pan. The root draws it over the
-window in `lightbox_element` (`cockpit/lightbox.rs`) for the focused Pane,
-and what stays on the root is the root's: handing the keyboard back to
-the Pane as it closes, and ⌘W closing it before anything else.
+and the image shown in it, and the thumbnail it flew out of, which only
+the preview's own methods write (`open`, `step_image`, `close_lightbox`);
+the viewer is an entity of its own, which keeps the zoom and the pan. The
+root draws it over the window in `lightbox_element`
+(`cockpit/lightbox.rs`) for the focused Pane, and what stays on the root
+is the root's: handing the keyboard back to the Pane as it closes, ⌘W
+closing it before anything else, and its right-click menu, a context
+menu in the popup slot (ADR 0043) like the details card's.
 
 A page's right-click menu is the third. What it keeps on the root's
 `Browser` is the right-click the page reported (`context`), which only
@@ -1111,12 +1104,12 @@ hearing, and the pump knows nothing of them.
 
 - **`ToastsView` tends itself.** On the model's `Arrived`, a notify of
   the root or of the window's machines, it tends (`tend`): it hears what
-  each held machine's Notices say (`news`, `NeedsYou::hear`; ADR 0045),
+  each held machine's Notices say (`news`, `Inbox::hear`; ADR 0045),
   rings what waited out its delay and takes down what went
-  (`NeedsYou::ring`), keeps the system notifications posted, and looks.
+  (`Inbox::ring`), keeps the system notifications posted, and looks.
   A pump run that brought nothing emits no `Arrived` and notifies
   nothing, so it reads no Notice. The view holds one timer for the next
-  of its own times (`set_clock`, at `NeedsYou::next_due`): an alert's
+  of its own times (`set_clock`, at `Inbox::next_due`): an alert's
   one-second delay, a toast's five- or eight-second end, the wait for a
   machine not yet heard from. It is set again only when that time moves.
 - **The window plays and posts.** What a tend rang it says as
@@ -1482,9 +1475,9 @@ Cockpit, and each of its tests opened a Cockpit window.
   0.6-0.8 s in its own window on average, against 2.0-11.9 s in a
   Cockpit window.
 
-- **The nav's crate.** `ferrite-nav` holds the empty board
-  (`Source<EmptyBoardInputs>`; a recent Thread comes as the fields of its
-  nav row it draws, its mark, name and Project). A one-line edit to it,
+- **The nav's crate.** `ferrite-nav` holds the empty board (a recent
+  Thread comes as the fields of its nav row it draws, its name and
+  Project). A one-line edit to it,
   to its tests green and a typecheck, took 15-18 s through the Cockpit
   and takes 4-5 s in `ferrite-nav` (6-8 s with the Cockpit's typecheck
   after it); one of its tests takes 0.02-0.14 s in its own window, against
@@ -1516,8 +1509,8 @@ Cockpit, and each of its tests opened a Cockpit window.
   factory, not a door in the inputs, since a row's Snooze button comes
   and goes with the row. The machine notices (`MachineNotice`) and their
   reconnect grace are the view's; the rename field's look is
-  `ferrite_ui::components::rename_field`, which the board's title
-  rename shares. The root keeps what the rest of the window decides: the list
+  `ferrite_ui::field::in_place`, which the board's title rename
+  shares. The root keeps what the rest of the window decides: the list
   and its order (`listed_threads`, `thread_order`), the notice, the
   shelves' folds, the Filter and Snooze rows, a Park's undo
   (`nav_undo.rs`) and the keys that move focus to the list
@@ -1528,8 +1521,8 @@ Cockpit, and each of its tests opened a Cockpit window.
   render now. The reader reads `Source<PrInputs>` (what is shown, its
   read, the `⋯`'s `MenuDoor` and the handles of its stops) and asks
   `Source<bool, PrTarget>` whether an answer is still wanted, so one
-  for a closed tab is let go. The PRs read `Source<PrsInputs>` (the
-  Projects) and hold the window's reader as a child; Code's body for
+  for a closed tab is let go. The PRs read `Source<PrsInputs>` (their
+  stops' handles) and hold the window's reader as a child; Code's body for
   both is a `ferrite_tools::changes::ChangesPane` the root makes, handed
   in as an `AnyView`, since a feature crate does not reach another. The
   reader's stops are handles the root enters in the Panel's row as it

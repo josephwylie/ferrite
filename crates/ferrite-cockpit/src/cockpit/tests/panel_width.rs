@@ -1,9 +1,9 @@
-//! The Panel's width: the one the operator drags to is theirs, and a
-//! tool's own least (Files, Changes, a file) only widens what is drawn.
+//! The Panel's width: the one the operator drags to is theirs, and every
+//! tab draws at it.
 use super::*;
 use crate::cockpit::panel::least_w;
 use crate::cockpit::surfaces::SurfaceId;
-use ferrite_ui::theme::{CAPTION_ALLOWANCE, DOCK_THREAD_MIN_W, FILES_EDITOR_MIN_W};
+use ferrite_ui::theme::{CAPTION_ALLOWANCE, DOCK_THREAD_MIN_W, FILES_TREE_W};
 use std::time::Duration;
 
 fn window<'a>(
@@ -40,7 +40,7 @@ fn chosen(view: &Entity<CockpitView>, thread: ThreadKey, cx: &mut gpui::VisualTe
 /// Drag the Panel's left edge until the Panel is `width` wide.
 fn drag_to(width: f32, window: f32, cx: &mut gpui::VisualTestContext) {
     let edge = cx.debug_bounds("panel-edge").expect("the edge").center();
-    let to = gpui::point(px(window - width), edge.y);
+    let to = gpui::point(px(window - ferrite_ui::theme::WINDOW_PAD - width), edge.y);
     cx.simulate_mouse_down(edge, MouseButton::Left, gpui::Modifiers::none());
     cx.simulate_mouse_move(to, MouseButton::Left, gpui::Modifiers::none());
     cx.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::none());
@@ -62,12 +62,15 @@ fn show(
 /// and in a strip that overflows that can take the first tab out of sight.
 fn back_to_overview(cx: &mut gpui::VisualTestContext) {
     settles(cx);
+    let mut presses = 0;
     let tab = loop {
         let tab = cx.debug_bounds("panel-tab-Overview").expect("the Overview tab");
         let strip = cx.debug_bounds("panel-tabs").expect("the strip");
         if tab.left() >= strip.left() {
             break tab.center();
         }
+        presses += 1;
+        assert!(presses < 20, "the chevron brings the Overview tab back: {tab:?} {strip:?}");
         let left = cx
             .debug_bounds("panel-tabs-left")
             .expect("a chevron toward the Overview tab out of view");
@@ -78,34 +81,30 @@ fn back_to_overview(cx: &mut gpui::VisualTestContext) {
     leap(cx, Duration::from_secs(1));
 }
 
-/// A drag made on a tool whose least is wider than the drag keeps what the
-/// operator pulled to, not the tool's least: Overview shows it again.
+/// A drag made on any tab is the width every tab draws at: Files at it,
+/// and Overview after.
 #[gpui::test]
-fn a_drag_on_a_wide_tool_saves_the_width_dragged_to(cx: &mut TestAppContext) {
+fn a_drag_on_any_tab_is_every_tabs_width(cx: &mut TestAppContext) {
     let (view, thread, cx) = window("panel-width-drag", 1400., cx);
     show(&view, thread, SurfaceId::Files, cx);
-    let files = drawn(cx);
-    assert!(files > 500., "Files draws wide: {files}");
+    assert_eq!(drawn(cx), least_w(), "Files at the Panel's width");
     let to = 380. + CAPTION_ALLOWANCE;
     drag_to(to, 1400., cx);
     assert_eq!(chosen(&view, thread, cx), to, "what the pointer chose");
-    assert_eq!(
-        drawn(cx),
-        files,
-        "Files still draws no narrower than its least"
-    );
+    assert_eq!(drawn(cx), to, "Files follows the drag");
     show(&view, thread, SurfaceId::Overview, cx);
     assert_eq!(drawn(cx), to, "Overview is the width chosen");
 }
 
 /// At each window width, each tool opened and left again: the width chosen
-/// is the one saved, the Panel comes back to it, and the chat keeps its
+/// is the one saved, every tab draws at it, and the chat keeps its
 /// least. Each width is wider by the head's allowance, which the Panel
-/// takes from the window.
+/// takes from the window, and the window by the content card's two pads.
 #[gpui::test]
 fn every_tool_leaves_the_chosen_width_alone_at_any_window_width(cx: &mut TestAppContext) {
+    let pads = 2. * ferrite_ui::theme::WINDOW_PAD;
     for (window_w, chosen_w) in [(800., 360.), (1000., 380.), (1400., 440.)] {
-        let (window_w, chosen_w) = (window_w + CAPTION_ALLOWANCE, chosen_w + CAPTION_ALLOWANCE);
+        let (window_w, chosen_w) = (window_w + CAPTION_ALLOWANCE + pads, chosen_w + CAPTION_ALLOWANCE);
         let (view, thread, cx) = window(&format!("panel-width-{window_w}"), window_w, cx);
         drag_to(chosen_w, window_w, cx);
         let saved = chosen(&view, thread, cx);
@@ -113,12 +112,12 @@ fn every_tool_leaves_the_chosen_width_alone_at_any_window_width(cx: &mut TestApp
         let rest = drawn(cx);
         for id in [SurfaceId::Files, SurfaceId::Changes, SurfaceId::Browser] {
             show(&view, thread, id.clone(), cx);
+            assert_eq!(drawn(cx), rest, "{id:?} at the chosen width at {window_w}");
             if id == SurfaceId::Files {
+                let tree = f32::from(cx.debug_bounds("files-tree-column").expect("the tree").size.width);
                 let editor = f32::from(cx.debug_bounds("files-editor").expect("the editor").size.width);
-                assert!(
-                    editor >= FILES_EDITOR_MIN_W,
-                    "the editor stays readable at {window_w}: {editor}"
-                );
+                assert_eq!(tree, FILES_TREE_W, "the tree keeps its width at {window_w}");
+                assert!(editor > 0., "the editor takes the rest at {window_w}: {editor}");
             }
             let card = cx.update(|window, cx| view.read(cx).pane_rects(window, cx))[0].1;
             assert!(

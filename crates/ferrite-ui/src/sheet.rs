@@ -2,12 +2,12 @@
 //! image preview share. The Settings sheet's rules live in `theme.rs`
 //! (`Settings sheet`, WP-E).
 //!
-//! **The sheet recipe**: a `VEIL` over the Cockpit; the sheet is
-//! `SURFACE` at sheet size, radius `R_PANE`, a 1px `LINE_2` ring, the
-//! float shadow; a `MODAL_HEAD_H` head (the title
-//! in `TEXT` at `W_LABEL` and the one close control, `×` with the
-//! tooltip `Close esc`) over a `LINE_2` rule; a scrolling body; a footer
-//! pinned under a `LINE_2` rule. Inside: rows and rules, words for controls.
+//! **The sheet recipe**, the prototype's `.sheet`: a `VEIL` over the
+//! Cockpit; the sheet is `SURFACE` at sheet size, radius `R_PANE`, the
+//! `lift`; a `MODAL_HEAD_H` head (the title in `TEXT` at `W_LABEL` and the
+//! one close control, `×` with the tooltip `Close esc`) over a `LINE`; a
+//! scrolling body; a footer pinned under a `LINE`. Inside: rows and rules,
+//! words for controls.
 
 use gpui::prelude::*;
 use gpui::{div, px, rgb, AnyElement, App, Div, SharedString, Stateful};
@@ -54,7 +54,21 @@ pub fn sheet_fit(width: f32, max_height: f32) -> Div {
     sheet_frame(width).max_h(px(max_height))
 }
 
+/// A dialog, the prototype's `.palette`: `width` on `FLOAT` (a sheet is
+/// on `SURFACE`), otherwise the sheet's frame. It holds what it holds;
+/// the caller caps its height.
+pub fn dialog(width: f32) -> Div {
+    frame(width, FLOAT)
+}
+
 fn sheet_frame(width: f32) -> Div {
+    frame(width, SURFACE)
+}
+
+/// `width` at most `MODAL_VIEWPORT_FRACTION` of the window on `ground`,
+/// radius `R_PANE`, clipped to it, the `lift` (its `LINE_2` ring and drop)
+/// outside the box.
+fn frame(width: f32, ground: u32) -> Div {
     components::text_ui()
         .flex()
         .flex_col()
@@ -62,13 +76,11 @@ fn sheet_frame(width: f32) -> Div {
         .max_w(gpui::relative(MODAL_VIEWPORT_FRACTION))
         .overflow_hidden()
         .rounded(px(R_PANE))
-        .bg(rgb(SURFACE))
-        .border_1()
-        .border_color(LINE_2)
-        .shadow(components::float_shadow())
+        .bg(rgb(ground))
+        .shadow(components::lift())
 }
 
-/// A sheet's head: its title, then the close button, over a `LINE_2` rule.
+/// A sheet's head: its title, then the close button, over a `LINE`.
 /// The close button's tooltip names `esc`; no keycap repeats it.
 pub fn sheet_head(title: impl Into<SharedString>, close: impl IntoElement) -> Div {
     head(
@@ -126,7 +138,7 @@ fn head(title: Div, close: impl IntoElement) -> Div {
                 .child(close),
         )
         .border_b_1()
-        .border_color(LINE_2)
+        .border_color(LINE)
 }
 
 /// A sheet's close button, the one close control on every sheet: the
@@ -137,7 +149,7 @@ pub fn sheet_close(id: &'static str, label: &'static str, cx: &App) -> Button {
     components::icon_button(id, icons::CLOSE, components::IconSize::Standard, label, cx)
 }
 
-/// The pinned footer under a `LINE_2` rule: secondary actions left, the
+/// The pinned footer under a `LINE`: secondary actions left, the
 /// completing action right. It never scrolls with the body.
 pub fn sheet_footer(left: impl IntoElement, right: impl IntoElement) -> Div {
     div()
@@ -149,7 +161,7 @@ pub fn sheet_footer(left: impl IntoElement, right: impl IntoElement) -> Div {
         .px(px(S6))
         .py(px(MODAL_GAP))
         .border_t_1()
-        .border_color(LINE_2)
+        .border_color(LINE)
         .child(left)
         .child(right)
 }
@@ -158,16 +170,15 @@ pub fn sheet_footer(left: impl IntoElement, right: impl IntoElement) -> Div {
 mod tests {
     use super::*;
 
-    /// A sheet is the float's shell at sheet size — the float ground, the
-    /// `LINE_2` ring, radius `R_PANE`, the one float shadow — over the
-    /// veil.
+    /// A sheet is the prototype's `.sheet` — `SURFACE`, radius `R_PANE`,
+    /// the `lift` and no border of its own — over the veil.
     #[test]
     fn the_sheet_is_the_float_over_the_veil() {
         let mut drawn = sheet(SETTINGS_W, SETTINGS_H);
         let style = drawn.style();
         assert_eq!(style.background, Some(rgb(SURFACE).into()));
-        assert_eq!(style.border_color, Some(LINE_2.into()));
-        assert_eq!(style.box_shadow, Some(components::float_shadow()));
+        assert_eq!(style.border_color, None);
+        assert_eq!(style.box_shadow, Some(components::lift()));
         assert_eq!(style.corner_radii.top_left, Some(px(R_PANE).into()));
         assert_eq!(veil().style().background, Some(VEIL.into()));
     }

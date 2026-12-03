@@ -1,24 +1,22 @@
-use ferrite_ui::theme::{
-    ACCENT, FLOAT, HOVER, LINE, LINE_2, R_CAP, R_CARD, R_CTL, R_PANE, SEL, SUNKEN, TEXT, TEXT_2, VEIL,
-};
+//! Settings › Connections: this app and each environment as a setting
+//! card (`set_card`), the `+ Add` button under them, and the dialog that
+//! pairs a new environment (`sheet::dialog`), over its own veil.
+
 use super::*;
 use ferrite_ui::frame::settings::{
     ConnectionAction, ConnectionForm, ConnectionMode, ConnectionRow, ConnectionSuggestions,
     ConnectionSync, WindowAct,
 };
+use ferrite_ui::{field, form, motion};
+use gpui::component::input::InputState;
 use gpui::component::ElementExt;
+use gpui::{Entity, Focusable as _};
 
-fn text(value: impl Into<SharedString>, size: f32, color: u32) -> Div {
-    div()
-        .min_w_0()
-        .text_size(px(size))
-        .line_height(px(size * 1.5))
-        .text_color(rgb(color))
-        .child(value.into())
-}
-
+/// A text button that does `act`, named and selected by `id`; disabled
+/// (`!enabled`) it takes no press.
 fn button(
     id: impl Into<SharedString>,
+    kind: components::ButtonKind,
     label: impl Into<SharedString>,
     enabled: bool,
     act: WindowAct,
@@ -26,64 +24,52 @@ fn button(
 ) -> Button {
     let id = id.into();
     let label: SharedString = label.into();
-    components::faded_button(
-        id.clone(),
-        rgb(FLOAT).into(),
-        HOVER.into(),
-        SEL.into(),
-        rgb(TEXT).into(),
-        cx,
-    )
-    .debug_selector(move || id.to_string())
-    .accessibility_label(label)
-    .disabled(!enabled)
-    .tab_stop(enabled)
-    .h(px(32.))
-    .px(px(12.))
-    .rounded(px(R_CARD))
-    .border_1()
-    .border_color(LINE)
-    .when(!enabled, |button| button.opacity(0.5).cursor_default())
-    .on_click(move |_, window, cx| {
-        cx.stop_propagation();
-        if enabled {
-            act(window, cx);
-        }
-    })
+    components::text_button(id.clone(), kind, label.clone(), !enabled, cx)
+        .debug_selector(move || id.to_string())
+        .accessibility_label(label)
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            if enabled {
+                act(window, cx);
+            }
+        })
 }
 
-fn field(
+/// A labelled field (`field::text_field`) around the kit's input, bare, so
+/// the field's box is the one drawn. Selected by `id`.
+fn text_field(
     id: &'static str,
     label: &'static str,
     input: &Entity<InputState>,
     disabled: bool,
+    window: &Window,
+    cx: &App,
 ) -> Div {
+    let focused = input.read(cx).focus_handle(cx).is_focused(window);
+    let editor = gpui::Styled::h(
+        Input::new(input)
+            .appearance(false)
+            .aria_label(label)
+            .disabled(disabled),
+        px(CTL),
+    )
+    .px(px(0.))
+    .py(px(0.))
+    .text_size(px(T_SM));
     div()
-        .flex()
-        .flex_col()
         .flex_1()
         .min_w_0()
-        .gap(px(6.))
-        .child(text(label, 12., TEXT).font_weight(gpui::FontWeight::MEDIUM))
-        .child(
-            div().debug_selector(move || id.into()).child(
-                Input::new(input)
-                    .h(px(32.))
-                    .text_size(px(14.))
-                    .rounded(px(R_CARD))
-                    .bg(rgb(SUNKEN))
-                    .border_color(LINE)
-                    .aria_label(label)
-                    .disabled(disabled),
-            ),
-        )
+        .debug_selector(move || id.into())
+        .child(field::text_field(label.into(), editor, focused, "connection-field-focused"))
 }
 
+/// How to reach the environment: a setting card that presses, its mark
+/// over its name and what it means; the chosen one `SEL` in a `LINE_2`
+/// hairline.
 fn mode_card(
     mode: ConnectionMode,
     selected: bool,
     busy: bool,
-    compact: bool,
     choose: Rc<dyn Fn(ConnectionMode, &mut Window, &mut App)>,
     cx: &App,
 ) -> Button {
@@ -101,76 +87,40 @@ fn mode_card(
             icons::TERMINAL,
         ),
     };
-    components::faded_button(
-        id,
-        if selected {
-            SEL.into()
-        } else {
-            rgb(FLOAT).into()
-        },
-        HOVER.into(),
-        SEL.into(),
-        rgb(TEXT).into(),
-        cx,
-    )
-    .debug_selector(move || id.into())
-    .accessibility_label(title)
-    .selected(selected)
-    .disabled(busy)
-    .tab_stop(!busy)
-    .flex_1()
-    .min_w_0()
-    .h(px(if compact { 44. } else { 96. }))
-    .p(px(if compact { 8. } else { 16. }))
-    .items_start()
-    .justify_start()
-    .rounded(px(R_CARD))
-    .border_1()
-    .border_color(if selected { LINE_2 } else { LINE })
-    .child(
-        div()
-            .id((id, 0usize))
-            .flex()
-            .items_start()
-            .when(compact, |row| row.items_center())
-            .when(compact, |row| row.tooltip(ferrite_ui::menu::tooltip(description)))
-            .w_full()
-            .h_full()
-            .gap(px(12.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .flex_shrink_0()
-                    .size(px(if compact { 24. } else { 32. }))
-                    .mt(px(if compact { 0. } else { 2. }))
-                    .rounded(px(R_CTL))
-                    .border_1()
-                    .border_color(if selected { LINE_2 } else { LINE })
-                    .child(icon(glyph, 16., if selected { ACCENT } else { TEXT_2 })),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .min_w_0()
-                    .flex_1()
-                    .gap(px(4.))
-                    .child(text(title, 14., TEXT).font_weight(gpui::FontWeight::MEDIUM))
-                    .when(!compact, |column| {
-                        column.child(text(description, 12., TEXT_2).whitespace_normal())
-                    }),
-            ),
-    )
-    .on_click(move |_, window, cx| {
-        cx.stop_propagation();
-        if !busy {
-            choose(mode, window, cx);
-        }
-    })
+    let rest: gpui::Hsla = if selected { SEL.into() } else { TRANSPARENT.into() };
+    components::faded_button(id, rest, HOVER.into(), HOVER.into(), rgb(TEXT).into(), cx)
+        .debug_selector(move || id.into())
+        .accessibility_label(title)
+        .selected(selected)
+        .disabled(busy)
+        .tab_stop(!busy)
+        .flex_1()
+        .min_w_0()
+        .h(px(SET_H))
+        .px(px(S5))
+        .justify_start()
+        .rounded(px(R_CARD))
+        .shadow(components::inset_ring(if selected { LINE_2 } else { LINE }))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .w_full()
+                .gap(px(S5))
+                .child(set_icon(glyph, None))
+                .child(named(title, [sub_line(description).whitespace_normal()]).flex_1()),
+        )
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            if !busy {
+                choose(mode, window, cx);
+            }
+        })
 }
 
+/// The host field's suggestions, the float (`components::floating_surface`)
+/// of menu rows (`menu::item_row`) under the field, or over it when the
+/// room is above: each host, its address, and the chord that picks it.
 fn show_suggestions(
     list: ConnectionSuggestions,
     choose: Rc<dyn Fn(SharedString, &mut Window, &mut App)>,
@@ -178,81 +128,91 @@ fn show_suggestions(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let below = (window.viewport_size().height - anchor.bottom() - px(20.)).max(px(0.));
-    let above = (anchor.top() - px(20.)).max(px(0.));
-    let upwards = below < px(96.) && above > below;
-    let height = if upwards { above } else { below }.min(px(296.));
+    let below = (window.viewport_size().height - anchor.bottom() - px(S7)).max(px(0.));
+    let above = (anchor.top() - px(S7)).max(px(0.));
+    let upwards = below < px(3.0 * ROW) && above > below;
+    let height = if upwards { above } else { below }.min(px(MENU_MAX_H));
     let highlighted = list.highlighted;
     let message_height = if list.message.is_some() {
-        px(32.)
+        px(ROW)
     } else {
         px(0.)
     };
-    let mut popup = div()
+    let mut popup = components::floating_surface()
         .id("connection-host-suggestions")
         .debug_selector(|| "connection-host-suggestions".into())
-        .flex()
-        .flex_col()
         .w(anchor.size.width)
-        .rounded(px(R_CARD))
-        .bg(rgb(FLOAT))
-        .border_1()
-        .border_color(LINE)
-        .shadow(components::float_shadow())
-        .p(px(4.))
-        .children(list.message.map(|message| {
-            text(message, 12., TEXT_2)
-                .h(px(32.))
-                .px(px(8.))
-                .py(px(6.))
-                .truncate()
-        }))
+        .children(list.message.map(ferrite_ui::menu::note))
         .child(
             div()
                 .id("connection-host-suggestions-scroll")
-                .max_h((height - px(8.) - message_height).max(px(32.)))
+                .max_h((height - px(2.0 * S2) - message_height).max(px(ROW)))
                 .overflow_y_scroll()
                 .track_scroll(&list.scroll)
                 .children(list.rows.into_iter().enumerate().map(|(at, host)| {
                     let choose = choose.clone();
-                    div()
-                        .id(("connection-host-suggestion", at))
-                        .debug_selector(move || format!("connection-host-suggestion-{at}"))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .h(px(32.))
-                        .px(px(8.))
-                        .rounded(px(R_CAP))
-                        .cursor_pointer()
-                        .when(highlighted == Some(at), |row| row.bg(HOVER))
-                        .hover(|row| row.bg(HOVER))
-                        .child(
-                            text(host.label, 14., TEXT)
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .truncate(),
-                        )
-                        .child(text(host.address, 12., TEXT_2).flex_1().truncate())
-                        .when(at < 9, |row| {
-                            let keys = ferrite_ui::keymap::PLATFORM.chord(&(at + 1).to_string());
-                            row.child(text(components::chord_text(&keys), 12., TEXT_2))
-                        })
-                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                            cx.stop_propagation();
-                            choose(host.value.clone(), window, cx);
-                        })
+                    let mut item = MenuItem::new(host.label).detail(host.address);
+                    if at < 9 {
+                        item = item.shortcut(ferrite_ui::keymap::PLATFORM.chord(&(at + 1).to_string()));
+                    }
+                    ferrite_ui::menu::item_row(
+                        ("connection-host-suggestion", at),
+                        &item,
+                        highlighted == Some(at),
+                        false,
+                    )
+                    .debug_selector(move || format!("connection-host-suggestion-{at}"))
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        cx.stop_propagation();
+                        choose(host.value.clone(), window, cx);
+                    })
                 })),
         )
         .into_any_element();
     let size = popup.layout_as_root(gpui::AvailableSpace::min_size(), window, cx);
     let top = if upwards {
-        anchor.top() - px(4.) - size.height
+        anchor.top() - px(S2) - size.height
     } else {
-        anchor.bottom() + px(4.)
+        anchor.bottom() + px(S2)
     };
     window.defer_draw(popup, gpui::point(anchor.left(), top), 5, None);
 }
 
+/// A dialog over its own veil (`sheet::veil`): `dialog` growing in over
+/// `motion::DIALOG` (`darkening` the veil with it); a press on the veil
+/// does `cancel`, one on the dialog stays there.
+fn over_veil(id: &'static str, dialog: gpui::Stateful<Div>, cancel: WindowAct) -> gpui::Stateful<Div> {
+    ferrite_ui::sheet::veil()
+        .id(SharedString::from(format!("{id}-veil")))
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            cx.stop_propagation();
+            cancel(window, cx);
+        })
+        .child(motion::dialog_in(
+            SharedString::from(format!("{id}-in")),
+            dialog.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+        ))
+}
+
+/// `overlay`'s veil darkening in over `motion::DIALOG`, as the dialog on
+/// it grows.
+fn darkening(id: &'static str, overlay: gpui::Stateful<Div>) -> impl IntoElement {
+    motion::veil_in(id, motion::DIALOG, overlay)
+}
+
+/// The dialog's close (`sheet::sheet_close`), doing `cancel`.
+fn close_button(cancel: WindowAct, cx: &App) -> Button {
+    ferrite_ui::sheet::sheet_close("connection-close", "Close", cx)
+        .debug_selector(|| "connection-close".into())
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            cancel(window, cx);
+        })
+}
+
+/// The pairing dialog: its head, then how to reach the environment, its
+/// fields and what the attempt says, over the footer's completing button;
+/// and, while SSH asks to verify the host, that question's dialog over it.
 pub(super) fn form(form: ConnectionForm, window: &Window, cx: &App) -> AnyElement {
     let ConnectionForm::Editing {
         fields,
@@ -274,7 +234,6 @@ pub(super) fn form(form: ConnectionForm, window: &Window, cx: &App) -> AnyElemen
         return div().into_any_element();
     };
     let busy = progress.is_some();
-    let compact = window.viewport_size().height < px(600.);
     let (title, lead, verb, doing): (SharedString, SharedString, &str, &str) = match &signing_in {
         Some(name) => (
             format!("Sign in to {name}").into(),
@@ -289,217 +248,119 @@ pub(super) fn form(form: ConnectionForm, window: &Window, cx: &App) -> AnyElemen
             "Adding…",
         ),
     };
-    let host = field(
-        "connection-host",
-        "SSH host or alias",
-        &fields.host,
-        busy
-    )
-    .relative()
-    .capture_any_mouse_down(move |event, window, cx| {
-        if event.button == MouseButton::Left {
-            open_suggestions(window, cx);
-        }
-    })
-    .when_some(list, |host, list| {
-        host.on_prepaint(move |bounds, window, cx| {
-            show_suggestions(list, choose_host, bounds, window, cx);
+    let host = text_field("connection-host", "SSH host or alias", &fields.host, busy, window, cx)
+        .relative()
+        .capture_any_mouse_down(move |event, window, cx| {
+            if event.button == MouseButton::Left {
+                open_suggestions(window, cx);
+            }
         })
-    });
+        .when_some(list, |host, list| {
+            host.on_prepaint(move |bounds, window, cx| {
+                show_suggestions(list, choose_host, bounds, window, cx);
+            })
+        });
+    let pair = |wide: Div, narrow: Div, narrow_w: f32| {
+        div()
+            .flex()
+            .gap(px(S5))
+            .child(wide)
+            .child(narrow.flex_none().w(px(narrow_w)))
+    };
     let fields = match mode {
         ConnectionMode::Remote => div()
             .flex()
             .flex_col()
-            .gap(px(12.))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(12.))
-                    .child(field(
-                        "connection-remote-host",
-                        "Host",
-                        &fields.remote_host,
-                        busy
-                    ))
-                    .child(div().w(px(160.)).flex_shrink_0().child(field(
-                        "connection-pairing-code",
-                        "Pairing code",
-                        &fields.pairing_code,
-                        busy
-                    ))),
-            )
-            .child(text(
+            .gap(px(S4))
+            .child(pair(
+                text_field("connection-remote-host", "Host", &fields.remote_host, busy, window, cx),
+                text_field(
+                    "connection-pairing-code",
+                    "Pairing code",
+                    &fields.pairing_code,
+                    busy,
+                    window,
+                    cx,
+                ),
+                10.0 * S6,
+            ))
+            .child(sub_line(
                 "Paste a full pairing URL here to fill both fields automatically.",
-                12.,
-                TEXT_2,
             )),
-        ConnectionMode::Ssh => div()
-            .flex()
-            .flex_col()
-            .gap(px(if compact { 8. } else { 12. }))
-            .child(host)
-            .child(
+        ConnectionMode::Ssh => div().flex().flex_col().gap(px(S4)).child(host).child(pair(
+            text_field("connection-username", "Username", &fields.username, busy, window, cx),
+            text_field("connection-port", "Port", &fields.port, busy, window, cx),
+            7.0 * S6,
+        )),
+    };
+    let submit_button = form::primary_button("connection-submit", if busy { doing } else { verb }, busy, cx)
+        .debug_selector(|| "connection-submit".into())
+        .accessibility_label(verb)
+        .on_click({
+            let submit = submit.clone();
+            move |_, window, cx| {
+                cx.stop_propagation();
+                if !busy {
+                    submit(window, cx);
+                }
+            }
+        });
+    let body = form::body()
+        .child(sub_line(lead))
+        // A link signing back in stays the link it is.
+        .when(signing_in.is_none(), |body| {
+            body.child(
                 div()
                     .flex()
-                    .gap(px(12.))
-                    .child(field(
-                        "connection-username",
-                        "Username",
-                        &fields.username,
-                        busy
+                    .gap(px(S4))
+                    .child(mode_card(
+                        ConnectionMode::Remote,
+                        mode == ConnectionMode::Remote,
+                        busy,
+                        choose_mode.clone(),
+                        cx,
                     ))
-                    .child(div().w(px(112.)).flex_shrink_0().child(field(
-                        "connection-port",
-                        "Port",
-                        &fields.port,
-                        busy
-                    ))),
-            ),
-    };
-    let submit_button = || {
-        button("connection-submit", verb, !busy, submit.clone(), cx)
-            .w_full()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(8.))
-                    .when(signing_in.is_none(), |row| {
-                        row.child(icon(icons::PLUS, 14., TEXT_2))
-                    })
-                    .child(text(if busy { doing } else { verb }, 14., TEXT)),
+                    .child(mode_card(
+                        ConnectionMode::Ssh,
+                        mode == ConnectionMode::Ssh,
+                        busy,
+                        choose_mode,
+                        cx,
+                    )),
             )
-    };
-    let close = cancel.clone();
-    let card = div()
+        })
+        .child(fields)
+        .children(error.map(|error| {
+            form::error_line(error).debug_selector(|| "connection-error".into())
+        }))
+        .children(warning.map(|warning| {
+            sub_line(warning)
+                .text_color(rgb(TEXT_2))
+                .debug_selector(|| "connection-warning".into())
+        }))
+        .children(progress.map(|progress| {
+            sub_line(progress)
+                .text_color(rgb(TEXT_2))
+                .debug_selector(|| "connection-progress".into())
+        }));
+    let dialog = ferrite_ui::sheet::dialog(form::WIDTH)
         .id("connection-dialog")
         .debug_selector(|| "connection-dialog".into())
-        .relative()
-        .flex()
-        .flex_col()
-        .w(px(768.))
-        .max_w_full()
-        .max_h(gpui::relative(if compact { 0.94 } else { 0.8 }))
-        .rounded(px(R_PANE))
-        .bg(rgb(FLOAT))
-        .border_1()
-        .border_color(LINE)
-        .shadow(components::float_shadow())
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(
-            div()
-                .px(px(if compact { 16. } else { 24. }))
-                .pt(px(if compact { 12. } else { 24. }))
-                .pb(px(if compact { 8. } else { 12. }))
-                .flex_shrink_0()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(
-                    text(title.clone(), if compact { 18. } else { 20. }, TEXT)
-                        .font_weight(gpui::FontWeight::SEMIBOLD),
-                )
-                .when(!compact, |header| header.child(text(lead, 14., TEXT_2))),
-        )
-        .child(
-            div().absolute().top(px(8.)).right(px(8.)).child(
-                button("connection-close", format!("Close {title}"), true, close, cx)
-                    .size(px(32.))
-                    .p_0()
-                    .border_0()
-                    .child(icon(icons::CLOSE, 16., TEXT_2)),
-            ),
-        )
-        .child(
-            div()
-                .id("connection-dialog-body")
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .min_h_0()
-                .px(px(if compact { 16. } else { 24. }))
-                .pt(px(4.))
-                .pb(px(if compact { 0. } else { 24. }))
-                .gap(px(if compact { 10. } else { 16. }))
-                // A link signing back in stays the link it is.
-                .when(signing_in.is_none(), |body| {
-                    body.child(
-                        div()
-                            .flex()
-                            .gap(px(12.))
-                            .child(mode_card(
-                                ConnectionMode::Remote,
-                                mode == ConnectionMode::Remote,
-                                busy,
-                                compact,
-                                choose_mode.clone(),
-                                cx,
-                            ))
-                            .child(mode_card(
-                                ConnectionMode::Ssh,
-                                mode == ConnectionMode::Ssh,
-                                busy,
-                                compact,
-                                choose_mode,
-                                cx,
-                            )),
-                    )
-                })
-                .child(fields)
-                .children(error.map(|error| {
-                    text(error, 12., DANGER)
-                        .debug_selector(|| "connection-error".into())
-                        .when(mode == ConnectionMode::Ssh, |error| {
-                            error
-                                .p(px(12.))
-                                .rounded(px(R_CARD))
-                                .border_1()
-                                .border_color(rgb(DANGER))
-                        })
-                }))
-                .children(warning.map(|warning| {
-                    text(warning, 12., TEXT_2).debug_selector(|| "connection-warning".into())
-                }))
-                .children(progress.map(|progress| {
-                    text(progress, 12., TEXT_2).debug_selector(|| "connection-progress".into())
-                }))
-                .when(!compact, |body| body.child(submit_button())),
-        )
-        .when(compact, |card| {
-            card.child(
-                div()
-                    .flex_shrink_0()
-                    .px(px(16.))
-                    .pt(px(8.))
-                    .pb(px(12.))
-                    .child(submit_button()),
-            )
-        });
-    let backdrop_cancel = cancel.clone();
-    let mut overlay = div()
-        .absolute()
-        .inset_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .p(px(16.))
-        .id("connection-backdrop")
+        .max_h(gpui::relative(MODAL_VIEWPORT_FRACTION))
+        .child(form::head(title.clone(), close_button(cancel.clone(), cx)))
+        .child(body)
+        .child(form::footer(div(), submit_button));
+    let mut overlay = over_veil("connection", dialog, cancel.clone())
         .debug_selector(|| "connection-backdrop".into())
         .track_focus(&focus)
-        .tab_group()
-        .bg(VEIL)
-        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-            cx.stop_propagation();
-            backdrop_cancel(window, cx);
-        })
-        .child(card);
+        .tab_group();
     if let Some(verification) = verification {
         let submit = verification.submit.clone();
         let confirm = verification.response.is_none();
-        let dialog = div()
+        let dialog = ferrite_ui::sheet::dialog(form::COMPACT_WIDTH)
             .id("connection-verification")
             .debug_selector(|| "connection-verification".into())
+            .max_h(gpui::relative(MODAL_VIEWPORT_FRACTION))
             .when_some(verification.focus.as_ref(), |dialog, focus| {
                 dialog.track_focus(focus)
             })
@@ -512,79 +373,65 @@ pub(super) fn form(form: ConnectionForm, window: &Window, cx: &App) -> AnyElemen
                     submit(window, cx);
                 }
             })
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .w(px(448.))
-            .max_w_full()
-            .p(px(24.))
-            .rounded(px(R_PANE))
-            .bg(rgb(FLOAT))
-            .border_1()
-            .border_color(LINE)
-            .shadow(components::float_shadow())
-            .flex()
-            .flex_col()
-            .gap(px(16.))
+            .child(form::head(
+                "SSH verification required".into(),
+                close_button(cancel.clone(), cx),
+            ))
             .child(
-                text("SSH verification required", 20., TEXT)
-                    .font_weight(gpui::FontWeight::SEMIBOLD),
-            )
-            .child(text(verification.target, 14., TEXT_2))
-            .child(
-                div()
-                    .id("connection-prompt-scroll")
-                    .debug_selector(|| "connection-prompt".into())
-                    .max_h(px(96.))
-                    .overflow_y_scroll()
-                    .child(text(verification.prompt, 14., TEXT)),
-            )
-            .children(verification.response.map(|response| {
-                field(
-                    "connection-response",
-                    "Password or passphrase",
-                    &response,
-                    false
-                )
-            }))
-            .child(text(verification.expires, 12., TEXT_2))
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(px(8.))
+                form::body()
+                    .child(sub_line(verification.target))
                     .child(
-                        button("connection-cancel", "Cancel", true, cancel, cx).child(text(
-                            "Cancel",
-                            14.,
-                            TEXT,
-                        )),
+                        div()
+                            .id("connection-prompt-scroll")
+                            .debug_selector(|| "connection-prompt".into())
+                            .max_h(px(4.0 * LH_LG))
+                            .overflow_y_scroll()
+                            .child(components::text_ui().child(verification.prompt)),
                     )
-                    .child(
-                        button(
-                            "connection-verify-submit",
-                            "Continue",
-                            true,
-                            verification.submit,
+                    .children(verification.response.map(|response| {
+                        text_field(
+                            "connection-response",
+                            "Password or passphrase",
+                            &response,
+                            false,
+                            window,
                             cx,
                         )
-                        .child(text("Continue", 14., TEXT)),
-                    ),
-            );
-        overlay = overlay.child(
-            div()
-                .absolute()
-                .inset_0()
-                .p(px(16.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(VEIL)
-                .child(dialog),
-        );
+                    }))
+                    .child(sub_line(verification.expires)),
+            )
+            .child(form::footer(
+                div(),
+                buttons()
+                    .child(button(
+                        "connection-cancel",
+                        components::ButtonKind::Plain,
+                        "Cancel",
+                        true,
+                        cancel.clone(),
+                        cx,
+                    ))
+                    .child(button(
+                        "connection-verify-submit",
+                        components::ButtonKind::Primary,
+                        "Continue",
+                        true,
+                        verification.submit,
+                        cx,
+                    )),
+            ));
+        overlay = overlay.child(darkening(
+            "connection-verification-veil",
+            over_veil("connection-verification", dialog, cancel),
+        ));
     }
-    overlay.into_any_element()
+    darkening("connection-veil", overlay).into_any_element()
 }
 
-pub(super) fn group(label: Option<SharedString>, group: &Group, cx: &App) -> Div {
+/// The environments' group under its heading: a card for each, or one
+/// that says there are none; then `+ Add`, and what the list says of
+/// itself.
+pub(super) fn group(group: &Group, window: &Window, cx: &App) -> Div {
     let form = group.rows.iter().find_map(|row| match &row.control {
         Control::ConnectionForm(form) => Some(form),
         _ => None,
@@ -597,101 +444,67 @@ pub(super) fn group(label: Option<SharedString>, group: &Group, cx: &App) -> Div
             _ => None,
         })
         .collect();
-    let remote = form.is_some();
-    let mut header = div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .min_h(px(28.))
-        .px(px(16.))
-        .child(
-            text(label.unwrap_or_default(), 16., TEXT).font_weight(gpui::FontWeight::SEMIBOLD),
-        );
-    if let Some(ConnectionForm::Closed { open, .. }) = form {
-        header = header.child(
-            button("connection-add", "Add", true, open.clone(), cx)
-                .h(px(24.))
-                .border_0()
-                .px(px(4.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .child(icon(icons::PLUS, 12., TEXT_2))
-                        .child(text("Add", 12., TEXT_2)),
-                ),
-        );
-    } else if form.is_some() {
-        header = header.child(text("+ Add", 12., TEXT_2));
-    }
-    let empty = rows.is_empty();
-    let content = div()
-        .flex()
-        .flex_col()
-        .rounded(px(R_PANE))
-        .border_1()
-        .border_color(LINE)
-        .bg(rgb(FLOAT))
-        .when(remote && empty, |body| {
-            body.child(
-                div()
-                    .debug_selector(|| "connections-empty".into())
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .min_h(px(208.))
-                    .px(px(16.))
-                    .gap(px(8.))
-                    .child(icon(icons::GLOBE, 24., TEXT_2))
-                    .child(
-                        text("No saved remote environments", 14., TEXT)
-                            .font_weight(gpui::FontWeight::MEDIUM),
-                    )
-                    .child(text(
-                        "Pair a remote backend to make it available in this client.",
-                        12.,
-                        TEXT_2,
-                    )),
+    let empty = rows.is_empty() && form.is_some();
+    let add = form.map(|form| {
+        let (open, live): (WindowAct, bool) = match form {
+            ConnectionForm::Closed { open, .. } => (open.clone(), true),
+            _ => (Rc::new(|_: &mut Window, _: &mut App| {}), false),
+        };
+        let kind = components::ButtonKind::Plain;
+        div().flex().child(
+            components::text_button(
+                "connection-add",
+                kind,
+                components::led(icons::PLUS, "Add", kind.ink()),
+                !live,
+                cx,
             )
-        })
-        .children(rows.into_iter().enumerate().map(|(at, connection)| {
-            row(connection, cx).when(at > 0, |row| row.border_t_1().border_color(LINE))
-        }));
+            .debug_selector(|| "connection-add".into())
+            .accessibility_label("Add")
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                open(window, cx);
+            }),
+        )
+    });
     div()
         .flex()
         .flex_col()
-        .gap(px(10.))
-        .child(header)
-        .child(content)
-        .children(group.note.clone().map(|note| text(note, 12., TEXT_2)))
+        .gap(px(S4))
+        .when(empty, |list| {
+            list.child(
+                set_card()
+                    .debug_selector(|| "connections-empty".into())
+                    .child(set_icon(icons::GLOBE, None))
+                    .child(named(
+                        "No saved remote environments",
+                        [sub_line("Pair a remote backend to make it available in this client.")],
+                    )),
+            )
+        })
+        .children(rows.into_iter().map(|connection| row(connection, window, cx)))
+        .children(add)
+        .children(group.note.clone().map(sub_line))
         .children(
             form.and_then(|form| match form {
                 ConnectionForm::Closed { error, .. } => error.clone(),
                 _ => None,
             })
-            .map(|error| text(error, 12., DANGER).debug_selector(|| "connection-error".into())),
+            .map(|error| {
+                sub_line(error)
+                    .text_color(rgb(DANGER))
+                    .debug_selector(|| "connection-error".into())
+            }),
         )
 }
 
-/// Every Settings toggle's face (`Control::Toggle`): a stop that flips on
-/// a press, Enter or Space.
+/// A switch on an environment's card (`components::toggle_button`): a
+/// stop that flips on a press, Enter or Space.
 fn switch(toggle: ConnectionAction, on: bool, label: String, cx: &App) -> Div {
     let id = toggle.id.clone();
-    let none: gpui::Hsla = TRANSPARENT.into();
     div().debug_selector(move || id.to_string()).child(
-        components::faded_button(toggle.id.clone(), none, none, none, rgb(TEXT).into(), cx)
-            .tab_stop(true)
-            .selected(on)
+        components::toggle_button(toggle.id.clone(), on, label, cx)
             .disabled(!toggle.enabled)
-            .accessibility_label(label)
-            .h(px(SETTINGS_CONTROL_H))
-            .px(px(S2))
-            .child(components::switch(
-                SharedString::from(format!("{}-switch", toggle.id)),
-                on,
-            ))
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 (toggle.act)(window, cx)
@@ -699,17 +512,27 @@ fn switch(toggle: ConnectionAction, on: bool, label: String, cx: &App) -> Div {
     )
 }
 
-/// A remote environment's "Sync my setup": its switch, under the
-/// environment's own and past the room of its menu (`menu`), and where its
-/// last sync stands, under the environment's name.
-fn sync_line(sync: ConnectionSync, menu: bool, cx: &App) -> Div {
-    let selector = format!("{}-status", sync.toggle.id);
+/// A remote environment's "Sync my setup" at its card's right, as the
+/// prototype's card draws it: what may be said to the sync, its name in
+/// 12px `TEXT_3`, and its switch.
+fn sync_controls(sync: ConnectionSync, cx: &App) -> Div {
     div()
         .flex()
         .items_center()
-        .min_w_0()
-        .gap(px(8.))
-        .pl(px(28.))
+        .flex_shrink_0()
+        .gap(px(S5))
+        .children((!sync.actions.is_empty()).then(|| {
+            buttons().children(sync.actions.into_iter().map(|action| {
+                button(
+                    action.id.clone(),
+                    components::ButtonKind::Plain,
+                    action.label,
+                    action.enabled,
+                    action.act,
+                    cx,
+                )
+            }))
+        }))
         // A sign-in is each computer's own (ADR 0050).
         .child(
             div()
@@ -718,43 +541,50 @@ fn sync_line(sync: ConnectionSync, menu: bool, cx: &App) -> Div {
                 .tooltip(ferrite_ui::menu::tooltip(
                     "Skills, plugins and settings sync. Each computer keeps its own sign-in.",
                 ))
-                .child(text("Sync my setup", 12., TEXT)),
+                .child(sub_line("Sync my setup")),
         )
-        .child(
-            text(sync.status, 12., if sync.failed { DANGER } else { TEXT_2 })
-                .flex_1()
-                .truncate()
-                .debug_selector(move || selector.clone()),
-        )
-        .children(sync.actions.into_iter().map(|action| {
-            button(action.id.clone(), action.label.clone(), action.enabled, action.act.clone(), cx)
-                .h(px(24.))
-                .px(px(8.))
-                .flex_shrink_0()
-                .child(text(action.label, 12., TEXT))
-        }))
         .child(switch(sync.toggle, sync.on, "Sync my setup".into(), cx))
-        .when(menu, |line| line.child(div().w(px(MENU_W)).flex_shrink_0()))
 }
 
-/// The side of a row's square menu button.
-const MENU_W: f32 = 28.;
+/// A remote environment's menu (`⋯`): every verb it takes, in the kit's
+/// float of menu rows.
+fn actions_menu(id: SharedString, actions: Vec<ConnectionAction>, cx: &App) -> impl IntoElement {
+    let selector = id.clone();
+    components::icon_button(
+        id,
+        icons::ELLIPSIS,
+        components::IconSize::Standard,
+        "Environment actions",
+        cx,
+    )
+    .debug_selector(move || selector.to_string())
+    .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
+        actions.iter().fold(menu.min_w(px(MENU_W)), |menu, action| {
+            let action = action.clone();
+            let id = action.id.clone();
+            let item = MenuItem::new(action.label.clone()).disabled(!action.enabled);
+            menu.item(
+                PopupMenuItem::element(move |_, _| {
+                    components::kit_row(ferrite_ui::menu::row_face(&item, false, false))
+                        .debug_selector({
+                            let id = id.clone();
+                            move || id.to_string()
+                        })
+                })
+                .disabled(!action.enabled)
+                .on_click(move |_, window, cx| (action.act)(window, cx)),
+            )
+        })
+    })
+}
 
-pub(super) fn row(row: ConnectionRow, cx: &App) -> Div {
-    let enabled = row.enabled;
-    // Only the Local environment has no target: it is this computer.
+/// An environment's card, the prototype's `.set`: its mark with where it
+/// stands on the corner, its name over how it is reached and where it and
+/// its sync stand (and why it is stuck), then its sync and its menu, or,
+/// for this computer, its switch. Under them, its projects folder while it
+/// is being changed and the removal while it is being confirmed.
+pub(super) fn row(row: ConnectionRow, window: &Window, cx: &App) -> Div {
     let here = row.target.is_empty();
-    let toggle = row
-        .actions
-        .iter()
-        .find(|action| action.id.starts_with("connection-toggle-"))
-        .cloned();
-    let menu_actions: Vec<_> = row
-        .actions
-        .iter()
-        .filter(|action| !action.id.starts_with("connection-toggle-"))
-        .cloned()
-        .collect();
     let menu_id: SharedString = row
         .actions
         .first()
@@ -762,135 +592,110 @@ pub(super) fn row(row: ConnectionRow, cx: &App) -> Div {
         .map(|index| format!("connection-menu-{index}"))
         .unwrap_or_else(|| "connection-menu-local".into())
         .into();
-    let menu = !menu_actions.is_empty();
-    let mut actions = div().flex().items_center().flex_shrink_0().gap(px(8.));
-    if let Some(toggle) = toggle {
-        actions = actions.child(switch(toggle, enabled, format!("Enable {}", row.name), cx));
-    }
-    if menu {
-        let selector = menu_id.clone();
-        actions = actions.child(
-            components::form_button(menu_id, cx)
-                .debug_selector(move || selector.to_string())
-                .accessibility_label("Environment actions")
-                .size(px(MENU_W))
-                .p_0()
-                .child(icon(icons::ELLIPSIS, 16., TEXT_2))
-                .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
-                    menu_actions
-                        .iter()
-                        .fold(menu.min_w(px(160.)), |menu, action| {
-                            let action = action.clone();
-                            let id = action.id.clone();
-                            let label = action.label.clone();
-                            menu.item(
-                                PopupMenuItem::element(move |_, _| {
-                                    text(label.clone(), 14., TEXT)
-                                        .px(px(8.))
-                                        .py(px(6.))
-                                        .debug_selector({
-                                            let id = id.clone();
-                                            move || id.to_string()
-                                        })
-                                })
-                                .disabled(!action.enabled)
-                                .on_click(move |_, window, cx| (action.act)(window, cx)),
-                            )
-                        })
-                }),
-        );
-    }
-    div()
+    let reach = if here {
+        row.status.to_string()
+    } else {
+        format!("{} · {}", row.target, row.status)
+    };
+    let sync_status = row.sync.as_ref().map(|sync| {
+        let selector = format!("{}-status", sync.toggle.id);
+        div()
+            .flex()
+            .items_center()
+            .gap(px(CH))
+            .min_w_0()
+            .child(sub_line("\u{b7}"))
+            .child(
+                sub_line(sync.status.clone())
+                    .truncate()
+                    .when(sync.failed, |status| status.text_color(rgb(DANGER)))
+                    .debug_selector(move || selector.clone()),
+            )
+    });
+    let reached = div()
         .flex()
-        .flex_col()
+        .items_center()
         .min_w_0()
-        .px(px(16.))
-        .py(px(10.))
-        .gap(px(8.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(12.))
-                .child(icon(icons::machine(here), 16., TEXT_2))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .min_w_0()
-                        .flex_1()
-                        .when(!enabled && !here, |identity| {
-                            identity.opacity(0.5)
-                        })
-                        .child(text(row.name, 14., TEXT).font_weight(gpui::FontWeight::MEDIUM))
-                        .child(text(
-                            if here {
-                                row.status.to_string()
-                            } else {
-                                format!("{} · {}", row.target, row.status)
-                            },
-                            12.,
-                            TEXT_2,
-                        ))
-                        .children(row.detail.map(|detail| text(detail, 12., TEXT_2))),
-                )
-                .child(actions),
-        )
-        .children(row.sync.map(|sync| sync_line(sync, menu, cx)))
+        .gap(px(CH))
+        .child(sub_line(reach).truncate())
+        .children(sync_status);
+    let mut end = div().flex().items_center().flex_shrink_0().gap(px(S5));
+    if let Some(sync) = row.sync {
+        end = end.child(sync_controls(sync, cx));
+    }
+    if here {
+        end = end.children(row.actions.into_iter().next().map(|toggle| {
+            let label = format!("Enable {}", row.name);
+            switch(toggle, row.enabled, label, cx)
+        }));
+    } else if !row.actions.is_empty() {
+        end = end.child(actions_menu(menu_id, row.actions, cx));
+    }
+    let line = div()
+        .flex()
+        .items_center()
+        .w_full()
+        .gap(px(S5))
+        .child(set_icon(icons::machine(here), row.mark))
+        .child(named(row.name, [reached].into_iter().chain(row.detail.map(sub_line))).flex_1())
+        .child(end);
+    let under = |content: Div| div().flex().items_end().w_full().gap(px(S4)).pl(px(SET_ICON + S5)).child(content);
+    set_card()
+        .flex_col()
+        .justify_center()
+        .child(line)
         .children(row.projects.map(|projects| {
-            div()
-                .flex()
-                .items_end()
-                .gap(px(8.))
-                .pl(px(28.))
-                .child(field(
-                    "connection-projects-dir",
-                    "Projects folder",
-                    &projects.input,
-                    false
-                ))
-                .child(
-                    button("connection-projects-cancel", "Cancel", true, projects.cancel, cx)
-                        .child(text("Cancel", 14., TEXT)),
-                )
-                .child(
-                    button("connection-projects-save", "Save", true, projects.save, cx)
-                        .child(text("Save", 14., TEXT)),
-                )
+            under(text_field(
+                "connection-projects-dir",
+                "Projects folder",
+                &projects.input,
+                false,
+                window,
+                cx,
+            ))
+            .child(
+                buttons()
+                    .child(button(
+                        "connection-projects-cancel",
+                        components::ButtonKind::Plain,
+                        "Cancel",
+                        true,
+                        projects.cancel,
+                        cx,
+                    ))
+                    .child(button(
+                        "connection-projects-save",
+                        components::ButtonKind::Primary,
+                        "Save",
+                        true,
+                        projects.save,
+                        cx,
+                    )),
+            )
         }))
         .children(row.removal.map(|(confirm, cancel)| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(text(
-                    "Remove this environment? Remote agents will keep running.",
-                    12.,
-                    TEXT_2,
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap(px(8.))
-                        .child(
-                            button("connection-remove-cancel", "Cancel", true, cancel, cx)
-                                .child(text("Cancel", 14., TEXT)),
-                        )
-                        .child(
-                            button(
-                                "connection-remove-confirm",
-                                "Remove environment",
-                                true,
-                                confirm,
-                                cx,
-                            )
-                            .child(text(
-                                "Remove environment",
-                                14.,
-                                TEXT,
-                            )),
-                        ),
-                )
+            under(
+                sub_line("Remove this environment? Remote agents will keep running.").flex_1(),
+            )
+            .items_center()
+            .child(
+                buttons()
+                    .child(button(
+                        "connection-remove-cancel",
+                        components::ButtonKind::Plain,
+                        "Cancel",
+                        true,
+                        cancel,
+                        cx,
+                    ))
+                    .child(button(
+                        "connection-remove-confirm",
+                        components::ButtonKind::Danger,
+                        "Remove environment",
+                        true,
+                        confirm,
+                        cx,
+                    )),
+            )
         }))
 }

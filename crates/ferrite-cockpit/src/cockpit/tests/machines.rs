@@ -12,6 +12,8 @@ use crate::cockpit::server::Gone;
 use crate::machines::{Connection, Machines, Reach};
 use ferrite_core::machine::{self, Bridge, Failure, Machine, Tunnel};
 use ferrite_core::{MachineId, MachineKey, SavedThread};
+use ferrite_ui::status_mark::Mark;
+use ferrite_ui::theme;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -547,6 +549,16 @@ fn on(machine: MachineId, thread: ThreadKey) -> String {
     format!("{}-{}", machine.get(), thread.thread().get())
 }
 
+/// What the standing hover card says, line by line: its title, then its
+/// facts, then its model.
+fn hover_card(cx: &mut gpui::VisualTestContext) -> Vec<String> {
+    cx.update(|window, _| window.debug_text("nav-hover-card"))
+        .expect("a hover card")
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
 /// The notices of the machines the window cannot reach, as the nav draws
 /// them.
 fn machine_notices(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
@@ -709,18 +721,16 @@ fn a_machines_card_opens_its_threads_menu_and_wears_its_pin(cx: &mut TestAppCont
     assert!(!labels.iter().any(|label| label == "Open in"), "{labels:?}");
     let inbox = |cx: &mut gpui::VisualTestContext| {
         view.read_with(cx, |view, cx| {
-            view.needs_you_rows(cx).iter().filter(|row| row.thread == theirs).count()
+            view.listed_inbox(cx).iter().filter(|row| row.thread == theirs).count()
         })
     };
     assert_eq!(inbox(cx), 1);
-    assert!(debug_bounds(cx, format!("nav-card-pin-{}", on(on_box, theirs))).is_none());
+    let pinned = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |view, cx| view.thread_row(theirs, cx).pinned);
+    assert!(!pinned(cx));
     cx.simulate_keystrokes("p");
     tick(cx);
     assert_eq!(inbox(cx), 0, "pinned, it leaves the Inbox");
-    assert!(
-        debug_bounds(cx, format!("nav-card-pin-{}", on(on_box, theirs))).is_some(),
-        "its Pinned card wears the pin"
-    );
+    assert!(pinned(cx), "its row is pinned, as its hover card says");
     view.read_with(cx, |view, cx| {
         assert_eq!(view.pins(cx), [theirs]);
         assert_eq!(
@@ -887,7 +897,7 @@ fn the_connections_rows_are_the_windows_environments(cx: &mut TestAppContext) {
                 .iter()
                 .find(|action| action.id.starts_with("connection-retry-"))
                 .map(|action| (action.id.to_string(), action.label.to_string()));
-            (row.name.to_string(), row.status.to_string(), row.detail.as_ref().map(|detail| detail.to_string()), row.connected, retry)
+            (row.name.to_string(), row.status.to_string(), row.detail.as_ref().map(|detail| detail.to_string()), row.mark, retry)
         })
         .collect();
     assert_eq!(
@@ -897,17 +907,17 @@ fn the_connections_rows_are_the_windows_environments(cx: &mut TestAppContext) {
                 "Local environment".into(),
                 "Run agents on this computer. Turn off to use Ferrite only with remote environments.".into(),
                 None,
-                true,
+                Some(Mark::Dot(theme::OK)),
                 None,
             ),
             (
                 "box".into(),
                 "Needs attention".into(),
                 Some(reason),
-                false,
+                Some(Mark::Dot(theme::DANGER)),
                 Some(("connection-retry-1".into(), "Sign in".into())),
             ),
-            ("spare".into(), "Disconnected".into(), None, false, None),
+            ("spare".into(), "Disconnected".into(), None, None, None),
         ],
     );
     let open = rows(cx)[1]
@@ -943,8 +953,8 @@ fn a_machines_row_has_its_branch_and_a_local_rows_height(cx: &mut TestAppContext
         })
     });
     tick(cx);
-    let card = debug_bounds(cx, format!("nav-thread-{}", on(on_box, theirs))).expect("box's card");
-    assert_eq!(card.size.height, px(ferrite_ui::theme::NAV_CARD_H));
+    let row = debug_bounds(cx, format!("nav-thread-{}", on(on_box, theirs))).expect("box's row");
+    assert_eq!(row.size.height, px(ferrite_ui::theme::ROW));
 }
 
 /// Removing box asks first, then lets box go; this computer's Pane stays.
@@ -1000,12 +1010,11 @@ fn removing_a_connection_forgets_where_copies_to_it_went(cx: &mut TestAppContext
     assert_eq!(ferrite_core::placement::placements(&kept), []);
 }
 
-/// Both machines' Threads are cards in the one list, box's after this
-/// computer's as they arrived: box's ends its meta line with the server
-/// glyph, at the card's right, and resting the pointer on it shows its
-/// detail, which names box.
+/// Both machines' Threads are rows in the one list, box's after this
+/// computer's as they arrived; resting the pointer on box's shows its
+/// hover card, which names box.
 #[gpui::test]
-fn a_machines_threads_sit_in_the_one_list_with_its_icon(cx: &mut TestAppContext) {
+fn a_machines_threads_sit_in_the_one_list_and_name_it_on_hover(cx: &mut TestAppContext) {
     let (mut core, _fake, machines, _agents) = two_machines("one-list", 1);
     let mine = core.threads()[0];
     let on_box = machines.held(1).unwrap();
@@ -1024,18 +1033,15 @@ fn a_machines_threads_sit_in_the_one_list_with_its_icon(cx: &mut TestAppContext)
     let project = |thread| active.iter().find(|(key, _)| *key == thread).map(|(_, project)| project);
     assert!(project(mine).is_some() && project(theirs).is_some(), "{active:?}");
     assert!(project(theirs).unwrap().is_some(), "box's card names its Project: {active:?}");
-    let card = debug_bounds(cx, format!("nav-thread-{}", on(on_box, theirs))).expect("box's card");
-    let glyph = debug_bounds(cx, format!("nav-card-machine-{}", on(on_box, theirs)))
-        .expect("its server glyph");
-    assert!(card.contains(&glyph.center()), "{glyph:?} on {card:?}");
-    assert!(glyph.left() > card.center().x, "at the line's right end");
-    assert_eq!(glyph.size.width, px(ferrite_ui::theme::ICON));
+    let card = debug_bounds(cx, format!("nav-thread-{}", on(on_box, theirs))).expect("box's row");
 
     cx.simulate_mouse_move(card.center(), None, gpui::Modifiers::none());
     tick(cx);
     assert!(cx.debug_bounds("nav-hover-card").is_some(), "its detail");
-    let said = ferrite_nav::testing::drawn_hover_card();
-    assert_eq!(said.first().map(String::as_str), Some("box"), "{said:?}");
+    let said = hover_card(cx);
+    let project = cx.update(|window, _| window.debug_text("nav-hover-project")).expect("its Project");
+    let first_fact = said.iter().position(|line| *line == project[0]).map(|at| said[at + 1].as_str());
+    assert_eq!(first_fact, Some("box"), "{said:?}");
     assert_eq!(
         said.last().map(String::as_str),
         Some("Claude"),
@@ -1059,7 +1065,7 @@ fn a_machines_threads_sit_in_the_one_list_with_its_icon(cx: &mut TestAppContext)
     tick(cx);
     cx.simulate_mouse_move(card.center(), None, gpui::Modifiers::none());
     tick(cx);
-    let said = ferrite_nav::testing::drawn_hover_card();
+    let said = hover_card(cx);
     assert_eq!(said.last().map(String::as_str), Some("Haiku 4.5"), "it ends on the model, as T3's does");
 }
 
@@ -1095,16 +1101,15 @@ fn an_unopened_machines_thread_names_its_model(cx: &mut TestAppContext) {
     let card = debug_bounds(cx, format!("nav-thread-{}", on(on_box, theirs))).expect("box's card");
     cx.simulate_mouse_move(card.center(), None, gpui::Modifiers::none());
     tick(cx);
-    let said = ferrite_nav::testing::drawn_hover_card();
+    let said = hover_card(cx);
     assert_eq!(said.last().map(String::as_str), Some("Haiku 4.5"), "{said:?}");
 }
 
-/// A machine's notice sits on the grid of the cards under it: its dot on
-/// the edge the Project badge starts at, its words where the Project name
-/// starts, in both of its states' words.
+/// A machine's notice sits on the grid of the rows under it: its dot in
+/// the mark's slot, its words on the title's edge.
 #[gpui::test]
-fn a_machines_notice_sits_on_a_cards_grid(cx: &mut TestAppContext) {
-    use ferrite_ui::theme::{MARK, S3};
+fn a_machines_notice_sits_on_a_rows_grid(cx: &mut TestAppContext) {
+    use ferrite_ui::theme::{ICON, S4};
     let (mut core, _fake) = cockpit("machines-notice-grid", 1);
     let here = core.this_computer().unwrap();
     let mine = core
@@ -1117,27 +1122,23 @@ fn a_machines_notice_sits_on_a_cards_grid(cx: &mut TestAppContext) {
     until(cx, |cx| view.read_with(cx, |view, _| view.pane_for(mine).is_some()));
     tick(cx);
     assert_eq!(machine_notices(&view, cx), ["Sign in to box"]);
-    let project = debug_bounds(cx, format!("nav-card-project-{}", mine.thread().get()))
-        .expect("the row's Project name");
+    let row = debug_bounds(cx, format!("nav-thread-{}", mine.thread().get())).expect("the row");
+    let title = debug_bounds(cx, format!("nav-title-{}", mine.thread().get())).expect("its title");
     let words = cx.debug_bounds("nav-notice-words").expect("the notice's words");
-    let dot = cx.debug_bounds("nav-notice-dot").expect("the notice's dot");
-    assert_eq!(words.left(), project.left(), "its words on the Project name's edge");
-    assert_eq!(
-        dot.left(),
-        project.left() - px(MARK + S3),
-        "its dot on the badge's edge"
-    );
+    let mark = cx.debug_bounds("nav-notice-mark").expect("the notice's mark");
+    assert_eq!(words.left(), title.left(), "its words on the title's edge");
+    let slot = row.left() + px(S4 + ICON / 2.0);
+    assert!((mark.center().x - slot).abs() <= px(0.5), "its dot in the mark's slot: {mark:?}");
 }
 
-/// This computer's rows keep their bare ids and draw no glyph, beside
+/// This computer's rows keep their bare ids and name no machine, beside
 /// another machine's.
 #[gpui::test]
-fn this_computers_rows_draw_no_icon(cx: &mut TestAppContext) {
+fn this_computers_rows_name_no_machine(cx: &mut TestAppContext) {
     let (mut core, _fake, machines, _agents) = two_machines("no-icon", 1);
     let mine = core.threads()[0];
     let on_box = machines.held(1).unwrap();
     let theirs = open_on(&mut core, on_box);
-    let here = core.this_computer().unwrap();
     let (view, cx) = window_of(cx, core, machines, Preferences::ephemeral());
     cx.simulate_resize(gpui::size(px(1400.), px(900.)));
     until(cx, |cx| view.read_with(cx, |view, _| view.pane_for(theirs).is_some()));
@@ -1146,11 +1147,9 @@ fn this_computers_rows_draw_no_icon(cx: &mut TestAppContext) {
         .expect("this computer's card, its id bare");
     cx.simulate_mouse_move(card.center(), None, gpui::Modifiers::none());
     tick(cx);
-    assert!(debug_bounds(cx, format!("nav-card-machine-{}", mine.thread().get())).is_none());
-    assert!(debug_bounds(cx, format!("nav-card-machine-{}", on(here, mine))).is_none());
     assert!(cx.debug_bounds("nav-hover-card").is_some(), "its detail");
     assert!(
-        !ferrite_nav::testing::drawn_hover_card().iter().any(|line| line == "box"),
+        !hover_card(cx).iter().any(|line| line == "box"),
         "names no machine"
     );
     assert!(machine_notices(&view, cx).is_empty(), "both are there");
@@ -1203,10 +1202,10 @@ fn the_same_repository_on_two_machines_is_two_projects(cx: &mut TestAppContext) 
     assert_eq!(tooltip_at(cx, mark.center()).as_deref(), Some("On box"));
 }
 
-/// Details names the checkout a Thread works in: this computer's is the
-/// `Local checkout`, a linked machine's just its `Checkout`.
+/// Details names the machine a Thread works on: `This computer`, or a
+/// linked machine by its name.
 #[gpui::test]
-fn only_this_computers_checkout_is_local_in_details(cx: &mut TestAppContext) {
+fn details_names_the_machine_a_thread_works_on(cx: &mut TestAppContext) {
     let (mut core, _fake, machines, _agents) = two_machines("details-checkout", 1);
     let mine = core.threads()[0];
     let on_box = machines.held(1).unwrap();
@@ -1229,10 +1228,10 @@ fn only_this_computers_checkout_is_local_in_details(cx: &mut TestAppContext) {
         lines
     };
     let here = card(mine, cx);
-    assert!(here.iter().any(|line| line == "Local checkout"), "{here:?}");
+    assert!(here.iter().any(|line| line == "This computer"), "{here:?}");
     let there = card(theirs, cx);
-    assert!(there.iter().any(|line| line == "Checkout"), "{there:?}");
-    assert!(!there.iter().any(|line| line == "Local checkout"), "{there:?}");
+    assert!(there.iter().any(|line| line == "box"), "{there:?}");
+    assert!(!there.iter().any(|line| line == "This computer"), "{there:?}");
 }
 
 /// What the tooltip says once the pointer has rested on `at`.
@@ -1326,10 +1325,10 @@ fn the_pick_describes_this_computer() {
     assert_eq!(this_computer_row(None), ("This computer".into(), String::new()));
 }
 
-/// A draft on box, the one environment on, names box first in the strip
-/// over its Composer, a word with nothing to choose; beside this computer
-/// the environment chip stands there instead, naming box, then this
-/// computer's draft `Local`.
+/// A draft on box, the one environment on, names box in its Composer's
+/// head after its Project, a word with nothing to choose; beside this
+/// computer the environment chip stands there instead, naming box, then
+/// this computer's draft `Local`.
 #[gpui::test]
 fn a_draft_on_a_machine_names_it(cx: &mut TestAppContext) {
     let (mut core, _fake, machines, _agents) = two_machines("draft-machine", 1);
@@ -1347,7 +1346,7 @@ fn a_draft_on_a_machine_names_it(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("band-machine").is_none(), "the chip stands there");
     let chip = cx.debug_bounds("band-chip-2").expect("the environment chip");
     let project = cx.debug_bounds("band-chip-0").expect("its Project's chip");
-    assert!(chip.right() <= project.left(), "first: {chip:?} {project:?}");
+    assert!(chip.left() >= project.right(), "after its Project: {chip:?} {project:?}");
     let said = |cx: &mut gpui::VisualTestContext| {
         cx.update(|window, _| window.debug_text("band-chip-2"))
             .map(|lines| lines.join(" "))
@@ -1940,9 +1939,18 @@ fn a_lost_machine_holds_only_its_own_panes(cx: &mut TestAppContext) {
     });
     assert_ne!(connection(&view, 1, cx), Connection::Online, "Settings says so");
     assert_eq!(connection(&view, 0, cx), Connection::Online);
-    let card = |thread| ferrite_nav::testing::drawn_card(thread).expect("its card").opacity;
-    assert!(card(theirs) <= ferrite_ui::theme::MACHINE_LOST_OPACITY, "box's card, dimmed");
-    assert_eq!(card(mine), 1.0, "this computer's, not");
+    // A row's wash, shown or under the pointer, at the opacity it paints at.
+    let wash = |cx: &mut gpui::VisualTestContext, row: String| {
+        ferrite_ui::testing::fill(cx, row.leak()).expect("its wash").a
+    };
+    let shown = wash(cx, format!("nav-thread-{}", on(on_box, theirs)));
+    assert!(shown < theme::SEL.hsla().a - 0.005, "box's row, dimmed: {shown}");
+    let mine_row = debug_bounds(cx, format!("nav-thread-{}", mine.thread().get())).expect("this computer's row");
+    cx.simulate_mouse_move(mine_row.center(), None, gpui::Modifiers::none());
+    tick(cx);
+    let hovered = wash(cx, format!("nav-thread-{}", mine.thread().get()));
+    assert!((hovered - theme::HOVER.hsla().a).abs() < 0.005, "this computer's, not: {hovered}");
+    cx.simulate_mouse_move(gpui::point(px(900.), px(500.)), None, gpui::Modifiers::none());
     assert!(machine_notices(&view, cx).is_empty(), "nothing said within T3's grace");
     cx.executor().advance_clock(ferrite_nav::view::RECONNECT_GRACE);
     tick(cx);
@@ -2315,7 +2323,7 @@ fn a_machines_decision_rings_once_and_opens_in_place(cx: &mut TestAppContext) {
     let view = shown(&root, cx);
     ring(cx);
     view.read_with(cx, |view, cx| {
-        assert!(view.toasts.read(cx).needs_you().toasts().is_empty(), "held when first heard");
+        assert!(view.toasts.read(cx).inbox().toasts().is_empty(), "held when first heard");
         assert!(view.chimed.is_empty());
     });
 
@@ -2326,7 +2334,7 @@ fn a_machines_decision_rings_once_and_opens_in_place(cx: &mut TestAppContext) {
     ring(cx);
     view.read_with(cx, |view, cx| {
         assert_eq!(view.chimed, [Sound::NeedsYou], "once");
-        let toasts = view.toasts.read(cx).needs_you().toasts();
+        let toasts = view.toasts.read(cx).inbox().toasts();
         assert_eq!(toasts.len(), 1);
         assert_eq!(toasts[0].alert.thread, theirs);
         let row = view
@@ -2334,7 +2342,7 @@ fn a_machines_decision_rings_once_and_opens_in_place(cx: &mut TestAppContext) {
             .unwrap();
         assert_eq!(row.title.as_ref(), "box \u{203a} Release", "named by its machine");
         let queued = view
-            .needs_you_rows(cx)
+            .listed_inbox(cx)
             .into_iter()
             .filter(|row| row.thread == theirs)
             .count();
@@ -2361,7 +2369,7 @@ fn a_machines_decision_rings_once_and_opens_in_place(cx: &mut TestAppContext) {
     });
 }
 
-/// A toast's open about box opens box's Thread in place, as a click on
+/// A toast about box, pressed, opens box's Thread in place, as a click on
 /// its notification does. Claude muted, a Decision on box toasts without
 /// a chime.
 #[gpui::test]
@@ -2385,12 +2393,12 @@ fn a_toast_press_opens_its_machines_thread_in_place(cx: &mut TestAppContext) {
     ring(cx);
     ring(cx);
     view.read_with(cx, |view, cx| {
-        assert_eq!(view.toasts.read(cx).needs_you().toasts().len(), 1, "it toasts");
+        assert_eq!(view.toasts.read(cx).inbox().toasts().len(), 1, "it toasts");
         assert!(view.chimed.is_empty(), "Claude is muted");
     });
 
-    let button = debug_bounds(cx, format!("toast-open-{}", on(on_box, theirs))).expect("`⏎ open`");
-    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    let toast = debug_bounds(cx, format!("toast-{}", on(on_box, theirs))).expect("the toast");
+    cx.simulate_click(toast.center(), gpui::Modifiers::none());
     tick(cx);
     view.read_with(cx, |view, cx| {
         assert_eq!(view.focused_thread(cx), Some(theirs), "opened in place");
@@ -2410,7 +2418,7 @@ fn remote_inbox_follows_its_status_and_another_clients_park(cx: &mut TestAppCont
     until(cx, |cx| view.read_with(cx, |view, _| view.pane_for(theirs).is_some()));
     let rows = |cx: &mut gpui::VisualTestContext| {
         view.read_with(cx, |view, cx| {
-            view.needs_you_rows(cx)
+            view.listed_inbox(cx)
                 .into_iter()
                 .filter(|row| row.thread == theirs)
                 .count()
@@ -2567,7 +2575,7 @@ fn a_draft_on_a_machine_starts_a_thread_in_a_directory_typed_there(cx: &mut Test
             !view.checkouts.asking_any(),
             "no git here was asked what the machine's checkout is on"
         );
-        view.open_band_menu(pane::BandChip::Workspace, false, cx);
+        view.open_band_menu(pane::BandChip::Workspace, cx);
     });
     let rows = |cx: &mut gpui::VisualTestContext| {
         view.read_with(cx, |view, _| {
@@ -2876,9 +2884,7 @@ fn conversation_browser_shares_the_live_preview_and_new_tab_opens_separately(cx:
     }));
     assert_eq!(engine.live_views(), 1, "navigation retains the page displayed by the preview");
     assert!(engine.journal().contains(&Call::BrowserNavigate("http://localhost:5173/final".into())));
-    let new_tab = cx.debug_bounds("browser-new-tab").unwrap();
-    cx.simulate_click(new_tab.center(), gpui::Modifiers::none());
-    tick(cx);
+    super::browser_chrome::press_page_menu(&view, thread, "New tab", cx);
     cx.simulate_input("http://localhost:5173/second");
     cx.simulate_keystrokes("enter");
     until(cx, |cx| view.update(cx, |view, cx| view.cockpit.update(cx, |cockpit, _| served(cockpit, thread).tabs.len()) == 2));
@@ -2947,7 +2953,7 @@ fn conversation_browser_shares_the_live_preview_and_new_tab_opens_separately(cx:
     wait_protection(cx, false, "typing burst settles");
     cx.simulate_mouse_down(page_point, gpui::MouseButton::Left, gpui::Modifiers::none());
     wait_protection(cx, true, "second gesture begins");
-    let add_tab = cx.debug_bounds("browser-new-tab").unwrap().center();
+    let add_tab = super::browser_chrome::page_menu_row(&view, thread, "New tab", cx);
     cx.simulate_click(add_tab, gpui::Modifiers::none());
     wait_protection(cx, false, "focus loss settles");
 }
@@ -3070,8 +3076,8 @@ fn browser_live_annotation_keeps_focus_and_protection_until_guest_cleanup(cx: &m
     assert!(matches!(&annotations[0].capture().selection, Selection::Live { feedback } if feedback.regions[0].id == "region-1" && matches!(feedback.screenshot, LiveScreenshot::Unavailable { .. })));
 
     begin_live(cx);
-    let new_tab = cx.debug_bounds("browser-new-tab").unwrap();
-    cx.simulate_click(new_tab.center(), gpui::Modifiers::none());
+    let new_tab = super::browser_chrome::page_menu_row(&view, thread, "New tab", cx);
+    cx.simulate_click(new_tab, gpui::Modifiers::none());
     wait(cx, "New Tab requests guest cleanup", &mut |_| finished() == 3);
     assert!(protected(cx), "hiding the page still waits for restoration");
     engine.annotation_event(Event::Closed);
@@ -3156,10 +3162,7 @@ fn settings_on_a_machine_edit_its_defaults_not_this_computers(cx: &mut TestAppCo
     };
     assert_eq!(shown(cx), there.server_defaults(), "the machine's, not ours");
 
-    let search = cx.debug_bounds("settings-search").unwrap();
-    cx.simulate_click(search.center(), gpui::Modifiers::none());
-    cx.simulate_input("at once");
-    tick(cx);
+    ferrite_ui::testing::reach_setting(cx, "settings-factory-limit-1");
     let at = cx.debug_bounds("settings-factory-limit-1").unwrap().center();
     cx.simulate_click(at, gpui::Modifiers::none());
     until(cx, |cx| {
@@ -3168,11 +3171,7 @@ fn settings_on_a_machine_edit_its_defaults_not_this_computers(cx: &mut TestAppCo
                 .is_some_and(|shown| shown.factory_tasks_at_once == 6)
         })
     });
-    let search = cx.debug_bounds("settings-search").unwrap();
-    cx.simulate_click(search.center(), gpui::Modifiers::none());
-    cx.simulate_keystrokes(&ferrite_ui::keymap::PLATFORM.chord("a"));
-    cx.simulate_input("follow-up");
-    tick(cx);
+    ferrite_ui::testing::reach_setting(cx, "settings-placeholder-suggestions");
     let at = cx
         .debug_bounds("settings-placeholder-suggestions")
         .unwrap()
@@ -3185,11 +3184,7 @@ fn settings_on_a_machine_edit_its_defaults_not_this_computers(cx: &mut TestAppCo
         })
     });
 
-    let search = cx.debug_bounds("settings-search").unwrap();
-    cx.simulate_click(search.center(), gpui::Modifiers::none());
-    cx.simulate_keystrokes(&ferrite_ui::keymap::PLATFORM.chord("a"));
-    cx.simulate_input("name threads");
-    tick(cx);
+    ferrite_ui::testing::reach_setting(cx, "settings-auto-title");
     let at = cx.debug_bounds("settings-auto-title").unwrap().center();
     cx.simulate_click(at, gpui::Modifiers::none());
     until(cx, |cx| {
@@ -3232,10 +3227,7 @@ fn two_quick_edits_to_a_machines_defaults_both_land(cx: &mut TestAppContext) {
         ..Default::default()
     };
     let (view, cx, remote) = settings_on_a_machine(cx, "rd-quick", &there);
-    let search = cx.debug_bounds("settings-search").unwrap();
-    cx.simulate_click(search.center(), gpui::Modifiers::none());
-    cx.simulate_input("at once");
-    tick(cx);
+    ferrite_ui::testing::reach_setting(cx, "settings-factory-limit-1");
     let more = cx.debug_bounds("settings-factory-limit-1").unwrap().center();
     cx.simulate_click(more, gpui::Modifiers::none());
     cx.simulate_click(more, gpui::Modifiers::none());
@@ -3259,10 +3251,7 @@ fn a_machine_that_cannot_save_its_defaults_says_so(cx: &mut TestAppContext) {
     };
     let (view, cx, remote) = settings_on_a_machine(cx, "rd-readonly", &there);
     let blocked = refuse_writes(&remote);
-    let search = cx.debug_bounds("settings-search").unwrap();
-    cx.simulate_click(search.center(), gpui::Modifiers::none());
-    cx.simulate_input("at once");
-    tick(cx);
+    ferrite_ui::testing::reach_setting(cx, "settings-factory-limit-1");
     let more = cx.debug_bounds("settings-factory-limit-1").unwrap().center();
     cx.simulate_click(more, gpui::Modifiers::none());
     // Said on each page that shows the defaults: the sheet's own test.
@@ -3328,15 +3317,17 @@ fn a_saved_edit_clears_an_earlier_refusal(cx: &mut TestAppContext) {
     };
     let (view, cx, remote) = settings_on_a_machine(cx, "rd-resave", &there);
     let blocked = refuse_writes(&remote);
-    let search = cx.debug_bounds("settings-search").unwrap();
-    cx.simulate_click(search.center(), gpui::Modifiers::none());
-    cx.simulate_input("at once");
-    tick(cx);
-    let more = cx.debug_bounds("settings-factory-limit-1").unwrap().center();
-    cx.simulate_click(more, gpui::Modifiers::none());
+    // The refusal is said above the stepper, so it is found again for
+    // each press.
+    let more = |cx: &mut gpui::VisualTestContext| {
+        ferrite_ui::testing::reach_setting(cx, "settings-factory-limit-1");
+        let more = cx.debug_bounds("settings-factory-limit-1").unwrap().center();
+        cx.simulate_click(more, gpui::Modifiers::none());
+    };
+    more(cx);
     until(cx, |cx| matches!(defaults_said(&view, cx), (Ok(5), Some(said)) if said.contains("Not saved on box")));
     std::fs::remove_dir(blocked).unwrap();
-    cx.simulate_click(more, gpui::Modifiers::none());
+    more(cx);
     until(cx, |_| {
         Settings::load(&remote).is_ok_and(|written| written.factory_tasks_at_once == 6)
     });
@@ -3585,7 +3576,7 @@ fn letting_a_machine_go_forgets_only_its_toasts(cx: &mut TestAppContext) {
     fake.streams.borrow()[1].send(failed()).unwrap();
     let heard = |cx: &mut gpui::VisualTestContext| {
         view.read_with(cx, |view, cx| {
-            let needs_you = view.toasts.read(cx).needs_you();
+            let needs_you = view.toasts.read(cx).inbox();
             let mut toasts: Vec<_> = needs_you.toasts().iter().map(|toast| toast.alert.thread).collect();
             toasts.sort();
             (toasts, needs_you.presented(on_box), needs_you.presented(mine))

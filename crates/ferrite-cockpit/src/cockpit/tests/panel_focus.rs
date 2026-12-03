@@ -503,7 +503,7 @@ fn find_in_files_searches_the_file_not_the_transcript(cx: &mut TestAppContext) {
     );
     cx.simulate_input(ONLY_IN_THE_FILE);
     tick(cx);
-    assert_eq!(file_find_count(&editor, cx).as_deref(), Some("1/1"));
+    assert_eq!(file_find_count(&editor, cx).as_deref(), Some("1 of 1"));
 
     press("escape", cx);
     assert!(cx.debug_bounds("find-bar").is_none(), "esc closes the bar");
@@ -534,7 +534,7 @@ fn the_first_find_hit_in_a_long_file_is_in_view(cx: &mut TestAppContext) {
     for _ in 0..3 {
         tick(cx);
     }
-    assert_eq!(file_find_count(&editor, cx).as_deref(), Some("1/1"));
+    assert_eq!(file_find_count(&editor, cx).as_deref(), Some("1 of 1"));
     assert!(
         editor.read_with(cx, |editor, _| editor.line_in_view_for_test(601)),
         "the first hit is on screen"
@@ -568,7 +568,7 @@ fn a_find_hit_past_unseen_lines_is_in_view(cx: &mut TestAppContext) {
     for _ in 0..3 {
         tick(cx);
     }
-    assert_eq!(file_find_count(&editor, cx).as_deref(), Some("1/1"));
+    assert_eq!(file_find_count(&editor, cx).as_deref(), Some("1 of 1"));
     assert!(
         editor.read_with(cx, |editor, _| editor.line_in_view_for_test(691)),
         "the hit is on screen"
@@ -628,7 +628,7 @@ fn find_in_a_prose_file_searches_the_document_and_shows_the_hit(cx: &mut TestApp
     let (count, painted) = view
         .update(cx, |view, cx| view.tools.files.update(cx, |files, _| files.prose_find_for_test(thread)))
         .expect("the bar is open");
-    assert_eq!(count.as_deref(), Some("1/1"));
+    assert_eq!(count.as_deref(), Some("1 of 1"));
     let painted = painted.expect("the hit painted");
     let shown = cx.debug_bounds("files-prose").unwrap();
     assert!(
@@ -686,7 +686,7 @@ fn find_after_opening_a_file_from_the_tree_searches_the_file(cx: &mut TestAppCon
     );
     cx.simulate_input(ONLY_IN_THE_FILE);
     tick(cx);
-    assert_eq!(file_find_count(&editor, cx).as_deref(), Some("1/1"));
+    assert_eq!(file_find_count(&editor, cx).as_deref(), Some("1 of 1"));
     assert_eq!(composer_text(&view, cx), "", "no letter reached the draft");
 }
 
@@ -792,7 +792,7 @@ impl Render for ChildStop {
         let handle = self
             .focus
             .register(PanelControl::PrPrimary, semantics.clone(), cx);
-        crate::cockpit::panel::controls::focusable(
+        ferrite_ui::stop::focusable(
             div().id("child-stop").child("child"),
             &handle,
             &semantics,

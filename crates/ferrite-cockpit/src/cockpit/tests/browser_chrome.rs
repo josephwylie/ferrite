@@ -1,5 +1,7 @@
 //! The docked browser's chrome keeps one heading and one set of control
-//! bounds through its ready, loading, empty and failed states.
+//! bounds through its ready, loading, empty and failed states; the page's
+//! menu holds what the page does (Back, Forward, Reload, New tab, Close
+//! tab).
 use super::machines::{browser_core, served};
 use super::*;
 
@@ -26,15 +28,7 @@ fn browser_chrome_keeps_its_geometry_through_loading_empty_and_failure(cx: &mut 
     // The window has the Server's word from its message, on its next beat.
     tick(cx);
     let controls = |cx: &mut gpui::VisualTestContext| {
-        [
-            "browser-back",
-            "browser-forward",
-            "browser-reload",
-            "browser-annotate",
-            "browser-address",
-            "browser-go",
-            "browser-new-tab",
-        ]
+        ["browser-annotate", "browser-address"]
         .map(|id| {
             cx.debug_bounds(id)
                 .unwrap_or_else(|| panic!("{id} is drawn"))
@@ -55,7 +49,7 @@ fn browser_chrome_keeps_its_geometry_through_loading_empty_and_failure(cx: &mut 
     );
 
     engine.defer_browser_navigation(true);
-    let address = ready[4].center();
+    let address = ready[1].center();
     cx.simulate_click(address, gpui::Modifiers::none());
     cx.simulate_keystrokes("cmd-a");
     cx.simulate_input("http://localhost:5173/slow");
@@ -82,7 +76,7 @@ fn browser_chrome_keeps_its_geometry_through_loading_empty_and_failure(cx: &mut 
     until(cx, |cx| cx.debug_bounds("browser-progress").is_none());
     assert_eq!(controls(cx), ready, "finishing the load moves nothing");
 
-    cx.simulate_click(ready[4].center(), gpui::Modifiers::none());
+    cx.simulate_click(ready[1].center(), gpui::Modifiers::none());
     cx.simulate_keystrokes("cmd-a");
     cx.simulate_input("file:///not-a-page");
     cx.simulate_keystrokes("enter");
@@ -93,8 +87,7 @@ fn browser_chrome_keeps_its_geometry_through_loading_empty_and_failure(cx: &mut 
         "a failure is drawn over the page, not above it"
     );
 
-    cx.simulate_click(ready[6].center(), gpui::Modifiers::none());
-    tick(cx);
+    press_page_menu(&view, thread, "New tab", cx);
     let strip = cx.debug_bounds("browser-tabs").unwrap().size.height;
     assert_eq!(
         controls(cx),
@@ -135,9 +128,7 @@ fn a_pending_new_tab_can_be_left_by_its_page_tab_or_escape(cx: &mut TestAppConte
     let page_tab: &'static str = Box::leak(format!("browser-tab-{}", page.0).into_boxed_str());
     assert!(cx.debug_bounds("browser-notice").is_none());
 
-    let new_tab = cx.debug_bounds("browser-new-tab").unwrap();
-    cx.simulate_click(new_tab.center(), gpui::Modifiers::none());
-    tick(cx);
+    press_page_menu(&view, thread, "New tab", cx);
     assert!(
         cx.debug_bounds("browser-notice").is_some(),
         "a new tab hides the page"
@@ -155,8 +146,7 @@ fn a_pending_new_tab_can_be_left_by_its_page_tab_or_escape(cx: &mut TestAppConte
         "the page tab brings the page back"
     );
 
-    cx.simulate_click(new_tab.center(), gpui::Modifiers::none());
-    tick(cx);
+    press_page_menu(&view, thread, "New tab", cx);
     assert!(cx.debug_bounds("browser-notice").is_some());
     stalled.let_go();
     answered(&view, thread, cx);
@@ -194,12 +184,8 @@ fn answered(view: &Entity<CockpitView>, thread: ThreadKey, cx: &mut gpui::Visual
 fn a_late_close_of_the_only_page_empties_the_address_a_new_tab_left(cx: &mut TestAppContext) {
     let (_engine, view, thread, cx) = browser_window(cx, "bnt-late-close");
     let stalled = super::machines::stall_browser_line();
-    let close = cx.debug_bounds("browser-close-page").unwrap();
-    cx.simulate_click(close.center(), gpui::Modifiers::none());
-    tick(cx);
-    let new_tab = cx.debug_bounds("browser-new-tab").unwrap();
-    cx.simulate_click(new_tab.center(), gpui::Modifiers::none());
-    tick(cx);
+    press_page_menu(&view, thread, "Close tab", cx);
+    press_page_menu(&view, thread, "New tab", cx);
     cx.simulate_keystrokes("escape");
     tick(cx);
     stalled.let_go();
@@ -218,9 +204,7 @@ fn a_late_attach_leaves_a_new_tab_being_typed(cx: &mut TestAppContext) {
     let stalled = super::machines::stall_browser_line();
     view.update(cx, |view, cx| view.open_browser(thread, cx));
     tick(cx);
-    let new_tab = cx.debug_bounds("browser-new-tab").unwrap();
-    cx.simulate_click(new_tab.center(), gpui::Modifiers::none());
-    tick(cx);
+    press_page_menu(&view, thread, "New tab", cx);
     cx.simulate_input("http://localhost:5173/typed");
     stalled.let_go();
     answered(&view, thread, cx);
@@ -238,12 +222,8 @@ fn choosing_the_page_tab_puts_back_its_address_over_a_new_tabs_draft(cx: &mut Te
     });
     let page_tab: &'static str = Box::leak(format!("browser-tab-{}", page.0).into_boxed_str());
     let stalled = super::machines::stall_browser_line();
-    let reload = cx.debug_bounds("browser-reload").unwrap();
-    cx.simulate_click(reload.center(), gpui::Modifiers::none());
-    tick(cx);
-    let new_tab = cx.debug_bounds("browser-new-tab").unwrap();
-    cx.simulate_click(new_tab.center(), gpui::Modifiers::none());
-    tick(cx);
+    press_page_menu(&view, thread, "Reload", cx);
+    press_page_menu(&view, thread, "New tab", cx);
     cx.simulate_input("http://localhost:5173/other");
     let tab = cx.debug_bounds(page_tab).unwrap();
     cx.simulate_click(tab.center(), gpui::Modifiers::none());
@@ -314,6 +294,44 @@ fn tab_count(view: &Entity<CockpitView>, thread: ThreadKey, cx: &mut gpui::Visua
     view.update(cx, |view, cx| view.cockpit.update(cx, |cockpit, _| served(cockpit, thread).tabs.len()))
 }
 
+/// The page's menu, opened as a right-click on the page opens it: each
+/// row's label and whether it is live.
+fn page_menu(view: &Entity<CockpitView>, thread: ThreadKey, cx: &mut gpui::VisualTestContext) -> Vec<(String, bool)> {
+    use crate::cockpit::context_menu::MenuTarget;
+    let page = cx.debug_bounds("browser-page").expect("the page is drawn").center();
+    view.update(cx, |view, cx| view.open_context_menu(MenuTarget::BrowserPage(thread), page, cx));
+    tick(cx);
+    view.read_with(cx, |view, _| {
+        let rows = &view.context_menu().expect("the page's menu opened").rows;
+        rows.iter()
+            .map(|row| row.as_ref().map_or_else(String::new, |(item, _)| item.label.to_string()))
+            .zip(rows.iter().map(|row| row.as_ref().is_some_and(|(item, _)| !item.disabled)))
+            .collect()
+    })
+}
+
+/// Where the page's menu draws its `label` row, the menu opened.
+pub(super) fn page_menu_row(
+    view: &Entity<CockpitView>,
+    thread: ThreadKey,
+    label: &str,
+    cx: &mut gpui::VisualTestContext,
+) -> gpui::Point<Pixels> {
+    let at = page_menu(view, thread, cx)
+        .iter()
+        .position(|(row, _)| row == label)
+        .unwrap_or_else(|| panic!("the page's menu has {label}"));
+    let selector: &'static str = Box::leak(format!("context-menu-row-{at}").into_boxed_str());
+    cx.debug_bounds(selector).expect("the row is drawn").center()
+}
+
+/// The page's menu's `label` row pressed, as the operator presses it.
+pub(super) fn press_page_menu(view: &Entity<CockpitView>, thread: ThreadKey, label: &str, cx: &mut gpui::VisualTestContext) {
+    let row = page_menu_row(view, thread, label, cx);
+    cx.simulate_click(row, gpui::Modifiers::none());
+    tick(cx);
+}
+
 #[gpui::test]
 fn a_new_tab_acts_on_no_page_and_cancel_returns_to_the_page(cx: &mut TestAppContext) {
     use ferrite_pane::visual::web::fake::Call;
@@ -325,17 +343,23 @@ fn a_new_tab_acts_on_no_page_and_cancel_returns_to_the_page(cx: &mut TestAppCont
             .filter(|call| matches!(call, Call::BrowserNavigate(_)))
             .count()
     };
-    let new_tab = cx.debug_bounds("browser-new-tab").unwrap();
-    cx.simulate_click(new_tab.center(), gpui::Modifiers::none());
-    tick(cx);
+    press_page_menu(&view, thread, "New tab", cx);
     assert!(cx.debug_bounds("browser-tabs").is_some());
     let before = navigations(&engine);
-    for control in ["browser-back", "browser-forward", "browser-reload", "browser-annotate"] {
-        let bounds = cx.debug_bounds(control).unwrap();
-        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
-        tick(cx);
-    }
-    assert_eq!(navigations(&engine), before, "no control reaches the hidden page");
+    let live = page_menu(&view, thread, cx)
+        .into_iter()
+        .filter(|(_, live)| *live)
+        .map(|(label, _)| label)
+        .collect::<Vec<_>>();
+    assert_eq!(live, ["New tab"], "no page verb reaches the hidden page");
+    view.update(cx, |view, cx| {
+        view.close_popup(cx);
+    });
+    tick(cx);
+    let annotate = cx.debug_bounds("browser-annotate").unwrap();
+    cx.simulate_click(annotate.center(), gpui::Modifiers::none());
+    tick(cx);
+    assert_eq!(navigations(&engine), before);
     assert!(cx.debug_bounds("browser-annotation-overlay").is_none());
 
     let cancel = cx.debug_bounds("browser-cancel-new-tab").unwrap();
@@ -346,23 +370,25 @@ fn a_new_tab_acts_on_no_page_and_cancel_returns_to_the_page(cx: &mut TestAppCont
     assert_eq!(tab_count(&view, thread, cx), 1);
 }
 
+/// The page's menu reads in the prototype's order, and its Close tab
+/// closes the only page, leaving the address to open the next.
 #[gpui::test]
-fn the_only_page_closes_from_the_toolbar_and_a_new_tab_needs_a_page_to_show_a_strip(
-    cx: &mut TestAppContext,
-) {
+fn the_only_page_closes_from_its_menu(cx: &mut TestAppContext) {
     let (_engine, view, thread, cx) = browser_window(cx, "bnt-close");
-    let close = cx.debug_bounds("browser-close-page").unwrap();
-    cx.simulate_click(close.center(), gpui::Modifiers::none());
+    let rows = page_menu(&view, thread, cx);
+    assert_eq!(
+        rows.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(),
+        ["Back", "Forward", "Reload", "", "New tab", "Close tab", "", "Copy page address", "Open in system browser"]
+    );
+    view.update(cx, |view, cx| {
+        view.close_popup(cx);
+    });
+    tick(cx);
+    press_page_menu(&view, thread, "Close tab", cx);
     until(cx, |cx| tab_count(&view, thread, cx) == 0);
     tick(cx);
     assert!(cx.debug_bounds("browser-notice").is_some());
-    let new_tab = cx.debug_bounds("browser-new-tab").unwrap();
-    cx.simulate_click(new_tab.center(), gpui::Modifiers::none());
-    tick(cx);
-    assert!(
-        cx.debug_bounds("browser-tabs").is_none(),
-        "with no page there is nothing to tell a new tab apart from"
-    );
+    assert!(cx.debug_bounds("browser-tabs").is_none());
 }
 
 #[gpui::test]
@@ -457,6 +483,8 @@ fn a_right_click_on_a_link_offers_the_page_menu(cx: &mut TestAppContext) {
             "Back",
             "Forward",
             "Reload",
+            "New tab",
+            "Close tab",
             "Copy page address",
             "Open in system browser"
         ]
@@ -619,9 +647,7 @@ fn an_address_draft_survives_the_pages_own_navigation(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_popup_during_a_new_tab_leaves_what_was_typed_for_the_new_tab(cx: &mut TestAppContext) {
     let (engine, view, thread, cx) = browser_window(cx, "bnt-popup-typing");
-    let new_tab = cx.debug_bounds("browser-new-tab").unwrap();
-    cx.simulate_click(new_tab.center(), gpui::Modifiers::none());
-    tick(cx);
+    press_page_menu(&view, thread, "New tab", cx);
     cx.simulate_input("http://localhost:5173/half");
     engine.request_window("http://localhost:5173/popup");
     until(cx, |cx| tab_count(&view, thread, cx) == 2);
@@ -663,13 +689,12 @@ fn dialog_holds(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) ->
 
 #[gpui::test]
 fn closing_the_page_under_a_dialog_gives_the_keyboard_back(cx: &mut TestAppContext) {
-    let (engine, view, _thread, cx) = browser_window(cx, "bnt-dialog-close");
+    let (engine, view, thread, cx) = browser_window(cx, "bnt-dialog-close");
     engine.raise_dialog_at("http://localhost:5173/start", alert("Going"));
     until(cx, |cx| cx.debug_bounds("browser-dialog").is_some());
     tick(cx);
     assert!(dialog_holds(&view, cx));
-    let close = cx.debug_bounds("browser-close-page").unwrap();
-    cx.simulate_click(close.center(), gpui::Modifiers::none());
+    press_page_menu(&view, thread, "Close tab", cx);
     until(cx, |cx| cx.debug_bounds("browser-dialog").is_none());
     tick(cx);
     assert!(!dialog_holds(&view, cx), "a closed page's dialog holds nothing");

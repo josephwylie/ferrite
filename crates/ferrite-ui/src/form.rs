@@ -1,10 +1,9 @@
 //! A sheet's form, on the sheet recipe (`crate::sheet`), in the float
 //! grammar (theme WP-E): its card, head, scrolling body and footer, a
 //! section label, the refusal line and the confirming and destructive
-//! buttons. One face on the grid, section labels in `TEXT_2`, words
-//! for buttons. Every sheet's card draws with these.
+//! buttons. Every sheet's card draws with these.
 
-use gpui::component::{button::Button, Disableable};
+use gpui::component::button::Button;
 use gpui::prelude::*;
 use gpui::{div, px, rgb, App, Div, SharedString};
 
@@ -84,8 +83,8 @@ pub fn body() -> gpui::Stateful<Div> {
         .gap(px(S4))
 }
 
-/// A section header: its title as a `TEXT_2` row, its hint under it in
-/// the same ink.
+/// A section header: its title (`components::section_label`), its hint
+/// under it in `TEXT_3`.
 pub fn section_label(title: &'static str, hint: &'static str) -> Div {
     div()
         .flex_shrink_0()
@@ -95,7 +94,9 @@ pub fn section_label(title: &'static str, hint: &'static str) -> Div {
         .child(components::section_label(title).pb(px(0.)))
         .child(
             components::text_ui()
-                .text_color(rgb(TEXT_2))
+                .text_size(px(T_SM))
+                .line_height(px(LH_SM))
+                .text_color(rgb(TEXT_3))
                 .child(hint),
         )
 }
@@ -114,58 +115,26 @@ pub fn directory_list(rows: impl IntoIterator<Item = impl IntoElement>) -> Div {
     div().flex_shrink_0().flex().flex_col().children(rows)
 }
 
-/// The confirming button: the one filled control on the card, `TEXT`
-/// with dark ink.
+/// The confirming button: the primary button
+/// (`components::ButtonKind::Primary`) with its words.
 pub fn primary_button(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
     disabled: bool,
     cx: &App,
 ) -> Button {
-    components::primary_button(id, disabled, cx)
-        .h(px(FORM_CONTROL_H))
-        .px(px(FORM_BUTTON_PAD_X))
-        .child(components::form_label(
-            label,
-            if disabled { TEXT_2 } else { TEXT },
-        ))
+    components::text_button(id, components::ButtonKind::Primary, label.into(), disabled, cx)
 }
 
-/// A destructive action, Claude's (claude/confirm-dialog.png `Delete this
-/// session`): its word in `DANGER` in a 1px `DANGER` box, no fill at
-/// rest, `FAIL_STRIP` under the pointer and pressed. Disabled, it is
-/// `TEXT_2` in a `LINE_2` box and takes no face.
+/// A destructive action: the danger button
+/// (`components::ButtonKind::Danger`) with its words.
 pub fn destructive_button(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
     disabled: bool,
     cx: &App,
 ) -> Button {
-    let none: gpui::Hsla = TRANSPARENT.into();
-    let wash: gpui::Hsla = FAIL_STRIP.into();
-    let (hover, ink) = if disabled {
-        (none, TEXT_2)
-    } else {
-        (wash, DANGER)
-    };
-    components::faded_button(id, none, hover, hover, rgb(ink).into(), cx)
-        .tab_stop(true)
-        .disabled(disabled)
-        .when(disabled, |button| button.cursor_default())
-        .h(px(FORM_CONTROL_H))
-        .px(px(FORM_BUTTON_PAD_X))
-        .border_1()
-        .border_color(if disabled {
-            LINE_2.into()
-        } else {
-            gpui::Hsla::from(rgb(DANGER))
-        })
-        .child(
-            components::text_ui()
-                .font_weight(W_BODY)
-                .text_color(rgb(ink))
-                .child(Into::<SharedString>::into(label)),
-        )
+    components::text_button(id, components::ButtonKind::Danger, label.into(), disabled, cx)
 }
 
 /// Completion actions remain visible while the directory list scrolls.

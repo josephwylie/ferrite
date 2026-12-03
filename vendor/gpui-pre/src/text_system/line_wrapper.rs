@@ -103,8 +103,13 @@ impl LineWrapper {
                     }
                 };
 
+                // Ferrite's patch: a space after the line's first word hangs
+                // past the wrap width, as a browser hangs it, so the word
+                // before it is not pushed to the next line.
+                let hangs = matches!(candidate, WrapBoundaryCandidate::Char { character: ' ' })
+                    && first_non_whitespace_ix.is_some();
                 width += item_width;
-                if width > wrap_width && ix > last_wrap_ix {
+                if width > wrap_width && ix > last_wrap_ix && !hangs {
                     if let (None, Some(first_non_whitespace_ix)) = (indent, first_non_whitespace_ix)
                     {
                         indent = Some(
@@ -430,8 +435,10 @@ impl LineWrapper {
             width += char_width;
 
             if line < max_lines - 1 {
-                // Before the last line: replicate wrap_line's boundary logic.
-                if width > wrap_width && ix > last_wrap_ix {
+                // Before the last line: replicate wrap_line's boundary logic
+                // (Ferrite's patch: a space after the line's first word hangs).
+                let hangs = c == ' ' && first_non_whitespace_ix.is_some();
+                if width > wrap_width && ix > last_wrap_ix && !hangs {
                     if let (None, Some(first_nw)) = (indent, first_non_whitespace_ix) {
                         indent = Some(Self::MAX_INDENT.min((first_nw - last_wrap_ix) as u32));
                     }
@@ -842,11 +849,8 @@ mod tests {
                     px(72.)
                 )
                 .collect::<Vec<_>>(),
-            &[
-                Boundary::new(5, 0),
-                Boundary::new(9, 0),
-                Boundary::new(11, 0)
-            ],
+            // Ferrite's patch: the space after the second element hangs.
+            &[Boundary::new(5, 0), Boundary::new(11, 0)],
         );
 
         // Test with element at the beginning and text afterward
@@ -880,10 +884,11 @@ mod tests {
                     px(72.)
                 )
                 .collect::<Vec<_>>(),
+            // Ferrite's patch: the space after the element hangs.
             &[
                 Boundary::new(6, 0),
                 Boundary::new(11, 0),
-                Boundary::new(12, 0),
+                Boundary::new(13, 0),
                 Boundary::new(18, 0)
             ],
         );
@@ -896,7 +901,8 @@ mod tests {
                     px(72.0)
                 )
                 .collect::<Vec<_>>(),
-            &[Boundary::new(12, 0),], // special chars above take up 3, 2 and 3 bytes, so boundary ends up at 12
+            // Ferrite's patch: the space hangs, so the line breaks after it.
+            &[Boundary::new(13, 0),], // special chars above take up 3, 2 and 3 bytes, so boundary ends up at 13
         );
     }
 

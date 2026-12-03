@@ -126,8 +126,8 @@ impl Session for FixtureSession {
     }
     /// MCP sign-in and reconnect, as both CLIs answer them, a mode switch
     /// (the Composer's mode menu, an approval's `Allow and switch`), rewind
-    /// and fork (a message's Fork, the row menu's), and Claude's file
-    /// restore with a rewind.
+    /// and fork (a prompt's Edit, the palette's, the row menu's), and
+    /// Claude's file restore with a rewind.
     fn supports_control(&self, kind: ControlKind) -> bool {
         matches!(
             kind,
@@ -479,7 +479,6 @@ const STATES: &[(&str, &[&str])] = &[
     ("settings-notifications", &["app"]),
     ("settings-about", &["app"]),
     ("settings-server", &["app"]),
-    ("settings-search", &["app"]),
     // (end WP-E)
 
     // ---- WP-F states (append above the end line)
@@ -779,7 +778,7 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
             (running_turn(true), setup)
         }
         // The pointer resting on the finished answer, as on
-        // claude/hover-assistant.png: Copy, Fork and `⋯` under it.
+        // claude/hover-assistant.png: Copy and `⋯` under it.
         "answer-hover" => {
             let setup: Setup = Box::new(|view, window, cx| {
                 let Some(transcript) = view.panes[0].read(cx).transcript() else {
@@ -912,17 +911,6 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
                 view.toggle_settings(cx);
                 if let Some(settings) = view.settings_sheet(cx) {
                     settings.update(cx, |settings, cx| settings.show(page, cx));
-                }
-            });
-            (scene, setup)
-        }
-        "settings-search" => {
-            let scene = conversation(label);
-            let setup: Setup = Box::new(|view, window, cx| {
-                view.environment.cli_versions = Some(("2.3.1 (Claude Code)".into(), "codex-cli 0.61.0".into()));
-                view.toggle_settings(cx);
-                if let Some(settings) = view.settings_sheet(cx) {
-                    settings.update(cx, |settings, cx| settings.search("codex", window, cx));
                 }
             });
             (scene, setup)
@@ -1097,7 +1085,7 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
                 if let Some(shot) = images.first() {
                     view.panes[0]
                         .preview(cx)
-                        .open(shot.clone(), None, &images, window, cx);
+                        .open(shot.clone(), None, &images, None, window, cx);
                 }
             });
             (scene, setup)
@@ -1306,8 +1294,8 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
             });
             (scene, setup)
         }
-        // The pointer over a slim row on the open Parked shelf: Revive in
-        // place of its age.
+        // The pointer over a row on the open Parked shelf: Revive in place
+        // of its age.
         "navhover" => {
             let (scene, branches) = nav();
             let setup: Setup = Box::new(|view, window, cx| {
@@ -1325,10 +1313,7 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
                     .find(|row| row.name.as_ref() == "Codex resume handshake")
                     .expect("the fixture's parked Thread")
                     .tag();
-                let key = ferrite_nav::card_key(parked);
-                for key in [ferrite_nav::list::slim_fade_key(&key), key] {
-                    ferrite_ui::motion::hover_row(key)(&true, window, cx);
-                }
+                ferrite_ui::motion::hover_row(ferrite_nav::row_key(parked))(&true, window, cx);
                 cx.notify();
             });
             (scene, setup)
@@ -1347,7 +1332,7 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
             });
             (scene, setup)
         }
-        // The nav's one list over the #000 grained column: cards with their
+        // The nav's one list over the column's wash: cards with their
         // Project badges at the top, the Working shelf open, Snoozed and
         // Parked folded at the bottom.
         "navshelves" => {
@@ -1388,7 +1373,7 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
                 let harness = named_thread(view, "Screenshot harness", cx);
                 view.facts
                     .pr_answered(harness, Some(fixture_pr(415, PrState::Open, false)));
-                ferrite_nav::card_hover(ferrite_nav::card_key(ferrite_nav::RowTag::of(harness, false)), false, None)(&true, window, cx);
+                ferrite_ui::motion::hover_row(ferrite_nav::row_key(ferrite_nav::RowTag::of(harness, false)))(&true, window, cx);
                 cx.notify();
             });
             (scene, setup)
@@ -1422,7 +1407,7 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
                     view.facts.pr_answered(thread, Some(reading));
                 }
                 let running = named_thread(view, "Retained transcript rendering", cx);
-                ferrite_nav::card_hover(ferrite_nav::card_key(ferrite_nav::RowTag::of(running, false)), true, None)(&true, window, cx);
+                ferrite_ui::motion::hover_row(ferrite_nav::row_key(ferrite_nav::RowTag::of(running, false)))(&true, window, cx);
                 cx.notify();
             });
             (scene, setup)
@@ -1509,7 +1494,7 @@ fn legacy(state: &str) -> (Scene, Setup) {
                 snapshot: true,
                 text: "Checking the supplied spacing and tool results".into(),
             });
-            // The plan the turn works to: the task list over the line.
+            // The plan the turn works to: the head's plan card reads it.
             {
                 use ferrite_core::progress::{PlanStep, ProgressEvent, StepStatus};
                 let step = |text: &str, status| PlanStep {
@@ -2333,7 +2318,7 @@ fn tool_groups(label: &str) -> Scene {
     scene
 }
 
-/// One group of twenty reads in a turn still running, opened: its list is capped (`WORK_LIST_MAX_H`)
+/// One group of twenty reads in a turn still running, opened: its list is capped (`STEP_LIST_MAX_H`)
 /// and scrolls inside, faded at the bottom edge where more lies behind it.
 fn tool_group_overflow() -> Scene {
     let mut scene = Scene::new("toolgroup-overflow");
@@ -2938,7 +2923,7 @@ fn loops_frames(
 /// Ferrite draws them, each through the kit's own motion (`motion::*`), on
 /// the executor's clock at 60fps, the pointer driven through the window's
 /// real event path: the sent bubble's pop, a tooltip after its delay, the
-/// approval card's settle, the palette in and out, a nav fold, a button's
+/// approval card's rise, the palette in and out, a nav fold, a button's
 /// press and release.
 pub fn motion_preview(output: String) {
     use ferrite_ui::{components, motion, theme};
@@ -3031,19 +3016,20 @@ pub fn motion_preview(output: String) {
                         .flex()
                         .flex_col()
                         .gap(px(theme::S4))
-                        .w(px(theme::DECISION_CARD_W))
-                        .p(px(theme::S6))
+                        .w(px(theme::TX_TEXT_W))
+                        .p(px(theme::S5))
+                        .bg(rgb(theme::FLOAT))
                         .border_1()
-                        .border_color(theme::LINE)
+                        .border_color(theme::LINE_2)
                         .rounded(px(theme::R_CARD))
                         .child("Allow Bash to run cargo test?")
                         .child(div().flex().child(allow));
                     let body = match self.at {
-                        Some(_) => motion::promote_in("preview-card", card).into_any_element(),
+                        Some(_) => motion::rise_in("preview-card", card).into_any_element(),
                         None => div().into_any_element(),
                     };
                     (
-                        "Approval card: 220ms from 0.75, 6px above, 0.97 from its top",
+                        "Approval card: rises 5px in over 350ms, as a step row",
                         body,
                     )
                 }
@@ -3114,7 +3100,7 @@ pub fn motion_preview(output: String) {
                                 motion::dialog_in_casting(
                                     "preview-palette",
                                     dialog,
-                                    components::dialog_shadow,
+                                    components::lift,
                                     motion::FROM_TOP,
                                 )
                                 .into_any_element(),

@@ -44,13 +44,13 @@ fn card_right(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> f
 #[gpui::test]
 fn the_panel_never_hides_for_width(cx: &mut TestAppContext) {
     use crate::cockpit::panel::least_w;
-    use ferrite_ui::theme::{WINDOW_MIN_H, WINDOW_MIN_W};
+    use ferrite_ui::theme::{WINDOW_MIN_H, WINDOW_MIN_W, WINDOW_PAD};
     let (view, cx) = solo("panel-any-width", 1, 1600., cx);
     for width in [1600., 1150., 900., WINDOW_MIN_W] {
         cx.simulate_resize(gpui::size(px(width), px(900.)));
         tick(cx);
         assert!(cx.debug_bounds("panel").is_some(), "shown at {width}");
-        assert_eq!(card_right(&view, cx), width - least_w(), "at {width}");
+        assert_eq!(card_right(&view, cx), width - WINDOW_PAD - least_w(), "at {width}");
     }
     cx.simulate_resize(gpui::size(px(WINDOW_MIN_W), px(WINDOW_MIN_H)));
     tick(cx);
@@ -125,8 +125,8 @@ fn toggle_panel_flips_the_saved_setting(cx: &mut TestAppContext) {
     assert!(!saved(&view, cx), "and saves that");
     assert_eq!(
         card_right(&view, cx),
-        1600.,
-        "the Pane takes its width, flush to the window's edge"
+        1600. - ferrite_ui::theme::WINDOW_PAD,
+        "the Pane takes its width, to the content card's edge"
     );
     cx.simulate_keystrokes("cmd-alt-b");
     tick(cx);
@@ -145,28 +145,36 @@ fn toggle_panel_flips_the_saved_setting(cx: &mut TestAppContext) {
     assert!(saved(&view, cx));
 }
 
-/// The title tools stay at the window's edge whether the column shows or
-/// not (Claude's do not move); the head stops at the panel while it shows
-/// and runs under the tools once it is hidden.
+/// The head's tools stand at its right end (ADR 0039): against the
+/// panel while it shows, at the content card's edge once it is hidden.
 fn toggle_sits_in_one_place(
     view: &Entity<CockpitView>,
     cx: &mut gpui::VisualTestContext,
     which: &str,
 ) {
     use crate::cockpit::panel::least_w;
+    use ferrite_ui::theme::{CAPTION_W, S4, WINDOW_PAD};
     let panel = cx.debug_bounds("panel").expect("shown");
     let tools = cx.debug_bounds("title-tools").expect("the tools");
     assert!(cx.debug_bounds("panel-toggle").is_some(), "{which}: the rail's door");
-    assert!(tools.left() > panel.left(), "{which}: over the panel's own corner");
     let head = cx.debug_bounds("view-head").expect("the view head");
-    assert_eq!(head.right(), px(1600. - least_w()), "{which}: head stops");
+    assert_eq!(head.right(), px(1600. - WINDOW_PAD - least_w()), "{which}: head stops");
+    assert_eq!(head.right(), panel.left(), "{which}: at the panel");
+    assert_eq!(tools.right(), head.right() - px(S4), "{which}: at the head's end");
     view.update(cx, |view, cx| view.toggle_panel_now(cx));
     tick(cx);
     assert!(cx.debug_bounds("panel").is_none());
-    let hidden = cx.debug_bounds("title-tools").expect("the tools stay");
-    assert_eq!(hidden, tools, "{which}: they do not move");
     let head = cx.debug_bounds("view-head").unwrap();
-    assert!(head.right() >= hidden.right(), "{which}: head runs under them");
+    assert_eq!(head.right(), px(1600. - WINDOW_PAD), "{which}: the head runs to the card's edge");
+    let hidden = cx.debug_bounds("title-tools").expect("the tools stay");
+    // Where the app draws its own titlebar, its caption buttons stand over
+    // the card's corner, and the tools stop short of them instead.
+    let end = if ferrite_ui::frame::CUSTOM {
+        px(1600. - 3. * CAPTION_W)
+    } else {
+        head.right()
+    };
+    assert_eq!(hidden.right(), end - px(S4), "{which}: and its tools with it");
     view.update(cx, |view, cx| view.toggle_panel_now(cx));
     tick(cx);
 }
@@ -284,15 +292,15 @@ fn the_context_section_reads_the_shown_threads_context(cx: &mut TestAppContext) 
     view.update(cx, |view, cx| view.focus_thread(threads[1], cx));
     tick(cx);
     let head = cx.debug_bounds("panel-context-head").expect("its head");
-    let context = cx.debug_bounds("panel-context").expect("its reading");
+    let context = cx.debug_bounds("context-usage-current-99000").expect("its reading");
     let environment = cx.debug_bounds("panel-environment-head").unwrap();
     assert!(environment.top() < head.top() && head.top() < context.top());
 }
 
-/// Connectors folds, as Claude's: its head says how many are connected,
-/// and a press on it opens the servers' lines, and shuts them again.
+/// Connectors, the prototype's: a row each server, `MCP · connected`
+/// under its name, the word coloured only when it needs the operator.
 #[gpui::test]
-fn connectors_fold_under_their_count(cx: &mut TestAppContext) {
+fn connectors_list_each_server(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("panel-connectors", 1);
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
@@ -316,82 +324,15 @@ fn connectors_fold_under_their_count(cx: &mut TestAppContext) {
     let head = cx
         .debug_bounds("panel-connectors-head")
         .expect("Connectors, with a server");
-    assert!(
-        cx.debug_bounds("panel-connector-0").is_none(),
-        "folded at first"
-    );
-    cx.simulate_click(head.center(), gpui::Modifiers::none());
-    tick(cx);
-    assert!(cx.debug_bounds("panel-connector-0").is_some());
-    assert!(cx.debug_bounds("panel-connector-1").is_some());
-    cx.simulate_click(head.center(), gpui::Modifiers::none());
-    tick(cx);
-    assert!(cx.debug_bounds("panel-connector-0").is_none(), "shut again");
+    let github = cx.debug_bounds("panel-connector-0").expect("its first row");
+    let linear = cx.debug_bounds("panel-connector-1").expect("its second row");
+    assert!(head.bottom() <= github.top() && github.bottom() <= linear.top());
 }
 
-/// Connectors eases open and shut over `FOLD`, and a press mid-way turns it
-/// round from where it is, not from either end.
+/// The branch is the panel's and the details card's: the head never says
+/// it, whether or not the panel shows.
 #[gpui::test]
-fn connectors_ease_and_turn_round_from_where_they_are(cx: &mut TestAppContext) {
-    ferrite_ui::motion::testing::drive();
-    let (core, fake) = cockpit("panel-connectors-ease", 1);
-    bind_production_keys(cx);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    own_settings(&view, "panel-connectors-ease", cx);
-    hold_nav_open(&view, cx);
-    cx.simulate_resize(gpui::size(px(1600.), px(900.)));
-    let server = |name: &str| ferrite_core::McpServer {
-        name: name.into(),
-        status: ferrite_core::McpStatus::Connected,
-        error: None,
-    };
-    fake.streams.borrow()[0]
-        .send(SessionEvent::McpServers {
-            servers: vec![server("github"), server("linear")],
-        })
-        .unwrap();
-    tick(cx);
-    let head = cx.debug_bounds("panel-connectors-head").unwrap();
-    let body = |cx: &mut gpui::VisualTestContext| {
-        cx.debug_bounds("panel-connectors-body")
-            .map_or(0.0, |body| f32::from(body.size.height))
-    };
-    let step = |ms: u64, cx: &mut gpui::VisualTestContext| {
-        cx.executor().advance_clock(Duration::from_millis(ms));
-        cx.update(|window, cx| window.simulate_next_frame(cx));
-        cx.run_until_parked();
-    };
-    cx.simulate_click(head.center(), gpui::Modifiers::none());
-    cx.run_until_parked();
-    step(20, cx);
-    step(20, cx);
-    let part = body(cx);
-    assert!(part > 0.0, "opening: {part}");
-    step(ferrite_ui::theme::MOTION_FOLD.ms, cx);
-    let open = body(cx);
-    assert!(open > part, "open: {open} after {part}");
-    cx.simulate_click(head.center(), gpui::Modifiers::none());
-    cx.run_until_parked();
-    step(20, cx);
-    step(20, cx);
-    let closing = body(cx);
-    assert!(closing > 0.0 && closing < open, "closing: {closing} of {open}");
-    cx.simulate_click(head.center(), gpui::Modifiers::none());
-    cx.run_until_parked();
-    step(1, cx);
-    assert!(
-        body(cx) >= closing - 1.0 && body(cx) < open,
-        "a reversal starts from where it is: {} from {closing}",
-        body(cx)
-    );
-    step(ferrite_ui::theme::MOTION_FOLD.ms, cx);
-    assert_eq!(body(cx), open, "and opens fully");
-}
-
-/// The branch is the panel's, so while the panel is hidden the head says
-/// it after the title's ▾, and while it shows the head does not.
-#[gpui::test]
-fn the_head_says_the_branch_while_the_panel_is_hidden(cx: &mut TestAppContext) {
+fn the_head_never_says_the_branch(cx: &mut TestAppContext) {
     let (view, cx) = solo("panel-head-branch", 1, 1600., cx);
     view.update(cx, |view, cx| {
         let thread = view.panes[0].thread().unwrap();
@@ -406,15 +347,10 @@ fn the_head_says_the_branch_while_the_panel_is_hidden(cx: &mut TestAppContext) {
     });
     tick(cx);
     assert!(cx.debug_bounds("panel").is_some(), "the premise: it shows");
-    assert!(
-        cx.debug_bounds("view-branch").is_none(),
-        "the panel says it"
-    );
+    assert!(cx.debug_bounds("view-branch").is_none(), "the panel says it");
 
     cx.simulate_keystrokes("cmd-alt-b");
     tick(cx);
     assert!(cx.debug_bounds("panel").is_none());
-    let menu = cx.debug_bounds("view-title-menu").expect("the ▾");
-    let branch = cx.debug_bounds("view-branch").expect("the head says it");
-    assert!(branch.left() >= menu.right(), "after the ▾");
+    assert!(cx.debug_bounds("view-branch").is_none(), "nor the head, hidden");
 }

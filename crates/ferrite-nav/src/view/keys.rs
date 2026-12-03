@@ -1,6 +1,6 @@
-//! The nav list's keyboard: ⌘I (on the first card) or ⌘⇧E (on the shown
+//! The nav list's keyboard: ⌘I (on the first Thread) or ⌘⇧E (on the shown
 //! Thread's) hands the list the keys. ↑↓ walk the rows the list draws, in
-//! its order — Pinned and Active cards, then each shelf's header and the
+//! its order — Pinned and Active rows, then each shelf's header and the
 //! rows it draws — and Home/End go to its ends. ⏎ opens what the row
 //! stands for (a header's folds or opens its shelf), ← folds the shelf
 //! the cursor heads or sits in (from a row, onto its header), → opens it.
@@ -9,7 +9,7 @@
 //! gives the keys back to the board.
 //!
 //! Only those chords hand the list the keys: a press in the list never
-//! takes them (a card's press opens its Thread, whose Composer keeps
+//! takes them (a row's press opens its Thread, whose Composer keeps
 //! typing), and a press while the list holds them hands them back first.
 //!
 //! One cursor, the pointer's: the row under the keyboard wears the hover
@@ -32,8 +32,8 @@ use crate::{NavCursor, NavItem, Shelf, SHELVES};
 
 impl NavView {
     /// Every row the keyboard can stand on, in the list's drawing order:
-    /// the cards, every machine's, then each shelf's header and the rows
-    /// it draws.
+    /// the Pinned and Active rows, every machine's, then each shelf's
+    /// header and the rows it draws.
     pub fn items(&self, inputs: &NavInputs) -> Vec<NavCursor> {
         let state = &inputs.state;
         let mut items = Vec::new();
@@ -52,8 +52,8 @@ impl NavView {
         items
     }
 
-    /// The first card the keyboard can stand on, else the first row.
-    pub fn first_card(&self, inputs: &NavInputs) -> Option<NavCursor> {
+    /// The first Thread the keyboard can stand on, else the first row.
+    pub fn first_thread(&self, inputs: &NavInputs) -> Option<NavCursor> {
         let items = self.items(inputs);
         items
             .iter()
@@ -101,11 +101,11 @@ impl NavView {
     fn move_cursor(&mut self, next: Option<NavCursor>, window: &mut Window, cx: &mut Context<Self>) {
         let painter = Some(cx.entity_id());
         if let Some(old) = self.cursor.take() {
-            crate::card_hover(old.key, true, painter)(&false, window, cx);
+            ferrite_ui::motion::hover_row_in(old.key, painter)(&false, window, cx);
         }
         self.cursor_bounds.set(None);
         if let Some(next) = &next {
-            crate::card_hover(next.key.clone(), true, painter)(&true, window, cx);
+            ferrite_ui::motion::hover_row_in(next.key.clone(), painter)(&true, window, cx);
             self.reveal.set(true);
         }
         self.cursor = next;
@@ -168,7 +168,7 @@ impl NavView {
         }
     }
 
-    /// F2: the cursor's card renames its Thread in place; the field takes
+    /// F2: the cursor's row renames its Thread in place; the field takes
     /// the keys, so the list lets go of them.
     fn rename_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(NavItem::Thread(thread)) = self.cursor.as_ref().map(|cursor| cursor.item) else {

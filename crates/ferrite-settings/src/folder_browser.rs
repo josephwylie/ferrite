@@ -37,7 +37,7 @@ const KEY_CONTEXT: &str = "FolderBrowser";
 /// the sheet holds still as the browser moves. It takes the card's free
 /// height too; more scroll. A fitted browser (`fitted`) shows as many as
 /// the folder has instead.
-const ROWS: f32 = 6.0;
+const ROWS: usize = 6;
 
 /// Where the browser goes when the folder it was put at cannot be read.
 const HOME: &str = "~/";
@@ -601,10 +601,10 @@ impl FolderBrowser {
     }
 }
 
-/// One row of a folder browser, the Files tree's row (`ROW`, its
-/// mark in a chevron-wide column, `T_MD` in `TEXT`) as the shared
-/// press: a folder to go into, or `..` out of one. The row the arrows rest
-/// on is `SEL`, as the tree's open file is.
+/// One row of a folder browser, the shared list row
+/// (`components::row_button`, the prototype's `.mi`): its mark, then a
+/// folder to go into, or `..` out of one. The row the arrows rest on is
+/// `HOVER`.
 fn folder_row(
     id: impl Into<gpui::ElementId>,
     mark: &'static str,
@@ -612,108 +612,50 @@ fn folder_row(
     cursor: bool,
     cx: &App,
 ) -> Button {
-    let rest = if cursor {
-        SEL
-    } else {
-        TRANSPARENT
-    };
-    components::form_button_on(id, rest, cx)
-        .w_full()
-        .h(px(ROW))
-        .p_0()
-        .rounded(px(R_CTL))
-        .child(
-            folder_line(mark).child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(T_MD))
-                    .line_height(px(LH_LG))
-                    .text_color(rgb(TEXT))
-                    .child(label),
-            ),
-        )
-}
-
-/// A new folder's name, typed in a row of the browser's: the field's ring
-/// a row's height inside it, `Folder name` while it is empty.
-fn folder_name_row(editor: impl IntoElement, focused: bool, empty: bool) -> Div {
-    folder_line(ferrite_ui::icons::FOLDER_PLUS)
-        .h(px(ROW))
-        .child(
-            div()
-                .relative()
-                .flex()
-                .items_center()
-                .flex_1()
-                .min_w_0()
-                .h(px(ROW - S2))
-                .px(px(FORM_FIELD_PAD_X))
-                .rounded(px(R_CTL))
-                .border_1()
-                .border_color(if focused {
-                    gpui::Hsla::from(rgb(TEXT))
-                } else {
-                    LINE_2.into()
-                })
-                .child(div().flex_1().min_w_0().child(editor))
-                .when(empty, |field| {
-                    field.child(
-                        components::text_ui()
-                            .absolute()
-                            .left(px(FORM_FIELD_PAD_X))
-                            .text_color(rgb(TEXT_2))
-                            .child("Folder name"),
-                    )
-                }),
-        )
+    components::row_button(
+        id,
+        div()
+            .flex()
+            .items_center()
+            .w_full()
+            .min_w_0()
+            .gap(px(S4))
+            .child(ferrite_ui::icons::icon(mark, ICON_SM, TEXT_2))
+            .child(div().flex_1().min_w_0().truncate().child(label)),
+        cursor,
+        cx,
+    )
 }
 
 /// A note in a folder browser's list, a row's height at least, on the
-/// edge its rows' names start from: two lines at most, whole in its
-/// tooltip.
+/// edge its rows' names start from (past a row's padding, its mark and the
+/// gap after it): two lines at most, whole in its tooltip.
 fn folder_note(note: Div, text: SharedString) -> gpui::Stateful<Div> {
     div()
         .id("folder-note")
         .flex()
         .items_center()
         .min_h(px(ROW))
-        .pl(px(S2 + ICON_SM + S2 + S3))
-        .pr(px(S4))
+        .pl(px(MENU_ROW_PAD_X + ICON_SM + S4))
+        .pr(px(MENU_ROW_PAD_X))
         .tooltip(ferrite_ui::menu::tooltip(text))
         .child(div().flex_1().min_w_0().line_clamp(2).child(note))
-}
-
-/// A folder row's line: its mark in a chevron-wide column, as the Files
-/// tree sets its rows.
-fn folder_line(mark: &'static str) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .w_full()
-        .min_w_0()
-        .gap(px(S3))
-        .pl(px(S2))
-        .pr(px(S4))
-        .child(
-            div()
-                .flex()
-                .flex_shrink_0()
-                .justify_center()
-                .w(px(ICON_SM + S2))
-                .child(ferrite_ui::icons::icon(mark, ICON_SM, TEXT_2)),
-        )
 }
 
 impl Render for FolderBrowser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let note = self.note(cx);
+        // A new folder's name, in the shared field under the folders.
         let naming = self.naming.clone().map(|naming| {
-            let focused = naming.read(cx).focus_handle(cx).is_focused(window);
-            let empty = naming.read(cx).text().is_empty();
-            folder_name_row(naming, focused, empty)
+            let focused = self.naming_focused(window, cx);
+            div()
                 .debug_selector(|| "folder-browser-naming".into())
+                .child(ferrite_ui::field::text_field(
+                    "Folder name".into(),
+                    naming,
+                    focused,
+                    "folder-browser-naming-focused",
+                ))
         });
         let rows = gpui::uniform_list(
             "folder-browser-rows",
@@ -749,7 +691,7 @@ impl Render for FolderBrowser {
                     .flex_shrink_0()
                     .flex()
                     .flex_col()
-                    .when(!fitted, |list| list.flex_grow(1.).min_h(px(ROWS * ROW)))
+                    .when(!fitted, |list| list.flex_grow(1.).min_h(px(ROWS as f32 * ROW)))
                     .child(rows)
                     .children(naming)
                     .children(note),

@@ -412,6 +412,18 @@ pub enum WhiteSpace {
     Nowrap,
 }
 
+/// Where wrapping text breaks its lines (CSS `text-wrap-style`); whether it
+/// wraps at all is `WhiteSpace`. Ferrite's patch.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub enum TextWrap {
+    /// Each line takes as many words as fit.
+    #[default]
+    Greedy,
+    /// Greedy, except that a last line of one word takes the word before it
+    /// along when the two fit: CSS `text-wrap: pretty`'s orphan avoidance.
+    Pretty,
+}
+
 /// How to truncate text that overflows the width of the element
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum TextOverflow {
@@ -482,6 +494,9 @@ pub struct TextStyle {
     /// How to handle whitespace in the text
     pub white_space: WhiteSpace,
 
+    /// Where wrapping text breaks its lines (Ferrite's patch).
+    pub text_wrap: TextWrap,
+
     /// The text should be truncated if it overflows the width of the element
     pub text_overflow: Option<TextOverflow>,
 
@@ -508,6 +523,7 @@ impl Default for TextStyle {
             underline: None,
             strikethrough: None,
             white_space: WhiteSpace::Normal,
+            text_wrap: TextWrap::Greedy,
             text_overflow: None,
             text_align: TextAlign::default(),
             line_clamp: None,

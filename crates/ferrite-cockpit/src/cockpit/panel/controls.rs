@@ -39,7 +39,7 @@ use gpui::{App, FocusHandle, SharedString, Window};
 
 use super::*;
 use ferrite_prs::PrTab;
-pub(crate) use ferrite_ui::stop::{focusable, icon_stop, Semantics};
+pub(crate) use ferrite_ui::stop::{button_stop, icon_stop, Semantics};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum PanelControl {
@@ -510,14 +510,14 @@ impl CockpitView {
         }
     }
 
-    /// The keyboard to the file tab now `at`, else the last, else the
-    /// Panel's own Files tab.
+    /// The keyboard to the file tab now `at`, else the last, else (one
+    /// file left draws no tabs) the Panel's own Files tab.
     fn focus_file_tab_successor(&mut self, thread: ThreadKey, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let files = self.tools.files.read(cx);
-        let next = files
-            .tab_count(thread)
+        let stops = self.tools.files.read(cx).tab_stops(thread);
+        let next = stops
+            .len()
             .checked_sub(1)
-            .and_then(|last| files.tab_path(thread, at.min(last)))
+            .map(|last| stops[at.min(last)].0.clone())
             .map_or(PanelControl::Tab(SurfaceId::Files), PanelControl::FileTab);
         self.focus_panel_control(&next, window, cx);
     }

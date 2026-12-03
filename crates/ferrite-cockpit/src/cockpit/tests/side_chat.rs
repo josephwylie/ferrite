@@ -148,7 +148,8 @@ fn a_side_chat_opens_as_a_panel_tab_with_an_empty_word(cx: &mut TestAppContext) 
         panel.size.width >= px(ferrite_ui::theme::SIDE_PANEL_W + ferrite_ui::theme::CAPTION_ALLOWANCE) - px(1.),
         "its floor: {panel:?}"
     );
-    assert!((panel.right() - px(1600.)).abs() < px(1.), "at the window's right: {panel:?}");
+    let card_right = px(1600. - ferrite_ui::theme::WINDOW_PAD);
+    assert!((panel.right() - card_right).abs() < px(1.), "at the card's right: {panel:?}");
     let board = cx.debug_bounds("board").expect("the board");
     assert!(
         board.size.width <= before && board.right() <= panel.left() + px(1.),
@@ -355,7 +356,7 @@ fn a_side_chat_answer_is_drawn_in_the_frame_that_brings_it(cx: &mut TestAppConte
             text: "Alpha is the first letter.\n\n".into(),
         })
         .unwrap();
-    let renders = || crate::cockpit::RENDERS.with(std::cell::Cell::get);
+    let renders = || crate::cockpit::drawn::cockpit_renders();
     let before = renders();
     cx.executor().advance_clock(Duration::from_millis(PUMP_MS));
     cx.run_until_parked();
@@ -371,17 +372,23 @@ fn block_text(block: &ferrite_core::transcript::Block) -> String {
 }
 
 /// The side chat's head (T3's): 36 tall under the tab strip, its title,
-/// Bring back and Trash. Bring back waits for a finished reply, then puts
-/// the side chat's run into the main Thread's next message; Trash takes
-/// the chat away, a second press first when deletes are confirmed.
+/// Bring back and Delete, at its foot. Bring back waits for a finished
+/// reply, then puts the side chat's run into the main Thread's next
+/// message; Delete takes the chat away, a second press first when deletes
+/// are confirmed.
 #[gpui::test]
-fn the_side_chat_head_brings_back_and_trashes(cx: &mut TestAppContext) {
+fn the_side_chat_foot_brings_back_and_deletes(cx: &mut TestAppContext) {
     let (view, fake, cx) = answered("side-chat-head", cx);
     open_chat(&view, cx);
     let owner = owner(&view, cx);
     let id = side_tabs(&view, owner, cx)[0];
-    let head = cx.debug_bounds("side-chat-head").expect("its head");
-    assert_eq!(head.size.height, px(ferrite_ui::theme::SURFACE_BAR_H));
+    let foot = cx.debug_bounds("side-chat-foot").expect("its foot");
+    let composer = cx.debug_bounds("side-chat-composer").expect("its composer");
+    assert_eq!(
+        composer.top() - foot.bottom(),
+        px(ferrite_ui::theme::S4),
+        "the foot sits over the composer, its margin between"
+    );
     let blocked = view.read_with(cx, |view, cx| bring_back_blocked(view, owner, id, cx));
     assert_eq!(blocked, Some("Available after a finished reply."));
     let back = cx.debug_bounds("side-chat-bring-back").unwrap();
@@ -401,14 +408,11 @@ fn the_side_chat_head_brings_back_and_trashes(cx: &mut TestAppContext) {
     tick(cx);
     let blocked = view.read_with(cx, |view, cx| bring_back_blocked(view, owner, id, cx));
     assert_eq!(blocked, Some("Available after a finished reply."), "still answering");
-    let dot = format!("panel-tab-SideChat-{id}-pending");
-    assert!(debug_bounds(cx, dot.clone()).is_some(), "its tab's pending dot");
     send(SessionEvent::TurnEnded {
         outcome: ferrite_core::TurnOutcome::Completed,
         cost_usd: None,
     });
     tick(cx);
-    assert!(debug_bounds(cx, dot).is_none(), "answered: no dot");
     assert_eq!(view.read_with(cx, |view, cx| bring_back_blocked(view, owner, id, cx)), None);
     let back = cx.debug_bounds("side-chat-bring-back").unwrap();
     cx.simulate_click(back.center(), gpui::Modifiers::none());
@@ -577,6 +581,36 @@ fn a_tool_row_in_a_side_chat_unfolds_in_its_tab(cx: &mut TestAppContext) {
     cx.simulate_click(chevron, gpui::Modifiers::none());
     cx.run_until_parked();
     assert_eq!(view.read_with(cx, |view, cx| expanded(view, cx)), Some(true));
+}
+
+/// An answer longer than the Panel is wide wraps inside the side chat, as
+/// the prototype's does, rather than running past its edge.
+#[gpui::test]
+fn a_side_chat_answer_wraps_to_the_panel(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered("side-chat-wrap", cx);
+    open_chat(&view, cx);
+    cx.simulate_input("why three corners?");
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    let answer = "Controls, cards and panes nest inside each other, so each needs its own size. ".repeat(3);
+    fake.streams.borrow()[1]
+        .send(SessionEvent::TextDelta { text: format!("{answer}\n\n") })
+        .unwrap();
+    fake.streams.borrow()[1]
+        .send(SessionEvent::TurnEnded {
+            outcome: ferrite_core::TurnOutcome::Completed,
+            cost_usd: None,
+        })
+        .unwrap();
+    tick(cx);
+    tick(cx);
+    let chat = cx.debug_bounds("side-chat").expect("the side chat");
+    let drawn = cx.debug_bounds("transcript-answer").expect("its answer");
+    assert!(chat.contains(&drawn.origin), "the side chat's answer: {drawn:?} in {chat:?}");
+    assert!(
+        drawn.size.height > px(2. * ferrite_ui::theme::LH_LG),
+        "it wraps to lines of its own: {drawn:?}"
+    );
 }
 
 /// Whether `thread`'s transcript holds `text` anywhere.
@@ -782,7 +816,7 @@ fn a_failed_fork_leaves_the_next_forks_where_they_belong(cx: &mut TestAppContext
     *fake.fail_fork.borrow_mut() = true;
     open_chat(&view, cx);
     *fake.fail_fork.borrow_mut() = false;
-    view.update(cx, |view, cx| view.fork_thread(owner, None, None, cx));
+    view.update(cx, |view, cx| view.fork_thread(owner, cx));
     tick(cx);
     tick(cx);
     view.read_with(cx, |view, cx| {

@@ -63,17 +63,17 @@ fn the_arrows_lead_the_head_and_step_on_a_click(cx: &mut TestAppContext) {
         .debug_bounds("history-forward")
         .expect("the forward arrow");
     let title = cx.debug_bounds("view-title").expect("the title");
-    let card = cx.debug_bounds("nav-card").expect("the nav's card");
+    let head = cx.debug_bounds("nav-head").expect("the sidebar's head");
     assert!(
-        back.bottom() <= card.top() && forward.bottom() <= card.top(),
-        "open, the arrows sit in the sidebar titlebar"
+        head.contains(&back.center()) && head.contains(&forward.center()),
+        "open, the arrows sit in the sidebar's head"
     );
-    assert_eq!(back.center().y, px(ferrite_ui::theme::HEAD / 2.0));
-    let search = cx.debug_bounds("nav-search").expect("the search field");
     {
-        use ferrite_ui::theme::{CTL, S4};
-        assert_eq!(search.center().y, card.top() + px(S4 + CTL / 2.0), "the column's pad under the card's top");
+        use ferrite_ui::theme::{HEAD, WINDOW_PAD};
+        assert_eq!(back.center().y, px(WINDOW_PAD + HEAD / 2.0), "the head the window's pad down");
     }
+    let search = cx.debug_bounds("nav-search").expect("the search field");
+    assert_eq!(search.top(), head.bottom(), "the search row under the head");
     let brand = cx.debug_bounds("nav-brand").expect("the sidebar brand");
     assert!(brand.right() < back.left(), "the brand precedes history");
     assert!(back.right() < title.left(), "the arrows come first");
@@ -86,9 +86,10 @@ fn the_arrows_lead_the_head_and_step_on_a_click(cx: &mut TestAppContext) {
         view.set_nav_collapsed(true, cx);
     });
     tick(cx);
+    use ferrite_ui::theme::{S4, TRAFFIC_W, TRAFFIC_X};
     assert_eq!(
         cx.debug_bounds("history-back").map(|bounds| bounds.left()),
-        Some(px(ferrite_ui::theme::HISTORY_X)),
+        Some(px(TRAFFIC_X + TRAFFIC_W + S4)),
         "folded, beside the traffic lights"
     );
     let title = cx.debug_bounds("view-title").expect("the title");
@@ -199,8 +200,9 @@ fn back_goes_from_a_subagent_to_main(cx: &mut TestAppContext) {
     assert_eq!(subject(&view, cx), Subject::Subagent(agent));
 }
 
-/// The title tools (only the Panel's door now, ADR 0039) stand at the row's
-/// right end over the panel's column; the head leaves their room.
+/// The title tools (only the Panel's door now, ADR 0039 as amended) end
+/// the Pane's own head, against the Panel while it shows and at the
+/// content card's edge once it hides; the head leaves their room.
 #[gpui::test]
 fn the_title_tools_stand_against_the_panel(cx: &mut TestAppContext) {
     let (core, _fake) = cockpit("title-tools", 1);
@@ -216,20 +218,22 @@ fn the_title_tools_stand_against_the_panel(cx: &mut TestAppContext) {
     let panel = cx.debug_bounds("panel").expect("the panel");
     let tools = cx.debug_bounds("title-tools").expect("the tools");
     assert!(cx.debug_bounds("panel-toggle").is_some(), "the rail's door");
-    assert!(tools.left() > panel.left(), "pinned at the window's edge, over the column");
+    assert!(tools.right() <= panel.left(), "against the Panel: {tools:?} {panel:?}");
     hide_panel(&view, cx);
     tick(cx);
     let head = cx.debug_bounds("view-head").unwrap();
     let title = cx.debug_bounds("view-title").unwrap();
-    assert_eq!(cx.debug_bounds("title-tools"), Some(tools), "and do not move");
+    let moved = cx.debug_bounds("title-tools").unwrap();
+    assert!(moved.left() > tools.left(), "out to the card's edge: {moved:?}");
+    assert!(moved.right() <= px(1600. - ferrite_ui::theme::WINDOW_PAD));
+    let tools = moved;
     assert!(title.right() < tools.left(), "the title runs short of them");
     assert!(head.right() >= cx.debug_bounds("panel-toggle").unwrap().right());
 }
 
-/// T3's breadcrumb: the Solo head reads project / title, `/` between.
-/// The project starts a new Thread in it; the title's chevron shows only
-/// under the pointer; a right-click anywhere on the head opens the
-/// Thread's menu.
+/// The prototype's head: the Solo head reads project / title, `/`
+/// between. The project starts a new Thread in it; the title carries no
+/// chevron; a right-click anywhere on the head opens the Thread's menu.
 #[gpui::test]
 fn the_solo_head_is_a_project_then_title_breadcrumb(cx: &mut TestAppContext) {
     let (core, _fake) = cockpit("head-breadcrumb", 1);
@@ -246,19 +250,19 @@ fn the_solo_head_is_a_project_then_title_breadcrumb(cx: &mut TestAppContext) {
         "project / title: {project:?} {slash:?} {title:?}"
     );
     assert!(
-        cx.debug_bounds("project-badge").is_some_and(|badge| project.contains(&badge.center())),
-        "the project leads with its badge"
+        cx.debug_bounds("project-badge").is_none_or(|badge| !project.contains(&badge.center())),
+        "the project is its words alone, as the prototype's head has it"
     );
-    assert!(
-        cx.debug_bounds("view-title-chevron-shown").is_none(),
-        "no chevron at rest"
-    );
-    cx.simulate_mouse_move(title.center(), None, gpui::Modifiers::none());
-    tick(cx);
-    assert!(
-        cx.debug_bounds("view-title-chevron-shown").is_some(),
-        "the chevron under the pointer"
-    );
+    for pointer in [None, Some(title.center())] {
+        if let Some(at) = pointer {
+            cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+            tick(cx);
+        }
+        assert!(
+            cx.debug_bounds("view-title-chevron-shown").is_none(),
+            "the title is its words alone, as the prototype's `.title` button"
+        );
+    }
 
     cx.simulate_mouse_down(title.center(), gpui::MouseButton::Right, gpui::Modifiers::none());
     tick(cx);
@@ -417,7 +421,7 @@ fn click_at(cx: &mut gpui::VisualTestContext, at: gpui::Point<Pixels>, count: us
     tick(cx);
 }
 
-/// A click on the view title opens the Thread's menu; a double-click
+/// A click on the view title opens its menu; a double-click
 /// renames the Thread in place: the first click's menu leaves the title
 /// clear, so the second press is the title's.
 #[gpui::test]
@@ -433,8 +437,8 @@ fn a_double_click_on_the_view_title_renames_the_thread(cx: &mut TestAppContext) 
     view.read_with(cx, |view, _| {
         assert!(
             view.context_menu()
-                .is_some_and(|menu| menu.target == MenuTarget::Thread(thread)),
-            "a click opens the Thread's menu"
+                .is_some_and(|menu| menu.target == MenuTarget::Title(thread)),
+            "a click opens the title menu"
         );
     });
     click_at(cx, at, 2);

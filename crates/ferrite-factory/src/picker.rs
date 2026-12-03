@@ -46,17 +46,6 @@ pub enum Pick {
     ReworkGoesTo(Destination),
     /// A "Tasks start" setting (#225).
     Start(crate::starts::StartPick),
-    /// The Coordinator's Provider, model or effort (#224).
-    Coordinator(CoordinatorPick),
-}
-
-/// A choice on the Coordinator's settings.
-#[derive(Clone, Debug, PartialEq)]
-pub enum CoordinatorPick {
-    Provider(Provider),
-    /// Empty: the Provider's default.
-    Model(String),
-    Effort(String),
 }
 
 /// Where a picker's trigger was last drawn, so its menu hangs under it

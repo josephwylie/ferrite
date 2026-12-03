@@ -1,6 +1,5 @@
-//! A watched PR in the details card (ADR 0046): T3's eye beside its checks
-//! while the Server watches it, a press on it that only stops the watch,
-//! and the palette's `Stop watching PR`.
+//! A watched PR (ADR 0046): the palette's `Stop watching PR` while the
+//! Server watches it, which only stops the watch.
 use super::*;
 use crate::cockpit::surfaces::SurfaceId;
 use ferrite_core::pull_request::{Target, WatchFact};
@@ -16,9 +15,11 @@ fn palette(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> Vec<
     })
 }
 
+/// `Stop watching PR` stands in the palette while the Server watches the
+/// Thread's PR, and running it stops the watch and opens nothing.
 #[gpui::test]
-fn the_eye_shows_while_the_pr_is_watched_and_its_press_stops_the_watch(cx: &mut TestAppContext) {
-    let (core, _fake) = cockpit("pr-watch-eye", 1);
+fn stop_watching_stands_while_the_pr_is_watched_and_only_stops_the_watch(cx: &mut TestAppContext) {
+    let (core, _fake) = cockpit("pr-watch-stop", 1);
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     hold_nav_open(&view, cx);
@@ -26,14 +27,11 @@ fn the_eye_shows_while_the_pr_is_watched_and_its_press_stops_the_watch(cx: &mut 
     tick(cx);
     let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
     view.update(cx, |view, cx| view.pr_landed(thread, Some(pr_with_checks()), cx));
-    cx.simulate_keystrokes("cmd-shift-b");
     tick(cx);
-    assert!(cx.debug_bounds("details-card").is_some(), "the card is open");
     assert!(
-        cx.debug_bounds("details-pr-watch").is_none(),
+        !palette(&view, cx).contains(&"Stop watching PR".to_string()),
         "nobody watches the PR yet"
     );
-    assert!(!palette(&view, cx).contains(&"Stop watching PR".to_string()));
 
     let mut fact = WatchFact::default();
     let target = Target::of_url("https://github.com/o/r/pull/48").unwrap();
@@ -42,30 +40,29 @@ fn the_eye_shows_while_the_pr_is_watched_and_its_press_stops_the_watch(cx: &mut 
         view.cockpit
             .update(cx, |cockpit, _| cockpit.fixture_pr_watch(thread, fact))
     });
-    until(cx, |cx| cx.debug_bounds("details-pr-watch").is_some());
-    assert!(palette(&view, cx).contains(&"Stop watching PR".to_string()));
+    until(cx, |cx| palette(&view, cx).contains(&"Stop watching PR".to_string()));
     assert!(
         !palette(&view, cx).contains(&"Watch PR for changes".to_string()),
         "no Server runs a watcher for this window: none can start"
     );
 
-    let eye = cx.debug_bounds("details-pr-watch").unwrap();
-    cx.simulate_click(eye.center(), gpui::Modifiers::none());
-    until(cx, |cx| cx.debug_bounds("details-pr-watch").is_none());
-    assert!(!palette(&view, cx).contains(&"Stop watching PR".to_string()));
+    view.update_in(cx, |view, window, cx| {
+        view.run_command(crate::palette::Command::UnwatchPr, window, cx)
+    });
+    until(cx, |cx| !palette(&view, cx).contains(&"Stop watching PR".to_string()));
     assert_ne!(
         panel_tabs(&view, thread, cx).1,
         Some(SurfaceId::PullRequest(48)),
-        "the press only stopped the watch: the PR did not open"
+        "it only stopped the watch: the PR did not open"
     );
 }
 
 /// A watch that holds nothing (every check finished) brings no message
 /// after its digest. When that digest lands while the window acts — every
-/// two seconds it tells its Server what git listed — the card, the palette,
-/// the PR menu and the background line still read it, together.
+/// two seconds it tells its Server what git listed — the palette, the PR
+/// menu and the background line still read it, together.
 #[gpui::test]
-fn a_watch_whose_digest_lands_while_the_window_acts_still_reaches_the_card(cx: &mut TestAppContext) {
+fn a_watch_whose_digest_lands_while_the_window_acts_still_reaches_the_window(cx: &mut TestAppContext) {
     let (core, _fake) = cockpit("pr-watch-acted", 1);
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
@@ -74,9 +71,11 @@ fn a_watch_whose_digest_lands_while_the_window_acts_still_reaches_the_card(cx: &
     tick(cx);
     let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
     view.update(cx, |view, cx| view.pr_landed(thread, Some(pr_with_checks()), cx));
-    cx.simulate_keystrokes("cmd-shift-b");
     tick(cx);
-    assert!(cx.debug_bounds("details-pr-watch").is_none(), "the premise: unwatched");
+    assert!(
+        !palette(&view, cx).contains(&"Stop watching PR".to_string()),
+        "the premise: unwatched"
+    );
 
     let mut fact = WatchFact::default();
     let target = Target::of_url("https://github.com/o/r/pull/48").unwrap();
@@ -87,8 +86,7 @@ fn a_watch_whose_digest_lands_while_the_window_acts_still_reaches_the_card(cx: &
             cockpit.worktrees_listed(thread, vec![here()], std::time::Instant::now());
         })
     });
-    until(cx, |cx| cx.debug_bounds("details-pr-watch").is_some());
-    assert!(palette(&view, cx).contains(&"Stop watching PR".to_string()));
+    until(cx, |cx| palette(&view, cx).contains(&"Stop watching PR".to_string()));
     let menu: Vec<String> = view.read_with(cx, |view, cx| {
         view.context_rows(MenuTarget::PrLink(thread), cx)
             .into_iter()

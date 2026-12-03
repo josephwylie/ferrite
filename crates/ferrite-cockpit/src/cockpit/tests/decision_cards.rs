@@ -274,8 +274,10 @@ fn the_answer_keys_are_letters_when_nothing_is_blocked(cx: &mut TestAppContext) 
     assert_eq!(typed, "y");
 }
 
-/// The turn is still a turn while the operator decides: its working line
-/// (and its clock) stays, with the Decision under it.
+/// The turn is still a turn while the operator decides: its `Working for`
+/// line (and its clock) stays over the Decision, as the prototype's
+/// approval draws it, and the live row at the tail stands down for the
+/// card.
 #[gpui::test]
 fn the_working_line_stays_over_a_waiting_decision(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("working-over-decision", 1);
@@ -284,12 +286,16 @@ fn the_working_line_stays_over_a_waiting_decision(cx: &mut TestAppContext) {
     fake.streams.borrow()[0].send(decision("perm_01")).unwrap();
     tick(cx);
     let line = cx
-        .debug_bounds("transcript-progress")
+        .debug_bounds("turn-working")
         .expect("the working line stays");
     let card = cx
         .debug_bounds("transcript-tail")
         .expect("the Decision waits");
     assert!(line.bottom() <= card.top() + px(1.), "the line is over it");
+    assert!(
+        cx.debug_bounds("transcript-progress").is_none(),
+        "no live row over the card"
+    );
 }
 
 /// An option's preview (HD68) is drawn as plain text under the options

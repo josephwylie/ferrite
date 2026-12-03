@@ -1,6 +1,6 @@
-//! Forks from the window (Claude's): an answer's Fork and its `⋯` menu,
-//! the Thread menu's Fork and the palette's Rewind and Fork. Each fork is a
-//! new Thread that opens focused.
+//! Forks and rewinds from the window, and a message's menu (Claude's): the
+//! palette's Rewind and Fork, each fork a new Thread that opens focused; an answer's `⋯` and a right-click on a
+//! message.
 #[allow(unused_imports)]
 use super::*;
 
@@ -44,38 +44,22 @@ fn landed_on_fork(view: &Entity<CockpitView>, fake: &Fake, cx: &mut gpui::Visual
     });
 }
 
-/// Claude's answer hover: Copy, Fork and `⋯` under the answer. Fork takes
-/// the whole conversation when the answer is the latest, and opens the
-/// new Thread focused.
-#[gpui::test]
-fn an_answers_fork_opens_the_whole_conversation_focused(cx: &mut TestAppContext) {
-    let (view, fake, cx) = answered("answer-fork", cx);
-    let actions = cx.debug_bounds("answer-actions").expect("its actions");
-    let copy = cx.debug_bounds("message-copy").expect("Copy");
-    let fork = cx.debug_bounds("answer-fork").expect("Fork");
-    let more = cx.debug_bounds("answer-more").expect("⋯");
-    assert!(copy.right() <= fork.left() && fork.right() <= more.left());
-    assert!(actions.contains(&fork.center()) && actions.contains(&more.center()));
-    cx.simulate_click(fork.center(), gpui::Modifiers::none());
-    landed_on_fork(&view, &fake, cx);
-    assert_eq!(fake.forks.borrow()[0].before, None, "the whole of it");
-}
-
 /// The answer's `⋯`, and a right-click on it: Copy message, Copy message as
-/// Markdown │ Attach message as context, Pin as chapter │ Fork from here;
-/// Copy copies the answer, Attach makes a Reply card of it.
+/// Markdown │ Attach message as context, Pin as chapter (the prototype's
+/// `pop-message`); Copy copies the answer, Attach makes a Reply card of it.
 #[gpui::test]
-fn an_answers_menu_copies_replies_and_forks(cx: &mut TestAppContext) {
-    let (view, fake, cx) = answered("answer-menu", cx);
+fn an_answers_menu_copies_and_replies(cx: &mut TestAppContext) {
+    let (view, _fake, cx) = answered("answer-menu", cx);
     let more = cx.debug_bounds("answer-more").expect("⋯");
     cx.simulate_click(more.center(), gpui::Modifiers::none());
     tick(cx);
     assert!(cx.debug_bounds("answer-menu").is_some(), "the menu opens");
-    for row in [0, 1, 3, 4, 6] {
+    for row in [0, 1, 2, 3] {
         assert!(cx
             .debug_bounds(format!("answer-menu-row-{row}").leak())
             .is_some());
     }
+    assert!(cx.debug_bounds("answer-menu-row-4").is_none(), "Pin is the last row");
     let copy = cx.debug_bounds("answer-menu-row-0").unwrap();
     cx.simulate_click(copy.center(), gpui::Modifiers::none());
     tick(cx);
@@ -91,7 +75,7 @@ fn an_answers_menu_copies_replies_and_forks(cx: &mut TestAppContext) {
     // Reply attaches the whole answer as a Reply card in the tray.
     cx.simulate_click(more.center(), gpui::Modifiers::none());
     tick(cx);
-    let reply = cx.debug_bounds("answer-menu-row-3").unwrap();
+    let reply = cx.debug_bounds("answer-menu-row-2").unwrap();
     cx.simulate_click(reply.center(), gpui::Modifiers::none());
     tick(cx);
     view.read_with(cx, |view, cx| {
@@ -99,54 +83,16 @@ fn an_answers_menu_copies_replies_and_forks(cx: &mut TestAppContext) {
         assert_eq!(quotes(&replies), [("alpha", "")]);
         assert!(replies[0].source.is_some(), "the whole answer names its source");
     });
-
-    // Fork from here, past the rule.
-    cx.simulate_click(more.center(), gpui::Modifiers::none());
-    tick(cx);
-    let fork = cx
-        .debug_bounds("answer-menu-row-6")
-        .expect("Fork from here");
-    cx.simulate_click(fork.center(), gpui::Modifiers::none());
-    landed_on_fork(&view, &fake, cx);
 }
 
-/// An agent that cannot fork offers no Fork under an answer.
+/// The palette's `Fork thread` forks the whole conversation, focused (the
+/// Thread menu offers no Fork, as the look's title menu draws it); the
+/// palette's `Rewind to last message` opens the latest prompt's own
+/// Rewind menu.
 #[gpui::test]
-fn an_agent_that_cannot_fork_offers_none(cx: &mut TestAppContext) {
-    let (_view, fake, cx) = answered("answer-no-fork", cx);
-    *fake.native_controls.borrow_mut() = false;
-    // The gate is read as the transcript syncs: a frame after the change.
-    fake.streams.borrow()[0]
-        .send(SessionEvent::TextDelta {
-            text: "bravo\n\n".into(),
-        })
-        .unwrap();
-    fake.streams.borrow()[0]
-        .send(SessionEvent::TurnEnded {
-            outcome: ferrite_core::TurnOutcome::Completed,
-            cost_usd: None,
-        })
-        .unwrap();
-    tick(cx);
-    assert!(cx.debug_bounds("answer-more").is_some());
-    assert!(cx.debug_bounds("answer-fork").is_none());
-}
-
-/// The Thread menu's Fork (`F`) and the palette's `Fork thread` fork the
-/// whole conversation, focused; the palette's `Rewind to last message`
-/// opens the latest prompt's own Rewind menu.
-#[gpui::test]
-fn the_menu_and_the_palette_fork_and_rewind(cx: &mut TestAppContext) {
+fn the_palette_forks_and_rewinds(cx: &mut TestAppContext) {
     let (view, fake, cx) = answered("menu-fork", cx);
     let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
-    let fork = view.read_with(cx, |view, cx| {
-        view.context_rows(MenuTarget::Thread(thread), cx)
-            .into_iter()
-            .flatten()
-            .find(|(_, verb)| *verb == MenuVerb::Fork)
-            .map(|(item, _)| (item.label.to_string(), item.shortcut, item.disabled))
-    });
-    assert_eq!(fork, Some(("Fork".into(), Some("F".into()), false)));
     let names = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
         cx.update(|window, cx| {
             view.update(cx, |view, cx| {
@@ -160,7 +106,7 @@ fn the_menu_and_the_palette_fork_and_rewind(cx: &mut TestAppContext) {
     let offered = names(cx);
     assert!(offered.contains(&"Fork thread".to_string()), "{offered:?}");
     view.update_in(cx, |view, window, cx| {
-        view.run_menu_verb(MenuTarget::Thread(thread), MenuVerb::Fork, window, cx)
+        view.run_command(crate::palette::Command::Fork, window, cx)
     });
     landed_on_fork(&view, &fake, cx);
 
@@ -244,10 +190,9 @@ fn right_click(cx: &mut gpui::VisualTestContext, at: Point<Pixels>) {
 }
 
 /// Right-clicking an answer opens Claude's message menu, not the Pane's:
-/// Copy message, Copy as Markdown │ Attach, Pin │ Fork; Pin marks the
-/// answer a chapter and the row then reads `Unpin chapter`. On a prompt it
-/// is Copy, Copy as Markdown │ Attach │ Rewind, Fork; Rewind opens the
-/// cockpit's own Rewind menu.
+/// Copy message, Copy as Markdown │ Attach, Pin; Pin marks the answer a
+/// chapter and the row then reads `Unpin chapter`. On a prompt it is Copy,
+/// Copy as Markdown │ Attach.
 #[gpui::test]
 fn right_clicking_an_answer_or_a_prompt_opens_the_message_menu(cx: &mut TestAppContext) {
     let (view, fake, cx) = answered("rc-menus", cx);
@@ -255,15 +200,15 @@ fn right_clicking_an_answer_or_a_prompt_opens_the_message_menu(cx: &mut TestAppC
     let answer = cx.debug_bounds("transcript-answer").expect("the answer");
     right_click(cx, answer.center());
     assert!(cx.debug_bounds("answer-menu").is_some(), "the message menu");
-    for row in [0, 1, 3, 4, 6] {
+    for row in [0, 1, 2, 3] {
         assert!(
             cx.debug_bounds(format!("answer-menu-row-{row}").leak())
                 .is_some(),
             "answer row {row}"
         );
     }
-    assert!(cx.debug_bounds("answer-menu-row-7").is_none());
-    let pin = cx.debug_bounds("answer-menu-row-4").unwrap();
+    assert!(cx.debug_bounds("answer-menu-row-4").is_none(), "Pin is the last row");
+    let pin = cx.debug_bounds("answer-menu-row-3").unwrap();
     cx.simulate_click(pin.center(), gpui::Modifiers::none());
     tick(cx);
     assert!(cx.debug_bounds("answer-chapter").is_some(), "pinned");
@@ -284,14 +229,14 @@ fn right_clicking_an_answer_or_a_prompt_opens_the_message_menu(cx: &mut TestAppC
     tick(cx);
     let prompt = cx.debug_bounds("transcript-prompt").expect("the prompt");
     right_click(cx, prompt.center());
-    for row in [0, 1, 3, 5, 6] {
+    for row in [0, 1, 2] {
         assert!(
             cx.debug_bounds(format!("answer-menu-row-{row}").leak())
                 .is_some(),
             "prompt row {row}"
         );
     }
-    assert!(cx.debug_bounds("answer-menu-row-4").is_none(), "no Pin");
+    assert!(cx.debug_bounds("answer-menu-row-3").is_none(), "Attach is the last row");
     let copy = cx.debug_bounds("answer-menu-row-0").unwrap();
     cx.simulate_click(copy.center(), gpui::Modifiers::none());
     tick(cx);
@@ -309,7 +254,7 @@ fn an_answers_menu_goes_as_settings_or_the_palette_comes_up(cx: &mut TestAppCont
     let (view, _fake, cx) = answered("answer-menu-sheet", cx);
     let answer = cx.debug_bounds("transcript-answer").expect("the answer");
     right_click(cx, answer.center());
-    let pin = cx.debug_bounds("answer-menu-row-4").expect("Pin as chapter");
+    let pin = cx.debug_bounds("answer-menu-row-3").expect("Pin as chapter");
 
     cx.dispatch_action(OpenSettings);
     tick(cx);

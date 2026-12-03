@@ -362,10 +362,7 @@ impl WorkflowsView {
                     .items_center()
                     .gap(px(S4))
                     .cursor_pointer()
-                    .child(ferrite_ui::components::switch(
-                        "inspector-fresh-switch",
-                        fresh,
-                    ))
+                    .child(ferrite_ui::components::toggle(fresh))
                     .child(
                         div()
                             .flex()
@@ -405,10 +402,7 @@ impl WorkflowsView {
                     .items_center()
                     .gap(px(S4))
                     .cursor_pointer()
-                    .child(ferrite_ui::components::switch(
-                        "inspector-merge-switch",
-                        by_merge,
-                    ))
+                    .child(ferrite_ui::components::toggle(by_merge))
                     .child(
                         div()
                             .flex()

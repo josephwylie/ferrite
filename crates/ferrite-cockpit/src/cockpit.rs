@@ -9,7 +9,6 @@ mod attachments;
 mod background_dialog_view;
 mod background_work;
 pub(crate) mod beside;
-mod board_layouts;
 mod branch_reads;
 mod browser;
 #[cfg(feature = "browser-smoke")]
@@ -69,10 +68,9 @@ mod settings_view;
 mod setup_sync;
 mod sheets;
 mod side_chat_view;
-mod slot_drag;
+mod files_drag;
 mod rename;
 mod returns;
-use ferrite_ui::components::rename_field;
 use rename::RenameTarget;
 pub(crate) mod starts;
 mod surfaces;
@@ -106,29 +104,11 @@ use std::time::Duration;
 use ferrite_client::cockpit::{Cockpit, ProviderChoice, ThreadView};
 use ferrite_core::draft::DraftTarget;
 use ferrite_core::followup;
-use ferrite_core::layout::{self, Edge, SeamId, Tree, Zone};
+use ferrite_core::layout;
 use ferrite_core::roster::PaneIdentity;
 use ferrite_core::sound::Sound;
 use ferrite_pane::page::PageSource;
 use ferrite_pane::transcript::Page;
-
-/// The action ⌘`ordinal` is bound to: the sidebar's `ordinal`th open Thread
-/// (`CockpitView::thread_order`).
-pub(crate) fn focus_thread_action(ordinal: usize) -> Option<&'static str> {
-    [
-        "cockpit::FocusThread1",
-        "cockpit::FocusThread2",
-        "cockpit::FocusThread3",
-        "cockpit::FocusThread4",
-        "cockpit::FocusThread5",
-        "cockpit::FocusThread6",
-        "cockpit::FocusThread7",
-        "cockpit::FocusThread8",
-        "cockpit::FocusThread9",
-    ]
-    .get(ordinal.checked_sub(1)?)
-    .copied()
-}
 
 pub(crate) use ferrite_core::Attention;
 
@@ -154,7 +134,7 @@ use ferrite_pane::decision;
 use ferrite_pane::cell::footer::{effort_chip_label, effort_in_force, tuning_hold, turn_running};
 #[cfg(test)]
 use ferrite_pane::cell::footer::{plugins, TUNING_BUSY_HINT, TUNING_PENDING_HINT};
-use ferrite_pane::cell::{band_trigger, PaneDrag, HERO_TRIGGER};
+use ferrite_pane::cell::band_trigger;
 use ferrite_pane::pane::{self, PaneView};
 use ferrite_ui::menu;
 use ferrite_pane::select::TranscriptText;
@@ -345,8 +325,6 @@ pub struct CockpitView {
     /// The Inbox's alerts and the toast float that shows them.
     pub(crate) toasts: Entity<ferrite_nav::toasts::ToastsView>,
     native_copy: Option<String>,
-    /// The breadcrumb parent's room, as the last frame laid it out.
-    head_parent_room: std::rc::Rc<std::cell::Cell<view_head::ParentRoom>>,
     /// What the nav and the Pane head say about a Thread beyond an O(1)
     /// read — checkout, Project, a parked row's provider, the Wall card —
     /// refreshed by moment, never per frame.
@@ -392,16 +370,11 @@ pub struct CockpitView {
     usage_popover_held: bool,
     /// Why the last Session control was refused (`session_control`).
     session_control_error: session_control::SessionControlError,
-    /// The board's bounds as the last frame laid it out: what an act (a
-    /// seam press, a drop) measures in when it has no window to measure.
+    /// The board's bounds as the last frame laid it out: what an act
+    /// measures in when it has no window to measure.
     board: std::cell::Cell<layout::Rect>,
-    /// A board slot or native files being dragged: the lifted slot, the
-    /// wash a release would fill, the slots' sizes for its ghost, the Pane
-    /// the files hover (`slot_drag`).
-    slot_drag: slot_drag::SlotDrag,
-    /// Each board's arrangement as the operator left it, and the seam
-    /// being dragged (`board_layouts`).
-    board_layouts: board_layouts::BoardLayouts,
+    /// The Pane native files are being dragged over (`files_drag`).
+    files_drag: files_drag::FilesDrag,
     /// The operator's settings and where they save; every change saves.
     prefs: Preferences,
     /// What each Thread's Composer holds unsent.
@@ -454,11 +427,8 @@ pub struct CockpitView {
     prs: Entity<ferrite_prs::prs::PrsView>,
     /// The Tasks whose needs-you toast stands, and the state it announced.
     task_toasts: std::collections::HashMap<(MachineId, String), ferrite_core::factory_board::Status>,
-    /// The empty board: its selected row and the list's own focus.
-    empty_board: Entity<ferrite_nav::empty_board::EmptyBoardView>,
-    /// Each Thread's reader slot (its Review) sliding open or shut
-    /// (`beside.rs`).
-    reader_slides: beside::ReaderSlides,
+    /// The Review's column as the operator sized it (`beside.rs`).
+    review_column: beside::ReviewColumn,
     columns: columns::Columns,
     /// The machines this window holds (ADR 0026, ADR 0045); `None` in a
     /// window on an Engine of its own.
@@ -560,12 +530,6 @@ fn version_label(version: &str, dev: bool) -> String {
 #[cfg(test)]
 const TAIL_SLACK: Pixels = px(2.);
 
-#[cfg(test)]
-thread_local! {
-    /// Root Cockpit renders on this (test) thread: the unit the idle frame
-    /// budget is measured in.
-    pub(crate) static RENDERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
 
 
 /// The panes24 instrument, kept behind an env var: frames actually painted,
@@ -579,15 +543,6 @@ impl CockpitView {
     #[cfg(test)]
     pub fn new(cockpit: Cockpit, cx: &mut Context<Self>) -> Self {
         Self::new_with_provider(cockpit, Provider::Claude, cx)
-    }
-
-    /// The test view with the model's thinking shown (the palette's `show
-    /// thinking`): what the reasoning rows' own tests draw.
-    #[cfg(test)]
-    pub fn new_thinking(cockpit: Cockpit, cx: &mut Context<Self>) -> Self {
-        let mut prefs = Preferences::ephemeral();
-        prefs.settings.show_thinking = true;
-        Self::new_with_settings(cockpit, Provider::Claude, prefs, cx)
     }
 
     #[cfg_attr(not(any(test, feature = "visual-reference")), allow(dead_code))]
@@ -762,7 +717,6 @@ impl CockpitView {
             .detach();
         let sheets = cx.new(|_| sheets::Sheets::default());
         cx.subscribe(&sheets, Self::on_sheets_event).detach();
-        let empty_board = Self::new_empty_board(cx);
         let files = Self::new_files(cx);
         let terminals = Self::new_terminals(cx);
         let changes = Self::new_changes(cx);
@@ -837,11 +791,9 @@ impl CockpitView {
             history: Default::default(),
             usage_popover_held: false,
             session_control_error: Default::default(),
-            head_parent_room: Default::default(),
             facts: Facts::with_auto_title(prefs.settings.auto_title),
             board: std::cell::Cell::new(layout::Rect::default()),
-            slot_drag: Default::default(),
-            board_layouts: Default::default(),
+            files_drag: Default::default(),
             unsent: drafts::Unsent::load(&prefs.dir),
             cited_sources,
             prefs,
@@ -865,8 +817,7 @@ impl CockpitView {
             destination: None,
             prs,
             task_toasts: Default::default(),
-            empty_board,
-            reader_slides: Default::default(),
+            review_column: Default::default(),
             machines,
         };
         // A Cockpit notification is the earliest common point after core
@@ -1061,7 +1012,7 @@ impl CockpitView {
     /// True when it brought something (what `Arrived` is emitted for).
     fn pump(&mut self, cx: &mut Context<Self>) -> bool {
         #[cfg(test)]
-        drawn::pumped();
+        ferrite_ui::testing::built("pumps");
         // What a stream can move beyond its own Pane and nav row, before it
         // moves: a frame that changes none of it redraws only those.
         let shared = self.parts.borrow().on.then(|| self.shared_chrome(cx));
@@ -1122,7 +1073,7 @@ impl CockpitView {
         self.take_handed_back_prompts(cx);
         let models_changed = self.cockpit.update(cx, |cockpit, _| cockpit.take_models_changed());
         let tuning_availability_changed = self.model_picker().is_some_and(|open| {
-            open.pane.thread().is_some_and(|thread| {
+            open.pane().and_then(PaneIdentity::thread).is_some_and(|thread| {
                 self.cockpit
                     .read(cx)
                     .thread(thread)
@@ -1397,32 +1348,6 @@ impl CockpitView {
         self.cockpit.read(cx).roster().focused_thread()
     }
 
-    /// The one plane's seams: a `LINE` hairline closing the
-    /// head row from the nav's edge across (Claude's: the sidebar's head
-    /// has none), and from it down to the window's foot, one at the nav's
-    /// edge and one at the panel's. They
-    /// paint over the regions and take no pointer, so a region needs no
-    /// edge of its own.
-    fn plane_seams(&self, panel_w: f32) -> gpui::Div {
-        use ferrite_ui::theme::{HAIRLINE_W, HEAD, LINE};
-        let line = || div().absolute().bg(LINE);
-        let column = |at: gpui::Div| at.top(px(HEAD)).bottom_0().w(px(HAIRLINE_W));
-        div()
-            .debug_selector(|| "plane-seams".into())
-            .absolute()
-            .inset_0()
-            .child(
-                line()
-                    .left_0()
-                    .right_0()
-                    .top(px(HEAD - HAIRLINE_W))
-                    .h(px(HAIRLINE_W)),
-            )
-            .when(panel_w > 0.0, |seams| {
-                seams.child(column(line().right(px(panel_w))))
-            })
-    }
-
     /// Ferrite's own words to one Pane: a Notice in a Thread's transcript,
     /// or the error line under a draft's band.
     fn say_to(&mut self, pane: PaneIdentity, message: String, cx: &mut gpui::App) {
@@ -1494,7 +1419,6 @@ impl CockpitView {
             cx.subscribe_in(&self.browsers.chrome, window, Self::on_browser_chrome_event),
             cx.subscribe_in(&self.browsers.dialog, window, Self::on_browser_dialog_event),
             cx.subscribe_in(&self.browsers.review, window, Self::on_browser_review_event),
-            cx.subscribe_in(&self.empty_board, window, Self::on_empty_board_event),
             cx.subscribe_in(&self.composer_menu, window, Self::on_composer_menu_event),
         ]);
     }
@@ -1503,7 +1427,7 @@ impl CockpitView {
 impl Render for CockpitView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         ferrite_ui::motion::hover_frame_start(cx);
-        self.tend_reader_slides(cx);
+        self.measure_review_column(window);
         if let Some((_, editor)) = self.rename.shown() {
             let line = editor.read(cx).focus_handle(cx);
             if !line.is_focused(window) {
@@ -1524,8 +1448,7 @@ impl Render for CockpitView {
         // loops). Each reads what this frame drew, never the clock again: a
         // slide that ended between the draw and here still asks for the one
         // frame that lands it at rest.
-        let sliding =
-            self.reader_slides.moving() || self.columns.moving() || self.tabs_scrolling(cx);
+        let sliding = self.columns.moving() || self.tabs_scrolling(cx);
         let fading = ferrite_ui::motion::hover_fades_active();
         if fading || sliding {
             // A blend is drawn again by the view that paints it alone: a
@@ -1651,12 +1574,12 @@ impl CockpitView {
         self.prune_parts();
         self.measure();
         #[cfg(test)]
-        RENDERS.with(|renders| renders.set(renders.get() + 1));
+        ferrite_ui::testing::built("cockpit");
         // A checkout's file goes to Files before the Panel tends its tabs,
         // so it never stands as a File tab of its own.
         self.redirect_previews_to_files(cx);
         self.tend_panel(window, cx);
-        self.measure_nav_width(window, cx);
+        self.fit_nav_width(window, cx);
         self.update_auto_fold(window, cx);
         self.tend_columns(cx);
         self.tend_details(window, cx);
@@ -1841,16 +1764,12 @@ impl CockpitView {
                 })
             })
             .unwrap_or_else(|| self.focus.clone());
-        // The empty board's list holds the keyboard while it shows (F-13):
-        // its rows answer ↑ ↓ ⏎ under the `EmptyBoard` context.
         let wanted = if lost {
             self.focus.clone()
         } else if let Some(focus) = self.factory_focus(window, cx) {
             focus
         } else if !self.rename.is_open() && self.prs_shown() {
             self.prs.read(cx).focus().clone()
-        } else if !self.rename.is_open() && self.empty_board_shown(cx) {
-            self.empty_board.read(cx).focus().clone()
         } else {
             wanted
         };
@@ -1935,72 +1854,37 @@ impl CockpitView {
             window.focus(&wanted, cx);
         }
 
-        // The cards start under the head row (`frame::board_top`), flush to
-        // the panel (`board_bounds`), riding or at rest.
-        let board_top = ferrite_ui::frame::board_top();
-        let panel_w = self.panel_column_w(cx);
-        let frame_right = self.board_right(cx) - panel_w;
-        let frame = || {
-            div()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .pt(px(board_top))
-                .pr(px(frame_right))
-        };
+        let frame = || div().flex_1().min_w_0().min_h_0();
         let visible = self.visible_indices(cx);
-        // The empty board names the provider CLIs it found: ask once.
-        if self.cockpit.read(cx).environment_available()
-            && self.empty_board_shown(cx)
-            && !cfg!(test)
-            && self.environment.board_asks()
-        {
-            self.probe_cli_versions(cx);
-        }
-        let grid = if !self.cockpit.read(cx).environment_available() {
-            frame().flex().child(self.no_environment(cx))
+        // New thread and the empty board stand over the magnet (`over_art`).
+        let (grid, over_art) = if !self.cockpit.read(cx).environment_available() {
+            (frame().flex().child(self.no_environment(cx)), false)
         } else if self.factory().is_some() {
             // A Project's Factory board stands in the board's place.
-            frame().flex().child(self.factory_board(window, cx))
+            (frame().flex().child(self.factory_board(window, cx)), false)
         } else if self.prs_shown() {
-            frame().flex().child(self.prs.clone())
-        } else if let Some((board, tree)) = self
-            .board(cx)
-            .and_then(|board| self.board_tree(board, cx).map(|tree| (board, tree)))
-        {
-            // A board is its split tree: the Pane and its reader at the
-            // rects the tree gives them, a grab band over the seam, and —
-            // while a slot is being dragged — the wash that says what a
-            // release would do. Absolute geometry, so a seam drag moves
-            // exactly the two sides it sits between.
-            self.tree_board(board, tree, window, cx)
+            (frame().flex().child(self.prs.clone()), false)
         } else if visible.is_empty() {
             // Nothing open: the board says how to start instead of lying
             // blank.
-            frame().flex().child(self.empty_board.clone())
+            (frame().flex().child(self.empty_board(cx)), true)
         } else {
-            // The shown Pane, the whole board. No tree lays out slots
-            // here, so none of its sizes stands.
-            self.slot_drag.laid_out([]);
-            frame()
-                .flex()
-                .flex_col()
-                .child(self.pane_slot(visible[0], window, cx))
+            // The shown Pane, the whole board.
+            let draft = self.panes[visible[0]].read(cx).draft().is_some();
+            (frame().flex().flex_col().child(self.pane_slot(visible[0], window, cx)), draft)
         };
 
-        // A terminal multiplexer's window (theme WP-C): the sidebar and the
-        // board side by side over the bottom bar, the 1px seam between
-        // them, and the titlebar band laid over their tops. Chrome inherits
-        // Geist (`FONT_UI`) with tabular figures; the transcript and code
-        // set Geist Mono themselves.
+        // The window over its titlebar's drag strip: the sidebar and the
+        // content card (`window_row`), then what floats over them. Chrome
+        // inherits `FONT_UI` with tabular figures.
+        let panel = self.panel_element(window, cx);
+        let review = self.review_column(cx);
+        let card = self.content_card(self.view_head(cx), grid, review, panel, over_art);
         div()
             .flex()
             .flex_col()
-            // `relative`, so the titlebar strip below can lie over the band
-            // the board reserves rather than take a row of its own.
             .relative()
             .size_full()
-            .bg(rgb(ferrite_ui::theme::GROUND))
             .font_family(ferrite_ui::theme::FONT_UI)
             .map(ferrite_ui::components::tabular)
             .track_focus(&self.focus)
@@ -2162,29 +2046,20 @@ impl CockpitView {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|view, event: &MouseUpEvent, _, cx| {
-                    view.end_seam_drag(cx);
                     view.finish_nav_resize(cx);
+                    view.review_pointer_released();
                     view.panel_pointer_released(event.position, cx);
-                    if view.slot_drag.release() {
-                        cx.notify();
-                    }
                 }),
             )
-            .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, window, cx| {
+            .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
                 // The pointer inside the nav column holds the tree's order
                 // still (C8); leaving it re-ranks.
                 let inside = f32::from(event.position.x) < view.nav_width();
                 view.nav_view
                     .update(cx, |nav, cx| nav.set_hovered(inside, cx));
                 view.nav_pointer_moved(event.position, event.dragging(), cx);
+                view.review_pointer_moved(event.position, event.dragging(), cx);
                 view.panel_pointer_moved(event.position, event.dragging(), cx);
-                if view.board_layouts.seam_held() {
-                    if event.dragging() {
-                        view.drag_seam(event.position, window, cx);
-                    } else {
-                        view.end_seam_drag(cx);
-                    }
-                }
             }))
             // A press anywhere the popovers did not swallow dismisses the
             // open Composer menu, picker and band popover — Pane bodies,
@@ -2225,7 +2100,7 @@ impl CockpitView {
             // arrows run its rows before any field under it reads them.
             .capture_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
-                if key.key == "escape" && !key.modifiers.modified() && view.dismiss_popup(cx) {
+                if key.key == "escape" && !key.modifiers.modified() && view.close_popup(cx) {
                     cx.stop_propagation();
                 } else if let Some(index) = view.menu_mnemonic(key) {
                     cx.stop_propagation();
@@ -2238,51 +2113,17 @@ impl CockpitView {
                 view.typing_leaves_control(&event.keystroke, window, cx);
             }))
             .on_action(cx.listener(Self::open_settings))
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .children(self.nav())
-                    // The board lies from its own left edge — the column's
-                    // width this frame — so it rides cmd-B with the column,
-                    // every frame (F-12).
-                    .child(
-                        div()
-                            .debug_selector(|| "board".into())
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .right(px(panel_w))
-                            .left(px(self.nav_width()))
-                            .flex()
-                            .child(grid),
-                    ),
-            )
-            // The window's own titlebar, where the platform makes the app
-            // draw one. It is the last thing over the band and the first
-            // thing under a menu: an overlay that reached into the band
-            // would be answering the frame's hit test, not its own rows, so
-            // the drag region stands down while one is open.
+            // The titlebar's drag strip lies under the head rows: a press
+            // no control in a row takes falls through to it. The drag
+            // region stands down while an overlay that may reach into the
+            // band is open, as it would answer the frame's hit test there.
             .child(crate::frame().titlebar(!self.overlay_open(cx), maximized))
-            .child(self.view_head(cx))
-            .children(self.history_arrows_element(cx))
-            .when(!self.columns.nav_folded(), |root| root.child(self.nav_resize_rail(cx)))
-            .child(self.nav_edge_tab(cx))
-            // The panel over the strip's right end: its tabs take
-            // their presses, the gaps between them still drag. Its toggle
-            // over both heads, in one place.
-            .children(self.panel_element(window, cx))
-            .child(self.plane_seams(panel_w))
-            .children(self.title_tools_element(cx))
+            .child(self.window_row(card, cx))
             .children(self.popup_element(window, cx))
             .child(self.sheets.clone())
             .child(self.toast_float())
             .children(self.sheet_floats(window, cx))
-            .children(self.lightbox_element(cx))
+            .children(self.lightbox_element(window, cx))
             .children(gpui::component::Root::render_dialog_layer(window, cx))
             .children(self.kit_toasts(window, cx))
     }

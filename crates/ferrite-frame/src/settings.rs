@@ -2,52 +2,46 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, rgb, AnyElement, App, Div, Entity, KeyDownEvent, MouseButton, SharedString,
+    div, px, rgb, AnyElement, App, Div, KeyDownEvent, MouseButton, SharedString,
     Window,
 };
 
 use gpui::component::button::Button;
-use gpui::component::input::{Input, InputState};
+use gpui::component::input::Input;
 use gpui::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui::component::{Disableable, Selectable, Sizable};
+use gpui::component::{Disableable, Selectable};
 
 use ferrite_ui::components::{self, MenuItem};
 use ferrite_ui::controls;
-use ferrite_ui::frame::settings::{Control, GivesWay, Group, Page, PageKey, Row, CLI_DEFAULT};
+use ferrite_ui::frame::settings::{Control, Group, Page, PageKey, Row, CLI_DEFAULT};
 use ferrite_ui::frame::SettingsSheet;
 use ferrite_ui::icons::{self, icon};
-use ferrite_ui::pointer::Pointer;
-use ferrite_ui::sheet::{sheet, sheet_close, sheet_head, Drawn};
+use ferrite_ui::sheet::{sheet, Drawn};
+use ferrite_ui::status_mark::{self, Mark};
 use ferrite_ui::theme::*;
 
 mod connections;
 mod projects;
 
-/// The Settings sheet: the sheet recipe at `SETTINGS_W` × `SETTINGS_H`
-/// (capped to the window).
+/// The Settings sheet, the prototype's `.sheet`: the sheet recipe at
+/// `SETTINGS_W` × `SETTINGS_H` (capped to the window), its sidebar beside
+/// its page, no head and no close control: Escape and a press on the veil
+/// close it (the Cockpit's sheet host).
 fn settings_sheet() -> Div {
-    sheet(SETTINGS_W, SETTINGS_H)
+    sheet(SETTINGS_W, SETTINGS_H).flex_row()
 }
 
-/// The Settings head: `Settings`, its close control, the same rule.
-fn settings_head(close: impl IntoElement) -> Div {
-    sheet_head("Settings", close)
-}
-
-/// The searchable Settings sheet's card, for the Cockpit's sheet host to
-/// lay over its veil, and the connection form above both while one is
-/// being edited. The close button closes it; ↑/↓ step the sidebar's pages
-/// while the sheet itself holds focus (a field or a control keeps its own
-/// arrows).
+/// The Settings sheet's card, for the Cockpit's sheet host to lay over its
+/// veil, and the connection form above both while one is being edited.
+/// ↑/↓ step the sidebar's pages while the sheet itself holds focus (a
+/// field or a control keeps its own arrows).
 pub fn draw(sheet: SettingsSheet, window: &mut Window, cx: &mut App) -> Drawn {
     let SettingsSheet {
         pages,
         selected,
-        search,
         focus,
         select,
         step,
-        close,
     } = sheet;
     let connection_form = pages
         .iter()
@@ -59,7 +53,7 @@ pub fn draw(sheet: SettingsSheet, window: &mut Window, cx: &mut App) -> Drawn {
             ) => Some(form.clone()),
             _ => None,
         });
-    let body = body(pages, selected, &search, select, window, cx);
+    let body = body(pages, selected, select, window, cx);
     let card = settings_sheet()
         .id("settings-card")
         .debug_selector(|| "settings-card".into())
@@ -77,12 +71,6 @@ pub fn draw(sheet: SettingsSheet, window: &mut Window, cx: &mut App) -> Drawn {
             cx.stop_propagation();
             step(delta, window, cx);
         })
-        .child(settings_head(
-            sheet_close("settings-close", "Close settings", cx).on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                close(window, cx);
-            }),
-        ))
         .child(body);
     Drawn {
         card,
@@ -90,139 +78,40 @@ pub fn draw(sheet: SettingsSheet, window: &mut Window, cx: &mut App) -> Drawn {
     }
 }
 
-/// What the content column shows: the selected page, or, while the search
-/// holds a query, every matching row of every page, each group labelled
-/// `Page · Group`.
-struct Shown {
-    title: SharedString,
-    /// What the page's settings apply to; a search's results say none.
-    scope: Option<SharedString>,
-    groups: Vec<(Option<SharedString>, Group)>,
-    /// The pages with a match (all of them without a query).
-    hit: Vec<PageKey>,
-}
-
-fn shown(pages: &[Page], selected: PageKey, query: &str) -> Shown {
-    if query.is_empty() {
-        let page = pages.iter().find(|page| page.key == selected);
-        return Shown {
-            title: selected.title().into(),
-            scope: page.and_then(|page| page.scope.clone()),
-            groups: page
-                .map(|page| {
-                    page.groups
-                        .iter()
-                        .map(|group| (group.title.map(SharedString::from), group.clone()))
-                        .collect()
-                })
-                .unwrap_or_default(),
-            hit: PageKey::ALL.to_vec(),
-        };
-    }
-    let mut groups = Vec::new();
-    let mut hit = Vec::new();
-    for page in pages {
-        for group in &page.groups {
-            let rows: Vec<Row> = group
-                .rows
-                .iter()
-                .filter(|row| row.matches(query, page.key.title(), group.title))
-                .cloned()
-                .collect();
-            // An empty list is found by its page and group, as its rows
-            // would be, and says that it is empty.
-            let empty_named = group.rows.is_empty()
-                && group.note.is_some()
-                && std::iter::once(page.key.title())
-                    .chain(group.title)
-                    .any(|name| name.to_lowercase().contains(&query.to_lowercase()));
-            if rows.is_empty() && !empty_named {
-                continue;
-            }
-            if !hit.contains(&page.key) {
-                hit.push(page.key);
-            }
-            let label = match group.title {
-                Some(title) => format!("{} · {title}", page.key.title()),
-                None => page.key.title().to_string(),
-            };
-            groups.push((
-                Some(label.into()),
-                Group {
-                    rows,
-                    ..group.clone()
-                },
-            ));
-        }
-    }
-    Shown {
-        title: "Search results".into(),
-        scope: None,
-        groups,
-        hit,
-    }
-}
-
-/// The Settings body under its head: the sidebar (the search line, the
-/// pages, `About` at the foot) beside the selected page, or the search's
-/// results, split by a `LINE_2` rule.
+/// The Settings body: the sidebar (the prototype's `aside`: the pages) beside
+/// the selected page (its `main`).
 fn body(
     pages: Vec<Page>,
     selected: PageKey,
-    search: &Entity<InputState>,
     select: Rc<dyn Fn(PageKey, &mut Window, &mut App)>,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
-    let query = search.read(cx).value().trim().to_string();
-    let shown = shown(&pages, selected, &query);
-    let searching = !query.is_empty();
+    let page = pages.into_iter().find(|page| page.key == selected);
     let nav_row = |key: PageKey, cx: &App| {
         let select = select.clone();
-        nav_row(
-            key,
-            !searching && key == selected,
-            shown.hit.contains(&key),
-            cx,
-        )
-        .on_click(move |_, window, cx| {
+        nav_row(key, key == selected, cx).on_click(move |_, window, cx| {
             cx.stop_propagation();
             select(key, window, cx);
         })
     };
+    // The prototype's `aside`: `SUNKEN`, its rows the float's.
     let sidebar = div()
         .flex()
         .flex_col()
         .flex_shrink_0()
-        .w(px(SETTINGS_SIDEBAR_W))
+        .gap(px(HAIRLINE_W))
+        .w(px(SETTINGS_ASIDE_W))
         .min_h_0()
-        .border_r_1()
-        .border_color(LINE_2)
-        .pb(px(S4))
-        .child(search_field(search, window, cx))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .pt(px(S4))
-                .px(px(S2))
-                .children(
-                    [
-                        PageKey::NewThreads,
-                        PageKey::Permissions,
-                        PageKey::Behaviour,
-                        PageKey::Notifications,
-                        PageKey::Server,
-                        PageKey::Connections,
-                        PageKey::Labs,
-                        PageKey::Projects,
-                    ]
-                    .map(|key| nav_row(key, cx)),
-                ),
-        )
-        .child(div().flex_1())
-        .child(div().px(px(S2)).child(nav_row(PageKey::About, cx)));
+        .py(px(S4))
+        .px(px(S2))
+        .bg(rgb(SUNKEN))
+        .children(PageKey::ALL.map(|key| nav_row(key, cx)));
 
+    let (scope, groups) = page.map_or((None, Vec::new()), |page| (page.scope, page.groups));
+    // The first heading is the page's own when its first group has none.
+    let untitled = groups.first().is_none_or(|group| group.title.is_none());
+    // The prototype's `main`.
     let content = div()
         .id("settings-content")
         .flex()
@@ -231,324 +120,236 @@ fn body(
         .min_w_0()
         .min_h_0()
         .overflow_y_scroll()
-        .px(px(if selected == PageKey::Connections {
-            24.
-        } else {
-            S6
-        }))
-        .pt(px(if selected == PageKey::Connections {
-            24.
-        } else {
-            S4
-        }))
-        .pb(px(if selected == PageKey::Connections {
-            48.
-        } else {
-            LH_LG
-        }))
-        .child(
-            div()
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .h(px(if selected == PageKey::Connections && !searching {
-                    0.
-                } else {
-                    LH_LG
-                }))
-                .overflow_hidden()
-                .px(px(S4))
-                .font_weight(W_LABEL)
-                .text_color(rgb(TEXT))
-                .child(shown.title.clone()),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_shrink_0()
-                .pt(px(if selected == PageKey::Connections && !searching {
-                    0.
-                } else {
-                    SETTINGS_TITLE_GAP
-                }))
-                .gap(px(if selected == PageKey::Connections {
-                    32.
-                } else {
-                    S7
-                }))
-                // Atop the page, as T3 Code's settings say the environment
-                // they apply to.
-                .children(shown.scope.clone().map(|scope| {
-                    components::text_ui()
-                        .debug_selector(|| "settings-scope".into())
-                        .px(px(S4))
-                        .text_color(rgb(TEXT_2))
-                        .child(scope)
-                }))
-                .when(searching && shown.groups.is_empty(), |list| {
-                    list.child(
-                        components::text_ui()
-                            .px(px(S4))
-                            .text_color(rgb(TEXT_2))
-                            .child("No matching settings"),
-                    )
-                })
-                .children(
-                    shown
-                        .groups
-                        .iter()
-                        .map(|(label, group)| group_rows(label.clone(), group, window, cx)),
-                ),
-        );
-
-    // The page scrolls under a fade at its foot, so a row cut by the
-    // sheet's edge reads as more below rather than as clipped.
-    let ground: gpui::Hsla = rgb(SURFACE).into();
-    let content = div()
-        .relative()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_w_0()
-        .min_h_0()
-        .child(content)
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .h(px(LH_LG))
-                // Inside the sheet's 1px edge: GPUI's clip is square, so
-                // the fade rounds its own corner or paints past the sheet's.
-                .rounded_br(px(R_PANE - 1.))
-                .bg(gpui::linear_gradient(
-                    180.,
-                    gpui::linear_color_stop(gpui::Hsla { a: 0., ..ground }, 0.),
-                    gpui::linear_color_stop(ground, 1.),
-                )),
+        .p(px(S7))
+        .gap(px(S4))
+        // The other machine the page is about, atop it.
+        .children(scope.map(|scope| sub_line(scope).debug_selector(|| "settings-scope".into())))
+        .when(untitled, |page| page.child(heading(selected.title())))
+        .children(
+            groups
+                .iter()
+                .enumerate()
+                .map(|(at, group)| group_rows(group, at > 0, window, cx)),
         );
     div()
         .flex()
         .flex_1()
+        .min_w_0()
         .min_h_0()
         .child(sidebar)
         .child(content)
 }
 
-/// The search line atop the sidebar: the `search` icon, then the field,
-/// over a `LINE_2` rule — the palette's own input line. The icon stands on
-/// the page names' edge (`FLOAT_PAD_X`).
-fn search_field(search: &Entity<InputState>, window: &Window, cx: &App) -> Div {
-    let focused = gpui::Focusable::focus_handle(search.read(cx), cx).is_focused(window);
-    components::focused(
+/// A line under a heading or a setting's name: 12px `TEXT_3` (the
+/// prototype's `.set .sub`).
+fn sub_line(text: impl Into<SharedString>) -> Div {
+    components::text_ui()
+        .text_size(px(T_SM))
+        .line_height(px(LH_SM))
+        .text_color(rgb(TEXT_3))
+        .child(text.into())
+}
+
+/// A sidebar row, the float's row (`components::row_button`): the page's
+/// name, the page shown lit.
+fn nav_row(key: PageKey, selected: bool, cx: &App) -> Button {
+    components::row_button(key.selector(), key.title(), selected, cx)
+        .debug_selector(move || key.selector().into())
+        .accessibility_label(key.title())
+}
+
+/// A page's heading, the prototype's `.sheet h3` (`components::section_label`,
+/// the list's gap under it).
+fn heading(title: impl Into<SharedString>) -> Div {
+    components::section_label(title).pb_0()
+}
+
+/// A group: its heading (`S5` above it after another group) led by a
+/// provider's mark, with the machine it alone applies to under it as a
+/// card's line is under its name, then its rows, each a setting card
+/// (`set_card`).
+fn group_rows(group: &Group, after: bool, window: &mut Window, cx: &mut App) -> Div {
+    let heading = group.title.map(|title| {
         div()
-            .debug_selector(|| "settings-search".into())
             .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(S4))
-            .h(px(LH_LG + 2.0 * S2))
-            .px(px(FLOAT_PAD_X))
-            .border_b_1()
-            .border_color(LINE_2)
-            .child(ferrite_ui::icons::icon(
-                ferrite_ui::icons::SEARCH,
-                ICON,
-                TEXT_2,
-            ))
+            .flex_col()
+            .gap(px(INSET_XS))
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Input::new(search).appearance(false).small().cleanable(true)),
-            ),
-        focused,
-    )
-}
-
-/// A sidebar row, a menu row of the sheet's float: inset `S2` from
-/// its edges, radius `R_CTL`, the page's name. The page shown is
-/// `SEL` in `TEXT`; the rest `TEXT`, `HOVER` under the
-/// pointer — the float's own steps, which read on every platform (the
-/// frame's `SEL` is the float's own grey once opaque). While a search
-/// runs, a page with no match reads `TEXT_2`.
-fn nav_row(key: PageKey, selected: bool, hit: bool, cx: &App) -> Button {
-    let (rest, hover): (gpui::Hsla, gpui::Hsla) = if selected {
-        (SEL.into(), SEL.into())
-    } else {
-        (TRANSPARENT.into(), HOVER.into())
-    };
-    let ink = if selected || hit {
-        TEXT
-    } else {
-        TEXT_2
-    };
-    components::faded_button(
-        key.selector(),
-        rest,
-        hover,
-        SEL.into(),
-        rgb(ink).into(),
-        cx,
-    )
-    .selected(selected)
-    .debug_selector(move || key.selector().into())
-    .accessibility_label(key.title())
-    .w_full()
-    .h(px(SETTINGS_NAV_ROW_H))
-    .px(px(MENU_ROW_PAD_X))
-    .rounded(px(R_CTL))
-    .child(
-        div()
-            .flex()
-            .flex_1()
-            .items_center()
-            .child(components::form_label(key.title(), ink)),
-    )
-}
-
-/// A group: its label (and a provider's mark) as a `TEXT_2` row, then
-/// its rows, each over a `LINE_2` rule. The title, the label and
-/// every row's text stand on one edge, `S4` in; only the
-/// hairlines reach the column's edges.
-fn group_rows(
-    label: Option<SharedString>,
-    group: &Group,
-    window: &mut Window,
-    cx: &mut App,
-) -> Div {
+                    .flex()
+                    .items_center()
+                    .gap(px(S4))
+                    .children(group.mark.map(|(path, ink)| icon(path, ICON, ink)))
+                    .child(heading(title)),
+            )
+            .children(group.scope.clone().map(sub_line))
+    });
+    let list = div()
+        .flex()
+        .flex_col()
+        .gap(px(S4))
+        .when(after, |list| list.mt(px(S5)))
+        .children(heading);
     if group.rows.iter().any(|row| {
         matches!(
             row.control,
             Control::ConnectionForm(_) | Control::ConnectionRow(_)
         )
     }) {
-        return connections::group(label, group, cx);
+        return list.child(connections::group(group, window, cx));
     }
-    let rows: Vec<AnyElement> = group
-        .rows
-        .iter()
-        .map(|row| setting_row(row, window, cx).into_any_element())
-        .collect();
+    list.children(
+        group
+            .rows
+            .iter()
+            .map(|row| setting_row(row, window, cx).into_any_element()),
+    )
+    // What an empty list says, in a sentence, where its rows would be.
+    .children(group.note.clone().map(sub_line))
+}
+
+/// The prototype's setting card (`.set`): `SET_H` at least, `S5` in and
+/// between its parts, `R_CARD`, a `LINE` hairline inside it.
+fn set_card() -> Div {
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(S5))
+        .min_h(px(SET_H))
+        .px(px(S5))
+        .py(px(S4))
+        .rounded(px(R_CARD))
+        .shadow(components::inset_ring(LINE))
+}
+
+/// A setting card's mark, the prototype's `.set .ico`: `glyph` in
+/// `TEXT_2` on a `SET_ICON` `HOVER` square at `R_CTL` with a `LINE`
+/// hairline. The prototype's status slot (`.mk`, `ICON` × `MARK`) stands
+/// under the glyph in its flow, both sharing the square's spare height,
+/// which lifts the glyph above centre; the state itself (`status_mark`)
+/// hangs on the square's foot corner `INSET_XS` out, ringed `S1` in the
+/// sheet's ground.
+fn set_icon(glyph: &'static str, mark: Option<Mark>) -> Div {
+    let slot = || div().flex().flex_grow(1.).items_center().justify_center().w(px(ICON));
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .items_center()
+        .size(px(SET_ICON))
+        .rounded(px(R_CTL))
+        .bg(HOVER)
+        .shadow(components::inset_ring(LINE))
+        .child(slot().h(px(ICON)).child(icon(glyph, ICON, TEXT_2)))
+        .child(slot().h(px(MARK)))
+        .children(mark.map(|mark| {
+            let ringed = |side: f32| {
+                div()
+                    .absolute()
+                    .right(px(-INSET_XS))
+                    .bottom(px(-INSET_XS))
+                    .size(px(side))
+                    .rounded_full()
+                    .shadow(vec![gpui::BoxShadow {
+                        inset: false,
+                        color: rgb(SURFACE).into(),
+                        offset: gpui::point(px(0.), px(0.)),
+                        blur_radius: px(0.),
+                        spread_radius: px(S1),
+                    }])
+            };
+            match mark {
+                Mark::Dot(hue) => ringed(DOT).child(status_mark::dot(hue)),
+                Mark::Working => ringed(DOT + S1).child(status_mark::working_ring()),
+                Mark::Icon(glyph, ink) => ringed(ICON_SM).child(ferrite_ui::icons::icon(glyph, ICON_SM, ink)),
+            }
+        }))
+}
+
+/// A card's words, the prototype's `.set` text: the name, 13/500 on
+/// `LH_MD`, over its lines (`sub_line`), `INSET_XS` under it.
+fn named(name: impl Into<SharedString>, lines: impl IntoIterator<Item = Div>) -> Div {
     div()
         .flex()
         .flex_col()
-        .children(label.map(|label| {
+        .gap(px(INSET_XS))
+        .min_w_0()
+        .child(
             components::text_ui()
-                .flex()
-                .items_center()
-                .gap(px(CH))
-                .h(px(LH_LG))
-                .px(px(S4))
-                .text_color(rgb(TEXT_2))
-                .children(group.mark.map(|(path, ink)| icon(path, ICON_SM, ink)))
-                .child(section_words(&label))
-        }))
-        .children(rows)
-        // What an empty list says, in a sentence, where its rows would be.
-        .children(group.note.clone().map(|note| {
-            components::text_ui()
-                .px(px(S4))
-                .text_size(px(T_SM))
-                .line_height(px(LH_SM))
-                .text_color(rgb(TEXT_2))
-                .child(note)
-        }))
+                .truncate()
+                .line_height(px(LH_MD))
+                .font_weight(W_LABEL)
+                .child(name.into()),
+        )
+        .children(lines)
 }
 
-/// `Page · Group`, the `·` in structure ink.
-fn section_words(label: &str) -> Div {
-    let mut line = div().flex().items_center().gap(px(CH));
-    for (at, part) in label.split(" · ").enumerate() {
-        if at > 0 {
-            line = line.child(div().text_color(rgb(TEXT_3)).child("·"));
-        }
-        line = line.child(SharedString::from(part.to_string()));
-    }
-    line
+/// A run of buttons on a card, `S4` apart as the prototype's `.row` and
+/// `.wrapup` set them.
+fn buttons() -> Div {
+    div().flex().flex_shrink_0().items_center().gap(px(S4))
 }
 
-/// One setting row: label over hint at the left, the control right and
-/// centred; one row in a quarter row of air each side, or two with a hint.
+/// One setting: its card, the name over its hint at the left, the control
+/// right and centred.
 fn setting_row(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
     match &row.control {
         Control::ConnectionForm(form) => return connections::form(form.clone(), window, cx),
         Control::ConnectionRow(connection) => {
-            return connections::row(connection.clone(), cx).into_any_element()
+            return connections::row(connection.clone(), window, cx).into_any_element()
         }
         Control::Project(project) => {
             return projects::row(row.title.clone(), project.clone(), cx).into_any_element()
         }
         _ => {}
     }
-    let hinted = !row.hint.is_empty();
-    let gives_way = row.gives_way();
-    div()
-        .flex()
-        .items_start()
+    let value_gives_way = row.value_gives_way();
+    set_card()
         .justify_between()
-        .gap(px(SETTINGS_ROW_GAP))
-        .px(px(S4))
-        .py(px(S4))
-        // A dependent setting stands under its parent, indented.
-        .when(row.nested, |line| {
-            line.pl(px(S4 + SETTINGS_NEST))
-        })
+        // A dependent setting stands under its parent, in by the page's
+        // own margin.
+        .when(row.nested, |card| card.ml(px(S7)))
         .child(
-            div()
-                .flex()
-                .flex_col()
-                .min_w_0()
+            named(row.title.clone(), (!row.hint.is_empty()).then(|| hint(row)))
                 .debug_selector({
                     let title = row.title.clone();
                     move || format!("settings-label-{title}")
                 })
-                .map(|text| match gives_way {
-                    GivesWay::FactValue => text.flex_shrink_0().w(px(SETTINGS_FACT_KEY_W)),
-                    GivesWay::ActionValue => text.flex_shrink_0(),
-                    GivesWay::Label => text.flex_1(),
-                })
-                .child(
-                    components::text_ui()
-                        .truncate()
-                        .text_size(px(T_MD))
-                        .line_height(px(LH_LG))
-                        .text_color(rgb(TEXT))
-                        .child(row.title.clone()),
-                )
-                .when(hinted, |text| text.child(hint(row))),
+                .map(|text| if value_gives_way { text.flex_shrink_0() } else { text.flex_1() }),
         )
         .child(
-            // The control stands on the label's line, at the right.
             div()
                 .flex()
                 .items_center()
                 .justify_end()
-                .min_h(px(LH_LG))
-                .map(|control| match gives_way {
-                    GivesWay::Label => control.flex_shrink_0(),
-                    GivesWay::FactValue | GivesWay::ActionValue => control.flex_1().min_w_0(),
+                .map(|control| {
+                    if value_gives_way {
+                        control.flex_1().min_w_0()
+                    } else {
+                        control.flex_shrink_0()
+                    }
                 })
                 .child(control(row, window, cx)),
         )
         .into_any_element()
 }
 
-/// A row's description: `TEXT_2` at 13, wrapping to a second line where
+/// A setting's description (`sub_line`), wrapping to a second line where
 /// it needs one. A row whose hint opens with a chord (`Row::keys`) draws it
 /// as keys first (`components::key_combo`: `⌘B` on macOS, `⌃B` elsewhere).
 fn hint(row: &Row) -> Div {
-    let line = components::text_ui().min_w_0().text_color(rgb(TEXT_2));
+    let line = sub_line(row.hint.clone()).min_w_0();
     match &row.keys {
-        Some(keys) => line
+        Some(keys) => sub_line("")
+            .min_w_0()
             .flex()
             .items_center()
-            .gap(px(CH))
-            .child(components::key_combo(keys, TEXT_2))
+            .gap(px(S2))
+            .child(components::key_combo(keys, TEXT_3))
             .child(row.hint.clone()),
-        None => line.child(row.hint.clone()),
+        None => line,
     }
 }
 
@@ -557,9 +358,10 @@ fn control(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
     let title = row.title.clone();
     match row.control.clone() {
         Control::ConnectionForm(form) => connections::form(form, window, cx).into_any_element(),
-        Control::ConnectionRow(connection) => connections::row(connection, cx).into_any_element(),
+        Control::ConnectionRow(connection) => {
+            connections::row(connection, window, cx).into_any_element()
+        }
         Control::Project(project) => projects::row(title, project, cx).into_any_element(),
-        // Two options: a token each, the chosen one inverse.
         // A short choice: a segmented control, the chosen segment lit.
         Control::Tokens { id, options, pick } => controls::segments(false)
             .children(
@@ -577,16 +379,26 @@ fn control(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
                     }),
             )
             .into_any_element(),
-        // A choice from a list: the current value and a chevron, as wide as
-        // its value (at most `SETTINGS_MENU_MAX_W`), `SEL` under
-        // the pointer. The menu keeps every value, the standing one checked.
+        // A choice from a list: the one picker (`.pick`), its value cut
+        // before the chevron. The menu keeps every value, the standing one
+        // checked.
         Control::Chooser {
             id,
             selected,
             options,
             pick,
-        } => controls::chooser(id, &title, selected.clone(), Default::default(), cx)
-            .debug_selector(move || id.into())
+        } => components::picker(
+            id,
+            div()
+                .debug_selector(|| "chooser-value".into())
+                .min_w_0()
+                .truncate()
+                .child(selected.clone()),
+            false,
+            cx,
+        )
+        .accessibility_label(format!("{title}: {selected}"))
+        .debug_selector(move || id.into())
             .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
                 options.iter().enumerate().fold(
                     menu.min_w(px(CHOICE_MENU_MIN_W))
@@ -616,26 +428,16 @@ fn control(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
                 )
             })
             .into_any_element(),
-        // An on/off setting: the one switch (`components::switch`), a tab
-        // stop that flips the setting on a click, Enter or Space. It is its
-        // own face, so no hover ground lies behind it.
+        // An on/off setting: the one toggle (`components::toggle_button`)
+        // that flips the setting on a click, Enter or Space.
         Control::Toggle {
             id,
             checked,
             change,
         } => {
-            let none: gpui::Hsla = TRANSPARENT.into();
-            components::faded_button(id, none, none, none, rgb(TEXT).into(), cx)
-                .tab_stop(true)
-                .selected(checked)
+            let label = format!("{title}: {}", if checked { "on" } else { "off" });
+            components::toggle_button(id, checked, label, cx)
                 .debug_selector(move || id.into())
-                .accessibility_label(format!("{title}: {}", if checked { "on" } else { "off" }))
-                .h(px(SETTINGS_CONTROL_H))
-                .px(px(S2))
-                .child(components::switch(
-                    SharedString::from(format!("{id}-switch")),
-                    checked,
-                ))
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     change(!checked, cx);
@@ -653,41 +455,40 @@ fn control(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
             can_up,
             step,
         } => {
-            let button = |at: usize, label: &'static str, delta: i32, live: bool| {
+            let button = |at: usize, glyph: &'static str, label: &'static str, delta: i32, live: bool| {
                 let step = step.clone();
-                let ink = if live { TEXT } else { TEXT_3 };
-                let none: gpui::Hsla = TRANSPARENT.into();
-                let (hover, press): (gpui::Hsla, gpui::Hsla) = if live {
-                    (HOVER.into(), SEL.into())
+                let state = if live {
+                    components::IconState::Plain
                 } else {
-                    (none, none)
+                    components::IconState::Disabled(None)
                 };
-                components::faded_button((id, at), none, hover, press, rgb(ink).into(), cx)
-                    .tab_stop(live)
-                    .disabled(!live)
-                    .when(!live, |button| button.cursor_default())
-                    .debug_selector(move || format!("{id}-{at}"))
-                    .h(px(SETTINGS_CONTROL_H))
-                    .px(px(S4))
-                    .child(components::text_ui().text_color(rgb(ink)).child(label))
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        step(delta, cx);
-                    })
+                components::icon_button_as(
+                    SharedString::from(format!("{id}-{at}")),
+                    glyph,
+                    components::IconSize::Standard,
+                    label,
+                    state,
+                    cx,
+                )
+                .debug_selector(move || format!("{id}-{at}"))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    step(delta, cx);
+                })
             };
             div()
                 .flex()
                 .items_center()
-                .child(button(0, "\u{2039}", -1, can_down))
+                .child(button(0, icons::CHEVRON_LEFT, "Smaller", -1, can_down))
                 .child(components::tabular(
                     div()
                         .debug_selector(move || format!("{id}-value"))
                         .min_w(px(SETTINGS_STEPPER_VALUE_W))
                         .flex()
                         .justify_center()
-                        .child(components::form_label(value.clone(), TEXT)),
+                        .child(value.clone()),
                 ))
-                .child(button(1, "\u{203a}", 1, can_up))
+                .child(button(1, icons::CHEVRON_RIGHT, "Larger", 1, can_up))
                 .into_any_element()
         }
         // A file in place of a built-in: its name as a fact reads, then a
@@ -696,64 +497,17 @@ fn control(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
             .flex()
             .items_center()
             .min_w_0()
-            .gap(px(CH))
+            .gap(px(S5))
             .child(fact_value(&title, value))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(S3))
-                    .flex_shrink_0()
-                    .children(acts.into_iter().enumerate().map(|(at, (label, act))| {
-                        quiet_button((id, at), label.into(), cx)
-                            .debug_selector(move || format!("{id}-{at}"))
-                            .on_click(move |_, _, cx| {
-                                cx.stop_propagation();
-                                act(cx);
-                            })
-                    })),
-            )
-            .into_any_element(),
-        // The operator's own words, and a token per act.
-        Control::Named { id, nth, acts } => {
-            let count = acts.len();
-            div()
-                .flex()
-                .items_center()
-                .gap(px(S3))
-                .flex_shrink_0()
-                .children(acts.into_iter().enumerate().map(|(at, (label, act))| {
-                    quiet_button((id, nth * count + at), label, cx)
-                        .debug_selector(move || format!("{id}-{}", nth * count + at))
+                buttons().children(acts.into_iter().enumerate().map(|(at, (label, act))| {
+                    components::ghost_button((id, at), label, cx)
+                        .debug_selector(move || format!("{id}-{at}"))
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             act(cx);
                         })
-                }))
-                .into_any_element()
-        }
-        // A field, and the token that takes what is typed in it.
-        Control::Entry {
-            id,
-            field,
-            label,
-            act,
-        } => div()
-            .flex()
-            .items_center()
-            .gap(px(CH))
-            .child(
-                div()
-                    .w(px(SETTINGS_FIELD_W))
-                    .child(Input::new(&field).small()),
-            )
-            .child(
-                quiet_button((id, 0usize), label.into(), cx)
-                    .debug_selector(move || format!("{id}-0"))
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        act(window, cx);
-                    }),
+                })),
             )
             .into_any_element(),
         // A read-only fact (About): its value at the right in `TEXT_2`
@@ -768,7 +522,7 @@ fn control(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
             button,
             act,
         } => match button {
-            Some(label) => quiet_button(id, label, cx)
+            Some(label) => components::ghost_button(id, label, cx)
                 .debug_selector(move || id.into())
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
@@ -777,85 +531,42 @@ fn control(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
                 .into_any_element(),
             None => fact_value(&title, value).truncate().into_any_element(),
         },
-        // A path fact, copied whole on a click. The copy mark sits after it
-        // in structure ink, brightening under the pointer, and turns to a
-        // check once copied.
-        Control::PathFact {
-            path,
-            shown,
-            copied,
-            on_copy,
-        } => {
-            let id = gpui::ElementId::from(SharedString::from(format!("settings-copy-{title}")));
-            let key = ferrite_ui::pointer::hover_key(&id);
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .min_w_0()
-                .gap(px(CH))
-                .px(px(CH))
-                .mr(px(-CH))
-                .group(COPY_GROUP)
-                .hover_raised(key)
-                // The check confirms the copy, as `components::copy_button`'s
-                // does: gpui hides a tooltip on the press and builds the next
-                // once, so a swapped one would show late and go stale.
-                .tooltip(ferrite_ui::menu::tooltip("Copy path"))
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.clone()));
-                    on_copy(cx);
-                })
-                // One line, cut from its start: a path's end names it.
-                .child(
-                    fact_value(&title, shown)
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis_start(),
-                )
-                .child(
-                    icon(
-                        if copied { icons::CHECK } else { icons::COPY },
-                        ICON_SM,
-                        if copied { OK } else { TEXT_3 },
-                    )
+        // A path fact: the path from `~`, cut from its start (a path's end
+        // names it), then the one copy button, which copies it whole.
+        Control::PathFact { path, shown } => div()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .gap(px(S2))
+            .child(
+                fact_value(&title, shown)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis_start(),
+            )
+            .child(
+                div()
                     .flex_shrink_0()
-                    .group_hover(COPY_GROUP, |style| style.text_color(rgb(TEXT_2))),
-                )
-                .into_any_element()
-        }
+                    .debug_selector({
+                        let title = title.clone();
+                        move || format!("settings-copy-{title}")
+                    })
+                    .child(
+                        components::copy_button(
+                            SharedString::from(format!("settings-copy-{title}")),
+                            path,
+                        )
+                        .tooltip_text("Copy path"),
+                    ),
+            )
+            .into_any_element(),
     }
 }
 
 /// What a chooser's `CLI default` row says about itself.
 const CLI_DEFAULT_NOTE: &str = "follows the CLI";
 
-/// An action on a row (`Copy`, `Restart`, `Add`, `Remove`): the quiet
-/// bordered button — `TEXT` on nothing in a `LINE_2` ring, radius
-/// `R_CTL`, `HOVER` under the pointer. Settings has no filled
-/// button; what changes state is a switch or a segment.
-fn quiet_button(id: impl Into<gpui::ElementId>, label: SharedString, cx: &App) -> Button {
-    components::faded_button(
-        id,
-        TRANSPARENT.into(),
-        HOVER.into(),
-        SEL.into(),
-        rgb(TEXT).into(),
-        cx,
-    )
-    .tab_stop(true)
-    .h(px(CTL_SM))
-    .px(px(S5))
-    .rounded(px(R_CTL))
-    .border_1()
-    .border_color(LINE_2)
-    .child(components::form_label(label, TEXT))
-}
-
-/// A path fact's hover reaches its copy mark through this group.
-const COPY_GROUP: &str = "settings-copy";
-
+/// A fact's value, at the row's end in the code face.
 fn fact_value(title: &SharedString, value: SharedString) -> Div {
     let title = title.clone();
     components::text_ui()
@@ -871,109 +582,26 @@ fn fact_value(title: &SharedString, value: SharedString) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::component::input::InputState;
 
-    /// Settings is the same recipe, and every sheet's head stands over a
-    /// rule.
+    /// Settings is the sheet recipe with no head; a setting is the
+    /// prototype's `.set` card.
     #[test]
     fn the_settings_sheet_is_the_sheet_recipe() {
         let mut drawn = settings_sheet();
         let style = drawn.style();
         assert_eq!(style.background, Some(rgb(SURFACE).into()));
-        assert_eq!(style.border_color, Some(LINE_2.into()));
-        assert_eq!(style.box_shadow, Some(components::float_shadow()));
-        for head in [settings_head(div()), sheet_head("Project", div())] {
-            let mut head = head;
-            assert_eq!(head.style().border_widths.bottom, Some(px(1.).into()));
-        }
+        assert_eq!(style.border_color, None);
+        assert_eq!(style.box_shadow, Some(components::lift()));
+        let mut card = set_card();
+        let style = card.style();
+        assert_eq!(style.min_size.height, Some(px(62.).into()));
+        assert_eq!(style.corner_radii.top_left, Some(px(R_CARD).into()));
+        assert_eq!(style.box_shadow, Some(components::inset_ring(LINE)));
     }
 
-    // A control never outgrows a row's air.
-    const _: () = assert!(CTL_SM <= LH_LG + 2.0 * S4);
-
-    /// Search spans every page: a row matches on its label, its hint, an
-    /// option label, or the group and page it sits in; each result card is
-    /// labelled `Page · Group`, and only pages with a hit stay lit.
-    #[test]
-    fn search_filters_every_page_and_labels_each_result() {
-        use ferrite_ui::frame::settings::page;
-        let row = |title: &'static str, hint: &'static str, words: &[&'static str]| {
-            Row::new(
-                title,
-                hint,
-                words.iter().map(|word| SharedString::from(*word)).collect(),
-                Control::Fact {
-                    value: SharedString::default(),
-                },
-            )
-        };
-        let pages = vec![
-            page(
-                PageKey::NewThreads,
-                vec![
-                    Group::new(None).rows([row("Provider", "What a new thread starts on", &[])]),
-                    Group::new(Some("Codex")).rows([row("Model", "", &["GPT Future Model"])]),
-                ],
-            ),
-            page(
-                PageKey::Behaviour,
-                vec![Group::new(Some("Reading")).rows([row("Solo answer size", "", &[])])],
-            ),
-        ];
-        let at_rest = shown(&pages, PageKey::Behaviour, "");
-        assert_eq!(at_rest.title.as_ref(), "Behaviour");
-        assert_eq!(at_rest.groups.len(), 1);
-        assert_eq!(at_rest.hit, PageKey::ALL.to_vec());
-
-        let found = shown(&pages, PageKey::Behaviour, "future model");
-        assert_eq!(found.hit, vec![PageKey::NewThreads]);
-        assert_eq!(found.groups.len(), 1);
-        assert_eq!(
-            found.groups[0].0.as_deref(),
-            Some("New threads · Codex"),
-            "a result names its page and group"
-        );
-        let by_hint = shown(&pages, PageKey::NewThreads, "STARTS ON");
-        assert_eq!(by_hint.groups[0].0.as_deref(), Some("New threads"));
-        let by_group = shown(&pages, PageKey::NewThreads, "codex");
-        assert_eq!(by_group.groups.len(), 1);
-        assert_eq!(by_group.groups[0].1.rows.len(), 1);
-        assert!(shown(&pages, PageKey::NewThreads, "nothing like it")
-            .groups
-            .is_empty());
-    }
-
-    #[test]
-    fn ssh_search_finds_the_connections_page() {
-        use ferrite_ui::frame::settings::page;
-        let pages = vec![page(
-            PageKey::Connections,
-            vec![Group::new(Some("Remote environments")).rows([Row::new(
-                "Add environment",
-                "SSH host alias username port",
-                vec![],
-                Control::Fact { value: "".into() },
-            )])],
-        )];
-        let found = shown(&pages, PageKey::About, "SSH");
-        assert_eq!(found.hit, vec![PageKey::Connections]);
-        assert_eq!(
-            found.groups[0].0.as_deref(),
-            Some("Connections · Remote environments")
-        );
-    }
-
-    #[test]
-    fn an_empty_projects_page_is_found_by_its_name() {
-        use ferrite_ui::frame::settings::page;
-        let pages = vec![page(
-            PageKey::Projects,
-            vec![Group::new(None).note("No projects")],
-        )];
-        let found = shown(&pages, PageKey::NewThreads, "projects");
-        assert_eq!(found.hit, vec![PageKey::Projects]);
-        assert_eq!(found.groups[0].1.note.as_deref(), Some("No projects"));
-        assert!(shown(&pages, PageKey::NewThreads, "labs").hit.is_empty());
-    }
+    // A control never outgrows a setting's card.
+    const _: () = assert!(CTL <= SET_H - 2.0 * S4);
 
     #[gpui::test]
     fn a_busy_connection_form_disables_submit_but_keeps_cancel_live(cx: &mut gpui::TestAppContext) {
@@ -1042,8 +670,11 @@ mod tests {
         assert_eq!(cancelled.get(), 1);
     }
 
+    /// The pairing dialog is the form's width on a full window; on a small
+    /// one its head, mode cards, fields, error and submit all stay inside
+    /// it, the body scrolling between the pinned head and footer.
     #[gpui::test]
-    fn compact_connection_form_keeps_fields_errors_and_submit_visible(
+    fn a_small_window_keeps_the_pairing_dialog_whole(
         cx: &mut gpui::TestAppContext,
     ) {
         use ferrite_ui::frame::settings::{ConnectionFields, ConnectionForm, ConnectionMode};
@@ -1107,11 +738,11 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             cx.debug_bounds("connection-dialog").unwrap().size.width,
-            px(768.)
+            px(ferrite_ui::form::WIDTH)
         );
         assert_eq!(
             cx.debug_bounds("connection-mode-ssh").unwrap().size.height,
-            px(96.)
+            px(SET_H)
         );
         cx.simulate_resize(gpui::size(px(640.), px(420.)));
         for selected in [ConnectionMode::Ssh, ConnectionMode::Remote] {
@@ -1126,7 +757,7 @@ mod tests {
                 assert!(submit.top() >= dialog.top() && submit.bottom() < dialog.bottom());
                 assert_eq!(
                     cx.debug_bounds("connection-mode-ssh").unwrap().size.height,
-                    px(44.)
+                    px(SET_H)
                 );
                 let fields = match selected {
                     ConnectionMode::Ssh => {
@@ -1259,7 +890,6 @@ mod tests {
                     Row::new(
                         title,
                         "Not checked for updates yet",
-                        Vec::new(),
                         Control::Action {
                             id,
                             value: value.into(),
@@ -1294,14 +924,16 @@ mod tests {
         assert!(value.right() <= px(ROW_W), "the value ends inside the row");
     }
 
-    /// "Sync my setup"'s switch stands under the environment's own, with
-    /// its presses before it.
+    /// A remote environment's card draws one switch, "Sync my setup"'s, as
+    /// the prototype's card does: the sync's presses before it, the
+    /// environment's menu after it, its own verbs (Disconnect among them)
+    /// the menu's.
     #[gpui::test]
-    fn the_sync_switch_lines_up_with_the_environments(cx: &mut gpui::TestAppContext) {
+    fn a_remote_card_draws_its_sync_switch_then_its_menu(cx: &mut gpui::TestAppContext) {
         use ferrite_ui::frame::settings::{ConnectionAction, ConnectionRow, ConnectionSync};
         struct Host;
         impl Render for Host {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let press = |id: &str, label: &str| ConnectionAction {
                     id: id.to_string().into(),
                     label: label.to_string().into(),
@@ -1312,10 +944,10 @@ mod tests {
                     name: "box".into(),
                     target: "me@box".into(),
                     status: "Connected".into(),
-                    connected: true,
+                    mark: Some(Mark::Dot(OK)),
                     enabled: true,
                     detail: None,
-                    actions: vec![press("connection-toggle-0", "Enable"), press("connection-edit-0", "Edit")],
+                    actions: vec![press("connection-open-0", "Open"), press("connection-toggle-0", "Disconnect")],
                     removal: None,
                     sync: Some(ConnectionSync {
                         on: true,
@@ -1326,7 +958,7 @@ mod tests {
                     }),
                     projects: None,
                 };
-                div().w(px(560.)).child(connections::row(row, cx))
+                div().w(px(560.)).child(connections::row(row, window, cx))
             }
         }
         cx.update(ferrite_pane::pane::init_components);
@@ -1335,10 +967,11 @@ mod tests {
         let bounds = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
             cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is drawn"))
         };
-        let environment = bounds(cx, "connection-toggle-0");
+        assert!(cx.debug_bounds("connection-toggle-0").is_none(), "Disconnect is the menu's");
+        let menu = bounds(cx, "connection-menu-0");
         let sync = bounds(cx, "connection-sync-0");
-        assert_eq!(sync.right(), environment.right(), "{sync:?} under {environment:?}");
-        assert_eq!(sync.size.width, environment.size.width);
+        assert!(sync.right() <= menu.left(), "{sync:?} before {menu:?}");
+        assert_eq!(sync.center().y, menu.center().y, "on one line");
         let anyway = bounds(cx, "connection-sync-anyway-0");
         assert!(anyway.right() <= sync.left(), "its presses before it");
     }
@@ -1360,7 +993,6 @@ mod tests {
                 let row = Row::new(
                     "Model",
                     "",
-                    Vec::new(),
                     Control::Chooser {
                         id: "model",
                         selected: OPTIONS[now].into(),

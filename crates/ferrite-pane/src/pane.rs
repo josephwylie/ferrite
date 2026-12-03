@@ -10,46 +10,53 @@
 
 mod agents;
 mod background_work;
+pub(crate) mod block;
 mod composer;
 mod menus;
 mod output;
+pub(crate) mod prompt;
 mod text;
+pub(crate) mod tools;
+mod turn_end;
 mod usage;
 mod working;
 mod work_row;
 mod wrap_up;
-pub(crate) use agents::{is_agent, render_agent, render_agent_card, AgentCardCx, AgentRowCx};
+pub(crate) use agents::{is_agent, render_agent, render_agent_steps, AgentStepsCx, AgentRowCx};
 pub use agents::{AgentClock, AgentFace, AgentFaces, AgentRun, Elsewhere};
 pub use background_work::{
     background_work_line, inline_action, inline_button, now_line, present as present_background_work,
     BackgroundTask, NowLine, WorkKind,
 };
+pub use block::{code, Grid};
 #[cfg(any(test, feature = "test-support"))]
 pub use composer::model_label;
 pub use composer::{
-    attach_button, composer_footer, composer_row_limit, env_machine, env_strip, env_word,
-    mode_chip, model_effort_chip, offers_import, ChipMark, ModelChip, permission_mode_label, queued_close, queued_count,
-    primary_actions, queued_edit, queued_send_now, queued_sends_now, queued_takes_back, send_button,
-    stop_button,
-    toolbar_chip, ComposerControls, PrimaryActions,
+    attach_button, composer_row_limit, head_machine, head_word, mode_chip, model_effort_chip,
+    offers_import, ChipMark, ModelChip, permission_mode_label, primary_button, queued_close,
+    queued_count, queued_edit, queued_send_now, queued_sends_now, queued_takes_back,
+    toolbar_chip, ComposerControls, Primary,
 };
-use composer::{composer_region, env_face, ComposerStack};
-pub use menus::{menu_item, menu_popover, menu_row, picker_row, MenuRow};
-use output::{call_body, diff_rows, hunk_rows, render_diff, running_tests, DiffRow};
-pub use output::{diff_number_cells, test_elbow, DiffKind, DiffPaint, TestElbow};
-pub(crate) use text::{collect_block_text, collect_group_text, group_live, group_tools, is_agent_card};
+use composer::{composer_card, head_face, ComposerStack};
+pub use composer::in_column;
+pub use menus::{menu_popover, menu_row, picker_row, MenuRow};
+use output::{call_body, render_diff, running_tests, step_diff, step_diff_lines};
+pub use output::{diff_number_cells, test_elbow, trail_diff_stat, DiffKind, DiffPaint, TestElbow};
+pub use prompt::{prompt_text, PromptText};
+pub(crate) use text::{collect_block_text, collect_group_text, group_live, group_tools, is_agent_steps};
+pub use turn_end::{failure_strip, strip_button};
 pub use usage::{
-    compact_count, context_meter_segments, context_segments, context_summary, context_usage, ctx_meter_ink,
-    plan_usage_fraction, plan_usage_popover, plan_usage_ring, usage_ink,
+    compact_count, context_ink, context_reading, plan_usage_fraction, plan_usage_popover, plan_usage_ring, usage_ink,
 };
-pub(crate) use working::{turn_fold, FoldFace};
+pub(crate) use work_row::{StepControl, StepPress};
+pub(crate) use working::{turn_fold, FoldFace, TurnHeading};
 pub use working::{background_clock, background_link, working_tail, WorkingFacts, WorkingTail};
 pub(crate) use wrap_up::render_wrap_up;
 #[cfg(test)]
 use {
     composer::{composer_fixed_height, composer_queue_height, placeholder, queued_preview},
     output::{changed_words, result_highlights},
-    usage::{category_ink, reset_label},
+    usage::reset_label,
     working::starting_line,
 };
 
@@ -63,7 +70,7 @@ use ferrite_core::progress::Phase;
 use ferrite_core::pull_request::{Check, CheckState, PullRequest};
 use ferrite_core::roster::{DraftId, PaneIdentity};
 use ferrite_core::transcript::{
-    Block, BlockId, Body, Diff, Span, Status, Style, Token, ToolBlock, ToolState, Transcript,
+    Block, BlockId, Body, Diff, Status, Token, ToolBlock, ToolState, Transcript,
 };
 use ferrite_core::{Decision, ThreadId, ThreadKey};
 use gpui::prelude::*;
@@ -190,11 +197,6 @@ pub enum DisclosureId {
     /// A long prompt's clamp, opened (`pane::prompt_clamps`), or a wake's
     /// row, opened to its whole text.
     Prompt(BlockId),
-    /// A changed-files card's `Expand all`, by its turn's end.
-    Changes(BlockId),
-    /// One folder of a changed-files card, toggled from where `Expand
-    /// all` leaves it.
-    Folder(BlockId, String),
 }
 impl From<&str> for DisclosureId {
     fn from(call: &str) -> Self {
@@ -622,17 +624,7 @@ impl PaneView {
 /// the four the window alone can answer.
 pub struct PaneFacts<'a> {
     pub thread: ThreadView<'a>,
-    /// Whether the Composer line is empty — what decides the idle
-    /// placeholder, read where the cockpit has a `cx` to read it with.
-    pub composer_empty: bool,
     pub focused: bool,
-    /// This Thread finished and the operator has not seen it since (an
-    /// unread Notice): its head's mark is the done check until they do.
-    pub unread: bool,
-    /// The operator asked the system for reduced motion (`cx.reduce_motion()`).
-    pub reduce_motion: bool,
-    /// The Composer's own focus handle holds focus in the active window.
-    pub editing: bool,
     /// Native files are dragged over this Pane: the drop sheet covers it
     /// and the Composer, drawn above the sheet, wears the strong edge.
     pub drop_target: bool,
@@ -649,7 +641,6 @@ pub struct PaneWiring {
     /// The open `/` or `@` popover for this Pane's Composer, rows wired to
     /// their picks in the cockpit and hung above the input line here (#23).
     pub menu: Option<AnyElement>,
-    pub activity_decisions: Option<AnyElement>,
     /// The Composer's controls, wired in the cockpit (SPEC §5.5).
     pub toolbar: Option<ComposerControls>,
     /// An empty Thread's hero (`Hero`): it stands centred over its body
@@ -657,29 +648,9 @@ pub struct PaneWiring {
     pub start: Option<Hero>,
     /// The Thread details card, laid over the body's top right.
     pub details: Option<AnyElement>,
-    pub details_lane_width: f32,
     /// What the Thread offers when its provider lost the conversation it
     /// saved (`resume_offer`), the first row of the Composer's stack.
     pub resume_offer: Option<AnyElement>,
-}
-
-/// The wall's state matrix (glance.md §4), selected from O(1) reads plus the
-/// folded tests flag. Pure so the matrix is assertable without a window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WallState {
-    Working,
-    /// Working with a red test suite: the green dot, the failure in red words.
-    Failing,
-    /// A Decision waits: amber dot, amber edge, `needs you`.
-    Decision,
-    /// The Session closed under the Thread: red dot, red edge, its reason.
-    Blocked,
-    /// Turn complete: quiet history, active Composer and a muted `done` —
-    /// green never means finished.
-    Done,
-    Idle,
-    /// No transcript in memory at all — the cockpit could not open it.
-    Parked,
 }
 
 pub fn transcript_status(status: AgentStatus, fresh: bool) -> Status {
@@ -694,40 +665,15 @@ pub fn transcript_status(status: AgentStatus, fresh: bool) -> Status {
     }
 }
 
-/// glance.md's matrix, one row per state. Transcript owns the turn's meaning;
-/// the Pane chooses its presentation alongside Decisions and test results.
-pub fn wall_state(turn: Option<&Turn>, pending: bool, tests_failing: bool) -> WallState {
-    let Some(turn) = turn else {
-        return WallState::Parked;
-    };
-    let status = turn.status;
-    if pending || status == Status::Blocked {
-        return WallState::Decision;
-    }
-    match status {
-        Status::Closed => WallState::Blocked,
-        Status::Streaming if tests_failing => WallState::Failing,
-        Status::Streaming => WallState::Working,
-        _ if turn.completed() => WallState::Done,
-        _ => WallState::Idle,
-    }
-}
-
-/// Everything the `render_pane` slots read for one frame, gathered once by the
-/// skeleton. **Foundation-owned:** only the integrator adds a field, so no
-/// package edits this struct. The owned wiring pieces are `Option`s that the
-/// slot named in their doc `take()`s.
+/// What the Composer's slot reads for one frame, gathered once by
+/// `render_pane`. The owned wiring pieces are `Option`s the slot `take()`s.
 pub(crate) struct PaneCtx<'a> {
     pub view: &'a PaneView,
     pub transcript: &'a Transcript,
     pub focused: bool,
     /// The Main Subject's pending Decision.
     pub decision: Option<&'a Decision>,
-    /// Activity requests (or a question expander) exist for this Pane, so
-    /// the plain Decision card steps aside.
-    pub has_activity_decisions: bool,
     pub queued: &'a [ferrite_core::prompt_queue::QueueItem],
-    pub composer_empty: bool,
     pub suggestion: Option<&'a str>,
     /// Native files hover this Pane (`PaneFacts::drop_target`).
     pub drop_target: bool,
@@ -735,8 +681,6 @@ pub(crate) struct PaneCtx<'a> {
     /// `composer_slot`.
     pub attachments: Option<AnyElement>,
     pub menu: Option<AnyElement>,
-    /// `dock_slot`: activity requests that were not docked in the body.
-    pub activity_decisions: Option<AnyElement>,
     /// `composer_slot`: the Solo box's controls.
     pub toolbar: Option<ComposerControls>,
     /// `PaneWiring::resume_offer`, for `composer_slot`.
@@ -750,26 +694,18 @@ pub fn render_pane(
 ) -> impl IntoElement {
     let PaneFacts {
         thread,
-        composer_empty,
         focused,
         drop_target,
-        ..
     } = facts;
     let PaneWiring {
         transcript: retained_transcript,
         attachments,
         menu,
-        activity_decisions,
         toolbar,
         start,
         details,
-        details_lane_width,
         resume_offer,
     } = wiring;
-    let has_activity_decisions = activity_decisions.is_some();
-    // The Decision is the transcript's tail now (`decision_tail`): no card
-    // is laid over the body or docked above the Composer at this level.
-    let _ = activity_decisions;
     let key = view.thread().map_or(0, |key| key.thread().get());
     let shell = record_card(pane_shell(), view);
     // A selected subagent the Activity no longer holds has no transcript
@@ -786,20 +722,15 @@ pub fn render_pane(
         transcript,
         focused,
         decision,
-        has_activity_decisions,
         queued: thread.queue(),
-        composer_empty,
         suggestion: thread.suggestion(),
         drop_target,
         attachments,
         menu,
-        activity_decisions: None,
         toolbar,
         resume_offer,
     };
 
-    // A Pane has no head: the nav's row names the Thread (C2, ADR 0014),
-    // and the body starts at the Pane's own top edge, a subagent's too.
     let mut pane = shell;
     view.rich
         .file_context(workspace.map(WorkspaceBinding::cwd), &view.preview);
@@ -811,8 +742,7 @@ pub fn render_pane(
             .pending_decisions()
             .iter()
             .any(|request| request.subject.as_ref() == Some(&view.selected));
-    let details_canvas = view.details.canvas.clone();
-    pane = pane.child(components::on_bounds(
+    pane = pane.child(
         div()
             .debug_selector(move || format!("pane-body-{key}"))
             .relative()
@@ -821,42 +751,28 @@ pub fn render_pane(
             .flex_1()
             .min_h_0()
             .min_w_0()
-            // Nothing paints under the head: the body clips at its
-            // own top edge — the Pane's edge in Solo, the head rule
-            // on a board.
-            .overflow_hidden()
+            // Unclipped: a float hung at its top (the find bar, the details
+            // card) wears its ring on the head's last row, as the
+            // prototype's do. The transcript's list clips itself.
             .when(child_request, |body| {
                 body.key_context("Decision SubagentDecision")
             })
             .child(
                 div().flex().flex_col().flex_1().min_h_0().min_w_0()
-                    .pr(px(details_lane_width))
                     .child(retained_transcript.expect("the transcript entity is wired by CockpitView")),
             )
-            .children(start.map(|project| {
-                // An empty Thread, as a draft: the hero at the
-                // body's centre.
+            // An empty Thread wears a draft's hero at the body's centre,
+            // until its first prompt; its Composer stays docked.
+            .children(start.map(|hero| {
                 div()
                     .absolute()
                     .inset_0()
                     .flex()
                     .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .px(px(theme::S6))
-                    .child(start_hero(project))
+                    .child(start_block(hero, None))
             }))
             .children(details),
-        // The card is placed on the bounds the frame before measured:
-        // a change redraws this Pane, and no other part.
-        move |bounds, window, cx| {
-            if details_canvas.replace(Some(bounds)) != Some(bounds) {
-                components::redraw_drawn_view(window, cx);
-            }
-        },
-    ));
-    // The order is head · body · progress · dock · composer.
-    pane = pane.children(dock_slot(&mut cx));
+    );
     // The drop sheet covers the Pane beneath the Composer, which
     // paints after it and so stays in view, edged in `TEXT`.
     pane = pane.children(drop_target.then(crate::prompt_drop::sheet));
@@ -864,23 +780,7 @@ pub fn render_pane(
     pane_frame(pane, key)
 }
 
-// ---------------------------------------------------------- render_pane slots
-// Each slot's body belongs to one package; its signature and `PaneCtx` are
-// the integrator's.
-
-/// WP-F · between the body and the Composer. Every request — Main's
-/// plain approval included — is the one Decision card in the body's
-/// requests overlay (`activity_decisions`), and a failed send is that
-/// card's own error line, so nothing docks here; the slot keeps any
-/// activity requests it is handed undocked.
-fn dock_slot(cx: &mut PaneCtx) -> Vec<AnyElement> {
-    if !cx.has_activity_decisions {
-        return Vec::new();
-    }
-    cx.activity_decisions.take().into_iter().collect()
-}
-
-/// WP-D · the Composer: Main's alone. A subagent takes no prompts, so
+/// The Composer: Main's alone. A subagent takes no prompts, so
 /// its transcript runs to the Pane's foot.
 fn composer_slot(cx: &mut PaneCtx) -> Option<AnyElement> {
     if !cx.view.is_main() {
@@ -892,13 +792,12 @@ fn composer_slot(cx: &mut PaneCtx) -> Option<AnyElement> {
         return None;
     }
     Some(
-        composer_region(
+        composer_card(
             cx.view,
             Some(cx.transcript),
             ComposerStack {
                 decision: cx.decision,
                 queued: cx.queued,
-                empty: cx.composer_empty,
                 attachments: cx.attachments.take(),
                 menu: cx.menu.take(),
                 draft: false,
@@ -927,8 +826,13 @@ fn record_card(shell: Div, view: &PaneView) -> Div {
 }
 
 /// The Pane: square, its content flush to its own edges, on `GROUND`.
-/// `overflow: hidden` clips the children to the box.
 fn pane_shell() -> Div {
+    pane_box().bg(rgb(theme::GROUND))
+}
+
+/// The Pane's box with no ground: a draft's, over the art.
+/// `overflow: hidden` clips the children to the box.
+fn pane_box() -> Div {
     div()
         .relative()
         .flex()
@@ -936,12 +840,11 @@ fn pane_shell() -> Div {
         .size_full()
         .min_h_0()
         .min_w_0()
-        .bg(rgb(theme::GROUND))
         .font_family(theme::FONT_UI)
         .overflow_hidden()
 }
 
-/// The Pane root (F-1).
+/// The Pane root.
 fn pane_frame(pane: Div, key: u64) -> Stateful<Div> {
     div()
         .id(gpui::ElementId::Name(SharedString::from(format!(
@@ -973,7 +876,6 @@ pub struct DraftState<'a> {
     pub attachments: Option<AnyElement>,
     /// The open `/` or `@` menu, hung above the Composer like every menu.
     pub menu: Option<AnyElement>,
-    pub composer_empty: bool,
     pub focused: bool,
     /// A failed bootstrap's words, shown where the band is.
     pub error: Option<&'a SharedString>,
@@ -981,8 +883,9 @@ pub struct DraftState<'a> {
     pub drop_target: bool,
     /// The box's controls (`PaneWiring::toolbar`).
     pub toolbar: Option<ComposerControls>,
-    /// The hero (`Hero`), its project word wired in the cockpit to the
-    /// Project picker.
+    /// The hero (`Hero`) over the Composer, centred; None docks the
+    /// Composer at the foot, as under the sheets, so a card over the draft
+    /// has the room above its band.
     pub start: Option<Hero>,
 }
 
@@ -995,7 +898,6 @@ pub fn render_draft(view: &PaneView, state: DraftState<'_>) -> impl IntoElement 
     let DraftState {
         attachments,
         menu,
-        composer_empty,
         focused,
         error,
         drop_target,
@@ -1003,14 +905,13 @@ pub fn render_draft(view: &PaneView, state: DraftState<'_>) -> impl IntoElement 
         start,
     } = state;
     let key = view.identity.draft().map_or(0, DraftId::get);
-    let shell = record_card(pane_shell(), view);
-    let composer = composer_region(
+    let shell = record_card(pane_box(), view);
+    let composer = composer_card(
         view,
         None,
         ComposerStack {
             decision: None,
             queued: &[],
-            empty: composer_empty,
             attachments,
             menu,
             draft: true,
@@ -1023,277 +924,132 @@ pub fn render_draft(view: &PaneView, state: DraftState<'_>) -> impl IntoElement 
             offer: None,
         },
     );
-    // Codex's home: at the body's centre the hero, and the Composer at the
-    // foot, where the Thread it becomes keeps it: two rows tall, Codex's,
-    // until the first send makes it Claude's one-row box.
-    let card = start.map(start_hero);
-    let body = div()
-        .debug_selector(|| "draft-empty".into())
-        .flex_1()
-        .min_h_0()
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .px(px(theme::S6))
-        .children(card);
-    pane_frame(
-        shell
-            .child(body)
-            .children(drop_target.then(crate::prompt_drop::sheet))
-            // The Composer holds itself to the reading column
-            // (`TX_W`, `in_column`).
-            .child(composer),
-        u64::MAX - key,
-    )
+    let shell = shell.children(drop_target.then(crate::prompt_drop::sheet));
+    // Over the drop sheet, so the Composer stays in view.
+    let shell = match start {
+        Some(hero) => shell.child(start_block(hero, Some(composer.into_any_element())).under_head()),
+        None => shell.child(div().flex_1()).child(composer),
+    };
+    pane_frame(shell, u64::MAX - key)
 }
 
-/// What an empty Thread's or a draft's hero asks: a Project's word
-/// (`hero_project`, wired in the cockpit), or none for a scratch Thread,
-/// which has no Project to build in.
+/// What an empty Thread's or a draft's hero asks: what should be built in
+/// its Project, or what to work on in a scratch Thread, which has none.
 pub enum Hero {
-    Project(AnyElement),
+    Project(SharedString),
     Scratch,
 }
 
-/// An empty Thread's or a draft's hero, Codex's home: Ferrite's mark in
-/// `TEXT_3`, then `What should we build in <project>?` at the home's
-/// display size (`What should we work on?` for a scratch Thread). Under
-/// `HERO_SHORT_WINDOW` of window height the lead words give way and the
-/// project word stands alone (T3's `max-height: 28rem`).
-pub fn start_hero(hero: Hero) -> StartHero {
-    StartHero { hero }
-}
-
-#[derive(IntoElement)]
-pub struct StartHero {
-    hero: Hero,
-}
-
-impl RenderOnce for StartHero {
-    fn render(self, window: &mut gpui::Window, _: &mut gpui::App) -> impl IntoElement {
-        let short = f32::from(window.viewport_size().height) < theme::HERO_SHORT_WINDOW;
-        let title = div()
-            .flex()
-            .flex_wrap()
-            .justify_center()
-            .items_baseline()
-            .max_w_full()
-            .font_family(theme::FONT_UI)
-            .font_weight(theme::W_BODY)
-            .text_size(px(theme::T_2XL))
-            .line_height(px(theme::LH_HOME_TITLE))
-            .text_color(rgb(TEXT));
-        let title = match self.hero {
-            Hero::Project(project) => title
-                .when(!short, |title| title.child("What should we build in\u{a0}"))
-                .child(project)
-                .when(!short, |title| title.child("?")),
-            Hero::Scratch => title.child("What should we work on?"),
-        };
-        div()
-            .debug_selector(|| "start-hero".into())
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(theme::HERO_MARK_GAP))
-            .max_w_full()
-            .child(components::embossed_mark(
-                theme::HERO_MARK,
-                theme::TEXT_3,
-            ))
-            .child(title)
+/// A draft's, an empty Thread's or the empty board's centre, the
+/// prototype's `.empty`: the hero, `S6` over its `body` (a draft's
+/// Composer, the empty board's recent Threads), centred less `EMPTY_LIFT`
+/// of the window's height at its foot (the optical centre is above the
+/// measured one).
+pub fn start_block(hero: Hero, body: Option<AnyElement>) -> StartBlock {
+    StartBlock {
+        hero,
+        body,
+        under_head: false,
     }
 }
 
-/// The hero's project word, in `W_LABEL` (T3's `font-medium`): the Project's
-/// name, and while it can still change (a draft's) a switcher: the word in
-/// muted 60% over a 1px rule at muted 35%, both lifting under the pointer
-/// (T3's dotted rule; GPUI has no dotted border, so it is solid, as the
-/// prose links' hover underline is). The cockpit wires its press.
-pub fn hero_project(label: SharedString, switcher: bool) -> Stateful<Div> {
-    let muted = |alpha: u32| gpui::rgba((TEXT_2 << 8) | alpha);
-    div()
-        .id("start-hero-project")
-        .debug_selector(|| "start-hero-project".into())
-        .min_w_0()
-        .truncate()
-        .font_weight(theme::W_LABEL)
-        .when(switcher, |word| {
-            word.cursor_pointer()
-                .border_b_1()
-                .border_color(muted(theme::HERO_SWITCHER_RULE))
-                .text_color(muted(theme::HERO_SWITCHER_INK))
-                .hover(|word| {
-                    word.border_color(muted(theme::HERO_SWITCHER_RULE_HOVER))
-                        .text_color(muted(theme::HERO_SWITCHER_INK_HOVER))
-                })
-        })
-        .child(label)
+#[derive(IntoElement)]
+pub struct StartBlock {
+    hero: Hero,
+    body: Option<AnyElement>,
+    under_head: bool,
 }
 
-/// A draft's Project or Workspace chip on the strip over the box
-/// (`env_strip`, Codex's): its mark and the choice, ringed by the one focus
-/// recipe (`components::focused`) while tab rests on it, because the
-/// popover opens on ↵ and the chip must say where ↵ will land. In a narrow
-/// Pane its label cuts first.
+impl StartBlock {
+    /// Centred in the whole card, the view head's room too: a draft's
+    /// head names nothing, and the prototype's draft and board have none.
+    pub fn under_head(mut self) -> Self {
+        self.under_head = true;
+        self
+    }
+}
+
+impl RenderOnce for StartBlock {
+    fn render(self, window: &mut gpui::Window, _: &mut gpui::App) -> impl IntoElement {
+        let height = f32::from(window.viewport_size().height);
+        div()
+            .debug_selector(|| "draft-empty".into())
+            .flex_1()
+            .min_h_0()
+            .when(self.under_head, |block| block.mt(px(-theme::HEAD)))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .pb(px(height * theme::EMPTY_LIFT))
+            .child(
+                start_hero(self.hero, height)
+                    .when(self.body.is_some(), |hero| hero.mb(px(theme::S6))),
+            )
+            .children(self.body)
+    }
+}
+
+/// The hero, the prototype's `.ask-h` (`components::ask_heading`): `What
+/// should we build in <project>?` (`What should we work on?` for a scratch
+/// Thread), centred. Under `HERO_SHORT_WINDOW` of window height the
+/// lead words give way and the project's name stands alone.
+fn start_hero(hero: Hero, height: f32) -> Div {
+    let words = match hero {
+        Hero::Project(project) if height < theme::HERO_SHORT_WINDOW => project,
+        Hero::Project(project) => format!("What should we build in {project}?").into(),
+        Hero::Scratch => components::GREETING.into(),
+    };
+    components::ask_heading()
+        .debug_selector(|| "start-hero".into())
+        .flex()
+        .flex_shrink_0()
+        .justify_center()
+        .px(px(theme::S6))
+        .child(
+            div()
+                .debug_selector(|| "start-hero-words".into())
+                .min_w_0()
+                .text_center()
+                .child(words),
+        )
+}
+
+/// A draft's Project, Workspace or environment picker in the card's head
+/// (`toolbar_chip`): its mark, if it has one, and the choice, lit while
+/// its menu is `open`, ringed by the one focus recipe
+/// (`components::focused`) while tab rests on it, because the menu opens
+/// on ↵ and the chip must say where ↵ will land. In a narrow Pane its
+/// label cuts first.
 pub fn band_chip(
     slot: usize,
-    mark: ChipMark,
+    mark: Option<ChipMark>,
     label: SharedString,
     focused: bool,
-) -> Stateful<Div> {
+    open: bool,
+    cx: &gpui::App,
+) -> gpui::component::button::Button {
     // The label truncates in a narrow Pane; the tooltip keeps the whole
     // choice reachable and names the keys that change it.
     let tooltip = SharedString::from(format!("{label} \u{b7} Tab, then \u{21b5} to change"));
-    div()
-        .id(("band-chip", slot))
-        .tooltip(ferrite_ui::menu::tooltip(tooltip))
+    toolbar_chip(("band-chip", slot), head_face(mark, label), open, cx)
+        .tip_unless_open(open, tooltip)
         .debug_selector(move || format!("band-chip-{slot}"))
-        .flex()
-        .flex_shrink(1.)
-        .min_w_0()
-        .items_center()
-        .h(px(theme::CTL_SM))
-        .px(px(theme::S3))
-        .rounded(px(theme::R_CTL))
         .map(|chip| components::focused(chip, focused))
-        .hover_raised(format!("band-chip-{slot}"))
-        .press_raised()
-        .child(env_face(mark, label))
 }
 
-/// A band chip's text: the choice itself (the chip draws its own chevron).
-pub fn band_chip_label(choice: &str) -> SharedString {
-    SharedString::from(choice.to_owned())
-}
-
-/// A draft's model or effort chip: the live Composer's own toolbar chip,
-/// ringed like the band chip while tab rests on it, so tab still says
-/// where ↵ will land.
+/// A draft's model chip: the live Composer's own picker, lit while its
+/// menu is `open`, ringed like the band chip while tab rests on it, so tab
+/// still says where ↵ will land.
 pub fn draft_picker(
     id: &'static str,
     focused: bool,
     face: Div,
+    open: bool,
     cx: &gpui::App,
 ) -> gpui::component::button::Button {
-    toolbar_chip(id, cx)
+    toolbar_chip(id, face, open, cx)
         .debug_selector(move || id.to_string())
         .map(|chip| components::focused(chip, focused))
-        .child(face)
-}
-
-/// What a pending request asks of the operator, as the lexicon names it:
-/// a Question, a plan to approve (Claude's `ExitPlanMode`), or an approval.
-fn request_kind(decision: &Decision) -> &'static str {
-    if questions_of(decision).is_some() {
-        theme::words::QUESTION
-    } else if decision.tool_name == "ExitPlanMode" {
-        theme::words::PLAN
-    } else {
-        theme::words::APPROVAL
-    }
-}
-
-/// One lexicon word for where a Thread stands (rule 2.11.2), as the nav
-/// row reads it (`mark::NavTail::of`). Each variant is one state.
-#[derive(Clone, Debug, PartialEq)]
-pub enum HeadSlot {
-    /// `needs you · approval` / `needs you · question` — `WARN` on
-    /// `needs you` only.
-    NeedsYou(&'static str),
-    /// `failing 2` (a test run), or bare `failing`.
-    Failing(Option<usize>),
-    /// A closed Session, or a turn that ended in an error.
-    Failed,
-    /// `working 12s`: whole seconds (`progress::live_seconds`).
-    Working(String),
-    Done,
-    Interrupted,
-    Parked,
-}
-
-/// The state vocabulary the nav reads:
-/// `needs you` > `failing` > `failed` > `working` > `done` >
-/// `interrupted` > `parked`; idle is nothing. A finish is `done` only while
-/// `unread` (not yet seen), as the nav row's mark is
-/// (`mark::RowStatus::of`); seen, it is idle. A turn that ended in an error
-/// is a finish too: `failed` until seen, then idle (its failure line stays
-/// in the transcript). A Session that closed under its Thread stays
-/// `failed`: that is a standing state, not a finish.
-fn state_word(
-    state: WallState,
-    kind: Option<&'static str>,
-    card: &WallCard,
-    turn: Option<&Turn>,
-    unread: bool,
-) -> Option<HeadSlot> {
-    use ferrite_core::TurnOutcome;
-    // A request pending anywhere in the Thread (a subagent's too) is what
-    // needs you, whatever Main is doing.
-    if let Some(kind) = kind {
-        return Some(HeadSlot::NeedsYou(kind));
-    }
-    Some(match state {
-        WallState::Decision => HeadSlot::NeedsYou(kind.unwrap_or(theme::words::APPROVAL)),
-        WallState::Failing => HeadSlot::Failing(card.failing_count),
-        WallState::Blocked => HeadSlot::Failed,
-        WallState::Working => HeadSlot::Working(
-            turn.and_then(Turn::elapsed)
-                .map(ferrite_core::progress::live_seconds)
-                .unwrap_or_default(),
-        ),
-        WallState::Parked => HeadSlot::Parked,
-        WallState::Done | WallState::Idle => match turn.and_then(|turn| turn.outcome.as_ref()) {
-            Some(TurnOutcome::Error(_)) if unread => HeadSlot::Failed,
-            _ if unread => HeadSlot::Done,
-            Some(TurnOutcome::Interrupted) => HeadSlot::Interrupted,
-            _ => return None,
-        },
-    })
-}
-
-/// The state a Thread's dot shows: its wall state, squared with the state
-/// word beside it so the two can never disagree. A turn that ended in an
-/// error reads `failed` until seen, so its dot is `DANGER` like a closed
-/// Session's until then;
-/// a `failing` word is always a `DANGER` dot. Every surface that draws a
-/// Thread's dot — the nav, the rail — reads
-/// it through here.
-pub fn dot_state(state: WallState, word: Option<&HeadSlot>) -> WallState {
-    match word {
-        Some(HeadSlot::Failed) if state != WallState::Blocked => WallState::Blocked,
-        Some(HeadSlot::Failing(_)) => WallState::Failing,
-        _ => state,
-    }
-}
-
-/// A Thread's state word away from its Pane, read exactly as the Pane
-/// reads it.
-pub fn thread_word(
-    open: ThreadView<'_>,
-    card: Option<&WallCard>,
-    unread: bool,
-) -> Option<HeadSlot> {
-    let empty = WallCard::default();
-    let card = card.unwrap_or(&empty);
-    let turn = open.turn();
-    let decision = open.pending();
-    let state = wall_state(
-        Some(&turn),
-        decision.is_some_and(Decision::blocks_execution),
-        card.tests_failing,
-    );
-    let pending = open.pending_decisions();
-    let kind = (!pending.is_empty() || state == WallState::Decision).then(|| {
-        pending
-            .first()
-            .map(|request| request_kind(&request.decision))
-            .or_else(|| decision.map(request_kind))
-            .unwrap_or(theme::words::APPROVAL)
-    });
-    state_word(state, kind, card, Some(&turn), unread)
 }
 
 /// The Pane's offer when its provider no longer holds the conversation the
@@ -1316,78 +1072,7 @@ pub fn resume_offer(key: u64, line: SharedString, action: gpui::component::butto
         .into_any_element()
 }
 
-// ------------------------------------------------------------- tile text
-
 // ------------------------------------------------------------- the head
-
-/// The failure strip (SPEC §5.9 item 4), the transcript's tail row under
-/// a failed turn's failure line:
-/// `BAR` at `R_CARD` on `FAIL_STRIP`, an `x-circle` in
-/// `DANGER`, why it failed (`API Error: 529 overloaded`) in `TEXT`, cut to
-/// one line, and at the right its wired presses (`strip_button`): `Retry`,
-/// which a closed Session goes without, and the sign-in of a CLI that is
-/// not signed in on another Machine.
-pub fn failure_strip(key: u64, words: SharedString, presses: Option<AnyElement>) -> Div {
-    div()
-        .debug_selector(move || format!("failure-strip-{key}"))
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(theme::S4))
-        .w_full()
-        .min_w_0()
-        .h(px(theme::BAR))
-        .pl(px(theme::S5))
-        .pr(px(theme::S3))
-        .rounded(px(theme::R_CARD))
-        .bg(theme::FAIL_STRIP)
-        .font_family(theme::FONT_UI)
-        .text_size(px(theme::T_MD))
-        .line_height(px(theme::LH_LG))
-        .whitespace_nowrap()
-        .child(icon(icons::X_CIRCLE, theme::ICON, DANGER))
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_color(rgb(TEXT))
-                .child(words),
-        )
-        .child(div().flex_1())
-        .children(presses)
-}
-
-/// A press on the strip, `Retry` among them: `CTL_SM` at `R_CTL` on
-/// `SEL`, padded `S4`, `label` at `W_LABEL` in `TEXT`.
-/// `name` and `key` make its selector (`failure-retry-7`). The caller wires
-/// the press.
-pub fn strip_button(
-    name: &'static str,
-    key: u64,
-    label: impl Into<SharedString>,
-    cx: &gpui::App,
-) -> gpui::component::button::Button {
-    components::faded_button(
-        (name, key as usize),
-        theme::SEL.into(),
-        theme::SEL.into(),
-        theme::SEL.into(),
-        rgb(TEXT).into(),
-        cx,
-    )
-    .debug_selector(move || format!("{name}-{key}"))
-    .flex_shrink_0()
-    .h(px(theme::CTL_SM))
-    .px(px(theme::S4))
-    .rounded(px(theme::R_CTL))
-    .child(
-        components::text_ui()
-            .text_size(px(theme::T_MD))
-            .font_weight(theme::W_LABEL)
-            .text_color(rgb(TEXT))
-            .child(label.into()),
-    )
-}
 
 /// A run's mark in the shared check vocabulary (`components::CheckMark`),
 /// from its rollup state and the forge's own detail:
@@ -1530,7 +1215,7 @@ pub fn checks_head(pr: &PullRequest) -> Div {
 /// `status` rather than being given a heading it does not have. It is the
 /// one menu section title, so the card's groups read as a menu's do.
 pub fn checks_group(workflow: Option<&str>, first: bool) -> Div {
-    components::menu_section(workflow.unwrap_or("status").to_string(), None, None)
+    ferrite_ui::menu::section(workflow.unwrap_or("status").to_string(), None, None)
         .flex_shrink_0()
         .when(!first, |group| group.mt(px(theme::S4)))
 }
@@ -1598,17 +1283,6 @@ pub fn rendered_window(blocks: &[Block]) -> &[Block] {
     &blocks[tail..]
 }
 
-/// Tool rows with something to disclose — output, a structured result, an
-/// input, or a diff — in exactly the window the Pane draws. Disclosure cycling,
-/// focus validation, and controls all consume this one eligibility rule so
-/// an invisible row can never remain keyboard-addressable.
-pub fn tool_has_details(tool: &ToolBlock) -> bool {
-    tool.output.is_some()
-        || tool.structured_preview.is_some()
-        || !tool.summary.is_empty()
-        || !tool.diffs.is_empty()
-}
-
 /// The text of an approval's command well: a command's source, else the
 /// input as a string, else its pretty JSON. `None` for a question or an
 /// input-less request.
@@ -1622,6 +1296,8 @@ pub fn approval_source(decision: &Decision) -> Option<String> {
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned)
         .or_else(|| decision.input.as_str().map(str::to_owned))
+        // A plan to approve reads as the plan.
+        .or_else(|| decision.input.get("plan").and_then(serde_json::Value::as_str).map(str::to_owned))
         .or_else(|| {
             (!decision.input.is_null()).then(|| {
                 serde_json::to_string_pretty(&decision.input)
@@ -1702,16 +1378,13 @@ pub fn approval_input(
 ) -> Option<AnyElement> {
     use gpui::component::scroll::ScrollableElement as _;
 
-    // A command reads in Claude's command green; other input in the
-    // well's own ink.
-    let (source, ink) = match decision::shell_source(decision) {
-        Some(command) => (command.into_owned(), Some(theme::OK)),
-        None => (approval_source(decision)?, None),
+    let source = match decision::shell_source(decision) {
+        Some(command) => command.into_owned(),
+        None => approval_source(decision)?,
     };
     Some(
         div()
             .debug_selector(|| "approval-input".into())
-            .when_some(ink, |input, ink| input.text_color(rgb(ink)))
             .w_full()
             .min_w_0()
             .flex_shrink_0()
@@ -1799,1965 +1472,10 @@ pub fn sentence_case(name: &str) -> String {
     words.join(" ")
 }
 
-// ---------------------------------------------------------- transcript rows
-
-/// The grid a transcript row is set on (the WP-A grammar in `theme.rs`):
-/// the reading size, its 1.5x line and its cell. The transcript list sets
-/// the size and the line once; rows read the numbers for their gutters,
-/// elbows and folds.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Grid {
-    pub size: f32,
-    pub line: f32,
-}
-
-impl Grid {
-    /// A Solo transcript's grid (and a reader's, a review's): the reading
-    /// size on its line.
-    pub fn of(reading: ferrite_core::settings::ReadingSize) -> Self {
-        Self::sized(theme::answer_text_size(reading))
-    }
-
-    /// The grid of a Solo (`solo`) or a side chat's transcript
-    /// (`theme::tx_size`).
-    pub fn pane(reading: ferrite_core::settings::ReadingSize, solo: bool) -> Self {
-        Self::sized(theme::tx_size(reading, solo))
-    }
-
-    fn sized(size: f32) -> Self {
-        Self {
-            size,
-            line: theme::prose_line_height(size),
-        }
-    }
-
-    /// The grid a diff or a code fence inside this one is set on:
-    /// `TX_BLOCK_STEP` smaller.
-    pub fn block(self) -> Self {
-        Self::sized(self.size - theme::TX_BLOCK_STEP)
-    }
-
-    /// The grid activity's words are set on (a call line, a group's
-    /// summary, their trails): the block size on this grid's line, so the
-    /// agent's work recedes beside its prose and keeps the rows' rhythm.
-    pub(crate) fn activity(self) -> Self {
-        Self {
-            size: self.block().size,
-            line: self.line,
-        }
-    }
-
-    /// One cell of the grid.
-    pub fn cell(self) -> f32 {
-        theme::tx_cell(self.size)
-    }
-
-    /// The 2-cell glyph gutter.
-    pub(crate) fn gutter(self) -> f32 {
-        theme::tx_gutter(self.size)
-    }
-
-    /// Half a line, whole pixels.
-    pub fn half(self) -> f32 {
-        theme::tx_half(self.line)
-    }
-}
-
-/// A row's leading mark (`❯ ✻`, typed; `∴`, drawn): centred on the row's
-/// first line, its words a small gap after it.
-pub(crate) fn mark_gutter(grid: Grid, mark: impl IntoElement) -> Div {
-    div()
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .h(px(grid.line))
-        .mr(px(theme::S4))
-        .child(mark)
-}
-
-/// Something literal laid out on the grid's cells (a call's failure, its
-/// open body, a diff): Geist Mono whatever face the transcript reads in.
-pub(crate) fn on_cells(row: Div) -> Div {
-    row.font_family(theme::FONT_CODE)
-}
-
-/// A row on the column's edge, as every row's words are.
-fn content_row(_grid: Grid) -> Div {
-    div().flex().items_start().w_full().min_w_0()
-}
-
-/// Everything one transcript row reads besides its block: the selection its
-/// runs register with, the preview host, the grid, and the Session's skills.
-pub(crate) struct RowCx<'a> {
-    pub selection: &'a TextRuns,
-    pub preview: &'a crate::preview::Preview,
-    pub grid: Grid,
-    /// The Session's skills: a prompt's `/name` that names one is blue.
-    pub skills: &'a [ferrite_core::SessionCommand],
-}
-
-impl RowCx<'_> {
-    fn grid(&self) -> Grid {
-        self.grid
-    }
-}
-
-/// A tool row's disclosure state: whether its details (its output fold,
-/// its diffs) are open, whether it stands in a group's list, the keyboard's
-/// target and toggle, and when it began.
-pub(crate) struct ToolCx {
-    pub expanded: bool,
-    pub grouped: bool,
-    pub disclosure: Option<Disclosure>,
-    /// Its work running in the background: `View live output ▸`, pressed
-    /// to open the Background tasks pane (`working::background_link`).
-    pub live: Option<AnyElement>,
-    /// Its block's stamp (`Block::at`): the row's hover time.
-    pub at: Option<String>,
-}
-
-/// One Block as a transcript row, in the terminal grammar of `theme.rs`'s
-/// WP-A section: a mark in the 2-cell gutter, the content after it. Rows own
-/// no spacing; the list gives each row its gap from the gap table.
-///
-/// Every text run routes through the selection overlay (#27) — that is what
-/// makes it selectable and copyable; the marks, elbows, trails, the `$` and
-/// the diff numbers around the runs are chrome, and stay plain. Anything a
-/// row registers is mirrored by its `pane/text.rs` collector.
-pub(crate) fn render_block(
-    block: &Block,
-    row_cx: &RowCx,
-    expanded: bool,
-    live: bool,
-    disclosure: Option<Disclosure>,
-) -> AnyElement {
-    let grid = row_cx.grid();
-    let selection = row_cx.selection;
-    let row = div().w_full().min_w_0().flex_shrink_0();
-    match &block.body {
-        // A visual's row owns a live page, so the transcript's `Shelf`
-        // draws it, and a wrap-up's steps are presses the transcript wires
-        // (`TranscriptView::render_row`): neither reaches here.
-        Body::Visual(_) | Body::WrapUp(_) => row.into_any_element(),
-        Body::Prompt(text) => match &block.wake {
-            Some(wake) => wake_row(block, wake, text, row_cx, expanded, disclosure),
-            None => prompt_row(block, text, row_cx, PromptFace::default(), None),
-        },
-        // Fallback prose (a block with no Markdown source) reads as the
-        // answer does, on the content column.
-        Body::Paragraph { spans } => row
-            .child(
-                content_row(grid).text_color(rgb(TEXT)).child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(prose(block.id, spans, selection)),
-                ),
-            )
-            .into_any_element(),
-        Body::Heading { spans, .. } => row
-            .child(
-                content_row(grid)
-                    .font_weight(theme::W_STRONG)
-                    .text_color(rgb(TEXT))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(prose(block.id, spans, selection)),
-                    ),
-            )
-            .into_any_element(),
-        // A fallback list item: a dim `•` hanging in two cells, its text
-        // after it.
-        Body::Bullet { spans } => row
-            .child(
-                content_row(grid)
-                    .text_color(rgb(TEXT))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .w(px(2.0 * grid.cell()))
-                            .text_color(rgb(TEXT_2))
-                            .child("\u{2022}"),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(prose(block.id, spans, selection)),
-                    ),
-            )
-            .into_any_element(),
-        // A blank thought from an older log (redacted thinking, before the
-        // fold learned to drop it) draws nothing — not even its margin.
-        Body::Thinking(thought) if thought.trim().is_empty() => div().into_any_element(),
-        // A thought (T3's): the brain, the thought flattened to one line
-        // and cut, always with its chevron. Open, the row reads `Thinking`
-        // while it is `live`, then `Thought` (`thought_label`), and the whole thought stands under it past the icon gutter, at
-        // full ink, at most `THOUGHT_BODY_MAX_H` tall and scrolling in
-        // itself.
-        Body::Thinking(thought) => {
-            let (overlay, _, targeted) = disclosure_parts(disclosure);
-            let label = thought_label(thought, expanded, live);
-            let header = work_row::work_row(work_row::WorkRow {
-                key: SharedString::from(format!("reasoning-row-{:?}", block.id)),
-                icon: ferrite_core::transcript::tools::ToolIcon::Brain,
-                failed: false,
-                error: false,
-                label: div()
-                    .debug_selector(|| "reasoning-summary".into())
-                    .min_w_0()
-                    .truncate()
-                    .child(label)
-                    .into_any_element(),
-                ink: work_row::tool_ink(),
-                at: block.at.clone(),
-                slot: work_row::Slot::Chevron { open: expanded },
-                listed: false,
-                press: overlay,
-            })
-            .group(DISCLOSURE_ROW);
-            let header = Disclosure::ground(targeted, header);
-            let body = expanded.then(|| {
-                div()
-                    .id(SharedString::from(format!("reasoning-body-{:?}", block.id)))
-                    .debug_selector(|| "reasoning-body".into())
-                    .ml(px(theme::WORK_DETAIL_INDENT))
-                    .px(px(theme::S1))
-                    .py(px(theme::S2))
-                    .max_h(px(theme::THOUGHT_BODY_MAX_H))
-                    .overflow_y_scroll()
-                    .text_color(rgb(TEXT))
-                    .child(selection.markdown(block.id, thought.trim().to_owned()))
-            });
-            row.child(header).children(body).into_any_element()
-        }
-        // A notice: an update's work row (T3's), its words `TEXT` at
-        // `WORK_UPDATE_ALPHA`, cut at the column's edge with the whole of
-        // it one hover away. A Decision never leaves one (it is its own row,
-        // at the tail).
-        Body::Notice(whole) => {
-            let text = notice_line(whole);
-            let highlights = separators(&text);
-            let text = SharedString::from(text);
-            let label = div()
-                .id(SharedString::from(format!("notice-{:?}", block.id)))
-                .debug_selector({
-                    let id = block.id;
-                    move || format!("notice-{id:?}")
-                })
-                .flex_shrink(1.)
-                .min_w_0()
-                .tooltip(ferrite_ui::menu::tooltip(whole.clone()))
-                .child(edge_cut(
-                    theme::LH_TX,
-                    TEXT,
-                    selection.line(block.id, text, highlights),
-                ));
-            row.child(work_row::work_row(work_row::WorkRow {
-                key: SharedString::from(format!("notice-row-{:?}", block.id)),
-                icon: ferrite_core::transcript::tools::ToolIcon::Zap,
-                failed: false,
-                error: false,
-                label: label.into_any_element(),
-                ink: work_row::update_ink(),
-                at: block.at.clone(),
-                slot: work_row::Slot::Empty,
-                listed: false,
-                press: None,
-            }))
-            .into_any_element()
-        }
-        // A decision record (`allowed Write`) or a revival note, under the
-        // row it answers.
-        Body::Meta(text) => row
-            .child(
-                activity_note(grid).child(div().flex_1().min_w_0().child(selection.line(
-                    block.id,
-                    text.clone(),
-                    separators(text),
-                ))),
-            )
-            .into_any_element(),
-        Body::TurnEnd(end) => row
-            .child(turn_end(block.id, end, row_cx))
-            .into_any_element(),
-        Body::Compaction(compaction) => crate::transcript::compaction_divider(compaction)
-            .into_any_element(),
-        Body::Plan(steps) => row
-            .child(working::plan_card(steps, grid, |_, words| {
-                selection
-                    .line(block.id, words.to_owned(), Vec::new())
-                    .into_any_element()
-            }))
-            .into_any_element(),
-        // Code keeps literal indentation and highlighting on a 1px rule,
-        // with no ground.
-        Body::Code {
-            language: _,
-            source,
-            tokens,
-        } => row
-            .child(
-                content_row(grid).child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .pl(px(2.0 * grid.cell()))
-                        .border_l_1()
-                        .border_color(theme::LINE)
-                        .font_family(theme::FONT_CODE)
-                        .text_color(rgb(TEXT))
-                        .children(code_lines(
-                            block.id,
-                            source,
-                            code(source, tokens.as_deref()),
-                            selection,
-                        )),
-                ),
-            )
-            .into_any_element(),
-        Body::Tool(tool) => render_tool(
-            block.id,
-            tool,
-            row_cx,
-            ToolCx {
-                expanded,
-                grouped: false,
-                disclosure,
-                live: None,
-                at: block.at.clone(),
-            },
-        ),
-    }
-}
-
-/// What a prompt's text is: its words as one literal run, or — with
-/// attachments that chip, or `code` quoted in backticks — Markdown whose
-/// links are the inline chips, so a chip flows right after the words and
-/// wraps only when it does not fit, and whose code spans are code chips.
-pub enum PromptText {
-    Literal(String),
-    Markdown(String),
-}
-
-/// A prompt line as its bubble draws (and copies) it, and the files it
-/// carries: an image is its thumbnail, so only its other files chip. The
-/// quotes leading it are not its words: they draw as Quote rows over it.
-pub fn prompt_text(
-    line: &str,
-    skills: &[ferrite_core::SessionCommand],
-) -> (PromptText, Vec<std::path::PathBuf>) {
-    let words = ferrite_core::replies::split(line).1;
-    let (text, files, _) = ferrite_core::browser_annotations::split(String::from(words));
-    let chipped: Vec<_> = files
-        .iter()
-        .filter(|path| !crate::image_viewer::is_image(path))
-        .cloned()
-        .collect();
-    let quotes_code = text
-        .split('\n')
-        .any(|line| code_spans(line).iter().any(|(code, _)| *code));
-    let names_skill = text
-        .split_whitespace()
-        .any(|word| skill_named(word, skills).is_some());
-    if chipped.is_empty() && !quotes_code && !names_skill {
-        return (PromptText::Literal(text), files);
-    }
-    (
-        PromptText::Markdown(prompt_markdown(&text, &chipped, skills)),
-        files,
-    )
-}
-
-/// The prompt's words with every Markdown character escaped (they are the
-/// operator's own, never markup) but for their code spans, which stay code
-/// (Claude draws them as chips); hard breaks where they broke the line,
-/// then one `ferrite-chip:` link per file, which the band renders as its
-/// chip (`prompt_chip`).
-fn prompt_markdown(
-    text: &str,
-    files: &[std::path::PathBuf],
-    skills: &[ferrite_core::SessionCommand],
-) -> String {
-    let mut out = String::with_capacity(text.len() + 64);
-    for (index, line) in text.split('\n').enumerate() {
-        if index > 0 {
-            out.push_str("\\\n");
-        }
-        for (code, span) in code_spans(line) {
-            if code {
-                out.push_str(span);
-                continue;
-            }
-            // Words and the space between them: a word that names a skill
-            // is its link (`skill_token`), the rest is escaped.
-            for (word, is_word) in words_of(span) {
-                match skill_named(word, skills).filter(|_| is_word) {
-                    Some(skill) => {
-                        out.push_str("[\\/");
-                        escape_into(&mut out, &skill.name);
-                        out.push_str("](<ferrite-skill:");
-                        out.push_str(&skill.name);
-                        out.push_str(">)");
-                    }
-                    None => escape_into(&mut out, word),
-                }
-            }
-        }
-    }
-    for path in files {
-        let name = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_string();
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push('[');
-        for ch in name.chars() {
-            if ch.is_ascii_punctuation() {
-                out.push('\\');
-            }
-            out.push(ch);
-        }
-        out.push_str("](<ferrite-chip:");
-        out.push_str(&path.display().to_string());
-        out.push_str(">)");
-    }
-    out
-}
-
-/// `text` with every Markdown character escaped.
-fn escape_into(out: &mut String, text: &str) {
-    for ch in text.chars() {
-        if ch.is_ascii_punctuation() {
-            out.push('\\');
-        }
-        out.push(ch);
-    }
-}
-
-/// `text` cut into its words and the whitespace between them, in order,
-/// each with whether it is a word.
-fn words_of(text: &str) -> Vec<(&str, bool)> {
-    let mut parts = Vec::new();
-    let mut start = 0;
-    let mut in_word = false;
-    for (at, ch) in text.char_indices() {
-        if ch.is_whitespace() == in_word {
-            if at > start {
-                parts.push((&text[start..at], in_word));
-            }
-            start = at;
-            in_word = !in_word;
-        }
-    }
-    if start < text.len() {
-        parts.push((&text[start..], in_word));
-    }
-    parts
-}
-
-/// The skill a word names: `/name` for one of the Session's `skills`.
-fn skill_named<'a>(
-    word: &str,
-    skills: &'a [ferrite_core::SessionCommand],
-) -> Option<&'a ferrite_core::SessionCommand> {
-    let name = word.strip_prefix('/')?;
-    skills.iter().find(|skill| skill.name == name)
-}
-
-/// A skill in a sent prompt, the Composer's token (T3's
-/// `SkillInlineText`): the cube (`icons::BOX`, 1em) then the name at
-/// `W_LABEL` in `MERGED`, on no ground, underlined under the pointer,
-/// and a card above it: the full name in `TEXT_2`, the catalogue's
-/// description, and `View instructions` where the skill names its
-/// SKILL.md, which a click opens.
-pub(crate) fn skill_token(
-    label: &str,
-    skill: &ferrite_core::SessionCommand,
-    window: &mut gpui::Window,
-) -> (gpui::Size<gpui::Pixels>, AnyElement) {
-    let label = label.trim_start_matches(['/', '$']).to_string();
-    let mut style = window.text_style();
-    style.font_weight = theme::W_LABEL;
-    let size = style.font_size.to_pixels(window.rem_size());
-    let shaped = window.text_system().shape_line(
-        SharedString::from(label.clone()),
-        size,
-        &[style.to_run(label.len())],
-        None,
-    );
-    let icon_side = f32::from(size);
-    let gap = icon_side * theme::TOKEN_ICON_GAP_EM;
-    let width = shaped.width() + px(icon_side + gap);
-    let line = window.line_height();
-    let name = skill.name.clone();
-    let mut body = skill.description.clone();
-    if skill.path.is_some() {
-        body.push_str("\n\nView instructions");
-    }
-    let instructions = skill.path.clone().map(std::path::PathBuf::from);
-    let element = div()
-        .id(SharedString::from(format!("prompt-skill-{name}")))
-        .debug_selector({
-            let name = name.clone();
-            move || format!("prompt-skill-{name}")
-        })
-        .flex()
-        .items_center()
-        .gap(px(gap))
-        .w(width)
-        .h(line)
-        .font_weight(theme::W_LABEL)
-        .text_color(rgb(theme::MERGED))
-        .whitespace_nowrap()
-        .hover(|style| style.underline())
-        .when_some(instructions, |token, path| {
-            token
-                .cursor_pointer()
-                .on_click(move |_, _, cx| cx.open_with_system(&path))
-        })
-        .tooltip(ferrite_ui::menu::tooltip_card(
-            format!("${name}"),
-            body,
-            theme::SKILL_TIP_W,
-        ))
-        .child(ferrite_ui::icons::icon_stroked(
-            ferrite_ui::icons::BOX,
-            icon_side,
-            theme::ICON_STROKE,
-            theme::MERGED,
-        ))
-        .child(SharedString::from(label))
-        .into_any_element();
-    (gpui::size(width, line), element)
-}
-
-/// A line cut into its code spans (`true`, backticks and all) and the
-/// words between them, in order: as CommonMark reads a code span, a run of
-/// backticks closed by the next run of the same length. A run never
-/// closed is words.
-fn code_spans(line: &str) -> Vec<(bool, &str)> {
-    let ticks = |at: usize| line[at..].bytes().take_while(|&b| b == b'`').count();
-    let mut spans = Vec::new();
-    let (mut words, mut at) = (0, 0);
-    while let Some(found) = line[at..].find('`') {
-        let open = at + found;
-        let run = ticks(open);
-        let mut search = open + run;
-        let close = loop {
-            let Some(found) = line[search..].find('`') else {
-                break None;
-            };
-            let start = search + found;
-            let length = ticks(start);
-            if length == run {
-                break Some(start + length);
-            }
-            search = start + length;
-        };
-        let Some(end) = close else {
-            at = open + run;
-            continue;
-        };
-        if words < open {
-            spans.push((false, &line[words..open]));
-        }
-        spans.push((true, &line[open..end]));
-        (words, at) = (end, end);
-    }
-    if words < line.len() {
-        spans.push((false, &line[words..]));
-    }
-    spans
-}
-
-/// A prompt's words in the selection: its literal run or its Markdown with
-/// its chips, in `TEXT`. `None` for a prompt of attachments alone.
-fn prompt_words(
-    block: &Block,
-    text: PromptText,
-    gallery: &std::sync::Arc<[std::path::PathBuf]>,
-    row_cx: &RowCx,
-) -> Option<AnyElement> {
-    Some(match text {
-        PromptText::Literal(words) if words.is_empty() => return None,
-        PromptText::Literal(words) => div()
-            .min_w_0()
-            .child(row_cx.selection.line(block.id, words, Vec::new()))
-            .into_any_element(),
-        PromptText::Markdown(source) => row_cx
-            .selection
-            .markdown(block.id, source)
-            .ink(TEXT)
-            .skills(row_cx.skills.into())
-            .chips(row_cx.preview.clone(), gallery.clone())
-            .into_any_element(),
-    })
-}
-
-/// A prompt's images, in its order: what a chip or a thumbnail opens
-/// among (← → step through them).
-fn prompt_gallery(files: &[std::path::PathBuf]) -> std::sync::Arc<[std::path::PathBuf]> {
-    files
-        .iter()
-        .filter(|path| crate::image_viewer::is_image(path))
-        .cloned()
-        .collect()
-}
-
-/// The prompt echo (the prototype's `.me`): right-aligned, the operator's
-/// words in a `HOVER` bubble at `R_CARD` that shrinks to them
-/// (never wider than `PROMPT_BUBBLE_MAX_W` of the column), `FONT_UI`
-/// `TEXT` at body weight with its non-image files' chips flowing
-/// inline after them; its images as thumbnails in a wrapping row under it.
-/// `actions` (the transcript's: its send time, `Copy`) stand under it all,
-/// on its right edge, as Claude's and Codex's do. The passages it quoted
-/// stand over the bubble as their Quote rows.
-/// How a prompt's bubble sits: its joins to the prompts right above and
-/// below it (`rows::Joins`, those corners tightening to
-/// `R_CTL`), and a long prompt's clamp (`prompt_clamps`)
-/// with the toggle under it that opens and shuts it.
-#[derive(Default)]
-pub(crate) struct PromptFace {
-    pub above: bool,
-    pub below: bool,
-    pub clamp: Option<PromptClamp>,
-    /// Where each of its Quote rows was cited from, by row.
-    pub sources: Vec<Option<crate::attachments::QuoteSource>>,
-}
-
-/// A long prompt's clamp: whether it is open, and its toggle.
-pub(crate) struct PromptClamp {
-    pub open: bool,
-    pub toggle: AnyElement,
-}
-
-/// Whether a prompt's words clamp (T3's `shouldCollapseUserMessage`):
-/// over `PROMPT_CLAMP_CHARS` characters or `PROMPT_CLAMP_LINES` lines of
-/// what its bubble shows.
-pub(crate) fn prompt_clamps(line: &str) -> bool {
-    let words = ferrite_core::prompt_files::split(line.to_owned()).0;
-    let words = ferrite_core::replies::split(&words).1;
-    !words.trim().is_empty()
-        && (words.chars().count() > theme::PROMPT_CLAMP_CHARS
-            || words.split('\n').count() > theme::PROMPT_CLAMP_LINES)
-}
-
-/// A wake row's icon, as T3's `workEntryIconName` picks a notification's:
-/// the alert for a failure, else its source's.
-fn wake_icon(wake: &ferrite_core::wake::WakeNote) -> ferrite_core::transcript::tools::ToolIcon {
-    use ferrite_core::transcript::tools::ToolIcon;
-    use ferrite_core::wake::{Outcome, Source};
-    match (wake.outcome, wake.source) {
-        (Outcome::Failed, _) => ToolIcon::Alert,
-        (_, Source::PrWatch) => ToolIcon::Eye,
-        (_, Source::Delegates) => ToolIcon::Bot,
-    }
-}
-
-/// A prompt the Server sent on its own (T3's notification work row,
-/// `WorkEntryLogRow`): never the operator's bubble. Its summary on one line
-/// (`#412: checks failed, new comments`) in an update's ink, by the eye of
-/// a watch or the bot of Delegates (T3's `workEntryIconName`), or the alert
-/// when the news is a failure; opened, the whole text it woke the agent
-/// with, past the icon gutter.
-fn wake_row(
-    block: &Block,
-    wake: &ferrite_core::wake::WakeNote,
-    text: &str,
-    row_cx: &RowCx,
-    expanded: bool,
-    disclosure: Option<Disclosure>,
-) -> AnyElement {
-    let selection = row_cx.selection;
-    let (overlay, _, targeted) = disclosure_parts(disclosure);
-    let summary = SharedString::from(wake.summary.clone());
-    let header = work_row::work_row(work_row::WorkRow {
-        key: SharedString::from(format!("wake-row-{:?}", block.id)),
-        icon: wake_icon(wake),
-        failed: false,
-        error: false,
-        label: div()
-            .debug_selector(|| "wake-summary".into())
-            .min_w_0()
-            .truncate()
-            .child(selection.line(block.id, summary, Vec::new()))
-            .into_any_element(),
-        ink: work_row::update_ink(),
-        at: block.sent_at.clone().or_else(|| block.at.clone()),
-        slot: work_row::Slot::Chevron { open: expanded },
-        listed: false,
-        press: overlay,
-    })
-    .group(DISCLOSURE_ROW);
-    let header = Disclosure::ground(targeted, header);
-    let body = expanded.then(|| {
-        div()
-            .debug_selector(|| "wake-body".into())
-            .ml(px(theme::WORK_DETAIL_INDENT))
-            .px(px(theme::S1))
-            .py(px(theme::S2))
-            .text_color(rgb(TEXT))
-            .child(selection.markdown(block.id, text.trim().to_owned()))
-    });
-    div()
-        .w_full()
-        .min_w_0()
-        .flex_shrink_0()
-        .child(header)
-        .children(body)
-        .into_any_element()
-}
-
-pub(crate) fn prompt_row(
-    block: &Block,
-    line: &str,
-    row_cx: &RowCx,
-    face: PromptFace,
-    actions: Option<AnyElement>,
-) -> AnyElement {
-    let (words, other_files, annotations) =
-        ferrite_core::browser_annotations::split(line.to_owned());
-    let visible = ferrite_core::prompt_files::compose(&words, &other_files);
-    let (text, files) = prompt_text(&visible, row_cx.skills);
-    let gallery = prompt_gallery(&files);
-    // The passages it replied to, as their Quote rows (Claude's).
-    let mut sources = face.sources.into_iter();
-    let quotes: Vec<_> = ferrite_core::replies::split(line)
-        .0
-        .into_iter()
-        .enumerate()
-        .map(|(index, reply)| {
-            let source = sources.next().flatten();
-            div()
-                .max_w(relative(theme::PROMPT_BUBBLE_MAX_W))
-                .min_w_0()
-                .child(crate::attachments::quote_row(index, reply, source))
-        })
-        .collect();
-    let clamped = face.clamp.as_ref().is_some_and(|clamp| !clamp.open);
-    let bubble = prompt_words(block, text, &gallery, row_cx).map(|words| {
-        let join = px(theme::R_CTL);
-        prompt_bubble()
-            .debug_selector(|| "transcript-prompt".into())
-            .when(face.above, |bubble| bubble.rounded_tr(join))
-            .when(face.below, |bubble| bubble.rounded_br(join))
-            .when(clamped, |bubble| bubble.relative())
-            .child(
-                div()
-                    .min_w_0()
-                    .when(clamped, |words| {
-                        words
-                            .debug_selector(|| "transcript-prompt-clamped".into())
-                            .max_h(px(theme::PROMPT_CLAMP_H))
-                            .overflow_hidden()
-                    })
-                    .child(words),
-            )
-            .when(clamped, |bubble| {
-                bubble.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom(px(theme::S5))
-                        .child(ferrite_ui::components::fade(
-                            theme::HOVER.into(),
-                            true,
-                            theme::PROMPT_CLAMP_FADE,
-                            &[(0., 0.), (1., 1.)],
-                        )),
-                )
-            })
-    });
-    // A clamped bubble and its toggle stand `S3` apart.
-    let bubble = match face.clamp {
-        Some(clamp) => Some(
-            div()
-                .flex()
-                .flex_col()
-                .items_end()
-                .gap(px(theme::S3))
-                .w_full()
-                .min_w_0()
-                .children(bubble)
-                .child(clamp.toggle)
-                .into_any_element(),
-        ),
-        None => bubble.map(IntoElement::into_any_element),
-    };
-    let images: Vec<_> = gallery
-        .iter()
-        .enumerate()
-        .map(|(index, path)| inline_image(block.id, index, path, &gallery, row_cx.preview))
-        .collect();
-    // The images stand over the bubble, right edges level (Claude's).
-    let message = div()
-        .flex()
-        .flex_col()
-        .items_end()
-        .gap(px(theme::S4))
-        .w_full()
-        .min_w_0()
-        .when(!images.is_empty(), |row| {
-            row.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .justify_end()
-                    .gap(px(theme::S3))
-                    .max_w_full()
-                    .children(images),
-            )
-        })
-        .when(!annotations.is_empty(), |message| {
-            message.child(
-                crate::attachments::Attachments::new(
-                    "sent-browser-annotations",
-                    vec![],
-                    row_cx.preview,
-                )
-                .annotations(annotations),
-            )
-        })
-        .children(quotes)
-        .children(bubble);
-    div()
-        .id(SharedString::from(format!("prompt-{:?}", block.id)))
-        .relative()
-        .flex()
-        .flex_col()
-        .items_end()
-        .gap(px(theme::S2))
-        .w_full()
-        .min_w_0()
-        .child(message)
-        .children(actions)
-        .into_any_element()
-}
-
-/// The prompt's bubble (T3's): `HOVER` at
-/// `R_CARD`, shrinking to its words in `FONT_UI` `TEXT` at body
-/// weight, never wider than `PROMPT_BUBBLE_MAX_W` of the column.
-fn prompt_bubble() -> Div {
-    div()
-        .max_w(relative(theme::PROMPT_BUBBLE_MAX_W))
-        .min_w_0()
-        .py(px(theme::S4))
-        .px(px(theme::S5))
-        .bg(theme::HOVER)
-        .rounded(px(theme::R_CARD))
-        .font_family(theme::FONT_UI)
-        .font_weight(theme::W_BODY)
-        .text_color(rgb(TEXT))
-}
-
-/// Open a sent file in the Pane's preview (the Panel's Preview tab), an
-/// image stepping among its prompt's `gallery`.
-fn open_file(
-    path: &std::path::Path,
-    gallery: &[std::path::PathBuf],
-    preview: &crate::preview::Preview,
-    window: &mut gpui::Window,
-    cx: &mut gpui::App,
-) {
-    preview.open(path.to_path_buf(), None, gallery, window, cx);
-}
-
-/// A prompt's file as its band's inline chip (SPEC §5.4): the 12px image
-/// mark (or the file mark), a cell, the name, all `TEXT`, on
-/// `SEL` at `R_CTL` with a cell of padding each side. A click opens it (an
-/// image in the Pane's preview, in the Panel, among its prompt's `gallery`).
-/// Sized for the Markdown flow that places it: monospace cells at the size
-/// it is drawn in, its name set in `FONT_CODE` so it fills them.
-pub(crate) fn prompt_chip(
-    path: std::path::PathBuf,
-    label: &str,
-    preview: &crate::preview::Preview,
-    gallery: &std::sync::Arc<[std::path::PathBuf]>,
-    window: &mut gpui::Window,
-    _cx: &mut gpui::App,
-) -> (gpui::Size<gpui::Pixels>, AnyElement) {
-    let size = f32::from(window.text_style().font_size.to_pixels(window.rem_size()));
-    let cell = theme::tx_cell(size);
-    let line = window.line_height();
-    let width = 3.0 * cell + theme::ICON_SM + label.chars().count() as f32 * cell;
-    let image = crate::image_viewer::is_image(&path);
-    let host = preview.clone();
-    let gallery = gallery.clone();
-    let open = path.clone();
-    let element = div()
-        .id(SharedString::from(format!(
-            "prompt-chip-{}",
-            path.display()
-        )))
-        .debug_selector({
-            let name = label.to_string();
-            move || format!("prompt-chip-{name}")
-        })
-        .flex()
-        .items_center()
-        .gap(px(cell))
-        .w(px(width))
-        .h(line)
-        .px(px(cell))
-        .bg(theme::SEL)
-        .rounded(px(theme::R_CTL))
-        .cursor_pointer()
-        .whitespace_nowrap()
-        .font_family(theme::FONT_CODE)
-        .font_weight(theme::W_BODY)
-        .text_color(rgb(TEXT))
-        .child(icon(
-            if image { icons::IMAGE } else { icons::FILE },
-            theme::ICON_SM,
-            TEXT,
-        ))
-        // The chip is sized in whole cells; the label never cuts (a
-        // measured run rounds up past its cells by a fraction of a pixel).
-        .child(
-            div()
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .child(SharedString::from(label.to_string())),
-        )
-        .on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            open_file(&open, &gallery, &host, window, cx);
-        });
-    (gpui::size(px(width), line), element.into_any_element())
-}
-
-/// A sent image over its prompt's bubble (Claude's): its card
-/// (`attachments::thumbnail`) at the picture's own proportions, no larger
-/// than `THUMB_MAX_W` × `THUMB_MAX_H` nor its own size (covering that box
-/// when its header cannot be read). A click opens it in the lightbox,
-/// among its prompt's `gallery`.
-fn inline_image(
-    block: BlockId,
-    index: usize,
-    path: &std::path::Path,
-    gallery: &std::sync::Arc<[std::path::PathBuf]>,
-    preview: &crate::preview::Preview,
-) -> AnyElement {
-    // Whole pixels, so the ring sits on the pixel grid.
-    let local = preview.attachment_local(path);
-    let size = match local.as_deref().and_then(image_facts).and_then(|facts| facts.size) {
-        Some((w, h)) if w > 0 && h > 0 => {
-            let scale = (theme::THUMB_MAX_W / w as f32)
-                .min(theme::THUMB_MAX_H / h as f32)
-                .min(1.0);
-            (
-                (w as f32 * scale).round().max(1.0),
-                (h as f32 * scale).round().max(1.0),
-            )
-        }
-        _ => (theme::THUMB_MAX_W, theme::THUMB_MAX_H),
-    };
-    let host = preview.clone();
-    let gallery = gallery.clone();
-    let open = path.to_path_buf();
-    crate::attachments::remote_thumbnail(
-        SharedString::from(format!("sent-image-{block:?}-{index}")),
-        path,
-        preview,
-        size,
-    )
-    .debug_selector(|| "sent-image".into())
-    .cursor_pointer()
-    .on_click(move |_, window, cx| {
-        cx.stop_propagation();
-        open_file(&open, &gallery, &host, window, cx);
-    })
-    .into_any_element()
-}
-
-/// An image's caption: `nav-jitter.png · 580×320 · 41 KB` (its name alone
-/// when the header could not be read).
-pub(crate) fn image_caption(name: &str, facts: Option<ImageFacts>) -> String {
-    let mut caption = vec![name.to_string()];
-    if let Some(facts) = facts {
-        if let Some((width, height)) = facts.size {
-            caption.push(format!("{width}\u{d7}{height}"));
-        }
-        caption.push(text::byte_size(facts.bytes as usize));
-    }
-    caption.join(" \u{b7} ")
-}
-
-/// What an image caption says about the file: its size on disk and, when
-/// its header is one the reader knows, its pixel size. Without a pixel size
-/// the image is still drawn: the decoder, not this reader, decides whether
-/// it can be.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ImageFacts {
-    pub size: Option<(u32, u32)>,
-    pub bytes: u64,
-}
-
-/// A file as it stood when its facts were read: a changed file reads again.
-type Stamp = (u64, Option<std::time::SystemTime>);
-
-thread_local! {
-    /// Image headers are read once per version of a file: a caption is
-    /// drawn every frame its row is on screen.
-    static IMAGE_FACTS: std::cell::RefCell<HashMap<std::path::PathBuf, (Stamp, ImageFacts)>> =
-        std::cell::RefCell::new(HashMap::new());
-}
-
-/// An image file's facts, or `None` when it cannot be read: missing, or not
-/// a file.
-pub(crate) fn image_facts(path: &std::path::Path) -> Option<ImageFacts> {
-    let meta = std::fs::metadata(path).ok().filter(|meta| meta.is_file())?;
-    let stamp = (meta.len(), meta.modified().ok());
-    IMAGE_FACTS.with(|cache| {
-        if let Some((seen, facts)) = cache.borrow().get(path) {
-            if *seen == stamp {
-                return Some(*facts);
-            }
-        }
-        let facts = read_image_facts(path, meta.len())?;
-        cache
-            .borrow_mut()
-            .insert(path.to_path_buf(), (stamp, facts));
-        Some(facts)
-    })
-}
-
-fn read_image_facts(path: &std::path::Path, bytes: u64) -> Option<ImageFacts> {
-    use std::io::Read as _;
-    let mut head = Vec::with_capacity(64 * 1024);
-    std::fs::File::open(path)
-        .ok()?
-        .take(64 * 1024)
-        .read_to_end(&mut head)
-        .ok()?;
-    Some(ImageFacts {
-        size: image_size(&head),
-        bytes,
-    })
-}
-
-/// An image's pixel size from the first bytes of its file.
-fn image_size(head: &[u8]) -> Option<(u32, u32)> {
-    let be16 = |at: usize| Some(u16::from_be_bytes([*head.get(at)?, *head.get(at + 1)?]) as u32);
-    let le16 = |at: usize| Some(u16::from_le_bytes([*head.get(at)?, *head.get(at + 1)?]) as u32);
-    let be32 = |at: usize| {
-        Some(u32::from_be_bytes([
-            *head.get(at)?,
-            *head.get(at + 1)?,
-            *head.get(at + 2)?,
-            *head.get(at + 3)?,
-        ]))
-    };
-    let le32 = |at: usize| {
-        Some(u32::from_le_bytes([
-            *head.get(at)?,
-            *head.get(at + 1)?,
-            *head.get(at + 2)?,
-            *head.get(at + 3)?,
-        ]))
-    };
-    if head.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Some((be32(16)?, be32(20)?));
-    }
-    if head.starts_with(b"GIF8") {
-        return Some((le16(6)?, le16(8)?));
-    }
-    if head.starts_with(b"BM") {
-        return Some((le32(18)?, (le32(22)? as i32).unsigned_abs()));
-    }
-    if head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP") {
-        return match head.get(12..16)? {
-            b"VP8X" => Some((1 + (le32(24)? & 0xff_ffff), 1 + (le32(27)? & 0xff_ffff))),
-            b"VP8L" => {
-                let bits = le32(21)?;
-                Some((1 + (bits & 0x3fff), 1 + ((bits >> 14) & 0x3fff)))
-            }
-            b"VP8 " => Some((le16(26)? & 0x3fff, le16(28)? & 0x3fff)),
-            _ => None,
-        };
-    }
-    if head.starts_with(&[0xff, 0xd8]) {
-        let mut at = 2;
-        while at + 9 < head.len() {
-            if head[at] != 0xff {
-                at += 1;
-                continue;
-            }
-            let marker = head[at + 1];
-            let length = be16(at + 2)? as usize;
-            // Start-of-frame markers carry the size; the rest are skipped.
-            if matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf) {
-                return Some((be16(at + 7)?, be16(at + 5)?));
-            }
-            at += 2 + length;
-        }
-    }
-    None
-}
-
-/// The `group` every disclosable row names, so its trailing chevron shows
-/// under the pointer anywhere on the row.
-pub(crate) const DISCLOSURE_ROW: &str = "disclosure-row";
-
-/// What a block of output omitted, under the output it belongs to.
-pub(crate) fn omitted_line(bytes: usize) -> Div {
-    div()
-        .min_w_0()
-        .truncate()
-        .text_color(rgb(TEXT_2))
-        .child(SharedString::from(format!(
-            "\u{2026} {} not kept",
-            text::byte_size(bytes)
-        )))
-}
-
-/// How a turn ended (`text::turn_stamp`), one selectable run that copies
-/// back as it reads: an interrupted one is a muted activity line, all
-/// `TEXT_2` (the operator did it; nothing failed); a failed one leads
-/// with `failed` in `DANGER`. A completed turn has no row at its end: its
-/// fold says how long it worked.
-fn turn_end(block: BlockId, end: &ferrite_core::transcript::TurnEnd, row_cx: &RowCx) -> AnyElement {
-    use ferrite_core::TurnOutcome;
-    let Some(text) = text::turn_stamp(end) else {
-        return div().into_any_element();
-    };
-    let mut highlights = separators(&text);
-    if matches!(end.outcome, TurnOutcome::Error(_)) && text.starts_with(theme::words::FAILED) {
-        highlights.insert(
-            0,
-            (
-                0..theme::words::FAILED.len(),
-                HighlightStyle {
-                    color: Some(rgb(DANGER).into()),
-                    ..Default::default()
-                },
-            ),
-        );
-    }
-    let words = div().child(
-        div()
-            .min_w_0()
-            .child(row_cx.selection.line(block, text, highlights)),
-    );
-    components::tabular(activity_line(row_cx.grid(), None, words))
-        .debug_selector(|| "turn-stamp".into())
-        .into_any_element()
-}
-
-/// A notice's words on the one line its row has: a provider's failure
-/// arrives as a reason and its stderr on lines of their own, which a
-/// `LH_TX` box would clip through. The lines read as `a · b`, the
-/// row's own seam; the tooltip keeps the whole.
-fn notice_line(text: &str) -> String {
-    text.lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join(" \u{b7} ")
-}
-
-/// The `·` seams in a transcript line: `TEXT_2`, at body weight
-/// (CT-23: a seam inside the transcript reads as the words around it — the
-/// status line's faint seams are the Composer's). Highlighted in place so
-/// the line stays one run and copies back exactly as written.
-fn separators(text: &str) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
-    text.match_indices('\u{b7}')
-        .map(|(at, dot)| {
-            (
-                at..at + dot.len(),
-                HighlightStyle {
-                    color: Some(rgb(TEXT_2).into()),
-                    font_weight: Some(theme::W_BODY),
-                    ..Default::default()
-                },
-            )
-        })
-        .collect()
-}
-
-/// Whether a call's argument is a file path (`Read crates/x.rs`): a path
-/// target.
-pub(crate) fn argument_is_path(tool: &ToolBlock) -> bool {
-    use ferrite_core::transcript::tools::{self, ToolKind};
-    let file_tool = matches!(
-        tools::policy(&tool.name).kind,
-        ToolKind::Read | ToolKind::Edit | ToolKind::Write
-    );
-    !tool.summary.is_empty()
-        && tool.title.is_none()
-        && !tool.summary.contains(char::is_whitespace)
-        && !tools::is_command_run(&tool.name)
-        && (file_tool || !tool.diffs.is_empty())
-}
-
-/// A change's size in a call's trail: `+7 −3`, the whole `+7` in `OK`
-/// and the whole `−3` (U+2212) in `DANGER`.
-pub fn trail_diff_stat(added: usize, removed: usize) -> StyledText {
-    let added = format!("+{added}");
-    let text = format!("{added} \u{2212}{removed}");
-    let removed_at = added.len() + 1;
-    let ink = |range: std::ops::Range<usize>, ink: u32| {
-        (
-            range,
-            HighlightStyle {
-                color: Some(rgb(ink).into()),
-                ..Default::default()
-            },
-        )
-    };
-    let highlights = vec![
-        ink(0..added.len(), OK),
-        ink(removed_at..text.len(), DANGER),
-    ];
-    StyledText::new(SharedString::from(text)).with_highlights(highlights)
-}
-
-/// An activity row's line (a call, a group's summary, a visual, a notice,
-/// the stamp; the reference's `Edited 3 files ›`): plain words a step under
-/// the prose (`Grid::activity`) in `TEXT_2` on the row's own line, from
-/// the column's edge — no icon, no time — after a `mark` where the row has
-/// one (the stamp's `✻`).
-pub(crate) fn activity_line(grid: Grid, mark: Option<AnyElement>, words: Div) -> Div {
-    let small = grid.activity();
-    div()
-        .flex()
-        .items_center()
-        .w_full()
-        .min_w_0()
-        .h(px(grid.line))
-        .relative()
-        .text_size(px(small.size))
-        .text_color(rgb(TEXT_2))
-        .children(mark.map(|mark| mark_gutter(grid, mark)))
-        .child(words.flex().items_center().min_w_0())
-}
-
-/// One line of words cut at its box's edge as CSS's `text-overflow:
-/// ellipsis` cuts it: `content` lays out at its own width on a `line`-tall
-/// box; wider than the box, it is clipped and `…` (in `ink`) stands at the
-/// edge. What the content holds — what a selection copies — is never cut.
-pub(crate) fn edge_cut(line: f32, ink: u32, content: impl IntoElement) -> EdgeCut {
-    let natural: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>> =
-        std::rc::Rc::default();
-    let measured = natural.clone();
-    let content = components::on_bounds(
-        div().relative().flex_shrink_0().child(content),
-        move |bounds, _, _| measured.set(Some(bounds)),
-    );
-    EdgeCut {
-        child: Some(
-            div()
-                .flex()
-                .items_center()
-                .w_full()
-                .min_w_0()
-                .h(px(line))
-                .overflow_hidden()
-                .child(content)
-                .into_any_element(),
-        ),
-        natural,
-        ink: rgb(ink).into(),
-    }
-}
-
-/// See [`edge_cut`].
-pub(crate) struct EdgeCut {
-    child: Option<AnyElement>,
-    natural: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
-    ink: gpui::Hsla,
-}
-
-impl IntoElement for EdgeCut {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
-impl gpui::Element for EdgeCut {
-    type RequestLayoutState = gpui::LayoutId;
-    type PrepaintState = gpui::Bounds<gpui::Pixels>;
-
-    fn id(&self) -> Option<gpui::ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _: Option<&gpui::GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
-        window: &mut gpui::Window,
-        cx: &mut gpui::App,
-    ) -> (gpui::LayoutId, gpui::LayoutId) {
-        let child = self.child.get_or_insert_with(|| div().into_any_element());
-        let layout_id = child.request_layout(window, cx);
-        (layout_id, layout_id)
-    }
-
-    /// The box's unrounded bounds: the content's are measured unrounded too.
-    fn prepaint(
-        &mut self,
-        _: Option<&gpui::GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
-        _: gpui::Bounds<gpui::Pixels>,
-        layout_id: &mut gpui::LayoutId,
-        window: &mut gpui::Window,
-        cx: &mut gpui::App,
-    ) -> gpui::Bounds<gpui::Pixels> {
-        let bounds = window.unsnapped_layout_bounds(*layout_id);
-        if let Some(child) = self.child.as_mut() {
-            child.prepaint(window, cx);
-        }
-        bounds
-    }
-
-    fn paint(
-        &mut self,
-        _: Option<&gpui::GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
-        _: gpui::Bounds<gpui::Pixels>,
-        _: &mut gpui::LayoutId,
-        bounds: &mut gpui::Bounds<gpui::Pixels>,
-        window: &mut gpui::Window,
-        cx: &mut gpui::App,
-    ) {
-        let bounds = *bounds;
-        let Some(mut child) = self.child.take() else {
-            return;
-        };
-        let wider = self
-            .natural
-            .get()
-            .is_some_and(|natural| natural.size.width > bounds.size.width + px(0.5));
-        if !wider {
-            child.paint(window, cx);
-            return;
-        }
-        let style = window.text_style();
-        let size = style.font_size.to_pixels(window.rem_size());
-        let line_height = style.line_height_in_pixels(window.rem_size());
-        let ellipsis = "\u{2026}";
-        let run = gpui::TextRun {
-            len: ellipsis.len(),
-            font: style.font(),
-            color: self.ink,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let line = window
-            .text_system()
-            .shape_line(ellipsis.into(), size, &[run], None);
-        let cut = bounds.right() - line.width;
-        let shown = gpui::Bounds::from_corners(bounds.origin, gpui::point(cut, bounds.bottom()));
-        window.with_content_mask(Some(gpui::ContentMask { bounds: shown }), |window| {
-            child.paint(window, cx)
-        });
-        let top = bounds.top() + (bounds.size.height - line_height) / 2.;
-        let _ = line.paint(
-            gpui::point(cut, top),
-            line_height,
-            gpui::TextAlign::Left,
-            None,
-            window,
-            cx,
-        );
-    }
-}
-
-/// A thought's row label: shut, the thought on one line; open, `Thinking`
-/// while it is still being thought (`live`), else `Thought` (T3's).
-fn thought_label(thought: &str, expanded: bool, live: bool) -> SharedString {
-    match (expanded, live) {
-        (false, _) => ferrite_core::progress::one_line(thought, usize::MAX).into(),
-        (true, true) => "Thinking".into(),
-        (true, false) => "Thought".into(),
-    }
-}
-
-/// A line under an activity row, in its words (a visual's caption, a
-/// decision record, why a page is missing): a step under the prose in
-/// `TEXT_2`.
-pub(crate) fn activity_note(grid: Grid) -> Div {
-    content_row(grid)
-        .text_size(px(grid.activity().size))
-        .text_color(rgb(TEXT_2))
-}
-
-/// A tool call as T3 Code's work row draws it (`work_row`): its kind's icon
-/// (`tools::policy`, tinted `DANGER` when it failed), its label in
-/// the app's words (`text::call_line`: a command's text, an edit's path,
-/// `Read src/x.rs`), its time under the pointer, and its chevron slot. No
-/// result trails it and no `Failed` word: what came of a call is in its
-/// open body. Under it while it runs: a suite's bar.
-///
-/// Open, a call shows its body (`call_body`): its input, a failed
-/// command's `Exit code N`, what it printed as plain mono, then its diffs,
-/// on the column with no card. Opening and shutting snap. The whole row is
-/// the pointer's toggle; the keyboard's disclosure target wears
-/// `SEL`.
-pub(crate) fn render_tool(
-    block: BlockId,
-    tool: &ToolBlock,
-    row_cx: &RowCx,
-    state: ToolCx,
-) -> AnyElement {
-    let grid = row_cx.grid();
-    let selection = row_cx.selection;
-    let ToolCx {
-        expanded,
-        grouped,
-        disclosure,
-        live,
-        at,
-    } = state;
-    let (overlay, _, targeted) = disclosure_parts(disclosure);
-    let slot = if overlay.is_some() {
-        work_row::Slot::Chevron { open: expanded }
-    } else {
-        work_row::Slot::Empty
-    };
-    let run = |markdown: String| {
-        selection
-            .markdown(block, markdown)
-            .ink(TEXT_2)
-            .activity()
-    };
-    // One run on one line at its own width, cut with `…` at the row's
-    // edge; a call on a file has its path in a run of its own after the
-    // verb, which is chrome.
-    let cut = |markdown: String| {
-        div()
-            .debug_selector(|| "tool-call".into())
-            .flex_shrink(1.)
-            .min_w_0()
-            .child(edge_cut(theme::LH_TX, TEXT_2, run(markdown)))
-    };
-    let label = match text::call_pieces(tool) {
-        text::CallPieces::Whole(call) => div().flex().min_w_0().child(cut(call)),
-        text::CallPieces::File { verb, path } => div()
-            .flex()
-            .items_center()
-            .min_w_0()
-            .child(div().flex_shrink_0().whitespace_nowrap().child(verb))
-            .child(cut(path)),
-    };
-    let row = work_row::work_row(work_row::WorkRow {
-        key: SharedString::from(format!("tool-row-{}", tool.call)),
-        icon: ferrite_core::transcript::tools::policy(&tool.name).icon,
-        failed: text::call_failed(tool),
-        error: false,
-        label: label.into_any_element(),
-        ink: work_row::tool_ink(),
-        at,
-        slot,
-        listed: grouped,
-        press: overlay,
-    })
-    .group(DISCLOSURE_ROW)
-    .children(live);
-    let mut card = div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .min_w_0()
-        .child(target_ground(targeted, row));
-    if let Some(progress) = tool.progress.filter(|_| tool.state == ToolState::Running) {
-        card = card.child(running_tests(&tool.call, progress, grid));
-    }
-    if let Some(path) = shown_image(tool) {
-        // The picture the call read, under its row whether the row is open
-        // or shut (Claude's); a click opens it in the lightbox.
-        let gallery: std::sync::Arc<[std::path::PathBuf]> = [path.clone()].into();
-        let picture = inline_image(block, 0, &path, &gallery, row_cx.preview);
-        card = card.child(div().mt(px(theme::S4)).child(picture));
-    }
-    if expanded {
-        if let Some(body) = call_body(block, tool, grid, selection) {
-            card = card.child(body.mt(px(theme::S1)).pb(px(theme::S4)));
-        }
-        for each in &tool.diffs {
-            card = card.child(render_diff(Some((selection, block)), each, grid));
-        }
-    }
-    div()
-        .w_full()
-        .min_w_0()
-        .flex_shrink_0()
-        .child(card)
-        .into_any_element()
-}
-
-/// The file a call that read a picture shows: the one its summary names,
-/// when it names one whole (the provider's own paths are absolute).
-fn shown_image(tool: &ToolBlock) -> Option<std::path::PathBuf> {
-    let path = std::path::Path::new(&tool.summary);
-    (tool.image && path.is_absolute()).then(|| path.to_path_buf())
-}
-
-/// A group's disclosure state: the keyboard's target and the pointer's
-/// toggle over its header, how its members draw — every member while open;
-/// while shut, the call still working (`text::group_live`) — and, open,
-/// the list's scroll (`GroupList`). Members draw after the header, so
-/// their text registers after its own.
-pub(crate) struct GroupCx<'a> {
-    pub disclosure: Option<Disclosure>,
-    pub members: Box<dyn FnOnce() -> Vec<AnyElement> + 'a>,
-    /// Open: the list's scroll, and whether a member is opened in it.
-    pub list: Option<(&'a GroupList, bool)>,
-    /// The transcript's height, for the list's cap (half of it at most).
-    pub view_h: f32,
-    /// The transcript's ground (`theme::GROUND`), for the list's fades.
-    pub ground: u32,
-}
-
-/// An open group's list scroll, kept by the transcript per group, so its
-/// offset holds across re-projection, scrolling away and thread switches.
-#[derive(Default)]
-pub(crate) struct GroupList {
-    handle: gpui::ScrollHandle,
-    /// The content height the last frame laid out, and whether this frame
-    /// laid out the same: a list still growing under its cap asks for
-    /// another frame (`GroupList::settled`).
-    seen_h: std::cell::Cell<f32>,
-    steady: std::cell::Cell<bool>,
-}
-
-impl GroupList {
-    /// Whether the last frame measured the list's content as the one before
-    /// did, so its cap needs no further frame.
-    pub(crate) fn settled(&self) -> bool {
-        self.steady.get()
-    }
-}
-
-/// A run of work under one summary (`text::group_summary`), T3 Code's
-/// group: its header a work row (the group's icon, the summary, its time
-/// under the pointer, no chevron: the whole row is the toggle), and, open,
-/// its members as plain work rows touching in a list — no card, no rules —
-/// at most `WORK_LIST_MAX_H` or half the transcript tall (while a member is
-/// opened in it, that plus the member's detail, never past the transcript's
-/// height, so an open member is shown whole yet never unbounded), scrolling
-/// in itself, `WORK_LIST_FADE` fades at whichever edge has rows past it,
-/// pinned to its end while it is there. Shut, a working call alone stands
-/// under it, so a live suite's bar stays in view. Opening and shutting snap.
-pub(crate) fn render_tool_group(members: &[Block], row_cx: &RowCx, state: GroupCx) -> AnyElement {
-    let GroupCx {
-        disclosure,
-        members: draw_members,
-        list,
-        view_h,
-        ground,
-    } = state;
-    let Some(leader) = members.first() else {
-        return div().into_any_element();
-    };
-    let leader_key = text::group_tools(members)
-        .next()
-        .map_or_else(|| format!("{:?}", leader.id), |tool| tool.call.clone());
-    let (overlay, targeted, focus) = match disclosure {
-        Some(Disclosure {
-            overlay,
-            targeted,
-            focus,
-            ..
-        }) => (overlay, targeted, focus),
-        None => (None, false, None),
-    };
-    let summary = text::group_summary(members);
-    let label = div()
-        .debug_selector(|| "tool-group-summary".into())
-        .flex_shrink(1.)
-        .min_w_0()
-        .child(edge_cut(
-            theme::LH_TX,
-            TEXT_2,
-            row_cx
-                .selection
-                .line(leader.id, summary.clone(), separators(&summary)),
-        ));
-    let mut header = work_row::work_row(work_row::WorkRow {
-        key: SharedString::from(format!("tool-group-{leader_key}")),
-        icon: work_row::group_icon(members),
-        failed: false,
-        error: false,
-        label: label.into_any_element(),
-        ink: work_row::tool_ink(),
-        at: leader.at.clone(),
-        slot: work_row::Slot::None,
-        listed: false,
-        press: overlay,
-    })
-    .group(DISCLOSURE_ROW);
-    if targeted {
-        header = header.bg(theme::SEL).child(
-            div()
-                .debug_selector(|| "tool-disclosure-keyboard-target".into())
-                .absolute()
-                .inset_0(),
-        );
-        if let Some(focus) = &focus {
-            header = header.track_focus(focus).key_context("ToolDisclosure");
-        }
-    }
-    let drawn = draw_members();
-    let calls = drawn.len();
-    let members = (!drawn.is_empty()).then(|| {
-        let rows = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .min_w_0()
-            .children(drawn);
-        match list {
-            None => rows.into_any_element(),
-            Some((list, opened)) => group_list(&leader_key, list, opened, view_h, ground, calls, rows),
-        }
-    });
-    div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .min_w_0()
-        .flex_shrink_0()
-        .text_color(rgb(TEXT_2))
-        .child(header)
-        .children(members)
-        .into_any_element()
-}
-
-/// An open group's list (T3's `ExpandedWorkGroupEntries`): its rows in a
-/// box that scrolls in itself past its cap, fading at an edge only while
-/// rows lie past it, and following its end while it is there.
-fn group_list(
-    key: &str,
-    list: &GroupList,
-    opened: bool,
-    view_h: f32,
-    ground: u32,
-    calls: usize,
-    rows: Div,
-) -> AnyElement {
-    let handle = &list.handle;
-    let scrolled = -f32::from(handle.offset().y);
-    let max = f32::from(handle.max_offset().y);
-    if max > 0. && scrolled >= max - 1. {
-        handle.scroll_to_bottom();
-    }
-    let content_h = max + f32::from(handle.bounds().size.height);
-    list.steady.set((content_h - list.seen_h.get()).abs() < 0.5);
-    list.seen_h.set(content_h);
-    let half = if view_h > 0. { view_h / 2. } else { f32::MAX };
-    let base = theme::WORK_LIST_MAX_H.min(half);
-    let cap = if opened {
-        let detail = (content_h - calls as f32 * theme::CTL_SM).max(0.);
-        let most = if view_h > 0. { view_h } else { f32::MAX };
-        (base + detail).min(most)
-    } else {
-        base
-    };
-    let fade = |rising: bool| {
-        components::fade(
-            rgb(ground).into(),
-            rising,
-            theme::WORK_LIST_FADE,
-            &[(0., 1.), (1., 0.)],
-        )
-        .absolute()
-        .left_0()
-        .right_0()
-    };
-    div()
-        .debug_selector(|| "tool-group-members".into())
-        .on_scroll_wheel({
-            let handle = handle.clone();
-            move |_, _, cx| {
-                if handle.max_offset().y > px(0.) {
-                    cx.stop_propagation();
-                }
-            }
-        })
-        .relative()
-        .w_full()
-        .min_w_0()
-        .pb(px(theme::S2))
-        .child(
-            div()
-                .id(SharedString::from(format!("tool-group-list-{key}")))
-                .w_full()
-                .min_w_0()
-                .max_h(px(cap))
-                .overflow_y_scroll()
-                .track_scroll(handle)
-                .child(rows),
-        )
-        .when(scrolled > 1., |list| {
-            list.child(
-                fade(false)
-                    .debug_selector(|| "tool-group-fade-top".into())
-                    .top_0(),
-            )
-        })
-        .when(max - scrolled > 1., |list| {
-            list.child(
-                fade(true)
-                    .debug_selector(|| "tool-group-fade-bottom".into())
-                    .bottom(px(theme::S2)),
-            )
-        })
-        .into_any_element()
-}
-
-/// A disclosable row's parts, built by the transcript for the row renderer:
-/// for a reasoning row the click target over its header and its chevron;
-/// for every row whether the keyboard targets it (and the focus a targeted
-/// tool row tracks).
-pub struct Disclosure {
-    /// The pointer's toggle: over a reasoning row's whole header, so its
-    /// label toggles it too; over a tool row's icon cell alone, so its
-    /// call line stays plain selectable text.
-    pub overlay: Option<AnyElement>,
-    /// The trailing chevron (`disclosure_chevron`, reasoning rows).
-    pub chevron: Option<AnyElement>,
-    /// Keyboard cycling has landed on this row: it wears the `SEL`
-    /// ground so the operator sees which row Enter will toggle. The pointer
-    /// never sets it, and no other row ever wears a ground.
-    pub targeted: bool,
-    /// The focus a targeted tool row tracks (its keys' context).
-    pub focus: Option<FocusHandle>,
-}
-
-/// An activity row under the keyboard's disclosure target: `SEL`,
-/// the target's selector on a layer over it so the row keeps its own.
-fn target_ground(targeted: bool, row: Stateful<Div>) -> Stateful<Div> {
-    row.when(targeted, |row| {
-        row.bg(theme::SEL).child(
-            div()
-                .debug_selector(|| "tool-disclosure-keyboard-target".into())
-                .absolute()
-                .inset_0(),
-        )
-    })
-}
-
-impl Disclosure {
-    /// The row's keyboard-target ground, and its selector.
-    fn ground(targeted: bool, row: Stateful<Div>) -> Stateful<Div> {
-        row.when(targeted, |row| {
-            row.bg(theme::SEL)
-                .debug_selector(|| "tool-disclosure-keyboard-target".into())
-        })
-    }
-}
-
-/// Split an optional disclosure into its parts for a row renderer.
-fn disclosure_parts(
-    disclosure: Option<Disclosure>,
-) -> (Option<AnyElement>, Option<AnyElement>, bool) {
-    match disclosure {
-        Some(Disclosure {
-            overlay,
-            chevron,
-            targeted,
-            ..
-        }) => (overlay, chevron, targeted),
-        None => (None, None, false),
-    }
-}
-
-/// A reasoning row's click target: an overlay over the whole row, so the
-/// label toggles it too. The row keeps its own mark in the gutter (`∴`);
-/// the disclosure is the trailing chevron (`disclosure_chevron`). Nothing
-/// grounds the row under the pointer.
-pub fn tool_disclosure_control(
-    call: &DisclosureId,
-    expanded: bool,
-    targeted: bool,
-    focus: &FocusHandle,
-    hit: f32,
-) -> Div {
-    let tooltip = match (call, expanded) {
-        (DisclosureId::Reasoning(_), false) => "Show reasoning",
-        (DisclosureId::Reasoning(_), true) => "Hide reasoning",
-        (DisclosureId::Group(_), false) => "Show tool calls",
-        (DisclosureId::Group(_), true) => "Hide tool calls",
-        (_, false) => "Show tool details",
-        (_, true) => "Hide tool details",
-    };
-    // The whole row is the target; its gutter keeps the named `hit` box
-    // (the 2-cell gutter, with the tooltip) where the row's mark hangs, so
-    // the pointer finds the same target it always has.
-    div()
-        .absolute()
-        .inset_0()
-        .flex()
-        .items_center()
-        .justify_start()
-        .cursor_pointer()
-        .when(targeted, |control| {
-            control.track_focus(focus).key_context("ToolDisclosure")
-        })
-        .child(
-            div()
-                .id(SharedString::from(format!("tool-button-{call}")))
-                .flex_shrink_0()
-                .w(px(hit))
-                .h(px(hit.max(theme::TOOL_DISCLOSURE_HIT)))
-                .tooltip(ferrite_ui::menu::tooltip(tooltip)),
-        )
-}
-
-/// A disclosure's trailing chevron: `ICON_SM` in `TEXT_3`, its
-/// box always reserved so nothing moves when it shows. It shows while the
-/// pointer is on the row (lifting to `TEXT_2`) or while the keyboard
-/// targets the row (or always, for a group's), and it is turned a quarter
-/// when open. The turn eases over `motion::CHEVRON` when the fold flips
-/// under it, keyed by `id`; the
-/// group and its folds themselves snap, as Claude's tool steps do.
-pub fn disclosure_chevron(
-    id: impl Into<gpui::ElementId>,
-    expanded: bool,
-    targeted: bool,
-) -> AnyElement {
-    let mark = ferrite_ui::motion::settled(id, expanded, ferrite_ui::motion::CHEVRON, |turn| {
-        components::chevron_at(turn, theme::ICON_SM, TEXT_3)
-            .group_hover(DISCLOSURE_ROW, |style| style.text_color(rgb(TEXT_2)))
-    });
-    div()
-        .debug_selector(|| "disclosure-chevron".into())
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .ml(px(theme::S2))
-        .size(px(theme::ICON_SM))
-        .when(!targeted, |chevron| {
-            chevron
-                .invisible()
-                .group_hover(DISCLOSURE_ROW, |style| style.visible())
-        })
-        .child(mark)
-        .into_any_element()
-}
-
-/// The hairline well a diff sits in, as Claude's (the command's well in
-/// `output.rs` is the same): no fill, `R_CTL` corners, `S3`
-/// above and below its lines, and an inset 1px `LINE` laid over it (so
-/// it moves nothing), set at the block's grid (`Grid::block`). Inside an
-/// open tool group it is a well in the card, never a filled box in a box.
-pub(crate) fn diff_well(grid: Grid) -> Div {
-    div()
-        .relative()
-        .w_full()
-        .min_w_0()
-        .py(px(theme::S3))
-        .rounded(px(theme::R_CTL))
-        .text_size(px(grid.size))
-        .line_height(px(grid.line))
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded(px(theme::R_CTL))
-                .border_1()
-                .border_color(theme::LINE),
-        )
-}
-
-/// Markdown spans flattened to one wrapping run — its text and highlight
-/// runs, for the selection overlay to wash and register (#27) — so inline
-/// code keeps its place in the sentence instead of becoming its own box.
-/// Bold and links carry their own styles (#22 C13); links stay inert —
-/// paths render, nothing opens.
-fn inline(spans: &[Span]) -> (String, Vec<(std::ops::Range<usize>, HighlightStyle)>) {
-    let mut text = String::new();
-    let mut highlights = Vec::new();
-    for span in spans {
-        let start = text.len();
-        text.push_str(&span.text);
-        if let Some(style) = span_style(span.style) {
-            highlights.push((start..text.len(), style));
-        }
-    }
-    (text, highlights)
-}
-
-/// One span's highlight, or none where the run wears the block's own ink.
-fn span_style(style: Style) -> Option<HighlightStyle> {
-    match style {
-        Style::Plain => None,
-        // Inline code's ink (its chip is the Markdown path's).
-        Style::Code => Some(HighlightStyle {
-            color: Some(rgb(TEXT).into()),
-            ..Default::default()
-        }),
-        // `strong`: weight 600 in `TEXT`.
-        Style::Bold => Some(HighlightStyle {
-            color: Some(rgb(TEXT).into()),
-            font_weight: Some(W_STRONG),
-            ..Default::default()
-        }),
-        // A link or a path reads `TEXT`, with no underline at rest.
-        // Inert — paths render, nothing opens.
-        Style::Link => Some(HighlightStyle {
-            color: Some(rgb(theme::TEXT).into()),
-            ..Default::default()
-        }),
-    }
-}
-
-/// A prose Block's text: one wrapping run, so a sentence breaks where the
-/// terminal's does. Narration (`quiet`) takes its row's ink: its bold and
-/// links keep their weight, its code a step brighter.
-fn prose(block: BlockId, spans: &[Span], selection: &TextRuns) -> AnyElement {
-    let (text, highlights) = inline(spans);
-    selection.line(block, text, highlights).into_any_element()
-}
-
-/// A fenced block's rows: the whole block as one literal run, so a copy
-/// takes it back exactly and the indentation is the text's own.
-fn code_lines(
-    block: BlockId,
-    source: &str,
-    highlights: Vec<(std::ops::Range<usize>, HighlightStyle)>,
-    selection: &TextRuns,
-) -> Vec<Div> {
-    // Native text views expose their own bounds to the test harness.
-    vec![div().child(selection.line(block, source.to_string(), highlights))]
-}
-
-/// `theme::init_components`, with the transcript's code highlighting and
-/// keys: what every window and test window of the app calls.
+/// `theme::init_components`, with the transcript's keys: what every window
+/// and test window of the app calls. A transcript's code fences draw in
+/// one ink, as the prototype's `.code pre`: no highlighter is installed.
 pub fn init_components(cx: &mut gpui::App) {
-    let defaults = gpui::base::text::TextViewDefaults::global(cx);
-    if !defaults.has_code_block_highlighter() {
-        // GPUI caches highlighting by callback identity. Install it once so
-        // unrelated pane renders do not highlight completed code again.
-        defaults
-            .with_code_block_highlighter(|block| {
-                let source = block.code();
-                let language = block.lang();
-                let tokens =
-                    ferrite_core::transcript::highlight_tokens(language.as_deref(), &source);
-                code(&source, Some(&tokens))
-            })
-            .install(cx);
-    }
     let first = !cx.has_global::<gpui::component::Theme>();
     ferrite_ui::theme::init_components(cx);
     if first {
@@ -3765,71 +1483,12 @@ pub fn init_components(cx: &mut gpui::App) {
     }
 }
 
-/// Syntax highlight runs for a code Block, or none while the highlighter is
-/// still thinking.
-pub fn code(
-    source: &str,
-    tokens: Option<&[Token]>,
-) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
-    let Some(tokens) = tokens else {
-        return Vec::new();
-    };
-    let mut highlights = Vec::new();
-    let mut at = 0;
-    for token in tokens {
-        let end = at + token.text.len();
-        // A highlighter that disagrees with the source is ignored, not trusted
-        // into a panic.
-        if end > source.len() {
-            return Vec::new();
-        }
-        highlights.push((at..end, crate::rich::syntax_style(token.class)));
-        at = end;
-    }
-    joined_runs(source, highlights)
-}
-
-/// Runs joined as a page's markup joins them: neighbours of one style are
-/// one run, and so are two of one style with only blanks between them
-/// (`pub const`, `let mut`). A browser lays each run out as its own inline
-/// box, so where the runs break decides where the glyphs after them fall.
-fn joined_runs(
-    source: &str,
-    highlights: Vec<(std::ops::Range<usize>, HighlightStyle)>,
-) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
-    let blank = |range: &std::ops::Range<usize>| source[range.clone()].trim().is_empty();
-    let mut joined: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
-    let mut at = 0;
-    while at < highlights.len() {
-        let (range, style) = highlights[at].clone();
-        match joined.last_mut() {
-            Some((last, last_style)) if *last_style == style && last.end == range.start => {
-                last.end = range.end;
-            }
-            // `a␠b`: a blank run between two of one style.
-            Some((last, last_style))
-                if blank(&range)
-                    && last.end == range.start
-                    && highlights.get(at + 1).is_some_and(|(next, next_style)| {
-                        next_style == last_style && next.start == range.end
-                    }) =>
-            {
-                last.end = highlights[at + 1].0.end;
-                at += 1;
-            }
-            _ => joined.push((range, style)),
-        }
-        at += 1;
-    }
-    joined
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::output::{diff_rows, hunk_rows, DiffRow};
     use ferrite_core::docview::Instruments;
     use ferrite_core::provider::Provider;
-    use ferrite_core::transcript::Class;
     /// A multi-line queued prompt reads as one line in its one-line row.
     #[test]
     fn a_queued_prompt_previews_on_one_line() {
@@ -3872,7 +1531,7 @@ mod tests {
     struct StartingAndWorking(Transcript);
 
     impl Render for StartingAndWorking {
-        fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
             let line = |selector: &'static str, line: AnyElement| {
                 div().debug_selector(move || selector.into()).child(line)
             };
@@ -3886,91 +1545,17 @@ mod tests {
                     reduce_motion: true,
                 })
                 .expect("a running turn")
-                .live(&[], None)
+                .live(&[], None, cx)
             };
             div()
                 .w_full()
                 .flex()
                 .flex_col()
-                .child(line("solo-starting", starting_line(true, true).into_any_element()))
+                .child(line("solo-starting", starting_line(true).into_any_element()))
                 .child(line("solo-working", working(true)))
-                .child(line("group-starting", starting_line(true, false).into_any_element()))
+                .child(line("group-starting", starting_line(true).into_any_element()))
                 .child(line("group-working", working(false)))
         }
-    }
-
-    /// A work row's label as `render_tool` cuts it: an activity run in
-    /// `edge_cut`, its words' shaped width beside it.
-    struct CutLabel {
-        rich: crate::rich::TextCache,
-        words: &'static str,
-        shaped: std::rc::Rc<std::cell::Cell<gpui::Pixels>>,
-    }
-
-    impl Render for CutLabel {
-        fn render(&mut self, window: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
-            let size = px(theme::T_MD);
-            let style = gpui::TextStyle {
-                font_family: theme::FONT_UI.into(),
-                font_size: size.into(),
-                ..window.text_style()
-            };
-            let run = style.to_run(self.words.len());
-            let shaped = window
-                .text_system()
-                .shape_line(self.words.into(), size, &[run], None)
-                .width;
-            self.shaped.set(shaped);
-            let markdown = crate::rich::Markdown::new(
-                "cut-label",
-                text::escape_words(self.words),
-                self.rich.clone(),
-            )
-            .activity();
-            div().w_full().flex().text_size(size).child(
-                div()
-                    .debug_selector(|| "cut-label".into())
-                    .flex_shrink(1.)
-                    .min_w_0()
-                    .child(edge_cut(theme::LH_TX, TEXT_2, markdown)),
-            )
-        }
-    }
-
-    /// A thought's row reads its words shut; open, `Thinking` while it is
-    /// still being thought, `Thought` once it has settled.
-    #[test]
-    fn an_open_thoughts_row_reads_thinking_until_it_settles() {
-        assert_eq!(thought_label("weighing it up", false, true).as_ref(), "weighing it up");
-        assert_eq!(thought_label("weighing it up", true, true).as_ref(), "Thinking");
-        assert_eq!(thought_label("weighing it up", true, false).as_ref(), "Thought");
-    }
-
-    /// A label that fits draws whole: the box `edge_cut` clips to is as
-    /// wide as the words the run paints, so `ls -la` never draws `ls -l`.
-    #[gpui::test]
-    fn a_work_rows_label_that_fits_keeps_its_last_glyph(cx: &mut TestAppContext) {
-        let shaped = std::rc::Rc::new(std::cell::Cell::new(px(0.)));
-        let (_, cx) = cx.add_window_view({
-            let shaped = shaped.clone();
-            move |_, cx| {
-                gpui::component::init(cx);
-                CutLabel {
-                    rich: crate::rich::TextCache::default(),
-                    words: "ls -la",
-                    shaped,
-                }
-            }
-        });
-        cx.simulate_resize(size(px(640.), px(400.)));
-        cx.run_until_parked();
-        let label = cx.debug_bounds("cut-label").expect("the label");
-        assert!(
-            label.size.width + px(1.) >= shaped.get(),
-            "the box ({:?}) holds the words ({:?})",
-            label.size.width,
-            shaped.get()
-        );
     }
 
     /// A provider that fails to start leaves its reason and its stderr on
@@ -4004,22 +1589,6 @@ mod tests {
             words.top() >= row.top() - px(2.) && words.bottom() <= row.bottom() + px(2.),
             "the words {words:?} lie inside the row {row:?}"
         );
-    }
-
-    /// A wake's icon is its source's, as T3's: a watch's eye, Delegates'
-    /// bot, and the alert for either's failure.
-    #[test]
-    fn a_wake_wears_its_sources_icon() {
-        use ferrite_core::transcript::tools::ToolIcon;
-        use ferrite_core::wake::{Outcome, Source, WakeNote};
-        let note = |outcome, source| WakeNote {
-            summary: String::new(),
-            outcome,
-            source,
-        };
-        assert_eq!(wake_icon(&note(Outcome::Updated, Source::PrWatch)), ToolIcon::Eye);
-        assert_eq!(wake_icon(&note(Outcome::Completed, Source::Delegates)), ToolIcon::Bot);
-        assert_eq!(wake_icon(&note(Outcome::Failed, Source::Delegates)), ToolIcon::Alert);
     }
 
     /// A wake the Server sent is T3's notification row, never the
@@ -4094,12 +1663,10 @@ mod tests {
                     div()
                         .debug_selector(move || selector.into())
                         .child(model_effort_chip(ModelChip {
-                            mark: ferrite_ui::provider::mark(Provider::Claude),
+                            provider: Provider::Claude,
                             model: "Sonnet 4.5".into(),
                             effort: None,
                             loading,
-                            open: false,
-                            group: selector.into(),
                         }))
                 };
                 div()
@@ -4221,7 +1788,7 @@ mod tests {
     impl Render for ShowsBlocks {
         fn render(
             &mut self,
-            _window: &mut gpui::Window,
+            window: &mut gpui::Window,
             cx: &mut Context<Self>,
         ) -> impl IntoElement {
             self.display_revision = self.display_revision.wrapping_add(1);
@@ -4285,7 +1852,7 @@ mod tests {
             let selection = self.selection.clone();
             self.transcript.update(cx, |transcript, cx| {
                 transcript.reconcile(presentation, || body, selection, cx);
-                transcript.assert_text_projection(cx);
+                transcript.assert_text_projection(window, cx);
             });
             self.transcript.clone()
         }
@@ -4330,8 +1897,8 @@ mod tests {
 
     /// #26, the Row rule from the pointer's side: rows that answer clicks
     /// advertise it with the cursor — the selected row keeps it while
-    /// skipping the wash — and an inert row promises nothing, for the same
-    /// reason it draws no ↵ hint. Keycaps are Controls and say so too.
+    /// skipping the wash — and an inert row promises nothing. Keycaps are
+    /// Controls and say so too.
     #[test]
     fn rows_advertise_their_click_with_the_cursor_and_inert_rows_do_not() {
         use gpui::CursorStyle;
@@ -4339,55 +1906,30 @@ mod tests {
             drawn.style().mouse_cursor
         }
         let offer = MenuRow {
-            insert: "/import".into(),
+            insert: "import".into(),
             name: "import".into(),
-            matched: vec![],
             detail: "adopt a CLI session".into(),
             prose_detail: true,
             inert: false,
-            tag: None,
         };
         assert_eq!(
-            cursor(menu_row(("r", 0usize), &offer, false, None)),
+            cursor(menu_row(("r", 0usize), &offer, false, "/", None)),
             Some(CursorStyle::PointingHand)
         );
         assert_eq!(
-            cursor(menu_row(("r", 0usize), &offer, true, None)),
+            cursor(menu_row(("r", 0usize), &offer, true, "/", None)),
             Some(CursorStyle::PointingHand),
             "the selected row skips the wash, never the cursor"
         );
         let inert = MenuRow {
-            insert: offer.insert.clone(),
-            name: offer.name.clone(),
-            matched: vec![],
-            detail: offer.detail.clone(),
-            prose_detail: true,
             inert: true,
-            tag: None,
+            ..offer
         };
-        assert_eq!(cursor(menu_row(("r", 1usize), &inert, false, None)), None);
-        assert_eq!(cursor(menu_row(("r", 1usize), &inert, true, None)), None);
-        // No ↵, not even on the cursor row (Claude's).
-        assert_eq!(menu_item(&offer, None).shortcut, None);
-        // A command's source rides as its tag.
-        let tagged = MenuRow {
-            insert: offer.insert.clone(),
-            name: offer.name.clone(),
-            matched: vec![],
-            detail: offer.detail.clone(),
-            prose_detail: true,
-            inert: false,
-            tag: Some("Skill".into()),
-        };
-        assert_eq!(menu_item(&tagged, None).tag.as_deref(), Some("Skill"));
-        assert_eq!(menu_item(&offer, None).tag, None);
+        assert_eq!(cursor(menu_row(("r", 1usize), &inert, false, "/", None)), None);
+        assert_eq!(cursor(menu_row(("r", 1usize), &inert, true, "/", None)), None);
         // A long directory keeps its tail.
-        let deep = MenuRow {
-            detail: "crates/ferrite/src/some/very/deeply/nested/module/tree/of/files".into(),
-            prose_detail: false,
-            ..inert
-        };
-        let detail = menu_item(&deep, None).detail.unwrap();
+        let deep: SharedString = "crates/ferrite/src/some/very/deeply/nested/module/tree/of/files".into();
+        let detail = menus::head_truncated(&deep, theme::MENU_PATH_TAIL);
         assert!(detail.starts_with("…/") && detail.ends_with("tree/of/files"));
         assert!(detail.chars().count() <= theme::MENU_PATH_TAIL + 2);
 
@@ -4466,7 +2008,6 @@ mod tests {
                 Body::Visual(_) => "visual",
                 Body::WrapUp(_) => "wrap-up",
                 Body::Compaction(_) => "compaction",
-                Body::Plan(_) => "plan",
             })
             .collect();
         for wanted in [
@@ -4628,7 +2169,7 @@ mod tests {
         });
         cx.simulate_resize(size(px(520.), px(900.)));
         cx.run_until_parked();
-        let tall = px(theme::CTL_SM + 2. * theme::S1);
+        let tall = px(theme::CTL_SM);
         let line = px(theme::LH_TX);
         let rows = [
             cx.debug_bounds("tool-row-multi")
@@ -4693,7 +2234,7 @@ mod tests {
         }
         transcript.apply(Input::Event(SessionEvent::ToolStarted {
             id: "g3".into(),
-            name: "Read".into(),
+            name: "Edit".into(),
             input: serde_json::json!({ "file_path": "notes.md" }),
         }));
         let blocks: Vec<Block> = transcript.blocks().to_vec();
@@ -4712,7 +2253,7 @@ mod tests {
                 .join("\n")
         };
         let shut = copied(&view, cx);
-        assert!(shut.contains("Ran 2 commands and read 1 file"), "{shut}");
+        assert!(shut.contains("Ran 2 commands and changed 1 file"), "{shut}");
         // Shut, it draws its working call alone: a call on a file copies as
         // its path, its verb being chrome.
         assert!(
@@ -4739,12 +2280,17 @@ mod tests {
         }
         // A shut call previews nothing it printed.
         assert!(!open.contains("12 matched"), "{open}");
-        // The calls are work rows on the summary's edge, under it, no card
-        // and no rules: listed, they touch, `CTL_SM` apart.
+        // The calls are work rows under the summary, behind the list's
+        // hairline (`S3` in, `STEP_LIST_PAD_L` past it), no card: listed,
+        // they touch, `CTL_SM` apart.
         let summary = cx.debug_bounds("tool-group-g1").unwrap();
         let list = cx.debug_bounds("tool-group-members").unwrap();
         let member = cx.debug_bounds("tool-row-g1").unwrap();
-        assert!((member.left() - summary.left()).abs() <= px(1.0), "{member:?} {summary:?}");
+        let inset = px(theme::S3 + theme::HAIRLINE_W + theme::STEP_LIST_PAD_L);
+        assert!(
+            ((member.left() - summary.left()) - inset).abs() <= px(1.0),
+            "{member:?} {summary:?}"
+        );
         assert!(list.top() >= summary.bottom(), "the list hangs under it");
         let second = cx.debug_bounds("tool-row-g2").unwrap();
         assert!(
@@ -4755,9 +2301,8 @@ mod tests {
         assert!(cx.debug_bounds("tool-group-fade-top").is_none());
         assert!(cx.debug_bounds("tool-group-fade-bottom").is_none());
 
-        // A call opened in the list draws Claude's body, no box of its own:
-        // its `$ cmd` in a well under its line, what it printed under that.
-        // A success says nothing.
+        // A call opened in the list draws its sunk well under its line: its
+        // `$ cmd`, what it printed under that. A success says nothing.
         view.update(cx, |view, cx| {
             view.expanded.insert("g1".into());
             cx.notify();
@@ -4809,7 +2354,7 @@ mod tests {
         };
         let shut = height(cx);
         assert!(
-            shut <= px(theme::WORK_LIST_MAX_H + theme::S2),
+            shut <= px(theme::STEP_LIST_MAX_H),
             "an open group is capped: {shut:?}"
         );
         view.update(cx, |view, cx| {
@@ -4938,8 +2483,8 @@ mod tests {
         let blocks: Vec<Block> = transcript.blocks().to_vec();
         let ids: Vec<ferrite_core::transcript::BlockId> = blocks
             .iter()
-            // A completed turn's end draws no row (`text::turn_stamp`).
-            .filter(|block| !matches!(&block.body, Body::TurnEnd(end) if text::turn_stamp(end).is_none()))
+            // A completed turn's end draws no row (`rows::draws_nothing`).
+            .filter(|block| !matches!(&block.body, Body::TurnEnd(end) if end.completed()))
             .map(|block| {
                 if block.markdown.is_some() {
                     block.markdown_run.unwrap_or(block.id)
@@ -5061,8 +2606,10 @@ mod tests {
         runs.iter().filter(|(_, _, _, run)| run == text).count()
     }
 
+    /// A turn that completed without a cost is done until seen.
     #[test]
-    fn the_wall_reads_turn_completion_without_a_cost() {
+    fn a_turn_completed_without_a_cost_is_done() {
+        use crate::status::ThreadState;
         let mut transcript = Transcript::default();
         transcript.apply(Input::Prompt("finish the task".into()));
         transcript.apply(Input::Event(SessionEvent::TurnEnded {
@@ -5070,8 +2617,8 @@ mod tests {
             cost_usd: None,
         }));
         assert_eq!(
-            wall_state(Some(&Turn::of(&transcript)), false, false),
-            WallState::Done
+            ThreadState::read(&Turn::of(&transcript), None, false, true),
+            ThreadState::Done
         );
     }
 
@@ -5206,79 +2753,6 @@ mod tests {
     }
 
     #[test]
-    fn a_fenced_block_paints_every_syntax_class() {
-        let tokens = |pairs: &[(&str, Class)]| -> Vec<Token> {
-            pairs
-                .iter()
-                .map(|(text, class)| Token {
-                    text: text.to_string(),
-                    class: *class,
-                })
-                .collect()
-        };
-        let source = "let s = \"hi\"; // 42";
-        let runs = code(
-            source,
-            Some(&tokens(&[
-                ("let", Class::Keyword),
-                (" s = ", Class::Plain),
-                ("\"hi\"", Class::Str),
-                ("; ", Class::Plain),
-                ("// 42", Class::Comment),
-            ])),
-        );
-        let inks: Vec<(std::ops::Range<usize>, gpui::Hsla, Option<gpui::FontStyle>)> = runs
-            .iter()
-            .map(|(range, style)| (range.clone(), style.color.unwrap(), style.font_style))
-            .collect();
-        assert_eq!(
-            inks,
-            vec![
-                (0..3, rgb(SYN_KEYWORD).into(), None),
-                (3..8, rgb(theme::SYN_PLAIN).into(), None),
-                (8..12, rgb(SYN_STRING).into(), None),
-                (12..14, rgb(theme::SYN_PLAIN).into(), None),
-                (
-                    14..19,
-                    rgb(theme::SYN_COMMENT).into(),
-                    Some(gpui::FontStyle::Italic)
-                ),
-            ]
-        );
-        for (class, ink) in [
-            (Class::Number, SYN_NUMBER),
-            (Class::Function, theme::SYN_FUNCTION),
-            (Class::Type, theme::SYN_TYPE),
-            (Class::Punct, theme::SYN_PUNCT),
-        ] {
-            let runs = code("x", Some(&tokens(&[("x", class)])));
-            assert_eq!(runs[0].1.color, Some(rgb(ink).into()), "{class:?}");
-        }
-        assert!(
-            code(
-                source,
-                Some(&tokens(&[("far too long a token", Class::Plain)]))
-            )
-            .is_empty(),
-            "a highlighter that disagrees with the source is ignored"
-        );
-        assert!(code(source, None).is_empty());
-    }
-
-    #[test]
-    fn inline_code_and_links_carry_their_own_ink() {
-        let code = span_style(Style::Code).unwrap();
-        assert_eq!(code.color, Some(rgb(TEXT).into()));
-        assert_eq!(code.background_color, None, "inline code has no chip");
-        // Terminal-native: a link reads cyan like every path, with no
-        // underline at rest.
-        let link = span_style(Style::Link).unwrap();
-        assert_eq!(link.color, Some(rgb(theme::TEXT).into()));
-        assert_eq!(link.underline, None);
-        assert!(span_style(Style::Plain).is_none());
-    }
-
-    #[test]
     fn a_call_line_reads_in_the_apps_words() {
         let tool = |name: &str, summary: &str, state: ToolState| ToolBlock {
             caption: None,
@@ -5341,6 +2815,13 @@ mod tests {
                     argument: "f01.txt".into(),
                 }
             );
+            // A picture read in the checkout keeps its whole path: its row
+            // draws the file.
+            let whole = real.join("shot.png").to_string_lossy().into_owned();
+            let mut picture = tool("Read", &whole, ToolState::Ok);
+            picture.image = true;
+            crate::transcript::relative_call(&mut picture, &link);
+            assert_eq!(picture.summary, whole);
         }
         // The provider's description is the working line's, not the row's.
         let described = ToolBlock {
@@ -5519,17 +3000,6 @@ mod tests {
     }
 
     #[test]
-    fn an_image_header_names_its_size() {
-        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-        png.extend_from_slice(&580u32.to_be_bytes());
-        png.extend_from_slice(&320u32.to_be_bytes());
-        assert_eq!(image_size(&png), Some((580, 320)));
-        let gif = b"GIF89a\x40\x01\xf0\x00";
-        assert_eq!(image_size(gif), Some((320, 240)));
-        assert_eq!(image_size(b"not an image"), None);
-    }
-
-    #[test]
     fn output_past_the_byte_cap_scrolls_in_its_viewport() {
         let lines = |n: usize| {
             (0..n)
@@ -5550,9 +3020,8 @@ mod tests {
         assert_eq!(text::byte_size(3 * 1024 * 1024), "3.0 MB");
     }
 
-    /// A turn's end leads with the lexicon's own lowercase words; a
-    /// finished one says nothing at its end (its fold says how long it
-    /// worked, however quick).
+    /// A turn's end that did not complete leads with the lexicon's own
+    /// lowercase words.
     #[test]
     fn turn_ends_speak_the_lexicon() {
         use ferrite_core::transcript::TurnEnd;
@@ -5566,16 +3035,10 @@ mod tests {
             output_tokens: Some(3_700),
         };
         use ferrite_core::TurnOutcome::*;
-        use text::turn_stamp;
-        assert_eq!(turn_stamp(&end(Completed, 100)), None);
-        assert_eq!(turn_stamp(&end(Completed, 322_000)), None);
+        assert_eq!(end(Interrupted, 100).text(), "You stopped after 0.1s");
         assert_eq!(
-            turn_stamp(&end(Interrupted, 100)).as_deref(),
-            Some("You stopped after 0.1s")
-        );
-        assert_eq!(
-            turn_stamp(&end(Error("API Error: 529 overloaded".into()), 100)).as_deref(),
-            Some("failed \u{b7} 0.1s \u{b7} API Error: 529 overloaded")
+            end(Error("API Error: 529 overloaded".into()), 100).text(),
+            "failed \u{b7} 0.1s \u{b7} API Error: 529 overloaded"
         );
     }
 
@@ -5628,14 +3091,15 @@ mod tests {
         );
     }
 
-    /// The card's numbers are only as precise as they need to be.
+    /// The card's numbers are only as precise as they need to be, as the
+    /// prototype's `109.9k / 400k`.
     #[test]
     fn card_counts_read_compactly() {
         assert_eq!(compact_count(640), "640");
         assert_eq!(compact_count(1_500), "1.5k");
         assert_eq!(compact_count(2_000), "2k");
         assert_eq!(compact_count(64_000), "64k");
-        assert_eq!(compact_count(124_400), "124k");
+        assert_eq!(compact_count(109_900), "109.9k");
         assert_eq!(compact_count(200_000), "200k");
         assert_eq!(compact_count(1_000_000), "1M");
         assert_eq!(compact_count(1_200_000), "1.2M");
@@ -5682,45 +3146,6 @@ mod tests {
         ] {
             assert_eq!(check_word(state, detail), word, "{state:?} {detail}");
         }
-    }
-
-    /// What the nav row's state word reads from each state: a pending
-    /// request is what needs you, a red suite counts its failures, and
-    /// idle, or a finish already seen, says nothing.
-    #[test]
-    fn each_state_says_its_word() {
-        use theme::words;
-        let failing = WallCard {
-            failing_count: Some(2),
-            ..Default::default()
-        };
-        let word = |state, kind, unread| state_word(state, kind, &failing, None, unread);
-        assert_eq!(word(WallState::Idle, None, false), None, "idle says nothing");
-        assert_eq!(
-            word(WallState::Done, None, false),
-            None,
-            "a finish already seen says nothing"
-        );
-        assert_eq!(
-            word(WallState::Done, None, true),
-            Some(HeadSlot::Done),
-            "a finish not yet seen is done"
-        );
-        assert_eq!(
-            word(WallState::Failing, None, false),
-            Some(HeadSlot::Failing(Some(2)))
-        );
-        assert_eq!(
-            word(WallState::Decision, None, false),
-            Some(HeadSlot::NeedsYou(words::APPROVAL))
-        );
-        assert_eq!(
-            word(WallState::Working, Some(words::QUESTION), false),
-            Some(HeadSlot::NeedsYou(words::QUESTION)),
-            "a request pending anywhere needs you"
-        );
-        assert_eq!(word(WallState::Blocked, None, false), Some(HeadSlot::Failed));
-        assert_eq!(word(WallState::Parked, None, false), Some(HeadSlot::Parked));
     }
 
     /// #11: import is offered exactly while a Thread has no conversation —
@@ -5786,9 +3211,10 @@ mod tests {
     }
 
     /// Claude's three placeholders: the first prompt (a draft's, an empty
-    /// Thread's), a running turn's keys, and else the way to the commands —
-    /// a Decision and a closed Session included, since the line still
-    /// takes typing. Once a prediction lands, it shows verbatim as the
+    /// Thread's), a running turn's keys — a Decision it stopped on
+    /// included — and else the way to the commands, a Decision between
+    /// turns and a closed Session included, since the line still takes
+    /// typing. Once a prediction lands, it shows verbatim as the
     /// operator's own next line. None ends in an ellipsis.
     #[test]
     fn the_placeholder_says_what_the_pane_is_waiting_on() {
@@ -5820,6 +3246,11 @@ mod tests {
         assert_eq!(
             placeholder(false, false, Some(&running), None).text(),
             "\u{21b5} to steer this turn"
+        );
+        assert_eq!(
+            placeholder(true, false, Some(&running), None).text(),
+            "\u{21b5} to steer this turn",
+            "a Decision mid-turn leaves the turn to steer"
         );
 
         let mut closed = Transcript::default();
@@ -5897,29 +3328,23 @@ mod tests {
             composer_fixed_height() + limit * theme::COMPOSER_ROW_H
                 <= 300. * theme::COMPOSER_MAX_PANE_FRACTION
         );
-        // The queue is a 44px row per message and its 8 gap.
-        assert_eq!(composer_queue_height(900., 0), 0.);
-        // A row per message, up to the rows it shows; more scroll.
+        // The queue is its count's row and a row per message, up to the
+        // rows it shows; more scroll.
+        assert_eq!(composer_queue_height(0), 0.);
+        assert_eq!(composer_queue_height(1), 2. * theme::ROW);
+        assert_eq!(composer_queue_height(2), 3. * theme::ROW);
         assert_eq!(
-            composer_queue_height(900., 1),
-            theme::HEAD + theme::S4
-        );
-        assert_eq!(
-            composer_queue_height(900., 2),
-            2. * theme::HEAD + theme::S4
-        );
-        assert_eq!(
-            composer_queue_height(900., 9),
-            theme::QUEUE_ROWS_SHOWN as f32 * theme::HEAD + theme::S4
+            composer_queue_height(9),
+            (1 + theme::QUEUE_ROWS_SHOWN) as f32 * theme::ROW
         );
     }
 
-    /// The ctx meter fills green, then yellow, then red.
+    /// The context meter fills in `TEXT_2`, then yellow, then red.
     #[test]
-    fn the_ctx_meter_fills_by_state() {
-        assert_eq!(ctx_meter_ink(0.32), OK);
-        assert_eq!(ctx_meter_ink(0.61), WARN);
-        assert_eq!(ctx_meter_ink(0.90), DANGER);
+    fn the_context_meter_fills_by_state() {
+        assert_eq!(context_ink(0.27), TEXT_2);
+        assert_eq!(context_ink(0.61), WARN);
+        assert_eq!(context_ink(0.90), DANGER);
     }
 
     /// Usage is neutral until it runs tight: colour is state.
@@ -5934,36 +3359,11 @@ mod tests {
         assert_eq!(theme::USAGE_TIGHT, 0.80);
     }
 
-    /// Past the warning the foot's meter turns the state's ink, while the
-    /// category segments the Context tab draws keep the inks its legend
-    /// shows.
-    #[test]
-    fn past_the_warning_only_the_foot_recolours() {
-        let details = ferrite_core::ContextDetails {
-            categories: vec![
-                ferrite_core::ContextCategory {
-                    name: "System prompt".into(),
-                    tokens: 30_000,
-                },
-                ferrite_core::ContextCategory {
-                    name: "Messages".into(),
-                    tokens: 100_000,
-                },
-            ],
-            ..Default::default()
-        };
-        let foot = context_meter_segments(130_000, 200_000, Some(&details));
-        assert!(foot.iter().all(|(ink, _)| *ink == ctx_meter_ink(0.65)));
-        let tab = context_segments(&details.categories, 200_000);
-        assert_eq!(tab[0].0, category_ink("System prompt"));
-        assert_eq!(tab[1].0, category_ink("Messages"));
-    }
-
     /// Claude's breakdown, as the owner's panel read it with no window
-    /// reported: each share is of the 400k window, as `/context` shows it,
-    /// which Free space completes; never of the categories alone.
+    /// reported: the window is 400k, as `/context` shows it, which Free
+    /// space completes; never the categories alone.
     #[test]
-    fn context_shares_are_of_the_window_free_space_completes() {
+    fn the_context_window_is_what_free_space_completes() {
         let categories: Vec<_> = [
             ("System prompt", 1_800),
             ("System tools", 8_500),
@@ -5994,10 +3394,6 @@ mod tests {
             None,
             "without Free space the window is unknown, never guessed"
         );
-        let segments = context_segments(&categories, 400_000);
-        let messages = segments[6].1;
-        assert!((messages - 0.2725).abs() < 1e-4, "{messages}");
-        assert!(segments.iter().map(|(_, share)| share).sum::<f32>() <= 1.);
     }
 
     // (end WP-D)

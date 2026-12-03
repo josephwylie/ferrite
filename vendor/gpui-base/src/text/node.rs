@@ -2500,6 +2500,17 @@ impl BlockNode {
                 let is_last_col = ix == row.children.len() - 1;
                 let width = col_w.get(ix).copied().unwrap_or(CELL_MIN_PX);
                 let min_width = col_min_w.get(ix).copied().unwrap_or(CELL_MIN_PX);
+                // Ferrite: with a trailing width, the first column takes the
+                // slack and the rest stand at that width or their content's.
+                let trailing = style.trailing_column_w().filter(|_| ix > 0).map(f32::from);
+                let (width, grow, min_width) = match (style.trailing_column_w(), trailing) {
+                    (Some(_), Some(least)) => {
+                        let fixed = (width - cell_pad).max(least);
+                        (fixed, 0., fixed)
+                    }
+                    (Some(_), None) => (width, 1., min_width),
+                    (None, _) => (width, width, min_width),
+                };
                 cells.push(
                     div()
                         .id(("cell", ix))
@@ -2510,7 +2521,7 @@ impl BlockNode {
                         // squeezes columns (their text wraps) down to the
                         // floors before the track starts to scroll.
                         .flex_basis(px(width))
-                        .flex_grow(width)
+                        .flex_grow(grow)
                         .flex_shrink(1.)
                         .min_w(px(min_width))
                         .overflow_hidden()
@@ -2523,6 +2534,7 @@ impl BlockNode {
                         })
                         .refine_style(&style.table_cell())
                         .when(row_ix == 0, |this| this.refine_style(&style.table_head()))
+                        .when(trailing.is_some(), |this| this.px_0())
                         .child(cell.children.render(node_cx, window, cx)),
                 );
             }
@@ -2741,6 +2753,7 @@ impl BlockNode {
             BlockNode::Paragraph(paragraph) => div()
                 .id(("p", ix))
                 .when_some(node_cx.style.prose_max_width(), |p, width| p.max_w(width))
+                .when_some(node_cx.style.prose_wrap(), |p, wrap| p.text_wrap(wrap))
                 .child(paragraph.render(node_cx, window, cx))
                 .into_any_element(),
             BlockNode::Heading {

@@ -51,10 +51,11 @@ answering actual requests, and one execution control: stop.
 ## Escape stops what the Pane shows
 
 Escape on Main interrupts Main's current turn and nothing else: Subagents,
-background agents, background shell tasks and workflows run on. Escape on a
-Subagent's tab stops that Subagent alone (`Session::stop_subagent`, the
-`stop_subagent` op); on a finished Subagent it does nothing, and never falls
-through to Main. Nothing Ferrite sends kills every agent at once.
+background agents, background shell tasks and workflows run on. Escape on
+a running Subagent's transcript stops that Subagent alone
+(`Session::stop_subagent`, the `stop_subagent` op); on a finished one it
+goes back, as the back arrow does (ADR 0039), and never interrupts Main.
+Nothing Ferrite sends kills every agent at once.
 
 - Claude's CLI kills every background agent and workflow on an `interrupt`
   unless the host declares `perTaskStopAffordance: true` at `initialize`
@@ -114,34 +115,28 @@ not intervened. Active or summary snapshots cannot erase live output; older
 items without a proven insertion position remain omitted with Partial coverage.
 Readable `notLoaded` history does not mean live observation recovered.
 
-## GPUI presentation
+## Presentation
 
-Use native GPUI kit `Tab` and `TabBar` with underline styling, a 120 ms movement
-spring, and no close buttons or aggregate waiting text. Key the tab subtree by
-Thread and ordered visible Subjects, retaining focus and held-key state per
-Subject outside it, so reorder cannot retarget an in-progress interaction.
-Working agents sort first, retaining discovery order within each group. Main
-stays reachable; overflow appears only when measured header space is exhausted.
-Show waving dots only for visible, fresh Working agents; honor reduced motion.
+In the transcript a Subagent's call is one step row, as the look
+prototype draws it (`docs/design/look/prototype.html`): its standing's
+mark (the working mark while it works or waits, a check once done, an x
+when it failed or stopped), its task, what it does, how long it has run
+and a `›`. Two or more started together sit under one step row
+(`3 subagents`, `1 working · 2 done`) that opens on their rows in the step
+list. There is no card, no avatar, no status word and no provider mark: a
+row does not say whether Claude or Codex runs the agent.
 
-Selecting a child replaces the transcript and displayed name without renaming
-the Thread. Keep scroll, follow-tail, disclosure, parsed text entities, and
-Main's draft per Subject. Native selection ranges follow GPUI kit's normal
-clearing on navigation; the toolkit exposes no public range restore API.
-Scope block, highlighting, and view caches by Subject and content revision so
-late work cannot update another transcript. Hidden requests remain reachable
-through Decision navigation. The kit migration is recorded in
-[ADR 0003](0003-native-gpui-components.md).
+A press on the row opens the agent's own transcript: the Pane switches its
+Subject ([ADR 0039](0039-the-panel-is-one-tabbed-surface-host.md)).
+Selecting a child replaces the transcript and displayed name without
+renaming the Thread. Keep scroll, follow-tail, disclosure, parsed text
+entities, and Main's draft per Subject. Native selection ranges follow GPUI
+kit's normal clearing on navigation; the toolkit exposes no public range
+restore API. Scope block, highlighting, and view caches by Subject and
+content revision so late work cannot update another transcript. Hidden
+requests remain reachable through Decision navigation.
 
-## Amendment (2026-10-21): live-only tabs and the done menu
-
-The UI refresh ([ADR 0033](0033-sans-chrome-and-card-panes.md), SPEC §5.3)
-changes the strip. Tabs are `Main` plus one per *live* Subagent (waiting,
-working or failing), ordered waiting, working, failing, each by start; a
-selected tab stays until the operator leaves it, even once its Subagent is
-done. Every other Subagent (finished, stopped, idle) lives in an `N done ▾`
-menu, newest first, with its result word; picking one selects its tab. When
-the live tabs overflow the strip, their tail folds into the same menu under
-a `Live` heading and the button reads `N more ▾`; `Main` and the selected
-tab always show. Tabs keep a fixed width while shown, and still carry no
-close button.
+Superseded: the Subject tab strip over the transcript (`Main`, a kit tab
+per live Subagent, an `N done ▾` menu for the rest). A Subagent is reached
+from its step row, the Background work dialog and Lineage, and the head
+names it in its crumbs (ADR 0039).

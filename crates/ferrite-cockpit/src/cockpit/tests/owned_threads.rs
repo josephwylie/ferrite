@@ -39,7 +39,7 @@ fn owned_threads_are_out_of_the_lists_and_ring_nothing(cx: &mut TestAppContext) 
     });
 
     let toasts = |cx: &mut gpui::VisualTestContext| {
-        view.read_with(cx, |view, cx| view.toasts.read(cx).needs_you().toasts().len())
+        view.read_with(cx, |view, cx| view.toasts.read(cx).inbox().toasts().len())
     };
     fake.streams.borrow()[2]
         .send(decision("perm_worker"))
@@ -55,7 +55,7 @@ fn owned_threads_are_out_of_the_lists_and_ring_nothing(cx: &mut TestAppContext) 
             .chain(&state.parked)
             .any(|row| row.key.thread() == thread.thread())
             || view
-                .needs_you_rows(cx)
+                .listed_inbox(cx)
                 .iter()
                 .any(|row| row.thread == thread)
     };

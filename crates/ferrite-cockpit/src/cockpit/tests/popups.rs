@@ -215,31 +215,6 @@ fn escape_on_the_mode_menu_leaves_a_waiting_decision_unanswered(cx: &mut TestApp
     assert_eq!(up(&view, cx), [], "escape closes the menu");
 }
 
-/// The mode menu opened from the model picker's footer is the picker's:
-/// Escape closes the menu alone, and the picker closing takes the menu.
-#[gpui::test]
-fn the_mode_menu_from_the_model_picker_goes_before_it_and_with_it(cx: &mut TestAppContext) {
-    let (view, _fake, cx) = window(cx, "popups-mode-from-picker", 1);
-    open(&view, Kind::Picker, cx);
-    let from_picker = |cx: &mut gpui::VisualTestContext| {
-        press(cx, "model-picker-permissions".into());
-        tick(cx);
-        assert!(cx.debug_bounds("mode-menu").is_some(), "the picker's button opens the mode menu");
-        assert!(up(&view, cx).contains(&Kind::Picker), "over the picker");
-    };
-
-    from_picker(cx);
-    cx.simulate_keystrokes("escape");
-    tick(cx);
-    assert!(cx.debug_bounds("mode-menu").is_none(), "the first escape closes the menu");
-    assert_eq!(up(&view, cx), [Kind::Picker], "and leaves the picker up");
-
-    from_picker(cx);
-    press_nowhere(cx);
-    assert_eq!(up(&view, cx), [], "the picker closing takes the menu");
-    assert!(cx.debug_bounds("mode-menu").is_none());
-}
-
 /// Opening any popup over any other leaves the new one up alone.
 #[gpui::test]
 fn opening_a_popup_over_another_leaves_one_up(cx: &mut TestAppContext) {
@@ -521,7 +496,9 @@ fn a_head_card_hangs_under_the_details_card(cx: &mut TestAppContext) {
     let (view, _fake, cx) = window(cx, "popups-under-details", 1);
     cx.simulate_resize(gpui::size(px(2400.), px(900.)));
     tick(cx);
-    let details = cx.debug_bounds("details-card").expect("the details card, inline");
+    cx.simulate_keystrokes("cmd-shift-b");
+    tick(cx);
+    let details = cx.debug_bounds("details-card").expect("the details card");
     for kind in [Kind::Plan, Kind::Checks] {
         open(&view, kind, cx);
         let card = cx.debug_bounds(kind.selector()).unwrap();
@@ -544,25 +521,17 @@ fn rest_on(cx: &mut gpui::VisualTestContext, at: gpui::Point<gpui::Pixels>) {
 }
 
 /// A control whose popup is up shows no tooltip over it: the mode chip,
-/// the model chip, the `+` and the model picker's permissions button. At
-/// rest with nothing up, each shows its own.
+/// the model chip and the `+`. At rest with nothing up, each shows its own.
 #[gpui::test]
 fn a_control_whose_popup_is_up_shows_no_tooltip(cx: &mut TestAppContext) {
     let (view, _fake, cx) = window(cx, "popups-no-tooltip", 1);
     let key = view.read_with(cx, |view, _| view.panes[0].thread().unwrap().thread().get());
-    let mut controls = vec![
+    let controls = [
         format!("mode-picker-{key}"),
         format!("model-picker-{key}"),
         "composer-attach".to_string(),
     ];
-    controls.push(crate::cockpit::model_picker::PICKER_PERMISSIONS.to_string());
     for control in controls {
-        let picker_first = control == crate::cockpit::model_picker::PICKER_PERMISSIONS;
-        if picker_first {
-            let chip = debug_bounds(cx, format!("model-picker-{key}")).expect("the model chip");
-            cx.simulate_click(chip.center(), gpui::Modifiers::none());
-            tick(cx);
-        }
         let at = debug_bounds(cx, control.clone()).expect(&control).center();
         rest_on(cx, at);
         assert!(cx.debug_bounds("tooltip").is_some(), "{control}: its tooltip, at rest");
@@ -572,10 +541,6 @@ fn a_control_whose_popup_is_up_shows_no_tooltip(cx: &mut TestAppContext) {
         assert!(cx.debug_bounds("tooltip").is_none(), "{control}: no tooltip over its popup");
         cx.simulate_keystrokes("escape");
         tick(cx);
-        if picker_first {
-            cx.simulate_keystrokes("escape");
-            tick(cx);
-        }
         press_nowhere(cx);
     }
 }
@@ -583,14 +548,13 @@ fn a_control_whose_popup_is_up_shows_no_tooltip(cx: &mut TestAppContext) {
 /// The second of two Panes asks for itself from its cell (`PaneEvent`):
 /// a right press opens its own Thread's menu, files over its box are its
 /// own, its `+` opens its own menu and `/` lands in its own box, its
-/// details card's right press and PR row are its own Thread's, its
-/// Review's head dragged onto the cell swaps the two on its board, and a
+/// details card's right press and Branch row (its PR) are its own
+/// Thread's, and a
 /// new draft's hero word drops that draft's Project menu: none of it the
 /// first Pane's.
 #[gpui::test]
 fn the_second_panes_cell_asks_for_itself(cx: &mut TestAppContext) {
     use crate::cockpit::surfaces::SurfaceId;
-    use ferrite_core::layout::Zone;
     let (view, _fake, cx) = window(cx, "popups-second-pane", 2);
     view.update(cx, |view, cx| {
         view.focus_pane(1, cx);
@@ -637,12 +601,12 @@ fn the_second_panes_cell_asks_for_itself(cx: &mut TestAppContext) {
         paths: gpui::ExternalPaths(vec![notes.clone()].into()),
     });
     tick(cx);
-    assert_eq!(view.read_with(cx, |view, _| view.slot_drag.files_over()), Some(second), "the files are over its box");
+    assert_eq!(view.read_with(cx, |view, _| view.files_drag.files_over()), Some(second), "the files are over its box");
     cx.simulate_event(gpui::FileDropEvent::Pending { position: editor });
     cx.simulate_event(gpui::FileDropEvent::Submit { position: editor });
     tick(cx);
     view.read_with(cx, |view, cx| {
-        assert_eq!(view.slot_drag.files_over(), None, "the drop ends the hover");
+        assert_eq!(view.files_drag.files_over(), None, "the drop ends the hover");
         assert_eq!(view.panes[1].read(cx).composer.read(cx).files().len(), 1, "staged in its box");
         assert!(view.panes[0].read(cx).composer.read(cx).files().is_empty());
     });
@@ -662,6 +626,14 @@ fn the_second_panes_cell_asks_for_itself(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     tick(cx);
 
+    view.update(cx, |view, cx| {
+        let on = ferrite_core::checkout::BranchStatus {
+            branch: Some("feat/details".into()),
+            ..Default::default()
+        };
+        view.facts.set_branches(vec![(thread, Some(on))]);
+        cx.notify();
+    });
     cx.simulate_keystrokes("cmd-shift-b");
     tick(cx);
     let card = cx.debug_bounds("details-card").expect("its details card");
@@ -673,10 +645,7 @@ fn the_second_panes_cell_asks_for_itself(cx: &mut TestAppContext) {
     );
     cx.simulate_keystrokes("escape");
     tick(cx);
-    let pr = (0..4)
-        .filter_map(|at| debug_bounds(cx, format!("details-item-branch-{at}")))
-        .last()
-        .expect("its PR's row");
+    let pr = debug_bounds(cx, "details-branch".into()).expect("its Branch row, its PR's");
     cx.simulate_click(pr.center(), gpui::Modifiers::none());
     tick(cx);
     view.read_with(cx, |view, _| {
@@ -687,66 +656,14 @@ fn the_second_panes_cell_asks_for_itself(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("cmd-shift-b");
     tick(cx);
 
-    view.update(cx, |view, cx| {
-        let composer = view.panes[1].read(cx).composer.clone();
-        let reading = view.prefs.settings.reading_size;
-        let review = cx.new(|cx| {
-            ferrite_review::ReviewView::new(composer, ferrite_reviewr::model::Scope::Uncommitted, reading, cx)
-        });
-        view.panes[1].review.show(review, "main".into());
-        cx.notify();
-    });
-    for _ in 0..64 {
-        let frames = cx.update(|window, cx| window.simulate_next_frame(cx));
-        cx.run_until_parked();
-        if frames == 0 {
-            break;
-        }
-        cx.executor().advance_clock(Duration::from_millis(16));
-    }
-    let pane_x = |cx: &mut gpui::VisualTestContext| {
-        cx.update(|window, cx| {
-            view.read(cx)
-                .pane_rects(window, cx)
-                .into_iter()
-                .find(|(at, _)| *at == 1)
-                .expect("the second Pane is on the board")
-                .1
-                .x
-        })
-    };
-    let before = pane_x(cx);
-    let slot = cx.debug_bounds("review-slot").expect("its Review beside it");
-    let cell = debug_bounds(cx, format!("view-thread-{key}")).expect("the second Pane");
-    let head = gpui::point(slot.center().x, slot.top() + px(12.));
-    cx.simulate_mouse_down(head, gpui::MouseButton::Left, gpui::Modifiers::none());
-    cx.simulate_mouse_move(head + gpui::point(px(-20.), px(0.)), Some(gpui::MouseButton::Left), gpui::Modifiers::none());
-    tick(cx);
-    cx.simulate_mouse_move(cell.center(), Some(gpui::MouseButton::Left), gpui::Modifiers::none());
-    tick(cx);
-    view.read_with(cx, |view, _| {
-        assert_eq!(view.slot_drag.lifted(), Some(crate::cockpit::beside::reader_leaf(thread)), "its Review is lifted");
-        assert_eq!(
-            view.slot_drag.preview(),
-            Some((crate::cockpit::beside::pane_leaf(second), Zone::Swap)),
-            "over its cell's middle, the drop would swap the two"
-        );
-    });
-    cx.simulate_mouse_up(cell.center(), gpui::MouseButton::Left, gpui::Modifiers::none());
-    tick(cx);
-    view.read_with(cx, |view, _| {
-        assert_eq!((view.slot_drag.lifted(), view.slot_drag.preview()), (None, None), "the drop ends the drag");
-    });
-    assert!(pane_x(cx) > before, "the Review and the Pane swapped: {before} -> {}", pane_x(cx));
-
     cx.simulate_keystrokes("cmd-n");
     tick(cx);
     let draft = view.read_with(cx, |view, cx| view.panes[view.focused(cx)].identity);
     assert!(matches!(draft, PaneIdentity::Draft(_)), "a draft, the third Pane");
-    press(cx, "start-hero-project".into());
+    press(cx, "band-chip-0".into());
     tick(cx);
     view.read_with(cx, |view, _| {
-        let menu = view.band_menu().expect("the hero word drops a menu");
+        let menu = view.band_menu().expect("the Project picker drops a menu");
         assert_eq!((menu.pane, menu.kind.chip), (draft, ferrite_pane::pane::BandChip::Project));
     });
 }

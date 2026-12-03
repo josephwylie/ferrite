@@ -1,11 +1,9 @@
-use std::cell::Cell;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use ferrite_core::Rehold;
 use ferrite_ui::testing::{click, mount, record, shows};
-use gpui::{Bounds, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
 use super::*;
 
@@ -14,14 +12,10 @@ use super::*;
 const SHELL_LOST_AFTER: Duration = Duration::from_secs(60);
 
 /// What the window keeps of the Terminal, as a test keeps it: the shell its
-/// Panel shows, whether its Thread is focused, and the `⋯` menu's standing.
+/// Panel shows, and whether its Thread is focused.
 struct Kept {
     shown: Option<(ThreadKey, u64)>,
     focused: bool,
-    up: bool,
-    /// Where the `⋯` button was last laid out, as the window records it for
-    /// its menu to hang from.
-    recorded: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 fn thread() -> ThreadKey {
@@ -32,8 +26,6 @@ fn kept() -> Kept {
     Kept {
         shown: Some((thread(), 1)),
         focused: true,
-        up: false,
-        recorded: Rc::default(),
     }
 }
 
@@ -43,13 +35,7 @@ fn open(kept: Kept, cx: &mut TestAppContext) -> (Entity<TerminalsView>, Entity<K
     let kept = cx.new(|_| kept);
     let inputs = Source::of(&kept, |kept: &Kept, _: &(), _| {
         let (thread, number) = kept.shown?;
-        let recorded = kept.recorded.clone();
-        Some(TerminalInputs {
-            thread,
-            number,
-            focused: kept.focused,
-            more: MenuDoor::new(kept.up, move |bounds, _, _| recorded.set(Some(bounds))),
-        })
+        Some(TerminalInputs { thread, number, focused: kept.focused })
     });
     let (view, cx) = mount(cx, |_, _| TerminalsView::new(inputs));
     (view, kept, cx)
@@ -100,14 +86,17 @@ fn a_remote_terminal_never_falls_back_to_a_local_shell() {
     assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
 }
 
-/// The shell the Panel shows is drawn: its row with `⋯`, then the grid.
+/// The shell the Panel shows is drawn: its grid, with no row over it.
 /// With none shown, or the window gone, nothing is.
 #[gpui::test]
-fn the_shown_shell_is_its_row_and_its_grid(cx: &mut TestAppContext) {
+fn the_shown_shell_is_its_grid(cx: &mut TestAppContext) {
     let (view, kept, cx) = shell_shown(cx);
-    for drawn in ["terminal-pane", "terminal-more", "terminal"] {
+    for drawn in ["terminal-pane", "terminal"] {
         assert!(shows(cx, drawn), "{drawn}");
     }
+    let pane = cx.update(|window, _| window.debug_bounds("terminal-pane")).unwrap();
+    let grid = cx.update(|window, _| window.debug_bounds("terminal")).unwrap();
+    assert_eq!(grid.top(), pane.top(), "no row over the grid");
     assert!(!shows(cx, "terminal-failed"));
     kept.update(cx, |kept, cx| {
         kept.shown = None;
@@ -146,28 +135,17 @@ fn a_shell_that_cannot_start_says_so_and_asks_to_retry(cx: &mut TestAppContext) 
     assert!(shows(cx, "terminal"), "the retry started the shell");
 }
 
-/// `⋯` asks the window for its menu, and its bounds are where the window
-/// hangs it.
+/// The right-click menu ends in Claude's four settings, as set: the
+/// cursor, its blink, copy on select, the scrollback.
 #[gpui::test]
-fn the_more_button_asks_for_its_menu_where_it_stands(cx: &mut TestAppContext) {
-    let (view, kept, cx) = shell_shown(cx);
-    let heard = record(cx, &view, TerminalsEvent::clone);
-    let drawn = cx.update(|window, _| window.debug_bounds("terminal-more")).unwrap();
-    let recorded = kept.read_with(cx, |kept, _| kept.recorded.get()).expect("its bounds, recorded");
-    assert!(
-        recorded.size == drawn.size && drawn.contains(&recorded.center()),
-        "{recorded:?} is where it was drawn, {drawn:?}"
-    );
-    click(cx, "terminal-more");
-    assert_eq!(heard.take(), [TerminalsEvent::More { thread: thread() }]);
-}
-
-/// The `⋯` menu holds Claude's four rows, as set: the cursor, its blink,
-/// copy on select, the scrollback.
-#[gpui::test]
-fn the_more_menu_holds_claudes_four_rows(cx: &mut TestAppContext) {
+fn the_menu_ends_in_claudes_four_settings(cx: &mut TestAppContext) {
     let (view, _kept, cx) = shell_shown(cx);
-    let rows = view.read_with(cx, |view, _| labels(view.more_rows()));
+    let settings = |view: &TerminalsView| {
+        let rows = view.context_rows();
+        let at = rows.iter().rposition(Option::is_none).expect("a rule before the settings");
+        rows[at + 1..].to_vec()
+    };
+    let rows = view.read_with(cx, |view, _| labels(settings(view)));
     assert_eq!(
         rows,
         [
@@ -178,7 +156,7 @@ fn the_more_menu_holds_claudes_four_rows(cx: &mut TestAppContext) {
         ]
     );
     let subs = view.read_with(cx, |view, _| {
-        view.more_rows().into_iter().flatten().map(|(_, row)| row).collect::<Vec<_>>()
+        settings(view).into_iter().flatten().map(|(_, row)| row).collect::<Vec<_>>()
     });
     assert_eq!(
         subs,
@@ -207,7 +185,11 @@ fn a_more_menu_choice_shows_in_its_rows(cx: &mut TestAppContext) {
         }
     });
     started(&view, thread(), &folder(), cx);
-    let rows = view.read_with(cx, |view, _| labels(view.more_rows()));
+    let rows = view.read_with(cx, |view, _| {
+        let rows = view.context_rows();
+        let at = rows.iter().rposition(Option::is_none).expect("a rule before the settings");
+        labels(rows[at + 1..].to_vec())
+    });
     assert_eq!(
         rows,
         [
@@ -247,16 +229,17 @@ fn with_no_selection_the_menu_has_no_attach_row_and_copy_is_greyed(cx: &mut Test
         view.context_rows()
             .into_iter()
             .flatten()
-            .map(|(item, verb)| (item.label.to_string(), item.disabled, verb))
+            .take(4)
+            .map(|(item, row)| (item.label.to_string(), item.disabled, row))
             .collect::<Vec<_>>()
     });
     assert_eq!(
         rows,
         [
-            ("Copy".to_string(), true, Verb::Copy),
-            ("Paste".into(), false, Verb::Paste),
-            ("Select all".into(), false, Verb::SelectAll),
-            ("Clear terminal".into(), false, Verb::Clear),
+            ("Copy".to_string(), true, Row::Verb(Verb::Copy)),
+            ("Paste".into(), false, Row::Verb(Verb::Paste)),
+            ("Select all".into(), false, Row::Verb(Verb::SelectAll)),
+            ("Clear terminal".into(), false, Row::Verb(Verb::Clear)),
         ]
     );
 }

@@ -3,7 +3,7 @@
 use super::*;
 
 #[gpui::test]
-fn focused_placeholder_starts_just_clear_of_the_caret(cx: &mut TestAppContext) {
+fn focused_placeholder_starts_where_the_text_does(cx: &mut TestAppContext) {
     let fake = Fake::default();
     let store = Store::open(scratch("placeholder-caret-gap")).unwrap();
     let core = Cockpit::new(store, Box::new(fake));
@@ -13,14 +13,10 @@ fn focused_placeholder_starts_just_clear_of_the_caret(cx: &mut TestAppContext) {
 
     let editor = cx.debug_bounds("focused-prompt-editor").unwrap();
     let placeholder = cx.debug_bounds("prompt-placeholder").unwrap();
-    // SPEC §5.5: Solo's box has no `❯` and its caret is a bar; the
-    // placeholder starts a caret and a hair past where typed text would,
-    // so the blinking bar never sits on its first glyph (`↵`).
+    // The placeholder starts where typed text would, as a field's does
+    // (the prototype's textarea): the caret stands on its first glyph.
     let gap = placeholder.left() - editor.left();
-    assert!(
-        (gap - px(ferrite_ui::theme::S3)).abs() <= px(0.5),
-        "the placeholder starts clear of the caret: {gap:?}"
-    );
+    assert!(gap.abs() <= px(0.5), "the placeholder starts with the text: {gap:?}");
 }
 
 #[gpui::test]
@@ -248,11 +244,10 @@ fn the_slash_and_mention_triggers_parse_the_line() {
     assert_eq!(mention_token("no token here", 13), None);
 }
 
-/// The `/` rows: fuzzy-filtered, best first, highlights shifted past the
-/// drawn `/`, the description riding as prose detail.
+/// The `/` rows: fuzzy-filtered, best first, the description riding as
+/// prose detail.
 #[test]
-#[allow(clippy::single_range_in_vec_init)] // assertions compare literal ranges
-fn command_rows_filter_and_highlight_by_fuzzy_match() {
+fn command_rows_filter_by_fuzzy_match() {
     let commands = menu_commands();
     let all = command_rows(&commands, "");
     assert_eq!(all.len(), 4, "an empty filter lists everything");
@@ -264,7 +259,6 @@ fn command_rows_filter_and_highlight_by_fuzzy_match() {
         ["code-review", "commit", "compact"],
         "to-tickets has no `co` subsequence"
     );
-    assert_eq!(rows[0].matched, [0..2], "the bare name, no drawn /");
     assert_eq!(rows[0].insert.as_ref(), "code-review");
     assert!(rows[0].prose_detail);
     assert!(command_rows(&commands, "zzz").is_empty());
@@ -273,7 +267,6 @@ fn command_rows_filter_and_highlight_by_fuzzy_match() {
 /// The `@` rows: name and directory split apart, the path the pick
 /// inserts kept whole.
 #[test]
-#[allow(clippy::single_range_in_vec_init)]
 fn mention_rows_split_name_from_directory() {
     let files = vec!["README.md".to_string(), "src/lib.rs".to_string()];
     let rows = mention_rows(&files, "");
@@ -286,7 +279,6 @@ fn mention_rows_split_name_from_directory() {
     let rows = mention_rows(&files, "lib");
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].insert.as_ref(), "src/lib.rs");
-    assert_eq!(rows[0].matched, [0..3], "highlights land inside the name");
 
     // A directory row keeps its trailing slash in the name and inserts
     // whole, so `@src/nested/ ` reads as the folder it is.
@@ -297,84 +289,49 @@ fn mention_rows_split_name_from_directory() {
     assert_eq!(rows[0].insert.as_ref(), "src/nested/");
 }
 
-/// The slash picker explains the row under the cursor in a card at its
-/// side, so the keys read what the pointer's tooltip does: right of the
-/// drawer, where the window has room for it.
-#[gpui::test]
-fn the_slash_picker_explains_its_cursor_row_at_its_side(cx: &mut TestAppContext) {
-    let (core, fake) = cockpit("slash-side-tip", 1);
-    bind_production_keys(cx);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    hide_panel(&view, cx);
-    cx.simulate_resize(gpui::size(px(1800.), px(700.)));
-    tick(cx);
-    fake.streams.borrow()[0]
-        .send(SessionEvent::Commands { commands: menu_commands() })
-        .unwrap();
-    tick(cx);
-    cx.simulate_input("/");
-    cx.run_until_parked();
-    tick(cx);
-    let rows = cx.debug_bounds("composer-menu-rows").expect("the picker is open");
-    let tip = cx.debug_bounds("composer-menu-tip").expect("its cursor row is explained");
-    assert!(tip.left() >= rows.right(), "at its side: {tip:?} / {rows:?}");
-    assert!(tip.right() <= px(1800.), "inside the window: {tip:?}");
-    drop(view);
+/// A file named for the filter comes before one whose path alone holds
+/// it, however early the path's letters fall; names that start with it
+/// keep the walk's order between them.
+#[test]
+fn mention_rows_rank_a_name_over_a_path() {
+    let files = [
+        "crates/ferrite-nav/src/shelf.rs",
+        "crates/ferrite-ui/src/theme.rs",
+        "docs/design/the-look.md",
+        "crates/ferrite-ui/src/lathe.rs",
+        "crates/ferrite-ui/assets/themes/",
+    ]
+    .map(String::from);
+    let inserts: Vec<_> = mention_rows(&files, "the")
+        .into_iter()
+        .map(|row| row.insert.to_string())
+        .collect();
+    assert_eq!(
+        inserts,
+        [
+            "crates/ferrite-ui/src/theme.rs",
+            "docs/design/the-look.md",
+            "crates/ferrite-ui/assets/themes/",
+            "crates/ferrite-ui/src/lathe.rs",
+            "crates/ferrite-nav/src/shelf.rs",
+        ]
+    );
 }
 
-/// A menu's drawer is the box's width, so in a window with no room beside
-/// it for the side card (here the `$` menu's), the card is not drawn
-/// rather than hanging off the window's edge (`float::beside`).
+/// A lone `/` is the line's text: the placeholder goes with the first
+/// key, and nothing is written after the slash.
 #[gpui::test]
-fn the_skill_menus_side_card_stays_inside_the_window(cx: &mut TestAppContext) {
-    let (core, fake) = cockpit("skill-side-tip", 1);
-    bind_production_keys(cx);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    hide_panel(&view, cx);
-    cx.simulate_resize(gpui::size(px(1000.), px(700.)));
-    tick(cx);
-    let mut commands = menu_commands();
-    commands.push(ferrite_core::SessionCommand {
-        name: "grill-me".into(),
-        description: "A relentless interview".into(),
-        path: None,
-        source: Some(ferrite_core::CommandSource::Skill),
-    });
-    fake.streams.borrow()[0]
-        .send(SessionEvent::Commands { commands })
-        .unwrap();
-    tick(cx);
-    cx.simulate_input("$gri");
-    cx.run_until_parked();
-    tick(cx);
-    assert!(cx.debug_bounds("composer-menu-rows").is_some(), "the skills are open");
-    assert!(cx.debug_bounds("composer-menu-tip").is_none(), "no side has room");
-    drop(view);
-}
-
-/// A lone `/` says `Type to filter` after the slash (Claude's picker); once
-/// there is more to the line the hint is gone.
-#[gpui::test]
-fn a_lone_slash_says_type_to_filter(cx: &mut TestAppContext) {
+fn a_lone_slash_clears_the_placeholder(cx: &mut TestAppContext) {
     let (core, _fake) = cockpit("slash-hint", 1);
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1000.), px(700.)));
     tick(cx);
-    let editor = cx.debug_bounds("focused-prompt-editor").expect("the line");
-    let rest = cx.debug_bounds("prompt-placeholder").expect("the resting placeholder");
+    assert!(cx.debug_bounds("prompt-placeholder").is_some(), "the resting placeholder");
     cx.simulate_input("/");
     cx.run_until_parked();
     tick(cx);
-    let hint = cx.debug_bounds("prompt-placeholder").expect("the filter hint");
-    assert!(
-        hint.left() > rest.left() + px(3.),
-        "it stands after the slash: {hint:?} vs {rest:?} in {editor:?}"
-    );
-    cx.simulate_input("co");
-    cx.run_until_parked();
-    tick(cx);
-    assert!(cx.debug_bounds("prompt-placeholder").is_none(), "gone once more is typed");
+    assert!(cx.debug_bounds("prompt-placeholder").is_none(), "gone with the slash");
     drop(view);
 }
 
@@ -862,49 +819,6 @@ fn a_thread_without_a_binding_opens_no_file_menu(cx: &mut TestAppContext) {
         assert!(view.popover(cx).is_none(), "no binding, no popover");
     });
     assert_eq!(composer_text(&view, cx), "@", "typing was not eaten");
-}
-
-fn local_render_probe(id: u64, cx: &mut TestAppContext) {
-    let fake = Fake::default();
-    let store = Store::open("/tmp/ferrite-perf.7xYdTK").unwrap();
-    let mut core = Cockpit::new(store, Box::new(fake.clone()));
-    let revive = std::time::Instant::now();
-    core.revive(core.key(ThreadId::new(id))).now().unwrap();
-    let revive = revive.elapsed();
-    bind_production_keys(cx);
-    let render = std::time::Instant::now();
-    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    cx.simulate_resize(gpui::size(px(1000.), px(700.)));
-    tick(cx);
-    let render = render.elapsed();
-    fake.streams.borrow()[0]
-        .send(SessionEvent::TextDelta { text: "x".into() })
-        .unwrap();
-    let pump = std::time::Instant::now();
-    _view.update(cx, |view, cx| view.pump(cx));
-    let pump = pump.elapsed();
-    let repaint = std::time::Instant::now();
-    cx.run_until_parked();
-    let repaint = repaint.elapsed();
-    eprintln!(
-        "PERF_UI thread={id} revive_ms={:.3} initial_ms={:.3} pump_ms={:.3} repaint_ms={:.3}",
-        revive.as_secs_f64() * 1000.0,
-        render.as_secs_f64() * 1000.0,
-        pump.as_secs_f64() * 1000.0,
-        repaint.as_secs_f64() * 1000.0,
-    );
-}
-
-#[gpui::test]
-#[ignore = "local performance probe"]
-fn local_render_probe_small(cx: &mut TestAppContext) {
-    local_render_probe(1, cx);
-}
-
-#[gpui::test]
-#[ignore = "local performance probe"]
-fn local_render_probe_slow(cx: &mut TestAppContext) {
-    local_render_probe(5, cx);
 }
 
 /// #24's dismissal law holds for the menus: a press the popover did not

@@ -576,7 +576,7 @@ fn delayed_bootstrap_preserves_edited_composer_focus_and_another_drafts_picker(
             });
         view.open_draft(DraftTarget::Main, cx);
         let other = view.panes[view.focused(cx)].identity.draft().unwrap();
-        view.open_band_menu(pane::BandChip::Provider, false, cx);
+        view.open_band_menu(pane::BandChip::Provider, cx);
         (submitted, other)
     });
     first_tx.send(()).unwrap();
@@ -592,8 +592,8 @@ fn delayed_bootstrap_preserves_edited_composer_focus_and_another_drafts_picker(
             Some(PaneIdentity::Draft(other))
         );
         assert_eq!(
-            view.model_picker().unwrap().pane,
-            PaneIdentity::Draft(other)
+            view.model_picker().unwrap().pane(),
+            Some(PaneIdentity::Draft(other))
         );
         let first = view
             .panes
@@ -748,7 +748,7 @@ fn the_workspace_chip_never_asks_git_on_the_ui_thread(cx: &mut TestAppContext) {
     };
     let toggle_menu = |view: &gpui::Entity<CockpitView>, cx: &mut gpui::VisualTestContext| {
         view.update(cx, |view, cx| {
-            view.open_band_menu(pane::BandChip::Workspace, false, cx)
+            view.open_band_menu(pane::BandChip::Workspace, cx)
         })
     };
     toggle_menu(&view, cx);

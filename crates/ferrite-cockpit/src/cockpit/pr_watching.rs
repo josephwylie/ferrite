@@ -1,6 +1,6 @@
-//! The operator's own hand on a Thread's PR watch (ADR 0046): T3 Code's
-//! eye in the details card stops it, and its PR menu's `Watch for changes`
-//! and `Stop watching` start and stop it, here also in the palette. The
+//! The operator's own hand on a Thread's PR watch (ADR 0046): its PR
+//! menu's `Watch for changes` and `Stop watching` start and stop it, as
+//! the palette's `Watch PR for changes` and `Stop watching PR` do. The
 //! watch itself is the Server's: the window asks, and the Thread's digest
 //! says what became of it (`Facts::watched_pr`).
 
@@ -24,7 +24,7 @@ impl CockpitView {
     }
 
     /// Watch the PR at `url` for the Thread's agent, or stop watching it.
-    /// The eye goes when the digest says so; a refusal (the PR merged
+    /// The watch ends when the digest says so; a refusal (the PR merged
     /// meanwhile, no Server) is said in the nav's notice.
     pub(super) fn watch_pr(
         &mut self,

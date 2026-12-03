@@ -254,15 +254,22 @@ Which of four states a Thread is in, most urgent first: **blocked** (a
 Decision waits), **done** (a Notice not yet seen), **working** (Main, or
 only its Subagents, background tasks or Delegates), **idle**. What the nav sorts and
 rolls up by and the palette filters by; Ferrite's finer states (failing,
-background, failed, parked) are faces within these.
-_Avoid_: status (too broad), unread (that is the Notice's).
+background, failed, parked) are faces within these. The sidebar draws the
+prototype's marks (2026-12-03, on the operator's decision): the working
+ring for working, the green dot for done, the amber dot for a Decision
+waiting on an approval or a question, none for idle; failed keeps its red
+dot. The amber dot is a mark only: there is no needs-you state or shelf,
+and the needs-you toast and the Decision card still tell it.
+_Avoid_: status (too broad), unread (that is the Notice's), needs you (as
+a sidebar state).
 
 **Inbox**
-The nav itself (ADR 0040): one list of thread cards, each carrying its
-Project's badge, for the open Threads awaiting the operator. Pending
+The nav itself (ADR 0040): one list of one-line thread rows, each
+carrying its Project's two-letter tag, for the open Threads awaiting the
+operator. Pending
 Decisions come first, oldest request first, then the Thread that came
 back latest: a Thread done with its work returns at the top, and nothing
-else moves a card. Threads executing Main, Subagent, background or
+else moves a row. Threads executing Main, Subagent, background or
 queued work, or held by a PR watch, sit on the Working shelf, the latest to
 start first; Snoozed and
 Parked Threads on their own shelves; the shelves fold to a head and count

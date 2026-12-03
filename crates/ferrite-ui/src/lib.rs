@@ -1,21 +1,31 @@
 // Ferrite's shared UI: what the Cockpit and the Pane both draw with.
 pub mod age;
 pub mod answer;
+pub mod arrival;
+pub mod art;
+pub mod card;
+pub mod choice;
 pub mod components;
 pub mod controls;
 #[cfg(any(test, feature = "test-support"))]
 pub mod face;
 pub mod field;
+pub mod file_row;
 pub mod float;
 pub mod form;
 pub mod frame;
 pub mod fuzzy;
+pub mod glass;
+pub mod group;
 pub mod icons;
 pub mod keymap;
+pub mod launch;
 pub mod layer;
+pub mod list_row;
 pub mod loops_overlay;
 pub mod menu;
 pub mod motion;
+pub mod pill;
 pub mod platform_text;
 pub mod pointer;
 pub mod project_badge;
@@ -26,6 +36,7 @@ mod scrollbar;
 pub use scrollbar::painted_thumb_in;
 pub mod sheet;
 pub mod source;
+pub mod status_mark;
 pub mod stop;
 pub mod tab_scroll;
 #[cfg(any(test, feature = "test-support"))]
@@ -39,9 +50,12 @@ use gpui::App;
 /// (`theme::FONT_UI`), Geist Mono for code (`theme::FONT_CODE`). gpui sets
 /// no variation axis, so each weight is its own static file: Inter's are
 /// instanced from its variable font at the text optical size, Book (450)
-/// among them, as the prototype draws. Each family's weights share their
-/// typographic family name, and CoreText / DirectWrite resolve the right
-/// one from `.font_weight(..)`: never reach a weight by family name.
+/// among them, as the prototype draws, and carry no `STAT` table:
+/// DirectWrite names a family from it, which made these `Inter Text`, Book
+/// at weight 1, and Windows drew the chrome in its fallback face. Each
+/// family's weights share their typographic family name, and CoreText /
+/// DirectWrite resolve the right one from `.font_weight(..)`: never reach a
+/// weight by family name.
 pub static UI_FACES: [&[u8]; 4] = [
     include_bytes!("../assets/fonts/Inter-Book.ttf"),
     include_bytes!("../assets/fonts/Inter-BookItalic.ttf"),
@@ -74,6 +88,17 @@ pub fn register_fonts(cx: &App) {
                 .collect(),
         )
         .expect("the bundled faces load");
+}
+
+#[cfg(test)]
+mod faces {
+    #[test]
+    fn no_bundled_face_carries_a_style_table() {
+        for face in super::fonts() {
+            let tables = u16::from_be_bytes([face[4], face[5]]) as usize;
+            assert!((0..tables).all(|i| &face[12 + 16 * i..][..4] != b"STAT"));
+        }
+    }
 }
 
 /// The vendored gpui's port of upstream zed#65952 (vendor/README.md): an

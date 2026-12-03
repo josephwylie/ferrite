@@ -96,9 +96,9 @@ pub struct Settings {
     /// macOS, the Run key on Windows. Default: true.
     pub start_at_login: bool,
     /// Whether a transcript shows the model's thinking (Claude's thinking,
-    /// Codex's reasoning summaries) as `∴` rows between the calls. The
-    /// approved transcript has none, so they are kept off it and shown from
-    /// the ⌘K palette's `show thinking`. Default: false.
+    /// Codex's reasoning summaries), folded into `Thought (×3)` step rows
+    /// as the prototype draws them; the ⌘K palette's `hide thinking` keeps
+    /// them off. Default: true.
     pub show_thinking: bool,
     /// Whether agents may show interactive visuals inline (Ferrite's own
     /// `show_visual` tool), and how readily: Off (not offered), When asked,
@@ -294,39 +294,28 @@ pub enum NavShelf {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContextCardItem {
     Environment,
-    OpenIn,
-    Scripts,
     Branch,
-    GitActions,
     Changes,
-    Servers,
-    Automations,
     Lineage,
-    SideChats,
-    Usage,
     Context,
 }
 
 impl ContextCardItem {
-    pub const ALL: [Self; 12] = [
-        Self::Environment, Self::OpenIn, Self::Scripts, Self::Branch,
-        Self::GitActions, Self::Changes, Self::Servers, Self::Automations,
-        Self::Lineage, Self::SideChats, Self::Usage, Self::Context,
+    /// The details card's groups, in its order.
+    pub const ALL: [Self; 5] = [
+        Self::Environment,
+        Self::Branch,
+        Self::Changes,
+        Self::Lineage,
+        Self::Context,
     ];
 
     pub fn id(self) -> &'static str {
         match self {
             Self::Environment => "environment",
-            Self::OpenIn => "openIn",
-            Self::Scripts => "scripts",
             Self::Branch => "branch",
-            Self::GitActions => "gitActions",
             Self::Changes => "changes",
-            Self::Servers => "servers",
-            Self::Automations => "automations",
             Self::Lineage => "lineage",
-            Self::SideChats => "sideChats",
-            Self::Usage => "usage",
             Self::Context => "context",
         }
     }
@@ -334,22 +323,15 @@ impl ContextCardItem {
     pub fn label(self) -> &'static str {
         match self {
             Self::Environment => "Environment and worktree",
-            Self::OpenIn => "Open in editor",
-            Self::Scripts => "Project scripts",
             Self::Branch => "Branch and pull request",
-            Self::GitActions => "Git actions",
             Self::Changes => "Changes",
-            Self::Servers => "Servers",
-            Self::Automations => "Automations",
             Self::Lineage => "Lineage",
-            Self::SideChats => "Side chats",
-            Self::Usage => "Usage limits",
             Self::Context => "Context window",
         }
     }
 
     pub fn default_visible(self) -> bool {
-        !matches!(self, Self::Usage | Self::Context)
+        self != Self::Context
     }
 }
 
@@ -399,7 +381,7 @@ impl Default for Settings {
             auto_update_clis: true,
             check_for_updates: true,
             start_at_login: true,
-            show_thinking: false,
+            show_thinking: true,
             visuals: crate::visual::Level::WhenAsked,
             commands: Vec::new(),
             keys: BTreeMap::new(),
@@ -718,7 +700,7 @@ mod tests {
             auto_update_clis: false,
             check_for_updates: false,
             start_at_login: false,
-            show_thinking: true,
+            show_thinking: false,
             visuals: crate::visual::Level::Automatic,
             commands: vec![crate::user_commands::UserCommand {
                 name: "run tests".to_string(),
@@ -1099,7 +1081,7 @@ mod tests {
         let mut prefs = ContextCardPreferences::default();
         assert!(prefs.is_default());
         for item in ContextCardItem::ALL {
-            assert_eq!(prefs.visible(item), !matches!(item, ContextCardItem::Usage | ContextCardItem::Context));
+            assert_eq!(prefs.visible(item), item != ContextCardItem::Context);
         }
         prefs.set(ContextCardItem::Environment, false);
         prefs.set(ContextCardItem::Context, true);

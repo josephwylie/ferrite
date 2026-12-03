@@ -1,6 +1,7 @@
 //! How transcript rows draw: reasoning, tool output and the prompt echo.
 #[allow(unused_imports)]
 use super::*;
+use crate::cockpit::surfaces::SurfaceId;
 
 #[gpui::test]
 fn short_reasoning_has_no_empty_disclosure(cx: &mut TestAppContext) {
@@ -64,7 +65,7 @@ fn the_prompt_being_read_copies_and_resends_from_commands(cx: &mut TestAppContex
 #[gpui::test]
 fn reasoning_discloses_body_without_repeating_its_heading(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("reasoning-details", 1);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new_thinking(core, cx));
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     hide_panel(&view, cx);
     hold_nav_open(&view, cx);
     cx.simulate_resize(gpui::size(px(1000.), px(700.)));
@@ -141,7 +142,7 @@ fn reasoning_discloses_body_without_repeating_its_heading(cx: &mut TestAppContex
 #[gpui::test]
 fn transcript_details_wrap_to_the_pane(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("transcript-wrap", 1);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new_thinking(core, cx));
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1000.), px(1000.)));
     let text = "Inspecting the provider transcript and preserving all the details. ".repeat(8);
     fake.streams.borrow()[0]
@@ -273,7 +274,7 @@ fn the_prompt_echo_reads_at_the_answer_size_at_every_reading_size(cx: &mut TestA
         });
         tick(cx);
         let prompt = cx.debug_bounds("transcript-prompt").unwrap();
-        let line = ferrite_ui::theme::prose_line_height(ferrite_ui::theme::tx_size(size, true));
+        let line = ferrite_ui::theme::prose_line_height(ferrite_ui::theme::answer_text_size(size));
         assert_eq!(
             prompt.size.height,
             px(line + 2. * ferrite_ui::theme::S4),
@@ -300,7 +301,7 @@ fn the_prompt_echo_reads_at_the_answer_size_at_every_reading_size(cx: &mut TestA
         });
         assert_eq!(
             echo,
-            px(ferrite_ui::theme::tx_size(size, true)),
+            px(ferrite_ui::theme::answer_text_size(size)),
             "{size:?}: the echo is set at the answer's size"
         );
     }
@@ -341,8 +342,8 @@ fn transcript_rows_share_one_content_edge_and_the_gap_table(cx: &mut TestAppCont
         })
         .unwrap();
     tick(cx);
-    // The settled turn's fold heads it, shut, its work folded away; the
-    // answer stands its padding under the fold's rule. A press opens it.
+    // The settled turn's fold heads it, shut, its work folded away. A press
+    // opens it.
     assert!(cx.debug_bounds("turn-stamp").is_none(), "no stamp at the end");
     assert!(cx.debug_bounds("tool-group-spacing-0").is_none());
     let fold = cx.debug_bounds("turn-fold-words").expect("the turn's fold");
@@ -354,43 +355,26 @@ fn transcript_rows_share_one_content_edge_and_the_gap_table(cx: &mut TestAppCont
         let fold = cx.debug_bounds("turn-fold").unwrap();
         let tools = cx.debug_bounds("tool-group-spacing-0").unwrap();
         let answer = cx.debug_bounds("transcript-answer").unwrap();
-        // The fold stands T3's row padding under the prompt's actions,
-        // the opened work its padding under the fold's rule; consecutive
-        // calls fold into one summary line.
-        use ferrite_ui::theme::{S2, S6};
-        assert_eq!(
-            fold.top() - prompt.bottom(),
-            px(S2 + ferrite_ui::theme::MESSAGE_ACTION + S6 + S2)
-        );
-        let rule = fold.bottom() + px(ferrite_ui::theme::TURN_FOLD_TEXT_B + 1.);
-        assert_eq!(tools.top() - rule, px(ferrite_ui::theme::S3));
+        // The blocks stand `S7` apart (the prototype's `.tx{gap:20px}`):
+        // the fold under the prompt, the opened work under the fold, the
+        // answer under the work; consecutive calls fold into one summary
+        // row.
+        use ferrite_ui::theme::{ICON_SM, S4, S7};
+        assert_eq!(fold.top() - prompt.bottom(), px(S7));
+        assert_eq!(tools.top() - fold.bottom(), px(S7));
         assert!(
             cx.debug_bounds("tool-row-spacing-1").is_none(),
             "a shut group draws no call rows"
         );
-        // The turn's last prose is its answer, the work log's padding
-        // under the work.
-        assert_eq!(
-            answer.top() - tools.bottom(),
-            px(ferrite_ui::theme::S4)
-        );
-        // Its actions stand under it, the first icon's ink on the prose's
-        // edge.
+        assert_eq!(answer.top() - tools.bottom(), px(S7));
+        // Its actions hang in its foot `S3` under the prose, on its edge.
         let actions = cx.debug_bounds("answer-actions").unwrap();
-        assert_eq!(
-            actions.top() - answer.bottom(),
-            px(ferrite_ui::theme::S3)
-        );
-        use ferrite_ui::theme::{MESSAGE_ACTION, ICON_SM};
-        assert_eq!(
-            actions.left(),
-            answer.left() - px((MESSAGE_ACTION - ICON_SM) / 2.)
-        );
+        assert_eq!(actions.top(), answer.bottom() + px(ferrite_ui::theme::S3));
+        assert_eq!(actions.left(), answer.left());
         // One content edge: the group's row and the answer's prose start
-        // on the content column, the summary past the row's icon gutter
-        // (the prompt's bubble keeps to the right).
-        use ferrite_ui::theme::{S3, WORK_GUTTER, S1};
-        let label = px(S1 + WORK_GUTTER + S3);
+        // on the content column, the summary past the row's icon and its
+        // gap (the prompt's bubble keeps to the right).
+        let label = px(ICON_SM + S4);
         let tools_start = caret(&view, cx, 1, 0).x;
         let answer_start = caret(&view, cx, 3, 0).x;
         assert_eq!(answer_start + label, tools_start, "answer prose sits on C1");
@@ -846,7 +830,7 @@ fn the_live_thought_wraps_inside_the_column(cx: &mut TestAppContext) {
     let (mut core, fake) = cockpit("live-thought-wraps", 1);
     let thread = core.threads()[0];
     let _ = core.send(thread, "Inspect progress".into());
-    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new_thinking(core, cx));
+    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1000.), px(700.)));
     fake.streams.borrow()[0]
         .send(SessionEvent::ThinkingDelta {
@@ -880,7 +864,7 @@ fn native_progress_follows_the_tail_and_metadata_refreshes_the_wall(cx: &mut Tes
     let (mut core, fake) = cockpit("native-progress", 1);
     let thread = core.threads()[0];
     let _ = core.send(thread, "Inspect progress".into());
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new_thinking(core, cx));
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1000.), px(700.)));
     for index in 0..70 {
         fake.streams.borrow()[0]
@@ -970,7 +954,7 @@ fn native_progress_follows_the_tail_and_metadata_refreshes_the_wall(cx: &mut Tes
 }
 
 #[gpui::test]
-fn edited_files_are_in_the_panel_and_one_click_away(cx: &mut TestAppContext) {
+fn edited_files_are_counted_in_the_panel_and_one_click_from_changes(cx: &mut TestAppContext) {
     let (core, fake, workspace) = bound_cockpit("thread-documents", Provider::Claude);
     let document = workspace.join("docs").join("generated.md");
     let source = workspace.join("src").join("generated.rs");
@@ -1034,42 +1018,21 @@ fn edited_files_are_in_the_panel_and_one_click_away(cx: &mut TestAppContext) {
     drop(stream);
     tick(cx);
 
-    // The files are the panel's Changes tab, beside the Pane: what
+    // The files are the Overview's Changes line, beside the Pane: what
     // the Thread has done, apart from what is being typed.
-    let section = cx
-        .debug_bounds("panel-changes-section")
+    let row = cx
+        .debug_bounds("panel-changes-row")
         .expect("the panel counts the edited files");
     let card = cx.update(|window, cx| view.read(cx).pane_rects(window, cx))[0].1;
-    assert!(
-        f32::from(section.left()) >= card.x + card.w,
-        "beside the Pane, not in it"
-    );
-    let link = cx
-        .debug_bounds("panel-file-0")
-        .expect("the edited Markdown file is listed in its Thread");
-    cx.simulate_click(link.center(), gpui::Modifiers::none());
+    assert!(f32::from(row.left()) >= card.x + card.w, "beside the Pane, not in it");
+    let edited = view.read_with(cx, |view, _| view.facts.get(view.panes[0].thread().unwrap()).unwrap().changed_files.len());
+    assert_eq!(edited, 2, "both edits, the Markdown and the code");
+    cx.simulate_click(row.center(), gpui::Modifiers::none());
     tick(cx);
     assert_eq!(
-        view.read_with(cx, |view, cx| view.tools.files.read(cx).active_path(view.panes[0].thread().unwrap())),
-        Some(document)
-    );
-    assert!(
-        cx.debug_bounds("panel").is_some(),
-        "the preview is the Panel's"
-    );
-    // Back to the list the way the operator goes: its Overview tab (ADR
-    // 0039: the file opened in the Files tab, not over the Pane).
-    let overview = cx.debug_bounds("panel-tab-Overview").expect("the Overview tab");
-    cx.simulate_click(overview.center(), gpui::Modifiers::none());
-    tick(cx);
-    let code = cx
-        .debug_bounds("panel-file-1")
-        .expect("a non-Markdown file is listed too");
-    cx.simulate_click(code.center(), gpui::Modifiers::none());
-    tick(cx);
-    assert_eq!(
-        view.read_with(cx, |view, cx| view.tools.files.read(cx).active_path(view.panes[0].thread().unwrap())),
-        Some(source)
+        view.read_with(cx, |view, _| view.active_surface(view.panes[0].thread().unwrap())),
+        Some(SurfaceId::Changes),
+        "one click away: the Changes tab"
     );
 }
 
@@ -1447,11 +1410,13 @@ fn wheel_inside_an_expanded_tool_group_only_scrolls_its_tools(cx: &mut TestAppCo
         "the bottom edge must not pass wheel events to the transcript"
     );
 
-    let top_fade = cx.debug_bounds("tool-group-fade-top").unwrap().center();
-    wheel(cx, top_fade, 48.);
+    // The list has no fades (the prototype's `.sbody.list`): its top edge
+    // is the list's as much as its middle.
+    let top_edge = gpui::point(group.center().x, group.top() + px(4.));
+    wheel(cx, top_edge, 48.);
     assert!(
         first_top(cx) > bottom,
-        "the top fade still scrolls the tools"
+        "the list's top edge still scrolls the tools"
     );
     assert_eq!(outer_anchor(), anchor);
     wheel(cx, group.center(), 100000.);
@@ -1464,26 +1429,13 @@ fn wheel_inside_an_expanded_tool_group_only_scrolls_its_tools(cx: &mut TestAppCo
         anchor,
         "the top edge must not pass wheel events to the transcript"
     );
-    let bottom_fade = cx.debug_bounds("tool-group-fade-bottom").unwrap().center();
-    wheel(cx, bottom_fade, -48.);
+    let bottom_edge = gpui::point(group.center().x, group.bottom() - px(4.));
+    wheel(cx, bottom_edge, -48.);
     assert!(
         first_top(cx) < start,
-        "the bottom fade still scrolls the tools"
+        "the list's bottom edge still scrolls the tools"
     );
     assert_eq!(outer_anchor(), anchor);
-
-    let before_padding = first_top(cx);
-    wheel(
-        cx,
-        gpui::point(group.center().x, group.bottom() - px(1.)),
-        -48.,
-    );
-    assert_eq!(first_top(cx), before_padding);
-    assert_eq!(
-        outer_anchor(),
-        anchor,
-        "the group padding must not pass wheel events to the transcript"
-    );
 
     wheel(cx, outside, 48.);
     assert_ne!(

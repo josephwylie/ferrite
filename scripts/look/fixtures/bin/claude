@@ -7,7 +7,8 @@ protocol (initialize, interrupt, mode changes, Ferrite's in-band MCP
 server) and plays one scripted turn per prompt from ../turns.json, in the
 frame shapes of the real captures in crates/ferrite-engine/tests/fixtures.
 
-A turn is chosen by the longest `match` string found in the prompt; a
+A turn is chosen by the longest `match` found in the prompt: a string, or
+a list of strings that are all found, as long as they are together; a
 prompt nothing matches gets the `default` turn. Each turn is a list of
 actions (see `Session.act`). Set FERRITE_LOOK_LOG to a file to log every
 frame both ways.
@@ -19,6 +20,7 @@ import os
 import queue
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -32,6 +34,10 @@ MODELS = {
     "haiku": "claude-haiku-5-5",
     "fable": "claude-fable-5-2",
 }
+# What every model call reads, as the CLI reports it; with a call's own
+# output it is the context the Session holds, of a WINDOW-token window.
+READ = {"input_tokens": 4, "cache_creation_input_tokens": 2100, "cache_read_input_tokens": 107700}
+WINDOW = 400000
 
 
 class Interrupted(Exception):
@@ -67,6 +73,8 @@ class Session:
         self.interrupted = threading.Event()
         self.busy = False
         self.mcp_ready = False
+        # Each running subagent's task id, by the call that started it.
+        self.tasks = {}
         self.ids = itertools.count(1)
         with open(os.path.join(FIXTURES, "turns.json")) as f:
             script = json.loads(f.read().replace("{cwd}", self.cwd.replace("\\", "/")))
@@ -156,8 +164,17 @@ class Session:
         elif sub == "set_model":
             self.model = MODELS.get(str(body.get("model", "")).split("[")[0], self.model)
             self.answer(rid, {})
+        elif sub == "get_context_usage":
+            self.answer(rid, {"totalTokens": sum(READ.values()) + 90, "rawMaxTokens": WINDOW,
+                              "isAutoCompactEnabled": True})
         elif sub == "mcp_status":
             self.answer(rid, {"mcpServers": [{"name": "ferrite", "status": "connected"}]})
+        elif sub == "get_context_usage":
+            # What every assistant message's usage adds up to (`assistant`):
+            # the prototype's 27% · 109.9k / 400k.
+            self.answer(rid, {"totalTokens": 109904, "rawMaxTokens": 400000, "maxTokens": 400000,
+                              "model": self.model, "isAutoCompactEnabled": True,
+                              "categories": [{"name": "Messages", "tokens": 109904}]})
         else:
             self.answer(rid, {})
 
@@ -182,8 +199,9 @@ class Session:
             if turn.get("scene") not in (None, self.scene):
                 continue
             for key in turn.get("match", []):
-                here = (1 if turn.get("scene") else 0, len(key))
-                if key in prompt and here > rank:
+                keys = key if isinstance(key, list) else [key]
+                here = (1 if turn.get("scene") else 0, sum(map(len, keys)))
+                if all(each in prompt for each in keys) and here > rank:
                     best, rank = turn, here
         if best is None:
             best = next(t for t in self.turns if t.get("id") == "default")
@@ -220,13 +238,12 @@ class Session:
             self.emit({"type": "prompt_suggestion", "session_id": self.sid, "suggestion": script["suggest"]})
 
     def result(self, started, uids, interrupted=False):
-        usage = {"input_tokens": 4, "cache_creation_input_tokens": 2100, "cache_read_input_tokens": 107800,
-                 "output_tokens": 912}
+        usage = {**READ, "output_tokens": 912}
         value = {"type": "result", "subtype": "success", "is_error": False, "terminal_reason": "completed",
                  "duration_ms": int((time.monotonic() - started) * 1000), "duration_api_ms": 0, "num_turns": 1,
                  "result": self.last_text, "stop_reason": "end_turn", "session_id": self.sid,
                  "total_cost_usd": 0.0, "usage": usage,
-                 "modelUsage": {self.model: {"inputTokens": 4, "outputTokens": 912, "contextWindow": 400000,
+                 "modelUsage": {self.model: {"inputTokens": 4, "outputTokens": 912, "contextWindow": WINDOW,
                                              "maxOutputTokens": 64000}},
                  "permission_denials": [], "user_message_uuids": uids, "queued_turn_count": 0,
                  "uuid": str(uuid.uuid4())}
@@ -246,8 +263,7 @@ class Session:
         return f"msg_look_{os.getpid()}_{next(self.ids)}"
 
     def assistant(self, block, parent=None, mid=None):
-        usage = {"input_tokens": 4, "cache_creation_input_tokens": 2100, "cache_read_input_tokens": 107800,
-                 "output_tokens": 90}
+        usage = {**READ, "output_tokens": 90}
         self.frame("assistant", parent, message={"model": self.model, "id": mid or self.message_id(),
                                                  "type": "message", "role": "assistant", "content": [block],
                                                  "stop_reason": None, "usage": usage})
@@ -305,14 +321,16 @@ class Session:
     def act(self, action, parent=None):
         """One scripted step. Keys:
         say / think: stream a text or thinking block (`chunk`, `every_ms`).
-        tool: a tool call with `input` and `result`; `hold` leaves it running.
+        tool: a tool call with `input` and `result`; `hold` leaves it running;
+        in a subagent, `progress` is the summary its task reports once the call starts.
         ask: a tool call that asks permission first (`suggestions`).
         question: AskUserQuestion with `questions`.
         plan: ExitPlanMode asking approval of `plan`.
         elicit: an MCP elicitation (`mode` form or url).
         mcp: a call to Ferrite's own tool (`update_plan`, `wrap_up`, …) with `args`.
         agents: subagents run under Agent calls; one with `hold` stays working.
-        background: a Bash command left running in the background.
+        background: a Bash command launched into the background; with `exit`
+          its task ends at once with that code.
         limits: a rate_limit_event (`five_hour`, `seven_day` as fractions).
         use: the steps of a named block. until: hold until a signal file.
         sleep (ms), hold (true: until interrupted), run (a shell command),
@@ -330,6 +348,9 @@ class Session:
                 self.last_text = action["say"]
         if "tool" in action:
             tid = self.tool_use(action["tool"], action.get("input", {}), parent)
+            if "progress" in action:
+                self.frame("system", subtype="task_progress", task_id=self.tasks[parent], tool_use_id=parent,
+                           summary=action["progress"], last_tool_name=action["tool"])
             if action.get("hold") or action.get("until"):
                 self.hold(action.get("until"))
             self.pause(action.get("ms", 40))
@@ -417,6 +438,7 @@ class Session:
                     "run_in_background": agent.get("background", False)}
             tid = self.tool_use("Agent", args, parent, agent.get("key") and f"toolu_look_{agent['key']}")
             task = uuid.uuid4().hex[:17]
+            self.tasks[tid] = task
             self.frame("system", subtype="task_started", task_id=task, tool_use_id=tid,
                        description=agent["description"], subagent_type=args["subagent_type"],
                        is_backgrounded=args["run_in_background"], spawn_depth=1, task_type="local_agent",
@@ -449,16 +471,26 @@ class Session:
                 "run_in_background": True}
         tid = self.tool_use("Bash", args, parent)
         task = uuid.uuid4().hex[:9]
-        output = os.path.join("/tmp", f"look-bg-{task}.output")
+        output = os.path.join(tempfile.gettempdir(), f"look-bg-{task}.output")
         with open(output, "w") as f:
             f.write(spec.get("output", ""))
         self.frame("system", subtype="task_started", task_id=task, tool_use_id=tid, description=args["description"],
                    is_backgrounded=True, task_type="local_bash")
-        self.tool_result(tid, f"Command running in background with ID: {task}. Output is being written to: {output}.",
-                         parent)
+        self.tool_result(tid, {"content": f"Command running in background with ID: {task}. "
+                                          f"Output is being written to: {output}.",
+                               "tool_use_result": {"stdout": "", "stderr": "", "interrupted": False, "isImage": False,
+                                                   "backgroundTaskId": task}}, parent)
+        if "exit" in spec:
+            status = "completed" if spec["exit"] == 0 else "failed"
+            self.frame("system", subtype="task_notification", task_id=task, tool_use_id=tid, status=status,
+                       output_file=output,
+                       summary=f'Background command "{args["description"]}" {status} (exit code {spec["exit"]})')
 
 
 def main(argv):
+    # Ferrite reads UTF-8 lines ending in a bare newline, on Windows too.
+    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     if argv[:1] in (["--version"], ["-v"]):
         print(f"{VERSION} (Claude Code)")
         return 0

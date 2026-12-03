@@ -41,39 +41,18 @@ pub(crate) struct Environment {
     /// The CLIs the machine last said are not signed in.
     signed_out: Vec<Provider>,
     /// The CLIs' versions as the machine last said (`--version`), for
-    /// Settings › About and the empty board: (claude, codex).
+    /// Settings › About: (claude, codex).
     pub(super) cli_versions: Option<(SharedString, SharedString)>,
-    /// Whether the empty board has asked for the versions: it asks once a
-    /// window, whichever machine Settings edits.
-    board_asked: bool,
 }
 
 impl Environment {
     /// Settings edits `machine` from now: what was asked of the one before
-    /// and heard from it is forgotten. The empty board's one ask stays
-    /// asked.
+    /// and heard from it is forgotten.
     fn edit(&mut self, machine: MachineId) {
         *self = Self {
             machine: Some(machine),
-            board_asked: self.board_asked,
             ..Self::default()
         };
-    }
-
-    /// Whether the empty board asks for the CLIs' versions now: once, while
-    /// none are known.
-    pub(super) fn board_asks(&mut self) -> bool {
-        if self.cli_versions.is_some() || self.board_asked {
-            return false;
-        }
-        self.board_asked = true;
-        true
-    }
-
-    /// The empty board never asks: a scene's versions are its own.
-    #[cfg(feature = "visual-reference")]
-    pub(super) fn hold_board_ask(&mut self) {
-        self.board_asked = true;
     }
 }
 
@@ -131,12 +110,13 @@ impl CockpitView {
         self.place_of(machine, cx)
     }
 
-    /// What Settings' pages about a machine say atop them, as T3 Code's
-    /// say the environment they apply to: `Applying settings on box`.
-    /// With no machine held there is none to name.
+    /// What Settings' pages about a machine say atop them when it is
+    /// another machine: `Applying settings on box`. About this computer,
+    /// or with no machine held, nothing.
     pub(super) fn settings_scope(&self, cx: &gpui::App) -> Option<SharedString> {
-        self.settings_machine(cx)?;
-        Some(format!("Applying settings on {}", self.machine_place(cx)).into())
+        let machine = self.settings_machine(cx)?;
+        self.elsewhere(machine, cx)
+            .then(|| format!("Applying settings on {}", self.machine_place(cx)).into())
     }
 
     /// Whether Settings is about a machine other than this computer, or

@@ -7,8 +7,8 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, AvailableSpace, BorderStyle, Bounds, BoxShadow, ClickEvent, CursorStyle,
-    Edges, Element, ElementId, FocusHandle, Global, GlobalElementId, Half, HighlightStyle, Hitbox,
+    AnyElement, App, AvailableSpace, BorderStyle, Bounds, BoxShadow, ClickEvent, ContentMask,
+    CursorStyle, Edges, Element, ElementId, FocusHandle, Global, GlobalElementId, Half, HighlightStyle, Hitbox,
     HitboxBehavior, InspectorElementId, InteractiveElement as _, IntoElement, LayoutId,
     MouseButton, MouseClickEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
     Role, SharedString, StatefulInteractiveElement as _, StyledText, Styled as _, TextLayout,
@@ -224,12 +224,11 @@ impl InlineSelectionProjection {
         }
     }
 
-    pub(super) fn paint_retained_atomic(&self, handle: &crate::TextSelectionHandle, ordinal: usize, window: &mut Window, cx: &App) {
+    /// Ferrite: where each retained range (a cited passage) lies in this
+    /// atomic projection, recorded unpainted: a cited passage is not marked.
+    pub(super) fn record_retained_atomic(&self, handle: &crate::TextSelectionHandle, ordinal: usize, cx: &App) {
         for retained in handle.retained_ranges(cx) {
             let selected = selection_for_document_range(&self.text, ordinal, self.source_offset, retained.range.get()).is_some();
-            if selected {
-                window.paint_quad(gpui::fill(self.bounds, crate::Theme::global(cx).tokens.colors.selection));
-            }
             retained.record(ordinal, self.source_offset, self.source_text(), selected.then_some(self.bounds));
         }
     }
@@ -787,13 +786,17 @@ impl Inline {
                 continue;
             }
             let lines = code_line_bounds(&self.text, text_layout, range.clone(), line_height);
+            let (edges, ring) = match wash.ring {
+                Some(ring) => (Edges::all(px(1.)), ring),
+                None => (Edges::default(), gpui::transparent_black()),
+            };
             for bounds in wash_bounds(&lines, wash) {
                 window.paint_quad(quad(
                     bounds,
                     wash.radius,
                     wash.color,
-                    Edges::default(),
-                    gpui::transparent_black(),
+                    edges,
+                    ring,
                     BorderStyle::default(),
                 ));
             }
@@ -801,8 +804,9 @@ impl Inline {
     }
 
     /// Ferrite: a wash under each occurrence of the enclosing view's find
-    /// needle (`TextFind`), one quad per wrapped line, over this inline's
-    /// slice of its source run (`root`), `offset` into the run.
+    /// needle (`TextFind`), one quad per wrapped line as tall as the glyphs,
+    /// over this inline's slice of its source run (`root`), `offset` into
+    /// the run. Returns the active occurrence's marks.
     fn paint_find(
         &self,
         text_layout: &TextLayout,
@@ -810,13 +814,13 @@ impl Inline {
         offset: usize,
         window: &mut Window,
         cx: &App,
-    ) {
+    ) -> Vec<Bounds<Pixels>> {
         let Some(view) = GlobalState::global(cx).text_view_state() else {
-            return;
+            return Vec::new();
         };
         let view = view.read(cx);
         if view.find.is_none() {
-            return;
+            return Vec::new();
         }
         let source = if std::ptr::eq(root.as_ptr(), Arc::as_ptr(&self.state)) {
             self.text.clone()
@@ -825,60 +829,63 @@ impl Inline {
                 .upgrade()
                 .and_then(|root| root.try_lock().ok().map(|root| root.text.clone()))
             else {
-                return;
+                return Vec::new();
             };
             text
         };
         let line_height = text_layout.line_height();
+        let glyphs = text_layout
+            .line_layouts()
+            .first()
+            .map_or(line_height, |line| line.unwrapped_layout.ascent + line.unwrapped_layout.descent);
+        let inset = ((line_height - glyphs) / 2.).max(px(0.));
         super::find::paint_marks(
             view,
             root.as_ptr() as usize,
             &source,
             offset..offset + self.text.len(),
             text_layout.bounds(),
-            |range| code_line_bounds(&self.text, text_layout, range, line_height),
+            |range| {
+                code_line_bounds(&self.text, text_layout, range, line_height)
+                    .into_iter()
+                    .map(|line| {
+                        Bounds::from_corners(
+                            point(line.left(), line.top() + inset),
+                            point(line.right(), line.bottom() - inset),
+                        )
+                    })
+                    .collect()
+            },
             window,
-        );
+        )
     }
 
-    /// Ferrite: the veil over this inline's slice of its source run (`root`,
-    /// `offset` into it) still fading in (`TextFresh`).
-    fn paint_fresh(
+    /// Ferrite: the lines of this inline's slice of its source run (`root`,
+    /// `offset` into it) still arriving (`TextFresh`).
+    fn arriving(
         &self,
         text_layout: &TextLayout,
         root: &Weak<Mutex<InlineState>>,
         offset: usize,
-        window: &mut Window,
         cx: &App,
-    ) {
-        let Some(view) = GlobalState::global(cx).text_view_state() else {
-            return;
-        };
-        let view = view.read(cx);
-        if view.fresh.is_none() {
-            return;
-        }
+    ) -> Option<super::fresh::Arriving> {
+        let view = GlobalState::global(cx).text_view_state()?.read(cx);
+        view.fresh.as_ref()?;
         let root_len = if std::ptr::eq(root.as_ptr(), Arc::as_ptr(&self.state)) {
             self.text.len()
         } else {
-            let Some(len) = root
-                .upgrade()
-                .and_then(|root| root.try_lock().ok().map(|root| root.text.len()))
-            else {
-                return;
-            };
-            len
+            root.upgrade()
+                .and_then(|root| root.try_lock().ok().map(|root| root.text.len()))?
         };
         let line_height = text_layout.line_height();
-        super::fresh::paint_veil(
+        super::fresh::arriving(
             view,
             root.as_ptr() as usize,
             root_len,
             offset..offset + self.text.len(),
             |range| code_line_bounds(&self.text, text_layout, range, line_height),
             cx.background_executor().now(),
-            window,
-        );
+        )
     }
 
     /// Ferrite: each underline, one stroke per wrapped line, from its first
@@ -937,6 +944,27 @@ impl Inline {
         window: &mut Window,
         color: gpui::Hsla,
     ) -> Vec<Bounds<Pixels>> {
+        let rects = Self::selection_rects(selection, text_layout, bounds);
+        for rect in &rects {
+            window.paint_quad(quad(
+                *rect,
+                px(0.),
+                color,
+                Edges::default(),
+                gpui::transparent_black(),
+                BorderStyle::default(),
+            ));
+        }
+        rects
+    }
+
+    /// Ferrite: the rectangles a selection covers, kept for what places
+    /// itself by the selection (`TextSelection::painted_bounds`).
+    fn selection_rects(
+        selection: &Selection,
+        text_layout: &TextLayout,
+        bounds: &Bounds<Pixels>,
+    ) -> Vec<Bounds<Pixels>> {
         let mut start = selection.start;
         let mut end = selection.end;
         if end < start {
@@ -950,8 +978,6 @@ impl Inline {
         };
 
         let line_height = text_layout.line_height();
-        // Ferrite: the rectangles, kept for what places itself by the
-        // selection (`TextSelection::painted_bounds`).
         let mut rects = Vec::new();
         if start_position.y == end_position.y {
             rects.push(Bounds::from_corners(
@@ -972,16 +998,6 @@ impl Inline {
             rects.push(Bounds::from_corners(
                 point(bounds.left(), end_position.y),
                 point(end_position.x, end_position.y + line_height),
-            ));
-        }
-        for rect in &rects {
-            window.paint_quad(quad(
-                *rect,
-                px(0.),
-                color,
-                Edges::default(),
-                gpui::transparent_black(),
-                BorderStyle::default(),
             ));
         }
         rects
@@ -1145,16 +1161,39 @@ impl Element for Inline {
         if let Some(wash) = self.code_wash {
             self.paint_code_wash(&text_layout, wash, window);
         }
-        // Ferrite: a find bar's occurrences, under the text.
-        self.paint_find(&text_layout, &source_root, source_offset, window, cx);
-        self.styled_text
-            .paint(global_id, None, bounds, &mut (), &mut (), window, cx);
+        // Ferrite: a find bar's occurrences, under the text, and the active
+        // one's glyphs drawn again in its ink over its mark.
+        let current = self.paint_find(&text_layout, &source_root, source_offset, window, cx);
+        // Ferrite: streamed words still arriving are the view's `TextFresh`
+        // to paint, over the rest.
+        let arriving = self.arriving(&text_layout, &source_root, source_offset, cx);
+        let styled_text = &mut self.styled_text;
+        let mut paint_text =
+            |window: &mut Window| styled_text.paint(global_id, None, bounds, &mut (), &mut (), window, cx);
+        let arrived = match &arriving {
+            Some(arriving) => window.divert_glyphs(arriving.regions(), paint_text).1,
+            None => {
+                paint_text(window);
+                Vec::new()
+            }
+        };
+        if let Some(ink) = GlobalState::global(cx)
+            .text_view_state()
+            .and_then(|view| view.read(cx).find.as_ref().map(|find| find.active_ink))
+        {
+            for mark in current {
+                window.with_content_mask(Some(ContentMask { bounds: mark }), |window| {
+                    text_layout.paint_inked(ink, window, cx)
+                });
+            }
+        }
         let hover_only = GlobalState::global(cx)
             .text_view_state()
             .is_some_and(|state| state.read(cx).text_view_style.link_underline_on_hover());
         self.paint_underlines(&text_layout, hover_only, window);
-        // Ferrite: streamed words still fading in, veiled over the text.
-        self.paint_fresh(&text_layout, &source_root, source_offset, window, cx);
+        if let Some(arriving) = arriving {
+            arriving.paint(&arrived, window);
+        }
 
         let (document_range, ordinal, source_offset) = GlobalState::global(cx)
             .text_view_state()
@@ -1175,7 +1214,7 @@ impl Element for Inline {
             for retained in handle.retained_ranges(cx) {
                 let selected = selection_for_document_range(&self.text, ordinal, source_offset, retained.range.get());
                 let last = selected.as_ref().and_then(|selected| {
-                    Self::paint_selection(selected, &text_layout, &bounds, window, if document_range.is_some() { gpui::transparent_black() } else { crate::Theme::global(cx).tokens.colors.selection }).last().copied()
+                    Self::selection_rects(selected, &text_layout, &bounds).last().copied()
                 });
                 retained.record(ordinal, source_offset, retained_source.clone(), last);
             }
@@ -1562,6 +1601,7 @@ mod tests {
             overhang: px(0.),
             pad,
             inset_y: px(1.),
+            ring: None,
         };
         let bounds = super::wash_bounds(&[line], wash)[0];
         let first_glyph = x(2);

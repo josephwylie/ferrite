@@ -18,6 +18,9 @@ use crate::icons;
 use crate::motion::{self, Tween};
 use crate::theme::*;
 
+/// The chevrons' size: each slot takes its square from the row.
+const CHEVRON: IconSize = IconSize::Compact;
+
 /// How far a chevron scrolls a row showing `visible` of its tabs.
 pub fn tab_scroll_step(visible: f32) -> f32 {
     (visible * SURFACE_TAB_SCROLL_SHARE).max(SURFACE_TAB_SCROLL_MIN)
@@ -116,7 +119,7 @@ impl TabScroll {
     /// the most it scrolls and the slots' own width recover whichever state
     /// the last frame drew.
     pub fn settle(&self, cx: &gpui::App) {
-        let slots = if self.slotted.get() { 2. * CTL_SM } else { 0. };
+        let slots = if self.slotted.get() { 2. * CHEVRON.side() } else { 0. };
         self.slotted.set(self.most() > slots + 0.5);
         match self.revealing.take() {
             Some(reveal) if reveal.stage == Stage::Asked => {
@@ -176,7 +179,7 @@ impl TabScroll {
         };
         // A chevron hides at its end, so what it covered is room too: a
         // stop that near the end brings the end into view.
-        let chevron = CTL_SM + S2;
+        let chevron = CHEVRON.side() + S2;
         let most = self.most();
         let to = if to <= chevron {
             0.
@@ -263,7 +266,7 @@ pub fn chevron(
         (format!("{prefix}-{}-spent", side.name()), IconState::Disabled(None))
     };
     let label = format!("Scroll tabs {}", side.name());
-    let chevron = icon_button_as(id, side.glyph(), IconSize::Compact, label, state, cx)
+    let chevron = icon_button_as(id, side.glyph(), CHEVRON, label, state, cx)
         // The keyboard reaches a hidden tab by moving to it, which reveals it.
         .tab_stop(false)
         .occlude()

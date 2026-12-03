@@ -13,7 +13,7 @@ search past Claude/Codex sessions and resume one, and warn when the
 
 1. **One picker, in the palette.** Importing a session opens the ⌘K
    palette scoped to sessions (`PaletteScope::Sessions`), reached from
-   its `import a session` command and from `/import` in any Pane —
+   its `import a past session` command and from `/import` in any Pane —
    its slash-menu row, or typed out with the menu muted.
    One-letter status filters (`b`, `w`, `i`, `d`, `a`) do not apply in
    this scope: a session has no state, so every line is a search. The Composer's

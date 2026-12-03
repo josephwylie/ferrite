@@ -1,30 +1,29 @@
-//! The column's chrome around the list (`docs/design/t3-reference/sidebar.md`
-//! §9-12): the search row under the head (the inline field, Filter, Add
-//! project and New thread), the results that replace the list while the
-//! field holds text, the foot (Settings, Pull requests, Usage, the undo
-//! notice, the update door and free disk), and a card's hover detail.
+//! The column's chrome around the list: the search row under the head (the
+//! prototype's `.nav-search`: the field, Factory, Filter, Add project and
+//! New thread), the results that replace the list while the field holds
+//! text, the undo bar and the foot (Settings, Pull requests, Usage, free
+//! disk and the update door), and a row's hover card.
 
-use gpui::prelude::*;
 use gpui::component::button::Button;
+use gpui::prelude::*;
 use gpui::{
-    anchored, deferred, div, point, px, rgb, AnyElement, App, Div, FontWeight, SharedString,
-    Stateful,
+    anchored, deferred, div, point, px, rgb, AnyElement, App, Div, SharedString, Stateful,
 };
 
 use ferrite_core::provider::Provider;
+use ferrite_ui::components::{self, icon_button, icon_frame, IconSize, IconState};
 use ferrite_ui::icons::{self, icon};
-use ferrite_ui::project_badge::{project_badge, project_badge_sized};
+use ferrite_ui::menu;
+use ferrite_ui::project_badge::project_badge;
+use ferrite_ui::status_mark::status_mark;
 use ferrite_ui::theme::*;
-use ferrite_ui::components::{self, icon_button, IconSize};
-use ferrite_ui::motion;
 
 use super::{NavTooltip, ThreadRow};
 
 // --------------------------------------------------------- the search row
 
-/// The fixed row under the head (T3's `SidebarThreadHeader`): the field
-/// taking the slack, a 4px gap, then the grouped 28px buttons. The
-/// parent supplies the horizontal inset.
+/// The fixed row under the head: the field taking the slack, then the
+/// `CTL` buttons, `S5` above the list.
 pub fn search_row(field: impl IntoElement, buttons: Vec<AnyElement>) -> Div {
     div()
         .debug_selector(|| "nav-search-row".into())
@@ -32,25 +31,22 @@ pub fn search_row(field: impl IntoElement, buttons: Vec<AnyElement>) -> Div {
         .flex_row()
         .flex_shrink_0()
         .items_center()
-        .gap(px(S2))
-        .pb(px(S4))
+        .mb(px(S5))
         .child(field)
-        .child(div().flex().flex_shrink_0().items_center().children(buttons))
+        .children(buttons)
 }
 
-/// The inline search field: 32px, radius 6, the 16px glyph in the icon
-/// ink and the line, `Search` over it while it is empty, the clear button
-/// while it is not. Under the pointer or focused, the hover fill with
-/// strong ink; focused, a 1px ring too.
+/// The inline search field (the prototype's `.nav-search .field`): `CTL`
+/// on `HOVER` at `R_CTL`, `S4` in, the 12px glyph `S3` before the line,
+/// `Search` in `TEXT_3` over it while it is empty, the clear button while
+/// it is not; the focus ring while it holds the keyboard.
 pub fn search_field(
     line: impl IntoElement,
     empty: bool,
     focused: bool,
     clear: Option<AnyElement>,
 ) -> Stateful<Div> {
-    let key = SharedString::from("nav-search");
-    let lit = focused || motion::hover_t(&key) > 0.0;
-    div()
+    let field = div()
         .id("nav-search")
         .debug_selector(|| "nav-search".into())
         .relative()
@@ -60,16 +56,15 @@ pub fn search_field(
         .min_w_0()
         .items_center()
         .h(px(CTL))
-        .gap(px(S4))
+        .gap(px(S3))
         .px(px(S4))
+        .mr(px(S2))
         .rounded(px(R_CTL))
-        .when(lit, |field| field.bg(HOVER))
-        .when(focused, |field| field.border_1().border_color(LINE_2))
-        .on_hover(motion::hover_row(key))
+        .bg(HOVER)
         .text_size(px(T_SM))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(if lit { TEXT } else { TEXT_2 }))
-        .child(icon(icons::SEARCH, ICON_LG, TEXT_2).text_color(rgb(TEXT_2)))
+        .font_weight(W_BODY)
+        .text_color(rgb(TEXT))
+        .child(icon(icons::SEARCH, ICON_SM, TEXT_3))
         .child(
             div()
                 .relative()
@@ -84,12 +79,13 @@ pub fn search_field(
                             .inset_0()
                             .flex()
                             .items_center()
-                            .text_color(rgb(TEXT_2))
+                            .text_color(rgb(TEXT_3))
                             .child("Search"),
                     )
                 }),
         )
-        .children(clear)
+        .children(clear);
+    components::focused(field, focused)
 }
 
 /// The field's clear button: a 12px close glyph.
@@ -98,142 +94,140 @@ pub fn search_clear(cx: &App) -> Button {
         .nav_tooltip("Clear search")
 }
 
-/// The Filter button: the scoped Project's badge, else the filter glyph.
+/// The Filter button: the list glyph, or the scoped Project's badge as
+/// its mark.
 pub fn filter_button(project: Option<&str>, cx: &App) -> Button {
-    let button = icon_button("nav-filter", icons::LIST_FILTER, IconSize::Standard, "Filter by project", cx);
+    const ID: &str = "nav-filter";
+    const LABEL: &str = "Filter by project";
     match project {
-        None => button,
-        Some(name) => {
-            let badge = project_badge(name).debug_selector(|| "nav-filter-badge".into());
-            button.relative().child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(rgb(GROUND))
-                    .rounded(px(R_CTL))
-                    .child(badge),
-            )
-        }
+        None => icon_button(ID, icons::LIST, IconSize::Standard, LABEL, cx),
+        Some(name) => icon_frame(ID, IconSize::Standard, LABEL, IconState::Plain, cx, |_| {
+            project_badge(name)
+                .debug_selector(|| "nav-filter-badge".into())
+                .into_any_element()
+        }),
     }
 }
 
-/// The Factory button: the factory glyph, with an attention dot at its
-/// corner while a Task needs the operator.
-pub fn factory_button(needs_you: bool, cx: &App) -> Button {
-    let button = icon_button("nav-factory", icons::FACTORY, IconSize::Standard, "Factory", cx);
+/// The Factory button: the board glyph, pressed while a Factory `shown`,
+/// with the prototype's `ACCENT` dot at its corner, cut out of the ground
+/// around it, while a Task needs the operator.
+pub fn factory_button(needs_you: bool, shown: bool, cx: &App) -> Button {
+    let button = components::icon_button_as(
+        "nav-factory",
+        icons::BOARD,
+        IconSize::Standard,
+        "Factory",
+        components::IconState::Toggle(shown),
+        cx,
+    );
     if !needs_you {
         return button;
     }
+    // A `S3` dot `S2 + HAIRLINE_W` in from the corner, a ring of the
+    // ground `S1` wide outside it: a disc in the ground under the dot, so
+    // no edge blends the two.
+    let inset = S2 + HAIRLINE_W - S1;
     button.relative().child(
-        components::status_dot(WARN)
+        div()
             .debug_selector(|| "nav-factory-attention".into())
-            .text_size(px(DOT))
-            .line_height(px(DOT))
             .absolute()
-            .top(px(S1))
-            .right(px(S1)),
+            .top(px(inset))
+            .right(px(inset))
+            .p(px(S1))
+            .rounded_full()
+            .bg(rgb(GROUND))
+            .child(div().size(px(S3)).rounded_full().bg(rgb(ACCENT))),
     )
 }
 
 // --------------------------------------------------------- the results
 
-/// The results that replace the list while the field holds text: 36px
-/// rows, the highlighted one in the active fill.
+/// The results that replace the list while the field holds text.
 pub fn results(rows: Vec<AnyElement>) -> Div {
     div()
         .debug_selector(|| "nav-results".into())
         .flex()
         .flex_col()
-        .gap(px(HAIRLINE_W))
-        .px(px(S4))
         .children(rows)
-}
-
-/// One result (T3's `SidebarSearchResultRow`): the badge, the title, the
-/// PR's number, and the age in a fixed 32px column at 12px, muted at 55%.
-pub fn result_row(row: &ThreadRow, age: SharedString, lit: bool) -> Stateful<Div> {
-    let key = row.tag().key("nav-result");
-    let hovered = motion::hover_t(&key) > 0.0;
-    let selector = key.clone();
-    div()
-        .id(key.clone())
-        .debug_selector(move || selector.to_string())
-        .relative()
-        .flex()
-        .flex_row()
-        .items_center()
-        .min_h(px(BAR))
-        .gap(px(S4))
-        .px(px(S4))
-        .rounded(px(R_CTL))
-        .when(lit || hovered, |row| {
-            row.bg(if lit { SEL } else { HOVER })
-        })
-        .on_hover(motion::hover_row(key))
-        .text_size(px(T_SM))
-        .text_color(rgb(TEXT))
-        .children(row.project.as_deref().map(project_badge))
-        .child(div().flex_1().min_w_0().truncate().child(row.name.clone()))
-        .children(row.pr.as_ref().map(|pr| {
-            div()
-                .flex_shrink_0()
-                .text_size(px(T_SM))
-                .text_color(rgb(TEXT_2))
-                .child(format!("#{}", pr.number))
-        }))
-        .children(super::card::named_machine_glyph(row))
-        .child(components::tabular(
-            div()
-                .flex_shrink_0()
-                .w(px(NAV_RESULT_AGE_W))
-                .flex()
-                .justify_end()
-                .text_size(px(T_SM))
-                .text_color(rgb(TEXT_2))
-                .opacity(NAV_RESULT_AGE_OPACITY)
-                .child(age),
-        ))
 }
 
 // ------------------------------------------------------------- the foot
 
-/// The foot (T3's `SidebarChrome` foot): its buttons, the undo notice in
-/// the free middle, then free disk and the update door at the right.
-pub fn foot(buttons: Vec<AnyElement>, notice: Option<AnyElement>, end: Vec<AnyElement>) -> Div {
+/// The undo bar over the foot (the prototype's `.undo`): `ROW` high on
+/// `GLASS` with a `LINE_2` ring, `S4` in from the column's sides, what was
+/// done, then `undo`, at `opacity` of its fade.
+pub fn undo_bar(words: SharedString, undo: impl IntoElement, opacity: f32) -> Div {
+    div()
+        .debug_selector(|| "nav-undo-notice".into())
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(S4))
+        .h(px(ROW))
+        .mx(px(S4))
+        .mb(px(S2))
+        .pl(px(S4 + S1))
+        .pr(px(S2))
+        .rounded(px(R_CTL))
+        .bg(GLASS)
+        .shadow(vec![gpui::BoxShadow {
+            inset: true,
+            color: LINE_2.into(),
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(HAIRLINE_W),
+        }])
+        .text_size(px(T_SM))
+        .text_color(rgb(TEXT))
+        .opacity(opacity)
+        .child(div().flex_1().min_w_0().truncate().child(words))
+        .child(undo)
+}
+
+/// The undo bar's button: `Undo` and its chord, `CTL_XS + S1` high at
+/// `R_CHIP`, `HOVER` under the pointer.
+pub fn undo_button(chord: Option<SharedString>, cx: &App) -> Button {
+    let clear = TRANSPARENT.into();
+    components::faded_button("nav-undo", clear, HOVER.into(), SEL.into(), rgb(TEXT).into(), cx)
+        .h(px(CTL_XS + S1))
+        .px(px(S3))
+        .rounded(px(R_CHIP))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(S4))
+                .text_size(px(T_SM))
+                .font_weight(W_LABEL)
+                .text_color(rgb(TEXT))
+                .child("Undo")
+                .children(chord.map(|chord| {
+                    div()
+                        .font_family(FONT_CODE)
+                        .text_size(px(T_XS))
+                        .line_height(px(T_XS))
+                        .text_color(rgb(TEXT_3))
+                        .child(chord)
+                })),
+        )
+}
+
+/// The foot (the prototype's `.nav-foot`): `HEAD` high, its buttons `S1`
+/// apart, then free disk and the update door at the right.
+pub fn foot(buttons: Vec<AnyElement>, end: Vec<AnyElement>) -> Div {
     div()
         .debug_selector(|| "nav-foot".into())
         .flex()
         .flex_row()
         .flex_shrink_0()
         .items_center()
-        .pt(px(S2))
-        .pb(px(S4))
+        .h(px(HEAD))
+        .mt(px(S2))
+        .gap(px(S1))
         .children(buttons)
-        .child(
-            div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .justify_center()
-                .children(notice),
-        )
+        .child(div().flex_1())
         .children(end)
-}
-
-/// The undo notice (T3's `SidebarThreadUndoNotice`): `Parked, Undo ⌘Z` at
-/// 11px in the muted ink, at `opacity` of its fade.
-pub fn undo_notice(words: SharedString, opacity: f32) -> Div {
-    div()
-        .debug_selector(|| "nav-undo-notice".into())
-        .truncate()
-        .text_size(px(T_XS))
-        .line_height(px(LH_LG))
-        .text_color(rgb(TEXT_2))
-        .opacity(opacity)
-        .child(words)
 }
 
 /// Free disk, once it runs low (`frame::free_disk_words`).
@@ -251,103 +245,65 @@ pub fn free_disk(words: String, ink: u32) -> Div {
 
 // ------------------------------------------------------------ the hover card
 
-/// What a card's hover detail says beyond the card: lines of a glyph and
-/// words.
+/// What a row's hover card says beyond its row: a fact per line, its
+/// glyph and its words.
 pub struct HoverLines {
     pub lines: Vec<(&'static str, SharedString)>,
     /// The Provider and the model serving the Thread: the last fact, under
-    /// the Provider's own mark (T3's).
+    /// the Provider's own mark.
     pub provider: Option<(Provider, SharedString)>,
 }
 
-/// A fact's line on the hover card: its mark, then its words, cut to fit.
-/// Every mark is `ICON_SM` wide, so the words share an edge.
-fn hover_fact(selector: &'static str, mark: impl IntoElement, words: SharedString) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(S3))
-        .text_color(rgb(TEXT_ROW))
-        .child(mark)
+/// A row's hover card, a popover of the prototype's (its `.pop`): the menu
+/// shell, as wide as its longest line up to `DETAILS_W`. Its head is the
+/// whole title, the row's status mark at its right (`menu::head`); under
+/// it each fact is a menu row's face (`menu::row_face`, its glyph in the
+/// row's `TEXT_2`, as the prototype's `.mi` strokes): the Project, pinned, the machine, the branch, the worktree,
+/// the model under its Provider's mark, and past a rule the pull request
+/// in its state's ink.
+pub fn hover_card(row: &ThreadRow, lines: HoverLines) -> Div {
+    let fact = |selector: &'static str, glyph: &'static str, ink: u32, words: SharedString| {
+        let item = menu::Item::new(words).leading(glyph, ink);
+        menu::row_face(&item, false, false).debug_selector(move || selector.into())
+    };
+    let pr = row.pr.as_ref().map(|pr| {
+        let item = menu::Item::new(format!("#{}", pr.number))
+            .leading(pr.state.glyph(), pr.state.tint());
+        let item = match &pr.title {
+            Some(title) => item.detail(title.clone()),
+            None => item,
+        };
+        menu::row_face(&item, false, false).debug_selector(|| "nav-hover-card-prs".into())
+    });
+    menu::shell()
+        .debug_selector(|| "nav-hover-card".into())
+        .max_w(px(DETAILS_W))
         .child(
-            div()
-                .debug_selector(move || selector.into())
-                .min_w_0()
-                .truncate()
-                .child(words),
+            menu::head(row.name.clone())
+                .children(row.status.mark().map(|mark| status_mark(Some(mark)))),
         )
+        .children(
+            row.project
+                .clone()
+                .map(|project| fact("nav-hover-project", icons::FOLDER, TEXT_2, project)),
+        )
+        .children(
+            lines
+                .lines
+                .into_iter()
+                .map(|(glyph, words)| fact("nav-hover-fact", glyph, TEXT_2, words)),
+        )
+        .children(lines.provider.map(|(provider, model)| {
+            let (glyph, ink) = ferrite_ui::provider::mark(provider);
+            fact("nav-hover-provider", glyph, ink, model)
+        }))
+        .children(pr.map(|pr| div().flex().flex_col().child(menu::rule()).child(pr)))
 }
 
-/// A card's hover detail (T3's row tooltip): placed to the right of the
-/// card, aligned to its top, 4px away, at most 320px wide, in the glass
-/// face (`menu::glass`). The Title, a line per fact, then the pull
-/// request under a rule.
-pub fn hover_card(row: &ThreadRow, lines: HoverLines, width: f32) -> AnyElement {
-    #[cfg(any(test, feature = "test-support"))]
-    super::testing::DRAWN_HOVER_CARD.with(|drawn| {
-        *drawn.borrow_mut() = lines
-            .lines
-            .iter()
-            .map(|(_, words)| words)
-            .chain(lines.provider.iter().map(|(_, model)| model))
-            .map(ToString::to_string)
-            .collect();
-    });
-    let body = ferrite_ui::menu::glass()
-        .debug_selector(|| "nav-hover-card".into())
-        .flex()
-        .flex_col()
-        .gap(px(S4))
-        .max_w(px(NAV_HOVER_CARD_MAX_W))
-        .px(px(S4))
-        .py(px(S2))
-        .font_family(FONT_UI)
-        .text_size(px(T_SM))
-        .child(
-            div()
-                .truncate()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(TEXT))
-                .child(row.name.clone()),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(S3))
-                .children(row.project.as_deref().map(|project| {
-                    hover_fact(
-                        "nav-hover-project",
-                        project_badge_sized(project, ICON_SM),
-                        SharedString::from(project.to_string()),
-                    )
-                }))
-                .children(lines.lines.into_iter().map(|(glyph, words)| {
-                    hover_fact("nav-hover-fact", icon(glyph, ICON_SM, TEXT_2), words)
-                }))
-                .children(lines.provider.map(|(provider, model)| {
-                    let (glyph, ink) = ferrite_ui::provider::mark(provider);
-                    hover_fact(
-                        "nav-hover-provider",
-                        div()
-                            .flex()
-                            .flex_shrink_0()
-                            .opacity(NAV_PROVIDER_OPACITY)
-                            .child(icon(glyph, ICON_SM, ink)),
-                        model,
-                    )
-                })),
-        )
-        .children(row.pr.as_ref().map(|pr| {
-            div()
-                .debug_selector(|| "nav-hover-card-prs".into())
-                .flex()
-                .pt(px(S3))
-                .border_t_1()
-                .border_color(LINE)
-                .child(super::card::pr_line(pr))
-        }));
-    // Absolute, so its origin is the card's corner and not inside its pad.
+/// `card` hung beside its row, `width` the nav's: `S2` past the row's
+/// right edge, its head on the row's line (the shell's `S2` above it).
+/// The row's corner is its origin, not a place inside its padding.
+pub fn beside_row(card: AnyElement, width: f32) -> AnyElement {
     div()
         .absolute()
         .top_0()
@@ -356,8 +312,8 @@ pub fn hover_card(row: &ThreadRow, lines: HoverLines, width: f32) -> AnyElement 
             deferred(
                 anchored()
                     .position_mode(gpui::AnchoredPositionMode::Local)
-                    .position(point(px(width - 2.0 * S4 + S2), px(0.)))
-                    .child(body),
+                    .position(point(px(width - 2.0 * S4 + S2), px(-S2)))
+                    .child(card),
             )
             .with_priority(1),
         )

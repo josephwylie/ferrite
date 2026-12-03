@@ -157,7 +157,7 @@ impl TranscriptScroll {
         self.list.scroll_to_end();
     }
 
-    /// Hold the list at `item_ix`, `offset` into it (a scene's turn band, a
+    /// Hold the list at `item_ix`, `offset` into it (a scene's turn prompt, a
     /// cited row): tail following pauses until the reader returns to the
     /// end.
     pub(crate) fn scroll_to(&self, item_ix: usize, offset: Pixels) {
@@ -390,16 +390,6 @@ impl TranscriptScroll {
             .flatten();
         *self.reading.borrow_mut() = place;
         adjusted
-    }
-
-    /// The rows' inset moved with the width (`theme::tx_inset_at`), a frame
-    /// after the width did: measure every row again, holding the reader's
-    /// passage where it stands.
-    pub(crate) fn remeasure_held(&self) {
-        if let Some(place) = self.reading.borrow_mut().as_mut() {
-            place.width = px(-1.);
-        }
-        self.remeasure_all();
     }
 
     /// Freeze tail following while retaining its automatic re-engagement rule.

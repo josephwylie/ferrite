@@ -239,7 +239,7 @@ fn discovery_updates_an_open_draft_picker_without_starting_a_session(cx: &mut Te
     cx.simulate_resize(gpui::size(px(1000.), px(700.)));
     tick(cx);
     view.update(cx, |view, cx| {
-        view.open_band_menu(pane::BandChip::Provider, false, cx)
+        view.open_band_menu(pane::BandChip::Provider, cx)
     });
     let models = vec![ferrite_core::ModelInfo {
         value: "gpt-future-model".into(),
@@ -295,16 +295,8 @@ fn discovery_updates_an_open_draft_picker_without_starting_a_session(cx: &mut Te
         cx.notify();
     });
     tick(cx);
-    let search = cx
-        .debug_bounds("settings-search")
-        .expect("the search field tops the sidebar");
-    cx.simulate_click(search.center(), gpui::Modifiers::none());
-    cx.simulate_input("Future Model");
-    tick(cx);
-    let choice = cx
-        .debug_bounds("settings-codex-model")
-        .expect("Settings search indexes models inside the chooser")
-        .center();
+    ferrite_ui::testing::reach_setting(cx, "settings-codex-model");
+    let choice = cx.debug_bounds("settings-codex-model").unwrap().center();
     cx.simulate_click(choice, gpui::Modifiers::none());
     cx.run_until_parked();
     cx.simulate_keystrokes("down down enter");
@@ -360,7 +352,7 @@ fn model(value: &str, display: &str, efforts: &[&str]) -> ferrite_core::ModelInf
     }
 }
 
-/// #25 AC: the keyboard-only path. `/` lists the local provider row on
+/// #25 AC: the keyboard-only path. `/model` lists the local provider row on
 /// top; ↵ opens the picker on the Thread's Provider, the ✓ on its
 /// default, every row a model under the name people say; Codex's tab
 /// lists its catalogue and ↵ picks its first: Ferrite's own act, the
@@ -375,7 +367,7 @@ fn the_slash_provider_row_opens_the_picker_and_picks_codex(cx: &mut TestAppConte
     tick(cx);
     let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
 
-    cx.simulate_input("/");
+    cx.simulate_input("/model");
     cx.run_until_parked();
     cx.simulate_keystrokes("enter");
     tick(cx);
@@ -515,7 +507,7 @@ fn a_draft_inherits_the_focused_provider_model_and_only_announced_models(cx: &mu
             ).now())
             .unwrap();
         view.open_draft(DraftTarget::Main, cx);
-        view.open_band_menu(pane::BandChip::Provider, false, cx);
+        view.open_band_menu(pane::BandChip::Provider, cx);
     });
 
     view.update(cx, |view, cx| {
@@ -579,7 +571,7 @@ fn the_first_prompt_fixes_the_provider_but_the_model_picker_stays_open(cx: &mut 
     cx.run_until_parked();
 
     // The `/model` row stays live and opens the same picker.
-    cx.simulate_input("/");
+    cx.simulate_input("/model");
     cx.run_until_parked();
     view.read_with(cx, |view, cx| {
         let row = &view.popover(cx).expect("open").rows[0];
@@ -605,7 +597,7 @@ fn escape_in_an_open_picker_never_interrupts_the_agent(cx: &mut TestAppContext) 
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1000.), px(700.)));
     tick(cx);
-    cx.simulate_input("/");
+    cx.simulate_input("/model");
     cx.run_until_parked();
     cx.simulate_keystrokes("enter");
     tick(cx);
@@ -772,13 +764,13 @@ fn command_digits_jump_to_the_listed_models(cx: &mut TestAppContext) {
     });
 }
 
-/// One popover, `MODEL_PICKER_H` tall over its footer in every state: the
-/// 44 rail, the list and the 192 Reasoning column; switching tabs or
-/// searching never resizes it. A search hides the rail and ranks every
-/// Provider's models together.
+/// One popover at the prototype's size in every state: the search line
+/// over the rail, the list and the Reasoning column, rows `ROW` high;
+/// switching tabs or searching never resizes it. A search hides the rail
+/// and ranks every Provider's models together.
 #[gpui::test]
-fn the_model_picker_is_one_popover_of_one_height(cx: &mut TestAppContext) {
-    use ferrite_ui::theme::{MODEL_PICKER_H, MODEL_PICKER_RAIL_W, REASONING_W};
+fn the_model_picker_is_one_popover_of_one_size(cx: &mut TestAppContext) {
+    use ferrite_ui::theme::{MODEL_PICKER_RAIL_W, MODEL_PICKER_W, REASONING_W, ROW};
     let (core, _fake) = cockpit("picker-height", 1);
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
@@ -787,40 +779,22 @@ fn the_model_picker_is_one_popover_of_one_height(cx: &mut TestAppContext) {
     let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
     view.update(cx, |view, cx| view.open_provider_picker(thread, cx));
     tick(cx);
-    let body = cx.debug_bounds("model-picker-body").expect("the picker's columns");
     let whole = cx.debug_bounds("model-picker").expect("the picker");
-    assert_eq!(body.size.height, px(MODEL_PICKER_H));
+    assert_eq!(whole.size.width, px(MODEL_PICKER_W));
     let rail = cx.debug_bounds("model-picker-rail").expect("the rail");
     assert_eq!(rail.size.width, px(MODEL_PICKER_RAIL_W));
     let column = cx.debug_bounds("model-picker-reasoning").expect("the column");
     assert_eq!(column.size.width, px(REASONING_W));
-    let composer = cx.debug_bounds("composer-block").expect("the box");
-    assert!(whole.bottom() <= composer.top(), "over the Composer: {whole:?} / {composer:?}");
-    let footer = cx.debug_bounds("model-picker-footer").expect("the footer");
-    let permissions = cx.debug_bounds("model-picker-permissions");
-    if let Some(permissions) = permissions {
-        assert!(
-            footer.right() - permissions.right() <= px(ferrite_ui::theme::S5 + 1.),
-            "the permissions sit at the footer's far end"
-        );
-    }
+    assert_eq!(rail.size.height, column.size.height, "the columns stand one height");
+    let row = cx.debug_bounds("model-picker-row-0").expect("a model row");
+    assert_eq!(row.size.height, px(ROW));
 
-    let pill = cx.debug_bounds("model-picker-pill").unwrap();
     let codex = cx.debug_bounds("model-picker-rail-codex").unwrap();
     cx.simulate_click(codex.center(), gpui::Modifiers::none());
-    for _ in 0..20 {
-        cx.executor().advance_clock(Duration::from_millis(16));
-        cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
-    }
+    tick(cx);
     view.read_with(cx, |view, cx| {
         assert_eq!(picker(view, cx).tab, Tab::Provider(Provider::Codex))
     });
-    let slid = cx.debug_bounds("model-picker-pill").unwrap();
-    assert!(
-        (slid.center().y - codex.center().y).abs() <= px(1.),
-        "the pill slides to its button: {pill:?} → {slid:?} / {codex:?}"
-    );
     assert_eq!(cx.debug_bounds("model-picker").unwrap(), whole, "a tab never resizes it");
 
     cx.simulate_input("gpt");
@@ -972,8 +946,9 @@ fn ferrites_effort_row_replaces_the_providers_and_a_typed_level_is_honoured(
     );
 }
 
-/// A new thread's footer says its permission mode, as a live Thread's does:
-/// the mode a new Thread starts in, beside the model, with no menu yet.
+/// A new thread's foot says its permission mode where a live Thread's
+/// picker stands, at the foot's left, the model at its right: the mode a
+/// new Thread starts in, with no menu yet.
 #[gpui::test]
 fn a_draft_says_its_permission_mode(cx: &mut TestAppContext) {
     let (core, _fake) = cockpit("draft-mode", 0);
@@ -986,7 +961,7 @@ fn a_draft_says_its_permission_mode(cx: &mut TestAppContext) {
         .debug_bounds(Box::leak(format!("draft-mode-{index}").into_boxed_str()))
         .expect("the draft's permission word");
     let model = cx.debug_bounds("draft-model-picker").expect("the model chip");
-    assert!(mode.left() > model.right(), "it follows the model: {mode:?} {model:?}");
+    assert!(mode.right() < model.left(), "it leads the model: {mode:?} {model:?}");
 }
 
 
@@ -1017,7 +992,7 @@ fn the_draft_model_chip_sets_its_effort_in_the_reasoning_column(cx: &mut TestApp
     tick(cx);
     view.read_with(cx, |view, _| {
         let open = view.model_picker().expect("the model picker is open");
-        assert!(matches!(open.pane, PaneIdentity::Draft(_)));
+        assert!(matches!(open.pane(), Some(PaneIdentity::Draft(_))));
     });
     let high = steps
         .iter()
@@ -1056,7 +1031,7 @@ fn clicking_the_footer_chip_opens_the_provider_picker(cx: &mut TestAppContext) {
     cx.simulate_resize(gpui::size(px(1000.), px(700.)));
     tick(cx);
 
-    let toolbar = cx.debug_bounds("composer-footer").unwrap();
+    let toolbar = cx.debug_bounds("composer-toolbar").unwrap();
     let row = toolbar.center().y;
     let right = f32::from(toolbar.right());
     let mut opened = false;

@@ -1,7 +1,7 @@
 //! The Settings sheet (ADR 0041), made when it opens and dropped once it
 //! has gone (ADR 0042). It owns what only the sheet reads: the page shown,
-//! the search field, the path last copied, its focus, and the Connections
-//! and Projects pages' own views. What it shows of the window it reads through a
+//! whether the diagnostics were copied, its focus, and the Connections and
+//! Projects pages' own views. What it shows of the window it reads through a
 //! `Source` (`SettingsInputs`), asked for each frame, so the window's own
 //! notify still redraws it; what the operator asks of the window it says
 //! as a `SettingsEvent`, which the window answers once the sheet's own
@@ -16,7 +16,6 @@ use ferrite_core::sound::Sound;
 use ferrite_core::ModelInfo;
 use ferrite_ui::frame::settings::{self, PageKey};
 use ferrite_ui::source::Source;
-use gpui::component::input::InputState;
 use gpui::prelude::*;
 use gpui::{
     AnyWindowHandle, App, Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription,
@@ -31,11 +30,9 @@ pub struct SettingsView {
     inputs: Source<SettingsInputs, ()>,
     /// The page the sidebar has selected; each opening starts on the first.
     page: PageKey,
-    /// The search field, made on the first frame (it needs a window).
-    search: Option<Entity<InputState>>,
-    /// The About path copied last, shown with a check until the sheet
-    /// closes.
-    copied: Option<&'static str>,
+    /// The diagnostics are on the clipboard: About says so until the
+    /// sheet closes.
+    copied: bool,
     focus: FocusHandle,
     connections: Entity<ConnectionsView>,
     projects: Entity<ProjectsView>,
@@ -120,8 +117,6 @@ pub enum SettingsEvent {
     RestartServer(AnyWindowHandle),
     StopServer(AnyWindowHandle),
     UpdateFerrite(AnyWindowHandle),
-    /// The close button closed it.
-    Closed,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -138,8 +133,7 @@ impl SettingsView {
         Self {
             inputs,
             page: PageKey::default(),
-            search: None,
-            copied: None,
+            copied: false,
             focus: cx.focus_handle(),
             connections,
             projects,
@@ -152,8 +146,8 @@ impl SettingsView {
         self.page
     }
 
-    /// The About path copied last, until the sheet closes.
-    pub fn copied(&self) -> Option<&'static str> {
+    /// The diagnostics are on the clipboard, until the sheet closes.
+    pub fn copied(&self) -> bool {
         self.copied
     }
 
@@ -175,21 +169,8 @@ impl SettingsView {
     /// The diagnostics are on the clipboard: About says so until the sheet
     /// closes.
     pub fn diagnostics_copied(&mut self, cx: &mut Context<Self>) {
-        self.copied = Some("Diagnostics");
+        self.copied = true;
         cx.notify();
-    }
-
-    /// Search for `text`, as though it were typed in the sidebar's field.
-    pub fn search(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let search = self.search_field(window, cx);
-        let text = text.to_string();
-        search.update(cx, |search, cx| search.set_value(text, window, cx));
-    }
-
-    fn search_field(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
-        self.search
-            .get_or_insert_with(|| cx.new(|cx| InputState::new(window, cx).placeholder("Search")))
-            .clone()
     }
 
     /// A listener that says `event` to the window.
@@ -241,7 +222,7 @@ impl SettingsView {
         }
     }
 
-    /// The searchable sheet's card, for the sheet host; `None` once the
+    /// The sheet's card, for the sheet host; `None` once the
     /// window has nothing to show.
     pub fn card(
         &mut self,
@@ -253,12 +234,11 @@ impl SettingsView {
                 &self.connections,
                 window,
                 |view, _, event: &PageEvent, window, cx| match event {
-                    PageEvent::Editing => view.reveal(PageKey::Connections, window, cx),
+                    PageEvent::Editing => view.show_page(PageKey::Connections, cx),
                     PageEvent::Cancelled => view.refocus(window, cx),
                 },
             ));
         }
-        let search = self.search_field(window, cx);
         let inputs = self.inputs.read(&(), cx)?;
         let connections = self
             .connections
@@ -267,29 +247,21 @@ impl SettingsView {
         let pages = self.pages(inputs, connections, projects, cx);
         let select = {
             let view = cx.entity().downgrade();
-            move |page: PageKey, window: &mut Window, cx: &mut App| {
-                let _ = view.update(cx, |view, cx| view.reveal(page, window, cx));
+            move |page: PageKey, _: &mut Window, cx: &mut App| {
+                let _ = view.update(cx, |view, cx| view.show_page(page, cx));
             }
         };
         let view = cx.entity().downgrade();
-        let step = {
-            let view = view.clone();
-            move |delta, _: &mut Window, cx: &mut App| {
-                let _ = view.update(cx, |view, cx| view.show_page(view.page.step(delta), cx));
-            }
-        };
-        let close = move |_: &mut Window, cx: &mut App| {
-            let _ = view.update(cx, |_, cx| cx.emit(SettingsEvent::Closed));
+        let step = move |delta, _: &mut Window, cx: &mut App| {
+            let _ = view.update(cx, |view, cx| view.show_page(view.page.step(delta), cx));
         };
         Some(ferrite_ui::frame::active().settings(
             ferrite_ui::frame::SettingsSheet {
                 pages,
                 selected: self.page,
-                search,
                 focus: self.focus.clone(),
                 select: Rc::new(select),
                 step: Box::new(step),
-                close: Box::new(close),
             },
             window,
             cx,
@@ -303,14 +275,6 @@ impl SettingsView {
                 .update(cx, |connections, _| connections.close_editor());
         }
         cx.notify();
-    }
-
-    /// Show `page` whole: choosing a page ends a search.
-    fn reveal(&mut self, page: PageKey, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(search) = &self.search {
-            search.update(cx, |search, cx| search.set_value("", window, cx));
-        }
-        self.show_page(page, cx);
     }
 
     /// Give the sheet back the keyboard.
@@ -501,15 +465,6 @@ impl SettingsView {
         let (claude, codex) =
             cli_versions.unwrap_or_else(|| ("checking…".into(), "checking…".into()));
         let copied = self.copied;
-        let copy = |key: &'static str, cx: &Context<Self>| {
-            let view = cx.entity().downgrade();
-            move |cx: &mut App| {
-                let _ = view.update(cx, |view, cx| {
-                    view.copied = Some(key);
-                    cx.notify();
-                });
-            }
-        };
         let mut clis: Vec<settings::Row> = providers
             .into_iter()
             .flat_map(|ProviderInputs { provider, update, signed_out, .. }| {
@@ -552,18 +507,8 @@ impl SettingsView {
         ));
         let mut about = vec![
             settings::fact("Version", version),
-            settings::path_fact(
-                "Threads",
-                dir.join("threads").display().to_string(),
-                copied == Some("Threads"),
-                copy("Threads", cx),
-            ),
-            settings::path_fact(
-                "Settings file",
-                dir.join(Settings::FILE).display().to_string(),
-                copied == Some("Settings file"),
-                copy("Settings file", cx),
-            ),
+            settings::path_fact("Threads", dir.join("threads").display().to_string()),
+            settings::path_fact("Settings file", dir.join(Settings::FILE).display().to_string()),
             settings::action(
                 "settings-copy-diagnostics",
                 "Diagnostics",
@@ -573,7 +518,7 @@ impl SettingsView {
                     .to_string()
                     .into(),
                 Some(
-                    if copied == Some("Diagnostics") {
+                    if copied {
                         "Copied"
                     } else {
                         "Copy"
@@ -747,17 +692,17 @@ impl SettingsView {
         place: SharedString,
         cx: &Context<Self>,
     ) -> settings::Group {
-        let applies = settings::fact("Applies to", place);
-        let group = settings::Group::new(Some("Machine defaults"));
+        let group = settings::Group::new(Some("Machine defaults")).scope(format!("Applies to {place}"));
         let defaults = match defaults {
             Ok(defaults) => defaults,
-            Err(unread) => return group.rows([applies, unread.clone()]),
+            Err(unread) => return group.rows([unread.clone()]),
         };
         let at_once = defaults.factory_tasks_at_once;
         let tell = Self::teller(cx);
         group.rows(
-            std::iter::once(applies)
-                .chain(unsaved.clone())
+            unsaved
+                .clone()
+                .into_iter()
                 .chain([
                     settings::toggle(
                         "settings-auto-title",
@@ -917,7 +862,7 @@ impl gpui::Focusable for SettingsView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferrite_ui::testing::{click, mount, record, shows, Heard};
+    use ferrite_ui::testing::{click, mount, reach_setting, record, shows, Heard};
     use gpui::{deferred, div, px, Focusable as _, TestAppContext, VisualTestContext};
 
     /// The sheet as the sheet host lays it: its card on the veil, and what
@@ -1014,13 +959,6 @@ mod tests {
             .join(" ")
     }
 
-    /// Search for `query`: the card is the sheet's height, so a row low on
-    /// a long page is found, as the operator finds it, to be pressed.
-    fn seek(sheet: &Entity<SettingsView>, query: &str, cx: &mut VisualTestContext) {
-        sheet.update_in(cx, |sheet, window, cx| sheet.search(query, window, cx));
-        cx.run_until_parked();
-    }
-
     fn page(sheet: &Entity<SettingsView>, cx: &mut VisualTestContext) -> PageKey {
         sheet.read_with(cx, |sheet, _| sheet.page())
     }
@@ -1086,22 +1024,21 @@ mod tests {
         assert_eq!(page(&sheet, cx), PageKey::NewThreads, "held at the head");
     }
 
-    /// A path in About copies whole on a press, and shows its check until
-    /// another is copied.
+    /// A path in About copies whole from its copy button.
     #[gpui::test]
-    fn an_about_path_copies_whole_and_shows_its_check(cx: &mut TestAppContext) {
-        let (sheet, _kept, cx) = open(inputs(), cx);
+    fn an_about_path_copies_whole(cx: &mut TestAppContext) {
+        let (_sheet, _kept, cx) = open(inputs(), cx);
         click(cx, "settings-page-about");
-        click(cx, "settings-fact-Threads");
-        assert_eq!(sheet.read_with(cx, |sheet, _| sheet.copied()), Some("Threads"));
+        click(cx, "settings-copy-Threads");
         let threads = PathBuf::from("/ferrite").join("threads").display().to_string();
         assert_eq!(
             cx.read_from_clipboard().and_then(|item| item.text()),
             Some(threads),
             "the whole path, never the ~ form"
         );
-        click(cx, "settings-fact-Settings file");
-        assert_eq!(sheet.read_with(cx, |sheet, _| sheet.copied()), Some("Settings file"));
+        click(cx, "settings-copy-Settings file");
+        let file = PathBuf::from("/ferrite").join(Settings::FILE).display().to_string();
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()), Some(file));
     }
 
     /// Each of the window's own settings is said as an edit, which the
@@ -1115,38 +1052,38 @@ mod tests {
         let (sheet, _kept, cx) = open(given, cx);
         let heard = heard(&sheet, cx);
         assert_eq!(edited(cx, &heard, "settings-provider-1", &settings).default_provider, Provider::Codex);
-        seek(&sheet, "Effort", cx);
+        reach_setting(cx, "settings-claude-effort");
         // A long ladder is a menu of its values.
         click(cx, "settings-claude-effort");
         let effort = edited(cx, &heard, "settings-claude-effort-option-0", &settings);
         assert_eq!(effort.effort_for(Provider::Claude), None, "the CLI's default");
         assert_eq!(effort.effort_for(Provider::Codex), settings.effort_for(Provider::Codex));
-        seek(&sheet, "Confirm before deleting", cx);
+        reach_setting(cx, "settings-confirm-delete");
         assert_eq!(edited(cx, &heard, "settings-confirm-delete", &settings).confirm_delete, !settings.confirm_delete);
-        seek(&sheet, "Start with the sidebar collapsed", cx);
+        reach_setting(cx, "settings-nav-collapsed");
         assert_eq!(edited(cx, &heard, "settings-nav-collapsed", &settings).nav_collapsed, !settings.nav_collapsed);
-        seek(&sheet, "Play sounds", cx);
+        reach_setting(cx, "settings-sounds");
         assert_eq!(edited(cx, &heard, "settings-sounds", &settings).sounds, !settings.sounds);
-        seek(&sheet, "Sounds for", cx);
         for provider in Provider::ALL {
             let id = match provider {
                 Provider::Claude => "settings-claude-sounds",
                 Provider::Codex => "settings-codex-sounds",
             };
+            reach_setting(cx, id);
             let after = edited(cx, &heard, id, &settings);
             assert_eq!(after.provider_sounds(provider), !settings.provider_sounds(provider), "{id}");
             for other in Provider::ALL.into_iter().filter(|other| *other != provider) {
                 assert_eq!(after.provider_sounds(other), settings.provider_sounds(other), "{id} is its own");
             }
         }
-        seek(&sheet, "System notifications", cx);
+        reach_setting(cx, "settings-system-notifications");
         assert_eq!(
             edited(cx, &heard, "settings-system-notifications", &settings).system_notifications,
             !settings.system_notifications
         );
-        seek(&sheet, "Update the CLIs automatically", cx);
+        reach_setting(cx, "settings-auto-update-clis");
         assert_eq!(edited(cx, &heard, "settings-auto-update-clis", &settings).auto_update_clis, !settings.auto_update_clis);
-        seek(&sheet, "Check for updates automatically", cx);
+        reach_setting(cx, "settings-check-for-updates");
         assert_eq!(
             edited(cx, &heard, "settings-check-for-updates", &settings).check_for_updates,
             !settings.check_for_updates
@@ -1160,28 +1097,28 @@ mod tests {
         let (sheet, _kept, cx) = open(inputs(), cx);
         let heard = heard(&sheet, cx);
         let before = ServerDefaults::default();
-        seek(&sheet, "When Claude asks before acting", cx);
+        reach_setting(cx, "settings-claude-mode");
         click(cx, "settings-claude-mode");
         assert_eq!(
             defaults_edited(cx, &heard, "settings-claude-mode-option-2").claude_permission_mode.as_deref(),
             Some("acceptEdits")
         );
-        seek(&sheet, "When Codex asks before acting", cx);
+        reach_setting(cx, "settings-codex-approval-1");
         assert_eq!(defaults_edited(cx, &heard, "settings-codex-approval-1").codex_approval_policy, "untrusted");
-        seek(&sheet, "What Codex may touch", cx);
+        reach_setting(cx, "settings-codex-sandbox");
         click(cx, "settings-codex-sandbox");
         assert_eq!(
             defaults_edited(cx, &heard, "settings-codex-sandbox-option-1").codex_sandbox.as_deref(),
             Some("read-only")
         );
-        seek(&sheet, "Name threads automatically", cx);
+        reach_setting(cx, "settings-auto-title");
         assert_eq!(defaults_edited(cx, &heard, "settings-auto-title").auto_title, !before.auto_title);
-        seek(&sheet, "Suggest follow-up prompts", cx);
+        reach_setting(cx, "settings-placeholder-suggestions");
         assert_eq!(
             defaults_edited(cx, &heard, "settings-placeholder-suggestions").placeholder_suggestions,
             !before.placeholder_suggestions
         );
-        seek(&sheet, "Linked machines", cx);
+        reach_setting(cx, "settings-linked-machines");
         assert_eq!(defaults_edited(cx, &heard, "settings-linked-machines").linked_machines, !before.linked_machines);
     }
 
@@ -1192,8 +1129,7 @@ mod tests {
         let (sheet, kept_by, cx) = open(inputs(), cx);
         let heard = heard(&sheet, cx);
         let steps = |cx: &mut VisualTestContext, selector: &str| -> Vec<(&'static str, i32)> {
-            let query = if selector.starts_with("settings-text-size") { "Text size" } else { "Tasks working at once" };
-            seek(&sheet, query, cx);
+            reach_setting(cx, selector);
             click(cx, selector);
             heard
                 .take()
@@ -1309,30 +1245,30 @@ mod tests {
     /// The CLIs say their versions once known, each its own update line,
     /// and a press updates that CLI; the automatic updates name the
     /// machine they install on. A row with an update to offer has its
-    /// button where the version goes, which search still finds it by.
+    /// button where the version goes.
     #[gpui::test]
     fn the_clis_say_their_versions_and_update_on_a_press(cx: &mut TestAppContext) {
         let (sheet, kept_by, cx) = open(SettingsInputs { cli_versions: None, ..inputs() }, cx);
         let heard = heard(&sheet, cx);
         kept(&kept_by, cx, |inputs| inputs.providers[1].update = ("Codex is up to date".into(), None));
-        seek(&sheet, "Codex CLI", cx);
+        click(cx, "settings-page-about");
         assert!(says(cx).contains("checking…"), "{}", says(cx));
         kept(&kept_by, cx, |inputs| {
             inputs.cli_versions = Some(("2.3.1 (Claude Code)".into(), "codex-cli 0.61.0".into()))
         });
+        reach_setting(cx, "settings-label-Codex CLI");
         let said = says(cx);
         assert!(said.contains("codex-cli 0.61.0") && said.contains("Codex is up to date"), "{said}");
         assert!(!said.contains("checking…"));
         assert!(!shows(cx, "settings-update-codex"), "nothing to update");
-        seek(&sheet, "2.3.1 (Claude Code)", cx);
         assert!(says(cx).contains("Claude Code 2.4.0 is out"), "{}", says(cx));
         click(cx, "settings-update-claude");
         assert!(matches!(heard.take()[..], [SettingsEvent::UpdateCli(Provider::Claude)]));
         kept(&kept_by, cx, |inputs| inputs.providers[1].update = ("Codex 0.62.0 is out".into(), Some("Update".into())));
-        seek(&sheet, "Codex CLI", cx);
+        reach_setting(cx, "settings-update-codex");
         click(cx, "settings-update-codex");
         assert!(matches!(heard.take()[..], [SettingsEvent::UpdateCli(Provider::Codex)]));
-        seek(&sheet, "Update the CLIs automatically", cx);
+        reach_setting(cx, "settings-auto-update-clis");
         assert!(says(cx).contains("installed on box"), "{}", says(cx));
     }
 
@@ -1342,9 +1278,10 @@ mod tests {
     fn a_cli_not_signed_in_there_offers_to_sign_it_in(cx: &mut TestAppContext) {
         let (sheet, kept_by, cx) = open(inputs(), cx);
         let heard = heard(&sheet, cx);
-        seek(&sheet, "Not signed in", cx);
+        click(cx, "settings-page-about");
         assert!(!shows(cx, "settings-sign-in-claude") && !shows(cx, "settings-sign-in-codex"));
         kept(&kept_by, cx, |inputs| inputs.providers[1].signed_out = true);
+        reach_setting(cx, "settings-sign-in-codex");
         assert!(says(cx).contains("Sign in to Codex on box"), "{}", says(cx));
         assert!(!shows(cx, "settings-sign-in-claude"));
         click(cx, "settings-sign-in-codex");
@@ -1398,41 +1335,17 @@ mod tests {
         sheet.update(cx, |sheet, cx| sheet.diagnostics_copied(cx));
         cx.run_until_parked();
         assert!(says(cx).contains("Copied"), "{}", says(cx));
-        assert_eq!(sheet.read_with(cx, |sheet, _| sheet.copied()), Some("Diagnostics"));
+        assert!(sheet.read_with(cx, |sheet, _| sheet.copied()));
     }
 
-    /// A search shows every row that matches it, of every page, and only
-    /// those; choosing a page ends it.
+    /// The sheet has no close control of its own: it says nothing of
+    /// closing, which the sheet host does on Escape or a press on the veil
+    /// (the Cockpit's `sheets` tests).
     #[gpui::test]
-    fn a_search_finds_its_rows_and_choosing_a_page_ends_it(cx: &mut TestAppContext) {
-        let (sheet, _kept, cx) = open(inputs(), cx);
-        click(cx, "settings-search");
-        cx.simulate_input("Suggest follow-up prompts");
-        cx.run_until_parked();
-        assert!(shows(cx, "settings-placeholder-suggestions"));
-        assert!(!shows(cx, "settings-provider-0"));
-        assert!(!shows(cx, "settings-confirm-delete"));
-        click(cx, "settings-page-about");
-        assert!(shows(cx, "settings-copy-diagnostics"), "About whole");
-        assert!(!shows(cx, "settings-placeholder-suggestions"));
-        let query = |cx: &mut VisualTestContext| {
-            let search = sheet.read_with(cx, |sheet, _| sheet.search.clone().unwrap());
-            search.read_with(cx, |search, _| search.value().to_string())
-        };
-        assert_eq!(query(cx), "");
-        sheet.update_in(cx, |sheet, window, cx| sheet.search("sandbox", window, cx));
-        cx.run_until_parked();
-        assert_eq!(query(cx), "sandbox");
-        assert!(shows(cx, "settings-codex-sandbox"));
-        assert!(!shows(cx, "settings-copy-diagnostics"));
-    }
-
-    #[gpui::test]
-    fn the_close_button_says_it_closed(cx: &mut TestAppContext) {
-        let (sheet, _kept, cx) = open(inputs(), cx);
-        let heard = heard(&sheet, cx);
-        click(cx, "settings-close");
-        assert!(matches!(heard.take()[..], [SettingsEvent::Closed]));
+    fn the_sheet_has_no_head_and_no_close_control(cx: &mut TestAppContext) {
+        let (_sheet, _kept, cx) = open(inputs(), cx);
+        assert!(!says(cx).starts_with("Settings"), "{}", says(cx));
+        assert!(!shows(cx, "settings-close"));
     }
 
     /// Another page drops the connection editor; the editor opened shows
@@ -1444,21 +1357,17 @@ mod tests {
         click(cx, "settings-page-connections");
         click(cx, "connection-add");
         assert!(shows(cx, "connection-dialog"));
-        click(cx, "settings-page-about");
+        sheet.update(cx, |sheet, cx| sheet.show(PageKey::About, cx));
+        cx.run_until_parked();
         click(cx, "settings-page-connections");
         assert!(!shows(cx, "connection-dialog"), "another page dropped the editor");
         assert!(shows(cx, "connection-add"));
         click(cx, "settings-page-about");
-        click(cx, "settings-search");
-        cx.simulate_input("Diagnostics");
-        cx.run_until_parked();
         let connections = sheet.read_with(cx, |sheet, _| sheet.connections().clone());
         connections.update_in(cx, |connections, window, cx| connections.edit(None, std::path::Path::new(""), window, cx));
         cx.run_until_parked();
         assert_eq!(page(&sheet, cx), PageKey::Connections, "the editor shows its page");
         assert!(shows(cx, "connection-dialog"));
-        let search = sheet.read_with(cx, |sheet, _| sheet.search.clone().unwrap());
-        assert_eq!(search.read_with(cx, |search, _| search.value().to_string()), "", "and ends the search");
         click(cx, "connection-close");
         let focus = sheet.read_with(cx, |sheet, cx| sheet.focus_handle(cx));
         assert!(cx.update(|window, _| focus.is_focused(window)), "the sheet has the keyboard");

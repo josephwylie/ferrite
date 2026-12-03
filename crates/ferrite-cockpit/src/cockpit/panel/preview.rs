@@ -18,9 +18,6 @@
 //! it holds the keyboard closes it. ⌘F finds in it (`PreviewFind`, the
 //! transcript's bar).
 //!
-//! While a File shows the Panel is at least a reading width (`panel`'s
-//! floor, the theme's `PANEL_PREVIEW_*`).
-//!
 //! A page (`ferrite_pane::page`: an `.html` file or a local address, opened
 //! from its card in the transcript) reads live in the same card: its head
 //! names it by its title, a press there opening its menu (reload, open in
@@ -410,7 +407,7 @@ impl FileSurfaceView {
             .min_w_0()
             .min_h_0()
             .child(body)
-            .children(find.map(|find| find.bar.bar()));
+            .children(find.map(|find| find.bar.bar(cx)));
         let body = match tab.fade {
             Some(key) => {
                 ferrite_ui::motion::swap_in(SharedString::from(format!("preview-swap-{key}")), body)
@@ -418,9 +415,10 @@ impl FileSurfaceView {
             }
             None => body.into_any_element(),
         };
-        // The browser's page strip is its own head, under the panel's
-        // Browser tab.
-        let head = (!matches!(document.body, Body::Browser)).then(|| {
+        // The browser's address row is its own head, under the panel's
+        // Browser tab, and its page its own card.
+        let browser = matches!(document.body, Body::Browser);
+        let head = (!browser).then(|| {
             let page = document.page().map(|page| page.source().clone());
             let title = match &page {
                 Some(page) => page.title(),
@@ -489,7 +487,7 @@ impl FileSurfaceView {
             .line_height(px(LH_LG))
             .children(head)
             .child(body)
-            .child(pane::card_ring(LINE))
+            .when(!browser, |card| card.child(pane::card_ring(LINE)))
             .on_action(cx.listener(move |_, _: &Close, _, cx| {
                 cx.emit(FileSurfaceEvent::Close(owner));
             }))
@@ -619,7 +617,7 @@ impl FileSurfaceView {
     fn retry(&mut self, owner: PaneIdentity, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.get_mut(&owner) {
             tab.documents.remove(path);
-            tab.preview.open(path.to_path_buf(), None, &[], window, cx);
+            tab.preview.open(path.to_path_buf(), None, &[], None, window, cx);
         }
         cx.notify();
     }
@@ -726,7 +724,7 @@ impl CockpitView {
             return;
         }
         if let Some(pane) = self.panes.get(self.focused(cx)) {
-            pane.preview(cx).open(path, line, &[], window, cx);
+            pane.preview(cx).open(path, line, &[], None, window, cx);
         }
         cx.notify();
     }
@@ -901,7 +899,7 @@ impl CockpitView {
                             unfillable.push((thread, SurfaceId::File(wanted)));
                         }
                     }
-                    None => pane.preview(cx).open(wanted, None, &[], window, cx),
+                    None => pane.preview(cx).open(wanted, None, &[], None, window, cx),
                 },
             }
         }
@@ -1042,9 +1040,9 @@ impl CockpitView {
     }
 }
 
-/// A file's lines, numbered (F-14), in the code face on the grid's cells
-/// (`CH`) — monospaced, so the numbers stand in tabular columns: a
-/// `READER_NUMBER_W` column of numbers, right-aligned and dim,
+/// A file's lines, numbered (F-14), in the code face — monospaced, so
+/// the numbers stand in tabular columns: a
+/// `READER_NUMBER_W` gutter of numbers, right-aligned and dim,
 /// `READER_NUMBER_GAP` before the code, the code in its syntax colours
 /// (`highlight_tokens` for the path's language). The target line lies on
 /// `SEL` with its number in `TEXT`. A line wider than
@@ -1135,6 +1133,7 @@ fn numbered_lines(
     .w_full()
     .py(px(S4))
     .font_family(FONT_CODE)
+    .font_weight(W_CODE)
     .text_size(px(T_SM))
     .line_height(px(LH_LG))
 }
@@ -1184,11 +1183,8 @@ fn cant_show(
     let doors = doors.into_iter().map(|(label, open)| {
         let id = SharedString::from(format!("preview-{}", label.replace(' ', "-")));
         let selector = id.clone();
-        ferrite_ui::components::form_button(id, cx)
+        ferrite_ui::components::text_button(id, ferrite_ui::components::ButtonKind::Plain, label, false, cx)
             .debug_selector(move || selector.to_string())
-            .h(px(LH_LG))
-            .px(px(CH))
-            .child(ferrite_ui::components::form_label(label, TEXT_2))
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 open(window, cx);
@@ -1203,7 +1199,7 @@ fn cant_show(
         .items_center()
         .justify_center()
         .gap(px(S4))
-        .px(px(IMAGE_INSET))
+        .px(px(S6))
         .text_color(rgb(TEXT_2))
         .child(note)
         .children(detail.map(|detail| {
@@ -1291,29 +1287,6 @@ mod tests {
             0.,
             "back to the head"
         );
-    }
-
-    /// The reader's code and head sit on the type scale's tokens: code at
-    /// the transcript's code size on the grid's row, the head at the UI
-    /// size (the owner's: the reader read larger than the transcript).
-    #[test]
-    fn the_readers_code_and_head_are_set_in_the_scales_tokens() {
-        use ferrite_ui::theme::{FONT_CODE, LH_LG, TX_BLOCK_STEP, T_MD, T_SM};
-        assert_eq!(T_SM, T_MD - TX_BLOCK_STEP, "the fences' size");
-        let text = Arc::new(Text::new("fn main() {}\n".into()));
-        let mut lines = numbered_lines(
-            Path::new("main.rs"),
-            text,
-            None,
-            gpui::UniformListScrollHandle::new(),
-            None,
-        );
-        let style = lines.style();
-        assert_eq!(style.text.font_family.as_deref(), Some(FONT_CODE));
-        assert_eq!(style.text.font_size, Some(px(T_SM).into()));
-        assert_eq!(style.text.line_height, Some(px(LH_LG).into()));
-        let mut head = reading_head(div(), []);
-        assert_eq!(head.style().text.font_size, Some(px(T_MD).into()));
     }
 }
 

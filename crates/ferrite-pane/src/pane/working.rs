@@ -1,4 +1,4 @@
-//! A running turn's header and live row, and the task list over it.
+//! A running turn's header and live row.
 
 use super::*;
 use crate::transcript::LineDisclosure;
@@ -34,34 +34,36 @@ impl PartialEq for WorkingTail {
 }
 
 impl WorkingTail {
-    /// The header's key while a turn runs; `None` with no turn running (a
-    /// Session starting, a plan left by a turn cut short).
-    pub(crate) fn header_key(&self) -> Option<u64> {
+    /// The running turn's header row, while a turn runs; `None` with no
+    /// turn running (a Session starting).
+    pub(crate) fn heading(&self) -> Option<TurnHeading> {
         match &*self.state {
-            Working::Turn { header, .. } => Some(hash_of(header)),
-            _ => None,
+            Working::Turn { header, .. } => Some(TurnHeading(header.clone())),
+            Working::Starting { .. } => None,
         }
     }
 
-    /// The running turn's header (`turn_header`).
-    pub(crate) fn header(&self) -> AnyElement {
-        match &*self.state {
-            Working::Turn { header, .. } => turn_header(header).into_any_element(),
-            _ => div().into_any_element(),
+    /// A Session starting, `key` its live row's.
+    #[cfg(test)]
+    pub(crate) fn starting(key: u64) -> Self {
+        Self {
+            key,
+            state: Rc::new(Working::Starting { still: true }),
         }
     }
 
     /// The live row at the tail, for the running turn's trailing `work`
     /// (`rows::live_start`); `disclosure` opens that work's rows above it.
-    pub(crate) fn live(&self, work: &[Block], disclosure: Option<LineDisclosure>) -> AnyElement {
-        let row =
-            match &*self.state {
-                Working::Turn { live, .. } => live_row(live, work, disclosure),
-                Working::Starting { still, solo } => starting_line(*still, *solo),
-                Working::Plan { plan, solo } => div().pt(px(theme::S6)).child(
-                    task_list(plan, Grid::pane(Default::default(), *solo), plain_step),
-                ),
-            };
+    pub(crate) fn live(
+        &self,
+        work: &[Block],
+        disclosure: Option<LineDisclosure>,
+        cx: &gpui::App,
+    ) -> AnyElement {
+        let row = match &*self.state {
+            Working::Turn { live, .. } => live_row(live, work, disclosure, cx),
+            Working::Starting { still } => starting_line(*still).into_any_element(),
+        };
         div()
             .debug_selector(|| "transcript-progress".into())
             .w_full()
@@ -83,13 +85,28 @@ fn hash_of(value: &impl std::hash::Hash) -> u64 {
 #[derive(Clone, Debug, Hash, PartialEq)]
 enum Working {
     Turn { header: Header, live: Live },
-    Starting { still: bool, solo: bool },
-    /// No turn runs, but the last one was cut short: its plan stays under
-    /// its rows, where the turn left it, the step it stopped on blocked.
-    Plan {
-        plan: Vec<(String, TaskState)>,
-        solo: bool,
-    },
+    Starting { still: bool },
+}
+
+/// The running turn's header row (`turn_header`) as the transcript's rows
+/// carry it: equal while it draws the same.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TurnHeading(Header);
+
+impl TurnHeading {
+    pub(crate) fn render(&self) -> AnyElement {
+        turn_header(&self.0).into_any_element()
+    }
+
+    /// A header whose clock reads `seconds`.
+    #[cfg(test)]
+    pub(crate) fn reading(seconds: &str) -> Self {
+        Self(Header {
+            started: None,
+            seconds: Some(seconds.to_owned()),
+            compacting: false,
+        })
+    }
 }
 
 /// The running turn's header facts.
@@ -111,19 +128,15 @@ struct Header {
 struct Live {
     /// Motion is on: the words shine, in any Pane (T3's).
     shimmer: bool,
-    /// Motion is on: the running glyph in the row's gutter turns.
-    spinning: bool,
     /// A phase that is not the model's own work (`Retrying · Server
     /// busy`, `Waiting`), which the row says in place of `Thinking`.
     phase: Option<String>,
-    /// The plan the turn works to, drawn as the task list over the row.
-    plan: Vec<(String, TaskState)>,
 }
 
 /// What stands at the transcript's tail and under the running turn's
 /// prompt (WP-A): while the transcript streams, the turn's header and live
 /// row; while a Session starts with nothing streaming yet, its starting
-/// line; a cut-short turn's plan; otherwise nothing. Only the Pane holding
+/// line; otherwise nothing. Only the Pane holding
 /// the keyboard (`focused`) shimmers. It names no key: the stop button and
 /// the placeholder say how to stop.
 pub fn working_tail(facts: WorkingFacts) -> Option<WorkingTail> {
@@ -151,25 +164,15 @@ pub fn working_tail(facts: WorkingFacts) -> Option<WorkingTail> {
             },
             live: Live {
                 shimmer: !facts.reduce_motion,
-                spinning: !facts.reduce_motion,
                 phase,
-                plan: plan_of(transcript),
             },
         }
     } else if facts.starting {
         Working::Starting {
             still: facts.reduce_motion || !facts.focused,
-            solo: facts.solo,
         }
     } else {
-        let plan = plan_of(transcript);
-        if plan.is_empty() {
-            return None;
-        }
-        Working::Plan {
-            plan,
-            solo: facts.solo,
-        }
+        return None;
     };
     Some(WorkingTail {
         key: hash_of(&working),
@@ -195,12 +198,12 @@ fn row_words() -> Div {
     )
 }
 
-/// The running turn's header (T3's `WorkingTimelineRow`): `Working for
-/// 11m 24s` under its prompt, over the fold's rule (`turn_rule`), its
-/// clock ticking once a second on its own. It does not shimmer, and has no
-/// mark, count or chevron. Before the turn's start is known it reads
-/// `Working...`; while the provider compacts, `Compacting for …` after the
-/// minimize mark.
+/// The running turn's header (the prototype's `.whead`): `Working for
+/// 11m 24s` in `T_SM` `TEXT_3`, then a hairline running to the column's
+/// edge, `LINE_2` fading out, its clock ticking once a second on its own.
+/// It does not shimmer, and has no mark, count or chevron. Before the
+/// turn's start is known it reads `Working...`; while the provider
+/// compacts, `Compacting for …` after the minimize mark.
 fn turn_header(header: &Header) -> Div {
     let clock = || match (&header.seconds, header.started) {
         (Some(seconds), _) => Some(div().child(SharedString::from(seconds.clone())).into_any_element()),
@@ -212,13 +215,13 @@ fn turn_header(header: &Header) -> Div {
             .flex()
             .items_center()
             .gap(px(theme::S4))
-            .child(icon(icons::MINIMIZE, theme::ICON_SM, TEXT_2))
+            .child(icon(icons::MINIMIZE, theme::ICON_SM, TEXT_3))
             .child(
                 div()
                     .flex()
                     .child(components::shine(
                         "Compacting for\u{a0}",
-                        TEXT_2,
+                        TEXT_3,
                         components::Shine::Activity,
                     ))
                     .child(clock),
@@ -227,33 +230,26 @@ fn turn_header(header: &Header) -> Div {
             .flex()
             .items_center()
             .gap(px(theme::S4))
-            .child(icon(icons::MINIMIZE, theme::ICON_SM, TEXT_2))
+            .child(icon(icons::MINIMIZE, theme::ICON_SM, TEXT_3))
             .child("Compacting\u{2026}"),
         (false, Some(clock)) => div().flex().child("Working for\u{a0}").child(clock),
         (false, None) => div().child("Working..."),
     };
-    turn_rule(
-        row_words()
-            .debug_selector(|| "turn-working".into())
-            .h(px(theme::CTL_SM))
-            .px(px(theme::S2))
-            .whitespace_nowrap()
-            .child(words),
-    )
-}
-
-/// The frame a turn's header and its fold share: `S2` over
-/// the row, `TURN_FOLD_TEXT_B` under it to a 1px rule of `LINE`
-/// the column's width.
-pub(crate) fn turn_rule(row: impl IntoElement) -> Div {
-    div()
+    let fading = gpui::Hsla::from(theme::LINE_2);
+    row_words()
+        .debug_selector(|| "turn-working".into())
         .w_full()
-        .min_w_0()
-        .pt(px(theme::S2))
-        .pb(px(theme::TURN_FOLD_TEXT_B))
-        .border_b_1()
-        .border_color(theme::LINE)
-        .child(row)
+        .gap(px(theme::S4))
+        .h(px(theme::LH_TX))
+        .min_h(px(theme::LH_TX))
+        .whitespace_nowrap()
+        .text_color(rgb(TEXT_3))
+        .child(words)
+        .child(div().flex_1().h(px(theme::HAIRLINE_W)).bg(gpui::linear_gradient(
+            90.,
+            gpui::linear_color_stop(fading, 0.),
+            gpui::linear_color_stop(fading.opacity(0.), 1.),
+        )))
 }
 
 /// What a settled turn's fold row draws (`turn_fold`).
@@ -264,148 +260,99 @@ pub(crate) struct FoldFace<'a> {
     /// The turn's start (its prompt's `sent_at`), its hover time.
     pub started: Option<&'a str>,
     pub open: bool,
-    /// The keyboard's target, holding its focus (↵ toggles it): its time
-    /// shows, its words brighten.
-    pub targeted: Option<&'a gpui::FocusHandle>,
 }
 
-/// A settled turn's fold (T3's turn fold, MessagesTimeline.tsx:1621-1652),
-/// on the header's frame (`turn_rule`): `Worked for 24m 55s` and its
-/// chevron, right while shut and down while open (the glyphs cross-fading,
-/// never turning), the whole row a press target with no ground, the words not
-/// selectable. Under the pointer they go `TEXT_2` → `TEXT` over
-/// `motion::HOVER_REVEAL`, and the turn's start time (`8:01 pm`) snaps in at
-/// the row's end, taking no room until it shows.
-pub(crate) fn turn_fold(
-    face: FoldFace,
-    toggle: Option<Rc<dyn Fn(&mut gpui::Window, &mut gpui::App)>>,
-) -> AnyElement {
+/// A settled turn's fold (the prototype's `.worked`): `Worked for 24m 55s`
+/// in `T_SM` `TEXT_3` and, `S2` after it, its `ICON_SM` chevron pointing
+/// right, open or shut (the prototype's never turns); one line tall, no rule, the
+/// whole row its control (`work_row::step_row`), the words not
+/// selectable. Under the pointer, or while the keyboard's walk is on it
+/// (↵ toggles it), it goes `TEXT` over `motion::HOVER_REVEAL`, and the
+/// turn's start time (`8:01 pm`) fades in at the row's far end.
+pub(crate) fn turn_fold(face: FoldFace, control: work_row::StepControl, cx: &gpui::App) -> AnyElement {
     use ferrite_ui::motion;
     let row_key = SharedString::from(format!("{}-row", face.key));
-    let button_key = SharedString::from(format!("{}-words", face.key));
-    let hovered = motion::hover_t(&row_key) > 0.;
-    let t = if face.targeted.is_some() {
+    let t = if control.targeted.is_some() {
         1.
     } else {
-        motion::hover_t(&button_key)
+        motion::hover_t(&row_key)
     };
-    let ink = motion::mix(rgb(TEXT_2).into(), rgb(TEXT).into(), t);
+    let ink = motion::mix(rgb(TEXT_3).into(), rgb(TEXT).into(), t);
     let open = face.open;
-    let chevron = motion::settled(
-        SharedString::from(format!("{}-chevron", face.key)),
-        open,
-        motion::CHEVRON,
-        move |down| {
-            let glyph = |path, opacity: f32| {
-                div()
-                    .absolute()
-                    .inset_0()
-                    .opacity(opacity)
-                    .child(icon(path, theme::ICON, TEXT_2).text_color(ink))
-            };
-            div()
-                .debug_selector(move || {
-                    if open {
-                        "turn-fold-open".into()
-                    } else {
-                        "turn-fold-shut".into()
-                    }
-                })
-                .relative()
-                .flex_shrink_0()
-                .size(px(theme::ICON))
-                .child(glyph(icons::CHEVRON_RIGHT, 1. - down))
-                .child(glyph(icons::CHEVRON_DOWN, down))
-        },
-    );
+    let chevron = div()
+        .debug_selector(move || {
+            if open {
+                "turn-fold-open".into()
+            } else {
+                "turn-fold-shut".into()
+            }
+        })
+        .flex()
+        .flex_shrink_0()
+        .child(components::chevron_at(0., theme::ICON_SM, TEXT_3).text_color(ink));
     let words = div()
-        .id(button_key.clone())
         .debug_selector(|| "turn-fold-words".into())
         .flex()
         .flex_shrink_0()
         .items_center()
         .gap(px(theme::S2))
-        .px(px(theme::S2))
-        .rounded(px(theme::R_CTL))
         .whitespace_nowrap()
-        .text_color(ink)
         .child(SharedString::from(face.label.to_owned()))
-        .child(chevron)
-        .on_hover(motion::hover_listener_with(
-            button_key,
-            motion::HOVER_REVEAL,
-            motion::HOVER_REVEAL,
-        ));
-    let time = face
-        .started
-        .filter(|_| hovered || face.targeted.is_some())
-        .map(|stamp| {
-            let time = div()
-                .id(SharedString::from(format!("{}-time", face.key)))
-                .debug_selector(|| "turn-fold-time".into())
-                .ml_auto()
-                .mr(px(theme::S2))
-                .flex_shrink_0()
-                .rounded(px(theme::R_CTL))
-                .text_size(px(theme::T_SM))
-                .text_color(rgb(TEXT_2));
-            match ferrite_core::clock::parse_local(stamp) {
-                Some(at) => time
-                    .child(SharedString::from(ferrite_core::clock::day_aware_label(
-                        at,
-                        ferrite_core::clock::now(),
-                    )))
-                    .tooltip(ferrite_ui::menu::tooltip(ferrite_core::clock::day_aware_tooltip(at))),
-                // A log from before stamps were kept: the time it printed.
-                None => time.child(SharedString::from(stamp.to_owned())),
-            }
-        });
-    let mut row = row_words()
+        .child(chevron);
+    // The prototype's `.srow .at`: unseen at rest, fading in under the
+    // pointer; at rest it is not drawn at all.
+    let time = face.started.filter(|_| t > 0.0).map(|stamp| {
+        let time = div()
+            .id(SharedString::from(format!("{}-time", face.key)))
+            .debug_selector(|| "turn-fold-time".into())
+            .ml_auto()
+            .flex_shrink_0()
+            .text_color(rgb(TEXT_3))
+            .opacity(t);
+        match ferrite_core::clock::parse_local(stamp) {
+            Some(at) => time
+                .child(SharedString::from(ferrite_core::clock::day_aware_label(
+                    at,
+                    ferrite_core::clock::now(),
+                )))
+                .tooltip(ferrite_ui::menu::tooltip(ferrite_core::clock::day_aware_tooltip(at))),
+            // A log from before stamps were kept: the time it printed.
+            None => time.child(SharedString::from(stamp.to_owned())),
+        }
+    });
+    let row = row_words()
         .id(row_key.clone())
-        .debug_selector(|| "turn-fold".into())
-        .h(px(theme::CTL_SM))
-        .pr(px(theme::S1))
+        .w_full()
+        .h(px(theme::LH_TX))
+        .min_h(px(theme::LH_TX))
         .gap(px(theme::S2))
-        .on_hover(motion::hover_row(row_key))
+        .text_color(ink)
+        .on_hover(motion::hover_listener_with(
+            row_key,
+            motion::HOVER_REVEAL,
+            motion::HOVER_REVEAL,
+        ))
         .child(words)
         .children(time);
-    // The whole row is the press, as its hover time is the whole row's.
-    if let Some(toggle) = toggle {
-        row = row
-            .cursor_pointer()
-            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                cx.stop_propagation();
-                gpui::base::TextSelection::clear(window, cx);
-                toggle(window, cx);
-            });
-    }
-    if let Some(focus) = face.targeted {
-        row = row
-            .bg(theme::SEL)
-            .rounded(px(theme::R_CTL))
-            .relative()
-            .child(
-                div()
-                    .debug_selector(|| "tool-disclosure-keyboard-target".into())
-                    .absolute()
-                    .inset_0(),
-            )
-            .track_focus(focus)
-            .key_context("ToolDisclosure");
-    }
-    turn_rule(row).into_any_element()
+    work_row::step_row(face.key, "turn-fold".into(), control, None, row, cx)
 }
 
 /// The live row at a running turn's tail (T3's `work-live` and `Thinking`
 /// rows): the newest step of its trailing `work` — `Running sed`, the
-/// program alone (`text::live_words`), or once it finished `Ran sed` — or,
-/// with no call there, `Thinking` (a phase that is not the model's own
+/// program alone (`text::live_words`), or once it finished `Ran sed`; a
+/// working subagent by its task — or, with no call there, `Thinking` (a
+/// phase that is not the model's own
 /// work, by name). Its width hugs its words, which shimmer on the Pane
 /// holding the keyboard. A thought in that work stands over it, as its
 /// leading heading or first sentence (`text::live_thought_line`), four
-/// lines at most, until the work is opened; pressed,
-/// it opens the work's rows above it (`disclosure`).
-fn live_row(live: &Live, work: &[Block], disclosure: Option<LineDisclosure>) -> Div {
+/// lines at most, until the work is opened; pressed, it opens the work's
+/// rows above it (`disclosure`).
+fn live_row(
+    live: &Live,
+    work: &[Block],
+    disclosure: Option<LineDisclosure>,
+    cx: &gpui::App,
+) -> AnyElement {
     let open = disclosure.as_ref().is_some_and(|disclosure| disclosure.open);
     let tool = work
         .iter()
@@ -417,6 +364,9 @@ fn live_row(live: &Live, work: &[Block], disclosure: Option<LineDisclosure>) -> 
         .min_by_key(|tool| tool.state != ToolState::Running);
     let (selector, words) = match (&live.phase, tool) {
         (Some(phase), _) => ("live-phase", phase.clone()),
+        (None, Some(tool)) if crate::pane::is_agent(tool, |_| true) => {
+            ("live-call", text::agent_title(tool))
+        }
         (None, Some(tool)) => ("live-call", text::live_words(tool)),
         (None, None) => ("live-thinking", "Thinking".to_owned()),
     };
@@ -437,24 +387,23 @@ fn live_row(live: &Live, work: &[Block], disclosure: Option<LineDisclosure>) -> 
         } else {
             components::Shine::Activity
         };
-        components::shine(SharedString::from(words), TEXT_2, shine)
+        components::shine(SharedString::from(words), TEXT_3, shine)
     } else {
         div().min_w_0().truncate().child(words).into_any_element()
     };
-    let mut row = row_words()
-        .debug_selector(move || selector.into())
-        .child(working_mark(live.spinning))
+    let row = row_words()
+        .h(px(theme::CTL_SM))
+        .text_size(px(theme::T_MD))
         .child(face);
-    if let Some(disclosure) = disclosure {
-        let toggle = disclosure.toggle;
-        row = row
-            .cursor_pointer()
-            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                cx.stop_propagation();
-                toggle(window, cx);
-            });
-    }
-    let planned = !live.plan.is_empty();
+    let control = work_row::StepControl {
+        press: disclosure.map(|disclosure| {
+            let toggle = disclosure.toggle;
+            work_row::StepPress::new(move |window, cx| toggle(window, cx))
+        }),
+        targeted: None,
+    };
+    let mark = Some(working_mark());
+    let row = work_row::step_row("live-row".into(), selector.into(), control, mark, row, cx);
     div()
         .flex()
         .flex_col()
@@ -462,26 +411,19 @@ fn live_row(live: &Live, work: &[Block], disclosure: Option<LineDisclosure>) -> 
         .w_full()
         .min_w_0()
         .flex_shrink_0()
-        .when(planned, |tail| tail.pt(px(theme::S6)).gap(px(theme::S6)))
-        .children(planned.then(|| {
-            div().w_full().child(task_list(
-                &live.plan,
-                Grid::pane(Default::default(), true),
-                plain_step,
-            ))
-        }))
         .children(thought.map(|thought| {
             row_words()
                 .debug_selector(|| "live-thought".into())
                 .items_start()
                 .gap(px(theme::S4))
+                .text_color(rgb(TEXT_3))
                 .child(
                     div()
                         .flex()
                         .flex_shrink_0()
                         .items_center()
                         .h(px(theme::LH_TX))
-                        .child(icon(icons::BRAIN, theme::ICON_SM, TEXT_2)),
+                        .child(icon(icons::BRAIN, theme::ICON_SM, TEXT_3)),
                 )
                 .child(
                     div()
@@ -491,28 +433,15 @@ fn live_row(live: &Live, work: &[Block], disclosure: Option<LineDisclosure>) -> 
                 )
         }))
         .child(row)
+        .into_any_element()
 }
 
-/// The live row's gutter: the app's one running glyph
-/// (`components::working_mark`), its orbs white, in a `CTL_SM`
-/// box; under reduced motion it holds still. Its selector says which. (The
-/// row's step icons, T3's, take this gutter later.)
-fn working_mark(live: bool) -> AnyElement {
-    div()
-        .debug_selector(move || {
-            if live {
-                "progress-mark-live".into()
-            } else {
-                "progress-mark-still".into()
-            }
-        })
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .size(px(theme::CTL_SM))
-        .child(components::working_mark(theme::ICON_SM, TEXT))
-        .into_any_element()
+/// The live row's mark: the app's one running glyph
+/// (`work_row::working_orbs`) in a `LIVE_MARK` slot where a step row's icon
+/// starts, so its words stand the prototype's `.orbs` nearer than a step's
+/// label; under reduced motion it holds still.
+fn working_mark() -> work_row::StepMark {
+    work_row::StepMark::new(theme::LIVE_MARK, work_row::working_orbs()).named("progress-mark")
 }
 
 /// The tail's shape while a Session starts: nothing the provider says yet,
@@ -520,30 +449,21 @@ fn working_mark(live: bool) -> AnyElement {
 /// focused Pane, assembled and still elsewhere and under reduced motion —
 /// and `Starting` in `TEXT_2`, on the live row's own line, so the row
 /// never shifts when the turn's live step replaces it.
-pub(super) fn starting_line(still: bool, solo: bool) -> Div {
+pub(super) fn starting_line(still: bool) -> Div {
     let mark = if still {
-        div()
+        work_row::mark_slot(theme::ICON_SM, icons::ferrite_icon(theme::ICON_SM))
             .debug_selector(|| "starting-mark-still".into())
-            .child(icons::ferrite_icon(theme::ICON_SM))
-            .into_any_element()
     } else {
-        div()
+        work_row::mark_slot(theme::ICON_SM, work_row::working_orbs())
             .debug_selector(|| "starting-mark-live".into())
-            .child(components::working_mark(theme::ICON_SM, TEXT))
-            .into_any_element()
     };
-    let grid = Grid::pane(Default::default(), solo);
     row_words()
         .debug_selector(|| "transcript-starting".into())
         .w_full()
-        .child(
-            div()
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .w(px(grid.gutter()))
-                .child(mark),
-        )
+        .h(px(theme::CTL_SM))
+        .gap(px(theme::S4))
+        .text_size(px(theme::T_MD))
+        .child(mark)
         .child(div().min_w_0().truncate().child("Starting"))
 }
 
@@ -633,145 +553,6 @@ impl RenderOnce for LiveClock {
     }
 }
 
-/// A plan step's state, as the task list marks it.
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-enum TaskState {
-    Done,
-    Current,
-    /// The step the turn stopped on (stopped by the operator, or failed).
-    Blocked,
-    ToDo,
-}
-
-/// The plan the turn works to, as the task list draws it, as Claude
-/// Desktop's turn box shows it (§12; `craft/claude/parity/plan-*.png`):
-/// only a plan this turn made or moved, and once the turn has ended only
-/// one it was cut short in (stopped, or failed), the step it stopped on
-/// reading blocked. A turn that ends in its answer takes its plan with it,
-/// finished or not: nothing is left to look live.
-fn plan_of(transcript: &Transcript) -> Vec<(String, TaskState)> {
-    use ferrite_core::progress::StepStatus;
-    use ferrite_core::TurnOutcome;
-    let progress = transcript.progress();
-    if !progress.has_plan || !progress.plan_touched {
-        return Vec::new();
-    }
-    let running = matches!(transcript.status(), Status::Streaming | Status::Blocked);
-    let cut_short = match transcript.turn_outcome() {
-        None if running => false,
-        Some(TurnOutcome::Interrupted | TurnOutcome::Error(_)) => true,
-        None | Some(TurnOutcome::Completed) => return Vec::new(),
-    };
-    progress
-        .plan
-        .iter()
-        .map(|step| {
-            let state = match step.status {
-                StepStatus::Completed => TaskState::Done,
-                StepStatus::InProgress if cut_short => TaskState::Blocked,
-                StepStatus::InProgress => TaskState::Current,
-                StepStatus::Pending => TaskState::ToDo,
-            };
-            (step.text.clone(), state)
-        })
-        .collect()
-}
-
-
-/// The task list (`TASK_*`): the plan the turn works to, a card on a
-/// hairline ring, one row a step — done `check-circle` and its words
-/// dimmed, the step in hand the working mark and its words
-/// strong, a step to do a dashed ring and its words in the body's ink.
-fn task_list(
-    plan: &[(String, TaskState)],
-    grid: Grid,
-    label: impl Fn(usize, &str) -> AnyElement,
-) -> Div {
-    div()
-        .debug_selector(|| "task-list".into())
-        .flex()
-        .flex_col()
-        .gap(px(theme::S3))
-        // Stretched, hanging `S2` past the column (one left edge).
-        .ml(px(-theme::S2))
-        .min_w_0()
-        .p(px(theme::S5))
-        .rounded(px(theme::R_CARD))
-        .border_1()
-        .border_color(theme::LINE)
-        .font_family(theme::FONT_UI)
-        .text_size(px(grid.activity().size))
-        .line_height(px(grid.line))
-        .children(plan.iter().enumerate().map(|(at, (words, state))| {
-            let (mark, ink) = match state {
-                TaskState::Done => (
-                    icon(icons::CHECK_CIRCLE, theme::ICON, TEXT_2).into_any_element(),
-                    TEXT_2,
-                ),
-                TaskState::Current => (
-                    components::working_mark(theme::ICON, TEXT),
-                    TEXT,
-                ),
-                TaskState::Blocked => (
-                    icon(icons::CIRCLE_MINUS, theme::ICON, TEXT_2).into_any_element(),
-                    TEXT,
-                ),
-                TaskState::ToDo => (
-                    icon(icons::CIRCLE_DASHED, theme::ICON, TEXT_2).into_any_element(),
-                    TEXT,
-                ),
-            };
-            div()
-                .flex()
-                .items_center()
-                .gap(px(theme::S4))
-                .min_w_0()
-                .child(
-                    div()
-                        .flex()
-                        .flex_shrink_0()
-                        .items_center()
-                        .justify_center()
-                        .size(px(theme::ICON))
-                        .child(mark),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(rgb(ink))
-                        .child(label(at, words)),
-                )
-        }))
-}
-
-fn plain_step(_: usize, words: &str) -> AnyElement {
-    SharedString::from(words.to_owned()).into_any_element()
-}
-
-/// The plan a completed turn kept (`Body::Plan`), drawn as the task list
-/// was: done steps checked, a step still in hand or left to do marked as
-/// such, each step's words from `label` (the transcript's selectable text).
-pub(crate) fn plan_card(
-    steps: &[ferrite_core::progress::PlanStep],
-    grid: Grid,
-    label: impl Fn(usize, &str) -> AnyElement,
-) -> Div {
-    use ferrite_core::progress::StepStatus;
-    let plan: Vec<(String, TaskState)> = steps
-        .iter()
-        .map(|step| {
-            let state = match step.status {
-                StepStatus::Completed => TaskState::Done,
-                StepStatus::InProgress => TaskState::Blocked,
-                StepStatus::Pending => TaskState::ToDo,
-            };
-            (step.text.clone(), state)
-        })
-        .collect();
-    task_list(&plan, grid, label)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -853,119 +634,5 @@ mod tests {
         };
         assert!(!header.compacting);
         assert_eq!(live.phase.as_deref(), Some("Retrying"));
-    }
-
-    fn planned(transcript: &mut Transcript) {
-        use ferrite_core::progress::{PlanStep, ProgressEvent, StepStatus};
-        let step = |text: &str, status| PlanStep {
-            text: text.into(),
-            status,
-        };
-        transcript.apply(Input::Event(SessionEvent::Progress {
-            event: ProgressEvent::Plan {
-                steps: vec![
-                    step("Read the config", StepStatus::Completed),
-                    step("Delete the build", StepStatus::InProgress),
-                    step("Rebuild", StepStatus::Pending),
-                ],
-                explanation: String::new(),
-            },
-        }));
-    }
-
-    fn states(transcript: &Transcript) -> Vec<TaskState> {
-        plan_of(transcript)
-            .into_iter()
-            .map(|(_, state)| state)
-            .collect()
-    }
-
-    fn ended(transcript: &mut Transcript, outcome: ferrite_core::TurnOutcome) {
-        transcript.apply(Input::Event(SessionEvent::TurnEnded {
-            outcome,
-            cost_usd: None,
-        }));
-    }
-
-    /// A turn cut short keeps its plan under its rows, where the turn left
-    /// it, the step it stopped on blocked — never live
-    /// (`craft/claude/parity/plan-interrupted.png`).
-    #[test]
-    fn a_plan_cut_short_stays_with_the_step_it_stopped_on_blocked() {
-        for outcome in [
-            ferrite_core::TurnOutcome::Interrupted,
-            ferrite_core::TurnOutcome::Error("overloaded".into()),
-        ] {
-            let mut transcript = Transcript::default();
-            transcript.apply(Input::Prompt("Clean up".into()));
-            planned(&mut transcript);
-            assert_eq!(
-                states(&transcript),
-                [TaskState::Done, TaskState::Current, TaskState::ToDo]
-            );
-            ended(&mut transcript, outcome);
-            assert_eq!(
-                states(&transcript),
-                [TaskState::Done, TaskState::Blocked, TaskState::ToDo]
-            );
-            let facts = WorkingFacts {
-                transcript: &transcript,
-                thread: ThreadId::new(1),
-                starting: false,
-                solo: true,
-                focused: true,
-                reduce_motion: false,
-            };
-            assert!(
-                working_tail(facts).is_some(),
-                "the idle thread still draws its plan"
-            );
-        }
-    }
-
-    /// A turn that ends in its answer takes its plan with it, finished or
-    /// not, as Claude Desktop's does (`plan-ended-unfinished.png`,
-    /// `plan-finished.png`, `plan-wrapped-up.png`): no step is left to
-    /// spin under an answer that is done. The owner's InvoiceMate thread
-    /// planned four searches, ran them, answered, and its first step spun on.
-    #[test]
-    fn a_turn_that_ends_in_its_answer_takes_its_plan_with_it() {
-        let mut transcript = Transcript::default();
-        transcript.apply(Input::Prompt("Search the forums".into()));
-        planned(&mut transcript);
-        ended(&mut transcript, ferrite_core::TurnOutcome::Completed);
-        assert!(states(&transcript).is_empty());
-        let facts = WorkingFacts {
-            transcript: &transcript,
-            thread: ThreadId::new(1),
-            starting: false,
-            solo: true,
-            focused: true,
-            reduce_motion: false,
-        };
-        assert!(working_tail(facts).is_none(), "nothing under the answer");
-    }
-
-    /// The plan is the turn's that made it: the next turn shows none until
-    /// it plans itself (`plan-next-turn.png`), and a steer folded into the
-    /// running turn keeps it.
-    #[test]
-    fn a_later_turn_shows_no_earlier_plan() {
-        let mut transcript = Transcript::default();
-        transcript.apply(Input::Prompt("Clean up".into()));
-        planned(&mut transcript);
-        transcript.apply(Input::Prompt("and the cache too".into()));
-        assert_eq!(states(&transcript).len(), 3, "a steer keeps the plan");
-        ended(&mut transcript, ferrite_core::TurnOutcome::Interrupted);
-        transcript.apply(Input::Prompt("Say hi".into()));
-        assert!(
-            states(&transcript).is_empty(),
-            "the stopped plan is not this turn's"
-        );
-        planned(&mut transcript);
-        assert_eq!(
-            states(&transcript),
-            [TaskState::Done, TaskState::Current, TaskState::ToDo]
-        );
     }
 }

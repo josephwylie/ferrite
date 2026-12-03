@@ -1,13 +1,14 @@
-use ferrite_core::settings::ContextCardItem;
+use ferrite_core::settings::ContextCardItem as Item;
 use ferrite_pane::cell::DetailsOpen;
-use ferrite_pane::details::content::{changes_tally, pr_block, tokens, Action, Content, Row};
+use ferrite_pane::details::content::{pr_state_word, Action, Content, ContextUse, Line, Row};
 use ferrite_pane::details::lineage::Lineage;
 use ferrite_ui::icons;
 
 use super::*;
 
 impl CockpitView {
-    /// The card's content for `thread` while its Pane shows `subject`.
+    /// The card's groups for `thread` while its Pane shows `subject`, each
+    /// one its menu hides left out.
     pub(in crate::cockpit) fn details_content(
         &self,
         thread: ThreadKey,
@@ -15,181 +16,107 @@ impl CockpitView {
         previous_pages: usize,
         cx: &gpui::App,
     ) -> Content {
-        use super::super::surfaces::SurfaceId;
-        use ContextCardItem as Item;
-        let mut rows = Vec::new();
+        let shown = |item| self.prefs.settings.context_card_preferences.visible(item);
+        let open = self.cockpit.read(cx).thread(thread);
+        Content {
+            environment: shown(Item::Environment).then(|| self.details_environment(thread, cx)),
+            branch: shown(Item::Branch).then(|| self.details_branch(thread)).flatten(),
+            changes: shown(Item::Changes).then(|| self.details_changes(thread, cx)).flatten(),
+            lineage: open
+                .filter(|_| shown(Item::Lineage))
+                .map_or_else(Lineage::default, |open| {
+                    let facts = self.facts.get(thread);
+                    let nothing = Default::default();
+                    super::lineage::lineage(
+                        open.activity(),
+                        subject,
+                        &self.facts.name(thread),
+                        super::lineage::Elsewhere {
+                            delegating: facts.map_or(&nothing, |facts| &facts.delegating),
+                            delegated_from: facts
+                                .and_then(|facts| facts.delegated_from.as_ref())
+                                .map(|from| self.delegator(from, cx)),
+                            serving: |server: &ferrite_core::server::ServerId| {
+                                self.serving(server, cx)
+                            },
+                        },
+                    )
+                }),
+            context: open
+                .filter(|_| shown(Item::Context))
+                .and_then(|open| open.transcript().usage())
+                .map(|usage| ContextUse {
+                    tokens: usage.total_tokens,
+                    window: usage.context_window,
+                }),
+            previous_pages,
+        }
+    }
+
+    /// Environment: the machine (`This computer`, else the linked one by
+    /// its name) over the checkout's folder, which a press on this
+    /// computer shows in the file manager.
+    fn details_environment(&self, thread: ThreadKey, cx: &gpui::App) -> Row {
         let bridge = self.cockpit.read(cx).bridge(thread.machine());
-        let mut environment = Row::new(
-            Item::Environment,
-            bridge.map_or_else(|| "Local".to_string(), |machine| machine.name().to_string()),
-            icons::machine(bridge.is_none()),
-        );
-        // "Local" says this computer: a linked machine's own checkout is
-        // just its checkout.
-        environment.meta = self.facts.get(thread).map(|facts| {
-            if facts.worktree.is_some() {
-                "Worktree"
-            } else if bridge.is_some() {
-                "Checkout"
-            } else {
-                "Local checkout"
-            }
-            .to_string()
-        });
-        rows.push(environment);
-        if let Some(path) = self.thread_path(thread, cx) {
-            let mut folder = Row::new(
-                Item::Environment,
+        let path = self.thread_path(thread, cx);
+        Row {
+            glyph: icons::machine(bridge.is_none()),
+            line: Line::Words(bridge.map_or_else(
+                || "This computer".to_string(),
+                |machine| machine.name().to_string(),
+            )),
+            under: path.as_ref().map(|path| {
                 path.file_name().map_or_else(
                     || path.to_string_lossy().into_owned(),
                     |name| name.to_string_lossy().into_owned(),
-                ),
-                icons::FOLDER,
-            );
-            folder.tooltip = Some(path.to_string_lossy().into_owned());
-            folder.action = Some(Action::Reveal(path.clone()));
-            rows.push(folder);
-            if !self.elsewhere(thread.machine(), cx) {
-                let label = if cfg!(target_os = "macos") {
-                    "Open in Finder"
-                } else if cfg!(target_os = "windows") {
-                    "Open in File Explorer"
-                } else {
-                    "Open in file manager"
-                };
-                let mut open_in = Row::new(Item::OpenIn, label, icons::FOLDER);
-                open_in.tooltip = Some(path.to_string_lossy().into_owned());
-                open_in.action = Some(Action::Reveal(path));
-                rows.push(open_in);
-            }
+                )
+            }),
+            action: path.filter(|_| bridge.is_none()).map(Action::Reveal),
         }
-        if let Some(branch) = self.thread_branch(thread) {
-            let mut row = Row::new(Item::Branch, branch.to_string(), icons::BRANCH);
-            row.tooltip = Some(branch.to_string());
-            rows.push(row);
-        }
-        if let Some(pr) = self.facts.pr(thread) {
-            let block = pr_block(pr, self.facts.watched_pr(thread));
-            let mut row = Row::new(Item::Branch, block.title.clone(), block.glyph);
-            row.tooltip = Some(block.tooltip.clone());
-            row.action = Some(Action::Surface(DetailsOpen::PullRequest(pr.number)));
-            row.pr = Some(block);
-            rows.push(row);
-        }
-        if let Some(facts) = self.facts.get(thread) {
-            if self.thread_branch(thread).is_some() {
-                if self.facts.pr(thread).is_none()
-                    && facts.status.as_ref().is_some_and(|status| status.dirty > 0)
-                {
-                    let mut create =
-                        Row::new(Item::GitActions, "Create PR", icons::GIT_PULL_REQUEST);
-                    create.tooltip = Some(
-                        "Ask the agent to commit, push, and create a pull request".to_string(),
-                    );
-                    create.action = Some(Action::CreatePr);
-                    rows.push(create);
-                }
-                let mut row = Row::new(Item::Changes, "Changes", icons::DIFF);
-                row.changes = facts
-                    .status
-                    .as_ref()
-                    .and_then(|status| status.changes.as_ref())
-                    .map(changes_tally);
-                row.tooltip = row.changes.as_ref().map(|tally| tally.against.clone());
-                if self
-                    .opener_unavailable(thread, panel::Opener::Changes, cx)
-                    .is_none()
-                {
-                    row.action = Some(Action::Surface(DetailsOpen::Changes));
-                }
-                rows.push(row);
-            }
-        }
-        let mut lineage = Lineage::default();
-        let mut provider = Provider::Claude;
-        if let Some(open) = self.cockpit.read(cx).thread(thread) {
-            provider = open.provider();
-            if self
-                .prefs
-                .settings
-                .context_card_preferences
-                .visible(Item::Lineage)
-            {
-                let facts = self.facts.get(thread);
-                let nothing = Default::default();
-                lineage = super::lineage::lineage(
-                    open.activity(),
-                    subject,
-                    &self.facts.name(thread),
-                    super::lineage::Elsewhere {
-                        delegating: facts.map_or(&nothing, |facts| &facts.delegating),
-                        delegated_from: facts
-                            .and_then(|facts| facts.delegated_from.as_ref())
-                            .map(|from| self.delegator(from, cx)),
-                        serving: |server: &ferrite_core::server::ServerId| self.serving(server, cx),
-                    },
-                );
-            }
-            if let Some(surfaces) = self.panel.surfaces.get(thread) {
-                for surface in &surfaces.tabs {
-                    if let SurfaceId::SideChat(tab) = surface {
-                        let mut row = Row::new(
-                            Item::SideChats,
-                            self.panel.side_chat.read(cx).title(thread, *tab).to_string(),
-                            icons::MESSAGES_SQUARE,
-                        );
-                        if self.side_chat_running(thread, *tab, cx) {
-                            row.meta = Some("Running".to_string());
-                        }
-                        row.action = Some(Action::Surface(DetailsOpen::SideChat(*tab)));
-                        rows.push(row);
-                    }
-                }
-            }
-            let limits = self
-                .cockpit
-                .read(cx)
-                .account_limits(thread.machine(), open.provider());
-            for (name, limit) in [("5 hours", limits.five_hour), ("Weekly", limits.weekly)] {
-                if let Some(limit) = limit {
-                    let mut row = Row::new(Item::Usage, name, icons::CLOCK);
-                    let left = (1. - limit.used_fraction).clamp(0., 1.);
-                    row.fill = Some(left);
-                    row.meta = Some(format!("{:.0}%", left * 100.));
-                    row.tooltip = Some(format!("{name}: {:.0}% left", left * 100.));
-                    rows.push(row);
-                }
-            }
-            if let Some(usage) = open.transcript().usage() {
-                let mut row = Row::new(Item::Context, "Context", icons::DETAILS);
-                row.meta = Some(usage.context_window.filter(|max| *max > 0).map_or_else(
-                    || tokens(usage.total_tokens),
-                    |max| format!("{} / {}", tokens(usage.total_tokens), tokens(max)),
-                ));
-                row.fill = usage
-                    .context_window
-                    .filter(|max| *max > 0)
-                    .map(|max| usage.total_tokens as f32 / max as f32);
-                row.tooltip = Some(format!("{} tokens used", usage.total_tokens));
-                rows.push(row);
-            }
-        }
-        rows.retain(|row| {
-            self.prefs
-                .settings
-                .context_card_preferences
-                .visible(row.item)
-        });
-        Content {
-            rows,
-            lineage,
-            provider,
-            previous_open: self
-                .panel
-                .surfaces
-                .get(thread)
-                .is_some_and(|state| state.previous_agents_open),
-            previous_pages,
-        }
+    }
+
+    /// Branch: its name over its pull request (`#566 · Open`), which a
+    /// press opens in the Panel, or with none the branch it came from
+    /// (`from main`).
+    fn details_branch(&self, thread: ThreadKey) -> Option<Row> {
+        let branch = self.thread_branch(thread)?;
+        let pr = self.facts.pr(thread);
+        let base = self
+            .facts
+            .get(thread)
+            .and_then(|facts| facts.default_branch.as_ref())
+            .filter(|base| **base != branch);
+        Some(Row {
+            glyph: icons::BRANCH,
+            line: Line::Words(branch.to_string()),
+            under: match pr {
+                Some(pr) => Some(format!("#{} \u{b7} {}", pr.number, pr_state_word(pr))),
+                None => base.map(|base| format!("from {base}")),
+            },
+            action: pr.map(|pr| Action::Surface(DetailsOpen::PullRequest(pr.number))),
+        })
+    }
+
+    /// Changes: the lines the checkout's work adds and removes over what
+    /// they count against (`Uncommitted`, `vs origin/main`), which a press
+    /// opens in the Panel's Changes.
+    fn details_changes(&self, thread: ThreadKey, cx: &gpui::App) -> Option<Row> {
+        use ferrite_core::checkout::DiffBase;
+        let diff = self.facts.get(thread)?.status.as_ref()?.changes.as_ref()?;
+        Some(Row {
+            glyph: icons::DIFF,
+            line: Line::Tally {
+                added: diff.added as usize,
+                removed: diff.removed as usize,
+            },
+            under: Some(match &diff.against {
+                DiffBase::Branch(base) => format!("vs {base}"),
+                DiffBase::Uncommitted => "Uncommitted".to_string(),
+            }),
+            action: self
+                .opener_unavailable(thread, panel::Opener::Changes, cx)
+                .is_none()
+                .then_some(Action::Surface(DetailsOpen::Changes)),
+        })
     }
 }

@@ -1,6 +1,6 @@
 //! The toasts' side in the window: what a tend hears and must know of its
 //! alerts (`toast_tending`), the row a toast draws, what the toasts ring
-//! and what a toast's button asks, and where the float hangs. The float
+//! and what a pressed toast opens, and where the float hangs. The float
 //! itself, the Inbox's alerts, toasts and posted notifications, is
 //! `ferrite_nav::toasts`'s (ADR 0041).
 
@@ -49,7 +49,7 @@ impl CockpitView {
     /// whether each that may ring chimes and is posted.
     pub(super) fn toast_tending(&self, asked: &Asked, cx: &gpui::App) -> Tending {
         #[cfg(test)]
-        super::drawn::heard();
+        ferrite_ui::testing::built("hearings");
         let model = self.cockpit.read(cx);
         // Until its Server answers, a machine's Notices are none, not news:
         // hearing them would forget the requests heard of it. A machine
@@ -112,18 +112,15 @@ impl CockpitView {
         }
     }
 
-    /// A toast's button: its quick answer, or what it opens.
+    /// What a toast asks: what a pressed one opens, what a tend rang.
     pub(super) fn on_toast_event(
         &mut self,
         _: &Entity<ToastsView>,
         event: &ToastEvent,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
-            ToastEvent::Answer(machine, id, answer) => {
-                self.answer_from_toast(*machine, id.clone(), *answer, window, cx)
-            }
             ToastEvent::Open(verb) => self.notice_verb(verb.clone(), cx),
             ToastEvent::Rang(Rang {
                 withdraw,
@@ -143,19 +140,26 @@ impl CockpitView {
         }
     }
 
-    /// Take one toast of `machine` down (its button, or the list, acted on
-    /// it).
+    /// Take one toast of `machine` down (it was pressed, or the list acted
+    /// on it).
     pub(super) fn drop_toast(&mut self, machine: MachineId, target: &RowTarget, cx: &mut Context<Self>) {
         self.toasts.update(cx, |toasts, cx| toasts.drop_toast(machine, target, cx));
     }
 
     /// Hand the toast float where it hangs this frame, as the columns are
-    /// laid out.
+    /// laid out: the board's column on the content card, its head
+    /// included, short of the panel, an open Task's and a Details card in
+    /// the way.
     pub(super) fn place_toasts(&self, window: &Window, cx: &mut Context<Self>) {
+        use ferrite_ui::theme::HEAD;
+        let board = self.board_bounds(window, cx);
+        let right = f32::from(window.viewport_size().width) - self.toast_board_right(window, cx);
         let place = Place {
             folded: self.columns.nav_folded(),
-            nav_w: self.nav_width(),
-            board_right: self.toast_board_right(window, cx),
+            pane: gpui::Bounds::from_corners(
+                gpui::point(px(board.x), px(board.y - HEAD)),
+                gpui::point(px(right), px(board.y + board.h)),
+            ),
         };
         // The Cockpit is drawing: the float takes its place as it is.
         self.toasts.update(cx, |toasts, cx| toasts.place(place, cx));
@@ -184,7 +188,7 @@ impl CockpitView {
     /// Where the kit's toasts stand, as their margins from the window's
     /// right edge and foot: over the Composer of the board's lower right
     /// Pane (`lower_right`), their right edge on its box's and their foot
-    /// `TOAST_TOP` over its stack, or over what the operator answers at its
+    /// `TOAST_GAP` over its stack, or over what the operator answers at its
     /// transcript's foot when they would cover it (`toast_foot`). With no
     /// Composer there, or the Factory or the pull requests in the board's
     /// place, the board's lower right corner (`TOAST_FOOT`). A sheet up
@@ -192,7 +196,7 @@ impl CockpitView {
     /// toasts stay home rather than rise into its card. So do they for a
     /// row scrolled out of sight, whose bounds are as it was last drawn.
     pub(super) fn toast_home(&self, window: &Window, cx: &gpui::App) -> (Pixels, Pixels) {
-        use ferrite_ui::theme::{HEAD, TOAST_BOX_RIGHT, TOAST_FOOT, TOAST_TOP};
+        use ferrite_ui::theme::{HEAD, TOAST_BOX_RIGHT, TOAST_FOOT, TOAST_GAP};
         let viewport = window.viewport_size();
         // A Pane the board does not show keeps where it was last drawn.
         let panes_shown =
@@ -210,8 +214,8 @@ impl CockpitView {
                 .cards
                 .filter(|_| answerable && in_sight())
                 .map(|cards| (cards, answers.buttons.unwrap_or(cards)));
-            let head = px(pane.y + HEAD + TOAST_TOP);
-            let foot = toast_foot(stack.top() - px(TOAST_TOP), field.right(), tall, head, answers);
+            let head = px(pane.y + HEAD + TOAST_GAP);
+            let foot = toast_foot(stack.top() - px(TOAST_GAP), field.right(), tall, head, answers);
             Some((field.right(), foot))
         });
         let (right, foot) = over_composer.unwrap_or_else(|| {
@@ -225,7 +229,9 @@ impl CockpitView {
     /// in its corner: short of the panel, an open Task's, and the Details
     /// cards standing there.
     fn toast_board_right(&self, window: &Window, cx: &gpui::App) -> f32 {
-        self.panel_column_w(cx) + self.task_panel_w(cx) + self.details_toast_inset(window, cx)
+        let board = self.board_bounds(window, cx);
+        let right = f32::from(window.viewport_size().width) - (board.x + board.w);
+        right + self.task_panel_w(cx) + self.details_toast_inset(window, cx)
     }
 }
 
@@ -266,11 +272,11 @@ fn toast_foot(
     head: Pixels,
     answers: Option<(gpui::Bounds<Pixels>, gpui::Bounds<Pixels>)>,
 ) -> Pixels {
-    use ferrite_ui::theme::{TOAST_TOP, TOAST_W};
+    use ferrite_ui::theme::{TOAST_GAP, TOAST_W};
     let toasts = gpui::Bounds::from_corners(gpui::point(right - px(TOAST_W), home - tall), gpui::point(right, home));
     match answers {
         Some((cards, buttons)) if tall > px(0.) && toasts.intersects(&cards) => {
-            (cards.top() - px(TOAST_TOP)).max(head + tall).min(buttons.top() - px(TOAST_TOP))
+            (cards.top() - px(TOAST_GAP)).max(head + tall).min(buttons.top() - px(TOAST_GAP))
         }
         _ => home,
     }
@@ -380,9 +386,13 @@ impl CockpitView {
     /// A provider's 5-hour or weekly window rising past one of the
     /// operator's thresholds: one toast per crossing, left up — the
     /// allowance is the account's, and every Thread on it draws it down.
+    /// The prototype drew none: it is a request card's words in the
+    /// card's frame (`decision::notice`), which allowance in its `WARN`
+    /// eyebrow, how much is used as its title.
     pub(super) fn present_allowance_warnings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use ferrite_core::allowance::LimitWindow;
-        use gpui::component::notification::{Notification, NotificationType};
+        use ferrite_ui::theme::{FLOAT, HAIRLINE_W, LINE_2, R_CARD, S5};
+        use gpui::component::notification::Notification;
         use gpui::component::WindowExt as _;
         for warning in self.cockpit.update(cx, |cockpit, _| cockpit.take_allowance_warnings()) {
             let span = match warning.window {
@@ -390,17 +400,21 @@ impl CockpitView {
                 LimitWindow::Weekly => "weekly",
             };
             let provider = ferrite_ui::provider::title(warning.provider);
+            let eyebrow = SharedString::from(format!("{provider} {span} allowance"));
+            let title = SharedString::from(format!("{:.0}% used", warning.used_fraction * 100.0));
+            let note = SharedString::from(format!(
+                "Past your {}% warning. Every {provider} Thread draws on it.",
+                warning.threshold
+            ));
             window.push_notification(
                 Notification::new()
-                    .title(format!(
-                        "{provider} {span} allowance {:.0}% used",
-                        warning.used_fraction * 100.0
-                    ))
-                    .message(format!(
-                        "Past your {}% warning. Every {provider} Thread draws on it.",
-                        warning.threshold
-                    ))
-                    .with_type(NotificationType::Warning)
+                    .content(move |_, _, _| {
+                        ferrite_pane::decision::notice(eyebrow.clone(), title.clone(), note.clone()).into_any_element()
+                    })
+                    .p(px(S5 - HAIRLINE_W))
+                    .rounded(px(R_CARD))
+                    .bg(rgb(FLOAT))
+                    .border_color(LINE_2)
                     .autohide(false),
                 cx,
             );
@@ -423,15 +437,15 @@ impl CockpitView {
         self.close_popup(cx);
         self.floats.palette = None;
         self.floats.shortcuts = None;
-        let first = self.first_nav_card(cx);
+        let first = self.first_nav_thread(cx);
         self.focus_nav_on(first, window, cx);
     }
 
-    /// Every click or key on the Inbox's surfaces — a toast's `⏎ open`, a
+    /// Every click or key on the Inbox's surfaces — a toast pressed, a
     /// row, ⏎ and ⌫ on the list, `mark all read` — lands here and is
     /// answered against core. Opening lands the operator on the Notice's
-    /// Pane: the core's one focus door, so a parked Thread revives, and the mirror follows. (A toast's quick
-    /// answer needs the window: `answer_from_toast`.)
+    /// Pane: the core's one focus door, so a parked Thread revives, and the
+    /// mirror follows.
     pub(crate) fn notice_verb(&mut self, verb: Verb, cx: &mut Context<Self>) {
         match verb {
             Verb::OpenThread(thread) => self.land_on_thread(thread, cx),
@@ -518,41 +532,7 @@ impl CockpitView {
                 self.cockpit
                     .update(cx, |cockpit, _| cockpit.dismiss_decision_notice(machine, &id));
             }
-            // Every row read on every machine, none removed: titles drop
-            // to plain, the badge clears.
-            Verb::MarkAllRead => {
-                self.cockpit.update(cx, |cockpit, _| cockpit.mark_notices_read());
-            }
-            Verb::Answer(..) => {}
         }
-        cx.notify();
-    }
-
-    /// A toast's `1 allow` / `3 deny` (FL-18): the decisions package's
-    /// answer to that Thread's waiting approval, and the toast goes.
-    pub(super) fn answer_from_toast(
-        &mut self,
-        machine: ferrite_core::MachineId,
-        id: ferrite_core::notifications::DecisionNoticeId,
-        answer: ferrite_nav::notifications::QuickAnswer,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let choice = match answer {
-            ferrite_nav::notifications::QuickAnswer::Allow => {
-                ferrite_pane::decision::ApprovalChoice::Allow
-            }
-            ferrite_nav::notifications::QuickAnswer::Deny => {
-                ferrite_pane::decision::ApprovalChoice::DenyAndSteer
-            }
-        };
-        self.drop_toast(
-            machine,
-            &ferrite_nav::notifications::RowTarget::Decision(id.clone()),
-            cx,
-        );
-        let thread = self.cockpit.read(cx).notifications(machine).key(id.thread);
-        self.answer_approval(thread, choice, None, window, cx);
         cx.notify();
     }
 
@@ -639,7 +619,7 @@ impl CockpitView {
             .map(|binding| binding.cwd().to_path_buf());
         Some(ferrite_nav::notifications::Posting {
             tag: system_tag(&saved_as, alert.thread.thread()),
-            needs_you: alert.needs_you(),
+            needs_you: alert.request(),
             word: row.word(),
             title: row.title.to_string(),
             detail: row.detail.text(),
@@ -670,7 +650,7 @@ impl CockpitView {
         }
         // Its entry stays: read now, the next pump takes it out of the
         // notification centre with the rest.
-        let posted = self.toasts.read(cx).needs_you().posted.get(tag).cloned();
+        let posted = self.toasts.read(cx).inbox().posted.get(tag).cloned();
         if let Some(alert) = posted {
             self.notice_verb(alert.open_verb(), cx);
         }
@@ -699,7 +679,7 @@ impl CockpitView {
     /// One row per open Thread awaiting handling, independent of Notices.
     /// Requests precede other rows, retaining each machine's attention order.
     #[cfg(test)]
-    pub(super) fn needs_you_rows(&self, cx: &gpui::App) -> Vec<NoticeRow> {
+    pub(super) fn listed_inbox(&self, cx: &gpui::App) -> Vec<NoticeRow> {
         self.inbox_rows(&self.nav_state(cx), cx)
     }
 
@@ -748,7 +728,7 @@ impl CockpitView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferrite_ui::theme::{TOAST_TOP, TOAST_W};
+    use ferrite_ui::theme::{TOAST_GAP, TOAST_W};
     use gpui::{point, size, Bounds};
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> layout::Rect {
@@ -791,7 +771,7 @@ mod tests {
         let above = at(300., 500., 600., 190.);
         assert_eq!(foot(above, above), px(800.), "a card above them keeps them home");
         let under = at(300., 600., 600., 190.);
-        assert_eq!(foot(under, under), px(600. - TOAST_TOP), "over the card");
+        assert_eq!(foot(under, under), px(600. - TOAST_GAP), "over the card");
         assert_eq!(
             toast_foot(px(800.), px(1000.), px(100.), px(100.), None),
             px(800.),
@@ -813,6 +793,6 @@ mod tests {
         let short = at(300., 150., 600., 90.);
         let low = at(300., 170., 600., 60.);
         let foot = toast_foot(px(245.), px(1000.), px(100.), px(100.), Some((short, low)));
-        assert_eq!(foot, px(170. - TOAST_TOP), "over the buttons, past the head");
+        assert_eq!(foot, px(170. - TOAST_GAP), "over the buttons, past the head");
     }
 }

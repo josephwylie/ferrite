@@ -105,7 +105,6 @@ impl CockpitView {
                 cx.notify();
             }
             Pick::Task(pick) => self.apply_task_pick(pick, cx),
-            Pick::Coordinator(pick) => self.apply_coordinator_pick(pick, cx),
             Pick::Approver(by) => self.edit_approval(
                 ApprovalChange {
                     by: Some(by),

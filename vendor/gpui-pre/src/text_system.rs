@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Bounds, DevicePixels, Hsla, Pixels, PlatformTextSystem, Point, Result, SharedString, Size,
-    StrikethroughStyle, TextRenderingMode, UnderlineStyle, px,
+    StrikethroughStyle, TextRenderingMode, TextWrap, UnderlineStyle, px,
 };
 use anyhow::{Context as _, anyhow};
 use collections::FxHashMap;
@@ -547,12 +547,20 @@ impl WindowTextSystem {
         wrap_width: Option<Pixels>,
         line_clamp: Option<usize>,
     ) -> Result<SmallVec<[WrappedLine; 1]>> {
-        self.shape_text_padded(text, font_size, runs, &[], wrap_width, line_clamp)
+        self.shape_text_padded(
+            text,
+            font_size,
+            runs,
+            &[],
+            wrap_width,
+            TextWrap::Greedy,
+            line_clamp,
+        )
     }
 
     /// Ferrite: `shape_text` with room either side of some byte ranges of
     /// `text` (`RunPadding`, in `text`'s offsets; a range never spans a
-    /// `\n`).
+    /// `\n`), each line breaking as `text_wrap` says.
     pub fn shape_text_padded(
         &self,
         text: SharedString,
@@ -560,6 +568,7 @@ impl WindowTextSystem {
         runs: &[TextRun],
         pads: &[RunPadding],
         wrap_width: Option<Pixels>,
+        text_wrap: TextWrap,
         line_clamp: Option<usize>,
     ) -> Result<SmallVec<[WrappedLine; 1]>> {
         let mut line_pads: SmallVec<[RunPadding; 1]> = SmallVec::new();
@@ -638,6 +647,7 @@ impl WindowTextSystem {
                 &font_runs,
                 &line_pads,
                 wrap_width,
+                text_wrap,
                 max_wrap_lines.map(|max| max.saturating_sub(wrapped_lines)),
             );
             wrapped_lines += layout.wrap_boundaries.len();

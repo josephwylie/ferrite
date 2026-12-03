@@ -53,3 +53,19 @@ pub fn mark(provider: Provider) -> (&'static str, u32) {
         Provider::Codex => (icons::CODEX, theme::PROVIDER_CODEX),
     }
 }
+
+/// Its badge, the prototype's `.prov`: its logomark in `PROVIDER_INK` on an
+/// `ICON` square of its brand ink at `R_CAP`, before a model's name.
+pub fn badge(provider: Provider) -> gpui::Div {
+    use gpui::{div, px, rgb, ParentElement as _, Styled as _};
+    let (path, ink) = mark(provider);
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .size(px(theme::ICON))
+        .rounded(px(theme::R_CAP))
+        .bg(rgb(ink))
+        .child(icons::icon(path, theme::PROVIDER_BADGE_GLYPH, theme::PROVIDER_INK))
+}

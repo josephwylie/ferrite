@@ -10,7 +10,7 @@ use super::*;
 use ferrite_core::provider::Provider;
 use ferrite_core::snooze::Preset;
 use ferrite_nav::view::{
-    MenuAt, NavAsked, NavEvent, NavInputs, NavLook, NavMenu, NavSources, NavView,
+    MenuAt, NavAsked, NavEvent, NavInputs, NavLook, NavMenu, NavScreen, NavSources, NavView,
     OpenThread, UndoAct,
 };
 use ferrite_ui::source::Source;
@@ -50,7 +50,6 @@ impl From<NavMenu> for MenuTarget {
             NavMenu::Thread(thread) => MenuTarget::Thread(thread),
             NavMenu::Snooze(thread) => MenuTarget::Snooze(thread),
             NavMenu::Parked => MenuTarget::Parked,
-            NavMenu::PrLink(thread) => MenuTarget::PrLink(thread),
             NavMenu::Filter => MenuTarget::NavFilter,
             NavMenu::Factory => MenuTarget::NavFactory,
         }
@@ -63,11 +62,27 @@ fn nav_menu(target: MenuTarget) -> Option<NavMenu> {
         MenuTarget::Thread(thread) => NavMenu::Thread(thread),
         MenuTarget::Snooze(thread) => NavMenu::Snooze(thread),
         MenuTarget::Parked => NavMenu::Parked,
-        MenuTarget::PrLink(thread) => NavMenu::PrLink(thread),
         MenuTarget::NavFilter => NavMenu::Filter,
         MenuTarget::NavFactory => NavMenu::Factory,
         _ => return None,
     })
+}
+
+/// The screen standing that one of the nav's buttons opens: the Settings
+/// sheet over all, else the destination in the board's place, else a
+/// focused draft.
+fn nav_screen(view: &CockpitView, model: &Cockpit, cx: &gpui::App) -> Option<NavScreen> {
+    if view.settings_open(cx) {
+        Some(NavScreen::Settings)
+    } else if view.factory_project().is_some() {
+        Some(NavScreen::Factory)
+    } else if view.prs_shown() {
+        Some(NavScreen::PullRequests)
+    } else if matches!(model.roster().focused(), Some(PaneIdentity::Draft(_))) {
+        Some(NavScreen::Draft)
+    } else {
+        None
+    }
 }
 
 /// The nav's menu button for `menu`: the Filter menu hangs from its
@@ -196,7 +211,7 @@ impl CockpitView {
             .into_iter()
             .map(|(preset, _)| (menu::Item::new(preset.label()), MenuVerb::Snooze(preset)))
             .collect();
-        rows.push((menu::Item::new("Custom…"), MenuVerb::SnoozeCustom));
+        rows.push((menu::Item::new("30m, 3h, 2d or a date…").hint(), MenuVerb::SnoozeCustom));
         rows
     }
 
@@ -290,6 +305,7 @@ fn nav_inputs(
             .and_then(|project| model.project(project))
             .map(|project| project.title.clone().into()),
         factory,
+        screen: nav_screen(view, model, cx),
         menu: view.context_menu().and_then(|menu| nav_menu(menu.target)),
         door_up: view
             .context_menu()
@@ -308,7 +324,7 @@ fn nav_inputs(
     (inputs, projects)
 }
 
-/// The Projects with a Factory entry over the nav's cards: each one an
+/// The Projects with a Factory entry over the nav's rows: each one an
 /// operator's Thread or a Task is in or whose automatic starts are on,
 /// the chosen one's alone while the list is filtered to a Project,
 /// which shows it even when empty. Any other Project's Factory is the
@@ -421,7 +437,7 @@ pub(super) fn listed_threads(
 ) -> Vec<(ThreadKey, nav::Section, Option<std::time::SystemTime>)> {
     use nav::Section;
     #[cfg(test)]
-    drawn::listed();
+    ferrite_ui::testing::built("lists");
     let mut threads: Vec<ThreadKey> = view
         .panes
         .iter()
@@ -496,9 +512,7 @@ impl CockpitView {
             }
             NavEvent::Wake(key) => self.snooze_thread(key, None, cx),
             NavEvent::Park(keys) => self.park_listed(&keys, cx),
-            NavEvent::Unpin(key) => self.set_pinned(key, false, cx),
             NavEvent::Rename(key) => self.start_rename(RenameTarget::Thread(key), cx),
-            NavEvent::OpenPr(key, how) => self.open_pr_as(key, how, window, cx),
             NavEvent::Menu(menu, at) => match at {
                 MenuAt::Point(at) => self.open_context_menu(menu.into(), at, cx),
                 MenuAt::Under(row) => self.open_context_menu_under(menu.into(), row, cx),
@@ -613,14 +627,13 @@ impl CockpitView {
         match target {
             MenuTarget::Thread(key)
             | MenuTarget::Pane(key)
+            | MenuTarget::Title(key)
             | MenuTarget::Snooze(key) => self.thread_path(key, cx),
             MenuTarget::File(thread) => self.tools.files.read(cx).pressed(thread),
             MenuTarget::FilesMore(_)
             | MenuTarget::ChangesScope(_)
-            | MenuTarget::ChangesMore(_)
             | MenuTarget::ChangesBase(_)
             | MenuTarget::Terminal(_)
-            | MenuTarget::TerminalMore(_)
             | MenuTarget::SurfaceMenu(_)
             | MenuTarget::SurfaceTab { .. }
             | MenuTarget::PrMore(_)
@@ -633,6 +646,7 @@ impl CockpitView {
             | MenuTarget::Review { .. }
             | MenuTarget::Prompt { .. }
             | MenuTarget::Factory
+            | MenuTarget::Lightbox
             | MenuTarget::Page(_) => None,
         }
     }
@@ -777,59 +791,26 @@ impl CockpitView {
 
     /// One Thread's nav row, entirely from caches: the name core has (there
     /// is no display name), its state, the cached Project and checkout
-    /// facts, and its word. Not selected: `nav_state` decides what carries
-    /// the selection.
+    /// facts. Not selected: `nav_state` decides what carries the selection.
     pub(super) fn thread_row(&self, key: ThreadKey, cx: &gpui::App) -> nav::ThreadRow {
         let facts = self.facts.get(key);
         let open = self.cockpit.read(cx).thread(key);
-        let now = ferrite_core::clock::system_time();
         // A Notice not yet seen makes a quiet Thread done.
         let unread = self
             .cockpit
             .read(cx)
             .notifications(key.machine())
             .attention(key.thread());
-        // The tail reads the Pane's own head slot, so the nav and the Pane
-        // never disagree about a Thread (C10).
-        let slot =
-            open.and_then(|open| pane::thread_word(open, facts.map(|facts| &facts.wall), unread));
-        // The mark is squared with that word (`pane::dot_state`): a row whose
-        // tail says `failed` never wears an idle dot.
         let status = match open {
-            None => nav::RowStatus::Parked,
-            Some(open) => {
-                let failing = facts.is_some_and(|facts| facts.wall.tests_failing);
-                nav::RowStatus::of(
-                    pane::dot_state(
-                        pane::wall_state(
-                            Some(&open.turn()),
-                            open.pending_decisions()
-                                .iter()
-                                .any(|pending| pending.decision.blocks_execution()),
-                            failing,
-                        ),
-                        slot.as_ref(),
-                    ),
-                    unread,
-                    open.background_work(),
-                )
-            }
+            None => nav::ThreadState::Parked,
+            Some(open) => nav::ThreadState::of(open, unread),
         };
-        let age = facts
-            .and_then(|facts| facts.last_used)
-            .map(|at| ferrite_ui::age::since_label(at, now))
-            .unwrap_or_default();
-        let working = matches!(
-            status,
-            nav::RowStatus::Working | nav::RowStatus::Failing
-        );
         let row = nav::ThreadRow {
             key,
             name: self.facts.name(key),
             status,
             project: facts.and_then(|facts| facts.project_label.clone()),
             selected: false,
-            tail: nav::NavTail::of(status, slot.as_ref(), age),
             branch: facts.and_then(Self::checkout_branch),
             worktree: facts.and_then(|facts| facts.worktree.clone()),
             pr: self.facts.pr(key).map(nav::NavPr::of),
@@ -837,29 +818,12 @@ impl CockpitView {
                 .map(|open| open.provider())
                 .or_else(|| facts.and_then(|facts| facts.provider)),
             activity_at: facts.and_then(|facts| facts.last_used),
-            working_since: open
-                .filter(|_| working)
-                .and_then(|open| open.turn().started),
             pinned: self.pins(cx).contains(&key),
             retitling: open.is_some_and(|open| open.titling()),
-            // The nav wears its own picks (`NavView::card_picked`).
+            // The nav wears its own picks (`NavView::row_picked`).
             picked: false,
             elsewhere: self.elsewhere_row(key, cx),
         };
-        #[cfg(test)]
-        drawn::record_row(
-            key,
-            format!(
-                "{:?} {:?} branch={:?} pr={:?} provider={:?} receded={} {}",
-                row.status,
-                row.tail,
-                row.branch,
-                row.pr.as_ref().map(|pr| (pr.number, pr.state)),
-                row.provider,
-                row.receded(),
-                row.name,
-            ),
-        );
         row
     }
 

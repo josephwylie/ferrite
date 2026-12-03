@@ -3,15 +3,16 @@
 //! through one label table, in the palette's dialog (`palette::dialog`)
 //! and over its veil.
 //!
-//! The palette's input row (the `search` icon, the filter, `esc`), its
-//! section headings by where a key acts — `Threads`, `Board`, `Composer`,
-//! `Decision`, `Transcript` — rows with the label at the left and
-//! the chord at the right, and the palette's footer, `↑↓ scroll · esc`. Typing keeps the rows whose label, section or chord
-//! match, as the palette filters. The floats' own keys (the palette's, the
-//! list's, this sheet's) and the Review slot's are in their footers, so the
-//! sheet leaves them out — but for the Review keys its footer has no room
-//! for, which the sheet's `Review` section lists; the label table still names them, so a key the
-//! table gains without a label fails `every_bound_action_has_a_label`.
+//! The palette's field (the `search` icon, the filter, `esc`), the menus'
+//! headings by where a key acts — `Threads`, `Board`, `Composer`,
+//! `Decision`, `Transcript` — and their rows, the label at the left and
+//! the chord at the right as a `.kbd`. Typing keeps the rows whose label,
+//! section or chord match, as the palette filters. The floats' own keys
+//! (the palette's, the list's, this sheet's: arrows, ⏎ and esc) and the
+//! Review slot's, in its footer, are left out — but for the Review keys
+//! its footer has no room for, which the sheet's `Review` section lists;
+//! the label table still names them, so a key the table gains without a
+//! label fails `every_bound_action_has_a_label`.
 
 use std::ops::Range;
 
@@ -118,9 +119,6 @@ pub(crate) fn label(action: &str, context: Option<&str>) -> Option<Entry> {
         "cockpit::TextLarger" => Row(Board, "Text larger"),
         "cockpit::TextSmaller" => Row(Board, "Text smaller"),
         "cockpit::TextReset" => Row(Board, "Text reset"),
-        "empty_board::Previous" => Row(Board, "Empty board: previous"),
-        "empty_board::Next" => Row(Board, "Empty board: next"),
-        "empty_board::Run" => Row(Board, "Empty board: run"),
         "pull_requests::Previous" => Row(Board, "Pull requests: previous"),
         "pull_requests::Next" => Row(Board, "Pull requests: next"),
         "pull_requests::Open" => Row(Board, "Pull requests: open"),
@@ -206,7 +204,7 @@ pub(crate) fn label(action: &str, context: Option<&str>) -> Option<Entry> {
         "find::Next" => Row(Transcript, "Find: next"),
         "find::Previous" => Row(Transcript, "Find: previous"),
         "find::Close" => Row(Transcript, "Find: close"),
-        // The floats' own keys live in their footers.
+        // The floats' own keys: the arrows, ⏎ and esc.
         "reply::Send"
         | "reply::Close"
         | "side_chat::Ask"
@@ -214,8 +212,6 @@ pub(crate) fn label(action: &str, context: Option<&str>) -> Option<Entry> {
         | "palette::SelectPrevious"
         | "palette::Confirm"
         | "palette::Dismiss"
-        | "palette::NextType"
-        | "palette::PreviousType"
         | "model_picker::Up"
         | "model_picker::Down"
         | "model_picker::Confirm"
@@ -338,9 +334,6 @@ fn filter<'a>(rows: &'a [SheetRow], query: &str) -> Vec<(&'a SheetRow, Vec<Range
         .collect()
 }
 
-/// The sheet's footer, word for word.
-pub(crate) const FOOTER: &str = "\u{2191}\u{2193} scroll \u{b7} esc";
-
 /// The sheet: its rows, its filter line (which holds the keyboard, its
 /// keys in the `Shortcuts` context) and its scroll.
 pub(crate) struct Shortcuts {
@@ -391,63 +384,38 @@ impl Shortcuts {
 
 impl Render for Shortcuts {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let input = crate::palette::input_row("shortcuts-input", self.input.clone(), None, true)
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_size(px(T_SM))
-                    .text_color(rgb(TEXT_2))
-                    .child("esc"),
-            );
+        let field = crate::palette::input_row(
+            crate::palette::search_icon(),
+            "shortcuts-input",
+            self.input.clone(),
+            None,
+        )
+        .child(ferrite_ui::menu::key_label("esc").flex_shrink_0());
         let query = self.input.read(cx).text().to_string();
         let shown = filter(&self.rows, &query);
-        let mut list = div()
-            .id("shortcuts-rows")
-            .flex()
-            .flex_col()
-            .min_h_0()
-            .max_h(px(PALETTE_MAX_H))
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .p(px(S4));
+        let mut list = crate::palette::list("shortcuts-rows", &self.scroll);
         let mut place = None;
         for (index, (row, lit)) in shown.iter().enumerate() {
             if place != Some(row.place) {
-                let first = place.is_none();
                 place = Some(row.place);
-                list = list.child(crate::palette::section_heading(row.place.title(), first));
+                list = list.child(ferrite_ui::menu::section(row.place.title(), None, None));
             }
             list = list.child(
-                components::text_ui()
-                    .debug_selector(move || format!("shortcut-row-{index}"))
-                    .flex()
+                ferrite_ui::menu::row_frame(false)
                     .flex_shrink_0()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(S4))
-                    .h(px(ROW))
-                    .px(px(PALETTE_ROW_PAD_X))
-                    .whitespace_nowrap()
+                    .text_color(rgb(TEXT_2))
+                    .debug_selector(move || format!("shortcut-row-{index}"))
                     .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(rgb(TEXT))
-                            .child(
-                                StyledText::new(row.label)
-                                    .with_highlights(components::match_highlights(lit, false)),
-                            ),
+                        div().flex_1().min_w_0().truncate().child(
+                            StyledText::new(row.label)
+                                .with_highlights(components::match_highlights(lit, false)),
+                        ),
                     )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(T_SM))
-                            .child(components::key_combo(&row.keys, TEXT_2)),
-                    ),
+                    .child(ferrite_ui::menu::key_label(&row.keys).flex_shrink_0()),
             );
         }
         if shown.is_empty() {
-            list = list.child(crate::palette::empty_note(crate::palette::NO_MATCHES));
+            list = list.child(ferrite_ui::menu::note(crate::palette::NO_MATCHES));
         }
         // In on the palette's entrance, over the same veil.
         ferrite_ui::motion::dialog_in_casting(
@@ -455,13 +423,9 @@ impl Render for Shortcuts {
             crate::palette::dialog()
                 .debug_selector(|| "shortcuts-sheet".into())
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(input)
-                .child(list)
-                .child(crate::palette::footer_row(
-                    FOOTER,
-                    gpui::SharedString::default(),
-                )),
-            ferrite_ui::components::dialog_shadow,
+                .child(field)
+                .child(list),
+            ferrite_ui::components::lift,
             ferrite_ui::motion::FROM_TOP,
         )
     }

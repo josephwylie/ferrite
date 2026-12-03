@@ -147,9 +147,6 @@ pub(super) fn build(state: &str) -> (Scene, Setup) {
         if shot.panel() {
             view.open_panel(cast.memory, cx);
         }
-        if shot == Shot::SoloChanges {
-            unfold_file(view, cast.memory, "scheduled_work.rs", cx);
-        }
         if shot == Shot::Palette {
             view.open_palette(PaletteScope::All, "supp", window, cx);
         }
@@ -172,7 +169,6 @@ fn prepare(
         "2.1.289 \u{b7} /usr/local/bin/claude".into(),
         "0.160.0 \u{b7} /usr/local/bin/codex".into(),
     ));
-    view.environment.hold_board_ask();
     // The nav foot's `Ferrite 0.5`.
     view.facts.set_branches(
         branches
@@ -186,25 +182,3 @@ fn prepare(
     window.activate_window();
 }
 
-/// The Changes tab's block for `name` unfolded, as solo-changes.png draws
-/// `scheduled_work.rs`: its hunks read from the crash fix's worktree.
-fn unfold_file(
-    view: &mut CockpitView,
-    thread: ThreadKey,
-    name: &str,
-    cx: &mut Context<CockpitView>,
-) {
-    let path = view.facts.get(thread).and_then(|facts| {
-        facts
-            .changed_files
-            .iter()
-            .find(|file| file.path.ends_with(name))
-            .map(|file| file.path.clone())
-    });
-    match path {
-        Some(path) => {
-            view.panel.overview.update(cx, |overview, cx| overview.toggle_file(thread, path, cx))
-        }
-        None => eprintln!("ferrite: refresh scene: no changed file {name} to unfold"),
-    }
-}

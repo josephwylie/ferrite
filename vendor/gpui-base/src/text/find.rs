@@ -1,8 +1,9 @@
 //! Ferrite: a find bar's marks over a view's text.
 //!
-//! Every occurrence of the needle wears `wash` under its glyphs, the active
-//! one `active_wash`, and the active one reports where it painted (window
-//! coordinates) so its host can scroll it into view. Occurrences are counted
+//! Every occurrence of the needle wears a rounded `wash` under its glyphs,
+//! the active one `active_wash` with its glyphs drawn again in `active_ink`,
+//! and the active one reports where it painted (window coordinates) so its
+//! host can scroll it into view. Occurrences are counted
 //! per source run (a paragraph, a code block, a table cell) in document
 //! order — the order [`find_matches`] meets them in the view's plain text —
 //! so a host that counts over that text names the active one by its ordinal.
@@ -19,7 +20,7 @@ use std::{
 
 use gpui::{
     BorderStyle, Bounds, Edges, Hsla, IntoElement, Pixels, SharedString, Styled, Window, canvas,
-    px, quad, transparent_black,
+    point, px, quad, transparent_black,
 };
 
 use super::{inline::InlineState, state::TextViewState};
@@ -34,6 +35,12 @@ pub struct TextFind {
     pub active: Option<usize>,
     pub wash: Hsla,
     pub active_wash: Hsla,
+    /// The active occurrence's glyphs, over its wash.
+    pub active_ink: Hsla,
+    /// A mark's corner radius.
+    pub radius: Pixels,
+    /// How far a mark reaches past its first and last glyph.
+    pub overhang: Pixels,
     pub report: Rc<FindReport>,
 }
 
@@ -53,7 +60,9 @@ pub struct FindReport {
 /// in `bounds`, and `part` gives where a range of the part (relative to
 /// `own`) painted. Every occurrence is found in the whole run, so one split
 /// by a wrap or an inline card is still found whole, and the run counts even
-/// when clipped: the ordinals must not depend on what is on screen.
+/// when clipped: the ordinals must not depend on what is on screen. Returns
+/// the active occurrence's marks painted here, for the caller to ink its
+/// glyphs over (`TextFind::active_ink`).
 pub(super) fn paint_marks(
     view: &TextViewState,
     root: usize,
@@ -62,15 +71,16 @@ pub(super) fn paint_marks(
     bounds: Bounds<Pixels>,
     part: impl Fn(Range<usize>) -> Vec<Bounds<Pixels>>,
     window: &mut Window,
-) {
+) -> Vec<Bounds<Pixels>> {
     let Some(find) = &view.find else {
-        return;
+        return Vec::new();
     };
     let found = find_matches(source, &find.needle, find.case_sensitive);
     let base = view.find_tally.borrow_mut().base(root, found.len());
     let mask = window.content_mask().bounds;
     let clip = bounds.intersect(&mask);
     let clipped = clip.size.width <= px(0.) || clip.size.height <= px(0.);
+    let mut current = Vec::new();
     for (ordinal, range) in found.into_iter().enumerate() {
         let start = range.start.max(own.start);
         let end = range.end.min(own.end);
@@ -94,20 +104,30 @@ pub(super) fn paint_marks(
         {
             find.report.ahead.set(Some(ordinal));
         }
-        for line in &lines {
+        let marks = lines.iter().map(|line| {
+            Bounds::from_corners(
+                point(line.left() - find.overhang, line.top()),
+                point(line.right() + find.overhang, line.bottom()),
+            )
+        });
+        for mark in marks {
             window.paint_quad(quad(
-                *line,
-                px(0.),
+                mark,
+                find.radius,
                 if active { find.active_wash } else { find.wash },
                 Edges::default(),
                 transparent_black(),
                 BorderStyle::default(),
             ));
+            if active {
+                current.push(mark);
+            }
         }
         if active {
             find.report.revealed.set(placed);
         }
     }
+    current
 }
 
 /// Count the occurrences in a source run (`root`) its view draws as

@@ -1,6 +1,7 @@
-//! The Factory board drawn from a fixture, in a window of its own: its
-//! head and surface tabs, the columns and their cards, the open Task's
-//! panel and what each press asks of the window.
+//! The Factory board drawn from a fixture, in a window of its own under
+//! its head tools, as the view head holds them: the surface tabs and
+//! buttons, the lanes and their cards, the open Task's panel and what each
+//! press asks of the window.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -8,7 +9,7 @@ use std::rc::Rc;
 use ferrite_core::factory_board::Status;
 use ferrite_core::ThreadKey;
 use ferrite_ui::testing::{click, mount, record, shows};
-use gpui::{px, size, Bounds, TestAppContext, VisualTestContext};
+use gpui::{px, size, Bounds, Render, TestAppContext, VisualTestContext};
 
 use super::*;
 use crate::archive::{ArchiveInputs, ArchiveView};
@@ -100,15 +101,28 @@ impl Kept {
             })
         });
         FactoryInputs {
-            title: "ferrite".into(),
             cards: self.tasks.iter().map(TaskCard::of).collect(),
-            board_w: f32::from(query.viewport.width),
-            archived: self.archived.len(),
-            proposals: 2,
-            workflows: 1,
             trouble: self.trouble.clone(),
             panel,
         }
+    }
+}
+
+/// The board under its head tools, as the window's view head and board
+/// hold them.
+struct Host {
+    factory: Entity<FactoryView>,
+}
+
+impl Render for Host {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tools = self.factory.update(cx, |factory, cx| factory.head_tools(cx));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().flex().justify_end().h(px(theme::HEAD)).child(tools))
+            .child(self.factory.clone())
     }
 }
 
@@ -126,7 +140,7 @@ fn open(kept: Kept, cx: &mut TestAppContext) -> (Entity<FactoryView>, Entity<Kep
         })
     });
     let nothing = kept.clone();
-    let (view, cx) = mount(cx, move |_, cx| {
+    let (host, cx) = mount(cx, move |_, cx| {
         let leaves = Leaves {
             editor: cx.new(|cx| WorkflowsView::new(Source::of(&nothing, |_, _, _| None), cx)),
             direction: cx.new(|_| DirectionView::new(Source::of(&nothing, |_, _, _| None))),
@@ -134,8 +148,11 @@ fn open(kept: Kept, cx: &mut TestAppContext) -> (Entity<FactoryView>, Entity<Kep
             starts: cx.new(|_| StartsView::new(Source::of(&nothing, |_, _, _| None))),
             archive: cx.new(|cx| ArchiveView::new(archived, cx)),
         };
-        FactoryView::new(inputs, leaves)
+        Host {
+            factory: cx.new(|_| FactoryView::new(inputs, leaves)),
+        }
     });
+    let view = host.read_with(cx, |host, _| host.factory.clone());
     cx.simulate_resize(size(px(WIDE), px(TALL)));
     cx.run_until_parked();
     (view, kept, cx)
@@ -172,31 +189,39 @@ fn open_task(view: &Entity<FactoryView>, task: &str, cx: &mut VisualTestContext)
 
 const COLUMNS: [&str; 6] = ["queued", "working", "needs_human", "approval", "stopped", "completed"];
 
-/// Each card is in its status's column with its Worker's Provider and
-/// model, and its result or stop reason.
+/// Each card is in its status's lane, `LANE_W` wide, under the lane's
+/// count; its chip says its pull request, else its Step, else what it
+/// runs on.
 #[gpui::test]
-fn the_board_lays_cards_in_their_columns(cx: &mut TestAppContext) {
+fn the_board_lays_cards_in_their_lanes_with_their_chips(cx: &mut TestAppContext) {
+    // The chips read are in the first lanes: a lane past the window's
+    // edge is laid out but not drawn.
     let tasks = vec![
-        task("t-1", Status::Working, serde_json::json!({})),
+        task("t-0", Status::Queued, serde_json::json!({})),
+        task(
+            "t-1",
+            Status::Working,
+            serde_json::json!({"pr": {"repository": "acme/widgets", "number": 12}}),
+        ),
         task("t-2", Status::NeedsHuman, serde_json::json!({"reason": "No access to staging"})),
-        task("t-3", Status::Completed, serde_json::json!({"result": "Fixed it"})),
+        task("t-3", Status::Completed, serde_json::json!({})),
         task("t-4", Status::Stopped, serde_json::json!({"reason": "Stopped by you"})),
     ];
+    let label = factory_board::agent_label(&tasks[0].agent);
     let (_view, _kept, cx) = open(kept(tasks), cx);
     for column in COLUMNS {
-        assert!(shows(cx, &format!("factory-column-{column}")), "{column}");
+        let lane = bounds(cx, &format!("factory-column-{column}"));
+        assert_eq!(lane.size.width, px(theme::LANE_W), "{column}");
     }
-    for (card, column) in [("t-1", "working"), ("t-2", "needs_human"), ("t-3", "completed"), ("t-4", "stopped")] {
+    for (card, column) in
+        [("t-0", "queued"), ("t-1", "working"), ("t-2", "needs_human"), ("t-3", "completed"), ("t-4", "stopped")]
+    {
         let card_at = bounds(cx, &format!("factory-card-{card}"));
         let column_at = bounds(cx, &format!("factory-column-{column}"));
-        assert_eq!(card_at.origin.x, column_at.origin.x, "{card} in {column}");
-        assert!(shows(cx, &format!("factory-card-{card}-agent")));
+        assert!(inside(card_at, column_at), "{card} in {column}");
     }
-    assert!(shows(cx, "factory-card-t-2-outcome"), "the reason");
-    assert!(shows(cx, "factory-card-t-3-outcome"), "the result");
-    assert!(shows(cx, "factory-card-t-4-outcome"), "the stop reason");
-    assert!(!shows(cx, "factory-card-t-1-outcome"));
-    assert_eq!(text(cx, "factory-count"), "4 tasks");
+    assert_eq!(text(cx, "factory-card-t-0-chip"), label, "what it runs on");
+    assert_eq!(text(cx, "factory-card-t-1-chip"), "#12", "its pull request");
 }
 
 /// With no Task, the board says how to start one, and invents none.
@@ -206,21 +231,19 @@ fn an_empty_board_says_how_to_start(cx: &mut TestAppContext) {
     assert!(shows(cx, "factory-board"));
     assert!(shows(cx, "factory-empty"));
     assert!(!shows(cx, "factory-columns"));
-    assert!(!shows(cx, "factory-clear"), "nothing to clear");
-    assert_eq!(text(cx, "factory-count"), "No tasks");
 }
 
-/// The head's buttons: a surface tab, Clear completed while Completed holds
-/// a Task, and New task, each asked of the window; the Archive is the
-/// board's own.
+/// The head tools: a surface tab, the Archive and New task, each asked of
+/// the window; the head holds still while the Archive shows in the Board's
+/// place, and its Archive, held, asks nothing more.
 #[gpui::test]
-fn the_heads_buttons_ask_the_window_and_the_archive_is_its_own(cx: &mut TestAppContext) {
-    let (view, kept, cx) = open(kept(every_column()), cx);
+fn the_head_tools_ask_the_window_and_hold_still(cx: &mut TestAppContext) {
+    let (view, _kept, cx) = open(kept(every_column()), cx);
     let heard = record(cx, &view, FactoryEvent::clone);
     click(cx, "factory-tab-coordinator");
     click(cx, "factory-tab-workflows");
     click(cx, "factory-tab-board");
-    click(cx, "factory-clear");
+    click(cx, "factory-archive");
     click(cx, "factory-new-task");
     assert_eq!(
         heard.take(),
@@ -228,25 +251,23 @@ fn the_heads_buttons_ask_the_window_and_the_archive_is_its_own(cx: &mut TestAppC
             FactoryEvent::Surface(Surface::Coordinator),
             FactoryEvent::Surface(Surface::Workflows),
             FactoryEvent::Surface(Surface::Board),
-            FactoryEvent::Clear,
+            FactoryEvent::Archive,
             FactoryEvent::NewTask,
         ]
     );
 
-    kept.update(cx, |kept, cx| {
-        kept.tasks.retain(|task| task.status != Status::Completed);
-        kept.archived.push(task("t-9", Status::Completed, serde_json::json!({"archived_ms": 5})));
+    let head = |cx: &mut VisualTestContext| cx.debug_bounds("factory-archive").expect("the Archive");
+    let before = head(cx);
+    view.update(cx, |view, cx| {
+        view.open_archive();
         cx.notify();
     });
     cx.run_until_parked();
-    assert!(!shows(cx, "factory-clear"), "none Completed on the board");
-    let label = text(cx, "factory-archive");
-    assert!(label.contains('1'), "with how many it holds: {label}");
-    click(cx, "factory-archive");
-    assert!(heard.take().is_empty(), "the Archive asks nothing of the window");
     assert!(shows(cx, "factory-archive-list"));
     assert!(!shows(cx, "factory-columns"), "in the Board's place");
-    assert!(view.read_with(cx, |view, _| view.archive_shown()));
+    assert_eq!(head(cx), before, "the head holds still");
+    click(cx, "factory-archive");
+    assert!(heard.take().is_empty(), "held, it asks nothing");
 }
 
 /// A card asks for its Task's panel; once open, the card pressed again or
@@ -412,24 +433,19 @@ fn the_board_asks_for_the_open_panel_only_on_the_board(cx: &mut TestAppContext) 
     assert!(!shows(cx, "task-panel"));
 }
 
-/// At 1440 wide the six columns fit; beside the open panel the Task's
-/// column comes into view, whole columns either side, and follows the Task
-/// as it moves column.
+/// The lanes scroll past the board's width; beside the open panel the
+/// Task's lane comes into view, and follows the Task as it moves lane.
 #[gpui::test]
-fn the_columns_fit_and_bring_the_open_tasks_column_into_view(cx: &mut TestAppContext) {
+fn the_open_tasks_lane_comes_into_view(cx: &mut TestAppContext) {
     let (view, kept, cx) = open(kept(every_column()), cx);
     let columns = bounds(cx, "factory-columns");
-    for key in COLUMNS {
-        let column = bounds(cx, &format!("factory-column-{key}"));
-        assert!(inside(column, columns), "{key} in view, panel closed: {column:?} in {columns:?}");
-    }
-    for open in ["t-4", "t-6", "t-1"] {
+    let completed = bounds(cx, "factory-column-completed");
+    assert!(!inside(completed, columns), "six lanes are wider than the board: {completed:?} in {columns:?}");
+    for open in ["t-6", "t-1", "t-4"] {
         open_task(&view, open, cx);
-        cx.run_until_parked();
         let columns = bounds(cx, "factory-columns");
         let card = bounds(cx, &format!("factory-card-{open}"));
         assert!(inside(card, columns), "{open}'s card beside its panel: {card:?} in {columns:?}");
-        whole_columns(cx, open);
     }
 
     open_task(&view, "t-3", cx);
@@ -438,32 +454,14 @@ fn the_columns_fit_and_bring_the_open_tasks_column_into_view(cx: &mut TestAppCon
         cx.notify();
     });
     cx.run_until_parked();
-    cx.run_until_parked();
     let columns = bounds(cx, "factory-columns");
     let card = bounds(cx, "factory-card-t-3");
     let completed = bounds(cx, "factory-column-completed");
-    assert!(
-        completed.left() <= card.left() && card.right() <= completed.right(),
-        "t-3 moved to Completed: {card:?} in {completed:?}"
-    );
+    assert!(inside(card, completed), "t-3 moved to Completed: {card:?} in {completed:?}");
     assert!(inside(card, columns), "t-3's card followed: {card:?} in {columns:?}");
-    whole_columns(cx, "t-3");
 }
 
-/// Beside the open panel each column is in view or out of it, none half.
-fn whole_columns(cx: &mut VisualTestContext, open: &str) {
-    let columns = bounds(cx, "factory-columns");
-    let mut in_view = 0;
-    for key in COLUMNS {
-        let column = bounds(cx, &format!("factory-column-{key}"));
-        let out = column.right() <= columns.left() + px(1.) || column.left() >= columns.right() - px(1.);
-        assert!(inside(column, columns) || out, "{key} whole or gone with {open} open: {column:?} in {columns:?}");
-        in_view += usize::from(!out);
-    }
-    assert!(in_view >= 2, "{in_view} columns in view with {open} open");
-}
-
-/// The last command's note is said in the head until dismissed; the
+/// The last command's note is said in the head tools until dismissed; the
 /// store's trouble over the board.
 #[gpui::test]
 fn the_note_stays_until_dismissed_and_the_trouble_is_said(cx: &mut TestAppContext) {
@@ -497,23 +495,4 @@ fn with_the_window_gone_it_draws_nothing(cx: &mut TestAppContext) {
     view.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
     assert!(!shows(cx, "factory-board"));
-}
-
-/// The columns share a board they fit at their narrowest; past that, as
-/// many whole columns as fit share it, and a column comes into view at
-/// either edge.
-#[test]
-fn whole_columns_share_a_narrow_board() {
-    let wide = ColumnFit::of(1200.);
-    assert_eq!(wide, ColumnFit { shown: 6, width: None }, "all six fit");
-    let narrow = ColumnFit::of(700.);
-    assert_eq!(narrow.shown, 3);
-    let width = narrow.width.expect("they scroll");
-    assert!(width >= COLUMN_MIN_W, "{width}");
-    assert_eq!(narrow.offset(0), 0.);
-    assert_eq!(narrow.first_showing(1, px(0.)), 0, "in view from the start");
-    assert_eq!(narrow.first_showing(4, px(0.)), 2, "the last in view at the right edge");
-    let scrolled = px(-narrow.offset(3));
-    assert_eq!(narrow.first_showing(1, scrolled), 1, "in at the left edge");
-    assert_eq!(narrow.first_showing(5, scrolled), 3, "never past the last");
 }

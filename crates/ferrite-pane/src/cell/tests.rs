@@ -30,10 +30,7 @@ impl Kept {
             sheet_up: false,
             drop_target: false,
             composer_menu: None,
-            doors: Doors {
-                hero: Some(MenuDoor::new(false, |_, _, _| {})),
-                ..Doors::default()
-            },
+            doors: Doors::default(),
             controls: None,
             kind: KindInputs::Draft(DraftInputs {
                 project: "ferrite".into(),
@@ -80,20 +77,18 @@ fn bounds(cx: &mut VisualTestContext, selector: &str) -> gpui::Bounds<Pixels> {
         .unwrap_or_else(|| panic!("nothing drawn as {selector}"))
 }
 
-/// An empty draft's body holds the start hero, above its Composer; the
-/// hero's Project word asks for the Project menu, from the hero, and the
-/// press goes no further.
+/// An empty draft's centre holds the start hero, `S6` over its Composer,
+/// both centred across the Pane.
 #[gpui::test]
-fn a_drafts_hero_word_asks_for_its_project_menu(cx: &mut TestAppContext) {
-    let (_kept, heard, cx) = draft_cell(None, cx);
+fn a_drafts_hero_stands_over_its_composer(cx: &mut TestAppContext) {
+    let (_kept, _heard, cx) = draft_cell(None, cx);
     let empty = bounds(cx, "draft-empty");
-    let block = bounds(cx, "composer-block");
-    assert!(empty.bottom() <= block.top(), "{empty:?} / {block:?}");
     let hero = bounds(cx, "start-hero");
+    let block = bounds(cx, "composer-block");
     assert!(empty.contains(&hero.center()), "{hero:?} in {empty:?}");
-
-    click(cx, "start-hero-project");
-    assert_eq!(heard.take(), ["BandMenu { chip: Project, from_hero: true }"]);
+    assert!(empty.contains(&block.center()), "{block:?} in {empty:?}");
+    assert_eq!(block.top() - hero.bottom(), px(ferrite_ui::theme::S6));
+    assert!((hero.center().x - block.center().x).abs() < px(1.), "{hero:?} / {block:?}");
 }
 
 /// A press anywhere else on the cell asks for the Pane's focus.
@@ -101,7 +96,7 @@ fn a_drafts_hero_word_asks_for_its_project_menu(cx: &mut TestAppContext) {
 fn a_press_on_the_cell_asks_for_the_focus(cx: &mut TestAppContext) {
     let (_kept, heard, cx) = draft_cell(None, cx);
     let empty = bounds(cx, "draft-empty");
-    cx.simulate_click(empty.origin + point(px(8.), px(8.)), Modifiers::none());
+    cx.simulate_click(point(empty.left() + px(8.), empty.bottom() - px(8.)), Modifiers::none());
     cx.run_until_parked();
     assert_eq!(heard.take(), ["Pressed"]);
 }
@@ -114,6 +109,6 @@ fn a_lost_machines_cell_takes_no_press(cx: &mut TestAppContext) {
     let (_kept, heard, cx) = draft_cell(Some(machine), cx);
     let cover = format!("machine-lost-{}", machine.get());
     assert!(ferrite_ui::testing::shows(cx, &cover));
-    click(cx, "start-hero-project");
+    click(cx, "start-hero");
     assert_eq!(heard.take(), Vec::<String>::new());
 }

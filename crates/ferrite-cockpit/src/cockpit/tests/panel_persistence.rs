@@ -78,7 +78,6 @@ fn close_reopen_and_files_preferences_restore_with_the_saved_panel(cx: &mut Test
         view.tools.files.update(cx, |files, cx| files.run_verb(thread, FilesVerb::TogglePreviewTabs, cx));
         view.close_surfaces(thread, CloseSelection::One(SurfaceId::Files), cx);
         view.apply_surface(thread, SurfaceAction::Reopen);
-        view.apply_surface(thread, SurfaceAction::ToggleDetails);
         view.flush_panel_persistence(cx);
         thread
     });
@@ -91,7 +90,6 @@ fn close_reopen_and_files_preferences_restore_with_the_saved_panel(cx: &mut Test
     restored.update(cx, |view, cx| {
         assert_eq!(view.panes[0].thread(), Some(thread));
         assert_eq!(view.active_surface(thread), Some(SurfaceId::Files));
-        assert!(!view.panel.surfaces.get(thread).unwrap().details_inline_open);
         view.ensure_files(thread, cx);
         assert_eq!(
             view.tools.files.read(cx).tab_names(thread),

@@ -1,8 +1,9 @@
-//! The two columns beside the board: the nav's and the right panel's.
-//! Each slides open and shut over `SLIDE` (a `motion::Reveal`), the board
-//! following the width on screen every frame. The decisions (the nav's
-//! auto-fold, the panel's floor) read where each slide ends
-//! (`nav_rest_w`, `panel_target_w`), so a width sweeping through a
+//! The columns beside the board: the nav's, the Review's (`beside.rs`)
+//! and the right panel's. Each slides open and shut over `SLIDE` (a
+//! `motion::Reveal`), the board following the width on screen every frame.
+//! The decisions (the nav's auto-fold, the panel's floor) read where each
+//! slide ends (`nav_rest_w`, `review_target_w`, `panel_target_w`), so a
+//! width sweeping through a
 //! threshold never flaps them; a flip mid-slide turns around from the
 //! width on screen, and a column sliding out is drawn under an occluding
 //! veil, taking no input. Pointer drags, maximize and floor changes land
@@ -54,13 +55,16 @@ struct NavResize {
 
 pub(crate) struct Columns {
     nav_viewport_width: f32,
-    nav_brand_width: f32,
     nav_resize: Option<NavResize>,
     nav: ColumnSlide,
     panel: ColumnSlide,
     /// Whose panel the slide draws: the Pane whose panel is open, or was
     /// and is sliding shut.
     panel_owner: Option<PaneIdentity>,
+    review: ColumnSlide,
+    /// Whose review the Review's column draws: the Pane whose review is
+    /// open, or was and is sliding shut.
+    review_owner: Option<PaneIdentity>,
     /// The first frame has been tended: what is open by then arrives in
     /// place, with no entrance.
     tended: bool,
@@ -75,9 +79,6 @@ pub(crate) struct Columns {
     /// Measuring with the nav at its full width: what the auto-fold judges
     /// the board by.
     nav_measure_full: Cell<bool>,
-    /// Measuring at every reader's slide's destination, so a threshold
-    /// never flaps mid-slide.
-    nav_measure_rest: Cell<bool>,
 }
 
 impl Columns {
@@ -85,23 +86,33 @@ impl Columns {
         let now = Instant::now();
         Self {
             nav_viewport_width: f32::INFINITY,
-            nav_brand_width: 0.0,
             nav_resize: None,
             nav: ColumnSlide::at_rest(true, now),
             panel: ColumnSlide::at_rest(false, now),
             panel_owner: None,
+            review: ColumnSlide::at_rest(false, now),
+            review_owner: None,
             tended: false,
             nav_collapsed,
             nav_auto_fold: Cell::new(false),
             nav_forced_open: false,
             nav_measure_full: Cell::new(false),
-            nav_measure_rest: Cell::new(false),
         }
     }
 
     /// A column slid this frame: the board moves, so frames keep coming.
     pub(super) fn moving(&self) -> bool {
-        self.nav.moving || self.panel.moving
+        self.nav.moving || self.panel.moving || self.review.moving
+    }
+
+    /// Whose review the Review's column draws, open or sliding shut.
+    pub(super) fn review_owner(&self) -> Option<PaneIdentity> {
+        self.review_owner
+    }
+
+    /// How far in the Review's column is drawn this frame, while it draws.
+    pub(super) fn review_drawn(&self) -> Option<f32> {
+        self.review_owner.map(|_| self.review.drawn)
     }
 
     /// Whether the nav is folded: by the operator, or by a window too
@@ -164,17 +175,10 @@ impl Columns {
         measured
     }
 
-    /// `measure` where every slide ends.
-    pub(super) fn measured_at_rest<T>(&self, measure: impl FnOnce() -> T) -> T {
-        let previous = self.nav_measure_rest.replace(true);
-        let measured = measure();
-        self.nav_measure_rest.set(previous);
-        measured
-    }
-
-    /// Whether the board is being measured where the columns' slides end.
+    /// Whether the board is being measured where the columns' slides end:
+    /// with the nav at its full width (`measured_with_full_nav`).
     pub(super) fn measuring_rest(&self) -> bool {
-        self.nav_measure_rest.get() || self.nav_measure_full.get()
+        self.nav_measure_full.get()
     }
 
     /// Whether the nav's slide ends folded away: never while it is measured
@@ -184,19 +188,18 @@ impl Columns {
     }
 }
 
-/// The board's least width beside the nav: a wider nav gives way to it, down
-/// to the nav's own minimum.
-const BOARD_MIN_W: f32 = 640.0;
-
-fn clamp_nav_width(preferred: f32, viewport: f32, brand: f32) -> f32 {
-    let minimum = ferrite_ui::theme::NAV_MIN_W.max(brand.ceil());
-    let maximum = minimum.max(viewport.floor() - BOARD_MIN_W);
+/// The nav at `preferred`, in a window `viewport` wide: a wider nav gives
+/// way to the board, which keeps the reading column's width
+/// (`TX_TEXT_W`), down to the nav's own minimum.
+fn clamp_nav_width(preferred: f32, viewport: f32) -> f32 {
+    use ferrite_ui::theme::{NAV_MIN_W, TX_TEXT_W};
+    let maximum = NAV_MIN_W.max(viewport.floor() - TX_TEXT_W);
     let preferred = if preferred.is_finite() {
         preferred
     } else {
         nav::WIDTH
     };
-    preferred.clamp(minimum, maximum)
+    preferred.clamp(NAV_MIN_W, maximum)
 }
 
 impl CockpitView {
@@ -205,39 +208,19 @@ impl CockpitView {
             || self.prefs.settings.nav_width_px.unwrap_or(nav::WIDTH),
             |drag| drag.width,
         );
-        clamp_nav_width(
-            preferred,
-            self.columns.nav_viewport_width,
-            self.columns.nav_brand_width,
-        )
+        clamp_nav_width(preferred, self.columns.nav_viewport_width)
     }
 
-    pub(super) fn measure_nav_width(&mut self, window: &Window, cx: &mut Context<Self>) {
-        use ferrite_ui::theme::{FONT_UI, T_MD, HISTORY_X, CTL, TEXT, S2, W_LABEL};
+    /// The nav's width as the window has it this frame: a window that
+    /// changed width lets go of a resize under way, and the nav takes the
+    /// width it now clamps to.
+    pub(super) fn fit_nav_width(&mut self, window: &Window, cx: &mut Context<Self>) {
         let previous = self.nav_expanded_width();
         let width = f32::from(window.viewport_size().width);
         if self.columns.nav_viewport_width != width {
             self.cancel_nav_resize();
         }
         self.columns.nav_viewport_width = width;
-        let brand = window.text_system().shape_line(
-            "Ferrite".into(),
-            px(T_MD),
-            &[gpui::TextRun {
-                len: "Ferrite".len(),
-                font: gpui::Font {
-                    weight: W_LABEL,
-                    ..gpui::font(FONT_UI)
-                },
-                color: rgb(TEXT).into(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            }],
-            None,
-        );
-        self.columns.nav_brand_width =
-            HISTORY_X + f32::from(brand.width) + S2 + 2.0 * CTL + 12.0 + 1.0;
         let width = self.nav_expanded_width();
         if previous != width {
             // The Cockpit is drawing: the nav takes the width as it is.
@@ -276,7 +259,6 @@ impl CockpitView {
         let width = clamp_nav_width(
             drag.start_width + f32::from(position.x) - drag.start_x,
             self.columns.nav_viewport_width,
-            self.columns.nav_brand_width,
         );
         if drag.width != width {
             drag.width = width;
@@ -286,15 +268,18 @@ impl CockpitView {
         }
     }
 
-    pub(super) fn nav_resize_rail(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// The sidebar's resize rail, straddling the content card's left edge
+    /// (`card_edge`): `S4` either side of it.
+    fn nav_resize_rail(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        use ferrite_ui::theme::S4;
         div()
             .id("nav-resize-rail")
             .debug_selector(|| "nav-resize-rail".into())
             .absolute()
             .top_0()
             .bottom_0()
-            .left(px(self.nav_width() - 8.0))
-            .w(px(16.0))
+            .left(px(-S4))
+            .w(px(2.0 * S4))
             .occlude()
             .cursor(gpui::CursorStyle::ResizeLeftRight)
             .on_mouse_down(
@@ -368,10 +353,53 @@ impl CockpitView {
             }
             None => {}
         }
+
+        let wanted = self.review_pane(cx).map(|index| self.panes[index].identity);
+        let owner_present = self
+            .columns
+            .review_owner
+            .is_some_and(|owner| self.index_of(owner).is_some());
+        let columns = &mut self.columns;
+        match wanted {
+            Some(identity) => {
+                let switched = columns.review_owner.is_some_and(|owner| owner != identity);
+                if first || switched {
+                    columns.review = ColumnSlide::at_rest(true, now);
+                }
+                columns.review.tend(true, now, reduced);
+                columns.review_owner = Some(identity);
+            }
+            None if columns.review_owner.is_some() => {
+                columns.review.tend(false, now, reduced);
+                if !owner_present || columns.review.shut(now, reduced) {
+                    columns.review = ColumnSlide::at_rest(false, now);
+                    columns.review_owner = None;
+                }
+            }
+            None => {}
+        }
+        // A review closed is drawn only while its column slides shut.
+        let owner = self.columns.review_owner;
+        for pane in &mut self.panes {
+            if Some(pane.identity) != owner {
+                pane.review.let_go();
+            }
+        }
     }
 
-    /// A seam grabbed mid-slide: the panel lands where it was going, so the
-    /// drag starts from the board at rest.
+    /// The Review's edge grabbed mid-slide: the column lands where it was
+    /// going, so the drag starts from the card at rest.
+    pub(super) fn land_review(&mut self, cx: &gpui::App) {
+        let now = cx.background_executor().now();
+        let open = self.review_pane(cx).is_some();
+        self.columns.review = ColumnSlide::at_rest(open, now);
+        if !open {
+            self.columns.review_owner = None;
+        }
+    }
+
+    /// The panel's edge grabbed mid-slide: the panel lands where it was
+    /// going, so the drag starts from the board at rest.
     pub(super) fn land_panel(&mut self, cx: &gpui::App) {
         let now = cx.background_executor().now();
         let open = self.panel_pane(cx).is_some();
@@ -430,7 +458,12 @@ impl CockpitView {
         let panel_closing =
             self.panel_pane(cx).is_none() && self.panel.closing_focus.contains_focused(window, cx);
         let nav_closing = self.columns.nav_folded() && self.nav_view.read(cx).focus.contains_focused(window, cx);
-        panel_closing || nav_closing
+        let review_closing = self
+            .columns
+            .review_owner
+            .and_then(|owner| self.index_of(owner))
+            .is_some_and(|index| self.panes[index].review.closing_holds(window, cx));
+        panel_closing || nav_closing || review_closing
     }
 }
 
@@ -451,7 +484,7 @@ impl CockpitView {
         let held = self.columns.nav_auto_folded();
         let slack = if held { NAV_AUTO_FOLD_HYSTERESIS } else { 0.0 };
         let width = f32::from(window.viewport_size().width);
-        let right = self.panel_target_w(cx);
+        let right = self.panel_target_w(cx) + self.columns.measured_with_full_nav(|| self.review_target_w(cx));
         let board = width - self.nav_expanded_width() - right;
         let narrowest = |view: &Self| {
             view.pane_rects(window, cx)
@@ -495,55 +528,155 @@ impl CockpitView {
         cx.notify();
     }
 
-    /// The nav column as far in as it is this frame, its face pinned to the
-    /// board's edge and clipped as it slides, under a veil that takes the
-    /// pointer while it slides out.
-    pub(super) fn nav(&self) -> Option<AnyElement> {
-        let drawn = self.nav_width();
-        if drawn <= 0.0 {
-            return None;
-        }
-        let width = self.nav_expanded_width();
-        let face = nav::column()
-            .w(px(width))
-            .absolute()
-            .top_0()
-            .right_0()
-            .child(nav::card(self.nav_rows()).w(px(width)));
-        Some(
-            div()
-                .relative()
-                .flex_shrink_0()
-                .h_full()
-                .w(px(drawn))
-                .overflow_hidden()
-                .child(face)
-                .when(self.columns.nav_folded(), |column| column.child(columns::veil()))
-                .into_any_element(),
-        )
+    /// The window's left gutter: the nav as far in as it is this frame, or
+    /// the window's pad while it is narrower (the prototype's
+    /// `.nav[hidden]+.content`). The content card starts at its edge.
+    pub(super) fn nav_slot_w(&self) -> f32 {
+        self.nav_width().max(ferrite_ui::theme::WINDOW_PAD)
     }
 
-    pub(super) fn nav_edge_tab(&self, cx: &mut Context<Self>) -> AnyElement {
-        use ferrite_ui::theme::NAV_INSET_Y;
+    /// The board in window coordinates, where the shell's row lays it out
+    /// (`content_card`): what has to know it before layout does, the
+    /// auto-fold and the floats anchored to the board.
+    pub(super) fn board_bounds(&self, window: &Window, cx: &gpui::App) -> layout::Rect {
+        let bounds = self.board_rect(window.viewport_size(), cx);
+        self.board.set(bounds);
+        bounds
+    }
 
-        let open = !self.columns.nav_folded();
-        let left = (self.nav_expanded_width() - ferrite_ui::theme::HAIRLINE_W)
-            * self.nav_width() / self.nav_expanded_width();
+    /// The board at a window of `viewport`'s size (`board_bounds`), kept
+    /// nowhere: what a read of the root may take. The content card stands
+    /// the window's pad in from the window's edges and the nav's slot in
+    /// from its left; the board is the card under its head, short of the
+    /// Review's column and the panel's.
+    pub(super) fn board_rect(&self, viewport: gpui::Size<Pixels>, cx: &gpui::App) -> layout::Rect {
+        use ferrite_ui::theme::{HEAD, WINDOW_PAD};
+        let (x, y) = (self.nav_slot_w(), WINDOW_PAD + HEAD);
+        let right = WINDOW_PAD + self.review_column_w(cx) + self.panel_column_w(cx);
+        layout::Rect {
+            x,
+            y,
+            w: (f32::from(viewport.width) - x - right).max(0.0),
+            h: (f32::from(viewport.height) - y - WINDOW_PAD).max(0.0),
+        }
+    }
+
+    /// The shown Pane's rect, in window coordinates: the whole board.
+    pub(super) fn pane_rects(&self, window: &Window, cx: &gpui::App) -> Vec<(usize, layout::Rect)> {
+        self.pane_rects_in(self.board_bounds(window, cx), cx)
+    }
+
+    /// The shown Pane's rect (`pane_rects`) on a board at `bounds`.
+    pub(super) fn pane_rects_in(&self, bounds: layout::Rect, cx: &gpui::App) -> Vec<(usize, layout::Rect)> {
+        self.visible_indices(cx)
+            .first()
+            .map(|index| vec![(*index, bounds)])
+            .unwrap_or_default()
+    }
+
+    /// The window (the prototype's `.win`): the nav's slot and the content
+    /// card in a row, the window's pad around them but at the nav's side.
+    pub(super) fn window_row(&self, card: Div, cx: &mut Context<Self>) -> Div {
+        use ferrite_ui::theme::WINDOW_PAD;
         div()
-            .absolute()
-            .top(px(nav::CARD_TOP))
-            .bottom(px(NAV_INSET_Y))
-            .left(px(left))
             .flex()
-            .items_center()
-            .child(nav::edge_tab(open).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|view, _: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    view.toggle_nav_now(cx);
-                }),
-            ))
-            .into_any_element()
+            .flex_row()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .pt(px(WINDOW_PAD))
+            .pr(px(WINDOW_PAD))
+            .pb(px(WINDOW_PAD))
+            .child(self.nav_slot(cx))
+            .child(self.card_edge(card, cx))
+    }
+
+    /// The content card with the sidebar's resize rail on its left edge,
+    /// over it, while the sidebar is open.
+    fn card_edge(&self, card: Div, cx: &mut Context<Self>) -> Div {
+        let open = !self.columns.nav_folded();
+        div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .child(card)
+            .when(open, |edge| edge.child(self.nav_resize_rail(cx)))
+    }
+
+    /// The content card (the prototype's `.content`): the pane column (the
+    /// view head over the board), the Review's column and the side panel in
+    /// a row, `R_PANE`, clipping what it holds. Its `LINE` ring hangs a
+    /// hairline outside its box, as the prototype's box-shadow does: the
+    /// ring is the border of a box a hairline larger all round, which the
+    /// clip leaves to the ring. `over_art` lays the magnet under the whole
+    /// pane column, its head too (the prototype's `.pane` behind New thread
+    /// and the empty board).
+    pub(super) fn content_card(
+        &self,
+        head: AnyElement,
+        board: Div,
+        review: Option<AnyElement>,
+        panel: Option<AnyElement>,
+        over_art: bool,
+    ) -> Div {
+        use ferrite_ui::theme::{HAIRLINE_W, LINE, R_PANE};
+        let pane_column = div()
+            .relative()
+            .when(over_art, |column| column.child(ferrite_ui::art::magnet()))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .child(head)
+            .child(
+                div()
+                    .debug_selector(|| "board".into())
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(board),
+            );
+        div()
+            .debug_selector(|| "content-card".into())
+            .relative()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_w_0()
+            .m(px(-HAIRLINE_W))
+            .rounded(px(R_PANE + HAIRLINE_W))
+            .border(px(HAIRLINE_W))
+            .border_color(LINE)
+            .overflow_hidden()
+            .child(pane_column)
+            .children(review)
+            .children(panel)
+    }
+
+    /// The nav's slot: the column as far in as it is this frame, its face
+    /// pinned to the card's edge and clipped as it slides, under a veil
+    /// that takes the pointer while it slides out.
+    fn nav_slot(&self, cx: &mut Context<Self>) -> Div {
+        let drawn = self.nav_width();
+        let slot = div()
+            .relative()
+            .flex_shrink_0()
+            .w(px(self.nav_slot_w()))
+            .overflow_hidden();
+        if drawn <= 0.0 {
+            return slot;
+        }
+        // The history arrows stand in the sidebar's head while it is open,
+        // in the view head while it folds (`view_head`).
+        let arrows = (!self.columns.nav_folded()).then(|| self.history_arrows(cx));
+        let face = nav::column(nav::head(arrows), self.nav_rows())
+            .w(px(self.nav_expanded_width()))
+            .absolute()
+            .top_0()
+            .right_0();
+        slot.child(face)
+            .when(self.columns.nav_folded(), |column| column.child(columns::veil()))
     }
 }
 
@@ -553,13 +686,12 @@ mod tests {
     use ferrite_ui::theme::NAV_MIN_W;
 
     #[test]
-    fn sidebar_width_preserves_the_brand_and_main_content() {
-        assert_eq!(clamp_nav_width(WIDTH, 1440.0, 180.0), WIDTH);
-        assert_eq!(clamp_nav_width(100.0, 1440.0, 180.0), NAV_MIN_W);
-        assert_eq!(clamp_nav_width(100.0, 1440.0, 226.2), 227.0);
-        assert_eq!(clamp_nav_width(1000.0, 1440.9, 180.0), 800.0);
-        assert_eq!(clamp_nav_width(WIDTH, 700.0, 226.2), 227.0);
-        assert_eq!(clamp_nav_width(f32::NAN, 1440.0, 180.0), WIDTH);
-        assert_eq!(clamp_nav_width(f32::INFINITY, 1440.0, 180.0), WIDTH);
+    fn the_sidebar_gives_way_to_the_board_down_to_its_least_width() {
+        assert_eq!(clamp_nav_width(WIDTH, 1440.0), WIDTH);
+        assert_eq!(clamp_nav_width(100.0, 1440.0), NAV_MIN_W);
+        assert_eq!(clamp_nav_width(1000.0, 1440.9), 800.0);
+        assert_eq!(clamp_nav_width(WIDTH, 700.0), NAV_MIN_W);
+        assert_eq!(clamp_nav_width(f32::NAN, 1440.0), WIDTH);
+        assert_eq!(clamp_nav_width(f32::INFINITY, 1440.0), WIDTH);
     }
 }

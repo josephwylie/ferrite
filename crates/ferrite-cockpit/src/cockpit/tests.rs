@@ -16,9 +16,9 @@ mod toast_home;
 mod browser_chrome;
 mod composer_controls;
 mod composer_menus;
-mod core_transcript_parity;
+mod transcript_reading;
 mod decision_cards;
-mod decisions_parity;
+mod decision_box;
 mod diagnostics;
 mod delegates;
 mod delivery;
@@ -31,9 +31,9 @@ mod factory;
 mod factory_fit;
 mod files;
 mod find;
-mod floats_parity;
+mod palette_and_keys;
 mod forks;
-mod frame_parity;
+mod window_frame;
 mod hands;
 mod image_viewer;
 mod interaction_regressions;
@@ -48,11 +48,10 @@ mod machines;
 mod menu_buttons;
 mod nav_list;
 mod nav_order;
-mod nav_parity;
+mod nav_edge;
 mod nav_outcomes;
 mod nav_shelves;
 mod navigation;
-mod output_cards;
 mod owned_threads;
 mod panel;
 mod panel_persistence;
@@ -83,7 +82,7 @@ mod settings_projects;
 mod settings_window;
 mod sheets;
 mod side_chat;
-mod stab;
+mod regressions;
 mod stale_chrome;
 mod starts;
 mod startup;
@@ -99,13 +98,12 @@ mod resume_recovery;
 mod sends;
 mod transcript_rows;
 mod tray_motion;
-mod ui_a;
-mod ui_b;
-mod ui_c;
-mod ui_d;
-mod ui_e;
-mod ui_f;
-mod ui_g;
+mod turn_outputs;
+mod answer_text;
+mod nav_rows;
+mod solo_layout;
+mod request_toasts;
+mod answer_digits;
 mod updating;
 mod user_commands;
 mod visuals;
@@ -621,7 +619,7 @@ fn hide_panel(view: &gpui::Entity<CockpitView>, cx: &mut gpui::VisualTestContext
 
 /// One answered turn on `stream`, the Thread then idle: no longer empty, so
 /// its Composer is the conversation's one-row box, not the hero's two-row
-/// one (`pane::composer::box_composer`).
+/// one (`pane::composer::composer_card`).
 fn spoken(fake: &Fake, stream: usize) {
     let streams = fake.streams.borrow();
     streams[stream]
@@ -810,6 +808,15 @@ fn panel_tabs(
             .map_or_else(|| vec![super::surfaces::SurfaceId::Overview], |state| state.tabs.clone());
         (tabs, view.active_surface(thread))
     })
+}
+
+/// Close the Panel tab drawn as `selector` the way a pointer does: a
+/// middle click on it (the prototype's tabs carry no ×).
+fn close_tab(selector: &str, cx: &mut gpui::VisualTestContext) {
+    let tab = bounds(cx, selector.to_owned());
+    cx.simulate_mouse_down(tab.center(), gpui::MouseButton::Middle, gpui::Modifiers::none());
+    cx.simulate_mouse_up(tab.center(), gpui::MouseButton::Middle, gpui::Modifiers::none());
+    tick(cx);
 }
 
 /// Opening `id` twice through `open` leaves one tab for it, shown: the

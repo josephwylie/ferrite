@@ -10,7 +10,7 @@ fn sorted_threads(core: &Cockpit) -> Vec<ThreadKey> {
     threads
 }
 
-fn card(thread: ThreadKey) -> &'static str {
+fn thread_row(thread: ThreadKey) -> &'static str {
     format!("nav-thread-{}", thread.thread().get()).leak()
 }
 
@@ -30,26 +30,26 @@ fn the_shelves_are_anchored_over_the_foot_and_keep_their_fold(cx: &mut TestAppCo
     tick(cx);
 
     let header = cx.debug_bounds("nav-shelf-parked").expect("the Parked shelf");
-    assert_eq!(header.size.height, px(ferrite_ui::theme::BAR));
+    assert_eq!(header.size.height, px(ferrite_ui::theme::ROW), "the prototype's `.shelf`");
     let foot = cx.debug_bounds("nav-foot").expect("the foot");
     assert!(
         foot.top() - header.bottom() < px(ferrite_ui::theme::BAR),
         "anchored over the foot: {header:?} {foot:?}"
     );
-    let live = cx.debug_bounds(card(threads[2])).expect("a card");
-    assert!(live.bottom() < header.top(), "the cards stack from the top");
+    let live = cx.debug_bounds(thread_row(threads[2])).expect("a row");
+    assert!(live.bottom() < header.top(), "the rows stack from the top");
     assert!(
         cx.debug_bounds("nav-shelf-working").is_none(),
         "an empty shelf draws nothing"
     );
-    assert!(cx.debug_bounds(card(threads[0])).is_none(), "folded at first");
+    assert!(cx.debug_bounds(thread_row(threads[0])).is_none(), "folded at first");
     view.read_with(cx, |view, _| {
         assert!(view.prefs.settings.open_shelves.is_empty())
     });
 
     cx.simulate_click(header.center(), gpui::Modifiers::none());
     tick(cx);
-    assert!(cx.debug_bounds(card(threads[0])).is_some(), "open");
+    assert!(cx.debug_bounds(thread_row(threads[0])).is_some(), "open");
     view.read_with(cx, |view, _| {
         assert_eq!(view.prefs.settings.open_shelves, [nav::Shelf::Parked]);
     });
@@ -79,13 +79,13 @@ fn a_folded_shelf_still_shows_the_shown_threads_row(cx: &mut TestAppContext) {
     });
     tick(cx);
     assert!(cx.debug_bounds("nav-shelf-snoozed").is_some());
-    assert!(cx.debug_bounds(card(shown)).is_some(), "the shown row stays");
-    assert!(cx.debug_bounds(card(other)).is_none(), "the rest fold away");
+    assert!(cx.debug_bounds(thread_row(shown)).is_some(), "the shown row stays");
+    assert!(cx.debug_bounds(thread_row(other)).is_none(), "the rest fold away");
 }
 
-/// The Parked shelf draws ten rows, then `Show 25 more`.
+/// The Parked shelf draws four rows, then `Show 25 more`.
 #[gpui::test]
-fn the_parked_shelf_shows_ten_then_twenty_five_more(cx: &mut TestAppContext) {
+fn the_parked_shelf_shows_four_then_twenty_five_more(cx: &mut TestAppContext) {
     let (mut core, _fake) = cockpit("nav-parked-pages", 13);
     let threads = sorted_threads(&core);
     for thread in &threads[1..] {
@@ -101,10 +101,10 @@ fn the_parked_shelf_shows_ten_then_twenty_five_more(cx: &mut TestAppContext) {
     let drawn = |cx: &mut gpui::VisualTestContext| {
         threads[1..]
             .iter()
-            .filter(|thread| cx.debug_bounds(card(**thread)).is_some())
+            .filter(|thread| cx.debug_bounds(thread_row(**thread)).is_some())
             .count()
     };
-    assert_eq!(drawn(cx), 10);
+    assert_eq!(drawn(cx), 4);
     let more = cx.debug_bounds("nav-parked-more").expect("Show 25 more");
     cx.simulate_click(more.center(), gpui::Modifiers::none());
     tick(cx);
@@ -112,11 +112,11 @@ fn the_parked_shelf_shows_ten_then_twenty_five_more(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("nav-parked-more").is_none());
 }
 
-/// The list's motion (T3's FLIP): a card the list re-sorts slides from
+/// The list's motion (T3's FLIP): a row the list re-sorts slides from
 /// where it was over 150ms — part way at 75ms — and one that leaves is
 /// drawn as a ghost until its fade ends.
 #[gpui::test]
-fn a_resorted_card_slides_and_a_parked_one_leaves_a_ghost(cx: &mut TestAppContext) {
+fn a_resorted_row_slides_and_a_parked_one_leaves_a_ghost(cx: &mut TestAppContext) {
     ferrite_ui::motion::testing::drive();
     let (core, fake) = cockpit("nav-flip", 3);
     let threads = sorted_threads(&core);
@@ -133,7 +133,7 @@ fn a_resorted_card_slides_and_a_parked_one_leaves_a_ghost(cx: &mut TestAppContex
                 .read(cx)
                 .motion
                 .borrow()
-                .offset(ferrite_nav::view::NavKey::Card(moving), now)
+                .offset(ferrite_nav::view::NavKey::Listed(moving), now)
         })
     };
     leap(cx, Duration::from_millis(400));
@@ -160,7 +160,7 @@ fn a_resorted_card_slides_and_a_parked_one_leaves_a_ghost(cx: &mut TestAppContex
         let now = cx.background_executor().now();
         assert!(
             view.nav_view.read(cx).motion.borrow().ghost_count(now) > 0,
-            "its card leaves as a ghost"
+            "its row leaves as a ghost"
         )
     });
     leap(cx, Duration::from_millis(400));
@@ -205,8 +205,8 @@ fn the_search_row_replaces_the_list_with_its_results(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("nav-results").is_some(), "the results; typed {typed:?}");
     let result: &'static str = format!("nav-result-{}", threads[1].thread().get()).leak();
     let row = cx.debug_bounds(result).expect("its row");
-    assert_eq!(row.size.height, px(ferrite_ui::theme::BAR));
-    assert!(cx.debug_bounds(card(threads[0])).is_none(), "in the list's place");
+    assert_eq!(row.size.height, px(ferrite_ui::theme::ROW), "a row's height");
+    assert!(cx.debug_bounds(thread_row(threads[0])).is_none(), "in the list's place");
 
     cx.simulate_keystrokes("enter");
     tick(cx);
@@ -223,7 +223,7 @@ fn the_search_row_replaces_the_list_with_its_results(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     tick(cx);
     assert!(cx.debug_bounds("nav-no-results").is_none());
-    assert!(cx.debug_bounds(card(threads[0])).is_some(), "the list is back");
+    assert!(cx.debug_bounds(thread_row(threads[0])).is_some(), "the list is back");
 }
 
 /// ↓ in the search field highlights a Thread, not a place: when a live
@@ -276,7 +276,7 @@ fn the_search_highlight_follows_its_thread_through_live_updates(cx: &mut TestApp
     );
 }
 
-/// The foot: Settings, Pull requests and Usage at 32px; a Park stands
+/// The foot: Settings, Pull requests and Usage, `CTL` squares; a Park stands
 /// the undo notice in the free middle, and ⌘Z (the list holding the
 /// keys) revives what it parked.
 #[gpui::test]
@@ -289,7 +289,7 @@ fn the_foot_offers_undo_for_a_park(cx: &mut TestAppContext) {
     tick(cx);
     for button in ["nav-settings", "nav-pull-requests", "nav-usage"] {
         let bounds = cx.debug_bounds(button).expect(button);
-        assert_eq!(bounds.size.height, px(ferrite_ui::theme::BAR));
+        assert_eq!(bounds.size.height, px(ferrite_ui::theme::CTL));
     }
     assert!(cx.debug_bounds("nav-undo-notice").is_none());
     view.update(cx, |view, cx| view.park_listed(&[threads[1]], cx));
@@ -302,7 +302,7 @@ fn the_foot_offers_undo_for_a_park(cx: &mut TestAppContext) {
     let chord = if cfg!(target_os = "macos") { "⌘Z" } else { "⌃Z" };
     let words = cx.update(|window, _| window.debug_text("nav-undo-notice"));
     let words: Vec<String> = words.expect("the notice").iter().map(ToString::to_string).collect();
-    assert_eq!(words, [format!("Parked, Undo {chord}")]);
+    assert_eq!(words, ["Parked".to_string(), "Undo".into(), chord.into()]);
     view.read_with(cx, |view, _| {
         assert!(view.facts.parked().contains(&threads[1]))
     });
@@ -378,9 +378,11 @@ fn the_keyboard_walks_the_list_and_follows_a_parked_thread(cx: &mut TestAppConte
     }
 }
 
-/// The Filter menu lists every Project to filter by, and nothing else.
+/// The Filter menu lists every Project to filter by, and nothing else, and
+/// opens on its choice: the prototype fills a picker's chosen row.
 #[gpui::test]
 fn the_filter_menu_scopes_a_project(cx: &mut TestAppContext) {
+    use crate::cockpit::context_menu::MenuCursor;
     let (core, _fake) = cockpit("nav-filter", 3);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     hide_panel(&view, cx);
@@ -393,6 +395,7 @@ fn the_filter_menu_scopes_a_project(cx: &mut TestAppContext) {
         assert_eq!(menu.target, MenuTarget::NavFilter);
         let verbs: Vec<MenuVerb> = menu.rows.iter().flatten().map(|(_, verb)| *verb).collect();
         assert_eq!(verbs[0], MenuVerb::FilterProject(None), "All projects");
+        assert_eq!(menu.cursor, MenuCursor::Row(0), "on All projects, the choice standing");
         let project = verbs
             .iter()
             .find_map(|verb| match verb {
@@ -413,10 +416,10 @@ fn the_filter_menu_scopes_a_project(cx: &mut TestAppContext) {
 }
 
 /// #231's route reveal: when the shown Thread changes — from the board,
-/// the palette, a toast — its card scrolls into view, not only when the
+/// the palette, a toast — its row scrolls into view, not only when the
 /// keyboard's cursor moves.
 #[gpui::test]
-fn the_shown_threads_card_scrolls_into_view(cx: &mut TestAppContext) {
+fn the_shown_threads_row_scrolls_into_view(cx: &mut TestAppContext) {
     let (core, _fake) = cockpit("nav-route-reveal", 24);
     let threads = sorted_threads(&core);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
@@ -425,23 +428,23 @@ fn the_shown_threads_card_scrolls_into_view(cx: &mut TestAppContext) {
     tick(cx);
     let list = cx.debug_bounds("nav-list").expect("the list");
     let last = *threads.last().unwrap();
-    let before = cx.debug_bounds(card(last)).expect("drawn, clipped");
+    let before = cx.debug_bounds(thread_row(last)).expect("drawn, clipped");
     assert!(before.top() > list.bottom(), "the premise: below the fold");
     view.update(cx, |view, cx| view.focus_thread(last, cx));
     tick(cx);
     tick(cx);
-    let after = cx.debug_bounds(card(last)).unwrap();
+    let after = cx.debug_bounds(thread_row(last)).unwrap();
     assert!(
         after.top() >= list.top() && after.bottom() <= list.bottom() + px(1.0),
         "scrolled into view: {after:?} in {list:?}"
     );
 }
 
-/// A card under the pointer shows its detail to its right, top-aligned
-/// 4px away and at most 320px wide, its pull request under a rule; with
-/// its Snooze menu open it shows none.
+/// A row under the pointer shows its hover card to its right, 4px away, its
+/// head on the row's line and at most `DETAILS_W` wide, its pull request
+/// under a rule; with its Snooze menu open it shows none.
 #[gpui::test]
-fn a_hovered_card_shows_its_detail_card(cx: &mut TestAppContext) {
+fn a_hovered_row_shows_its_hover_card(cx: &mut TestAppContext) {
     let (core, _fake) = cockpit("nav-hover-card", 2);
     let threads = sorted_threads(&core);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
@@ -463,7 +466,7 @@ fn a_hovered_card_shows_its_detail_card(cx: &mut TestAppContext) {
     tick(cx);
     assert!(cx.debug_bounds("nav-hover-card").is_none(), "none at rest");
 
-    let row = cx.debug_bounds(card(threads[0])).expect("its card");
+    let row = cx.debug_bounds(thread_row(threads[0])).expect("its row");
     cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
     tick(cx);
     let detail = cx.debug_bounds("nav-hover-card").expect("its detail");
@@ -471,8 +474,11 @@ fn a_hovered_card_shows_its_detail_card(cx: &mut TestAppContext) {
         (detail.left() - row.right() - px(4.)).abs() <= px(0.5),
         "{detail:?} right of {row:?}"
     );
-    assert!((detail.top() - row.top()).abs() <= px(0.5), "top-aligned");
-    assert!(detail.size.width <= px(ferrite_ui::theme::NAV_HOVER_CARD_MAX_W));
+    assert!(
+        (detail.top() + px(ferrite_ui::theme::S2) - row.top()).abs() <= px(0.5),
+        "its head on the row's line"
+    );
+    assert!(detail.size.width <= px(ferrite_ui::theme::DETAILS_W));
     let prs = cx
         .debug_bounds("nav-hover-card-prs")
         .expect("its pull request");
@@ -491,12 +497,12 @@ fn a_hovered_card_shows_its_detail_card(cx: &mut TestAppContext) {
     );
 }
 
-/// A parked slim row is 36px; under the pointer its age fades out and
-/// Revive fades in over 150ms, not at once.
+/// A parked row is one `ROW` line; under the pointer its age gives way
+/// to Revive.
 #[gpui::test]
-fn a_slim_row_fades_its_age_into_revive(cx: &mut TestAppContext) {
+fn a_parked_rows_age_gives_way_to_revive(cx: &mut TestAppContext) {
     ferrite_ui::motion::testing::drive();
-    let (mut core, _fake) = cockpit("nav-slim-hover", 2);
+    let (mut core, _fake) = cockpit("nav-shelved-hover", 2);
     let threads = sorted_threads(&core);
     core.park(threads[0]).now().unwrap();
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
@@ -510,36 +516,20 @@ fn a_slim_row_fades_its_age_into_revive(cx: &mut TestAppContext) {
         cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
     }
-    let slim = threads[0];
-    let row = cx.debug_bounds(card(threads[0])).expect("its slim row");
-    assert_eq!(row.size.height, px(ferrite_ui::theme::BAR));
-    assert_eq!(
-        nav::testing::drawn_slim(slim),
-        Some(0.0),
-        "its age at rest"
-    );
-    let revive: &'static str = format!("nav-revive-{}", threads[0].thread().get()).leak();
+    let parked = threads[0];
+    let row = cx.debug_bounds(thread_row(parked)).expect("its row");
+    assert_eq!(row.size.height, px(ferrite_ui::theme::ROW));
+    let age: &'static str = format!("nav-row-time-{}", parked.thread().get()).leak();
+    assert!(cx.debug_bounds(age).is_some(), "its age at rest");
+    let revive: &'static str = format!("nav-revive-{}", parked.thread().get()).leak();
     assert!(cx.debug_bounds(revive).is_none(), "no Revive at rest");
 
     cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
-    cx.run_until_parked();
-    let rising = nav::testing::drawn_slim(slim).unwrap();
-    assert!(rising < 1.0, "it fades, not snaps: {rising}");
     cx.executor().advance_clock(Duration::from_millis(200));
-    cx.run_until_parked();
-    // The frame its fade asks for: a window notify that moves nothing the
-    // nav reads no longer redraws it.
     cx.update(|window, cx| window.simulate_next_frame(cx));
     cx.run_until_parked();
-    assert_eq!(
-        nav::testing::drawn_slim(slim),
-        Some(1.0),
-        "Revive after 150ms"
-    );
-    assert!(
-        cx.debug_bounds(revive).is_some(),
-        "Revive in the age's place"
-    );
+    assert!(cx.debug_bounds(age).is_none());
+    assert!(cx.debug_bounds(revive).is_some(), "Revive in the age's place");
 }
 
 /// A window resize is not a change to the list: a shelf's rows stay under
@@ -557,7 +547,7 @@ fn a_resize_does_not_send_shelf_rows_travelling(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| view.set_shelf_open(nav::Shelf::Parked, true, cx));
     tick(cx);
     leap(cx, Duration::from_millis(400));
-    let key = ferrite_nav::view::NavKey::Slim(threads[0]);
+    let key = ferrite_nav::view::NavKey::Shelved(threads[0]);
     let travel = |view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext| {
         view.read_with(cx, |view, cx| {
             let now = cx.background_executor().now();
@@ -570,7 +560,7 @@ fn a_resize_does_not_send_shelf_rows_travelling(cx: &mut TestAppContext) {
     tick(cx);
     assert_eq!(travel(&view, cx), None, "the row lands with its header");
     let header = cx.debug_bounds("nav-shelf-parked").unwrap();
-    let row = cx.debug_bounds(card(threads[0])).unwrap();
+    let row = cx.debug_bounds(thread_row(threads[0])).unwrap();
     assert!(row.top() >= header.bottom(), "under its header: {row:?} {header:?}");
 }
 
@@ -635,7 +625,7 @@ fn a_shelf_folds_and_turns_round_from_where_it_is(cx: &mut TestAppContext) {
     let top = |cx: &mut gpui::VisualTestContext| {
         f32::from(cx.debug_bounds("nav-shelf-parked").unwrap().top())
     };
-    let live = cx.debug_bounds(card(threads[2])).unwrap();
+    let live = cx.debug_bounds(thread_row(threads[2])).unwrap();
     let step = |ms: u64, cx: &mut gpui::VisualTestContext| {
         cx.executor().advance_clock(Duration::from_millis(ms));
         cx.update(|window, cx| window.simulate_next_frame(cx));
@@ -673,9 +663,9 @@ fn a_shelf_folds_and_turns_round_from_where_it_is(cx: &mut TestAppContext) {
     step(16, cx);
     assert_eq!(top(cx), open, "and opens fully");
     assert_eq!(
-        cx.debug_bounds(card(threads[2])).unwrap().top(),
+        cx.debug_bounds(thread_row(threads[2])).unwrap().top(),
         live.top(),
-        "a live card above does not move"
+        "a live row above does not move"
     );
 }
 
@@ -696,7 +686,7 @@ fn a_shelf_snaps_when_motion_is_reduced(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update(|window, cx| window.simulate_next_frame(cx));
     cx.run_until_parked();
-    let row = cx.debug_bounds(card(threads[0])).expect("open at once");
+    let row = cx.debug_bounds(thread_row(threads[0])).expect("open at once");
     assert!(
         cx.debug_bounds("nav-shelf-parked").unwrap().bottom() <= row.top() + px(1.),
         "the row sits in its place under the heading"

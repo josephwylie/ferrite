@@ -433,11 +433,21 @@ pub fn launch() {
                         // The kit Root paints the window's ground
                         // (`GROUND`) under every region.
                         #[cfg(feature = "browser-smoke")]
-                        if std::env::args().any(|arg| arg == "--browser-window-smoke") {
+                        let smoke = std::env::args().any(|arg| arg == "--browser-window-smoke");
+                        #[cfg(not(feature = "browser-smoke"))]
+                        let smoke = false;
+                        #[cfg(feature = "browser-smoke")]
+                        if smoke {
                             CockpitView::start_browser_smoke(view.clone(), window, cx);
                         }
-                        let content =
-                            cx.new(|cx| cockpit_window::CockpitWindow::new(view, window, cx));
+                        // The launch screen on every start but a smoke run's.
+                        let content = cx.new(|cx| {
+                            if smoke {
+                                cockpit_window::CockpitWindow::new(view, window, cx)
+                            } else {
+                                cockpit_window::CockpitWindow::launching(view, window, cx)
+                            }
+                        });
                         // The Cockpit the window shows when it is asked:
                         // it is built afresh on another machine.
                         let closing = content.downgrade();

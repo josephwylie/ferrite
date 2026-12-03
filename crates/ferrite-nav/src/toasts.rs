@@ -1,10 +1,10 @@
 //! The toast float (FL-18, ADR 0017): the newest standing toast, top right
-//! of the transcript's column, over the face of the one before it while
-//! that fades away.
+//! of the board's pane, over the face of the one before it while that fades
+//! away.
 //!
 //! Its state lives in a view of its own (ADR 0041), `ToastsView`: what the
 //! Inbox has heard of each machine, what waits out its delay, the toasts
-//! standing and the system notifications posted (`NeedsYou`), and the
+//! standing and the system notifications posted (`Inbox`), and the
 //! toast on its way out (`ToastStage`). It reads what each machine's
 //! Notices say, and what it must know of an alert (whether it still wants
 //! the operator, whether it is in view, its chime, its system
@@ -16,7 +16,7 @@
 //! back). The float reads its toast's row through the other `Source` as
 //! it tends, and the window hands it where it hangs as it lays out its
 //! columns (`place`). It redraws only when one of them moved. What a
-//! toast's button asks it says as a `ToastEvent` too. The kit's toasts
+//! pressed toast opens it says as a `ToastEvent` too. The kit's toasts
 //! stay the window's.
 
 use std::collections::HashMap;
@@ -28,17 +28,13 @@ use ferrite_core::{MachineId, ThreadKey};
 use ferrite_ui::float::{self, FloatPlace};
 use ferrite_ui::source::Source;
 use gpui::prelude::*;
-use gpui::{div, px, AnyElement, Context, EventEmitter, Subscription, Window};
+use gpui::{div, px, AnyElement, Bounds, Context, EventEmitter, Pixels, Subscription, Window};
 
-use crate::notifications::{
-    self, Alert, Handle, NeedsYou, Posting, QuickAnswer, Row, RowTarget, ToastStage, Verb,
-};
+use crate::notifications::{self, Alert, Handle, Inbox, Posting, Row, RowTarget, ToastStage, Verb};
 
 /// What the toasts ask of the window.
 pub enum ToastEvent {
-    /// `Allow 1` / `Deny 3` on an approval's toast, on its machine.
-    Answer(MachineId, DecisionNoticeId, QuickAnswer),
-    /// `Open ⏎`: what the toast is about.
+    /// A toast pressed: open what it is about, on its machine.
     Open(Verb),
     /// What a `tend` rang and what went, for the window to play and post.
     Rang(Rang),
@@ -58,9 +54,9 @@ pub struct Asked {
     /// Each machine's watermark: its Notices at or below it were heard.
     pub presented: HashMap<MachineId, NoticeId>,
     /// The toasts standing, the events waiting and the system
-    /// notifications posted (`NeedsYou::standing`).
+    /// notifications posted (`Inbox::standing`).
     pub standing: Vec<Alert>,
-    /// The events whose delay is up (`NeedsYou::due`): what may ring.
+    /// The events whose delay is up (`Inbox::due`): what may ring.
     pub due: Vec<Alert>,
 }
 
@@ -76,7 +72,7 @@ pub struct Tending {
 }
 
 /// One machine's news: its Notices born after its watermark (id, Thread,
-/// read) and its live requests (id, Thread, read), as `NeedsYou::hear`
+/// read) and its live requests (id, Thread, read), as `Inbox::hear`
 /// takes them. A machine other than this computer is first heard quietly.
 pub struct News {
     pub machine: MachineId,
@@ -127,11 +123,10 @@ struct ToastInputs {
 pub struct Place {
     /// The nav is folded: only then does a toast show.
     pub folded: bool,
-    /// The nav's width.
-    pub nav_w: f32,
-    /// From the window's right edge to where a toast may stand: the panel's
-    /// left while it shows, and left of a Details card in the way.
-    pub board_right: f32,
+    /// The pane a toast stands in, in the window (the prototype's `.pane`):
+    /// the board's column on the content card, its head included, short of
+    /// the panel and of a Details card in the way.
+    pub pane: Bounds<Pixels>,
 }
 
 /// The Inbox's alerts and the toast float that shows them.
@@ -139,7 +134,7 @@ pub struct ToastsView {
     sources: ToastSources,
     /// What was heard, what waits, the toasts standing, what is posted.
     /// Whoever changes its toasts has the float look again (`look_again`).
-    needs_you: NeedsYou,
+    inbox: Inbox,
     /// What the float drew last: the toast standing and the one fading out.
     stage: ToastStage,
     /// What the float draws, as it last read it (`look`, `place`). Its
@@ -158,7 +153,7 @@ impl ToastsView {
     pub fn new(sources: ToastSources) -> Self {
         Self {
             sources,
-            needs_you: NeedsYou::new(),
+            inbox: Inbox::new(),
             stage: ToastStage::default(),
             inputs: ToastInputs::default(),
             clock: None,
@@ -174,8 +169,8 @@ impl ToastsView {
     }
 
     /// What was heard, what waits, the toasts standing, what is posted.
-    pub fn needs_you(&self) -> &NeedsYou {
-        &self.needs_you
+    pub fn inbox(&self) -> &Inbox {
+        &self.inbox
     }
 
     /// Hear what every machine's Notices say, ring what waited out its
@@ -189,9 +184,9 @@ impl ToastsView {
     pub fn tend(&mut self, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         let asked = Asked {
-            presented: self.needs_you.watermarks(),
-            standing: self.needs_you.standing(),
-            due: self.needs_you.due(now),
+            presented: self.inbox.watermarks(),
+            standing: self.inbox.standing(),
+            due: self.inbox.due(now),
         };
         let Some(Tending {
             news,
@@ -201,7 +196,7 @@ impl ToastsView {
         else {
             return;
         };
-        let needs_you = &mut self.needs_you;
+        let inbox = &mut self.inbox;
         for News {
             machine,
             quiet_first,
@@ -209,7 +204,7 @@ impl ToastsView {
             requests,
         } in news
         {
-            needs_you.hear(machine, quiet_first, fresh, requests, now);
+            inbox.hear(machine, quiet_first, fresh, requests, now);
         }
         // The window answered each asked alert in the order asked; read
         // the answers by the alert, once.
@@ -226,23 +221,23 @@ impl ToastsView {
         let live = |alert: &Alert| standing_of(alert).and_then(|standing| standing.live);
         // A system notification the operator has since read, or whose
         // request resolved, is taken back out of the notification centre.
-        let withdraw: Vec<String> = needs_you
+        let withdraw: Vec<String> = inbox
             .posted
             .iter()
             .filter(|(_, alert)| live(alert) == Some(false))
             .map(|(tag, _)| tag.clone())
             .collect();
         let (mut sound, mut post) = (None, Vec::new());
-        if needs_you.busy() {
+        if inbox.busy() {
             let in_view = |alert: &Alert| standing_of(alert).is_some_and(|standing| standing.in_view);
-            let ring = needs_you.ring(now, &live, &in_view);
-            // Alerts that ring together chime once, needs-you over done.
+            let ring = inbox.ring(now, &live, &in_view);
+            // Alerts that ring together chime once, a request over a finish.
             sound = ring
                 .rang
                 .iter()
                 .filter(|alert| due_of(alert).is_some_and(|due| due.chimes))
                 .map(|alert| {
-                    if alert.needs_you() {
+                    if alert.request() {
                         Sound::NeedsYou
                     } else {
                         Sound::Done
@@ -256,10 +251,10 @@ impl ToastsView {
                 .collect();
         }
         for tag in &withdraw {
-            needs_you.posted.remove(tag);
+            inbox.posted.remove(tag);
         }
         for (posting, alert) in &post {
-            needs_you.posted.insert(posting.tag.clone(), alert.clone());
+            inbox.posted.insert(posting.tag.clone(), alert.clone());
         }
         self.set_clock(now, cx);
         self.look(cx);
@@ -273,10 +268,10 @@ impl ToastsView {
     }
 
     /// Have `tend` run again when the alerts next have work of the clock's
-    /// own (`NeedsYou::next_due`): a delay up, a toast's end. One timer,
+    /// own (`Inbox::next_due`): a delay up, a toast's end. One timer,
     /// set again only when that time moved.
     fn set_clock(&mut self, now: Instant, cx: &mut Context<Self>) {
-        let due = self.needs_you.next_due(now);
+        let due = self.inbox.next_due(now);
         if self.clock.as_ref().map(|(at, _)| *at) == due {
             return;
         }
@@ -300,7 +295,7 @@ impl ToastsView {
     /// runs as the toasts tend or their toasts change, never in a draw.
     fn look(&mut self, cx: &mut Context<Self>) {
         let row = self
-            .needs_you
+            .inbox
             .toasts()
             .last()
             .and_then(|toast| self.sources.row.read(&toast.alert, cx));
@@ -311,10 +306,16 @@ impl ToastsView {
     }
 
     /// The window laid out its columns: where the float hangs this frame.
+    /// The window is drawing, and a view marked in a draw waits for a frame
+    /// that may never come (the column landed): the float is marked once
+    /// the draw ends, which asks for that frame.
     pub fn place(&mut self, place: Place, cx: &mut Context<Self>) {
         if self.inputs.place != place {
             self.inputs.place = place;
-            cx.notify();
+            let float = cx.weak_entity();
+            cx.defer(move |cx| {
+                float.update(cx, |_, cx| cx.notify()).ok();
+            });
         }
     }
 
@@ -327,17 +328,17 @@ impl ToastsView {
         });
     }
 
-    /// Take one toast of `machine` down (its button, or the list, acted on
-    /// it).
+    /// Take one toast of `machine` down (it was pressed, or the list acted
+    /// on it).
     pub fn drop_toast(&mut self, machine: MachineId, target: &RowTarget, cx: &mut Context<Self>) {
-        self.needs_you.drop_toast(machine, target);
+        self.inbox.drop_toast(machine, target);
         self.look_again(cx);
     }
 
     /// Forget what was heard of each of `machines`: the window let them go.
     pub fn forget(&mut self, machines: &[MachineId], cx: &mut Context<Self>) {
         for machine in machines {
-            self.needs_you.forget(*machine);
+            self.inbox.forget(*machine);
         }
         self.look_again(cx);
     }
@@ -351,7 +352,7 @@ impl ToastsView {
             toasts
                 .update(cx, |toasts, cx| {
                     toasts.tend(cx);
-                    toasts.needs_you.clear_toasts();
+                    toasts.inbox.clear_toasts();
                     toasts.set_clock(cx.background_executor().now(), cx);
                     toasts.look(cx);
                 })
@@ -359,64 +360,41 @@ impl ToastsView {
         });
     }
 
-    /// A toast's buttons: an answered or opened toast goes at once
-    /// (`ToastStage::dismiss`), and the window hears what was asked.
+    /// A toast's press: it goes at once (`ToastStage::dismiss`), and the
+    /// window hears what it opens.
     fn handle(cx: &mut Context<Self>) -> Handle {
         let this = cx.weak_entity();
         std::rc::Rc::new(move |verb, _, cx| {
             let _ = this.update(cx, |toasts, cx| {
                 toasts.stage.dismiss();
-                cx.emit(match verb {
-                    Verb::Answer(machine, id, answer) => ToastEvent::Answer(machine, id, answer),
-                    verb => ToastEvent::Open(verb),
-                });
+                cx.emit(ToastEvent::Open(verb));
             });
         })
     }
 }
 
 impl Render for ToastsView {
-    /// The newest standing toast, top right of the transcript's column
-    /// where it covers the least (theme `TOAST_*`): under the Pane heads,
-    /// clear of every Composer, and never over the right panel. It drops
-    /// in when it comes, over the face of the one before it while that
-    /// fades away (`notifications::ToastStage`).
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The newest standing toast, `TOAST_GAP` in from the top right corner
+    /// of its pane (`Place::pane`), `TOAST_W` wide or as wide as the pane
+    /// leaves room for. It drops in when it comes, over the face of the one
+    /// before it while that fades away (`notifications::ToastStage`).
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(any(test, feature = "test-support"))]
-        crate::testing::built_toasts();
-        let Place {
-            folded,
-            nav_w,
-            board_right,
-        } = self.inputs.place;
+        ferrite_ui::testing::built("toasts");
+        use ferrite_ui::theme::{TOAST_GAP, TOAST_W};
+        let Place { folded, pane } = self.inputs.place;
         let standing = self.inputs.row.clone().filter(|_| folded);
         let leaving = self.stage.stage(
             standing.as_ref(),
             cx.background_executor().now(),
             ferrite_ui::motion::reduced_motion(cx),
         );
-        use ferrite_ui::theme::{HEAD, TOAST_BOX_RIGHT, TOAST_W};
-        let viewport = window.viewport_size();
-        // What it hangs under, at its width and right edge: the window's
-        // head and a Pane's head row, `TOAST_BOX_RIGHT` in from the board's
-        // right edge.
-        let right = board_right + TOAST_BOX_RIGHT;
-        let room = f32::from(viewport.width) - nav_w - right - TOAST_BOX_RIGHT;
-        let width = TOAST_W.min(room.max(0.));
-        let over = HEAD + HEAD;
-        let anchor = gpui::Bounds::new(
-            gpui::point(viewport.width - px(right + width), px(0.)),
-            gpui::size(px(width), px(over)),
+        let width = TOAST_W.min(f32::from(pane.size.width) - TOAST_GAP - TOAST_GAP).max(0.);
+        let anchor = Bounds::new(
+            gpui::point(pane.right() - px(TOAST_GAP + width), pane.top()),
+            gpui::size(px(width), px(0.)),
         );
-        let hang = |toast: AnyElement| {
-            float::hang_element(
-                toast,
-                anchor,
-                FloatPlace::Below {
-                    gap: ferrite_ui::theme::TOAST_TOP,
-                },
-            )
-        };
+        let hang = |toast: AnyElement| float::hang_element(toast, anchor, FloatPlace::Below { gap: TOAST_GAP });
         let leaving = leaving.map(|(row, left)| {
             hang(
                 ferrite_ui::motion::toast_out(left, notifications::toast_face(&row, width))
@@ -424,7 +402,8 @@ impl Render for ToastsView {
             )
         });
         let standing = standing.map(|row| {
-            let toast = notifications::toast(&row, Self::handle(cx), width);
+            let handle = Self::handle(cx);
+            let toast = notifications::toast(&row, handle, width, cx);
             hang(
                 ferrite_ui::motion::toast_in(notifications::toast_key(&row), toast)
                     .into_any_element(),

@@ -23,9 +23,10 @@
 //! | button press | [`PRESS`] 120ms `ease` to 0.97, both ways | a kit button (`components::faded_button`) squishes while held and comes back ([`pressable_lifting`]) |
 //! | row hover | [`HOVER_ROW`] 120ms `ease` | a nav row, the sidebar's own buttons and headings, a menu row, a float or palette row ([`hover_row`]) |
 //! | selection move | none | the nav's one selection ground (`SEL`) moves at once: selection is keyboard-rate |
-//! | toasts | [`TOAST`] 200ms ease-out, its own height in / to 0.85 out | the Needs-you toast (FL-18), hung top right under the window's head, slides out from under it ([`toast_in`]); one that goes on its own fades away shrinking, drawn as a face that answers no pointer ([`toast_out`], [`Exits`]). The kit's toasts (the Server and update toasts) move the same way on the same two tokens (`DefaultToastMotion`; the card through Ferrite's patch to the vendored gpui-component) |
+//! | toasts | [`TOAST`] 200ms ease-out, its own height in / to 0.85 out | the Needs-you toast (FL-18), standing in the top right corner of the board, drops in from the edge above it ([`toast_in`]); one that goes on its own fades away shrinking, drawn as a face that answers no pointer ([`toast_out`], [`Exits`]). The kit's toasts (the Server and update toasts) move the same way on the same two tokens (`DefaultToastMotion`; the card through Ferrite's patch to the vendored gpui-component) |
 //! | loops | pulse clock / display | the Composer's caret blink and the spinners ride [`loop_phase`] (one timer on a ~30fps grid, woken only when a loop's picture changes, parks) instead of a per-frame repeat; the working marks (the working line, nav, Pane heads, plan steps), whose orbs move at every instant, and the working line's shimmer, whose crest does, ride [`frame_loop`]: the display's rate, one request a frame for the window, only while one can be seen; no dot breathes |
 //! | menus | [`MENU_IN`] 100ms / [`MENU_OUT`] 80ms `ease`, 0.98 → 1 about the edge it hangs on, `MOTION_MENU_SHIFT` off its opener | the context menu and an answer's or an output's menu come in ([`float_in`]); the context menu goes as a face no pointer finds ([`float_gone`]); an answer's and an output's snap shut. Keys select at once |
+//! | Composer menus | [`COMPOSER_MENU`] 180ms ease-out, `MOTION_RISE_DROP` | the `/`, `@` and `$` menu rises into place over the Composer's card as it opens ([`rise_in`]); it goes at once, and re-filtering it moves nothing |
 //! | popovers | [`POPOVER_IN`] 120ms / [`POPOVER_OUT`] 100ms `ease`, as a menu | the model picker, the permission menu and the plan, checks and session cards come in ([`float_in`]); all but the model picker (its search and focus are its own) go as a face no pointer finds ([`float_gone`]); opening one again draws the open one alone. Under reduced motion all snap |
 //! | dialog | [`DIALOG`] 200ms `ease`, 0.98 ↔ 1 | the Settings and Project sheets, in ([`dialog_in`]) and out ([`dialog_out`]), over their veil fading both ways with them ([`veil_in`], [`veil_out`]) |
 //! | sheet resize | [`DIALOG`] 200ms, width and height | the setup sheet's card (`cockpit/placement_view/card_size.rs`) between its faces (where a copy goes, how far it is, what it did) and as its folder browser opens: an interruptible [`Tween`] each way to the height its content was laid out at, clipped on the way; the new face's content swaps in ([`swap_in`]); reduced motion lands it |
@@ -37,27 +38,29 @@
 //! | slim row action | [`HOVER_REVEAL`] 150ms standard | under the pointer a slim row's time fades out and its Revive or Wake fades in; its badge comes up from 40% greyscale |
 //! | undo notice | [`UNDO_NOTICE`] 200ms Tailwind `ease-out` | the foot's `Parked, Undo ⌘Z` fades in, and out before it goes |
 //! | thread-state line | [`LINE_IN`] 150ms Tailwind `ease-out`, opacity only | the background-work line at the transcript's foot fades in when work begins; it goes at once |
-//! | sidebar (cmd-B), right panel | [`SLIDE`] 200ms CSS `ease-out` | the nav column and the Panel's column slide open and shut (`cockpit::columns`): the board follows the drawn width every frame, a reversal turns around from the width on screen, and what is sliding out takes no input. A drag, a maximize and a width floor change still land at once; reduced motion lands every one |
+//! | sidebar (cmd-B), Review, right panel | [`SLIDE`] 200ms CSS `ease-out` | the nav column, the Review's and the Panel's slide open and shut (`cockpit::columns`), each column's face laid out at its width at rest and clipped so it never re-wraps: the board follows the drawn width every frame, a reversal turns around from the width on screen, and what is sliding out takes no input. A drag, a maximize and a width floor change still land at once; reduced motion lands every one |
 //! | nav card recede | [`HOVER_REVEAL`] 150ms standard, opacity only | a receded working Thread card (70%) comes up to full under the pointer or the nav's keyboard cursor and goes back as it leaves; its fill and its hover strip snap; reduced motion snaps it too |
-//! | (Ferrite's) slot slide | [`SLOT_OPEN`] 240ms / [`SLOT_CLOSE`] 200ms, [`EASE_SNAP`] | the Review beside its Pane, in the reader slot (`cockpit/beside.rs`): a [`Reveal`] on its split's share (`Tree::reveal`) slides it in from its far edge while the Pane narrows, every frame, its content laid out at its resting size and clipped so it never re-wraps; closing slides it out, a little quicker, and only then is the slot removed; a flip mid-slide turns around; a seam drag lands it |
 //! | zoom | [`IMAGE_ZOOM`] 240ms | the image viewer's zoom (`image_viewer.rs`): a click between fit and actual size and ⌘= ⌘- ⌘0 ease the picture's scale with an interruptible [`Tween`] on its logarithm, the point under the pointer held still; a pinch and a pan follow the hand with no ease |
 //! | image in | [`FADE_QUICK`] 150ms | an image that lands in the viewer after its preview is up fades in; one replacing another crossfades with it (opacity only) |
-//! | chevron rotate | [`CHEVRON`] 200ms standard | every disclosure chevron (the transcript's work rows and folds, a subagent card's, the nav's shelves, the Panel's folds) turns its quarter as its fold flips ([`settled`]); the folds themselves snap, as Claude's tool steps do |
-//! | switch | [`SWITCH`] 120ms overshoot | a Settings on/off switch (`components::switch`): its knob slides, its track snaps |
-//! | stream fade | [`STREAM_FADE`] 500ms ease-out, opacity only | every transcript row appended at the tail while the operator watches, and each run of words streaming into an answer (`TextView::fresh`); a row's clock starts on the frame that first draws it, and a row that arrives whole plays its whole fade; at turn end a streamed run with more than [`STREAM_LAND`] left lands within it; never first paint, a history window growing at its head, or scroll-back |
-//! | bubble pop | [`BUBBLE_IN`] 450ms overshoot | the operator's prompt bubble appended at the tail: opacity, scale 0.92 → 1 from its right edge, a 6px rise ([`bubble_face`]) |
-//! | approval promote | [`PROMOTE_IN`] 220ms ease-out cubic | the approval card: from 0.75, 6px above, scale 0.97 from its top ([`promote_in`]) |
+//! | chevron rotate | [`CHEVRON`] 200ms standard | every disclosure chevron (the transcript's step rows, a subagent card's, the nav's shelves, the Panel's folds) turns its quarter as its fold flips ([`settled`]); the folds themselves snap, as Claude's tool steps do. A turn's `Worked for` chevron never turns, as the prototype's does not |
+//! | stream fade | [`STREAM_FADE`] 500ms ease-out; a row opacity only, a streamed word also sharpening from a 4px blur and rising 2px (`arrival`) | every other transcript row appended at the tail while the operator watches, and each run of words streaming into an answer (`TextView::fresh`); a row's clock starts on the frame that first draws it, and a row that arrives whole plays its whole fade; at turn end a streamed run with more than [`STREAM_LAND`] left lands within it; never first paint, a history window growing at its head, or scroll-back |
+//! | bubble pop | [`BUBBLE_IN`] 450ms overshoot | the operator's prompt bubble appended at the tail, a new Thread's first included: opacity, scale 0.92 → 1 from its right edge, a 6px rise ([`bubble_face`]) |
+//! | step rise | [`RISE_IN`] 350ms ease-out | a step row (a call, a group, a thought, a note) appended to a running turn fades in rising 5px ([`rise_face`]), the prototype's `.srow` |
+//! | turn end | [`RISE_FIN`] 450ms ease-out, [`FOLD_AWAY`] 380ms standard | the turn's `Worked for` and its wrap-up rise in as its steps fold away under it: each step row on screen shuts with [`fold_body`], its gap with it, and only then do the rows go (the prototype's `.fin` and `.work.folding`) |
+//! | request card | [`RISE_IN`] 350ms ease-out | a request card (an approval, a question, a form, a link) arriving at the transcript's foot rises in as a step row does ([`rise_in`]); answered, it goes at once |
 //! | label roll | [`MORPH`] 180ms | the working line's words when they change ([`morph`]) |
-//! | message actions | [`ACTIONS`] 200ms standard, in and out | a message's actions under the pointer ([`hover_listener_with`]) |
+//! | message actions | [`HOVER_REVEAL`] 150ms standard, in and out | a message's actions under the pointer ([`hover_listener_with`]), the prototype's `.hact` |
 //! | send scroll | `MOTION_SCROLL_MAX_MS` 200ms at most, [`EASE_STANDARD`] | a send's prompt eases up to the top of the transcript (`S6` below it) for Chromium's smooth-scroll length, `min(√Δpx, 12) / 60` s, re-measured each frame so rows growing under it are absorbed; any scroll by the operator stops it where it stands; the bubble's pop starts when it lands (`transcript/scroll.rs`) |
 //! | scroll to end | shows `SCROLL_END_SHOW_DELAY_MS` 150ms after it is wanted, hides at once; its click rides the send scroll's ease to the tail | the transcript's Scroll to end pill: no fade either way, its ring blending over [`HOVER_FADE`] |
 //! | chip in | [`CHIP_IN`] 300ms `cubic-bezier(.2,.9,.3,1)`, 0.95 → 1 about its centre | an attachment added to a draft's tray ([`chip_in`]); never what the tray held when it was first drawn, nor a sent prompt's |
 //! | chip out | [`CHIP_OUT`] 160ms `ease`, its width to 0 as it fades, the row closing over it | an attachment or a citation taken off a draft's tray ([`slip_out`]): a ghost with no controls, under a cover that takes every press; none under reduced motion |
 //! | find bar | [`FADE_QUICK`] 150ms, opacity only | the transcript's find bar fades in ([`fade_in`]); it goes at once |
-//! | notices | [`FADE_QUICK`] 150ms, opacity only | a notice over or in the Composer (a draft's failed start) fades in ([`fade_in`]); it goes at once. The approval card keeps [`PROMOTE_IN`], the queue strip none |
+//! | notices | [`FADE_QUICK`] 150ms, opacity only | a notice over or in the Composer (a draft's failed start) fades in ([`fade_in`]); it goes at once. A request card rises ([`rise_in`]), the queue strip has none |
 //! | usage ring | [`USAGE_ARC`] 300ms / [`USAGE_INK`] 200ms, ease-out | the footer's plan-usage ring moving to a new reading ([`settle`]); first paint lands |
 //! | row-in | [`ROW_IN`] 180ms, opacity only | a preview opening in the Panel, or another document replacing it ([`swap_in`]), and every other Panel tab's body when the operator picks the tab ([`swap_since`]), from 0.3; the outgoing body goes at once and hears nothing |
 //! | scrollbar | `MOTION_SCROLLBAR_LINGER_MS` 1.4s + [`SCROLLBAR_FADE`] 100ms | a thumb appears on the first scroll frame, holds 1.4s, then fades, and widens 4 → 6px under the pointer (`scrollbar::step_widen`); idle, nothing is drawn |
+//! | glyph art | `ART.paint_ms` 70ms cadence | the magnet behind New thread, the empty board and the launch screen repaints on the first display frame 70ms after its last paint, from a view of its own (`art`): never while the window is in the background or hidden; reduced motion holds a still frame |
+//! | launch | [`LAUNCH_ENTER_IN`] 600ms `ease` after 1.2s; on Enter [`LAUNCH_PULL`] 750ms, [`LAUNCH_WORD_OUT`] 500ms, [`LAUNCH_ENTER_OUT`] 150ms, then [`ARRIVE`] 500ms ease-out after 720ms | the launch screen (`launch`): Enter fades in; pressed, the art zooms to 3.4 and out, the wordmark grows to 1.12 and out as its tracking opens, Enter fades, and the app arrives from 1.015 and 0. Reduced motion: Enter is there at once and the app at once |
 //!
 //! Kit-drawn surfaces (gpui-kit's `PopupMenu`, its dialogs) keep the kit's
 //! own behaviour. A tool group's disclosure in the transcript opens without
@@ -66,8 +69,7 @@
 //! would clip rows the pointer can already reach.
 //!
 //! **What stays still** (T3 Code leaves these unanimated; do not add
-//! motion to them): the `/` and `@` menus (the Composer's own lists); the
-//! Composer's height after a send clears it; the
+//! motion to them): the Composer's height after a send clears it; the
 //! scroll on a send's release to the tail, on Composer or footer growth
 //! while following, on idle tail growth, on the anchor holding its place
 //! as its own row resizes, and on restoring a thread's position; Scroll to
@@ -261,6 +263,11 @@ impl MotionSpec {
         Duration::from_millis(self.delay_ms + self.duration_ms).mul_f32(time_scale())
     }
 
+    /// How long it holds at its start.
+    pub fn delay(&self) -> Duration {
+        Duration::from_millis(self.delay_ms).mul_f32(time_scale())
+    }
+
     /// Eased progress for a raw timeline fraction (of the move, after the
     /// delay). Pure.
     pub fn progress(&self, raw: f32) -> f32 {
@@ -275,8 +282,7 @@ impl MotionSpec {
         if self.duration_ms == 0 {
             return if elapsed >= self.duration() { 1.0 } else { 0.0 };
         }
-        let delay = Duration::from_millis(self.delay_ms).mul_f32(time_scale());
-        let moving = elapsed.saturating_sub(delay);
+        let moving = elapsed.saturating_sub(self.delay());
         self.progress(moving.as_secs_f32() / (self.duration_ms as f32 / 1000.0 * time_scale()))
     }
 }
@@ -316,9 +322,17 @@ pub const STREAM_FADE: MotionSpec = timed(theme::MOTION_STREAM);
 pub const STREAM_LAND: Duration = Duration::from_millis(theme::MOTION_STREAM_LAND_MS);
 /// The sent bubble's pop (`bubble_face`).
 pub const BUBBLE_IN: MotionSpec = timed(theme::MOTION_BUBBLE);
+/// A step row arriving in a running turn (`rise_face`).
+pub const RISE_IN: MotionSpec = timed(theme::MOTION_RISE);
+/// A turn's `Worked for` and its wrap-up arriving at its end (`rise_face`).
+pub const RISE_FIN: MotionSpec = timed(theme::MOTION_RISE_FIN);
+/// A turn's work folding away at its end (`fold_body`, shutting).
+pub const FOLD_AWAY: MotionSpec = timed(theme::MOTION_FOLD_AWAY);
 pub const FADE_QUICK: MotionSpec = timed(theme::MOTION_FADE_QUICK);
 pub const MENU_IN: MotionSpec = timed(theme::MOTION_MENU_IN);
 pub const MENU_OUT: MotionSpec = timed(theme::MOTION_MENU_OUT);
+/// The Composer's `/`, `@` and `$` menu rising in (`rise_in`).
+pub const COMPOSER_MENU: MotionSpec = timed(theme::MOTION_COMPOSER_MENU);
 pub const POPOVER_IN: MotionSpec = timed(theme::MOTION_POPOVER_IN);
 pub const POPOVER_OUT: MotionSpec = timed(theme::MOTION_POPOVER_OUT);
 /// A sheet in and out, and its veil darkening in and lifting out with it.
@@ -337,8 +351,6 @@ pub const HOVER_REVEAL: MotionSpec = timed(theme::MOTION_HOVER_REVEAL);
 pub const UNDO_NOTICE: MotionSpec = timed(theme::MOTION_UNDO_NOTICE);
 /// The background-work line arriving at the transcript's foot.
 pub const LINE_IN: MotionSpec = timed(theme::MOTION_LINE_IN);
-/// The approval card settling into place (`promote_in`).
-pub const PROMOTE_IN: MotionSpec = timed(theme::MOTION_PROMOTE);
 /// The working line's label roll (`morph`).
 pub const MORPH: MotionSpec = timed(theme::MOTION_MORPH);
 /// The image viewer's zoom, tweened on the scale's logarithm so every
@@ -348,10 +360,8 @@ pub const IMAGE_ZOOM: MotionSpec = timed(theme::MOTION_IMAGE_ZOOM);
 pub const HOVER_FADE: MotionSpec = timed(theme::MOTION_BUTTON_HOVER);
 /// A row's, an icon button's or a tab's hover (`hover_row`).
 pub const HOVER_ROW: MotionSpec = timed(theme::MOTION_CONTROL_HOVER);
-/// A button's press and release (`pressable_lifting`).
+/// A control's press and release (`pressable`).
 pub const PRESS: MotionSpec = timed(theme::MOTION_PRESS);
-/// A message's actions under the pointer, in and out, with no wait.
-pub const ACTIONS: MotionSpec = timed(theme::MOTION_ACTIONS);
 /// Every disclosure chevron's quarter turn.
 pub const CHEVRON: MotionSpec = timed(theme::MOTION_CHEVRON);
 /// A nav fold opening and shutting (`fold_body`).
@@ -364,19 +374,11 @@ pub const CHIP_OUT: MotionSpec = timed(theme::MOTION_CHIP_OUT);
 /// The usage ring's arc and ink moving to a new reading.
 pub const USAGE_ARC: MotionSpec = timed(theme::MOTION_USAGE_ARC);
 pub const USAGE_INK: MotionSpec = timed(theme::MOTION_USAGE_INK);
-/// A switch's knob.
-pub const SWITCH: MotionSpec = timed(theme::MOTION_SWITCH);
-/// The nav column and the right panel's column opening and shutting, and
-/// the model picker rail's pill sliding between providers.
+/// The nav column, the Review's and the right panel's opening and
+/// shutting.
 pub const SLIDE: MotionSpec = timed(theme::MOTION_SLIDE);
 /// A scrollbar thumb fading out and widening.
 pub const SCROLLBAR_FADE: MotionSpec = timed(theme::MOTION_SCROLLBAR_FADE);
-/// A board slot sliding in beside its owner, and out again a little
-/// quicker (a [`Reveal`]): the Review beside its Pane.
-pub const SLOT_OPEN: MotionSpec = timed(theme::MOTION_SLOT_OPEN);
-pub const SLOT_CLOSE: MotionSpec = timed(theme::MOTION_SLOT_CLOSE);
-// A slot's exit is quicker than its entrance.
-const _: () = assert!(theme::MOTION_SLOT_CLOSE.ms < theme::MOTION_SLOT_OPEN.ms);
 
 /// The lightbox's picture growing in from where it was opened.
 pub const LIGHTBOX_GROW: MotionSpec = timed(theme::MOTION_LIGHTBOX);
@@ -387,6 +389,16 @@ pub const COMPOSER_GROW: MotionSpec = timed(theme::MOTION_COMPOSER_GROW);
 /// A toast coming in under the window's head, and going when it goes on
 /// its own.
 pub const TOAST: MotionSpec = timed(theme::MOTION_TOAST);
+
+/// Enter on the launch screen, once the art has had its moment.
+pub const LAUNCH_ENTER_IN: MotionSpec =
+    timed(theme::LAUNCH.enter_in).after(theme::LAUNCH.enter_in_after_ms);
+/// The launch screen leaving, each from the press of Enter: the art pulls
+/// away, the wordmark grows out, Enter fades, and the app arrives.
+pub const LAUNCH_PULL: MotionSpec = timed(theme::LAUNCH.pull);
+pub const LAUNCH_WORD_OUT: MotionSpec = timed(theme::LAUNCH.word_out);
+pub const LAUNCH_ENTER_OUT: MotionSpec = timed(theme::LAUNCH.enter_out);
+pub const ARRIVE: MotionSpec = timed(theme::LAUNCH.arrive).after(theme::LAUNCH.arrive_after_ms);
 
 /// Linear interpolation.
 pub fn lerp(from: f32, to: f32, t: f32) -> f32 {
@@ -486,9 +498,9 @@ pub const POPOVER: FloatMotion = FloatMotion {
     out: POPOVER_OUT,
 };
 
-/// A floating surface at `opacity`, its float shadow ramped under it.
+/// A floating surface at `opacity`, its lift ramped under it.
 fn float_face<E: Styled>(el: E, opacity: f32) -> E {
-    faded(el, opacity, crate::components::float_shadow())
+    faded(el, opacity, crate::components::lift())
 }
 
 /// A surface at `opacity` casting `shadow`, the shadow's ink ramped by the
@@ -584,7 +596,7 @@ where
 
 /// `dialog_in` for a sheet that casts its own `shadow` rather than the
 /// float's and grows from `from` (the palette's dialog, from its top,
-/// `components::dialog_shadow`).
+/// `components::lift`).
 pub fn dialog_in_casting<E>(
     id: impl Into<ElementId>,
     element: E,
@@ -671,11 +683,11 @@ where
     }
 }
 
-/// `toast-in` for a toast hung under the window's head: it fades up from
-/// 0 while sliding its own height down out from under the edge it hangs
-/// on, over `TOAST` (Claude's toasts rise their own height from the
-/// foot; Ferrite's hang at the head, so they drop). While it moves it is
-/// clipped to its resting box, so it never draws over the head.
+/// `toast-in` for a toast standing in the board's top right corner: it
+/// fades up from 0 while sliding its own height down from the edge above
+/// it, over `TOAST` (Claude's toasts rise their own height from the foot;
+/// Ferrite's stand at the top, so they drop). While it moves it is
+/// clipped to its resting box, so it never draws over what is above.
 pub fn toast_in<E>(id: impl Into<ElementId>, element: E) -> impl IntoElement
 where
     E: Styled + IntoElement + 'static,
@@ -766,23 +778,28 @@ where
     })
 }
 
-/// `code-approval-promote` for the approval card: from
-/// `MOTION_PROMOTE_FROM_OPACITY`, `MOTION_PROMOTE_DROP` above its place
-/// and `MOTION_PROMOTE_FROM_SCALE` about its top, it settles over
-/// `PROMOTE_IN`.
-pub fn promote_in<E>(id: impl Into<ElementId>, element: E) -> impl IntoElement
+/// The prototype's `rise-in` for something that mounts on its own (a
+/// request card at the transcript's foot): [`rise_face`] over [`RISE_IN`].
+pub fn rise_in<E>(id: impl Into<ElementId>, element: E) -> impl IntoElement
 where
     E: Styled + IntoElement + 'static,
 {
-    entrance(id, PROMOTE_IN, element, |el, t| {
-        scaled(
-            el.opacity(lerp(theme::MOTION_PROMOTE_FROM_OPACITY, 1.0, t)),
-            lerp(theme::MOTION_PROMOTE_FROM_SCALE, 1.0, t),
-            FROM_TOP,
-        )
-        .relative()
-        .top(px(-theme::MOTION_PROMOTE_DROP * (1.0 - t)))
-    })
+    entrance(id, RISE_IN, element, rise_face)
+}
+
+/// `rise-in` over `spec`: opacity 0 → 1 while it rises `MOTION_RISE_DROP` into
+/// its place, casting `shadow` ramped with the fade (the Composer's menus,
+/// `COMPOSER_MENU`, their glass's ring and lift).
+pub fn rise_in_casting<E>(
+    id: impl Into<ElementId>,
+    spec: MotionSpec,
+    element: E,
+    shadow: fn() -> Vec<gpui::BoxShadow>,
+) -> impl IntoElement
+where
+    E: Styled + IntoElement + 'static,
+{
+    entrance(id, spec, element, move |el, t| risen(faded(el, t, shadow()), t))
 }
 
 /// `code-user-bubble-enter`: the sent bubble `t` along `BUBBLE_IN` (an
@@ -798,6 +815,18 @@ pub fn bubble_face<E: Styled>(el: E, t: f32) -> E {
     )
     .relative()
     .top(px(theme::MOTION_BUBBLE_RISE * (1.0 - t)))
+}
+
+/// The prototype's `rise-in`: `t` along its spec ([`RISE_IN`],
+/// [`RISE_FIN`]), opacity up to 1 as it rises `MOTION_RISE_DROP` into
+/// place. The caller holds the clock and draws its frames.
+pub fn rise_face<E: Styled>(el: E, t: f32) -> E {
+    risen(el.opacity(t.clamp(0.0, 1.0)), t)
+}
+
+/// `t` of the way up the `MOTION_RISE_DROP` a `rise-in` climbs.
+fn risen<E: Styled>(el: E, t: f32) -> E {
+    el.relative().top(px(theme::MOTION_RISE_DROP * (1.0 - t)))
 }
 
 /// A tooltip fading and growing in from `MOTION_FLOAT_FROM_SCALE` about
@@ -819,20 +848,54 @@ where
     entrance(id, spec, element, |el, t| el.bg(veil_at(t)))
 }
 
-/// A lightbox's picture growing from the spot it was opened at (`from`, as
-/// fractions of the box), fading up as it grows: the lightbox's own entrance
-/// over the dim's (Codex's, from the thumbnail).
-pub fn grow_from<E>(id: impl Into<ElementId>, element: E, from: ScaleFrom) -> impl IntoElement
+/// A lightbox's picture flying out of the thumbnail it was opened from,
+/// the prototype's `.lb-img`: its box, absolute in its parent, goes from
+/// `from` to `to` over `LIGHTBOX_GROW`.
+pub fn fly_in<E>(
+    id: impl Into<ElementId>,
+    element: E,
+    from: gpui::Bounds<gpui::Pixels>,
+    to: gpui::Bounds<gpui::Pixels>,
+) -> impl IntoElement
 where
     E: Styled + IntoElement + 'static,
 {
-    entrance(id, LIGHTBOX_GROW, element, move |el, t| {
-        scaled(
-            el.opacity(t),
-            lerp(theme::MOTION_LIGHTBOX_FROM_SCALE, 1.0, t),
-            from,
-        )
-    })
+    entrance(id, LIGHTBOX_GROW, element, move |el, t| boxed(el, from, to, t))
+}
+
+/// A lightbox closed at `left` flying back into its thumbnail: its box
+/// goes from `to` back to `from` over `LIGHTBOX_GROW`. The caller stops
+/// drawing it once that has passed ([`Exits`]).
+pub fn fly_back<E>(
+    left: Instant,
+    element: E,
+    from: gpui::Bounds<gpui::Pixels>,
+    to: gpui::Bounds<gpui::Pixels>,
+) -> impl IntoElement
+where
+    E: Styled + IntoElement + 'static,
+{
+    Played {
+        origin: Origin::At(left),
+        spec: LIGHTBOX_GROW,
+        element,
+        face: move |el: E, t: f32| boxed(el, from, to, 1.0 - t),
+    }
+}
+
+/// `el` laid absolute at `t` of the way from `from` to `to`.
+fn boxed<E: Styled>(
+    el: E,
+    from: gpui::Bounds<gpui::Pixels>,
+    to: gpui::Bounds<gpui::Pixels>,
+    t: f32,
+) -> E {
+    let at = |a: gpui::Pixels, b: gpui::Pixels| gpui::px(lerp(f32::from(a), f32::from(b), t));
+    el.absolute()
+        .left(at(from.origin.x, to.origin.x))
+        .top(at(from.origin.y, to.origin.y))
+        .w(at(from.size.width, to.size.width))
+        .h(at(from.size.height, to.size.height))
 }
 
 /// `veil_in` to a dim of the caller's (`theme::VEIL_LIGHTBOX`), over `DIALOG`.
@@ -843,6 +906,19 @@ where
     entrance(id, DIALOG, element, move |el, t| {
         el.bg(mix(gpui::transparent_black(), dim.into(), t))
     })
+}
+
+/// `dim_in` played back from `left`: the dim lifts over `DIALOG`.
+pub fn dim_out<E>(left: Instant, element: E, dim: theme::Paint) -> impl IntoElement
+where
+    E: Styled + IntoElement + 'static,
+{
+    Played {
+        origin: Origin::At(left),
+        spec: DIALOG,
+        element,
+        face: move |el: E, t: f32| el.bg(mix(gpui::transparent_black(), dim.into(), 1.0 - t)),
+    }
 }
 
 /// The veil of a sheet that went at `left`, lifting over `spec`: a ground
@@ -916,6 +992,12 @@ where
     fn into_element(self) -> Self::Element {
         gpui::ViewElement::new(self)
     }
+}
+
+/// How far a one-shot that started `at` has played along `spec` now,
+/// asking for the next frame while it plays. Reduced motion lands it.
+pub fn played_since(at: Instant, spec: MotionSpec, window: &mut Window, cx: &mut App) -> f32 {
+    play(Origin::At(at), spec, window, cx)
 }
 
 /// How far a one-shot from `origin` has played along `spec` now.
@@ -1048,8 +1130,7 @@ impl Tween {
 /// owner lays the slot out at [`Reveal::value`] (a share of a split, a
 /// column's width), asks for frames while it is [`Reveal::running`], and
 /// keeps the slot until it is [`Reveal::shut`]: a slot outlives its close
-/// by its exit. The Review beside its Pane rides one (`SLOT_OPEN`,
-/// `SLOT_CLOSE`).
+/// by its exit. Each column of the window rides one (`SLIDE`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Reveal {
     open: bool,
@@ -2071,8 +2152,8 @@ pub fn hover_row_in(
     hover_listener_in(key, HOVER_ROW, HOVER_ROW, view)
 }
 
-/// [`hover_listener`] blending in over `enter` and out over `leave` (a
-/// message's actions: in after a beat, out at once).
+/// [`hover_listener`] blending in over `enter` and out over `leave`: what
+/// a row reveals under the pointer, slower than a control's own hover.
 pub fn hover_listener_with(
     key: SharedString,
     enter: MotionSpec,
@@ -2118,32 +2199,29 @@ fn press_key(key: &str) -> SharedString {
     format!("press:{key}").into()
 }
 
-/// A button's press: `element`, whose hover blend is `key`, squishes to
-/// `MOTION_BUTTON_PRESS` about its centre over `PRESS` while the primary
-/// button is down on it, and comes back over the same when it comes up,
-/// wherever; under the pointer it also
-/// grows to `lift` with `key`'s hover blend. The scale is painted only,
-/// so the press lands where it rests. Its frames ride the hover blends'
-/// (the view that painted the hover draws them). Reduced motion: no squish.
-pub fn pressable_lifting<E: InteractiveElement + Styled>(
-    element: E,
-    key: SharedString,
-    lift: f32,
-) -> E {
-    let pressed = hover_t(&press_key(&key));
-    let hovered = if lift == 1.0 { 0.0 } else { hover_t(&key) };
-    let mut element = scaled(
-        element,
-        lerp(1.0, lift, hovered) * lerp(1.0, theme::MOTION_BUTTON_PRESS, pressed),
-        FROM_CENTRE,
-    );
+/// A control's press: `element`, whose hover blend is `key`, squishes to
+/// `pressed` (`MOTION_BUTTON_PRESS` a text button's, `MOTION_CONTROL_PRESS`
+/// an icon button's and Send's) about its centre over `PRESS` while the
+/// primary button is down on it, and comes back over the same when it comes
+/// up, wherever. The scale is painted only, so the press lands where it
+/// rests. Its frames ride the hover blends' (the view that painted the hover
+/// draws them). Reduced motion: no squish.
+///
+/// The release is heard in the capture phase, over the element or off it:
+/// the element's own click runs first in the bubble phase, and a click that
+/// stops the event there would leave the press squashed.
+pub fn pressable<E: InteractiveElement + Styled>(element: E, key: SharedString, pressed: f32) -> E {
+    let t = hover_t(&press_key(&key));
+    let mut element = scaled(element, lerp(1.0, pressed, t), FROM_CENTRE);
     let (down, up, away) = (key.clone(), key.clone(), key);
     let listeners = element.interactivity();
     listeners.on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
         press(&down, true, window, cx)
     });
-    listeners.on_mouse_up(gpui::MouseButton::Left, move |_, window, cx| {
-        press(&up, false, window, cx)
+    listeners.capture_any_mouse_up(move |event, window, cx| {
+        if event.button == gpui::MouseButton::Left {
+            press(&up, false, window, cx)
+        }
     });
     listeners.on_mouse_up_out(gpui::MouseButton::Left, move |_, window, cx| {
         press(&away, false, window, cx)
@@ -2170,8 +2248,7 @@ fn press(key: &SharedString, down: bool, window: &mut Window, cx: &mut App) {
             return None;
         }
         let view = fades.entries.get(key).and_then(|entry| entry.view);
-        let spec = if down { PRESS } else { PRESS };
-        fades.set_with(&pressed, down, false, now, spec, view);
+        fades.set_with(&pressed, down, false, now, PRESS, view);
         Some(view)
     });
     match turned {
@@ -2466,7 +2543,6 @@ mod tests {
         let mid = delayed.progress_at(ms(160));
         assert!(mid > 0.0 && mid < 1.0, "moving {mid}");
         assert_eq!(delayed.progress_at(ms(220)), 1.0);
-        assert_eq!(ACTIONS.duration(), ms(200), "a message's actions do not wait");
     }
 
     /// What stood leaves as it goes, for its exit and no longer; the same
@@ -2545,18 +2621,17 @@ mod tests {
         assert!(!tween.running(t0, true), "no frame is asked for");
     }
 
-    /// A slot slides in over `SLOT_OPEN` and out over `SLOT_CLOSE`, turns
-    /// around mid-flight from where it is, and is shut only once its exit
-    /// has run.
+    /// A slot slides in over `SLIDE` and out over it, turns around
+    /// mid-flight from where it is, and is shut only once its exit has run.
     #[test]
     fn a_reveal_slides_open_and_shut_and_turns_around() {
         let t0 = Instant::now();
         let ms = |m: u64| t0 + Duration::from_millis(m);
-        let mut slot = Reveal::opening(SLOT_OPEN, SLOT_CLOSE, t0);
+        let mut slot = Reveal::opening(SLIDE, SLIDE, t0);
         assert_eq!(slot.value(t0, false), 0.0, "it starts shut");
         let mid = slot.value(ms(60), false);
         assert!(mid > 0.0 && mid < 1.0 && slot.running(ms(60), false));
-        assert!(mid > 0.5, "an ease-out is past halfway at a quarter: {mid}");
+        assert!(mid > 0.3, "an ease-out is ahead of linear: {mid}");
 
         slot.set(false, ms(60), false);
         close(
@@ -2569,8 +2644,8 @@ mod tests {
             !slot.shut(ms(60), false),
             "a closing slot outlives its close"
         );
-        assert!(slot.shut(ms(60 + theme::MOTION_SLOT_CLOSE.ms), false));
-        assert_eq!(slot.value(ms(60 + theme::MOTION_SLOT_CLOSE.ms), false), 0.0);
+        assert!(slot.shut(ms(60 + theme::MOTION_SLIDE.ms), false));
+        assert_eq!(slot.value(ms(60 + theme::MOTION_SLIDE.ms), false), 0.0);
 
         slot.set(true, ms(400), false);
         slot.land(ms(410));
@@ -2578,7 +2653,7 @@ mod tests {
         assert!(!slot.running(ms(410), false));
 
         // At rest from the start: no entrance.
-        let rest = Reveal::open(SLOT_OPEN, SLOT_CLOSE, t0);
+        let rest = Reveal::open(SLIDE, SLIDE, t0);
         assert_eq!(rest.value(t0, false), 1.0);
         assert!(!rest.running(t0, false));
     }
@@ -2586,7 +2661,7 @@ mod tests {
     #[test]
     fn reduced_motion_snaps_a_reveal() {
         let t0 = Instant::now();
-        let mut slot = Reveal::opening(SLOT_OPEN, SLOT_CLOSE, t0);
+        let mut slot = Reveal::opening(SLIDE, SLIDE, t0);
         assert_eq!(slot.value(t0, true), 1.0);
         assert!(!slot.running(t0, true));
         slot.set(false, t0, true);
@@ -3174,6 +3249,31 @@ mod tests {
         cx.update(|_, cx| cx.set_reduce_motion(true));
         cx.update(|window, cx| press(&key, true, window, cx));
         assert_eq!(read(cx), 0.0, "reduced motion: no squish");
+    }
+
+    /// A pressed control springs back on its release though its click
+    /// stops the release there, as most of Ferrite's clicks do.
+    #[gpui::test]
+    fn a_press_springs_back_when_its_click_stops_the_release(cx: &mut TestAppContext) {
+        struct Pressed;
+        impl Render for Pressed {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let control = div()
+                    .id("control")
+                    .size(gpui::px(40.))
+                    .on_click(|_, _, cx| cx.stop_propagation());
+                pressable(control, "pressed".into(), theme::MOTION_CONTROL_PRESS)
+            }
+        }
+        testing::drive();
+        let (_view, cx) = cx.add_window_view(|_, _| Pressed);
+        cx.run_until_parked();
+        cx.simulate_click(gpui::point(gpui::px(20.), gpui::px(20.)), gpui::Modifiers::none());
+        cx.executor()
+            .advance_clock(Duration::from_millis(2 * theme::MOTION_PRESS.ms));
+        let now = cx.executor().now();
+        let t = HOVER_FADES.with(|fades| fades.borrow_mut().value_at(&press_key("pressed"), now));
+        assert_eq!(t, 0.0, "back at rest");
     }
 
     /// Reduced motion holds a loop at its start and leases nothing.

@@ -1100,6 +1100,24 @@ impl PaintIndex {
     }
 }
 
+/// Ferrite's patch: a glyph a line handed back rather than painted
+/// ([`Window::divert_glyphs`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DivertedGlyph {
+    /// Its origin on the baseline, where the line would have painted it.
+    pub origin: Point<Pixels>,
+    /// The face it was shaped in.
+    pub font_id: FontId,
+    /// The glyph in that face.
+    pub glyph_id: GlyphId,
+    /// The size it was shaped at.
+    pub font_size: Pixels,
+    /// Its ink.
+    pub color: Hsla,
+    /// Which of the regions it fell in.
+    pub region: usize,
+}
+
 /// Ferrite's patch: one entry of a frame's [`Frame::debug_paint_log`].
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug)]
@@ -1282,6 +1300,9 @@ pub struct Window {
     /// Ferrite's patch: the scale and move every primitive painted now gets
     /// (`with_element_scale`), as `(factor, offset)` in logical pixels.
     pub(crate) element_scale_stack: Vec<(f32, Point<Pixels>)>,
+    /// Ferrite's patch: the regions whose glyphs lines hand back rather
+    /// than paint, and the glyphs handed back so far (`divert_glyphs`).
+    diverting: Option<(Vec<Bounds<Pixels>>, Vec<DivertedGlyph>)>,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
     /// The [`TextInputConfiguration`] most recently forwarded to the platform
@@ -2134,6 +2155,7 @@ impl Window {
             content_mask_stack: Vec::new(),
             element_opacity: 1.0,
             element_scale_stack: Vec::new(),
+            diverting: None,
             requested_autoscroll: None,
             last_text_input_configuration: None,
             focused_text_input_active: false,
@@ -4168,6 +4190,36 @@ impl Window {
         let result = f(self);
         self.element_scale_stack.pop();
         result
+    }
+
+    /// Runs `f`, whose lines hand back each monochrome glyph they would
+    /// paint inside one of `regions` instead of painting it: the caller
+    /// paints them its own way (Ferrite's patch). A glyph falls in the
+    /// region holding the left edge of its cell, half a line down.
+    pub fn divert_glyphs<R>(
+        &mut self,
+        regions: Vec<Bounds<Pixels>>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> (R, Vec<DivertedGlyph>) {
+        self.invalidator.debug_assert_paint();
+        let outer = self.diverting.replace((regions, Vec::new()));
+        let result = f(self);
+        let glyphs = std::mem::replace(&mut self.diverting, outer)
+            .map_or_else(Vec::new, |(_, glyphs)| glyphs);
+        (result, glyphs)
+    }
+
+    /// Hands `glyph` back if `probe` falls in a region being diverted;
+    /// false if it is the caller's to paint.
+    pub(crate) fn divert_glyph(&mut self, probe: Point<Pixels>, glyph: DivertedGlyph) -> bool {
+        let Some((regions, glyphs)) = self.diverting.as_mut() else {
+            return false;
+        };
+        let Some(region) = regions.iter().position(|region| region.contains(&probe)) else {
+            return false;
+        };
+        glyphs.push(DivertedGlyph { region, ..glyph });
+        true
     }
 
     /// The scale in force now (`with_element_scale`), if any, as

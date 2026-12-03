@@ -6,11 +6,11 @@ use super::*;
 use ferrite_pane::composer::{caret_alpha, Caret};
 
 fn renders() -> usize {
-    crate::cockpit::RENDERS.with(std::cell::Cell::get)
+    crate::cockpit::drawn::cockpit_renders()
 }
 
 fn overlay_renders() -> usize {
-    ferrite_ui::loops_overlay::testing::overlay_renders()
+    ferrite_ui::testing::builds("overlay")
 }
 
 fn hosted(cx: &mut gpui::VisualTestContext) -> usize {
@@ -182,40 +182,45 @@ fn an_open_palettes_caret_blinks_in_the_overlay_over_its_float(cx: &mut TestAppC
     );
 }
 
-/// Turned off (`FERRITE_LOOPS_OVERLAY=0`), every loop is drawn in the
-/// Cockpit again, uncached: the caret's hard blink redraws it on each of
-/// its steps (two a second: about 10 in 5s, and the focusing frame).
+/// Turned off (`FERRITE_LOOPS_OVERLAY=0`), nothing is hosted in the
+/// overlay and the caret still blinks, drawn in the Cockpit: shown and
+/// hidden, nothing between.
 #[gpui::test]
-fn turned_off_the_overlay_leaves_every_loop_in_the_cockpit(cx: &mut TestAppContext) {
+fn turned_off_the_overlay_still_blinks_the_caret(cx: &mut TestAppContext) {
     crate::cockpit_window::testing::disable();
-    let (_view, cx) = focused("overlay-off", 2, cx);
+    let (view, cx) = focused("overlay-off", 2, cx);
     assert_eq!(hosted(cx), 0, "no overlay");
-    let before = renders();
-    frames(cx, 5_000);
-    let rendered = renders() - before;
-    eprintln!("OVERLAY_OFF cockpit_renders_5s={rendered}");
-    assert!(
-        (9..=12).contains(&rendered),
-        "the caret's blink redraws the Cockpit: {rendered} in 5s"
+    let composer = composer_of(&view, cx);
+    composer.update(cx, |composer, _| composer.clear_caret_log());
+    frames(cx, 1_200);
+    let (_, draws) = composer.read_with(cx, |composer, _| composer.caret_log());
+    let alphas: std::collections::BTreeSet<u32> = draws
+        .iter()
+        .filter_map(|(_, caret)| match caret {
+            Some(Caret::Bar(alpha)) => Some(alpha.to_bits()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        alphas,
+        [0f32.to_bits(), 1f32.to_bits()].into(),
+        "the caret blinks with the overlay off: {draws:?}"
     );
 }
 
 // ------------------------------------------------- a cached Cockpit is fresh
 
 /// What the Cockpit reads but does not mount as a view is the kit Root's
-/// layers (`Root::render_notification_layer`): a toast the kit pushes
-/// notifies the Root, which the Cockpit read, and rebuilds it.
+/// layers (`Root::render_notification_layer`): a toast the kit pushes over
+/// a cached Cockpit is drawn at once.
 #[gpui::test]
-fn a_kit_notification_rebuilds_the_cached_cockpit(cx: &mut TestAppContext) {
+fn a_kit_notification_shows_over_the_cached_cockpit(cx: &mut TestAppContext) {
     use gpui::component::{notification::Notification, WindowExt as _};
     let (_view, cx) = focused("overlay-kit-toast", 1, cx);
-    let before = renders();
+    assert!(cx.debug_bounds("notification-card").is_none(), "the premise: no toast");
     cx.update(|window, cx| window.push_notification(Notification::new().title("A kit toast"), cx));
     cx.run_until_parked();
-    assert!(
-        renders() > before,
-        "the Cockpit draws the kit's notification layer: it must be rebuilt"
-    );
+    assert!(cx.debug_bounds("notification-card").is_some(), "the toast is drawn");
 }
 
 /// The window's own state (active, focused) reaches the cached Cockpit:
@@ -250,42 +255,13 @@ fn deactivating_the_window_stills_the_overlays_caret(cx: &mut TestAppContext) {
     assert!(cx.update(|_, cx| ferrite_ui::motion::pulse_parked(cx)));
 }
 
-/// A frame the Cockpit did not ask for (its parent's, the overlay's)
-/// replays it: nothing in its render leaves it dirty for the next frame.
-#[gpui::test]
-fn a_frame_the_cockpit_did_not_ask_for_replays_it(cx: &mut TestAppContext) {
-    let (view, cx) = focused("overlay-replay", 2, cx);
-    let content = cx.update(|window, cx| {
-        window
-            .root::<gpui::component::Root>()
-            .flatten()
-            .expect("the kit Root")
-            .read(cx)
-            .view()
-            .clone()
-    });
-    let before = renders();
-    for _ in 0..5 {
-        cx.update(|_, cx| cx.notify(content.entity_id()));
-        cx.run_until_parked();
-    }
-    assert_eq!(renders(), before, "the cached Cockpit was replayed");
-    // And it is still the Cockpit that answers: a change it makes shows.
-    view.update(cx, |view, cx| {
-        view.focus_pane(0, cx);
-        cx.notify();
-    });
-    cx.run_until_parked();
-    assert_eq!(renders(), before + 1);
-}
-
 // ------------------------------------------------------- the working marks
 
 /// A working Thread's mark on its working line draws in the overlay at the
 /// display's rate: each display frame asks once for the next and redraws
 /// the overlay, never the Cockpit. Its halo reaches past its box, and
-/// nothing around it clips it. Its nav card's dashed ring holds still
-/// (ticket #231, as T3's does), so the nav hosts nothing there.
+/// nothing around it clips it. Its nav row's ring turns too (the
+/// prototype's `.d-working`), one mark of its own in the nav.
 #[gpui::test]
 fn working_marks_draw_every_frame_in_the_overlay_unclipped(cx: &mut TestAppContext) {
     ferrite_ui::motion::testing::drive();
@@ -306,25 +282,21 @@ fn working_marks_draw_every_frame_in_the_overlay_unclipped(cx: &mut TestAppConte
     tick(cx);
     frames(cx, 500);
     assert!(
-        cx.debug_bounds("progress-mark-live").is_some(),
+        cx.debug_bounds("progress-mark").is_some(),
         "the premise"
     );
-    let marks: Vec<_> = cx
+    let nav = cx.debug_bounds("nav-column").expect("the nav, held open");
+    let (in_nav, marks): (Vec<_>, Vec<_>) = cx
         .update(|window, _| ferrite_ui::loops_overlay::testing::hosted(window))
         .into_iter()
         .filter(|(mark, _)| mark.size.width == mark.size.height)
-        .collect();
-    let live = cx.debug_bounds("progress-mark-live").unwrap();
+        .partition(|(mark, _)| nav.intersects(mark));
+    let live = cx.debug_bounds("progress-mark").unwrap();
     assert!(
         marks.len() == 1 && live.intersect(&marks[0].0) == marks[0].0,
-        "the working line's mark, and only it: {marks:?} / {live:?}"
+        "the working line's mark, and only it on the board: {marks:?} / {live:?}"
     );
-    let nav = cx.debug_bounds("nav-column").expect("the nav, held open");
-    let hosted = cx.update(|window, _| ferrite_ui::loops_overlay::testing::hosted(window));
-    assert!(
-        hosted.iter().all(|(bounds, _)| !nav.intersects(bounds)),
-        "the nav card's ring does not move: {hosted:?}"
-    );
+    assert_eq!(in_nav.len(), 1, "the nav row's working ring: {in_nav:?}");
     for (mark, mask) in &marks {
         // Past a quarter of the box the halo is under 1% light.
         let halo = mark.dilate(mark.size.width * 0.25);

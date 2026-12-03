@@ -1,6 +1,7 @@
 //! The context menu (theme WP-E, `menu`): what a right-click, a row's `⋯`
 //! or a title's ▾ offers for a Thread, a Pane, a Project, the
-//! Parked view, a Review line, a prompt's Rewind or a page — the rows each
+//! Parked view, a Review line, a prompt's Rewind, a page or the lightbox's
+//! picture — the rows each
 //! target offers (`context_rows`), their one-letter keys, a destructive
 //! row's arming, a parent row's submenu beside it (`Submenu`), and the
 //! verbs the rows run (`run_menu_verb`).
@@ -8,6 +9,7 @@
 use super::menu_button::Edge;
 use super::*;
 use ferrite_pane::link_target::{thread_link, Open};
+use ferrite_core::spawn::NoConsoleWindow;
 
 /// What a right-click was on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -18,6 +20,9 @@ pub(super) enum MenuTarget {
     Snooze(ThreadKey),
     /// A Pane — the same Thread, but the rename opens in the head.
     Pane(ThreadKey),
+    /// The view head's title: the prototype's title menu, the Thread's own
+    /// acts, the rename in the head.
+    Title(ThreadKey),
     /// The Parked shelf's header at the foot of the nav.
     Parked,
     /// The search row's Filter button: a Project to filter by.
@@ -29,7 +34,8 @@ pub(super) enum MenuTarget {
         thread: ThreadKey,
         line: usize,
     },
-    /// A sent prompt's Rewind: how much of it to take back.
+    /// A sent prompt's Rewind (the palette's `Rewind to last message`):
+    /// how much of it to take back.
     Prompt {
         thread: ThreadKey,
         block: ferrite_core::transcript::BlockId,
@@ -40,14 +46,12 @@ pub(super) enum MenuTarget {
     File(ThreadKey),
     /// The Files pane's `⋯`.
     FilesMore(ThreadKey),
-    /// The Changes scope dropdown, and its `⋯`.
+    /// The Changes scope picker: the scopes and the view's verbs.
     ChangesScope(ferrite_tools::changes::Diff),
-    ChangesMore(ferrite_tools::changes::Diff),
     /// The Changes toolbar's base: the branches to compare against.
     ChangesBase(ferrite_tools::changes::Diff),
-    /// The terminal's right-click, and its `⋯`.
+    /// The terminal's right-click: its verbs and its settings.
     Terminal(ThreadKey),
-    TerminalMore(ThreadKey),
     /// The Panel head's `+`: every Surface the Thread's Panel can open.
     SurfaceMenu(ThreadKey),
     /// A Panel tab's right-click, by its place in the strip.
@@ -61,12 +65,43 @@ pub(super) enum MenuTarget {
     /// A right-click on the Thread's web page.
     BrowserPage(ThreadKey),
     Details(ThreadKey),
+    /// A right-click on the lightbox's picture (`lightbox_rows`).
+    Lightbox,
+}
+
+impl MenuTarget {
+    /// The least width of its rows where the prototype draws the menu at
+    /// its own (its `.pop`'s content): the snooze menu's; the title's, which
+    /// a nav row's menu (the same Thread's) shares; the `+`'s. A row longer
+    /// than that widens the menu rather than cutting.
+    fn rows_w(&self) -> Option<f32> {
+        match self {
+            MenuTarget::Snooze(_) => Some(ferrite_ui::theme::MENU_ROWS_W),
+            MenuTarget::Thread(_) | MenuTarget::Pane(_) | MenuTarget::Title(_) => {
+                Some(ferrite_ui::theme::TITLE_MENU_ROWS_W)
+            }
+            MenuTarget::SurfaceMenu(_) => Some(ferrite_ui::theme::PLUS_MENU_ROWS_W),
+            _ => None,
+        }
+    }
+
+    /// How far under its button the menu drops: the prototype's pops in
+    /// the content card 6, those over the sidebar (the snooze menu, a
+    /// row's menu) 4.
+    fn drop_gap(&self) -> f32 {
+        match self {
+            MenuTarget::Snooze(_) | MenuTarget::Thread(_) => ferrite_ui::theme::S2,
+            _ => ferrite_ui::theme::S3,
+        }
+    }
 }
 
 /// One thing a context-menu row does.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum MenuVerb {
     Rename,
+    /// A new Thread holding all of this one's conversation.
+    Fork,
     Snooze(ferrite_core::snooze::Preset),
     SnoozeCustom,
     Wake,
@@ -110,8 +145,6 @@ pub(super) enum MenuVerb {
     OpenTerminal,
     /// Claude's `Mark as unread` (`Notifications::mark_unread`).
     MarkUnread,
-    /// A new Thread holding the whole conversation, opened focused.
-    Fork,
     /// A Files verb (`tools::FilesVerb`).
     Files(tools::FilesVerb),
     /// A Changes verb (`ferrite_tools::changes::Verb`).
@@ -129,6 +162,8 @@ pub(super) enum MenuVerb {
     CloseOtherSurfaces,
     CloseSurfacesRight,
     CloseAllSurfaces,
+    /// A Panel tab's menu: the Panel maximized, or back to its width.
+    TogglePanelMaximized,
     FilterProject(Option<ProjectKey>),
     OpenFactory(ProjectKey),
     /// A pull request Surface's row.
@@ -142,10 +177,16 @@ pub(super) enum MenuVerb {
     Factory(usize),
     DetailsItem(ferrite_core::settings::ContextCardItem),
     DetailsReset,
+    /// The lightbox's rows: a copy of its image where the operator
+    /// chooses, the image in its own app, a zoom level in percent (`None`
+    /// the fit).
+    SaveCopy,
+    OpenOriginal,
+    Zoom(Option<u16>),
 }
 
 /// A Files menu's rows as the window's: its verbs and submenus, and
-/// `Show in Finder` the window's own `Reveal`.
+/// `Show in` the file manager the window's own `Reveal`.
 fn files_rows(rows: Vec<Option<(menu::Item, ferrite_tools::files::Row)>>) -> Vec<Option<(menu::Item, MenuVerb)>> {
     use ferrite_tools::files::Row;
     rows.into_iter()
@@ -162,7 +203,7 @@ fn files_rows(rows: Vec<Option<(menu::Item, ferrite_tools::files::Row)>>) -> Vec
 /// A parent row's submenu.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Submenu {
-    /// Where the Thread's checkout opens: Finder, a Terminal.
+    /// Where the Thread's checkout opens: the file manager, a Terminal.
     OpenIn,
     Snooze,
     /// The Files menus' parent rows: `Copy ›` and `Tab size ›`.
@@ -196,7 +237,9 @@ pub(super) struct ContextMenu {
     /// The submenu open beside its parent row: that row's index and the
     /// submenu's rows.
     pub(super) sub: Option<(usize, Vec<(menu::Item, MenuVerb)>)>,
-    /// Where the keyboard's cursor stands; none until a key moves it.
+    /// Where the keyboard's cursor stands: on a picker's choice from the
+    /// start, filled as the prototype's chosen row; else none until a key
+    /// moves it.
     pub(super) cursor: MenuCursor,
 }
 
@@ -288,7 +331,7 @@ impl CockpitView {
         from_door: bool,
         cx: &mut Context<Self>,
     ) {
-        let gap = px(ferrite_ui::theme::S2);
+        let gap = px(target.drop_gap());
         let (x, corner) = match edge {
             Edge::Left => (button.left(), gpui::Anchor::TopLeft),
             Edge::Right => (button.right(), gpui::Anchor::TopRight),
@@ -319,6 +362,7 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) {
         let rows = self.context_rows(target, cx);
+        let cursor = chosen_row(&rows).map_or(MenuCursor::Idle, MenuCursor::Row);
         self.show_popup(
             Popup::ContextMenu(ContextMenu {
                 target,
@@ -329,7 +373,7 @@ impl CockpitView {
                 from_door,
                 armed: None,
                 sub: None,
-                cursor: MenuCursor::Idle,
+                cursor,
             }),
             cx,
         );
@@ -347,7 +391,33 @@ impl CockpitView {
             // The nav row: where a Thread lives in the roster — open it,
             // park it, delete it.
             MenuTarget::Thread(key) => self.thread_rows(key, &mut rows, cx),
-            MenuTarget::Snooze(_) => rows.extend(self.snooze_rows().into_iter().map(Some)),
+            // The title: Rename, Pin, Snooze, Park thread, Fork, as the
+            // prototype's title menu lists them.
+            MenuTarget::Title(key) => {
+                rows.push(Some((menu::Item::new("Rename"), MenuVerb::Rename)));
+                rows.push(Some(if self.pins(cx).contains(&key) {
+                    (menu::Item::new("Unpin"), MenuVerb::Unpin)
+                } else {
+                    (menu::Item::new("Pin"), MenuVerb::Pin)
+                }));
+                rows.push(Some((menu::Item::new("Snooze"), MenuVerb::Submenu(Submenu::Snooze))));
+                rows.push(Some((
+                    menu::Item::new("Park thread")
+                        .shortcut(bound_chord("cockpit::CloseThread").unwrap_or_default()),
+                    MenuVerb::Park,
+                )));
+                rows.push(Some((menu::Item::new("Fork"), MenuVerb::Fork)));
+            }
+            // A row's Snooze: the presets, then past a rule a time of its
+            // own, as the prototype's snooze menu sets its field apart.
+            MenuTarget::Snooze(_) => {
+                for (item, verb) in self.snooze_rows() {
+                    if verb == MenuVerb::SnoozeCustom {
+                        rows.push(None);
+                    }
+                    rows.push(Some((item, verb)));
+                }
+            }
             // The transcript: what is on screen — copy it, name it, size
             // it, and the Pane's own park/close. Deleting a Thread is the
             // nav's act; the transcript never offers it.
@@ -369,7 +439,7 @@ impl CockpitView {
                 rows.push(None);
                 if !self.elsewhere(machine, cx) {
                     rows.push(Some((
-                        menu::Item::new("Reveal in Finder"),
+                        menu::Item::new(format!("Reveal in {}", menu::FILE_MANAGER)),
                         MenuVerb::Reveal,
                     )));
                 }
@@ -448,18 +518,13 @@ impl CockpitView {
             MenuTarget::FilesMore(thread) => rows = files_rows(self.tools.files.read(cx).more_rows(thread)),
             MenuTarget::ChangesScope(diff) => {
                 use ferrite_tools::changes::Row;
-                rows = (self.tools.changes.read(cx).scope_rows(diff).into_iter())
+                rows = (self.tools.changes.read(cx).menu_rows(diff).into_iter())
                     .map(|row| {
                         row.map(|(item, row)| match row {
                             Row::Verb(verb) => (item, MenuVerb::Changes(verb)),
                             Row::Sub(sub) => (item, MenuVerb::Submenu(Submenu::Changes(sub))),
                         })
                     })
-                    .collect()
-            }
-            MenuTarget::ChangesMore(diff) => {
-                rows = (self.tools.changes.read(cx).more_rows(diff).into_iter())
-                    .map(|row| row.map(|(item, verb)| (item, MenuVerb::Changes(verb))))
                     .collect()
             }
             MenuTarget::ChangesBase(diff) => {
@@ -469,21 +534,13 @@ impl CockpitView {
             }
             MenuTarget::BrowserPage(thread) => rows = self.browser_page_rows(thread, cx),
             MenuTarget::Details(_) => rows = self.details_menu_rows(),
+            MenuTarget::Lightbox => rows = self.lightbox_rows(cx),
             MenuTarget::Terminal(_) => {
-                rows = self
-                    .tools.terminals
-                    .read(cx)
-                    .context_rows()
-                    .into_iter()
-                    .map(|row| row.map(|(item, verb)| (item, MenuVerb::Terminal(verb))))
-                    .collect()
-            }
-            MenuTarget::TerminalMore(_) => {
                 use ferrite_tools::terminal::Row;
                 rows = self
                     .tools.terminals
                     .read(cx)
-                    .more_rows()
+                    .context_rows()
                     .into_iter()
                     .map(|row| {
                         row.map(|(item, row)| match row {
@@ -586,7 +643,7 @@ impl CockpitView {
             }
         };
         let open = self.cockpit.read(cx).thread(thread);
-        // A machine's path is not in this computer's Finder or Terminal.
+        // A machine's path is not in this computer's file manager or Terminal.
         if !self.elsewhere(thread.machine(), cx) {
             rows.push(Some((
                 menu::Item::new("Open in"),
@@ -615,14 +672,6 @@ impl CockpitView {
             rows.push(Some((key("Mark as unread", "U"), MenuVerb::MarkUnread)));
         }
         rows.push(Some((key("Rename", "R"), MenuVerb::Rename)));
-        if let Some(allowed) = open.as_ref().and_then(super::transcript_glue::rewind_gate) {
-            let fork = key("Fork", "F");
-            let fork = match allowed {
-                Ok(()) => fork,
-                Err(why) => fork.disabled_because(why),
-            };
-            rows.push(Some((fork, MenuVerb::Fork)));
-        }
         if self.cockpit.read(cx).roster().focused_thread() != Some(thread) {
             rows.push(Some((
                 key(if open.is_some() { "Open" } else { "Resume" }, "O"),
@@ -673,10 +722,12 @@ impl CockpitView {
     ) -> Vec<(menu::Item, MenuVerb)> {
         match (kind, target) {
             (Submenu::OpenIn, _) => vec![
-                (menu::Item::new("Finder"), MenuVerb::Reveal),
+                (menu::Item::new(menu::FILE_MANAGER), MenuVerb::Reveal),
                 (menu::Item::new("Terminal"), MenuVerb::OpenTerminal),
             ],
-            (Submenu::Snooze, MenuTarget::Thread(_) | MenuTarget::Pane(_)) => self.snooze_rows(),
+            (Submenu::Snooze, MenuTarget::Thread(_) | MenuTarget::Pane(_) | MenuTarget::Title(_)) => {
+                self.snooze_rows()
+            }
             (Submenu::Snooze, _) => Vec::new(),
             (Submenu::Files(sub), MenuTarget::File(thread) | MenuTarget::FilesMore(thread)) => self
                 .tools.files
@@ -821,9 +872,7 @@ impl CockpitView {
             ("up" | "down", cursor) => {
                 let from = match cursor {
                     MenuCursor::Row(at) => Some(at),
-                    // A picker's first arrow walks from its one checked
-                    // row, the choice already made, so ↓ ⏎ makes the next.
-                    _ => chosen_row(&open.rows),
+                    _ => None,
                 };
                 let forward = keystroke.key == "down";
                 let len = open.rows.len();
@@ -923,7 +972,10 @@ impl CockpitView {
             }, cx),
             (_, MenuVerb::Factory(index)) => self.factory_pick(index, cx),
             (
-                MenuTarget::Thread(key) | MenuTarget::Pane(key) | MenuTarget::Snooze(key),
+                MenuTarget::Thread(key)
+                | MenuTarget::Pane(key)
+                | MenuTarget::Title(key)
+                | MenuTarget::Snooze(key),
                 MenuVerb::Snooze(preset),
             ) => {
                 if let Some(until) = preset.until(ferrite_core::clock::system_time()) {
@@ -934,7 +986,10 @@ impl CockpitView {
                 }
             }
             (
-                MenuTarget::Thread(key) | MenuTarget::Pane(key) | MenuTarget::Snooze(key),
+                MenuTarget::Thread(key)
+                | MenuTarget::Pane(key)
+                | MenuTarget::Title(key)
+                | MenuTarget::Snooze(key),
                 MenuVerb::SnoozeCustom,
             ) => {
                 self.nav_view
@@ -947,9 +1002,10 @@ impl CockpitView {
             (MenuTarget::Thread(key), MenuVerb::Rename) => {
                 self.start_rename(RenameTarget::Thread(key), cx)
             }
-            (MenuTarget::Pane(key), MenuVerb::Rename) => {
+            (MenuTarget::Pane(key) | MenuTarget::Title(key), MenuVerb::Rename) => {
                 self.start_rename(RenameTarget::ViewTitle(key), cx)
             }
+            (MenuTarget::Title(key), MenuVerb::Fork) => self.fork_thread(key, cx),
             (MenuTarget::Thread(key) | MenuTarget::Pane(key), MenuVerb::Focus) => {
                 if self.pane_for(key).is_some() {
                     self.focus_thread(key, cx);
@@ -957,8 +1013,10 @@ impl CockpitView {
                     self.revive_thread(key, cx);
                 }
             }
-            (MenuTarget::Thread(key), MenuVerb::Pin) => self.set_pinned(key, true, cx),
-            (MenuTarget::Thread(key), MenuVerb::Unpin) => self.set_pinned(key, false, cx),
+            (MenuTarget::Thread(key) | MenuTarget::Title(key), MenuVerb::Pin) => self.set_pinned(key, true, cx),
+            (MenuTarget::Thread(key) | MenuTarget::Title(key), MenuVerb::Unpin) => {
+                self.set_pinned(key, false, cx)
+            }
             // One act (`Cockpit::park_thread`), straight into the parked
             // rows.
             (MenuTarget::Thread(key), MenuVerb::Park)
@@ -968,7 +1026,7 @@ impl CockpitView {
                 self.park_listed(&keys, cx);
                 self.parked_changed(cx);
             }
-            (MenuTarget::Thread(key) | MenuTarget::Pane(key), MenuVerb::Park) => {
+            (MenuTarget::Thread(key) | MenuTarget::Pane(key) | MenuTarget::Title(key), MenuVerb::Park) => {
                 self.close_pane(PaneIdentity::Thread(key), cx);
                 // A Thread parked from the nav may have had no Pane in
                 // this view, so the grid did not change: refresh the rows.
@@ -980,6 +1038,7 @@ impl CockpitView {
                 }
             }
             (MenuTarget::Page(owner), verb) => self.run_page_verb(owner, verb, cx),
+            (MenuTarget::Lightbox, verb) => self.run_lightbox_verb(verb, window, cx),
             (MenuTarget::SurfaceMenu(thread), MenuVerb::OpenSurface(opener)) => {
                 self.run_opener(thread, opener, cx)
             }
@@ -1005,27 +1064,20 @@ impl CockpitView {
             }
             (
                 MenuTarget::ChangesScope(diff)
-                | MenuTarget::ChangesMore(diff)
                 | MenuTarget::ChangesBase(diff),
                 MenuVerb::Changes(verb),
             ) => self
                 .tools.changes
                 .update(cx, |changes, cx| changes.run_verb(diff, verb, cx)),
             (MenuTarget::BrowserPage(thread), MenuVerb::Browser(verb)) => {
-                self.run_browser_page_verb(thread, verb, cx)
+                self.run_browser_page_verb(thread, verb, window, cx)
             }
             (
-                MenuTarget::Terminal(thread) | MenuTarget::TerminalMore(thread),
+                MenuTarget::Terminal(thread),
                 MenuVerb::Terminal(verb),
             ) => self.run_terminal_verb(thread, verb, cx),
             (MenuTarget::Prompt { thread, block }, MenuVerb::Rewind | MenuVerb::RewindCode) => {
-                self.cut_at_prompt(
-                    thread,
-                    block,
-                    ferrite_pane::transcript::PromptAction::Rewind,
-                    verb == MenuVerb::RewindCode,
-                    cx,
-                );
+                self.cut_at_prompt(thread, block, verb == MenuVerb::RewindCode, cx);
             }
             (MenuTarget::Review { thread, .. }, MenuVerb::Comment) => {
                 if let Some(review) = self.review_of(thread) {
@@ -1070,6 +1122,7 @@ impl CockpitView {
                 let project = match target {
                     MenuTarget::Thread(key)
                     | MenuTarget::Pane(key)
+                    | MenuTarget::Title(key)
                     | MenuTarget::Snooze(key) => {
                         self.cockpit.read(cx).project_of(key)
                     }
@@ -1081,10 +1134,8 @@ impl CockpitView {
                     | MenuTarget::File(_)
                     | MenuTarget::FilesMore(_)
                     | MenuTarget::ChangesScope(_)
-                    | MenuTarget::ChangesMore(_)
                     | MenuTarget::ChangesBase(_)
                     | MenuTarget::Terminal(_)
-                    | MenuTarget::TerminalMore(_)
                     | MenuTarget::SurfaceMenu(_)
                     | MenuTarget::SurfaceTab { .. }
                     | MenuTarget::PrMore(_)
@@ -1092,6 +1143,7 @@ impl CockpitView {
                     | MenuTarget::Factory
                     | MenuTarget::BrowserPage(_)
                     | MenuTarget::Details(_)
+                    | MenuTarget::Lightbox
                     | MenuTarget::Page(_) => None,
                 };
                 self.open_draft(DraftTarget::Main, cx);
@@ -1105,9 +1157,6 @@ impl CockpitView {
                 }
             }
             (MenuTarget::Thread(key), MenuVerb::MarkUnread) => self.cockpit.update(cx, |cockpit, _| cockpit.mark_unread(key)),
-            (MenuTarget::Thread(key), MenuVerb::Fork) => {
-                self.fork_thread(key, None, None, cx)
-            }
             (MenuTarget::Thread(key), MenuVerb::CopyLink) => {
                 let machine = self.machine_label(key.machine(), cx);
                 cx.write_to_clipboard(ClipboardItem::new_string(thread_link(
@@ -1164,15 +1213,19 @@ impl CockpitView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let mut shell = menu::shell();
+        // The face below casts the float's shadow round the shell and its
+        // submenu together: the shell casts none of its own.
+        let mut shell = menu::shell()
+            .shadow(Vec::new())
+            .when_some(open.target.rows_w(), |shell, rows| {
+                shell.min_w(px(menu::rows_float_w(rows)))
+            });
         // Where the open submenu's parent row stands: the submenu's top.
         let mut parent_top = px(ferrite_ui::theme::S2);
         let mut y = parent_top;
         if matches!(open.target, MenuTarget::Details(_)) {
-            shell = shell.child(div().h(px(28.)).px(px(8.)).flex().items_center()
-                .text_size(px(11.)).text_color(rgb(ferrite_ui::theme::TEXT_2))
-                .child("Show in thread details"));
-            y += px(28.);
+            shell = shell.child(menu::section("Show in thread details", None, None));
+            y += px(ferrite_ui::theme::CTL_SM + ferrite_ui::theme::S1);
         }
         for (index, row) in open.rows.iter().enumerate() {
             shell = match row {
@@ -1195,13 +1248,7 @@ impl CockpitView {
                     let face = menu::row(index, item, cursor, open.armed == Some(index))
                         .debug_selector(move || format!("context-menu-row-{index}"))
                         .when(lit, |row| row.bg(ferrite_ui::theme::HOVER))
-                        .when(parent, |row| {
-                            row.child(ferrite_ui::icons::icon(
-                                ferrite_ui::icons::CHEVRON_RIGHT,
-                                ferrite_ui::theme::ICON,
-                                ferrite_ui::theme::TEXT_2,
-                            ))
-                        })
+                        .when(parent, |row| row.child(menu::chevron_cell(&SharedString::default(), lit)))
                         // Resting on a parent opens its submenu; on any
                         // other row, closes it. (The row's own hover is
                         // its fill's.)
@@ -1284,6 +1331,7 @@ impl CockpitView {
         });
         let shell = div()
             .relative()
+            .rounded(px(ferrite_ui::theme::R_CARD))
             .debug_selector(|| "context-menu".into())
             .child(shell)
             .children(side);
@@ -1338,13 +1386,22 @@ fn row_height(item: &menu::Item) -> f32 {
     }
 }
 
-/// A Terminal window at `path`: macOS's Terminal, else the desktop's
-/// default emulator started there.
+/// A Terminal window at `path`: macOS's Terminal, Windows' default
+/// terminal (`start` gives the shell a console of its own, which the
+/// window's process has none of), else the desktop's default emulator
+/// started there.
 fn terminal_at(path: &std::path::Path) -> std::process::Command {
     let mut command = if cfg!(target_os = "macos") {
         let mut open = std::process::Command::new("open");
         open.args(["-a", "Terminal"]).arg(path);
         open
+    } else if cfg!(windows) {
+        let mut start = std::process::Command::new("cmd");
+        start
+            .args(["/C", "start", "", "cmd"])
+            .current_dir(path)
+            .no_console_window();
+        start
     } else {
         let mut emulator = std::process::Command::new("x-terminal-emulator");
         emulator.current_dir(path);
@@ -1381,5 +1438,15 @@ mod tests {
         assert_eq!(command.get_program(), "open");
         let args: Vec<_> = command.get_args().filter_map(|arg| arg.to_str()).collect();
         assert_eq!(args, ["-a", "Terminal", "/work/repo"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_terminal_opens_at_the_checkout() {
+        let command = terminal_at(std::path::Path::new("C:/work/repo"));
+        assert_eq!(command.get_program(), "cmd");
+        let args: Vec<_> = command.get_args().filter_map(|arg| arg.to_str()).collect();
+        assert_eq!(args, ["/C", "start", "", "cmd"]);
+        assert_eq!(command.get_current_dir(), Some(std::path::Path::new("C:/work/repo")));
     }
 }

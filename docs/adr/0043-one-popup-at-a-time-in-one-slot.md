@@ -46,8 +46,8 @@ the plan card came back on a Thread focused again later.
   outside, in the capture phase, so no handler under the press can keep it
   up. A press on the control that toggles a popup (the mode chip, the
   model chip, a band chip, a context menu's own button) is left to the
-  control, which shuts it, and a press on a context menu's submenu or the
-  picker's nested mode menu is the popup's. The attach menu is the kit's choice menu and takes its own
+  control, which shuts it, and a press on a context menu's submenu is the
+  popup's. The attach menu is the kit's choice menu and takes its own
   outside press.
 - **One rule for a popup with nothing to draw.** The root's render closes
   a popup that no longer stands: a Thread's popup whose Thread is not
@@ -74,12 +74,10 @@ the plan card came back on a Thread focused again later.
 
 The model picker, a draft's band menus and the attach (`+`) menu joined
 the slot as `Popup::ModelPicker`, `Popup::Band` and `Popup::Attach`. The
-permission mode menu opened from the picker's footer is no longer a
-popup of its own: it nests inside the picker, so the first Escape closes
-it and the second the picker, and it cannot outlive what it hangs from.
-The picker's own state later moved into a view the slot holds
-(`ModelPickerView`, ADR 0041); the slot keeps its Pane and the nested
-mode menu.
+permission mode menu opens from the mode chip alone: the prototype's
+picker has no footer, so nothing nests inside it. The picker's own state
+is a view the slot holds (`ModelPickerView`, ADR 0041); the slot keeps
+its Pane.
 The Composer's `popover` field keeps only the text menus, and the bounds
 of the controls popups hang from moved into the slot. Five faults the
 old shape hid are pinned in `cockpit/tests/popups.rs`: a sheet opening
@@ -100,17 +98,20 @@ Space. The menu remembers it came from its button (`from_door`), so
 `Popup::owns` leaves a second press there to the button, which shuts it.
 While the menu is up the button wears `CHIP_OPEN` and has no tooltip.
 The nav, a view of its own, asks for the press with `NavEvent::Door`.
-The nav's Filter and Factory, a nav card's Snooze, the view title's
+The nav's Filter and Factory, a nav row's Snooze, the view title's
 chevron, the more doors of Files, Changes, Terminal and the PR, and the
-Panel's `+` are drawn this way. A page card's `⋯` lives in the transcript,
-a view in `ferrite-pane` that holds its own menus and cannot reach the
-slot: it is the same kit `MenuButton`, and the transcript hangs the card's
-menu under the bounds the button records, its right edge on the
-button's. Before, three ways hung these menus: from
-a canvas each button drew itself, at the pointer, over the button, or
-from the Panel's own bounds map. A second press closed the menu and
-opened it again, and the tooltip drew over the menu. Those faults are
-pinned in `cockpit/tests/menu_buttons.rs`.
+Panel's `+` are drawn this way. Three ways had hung these menus: from a
+canvas each button drew itself, at the pointer, over the button, or from
+the Panel's own bounds map. A second press closed the menu and opened it
+again, and the tooltip drew over the menu. Those faults are pinned in
+`cockpit/tests/menu_buttons.rs`.
+
+The transcript, a view in `ferrite-pane` that cannot reach the slot,
+holds one menu of its own, a message's or a link's, hung at the press
+that opens it.
+
+Superseded: a page card's `⋯` in the transcript, a kit `MenuButton` whose
+menu hung under its bounds. The transcript draws no page cards (ADR 0038).
 
 ## Precedent
 

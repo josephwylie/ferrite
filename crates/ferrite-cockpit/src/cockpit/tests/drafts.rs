@@ -187,7 +187,7 @@ fn a_new_pane_comes_back_with_its_checkout_named(cx: &mut TestAppContext) {
     let first_row = view.update(cx, |view, cx| {
         let pane = &view.panes[view.focused(cx)];
         assert_eq!(pane.read(cx).composer.read(cx).text(), "where it runs", "the draft came back");
-        view.open_band_menu(pane::BandChip::Workspace, false, cx);
+        view.open_band_menu(pane::BandChip::Workspace, cx);
         let open = view.band_menu().expect("the workspace menu is open");
         (open.rows[0].name.to_string(), open.rows[0].detail.to_string())
     });

@@ -1,6 +1,6 @@
 //! The nav as a view of its own (ADR 0041). It owns what only the nav
 //! reads: its list's motion and folds, its scroll, its keyboard and
-//! cursor, its search, the cards picked or swept, the undo notice, the
+//! cursor, its search, the rows picked or swept, the undo bar, the
 //! Snooze field, and when each Thread came into its section. It reads
 //! what it draws (`NavInputs`) through the `Source`s the window makes
 //! over itself (`NavSources`), as often as the window says (`watch`: its
@@ -27,9 +27,8 @@ use ferrite_core::provider::Provider;
 use ferrite_core::transcript::RateLimits;
 use ferrite_core::{MachineId, ProjectKey, ThreadKey};
 use ferrite_pane::composer::Composer;
-use ferrite_pane::link_target::Open;
 use ferrite_ui::components::{MenuButton, MenuDoor};
-use ferrite_ui::motion::Reveal;
+use ferrite_ui::motion::{Exits, Reveal};
 use ferrite_ui::source::Source;
 use gpui::prelude::*;
 use gpui::{
@@ -127,23 +126,27 @@ pub struct NavView {
     reveal: Rc<Cell<bool>>,
     /// Where the cursor's row was last drawn: ⇧F10 opens its menu there.
     cursor_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    /// The Thread whose card last scrolled into view for being shown
+    /// The Thread whose row last scrolled into view for being shown
     /// (`shown_reveal`): a focus change scrolls the new one's.
     shown: Rc<Cell<Option<ThreadKey>>>,
     /// The search field (`chrome`), and the Thread its ↑/↓ stand on: a
     /// Thread, not a place in the results, which live updates reorder.
     pub search: Entity<Composer>,
     pub search_pick: Cell<Option<ThreadKey>>,
-    /// The foot's undo notice: what the last Park or Snooze did, until it
+    /// The foot's undo bar: what the last Park or Snooze did, until it
     /// fades.
     pub undo: Option<NavUndo>,
-    /// The cards ⌘- and ⇧-click picked (`pick`), in picking order.
+    /// The rows ⌘- and ⇧-click picked (`pick`), in picking order.
     pub picked: Vec<ThreadKey>,
-    /// A Park press held down and sweeping across cards.
+    /// A Park press held down and sweeping across rows.
     park_sweep: Option<pick::ParkSweep>,
-    /// The Thread cards in the order the list last drew them: what a
+    /// The Thread rows in the order the list last drew them: what a
     /// ⇧-click and a sweep span.
     drawn: RefCell<Vec<ThreadKey>>,
+    /// The rows the list last drew that show a hover card under the
+    /// pointer, and the card standing or leaving (`list::stage_card`).
+    hoverable: RefCell<Vec<ThreadKey>>,
+    card: RefCell<Exits<ThreadKey>>,
     /// The pointer is over the nav's column: its scrollbar shows.
     hovered: bool,
     /// A Thread's Custom… snooze field, over the list (`snooze`).
@@ -185,6 +188,9 @@ pub struct NavInputs {
     /// The Factory door, and whether one of its boards needs the operator;
     /// none without a Project to show.
     pub factory: Option<bool>,
+    /// What stands in the board's place that one of the nav's buttons
+    /// opens: that button is drawn pressed.
+    pub screen: Option<NavScreen>,
     /// The context menu standing, when it is on something of the nav's.
     pub menu: Option<NavMenu>,
     /// The menu up from one of the nav's buttons.
@@ -210,6 +216,20 @@ impl NavInputs {
     }
 }
 
+/// A screen one of the nav's buttons opens, its button pressed while it
+/// shows (the prototype's `aria-pressed`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavScreen {
+    /// A Project's Factory board: the search row's Factory button.
+    Factory,
+    /// A new Thread's draft: the search row's New thread button.
+    Draft,
+    /// The Settings sheet: the foot's Settings button.
+    Settings,
+    /// The PRs: the foot's Pull requests button.
+    PullRequests,
+}
+
 /// What a menu the nav asks the window for is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavMenu {
@@ -219,8 +239,6 @@ pub enum NavMenu {
     Snooze(ThreadKey),
     /// The Parked shelf's header.
     Parked,
-    /// A row's PR chip.
-    PrLink(ThreadKey),
     /// The search row's Filter button: a Project to filter by.
     Filter,
     /// The search row's Factory button: a Project's board to open.
@@ -248,9 +266,7 @@ pub enum NavEvent {
     Revive(ThreadKey),
     Wake(ThreadKey),
     Park(Vec<ThreadKey>),
-    Unpin(ThreadKey),
     Rename(ThreadKey),
-    OpenPr(ThreadKey, Open),
     Menu(NavMenu, MenuAt),
     /// A press on a menu button: its menu opens under it, or shuts.
     Door(NavMenu),
@@ -295,6 +311,8 @@ impl NavView {
             picked: Vec::new(),
             park_sweep: None,
             drawn: Default::default(),
+            hoverable: Default::default(),
+            card: Default::default(),
             hovered: false,
             snooze: None,
             inputs: None,
@@ -463,7 +481,7 @@ impl Render for NavView {
         .into_iter()
         .flatten()
         {
-            row.picked = self.card_picked(row.key);
+            row.picked = self.row_picked(row.key);
         }
         self.content(&inputs, window, cx).into_any_element()
     }

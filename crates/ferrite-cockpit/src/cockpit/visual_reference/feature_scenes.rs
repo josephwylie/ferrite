@@ -2,9 +2,9 @@
 //! 0021) at rest and mid-slide, a file in the Panel's preview, find in a
 //! transcript (ADR 0020), the nav's PR labels and the four
 //! states (ADR 0015), a mermaid diagram (ADR 0016), a finish toast (ADR
-//! 0017), a turn's file and page cards, a page beside the transcript and
-//! the lightbox. Every one is seeded: no network, no provider CLI, no `gh`, and
-//! nothing of the operator's (the projects root is under the scene's own).
+//! 0017), a page beside the transcript and the lightbox. Every one is
+//! seeded: no network, no provider CLI, no `gh`, and nothing of the
+//! operator's (the projects root is under the scene's own).
 
 use ferrite_core::protocol::{
     ReviewPullRequest, WireCheck, WireCheckStatus, WireMerge, WirePr, WirePrComment,
@@ -32,7 +32,6 @@ pub(super) const STATES: &[&str] = &[
     "review-pr",
     "review-search",
     "reader-line",
-    "review-slide",
     "review-comment",
     "review-notices",
     "review-error",
@@ -44,7 +43,6 @@ pub(super) const STATES: &[&str] = &[
     "toast-done",
     "wrap-up",
     "wrap-up-then-answer",
-    "output-cards",
     "page-pane",
     "lightbox",
     "files-code",
@@ -91,15 +89,6 @@ pub(super) fn build(state: &str) -> (Scene, Setup) {
         "review-pr" => review(Staged::Pr),
         "review-search" => review(Staged::Search),
         "reader-line" => reader(),
-        "review-slide" => {
-            // The Review halfway through its slide in beside the Pane.
-            let (scene, setup) = review(Staged::Uncommitted);
-            let held: Setup = Box::new(move |view, window, cx| {
-                view.fixture_hold_reader(Some(0.5));
-                setup(view, window, cx)
-            });
-            (scene, held)
-        }
         "review-comment" => review(Staged::Comment),
         "review-notices" => review(Staged::Notices),
         "review-error" => review(Staged::Error),
@@ -111,10 +100,6 @@ pub(super) fn build(state: &str) -> (Scene, Setup) {
         "toast-done" => toast_done(),
         "wrap-up" => wrap_up(),
         "wrap-up-then-answer" => wrap_up_then_answer(),
-        "output-cards" => {
-            let (scene, _) = output_cards("output-cards");
-            (scene, Box::new(|_, _, _| {}))
-        }
         "page-pane" => page_pane(),
         "lightbox" => lightbox(),
         "files-code" => tools(
@@ -188,7 +173,7 @@ fn review(staged: Staged) -> (Scene, Setup) {
         let reading = view.prefs.settings.reading_size;
         let review =
             cx.new(|cx| ReviewView::new(composer.clone(), ReviewScope::Uncommitted, reading, cx));
-        view.panes[index].review.show(review.clone(), "main".into());
+        view.panes[index].review.show(review.clone());
         window.focus(&review.focus_handle(cx), cx);
         review.update(cx, |review, cx| {
             review.show(ReviewScope::Uncommitted, changed_files(), cx)
@@ -214,7 +199,7 @@ fn review(staged: Staged) -> (Scene, Setup) {
                     )
                 });
                 // Rows 6–9: the four lines that build `summary` (new 4–7).
-                review.update(cx, |review, cx| review.stage_pick(6, 9, cx));
+                review.update(cx, |review, cx| review.stage_pick(7, 10, cx));
             }
             Staged::Commits => review.update(cx, |review, cx| {
                 review.pick_scope(ReviewScope::Commits, cx);
@@ -225,7 +210,7 @@ fn review(staged: Staged) -> (Scene, Setup) {
                 review.stage_search("status_line", search_results(), window, cx)
             }),
             Staged::Comment => review.update(cx, |review, cx| {
-                review.stage_pick(8, 8, cx);
+                review.stage_pick(9, 9, cx);
                 review.stage_comment("Keep this to open Threads?", window, cx);
             }),
             Staged::Notices => review.update(cx, |review, cx| {
@@ -1054,10 +1039,9 @@ fn wrap_up_then_answer() -> (Scene, Setup) {
 
 // ------------------------------------------------------------------ outputs
 
-/// A turn that wrote a note and a page and started a dev server: its cards
-/// under the answer — the page's, the server's and the note's. The page
-/// file is on disk, so its card reads its `<title>`.
-fn output_cards(label: &str) -> (super::Scene, std::path::PathBuf) {
+/// A turn that wrote a note and a page and started a dev server. The page
+/// file is on disk, so the Panel's head reads its `<title>`.
+fn wrote_a_page(label: &str) -> (super::Scene, std::path::PathBuf) {
     let mut scene = super::Scene::new(label);
     let ferrite = scene.project("ferrite");
     let page = ferrite.join("site/report.html");
@@ -1119,11 +1103,11 @@ fn output_cards(label: &str) -> (super::Scene, std::path::PathBuf) {
     (scene, page)
 }
 
-/// The report's page card opened: the page beside the transcript, in the
+/// The report's page opened: the page beside the transcript, in the
 /// Panel, its head naming it by its title. No Chromium in a reference
 /// build, so the body is the "can't show" note.
 fn page_pane() -> (Scene, Setup) {
-    let (scene, page) = output_cards("page-pane");
+    let (scene, page) = wrote_a_page("page-pane");
     let setup: Setup = Box::new(move |view, window, cx| {
         view.panes[0]
             .preview(cx)
@@ -1150,7 +1134,7 @@ fn lightbox() -> (Scene, Setup) {
     let setup: Setup = Box::new(move |view, window, cx| {
         view.panes[0]
             .preview(cx)
-            .open(gallery[1].clone(), None, &gallery, window, cx);
+            .open(gallery[1].clone(), None, &gallery, None, window, cx);
     });
     (scene, setup)
 }

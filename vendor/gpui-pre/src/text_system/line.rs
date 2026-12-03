@@ -1,7 +1,7 @@
 use crate::{
-    App, Bounds, DevicePixels, Half, Hsla, LineLayout, Pixels, Point, RenderGlyphParams, Result,
-    SharedString, StrikethroughStyle, TextAlign, UnderlineStyle, Window, WrapBoundary,
-    WrappedLineLayout, black, fill, point, px, size,
+    App, Bounds, DevicePixels, DivertedGlyph, Half, Hsla, LineLayout, Pixels, Point,
+    RenderGlyphParams, Result, SharedString, StrikethroughStyle, TextAlign, UnderlineStyle, Window,
+    WrapBoundary, WrappedLineLayout, black, fill, point, px, size,
 };
 use derive_more::{Deref, DerefMut};
 use smallvec::SmallVec;
@@ -337,6 +337,48 @@ impl WrappedLine {
         Ok(())
     }
 
+    /// Ferrite's patch: [`Self::paint`] again with every glyph in `ink` and
+    /// no decorations, for a caller that masks it to part of the line, as a
+    /// find's current match is drawn over its mark.
+    pub fn paint_inked(
+        &self,
+        origin: Point<Pixels>,
+        line_height: Pixels,
+        align: TextAlign,
+        bounds: Option<Bounds<Pixels>>,
+        ink: Hsla,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<()> {
+        let align_width = match bounds {
+            Some(bounds) => Some(bounds.size.width),
+            None => self.layout.wrap_width,
+        };
+        let runs: Vec<DecorationRun> = self
+            .decoration_runs
+            .iter()
+            .map(|run| DecorationRun {
+                len: run.len,
+                color: ink,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            })
+            .collect();
+        paint_line(
+            origin,
+            &self.layout.unwrapped_layout,
+            line_height,
+            align,
+            align_width,
+            &runs,
+            &self.wrap_boundaries,
+            None,
+            window,
+            cx,
+        )
+    }
+
     /// Paint the background of line of text to the window.
     pub fn paint_background(
         &self,
@@ -627,13 +669,30 @@ fn paint_line(
                             layout.font_size,
                         )?;
                     } else {
-                        window.paint_glyph(
-                            glyph_origin + baseline_offset + vertical_offset,
-                            run.font_id,
-                            glyph.id,
-                            layout.font_size,
+                        let at = glyph_origin + baseline_offset + vertical_offset;
+                        // Ferrite's patch: a glyph in a diverted region is
+                        // the caller's to paint (`Window::divert_glyphs`).
+                        let probe = point(
+                            glyph_origin.x + px(1. / 16.),
+                            glyph_origin.y + line_height.half(),
+                        );
+                        let diverted = DivertedGlyph {
+                            origin: at,
+                            font_id: run.font_id,
+                            glyph_id: glyph.id,
+                            font_size: layout.font_size,
                             color,
-                        )?;
+                            region: 0,
+                        };
+                        if !window.divert_glyph(probe, diverted) {
+                            window.paint_glyph(
+                                at,
+                                run.font_id,
+                                glyph.id,
+                                layout.font_size,
+                                color,
+                            )?;
+                        }
                     }
                 }
             }

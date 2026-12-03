@@ -279,8 +279,8 @@ fn retained_transcript_relative_file_links_use_the_thread_workspace_and_copy_tex
     hold_nav_open(&view, cx);
     cx.simulate_resize(gpui::size(px(1200.), px(600.)));
 
-    // Short enough to sit on one line of the reading column.
-    let suffix = " after reading the notes on this change and the review after it.";
+    // Short enough to sit on one line of the reading column, the chip with it.
+    let suffix = " after reading the notes on this change and the guide.";
     fake.streams.borrow()[0]
         .send(SessionEvent::TextDelta {
             text: format!("Before [guide](docs/guide.md:12){suffix}"),
@@ -372,7 +372,7 @@ fn native_transcript_rows_stay_bounded_by_a_fixed_viewport_as_history_grows(
     cx: &mut TestAppContext,
 ) {
     let (core, fake) = cockpit("render-viewport-budget", 1);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new_thinking(core, cx));
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1000.), px(600.)));
     reasoning_rows(&fake, 0, 30);
     tick(cx);
@@ -457,7 +457,7 @@ fn native_transcript_rows_stay_bounded_by_a_fixed_viewport_as_history_grows(
 fn dragging_across_virtualized_thinking_rows_copies_the_logical_range(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("virtual-logical-selection", 1);
     cx.update(|cx| cx.bind_keys([KeyBinding::new("cmd-c", CopySelection, None)]));
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new_thinking(core, cx));
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1000.), px(600.)));
     let rows = short_reasoning_rows(&fake, 0, 96);
     tick(cx);
@@ -555,7 +555,7 @@ fn dragging_across_virtualized_thinking_rows_copies_the_logical_range(cx: &mut T
 fn partial_thinking_selection_survives_a_wrapping_resize(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("selection-resize-reflow", 1);
     cx.update(|cx| cx.bind_keys([KeyBinding::new("cmd-c", CopySelection, None)]));
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new_thinking(core, cx));
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     hide_panel(&view, cx);
     super::hold_nav_open(&view, cx);
     cx.simulate_resize(gpui::size(px(1000.), px(600.)));
@@ -578,11 +578,13 @@ fn partial_thinking_selection_survives_a_wrapping_resize(cx: &mut TestAppContext
     tick(cx);
     expand_reasoning_rows(&view, cx);
 
-    // The selection runs from the phrase to the body's end: a caret past
-    // the last byte clamps there, where a caret mid-paragraph would ride
-    // the shaping helper's wrap grid rather than the row's own.
+    // The selection runs from inside the phrase's first word to the body's
+    // end: a caret past the last byte clamps there, where a caret
+    // mid-paragraph would ride the shaping helper's wrap grid rather than
+    // the row's own; and a caret at a word's start can stand at the end of
+    // the line before it, past the row's right edge.
     let details = thinking_details(&view, cx, 0);
-    let start = details.find(selected).expect("the body carries it");
+    let start = details.find(selected).expect("the body carries it") + 'β'.len_utf8();
     let end = details.len();
     let expected = details[start..].to_owned();
     let from = wrapped_thinking_caret(&view, cx, 0, start);
@@ -605,7 +607,11 @@ fn partial_thinking_selection_survives_a_wrapping_resize(cx: &mut TestAppContext
     cx.simulate_mouse_move(to, MouseButton::Left, gpui::Modifiers::none());
     cx.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::none());
     cx.simulate_keystrokes("cmd-c");
-    assert_eq!(clipboard(cx).as_deref(), Some(expected.as_str()));
+    assert_eq!(
+        clipboard(cx).as_deref(),
+        Some(expected.as_str()),
+        "a drag {from:?} -> {to:?} over the thought {before_bounds:?}"
+    );
 
     // The selected endpoint is already below the first wrapped line. After
     // a narrower resize it must acquire a different native screen position.
@@ -634,7 +640,7 @@ fn replacing_an_offscreen_selected_thinking_row_clears_only_that_selection(
 ) {
     let (core, fake) = cockpit("selection-snapshot-replacement", 1);
     cx.update(|cx| cx.bind_keys([KeyBinding::new("cmd-c", CopySelection, None)]));
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new_thinking(core, cx));
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1000.), px(600.)));
     let rows = short_reasoning_rows(&fake, 0, 96);
     tick(cx);
@@ -777,7 +783,7 @@ fn reading_size_reflows_without_replacing_text_or_selection(cx: &mut TestAppCont
     let (identity, selected) = cx.update(|_, cx| {
         assert_eq!(
             ferrite_pane::rich::testing::font_size(&prefix, cx),
-            Some(px(theme::tx_size(Default::default(), true)))
+            Some(px(theme::answer_text_size(Default::default())))
         );
         (
             ferrite_pane::rich::testing::first_entity(&prefix, cx).unwrap(),
@@ -792,7 +798,7 @@ fn reading_size_reflows_without_replacing_text_or_selection(cx: &mut TestAppCont
     cx.update(|_, cx| {
         assert_eq!(
             ferrite_pane::rich::testing::font_size(&prefix, cx),
-            Some(px(theme::tx_size(ReadingSize::nearest(18), true)))
+            Some(px(theme::answer_text_size(ReadingSize::nearest(18))))
         );
         assert_eq!(
             ferrite_pane::rich::testing::first_entity(&prefix, cx),
@@ -820,7 +826,7 @@ fn keyboard_reaches_code_actions_after_disclosures_and_returns_to_the_draft(
     let thread = core.threads()[0];
     let _ = core.send(thread, "prior prompt".into());
     bind_production_keys(cx);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new_thinking(core, cx));
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1000.), px(900.)));
     let stream = fake.streams.borrow();
     stream[0]
@@ -967,16 +973,14 @@ fn answer_gutter_and_padding_survive_wrapping_resize(cx: &mut TestAppContext) {
             );
             ferrite_pane::rich::testing::bounds(&id, 0, cx).unwrap()
         });
-        let size = theme::tx_size(Default::default(), true);
         for delta in [
             // Prose starts on the row's left edge.
             text.left() - answer.left(),
             // The row owns no padding: the list's gap table spaces rows.
             text.top() - answer.top(),
             answer.bottom() - text.bottom(),
-            // The text runs one cell past the row: a trailing space hangs
-            // there (`rich::Markdown`).
-            answer.right() + px(theme::tx_cell(size)) - text.right(),
+            // The text runs to the row's right edge.
+            answer.right() - text.right(),
         ] {
             assert!(
                 delta.abs() <= px(1.),
@@ -993,11 +997,13 @@ fn answer_gutter_and_padding_survive_wrapping_resize(cx: &mut TestAppContext) {
 
 /// Delivers the display frame the last draw asked for, and says how many
 /// animation-frame requests were waiting on it besides the frame loops'
-/// one (the working marks', which ask for every frame while they show).
+/// one and the art's (the working marks' and the magnet's, which ask for
+/// every frame while they show).
 fn display_frames(cx: &mut gpui::VisualTestContext) -> usize {
     let frames = cx.update(|window, cx| {
         let loops = ferrite_ui::motion::testing::frame_leased(window, cx);
-        window.simulate_next_frame(cx) - usize::from(loops)
+        let art = ferrite_ui::art::testing::frames_asked(window);
+        window.simulate_next_frame(cx) - usize::from(loops) - art
     });
     cx.run_until_parked();
     frames
@@ -1069,7 +1075,7 @@ fn a_focused_idle_window_does_not_render_the_cockpit_at_the_pulse_rate(cx: &mut 
     };
     // First paint settles: measurement passes, springs arriving at rest.
     frames(cx, 1_000);
-    let renders = || crate::cockpit::RENDERS.with(std::cell::Cell::get);
+    let renders = || crate::cockpit::drawn::cockpit_renders();
     let (before, ticks) = (renders(), ferrite_ui::motion::testing::pulse_ticks());
     frames(cx, 5_000);
     let (rendered, ticked) = (
@@ -1103,7 +1109,7 @@ fn a_working_thread_asks_for_frames_and_stops_when_it_ends(cx: &mut TestAppConte
         })
         .unwrap();
     tick(cx);
-    assert!(cx.debug_bounds("progress-mark-live").is_some());
+    assert!(cx.debug_bounds("progress-mark").is_some());
     assert!(loops_leased(cx), "the working marks ask for the next frame");
     settle(cx);
     cx.executor().advance_clock(Duration::from_millis(100));
@@ -1118,7 +1124,7 @@ fn a_working_thread_asks_for_frames_and_stops_when_it_ends(cx: &mut TestAppConte
         })
         .unwrap();
     tick(cx);
-    assert!(cx.debug_bounds("progress-mark-live").is_none());
+    assert!(cx.debug_bounds("progress-mark").is_none());
     cx.executor().advance_clock(Duration::from_millis(
         ferrite_ui::theme::MOTION_WORKING_MARK_MS + 2 * ferrite_ui::theme::MOTION_PULSE_TICK_MS,
     ));
@@ -1145,7 +1151,7 @@ fn a_loop_frame_leaves_the_cached_transcript_untouched(cx: &mut TestAppContext) 
     tick(cx);
     tick(cx);
     settle(cx);
-    assert!(cx.debug_bounds("progress-mark-live").is_some());
+    assert!(cx.debug_bounds("progress-mark").is_some());
     let prefix = view.read_with(cx, |view, cx| {
         format!("markdown-{}-", view.panes[0].read(cx).text_namespace())
     });
@@ -1168,8 +1174,8 @@ fn a_loop_frame_leaves_the_cached_transcript_untouched(cx: &mut TestAppContext) 
     );
 }
 
-/// A row appended while the operator watches fades in over
-/// `motion::STREAM_FADE` and then asks for nothing.
+/// A row appended while the operator watches comes in (a step rises over
+/// `motion::RISE_IN`) and then asks for nothing.
 #[gpui::test]
 fn a_live_appended_row_fades_in_and_then_rests(cx: &mut TestAppContext) {
     ferrite_ui::motion::testing::drive();
@@ -1208,9 +1214,9 @@ fn a_live_appended_row_fades_in_and_then_rests(cx: &mut TestAppContext) {
         .unwrap();
     tick(cx);
     assert_eq!(arrivals(cx), 1, "the appended row is stamped");
-    assert!(display_frames(cx) > 0, "and fades in");
+    assert!(display_frames(cx) > 0, "and rises in");
     cx.executor().advance_clock(Duration::from_millis(
-        ferrite_ui::theme::MOTION_STREAM.ms,
+        ferrite_ui::theme::MOTION_RISE.ms,
     ));
     settle(cx);
     assert_eq!(display_frames(cx), 0, "landed: no more frames");
@@ -1308,7 +1314,7 @@ fn working_and_unread_panes_cost_at_most_one_pulse_tick_rate(cx: &mut TestAppCon
     ring(cx);
     settle(cx);
     assert!(
-        cx.debug_bounds("progress-mark-live").is_some(),
+        cx.debug_bounds("progress-mark").is_some(),
         "the premise: a working mark is on screen"
     );
     // The nav pulses no dot: unread is ink. The loop it
@@ -1404,12 +1410,11 @@ fn the_panel_slides_shut_when_focus_moves_to_a_draft(cx: &mut TestAppContext) {
     assert_eq!(panel_width(cx), None, "then gone");
 }
 
-/// A preview opening in a shown Panel snaps it to its wide width, its card
-/// laid out at that width against the board's edge, and closing its tab
-/// shows the sections at once, the width kept (narrowing is the
-/// operator's).
+/// A preview opening in a shown Panel keeps its width, its card laid out
+/// at that width against the board's edge, and closing its tab shows the
+/// sections at once.
 #[gpui::test]
-fn a_preview_snaps_the_panel_wide(cx: &mut TestAppContext) {
+fn a_preview_opens_at_the_panels_width(cx: &mut TestAppContext) {
     use crate::cockpit::panel::least_w;
     use ferrite_ui::theme::S6;
     ferrite_ui::motion::testing::drive();
@@ -1424,25 +1429,22 @@ fn a_preview_snaps_the_panel_wide(cx: &mut TestAppContext) {
         })
     });
     cx.run_until_parked();
-    let wide = view.read_with(cx, |view, cx| view.board_right(cx));
-    assert!(wide > least_w() + 100., "a 1600 window previews wide: {wide}");
-    assert_eq!(panel_width(cx), Some(wide), "wide at once");
-    assert!((solo_card_right(&view, cx) - (1600. - wide)).abs() <= 1.);
+    let width = view.read_with(cx, |view, cx| view.panel_column_w(cx));
+    assert_eq!(width, least_w(), "the Thread's one width");
+    assert_eq!(panel_width(cx), Some(width), "at once");
+    let card_right = 1600. - ferrite_ui::theme::WINDOW_PAD - width;
+    assert!((solo_card_right(&view, cx) - card_right).abs() <= 1.);
     let card = cx
         .debug_bounds("panel-preview")
         .expect("the preview's card");
     assert!(
-        (f32::from(card.size.width) - (wide - S6 - S6)).abs() <= 0.5,
-        "laid out at its width: {card:?}"
+        (f32::from(card.size.width) - (width - ferrite_ui::theme::HAIRLINE_W - S6 - S6)).abs() <= 0.5,
+        "laid out at its width, inside the panel's hairline: {card:?}"
     );
 
     view.update(cx, |view, cx| view.close_preview(0, cx));
     cx.run_until_parked();
-    assert_eq!(
-        panel_width(cx),
-        Some(least_w()),
-        "the compact width back: the preview's floor was never saved"
-    );
+    assert_eq!(panel_width(cx), Some(least_w()));
     assert!(
         cx.debug_bounds("panel-sections").is_some(),
         "the sections, at once"
@@ -1476,7 +1478,7 @@ fn a_preview_opens_a_hidden_panel(cx: &mut TestAppContext) {
     cx.run_until_parked();
     settle(cx);
     let wide = panel_width(cx).expect("shown");
-    assert_eq!(wide, view.read_with(cx, |view, cx| view.board_right(cx)));
+    assert_eq!(wide, view.read_with(cx, |view, cx| view.panel_column_w(cx)));
     assert!(
         !view.read_with(cx, |view, _| view.prefs.settings.panel_shown),
         "still off"
@@ -1532,7 +1534,7 @@ fn a_nav_row_hover_blends_and_then_asks_for_no_frames(cx: &mut TestAppContext) {
 /// a display frame at a time, and each frame the window asked for is
 /// delivered.
 fn cockpit_renders_over(cx: &mut gpui::VisualTestContext, ms: u64) -> usize {
-    let renders = || crate::cockpit::RENDERS.with(std::cell::Cell::get);
+    let renders = || crate::cockpit::drawn::cockpit_renders();
     let before = renders();
     for _ in 0..ms / 16 {
         cx.executor().advance_clock(Duration::from_millis(16));
@@ -1730,8 +1732,8 @@ fn reduced_motion_still_advances_a_working_clock(cx: &mut TestAppContext) {
         .unwrap();
     tick(cx);
     assert!(
-        cx.debug_bounds("progress-mark-still").is_some(),
-        "the premise: reduced motion holds the working mark still"
+        cx.debug_bounds("progress-mark").is_some(),
+        "the premise: a working mark under reduced motion"
     );
     cockpit_renders_over(cx, 1_000);
     let rendered = cockpit_renders_over(cx, 5_000);
@@ -1856,7 +1858,7 @@ fn an_open_palette_does_not_rebuild_the_cockpit(cx: &mut TestAppContext) {
         view.open_palette(crate::palette::PaletteScope::All, "", window, cx)
     });
     cockpit_renders_over(cx, 1_000);
-    let renders = || crate::cockpit::RENDERS.with(std::cell::Cell::get);
+    let renders = || crate::cockpit::drawn::cockpit_renders();
     let (cockpit, panes) = (renders(), pane_builds(&threads));
     cockpit_renders_over(cx, 5_000);
     let built: Vec<usize> = pane_builds(&threads)
@@ -1895,27 +1897,87 @@ fn frames_over(cx: &mut gpui::VisualTestContext, ms: u64) -> usize {
     frames
 }
 
-/// A menu the Cockpit draws settles from its opener (`motion::MENU_IN`):
-/// frames run while it lands, none after, and no Pane is rebuilt.
+/// A float the Cockpit draws over the board: the act that puts it up, and
+/// how long its entrance runs.
+struct Float {
+    name: &'static str,
+    open: fn(&Entity<CockpitView>, &[ThreadKey], &mut gpui::VisualTestContext),
+    ms: u64,
+    /// Whether it lands on the executor's clock, so its frames stop within
+    /// the test: the kit's toast slides on the wall clock.
+    lands: bool,
+}
+
+const FLOATS: [Float; 3] = [
+    Float {
+        name: "a menu",
+        open: |view, threads, cx| {
+            view.update(cx, |view, cx| {
+                view.open_context_menu(MenuTarget::Pane(threads[0]), gpui::point(px(400.), px(300.)), cx)
+            });
+            cx.run_until_parked();
+        },
+        ms: 160,
+        lands: true,
+    },
+    Float {
+        name: "the palette",
+        // Its first frame takes the keyboard from the Composer, whose Pane
+        // redraws its line once; the entrance is every frame after.
+        open: |view, _, cx| {
+            view.update_in(cx, |view, window, cx| {
+                view.open_palette(crate::palette::PaletteScope::All, "", window, cx)
+            });
+            cx.run_until_parked();
+            frames_over(cx, 16);
+        },
+        ms: theme::MOTION_DIALOG.ms + 16,
+        lands: true,
+    },
+    Float {
+        name: "a kit toast",
+        open: |_, _, cx| {
+            cx.update(|window, cx| {
+                use gpui::component::WindowExt;
+                window.push_notification(
+                    gpui::component::notification::Notification::new().message("Server restarted"),
+                    cx,
+                )
+            });
+        },
+        ms: 480,
+        lands: false,
+    },
+];
+
+/// A float comes in over the board with frames of its own — a menu
+/// settling from its opener (`motion::MENU_IN`), the palette on
+/// `dialog-in` over its veil, the kit's toast measuring itself as it
+/// slides — and no Pane is rebuilt for any of them (the kit's stack
+/// upstream rebuilt every view in the window on each frame a toast moved).
+/// One that lands on the executor's clock asks for no frame after.
 #[gpui::test]
-fn a_menu_eases_open_and_rebuilds_no_pane(cx: &mut TestAppContext) {
-    ferrite_ui::motion::testing::drive();
-    let (view, _fake, threads, cx) = solo_board("menu-entrance", cx);
-    view.update(cx, |view, cx| {
-        view.open_context_menu(
-            MenuTarget::Pane(threads[0]),
-            gpui::point(px(400.), px(300.)),
-            cx,
-        )
-    });
-    cx.run_until_parked();
-    let panes = pane_builds(&threads);
-    let frames = frames_over(cx, 160);
-    let built = built_since(&threads, &panes);
-    eprintln!("MENU_OPEN frames={frames} pane_builds={built:?}");
-    assert!(frames > 0, "the menu settles in: entrance frames run");
-    assert_eq!(built, [0], "opening it rebuilt a Pane");
-    assert_eq!(frames_over(cx, 160), 0, "frames stop once it has landed");
+fn a_float_coming_in_rebuilds_no_pane(cx: &mut TestAppContext) {
+    // Ferrite's times hold still, so a minute turning mid-entrance redraws
+    // no transcript.
+    let _clock = hold_wall_clock();
+    bind_production_keys(cx);
+    let (view, _fake, threads, cx) = solo_board("float-entrances", cx);
+    for float in FLOATS {
+        let name = float.name;
+        (float.open)(&view, &threads, cx);
+        let panes = pane_builds(&threads);
+        let frames = frames_over(cx, float.ms);
+        let built = built_since(&threads, &panes);
+        eprintln!("FLOAT_IN {name} frames={frames} pane_builds={built:?}");
+        assert!(frames > 0, "{name} comes in");
+        assert_eq!(built, [0], "{name} coming in rebuilt a Pane");
+        if float.lands {
+            assert_eq!(frames_over(cx, 160), 0, "{name}: frames stop once it has landed");
+        }
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+    }
 }
 
 /// The pointer on a row of a menu the Cockpit draws blends the row's wash
@@ -1956,37 +2018,6 @@ fn a_hover_on_a_menu_row_rebuilds_no_pane(cx: &mut TestAppContext) {
     assert_eq!(built, [0], "a menu row's hover rebuilt a Pane");
 }
 
-/// The kit's toast stack measures a toast as it slides in: that redraws
-/// the stack's own view, never every view in the window (its upstream
-/// `refresh_windows` rebuilt every Pane on every frame a toast moved).
-#[gpui::test]
-fn a_kit_toast_coming_in_rebuilds_no_pane(cx: &mut TestAppContext) {
-    // Ferrite's times hold still, so a minute turning while the toast
-    // comes in redraws no transcript; the kit's slide keeps the real clock.
-    let _clock = hold_wall_clock();
-    let (_view, _fake, threads, cx) = solo_board("kit-toast", cx);
-    cockpit_renders_over(cx, 2_500);
-    let panes = pane_builds(&threads);
-    cx.update(|window, cx| {
-        use gpui::component::WindowExt;
-        window.push_notification(
-            gpui::component::notification::Notification::new().message("Server restarted"),
-            cx,
-        )
-    });
-    // The kit's card slides on the wall clock: let real time pass with the
-    // frames, so it moves through its fractional offsets.
-    for _ in 0..30 {
-        std::thread::sleep(Duration::from_millis(16));
-        cx.executor().advance_clock(Duration::from_millis(16));
-        cx.run_until_parked();
-        display_frames(cx);
-    }
-    let built = built_since(&threads, &panes);
-    eprintln!("KIT_TOAST_IN pane_builds={built:?}");
-    assert_eq!(built, [0], "a toast sliding in rebuilt a Pane");
-}
-
 /// The kit's toast card moves as Ferrite's own toasts do (the vendored
 /// gpui-component's patch): standing low on the right (`TOAST_FOOT`), it
 /// rises its own height into place, never further, never back, and lands
@@ -2004,26 +2035,21 @@ fn a_kit_toast_slides_its_own_height_on_the_toast_tokens(cx: &mut TestAppContext
             cx,
         )
     });
-    // The card slides on the wall clock, from the frame that first draws
-    // it. Frames are drawn back to back, so a loaded machine still lands
-    // some inside the slide. Each is stamped before it is drawn and the
-    // slide's start taken as late as it can be (the end of the frame that
-    // first drew the card): a frame stamped `TOAST_IN` after that was drawn
-    // at least that far into the slide, however slow the machine.
+    // The card slides on the executor's clock from the frame that first
+    // draws it; each frame moves that clock 16ms on.
     let landed = Duration::from_millis(ferrite_ui::theme::MOTION_TOAST.ms);
     let mut started = None;
     let mut tops = Vec::new();
     let mut height = px(0.);
-    for _ in 0..300 {
-        let before = std::time::Instant::now();
+    for _ in 0..60 {
         cx.executor().advance_clock(Duration::from_millis(16));
         cx.run_until_parked();
         display_frames(cx);
         let Some(card) = cx.debug_bounds("notification-card") else {
             continue;
         };
-        let started = *started.get_or_insert_with(std::time::Instant::now);
-        let at = before.saturating_duration_since(started);
+        let now = cx.executor().now();
+        let at = now - *started.get_or_insert(now);
         tops.push((at, card.top()));
         height = card.size.height;
         if at >= landed * 2 {
@@ -2147,8 +2173,6 @@ fn needs_you_toast_comes_and_goes(
         cx.debug_bounds("toast-leaving").is_some(),
         "its face fades out where it stood"
     );
-    let open: &'static str = format!("toast-open-{}", threads[2].thread().get()).leak();
-    assert!(cx.debug_bounds(open).is_none(), "with nothing to press");
     let mut leaving = 0;
     for _ in 0..(theme::MOTION_TOAST.ms + 32) / 16 {
         leaving += display_frame(&view, rebuild_nav, cx);
@@ -2175,12 +2199,12 @@ fn needs_you_toast_comes_and_goes(
 }
 
 /// The Needs-you toast (FL-18) rises in over `motion::TOAST` and, when it
-/// goes on its own, fades away over `TOAST_OUT` as a face with no answers
-/// to press — frames only while it moves.
+/// goes on its own, fades away over `TOAST_OUT` as a face that answers no
+/// pointer — frames only while it moves.
 #[gpui::test]
 fn the_needs_you_toast_rises_in_and_leaves_softly(cx: &mut TestAppContext) {
     let (rising, leaving) = needs_you_toast_comes_and_goes("toast-motion", false, cx);
-    eprintln!("NEEDS_YOU_TOAST rising={rising} leaving={leaving}");
+    eprintln!("ASK_TOAST rising={rising} leaving={leaving}");
 }
 
 /// The nav rebuilt alone — before the toast comes, and on every frame of
@@ -2190,7 +2214,7 @@ fn the_needs_you_toast_rises_in_and_leaves_softly(cx: &mut TestAppContext) {
 #[gpui::test]
 fn nav_rebuilds_starve_no_toast_frame(cx: &mut TestAppContext) {
     let (rising, leaving) = needs_you_toast_comes_and_goes("toast-motion-nav", true, cx);
-    eprintln!("NEEDS_YOU_TOAST_NAV rising={rising} leaving={leaving}");
+    eprintln!("ASK_TOAST_NAV rising={rising} leaving={leaving}");
 }
 
 /// Plays out a one-shot of `ms` a display frame at a time, the nav rebuilt
@@ -2251,32 +2275,11 @@ fn nav_rebuilds_starve_no_review_slide(cx: &mut TestAppContext) {
                 cx,
             )
         });
-        view.panes[0].review.show(review, "main".into());
+        view.panes[0].review.show(review);
         cx.notify();
     });
     cx.run_until_parked();
-    plays_beside_nav_rebuilds(&view, theme::MOTION_SLOT_OPEN.ms, "review open", cx);
-}
-
-/// The palette comes in on `dialog-in` over its veil darkening in: frames
-/// while it does, no Pane rebuilt for them, none once it has landed.
-#[gpui::test]
-fn the_palette_comes_in_and_rebuilds_no_pane(cx: &mut TestAppContext) {
-    let (view, _fake, threads, cx) = solo_board("palette-entrance", cx);
-    view.update_in(cx, |view, window, cx| {
-        view.open_palette(crate::palette::PaletteScope::All, "", window, cx)
-    });
-    cx.run_until_parked();
-    // Its first frame takes the keyboard from the Composer, whose Pane
-    // redraws its line once; the entrance is every frame after.
-    let mut frames = frames_over(cx, 16);
-    let panes = pane_builds(&threads);
-    frames += frames_over(cx, theme::MOTION_DIALOG.ms + 16);
-    let built = built_since(&threads, &panes);
-    eprintln!("PALETTE_ENTRANCE frames={frames} pane_builds={built:?}");
-    assert!(frames > 0, "the palette comes in");
-    assert_eq!(built, [0], "its entrance rebuilt a Pane");
-    assert_eq!(display_frames(cx), 0, "landed: no more frames");
+    plays_beside_nav_rebuilds(&view, theme::MOTION_SLIDE.ms, "review open", cx);
 }
 
 /// The model picker opens in its place — no frame drawn blank while it
@@ -2358,33 +2361,6 @@ fn a_read_rows_path_opens_in_files_and_its_verb_unfolds_the_row(cx: &mut TestApp
         view.read_with(cx, |view, cx| view.tools.files.read(cx).active_path(thread)),
         Some(file),
         "the path opened in Files"
-    );
-}
-
-/// A move in the nav rebuilds it without laying out a character again:
-/// each character's width is laid out once (`nav::Measure`), not once per
-/// title per build.
-#[gpui::test]
-fn a_nav_rebuild_lays_out_no_character_again(cx: &mut TestAppContext) {
-    bind_production_keys(cx);
-    let (core, _fake) = cockpit("nav-measure-once", 4);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    hide_panel(&view, cx);
-    tick(cx);
-    cx.simulate_keystrokes("cmd-shift-e down");
-    tick(cx);
-    let (nav, shaped) = (crate::cockpit::drawn::nav_renders(), ferrite_nav::testing::shaped());
-    assert!(shaped > 0, "the premise: the nav measured its titles");
-    cx.simulate_keystrokes("down up down");
-    tick(cx);
-    assert!(
-        crate::cockpit::drawn::nav_renders() > nav,
-        "the premise: the moves rebuilt the nav"
-    );
-    assert_eq!(
-        ferrite_nav::testing::shaped(),
-        shaped,
-        "a nav rebuild laid out a character again"
     );
 }
 

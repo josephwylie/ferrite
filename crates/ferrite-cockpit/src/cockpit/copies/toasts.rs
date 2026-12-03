@@ -189,7 +189,13 @@ impl Copies {
         let shown = (copies.clone(), key.clone());
         let show = move |_: &mut Notification, _: &mut Window, cx: &mut Context<Notification>| {
             let (copies, key) = shown.clone();
-            components::secondary_button("copy-toast-show", None, "Show", cx)
+            components::text_button(
+                "copy-toast-show",
+                components::ButtonKind::Plain,
+                "Show",
+                false,
+                cx,
+            )
                 .debug_selector(|| "copy-toast-show".into())
                 .on_click(move |_, _, cx| asks(&copies, CopyEvent::Show(key.clone()), cx))
         };
@@ -256,7 +262,13 @@ impl Copies {
                 let key = key.clone();
                 toast.action(show).action(move |_, _, cx| {
                     let (copies, key) = (copies.clone(), key.clone());
-                    components::secondary_button("copy-toast-again", None, verb, cx)
+                    components::text_button(
+                        "copy-toast-again",
+                        components::ButtonKind::Plain,
+                        verb,
+                        false,
+                        cx,
+                    )
                         .debug_selector(|| "copy-toast-again".into())
                         .on_click(move |_, _, cx| asks(&copies, CopyEvent::Again(key.clone()), cx))
                 })

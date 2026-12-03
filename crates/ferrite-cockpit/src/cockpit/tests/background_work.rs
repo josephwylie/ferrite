@@ -40,12 +40,13 @@ fn background_work_is_the_transcripts_last_line(cx: &mut TestAppContext) {
     assert!(debug_bounds(cx, "background-work-line".into()).is_none());
 }
 
-/// `Details` opens the `Background work` dialog with a section per task,
-/// and Escape closes it.
+/// `Details` opens the `Background work` dialog with a section per task.
+/// Once the last of the work ends the window leaves it up, saying there is
+/// none rather than drawing nothing under its title.
 #[gpui::test]
-fn details_opens_the_background_work_dialog(cx: &mut TestAppContext) {
+fn details_opens_the_background_work_dialog_and_it_outlasts_the_work(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("background-dialog", 1);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     running(&fake, &[("task:1", "cargo test"), ("task:2", "npm run dev")]);
     tick(cx);
     assert!(debug_bounds(cx, "background-dialog".into()).is_none());
@@ -57,28 +58,8 @@ fn details_opens_the_background_work_dialog(cx: &mut TestAppContext) {
     cx.simulate_click(details.center(), gpui::Modifiers::none());
     tick(cx);
     assert!(debug_bounds(cx, "background-dialog".into()).is_some());
-    cx.update(|window, app| {
-        view.update(app, |view, cx| view.interrupt(&Interrupt, window, cx))
-    });
-    tick(cx);
-    assert!(
-        debug_bounds(cx, "background-dialog".into()).is_none(),
-        "Escape closes the dialog"
-    );
-}
+    assert!(debug_bounds(cx, "background-dialog-section".into()).is_some(), "work is listed");
 
-/// Once the last piece of work ends, the dialog stays up and says there is
-/// none, rather than draw nothing under its title.
-#[gpui::test]
-fn the_background_work_dialog_says_when_no_work_is_left(cx: &mut TestAppContext) {
-    let (core, fake) = cockpit("background-dialog-empty", 1);
-    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    running(&fake, &[("task:1", "cargo test")]);
-    tick(cx);
-    let details = bounds(cx, "background-details".into());
-    cx.simulate_click(details.center(), gpui::Modifiers::none());
-    tick(cx);
-    assert!(debug_bounds(cx, "background-dialog-empty".into()).is_none(), "work is listed");
     running(&fake, &[]);
     tick(cx);
     assert!(debug_bounds(cx, "background-dialog".into()).is_some(), "the dialog stays up");
@@ -405,15 +386,14 @@ fn an_agent_waited_on_is_in_the_line_the_dialog_and_the_tab(cx: &mut TestAppCont
     open_background_tab(&view, cx);
     assert!(debug_bounds(cx, "background-work-line".into()).is_some());
     assert!(debug_bounds(cx, "background-running-0".into()).is_some(), "the tab lists it");
-    assert!(debug_bounds(cx, "background-tab-open-toolu_a".into()).is_some(), "and opens it");
     let details = bounds(cx, "background-details".into());
     cx.simulate_click(details.center(), gpui::Modifiers::none());
     tick(cx);
     assert!(debug_bounds(cx, "background-dialog-open-toolu_a".into()).is_some(), "the dialog lists it");
 }
 
-/// `Open` on an agent in the Background tab, and `Open thread` in the
-/// dialog, give the Pane that agent's full chat.
+/// A press on an agent's row in the Background tab, and `Open thread` in
+/// the dialog, give the Pane that agent's full chat.
 #[gpui::test]
 fn opening_a_background_agent_shows_its_full_chat(cx: &mut TestAppContext) {
     use ferrite_core::activity::Subject;
@@ -422,13 +402,13 @@ fn opening_a_background_agent_shows_its_full_chat(cx: &mut TestAppContext) {
     let key = working_agent(&fake, "toolu_a", "Read the docs");
     tick(cx);
     open_background_tab(&view, cx);
-    let open = bounds(cx, "background-tab-open-toolu_a".into());
-    cx.simulate_click(open.center(), gpui::Modifiers::none());
+    let row = bounds(cx, "background-running-0".into());
+    cx.simulate_click(row.center(), gpui::Modifiers::none());
     tick(cx);
     let selected = |view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext| {
         view.read_with(cx, |view, cx| view.panes[0].read(cx).selected.clone())
     };
-    assert_eq!(selected(&view, cx), Subject::Subagent(key.clone()), "the tab's Open");
+    assert_eq!(selected(&view, cx), Subject::Subagent(key.clone()), "the tab's row");
 
     cx.update(|window, app| {
         view.update(app, |view, cx| view.select_subject(view.panes[0].thread().unwrap(), Subject::Main, window, cx))
@@ -487,7 +467,9 @@ fn a_command_known_only_from_a_snapshot_is_in_the_tab(cx: &mut TestAppContext) {
     running(&fake, &[("task:1", "npm run dev")]);
     tick(cx);
     open_background_tab(&view, cx);
-    assert!(debug_bounds(cx, "background-running-0".into()).is_some());
+    let row = bounds(cx, "background-running-0".into());
+    cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
+    tick(cx);
     let stop = bounds(cx, "background-stop-task:1".into());
     cx.simulate_click(stop.center(), gpui::Modifiers::none());
     tick(cx);

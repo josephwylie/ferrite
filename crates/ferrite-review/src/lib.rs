@@ -1,23 +1,27 @@
-//! The Review slot's body (ADR 0021): herdr-reviewr's review, vendored
-//! (`ferrite_reviewr`), drawn here beside the Thread. The bar names the
-//! scopes — the uncommitted work, the branch against its base, the last
-//! turn, one of the branch's commits — and the branch's pull request
-//! (`PR`), with what the shown diff adds up to. The bar and footer are
-//! chrome; the rows read at the operator's reading size, like every diff in
-//! a transcript.
+//! The Review (ADR 0021): herdr-reviewr's review, vendored
+//! (`ferrite_reviewr`), drawn as the prototype's `.reader` beside the
+//! Thread. Its head (`ReviewView::head`, which the slot holding it places
+//! as its drag handle) names it, then its scopes — the uncommitted work,
+//! the branch against its base, the last turn, the branch's commits — and
+//! the branch's pull request (`PR`), what the shown diff adds up to, and
+//! the close.
 //!
-//! Under the bar, each changed file's rows as the vendored diff model
-//! builds them: numbered on both sides, signed and washed like every diff
-//! Ferrite draws, the changed words washed deeper, a line too long for the
-//! slot wrapped under its code's first cell (never cut), long unchanged runs
-//! folded (`⋯ N lines`: a click, or ⏎ on it, opens it). A press picks a
-//! row, a shift-press or a drag stretches the pick to a range in the same
-//! file; ↑↓ and ⇧↑↓ do the same from the keyboard. A right-click asks the
-//! cockpit for the slot's context menu (`MenuAsked`). `c` (or ⏎, or the
-//! `+ comment` in the pick's right gutter) opens a one-line field under
-//! it; ⏎ there adds the comment to the Pane's Composer, where it waits for
-//! the next send (`ferrite_reviewr::ferrite::attach`). ⌫ (or a comment's
-//! `×`) takes back the latest comment under the pick.
+//! Under the head, each changed file's row: its path and its `+N −N`, the
+//! first file open and the rest folded; a press, or ⏎ on it, opens or
+//! folds one. An open file shows its rows as the vendored diff model builds
+//! them, on one gutter (the line's number, the old one for a removed line,
+//! and its sign), washed added or removed; a line too long for the slot
+//! wraps under its code (never cut); a long unchanged run folds (`⋯ N
+//! lines`: a press, or ⏎ on it, opens it). A press picks a row, a
+//! shift-press or a drag stretches the pick within its file; ↑↓ and ⇧↑↓ do
+//! the same from the keys, the first ↓ picking the first line. The pick is
+//! drawn while the Review holds the keyboard. A right-click asks the cockpit
+//! for the slot's context menu (`MenuAsked`). `c` (or ⏎, or the pick's
+//! comment button) opens a field under it; ⏎ there adds the comment to the
+//! Pane's Composer, where it waits for the next send
+//! (`ferrite_reviewr::ferrite::attach`), and the comment hangs under its
+//! lines as a card. ⌫ (or a card's `×`) takes back the latest comment under
+//! the pick.
 //!
 //! `/` searches the checkout — file names and lines, by the vendored
 //! `fff-search` — and a result opens its file whole (the file view), whose
@@ -27,13 +31,13 @@
 //! checkout as reviewr's tree (the scope's changed files marked), whose
 //! files open whole. ⇧B picks the base the branch scope reads against
 //! (reviewr's base picker: the branches, filtered as typed, or any
-//! revision typed), and shows the branch scope over it. The commits scope first lists
-//! the branch's commits, newest first: ↑↓ or a click picks one, ⇧↑↓ or a
-//! shift-click stretches the pick to a run of them, ⏎ (or the click)
-//! reviews the pick — a run's changes together — and the scope again goes
-//! back to the list. The
-//! cockpit reads each of these where the checkout is (`cockpit/beside.rs`)
-//! and hands it over; each is a snapshot, read again on `r`.
+//! revision typed), and shows the branch scope over it. The commits scope
+//! first lists the branch's commits, newest first: ↑↓ or a press picks
+//! one, ⇧↑↓ or a shift-press stretches the pick to a run of them, ⏎ (or the
+//! press) reviews the pick — a run's changes together — and the scope again
+//! goes back to the list. The cockpit reads each of these where the
+//! checkout is (`cockpit/beside.rs`) and hands it over; each is a snapshot,
+//! read again on `r`.
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -50,13 +54,16 @@ use ferrite_reviewr::model::{ChangedFile, Comment as ReviewComment, CommitPick, 
 use ferrite_reviewr::search::SearchResults;
 use gpui::prelude::*;
 use gpui::{
-    div, px, rgb, AnyElement, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
+    div, px, rgb, AnyElement, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
     Focusable, HighlightStyle, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     Point, ScrollHandle, SharedString, StyledText, Window,
 };
 
 use ferrite_pane::composer::{Composer, Edited, Role};
-use ferrite_pane::pane::{DiffKind, Grid};
+use ferrite_pane::pane::Grid;
+use ferrite_ui::components::{self, ContextPress as _, IconSize, IconState, Tip as _};
+use ferrite_ui::file_row::{file_row, FileRowState};
+use ferrite_ui::icons;
 use ferrite_ui::pointer::Pointer as _;
 use ferrite_ui::pull_request::review_verdict;
 use ferrite_ui::theme::*;
@@ -94,62 +101,11 @@ gpui::actions!(
     ]
 );
 
-/// The slot's keys over a diff, as its footer spells them: the five a
-/// review leans on, which fit the slot's usual width whole. The rest
-/// (range, uncomment, markdown, PR, files, base, reread) are in the
-/// shortcuts sheet's `Review` section (no footer is cut).
-const FOOTER: [(&str, &str); 5] = [
-    ("\u{2191}\u{2193}", "line"),
-    ("c", "comment"),
-    ("\u{21e5}", "scope"),
-    ("/", "search"),
-    ("esc", ""),
-];
+/// The key context the Review's keys are bound in.
+const KEY_CONTEXT: &str = "Review";
 
-/// The slot's keys with no line to act on (a read that failed, or is
-/// still out, or a scope with nothing in it): only what moves on.
-const IDLE_FOOTER: [(&str, &str); 3] = [("\u{21e5}", "scope"), ("r", "reread"), ("esc", "")];
-
-/// The slot's keys while it lists the branch's commits.
-const COMMITS_FOOTER: [(&str, &str); 6] = [
-    ("\u{2191}\u{2193}", "commit"),
-    ("\u{21e7}\u{2191}\u{2193}", "run"),
-    ("\u{23ce}", "review"),
-    ("\u{21e5}", "scope"),
-    ("r", "reread"),
-    ("esc", ""),
-];
-
-/// The search field's keys.
-const SEARCH_FOOTER: [(&str, &str); 3] = [
-    ("\u{2191}\u{2193}", "result"),
-    ("\u{23ce}", "open"),
-    ("esc", ""),
-];
-
-/// The keys while every file is listed.
-const TREE_FOOTER: [(&str, &str); 4] = [
-    ("\u{2191}\u{2193}", "file"),
-    ("\u{23ce}", "open"),
-    ("r", "reread"),
-    ("esc", "back"),
-];
-
-/// The base field's keys.
-const BASE_FOOTER: [(&str, &str); 3] = [
-    ("\u{2191}\u{2193}", "base"),
-    ("\u{23ce}", "pick"),
-    ("esc", ""),
-];
-
-/// The keys while a file or the pull request is shown.
-const BACK_FOOTER: [(&str, &str); 3] = [("r", "reread"), ("/", "search"), ("esc", "back")];
-
-/// The pick's affordance, at its line's right (`line_row`).
-const COMMENT_ON: &str = "+ comment";
-/// The gutter every line keeps for it: its cells, two of air after the
-/// code and one before the edge.
-const COMMENT_GUTTER_CELLS: f32 = COMMENT_ON.len() as f32 + 3.0;
+/// The gutter's number, in digits at least: the prototype's `  41 -`.
+const GUTTER_DIGITS: usize = 4;
 
 /// The operator picked another scope; the cockpit loads it and calls
 /// `show` (`show_commits` for the commits scope).
@@ -163,8 +119,8 @@ pub struct CommitPicked(pub CommitPick);
 /// `show_found`.
 pub struct Searched(pub String);
 
-/// The operator opened file `path` of the checkout (at `line`, a found
-/// line); the cockpit reads it and calls `show_file`.
+/// The operator opened file `path` of the checkout; the cockpit reads it
+/// and calls `show_file`.
 pub struct FileOpened {
     pub path: String,
 }
@@ -191,6 +147,9 @@ pub struct MenuAsked {
     pub at: Point<Pixels>,
     pub line: usize,
 }
+
+/// The operator pressed the head's close; the cockpit closes the slot.
+pub struct CloseAsked;
 
 /// One file as the slot draws it: the vendored model's rows, what it adds
 /// up to, and its new side for the Markdown view.
@@ -326,25 +285,33 @@ fn spans(text: &str, spans: &[(u32, u32)]) -> Vec<Range<usize>> {
         .collect()
 }
 
-/// One drawn child of the rows' list: a row (its index in `lines`), a
-/// file's notice in place of its rows, or a Markdown file rendered.
+/// One line of the list: a file's row, or a row of an open file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Line {
+    File(usize),
+    Row { file: usize, row: usize },
+}
+
+impl Line {
+    fn file(self) -> usize {
+        match self {
+            Line::File(file) | Line::Row { file, .. } => file,
+        }
+    }
+}
+
+/// One drawn child of the list: a line (its index in `lines`), an open
+/// file's notice in place of its rows, or an open Markdown file rendered.
 #[derive(Clone, Copy)]
 enum Child {
-    Row(usize),
+    Line(usize),
     Notice(usize),
     Markdown(usize),
 }
 
-/// A row of the shown files: its file and its index in that file's rows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Shown {
-    file: usize,
-    row: usize,
-}
-
-/// A run of picked rows: where it was started (`anchor`) and where it ends
-/// now (`head`), both indices into `lines`. A pick never leaves the file
-/// it started in.
+/// A run of picked lines: where it was started (`anchor`) and where it
+/// ends now (`head`), both indices into `lines`. A run of rows never
+/// leaves the file it started in; a file's row is picked alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Selection {
     pub anchor: usize,
@@ -376,9 +343,13 @@ pub struct ReviewView {
     /// The Pane's own prompt: where comments gather, and are read back to
     /// mark the lines they are about.
     composer: Entity<Composer>,
-    /// The reading size's grid the rows sit on.
+    /// The size and line the diff reads at: `T_SM` on the prototype's 1.7
+    /// at the Standard reading size, following the operator's zoom.
     grid: Grid,
     focus: FocusHandle,
+    /// The Review holds the keyboard, as this frame found it: the pick is
+    /// drawn only then.
+    focused: bool,
     scroll: ScrollHandle,
     scope: Scope,
     /// The scope's files; `None` while they are being read.
@@ -393,25 +364,22 @@ pub struct ReviewView {
     pr: Option<ReviewPullRequest>,
     /// Markdown files read rendered rather than as rows.
     markdown: bool,
-    /// The shown files' rows, in drawing order.
-    lines: Vec<Shown>,
-    /// What the list draws, in order, and the child each row is.
+    /// The files shown open, by path. A read that finds none open opens
+    /// its first.
+    open: HashSet<String>,
+    /// The list's lines, in drawing order.
+    lines: Vec<Line>,
+    /// What the list draws, in order, and the child each line is.
     children: Vec<Child>,
     child_of: Vec<usize>,
-    /// Each row's syntax colours and changed-word washes, worked out once
-    /// per read.
-    highlights: Vec<Vec<(Range<usize>, HighlightStyle)>>,
-    /// The line-number columns' width in cells: a tool row's diff numbers'
-    /// (`pane::diff_number_cells`), wide enough for the shown files'
-    /// longest number, so every file's columns line up.
-    number_cells: f32,
+    /// The gutter's number in digits: wide enough for every shown file's
+    /// longest, so every file's gutter lines up.
+    gutter: usize,
     selection: Option<Selection>,
     /// A press on a line is held: dragging over lines stretches the pick.
     dragging: bool,
     /// The comment being written under the pick.
     editor: Option<Entity<Composer>>,
-    /// Whether that field holds the keyboard, as this frame found it.
-    editor_focused: bool,
     /// The commits scope's list; `None` while it is being read.
     commits: Option<Vec<CommitRow>>,
     /// The listed commit the arrows are on.
@@ -441,6 +409,16 @@ impl EventEmitter<MenuAsked> for ReviewView {}
 impl EventEmitter<FilesAsked> for ReviewView {}
 impl EventEmitter<BasesAsked> for ReviewView {}
 impl EventEmitter<BasePicked> for ReviewView {}
+impl EventEmitter<CloseAsked> for ReviewView {}
+
+/// The diff's grid at reading size `reading`.
+fn diff_grid(reading: ferrite_core::settings::ReadingSize) -> Grid {
+    let size = answer_text_size(reading) - TX_BLOCK_STEP;
+    Grid {
+        size,
+        line: diff_line_height(size),
+    }
+}
 
 impl ReviewView {
     pub fn new(
@@ -451,8 +429,9 @@ impl ReviewView {
     ) -> Self {
         Self {
             composer,
-            grid: Grid::of(reading),
+            grid: diff_grid(reading),
             focus: cx.focus_handle(),
+            focused: false,
             scroll: ScrollHandle::new(),
             scope,
             diff: None,
@@ -461,15 +440,14 @@ impl ReviewView {
             pr_open: false,
             pr: None,
             markdown: false,
+            open: HashSet::new(),
             lines: Vec::new(),
             children: Vec::new(),
             child_of: Vec::new(),
-            highlights: Vec::new(),
-            number_cells: DIFF_NUMBER_CELLS,
+            gutter: GUTTER_DIGITS,
             selection: None,
             dragging: false,
             editor: None,
-            editor_focused: false,
             commits: None,
             commit_pick: 0,
             commit_anchor: None,
@@ -569,12 +547,13 @@ impl ReviewView {
         self.commit = Some(pick.clone());
         self.diff = None;
         self.error = None;
+        self.open.clear();
         self.rebuild();
         cx.emit(CommitPicked(pick));
         cx.notify();
     }
 
-    /// The bar's words for the commits under review: the commit's id and
+    /// The words for the commits under review: the commit's id and
     /// subject, or a run's ends and length.
     fn commit_label(&self, pick: &CommitPick) -> String {
         let listed = self.commits.as_deref().unwrap_or_default();
@@ -602,24 +581,11 @@ impl ReviewView {
         reading: ferrite_core::settings::ReadingSize,
         cx: &mut Context<Self>,
     ) {
-        let grid = Grid::of(reading);
+        let grid = diff_grid(reading);
         if grid != self.grid {
             self.grid = grid;
             cx.notify();
         }
-    }
-
-    /// The line-number columns: as wide as a tool row's diff numbers.
-    fn number_w(&self) -> f32 {
-        self.number_cells * self.grid.cell()
-    }
-
-    /// Where a row's code starts: a cell of air at the slot's edge (the
-    /// file head's inset), both number columns and the sign. Folds, notices,
-    /// comments and the comment field hang from the same edge.
-    fn code_x(&self) -> f32 {
-        let cell = self.grid.cell();
-        cell + 2. * self.number_w() + DIFF_SIGN_CELLS * cell
     }
 
     /// The handle holding the keyboard in this review — a field of it, or
@@ -648,16 +614,24 @@ impl ReviewView {
             .find(|focus| focus.is_focused(window))
     }
 
-    /// `scope`'s files have been read: draw them, the first row picked —
-    /// once back from a file open meanwhile.
+    /// `scope`'s files have been read: list them, the first open unless
+    /// some already are, nothing picked — once back from a file open
+    /// meanwhile.
     pub fn show(&mut self, scope: Scope, files: Vec<FileSides>, cx: &mut Context<Self>) {
         self.scope = scope;
-        self.diff = Some(files.into_iter().map(ReviewFile::of).collect());
+        let files: Vec<ReviewFile> = files.into_iter().map(ReviewFile::of).collect();
+        let shown: HashSet<&str> = files.iter().map(|file| file.diff.path.as_str()).collect();
+        self.open.retain(|path| shown.contains(path.as_str()));
+        if self.open.is_empty() {
+            self.open
+                .extend(files.first().map(|file| file.diff.path.clone()));
+        }
+        self.diff = Some(files);
         self.error = None;
         if self.file.is_none() {
             self.editor = None;
+            self.selection = None;
             self.rebuild();
-            self.selection = self.first_content().map(Selection::at);
             self.scroll.scroll_to_item(0);
         }
         cx.notify();
@@ -679,13 +653,12 @@ impl ReviewView {
         self.error = None;
         self.editor = None;
         self.rebuild();
-        let at = line
-            .and_then(|line| {
-                self.lines
-                    .iter()
-                    .position(|shown| self.row(*shown).new_no() == Some(line as u32))
+        let at = line.and_then(|line| {
+            (0..self.lines.len()).find(|at| {
+                self.row_of(*at)
+                    .is_some_and(|row| row.new_no() == Some(line as u32))
             })
-            .or_else(|| self.first_content());
+        });
         self.selection = at.map(Selection::at);
         if let Some(at) = at {
             self.scroll_to(at);
@@ -763,9 +736,12 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// Ask for `scope` (the one shown again reads it afresh): the bar
-    /// moves at once, the diff when it is read.
+    /// Ask for `scope` (the one shown again reads it afresh, its open files
+    /// kept): the head moves at once, the diff when it is read.
     pub fn pick_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        if scope != self.scope {
+            self.open.clear();
+        }
         self.scope = scope;
         self.diff = None;
         self.error = None;
@@ -795,7 +771,7 @@ impl ReviewView {
         }
     }
 
-    /// `p`, or the bar's `PR` (or the panel's `Review PR`): the pull
+    /// `p`, or the head's `PR` (or the panel's `Review PR`): the pull
     /// request, read afresh.
     pub fn open_pr(&mut self, cx: &mut Context<Self>) {
         self.tree = None;
@@ -813,6 +789,7 @@ impl ReviewView {
         self.pr_open = false;
         self.error = None;
         self.editor = None;
+        self.selection = None;
         self.file = Some(FileView {
             path: path.clone(),
             line,
@@ -829,12 +806,9 @@ impl ReviewView {
         if self.pr_open {
             self.pr_open = false;
         } else if self.tree.take().is_some() {
-            self.selection = self
-                .selection
-                .or_else(|| self.first_content().map(Selection::at));
         } else if self.file.take().is_some() {
+            self.selection = None;
             self.rebuild();
-            self.selection = self.first_content().map(Selection::at);
         } else {
             return false;
         }
@@ -859,52 +833,61 @@ impl ReviewView {
         }
     }
 
-    fn row(&self, shown: Shown) -> &Row {
-        &self.files()[shown.file].diff.rows[shown.row]
+    /// Whether file `index` shows its rows: a file opened whole always
+    /// does.
+    fn is_open(&self, index: usize) -> bool {
+        self.file.is_some() || self.open.contains(&self.files()[index].diff.path)
+    }
+
+    /// The row line `at` is, if it is one.
+    fn row_of(&self, at: usize) -> Option<&Row> {
+        match self.lines.get(at)? {
+            Line::Row { file, row } => Some(&self.files()[*file].diff.rows[*row]),
+            Line::File(_) => None,
+        }
     }
 
     /// The first row that is not a fold.
     fn first_content(&self) -> Option<usize> {
-        self.lines
-            .iter()
-            .position(|shown| self.row(*shown).is_content())
+        (0..self.lines.len()).find(|at| self.row_of(*at).is_some_and(Row::is_content))
     }
 
-    /// Lay the shown files out as rows again: what the list draws, and
-    /// each row's colours.
+    /// Lay the shown files out as lines again: each file's row, and an open
+    /// file's rows (or its notice, or its Markdown) under it.
     fn rebuild(&mut self) {
         let mut lines = Vec::new();
         let mut children = Vec::new();
         let mut child_of = Vec::new();
-        let mut highlights = Vec::new();
-        let mut max_number = 0;
+        let mut line = |lines: &mut Vec<Line>, children: &mut Vec<Child>, it: Line| {
+            child_of.push(children.len());
+            children.push(Child::Line(lines.len()));
+            lines.push(it);
+        };
         for (index, file) in self.files().iter().enumerate() {
+            line(&mut lines, &mut children, Line::File(index));
+            if !self.is_open(index) {
+                continue;
+            }
             if file.diff.notice.is_some() {
                 children.push(Child::Notice(index));
-                continue;
-            }
-            if self.markdown && file.is_markdown() && file.new.is_some() {
+            } else if self.markdown && file.is_markdown() && file.new.is_some() {
                 children.push(Child::Markdown(index));
-                continue;
-            }
-            let language =
-                ferrite_core::transcript::language_for_path(std::path::Path::new(&file.diff.path));
-            max_number = max_number.max(rows_max_number(&file.diff.rows));
-            for (at, row) in file.diff.rows.iter().enumerate() {
-                child_of.push(children.len());
-                children.push(Child::Row(lines.len()));
-                lines.push(Shown {
-                    file: index,
-                    row: at,
-                });
-                highlights.push(row_highlights(row, language));
+            } else {
+                for row in 0..file.diff.rows.len() {
+                    line(&mut lines, &mut children, Line::Row { file: index, row });
+                }
             }
         }
+        let longest = self
+            .files()
+            .iter()
+            .map(|file| rows_max_number(&file.diff.rows))
+            .max()
+            .unwrap_or(0);
+        self.gutter = GUTTER_DIGITS.max(longest.to_string().len());
         self.lines = lines;
         self.children = children;
         self.child_of = child_of;
-        self.highlights = highlights;
-        self.number_cells = ferrite_pane::pane::diff_number_cells(max_number as usize);
         self.selection = self
             .selection
             .filter(|picked| picked.last() < self.lines.len());
@@ -933,10 +916,14 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// `selection` with its head moved to `line`, held inside its file.
+    /// `selection` with its head moved to `line`, held among its file's
+    /// rows; a file's row stretches to nothing.
     fn extend(&self, selection: Selection, line: usize) -> Selection {
-        let file = self.lines[selection.anchor].file;
-        let in_file = |at: &usize| self.lines[*at].file == file;
+        let Line::Row { file, .. } = self.lines[selection.anchor] else {
+            return Selection::at(line);
+        };
+        let in_file =
+            |at: &usize| matches!(self.lines[*at], Line::Row { file: f, .. } if f == file);
         let head = if in_file(&line) {
             line
         } else if line > selection.anchor {
@@ -955,15 +942,12 @@ impl ReviewView {
         }
     }
 
-    /// The picked rows.
+    /// The picked rows; none while a file's row is picked.
     fn picked(&self) -> Option<Vec<Row>> {
         let selection = self.selection?;
-        Some(
-            self.lines[selection.first()..=selection.last()]
-                .iter()
-                .map(|shown| self.row(*shown).clone())
-                .collect(),
-        )
+        (selection.first()..=selection.last())
+            .map(|at| self.row_of(at).cloned())
+            .collect()
     }
 
     /// The picked lines as the file reads them: no signs, no numbers.
@@ -981,10 +965,12 @@ impl ReviewView {
     /// Where row `line` sits: its file's path, as git names it, and its
     /// number there (the old one for a removed line).
     pub fn place(&self, line: usize) -> Option<(&str, u32)> {
-        let shown = *self.lines.get(line)?;
-        let row = self.row(shown);
+        let row = self.row_of(line)?;
         let number = row.new_no().or_else(|| row.old_no())?;
-        Some((self.files()[shown.file].diff.path.as_str(), number))
+        Some((
+            self.files()[self.lines[line].file()].diff.path.as_str(),
+            number,
+        ))
     }
 
     /// Where comments made now were read: a commit's own lines, else the
@@ -1024,11 +1010,7 @@ impl ReviewView {
             }
         }
         if let Some(search) = self.search.as_mut() {
-            let last = search.rows().len().saturating_sub(1);
-            search.pick = match down {
-                true => (search.pick + 1).min(last),
-                false => search.pick.saturating_sub(1),
-            };
+            search.pick = walk(search.pick, search.rows().len());
             cx.notify();
             return;
         }
@@ -1036,51 +1018,64 @@ impl ReviewView {
             return;
         }
         if self.listing_commits() {
-            let last = self
-                .commits
-                .as_ref()
-                .map_or(0, |commits| commits.len().saturating_sub(1));
-            let index = match down {
-                true => (self.commit_pick + 1).min(last),
-                false => self.commit_pick.saturating_sub(1),
-            };
-            self.move_commit_pick(index, extend);
+            let len = self.commits.as_ref().map_or(0, Vec::len);
+            self.move_commit_pick(walk(self.commit_pick, len), extend);
             self.scroll.scroll_to_item(self.commit_pick);
             cx.notify();
             return;
         }
         let Some(selection) = self.selection else {
-            self.pick(0, false, cx);
+            if let Some(first) = self
+                .first_content()
+                .or((!self.lines.is_empty()).then_some(0))
+            {
+                self.pick(first, false, cx);
+            }
             return;
         };
-        let line = if down {
-            selection.head + 1
-        } else {
-            selection.head.saturating_sub(1)
-        };
-        self.pick(line.min(self.lines.len().saturating_sub(1)), extend, cx);
+        self.pick(walk(selection.head, self.lines.len()), extend, cx);
     }
 
-    /// Open the fold at row `line`: its hidden lines take its place.
-    fn expand(&mut self, line: usize, cx: &mut Context<Self>) {
-        let Some(shown) = self.lines.get(line).copied() else {
+    /// Open the fold at line `at`: its hidden lines take its place.
+    fn expand(&mut self, at: usize, cx: &mut Context<Self>) {
+        let Some(Line::Row { file, row }) = self.lines.get(at).copied() else {
             return;
         };
         let Some(files) = self.files_mut() else {
             return;
         };
-        let rows = &mut files[shown.file].diff.rows;
-        let Row::Fold { lines } = rows[shown.row].clone() else {
+        let rows = &mut files[file].diff.rows;
+        let Row::Fold { lines } = rows[row].clone() else {
             return;
         };
-        rows.splice(shown.row..=shown.row, lines);
+        rows.splice(row..=row, lines);
         self.rebuild();
-        self.selection = Some(Selection::at(line));
+        self.selection = Some(Selection::at(at));
         cx.notify();
     }
 
-    /// `c` or ⏎: review the listed commit, open the fold, or open the
-    /// comment field under the pick.
+    /// Open or fold file `index`, its row picked.
+    fn toggle_file(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.file.is_some() {
+            return;
+        }
+        let path = self.files()[index].diff.path.clone();
+        if !self.open.remove(&path) {
+            self.open.insert(path);
+        }
+        self.editor = None;
+        self.rebuild();
+        let at = self
+            .lines
+            .iter()
+            .position(|line| *line == Line::File(index));
+        self.selection = at.map(Selection::at);
+        cx.notify();
+    }
+
+    /// `c` or ⏎: review the listed commit, open the listed file, open or
+    /// fold a file, open the fold, or open the comment field under the
+    /// pick — the first row's, when nothing is picked.
     pub fn open_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(pick) = self.tree.as_ref().map(|tree| tree.pick) {
             self.open_tree_row(pick, cx);
@@ -1090,19 +1085,37 @@ impl ReviewView {
             self.open_commits(cx);
             return;
         }
+        if self.selection.is_none() {
+            self.selection = self.first_content().map(Selection::at);
+        }
         let Some(selection) = self.selection else {
             return;
         };
-        if selection.first() == selection.last()
-            && !self.row(self.lines[selection.head]).is_content()
-        {
-            self.expand(selection.head, cx);
-            return;
+        if selection.first() == selection.last() {
+            match self.lines[selection.head] {
+                Line::File(index) => {
+                    self.toggle_file(index, cx);
+                    return;
+                }
+                Line::Row { .. } if !self.row_of(selection.head).is_some_and(Row::is_content) => {
+                    self.expand(selection.head, cx);
+                    return;
+                }
+                Line::Row { .. } => {}
+            }
         }
         let editor = cx.new(Composer::new);
         editor.update(cx, |editor, cx| {
             editor.set_role(Role::Field(Some("ReviewComment")), cx)
         });
+        // Its hint shows while it is empty: draw again as that turns.
+        let empty = std::cell::Cell::new(true);
+        cx.subscribe(&editor, move |_, editor, _: &Edited, cx| {
+            if empty.replace(editor.read(cx).text().is_empty()) != empty.get() {
+                cx.notify();
+            }
+        })
+        .detach();
         window.focus(&editor.focus_handle(cx), cx);
         self.editor = Some(editor);
         cx.notify();
@@ -1123,7 +1136,7 @@ impl ReviewView {
             return;
         };
         let text = editor.read(cx).text().trim().to_string();
-        let file = self.files()[self.lines[selection.first()].file]
+        let file = self.files()[self.lines[selection.first()].file()]
             .diff
             .path
             .clone();
@@ -1146,10 +1159,12 @@ impl ReviewView {
         self.close_editor(window, cx);
     }
 
-    /// The comments hanging under row `line`, with their ids.
-    fn comments_at(&self, line: usize, cx: &gpui::App) -> Vec<(u64, ReviewComment)> {
-        let shown = self.lines[line];
-        let (path, row) = (&self.files()[shown.file].diff.path, self.row(shown));
+    /// The comments hanging under line `at`, with their ids.
+    fn comments_at(&self, at: usize, cx: &gpui::App) -> Vec<(u64, ReviewComment)> {
+        let Some(row) = self.row_of(at) else {
+            return Vec::new();
+        };
+        let path = &self.files()[self.lines[at].file()].diff.path;
         let comments = self.composer.read(cx).review_comments();
         comments
             .iter()
@@ -1212,7 +1227,7 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// ⏎ in the search, or a click on a result: its file, whole.
+    /// ⏎ in the search, or a press on a result: its file, whole.
     fn open_found(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(found) = self
             .search
@@ -1246,7 +1261,7 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// ⏎ on a listed row, or a click: a directory opens or closes, a file
+    /// ⏎ on a listed row, or a press: a directory opens or closes, a file
     /// opens whole.
     fn open_tree_row(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.as_mut() else {
@@ -1304,7 +1319,7 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// ⏎ in the base picker, or a click: the picked base, else what the
+    /// ⏎ in the base picker, or a press: the picked base, else what the
     /// field reads (a revision), becomes the branch scope's base.
     fn choose_base(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(panel) = &self.bases else {
@@ -1344,10 +1359,8 @@ impl ReviewView {
 
     /// Search the rows again for what the bar reads.
     fn refind(&mut self, cx: &mut Context<Self>) {
-        let texts: Vec<String> = self
-            .lines
-            .iter()
-            .map(|shown| self.row(*shown).text())
+        let texts: Vec<String> = (0..self.lines.len())
+            .map(|at| self.row_of(at).map(Row::text).unwrap_or_default())
             .collect();
         let from = self.selection.map_or(0, |picked| picked.head);
         let Some(find) = self.find.as_mut() else {
@@ -1378,11 +1391,10 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// Row `at`'s highlights, with the find's occurrences washed in.
-    fn highlights_at(&self, at: usize, text: &str) -> Vec<(Range<usize>, HighlightStyle)> {
-        let runs = self.highlights[at].clone();
+    /// Line `at`'s find occurrences, washed.
+    fn found_in(&self, at: usize, text: &str) -> Vec<(Range<usize>, HighlightStyle)> {
         let Some(find) = &self.find else {
-            return runs;
+            return Vec::new();
         };
         let active = find.active().filter(|hit| hit.unit == at);
         let washes: Vec<(Range<usize>, Paint)> = find
@@ -1395,192 +1407,284 @@ impl ReviewView {
                 (range, if strong { FIND_ACTIVE_WASH } else { FIND_MARK })
             })
             .collect();
-        ferrite_pane::find::washed(runs, &washes)
+        ferrite_pane::find::washed(Vec::new(), &washes)
     }
 
-    /// The hover blend's key for one of this Review's rows: unique in the
-    /// window, though each Pane's reader slot may hold a Review.
-    fn hover_key(&self, row: String, cx: &Context<Self>) -> SharedString {
-        format!("review-{}-{row}", cx.entity_id()).into()
+    /// An id unique in the window for one of this Review's controls, though
+    /// each Pane's reader slot may hold a Review: its hover is its own.
+    fn control_id(&self, name: String, cx: &Context<Self>) -> SharedString {
+        format!("review-{}-{name}", cx.entity_id()).into()
     }
 
-    /// A file's head: its path (a rename's `old → new`), and what it adds
-    /// up to.
-    fn file_head(&self, file: &ReviewFile, first: bool) -> AnyElement {
+    /// The head, the prototype's `.reader .tabs`: `Review`, the scopes and
+    /// `PR` as tabs, what the shown diff adds up to, and the close. The
+    /// slot holding the Review places it, as its drag handle.
+    pub fn head(&self, cx: &mut Context<Self>) -> Div {
+        let mut tabs = div()
+            .flex()
+            .items_center()
+            .gap(px(S1))
+            .min_w_0()
+            .overflow_hidden();
+        let mut scope = Scope::Uncommitted;
+        for _ in 0..4 {
+            let this = scope;
+            let id = self.control_id(format!("scope-{}", this.name()), cx);
+            tabs = tabs.child(
+                ferrite_ui::controls::tab(
+                    id,
+                    this.label(),
+                    this == self.scope && self.showing_diff(),
+                    cx,
+                )
+                .debug_selector(move || format!("review-scope-{}", this.name()))
+                .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+                    window.focus(&view.focus, cx);
+                    view.pick_scope(this, cx);
+                })),
+            );
+            scope = scope.cycle();
+        }
+        tabs = tabs.child(
+            ferrite_ui::controls::tab(self.control_id("pr".into(), cx), "PR", self.pr_open, cx)
+                .debug_selector(|| "review-pr-token".into())
+                .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
+                    window.focus(&view.focus, cx);
+                    view.open_pr(cx);
+                })),
+        );
+        // A read that failed shows no diff, so no stat of one.
+        let stat = self
+            .diff
+            .as_ref()
+            .filter(|_| self.showing_diff() && self.error.is_none())
+            .map(|files| {
+                let added: u32 = files.iter().map(|file| file.additions).sum();
+                let removed: u32 = files.iter().map(|file| file.deletions).sum();
+                components::tabular(
+                    div()
+                        .debug_selector(|| "review-stat".into())
+                        .flex_shrink_0()
+                        .mr(px(S2))
+                        .text_size(px(T_SM))
+                        .line_height(px(LH_SM))
+                        .child(ferrite_pane::pane::trail_diff_stat(
+                            added as usize,
+                            removed as usize,
+                        )),
+                )
+            });
+        let close = components::icon_button(
+            self.control_id("close".into(), cx),
+            icons::CLOSE,
+            IconSize::Standard,
+            "Close the review",
+            cx,
+        )
+        .debug_selector(|| "review-close".into())
+        .tip_with_key(
+            "Close the review",
+            components::bound_chord_in("reader::Close", Some(ferrite_ui::keymap::READER)),
+        )
+        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(CloseAsked)));
+        div()
+            .debug_selector(|| "review-head".into())
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(S1))
+            .h(px(HEAD))
+            .px(px(S4))
+            .whitespace_nowrap()
+            .font_family(FONT_UI)
+            .text_size(px(T_MD))
+            .line_height(px(LH_MD))
+            .text_color(rgb(TEXT))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .ml(px(S2))
+                    .mr(px(S4))
+                    .font_weight(W_LABEL)
+                    .child("Review"),
+            )
+            .child(tabs)
+            .child(div().flex_1())
+            .children(stat)
+            .child(close)
+    }
+
+    /// File `index`'s row at line `at` (`.frow`): its fold's chevron, its
+    /// path (a rename's `old → new`) and what it adds up to; a press opens
+    /// or folds it.
+    fn file_line(&self, at: usize, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let file = &self.files()[index];
+        let open = self.is_open(index);
+        let state = if self.focused && self.selection.is_some_and(|picked| picked.contains(at)) {
+            FileRowState::Picked
+        } else if open {
+            FileRowState::Open
+        } else {
+            FileRowState::Rest
+        };
         let path = match &file.diff.previous_path {
             Some(previous) => format!("{previous} \u{2192} {}", file.diff.path),
             None => file.diff.path.clone(),
         };
-        div()
-            .flex()
-            .items_center()
-            .h(px(self.grid.line))
-            .mt(px(if first { 0. } else { self.grid.half() }))
-            .px(px(self.grid.cell()))
-            .whitespace_nowrap()
-            .child(
-                // A long path gives way at its start: the file name stays.
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_ellipsis_start()
-                    .font_weight(W_LABEL)
-                    .text_color(rgb(TEXT))
-                    .child(SharedString::from(path)),
+        let id = self.control_id(format!("file-{at}"), cx);
+        let mut parts = vec![
+            components::fold_chevron(
+                SharedString::from(format!("{id}-fold")),
+                open,
+                ICON_SM,
+                state.ink(),
             )
-            // A file the model declined counts nothing: no `+0 −0`.
-            .when(
-                self.file.is_none() && (file.additions, file.deletions) != (0, 0),
-                |head| {
-                    head.child(ferrite_ui::components::tabular(
-                        div().flex_shrink_0().pl(px(2. * self.grid.cell())).child(
-                            ferrite_pane::pane::trail_diff_stat(
-                                file.additions as usize,
-                                file.deletions as usize,
-                            ),
-                        ),
-                    ))
-                },
-            )
+            .into_any_element(),
+            // A long path gives way at its start: the file name stays.
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_ellipsis_start()
+                .child(SharedString::from(path))
+                .into_any_element(),
+        ];
+        // A file opened whole, or one the model declined, counts nothing.
+        if self.file.is_none() && (file.additions, file.deletions) != (0, 0) {
+            parts.extend([
+                components::tabular(div().flex_shrink_0().text_color(rgb(OK)))
+                    .child(format!("+{}", file.additions))
+                    .into_any_element(),
+                components::tabular(div().flex_shrink_0().text_color(rgb(DANGER)))
+                    .child(format!("\u{2212}{}", file.deletions))
+                    .into_any_element(),
+            ]);
+        }
+        file_row(id, state, parts, cx)
+            .debug_selector(move || format!("review-line-{at}"))
+            .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+                window.focus(&view.focus, cx);
+                view.toggle_file(index, cx);
+            }))
             .into_any_element()
     }
 
-    /// One row, with whatever hangs off it: the file's head over its first
-    /// row, and under it the comments that end on it and the open field.
-    fn line_row(&self, at: usize, cx: &mut Context<Self>) -> AnyElement {
-        let shown = self.lines[at];
-        let file = &self.files()[shown.file];
-        let row = self.row(shown);
-        let first_of_file = at == 0 || self.lines[at - 1].file != shown.file;
-        let picked = self.selection.is_some_and(|picked| picked.contains(at));
-        let last_picked = self.selection.is_some_and(|picked| picked.last() == at);
-        let (cell, line_h, number_w) = (self.grid.cell(), self.grid.line, self.number_w());
-        let indent = self.code_x();
-        let mut stack = div().flex().flex_col().w_full();
-        if first_of_file {
-            stack = stack.child(self.file_head(file, shown.file == 0));
-        }
-        if let Row::Fold { lines } = row {
-            let hidden = lines.len();
-            stack = stack.child(
-                div()
-                    .id(("review-line", at))
-                    .debug_selector(move || format!("review-line-{at}"))
-                    .flex()
-                    .items_center()
-                    .h(px(line_h))
-                    .pl(px(indent))
-                    .text_color(rgb(TEXT_2))
-                    .map(|row| pickable(row, self.hover_key(format!("fold-{at}"), cx), picked))
-                    .child(SharedString::from(format!(
-                        "\u{22ef} {hidden} line{}",
-                        if hidden == 1 { "" } else { "s" }
-                    )))
-                    .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
-                        window.focus(&view.focus, cx);
-                        view.expand(at, cx);
-                    })),
-            );
-            return stack.into_any_element();
-        }
-        let ink = DiffKind::of(&row.marker().to_string()).paint();
-        let text = row.text();
-        let highlights = self.highlights_at(at, &text);
-        // The line's own indent stands as padding, so a wrapped line's rest
-        // hangs under its code rather than at the margin.
-        let (indent_cells, text, highlights) = hang(&text, highlights);
-        // The numbers wear a tool row's diff ink (structure on a context
-        // row, the sign's hue dimmed on a changed one); the pick's are the
-        // keyboard's `TEXT`.
-        let number_ink = if picked { TEXT } else { ink.number_color };
-        let number = |number: Option<u32>| {
-            ferrite_ui::components::tabular(
-                div()
-                    .flex_shrink_0()
-                    .w(px(number_w))
-                    .pr(px(DIFF_NUMBER_PAD_CELLS * cell))
-                    .text_right()
-                    .text_color(rgb(number_ink))
-                    .children(number.map(|number| SharedString::from(number.to_string()))),
-            )
+    /// Row `row` of file `index` at line `at` (`.diff > div`): its gutter
+    /// and its code, washed added or removed, with what hangs off it: the
+    /// comments that end on it and the open field.
+    fn row_line(&self, at: usize, index: usize, row: usize, cx: &mut Context<Self>) -> AnyElement {
+        let row = &self.files()[index].diff.rows[row];
+        // The field hangs under the pick's last line whether or not the
+        // pick is drawn: it holds the keyboard from the frame after it opens.
+        let anchors_field = self.selection.is_some_and(|picked| picked.last() == at);
+        let selection = self.selection.filter(|_| self.focused);
+        let picked = selection.is_some_and(|picked| picked.contains(at));
+        let last_picked = selection.is_some_and(|picked| picked.last() == at);
+        let (sign, ink, wash) = match row {
+            Row::Insertion { .. } => ("+", TEXT, Some(DIFF_ADD)),
+            Row::Deletion { .. } => ("-", TEXT, Some(DIFF_DEL)),
+            _ => (" ", TEXT_3, None),
         };
-        // A removed row has no new number; a context row shows both.
-        let old = match row {
-            Row::Insertion { .. } => None,
-            _ => row.old_no(),
+        let number = match row {
+            Row::Deletion { .. } => row.old_no(),
+            _ => row.new_no(),
         };
-        // The pick lays the selection over the row's wash rather than in
-        // its place, so a picked run still reads added or removed. A line
-        // longer than the slot wraps, its rest hanging under its code's
-        // first character (the numbers and the sign stand beside its first
-        // line alone): no code is ever cut.
-        let cells = div()
-            .flex()
-            .w_full()
-            .min_h(px(line_h))
-            .pl(px(cell))
-            .when(picked, |cells| cells.bg(SEL))
-            .child(number(old))
-            .child(number(row.new_no()))
-            .child(
+        let digits = self.gutter;
+        let gutter = format!(
+            "{:>digits$} {sign} ",
+            number.map(|number| number.to_string()).unwrap_or_default()
+        );
+        let code: AnyElement = match row {
+            Row::Fold { lines } => {
+                let hidden = lines.len();
+                SharedString::from(format!(
+                    "\u{22ef} {hidden} line{}",
+                    if hidden == 1 { "" } else { "s" }
+                ))
+                .into_any_element()
+            }
+            _ => {
+                let text = row.text();
+                let found = self.found_in(at, &text);
+                // The line's own indent stands as padding, so a wrapped
+                // line's rest hangs under its code rather than the gutter.
+                let (indent, code, found) = hang(&text, found);
                 div()
-                    .flex_shrink_0()
-                    .w(px(DIFF_SIGN_CELLS * cell))
-                    .text_color(rgb(ink.sign_color))
-                    .child(ink.sign),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .pl(px(indent_cells as f32 * cell))
-                    .whitespace_normal()
-                    .text_color(rgb(ink.code_color))
-                    .child(StyledText::new(SharedString::from(text)).with_highlights(highlights)),
-            )
-            // Every line keeps the affordance's gutter at its right, so the
-            // pick's `+ comment` never covers its code nor moves a line.
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .w(px(COMMENT_GUTTER_CELLS * cell))
-                    .when(last_picked && self.editor.is_none(), |gutter| {
-                        gutter.child(
-                            div()
-                                .id(("review-comment-on", at))
-                                .debug_selector(|| "review-add-comment".into())
-                                .pl(px(2. * cell))
-                                .pr(px(cell))
-                                .text_color(rgb(TEXT))
-                                .hover_control(format!("review-comment-on-{at}"))
-                                .child(COMMENT_ON)
-                                // On the press, before the row's own press re-picks one line.
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|view, _: &MouseDownEvent, window, cx| {
-                                        cx.stop_propagation();
-                                        view.open_editor(window, cx);
-                                    }),
-                                ),
-                        )
-                    }),
-            );
+                    .pl(px(indent as f32 * self.grid.cell()))
+                    .child(StyledText::new(SharedString::from(code)).with_highlights(found))
+                    .into_any_element()
+            }
+        };
+        let this = cx.entity();
         let line = div()
             .id(("review-line", at))
             .debug_selector(move || format!("review-line-{at}"))
+            .relative()
             .w_full()
-            .min_h(px(line_h))
-            .whitespace_nowrap()
             .cursor_pointer()
-            .when_some(ink.wash, |line, wash| line.bg(wash))
-            .child(cells)
+            .when_some(wash, |line, wash| line.bg(wash))
+            .when(!row.is_content(), |line| {
+                line.hover_row(self.control_id(format!("fold-{at}"), cx))
+            })
+            .child(
+                // The pick lays the selection over the wash, so a picked
+                // run still reads added or removed.
+                div()
+                    .flex()
+                    .w_full()
+                    .min_h(px(self.grid.line))
+                    .px(px(S6))
+                    .when(picked, |cells| cells.bg(SEL))
+                    .text_color(rgb(ink))
+                    .child(div().flex_shrink_0().whitespace_nowrap().child(gutter))
+                    .child(div().flex_1().min_w_0().whitespace_normal().child(code)),
+            )
+            .when(
+                last_picked && self.editor.is_none() && row.is_content(),
+                |line| {
+                    line.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .right(px(S2))
+                            .h(px(self.grid.line))
+                            .flex()
+                            .items_center()
+                            .child(
+                                components::icon_button(
+                                    self.control_id(format!("comment-{at}"), cx),
+                                    icons::MESSAGE_CIRCLE,
+                                    IconSize::Inline,
+                                    "Comment",
+                                    cx,
+                                )
+                                .debug_selector(|| "review-add-comment".into())
+                                .tip_with_key(
+                                    "Comment",
+                                    components::bound_chord_in(
+                                        "review::Comment",
+                                        Some(KEY_CONTEXT),
+                                    ),
+                                )
+                                .on_click(cx.listener(
+                                    |view, _: &ClickEvent, window, cx| {
+                                        view.open_editor(window, cx);
+                                    },
+                                )),
+                            ),
+                    )
+                },
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |view, event: &MouseDownEvent, window, cx| {
                     window.focus(&view.focus, cx);
-                    view.pick(at, event.modifiers.shift, cx);
-                    view.dragging = true;
+                    if view.row_of(at).is_some_and(Row::is_content) {
+                        view.pick(at, event.modifiers.shift, cx);
+                        view.dragging = true;
+                    } else {
+                        view.expand(at, cx);
+                    }
                 }),
             )
             .on_mouse_move(cx.listener(move |view, event: &MouseMoveEvent, _, cx| {
@@ -1589,255 +1693,218 @@ impl ReviewView {
                 }
             }))
             // A right-click keeps a pick that holds the line, else picks it.
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |view, event: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
+            .context_press(move |position, window, cx| {
+                this.update(cx, |view, cx| {
                     window.focus(&view.focus, cx);
                     if !view.selection.is_some_and(|picked| picked.contains(at)) {
                         view.pick(at, false, cx);
                     }
                     cx.emit(MenuAsked {
-                        at: event.position,
+                        at: position,
                         line: at,
                     });
-                }),
-            );
-        stack = stack.child(line);
+                })
+            });
+        let mut stack = div().flex().flex_col().w_full().child(line);
         for (id, comment) in self.comments_at(at, cx) {
-            stack = stack.child(self.comment_row(id, &comment, cx));
+            stack = stack.child(self.comment_card(id, &comment, cx));
         }
-        if let Some(editor) = self.editor.as_ref().filter(|_| last_picked) {
-            // The field's two verbs are chrome, set as the footer's key
-            // hints are: each its own `CTL_XS` target, apart.
-            let verb = |id: &'static str, words: &'static str| {
-                div()
-                    .id(id)
-                    .debug_selector(move || id.into())
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .h(px(CTL_XS))
-                    .px(px(S4))
-                    .rounded(px(R_CTL))
-                    .font_family(FONT_UI)
-                    .text_size(px(T_SM))
-                    .text_color(rgb(TEXT_2))
-                    .hover_control(self.hover_key(id.into(), cx))
-                    .child(words)
-            };
-            stack = stack.child(
-                div()
-                    .debug_selector(|| "review-comment-field".into())
-                    .flex()
-                    .items_center()
-                    .gap(px(S2))
-                    .py(px(self.grid.half() / 2.))
-                    .pl(px(indent))
-                    .pr(px(cell))
-                    .bg(SEL)
-                    // The field holding the keyboard wears the focus ring,
-                    // so it never reads as a comment already made.
-                    .map(|field| ferrite_ui::components::focused(field, self.editor_focused))
-                    .child(div().min_w_0().flex_1().child(editor.clone()))
-                    .child(
-                        verb("review-comment-save", "\u{21b5} add").on_click(cx.listener(
-                            |view, _: &ClickEvent, window, cx| {
-                                cx.stop_propagation();
-                                view.save(window, cx);
-                            },
-                        )),
-                    )
-                    .child(
-                        verb("review-comment-cancel", "esc cancel").on_click(cx.listener(
-                            |view, _: &ClickEvent, window, cx| {
-                                cx.stop_propagation();
-                                view.close_editor(window, cx);
-                            },
-                        )),
-                    ),
-            );
+        if let Some(editor) = self.editor.as_ref().filter(|_| anchors_field) {
+            stack = stack.child(self.editor_card(editor.clone(), cx));
         }
         stack.into_any_element()
     }
 
-    /// A comment under the line it ends on: its words, quiet, with a `×`
-    /// that takes it, by `id`, off the Composer's shelf.
-    fn comment_row(&self, id: u64, comment: &ReviewComment, cx: &mut Context<Self>) -> AnyElement {
-        let cell = self.grid.cell();
+    /// A comment's card under the line it ends on (`.cmt`): its words, and
+    /// a `×` that takes it, by `id`, off the Composer's shelf.
+    fn comment_card(&self, id: u64, comment: &ReviewComment, cx: &mut Context<Self>) -> AnyElement {
         let composer = self.composer.clone();
-        div()
+        comment_shell()
             .debug_selector(|| "review-comment".into())
-            .flex()
-            .items_center()
-            .min_h(px(self.grid.line))
-            .pl(px(self.code_x()))
-            .pr(px(cell))
-            .bg(SEL)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_color(rgb(TEXT))
                     .child(SharedString::from(comment.text.clone())),
             )
-            .child(
-                div()
-                    .id(("review-uncomment", id as usize))
-                    .debug_selector(|| "review-uncomment".into())
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w(px(2. * cell))
-                    .h(px(self.grid.line))
-                    .rounded(px(R_CTL))
-                    .text_color(rgb(TEXT_2))
-                    .hover_control(self.hover_key(format!("uncomment-{id}"), cx))
-                    .child("\u{d7}")
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        composer.update(cx, |composer, cx| composer.remove_review_comment(id, cx));
-                    })),
-            )
+            .child(hung(
+                card_door(
+                    self.control_id(format!("uncomment-{id}"), cx),
+                    icons::CLOSE,
+                    "Remove the comment",
+                    cx,
+                )
+                .debug_selector(|| "review-uncomment".into())
+                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    composer.update(cx, |composer, cx| composer.remove_review_comment(id, cx));
+                })),
+            ))
             .into_any_element()
     }
 
-    /// A file whose rows the vendored model declined: its head and why.
+    /// The comment being written, in a comment's card: the field, then its
+    /// add and its cancel.
+    fn editor_card(&self, editor: Entity<Composer>, cx: &mut Context<Self>) -> AnyElement {
+        comment_shell()
+            .debug_selector(|| "review-comment-field".into())
+            .child(ferrite_ui::field::hinted(editor.clone(), "Add a comment", editor.read(cx).text().is_empty()))
+            .child(hung(
+                card_door(
+                    self.control_id("comment-save".into(), cx),
+                    icons::CHECK,
+                    "Add the comment",
+                    cx,
+                )
+                .debug_selector(|| "review-comment-save".into())
+                .tip_with_key(
+                    "Add the comment",
+                    components::bound_chord_in("review::SaveComment", Some("ReviewComment")),
+                )
+                .on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.save(window, cx))),
+            ))
+            .child(hung(
+                card_door(
+                    self.control_id("comment-cancel".into(), cx),
+                    icons::CLOSE,
+                    "Cancel",
+                    cx,
+                )
+                .debug_selector(|| "review-comment-cancel".into())
+                .tip_with_key(
+                    "Cancel",
+                    components::bound_chord_in("review::CancelComment", Some("ReviewComment")),
+                )
+                .on_click(
+                    cx.listener(|view, _: &ClickEvent, window, cx| view.close_editor(window, cx)),
+                ),
+            ))
+            .into_any_element()
+    }
+
+    /// An open file whose rows the vendored model declined: why, on the
+    /// code's line.
     fn notice_block(&self, index: usize) -> AnyElement {
-        let file = &self.files()[index];
-        let message = file
+        let message = self.files()[index]
             .diff
             .notice
             .map(|notice| sentence(notice.message()))
             .unwrap_or_default();
         div()
-            .flex()
-            .flex_col()
-            .child(self.file_head(file, index == 0))
-            .child(
-                div()
-                    .h(px(self.grid.line))
-                    .pl(px(self.code_x()))
-                    .text_color(rgb(TEXT_2))
-                    .child(message),
-            )
+            .min_h(px(self.grid.line))
+            .px(px(S6))
+            .text_color(rgb(TEXT_3))
+            .child(message)
             .into_any_element()
     }
 
-    /// A Markdown file's new side, rendered (`m`).
+    /// An open Markdown file's new side, rendered (`m`).
     fn markdown_block(&self, index: usize) -> AnyElement {
         let file = &self.files()[index];
         div()
             .debug_selector(move || format!("review-markdown-{index}"))
-            .flex()
-            .flex_col()
-            .child(self.file_head(file, index == 0))
-            .child(
-                div()
-                    .px(px(S6))
-                    .pb(px(self.grid.half()))
-                    .font_family(FONT_UI)
-                    .text_size(px(T_MD))
-                    .line_height(px(LH_TX))
-                    .child(ferrite_pane::rich::Markdown::new(
-                        format!("review-markdown-{}", file.diff.path),
-                        file.new.clone().unwrap_or_default(),
-                        self.rich.clone(),
-                    )),
-            )
+            .px(px(S6))
+            .pb(px(S4))
+            .font_family(FONT_UI)
+            .text_size(px(T_MD))
+            .line_height(px(LH_TX))
+            .child(ferrite_pane::rich::Markdown::new(
+                format!("review-markdown-{}", file.diff.path),
+                file.new.clone().unwrap_or_default(),
+                self.rich.clone(),
+            ))
             .into_any_element()
     }
 
-    /// A listed commit: its short id, subject and author; a click reviews
-    /// it, a shift-click the run from the pick to it.
+    /// A listed commit: its short id, subject and author; a press reviews
+    /// it, a shift-press the run from the pick to it.
     fn commit_row(&self, index: usize, commit: &CommitRow, cx: &mut Context<Self>) -> AnyElement {
-        let cell = self.grid.cell();
-        div()
-            .id(("review-commit", index))
-            .debug_selector(move || format!("review-commit-{index}"))
-            .flex()
-            .gap(px(2. * cell))
-            .h(px(self.grid.line))
-            .px(px(cell))
-            .whitespace_nowrap()
-            .map(|row| {
-                pickable(
-                    row,
-                    self.hover_key(format!("commit-{index}"), cx),
-                    self.commit_run().contains(&index),
-                )
-            })
-            .child(
+        let state = match self.commit_run().contains(&index) {
+            true => FileRowState::Picked,
+            false => FileRowState::Rest,
+        };
+        let mut parts = vec![
+            div()
+                .flex_shrink_0()
+                .text_color(rgb(TEXT_3))
+                .child(SharedString::from(abbreviate_oid(&commit.sha)))
+                .into_any_element(),
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(rgb(TEXT))
+                .child(SharedString::from(commit.subject.clone()))
+                .into_any_element(),
+        ];
+        if !commit.author.is_empty() {
+            parts.push(
                 div()
                     .flex_shrink_0()
-                    .text_color(rgb(TEXT_2))
-                    .child(SharedString::from(abbreviate_oid(&commit.sha))),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(rgb(TEXT))
-                    .child(SharedString::from(commit.subject.clone())),
-            )
-            .when(!commit.author.is_empty(), |row| {
-                row.child(
-                    div()
-                        .flex_shrink_0()
-                        .text_color(rgb(TEXT_2))
-                        .child(SharedString::from(commit.author.clone())),
-                )
-            })
-            .on_click(cx.listener(move |view, click: &ClickEvent, window, cx| {
-                window.focus(&view.focus, cx);
-                view.move_commit_pick(index, click.modifiers().shift);
-                view.open_commits(cx);
-            }))
-            .into_any_element()
+                    .text_color(rgb(TEXT_3))
+                    .child(SharedString::from(commit.author.clone()))
+                    .into_any_element(),
+            );
+        }
+        file_row(
+            self.control_id(format!("commit-{index}"), cx),
+            state,
+            parts,
+            cx,
+        )
+        .debug_selector(move || format!("review-commit-{index}"))
+        .on_click(cx.listener(move |view, click: &ClickEvent, window, cx| {
+            window.focus(&view.focus, cx);
+            view.move_commit_pick(index, click.modifiers().shift);
+            view.open_commits(cx);
+        }))
+        .into_any_element()
     }
 
-    /// The rows list: each file's head and rows, notices and Markdown.
+    /// The list: each file's row, and an open file's rows, notice or
+    /// Markdown under it, the commits under review named above them.
     fn rows_list(&self, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .id("review-lines")
-            .debug_selector(|| "review-lines".into())
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .font_family(FONT_CODE)
-            .text_size(px(self.grid.size))
-            .line_height(px(self.grid.line))
+        let reviewed = self
+            .commit
+            .as_ref()
+            .filter(|_| self.showing_diff() && self.scope == Scope::Commits)
+            .map(|pick| {
+                note(self.commit_label(pick)).debug_selector(|| "review-commit-reviewed".into())
+            });
+        list("review-lines", &self.scroll)
+            .children(reviewed)
             .children(self.children.clone().into_iter().map(|child| match child {
-                Child::Row(at) => self.line_row(at, cx),
+                Child::Line(at) => match self.lines[at] {
+                    Line::File(index) => self.file_line(at, index, cx),
+                    Line::Row { file, row } => self.row_line(at, file, row, cx),
+                },
                 Child::Notice(file) => self.notice_block(file),
                 Child::Markdown(file) => self.markdown_block(file),
             }))
+            .font_family(FONT_CODE)
+            .text_size(px(self.grid.size))
+            .line_height(px(self.grid.line))
             .into_any_element()
     }
 
-    /// The pull request: its head, its checks and its conversation.
+    /// The pull request: its title and facts, its checks, its
+    /// conversation.
     fn pr_body(&self) -> AnyElement {
         let Some(pr) = &self.pr else {
-            return ferrite_ui::menu::note("Reading\u{2026}").into_any_element();
+            return note("Reading\u{2026}").into_any_element();
         };
         let pr = match &pr.pr {
             Ok(pr) => pr,
-            Err(note) => {
-                return div()
+            Err(text) => {
+                return note(text.clone())
                     .debug_selector(|| "review-pr-note".into())
-                    .child(ferrite_ui::menu::note(note.clone()))
                     .into_any_element()
             }
         };
-        let cell = self.grid.cell();
-        let muted = |text: String| {
+        let meta = |text: String| {
             div()
-                .text_color(rgb(TEXT_2))
+                .font_family(FONT_CODE)
+                .text_size(px(T_SM))
+                .text_color(rgb(TEXT_3))
                 .child(SharedString::from(text))
         };
         let mut body = div()
@@ -1848,384 +1915,328 @@ impl ReviewView {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .px(px(cell))
+            .gap(px(S2))
+            .px(px(S6))
+            .py(px(S4))
             .font_family(FONT_UI)
             .text_size(px(T_MD))
             .line_height(px(LH_LG))
+            .text_color(rgb(TEXT))
             .child(
                 div()
                     .font_weight(W_LABEL)
-                    .text_color(rgb(TEXT))
                     .child(SharedString::from(format!("#{} {}", pr.number, pr.title))),
             )
-            .child(muted(pr_facts(pr)))
-            .child(muted(pr.url.clone()));
+            .child(meta(pr_facts(pr)))
+            .child(meta(pr.url.clone()));
         if !pr.body.is_empty() {
             body = body.child(
                 div()
-                    .mt(px(self.grid.half()))
-                    .text_color(rgb(TEXT))
+                    .pt(px(S4))
+                    .text_color(rgb(TEXT_2))
                     .child(SharedString::from(pr.body.clone())),
             );
         }
         if !pr.checks.is_empty() {
-            body = body.child(div().mt(px(self.grid.half())).child(muted("Checks".into())));
+            body = body.child(components::section_label("Checks").pt(px(S5)).pb_0());
             for check in &pr.checks {
-                let (glyph, color) = match check.status {
-                    WireCheckStatus::Success => ("\u{2713}", OK),
-                    WireCheckStatus::Failure => ("\u{2717}", DANGER),
-                    WireCheckStatus::Running | WireCheckStatus::Pending => ("\u{25cb}", WARN),
-                    WireCheckStatus::Skipped | WireCheckStatus::Unknown => ("\u{2013}", TEXT_2),
+                let (mark, ink) = match check.status {
+                    WireCheckStatus::Success => (icons::CHECK_CIRCLE, OK),
+                    WireCheckStatus::Failure => (icons::X_CIRCLE, DANGER),
+                    WireCheckStatus::Running | WireCheckStatus::Pending => {
+                        (icons::CIRCLE_DASHED, WARN)
+                    }
+                    WireCheckStatus::Skipped | WireCheckStatus::Unknown => {
+                        (icons::CIRCLE_MINUS, TEXT_3)
+                    }
                 };
-                // The marks differ in width: a box of their own keeps the
-                // names on one edge.
                 body = body.child(
                     div()
                         .flex()
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .w(px(2. * cell))
-                                .text_color(rgb(color))
-                                .child(glyph),
-                        )
-                        .child(
-                            div()
-                                .text_color(rgb(TEXT))
-                                .child(SharedString::from(check.name.clone())),
-                        ),
+                        .items_center()
+                        .gap(px(S4))
+                        .child(icons::icon(mark, ICON, ink).flex_shrink_0())
+                        .child(SharedString::from(check.name.clone())),
                 );
             }
+        }
+        if !pr.comments.is_empty() {
+            body = body.child(components::section_label("Conversation").pt(px(S5)).pb_0());
         }
         for (index, comment) in pr.comments.iter().enumerate() {
             let mut card = div()
                 .debug_selector(move || format!("review-pr-comment-{index}"))
-                .mt(px(self.grid.half()))
-                .p(px(cell))
-                .rounded(px(R_CARD))
-                .bg(SEL)
-                .child(muted(pr_comment_head(comment)))
+                .relative()
+                .flex()
+                .flex_col()
+                .p(px(S4))
+                .rounded(px(R_CTL))
+                .bg(rgb(FLOAT))
+                .child(components::outer_ring(R_CTL, LINE_2))
+                .child(
+                    div()
+                        .text_color(rgb(TEXT_2))
+                        .child(SharedString::from(pr_comment_head(comment))),
+                )
                 .when(!comment.body.is_empty(), |card| {
-                    card.child(
-                        div()
-                            .text_color(rgb(TEXT))
-                            .child(SharedString::from(comment.body.clone())),
-                    )
+                    card.child(SharedString::from(comment.body.clone()))
                 });
             for reply in &comment.replies {
                 card = card.child(
                     div()
-                        .pl(px(2. * cell))
-                        .child(muted(reply.author.clone()))
+                        .pl(px(S5))
+                        .pt(px(S2))
                         .child(
                             div()
-                                .text_color(rgb(TEXT))
-                                .child(SharedString::from(reply.body.clone())),
-                        ),
+                                .text_color(rgb(TEXT_2))
+                                .child(SharedString::from(reply.author.clone())),
+                        )
+                        .child(SharedString::from(reply.body.clone())),
                 );
             }
             body = body.child(card);
         }
         if pr.truncated {
-            body = body.child(muted("More on the forge".into()));
+            body = body.child(div().text_color(rgb(TEXT_3)).child("More on the forge"));
         }
         body.into_any_element()
     }
 
-    /// The search over the slot: its field, then the results.
+    /// The search over the slot: its field, then the results as file rows.
     fn search_body(&self, search: &SearchPanel, cx: &mut Context<Self>) -> AnyElement {
-        let cell = self.grid.cell();
         let results: AnyElement = match &search.results {
-            None => ferrite_ui::menu::note("Searching\u{2026}").into_any_element(),
-            Some(Err(error)) => ferrite_ui::menu::note(error.clone()).into_any_element(),
+            None => note("Searching\u{2026}").into_any_element(),
+            Some(Err(error)) => note(error.clone()).into_any_element(),
             Some(Ok(_)) => {
                 let rows = search.rows();
                 if rows.is_empty() {
-                    ferrite_ui::menu::note("Nothing found").into_any_element()
+                    note("Nothing found").into_any_element()
                 } else {
-                    div()
-                        .id("review-found")
-                        .debug_selector(|| "review-found".into())
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .font_family(FONT_CODE)
-                        .text_size(px(self.grid.size))
-                        .line_height(px(self.grid.line))
+                    panel_list("review-found", &self.scroll)
                         .children(rows.into_iter().enumerate().map(|(index, found)| {
-                            div()
-                                .id(("review-found", index))
-                                .debug_selector(move || format!("review-found-{index}"))
-                                .flex()
-                                .gap(px(2. * cell))
-                                .h(px(self.grid.line))
-                                .px(px(cell))
-                                .whitespace_nowrap()
-                                .map(|row| {
-                                    pickable(
-                                        row,
-                                        self.hover_key(format!("found-{index}"), cx),
-                                        index == search.pick,
-                                    )
-                                })
+                            let state = match index == search.pick {
+                                true => FileRowState::Picked,
+                                false => FileRowState::Rest,
+                            };
+                            let path = match found.line {
+                                Some(line) => format!("{}:{line}", found.path),
+                                None => found.path.clone(),
+                            };
+                            let path_marks = match found.text {
+                                Some(_) => Vec::new(),
+                                None => components::match_highlights(&found.matched, false),
+                            };
+                            let mut parts = vec![
                                 // A long path gives way at its start, and
                                 // never past the line's words.
-                                .child(
-                                    div()
-                                        .when(found.text.is_some(), |path| {
-                                            path.flex_shrink_0().max_w(gpui::relative(0.6))
-                                        })
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_ellipsis_start()
-                                        .text_color(rgb(TEXT))
-                                        .child({
-                                            let path = match found.line {
-                                                Some(line) => format!("{}:{line}", found.path),
-                                                None => found.path.clone(),
-                                            };
-                                            let marks = match found.text {
-                                                Some(_) => Vec::new(),
-                                                None => ferrite_ui::components::match_highlights(
-                                                    &found.matched,
-                                                    false,
-                                                ),
-                                            };
-                                            StyledText::new(SharedString::from(path))
-                                                .with_highlights(marks)
-                                        }),
-                                )
-                                // The matched words in the face every
-                                // filtering float marks its matches in.
-                                .children(found.text.map(|text| {
-                                    let marks = ferrite_ui::components::match_highlights(
-                                        &found.matched,
-                                        false,
-                                    );
+                                div()
+                                    .when(found.text.is_some(), |path| {
+                                        path.flex_shrink_0().max_w(gpui::relative(0.6))
+                                    })
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_ellipsis_start()
+                                    .child(
+                                        StyledText::new(SharedString::from(path))
+                                            .with_highlights(path_marks),
+                                    )
+                                    .into_any_element(),
+                            ];
+                            if let Some(text) = found.text {
+                                parts.push(
                                     div()
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .text_color(rgb(TEXT))
+                                        .text_color(rgb(TEXT_3))
                                         .child(
                                             StyledText::new(SharedString::from(text))
-                                                .with_highlights(marks),
+                                                .with_highlights(components::match_highlights(
+                                                    &found.matched,
+                                                    false,
+                                                )),
                                         )
-                                }))
-                                .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+                                        .into_any_element(),
+                                );
+                            }
+                            panel_row(file_row(
+                                self.control_id(format!("found-{index}"), cx),
+                                state,
+                                parts,
+                                cx,
+                            ))
+                            .debug_selector(move || format!("review-found-{index}"))
+                            .on_click(cx.listener(
+                                move |view, _: &ClickEvent, window, cx| {
                                     view.open_found(index, window, cx);
-                                }))
+                                },
+                            ))
                         }))
                         .into_any_element()
                 }
             }
         };
-        div()
-            .debug_selector(|| "review-search".into())
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(ROW))
-                    .px(px(CH))
-                    .gap(px(CH))
-                    .child(ferrite_ui::components::prompt_mark(TEXT))
-                    .child(div().flex_1().min_w_0().child(search.field.clone())),
-            )
+        panel("review-search")
+            .child(field_row(
+                "Search the checkout",
+                search.field.clone(),
+                "review-search-field",
+                cx,
+            ))
             .child(results)
             .into_any_element()
     }
 
-    /// Every file as reviewr's tree: directories first, a changed file in
-    /// `TEXT`, a closed directory holding one marked, an ignored entry
-    /// quiet.
+    /// Every file as reviewr's tree: directories first, folding; a changed
+    /// file in `TEXT`, a closed directory holding one marked, an ignored
+    /// entry quiet.
     fn tree_body(&self, tree: &TreePanel, cx: &mut Context<Self>) -> AnyElement {
         let entries = match &tree.entries {
-            None => return ferrite_ui::menu::note("Reading\u{2026}").into_any_element(),
+            None => return note("Reading\u{2026}").into_any_element(),
             Some(Err(error)) => {
-                return ferrite_ui::menu::note(format!(
-                    "Can\u{2019}t list the files \u{b7} {error}"
-                ))
-                .into_any_element()
+                return note(format!("Can\u{2019}t list the files \u{b7} {error}"))
+                    .into_any_element()
             }
             Some(Ok(entries)) => entries,
         };
         let rows = tree.rows();
         if rows.is_empty() {
-            return ferrite_ui::menu::note("No files").into_any_element();
+            return note("No files").into_any_element();
         }
-        let cell = self.grid.cell();
-        div()
-            .id("review-tree")
-            .debug_selector(|| "review-tree".into())
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&tree.scroll)
-            .font_family(FONT_CODE)
-            .text_size(px(self.grid.size))
-            .line_height(px(self.grid.line))
+        list("review-tree", &tree.scroll)
             .children(rows.into_iter().enumerate().map(|(index, row)| {
-                let (label, ink) = match &row.kind {
+                let picked = index == tree.pick;
+                let (state, parts) = match &row.kind {
                     RowKind::Dir {
                         expanded,
                         has_change,
                         ..
                     } => {
-                        let mark = if *has_change && !expanded {
-                            " \u{2022}"
-                        } else {
-                            ""
+                        let state = match (picked, *has_change && !expanded) {
+                            (true, _) => FileRowState::Picked,
+                            (false, true) => FileRowState::Open,
+                            (false, false) => FileRowState::Rest,
                         };
-                        let glyph = if *expanded { "\u{25be}" } else { "\u{25b8}" };
-                        (format!("{glyph} {}/{mark}", row.name), TEXT)
+                        let parts = vec![
+                            components::fold_chevron(
+                                self.control_id(format!("tree-fold-{index}"), cx),
+                                *expanded,
+                                ICON_SM,
+                                state.ink(),
+                            )
+                            .into_any_element(),
+                            SharedString::from(format!("{}/", row.name)).into_any_element(),
+                        ];
+                        (state, parts)
                     }
-                    RowKind::File { index } => {
-                        let ink = if entries[*index].annotation.is_some() {
-                            TEXT
-                        } else {
-                            TEXT_2
+                    RowKind::File { index: entry } => {
+                        let state = match (picked, entries[*entry].annotation.is_some()) {
+                            (true, _) => FileRowState::Picked,
+                            (false, true) => FileRowState::Open,
+                            (false, false) => FileRowState::Rest,
                         };
-                        (row.name.clone(), ink)
+                        let name = div()
+                            .pl(px(ICON_SM + S4))
+                            .child(SharedString::from(row.name.clone()));
+                        (state, vec![name.into_any_element()])
                     }
                 };
-                div()
-                    .id(("review-tree", index))
-                    .debug_selector(move || format!("review-tree-{index}"))
-                    .flex()
-                    .h(px(self.grid.line))
-                    .pl(px(cell + 2. * cell * row.depth as f32))
-                    .pr(px(cell))
-                    .whitespace_nowrap()
-                    .map(|line| {
-                        pickable(
-                            line,
-                            self.hover_key(format!("tree-{index}"), cx),
-                            index == tree.pick,
-                        )
-                    })
-                    .text_color(rgb(if row.ignored { TEXT_2 } else { ink }))
-                    .child(div().min_w_0().truncate().child(SharedString::from(label)))
-                    .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
-                        window.focus(&view.focus, cx);
-                        view.open_tree_row(index, cx);
-                    }))
+                file_row(
+                    self.control_id(format!("tree-{index}"), cx),
+                    state,
+                    parts,
+                    cx,
+                )
+                .debug_selector(move || format!("review-tree-{index}"))
+                .pl(px(S6 + S5 * row.depth as f32))
+                .when(row.ignored && !picked, |line| line.text_color(rgb(TEXT_3)))
+                .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+                    window.focus(&view.focus, cx);
+                    view.open_tree_row(index, cx);
+                }))
             }))
             .into_any_element()
     }
 
     /// The base picker over the slot: its field, then the bases it keeps,
-    /// each with whether it is the default, checked out, or the base now.
-    fn bases_body(&self, panel: &BasePanel, cx: &mut Context<Self>) -> AnyElement {
-        let cell = self.grid.cell();
-        let list: AnyElement = match &panel.bases {
-            None => ferrite_ui::menu::note("Reading\u{2026}").into_any_element(),
-            Some(Err(error)) => ferrite_ui::menu::note(error.clone()).into_any_element(),
+    /// each with whether it is the base now, the default, checked out, or a
+    /// revision.
+    fn bases_body(&self, panel_state: &BasePanel, cx: &mut Context<Self>) -> AnyElement {
+        let bases_list: AnyElement = match &panel_state.bases {
+            None => note("Reading\u{2026}").into_any_element(),
+            Some(Err(error)) => note(error.clone()).into_any_element(),
             Some(Ok(bases)) => {
-                let visible = panel.visible(cx);
+                let visible = panel_state.visible(cx);
                 if visible.is_empty() {
-                    let typed = panel.field.read(cx).text().trim().to_string();
-                    let note = match typed.is_empty() {
-                        true => "No branches".to_string(),
-                        false => format!("\u{23ce} reads the branch over {typed}"),
-                    };
-                    ferrite_ui::menu::note(note).into_any_element()
+                    let typed = panel_state.field.read(cx).text().trim().to_string();
+                    match typed.is_empty() {
+                        true => note("No branches"),
+                        false => note(format!("\u{23ce} reads the branch over {typed}")),
+                    }
+                    .into_any_element()
                 } else {
-                    div()
-                        .id("review-bases")
-                        .debug_selector(|| "review-bases".into())
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .font_family(FONT_CODE)
-                        .text_size(px(self.grid.size))
-                        .line_height(px(self.grid.line))
+                    panel_list("review-bases", &self.scroll)
                         .children(visible.into_iter().enumerate().map(|(index, row)| {
                             let base = &bases.rows[row];
-                            let mut facts = Vec::new();
-                            if bases.picked.as_ref() == Some(&base.name) {
-                                facts.push("base");
-                            }
-                            if base.is_default {
-                                facts.push("default");
-                            }
-                            if base.current {
-                                facts.push("checked out");
-                            }
-                            if base.oid.is_some() {
-                                facts.push("revision");
-                            }
-                            div()
-                                .id(("review-base", index))
-                                .debug_selector(move || format!("review-base-{index}"))
-                                .flex()
-                                .gap(px(2. * cell))
-                                .h(px(self.grid.line))
-                                .px(px(cell))
-                                .whitespace_nowrap()
-                                .map(|line| {
-                                    pickable(
-                                        line,
-                                        self.hover_key(format!("base-{index}"), cx),
-                                        index == panel.pick,
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_color(rgb(TEXT))
-                                        .child(SharedString::from(base.name.clone())),
-                                )
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_color(rgb(TEXT_2))
-                                        .child(SharedString::from(facts.join(" \u{b7} "))),
-                                )
-                                .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+                            let facts = [
+                                (bases.picked.as_ref() == Some(&base.name), "base"),
+                                (base.is_default, "default"),
+                                (base.current, "checked out"),
+                                (base.oid.is_some(), "revision"),
+                            ]
+                            .into_iter()
+                            .filter_map(|(on, word)| on.then_some(word))
+                            .collect::<Vec<_>>()
+                            .join(" \u{b7} ");
+                            let state = match index == panel_state.pick {
+                                true => FileRowState::Picked,
+                                false => FileRowState::Rest,
+                            };
+                            let parts = vec![
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(SharedString::from(base.name.clone()))
+                                    .into_any_element(),
+                                div()
+                                    .flex_shrink_0()
+                                    .text_color(rgb(TEXT_3))
+                                    .child(SharedString::from(facts))
+                                    .into_any_element(),
+                            ];
+                            panel_row(file_row(
+                                self.control_id(format!("base-{index}"), cx),
+                                state,
+                                parts,
+                                cx,
+                            ))
+                            .debug_selector(move || format!("review-base-{index}"))
+                            .on_click(cx.listener(
+                                move |view, _: &ClickEvent, window, cx| {
                                     if let Some(bases) = view.bases.as_mut() {
                                         bases.pick = index;
                                     }
                                     view.choose_base(window, cx);
-                                }))
+                                },
+                            ))
                         }))
                         .into_any_element()
                 }
             }
         };
-        div()
-            .debug_selector(|| "review-base-picker".into())
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(ROW))
-                    .px(px(CH))
-                    .gap(px(CH))
-                    .child(ferrite_ui::components::prompt_mark(TEXT))
-                    .child(div().flex_1().min_w_0().child(panel.field.clone())),
-            )
-            .child(list)
+        panel("review-base-picker")
+            .child(field_row(
+                "Base for the branch",
+                panel_state.field.clone(),
+                "review-base-field",
+                cx,
+            ))
+            .child(bases_list)
             .into_any_element()
     }
 
-    /// What the slot shows under the bar.
+    /// What the slot shows under the head.
     fn body(&self, cx: &mut Context<Self>) -> AnyElement {
         if let Some(bases) = &self.bases {
             return self.bases_body(bases, cx);
@@ -2237,35 +2248,24 @@ impl ReviewView {
             return self.tree_body(tree, cx);
         }
         if let Some(error) = &self.error {
-            return ferrite_ui::menu::note(self.error_note(error)).into_any_element();
+            return note(self.error_note(error)).into_any_element();
         }
         if self.pr_open {
             return self.pr_body();
         }
         if let Some(file) = &self.file {
             return match &file.file {
-                None => ferrite_ui::menu::note("Reading\u{2026}").into_any_element(),
+                None => note("Reading\u{2026}").into_any_element(),
                 Some(_) => self.rows_list(cx),
             };
         }
         if self.listing_commits() {
             return match &self.commits {
-                None => ferrite_ui::menu::note("Reading\u{2026}").into_any_element(),
+                None => note("Reading\u{2026}").into_any_element(),
                 Some(commits) if commits.is_empty() => {
-                    ferrite_ui::menu::note("No commits on this branch").into_any_element()
+                    note("No commits on this branch").into_any_element()
                 }
-                Some(commits) => div()
-                    .id("review-commits")
-                    .debug_selector(|| "review-commits".into())
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .font_family(FONT_CODE)
-                    .text_size(px(self.grid.size))
-                    .line_height(px(self.grid.line))
+                Some(commits) => list("review-commits", &self.scroll)
                     .children(
                         commits
                             .iter()
@@ -2276,10 +2276,8 @@ impl ReviewView {
             };
         }
         match &self.diff {
-            None => ferrite_ui::menu::note("Reading\u{2026}").into_any_element(),
-            Some(files) if files.is_empty() => {
-                ferrite_ui::menu::note(self.empty_note()).into_any_element()
-            }
+            None => note("Reading\u{2026}").into_any_element(),
+            Some(files) if files.is_empty() => note(self.empty_note()).into_any_element(),
             Some(_) => self.rows_list(cx),
         }
     }
@@ -2323,72 +2321,113 @@ impl ReviewView {
             Scope::Commits => "No changes in this commit",
         }
     }
+}
 
-    /// The bar: the scopes and `PR` as tokens, then what is shown and what
-    /// the diff adds up to.
-    fn bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut bar = div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(CH))
-            .h(px(ROW))
-            .px(px(CH))
-            .whitespace_nowrap();
-        let mut scope = Scope::Uncommitted;
-        for _ in 0..4 {
-            let this = scope;
-            bar = bar.child(
-                ferrite_ui::menu::token(
-                    SharedString::from(format!("review-scope-{}", this.name())),
-                    this.label(),
-                    this == self.scope && self.showing_diff(),
-                )
-                .debug_selector(move || format!("review-scope-{}", this.name()))
-                .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
-                    window.focus(&view.focus, cx);
-                    view.pick_scope(this, cx);
-                })),
-            );
-            scope = scope.cycle();
-        }
-        bar = bar.child(
-            ferrite_ui::menu::token("review-pr-token", "PR", self.pr_open)
-                .debug_selector(|| "review-pr-token".into())
-                .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
-                    window.focus(&view.focus, cx);
-                    view.open_pr(cx);
-                })),
-        );
-        let shown = match (&self.file, &self.commit) {
-            (Some(file), _) => Some(("review-file-shown", file.path.clone())),
-            (None, Some(pick)) if self.showing_diff() && self.scope == Scope::Commits => {
-                Some(("review-commit-reviewed", self.commit_label(pick)))
-            }
-            _ => None,
-        };
-        bar = bar
-            .children(shown.filter(|_| !self.pr_open).map(|(selector, text)| {
-                div()
-                    .debug_selector(move || selector.into())
-                    .min_w_0()
-                    .truncate()
-                    .when(selector == "review-file-shown", |shown| {
-                        shown.text_ellipsis_start()
-                    })
-                    .text_color(rgb(TEXT_2))
-                    .child(SharedString::from(text))
-            }))
-            // A read that failed shows no diff, so no stat of one; the stat
-            // takes the room left, ending at the bar's right.
-            .child(
-                self.diff
-                    .as_ref()
-                    .filter(|_| self.showing_diff() && self.error.is_none())
-                    .map_or_else(|| div().flex_1(), |files| stat(files, CH)),
-            );
-        bar.into_any_element()
-    }
+/// A scrolling list under the head, `selector` naming it.
+fn list(selector: &'static str, scroll: &ScrollHandle) -> gpui::Stateful<Div> {
+    div()
+        .id(selector)
+        .debug_selector(move || selector.into())
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .track_scroll(scroll)
+}
+
+/// A panel in the list's place (the search, the base picker): its field
+/// over its rows.
+fn panel(selector: &'static str) -> Div {
+    div()
+        .debug_selector(move || selector.into())
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+}
+
+/// A panel's field (the shared search field, its `hint` inside it), `S6`
+/// in, so its box and the rows under it share their edges.
+fn field_row(hint: &'static str, field: Entity<Composer>, selector: &'static str, cx: &gpui::App) -> Div {
+    let empty = field.read(cx).text().is_empty();
+    div()
+        .flex_shrink_0()
+        .px(px(S6))
+        .pt(px(S4))
+        .pb(px(S4))
+        .child(ferrite_ui::field::search_field(hint, field, empty, true, selector))
+}
+
+/// A panel's list (the search's results, the bases): its rows inset to
+/// the field's edges, each `S4` in at `R_CTL`, as a menu's rows are.
+fn panel_list(selector: &'static str, scroll: &ScrollHandle) -> gpui::Stateful<Div> {
+    list(selector, scroll).px(px(S6))
+}
+
+/// A panel's row: a file row at the field's inset and corner.
+fn panel_row(row: gpui::component::button::Button) -> gpui::component::button::Button {
+    row.rounded(px(R_CTL)).px(px(S4))
+}
+
+/// An inert line in the list's place (reading, empty, why a read failed),
+/// on the rows' edge.
+fn note(text: impl Into<SharedString>) -> Div {
+    ferrite_ui::menu::note(text).px(px(S6))
+}
+
+/// A comment's card (`.cmt`): `FLOAT` in a `LINE_2` ring at `R_CTL`, hung
+/// `COMMENT_INDENT` in from the diff's edge and `S6` from its right, `S2`
+/// above and below, its words on `LH_COMMENT`.
+fn comment_shell() -> Div {
+    div()
+        .relative()
+        .flex()
+        .items_start()
+        .gap(px(S4))
+        .my(px(S2))
+        .ml(px(COMMENT_INDENT))
+        .mr(px(S6))
+        .px(px(S6))
+        .rounded(px(R_CTL))
+        .bg(rgb(FLOAT))
+        .child(components::outer_ring(R_CTL, LINE_2))
+        .font_family(FONT_UI)
+        .text_size(px(T_MD))
+        .line_height(px(LH_COMMENT))
+        .font_weight(W_BODY)
+        .text_color(rgb(TEXT))
+        .whitespace_normal()
+}
+
+/// A comment card's door (`.cmt`'s `×`): the shared icon frame at
+/// `IconSize::Inline`, its mark in the card's own `TEXT`, as the prototype
+/// draws it.
+fn card_door(
+    id: SharedString,
+    glyph: &'static str,
+    label: &'static str,
+    cx: &gpui::App,
+) -> gpui::component::button::Button {
+    components::icon_frame(
+        id,
+        IconSize::Inline,
+        label,
+        IconState::Plain,
+        cx,
+        move |_| icons::icon(glyph, ICON_SM, TEXT).into_any_element(),
+    )
+}
+
+/// A door hung in its mark's `ICON_SM` slot, the button around it hanging
+/// past the slot so the card keeps its line.
+fn hung(door: impl IntoElement) -> Div {
+    let hang = px(-(CTL_XS - ICON_SM) / 2.0);
+    div()
+        .relative()
+        .flex_shrink_0()
+        .size(px(ICON_SM))
+        .child(div().absolute().top(hang).left(hang).child(door))
 }
 
 /// A diff line cut at its indent: the indent's width in cells (a tab four),
@@ -2414,53 +2453,6 @@ fn hang(
     (cells, code.to_string(), highlights)
 }
 
-/// `3 files +40 −12`: what a diff adds up to, its `+N −N` inked as each
-/// file head's (and the Panel's), filling the bar's room and ending at its
-/// right. In a narrow slot the count gives way first, whole — never a
-/// lone `…` — and the numbers stay whole: the count lies in a one-line
-/// wrapping row after an empty first item, so when it does not fit beside
-/// that item it wraps to the row's second line, which is clipped.
-fn stat(files: &[ReviewFile], gap: f32) -> gpui::Div {
-    let added: u32 = files.iter().map(|file| file.additions).sum();
-    let removed: u32 = files.iter().map(|file| file.deletions).sum();
-    let count = files.len();
-    let count = format!("{count} file{}", if count == 1 { "" } else { "s" });
-    div()
-        .debug_selector(|| "review-stat".into())
-        .flex()
-        .flex_1()
-        .min_w_0()
-        .items_center()
-        .gap(px(gap))
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .justify_end()
-                .flex_1()
-                .min_w_0()
-                .h(px(LH_LG))
-                .overflow_hidden()
-                .child(div().w_0().h(px(LH_LG)))
-                .child(
-                    div()
-                        .debug_selector(|| "review-stat-count".into())
-                        .flex_shrink_0()
-                        .text_color(rgb(TEXT_2))
-                        .child(SharedString::from(count)),
-                ),
-        )
-        .child(ferrite_ui::components::tabular(
-            div()
-                .debug_selector(|| "review-stat-lines".into())
-                .flex_shrink_0()
-                .child(ferrite_pane::pane::trail_diff_stat(
-                    added as usize,
-                    removed as usize,
-                )),
-        ))
-}
-
 /// `words` in sentence case: reviewr's notices are lower case, the slot's
 /// notes (like every note in Ferrite) start with a capital.
 fn sentence(words: &str) -> String {
@@ -2470,19 +2462,8 @@ fn sentence(words: &str) -> String {
     })
 }
 
-/// A row a click picks: the row's hover face under the pointer, or, on
-/// the pick, the selection stepping up under it (`hover_carried`), so the
-/// row the arrows hold and the row the pointer is on read apart.
-fn pickable<E: ferrite_ui::pointer::Pointer>(row: E, key: SharedString, picked: bool) -> E {
-    if picked {
-        row.hover_carried(key)
-    } else {
-        row.hover_row(key)
-    }
-}
-
 /// The longest line number among `rows`, a fold's hidden lines included
-/// (opening one never widens the columns).
+/// (opening one never widens the gutter).
 fn rows_max_number(rows: &[Row]) -> u32 {
     rows.iter()
         .map(|row| match row {
@@ -2510,10 +2491,13 @@ fn pr_comment_head(comment: &WirePrComment) -> String {
     if comment.anchor != kind {
         head.push_str(&format!(" \u{b7} {}", comment.anchor));
     }
-    let state = [(comment.resolved, "resolved"), (comment.outdated, "outdated")]
-        .into_iter()
-        .filter_map(|(on, word)| on.then_some(word))
-        .collect::<Vec<_>>();
+    let state = [
+        (comment.resolved, "resolved"),
+        (comment.outdated, "outdated"),
+    ]
+    .into_iter()
+    .filter_map(|(on, word)| on.then_some(word))
+    .collect::<Vec<_>>();
     if !state.is_empty() {
         head.push_str(&format!(" \u{b7} {}", state.join(", ")));
     }
@@ -2546,54 +2530,18 @@ fn pr_facts(pr: &WirePr) -> String {
     )
 }
 
-/// A row's syntax colours (Ferrite's lexer, for the path's language), with
-/// the words the vendored model found changed washed deeper.
-fn row_highlights(
-    row: &Row,
-    language: Option<&'static str>,
-) -> Vec<(Range<usize>, HighlightStyle)> {
-    if !row.is_content() {
-        return Vec::new();
-    }
-    let text = row.text();
-    let tokens = ferrite_core::transcript::highlight_tokens(language, &text);
-    let runs = ferrite_pane::pane::code(&text, Some(tokens.as_slice()));
-    let word = match row {
-        Row::Insertion { .. } => DIFF_ADDED_WORD,
-        Row::Deletion { .. } => DIFF_REMOVED_WORD,
-        _ => return runs,
-    };
-    // The model counts chars; the text's highlights count bytes.
-    let byte = |char_at: u32| {
-        text.char_indices()
-            .nth(char_at as usize)
-            .map_or(text.len(), |(at, _)| at)
-    };
-    let washes: Vec<(Range<usize>, Paint)> = row
-        .emphasis()
-        .iter()
-        .map(|&(start, end)| (byte(start)..byte(end), word))
-        .collect();
-    ferrite_pane::find::washed(runs, &washes)
-}
-
 /// What a reference scene stages without the cockpit's readers: the slot's
 /// states as the operator's keys would leave them, on seeded data.
 #[cfg(feature = "visual-reference")]
 impl ReviewView {
-    /// The rows `anchor` to `head` picked, as a click and a ⇧-click do.
+    /// The lines `anchor` to `head` picked, as a press and a ⇧-press do.
     pub fn stage_pick(&mut self, anchor: usize, head: usize, cx: &mut Context<Self>) {
         self.pick(anchor, false, cx);
         self.pick(head, true, cx);
     }
 
     /// The comment field open under the pick, `words` typed in it.
-    pub fn stage_comment(
-        &mut self,
-        words: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn stage_comment(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.open_editor(window, cx);
         if let Some(editor) = &self.editor {
             editor.update(cx, |editor, cx| editor.set(words.to_string(), cx));
@@ -2632,25 +2580,10 @@ impl Focusable for ReviewView {
 
 impl Render for ReviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.editor_focused = self
-            .editor
-            .as_ref()
-            .is_some_and(|editor| editor.focus_handle(cx).is_focused(window));
-        let footer: &[(&str, &str)] = if self.bases.is_some() {
-            &BASE_FOOTER
-        } else if self.search.is_some() {
-            &SEARCH_FOOTER
-        } else if self.tree.is_some() {
-            &TREE_FOOTER
-        } else if self.listing_commits() {
-            &COMMITS_FOOTER
-        } else if self.pr_open || self.file.is_some() {
-            &BACK_FOOTER
-        } else if self.error.is_some() || self.diff.is_none() || self.lines.is_empty() {
-            &IDLE_FOOTER
-        } else {
-            &FOOTER
-        };
+        // A field opened this frame is not in last frame's tree yet: ask
+        // for it by name, as well as for anything drawn inside.
+        self.focused =
+            self.focus.contains_focused(window, cx) || self.held_focus(window, cx).is_some();
         let body = div()
             .relative()
             .flex()
@@ -2662,12 +2595,12 @@ impl Render for ReviewView {
                 self.find
                     .as_ref()
                     .filter(|_| self.search.is_none() && !self.pr_open)
-                    .map(|find| find.bar()),
+                    .map(|find| find.bar(cx)),
             );
         div()
             .debug_selector(|| "review".into())
             .track_focus(&self.focus)
-            .key_context("Review")
+            .key_context(KEY_CONTEXT)
             .flex()
             .flex_col()
             .flex_1()
@@ -2733,616 +2666,9 @@ impl Render for ReviewView {
                     view.close_find(window, cx)
                 }),
             )
-            .child(self.bar(cx))
             .child(body)
-            .child(ferrite_ui::menu::footer(footer))
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use ferrite_core::protocol::WireReviewState;
-    use ferrite_reviewr::model::{ChangeKind, ChangedFile};
-    use gpui::TestAppContext;
-
-    fn sides(path: &str, old: &str, new: &str) -> FileSides {
-        FileSides {
-            file: ChangedFile {
-                path: path.into(),
-                kind: ChangeKind::Modified,
-                additions: 1,
-                deletions: 1,
-                previous_path: None,
-                binary: false,
-                old_size: 0,
-                new_size: None,
-            },
-            sides: Ok((old.into(), new.into())),
-        }
-    }
-
-    fn files() -> Vec<FileSides> {
-        vec![sides("src/a.rs", "let a = 1;\na\n", "let a = 2;\na\n")]
-    }
-
-    /// A Review in a window of its own, showing `files` and holding the
-    /// keyboard, the production keys bound.
-    fn open(
-        files: Vec<FileSides>,
-        cx: &mut TestAppContext,
-    ) -> (Entity<ReviewView>, gpui::VisualTestContext) {
-        cx.update(|cx| {
-            ferrite_pane::pane::init_components(cx);
-            bind_production_keys(cx);
-        });
-        let window = cx.add_window(|_, cx| {
-            let composer = cx.new(Composer::new);
-            let review = cx.new(|cx| {
-                ReviewView::new(
-                    composer,
-                    Scope::Uncommitted,
-                    ferrite_core::settings::ReadingSize::STANDARD,
-                    cx,
-                )
-            });
-            Host(review)
-        });
-        let mut cx = gpui::VisualTestContext::from_window(*window, cx);
-        let review = window.update(&mut cx, |host, _, _| host.0.clone()).unwrap();
-        review.update_in(&mut cx, |review, window, cx| {
-            review.show(Scope::Uncommitted, files, cx);
-            window.focus(&review.focus, cx);
-        });
-        cx.run_until_parked();
-        (review, cx)
-    }
-
-    /// The production key table, built as the app builds it. The actions
-    /// only the cockpit declares are not in this program, and nothing in a
-    /// Review's window handles them, so their keys are left out.
-    fn bind_production_keys(cx: &mut gpui::App) {
-        let table = ferrite_ui::keymap::bindings(ferrite_ui::keymap::Platform::Mac);
-        let bindings: Vec<_> = table
-            .into_iter()
-            .filter_map(|(keystroke, action, context)| {
-                let action = cx.build_action(action, None).ok()?;
-                let context = context.map(|context| {
-                    gpui::KeyBindingContextPredicate::parse(context)
-                        .expect("the keymap contexts parse")
-                        .into()
-                });
-                let binding = gpui::KeyBinding::load(
-                    &keystroke,
-                    action,
-                    context,
-                    false,
-                    None,
-                    &gpui::DummyKeyboardMapper,
-                );
-                Some(binding.expect("the keymap keystrokes parse"))
-            })
-            .collect();
-        cx.bind_keys(bindings);
-    }
-
-    /// The keys walk and stretch the pick, `c` opens the field, ⏎ there
-    /// (or its `↵ add`) puts the comment on the Composer's shelf, the next
-    /// send carries it after the prompt's own words as herdr-reviewr
-    /// formats it, and ⌫ takes comments back one at a time.
-    #[gpui::test]
-    fn a_comment_from_the_keys_rides_the_next_prompt(cx: &mut TestAppContext) {
-        let (review, mut cx) = open(files(), cx);
-        let cx = &mut cx;
-        cx.simulate_keystrokes("down shift-down c");
-        cx.simulate_input("why two?");
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        review.read_with(cx, |review, cx| {
-            assert!(review.editor.is_none(), "the field closes on ⏎");
-            let composer = review.composer.read(cx);
-            assert_eq!(composer.attachment_count(), 1);
-            let comment = composer.review_comments().get(0).expect("one comment");
-            assert_eq!(comment.location(), "src/a.rs:1-2");
-            assert_eq!(comment.lines, "+let a = 2;\n a");
-            assert_eq!(comment.text, "why two?");
-            assert_eq!(composer.prompt(), "src/a.rs:1-2\n+let a = 2;\n a\nwhy two?");
-        });
-        // A twin by the mouse: the field's `↵ add` saves it too, and ⌫
-        // takes back only the latest under the pick.
-        cx.simulate_keystrokes("c");
-        cx.simulate_input("why two?");
-        let add = cx
-            .debug_bounds("review-comment-save")
-            .expect("the field's add");
-        cx.simulate_click(add.center(), gpui::Modifiers::none());
-        cx.run_until_parked();
-        let count = |cx: &mut gpui::VisualTestContext| {
-            review.read_with(cx, |review, cx| {
-                review.composer.read(cx).review_comments().len()
-            })
-        };
-        assert_eq!(count(cx), 2);
-        cx.simulate_keystrokes("backspace");
-        assert_eq!(count(cx), 1);
-        cx.simulate_keystrokes("backspace backspace");
-        assert_eq!(count(cx), 0);
-        cx.simulate_keystrokes("tab");
-        review.read_with(cx, |review, _| {
-            assert_eq!(review.scope(), Scope::Branch, "⇥ steps the scope");
-            assert!(review.diff.is_none(), "until the cockpit reads it");
-        });
-    }
-
-    /// A press dragged over the rows stretches the pick, held inside the
-    /// file it began in; a press alone picks one row again.
-    #[gpui::test]
-    fn a_drag_stretches_the_pick_within_its_file(cx: &mut TestAppContext) {
-        let mut two = files();
-        two.push(sides("src/b.rs", "let b = 1;\nb\n", "let b = 2;\nb\n"));
-        let (review, mut cx) = open(two, cx);
-        let cx = &mut cx;
-        let line =
-            |cx: &mut gpui::VisualTestContext, selector| cx.debug_bounds(selector).expect("drawn");
-        let none = gpui::Modifiers::none();
-        let (from, over) = (
-            line(cx, "review-line-0").center(),
-            line(cx, "review-line-1").center(),
-        );
-        let past = line(cx, "review-line-4").center();
-        cx.simulate_mouse_down(from, MouseButton::Left, none);
-        cx.simulate_mouse_move(over, MouseButton::Left, none);
-        let picked = |cx: &mut gpui::VisualTestContext| review.read_with(cx, |r, _| r.selection);
-        assert_eq!(picked(cx), Some(Selection { anchor: 0, head: 1 }));
-        cx.simulate_mouse_move(past, MouseButton::Left, none);
-        cx.simulate_mouse_up(past, MouseButton::Left, none);
-        cx.run_until_parked();
-        assert_eq!(
-            picked(cx),
-            Some(Selection { anchor: 0, head: 2 }),
-            "held at the file's last row"
-        );
-        let comment = cx.debug_bounds("review-add-comment").expect("shown");
-        assert!(line(cx, "review-line-2").contains(&comment.center()));
-        cx.simulate_click(over, none);
-        assert_eq!(picked(cx), Some(Selection::at(1)), "a press picks one row");
-    }
-
-    /// A long unchanged run folds; ⏎ on the fold opens it in place.
-    #[gpui::test]
-    fn a_fold_opens_in_place(cx: &mut TestAppContext) {
-        let old: String = (1..=20).map(|n| format!("line {n}\n")).collect();
-        let new = old.replace("line 20\n", "line twenty\n");
-        let (review, mut cx) = open(vec![sides("notes.txt", &old, &new)], cx);
-        let cx = &mut cx;
-        let rows = |cx: &mut gpui::VisualTestContext| review.read_with(cx, |r, _| r.lines.len());
-        let folded = rows(cx);
-        assert!(folded < 21, "the unchanged head folds: {folded} rows");
-        assert_eq!(
-            review.read_with(cx, |r, _| r.selection),
-            Some(Selection::at(1)),
-            "the first line picked, past the fold"
-        );
-        cx.simulate_keystrokes("up enter");
-        cx.run_until_parked();
-        assert_eq!(rows(cx), 21, "every line, the change two rows");
-    }
-
-    /// `/` opens the search; its results open a file whole, whose lines
-    /// take a file comment; esc goes back to the diff.
-    #[gpui::test]
-    fn a_found_file_opens_whole_and_takes_comments(cx: &mut TestAppContext) {
-        let (review, mut cx) = open(files(), cx);
-        let cx = &mut cx;
-        cx.simulate_keystrokes("/");
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("review-search").is_some());
-        review.update(cx, |review, cx| {
-            let results = SearchResults {
-                files: vec![ferrite_reviewr::search::FileHit {
-                    path: "README.md".into(),
-                    spans: Vec::new(),
-                }],
-                ..SearchResults::default()
-            };
-            review.show_found("", Ok(results), cx);
-        });
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        assert_eq!(
-            review.read_with(cx, |r, _| r.file_open().map(str::to_string)),
-            Some("README.md".into())
-        );
-        review.update(cx, |review, cx| {
-            review.show_file("README.md", "# Ferrite\nreviews\n".into(), cx)
-        });
-        cx.run_until_parked();
-        cx.simulate_keystrokes("down c");
-        cx.simulate_input("say more");
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        review.read_with(cx, |review, cx| {
-            let comment = review.composer.read(cx).review_comments().get(0).cloned();
-            let comment = comment.expect("a file comment");
-            assert_eq!(comment.location(), "README.md:2");
-            assert!(!comment.diff_anchored);
-        });
-        cx.simulate_keystrokes("m");
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("review-markdown-0").is_some(), "rendered");
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-        assert!(review.read_with(cx, |r, _| r.file_open().is_none()), "back");
-    }
-
-    /// `p` shows the pull request; a note stands in when there is none.
-    #[gpui::test]
-    fn the_pull_request_shows_in_the_slot(cx: &mut TestAppContext) {
-        let (review, mut cx) = open(files(), cx);
-        let cx = &mut cx;
-        cx.simulate_keystrokes("p");
-        cx.run_until_parked();
-        assert!(review.read_with(cx, |r, _| r.pr_open()));
-        review.update(cx, |review, cx| {
-            review.show_pr(
-                ReviewPullRequest {
-                    noun: "PR".into(),
-                    pr: Err("No PR yet. Ready to ship?".into()),
-                    unread: None,
-                },
-                cx,
-            )
-        });
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("review-pr-note").is_some());
-        cx.simulate_keystrokes("escape");
-        assert!(
-            !review.read_with(cx, |r, _| r.pr_open()),
-            "back to the diff"
-        );
-    }
-
-    /// A review that ended in a verdict with no words draws the verdict in
-    /// its card's header, not a blank card.
-    #[gpui::test]
-    fn an_empty_approval_shows_its_verdict_in_the_slot(cx: &mut TestAppContext) {
-        let (review, mut cx) = open(files(), cx);
-        let cx = &mut cx;
-        cx.simulate_keystrokes("p");
-        let approval = WirePrComment {
-            id: None,
-            author_is_bot: false,
-            place: None,
-            kind: WirePrCommentKind::Review,
-            author: "cy".into(),
-            anchor: "review".into(),
-            verdict: Some(WireReviewState::Approved),
-            body: String::new(),
-            snippet: None,
-            created_at: String::new(),
-            resolved: false,
-            outdated: false,
-            replies: Vec::new(),
-        };
-        let said = WirePrComment {
-            verdict: None,
-            body: "Looks good.".into(),
-            ..approval.clone()
-        };
-        review.update(cx, |review, cx| {
-            review.show_pr(
-                ReviewPullRequest {
-                    noun: "PR".into(),
-                    pr: Ok(WirePr {
-                        number: 3,
-                        title: "Ship it".into(),
-                        url: String::new(),
-                        body: String::new(),
-                        author: None,
-                        author_avatar_url: None,
-                        updated_at: None,
-                        changed_files: None,
-                        additions: None,
-                        deletions: None,
-                        state: WirePrState::Open,
-                        draft: false,
-                        head: "f".into(),
-                        base: "main".into(),
-                        merge: WireMerge::Clean,
-                        sync: WireSync::InSync,
-                        checks: Vec::new(),
-                        comments: vec![approval.clone(), said.clone()],
-                        truncated: false,
-                        checks_truncated: false,
-                        comments_truncated: false,
-                    }),
-                    unread: None,
-                },
-                cx,
-            )
-        });
-        cx.run_until_parked();
-        let mut height = |id| cx.debug_bounds(id).expect("its card").size.height;
-        let verdict_only = height("review-pr-comment-0");
-        let with_words = height("review-pr-comment-1");
-        assert!(
-            verdict_only < with_words,
-            "a verdict-only card has no blank body line"
-        );
-        assert_eq!(pr_comment_head(&approval), "cy \u{b7} review \u{b7} approved");
-    }
-
-    /// ⌘F finds in the rows and steps between occurrences.
-    #[gpui::test]
-    fn find_steps_through_the_rows(cx: &mut TestAppContext) {
-        let (review, mut cx) = open(files(), cx);
-        let cx = &mut cx;
-        cx.simulate_keystrokes("cmd-f");
-        cx.simulate_input("let");
-        cx.run_until_parked();
-        let count = |cx: &mut gpui::VisualTestContext| {
-            review.read_with(cx, |r, _| r.find.as_ref().and_then(|find| find.count()))
-        };
-        assert_eq!(count(cx), Some("1/2".into()));
-        cx.simulate_keystrokes("enter");
-        assert_eq!(count(cx), Some("2/2".into()));
-        cx.simulate_keystrokes("escape");
-        assert!(review.read_with(cx, |r, _| r.find.is_none()));
-    }
-
-    /// In the commits scope ⇧↓ stretches the pick to a run of commits and
-    /// ⏎ reviews the run's changes together, oldest to newest; a plain
-    /// click after it picks one commit again.
-    #[gpui::test]
-    fn a_run_of_commits_is_reviewed_together(cx: &mut TestAppContext) {
-        let (review, mut cx) = open(files(), cx);
-        let cx = &mut cx;
-        let row = |sha: &str, subject: &str| CommitRow {
-            sha: sha.repeat(40),
-            subject: subject.into(),
-            time: 0,
-            author: String::new(),
-            refs: Vec::new(),
-            merge: false,
-        };
-        review.update(cx, |review, cx| {
-            review.pick_scope(Scope::Commits, cx);
-            review.show_commits(
-                vec![row("c", "third"), row("b", "second"), row("a", "first")],
-                cx,
-            );
-        });
-        cx.run_until_parked();
-        cx.simulate_keystrokes("down shift-down enter");
-        cx.run_until_parked();
-        review.read_with(cx, |review, _| {
-            let pick = review.commit().expect("a run is under review");
-            assert_eq!(
-                pick,
-                &CommitPick {
-                    oldest: "a".repeat(40),
-                    newest: "b".repeat(40),
-                }
-            );
-            assert_eq!(
-                review.commit_label(pick),
-                "aaaaaaa..bbbbbbb \u{b7} 2 commits"
-            );
-        });
-        review.update(cx, |review, cx| {
-            review.move_commit_pick(0, false);
-            review.open_commits(cx);
-            let pick = review.commit().expect("one commit is under review");
-            assert_eq!(pick, &CommitPick::single(&"c".repeat(40)));
-            assert_eq!(review.commit_label(pick), "ccccccc third");
-        });
-    }
-
-    /// `a` lists every file as reviewr's tree, directories collapsed and
-    /// the scope's changed file marked inside them; ⏎ opens a directory,
-    /// then a file whole; esc goes back to the diff.
-    #[gpui::test]
-    fn every_file_lists_as_a_tree_and_opens_whole(cx: &mut TestAppContext) {
-        let (review, mut cx) = open(files(), cx);
-        let cx = &mut cx;
-        cx.simulate_keystrokes("a");
-        cx.run_until_parked();
-        assert!(review.read_with(cx, |r, _| r.tree_open()));
-        review.update(cx, |review, cx| {
-            let entry = |path: &str, ignored, is_dir| WorktreeEntry {
-                path: path.into(),
-                ignored,
-                is_dir,
-            };
-            let listed = vec![
-                entry("README.md", false, false),
-                entry("src/a.rs", false, false),
-                entry("src/b.rs", false, false),
-                entry("target", true, true),
-            ];
-            review.show_tree(Ok(listed), cx);
-        });
-        cx.run_until_parked();
-        let names = |cx: &mut gpui::VisualTestContext| {
-            review.read_with(cx, |review, _| {
-                let tree = review.tree.as_ref().unwrap();
-                tree.rows()
-                    .into_iter()
-                    .map(|row| row.name)
-                    .collect::<Vec<_>>()
-            })
-        };
-        assert_eq!(names(cx), ["src", "target", "README.md"]);
-        review.read_with(cx, |review, _| {
-            let rows = review.tree.as_ref().unwrap().rows();
-            assert!(
-                matches!(
-                    rows[0].kind,
-                    RowKind::Dir {
-                        has_change: true,
-                        ..
-                    }
-                ),
-                "src holds the scope's change"
-            );
-        });
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        assert_eq!(names(cx), ["src", "a.rs", "b.rs", "target", "README.md"]);
-        cx.simulate_keystrokes("down down enter");
-        cx.run_until_parked();
-        assert_eq!(
-            review.read_with(cx, |r, _| r.file_open().map(str::to_string)),
-            Some("src/b.rs".into())
-        );
-        assert!(!review.read_with(cx, |r, _| r.tree_open()));
-        cx.simulate_keystrokes("a escape");
-        cx.run_until_parked();
-        assert!(!review.read_with(cx, |r, _| r.tree_open()), "back");
-    }
-
-    /// ⇧B opens the base picker on the base now; typing filters the
-    /// branches, ⏎ picks one, and a word no branch matches is picked as a
-    /// revision.
-    #[gpui::test]
-    fn the_base_picker_picks_a_branch_or_a_typed_revision(cx: &mut TestAppContext) {
-        let (review, mut cx) = open(files(), cx);
-        let cx = &mut cx;
-        let picked = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
-        let seen = picked.clone();
-        cx.update(|_, cx| {
-            cx.subscribe(&review, move |_, BasePicked(base), _| {
-                seen.borrow_mut().push(base.clone())
-            })
-            .detach();
-        });
-        let row = |name: &str, is_default| reviewr::BaseRow {
-            name: name.into(),
-            is_default,
-            current: false,
-            tip_secs: 0,
-            oid: None,
-        };
-        let bases = || Bases {
-            rows: vec![
-                row("main", true),
-                row("develop", false),
-                row("feature/x", false),
-            ],
-            picked: Some("develop".into()),
-        };
-        cx.simulate_keystrokes("shift-b");
-        cx.run_until_parked();
-        assert!(review.read_with(cx, |r, _| r.bases_open()));
-        review.update(cx, |review, cx| review.show_bases(Ok(bases()), cx));
-        cx.run_until_parked();
-        assert_eq!(
-            review.read_with(cx, |r, _| r.bases.as_ref().unwrap().pick),
-            1
-        );
-        cx.simulate_input("feat");
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        assert!(!review.read_with(cx, |r, _| r.bases_open()));
-        cx.simulate_keystrokes("shift-b");
-        cx.run_until_parked();
-        review.update(cx, |review, cx| review.show_bases(Ok(bases()), cx));
-        cx.simulate_input("v1.2.0");
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        assert_eq!(*picked.borrow(), ["feature/x", "v1.2.0"]);
-    }
-
-    /// A file whose lines run past a thousand widens both number columns
-    /// for every file shown, so the numbers never run into the sign; a fold
-    /// counts the lines it hides.
-    #[gpui::test]
-    fn long_files_widen_the_number_columns(cx: &mut TestAppContext) {
-        let (review, mut cx) = open(files(), cx);
-        let cx = &mut cx;
-        let cells = |cx: &mut gpui::VisualTestContext| review.read_with(cx, |r, _| r.number_cells);
-        assert_eq!(
-            cells(cx),
-            DIFF_NUMBER_CELLS,
-            "short files keep a tool row's columns"
-        );
-        let old: String = (1..=1204).map(|n| format!("line {n}\n")).collect();
-        let new = old.replace("line 1200\n", "line twelve hundred\n");
-        review.update(cx, |review, cx| {
-            let mut two = files();
-            two.push(sides("notes.txt", &old, &new));
-            review.show(Scope::Uncommitted, two, cx)
-        });
-        assert_eq!(
-            cells(cx),
-            ferrite_pane::pane::diff_number_cells(1204),
-            "four digits and the pad"
-        );
-        assert!(cells(cx) > DIFF_NUMBER_CELLS);
-    }
-
-    /// In a narrow slot the bar's file count gives way, and the diff's
-    /// `+N −N` stays whole inside the slot.
-    #[gpui::test]
-    fn a_narrow_bar_keeps_the_stat_in_view(cx: &mut TestAppContext) {
-        let (_review, mut cx) = open(files(), cx);
-        let cx = &mut cx;
-        cx.simulate_resize(gpui::size(px(470.), px(600.)));
-        cx.run_until_parked();
-        let slot = cx.debug_bounds("review").expect("the slot");
-        let lines = cx.debug_bounds("review-stat-lines").expect("the stat");
-        assert!(
-            lines.right() <= slot.right(),
-            "the stat ends at {:?}, past the slot's {:?}",
-            lines.right(),
-            slot.right()
-        );
-    }
-
-    /// A line's indent becomes padding, and its highlights follow its
-    /// code; a run over the indent alone goes.
-    #[test]
-    fn a_line_hangs_at_its_indent() {
-        let style = HighlightStyle::default();
-        let (cells, code, runs) = hang(
-            "\t  let x = 1;",
-            vec![(0..2, style), (3..6, style), (1..9, style)],
-        );
-        assert_eq!(cells, 6);
-        assert_eq!(code, "let x = 1;");
-        let ranges: Vec<_> = runs.into_iter().map(|(range, _)| range).collect();
-        assert_eq!(ranges, vec![0..3, 0..6]);
-    }
-
-    /// Notes speak in sentences: reviewr's lower-case notices take a
-    /// capital, and its states that are no fault read plainly.
-    #[gpui::test]
-    fn notes_read_in_sentence_case(cx: &mut TestAppContext) {
-        assert_eq!(
-            sentence("binary file \u{b7} no line comments"),
-            "Binary file \u{b7} no line comments"
-        );
-        assert_eq!(sentence(""), "");
-        let (review, mut cx) = open(files(), cx);
-        let cx = &mut cx;
-        review.read_with(cx, |review, _| {
-            assert_eq!(review.empty_note(), "No uncommitted changes");
-            assert_eq!(
-                review.error_note("not a git repository"),
-                "No git repository here, so nothing to review"
-            );
-            assert_eq!(
-                review.error_note("index.lock exists"),
-                "Can\u{2019}t read the uncommitted changes \u{b7} index.lock exists"
-            );
-        });
-    }
-
-    struct Host(Entity<ReviewView>);
-
-    impl Render for Host {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().size_full().flex().child(self.0.clone())
-        }
-    }
-}
+mod tests;

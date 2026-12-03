@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use gpui::{FontWeight, HighlightStyle, Hsla, Pixels, Rems, SharedString, StyleRefinement, px, rems};
+use gpui::{
+    FontWeight, HighlightStyle, Hsla, Pixels, Rems, SharedString, StyleRefinement, TextWrap, px,
+    rems,
+};
 
 use crate::ColorTokens;
 
@@ -40,11 +43,13 @@ pub struct TextViewStyle {
     list_bullet: StyleRefinement,
     list_ordinal: StyleRefinement,
     prose_max_width: Option<Pixels>,
+    prose_wrap: Option<TextWrap>,
     list_hang: Option<ListHang>,
     list_item_gap: Pixels,
     link_underline_on_hover: bool,
     link_focus: Option<Hsla>,
     numeric_columns_right: bool,
+    trailing_column_w: Option<Pixels>,
     image: StyleRefinement,
 }
 
@@ -73,6 +78,8 @@ pub struct InlineCodeWash {
     pub pad: Pixels,
     /// How far it stays inside the line box, top and bottom.
     pub inset_y: Pixels,
+    /// A 1px ring inside its edge, if any.
+    pub ring: Option<Hsla>,
 }
 
 /// The inline-code marker carried in a highlight: a zero fade, which changes
@@ -116,11 +123,13 @@ impl PartialEq for TextViewStyle {
             && self.list_bullet == other.list_bullet
             && self.list_ordinal == other.list_ordinal
             && self.prose_max_width == other.prose_max_width
+            && self.prose_wrap == other.prose_wrap
             && self.list_hang == other.list_hang
             && self.list_item_gap == other.list_item_gap
             && self.link_underline_on_hover == other.link_underline_on_hover
             && self.link_focus == other.link_focus
             && self.numeric_columns_right == other.numeric_columns_right
+            && self.trailing_column_w == other.trailing_column_w
             && self.image == other.image
     }
 }
@@ -180,11 +189,13 @@ impl TextViewStyle {
             list_bullet: StyleRefinement::default(),
             list_ordinal: StyleRefinement::default(),
             prose_max_width: None,
+            prose_wrap: None,
             list_hang: None,
             list_item_gap: px(0.),
             link_underline_on_hover: false,
             link_focus: None,
             numeric_columns_right: false,
+            trailing_column_w: None,
             image: StyleRefinement::default(),
         }
     }
@@ -356,6 +367,15 @@ impl TextViewStyle {
         self
     }
 
+    /// Ferrite: a scrolling table's first column takes the slack and every
+    /// other stands at least `width` wide, at its content's width past
+    /// that, with no room after its text (`Some`); `None` (the default)
+    /// shares the slack among the columns by their content.
+    pub fn with_trailing_column_w(mut self, width: Option<Pixels>) -> Self {
+        self.trailing_column_w = width;
+        self
+    }
+
     /// Refines the frame a Markdown image is drawn in (its border, width,
     /// ground), after the defaults. The image fills the frame at its own
     /// proportions.
@@ -406,6 +426,14 @@ impl TextViewStyle {
         self
     }
 
+    /// Ferrite: where paragraphs and list items break their lines
+    /// (`TextWrap`); headings, code blocks and tables keep the inherited
+    /// wrap. `None` (the default) leaves prose on the inherited wrap too.
+    pub fn with_prose_wrap(mut self, wrap: Option<TextWrap>) -> Self {
+        self.prose_wrap = wrap;
+        self
+    }
+
     /// Sets a fixed hang for list text (see [`ListHang`]). `None` (the
     /// default) keeps the measured marker column.
     pub fn with_list_hang(mut self, hang: Option<ListHang>) -> Self {
@@ -428,6 +456,11 @@ impl TextViewStyle {
     /// The prose measure, when set.
     pub fn prose_max_width(&self) -> Option<Pixels> {
         self.prose_max_width
+    }
+
+    /// Where prose breaks its lines, when set.
+    pub fn prose_wrap(&self) -> Option<TextWrap> {
+        self.prose_wrap
     }
 
     /// The fixed list hang, when set.
@@ -474,6 +507,12 @@ impl TextViewStyle {
     /// Whether all-number table columns right-align by default.
     pub fn numeric_columns_right(&self) -> bool {
         self.numeric_columns_right
+    }
+
+    /// How wide a table's columns after its first stand at least, when
+    /// the first takes the slack (`with_trailing_column_w`).
+    pub fn trailing_column_w(&self) -> Option<Pixels> {
+        self.trailing_column_w
     }
 
     /// The refinement on a Markdown image's frame.
@@ -677,6 +716,7 @@ mod tests {
             overhang: px(2.),
             pad: px(0.),
             inset_y: px(1.),
+            ring: None,
         };
         let style = TextViewStyle::default().with_inline_code_wash(Some(wash));
         let code = style.inline_code_highlight();

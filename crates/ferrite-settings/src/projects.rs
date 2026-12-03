@@ -188,7 +188,6 @@ impl ProjectsView {
         settings::Row::new(
             title,
             "",
-            vec![path.clone()],
             settings::Control::Project(ProjectRow {
                 index,
                 path,
@@ -218,7 +217,6 @@ mod tests {
     use super::*;
     use ferrite_core::project::ProjectId;
     use ferrite_ui::testing::{click, mount, record, shows, Heard};
-    use gpui::component::input::InputState;
     use gpui::prelude::*;
     use gpui::{div, px, Entity, FocusHandle, TestAppContext, VisualTestContext};
 
@@ -226,7 +224,6 @@ mod tests {
     /// draws the sheet (`ferrite_frame`).
     struct Host {
         page: Entity<ProjectsView>,
-        search: Entity<InputState>,
         focus: FocusHandle,
     }
 
@@ -236,11 +233,9 @@ mod tests {
             let sheet = ferrite_ui::frame::SettingsSheet {
                 pages: vec![settings::page(settings::PageKey::Projects, groups)],
                 selected: settings::PageKey::Projects,
-                search: self.search.clone(),
                 focus: self.focus.clone(),
                 select: Rc::new(|_, _, _| {}),
                 step: Box::new(|_, _, _| {}),
-                close: Box::new(|_, _| {}),
             };
             let drawn = ferrite_ui::frame::active().settings(sheet, window, cx);
             div()
@@ -283,9 +278,8 @@ mod tests {
         ferrite_ui::frame::install(ferrite_frame::Frame { menus: Vec::new });
         let kept = cx.new(|_| Kept(projects));
         let source = Source::of(&kept, |kept: &Kept, _: &(), _| Some(kept.0.clone()));
-        let (host, cx) = mount(cx, move |window, cx| Host {
+        let (host, cx) = mount(cx, move |_, cx| Host {
             page: cx.new(|_| ProjectsView::new(source)),
-            search: cx.new(|cx| InputState::new(window, cx).placeholder("Search")),
             focus: cx.focus_handle(),
         });
         cx.simulate_resize(gpui::size(px(1000.), px(700.)));
@@ -418,8 +412,7 @@ mod tests {
             let line = cx
                 .update(|window, _| window.debug_bounds("project-refusal-3"))
                 .expect("said under its row");
-            let row = ferrite_ui::theme::S2 + ferrite_ui::theme::LH_SM;
-            assert_eq!(line.size.height, px(row), "on one line");
+            assert_eq!(line.size.height, px(ferrite_ui::theme::LH_SM), "on one line");
             text(cx, "project-refusal-3")
         };
         let threads = |count| Refusal::Threads(NonZeroUsize::new(count).unwrap());
@@ -434,13 +427,10 @@ mod tests {
         assert!(!shows(cx, "project-refusal-3"));
     }
 
-    /// Search finds the page by its name, with Projects or without.
+    /// With every project removed the page says it has none.
     #[gpui::test]
-    fn search_finds_the_page_by_its_name(cx: &mut TestAppContext) {
-        let (host, kept, cx) = open(four(), cx);
-        let search = host.read_with(cx, |host, _| host.search.clone());
-        search.update_in(cx, |search, window, cx| search.set_value("Projects", window, cx));
-        cx.run_until_parked();
+    fn an_empty_page_says_it_has_no_projects(cx: &mut TestAppContext) {
+        let (_host, kept, cx) = open(four(), cx);
         assert!(shows(cx, "project-remove-3"));
         keep(&kept, cx, Vec::clear);
         assert!(text(cx, "settings-card").contains("No projects"));

@@ -2,6 +2,7 @@
 //! a test run's elbow and bar, and its diffs.
 
 use super::*;
+use super::block::{content_row, on_cells};
 
 /// What a test run's verdict says (CT-14).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -177,16 +178,15 @@ fn exit_line(printed: &str) -> (Option<i64>, &str) {
     }
 }
 
-/// An open call's body (Claude's, measured on claude/failed-open.png and
-/// tools-expanded.png), the same in a group's card or a call's own: no
-/// box of its own, no label. Its input in a quiet well — a command's `$ cmd`
-/// (the `$` in `TEXT_2`), another call's input where its line could not
-/// show it whole — in `TEXT`; then a failed command's `Exit code 1` in
-/// `DANGER`, in the row's words; then what it printed, plain `TEXT_2`
-/// mono (a failure's own message in `DANGER`), its structured result, what
-/// was not kept. Each part `S5` under the last, the printed text
-/// `S1` more. Mono on the block grid. `None` when a call has nothing
-/// to show.
+/// An open call's body, the same in a group's list or a call's own: one
+/// sunk well (the prototype's `.sbody .out`), `HOVER` at `R_CTL`, `S4`
+/// above and below and `WELL_PAD_X` at the sides, mono on the block grid,
+/// no label. Its input — a command's `$ cmd` (the `$` in `TEXT_2`),
+/// another call's input where its line could not show it whole — in
+/// `TEXT`; then a failed command's `Exit code 1` in `DANGER`; then, `S1`
+/// under, what it printed in `TEXT_2` (a failure's own message in
+/// `DANGER`), its structured result, what was not kept. `None` when a
+/// call has nothing to show.
 pub(super) fn call_body(
     block: BlockId,
     tool: &ToolBlock,
@@ -260,23 +260,9 @@ pub(super) fn call_body(
     if input.is_none() && exit.is_none() && printed.is_empty() {
         return None;
     }
-    let well = input.map(|input| {
-        div()
-            .debug_selector(|| "tool-input".into())
-            .mx(px(-theme::S1))
-            .px(px(theme::S5))
-            .py(px(theme::S3))
-            .rounded(px(theme::R_CTL))
-            .border_1()
-            .border_color(theme::LINE)
-            .child(input)
-    });
     let status = exit.map(|code| {
         div()
             .debug_selector(|| "tool-exit".into())
-            .font_family(theme::FONT_UI)
-            .text_size(px(grid.activity().size))
-            .line_height(px(grid.line))
             .text_color(rgb(DANGER))
             .child(SharedString::from(format!("Exit code {code}")))
     });
@@ -291,14 +277,18 @@ pub(super) fn call_body(
     });
     Some(
         on_cells(div())
+            .debug_selector(|| "tool-well".into())
             .flex()
             .flex_col()
-            .gap(px(theme::S5))
             .w_full()
             .min_w_0()
+            .py(px(theme::S4))
+            .px(px(theme::WELL_PAD_X))
+            .rounded(px(theme::R_CTL))
+            .bg(theme::HOVER)
             .text_size(px(cells.size))
             .line_height(px(cells.line))
-            .children(well)
+            .children(input.map(|input| div().debug_selector(|| "tool-input".into()).child(input)))
             .children(status)
             .children(printed),
     )
@@ -312,7 +302,7 @@ pub(super) fn running_tests(
     grid: Grid,
 ) -> Div {
     let small = grid.activity();
-    let line = content_row(grid)
+    let line = content_row()
         .debug_selector(|| "tool-test-progress".into())
         .items_center()
         .text_size(px(small.size))
@@ -510,7 +500,7 @@ pub(crate) fn output_block(block: BlockId, part: &str, text: &str, selection: &T
         .text_color(rgb(TEXT_2));
     if text::output_scrolls(text) {
         let hidden = text::output_lines(text).saturating_sub(theme::OUTPUT_MAX_LINES);
-        // Text still out of view fades into the ground at the box's foot
+        // Text still out of view fades into the well at the box's foot
         // (Codex's shell card), and `… +N lines` says how much.
         let scroller = div()
             .relative()
@@ -523,7 +513,10 @@ pub(crate) fn output_block(block: BlockId, part: &str, text: &str, selection: &T
                         .left_0()
                         .right_0()
                         .bottom_0()
-                        .child(components::edge_fade(rgb(theme::GROUND).into(), true)),
+                        .child(components::edge_fade(
+                            gpui::Hsla::from(rgb(theme::GROUND)).blend(theme::HOVER.hsla()),
+                            true,
+                        )),
                 )
             });
         return rows.child(scroller).when(hidden > 0, |rows| {
@@ -896,6 +889,76 @@ fn diff_highlights(side: &DiffSide, language: Option<&str>) -> (Vec<Highlight>, 
     (syntax, words)
 }
 
+/// An edit's diff in its open step (the prototype's `.sbody .sdiff`): the
+/// lines it removed and added, each after its `- ` or `+`, on a `HOVER`
+/// well at `R_CTL` with `S3` above and below; each row `WELL_PAD_X`
+/// in, one line tall and cut at the well's edge, in its wash the well's
+/// whole width. Mono on the block grid in `TEXT_2`; unchanged lines are
+/// left out. At most `HUNK_MAX_ROWS` rows, then what was left out. The
+/// code copies (`TextRuns::line`); the signs are chrome.
+pub(super) fn step_diff(selection: &TextRuns, block: BlockId, diff: &Diff, grid: Grid) -> Div {
+    let grid = grid.block();
+    let (changed, omitted) = step_diff_lines(diff);
+    let row = || {
+        div()
+            .flex()
+            .w_full()
+            .min_w_0()
+            .h(px(grid.line))
+            .px(px(theme::WELL_PAD_X))
+            .overflow_hidden()
+            .whitespace_nowrap()
+    };
+    let rows = changed.into_iter().map(|side| {
+        let DiffPaint { sign, wash, .. } = side.kind.paint();
+        row()
+            .when_some(wash, |row, wash| row.bg(wash))
+            .child(div().flex_shrink_0().child(format!("{sign} ")))
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(selection.line(block, side.body, Vec::new())),
+            )
+    });
+    on_cells(div())
+        .debug_selector(|| "step-diff".into())
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w_0()
+        .py(px(theme::S3))
+        .rounded(px(theme::R_CTL))
+        .bg(theme::HOVER)
+        .overflow_hidden()
+        .text_size(px(grid.size))
+        .line_height(px(grid.line))
+        .text_color(rgb(TEXT_2))
+        .children(rows)
+        .when(omitted > 0, |well| {
+            well.child(
+                row()
+                    .debug_selector(|| "diff-omitted".into())
+                    .child(SharedString::from(format!("\u{2026} +{omitted} lines"))),
+            )
+        })
+}
+
+/// The lines an open step's diff draws (`step_diff`), which are the lines
+/// it copies: its removed and added lines in order, at most
+/// `HUNK_MAX_ROWS`, and how many it left out.
+pub(super) fn step_diff_lines(diff: &Diff) -> (Vec<DiffSide>, usize) {
+    let changed: Vec<DiffSide> = diff_rows(diff, usize::MAX)
+        .into_iter()
+        .filter_map(|row| match row {
+            DiffRow::Line(side) if side.kind != DiffKind::Context => Some(side),
+            _ => None,
+        })
+        .collect();
+    let (cap, omitted) = hunk_rows(changed.len());
+    (changed.into_iter().take(cap).collect(), omitted)
+}
+
 /// A diff under its call (SPEC §5.4; the mockup's `.diff`): one hairline
 /// well (`diff_well`) on the content column — a header naming the file in the
 /// app's words with its size (`+4 −1`) hard right over a 1px `LINE`,
@@ -1052,7 +1115,7 @@ pub(super) fn render_diff(
                 .font_family(theme::FONT_CODE)
                 .child(trail_diff_stat(diff.added, diff.removed)),
         );
-    content_row(content).pt(px(theme::S3)).child(
+    content_row().pt(px(theme::S3)).child(
         on_cells(diff_well(grid))
             .debug_selector(|| "diff-box".into())
             .py(px(0.))
@@ -1462,4 +1525,62 @@ fn findings_body(
                         })
                 }))
         }))
+}
+
+/// What a block of output omitted, under the output it belongs to.
+pub(crate) fn omitted_line(bytes: usize) -> Div {
+    div()
+        .min_w_0()
+        .truncate()
+        .text_color(rgb(TEXT_2))
+        .child(SharedString::from(format!(
+            "\u{2026} {} not kept",
+            text::byte_size(bytes)
+        )))
+}
+
+/// A change's size in a call's trail: `+7 −3`, the whole `+7` in `OK`
+/// and the whole `−3` (U+2212) in `DANGER`.
+pub fn trail_diff_stat(added: usize, removed: usize) -> StyledText {
+    let added = format!("+{added}");
+    let text = format!("{added} \u{2212}{removed}");
+    let removed_at = added.len() + 1;
+    let ink = |range: std::ops::Range<usize>, ink: u32| {
+        (
+            range,
+            HighlightStyle {
+                color: Some(rgb(ink).into()),
+                ..Default::default()
+            },
+        )
+    };
+    let highlights = vec![
+        ink(0..added.len(), OK),
+        ink(removed_at..text.len(), DANGER),
+    ];
+    StyledText::new(SharedString::from(text)).with_highlights(highlights)
+}
+
+/// The hairline well a diff sits in, as Claude's (the command's well in
+/// `output.rs` is the same): no fill, `R_CTL` corners, `S3`
+/// above and below its lines, and an inset 1px `LINE` laid over it (so
+/// it moves nothing), set at the block's grid (`Grid::block`). Inside an
+/// open tool group it is a well in the card, never a filled box in a box.
+pub(crate) fn diff_well(grid: Grid) -> Div {
+    div()
+        .relative()
+        .w_full()
+        .min_w_0()
+        .py(px(theme::S3))
+        .rounded(px(theme::R_CTL))
+        .text_size(px(grid.size))
+        .line_height(px(grid.line))
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(px(theme::R_CTL))
+                .border_1()
+                .border_color(theme::LINE),
+        )
 }

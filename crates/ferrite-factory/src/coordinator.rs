@@ -16,18 +16,16 @@
 //! since every change is a Server ask (`cockpit/coordinator.rs`).
 
 use ferrite_core::factory_board::{Agent, ProposalId, ProposalStatus, TaskId};
-use ferrite_core::provider::Provider;
 use ferrite_pane::cell::CellSlot;
 use ferrite_pane::composer::{Composer, Role};
 use ferrite_ui::source::Source;
 use gpui::prelude::*;
 use gpui::{
     div, px, rgb, AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
-    Focusable, MouseButton, Pixels, Point, SharedString, Window,
+    Focusable, MouseButton, SharedString, Window,
 };
 
-use crate::picker::{CoordinatorPick, Pick, Trigger};
-use crate::workflows::pickers::{model_choices, model_chosen, model_name};
+use crate::picker::Trigger;
 
 /// The proposals' column beside the conversation.
 const PROPOSALS_W: f32 = 380.;
@@ -36,12 +34,10 @@ const PROPOSALS_W: f32 = 380.;
 pub enum CoordinatorEvent {
     /// Send: the Coordinator starts on the opening field's words.
     Send,
-    /// A setting's chooser: its rows open under `trigger`.
-    Picks {
-        picks: Vec<(ferrite_ui::menu::Item, Pick)>,
-        trigger: Trigger,
-        at: Point<Pixels>,
-    },
+    /// The model chip: the shared model picker opens on what it runs on,
+    /// hung from the opening box (`card`) as a Composer's hangs from its
+    /// own; a press on `chip` shuts it again.
+    ModelPicker { chip: Trigger, card: Trigger },
     /// A proposal's action: accepting it runs it.
     Accept(ProposalId),
     /// `Not now`: the proposal is dismissed and changes nothing.
@@ -55,8 +51,10 @@ pub enum CoordinatorEvent {
 pub struct CoordinatorInputs {
     /// What it runs on: the Factory's choice, else the operator's defaults.
     pub agent: Agent,
-    /// That Provider's models, as a chooser names and offers them.
+    /// That Provider's models, which name the chip's model.
     pub models: Vec<ferrite_core::ModelInfo>,
+    /// The model picker is open on it.
+    pub picker_open: bool,
     /// It is being started, or has started.
     pub starting: bool,
     /// Why it could not start, last time.
@@ -86,6 +84,10 @@ pub struct CoordinatorView {
     /// The Coordinator and its proposals, as the window has them.
     inputs: Source<CoordinatorInputs>,
     field: Entity<Composer>,
+    /// Where the model chip and the opening box were last drawn, for the
+    /// model picker.
+    chip: Trigger,
+    card: Trigger,
 }
 
 impl EventEmitter<CoordinatorEvent> for CoordinatorView {}
@@ -95,7 +97,12 @@ impl CoordinatorView {
         let field = cx.new(Composer::new);
         field.update(cx, |field, cx| field.set_role(Role::Field(None), cx));
         cx.observe(&field, |_, _, cx| cx.notify()).detach();
-        Self { inputs, field }
+        Self {
+            inputs,
+            field,
+            chip: Trigger::default(),
+            card: Trigger::default(),
+        }
     }
 
     /// The opening field, whose words Send starts the Coordinator on.
@@ -109,97 +116,13 @@ impl CoordinatorView {
         self.field.read(cx).focus_handle(cx)
     }
 
-    /// The Coordinator surface: its settings, the conversation (its Pane
-    /// once it runs, else the empty one with its opening field), and the
-    /// proposals beside it.
+    /// The Coordinator surface: the conversation (its Pane once it runs,
+    /// else the empty one with its opening box) and the proposals beside
+    /// it.
     fn surface(&self, inputs: CoordinatorInputs, window: &Window, cx: &mut Context<Self>) -> Div {
+        use ferrite_ui::theme::*;
         let pane = inputs.pane.clone().map(CellSlot::draw);
         let inputs = &inputs;
-        use ferrite_ui::theme::*;
-        let agent = &inputs.agent;
-
-        let settings = div()
-            .debug_selector(|| "coordinator-settings".into())
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(S4))
-            .px(px(S6))
-            .pb(px(S4))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_size(px(T_SM))
-                    .text_color(rgb(TEXT_2))
-                    .child("Coordinator runs on"),
-            )
-            .children(
-                [
-                    (
-                        "coordinator-provider",
-                        agent.provider.to_string(),
-                        "provider",
-                    ),
-                    (
-                        "coordinator-model",
-                        agent.model.as_deref().map_or_else(
-                            || "Default model".into(),
-                            |model| {
-                                model_name(&inputs.models, model)
-                            },
-                        ),
-                        "model",
-                    ),
-                    (
-                        "coordinator-effort",
-                        agent
-                            .effort
-                            .clone()
-                            .unwrap_or_else(|| "Default effort".into()),
-                        "effort",
-                    ),
-                ]
-                .into_iter()
-                .map(|(selector, text, which)| {
-                    // Full-width choosers, each given a share of the row.
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .max_w(px(ferrite_ui::theme::SETTINGS_MENU_MAX_W))
-                        .child({
-                            let picks = std::rc::Rc::new(coordinator_picks(inputs, which));
-                            crate::picker::picker_button(
-                                selector,
-                                text,
-                                false,
-                                move |_, trigger, at, cx: &mut Context<Self>| {
-                                    cx.emit(CoordinatorEvent::Picks {
-                                        picks: (*picks).clone(),
-                                        trigger,
-                                        at,
-                                    })
-                                },
-                                cx,
-                            )
-                        })
-                }),
-            )
-            .child(div().flex_1());
-        // On its own line, so the choosers never cut it short.
-        let settings = div()
-            .flex()
-            .flex_col()
-            .flex_shrink_0()
-            .child(settings)
-            .child(
-                div()
-                    .px(px(S6))
-                    .pb(px(S4))
-                    .text_size(px(T_SM))
-                    .text_color(rgb(TEXT_2))
-                    .child("Talking starts nothing; work starts only when you accept."),
-            );
-
         let conversation = match pane {
             Some(pane) => div()
                 .debug_selector(|| "coordinator-pane".into())
@@ -246,31 +169,107 @@ impl CoordinatorView {
             .flex_1()
             .min_h_0()
             .flex()
-            .flex_col()
-            .child(settings)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_row()
-                    .child(conversation)
-                    .children(column),
-            )
+            .flex_row()
+            .child(conversation)
+            .children(column)
     }
 
-    /// Before the Coordinator runs: an empty conversation and the field
-    /// whose Send starts it.
+    /// Before the Coordinator runs, the prototype's `.empty`: its question
+    /// over the opening box, the box a Composer's (`FLOAT` at `R_CARD` in a
+    /// `LINE_2` ring, `COMPOSER_W` at most): the field and its hint, then
+    /// what it runs on, a Thread's model chip, and Send.
     fn opening(&self, inputs: &CoordinatorInputs, window: &Window, cx: &mut Context<Self>) -> Div {
+        use ferrite_ui::components::{ask_heading, outer_ring, send_button, send_ink};
         use ferrite_ui::theme::*;
         let field = self.field.clone();
         let focused = field.read(cx).focus_handle(cx).is_focused(window);
-        let send = ferrite_ui::form::primary_button("coordinator-send", "Send", false, cx)
-            .debug_selector(|| "coordinator-send".into())
-            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+        let empty = field.read(cx).text().is_empty();
+        let send = send_button(
+            "coordinator-send",
+            ferrite_ui::icons::icon(ferrite_ui::icons::ARROW_UP, ICON, send_ink(false)),
+            false,
+            cx,
+        )
+        .debug_selector(|| "coordinator-send".into())
+        .accessibility_label("Send")
+        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            cx.emit(CoordinatorEvent::Send)
+        }));
+        let agent = &inputs.agent;
+        let face = ferrite_pane::pane::model_effort_chip(ferrite_pane::pane::ModelChip {
+            provider: agent.provider,
+            model: ferrite_core::models::footer_name(agent.provider, agent.model.as_deref(), &inputs.models)
+                .into(),
+            effort: agent
+                .effort
+                .as_deref()
+                .map(|effort| ferrite_pane::pane::sentence_case(effort).into()),
+            loading: false,
+        });
+        let (chip, card) = (self.chip.clone(), self.card.clone());
+        let model = ferrite_pane::pane::toolbar_chip("coordinator-model", face, inputs.picker_open, cx)
+            .debug_selector(|| "coordinator-model".into())
+            .relative()
+            .child(self.chip.probe())
+            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
-                cx.emit(CoordinatorEvent::Send)
+                cx.emit(CoordinatorEvent::ModelPicker {
+                    chip: chip.clone(),
+                    card: card.clone(),
+                })
             }));
+        let line = div()
+            .id("coordinator-field")
+            .debug_selector(|| "coordinator-field".into())
+            .flex()
+            .min_h(px(COMPOSER_ROW_H))
+            .px(px(S5))
+            .pt(px(S5))
+            .pb(px(S2))
+            .text_size(px(T_LG))
+            .line_height(px(COMPOSER_ROW_H))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // An element answers to one selector: the field's own is the
+            // line's, the keyboard's the hint's box inside it.
+            .child(
+                ferrite_ui::field::hinted(field, "Ask, delegate, or change how work happens", empty)
+                    .when(focused, |line| line.debug_selector(|| "factory-field-focused".into())),
+            );
+        let composer = div()
+            .debug_selector(|| "coordinator-composer".into())
+            .relative()
+            .flex()
+            .flex_col()
+            .w_full()
+            .max_w(px(COMPOSER_W))
+            .rounded(px(R_CARD))
+            .bg(rgb(FLOAT))
+            .child(outer_ring(R_CARD, LINE_2))
+            .child(self.card.probe())
+            .child(line)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(S1))
+                    .px(px(S4))
+                    .pt(px(S2))
+                    .pb(px(S4))
+                    .child(div().flex_1())
+                    .child(model)
+                    .child(send),
+            );
+        let said = if inputs.starting {
+            Some(div().text_color(rgb(TEXT_2)).child("Starting the Coordinator\u{2026}"))
+        } else {
+            inputs.error.clone().map(|error| {
+                div()
+                    .debug_selector(|| "coordinator-error".into())
+                    .text_color(rgb(DANGER))
+                    .child(SharedString::from(format!("The Coordinator could not start: {error}")))
+            })
+        };
         div()
             .debug_selector(|| "coordinator-empty".into())
             .flex_1()
@@ -279,53 +278,12 @@ impl CoordinatorView {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(S5))
-            .p(px(S7))
-            .child(ferrite_ui::icons::icon(
-                ferrite_ui::icons::FERRITE_MONO,
-                S7,
-                TEXT_2,
-            ))
-            .child(
-                div()
-                    .font_weight(W_LABEL)
-                    .text_color(rgb(TEXT))
-                    .child("What should we work on?"),
-            )
-            .child(
-                div()
-                    .text_size(px(T_SM))
-                    .text_color(rgb(TEXT_2))
-                    .child(if inputs.starting {
-                        "Starting the Coordinator\u{2026}"
-                    } else {
-                        "Talk it through, hand off a task, start a workflow, or describe a new one."
-                    }),
-            )
-            .children(inputs.error.clone().map(|error| {
-                div()
-                    .debug_selector(|| "coordinator-error".into())
-                    .text_size(px(T_SM))
-                    .text_color(rgb(DANGER))
-                    .child(SharedString::from(format!(
-                        "The Coordinator could not start: {error}"
-                    )))
-            }))
-            .child(
-                div()
-                    .id("coordinator-field")
-                    .debug_selector(|| "coordinator-field".into())
-                    .w_full()
-                    .max_w(px(560.))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(ferrite_ui::field::text_field(
-                        "Ask, delegate, or change how work happens".into(),
-                        field,
-                        focused,
-                        "factory-field-focused",
-                    )),
-            )
-            .child(div().flex().child(send))
+            .gap(px(S4 + S1))
+            .px(px(S6))
+            .pb(px(EMPTY_LIFT))
+            .child(ask_heading().mb(px(S3)).child("What should we work on?"))
+            .children(said.map(|said| said.text_size(px(T_SM))))
+            .child(composer)
     }
 
     /// One proposal: what it is, exactly what accepting it does, and its
@@ -422,10 +380,11 @@ impl CoordinatorView {
                 if let Some(task) = card.task.clone() {
                     let open_key = format!("{key}-open");
                     actions = actions.child(
-                        ferrite_ui::components::secondary_button(
+                        ferrite_ui::components::text_button(
                             SharedString::from(open_key.clone()),
-                            None,
+                            ferrite_ui::components::ButtonKind::Plain,
                             format!("Open task {task}"),
+                            false,
                             cx,
                         )
                         .debug_selector(move || open_key.clone())
@@ -469,69 +428,9 @@ impl Render for CoordinatorView {
     }
 }
 
-/// A chooser's rows: `which` of the Coordinator's settings, as `inputs`
-/// say them.
-fn coordinator_picks(inputs: &CoordinatorInputs, which: &str) -> Vec<(ferrite_ui::menu::Item, Pick)> {
-    let agent = &inputs.agent;
-    let pick = |item: ferrite_ui::menu::Item, choice: CoordinatorPick| {
-        (item, Pick::Coordinator(choice))
-    };
-    let models = &inputs.models;
-    match which {
-        "provider" => Provider::ALL
-            .into_iter()
-            .map(|provider| {
-                pick(
-                    ferrite_ui::menu::Item::new(provider.to_string())
-                        .checked(agent.provider == provider),
-                    CoordinatorPick::Provider(provider),
-                )
-            })
-            .collect(),
-        "model" => model_choices(models)
-            .into_iter()
-            .map(|(label, value)| {
-                let chosen = model_chosen(agent.model.as_deref(), &value);
-                pick(
-                    ferrite_ui::menu::Item::new(label).checked(chosen),
-                    CoordinatorPick::Model(value),
-                )
-            })
-            .collect(),
-        _ => {
-            let mut efforts: Vec<String> = agent
-                .model
-                .as_ref()
-                .and_then(|value| models.iter().find(|model| &model.value == value))
-                .map(|model| model.efforts.clone())
-                .unwrap_or_default();
-            if efforts.is_empty() {
-                for model in models {
-                    for effort in &model.efforts {
-                        if !efforts.contains(effort) {
-                            efforts.push(effort.clone());
-                        }
-                    }
-                }
-            }
-            std::iter::once(pick(
-                ferrite_ui::menu::Item::new("Default").checked(agent.effort.is_none()),
-                CoordinatorPick::Effort(String::new()),
-            ))
-            .chain(efforts.into_iter().map(|effort| {
-                pick(
-                    ferrite_ui::menu::Item::new(effort.clone())
-                        .checked(agent.effort.as_deref() == Some(effort.as_str())),
-                    CoordinatorPick::Effort(effort),
-                )
-            }))
-            .collect()
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use ferrite_core::provider::Provider;
     use ferrite_ui::testing::{click, mount, record, shows};
     use gpui::{TestAppContext, VisualTestContext};
 
@@ -566,6 +465,7 @@ mod tests {
                     effort: None,
                 },
                 models: Vec::new(),
+                picker_open: false,
                 starting: kept.starting,
                 error: kept.error.clone(),
                 proposals: kept
@@ -592,7 +492,7 @@ mod tests {
     fn said(event: &CoordinatorEvent) -> String {
         match event {
             CoordinatorEvent::Send => "send".into(),
-            CoordinatorEvent::Picks { picks, .. } => format!("picks {}", picks.len()),
+            CoordinatorEvent::ModelPicker { .. } => "model picker".into(),
             CoordinatorEvent::Accept(proposal) => format!("accept {proposal}"),
             CoordinatorEvent::Dismiss(proposal) => format!("dismiss {proposal}"),
             CoordinatorEvent::OpenTask(task) => format!("open {task}"),
@@ -650,14 +550,14 @@ mod tests {
         assert_eq!(heard.take(), ["accept p-1", "dismiss p-1", "open t-3"]);
     }
 
-    /// Each setting's chooser asks for its rows: the Providers, the models
-    /// with the default, the efforts with the default.
+    /// What it runs on is one chip, a Thread's model chip, which asks for
+    /// the shared model picker.
     #[gpui::test]
-    fn each_settings_chooser_asks_for_its_rows(cx: &mut TestAppContext) {
+    fn its_model_chip_asks_for_the_shared_model_picker(cx: &mut TestAppContext) {
         let (view, _kept, cx) = open(quiet(), cx);
         let heard = record(cx, &view, said);
-        click(cx, "coordinator-provider");
-        click(cx, "coordinator-effort");
-        assert_eq!(heard.take(), [format!("picks {}", Provider::ALL.len()), "picks 1".into()]);
+        assert!(!shows(cx, "coordinator-provider") && !shows(cx, "coordinator-effort"));
+        click(cx, "coordinator-model");
+        assert_eq!(heard.take(), ["model picker"]);
     }
 }

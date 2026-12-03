@@ -1,8 +1,8 @@
 //! A changed file's hunks as a diff draws them: the Review core's rows cut
 //! to each change with one line of context either side, and the area that
-//! draws them in the panel's diff face (a sign column, the add and delete
-//! washes, no line numbers and no syntax colour). The Overview's file blocks
-//! draw them abbreviated, the Changes Surface whole.
+//! draws them, the prototype's `.diff` (each line's sign at its start, the
+//! add and delete washes, no line numbers and no syntax colour). The
+//! Changes Surface draws them under each open file.
 
 use ferrite_reviewr::diff::Row;
 use ferrite_reviewr::ferrite::FileSides;
@@ -12,18 +12,11 @@ use gpui::{div, px, rgb, Div, SharedString};
 /// Context lines kept beside each change. Hunks closer than this merge.
 const CONTEXT: usize = 1;
 
-/// The most lines an abbreviated file's hunks draw; past them, `… +N lines`
-/// (the whole diff is the Changes Surface's).
-const MAX_LINES: usize = 120;
-
-/// How a file's hunks are drawn.
+/// How a file's hunks are drawn: every line, a long one wrapping, or,
+/// unwrapped, scrolling sideways.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Layout {
-    /// The Overview's block: the first `MAX_LINES` lines, each cut at the edge.
-    Abbreviated,
-    /// The Changes Surface: every line. A long line wraps, or, unwrapped,
-    /// scrolls sideways.
-    Whole { wrap: bool },
+pub struct Layout {
+    pub wrap: bool,
 }
 
 /// What a file's block shows under its head once its read lands.
@@ -134,35 +127,31 @@ fn flatten(rows: &[Row], out: &mut Vec<Line>) {
     }
 }
 
-/// The hunk area (`CODE_FILL`, the panel's diff face): each line on a 2.5ch sign
-/// column inset 1ch, changed lines on their wash in body ink, context in
-/// `TEXT_2`; a hairline between hunks.
+/// The hunk area, the prototype's `.diff`: Geist Mono 12 on `LH_DIFF`,
+/// each line `S6` in from the column's sides, its sign and a space before
+/// it; an added line on `DIFF_ADD`, a removed one on `DIFF_DEL`, both
+/// `TEXT`, context `TEXT_2`; a hairline between hunks.
 pub fn hunks_element(index: usize, shown: &Shown, layout: Layout) -> Div {
     use ferrite_ui::theme::*;
-    let cell = T_SM * CODE_ADVANCE;
-    let wrap = layout == Layout::Whole { wrap: true };
-    let scrolls = layout == Layout::Whole { wrap: false };
-    // A wrapped line grows by rows; an unwrapped one is cut at the edge, or
-    // keeps its width for the area to scroll.
+    let wrap = layout.wrap;
+    // A wrapped line grows by rows; an unwrapped one keeps its width for
+    // the area to scroll.
     let row = || {
         div()
             .flex()
             .flex_shrink_0()
-            .when(wrap, |row| row.min_h(px(LH_CODE)))
-            .when(!wrap, |row| row.h(px(LH_CODE)))
-            .pl(px(PANEL_HUNK_INSET_CELLS * cell))
-            .when(!scrolls, |row| row.overflow_hidden())
+            .when(wrap, |row| row.min_h(px(LH_DIFF)))
+            .when(!wrap, |row| row.h(px(LH_DIFF)))
+            .px(px(S6))
     };
     let area = div()
         .debug_selector(move || format!("panel-hunks-{index}"))
         .flex()
         .flex_col()
-        .pt(px(S2))
-        .pb(px(S3))
-        .bg(CODE_FILL)
         .font_family(FONT_CODE)
+        .font_weight(W_CODE)
         .text_size(px(T_SM))
-        .line_height(px(LH_CODE))
+        .line_height(px(LH_DIFF))
         .when(!wrap, |area| area.whitespace_nowrap());
     let hunks = match shown {
         Shown::Hunks(hunks) => hunks,
@@ -170,82 +159,48 @@ pub fn hunks_element(index: usize, shown: &Shown, layout: Layout) -> Div {
             return area.child(row().text_color(rgb(TEXT_2)).child(note.clone()));
         }
     };
-    let total: usize = hunks.iter().map(Vec::len).sum();
-    let mut left = if layout == Layout::Abbreviated { MAX_LINES } else { usize::MAX };
-    let mut drawn = 0;
     let mut area = area;
+    let mut drawn = 0;
     for (at, hunk) in hunks.iter().enumerate() {
-        if left == 0 {
-            break;
-        }
         if at > 0 {
-            area = area.child(
-                div()
-                    .flex_shrink_0()
-                    .h(px(1.))
-                    .my(px(S2))
-                    .bg(LINE),
-            );
+            area = area.child(div().flex_shrink_0().h(px(HAIRLINE_W)).my(px(S2)).bg(LINE));
         }
-        for line in hunk.iter().take(left) {
-            let (glyph, sign_ink, ink, wash) = match line.sign {
-                Sign::Context => ("", TEXT_2, TEXT_2, None),
-                Sign::Added => ("+", OK, SYN_PLAIN, Some(DIFF_ADD)),
-                Sign::Removed => (
-                    "\u{2212}",
-                    DANGER,
-                    SYN_PLAIN,
-                    Some(DIFF_DEL),
-                ),
-            };
+        for line in hunk {
             let n = drawn;
+            drawn += 1;
+            let (sign, ink, wash) = match line.sign {
+                Sign::Context => (" ", TEXT_2, None),
+                Sign::Added => ("+", TEXT, Some(DIFF_ADD)),
+                Sign::Removed => ("-", TEXT, Some(DIFF_DEL)),
+            };
             area = area.child(
                 row()
                     .debug_selector(move || format!("panel-hunk-{index}-{n}"))
                     .when_some(wash, |row, wash| row.bg(wash))
+                    .text_color(rgb(ink))
+                    .child(div().flex_shrink_0().child(format!("{sign}\u{a0}")))
                     .child(
                         div()
-                            .flex_shrink_0()
-                            .w(px(PANEL_HUNK_SIGN_CELLS * cell))
-                            .text_color(rgb(sign_ink))
-                            .child(glyph),
-                    )
-                    .child(
-                        div()
-                            .when(scrolls, |text| text.flex_none())
-                            .when(!scrolls, |text| text.flex_1().min_w_0().overflow_hidden())
-                            .text_color(rgb(ink))
+                            .when(!wrap, |text| text.flex_none())
+                            .when(wrap, |text| text.flex_1().min_w_0())
                             .child(line.text.clone()),
                     ),
             );
-            drawn += 1;
         }
-        left = left.saturating_sub(hunk.len());
     }
-    if total > drawn {
-        area = area.child(
-            row()
-                .pl(px((PANEL_HUNK_INSET_CELLS + PANEL_HUNK_SIGN_CELLS) * cell))
-                .text_color(rgb(TEXT_2))
-                .child(SharedString::from(format!(
-                    "\u{2026} +{} lines",
-                    total - drawn
-                ))),
-        );
+    if wrap {
+        return area;
     }
-    if scrolls {
-        // The area is as wide as its longest line (at least the column);
-        // the scroller carries it sideways.
-        return div().flex().flex_col().child(
-            div()
-                .id(SharedString::from(format!("panel-hunks-scroll-{index}")))
-                .debug_selector(move || format!("panel-hunks-scroll-{index}"))
-                .flex()
-                .overflow_x_scroll()
-                .child(area.flex_none().min_w_full()),
-        );
-    }
-    area
+    // The area is as wide as its longest line (at least the column); the
+    // scroller carries it sideways.
+    div().flex().flex_col().child(
+        div()
+            .id(SharedString::from(format!("panel-hunks-scroll-{index}")))
+            .debug_selector(move || format!("panel-hunks-scroll-{index}"))
+            .flex()
+            .overflow_x_scroll()
+            .child(area.flex_none().min_w_full()),
+    )
 }
 
 #[cfg(test)]

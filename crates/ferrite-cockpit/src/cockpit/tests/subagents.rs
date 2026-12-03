@@ -584,7 +584,7 @@ fn native_child_progress_uses_the_shared_pinned_row(
     cx: &mut TestAppContext,
 ) {
     let (core, fake) = cockpit("subagents-native-progress", 1);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new_thinking(core, cx));
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1280.), px(800.)));
     child(&fake, "Atlas", AgentStatus::Working);
     emit(
@@ -709,8 +709,9 @@ fn escape_on_a_subagent_stops_only_that_subagent_or_goes_back(cx: &mut TestAppCo
 }
 
 /// A Main `Agent` call reads as Claude's row (`Ran agent <task>`), runs
-/// with its agent — the line under the turn never names it a second time —
-/// and a press on it opens that agent in the Pane (`open_agent_from`).
+/// with its agent, the live row under the turn naming it as the
+/// prototype's does, and a press on it opens that agent in the Pane
+/// (`open_agent_from`).
 /// While it runs its time counts on its own clock, not only when something
 /// else redraws the transcript.
 #[gpui::test]
@@ -748,16 +749,16 @@ fn an_agent_row_runs_with_its_agent_and_opens_it(cx: &mut TestAppContext) {
             .thread(view.panes[0].thread().unwrap())
             .unwrap()
             .activity();
-        let faces = crate::cockpit::transcript_glue::agent_faces(activity, ferrite_core::provider::Provider::Claude);
+        let faces = crate::cockpit::transcript_glue::agent_faces(activity);
         let face = faces.get("Atlas").unwrap();
         assert_eq!(face.run, ferrite_pane::pane::AgentRun::Running);
         assert_eq!(face.summary.as_deref(), Some("Reading nav.rs"));
     });
     assert!(
-        cx.debug_bounds("live-call").is_none(),
-        "one running row"
+        cx.debug_bounds("live-call").is_some(),
+        "the live row at the tail names the running agent, as the prototype's"
     );
-    let row = cx.debug_bounds("agent-open-Atlas").expect("the row opens");
+    let row = cx.debug_bounds("agent-row-Atlas").expect("the row opens");
     cx.simulate_click(row.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     view.read_with(cx, |view, cx| {
@@ -854,7 +855,7 @@ fn an_agents_face_reads_its_agents_state_as_t3s(cx: &mut TestAppContext) {
             .thread(view.panes[0].thread().unwrap())
             .unwrap()
             .activity();
-        let faces = crate::cockpit::transcript_glue::agent_faces(activity, ferrite_core::provider::Provider::Claude);
+        let faces = crate::cockpit::transcript_glue::agent_faces(activity);
         let read = |call: &str| {
             let face = faces.get(call).unwrap();
             (face.run, face.summary.clone(), face.result.clone())
@@ -903,7 +904,7 @@ fn a_finished_background_agent_keeps_its_own_time(cx: &mut TestAppContext) {
             .thread(view.panes[0].thread().unwrap())
             .unwrap()
             .activity();
-        crate::cockpit::transcript_glue::agent_faces(activity, ferrite_core::provider::Provider::Claude)
+        crate::cockpit::transcript_glue::agent_faces(activity)
             .get("Atlas")
             .unwrap()
             .clock
@@ -931,7 +932,7 @@ fn a_background_agents_row_has_no_live_output_link(cx: &mut TestAppContext) {
     tick(cx);
     assert!(cx.debug_bounds("agent-row-Atlas").is_some());
     assert!(cx.debug_bounds("tool-background-live").is_none(), "no View live output");
-    let row = cx.debug_bounds("agent-open-Atlas").expect("the row opens");
+    let row = cx.debug_bounds("agent-row-Atlas").expect("the row opens");
     cx.simulate_click(row.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     view.read_with(cx, |view, cx| {
@@ -939,9 +940,9 @@ fn a_background_agents_row_has_no_live_output_link(cx: &mut TestAppContext) {
     });
 }
 
-/// Agents started together draw T3's subagent card: shut, its trigger
-/// alone over 24px avatars; pressed, it snaps open on their rows, the
-/// working one's dot running, each row the way into its agent.
+/// Agents started together draw one group row: shut, it stands alone;
+/// pressed, it snaps open on their rows, the working one's mark running,
+/// each row the way into its agent.
 #[gpui::test]
 fn agents_started_together_draw_one_card_that_opens_on_their_rows(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("subagents-card", 1);
@@ -955,55 +956,27 @@ fn agents_started_together_draw_one_card_that_opens_on_their_rows(cx: &mut TestA
     child(&fake, "Birch", AgentStatus::Idle);
     child(&fake, "Cedar", AgentStatus::Idle);
     tick(cx);
-    let trigger = cx.debug_bounds("agent-card-Atlas").expect("one card");
-    assert!(cx.debug_bounds("agent-card-title").is_some());
-    assert!(cx.debug_bounds("agent-card-status").is_some());
+    let trigger = cx.debug_bounds("agent-step-Atlas").expect("one row for the steps");
+    assert!(cx.debug_bounds("agent-step-title").is_some());
+    assert!(cx.debug_bounds("agent-step-status").is_some());
     assert!(
         cx.debug_bounds("agent-row-Atlas").is_none(),
-        "shut, the card is its trigger alone"
+        "shut, the steps are their row alone"
     );
     cx.simulate_click(trigger.center(), gpui::Modifiers::none());
     cx.run_until_parked();
-    let panel = cx.debug_bounds("agent-card-panel").expect("it snaps open");
+    let panel = cx.debug_bounds("agent-step-panel").expect("it snaps open");
     for row in ["agent-row-Atlas", "agent-row-Birch", "agent-row-Cedar"] {
         let bounds = cx.debug_bounds(row).unwrap_or_else(|| panic!("{row}"));
         assert!(panel.contains(&bounds.center()), "{row} in the panel");
     }
-    let dot = cx.debug_bounds("agent-running").expect("the working agent's dot");
-    assert_eq!(dot.size.width, px(ferrite_ui::theme::AGENT_DOT));
-    let open = cx.debug_bounds("agent-open-Birch").expect("the row opens");
+    assert!(cx.debug_bounds("agent-running").is_some(), "the working agent's mark");
+    let open = cx.debug_bounds("agent-row-Birch").expect("the row opens");
     cx.simulate_click(open.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     view.read_with(cx, |view, cx| {
         assert_eq!(view.panes[0].read(cx).selected, Subject::Subagent(key("Birch")));
     });
-}
-
-/// T3's trigger: the avatars keep their own width and the words start one
-/// gap past them, for two avatars and for a full stack and its `+N`.
-#[gpui::test]
-fn a_cards_avatars_stand_beside_its_words(cx: &mut TestAppContext) {
-    use ferrite_ui::theme::{AGENT_AVATAR, AGENT_AVATAR_OVERLAP, S4};
-    let (core, fake) = cockpit("subagents-card-stack", 1);
-    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    cx.simulate_resize(gpui::size(px(1280.), px(800.)));
-    let check = |names: &[&str], discs: f32, cx: &mut gpui::VisualTestContext| {
-        for name in names {
-            agent_call(&fake, name);
-            child(&fake, name, AgentStatus::Working);
-        }
-        tick(cx);
-        let stack = cx.debug_bounds("agent-card-avatars").expect("the stack");
-        let title = cx.debug_bounds("agent-card-title").expect("the title");
-        assert_eq!(
-            stack.size.width,
-            px(discs * AGENT_AVATAR - (discs - 1.) * AGENT_AVATAR_OVERLAP),
-            "{discs} discs"
-        );
-        assert_eq!(title.left(), stack.right() + px(S4), "{discs} discs");
-    };
-    check(&["Atlas", "Birch"], 2., cx);
-    check(&["Cedar", "Delta", "Ember"], 4., cx);
 }
 
 /// The keyboard reaches an agent's row: Tab lands on it, ↵ opens its
@@ -1142,7 +1115,7 @@ fn an_agent_row_takes_the_pane_and_back_restores_the_parent(cx: &mut TestAppCont
     });
     let main_width = bounds(cx, "board".into()).size.width;
 
-    let row = bounds(cx, "agent-open-Atlas".into());
+    let row = bounds(cx, "agent-row-Atlas".into());
     cx.simulate_click(row.origin + gpui::point(px(20.), px(8.)), gpui::Modifiers::none());
     cx.run_until_parked();
     assert_eq!(selected(&view, cx), Subject::Subagent(key("Atlas")));
@@ -1185,9 +1158,9 @@ fn a_nested_agent_goes_back_to_its_parent_then_to_main(cx: &mut TestAppContext) 
     grandchild(&fake, "Atlas", "Birch", AgentStatus::Working);
     tick(cx);
 
-    click(cx, "agent-open-Atlas");
+    click(cx, "agent-row-Atlas");
     assert_eq!(selected(&view, cx), Subject::Subagent(key("Atlas")));
-    click(cx, "agent-open-Birch");
+    click(cx, "agent-row-Birch");
     assert_eq!(selected(&view, cx), Subject::Subagent(key("Birch")));
 
     click(cx, "history-back");
@@ -1209,8 +1182,8 @@ fn escape_on_a_nested_agent_goes_to_its_parent(cx: &mut TestAppContext) {
     grandchild(&fake, "Atlas", "Birch", AgentStatus::Idle);
     emit(&fake, ActivityEvent::Status { key: key("Atlas"), state: AgentStatus::Idle });
     tick(cx);
-    click(cx, "agent-open-Atlas");
-    click(cx, "agent-open-Birch");
+    click(cx, "agent-row-Atlas");
+    click(cx, "agent-row-Birch");
     assert_eq!(selected(&view, cx), Subject::Subagent(key("Birch")));
     cx.simulate_keystrokes("escape");
     tick(cx);
@@ -1231,7 +1204,7 @@ fn a_pane_on_an_agent_a_fresh_session_forgot_returns_to_main(cx: &mut TestAppCon
     agent_call(&fake, "Atlas");
     child(&fake, "Atlas", AgentStatus::Idle);
     tick(cx);
-    click(cx, "agent-open-Atlas");
+    click(cx, "agent-row-Atlas");
     assert_eq!(selected(&view, cx), Subject::Subagent(key("Atlas")));
     fake.streams.borrow()[0]
         .send(SessionEvent::ConversationReset {
@@ -1276,7 +1249,7 @@ fn an_evicted_agent_opens_from_its_row_and_loads_its_history(cx: &mut TestAppCon
         .unwrap()
         .retained()));
 
-    click(cx, "agent-open-Atlas");
+    click(cx, "agent-row-Atlas");
     assert_eq!(selected(&view, cx), atlas);
     for _ in 0..8 {
         tick(cx);
@@ -1313,8 +1286,8 @@ fn a_waiting_agent_opened_from_its_row_answers_its_own_request(cx: &mut TestAppC
     }
     tick(cx);
 
-    click(cx, "agent-card-Atlas");
-    click(cx, "agent-open-Cedar");
+    click(cx, "agent-step-Atlas");
+    click(cx, "agent-row-Cedar");
     assert_eq!(selected(&view, cx), Subject::Subagent(key("Cedar")));
     let serial = view.read_with(cx, |view, cx| {
         view.cockpit

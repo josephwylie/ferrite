@@ -8,13 +8,13 @@
   ],
   "thoughts": [
    {
-    "think": "The greys differ by one or two steps of lightness; four surfaces cover every use."
+    "think": "**Nine greys is too many**\n\nNine surface greys, but only four distinct values. Most are the same grey under a different name, so this is a rename more than a redesign."
    },
    {
-    "think": "Corner sizes: controls take 6, cards 8, panes 12."
+    "think": "**Corners follow the same pattern**\n\nFive corner sizes, three in real use. 2 and 16 each appear once."
    },
    {
-    "think": "card.rs and composer.rs reach for literals; they move onto the tokens."
+    "think": "**Tests first, then screenshots**\n\nRun the nav tests before touching the panel so a failure points at one crate."
    }
   ],
   "reads": [
@@ -35,9 +35,27 @@
    {
     "tool": "Read",
     "input": {
-     "file_path": "{cwd}/crates/ferrite-pane/src/composer.rs"
+     "file_path": "{cwd}/docs/design/sidebar-before.png"
     },
-    "result": "1\tuse ferrite_ui::theme;\n"
+    "result": {
+     "content": [
+      {
+       "type": "image",
+       "source": {
+        "type": "base64",
+        "media_type": "image/png",
+        "data": ""
+       }
+      }
+     ],
+     "tool_use_result": {
+      "type": "image",
+      "file": {
+       "base64": "",
+       "type": "image/png"
+      }
+     }
+    }
    }
   ],
   "work": [
@@ -47,21 +65,21 @@
      "command": "rg \"0x26\" crates",
      "description": "Find the literal greys"
     },
-    "result": "crates/ferrite-ui/src/theme.rs:42:    pub const BLOCK: u32 = 0x262626;\ncrates/ferrite-ui/src/theme.rs:43:    pub const ENV_STRIP: u32 = 0x262626;"
+    "result": "crates/ferrite-ui/src/theme.rs:42:pub const BLOCK: u32 = 0x262626;\ncrates/ferrite-ui/src/theme.rs:43:pub const ENV_STRIP: u32 = 0x262626;"
    },
    {
     "tool": "Edit",
     "input": {
      "file_path": "{cwd}/crates/ferrite-ui/src/theme.rs",
-     "old_string": "    pub const BLOCK: u32 = 0x262626;\n    pub const ENV_STRIP: u32 = 0x262626;",
-     "new_string": "    pub const SUNKEN: Token = surface(1);\n    pub const FLOAT: Token = surface(3);"
+     "old_string": "pub const BLOCK: u32 = 0x262626;\npub const ENV_STRIP: u32 = 0x262626;",
+     "new_string": "pub const SUNKEN: Token = surface(1);\npub const FLOAT: Token = surface(3);"
     },
     "result": {
      "content": "The file has been updated successfully.",
      "tool_use_result": {
       "filePath": "{cwd}/crates/ferrite-ui/src/theme.rs",
-      "oldString": "    pub const BLOCK: u32 = 0x262626;\n    pub const ENV_STRIP: u32 = 0x262626;",
-      "newString": "    pub const SUNKEN: Token = surface(1);\n    pub const FLOAT: Token = surface(3);",
+      "oldString": "pub const BLOCK: u32 = 0x262626;\npub const ENV_STRIP: u32 = 0x262626;",
+      "newString": "pub const SUNKEN: Token = surface(1);\npub const FLOAT: Token = surface(3);",
       "structuredPatch": [
        {
         "oldStart": 41,
@@ -70,10 +88,10 @@
         "newLines": 4,
         "lines": [
          " pub mod surface {",
-         "-    pub const BLOCK: u32 = 0x262626;",
-         "-    pub const ENV_STRIP: u32 = 0x262626;",
-         "+    pub const SUNKEN: Token = surface(1);",
-         "+    pub const FLOAT: Token = surface(3);",
+         "-pub const BLOCK: u32 = 0x262626;",
+         "-pub const ENV_STRIP: u32 = 0x262626;",
+         "+pub const SUNKEN: Token = surface(1);",
+         "+pub const FLOAT: Token = surface(3);",
          " }"
         ]
        }
@@ -258,7 +276,7 @@
      "use": "limits"
     },
     {
-     "use": "intro"
+     "say": "The theme file holds nine surface greys and five corner sizes. I'll fold them into four surfaces and three corners."
     },
     {
      "use": "reads"
@@ -280,7 +298,7 @@
      "use": "wrap"
     },
     {
-     "use": "answer"
+     "say": "Nav, panel, transcript and composer now read from one token set. Nine surface greys became four and five corner sizes became three. 48 tests pass."
     }
    ]
   },
@@ -374,6 +392,7 @@
         {
          "tool": "Edit",
          "until": "release-agents",
+         "progress": "Found 6 literal greys in card.rs and shelf.rs. Replacing each with its token.",
          "input": {
           "file_path": "{cwd}/crates/ferrite-nav/src/shelf.rs",
           "old_string": "rgb(0x2a2a2a)",
@@ -542,8 +561,7 @@
          "description": "controls, cards, panes"
         },
         {
-         "label": "4, 8 and 12",
-         "description": "chips, cards, panes"
+         "label": "4, 8 and 12"
         }
        ]
       }
@@ -561,7 +579,7 @@
    ],
    "actions": [
     {
-     "say": "Folding the surface greys"
+     "use": "thoughts"
     },
     {
      "hold": true
@@ -703,6 +721,29 @@
      }
     },
     {
+     "background": {
+      "command": "cargo watch -x check",
+      "description": "cargo watch",
+      "output": "[Running 'cargo check']\n    Checking ferrite-pane v0.4.0\n"
+     }
+    },
+    {
+     "background": {
+      "command": "cargo clippy --workspace",
+      "description": "clippy",
+      "output": "warning: unused import: `rgb`\nwarning: `ferrite-nav` (lib) generated 2 warnings\n",
+      "exit": 1
+     }
+    },
+    {
+     "background": {
+      "command": "cargo nextest run -p ferrite-ui",
+      "description": "nextest ferrite-ui",
+      "output": "     Summary [   3.104s] 48 tests run: 48 passed, 0 skipped\n",
+      "exit": 0
+     }
+    },
+    {
      "say": "The dev server is up on localhost:3000."
     }
    ]
@@ -776,7 +817,29 @@
    ],
    "actions": [
     {
-     "say": "Server::serve now parks on a condvar until a client connects. Idle CPU dropped to zero."
+     "say": "Server::serve can park on a condvar or on the accept itself. One question first."
+    },
+    {
+     "question": [
+      {
+       "question": "What wakes Server::serve?",
+       "header": "Wake",
+       "multiSelect": false,
+       "options": [
+        {
+         "label": "A condvar",
+         "description": "clients notify it"
+        },
+        {
+         "label": "The accept",
+         "description": "the listener blocks"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "say": "Server::serve now parks until a client connects. Idle CPU dropped to zero."
     }
    ]
   },
@@ -787,7 +850,19 @@
    ],
    "actions": [
     {
-     "say": "The cart now survives a declined card: the order rolls back and the items stay."
+     "say": "The cart now survives a declined card. Running the checkout tests."
+    },
+    {
+     "ask": "Bash",
+     "input": {
+      "command": "cargo test -p checkout",
+      "description": "Run the checkout tests"
+     },
+     "description": "Run the checkout tests",
+     "result": "test result: ok. 18 passed"
+    },
+    {
+     "say": "The checkout tests pass."
     }
    ]
   },
@@ -838,11 +913,11 @@
   {
    "id": "search",
    "match": [
-    "Load search results as you type."
+    "Load search results in one request."
    ],
    "actions": [
     {
-     "say": "Search now loads results as you type, debounced at 120ms."
+     "say": "The search page now loads its results in one request."
     }
    ]
   },
@@ -858,13 +933,62 @@
    ]
   },
   {
+   "id": "keys",
+   "match": [
+    "Rotate the staging deploy keys."
+   ],
+   "actions": [
+    {
+     "say": "The staging deploy keys are rotated and the old ones revoked."
+    }
+   ]
+  },
+  {
+   "id": "rest",
+   "scene": "rest",
+   "match": [
+    ""
+   ],
+   "actions": [
+    {
+     "say": "Picking this up."
+    },
+    {
+     "hold": true
+    }
+   ]
+  },
+  {
+   "id": "worker-step",
+   "match": [
+    "Plan the change: what moves and what proves it.",
+    "Build what the plan says.",
+    "Run the tests and fix what fails."
+   ],
+   "actions": [
+    {
+     "say": "Done, and the tests pass."
+    },
+    {
+     "mcp": "report_outcome",
+     "args": {
+      "outcome": "finished",
+      "summary": "Done, and the tests pass."
+     }
+    }
+   ]
+  },
+  {
    "id": "worker-working",
    "match": [
-    "Rate limit the sign-in route",
-    "Lightbox closes on Escape",
-    "Tax rounding in the invoice PDF",
-    "Empty state for search",
-    "Nav rail folds at 208px"
+    [
+     "Build what the plan says.",
+     "Rate limit the sign-in route"
+    ],
+    [
+     "Run the tests and fix what fails.",
+     "Lightbox closes on Escape"
+    ]
    ],
    "actions": [
     {
@@ -883,7 +1007,10 @@
   {
    "id": "worker-question",
    "match": [
-    "Which currency for refunds?"
+    [
+     "Plan the change: what moves and what proves it.",
+     "Which currency for refunds?"
+    ]
    ],
    "actions": [
     {
@@ -900,7 +1027,10 @@
   {
    "id": "worker-push",
    "match": [
-    "Push to the release branch"
+    [
+     "Open the pull request and report its head.",
+     "Push to the release branch"
+    ]
    ],
    "actions": [
     {
@@ -915,20 +1045,162 @@
    ]
   },
   {
-   "id": "worker-done",
+   "id": "worker-unable",
    "match": [
-    "Checkout keeps the cart",
-    "Toast timing for a finish"
+    [
+     "Build what the plan says.",
+     "Upgrade Postgres to 18"
+    ]
    ],
    "actions": [
     {
-     "say": "Done, and the tests pass."
+     "say": "The image's libpq is too old for Postgres 18."
+    },
+    {
+     "mcp": "report_outcome",
+     "args": {
+      "outcome": "unable",
+      "summary": "The base image's libpq is too old for Postgres 18."
+     }
+    }
+   ]
+  },
+  {
+   "id": "worker-ship-8357",
+   "match": [
+    [
+     "Open the pull request and report its head.",
+     "Checkout keeps the cart"
+    ]
+   ],
+   "actions": [
+    {
+     "say": "Opened #8357; the tests pass."
+    },
+    {
+     "mcp": "report_revision",
+     "args": {
+      "head": "8a3f2c1",
+      "pr": "look/storefront#8357"
+     }
     },
     {
      "mcp": "report_outcome",
      "args": {
       "outcome": "finished",
-      "summary": "Done, and the tests pass."
+      "summary": "Opened #8357; the tests pass."
+     }
+    }
+   ]
+  },
+  {
+   "id": "worker-ship-559",
+   "match": [
+    [
+     "Open the pull request and report its head.",
+     "Toast timing for a finish"
+    ]
+   ],
+   "actions": [
+    {
+     "say": "Opened #559; the tests pass."
+    },
+    {
+     "mcp": "report_revision",
+     "args": {
+      "head": "1c7e9b4",
+      "pr": "look/storefront#559"
+     }
+    },
+    {
+     "mcp": "report_outcome",
+     "args": {
+      "outcome": "finished",
+      "summary": "Opened #559; the tests pass."
+     }
+    }
+   ]
+  },
+  {
+   "id": "worker-ship-557",
+   "match": [
+    [
+     "Open the pull request and report its head.",
+     "Session import picker"
+    ]
+   ],
+   "actions": [
+    {
+     "say": "Opened #557; the tests pass."
+    },
+    {
+     "mcp": "report_revision",
+     "args": {
+      "head": "5d20f6a",
+      "pr": "look/storefront#557"
+     }
+    },
+    {
+     "mcp": "report_outcome",
+     "args": {
+      "outcome": "finished",
+      "summary": "Opened #557; the tests pass."
+     }
+    }
+   ]
+  },
+  {
+   "id": "worker-ship-552",
+   "match": [
+    [
+     "Open the pull request and report its head.",
+     "Allowance warning at 80%"
+    ]
+   ],
+   "actions": [
+    {
+     "say": "Opened #552; the tests pass."
+    },
+    {
+     "mcp": "report_revision",
+     "args": {
+      "head": "9b41e03",
+      "pr": "look/storefront#552"
+     }
+    },
+    {
+     "mcp": "report_outcome",
+     "args": {
+      "outcome": "finished",
+      "summary": "Opened #552; the tests pass."
+     }
+    }
+   ]
+  },
+  {
+   "id": "worker-ship-548",
+   "match": [
+    [
+     "Open the pull request and report its head.",
+     "Mermaid diagrams draw on screen"
+    ]
+   ],
+   "actions": [
+    {
+     "say": "Opened #548; the tests pass."
+    },
+    {
+     "mcp": "report_revision",
+     "args": {
+      "head": "e62a7d8",
+      "pr": "look/storefront#548"
+     }
+    },
+    {
+     "mcp": "report_outcome",
+     "args": {
+      "outcome": "finished",
+      "summary": "Opened #548; the tests pass."
      }
     }
    ]
@@ -947,6 +1219,17 @@
     },
     {
      "say": "Five-hour use is at 86%."
+    }
+   ]
+  },
+  {
+   "id": "side-ask",
+   "match": [
+    "Why three corners and not two?"
+   ],
+   "actions": [
+    {
+     "say": "Controls, cards and panes nest inside each other, so each needs its own size."
     }
    ]
   },

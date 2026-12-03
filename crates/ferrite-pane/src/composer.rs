@@ -130,6 +130,13 @@ pub enum Role {
 /// The context every Composer's focused node carries, whatever its role.
 pub const KEY_CONTEXT: &str = "Composer";
 
+/// Every live Composer's focus, so a lit caret can tell another line holds
+/// the keyboard: one caret at a time.
+#[derive(Default)]
+struct Lines(Vec<gpui::WeakFocusHandle>);
+
+impl gpui::Global for Lines {}
+
 /// The focused node's key context for a line in this state.
 pub(crate) fn key_context(role: Role, empty: bool, history: bool, menu: bool) -> gpui::KeyContext {
     let mut context = gpui::KeyContext::default();
@@ -197,8 +204,6 @@ pub struct Composer {
     replies: Vec<Reply>,
     /// What the tray shows of them: which is open, its comment field.
     citations: citations::Citations,
-    /// The tray is shut to its count (`attachments`).
-    tray_shut: bool,
     /// Review comments gathered from the Review beside this Pane (ADR
     /// 0021): one attachment on the shelf, sent after the line's text.
     review: CommentStore,
@@ -276,8 +281,12 @@ impl EventEmitter<Edited> for Composer {}
 impl Composer {
     pub fn new(cx: &mut Context<Self>) -> Self {
         crate::pane::init_components(cx);
+        let focus_handle = cx.focus_handle();
+        let lines = cx.default_global::<Lines>();
+        lines.0.retain(|line| line.upgrade().is_some());
+        lines.0.push(focus_handle.downgrade());
         Self {
-            focus_handle: cx.focus_handle(),
+            focus_handle,
             files_focus: cx.focus_handle(),
             line: Line::default(),
             files: crate::draft_files::DraftFiles::new(),
@@ -286,7 +295,6 @@ impl Composer {
             leaving: Vec::new(),
             replies: Vec::new(),
             citations: citations::Citations::default(),
-            tray_shut: false,
             review: CommentStore::new(),
             browser_annotations: Vec::new(),
             chips: Vec::new(),
@@ -481,9 +489,9 @@ impl Composer {
     }
 
     /// The tray over the line: the draft's files, annotations and review
-    /// comments, then its replies as chips (`citations`). Two or more shut
-    /// to their count; open, they never outgrow `ATTACH_TRAY_MAX_H`, so the
-    /// line and Send stay on screen however narrow the Pane is.
+    /// comments, then its replies as chips (`citations`). They never outgrow
+    /// `ATTACH_TRAY_MAX_H`, so the line and Send stay on screen however
+    /// narrow the Pane is.
     pub fn attachments(
         entity: &Entity<Self>,
         preview: &crate::preview::Preview,
@@ -519,7 +527,6 @@ impl Composer {
         let annotations = composer.browser_annotations.clone();
         let has_shelf = !files.is_empty() || !annotations.is_empty() || comments > 0;
         let focus = composer.files_focus.clone();
-        let shut = composer.tray_shut && count > 1;
         let remove_file = entity.downgrade();
         let retry_file = entity.downgrade();
         let drop_review = entity.downgrade();
@@ -559,62 +566,22 @@ impl Composer {
                     });
                 })
         });
-        let toggle = entity.downgrade();
-        let header = (count > 1).then(|| {
-            ferrite_ui::components::button("tray-toggle")
-                .debug_selector(|| "tray-toggle".into())
-                .tab_stop(true)
-                .key_context("PromptAttachment")
-                .p_0()
-                .px(px(ferrite_ui::theme::S2))
-                .h(px(ferrite_ui::theme::ATTACH_CHIP_H))
-                .flex()
-                .self_start()
-                .justify_start()
-                .items_center()
-                .gap(px(ferrite_ui::theme::CH))
-                .text_size(px(ferrite_ui::theme::T_SM))
-                .text_color(gpui::rgb(ferrite_ui::theme::TEXT_2))
-                .accessibility_label(format!("{count} attachments"))
-                .child(ferrite_ui::icons::icon(
-                    if shut {
-                        ferrite_ui::icons::CHEVRON_RIGHT
-                    } else {
-                        ferrite_ui::icons::CHEVRON_DOWN
-                    },
-                    ferrite_ui::theme::ICON_SM,
-                    ferrite_ui::theme::TEXT_2,
-                ))
-                .child(SharedString::from(format!("{count} attachments")))
-                .on_click(move |_, _, cx| {
-                    let _ = toggle.update(cx, |composer, cx| {
-                        composer.tray_shut = !composer.tray_shut;
-                        cx.notify();
-                    });
-                })
-        });
-        let body = (!shut).then(|| {
-            div()
-                .id("pending-attachment-body")
-                .debug_selector(|| "pending-attachment-body".into())
-                .flex()
-                .flex_col()
-                .gap(px(ferrite_ui::theme::CH))
-                .min_w_0()
-                .max_h(px(ferrite_ui::theme::ATTACH_TRAY_MAX_H))
-                .overflow_y_scroll()
-                .children(shelf)
-                .children(citations::tray(entity, now, cx))
-        });
+        let body = div()
+            .id("pending-attachment-body")
+            .debug_selector(|| "pending-attachment-body".into())
+            .flex()
+            .flex_col()
+            .gap(px(ferrite_ui::theme::S2))
+            .min_w_0()
+            .max_h(px(ferrite_ui::theme::ATTACH_TRAY_MAX_H))
+            .overflow_y_scroll()
+            .children(shelf)
+            .children(citations::tray(entity, now, cx));
         let tray = div()
                 .id("pending-attachment-tray")
                 .debug_selector(|| "pending-attachment-tray".into())
                 .when(emptied.is_none(), |tray| tray.track_focus(&focus).tab_stop(true))
-                .flex()
-                .flex_col()
-                .gap(px(ferrite_ui::theme::CH))
-                .children(header)
-                .children(body)
+                .child(body)
                 .into_any_element();
         Some(match emptied {
             Some(left) => ferrite_ui::motion::slip_shut(
@@ -1495,19 +1462,16 @@ impl TokenKind {
         }
     }
 
-    /// The icon standing where the sigil was (`$`, `@`), and its stroke; a
-    /// command keeps its `/`.
-    fn icon(self, token: &str) -> Option<(&'static str, f32)> {
-        use ferrite_ui::{icons, theme};
+    /// The icon standing where the sigil was (`$`, `@`); a command keeps
+    /// its `/`.
+    fn icon(self, token: &str) -> Option<&'static str> {
+        use ferrite_ui::icons;
         match self {
-            Self::Skill => Some((icons::BOX, theme::ICON_STROKE)),
+            Self::Skill => Some(icons::BOX),
             Self::File => {
                 let path = std::path::Path::new(token.trim_start_matches('@'));
                 let image = crate::image_viewer::is_image(path);
-                Some((
-                    if image { icons::IMAGE } else { icons::FILE },
-                    theme::ICON_STROKE,
-                ))
+                Some(if image { icons::IMAGE } else { icons::FILE })
             }
             Self::Command => None,
         }
@@ -1657,7 +1621,7 @@ fn runs_for(
         {
             run.underline = Some(UnderlineStyle {
                 color: Some(rgb(ferrite_ui::theme::TEXT_2).into()),
-                thickness: px(1.),
+                thickness: px(ferrite_ui::theme::HAIRLINE_W),
                 wavy: false,
             });
         }
@@ -1823,19 +1787,18 @@ impl Layout {
         &self,
         bounds: Bounds<Pixels>,
         scroll: usize,
-    ) -> Vec<(Bounds<Pixels>, &'static str, f32, u32)> {
+    ) -> Vec<(Bounds<Pixels>, &'static str, u32)> {
         let side = px(ferrite_ui::theme::TOKEN_ICON);
         self.tokens
             .iter()
             .filter_map(|token| {
-                let (icon, stroke) = token.kind.icon(&self.source[token.range.clone()])?;
+                let icon = token.kind.icon(&self.source[token.range.clone()])?;
                 let at = self.position(token.range.start);
                 let top = bounds.top() + at.y - self.line_height * scroll
                     + (self.line_height - side) / 2.;
                 Some((
                     Bounds::new(point(bounds.left() + at.x, top), size(side, side)),
                     icon,
-                    stroke,
                     token.kind.ink(),
                 ))
             })
@@ -2014,11 +1977,25 @@ impl Element for LineElement {
         let focused =
             self.composer.read(cx).focus_handle.is_focused(window) && window.is_window_active();
         let now = cx.background_executor().now();
+        // One caret at a time: another line holding the keyboard in the
+        // page (a Review field) has it, so this one's lit block goes dark;
+        // a float's line (the palette's) leaves it blinking under the float.
+        let elsewhere = {
+            let own = &self.composer.read(cx).focus_handle;
+            cx.try_global::<Lines>().is_some_and(|lines| {
+                lines
+                    .0
+                    .iter()
+                    .filter_map(gpui::WeakFocusHandle::upgrade)
+                    .any(|line| line != *own && line.is_focused(window))
+            })
+        };
         let (blink_from, lit, under_float) = self.composer.update(cx, |composer, cx| {
             composer.sync_focus(focused, now);
-            // One caret at a time: the comment field that holds the keyboard
-            // has it, so the main line's lit one goes dark.
-            let lit = composer.caret_lit && composer.comment_focus(window, cx).is_none();
+            // So does the comment field that holds the keyboard.
+            let lit = composer.caret_lit
+                && (composer.caret_under_float || !elsewhere)
+                && composer.comment_focus(window, cx).is_none();
             (composer.blink_from, lit, composer.caret_under_float)
         });
         // A lit line (Solo's, the focused board Pane's) draws its block
@@ -2138,7 +2115,7 @@ impl Element for LineElement {
                         ),
                         // One selection colour everywhere, whoever paints it:
                         // the translucent wash, with `TEXT` runs over it.
-                        ferrite_ui::theme::ACCENT_SOFT,
+                        ferrite_ui::theme::SELECTION,
                     )
                     .corner_radii(radius)
                 })
@@ -2282,11 +2259,10 @@ fn paint_text(
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
         // The selection wash and the caret under the glyphs; the tokens'
         // icons in their slots.
-        for (square, icon, stroke, ink) in layout.icons(bounds, scroll) {
-            let side = f32::from(square.size.width);
+        for (square, icon, ink) in layout.icons(bounds, scroll) {
             let _ = window.paint_svg(
                 square,
-                ferrite_ui::icons::stroked_key(icon, side, stroke),
+                icon.into(),
                 None,
                 gpui::TransformationMatrix::unit(),
                 rgb(ink).into(),
@@ -2998,6 +2974,43 @@ mod tests {
         cx.update(|window, cx| window.focus(&cx.focus_handle(), cx));
         cx.run_until_parked();
         assert_eq!(caret(cx), Some(Caret::Hidden));
+    }
+
+    /// One caret at a time: a lit line (Solo's) goes dark while another
+    /// line, a Review field say, holds the keyboard.
+    #[gpui::test]
+    fn a_lit_caret_goes_dark_while_another_line_holds_the_keyboard(cx: &mut TestAppContext) {
+        struct Two {
+            lit: Entity<Composer>,
+            field: Entity<Composer>,
+        }
+        impl Render for Two {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .w(px(BOX_W))
+                    .line_height(px(ferrite_ui::theme::COMPOSER_ROW_H))
+                    .child(self.lit.clone())
+                    .child(self.field.clone())
+            }
+        }
+        let (two, cx) = cx.add_window_view(|_, cx| Two {
+            lit: cx.new(Composer::new),
+            field: cx.new(Composer::new),
+        });
+        let (lit, field) = two.read_with(cx, |two, _| (two.lit.clone(), two.field.clone()));
+        lit.update(cx, |composer, cx| composer.set_caret_lit(true, false, cx));
+        cx.run_until_parked();
+        let caret = |cx: &mut VisualTestContext| lit.read_with(cx, |c, _| c.last_caret);
+        assert_eq!(caret(cx), Some(Caret::Bar(1.0)), "lit, the keyboard on no line");
+
+        cx.update(|window, cx| {
+            let handle = field.read(cx).focus_handle.clone();
+            window.focus(&handle, cx)
+        });
+        cx.run_until_parked();
+        two.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(caret(cx), Some(Caret::Hidden), "the field holding the keyboard has the caret");
     }
 
     /// The block's alpha on screen at `at`: the last draw at or before it.

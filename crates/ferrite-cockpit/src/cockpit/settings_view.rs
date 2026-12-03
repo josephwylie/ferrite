@@ -81,9 +81,6 @@ impl CockpitView {
             SettingsEvent::UpdateFerrite(window) => {
                 self.in_window(window, Self::press_ferrite_update, cx)
             }
-            SettingsEvent::Closed => {
-                self.hide_sheet(cx);
-            }
         }
     }
 

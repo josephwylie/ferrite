@@ -19,7 +19,6 @@ pub mod hunks;
 pub mod image_viewer;
 pub mod line;
 mod link_chip;
-pub mod mark;
 pub mod page;
 pub mod pane;
 pub mod preview;
@@ -27,6 +26,7 @@ pub mod prompt_drop;
 pub mod quote;
 pub mod rich;
 pub mod select;
+pub mod status;
 pub mod transcript;
 pub mod visual;
 
@@ -39,6 +39,10 @@ mod tests {
             ("lib.rs", include_str!("lib.rs")),
             ("pane.rs", include_str!("pane.rs")),
             ("pane/text.rs", include_str!("pane/text.rs")),
+            ("pane/block.rs", include_str!("pane/block.rs")),
+            ("pane/prompt.rs", include_str!("pane/prompt.rs")),
+            ("pane/tools.rs", include_str!("pane/tools.rs")),
+            ("pane/turn_end.rs", include_str!("pane/turn_end.rs")),
             ("pane/composer.rs", include_str!("pane/composer.rs")),
             (
                 "pane/background_work.rs",
@@ -52,8 +56,12 @@ mod tests {
             ("transcript/rows.rs", include_str!("transcript/rows.rs")),
             ("transcript/scroll.rs", include_str!("transcript/scroll.rs")),
             ("transcript/reply.rs", include_str!("transcript/reply.rs")),
+            ("transcript/actions.rs", include_str!("transcript/actions.rs")),
+            ("transcript/arrival.rs", include_str!("transcript/arrival.rs")),
+            ("transcript/divider.rs", include_str!("transcript/divider.rs")),
+            ("transcript/pill.rs", include_str!("transcript/pill.rs")),
+            ("transcript/render_row.rs", include_str!("transcript/render_row.rs")),
             ("rich.rs", include_str!("rich.rs")),
-            ("mark.rs", include_str!("mark.rs")),
             ("composer.rs", include_str!("composer.rs")),
             ("attachments.rs", include_str!("attachments.rs")),
             ("image_viewer.rs", include_str!("image_viewer.rs")),
@@ -67,7 +75,6 @@ mod tests {
             ("details/lineage.rs", include_str!("details/lineage.rs")),
             ("cell.rs", include_str!("cell.rs")),
             ("cell/footer.rs", include_str!("cell/footer.rs")),
-            ("cell/hero.rs", include_str!("cell/hero.rs")),
             ("preview.rs", include_str!("preview.rs")),
             ("prompt_drop.rs", include_str!("prompt_drop.rs")),
             ("file_links.rs", include_str!("file_links.rs")),

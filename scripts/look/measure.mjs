@@ -220,7 +220,7 @@ async function probe(page, cdp, selector, pseudo) {
     const cs = getComputedStyle(el), r = el.getBoundingClientRect();
     const s = {}; for (const p of props) s[p] = cs[p];
     const icon = el.querySelector('svg.i');
-    return { rect: [r.x, r.y, r.width, r.height], s, iconColor: icon ? getComputedStyle(icon).color : null };
+    return { rect: [r.x, r.y, r.width, r.height], s, iconColor: icon ? getComputedStyle(icon).color : null, viewBox: el.viewBox?.baseVal?.width || 0 };
   }, PROPS);
   if (id) await cdp.send('CSS.forcePseudoState', { nodeId: id, forcedPseudoClasses: [] });
   return out;
@@ -262,7 +262,8 @@ function fact(get, p) {
     maxw: () => (s.maxWidth.endsWith('px') ? px(num(s.maxWidth)) : s.maxWidth), 'margin-bottom': () => px(num(s.marginBottom)),
     'margin-top': () => px(num(s.marginTop)), 'padding-left': () => px(num(s.paddingLeft)), 'padding-bottom': () => px(num(s.paddingBottom)),
     'border-left': () => `${px(num(s.borderLeftWidth))} ${normColor(s.borderLeftColor)}`, 'border-bottom': () => `${px(num(s.borderBottomWidth))} ${normColor(s.borderBottomColor)}`,
-    stroke: () => px(num(s.strokeWidth)), 'align-self': () => s.alignSelf, scale: () => (s.scale === 'none' ? '1' : s.scale),
+    // As drawn: an SVG's stroke-width is in its viewBox's units, so it scales with the drawn width.
+    stroke: () => px(num(s.strokeWidth) * (p.viewBox ? w / p.viewBox : 1)), 'align-self': () => s.alignSelf, scale: () => (s.scale === 'none' ? '1' : s.scale),
     box: () => (parseColor(s.backgroundColor).a === 0 && s.boxShadow === 'none' && !num(s.borderTopWidth) ? 'none' : 'boxed'),
   };
   if (get.startsWith('tdur:')) return transitionMs(s, get.slice(5));

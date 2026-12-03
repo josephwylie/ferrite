@@ -1,20 +1,18 @@
-//! Changes (Claude's, `changes-split.png`, `changes-more-menu.png`): the
-//! checkout's diff as one scroll of files: the Panel's Changes Surface (ADR
-//! 0039).
+//! Changes, the prototype's: the checkout's diff as one scroll of files,
+//! the Panel's Changes Surface (ADR 0039).
 //!
-//! - **Its toolbar** (T3's diff toolbar, 28 tall under the Panel's head):
-//!   the scope as a dropdown at the left — `All changes` (against the base
-//!   branch), `Uncommitted changes` (the default) or `Compare against ›` a
-//!   branch — and, against a branch, `Comparing <head> against <base>`, the
-//!   base a dropdown of its own. At the right, 14px tools: Refresh,
-//!   Collapse or Expand all, Wrap, Whitespace, Hide test files, then `⋯`.
-//!   T3's Stacked/Split toggle and File tree wait for a split diff and a
-//!   tree of the changed files, which the diff body does not have yet.
-//! - **Each file:** `▾ name dir`, its `+N` (and `−N`), a circle that marks it
-//!   reviewed (and folds it away), `↗` to open it in Files, then its hunks
-//!   as the panel draws them (`panel::hunks`).
-//! - **`⋯`:** Collapse all files, Expand all files, Word wrap, Hide
-//!   whitespace changes, Refresh.
+//! - **Its row** (under the Panel's head): the scope picker at the left —
+//!   `All changes` (against the base branch), `Uncommitted changes` (the
+//!   default) or `Compare against ›` a branch — and the total `+N −M` at
+//!   the right. The picker's menu also holds the view's verbs: Collapse
+//!   and Expand all files, Word wrap, Hide whitespace changes, Hide test
+//!   files, Refresh. Against a branch, `Comparing <head> against <base>`
+//!   follows, the base a dropdown of its own.
+//! - **Each file** (`file_row::file_row`): its fold chevron, name and folder,
+//!   `+N −M`, and under the pointer its stage, its reviewed mark (which
+//!   folds it away) and `↗` to open it in Files; then, unfolded, its hunks
+//!   (`ferrite_pane::hunks`). As the Review's, the first file is open and
+//!   the rest folded until the operator opens them.
 //!
 //! The diff is the Review core's (`ferrite_reviewr::ferrite::review_against`),
 //! read off the UI thread whenever the pane opens, the scope changes or
@@ -39,12 +37,11 @@ use ferrite_core::changes::Scope as ReadScope;
 use ferrite_core::machine::Bridge;
 use ferrite_core::pull_request::{PrSource, PrTarget};
 use ferrite_core::ThreadKey;
-use ferrite_pane::composer::{Composer, Role};
 use ferrite_pane::hunks::{hunks_element, shown, Layout, Line, Shown, Sign};
 use ferrite_ui::answer::answered;
 use ferrite_ui::components::{IconState, MenuDoor};
 use ferrite_ui::source::Source;
-use ferrite_ui::theme::{self, FLOAT};
+use ferrite_ui::theme;
 use ferrite_ui::{icons, menu};
 use gpui::prelude::*;
 use gpui::{
@@ -152,15 +149,6 @@ pub enum Row {
     Sub(Sub),
 }
 
-/// The toolbar's dropdowns, each a menu the window opens at the press.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Dropdown {
-    /// The scope: All, Uncommitted, Compare against.
-    Scope,
-    /// `Comparing <head> against <base>`'s base: the branches.
-    Base,
-}
-
 /// How far past the list's viewport files are laid out.
 const OVERDRAW: f32 = 400.0;
 
@@ -218,7 +206,9 @@ pub struct Changes {
     /// Files marked reviewed (folded, their circle filled), each with the
     /// revision of the hunks that were reviewed.
     reviewed: HashMap<String, u64>,
-    folded: HashSet<String>,
+    /// The files shown unfolded: on a read with none of them open, the
+    /// first not reviewed.
+    open: HashSet<String>,
     wrap: bool,
     hide_whitespace: bool,
     /// Test files left out of the list (`is_test_path`).
@@ -226,16 +216,14 @@ pub struct Changes {
     /// The list of files, one item each: only the files in view are laid
     /// out.
     scroll: ListState,
-    /// Where in the read's files each item of the list is: the files the
-    /// filter and Hide test files leave.
+    /// Where in the read's files each item of the list is: the files Hide
+    /// test files leaves.
     listed: Vec<usize>,
     /// The branches `Compare against ›` lists, as of the last read.
     branches: Vec<String>,
     /// Bumped by every read, so a late answer for an old scope is dropped.
     generation: u64,
     stage_generation: u64,
-    /// The filter field over the files: only names it matches are listed.
-    filter: Entity<Composer>,
     /// The last stage or unstage git refused, until the next one replaces it
     /// or Refresh clears it.
     stage_failure: Option<StageFailure>,
@@ -266,23 +254,37 @@ impl Changes {
             .collect();
         for path in stale {
             self.reviewed.remove(&path);
-            self.folded.remove(&path);
+            self.open.insert(path);
         }
     }
 
-    /// List the files the filter and Hide test files leave, every one
+    /// A read landed: its files listed, a review of content since changed
+    /// forgotten, and the first file not reviewed open when none is.
+    fn land(&mut self, files: Vec<File>) {
+        self.forget_stale_reviews(&files);
+        self.open.retain(|path| files.iter().any(|file| &file.path == path));
+        if self.open.is_empty() {
+            self.open.extend(
+                files
+                    .iter()
+                    .find(|file| !self.reviewed.contains_key(&file.path))
+                    .map(|file| file.path.clone()),
+            );
+        }
+        self.load = Load::Read(files);
+    }
+
+    /// List the files Hide test files leaves, every one
     /// measured again on the next frame (a fold, the wrap or the read may
     /// have changed its height), at the same place in the list. Until a
     /// read lands the list stands as it was.
-    fn relist(&mut self, cx: &App) {
+    fn relist(&mut self) {
         let Load::Read(files) = &self.load else {
             return;
         };
-        let wanted = self.filter.read(cx).text().trim().to_lowercase();
         let listed: Vec<usize> = files
             .iter()
             .enumerate()
-            .filter(|(_, file)| wanted.is_empty() || file.path.to_lowercase().contains(&wanted))
             .filter(|(_, file)| !self.hide_tests || !is_test_path(&file.path))
             .map(|(at, _)| at)
             .collect();
@@ -298,12 +300,12 @@ impl Changes {
         self.listed = listed;
     }
 
-    fn new(scope: Scope, filter: Entity<Composer>) -> Self {
+    fn new(scope: Scope) -> Self {
         Self {
             scope,
             load: Load::Reading,
             reviewed: HashMap::new(),
-            folded: HashSet::new(),
+            open: HashSet::new(),
             wrap: true,
             hide_whitespace: false,
             hide_tests: false,
@@ -312,7 +314,6 @@ impl Changes {
             branches: Vec::new(),
             generation: 0,
             stage_generation: 0,
-            filter,
             stage_failure: None,
             refreshing: false,
             refresh_failure: None,
@@ -465,8 +466,8 @@ impl PartialEq for Origin {
 pub struct ChangesInputs {
     pub head: Option<SharedString>,
     pub default_branch: Option<SharedString>,
-    /// The `⋯` button's door, for the diff drawn.
-    pub more: MenuDoor,
+    /// The scope picker's door, for the diff drawn.
+    pub scope: MenuDoor,
 }
 
 /// A diff drawn as a view of its own, for a view of another crate to hold
@@ -505,10 +506,10 @@ pub enum ChangesEvent {
     Stage { diff: Diff, path: String, stage: bool },
     /// A file's `↗`: it opens in Files.
     Open { thread: ThreadKey, path: String },
-    /// The scope or the base dropdown, at the press.
-    Menu { dropdown: Dropdown, diff: Diff, at: Point<Pixels> },
-    /// A press on the `⋯` button.
-    More { diff: Diff },
+    /// A press on the scope picker.
+    Scope { diff: Diff },
+    /// The base dropdown, at the press.
+    Base { diff: Diff, at: Point<Pixels> },
 }
 
 
@@ -550,25 +551,13 @@ impl ChangesView {
         self.diffs.retain(|diff, _| diff.thread().is_none_or(&keep));
     }
 
-    /// `diff`, with its filter field, unless it is made already: whether it
-    /// was made now, and so is to be read.
-    pub fn make(&mut self, diff: Diff, cx: &mut Context<Self>) -> bool {
+    /// `diff`, unless it is made already: whether it was made now, and so
+    /// is to be read.
+    pub fn make(&mut self, diff: Diff) -> bool {
         if self.diffs.contains_key(&diff) {
             return false;
         }
-        let filter = cx.new(|cx| {
-            let mut field = Composer::new(cx);
-            field.set_role(Role::Field(None), cx);
-            field
-        });
-        cx.subscribe(&filter, move |view, _, _: &ferrite_pane::composer::Edited, cx| {
-            if let Some(changes) = view.diffs.get_mut(&diff) {
-                changes.relist(cx);
-            }
-            cx.notify()
-        })
-        .detach();
-        self.diffs.insert(diff, Changes::new(diff.scope(), filter));
+        self.diffs.insert(diff, Changes::new(diff.scope()));
         true
     }
 
@@ -633,15 +622,14 @@ impl ChangesView {
                     return;
                 }
                 if let Some(changes) = view.diffs.get_mut(&diff).filter(|c| c.generation == generation) {
-                    changes.load = match outcome {
+                    match outcome {
                         Ok((files, branches)) => {
                             changes.branches = branches;
-                            changes.forget_stale_reviews(&files);
-                            Load::Read(files)
+                            changes.land(files);
                         }
-                        Err(why) => Load::Failed(why.to_string().into()),
-                    };
-                    changes.relist(cx);
+                        Err(why) => changes.load = Load::Failed(why.to_string().into()),
+                    }
+                    changes.relist();
                     cx.notify();
                 }
             }).ok();
@@ -679,9 +667,8 @@ impl ChangesView {
                     changes.refreshing = false;
                     match files {
                         Ok(files) => {
-                            changes.forget_stale_reviews(&files);
-                            changes.load = Load::Read(files);
-                            changes.relist(cx);
+                            changes.land(files);
+                            changes.relist();
                         }
                         Err(error) if matches!(changes.load, Load::Read(_)) => {
                             changes.refresh_failure = Some(error.to_string().into());
@@ -740,8 +727,8 @@ impl ChangesView {
         let Some(changes) = self.diffs.get_mut(&diff) else {
             return;
         };
-        changes.folded.remove(path);
-        changes.relist(cx);
+        changes.open.insert(path.to_string());
+        changes.relist();
         if let Load::Read(files) = &changes.load {
             let item = files
                 .iter()
@@ -778,31 +765,32 @@ impl ChangesView {
                 cx.emit(ChangesEvent::Read { diff, keep_shown: false });
                 return;
             }
-            Verb::CollapseAll => {
+            Verb::CollapseAll => changes.open.clear(),
+            Verb::ExpandAll => {
                 if let Load::Read(files) = &changes.load {
-                    changes.folded = files.iter().map(|file| file.path.clone()).collect();
+                    changes.open = files.iter().map(|file| file.path.clone()).collect();
                 }
             }
-            Verb::ExpandAll => changes.folded.clear(),
             Verb::ToggleWrap => changes.wrap = !changes.wrap,
             Verb::ToggleWhitespace => changes.hide_whitespace = !changes.hide_whitespace,
             Verb::ToggleTests => changes.hide_tests = !changes.hide_tests,
             Verb::Refresh => {
                 changes.stage_failure = None;
                 cx.emit(ChangesEvent::Read { diff, keep_shown: false });
+                cx.notify();
                 return;
             }
         }
-        changes.relist(cx);
+        changes.relist();
         cx.notify();
     }
 
     fn toggle_fold(&mut self, diff: Diff, path: &str, cx: &mut Context<Self>) {
         if let Some(changes) = self.diffs.get_mut(&diff) {
-            if !changes.folded.remove(path) {
-                changes.folded.insert(path.to_string());
+            if !changes.open.remove(path) {
+                changes.open.insert(path.to_string());
             }
-            changes.relist(cx);
+            changes.relist();
             cx.notify();
         }
     }
@@ -810,33 +798,49 @@ impl ChangesView {
     fn toggle_reviewed(&mut self, diff: Diff, path: &str, cx: &mut Context<Self>) {
         if let Some(changes) = self.diffs.get_mut(&diff) {
             if changes.reviewed.remove(path).is_some() {
-                changes.folded.remove(path);
+                changes.open.insert(path.to_string());
             } else if let Load::Read(files) = &changes.load {
                 if let Some(file) = files.iter().find(|file| file.path == path) {
                     changes.reviewed.insert(path.to_string(), file.revision);
-                    changes.folded.insert(path.to_string());
+                    changes.open.remove(path);
                 }
             }
-            changes.relist(cx);
+            changes.relist();
             cx.notify();
         }
     }
 
-    /// The rows of the scope dropdown.
-    pub fn scope_rows(&self, diff: Diff) -> Vec<Option<(menu::Item, Row)>> {
+    /// The scope picker's menu: a Thread's scopes (a pull request has the
+    /// one), then the view's verbs.
+    pub fn menu_rows(&self, diff: Diff) -> Vec<Option<(menu::Item, Row)>> {
         let Some(changes) = self.diffs.get(&diff) else {
             return Vec::new();
         };
-        let row = |label: &'static str, scope: Scope, verb: Verb| {
+        let row = |label: &'static str, checked: bool, verb: Verb| {
             let mut item = menu::Item::new(label);
-            item.checked = changes.scope == scope;
+            item.checked = checked;
             Some((item, Row::Verb(verb)))
         };
-        vec![
-            row("All changes", Scope::All, Verb::All),
-            row("Uncommitted changes", Scope::Uncommitted, Verb::Uncommitted),
-            Some((menu::Item::new("Compare against"), Row::Sub(Sub))),
-        ]
+        let mut rows = Vec::new();
+        if diff.local_thread().is_some() {
+            rows.extend([
+                row("All changes", changes.scope == Scope::All, Verb::All),
+                row("Uncommitted changes", changes.scope == Scope::Uncommitted, Verb::Uncommitted),
+                Some((menu::Item::new("Compare against"), Row::Sub(Sub))),
+                None,
+            ]);
+        }
+        rows.extend([
+            row("Collapse all files", false, Verb::CollapseAll),
+            row("Expand all files", false, Verb::ExpandAll),
+            None,
+            row("Word wrap", changes.wrap, Verb::ToggleWrap),
+            row("Hide whitespace changes", changes.hide_whitespace, Verb::ToggleWhitespace),
+            row("Hide test files", changes.hide_tests, Verb::ToggleTests),
+            None,
+            row("Refresh", false, Verb::Refresh),
+        ]);
+        rows
     }
 
     /// `Compare against ›`: the branches, the standing one ticked.
@@ -856,32 +860,6 @@ impl ChangesView {
             .collect()
     }
 
-    /// The Changes `⋯` menu's rows.
-    pub fn more_rows(&self, diff: Diff) -> Vec<Option<(menu::Item, Verb)>> {
-        let Some(changes) = self.diffs.get(&diff) else {
-            return Vec::new();
-        };
-        let row = |label: &'static str, checked: bool, verb: Verb| {
-            let mut item = menu::Item::new(label);
-            item.checked = checked;
-            Some((item, verb))
-        };
-        vec![
-            row("Collapse all files", false, Verb::CollapseAll),
-            row("Expand all files", false, Verb::ExpandAll),
-            None,
-            row("Word wrap", changes.wrap, Verb::ToggleWrap),
-            row(
-                "Hide whitespace changes",
-                changes.hide_whitespace,
-                Verb::ToggleWhitespace,
-            ),
-            row("Hide test files", changes.hide_tests, Verb::ToggleTests),
-            None,
-            row("Refresh", false, Verb::Refresh),
-        ]
-    }
-
     // ------------------------------------------------------------ drawing
 
     pub fn pane(&self, diff: Diff, inputs: ChangesInputs, cx: &mut Context<Self>) -> Div {
@@ -896,7 +874,7 @@ impl ChangesView {
             }
             Load::Read(_) => {
                 let list = if changes.listed.is_empty() {
-                    note("No files match").into_any_element()
+                    note("Only test files changed").into_any_element()
                 } else {
                     div()
                         .debug_selector(|| "changes-scroll".into())
@@ -913,49 +891,12 @@ impl ChangesView {
                         )
                         .into_any_element()
                 };
-                let empty = changes.filter.read(cx).text().trim().is_empty();
                 div()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_h_0()
                     .children(changes.stage_failure.as_ref().map(stage_failure_note))
-                    .child(
-                        div()
-                            .debug_selector(|| "changes-filter".into())
-                            .flex()
-                            .flex_shrink_0()
-                            .items_center()
-                            .gap(px(theme::S4))
-                            .h(px(theme::CTL))
-                            .mx(px(theme::S4))
-                            .px(px(theme::S4))
-                            .rounded(px(theme::R_CTL))
-                            .bg(rgb(FLOAT))
-                            .child(icons::icon(
-                                icons::SEARCH,
-                                theme::ICON,
-                                theme::TEXT_2,
-                            ))
-                            .child(
-                                div()
-                                    .relative()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(theme::T_MD))
-                                    .child(changes.filter.clone())
-                                    .when(empty, |line| {
-                                        line.child(
-                                            div()
-                                                .absolute()
-                                                .top_0()
-                                                .left_0()
-                                                .text_color(rgb(theme::TEXT_2))
-                                                .child("Filter files"),
-                                        )
-                                    }),
-                            ),
-                    )
                     .child(list)
                     .into_any_element()
             }
@@ -1008,69 +949,41 @@ impl ChangesView {
         )
     }
 
-    /// T3's diff toolbar: the scope and what it compares at the left, the
-    /// view's tools at the right.
+    /// The row under the Panel's head (see the module doc): the scope
+    /// picker and the total; against a branch, what it compares.
     fn head(diff: Diff, changes: &Changes, inputs: ChangesInputs, cx: &mut Context<Self>) -> Div {
         use theme::*;
-        let all_folded = matches!(&changes.load, Load::Read(files)
-            if !files.is_empty() && files.iter().all(|file| changes.folded.contains(&file.path)));
-        let tool =
-            |key: &'static str, glyph: &'static str, tip: &'static str, state: IconState, verb: Verb| {
-                use ferrite_ui::components::{icon_button_as, IconSize, Tip as _};
-                icon_button_as(key, glyph, IconSize::Compact, tip, state, cx)
-                    .tip(tip)
-                    .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        view.run_verb(diff, verb, cx);
-                    }))
-            };
-        let press = cx.listener(move |_, _: &(), _, cx| cx.emit(ChangesEvent::More { diff }));
-        let (fold_tip, fold_verb) = if all_folded {
-            ("Expand all files", Verb::ExpandAll)
-        } else {
-            ("Collapse all files", Verb::CollapseAll)
+        let ChangesInputs { head, default_branch, scope } = inputs;
+        let press = cx.listener(move |_, _: &(), _, cx| cx.emit(ChangesEvent::Scope { diff }));
+        // A published PR cannot switch to a local checkout scope.
+        let picker = matches!(diff, Diff::Changes(_)).then(|| {
+            let open = scope.up();
+            scope.button(
+                ferrite_ui::components::picker(
+                    "changes-scope",
+                    SharedString::from(changes.scope.label()),
+                    open,
+                    cx,
+                )
+                .debug_selector(|| "changes-scope".into()),
+                "Scope and view",
+                move |window, cx| press(&(), window, cx),
+            )
+        });
+        let total = match &changes.load {
+            Load::Read(files) if !files.is_empty() => {
+                let added: u32 = files.iter().map(|file| file.added).sum();
+                let removed: u32 = files.iter().map(|file| file.removed).sum();
+                Some(
+                    ferrite_ui::components::tabular(div())
+                        .debug_selector(|| "changes-total".into())
+                        .flex_shrink_0()
+                        .text_size(px(T_SM))
+                        .child(ferrite_pane::pane::trail_diff_stat(added as usize, removed as usize)),
+                )
+            }
+            _ => None,
         };
-        let tools = div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(S1))
-            .child(tool(
-                "changes-refresh",
-                icons::REFRESH,
-                "Refresh",
-                IconState::Plain,
-                Verb::Refresh,
-            ))
-            .child(tool(
-                "changes-fold-all",
-                icons::COLLAPSE_ALL,
-                fold_tip,
-                IconState::Plain,
-                fold_verb,
-            ))
-            .child(tool(
-                "changes-wrap",
-                icons::TEXT_WRAP,
-                "Word wrap",
-                IconState::Toggle(changes.wrap),
-                Verb::ToggleWrap,
-            ))
-            .child(tool(
-                "changes-whitespace",
-                icons::PILCROW,
-                "Hide whitespace changes",
-                IconState::Toggle(changes.hide_whitespace),
-                Verb::ToggleWhitespace,
-            ))
-            .child(tool(
-                "changes-hide-tests",
-                icons::FLASK_OFF,
-                "Hide test files",
-                IconState::Toggle(changes.hide_tests),
-                Verb::ToggleTests,
-            ));
-        let ChangesInputs { head, default_branch, more } = inputs;
         let base = match &changes.scope {
             Scope::Uncommitted => None,
             Scope::All => Some(
@@ -1090,8 +1003,10 @@ impl ChangesView {
                 .min_w_0()
                 .items_center()
                 .gap(px(S2))
+                .px(px(S5))
+                .pb(px(S4))
                 .text_size(px(T_SM))
-                .text_color(rgb(TEXT_2))
+                .text_color(rgb(TEXT_3))
                 .child(
                     div()
                         .min_w_0()
@@ -1108,84 +1023,36 @@ impl ChangesView {
                         .gap(px(S1))
                         .px(px(S2))
                         .rounded(px(R_CTL))
-                        .text_color(rgb(TEXT))
+                        .text_color(rgb(TEXT_2))
                         .cursor_pointer()
-                        .hover(|base| base.bg(SEL))
+                        .hover(|base| base.bg(HOVER).text_color(rgb(TEXT)))
                         .child(SharedString::from(base))
-                        .child(icons::icon(icons::CHEVRON_DOWN, ICON_SM, TEXT_2))
+                        .child(icons::icon(icons::CHEVRON_DOWN, ICON_SM, TEXT_3))
                         .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
                             cx.stop_propagation();
-                            cx.emit(ChangesEvent::Menu {
-                                dropdown: Dropdown::Base,
-                                diff,
-                                at: event.position(),
-                            });
+                            cx.emit(ChangesEvent::Base { diff, at: event.position() });
                         })),
                 )
         });
         div()
             .debug_selector(|| "changes-toolbar".into())
             .flex()
+            .flex_col()
             .flex_shrink_0()
-            .items_center()
-            .justify_between()
-            .gap(px(S4))
-            .h(px(CTL))
-            .px(px(S4))
             .child(
                 div()
                     .flex()
-                    .flex_1()
-                    .min_w_0()
                     .items_center()
                     .gap(px(S4))
-                    // A published PR cannot switch to a local checkout scope.
-                    .when(matches!(diff, Diff::Changes(_)), |left| {
-                        left.child(
-                            div()
-                                .id("changes-scope")
-                                .debug_selector(|| "changes-scope".into())
-                                .flex()
-                                .flex_shrink_0()
-                                .items_center()
-                                .gap(px(S2))
-                                .h(px(CTL_SM))
-                                .px(px(S4))
-                                .rounded(px(R_CTL))
-                                .bg(SEL)
-                                .text_size(px(T_SM))
-                                .font_weight(W_LABEL)
-                                .cursor_pointer()
-                                .hover(|scope| scope.bg(SEL))
-                                .child(SharedString::from(changes.scope.label()))
-                                .child(icons::icon(
-                                    icons::CHEVRON_DOWN,
-                                    ICON,
-                                    TEXT_2,
-                                ))
-                                .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    cx.emit(ChangesEvent::Menu {
-                                        dropdown: Dropdown::Scope,
-                                        diff,
-                                        at: event.position(),
-                                    });
-                                })),
-                        )
-                        .children(comparing)
-                    }),
+                    .pt(px(S2))
+                    .pb(px(S4))
+                    .pl(px(S2))
+                    .pr(px(S5))
+                    .children(picker)
+                    .child(div().flex_1())
+                    .children(total),
             )
-            .child(tools.child(more.button(
-                ferrite_ui::components::icon_button(
-                    "changes-more",
-                    icons::ELLIPSIS,
-                    ferrite_ui::components::IconSize::Standard,
-                    "More",
-                    cx,
-                ),
-                "More",
-                move |window, cx| press(&(), window, cx),
-            )))
+            .children(comparing)
     }
 
     /// The list's `item`th file, as wide as the list so an unwrapped
@@ -1211,7 +1078,7 @@ impl ChangesView {
         cx: &mut Context<Self>,
     ) -> Div {
         use theme::*;
-        let folded = changes.folded.contains(&file.path);
+        let folded = !changes.open.contains(&file.path);
         let reviewed = changes.reviewed.get(&file.path) == Some(&file.revision);
         let (name, dir) = match file.path.rsplit_once('/') {
             Some((dir, name)) => (name.to_string(), dir.to_string()),
@@ -1220,98 +1087,39 @@ impl ChangesView {
         let (fold_path, review_path, open_path) =
             (file.path.clone(), file.path.clone(), file.path.clone());
         let (stage_path, staged) = (file.path.clone(), file.staged);
-        let stat = div()
-            .flex()
-            .flex_shrink_0()
-            .gap(px(S2))
-            .text_size(px(T_SM))
-            .child(
-                div()
-                    .text_color(rgb(OK))
-                    .child(SharedString::from(format!("+{}", file.added))),
-            )
-            .children((file.removed > 0).then(|| {
-                div()
-                    .text_color(rgb(DANGER))
-                    .child(SharedString::from(format!("\u{2212}{}", file.removed)))
-            }));
-        // A door of this file's head, its key naming the file's row.
+        let row_id = SharedString::from(format!("changes-file-{at}"));
+        // The doors show while the row is under the pointer.
+        let lit = ferrite_ui::motion::hover_t(&ferrite_ui::pointer::hover_key(&row_id.clone().into())) > 0.0;
+        // A door of this file's row, its key naming the row.
         let door = |key: String, glyph: &'static str, tip: &'static str, state: IconState| {
             use ferrite_ui::components::{icon_button_as, IconSize, Tip as _};
-            icon_button_as(key, glyph, IconSize::Standard, tip, state, cx).tip(tip)
+            icon_button_as(key, glyph, IconSize::Inline, tip, state, cx).tip(tip)
         };
-        let head = div()
-            .id(SharedString::from(format!("changes-file-{at}")))
-            .debug_selector(move || format!("changes-file-{at}"))
+        let doors = div()
             .flex()
+            .when(!lit, |doors| doors.hidden())
             .flex_shrink_0()
             .items_center()
-            .gap(px(S4))
-            .h(px(BAR))
-            .px(px(S4))
-            .cursor_pointer()
-            .text_size(px(T_MD))
-            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                view.toggle_fold(diff, &fold_path, cx)
-            }))
-            .child(ferrite_ui::components::chevron_at(
-                if folded { 0. } else { 1. },
-                ICON_SM,
-                TEXT_2,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(S2))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(
-                        div()
-                            .text_color(rgb(if reviewed { TEXT_2 } else { TEXT }))
-                            .child(SharedString::from(name)),
-                    )
-                    .child(
-                        div()
-                            .text_color(rgb(TEXT_2))
-                            .child(SharedString::from(dir)),
-                    ),
-            )
-            .child(stat)
-            .when(diff.local_thread().is_some(), |head| {
-                head.child(
+            .gap(px(S1))
+            .when(diff.local_thread().is_some(), |doors| {
+                doors.child(
                     door(
                         format!("changes-stage-{at}"),
-                        if file.staged {
-                            icons::CHECK
-                        } else {
-                            icons::PLUS
-                        },
-                        if file.staged { "Unstage" } else { "Stage" },
-                        if file.staged { IconState::Done } else { IconState::Plain },
+                        if staged { icons::CHECK } else { icons::PLUS },
+                        if staged { "Unstage" } else { "Stage" },
+                        if staged { IconState::Done } else { IconState::Plain },
                     )
-                    .on_click(cx.listener(
-                        move |_, _: &ClickEvent, _, cx| {
-                            cx.stop_propagation();
-                            cx.emit(ChangesEvent::Stage { diff, path: stage_path.clone(), stage: !staged });
-                        },
-                    )),
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(ChangesEvent::Stage { diff, path: stage_path.clone(), stage: !staged });
+                    })),
                 )
             })
             .child(
                 door(
                     format!("changes-reviewed-{at}"),
-                    if reviewed {
-                        icons::CHECK_CIRCLE
-                    } else {
-                        icons::CIRCLE_DASHED
-                    },
-                    if reviewed {
-                        "Mark as not reviewed"
-                    } else {
-                        "Mark as reviewed"
-                    },
+                    if reviewed { icons::CHECK_CIRCLE } else { icons::CIRCLE_DASHED },
+                    if reviewed { "Mark as not reviewed" } else { "Mark as reviewed" },
                     if reviewed { IconState::Done } else { IconState::Plain },
                 )
                 .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
@@ -1319,29 +1127,64 @@ impl ChangesView {
                     view.toggle_reviewed(diff, &review_path, cx);
                 })),
             )
-            .when_some(diff.local_thread(), |head, thread| {
-                head.child(
-                    door(
-                        format!("changes-open-{at}"),
-                        icons::EXTERNAL,
-                        "Open file",
-                        IconState::Plain,
-                    )
-                    .on_click(cx.listener(
-                        move |_, _: &ClickEvent, _, cx| {
+            .when_some(diff.local_thread(), |doors, thread| {
+                doors.child(
+                    door(format!("changes-open-{at}"), icons::EXTERNAL, "Open file", IconState::Plain).on_click(
+                        cx.listener(move |_, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
                             cx.emit(ChangesEvent::Open { thread, path: open_path.clone() });
-                        },
-                    )),
+                        }),
+                    ),
                 )
             });
+        let ink = if folded { TEXT_2 } else { TEXT };
+        let parts = [
+            ferrite_ui::components::chevron_at(if folded { 0. } else { 1. }, ICON_SM, ink).into_any_element(),
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(S4))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .when(reviewed, |name| name.text_color(rgb(TEXT_3)))
+                        .child(SharedString::from(name)),
+                )
+                .child(div().min_w_0().truncate().text_color(rgb(TEXT_3)).child(SharedString::from(dir)))
+                .into_any_element(),
+            ferrite_ui::components::tabular(div())
+                .flex_shrink_0()
+                .text_color(rgb(OK))
+                .child(SharedString::from(format!("+{}", file.added)))
+                .into_any_element(),
+        ]
+        .into_iter()
+        .chain((file.removed > 0).then(|| {
+            ferrite_ui::components::tabular(div())
+                .flex_shrink_0()
+                .text_color(rgb(DANGER))
+                .child(SharedString::from(format!("\u{2212}{}", file.removed)))
+                .into_any_element()
+        }))
+        .chain([doors.into_any_element()]);
+        let state = if folded {
+            ferrite_ui::file_row::FileRowState::Rest
+        } else {
+            ferrite_ui::file_row::FileRowState::Open
+        };
+        let head = ferrite_ui::file_row::file_row(row_id, state, parts, cx)
+            .debug_selector(move || format!("changes-file-{at}"))
+            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.toggle_fold(diff, &fold_path, cx)));
         let hunks = (!folded).then(|| {
             let hunks = if changes.hide_whitespace {
                 &file.hunks_without_whitespace
             } else {
                 &file.hunks
             };
-            hunks_element(at, hunks, Layout::Whole { wrap: changes.wrap })
+            hunks_element(at, hunks, Layout { wrap: changes.wrap })
         });
         div()
             .flex()
@@ -1419,13 +1262,6 @@ impl ChangesView {
         Some(format!("{} {}", failure.path, failure.message))
     }
 
-    pub fn toggle_fold_for_test(&mut self, diff: Diff, path: &str, cx: &mut Context<Self>) {
-        self.toggle_fold(diff, path, cx);
-    }
-
-    pub fn filter(&self, diff: Diff) -> Option<Entity<Composer>> {
-        Some(self.diffs.get(&diff)?.filter.clone())
-    }
 
     pub fn scope_label(&self, diff: Diff) -> Option<String> {
         Some(self.diffs.get(&diff)?.scope.label())

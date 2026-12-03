@@ -145,9 +145,7 @@ fn a_browsers_asks_never_wait_on_the_windows_thread(cx: &mut TestAppContext) {
     step(cx, "a click protects the page", |cx| shown(&view, thread, cx).0.tabs.iter().any(|tab| tab.protected));
     step(cx, "the click settles", |cx| !shown(&view, thread, cx).0.tabs.iter().any(|tab| tab.protected));
 
-    let new_tab = cx.debug_bounds("browser-new-tab").unwrap().center();
-    cx.simulate_click(new_tab, gpui::Modifiers::none());
-    tick(cx);
+    super::browser_chrome::press_page_menu(&view, thread, "New tab", cx);
     cx.simulate_input("http://localhost:5173/second");
     cx.simulate_keystrokes("enter");
     step(cx, "a second tab loads", |cx| loaded(&view, thread, "http://localhost:5173/second", cx));
@@ -181,12 +179,12 @@ fn a_server_that_never_answers_a_browser_ask_leaves_the_window_responsive(cx: &m
 
     silent.store(true, Ordering::SeqCst);
     waits::start();
-    let reload = cx.debug_bounds("browser-reload").unwrap().center();
+    let reload = super::browser_chrome::page_menu_row(&view, thread, "Reload", cx);
     let pressed = std::time::Instant::now();
     cx.simulate_click(reload, gpui::Modifiers::none());
     let press = pressed.elapsed();
 
-    let (pumps, renders) = (crate::cockpit::drawn::pumps(), crate::cockpit::RENDERS.with(std::cell::Cell::get));
+    let (pumps, renders) = (crate::cockpit::drawn::pumps(), crate::cockpit::drawn::cockpit_renders());
     let beats = std::time::Instant::now();
     for width in 0..20 {
         cx.simulate_resize(gpui::size(px(1600. - width as f32), px(900.)));
@@ -197,7 +195,7 @@ fn a_server_that_never_answers_a_browser_ask_leaves_the_window_responsive(cx: &m
     }
     let beats = beats.elapsed();
     let pumped = crate::cockpit::drawn::pumps() - pumps;
-    let drew = crate::cockpit::RENDERS.with(std::cell::Cell::get) - renders;
+    let drew = crate::cockpit::drawn::cockpit_renders() - renders;
     let (_, outstanding) = shown(&view, thread, cx);
     let waited: Vec<_> = waits::take().into_iter().filter(|wait| wait.op.starts_with("browser") && wait.waited).collect();
     eprintln!("SILENT_SERVER press={press:?} beats={beats:?} pumps={pumped} renders={drew} waited={waited:?}");

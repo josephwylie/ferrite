@@ -1,14 +1,13 @@
-//! Context and plan usage: the panel's Context section (its reading, its
-//! stacked bar, the legend and the lists behind it) and the Composer
-//! footer's plan-usage ring with its popover.
+//! Context and plan usage: the Overview's Context reading and the
+//! Composer footer's plan-usage ring with its popover.
 
 use super::*;
 use ferrite_core::transcript::RateLimits;
-use ferrite_core::{ContextDetails, ContextItem, RateLimitWindow};
+use ferrite_core::{ContextDetails, RateLimitWindow};
 
 /// The footer's plan-usage ring (Claude's): the fullest account window the
-/// provider reported, drawn round a `CONTEXT_RING` circle in a footer
-/// chip's box. Under the pointer its tooltip reads that window in one line
+/// provider reported, drawn round a `CONTEXT_RING` circle in an icon
+/// button's square (`components::icon_frame`, the prototype's `.ib`). Under the pointer its tooltip reads that window in one line
 /// (`Weekly · all models: 17% · Resets Tue 3:30 pm`); a click opens the
 /// popover above it (`plan_usage_card`, headed with the account's `plan`
 /// where the provider named it), which the box wears as selected while it
@@ -31,24 +30,26 @@ pub fn plan_usage_ring(
         .collect::<Vec<_>>()
         .join(" \u{b7} ");
     let id = id.into();
-    let trigger = toolbar_chip(id.clone(), cx)
-        .debug_selector(|| "plan-usage-ring".into())
-        .flex_shrink_0()
-        .px(px((theme::CTL_SM - theme::CONTEXT_RING) / 2.))
-        .tip(tip)
-        .child(UsageRing {
-            id: gpui::ElementId::NamedChild(std::sync::Arc::new(id.clone()), "ring".into()),
-            fraction: used,
-        });
+    let ring = gpui::ElementId::NamedChild(std::sync::Arc::new(id.clone()), "ring".into());
+    let trigger = components::icon_frame(
+        SharedString::from(id.to_string()),
+        components::IconSize::Standard,
+        "Plan usage",
+        components::IconState::Plain,
+        cx,
+        |_| UsageRing { id: ring, fraction: used }.into_any_element(),
+    )
+    .debug_selector(|| "plan-usage-ring".into())
+    .tip(tip);
     let popover = gpui::component::popover::Popover::new(gpui::ElementId::NamedChild(
         std::sync::Arc::new(id),
         "popover".into(),
     ))
     // The card is its own surface; the kit's would frame it again.
     .appearance(false)
-    .anchor(gpui::Anchor::BottomRight)
-    // Its foot `S4` above the box's top (the kit leaves 4).
-    .bottom(px(theme::S4))
+    // Up from the box's left edge, its foot `S3` over the box's top.
+    .anchor(gpui::Anchor::BottomLeft)
+    .bottom(px(theme::S3))
     .trigger(trigger)
     .content(move |_, _, _| plan_usage_card(limits, plan.clone(), now));
     Some(if held { popover.open(true) } else { popover })
@@ -116,11 +117,12 @@ fn percent(fraction: f32) -> String {
     format!("{}%", (fraction.clamp(0., 1.) * 100.).round() as u32)
 }
 
-/// The ring's popover (Claude's `Plan usage limits · Max`): a quiet head
-/// naming the plan where the provider did, then each reported window — its
-/// name, when it resets (`Resets Tue 3:30 pm`) and the share used in full
-/// ink, over its bar in `usage_bar_ink`. No `See all`: nothing in Ferrite
-/// stands behind it.
+/// The ring's popover, the prototype's usage float: the float's heading
+/// (`menu::section`) naming the plan where the provider did, then each
+/// reported window (`.urow`) — its name and the share used in `TEXT_3`,
+/// its meter (`components::meter`) in `usage_bar_ink`, and when it resets
+/// (`Resets Tue 3:30 pm`) in 11px `TEXT_3`, all inside the float's
+/// `USAGE_POP_W` column. No `See all`: nothing in Ferrite stands behind it.
 fn plan_usage_card(limits: RateLimits, plan: Option<SharedString>, now: SystemTime) -> Div {
     let window = |(name, limit, span): (&'static str, RateLimitWindow, Duration)| {
         let used = limit.used_fraction.clamp(0., 1.);
@@ -129,72 +131,61 @@ fn plan_usage_card(limits: RateLimits, plan: Option<SharedString>, now: SystemTi
         div()
             .flex()
             .flex_col()
-            .gap(px(theme::S1))
+            .gap(px(theme::S2))
+            .px(px(theme::S4))
+            .py(px(theme::S2))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(theme::S5))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(rgb(TEXT))
-                            .child(name),
-                    )
-                    .children(reset_label(limit.resets_at, span, now).map(|reset| {
-                        div()
-                            .flex_shrink_0()
-                            .text_color(rgb(TEXT_2))
-                            .child(reset)
-                    }))
+                    .gap(px(theme::S4))
+                    .child(div().flex_1().min_w_0().truncate().child(name))
                     .child(components::tabular(
                         div()
                             .debug_selector(move || selector.clone())
                             .flex_shrink_0()
-                            .text_color(rgb(TEXT))
+                            .text_color(rgb(theme::TEXT_3))
                             .child(reading),
                     )),
             )
-            .child(
+            .child(components::meter(used, usage_bar_ink(used)).mt(px(theme::S3)))
+            .children(reset_label(limit.resets_at, span, now).map(|reset| {
                 div()
-                    .w_full()
-                    .h(px(theme::USAGE_POP_BAR_H))
-                    .rounded_full()
-                    .overflow_hidden()
-                    .bg(theme::SEL)
-                    .child(
-                        div()
-                            .h_full()
-                            .w(relative(used))
-                            .bg(rgb(usage_bar_ink(used))),
-                    ),
-            )
+                    .text_size(px(theme::T_XS))
+                    .line_height(px(theme::LH_SM))
+                    .text_color(rgb(theme::TEXT_3))
+                    .child(reset)
+            }))
     };
     components::floating_surface()
         .debug_selector(|| "plan-usage-card".into())
-        .flex()
-        .flex_col()
-        .gap(px(theme::S5))
-        .w(px(theme::USAGE_POP_W))
-        .px(px(theme::S6))
-        .py(px(theme::S5))
-        .font_family(theme::FONT_UI)
         .text_size(px(theme::T_SM))
-        .line_height(px(theme::LH_LG))
+        .line_height(px(theme::LH_SM))
         .whitespace_nowrap()
-        .child(div().text_color(rgb(TEXT_2)).child(match plan {
-            Some(plan) => SharedString::from(format!("Plan usage limits \u{b7} {plan}")),
-            None => "Plan usage limits".into(),
-        }))
-        .children(plan_windows(limits).map(window))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .w(px(theme::USAGE_POP_W))
+                .pt(px(theme::S2))
+                .px(px(theme::S2))
+                .pb(px(theme::S3))
+                .child(ferrite_ui::menu::section(
+                    match plan {
+                        Some(plan) => SharedString::from(format!("Plan usage limits \u{b7} {plan}")),
+                        None => "Plan usage limits".into(),
+                    },
+                    None,
+                    None,
+                ))
+                .children(plan_windows(limits).map(window)),
+        )
 }
 
-/// A usage ring (Claude's, measured on claude/answer-done.png): a
-/// `CONTEXT_RING` circle, its track `SEL`, `fraction` drawn
-/// round it from the top in the popover bar's ink (`usage_bar_ink`: accent
-/// blue, `WARN` once the window runs tight). `fraction` is clamped.
+/// A usage ring, the prototype's `ring` icon in a `CONTEXT_RING` box
+/// (`components::progress_ring`): `fraction` drawn round it from the top
+/// in an icon button's ink (`TEXT_3`), `WARN` once the window runs tight
+/// (`usage_bar_ink`). `fraction` is clamped.
 /// A new reading sweeps the arc there over `motion::USAGE_ARC` and moves
 /// the ink over `motion::USAGE_INK`, as Claude's `UsageRing` does; the
 /// first draw lands (`motion::settle`).
@@ -214,11 +205,7 @@ impl RenderOnce for UsageRing {
         let fraction = motion::settle(at("arc"), target, motion::USAGE_ARC, window, cx);
         let tight = (usage_bar_ink(target) == WARN) as u8 as f32;
         let tight = motion::settle(at("ink"), tight, motion::USAGE_INK, window, cx);
-        let ink = motion::mix(
-            rgb(theme::TEXT_2).into(),
-            rgb(WARN).into(),
-            tight,
-        );
+        let ink = motion::mix(rgb(theme::TEXT_3).into(), rgb(WARN).into(), tight);
         ferrite_ui::components::progress_ring(theme::CONTEXT_RING, fraction, ink)
     }
 }
@@ -240,8 +227,8 @@ pub(super) fn reset_label(
     Some(format!("Resets {}", ferrite_core::clock::day_label(at, now)).into())
 }
 
-/// A token count as the card reads it (rule 2.11.6): only as precise as it
-/// needs to be — `640`, `1.5k`, `64k`, `1.2M`.
+/// A token count as the Overview reads it: only as precise as it needs to
+/// be — `640`, `1.5k`, `64k`, `109.9k`, `1.2M`.
 pub fn compact_count(count: u64) -> String {
     fn trimmed(value: f64) -> String {
         let text = format!("{value:.1}");
@@ -249,44 +236,19 @@ pub fn compact_count(count: u64) -> String {
     }
     match count {
         0..=999 => count.to_string(),
-        1_000..=9_999 => format!("{}k", trimmed(count as f64 / 1_000.)),
-        10_000..=999_999 => format!("{}k", (count as f64 / 1_000.).round() as u64),
+        1_000..=999_999 => format!("{}k", trimmed(count as f64 / 1_000.)),
         _ => format!("{}M", trimmed(count as f64 / 1_000_000.)),
     }
 }
 
-/// A context category's ink in the card's stacked bar and in its legend
-/// (`CTX_*`, Claude's): the categories with a hue of their own keep it;
-/// every other name, as in Claude's legend, is `CTX_OTHER`.
-pub(super) fn category_ink(name: &str) -> u32 {
-    let name = name.to_ascii_lowercase();
-    if name.contains("deferred") {
-        theme::CTX_DEFERRED
-    } else if name.contains("free") {
-        theme::CTX_FREE
-    } else if name.contains("buffer") || name.contains("compact") {
-        theme::CTX_BUFFER
-    } else if name.contains("message") {
-        theme::CTX_MESSAGES
-    } else if name.contains("mcp") {
-        theme::CTX_MCP
-    } else if name.contains("tool") {
-        theme::CTX_TOOLS
-    } else if name.contains("prompt") {
-        theme::CTX_PROMPT
-    } else {
-        theme::CTX_OTHER
-    }
-}
-
 /// Free space and deferred tools are reported beside the window's
-/// contents but take none of it: they are listed, never drawn in the bar.
+/// contents but take none of it.
 fn category_in_window(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     !name.contains("free") && !name.contains("deferred")
 }
 
-/// The window a context breakdown is a share of: the one the provider
+/// The window a context reading is a share of: the one the provider
 /// reports; else, when the breakdown names its Free space, the sum of every
 /// category that takes room — Claude's Free space is what the window has
 /// left, so the window's contents and it add up to the window. A breakdown
@@ -310,511 +272,46 @@ pub(super) fn context_window(
     (window > 0).then_some(window)
 }
 
-/// What a context bar draws: each category in the window that holds
-/// tokens, its ink and its share of `denominator`, in the provider's order.
-pub fn context_segments(
-    categories: &[ferrite_core::ContextCategory],
-    denominator: u64,
-) -> Vec<(u32, f32)> {
-    if denominator == 0 {
-        return Vec::new();
-    }
-    categories
-        .iter()
-        .filter(|category| category_in_window(&category.name) && category.tokens > 0)
-        .map(|category| {
-            (
-                category_ink(&category.name),
-                category.tokens as f32 / denominator as f32,
-            )
-        })
-        .collect()
-}
-
-/// A context meter with no legend to keep: one segment per category in
-/// the window, in its `CTX_*` ink and at its share of `window`, or one
-/// `CTX_MESSAGES` segment when the provider names none; past
-/// `CTX_METER_WARN` every segment wears the state's ink (`ctx_meter_ink`).
-/// The Context section's bar uses it only when the provider names no
-/// categories; with them it keeps each category's ink to match its legend
-/// (`context_usage`).
-pub fn context_meter_segments(
-    total: u64,
-    window: u64,
-    details: Option<&ferrite_core::ContextDetails>,
-) -> Vec<(u32, f32)> {
-    let fraction = total as f32 / window as f32;
-    let mut segments = details
-        .map(|details| context_segments(&details.categories, window))
-        .unwrap_or_default();
-    if segments.is_empty() {
-        segments.push((theme::CTX_MESSAGES, fraction));
-    }
-    if fraction >= theme::CTX_METER_WARN {
-        let ink = ctx_meter_ink(fraction);
-        for segment in &mut segments {
-            segment.0 = ink;
-        }
-    }
-    segments
-}
-
-/// How full the window is: the reading over its stacked bar, and what
-/// the categories' shares are of.
-struct Meter {
-    head: Div,
-    bar: Option<Div>,
-    denominator: u64,
-}
-
-fn context_meter(
-    usage: ferrite_core::transcript::Usage,
-    categories: &[ferrite_core::ContextCategory],
-) -> Meter {
+/// The Overview's Context, the prototype's: `27% used · 109.9k / 400k` in
+/// 12 `TEXT_3`, then a `meter` `METER_TOP` under it, its fill in
+/// `context_ink`. A window the provider does not size reads its count
+/// alone (`64k tokens`), over no meter. Counts are reported values, never
+/// estimates.
+pub fn context_reading(usage: ferrite_core::transcript::Usage, details: Option<&ContextDetails>) -> Div {
+    let categories = details.map_or(&[][..], |details| details.categories.as_slice());
     let current = usage.total_tokens;
-    let maximum = context_window(usage.context_window, categories);
-    // Shares are of the whole window when it is known; of what the
-    // categories add up to when it is not.
-    let denominator = maximum.unwrap_or_else(|| {
-        categories
-            .iter()
-            .filter(|category| category_in_window(&category.name))
-            .map(|category| category.tokens)
-            .sum()
-    });
-    // The reading: the share used at the left, in its state's ink past
-    // the warning (rule 6: colour on the word, the bar keeping its
-    // categories' inks); the counts behind it at the right.
-    let reading = match maximum {
-        Some(maximum) => {
-            let fraction = current as f32 / maximum as f32;
-            let label = format!("{} used", percent(fraction));
-            let selector = format!(
-                "context-usage-context-{}",
-                percent(fraction).trim_end_matches('%')
-            );
-            let ink = if fraction >= theme::CTX_METER_WARN {
-                ctx_meter_ink(fraction)
-            } else {
-                TEXT
-            };
-            div()
-                .debug_selector(move || selector.clone())
-                .flex_shrink_0()
-                .text_color(rgb(ink))
-                .child(label)
-        }
-        None => div()
-            .flex_shrink_0()
-            .text_color(rgb(TEXT))
-            .child(format!("{} tokens", compact_count(current))),
+    let window = context_window(usage.context_window, categories);
+    let words = match window {
+        Some(window) => format!(
+            "{} used \u{b7} {} / {}",
+            percent(current as f32 / window as f32),
+            compact_count(current),
+            compact_count(window),
+        ),
+        None => format!("{} tokens", compact_count(current)),
     };
-    let counts = div()
-        .debug_selector(move || match maximum {
-            Some(maximum) => format!("context-usage-maximum-{maximum}"),
-            None => "context-usage-maximum-unknown".into(),
-        })
-        .flex_shrink_0()
-        .text_color(rgb(TEXT_2))
-        .children(
-            maximum
-                .map(|maximum| format!("{} / {}", compact_count(current), compact_count(maximum))),
-        );
-    let head = div()
+    div()
         .debug_selector(move || format!("context-usage-current-{current}"))
         .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(theme::S5))
-        .h(px(LH_LG))
-        .child(reading)
-        .child(counts);
-
-    // The bar: each category in its own ink, as the legend under it shows
-    // it, at its share of the window, each its own rounded run
-    // `HAIRLINE_W` from the next, as Claude's. A provider that
-    // names no categories gets one segment (`context_meter_segments`),
-    // warning ink and all.
-    let by_category = context_segments(categories, denominator);
-    let in_window = match maximum {
-        Some(maximum) if by_category.is_empty() => context_meter_segments(current, maximum, None),
-        _ => by_category,
-    };
-    let bar = (!in_window.is_empty()).then(|| {
-        div()
-            .flex()
-            .w_full()
-            .mt(px(theme::S2))
-            .h(px(theme::USAGE_CARD_BAR_H))
-            .gap(px(theme::HAIRLINE_W))
-            .rounded_full()
-            .overflow_hidden()
-            .bg(theme::LINE)
-            .children(in_window.into_iter().map(|(ink, share)| {
-                div()
-                    .flex_shrink_0()
-                    .h_full()
-                    .w(relative(share.clamp(0., 1.)))
-                    .rounded_full()
-                    .bg(rgb(ink))
-            }))
-    });
-
-    Meter {
-        head,
-        bar,
-        denominator,
-    }
-}
-
-/// The panel's Context section under its head (SPEC §5.6, Claude's): how
-/// full the window is (`27% used`, `109.9k / 400k`) over a bar stacked by
-/// category, then the legend, always open — each category in the window
-/// with its ink, its count and its share; the deferred ones apart, counted
-/// but taking no share; and the lists behind the categories that have
-/// them (`MCP tools`, `Skills`, `Memory files`), each folding open to its
-/// items. Counts are reported values, never estimates. The turn's usage
-/// closes it when the provider reports it.
-pub fn context_usage(
-    usage: ferrite_core::transcript::Usage,
-    details: Option<&ContextDetails>,
-    usage_details: Option<&ferrite_core::UsageDetails>,
-) -> impl IntoElement {
-    let categories = details.map_or(&[][..], |details| details.categories.as_slice());
-    let Meter {
-        head,
-        bar,
-        denominator,
-    } = context_meter(usage, categories);
-    let share_of = |tokens: u64| -> f32 {
-        if denominator == 0 {
-            0.
-        } else {
-            tokens as f32 / denominator as f32
-        }
-    };
-
-    let group = || {
-        div()
-            .flex()
-            .flex_col()
-            .mt(px(theme::S3))
-    };
-    let mut held = group();
-    let mut deferred = group();
-    let mut any_deferred = false;
-    for (index, category) in categories.iter().enumerate() {
-        let tokens = category.tokens;
-        let row = |share: String| {
-            legend_row(
-                format!("context-category-{index}-{tokens}"),
-                category_ink(&category.name),
-                sentence_case(&category.name),
-                tokens,
-                share,
-            )
-        };
-        if category.name.to_ascii_lowercase().contains("deferred") {
-            // Loaded on demand: counted, but no share of the window.
-            any_deferred = true;
-            deferred = deferred.child(row("\u{2014}".into()));
-        } else {
-            held = held.child(row(format!("{:.1}%", share_of(tokens) * 100.)));
-        }
-    }
-    let lists = details.map(|details| {
-        group().children(
-            [
-                (
-                    "mcp-tools",
-                    "MCP tools",
-                    &details.mcp_tools,
-                    ListItem::McpTool,
-                ),
-                ("skills", "Skills", &details.skills, ListItem::Plain),
-                (
-                    "memory-files",
-                    "Memory files",
-                    &details.memory_files,
-                    ListItem::Path,
-                ),
-            ]
-            .into_iter()
-            .filter(|(_, _, items, _)| !items.is_empty())
-            .map(|(key, label, items, kind)| ContextList {
-                key,
-                label,
-                items: items.iter().map(|item| kind.row(item)).collect(),
-            }),
-        )
-    });
-
-    let mut card = div()
-        .id("context-usage-body")
-        .flex()
         .flex_col()
-        .w_full()
-        .px(px(theme::PANEL_ROW_ICON_X))
-        .text_size(px(theme::T_SM))
-        .line_height(px(theme::LH_LG))
-        .text_color(rgb(TEXT))
-        .child(head)
-        .children(bar)
-        .child(held)
-        .when(any_deferred, |card| card.child(deferred))
-        .children(lists);
-
-    // The turn's usage: a quiet key at the left, the reported value
-    // right-aligned in tabular digits, under the scope's heading.
-    let row = |key: String, value: String| {
-        div()
-            .flex()
-            .flex_shrink_0()
-            .justify_between()
-            .gap(px(theme::S5))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(rgb(TEXT_2))
-                    .child(key),
-            )
-            .child(components::tabular(div().flex_shrink_0().child(value)))
-    };
-    if let Some(details) = usage_details {
-        let scope = match details.scope {
-            ferrite_core::UsageScope::Message => ("message", "This message"),
-            ferrite_core::UsageScope::Turn => ("turn", "This turn"),
-            ferrite_core::UsageScope::Session => ("session", "This session"),
-        };
-        let mut section = div()
-            .flex()
-            .flex_col()
-            .flex_shrink_0()
-            .mt(px(theme::S5))
-            .gap(px(theme::S1))
-            .child(
-                ferrite_ui::menu::section(scope.1, None, None)
-                    .debug_selector(move || format!("usage-scope-{}", scope.0)),
-            );
-        for (key, label, count) in [
-            ("input", "Input", details.input_tokens),
-            ("cached-input", "Cached input", details.cached_input_tokens),
-            ("output", "Output", details.output_tokens),
-            (
-                "reasoning-output",
-                "Reasoning output",
-                details.reasoning_output_tokens,
-            ),
-        ] {
-            section = section.child(
-                row(label.into(), compact_count(count))
-                    .debug_selector(move || format!("usage-{key}-{count}")),
-            );
-        }
-        card = card.child(section);
-    }
-    // Counts and percentages tick while the panel is open.
-    components::tabular(card)
-}
-
-/// The Context section at a glance (the details card): the reading and
-/// its bar, without the legend or the lists behind it.
-pub fn context_summary(
-    usage: ferrite_core::transcript::Usage,
-    details: Option<&ContextDetails>,
-) -> impl IntoElement {
-    let categories = details.map_or(&[][..], |details| details.categories.as_slice());
-    let Meter { head, bar, .. } = context_meter(usage, categories);
-    components::tabular(
-        div()
-            .id("context-usage-summary")
-            .flex()
-            .flex_col()
-            .w_full()
-            .px(px(theme::PANEL_ROW_ICON_X))
-            .text_size(px(theme::T_SM))
-            .line_height(px(theme::LH_LG))
-            .text_color(rgb(TEXT))
-            .child(head)
-            .children(bar),
-    )
-}
-
-/// One legend row (`CTL_SM`): the category's square in the
-/// name column's gutter, its name, its count and its share, the share
-/// right-aligned in `USAGE_SHARE_W` so the column lines up.
-fn legend_row(selector: String, ink: u32, name: String, tokens: u64, share: String) -> Div {
-    div()
-        .debug_selector(move || selector.clone())
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .h(px(theme::CTL_SM))
         .child(
-            div()
-                .flex_shrink_0()
-                .w(px(theme::USAGE_LEGEND_TEXT_X))
-                .child(
-                    div()
-                        .size(px(theme::ICON_SM))
-                        .rounded(px(theme::R_TIGHT))
-                        .bg(rgb(ink)),
-                ),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_color(rgb(TEXT_2))
-                .child(name),
-        )
-        .child(
-            div()
-                .flex_shrink_0()
-                .pl(px(theme::S4))
-                .text_color(rgb(TEXT_2))
-                .child(compact_count(tokens)),
-        )
-        .child(
-            div()
-                .flex()
-                .justify_end()
-                .flex_shrink_0()
-                .w(px(theme::USAGE_SHARE_W))
-                .text_color(rgb(TEXT))
-                .child(share),
-        )
-}
-
-/// How a list's items read.
-#[derive(Clone, Copy)]
-enum ListItem {
-    /// As reported: a skill's name.
-    Plain,
-    /// `mcp__github__get_issue` as `github · get_issue`.
-    McpTool,
-    /// A memory file's path, the home spelled `~`.
-    Path,
-}
-
-impl ListItem {
-    fn row(self, item: &ContextItem) -> (String, u64) {
-        let name = match self {
-            ListItem::Plain => item.name.clone(),
-            ListItem::McpTool => mcp_tool_name(&item.name),
-            ListItem::Path => components::home_relative(std::path::Path::new(&item.name)),
-        };
-        (name, item.tokens)
-    }
-}
-
-/// An MCP tool's full name as the list reads it: its server, then the tool
-/// (`github · get_issue`); a name that is not `mcp__server__tool` reads
-/// whole.
-fn mcp_tool_name(name: &str) -> String {
-    name.strip_prefix("mcp__")
-        .and_then(|rest| rest.split_once("__"))
-        .map_or_else(
-            || name.to_owned(),
-            |(server, tool)| format!("{server} \u{b7} {tool}"),
-        )
-}
-
-/// A list behind a category (`MCP tools 197`): a row that folds open to
-/// its items, its chevron in the name column's gutter and its count at the
-/// right. Under the pointer its words blend up to `TEXT`. The fold is this
-/// element's own, kept while the panel shows.
-#[derive(IntoElement)]
-struct ContextList {
-    key: &'static str,
-    label: &'static str,
-    items: Vec<(String, u64)>,
-}
-
-impl RenderOnce for ContextList {
-    fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
-        let id = SharedString::from(format!("context-list-{}", self.key));
-        let open = window.use_keyed_state(id.clone(), cx, |_, _| false);
-        let unfolded = *open.read(cx);
-        let hover = ferrite_ui::pointer::hover_key(&gpui::ElementId::from(id.clone()));
-        let count = self.items.len();
-        let head = div()
-            .id(id.clone())
-            .debug_selector({
-                let id = id.clone();
-                move || id.to_string()
-            })
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .h(px(theme::CTL_SM))
-            .cursor_pointer()
-            .text_color(ferrite_ui::motion::hover_blend(
-                &hover,
-                rgb(TEXT_2).into(),
-                rgb(TEXT).into(),
-            ))
-            .on_hover(ferrite_ui::motion::hover_listener(hover))
-            .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .w(px(theme::USAGE_LEGEND_TEXT_X))
-                    .child(components::fold_chevron(
-                        "usage-legend-chevron",
-                        unfolded,
-                        theme::ICON_SM,
-                        TEXT_2,
-                    )),
-            )
-            .child(div().flex_1().min_w_0().truncate().child(self.label))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .pl(px(theme::S4))
-                    .child(count.to_string()),
-            )
-            .on_click(move |_, _, cx| {
-                open.update(cx, |open, cx| {
-                    *open = !*open;
-                    cx.notify();
+            components::tabular(div())
+                .debug_selector(move || match window {
+                    Some(window) => format!("context-usage-maximum-{window}"),
+                    None => "context-usage-maximum-unknown".into(),
                 })
-            });
-        let key = self.key;
-        div().flex().flex_col().child(head).when(unfolded, |list| {
-            list.children(
-                self.items
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, (name, tokens))| {
-                        div()
-                            .debug_selector(move || format!("context-list-{key}-{index}"))
-                            .flex()
-                            .flex_shrink_0()
-                            .items_center()
-                            .h(px(theme::CTL_SM))
-                            .pl(px(theme::USAGE_LEGEND_TEXT_X))
-                            .text_color(rgb(TEXT_2))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .text_ellipsis_middle()
-                                    .child(name),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .pl(px(theme::S4))
-                                    .child(compact_count(tokens)),
-                            )
-                    }),
-            )
-        })
-    }
+                .text_size(px(theme::T_SM))
+                .line_height(px(theme::LH_SM))
+                .text_color(rgb(TEXT_3))
+                .child(words),
+        )
+        .children(window.map(|window| {
+            let fraction = current as f32 / window as f32;
+            let share = percent(fraction);
+            components::meter(fraction, context_ink(fraction))
+                .debug_selector(move || format!("context-usage-context-{}", share.trim_end_matches('%')))
+                .mt(px(theme::METER_TOP))
+        }))
 }
 
 /// A usage reading's ink: neutral `TEXT` until the window runs tight
@@ -839,15 +336,14 @@ fn usage_bar_ink(fraction: f32) -> u32 {
     }
 }
 
-/// The ctx meter's fill: `OK` while the window has room, `WARN`
-/// from `CTX_METER_WARN`, `DANGER` from `CTX_METER_FULL` — the prototype's
-/// green, yellow and red by fill.
-pub fn ctx_meter_ink(fraction: f32) -> u32 {
+/// The context meter's fill: `TEXT_2` while the window has room, `WARN`
+/// from `CTX_METER_WARN`, `DANGER` from `CTX_METER_FULL`.
+pub fn context_ink(fraction: f32) -> u32 {
     if fraction >= theme::CTX_METER_FULL {
         DANGER
     } else if fraction >= theme::CTX_METER_WARN {
         WARN
     } else {
-        OK
+        theme::TEXT_2
     }
 }

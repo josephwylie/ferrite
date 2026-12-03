@@ -212,35 +212,19 @@ impl AnnotationEditor {
 }
 fn control(
     id: impl Into<gpui::ElementId>,
+    label: impl IntoElement,
     selected: bool,
     cx: &App,
 ) -> gpui::component::button::Button {
-    let rest = if selected {
-        theme::ACCENT_SOFT
-    } else {
-        theme::TRANSPARENT
-    };
-    components::form_button_on(id, rest, cx)
-        .h(px(28.))
-        .px(px(8.))
-        .rounded(px(6.))
-        .text_size(px(12.))
-        .line_height(px(16.))
-        .font_weight(theme::W_LABEL)
-        .text_color(rgb(if selected {
-            theme::ACCENT
-        } else {
-            theme::TEXT
-        }))
+    ferrite_ui::controls::tab(id, label, selected, cx)
 }
 
-fn control_label(text: impl Into<gpui::SharedString>, size: f32, ink: u32) -> gpui::Div {
-    div()
-        .text_size(px(size))
-        .line_height(px(if size == 14. { 20. } else { 16. }))
-        .font_weight(theme::W_LABEL)
-        .text_color(rgb(ink))
-        .child(text.into())
+fn action(
+    id: &'static str,
+    label: &'static str,
+    cx: &App,
+) -> gpui::component::button::Button {
+    components::text_button(id, components::ButtonKind::Plain, label, false, cx)
 }
 
 fn control_group() -> gpui::Div {
@@ -248,24 +232,20 @@ fn control_group() -> gpui::Div {
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(px(2.))
-        .p(px(4.))
-        .border_1()
-        .border_color(theme::LINE)
-        .rounded(px(8.))
-        .bg(rgb(theme::GROUND))
+        .gap(px(theme::S1))
+        .p(px(theme::S2))
+        .rounded(px(theme::R_CARD))
+        .bg(rgb(theme::FLOAT))
 }
 
 fn field() -> gpui::Div {
     div()
         .min_w_0()
-        .min_h(px(28.))
-        .px(px(8.))
-        .py(px(4.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(theme::LINE_2)
-        .bg(rgb(theme::GROUND))
+        .min_h(px(theme::CTL))
+        .px(px(theme::S4))
+        .py(px(theme::S2))
+        .rounded(px(theme::R_CTL))
+        .bg(theme::HOVER)
 }
 
 fn feedback_bounds(selection: &Selection, drawings: &[Drawing]) -> Option<Rect> {
@@ -385,23 +365,11 @@ impl Render for AnnotationEditor {
             tools = tools.child(
                 control(
                     gpui::SharedString::from(format!("annotation-tool-{}", tool.label())),
+                    tool.label(),
                     self.tool == tool,
                     cx,
                 )
-                .h(px(32.))
-                .px(px(10.))
-                .text_size(px(14.))
-                .line_height(px(20.))
                 .debug_selector(move || format!("annotation-tool-{}", tool.label()).into())
-                .child(control_label(
-                    tool.label(),
-                    14.,
-                    if self.tool == tool {
-                        theme::ACCENT
-                    } else {
-                        theme::TEXT
-                    },
-                ))
                 .on_click(cx.listener(move |this, _, _, cx| this.select_tool(tool, cx))),
             );
         }
@@ -415,11 +383,11 @@ impl Render for AnnotationEditor {
             inks = inks.child(
                 control(
                     gpui::SharedString::from(format!("annotation-ink-{name}")),
+                    div().text_color(rgb(color)).child(name),
                     self.ink.color == format!("#{color:06x}"),
                     cx,
                 )
                 .debug_selector(move || format!("annotation-ink-{name}").into())
-                .child(control_label(name, 12., color))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.ink.color = format!("#{color:06x}");
                     cx.notify();
@@ -430,19 +398,11 @@ impl Render for AnnotationEditor {
             inks = inks.child(
                 control(
                     gpui::SharedString::from(format!("annotation-width-{width}")),
+                    format!("{width} px"),
                     self.ink.width == width as f64,
                     cx,
                 )
                 .debug_selector(move || format!("annotation-width-{width}").into())
-                .child(control_label(
-                    format!("{width} px"),
-                    12.,
-                    if self.ink.width == width as f64 {
-                        theme::ACCENT
-                    } else {
-                        theme::TEXT
-                    },
-                ))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.ink.width = width as f64;
                     cx.notify();
@@ -536,20 +496,17 @@ impl Render for AnnotationEditor {
         let history = div()
             .flex()
             .flex_wrap()
-            .gap(px(2.))
+            .gap(px(theme::S3))
             .child(
-                control("annotation-undo", false, cx)
-                    .child(control_label("Undo", 12., theme::TEXT))
+                action("annotation-undo", "Undo", cx)
                     .on_click(cx.listener(|this, _, _, cx| this.undo(cx))),
             )
             .child(
-                control("annotation-redo", false, cx)
-                    .child(control_label("Redo", 12., theme::TEXT))
+                action("annotation-redo", "Redo", cx)
                     .on_click(cx.listener(|this, _, _, cx| this.redo(cx))),
             )
             .child(
-                control("annotation-clear", false, cx)
-                    .child(control_label("Clear drawings", 12., theme::TEXT))
+                action("annotation-clear", "Clear drawings", cx)
                     .on_click(cx.listener(|this, _, _, cx| {
                         if !this.drawings.is_empty() {
                             this.checkpoint();
@@ -559,9 +516,8 @@ impl Render for AnnotationEditor {
                     })),
             )
             .child(
-                control("annotation-cancel", false, cx)
+                action("annotation-cancel", "Cancel", cx)
                     .debug_selector(|| "annotation-cancel".into())
-                    .child(control_label("Cancel", 12., theme::TEXT))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Cancelled))),
             );
         let focused = gpui::Focusable::focus_handle(self.comment.read(cx), cx).is_focused(window);
@@ -601,11 +557,9 @@ impl Render for AnnotationEditor {
             .flex_col()
             .min_w_0()
             .overflow_y_scroll()
-            .rounded(px(12.))
-            .border_1()
-            .border_color(theme::LINE)
-            .bg(rgb(theme::GROUND))
-            .shadow(components::float_shadow())
+            .rounded(px(theme::R_CARD))
+            .bg(rgb(theme::FLOAT))
+            .shadow(components::lift())
             .child(
                 div()
                     .flex()
@@ -613,35 +567,30 @@ impl Render for AnnotationEditor {
                     .gap(px(8.))
                     .p(px(8.))
                     .child(
-                        control("annotation-options", self.options_expanded, cx)
-                            .debug_selector(|| "annotation-options".into())
-                            .w(px(32.))
-                            .h(px(32.))
-                            .p_0()
-                            .flex_shrink_0()
-                            .child(icons::icon(icons::LIST_FILTER, 15., theme::TEXT_2))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                        components::icon_button_as(
+                            "annotation-options",
+                            icons::LIST_FILTER,
+                            components::IconSize::Standard,
+                            "Options",
+                            components::IconState::Toggle(self.options_expanded),
+                            cx,
+                        )
+                        .debug_selector(|| "annotation-options".into())
+                        .on_click(cx.listener(|this, _, _, cx| {
                                 this.options_expanded = !this.options_expanded;
                                 cx.notify();
                             })),
                     )
                     .child(comment)
                     .child(
-                        components::faded_button(
+                        components::text_button(
                             "annotation-add",
-                            rgb(theme::ACCENT).into(),
-                            rgb(theme::ACCENT).into(),
-                            rgb(theme::ACCENT).into(),
-                            rgb(theme::ON_ACCENT).into(),
+                            components::ButtonKind::Primary,
+                            "Attach",
+                            false,
                             cx,
                         )
-                        .tab_stop(true)
-                        .h(px(32.))
-                        .px(px(12.))
-                        .rounded(px(6.))
-                        .flex_shrink_0()
                         .debug_selector(|| "annotation-add".into())
-                        .child(control_label("Attach", 14., theme::ON_ACCENT))
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.emit(EditorEvent::Added {
                                 comment: this.comment.read(cx).text().to_owned(),
@@ -689,7 +638,7 @@ impl Render for AnnotationEditor {
                 let available_width = (bounds.size.width - px(16.)).max(px(1.));
                 let mut tools = tools
                     .max_w(available_width)
-                    .shadow(components::float_shadow())
+                    .shadow(components::lift())
                     .into_any_element();
                 let toolbar_size = tools.layout_as_root(
                     size(AvailableSpace::MaxContent, AvailableSpace::MinContent),

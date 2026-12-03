@@ -873,15 +873,20 @@ impl Element for TextView {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
+    use std::{
+        cell::RefCell,
+        rc::Rc,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
     };
 
     use super::{TextView, TextViewPlugin};
-    use crate::text::{TableData, TextViewState, TextViewStyle};
+    use crate::text::{TableData, TextFresh, TextViewState, TextViewStyle};
     use gpui::{
-        AppContext as _, Bounds, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement,
+        AppContext as _, Bounds, ClickEvent, Context, DivertedGlyph, Entity, InteractiveElement as _, IntoElement,
         Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Overflow, ParentElement as _, Pixels,
         Render, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled as _,
         TestAppContext, VisualTestContext, Window, div, point, px,
@@ -889,6 +894,70 @@ mod tests {
 
     struct TextViewTestRoot {
         text_view: Entity<TextViewState>,
+    }
+
+    /// A streaming view whose arriving glyphs are recorded, not painted.
+    struct FreshRoot {
+        source: SharedString,
+        handed: Rc<RefCell<Vec<(DivertedGlyph, f32)>>>,
+    }
+
+    impl Render for FreshRoot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let handed = self.handed.clone();
+            div().w(px(400.)).child(TextView::markdown("fresh", self.source.clone()).fresh(Some(
+                TextFresh {
+                    fade: Duration::from_millis(500),
+                    ease: Rc::new(|t| t),
+                    paint: Rc::new(move |glyph, progress, _| {
+                        handed.borrow_mut().push((*glyph, progress))
+                    }),
+                    land: None,
+                },
+            )))
+        }
+    }
+
+    /// Words that stream in are the fresh's to paint, at how far in they
+    /// are, until they land; what was there before stays the view's.
+    #[gpui::test]
+    fn streamed_words_are_handed_to_the_fresh_until_they_land(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let handed = Rc::new(RefCell::new(Vec::new()));
+        let (root, cx) = cx.add_window_view({
+            let handed = handed.clone();
+            move |_, _| FreshRoot {
+                source: "Hello".into(),
+                handed,
+            }
+        });
+        let frame = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            handed.borrow_mut().clear();
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            handed.borrow().clone()
+        };
+        frame(cx);
+        assert!(frame(cx).is_empty(), "the first text arrives whole");
+
+        root.update(cx, |root, cx| {
+            root.source = "Hello world".into();
+            cx.notify();
+        });
+        frame(cx);
+        let arriving = frame(cx);
+        assert_eq!(arriving.len(), " world".len(), "the new run, and only it");
+        assert!(arriving.iter().all(|(glyph, progress)| glyph.region == 0 && *progress == 0.));
+
+        cx.executor().advance_clock(Duration::from_millis(250));
+        let halfway = frame(cx);
+        assert_eq!(halfway.len(), " world".len());
+        assert!(halfway.iter().all(|(_, progress)| (*progress - 0.5).abs() < 1e-3));
+
+        cx.executor().advance_clock(Duration::from_millis(250));
+        assert!(frame(cx).is_empty(), "landed, the view paints it");
     }
 
     struct StatelessMarkdownRoot {

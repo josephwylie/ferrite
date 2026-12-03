@@ -110,12 +110,12 @@ fn the_list_scrolls_to_and_opens_its_last_card(cx: &mut TestAppContext) {
     });
 }
 
-/// A Thread that finishes off the screen needs you: an unread
+/// A Thread that finishes off the screen is done: an unread
 /// Notice until the operator lands on it — which reads it. The nav is
 /// open, so nothing toasts (C8): the tree says it.
 #[gpui::test]
-fn a_finished_thread_needs_you_until_it_is_seen(cx: &mut TestAppContext) {
-    let (core, fake) = cockpit("finished-needs-you", 2);
+fn a_finished_thread_is_done_until_it_is_seen(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("finished-unseen", 2);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     let threads = view.read_with(cx, |view, cx| view.cockpit.read(cx).threads());
     view.update(cx, |view, cx| view.focus_thread(threads[0], cx));
@@ -137,7 +137,7 @@ fn a_finished_thread_needs_you_until_it_is_seen(cx: &mut TestAppContext) {
         assert!(notifications.attention(threads[1].thread()), "off the screen");
         assert!(!notifications.attention(threads[0].thread()));
         assert!(
-            view.toasts.read(cx).needs_you().toasts().is_empty(),
+            view.toasts.read(cx).inbox().toasts().is_empty(),
             "with the nav open, a finish toasts nothing"
         );
     });
@@ -179,22 +179,21 @@ fn a_finish_is_done_until_it_is_seen(cx: &mut TestAppContext) {
     tick(cx);
     view.read_with(cx, |view, cx| {
         let finished = view.thread_row(threads[1], cx);
-        assert_eq!(finished.status, nav::RowStatus::Done, "off the screen");
-        assert_eq!(finished.tail, nav::NavTail::Done);
+        assert_eq!(finished.status, nav::ThreadState::Done, "off the screen");
         assert_eq!(
-            finished.status.ink(),
-            ferrite_ui::theme::TEXT_2,
-            "a dim check, never ochre"
+            finished.status.mark(),
+            Some(ferrite_ui::status_mark::Mark::Dot(ferrite_ui::theme::OK)),
+            "the green done dot, never amber"
         );
-        assert_eq!(view.thread_row(threads[0], cx).status, nav::RowStatus::Idle);
+        assert_eq!(view.thread_row(threads[0], cx).status.mark(), None, "at rest, no mark");
     });
 
     view.update(cx, |view, cx| view.land_on_thread(threads[1], cx));
     tick(cx);
     view.read_with(cx, |view, cx| {
         let read = view.thread_row(threads[1], cx);
-        assert_eq!(read.status, nav::RowStatus::Idle, "seen on its Pane");
-        assert_ne!(read.tail, nav::NavTail::Done);
+        assert_eq!(read.status, nav::ThreadState::Rest, "seen on its Pane");
+        assert_eq!(read.status.mark(), None, "its dot gone");
     });
 
     cx.update(|window, _| window.activate_window());
@@ -207,12 +206,12 @@ fn a_finish_is_done_until_it_is_seen(cx: &mut TestAppContext) {
     };
     assert_eq!(
         status(&view, cx),
-        nav::RowStatus::Done,
+        nav::ThreadState::Done,
         "on the screen, but the window is away"
     );
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
-    assert_eq!(status(&view, cx), nav::RowStatus::Idle, "seen on return");
+    assert_eq!(status(&view, cx), nav::ThreadState::Rest, "seen on return");
 }
 
 /// A window that opens without focus has seen nothing yet: a finish on
@@ -234,10 +233,10 @@ fn a_window_opened_unfocused_sees_nothing_until_focused(cx: &mut TestAppContext)
             view.thread_row(view.cockpit.read(cx).threads()[0], cx).status
         })
     };
-    assert_eq!(status(&view, cx), nav::RowStatus::Done, "not yet seen");
+    assert_eq!(status(&view, cx), nav::ThreadState::Done, "not yet seen");
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
-    assert_eq!(status(&view, cx), nav::RowStatus::Idle, "seen once focused");
+    assert_eq!(status(&view, cx), nav::ThreadState::Rest, "seen once focused");
 }
 
 /// A finish on the Pane the operator is already on is read as it is
@@ -260,7 +259,7 @@ fn a_finish_on_the_focused_pane_is_read_at_once_and_never_toasts(cx: &mut TestAp
     });
     view.read_with(cx, |view, cx| {
         assert!(
-            view.toasts.read(cx).needs_you().toasts().is_empty(),
+            view.toasts.read(cx).inbox().toasts().is_empty(),
             "no toast for the Pane in view"
         );
     });
@@ -305,7 +304,7 @@ fn contract_request_attention_toasts_once_and_cancellation_removes_it(cx: &mut T
     let (core, fake) = cockpit("request-toast-contract", 2);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     let toasts = |cx: &mut gpui::VisualTestContext| {
-        view.read_with(cx, |view, cx| view.toasts.read(cx).needs_you().toasts().len())
+        view.read_with(cx, |view, cx| view.toasts.read(cx).inbox().toasts().len())
     };
     let request = |name: &str| SessionEvent::DecisionRequested {
         decision: ferrite_core::Decision {
@@ -355,7 +354,7 @@ fn contract_request_attention_toasts_once_and_cancellation_removes_it(cx: &mut T
     ring(cx);
     view.read_with(cx, |view, cx| {
         assert_eq!(view.cockpit.read(cx).notifications(view.cockpit.read(cx).first_machine()).unread(), 2);
-        assert_eq!(view.toasts.read(cx).needs_you().toasts().len(), 1, "one toast per Thread");
+        assert_eq!(view.toasts.read(cx).inbox().toasts().len(), 1, "one toast per Thread");
     });
     for name in ["AskUserQuestion", "Bash"] {
         fake.streams.borrow()[off].send(cancelled(name)).unwrap();
@@ -394,7 +393,7 @@ fn a_request_off_the_board_posts_while_the_window_is_frontmost(cx: &mut TestAppC
     ring(cx);
     view.read_with(cx, |view, cx| {
         assert!(view.cockpit.read(cx).window_active());
-        assert_eq!(view.toasts.read(cx).needs_you().toasts().len(), 1);
+        assert_eq!(view.toasts.read(cx).inbox().toasts().len(), 1);
     });
     assert_eq!(
         cx.delivered_system_notifications()
@@ -485,7 +484,7 @@ fn clicking_a_request_s_system_notification_opens_it(cx: &mut TestAppContext) {
         assert_eq!(view.focused(cx), 1, "the click landed on its Thread");
         let request = view.cockpit.read(cx).notifications(view.cockpit.read(cx).first_machine()).reading().decisions().next().unwrap();
         assert!(request.read);
-        assert!(view.toasts.read(cx).needs_you().toasts().is_empty());
+        assert!(view.toasts.read(cx).inbox().toasts().is_empty());
     });
     assert!(
         tags(cx).is_empty(),
@@ -579,7 +578,7 @@ fn settings_silence_sounds_and_system_notifications(cx: &mut TestAppContext) {
     tick(cx);
     ring(cx);
     view.read_with(cx, |view, cx| {
-        assert_eq!(view.toasts.read(cx).needs_you().toasts().len(), 1);
+        assert_eq!(view.toasts.read(cx).inbox().toasts().len(), 1);
         assert!(view.chimed.is_empty(), "Claude is muted");
     });
     assert!(cx.delivered_system_notifications().is_empty());
@@ -646,7 +645,7 @@ fn inbox_tracks_open_threads_independently_of_notices(cx: &mut TestAppContext) {
     tick(cx);
     let inbox = |cx: &mut gpui::VisualTestContext| {
         view.read_with(cx, |view, cx| {
-            view.needs_you_rows(cx)
+            view.listed_inbox(cx)
                 .iter()
                 .map(|row| row.thread)
                 .collect::<Vec<_>>()
@@ -675,7 +674,7 @@ fn inbox_tracks_open_threads_independently_of_notices(cx: &mut TestAppContext) {
     tick(cx);
     view.update(cx, |view, cx| {
         view.focus_thread(threads[0], cx);
-        view.notice_verb(Verb::MarkAllRead, cx);
+        view.cockpit.update(cx, |cockpit, _| cockpit.mark_notices_read());
         view.focus_thread(threads[1], cx);
     });
     tick(cx);
@@ -701,7 +700,7 @@ fn the_list_empty_over_working_then_a_decision_parks_from_the_keyboard(cx: &mut 
     cx.simulate_keystrokes("cmd-i");
     tick(cx);
     view.read_with(cx, |view, cx| {
-        assert!(view.needs_you_rows(cx).is_empty());
+        assert!(view.listed_inbox(cx).is_empty());
         assert_eq!(view.nav_state(cx).working.len(), 3);
     });
     assert!(cx.debug_bounds("nav-empty").is_some());
@@ -711,7 +710,7 @@ fn the_list_empty_over_working_then_a_decision_parks_from_the_keyboard(cx: &mut 
         .unwrap();
     tick(cx);
     view.update(cx, |view, cx| {
-        let rows = view.needs_you_rows(cx);
+        let rows = view.listed_inbox(cx);
         assert_eq!(rows.len(), 1, "Decision takes precedence over work");
         assert_eq!(rows[0].thread, threads[1]);
         if let RowTarget::Decision(id) = &rows[0].target {
@@ -720,14 +719,14 @@ fn the_list_empty_over_working_then_a_decision_parks_from_the_keyboard(cx: &mut 
     });
     tick(cx);
     assert_eq!(
-        view.read_with(cx, |view, cx| view.needs_you_rows(cx).len()),
+        view.read_with(cx, |view, cx| view.listed_inbox(cx).len()),
         1
     );
     // Park the only Active card; the two agents still working remain.
     cx.simulate_keystrokes("home cmd-w");
     tick(cx);
     view.read_with(cx, |view, cx| {
-        assert!(view.needs_you_rows(cx).is_empty());
+        assert!(view.listed_inbox(cx).is_empty());
         assert_eq!(view.nav_state(cx).working.len(), 2);
         assert_eq!(view.cockpit.read(cx).parked().unwrap(), vec![threads[1]]);
     });
@@ -752,7 +751,7 @@ fn the_keyboard_parks_the_cursors_card_and_the_cursor_follows_it(cx: &mut TestAp
     tick(cx);
     view.read_with(cx, |view, cx| {
         assert_eq!(view.cockpit.read(cx).parked().unwrap(), vec![active[1]]);
-        assert_eq!(view.needs_you_rows(cx).len(), 2);
+        assert_eq!(view.listed_inbox(cx).len(), 2);
         assert_eq!(
             view.nav_view.read(cx).cursor.as_ref().map(|cursor| cursor.item),
             Some(nav::NavItem::Thread(active[1])),
@@ -762,13 +761,13 @@ fn the_keyboard_parks_the_cursors_card_and_the_cursor_follows_it(cx: &mut TestAp
     cx.simulate_keystrokes("up down cmd-w");
     tick(cx);
     assert_eq!(
-        view.read_with(cx, |view, cx| view.needs_you_rows(cx).len()),
+        view.read_with(cx, |view, cx| view.listed_inbox(cx).len()),
         1
     );
     cx.simulate_keystrokes("home cmd-w");
     tick(cx);
     view.read_with(cx, |view, cx| {
-        assert!(view.needs_you_rows(cx).is_empty());
+        assert!(view.listed_inbox(cx).is_empty());
         assert_eq!(view.cockpit.read(cx).parked().unwrap().len(), 3);
     });
 }
@@ -783,7 +782,7 @@ fn inbox_followup_returns_to_work_and_repeated_finishes_stay_one_row(cx: &mut Te
         cx.simulate_input("continue");
         cx.simulate_keystrokes("enter");
         tick(cx);
-        assert!(view.read_with(cx, |view, cx| view.needs_you_rows(cx).is_empty()));
+        assert!(view.read_with(cx, |view, cx| view.listed_inbox(cx).is_empty()));
         fake.streams.borrow()[0]
             .send(SessionEvent::TurnEnded {
                 outcome: ferrite_core::TurnOutcome::Completed,
@@ -792,7 +791,7 @@ fn inbox_followup_returns_to_work_and_repeated_finishes_stay_one_row(cx: &mut Te
             .unwrap();
         tick(cx);
         assert_eq!(
-            view.read_with(cx, |view, cx| view.needs_you_rows(cx).len()),
+            view.read_with(cx, |view, cx| view.listed_inbox(cx).len()),
             1
         );
     }
@@ -800,14 +799,14 @@ fn inbox_followup_returns_to_work_and_repeated_finishes_stay_one_row(cx: &mut Te
         let id = view.cockpit.read(cx).notifications(view.cockpit.read(cx).first_machine()).notices().next().unwrap().id;
         view.notice_verb(Verb::Dismiss(view.cockpit.read(cx).first_machine(), id), cx);
         assert_eq!(
-            view.needs_you_rows(cx).len(),
+            view.listed_inbox(cx).len(),
             1,
             "dismissal is notification housekeeping"
         );
     });
     tick(cx);
     assert!(
-        view.read_with(cx, |view, cx| view.toasts.read(cx).needs_you().toasts().is_empty()),
+        view.read_with(cx, |view, cx| view.toasts.read(cx).inbox().toasts().is_empty()),
         "watched results never alert"
     );
 }
@@ -838,7 +837,7 @@ fn stopped_failures_and_interruptions_remain_inbox(cx: &mut TestAppContext) {
     }
     tick(cx);
     view.read_with(cx, |view, cx| {
-        assert_eq!(view.needs_you_rows(cx).len(), 2);
+        assert_eq!(view.listed_inbox(cx).len(), 2);
         assert!(view.nav_state(cx).working.is_empty());
     });
 }
@@ -870,7 +869,7 @@ fn main_completion_waits_for_working_descendants_before_inbox(cx: &mut TestAppCo
         })
         .unwrap();
     tick(cx);
-    assert!(view.read_with(cx, |view, cx| view.needs_you_rows(cx).is_empty()));
+    assert!(view.read_with(cx, |view, cx| view.listed_inbox(cx).is_empty()));
     fake.streams.borrow()[0]
         .send(SessionEvent::Activity(ActivityEvent::Status {
             key,
@@ -879,7 +878,7 @@ fn main_completion_waits_for_working_descendants_before_inbox(cx: &mut TestAppCo
         .unwrap();
     tick(cx);
     assert_eq!(
-        view.read_with(cx, |view, cx| view.needs_you_rows(cx).len()),
+        view.read_with(cx, |view, cx| view.listed_inbox(cx).len()),
         1
     );
 }
@@ -961,7 +960,7 @@ fn snooze_hides_a_thread_until_woken_and_new_decisions_wake_it(cx: &mut TestAppC
     tick(cx);
     view.read_with(cx, |view, cx| {
         assert!(!view
-            .needs_you_rows(cx)
+            .listed_inbox(cx)
             .iter()
             .any(|row| row.thread == threads[0]));
         assert_eq!(view.nav_state(cx).snoozed.len(), 1);
@@ -972,7 +971,7 @@ fn snooze_hides_a_thread_until_woken_and_new_decisions_wake_it(cx: &mut TestAppC
     tick(cx);
     view.read_with(cx, |view, cx| {
         assert!(view
-            .needs_you_rows(cx)
+            .listed_inbox(cx)
             .iter()
             .any(|row| row.thread == threads[0]));
         assert!(view.nav_state(cx).snoozed.is_empty());
@@ -1003,7 +1002,7 @@ fn working_shelf_starts_folded_and_opens_to_cards(cx: &mut TestAppContext) {
     tick(cx);
     assert_eq!(
         cx.debug_bounds(key).unwrap().size.height,
-        px(ferrite_ui::theme::NAV_CARD_H_SHORT)
+        px(ferrite_ui::theme::ROW)
     );
     let heading = cx.debug_bounds("nav-shelf-working").unwrap();
     cx.simulate_click(heading.center(), gpui::Modifiers::none());
@@ -1029,15 +1028,15 @@ fn snooze_expiry_returns_threads_without_an_alert(cx: &mut TestAppContext) {
         cx.notify();
     });
     tick(cx);
-    assert!(view.read_with(cx, |view, cx| view.needs_you_rows(cx).is_empty()));
+    assert!(view.read_with(cx, |view, cx| view.listed_inbox(cx).is_empty()));
     clock.advance(Duration::from_secs(3601));
     // The in-process Engine wakes a snooze as the pump runs, which an idle
     // window's fallback does (ADR 0041).
     cx.executor().advance_clock(PUMP_FALLBACK);
     tick(cx);
     view.read_with(cx, |view, cx| {
-        assert_eq!(view.needs_you_rows(cx).len(), 1);
-        assert!(view.toasts.read(cx).needs_you().toasts().is_empty());
+        assert_eq!(view.listed_inbox(cx).len(), 1);
+        assert!(view.toasts.read(cx).inbox().toasts().is_empty());
     });
 }
 
@@ -1146,7 +1145,7 @@ fn opening_a_request_takes_only_its_toast_down_at_once(cx: &mut TestAppContext) 
     ring(cx);
     let alerts = |cx: &mut gpui::VisualTestContext| {
         view.read_with(cx, |view, cx| {
-            let toasts = view.toasts.read(cx).needs_you().toasts();
+            let toasts = view.toasts.read(cx).inbox().toasts();
             toasts.iter().map(|toast| toast.alert.clone()).collect::<Vec<_>>()
         })
     };
@@ -1160,7 +1159,7 @@ fn opening_a_request_takes_only_its_toast_down_at_once(cx: &mut TestAppContext) 
     // the notify the open makes has the toasts tend.
     let left = view.update(cx, |view, cx| {
         view.notice_verb(Verb::OpenDecision(machine, id), cx);
-        let toasts = view.toasts.read(cx).needs_you().toasts();
+        let toasts = view.toasts.read(cx).inbox().toasts();
         toasts.iter().map(|toast| toast.alert.clone()).collect::<Vec<_>>()
     });
     assert_eq!(left, [standing[1].clone()], "only the one opened went, at once");

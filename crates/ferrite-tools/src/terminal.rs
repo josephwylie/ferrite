@@ -7,11 +7,12 @@
 //! - **Opening:** ⌘J brings the Thread's last shell forward, or starts its
 //!   first; the Panel's `+` menu (Terminal, T) starts another. Closing its
 //!   tab ends its shell; a shell that exits on its own closes its tab.
-//! - **Its row:** `⋯` — Cursor style ›, Blink cursor, Copy on select,
-//!   Scrollback ›.
+//! - **The grid** is the prototype's `.term`: Geist Mono 12 on `LH_DIFF`,
+//!   `S2` from the head and `S5` from the sides.
 //! - **Right-click:** Attach selection as context (with a selection), Copy,
-//!   Paste, Select all, Clear terminal. A selection also hangs the
-//!   `Attach as context` pill over itself.
+//!   Paste, Select all, Clear terminal; then Cursor style ›, Blink cursor,
+//!   Copy on select, Scrollback ›. A selection also hangs the `Attach as
+//!   context` pill over itself.
 //! - **Attach as context** is the Reply card in the Composer's tray, the
 //!   same one the message menu's `Attach message as context` makes.
 //!
@@ -30,9 +31,8 @@ use std::path::Path;
 use ferrite_core::machine::Bridge;
 use ferrite_core::ThreadKey;
 use ferrite_terminal::{Cursor, Settings, Terminal, TerminalEvent, TerminalView};
-use ferrite_ui::components::MenuDoor;
 use ferrite_ui::source::Source;
-use ferrite_ui::{icons, menu, theme};
+use ferrite_ui::{menu, theme};
 use gpui::prelude::*;
 use gpui::{div, px, rgb, AnyElement, ClickEvent, Context, Div, Entity, EventEmitter, Focusable, Pixels, Point, Window};
 
@@ -161,8 +161,6 @@ pub struct TerminalInputs {
     /// Whether that Thread is the focused one: only then does the shell
     /// take the keyboard it was opened for.
     pub focused: bool,
-    /// The `⋯` button's menu.
-    pub more: MenuDoor,
 }
 
 /// What the Terminal asks of the window.
@@ -172,8 +170,6 @@ pub enum TerminalsEvent {
     Attach { thread: ThreadKey, text: String },
     /// A right-click in a shell: its menu, at the press.
     Menu { thread: ThreadKey, at: Point<Pixels> },
-    /// A press on the `⋯` button: its menu, or shut it.
-    More { thread: ThreadKey },
     /// A ⌘-press on an address the shell printed.
     Open { thread: ThreadKey, address: String },
     /// Try again, on a shell that could not start.
@@ -398,8 +394,8 @@ impl TerminalsView {
         cx.notify();
     }
 
-    /// The right-click menu's rows.
-    pub fn context_rows(&self) -> Vec<Option<(menu::Item, Verb)>> {
+    /// The right-click menu's rows: the shell's verbs, then its settings.
+    pub fn context_rows(&self) -> Vec<Option<(menu::Item, Row)>> {
         let selected = self.selected;
         let row = |label: &'static str, action: &str, verb: Verb, enabled: bool| {
             let chord = ferrite_ui::components::bound_chord_in(
@@ -408,7 +404,7 @@ impl TerminalsView {
             );
             let mut item = menu::Item::new(label).shortcut(chord.unwrap_or_default());
             item.disabled = !enabled;
-            Some((item, verb))
+            Some((item, Row::Verb(verb)))
         };
         let mut rows = Vec::new();
         if selected {
@@ -421,12 +417,14 @@ impl TerminalsView {
             row("Select all", "terminal::SelectAll", Verb::SelectAll, true),
             None,
             row("Clear terminal", "", Verb::Clear, true),
+            None,
         ]);
+        rows.extend(self.setting_rows());
         rows
     }
 
-    /// The Terminal `⋯` menu's rows.
-    pub fn more_rows(&self) -> Vec<Option<(menu::Item, Row)>> {
+    /// The shell's settings, as the right-click menu ends.
+    fn setting_rows(&self) -> Vec<Option<(menu::Item, Row)>> {
         let prefs = &self.prefs;
         let cursor = match prefs.settings.cursor {
             Cursor::Block => "Block",
@@ -477,31 +475,18 @@ impl TerminalsView {
 
     // ------------------------------------------------------------ drawing
 
-    /// The shown shell's Surface: its row (`⋯`), then the grid.
+    /// The shown shell's Surface: its grid.
     fn body(&self, inputs: TerminalInputs, cx: &mut Context<Self>) -> Div {
         let (thread, number) = (inputs.thread, inputs.number);
         let body = self.tab(thread, number).map(|tab| match &tab.shell {
             Shell::Failed(why) => Self::failure(why.clone(), thread, number, cx),
             Shell::Running { view, .. } => view.clone().into_any_element(),
         });
-        let press = cx.listener(move |_, _: &(), _, cx| cx.emit(TerminalsEvent::More { thread }));
-        let more = inputs.more.button(
-            ferrite_ui::components::icon_button(
-                "terminal-more",
-                icons::ELLIPSIS,
-                ferrite_ui::components::IconSize::Standard,
-                "More",
-                cx,
-            ),
-            "More",
-            move |window, cx| press(&(), window, cx),
-        );
         div()
             .debug_selector(|| "terminal-pane".into())
             .flex()
             .flex_col()
             .size_full()
-            .child(ferrite_ui::components::surface_bar().child(div().flex_1()).child(more))
             .child(div().flex_1().min_h_0().children(body))
     }
 
@@ -522,11 +507,14 @@ impl TerminalsView {
             .child(div().w_full().text_center().whitespace_normal().child("The terminal could not start"))
             .child(div().w_full().text_center().whitespace_normal().child(why))
             .child(
-                ferrite_ui::components::form_button("terminal-retry", cx)
+                ferrite_ui::components::text_button(
+                    "terminal-retry",
+                    ferrite_ui::components::ButtonKind::Plain,
+                    "Try again",
+                    false,
+                    cx,
+                )
                     .debug_selector(|| "terminal-retry".into())
-                    .h(px(LH_LG))
-                    .px(px(CH))
-                    .child(ferrite_ui::components::form_label("Try again", TEXT_2))
                     .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                         cx.emit(TerminalsEvent::Retry { thread, number })
                     })),

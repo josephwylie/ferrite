@@ -1,0 +1,366 @@
+//! A block's row body: the reading size it is set at, and the row each
+//! kind of block that is not prose draws (prose is the Markdown view's).
+
+use super::*;
+use super::prompt::{prompt_row, wake_row, PromptFace};
+use super::tools::{activity_note, edge_cut, render_tool, thought_label, thought_parts};
+use super::work_row::StepControl;
+use super::turn_end::{notice_line, separators, turn_end};
+
+/// What a transcript row is set at: the reading size and its line. The
+/// transcript sets them once; a row reads them for its words, and code
+/// inside it (a diff, a command's output) for its mono cell.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grid {
+    pub size: f32,
+    pub line: f32,
+}
+
+impl Grid {
+    /// A Solo transcript's grid (and a reader's, a review's): the reading
+    /// size on its line.
+    pub fn of(reading: ferrite_core::settings::ReadingSize) -> Self {
+        Self::sized(theme::answer_text_size(reading))
+    }
+
+    fn sized(size: f32) -> Self {
+        Self {
+            size,
+            line: theme::prose_line_height(size),
+        }
+    }
+
+    /// The grid a diff, a code fence or a command's output inside this one
+    /// is set on: `TX_BLOCK_STEP` smaller, on code's line.
+    pub fn block(self) -> Self {
+        let size = self.size - theme::TX_BLOCK_STEP;
+        Self {
+            size,
+            line: theme::code_line_height(size),
+        }
+    }
+
+    /// The grid activity's words are set on (a call line, a group's
+    /// summary, their trails): the block size on this grid's line, so the
+    /// agent's work recedes beside its prose and keeps the rows' rhythm.
+    pub(crate) fn activity(self) -> Self {
+        Self {
+            size: self.block().size,
+            line: self.line,
+        }
+    }
+
+    /// One mono cell at this size: a unit only inside code (a diff's
+    /// columns, a command's output).
+    pub fn cell(self) -> f32 {
+        theme::tx_cell(self.size)
+    }
+
+    /// Half a line, whole pixels.
+    pub fn half(self) -> f32 {
+        (self.line / 2.0).floor()
+    }
+}
+
+/// Something literal laid out on the grid's cells (a call's failure, its
+/// open body, a diff): Geist Mono whatever face the transcript reads in.
+pub(crate) fn on_cells(row: Div) -> Div {
+    row.font_family(theme::FONT_CODE)
+}
+
+/// A row on the column's edge, as every row's words are.
+pub(super) fn content_row() -> Div {
+    div().flex().items_start().w_full().min_w_0()
+}
+
+/// Everything one transcript row reads besides its block: the selection its
+/// runs register with, the preview host, the grid, and the Session's skills.
+pub(crate) struct RowCx<'a> {
+    pub selection: &'a TextRuns,
+    pub preview: &'a crate::preview::Preview,
+    pub grid: Grid,
+    /// The Session's skills: a prompt's `/name` that names one is blue.
+    pub skills: &'a [ferrite_core::SessionCommand],
+}
+
+impl RowCx<'_> {
+    pub(super) fn grid(&self) -> Grid {
+        self.grid
+    }
+}
+
+/// A tool row's disclosure state: whether its details (its output fold,
+/// its diffs) are open, its control, and when it began.
+pub(crate) struct ToolCx {
+    pub expanded: bool,
+    pub control: StepControl,
+    /// Its work running in the background: `View live output ▸`, pressed
+    /// to open the Background tasks pane (`working::background_link`).
+    pub link: Option<AnyElement>,
+    /// Its block's stamp (`Block::at`): the row's hover time.
+    pub at: Option<String>,
+}
+
+/// One Block that is not prose as a transcript row: a step, a notice, a
+/// note, a turn's end. Rows own no spacing; the list gives each row its gap
+/// from the gap table.
+///
+/// Every text run routes through the selection overlay (#27) — that is what
+/// makes it selectable and copyable; the marks, elbows, trails, the `$` and
+/// the diff numbers around the runs are chrome, and stay plain. Anything a
+/// row registers is mirrored by its `pane/text.rs` collector.
+pub(crate) fn render_block(
+    block: &Block,
+    row_cx: &RowCx,
+    expanded: bool,
+    live: bool,
+    control: StepControl,
+    cx: &gpui::App,
+) -> AnyElement {
+    let grid = row_cx.grid();
+    let selection = row_cx.selection;
+    let row = div().w_full().min_w_0().flex_shrink_0();
+    match &block.body {
+        // A visual's row owns a live page, so the transcript's `Shelf`
+        // draws it; a wrap-up's steps are presses the transcript wires
+        // (`TranscriptView::render_row`); prose and code always carry their
+        // Markdown, which the Markdown view draws (`rows::project`): none
+        // reaches here.
+        Body::Visual(_)
+        | Body::WrapUp(_)
+        | Body::Paragraph { .. }
+        | Body::Heading { .. }
+        | Body::Bullet { .. }
+        | Body::Code { .. } => row.into_any_element(),
+        Body::Prompt(text) => match &block.wake {
+            Some(wake) => wake_row(block, wake, text, row_cx, expanded, control, cx),
+            None => prompt_row(block, text, row_cx, PromptFace::default(), None),
+        },
+        // A thought (T3's): the brain, its title or the thought flattened
+        // to one line and cut, always with its chevron (`thought_label`).
+        // Open, its body (`thought_parts`) stands under its label
+        // (`tools::step_body`) in `T_SM` `TEXT_3` (the prototype's `.tht`).
+        Body::Thinking(thought) => {
+            let label = thought_label(thought, expanded, live);
+            let header = work_row::work_row(work_row::WorkRow {
+                key: SharedString::from(format!("reasoning-row-{:?}", block.id)),
+                icon: ferrite_core::transcript::tools::ToolIcon::Brain,
+                mark: None,
+                failed: false,
+                error: false,
+                label: div()
+                    .debug_selector(|| "reasoning-summary".into())
+                    .min_w_0()
+                    .truncate()
+                    .child(label)
+                    .into_any_element(),
+                tail: None,
+                at: block.at.clone(),
+                open: Some(expanded),
+                control,
+                link: None,
+            }, cx);
+            let body = expanded.then(|| {
+                super::tools::step_body()
+                    .debug_selector(|| "reasoning-body".into())
+                    .text_size(px(theme::T_SM))
+                    .text_color(rgb(TEXT_3))
+                    .child(
+                        selection
+                            .markdown(block.id, thought_parts(thought).1.to_owned())
+                            .pretty(),
+                    )
+            });
+            row.child(header).children(body).into_any_element()
+        }
+        // A notice: a step row (T3's update row), cut at the column's edge
+        // with the whole of it one hover away. A Decision never leaves one (it is its own row,
+        // at the tail).
+        Body::Notice(whole) => {
+            let text = notice_line(whole);
+            let highlights = separators(&text);
+            let text = SharedString::from(text);
+            let label = div()
+                .id(SharedString::from(format!("notice-{:?}", block.id)))
+                .debug_selector({
+                    let id = block.id;
+                    move || format!("notice-{id:?}")
+                })
+                .flex_shrink(1.)
+                .min_w_0()
+                .tooltip(ferrite_ui::menu::tooltip(whole.clone()))
+                .child(edge_cut(
+                    theme::LH_TX,
+                    TEXT_2,
+                    selection.line(block.id, text, highlights),
+                ));
+            row.child(work_row::work_row(work_row::WorkRow {
+                key: SharedString::from(format!("notice-row-{:?}", block.id)),
+                icon: ferrite_core::transcript::tools::ToolIcon::Zap,
+                mark: None,
+                failed: false,
+                error: false,
+                label: label.into_any_element(),
+                tail: None,
+                at: block.at.clone(),
+                open: None,
+                control,
+                link: None,
+            }, cx))
+            .into_any_element()
+        }
+        // A decision record (`allowed Write`) or a revival note, under the
+        // row it answers.
+        Body::Meta(text) => row
+            .child(
+                activity_note(grid).child(div().flex_1().min_w_0().child(selection.line(
+                    block.id,
+                    text.clone(),
+                    separators(text),
+                ))),
+            )
+            .into_any_element(),
+        Body::TurnEnd(end) => row
+            .child(turn_end(block.id, end, row_cx))
+            .into_any_element(),
+        Body::Compaction(compaction) => crate::transcript::divider::compaction_divider(compaction)
+            .into_any_element(),
+        Body::Tool(tool) => render_tool(
+            block.id,
+            tool,
+            row_cx,
+            ToolCx {
+                expanded,
+                control,
+                link: None,
+                at: block.at.clone(),
+            },
+            cx,
+        ),
+    }
+}
+
+/// Syntax highlight runs for a code Block, or none while the highlighter is
+/// still thinking.
+pub fn code(
+    source: &str,
+    tokens: Option<&[Token]>,
+) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+    let Some(tokens) = tokens else {
+        return Vec::new();
+    };
+    let mut highlights = Vec::new();
+    let mut at = 0;
+    for token in tokens {
+        let end = at + token.text.len();
+        // A highlighter that disagrees with the source is ignored, not trusted
+        // into a panic.
+        if end > source.len() {
+            return Vec::new();
+        }
+        highlights.push((at..end, crate::rich::syntax_style(token.class)));
+        at = end;
+    }
+    joined_runs(source, highlights)
+}
+
+/// Runs joined as a page's markup joins them: neighbours of one style are
+/// one run, and so are two of one style with only blanks between them
+/// (`pub const`, `let mut`). A browser lays each run out as its own inline
+/// box, so where the runs break decides where the glyphs after them fall.
+fn joined_runs(
+    source: &str,
+    highlights: Vec<(std::ops::Range<usize>, HighlightStyle)>,
+) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+    let blank = |range: &std::ops::Range<usize>| source[range.clone()].trim().is_empty();
+    let mut joined: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
+    let mut at = 0;
+    while at < highlights.len() {
+        let (range, style) = highlights[at].clone();
+        match joined.last_mut() {
+            Some((last, last_style)) if *last_style == style && last.end == range.start => {
+                last.end = range.end;
+            }
+            // `a␠b`: a blank run between two of one style.
+            Some((last, last_style))
+                if blank(&range)
+                    && last.end == range.start
+                    && highlights.get(at + 1).is_some_and(|(next, next_style)| {
+                        next_style == last_style && next.start == range.end
+                    }) =>
+            {
+                last.end = highlights[at + 1].0.end;
+                at += 1;
+            }
+            _ => joined.push((range, style)),
+        }
+        at += 1;
+    }
+    joined
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferrite_core::transcript::Class;
+
+    #[test]
+    fn a_fenced_block_paints_every_syntax_class() {
+        let tokens = |pairs: &[(&str, Class)]| -> Vec<Token> {
+            pairs
+                .iter()
+                .map(|(text, class)| Token {
+                    text: text.to_string(),
+                    class: *class,
+                })
+                .collect()
+        };
+        let source = "let s = \"hi\"; // 42";
+        let runs = code(
+            source,
+            Some(&tokens(&[
+                ("let", Class::Keyword),
+                (" s = ", Class::Plain),
+                ("\"hi\"", Class::Str),
+                ("; ", Class::Plain),
+                ("// 42", Class::Comment),
+            ])),
+        );
+        let inks: Vec<(std::ops::Range<usize>, gpui::Hsla, Option<gpui::FontStyle>)> = runs
+            .iter()
+            .map(|(range, style)| (range.clone(), style.color.unwrap(), style.font_style))
+            .collect();
+        assert_eq!(
+            inks,
+            vec![
+                (0..3, rgb(SYN_KEYWORD).into(), None),
+                (3..8, rgb(theme::SYN_PLAIN).into(), None),
+                (8..12, rgb(SYN_STRING).into(), None),
+                (12..14, rgb(theme::SYN_PLAIN).into(), None),
+                (
+                    14..19,
+                    rgb(theme::SYN_COMMENT).into(),
+                    Some(gpui::FontStyle::Italic)
+                ),
+            ]
+        );
+        for (class, ink) in [
+            (Class::Number, SYN_NUMBER),
+            (Class::Function, theme::SYN_FUNCTION),
+            (Class::Type, theme::SYN_TYPE),
+            (Class::Punct, theme::SYN_PUNCT),
+        ] {
+            let runs = code("x", Some(&tokens(&[("x", class)])));
+            assert_eq!(runs[0].1.color, Some(rgb(ink).into()), "{class:?}");
+        }
+        assert!(
+            code(
+                source,
+                Some(&tokens(&[("far too long a token", Class::Plain)]))
+            )
+            .is_empty(),
+            "a highlighter that disagrees with the source is ignored"
+        );
+        assert!(code(source, None).is_empty());
+    }
+}

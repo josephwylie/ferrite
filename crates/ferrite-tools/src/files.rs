@@ -1,36 +1,36 @@
-//! Files (Claude's explorer, `files-empty.png`, `files-code.png`,
-//! `files-more-menu.png`): the Panel's Files Surface (ADR 0039), two
-//! columns — the open files' editor at the left, the checkout's tree at the
-//! right.
+//! Files, the prototype's: the Panel's Files Surface (ADR 0039), the
+//! checkout's tree at the left and the open file beside it.
 //!
-//! - **Its row** (under the Panel's head): the editor's own file tabs (a
-//!   preview tab, one a press opened and the next press replaces, reads in
-//!   italic; typing or a second press keeps it), then `Go to file` (⌘P,
-//!   the tree's filter), `Collapse all folders`, `Hide file tree` (⇧⌘Y)
-//!   and `⋯`.
-//! - **Tree** (`tree`): a filter field, folders that open on a press, git's
-//!   colour on each name; a right-click offers `Attach as context`, `Copy ›`
-//!   and `Show in Finder`.
+//! - **Tree** (`tree`): `FILES_TREE_W` on a hairline, folders that open on
+//!   a press, git's colour on each name; a right-click on a row offers
+//!   `Attach as context`, `Copy ›` and `Show in Finder`, one off the rows
+//!   the Files menu. Go to file (⌘P) shows the tree's filter over it until
+//!   a file opens; `?` searches in files.
 //! - **Editor** (`editor`): a text file edits, with Auto save. Prose (a
 //!   `.md` or `.txt`) opens as the reader reads it — the reading face,
 //!   Markdown rendered — and `Show source` swaps in the editor; a line to
 //!   go to opens the source. An image opens in the Pane's lightbox, as one
 //!   in the conversation does; any other file that is no text names its
-//!   kind and offers its own app.
-//! - **Tabs:** they scroll sideways when they overflow, a chevron at each
-//!   end with more, and the shown one is always brought into view. Each is
-//!   a stop in the Panel's keyboard row (`ferrite_ui::stop`): ←→ step, ⏎
-//!   shows, ⌫ and ⌘W close. The view declares them (`tab_stops`); the
-//!   window enters them in its row and hands back each one's handle.
+//!   kind and offers its own app. Over it, only what the file offers: its
+//!   save state, `Show source`, `Show changes`.
+//! - **Tabs:** with two files open or more, a strip over the editor (a
+//!   preview tab, one a press opened and the next press replaces, reads in
+//!   italic; typing or a second press keeps it). It scrolls sideways when
+//!   it overflows, a chevron at each end with more, and the shown one is
+//!   always brought into view. Each is a stop in the Panel's keyboard row
+//!   (`ferrite_ui::stop`): ←→ step, ⏎ shows, ⌫ and ⌘W close. The view
+//!   declares them (`tab_stops`); the window enters them in its row and
+//!   hands back each one's handle.
 //! - **Empty:** `Open files appear here`.
-//! - **`⋯`:** Show file tree, Preview tabs, Auto save, Word wrap, Tab size.
+//! - **The Files menu:** Refresh file tree, Collapse all folders, Show file
+//!   tree (⇧⌘Y), Preview tabs, Auto save, Word wrap, Tab size.
 //!
 //! Every Thread's Files live in one view of their own (ADR 0041), which
 //! the Panel draws as the Files Surface's body. What it draws of the
 //! window it reads through a `Source`, which the Cockpit makes over itself
 //! (`files_inputs`) and a test over a fixture; what it asks of the window
-//! (a file opened from the tree, Show changes, Attach, a menu, ⌘P, the
-//! `⋯`) it says as a `FilesEvent`. Every way a file opens in a tab goes
+//! (a file opened from the tree, Show changes, Attach, a menu, ⌘P) it
+//! says as a `FilesEvent`. Every way a file opens in a tab goes
 //! through the window, which opens it here with `open`. Making a Thread's
 //! Files needs its checkout, the machine and the tabs it was left with, so
 //! the window makes them (`make`) and keeps the saved tabs (`WorkingSets`,
@@ -43,7 +43,8 @@ use ferrite_core::file_operations::Reply as FileReply;
 use ferrite_core::ThreadKey;
 use ferrite_pane::composer::{Composer, Role};
 use ferrite_pane::preview::{open_original, reading_markup, settle_markdown_found, PreviewFind};
-use ferrite_ui::components::{icon_button, IconSize, MenuDoor, Tip as _};
+use ferrite_ui::components::{icon_button, IconSize, Tip as _};
+use ferrite_ui::file_row::{file_row, FileRowState};
 use ferrite_ui::icons::{self, icon};
 use ferrite_ui::menu;
 use ferrite_ui::pointer::Pointer as _;
@@ -51,11 +52,12 @@ use ferrite_ui::source::Source;
 use ferrite_ui::stop::{focusable, Semantics};
 use ferrite_ui::tab_scroll::{self, Side, TabScroll};
 use ferrite_ui::theme;
+use gpui::component::button::Button;
 use gpui::prelude::*;
 use gpui::{
     div, px, rgb, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable as _,
     MouseButton,
-    MouseDownEvent, Pixels, ScrollHandle, SharedString, Stateful, Window,
+    MouseDownEvent, Pixels, ScrollHandle, SharedString, Window,
 };
 
 use crate::changes::ChangesView;
@@ -97,7 +99,8 @@ pub enum Verb {
     ToggleAutoSave,
     ToggleWrap,
     TabSize(usize),
-    /// A tree row's: attach the file, copy its path, show it in Finder.
+    /// A tree row's: attach the file, copy its path, show it in the file
+    /// manager.
     Attach,
     CopyAbsolute,
     CopyRelative,
@@ -112,7 +115,7 @@ pub enum Sub {
 }
 
 /// What a row of a Files menu does: a verb, a submenu beside it, or
-/// `Show in Finder`, which the window answers.
+/// `Show in` the file manager, which the window answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
     Verb(Verb),
@@ -224,6 +227,9 @@ struct Files {
     settings: editor::Settings,
     preview_tabs: bool,
     show_tree: bool,
+    /// Go to file (⌘P) is open: the tree's filter field shows until a file
+    /// opens.
+    finding: bool,
     tree_scroll: ScrollHandle,
     tab_scroll: TabScroll,
     /// The tree row a right-click is on, for the menu's verbs.
@@ -245,10 +251,21 @@ impl Files {
         })
     }
 
-    /// Each tab as a stop of the Panel's row, in tab order: its file, named
-    /// for its file's name and selected while it shows.
+    /// The tabs the strip draws: every one once two files are open, none
+    /// for one (the tree shows it picked).
+    fn strip(&self) -> &[Tab] {
+        if self.tabs.len() < 2 {
+            &[]
+        } else {
+            &self.tabs
+        }
+    }
+
+    /// Each tab the strip draws as a stop of the Panel's row, in tab
+    /// order: its file, named for its file's name and selected while it
+    /// shows.
     fn stops(&self) -> impl Iterator<Item = (&Path, Semantics)> {
-        self.tabs.iter().enumerate().map(|(at, tab)| {
+        self.strip().iter().enumerate().map(|(at, tab)| {
             let name = tab
                 .path
                 .file_name()
@@ -292,10 +309,6 @@ pub struct FilesView {
 pub struct FilesInputs {
     /// The Thread whose Panel shows Files.
     pub thread: ThreadKey,
-    /// Whether the Panel is wide enough for the tree beside the editor.
-    pub beside: bool,
-    /// The `⋯` button's door.
-    pub more: MenuDoor,
     /// The handle of each file tab's stop in the Panel's row, by its file:
     /// the stops `tab_stops` declared, as the window entered them.
     pub stops: HashMap<PathBuf, FocusHandle>,
@@ -315,10 +328,9 @@ pub enum FilesEvent {
     Attach { thread: ThreadKey, path: PathBuf, remote: bool },
     /// A right-click on a tree row: its menu, at the press.
     Menu { thread: ThreadKey, at: gpui::Point<Pixels> },
-    /// `Go to file or search`: as ⌘P.
-    GoToFile { thread: ThreadKey },
-    /// A press on the `⋯` button: its menu, or to shut it.
-    More { thread: ThreadKey },
+    /// A right-click in the tree off its rows: the Files menu
+    /// (`more_rows`), at the press.
+    More { thread: ThreadKey, at: gpui::Point<Pixels> },
     /// A tab whose close waited on its write, or whose failed buffer was
     /// discarded, is gone: it stood `at` in the row.
     Closed { thread: ThreadKey, path: PathBuf, at: usize },
@@ -396,6 +408,7 @@ impl FilesView {
             settings: editor::Settings::default(),
             preview_tabs: true,
             show_tree: true,
+            finding: false,
             tree_scroll: ScrollHandle::new(),
             tab_scroll: TabScroll::default(),
             pressed: None,
@@ -437,7 +450,6 @@ impl FilesView {
         path: PathBuf,
         line: Option<u32>,
         keep: bool,
-        beside: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(files) = self.files_of(thread) else {
@@ -466,9 +478,7 @@ impl FilesView {
         let Some(files) = self.files_of(thread) else {
             return;
         };
-        if !beside {
-            files.show_tree = false;
-        }
+        files.finding = false;
         let at = files.active.unwrap_or_default();
         files.tab_scroll.reveal(at);
         if let Some(line) = line {
@@ -749,18 +759,9 @@ impl FilesView {
         })
     }
 
-    pub fn tab_count(&self, thread: ThreadKey) -> usize {
-        self.files_ref(thread).map_or(0, |files| files.tabs.len())
-    }
-
     /// Where `path`'s tab stands in the tabs row.
     pub fn tab_index(&self, thread: ThreadKey, path: &Path) -> Option<usize> {
         self.files_ref(thread)?.tabs.iter().position(|tab| tab.path == path)
-    }
-
-    /// The file whose tab stands at `at`.
-    pub fn tab_path(&self, thread: ThreadKey, at: usize) -> Option<PathBuf> {
-        Some(self.files_ref(thread)?.tabs.get(at)?.path.clone())
     }
 
     /// Bring file tab `at` into view in the tabs row.
@@ -855,6 +856,7 @@ impl FilesView {
     pub fn go_to_file(&mut self, thread: ThreadKey, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(files) = self.files_of(thread) {
             files.show_tree = true;
+            files.finding = true;
             let focus = files.filter.read(cx).focus_target(window, cx);
             window.focus(&focus, cx);
         }
@@ -939,6 +941,9 @@ impl FilesView {
             Some((item, Row::Verb(Verb::ToggleTree)))
         };
         vec![
+            Some((menu::Item::new("Refresh file tree"), Row::Verb(Verb::Refresh))),
+            Some((menu::Item::new("Collapse all folders"), Row::Verb(Verb::CollapseAll))),
+            None,
             tree,
             None,
             check("Preview tabs", files.preview_tabs, Verb::TogglePreviewTabs),
@@ -977,14 +982,16 @@ impl FilesView {
         }
     }
 
-    /// The tree row menu's rows. On a machine there is no Finder to show
+    /// The tree row menu's rows. On a machine there is no file manager to show
     /// the file in.
     pub fn row_rows(on_machine: bool) -> Vec<Option<(menu::Item, Row)>> {
         vec![
             Some((menu::Item::new("Attach as context"), Row::Verb(Verb::Attach))),
             Some((menu::Item::new("Copy"), Row::Sub(Sub::Copy))),
             None,
-            (!on_machine).then(|| (menu::Item::new("Show in Finder"), Row::Reveal)),
+            (!on_machine).then(|| {
+                (menu::Item::new(format!("Show in {}", menu::FILE_MANAGER)), Row::Reveal)
+            }),
         ]
     }
 
@@ -1087,48 +1094,40 @@ impl FilesView {
 
     // ------------------------------------------------------------ drawing
 
-    /// The Files pane: its head over the editor and the tree.
+    /// The Files pane: the tree, and beside it the open file.
     fn pane(&self, inputs: FilesInputs, cx: &mut Context<Self>) -> Div {
-        let FilesInputs { thread, beside, more, stops, changes } = inputs;
+        let FilesInputs { thread, stops, changes } = inputs;
         let Some(files) = self.files_ref(thread) else {
             return div().flex_1();
         };
-        let tree = files.show_tree.then(|| self.files_tree(thread, files, cx));
         div()
             .debug_selector(|| "files".into())
             .flex()
-            .flex_col()
             .flex_1()
             .min_h_0()
-            .child(self.files_head(thread, &stops, more, files, cx))
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.files_editor(thread, &changes, files, cx))
-                    .children(tree.map(|tree| {
-                        if beside {
-                            tree.w(px(theme::SIDEBAR_W))
-                        } else {
-                            tree.absolute().inset_0().bg(rgb(theme::GROUND))
-                        }
-                    })),
-            )
+            .children(files.show_tree.then(|| self.files_tree(thread, files, cx)))
+            .child({
+                let strip = self.files_tabs(thread, &stops, files, cx);
+                self.files_editor(thread, &changes, files, strip, cx)
+            })
     }
 
-    fn files_head(
+    /// The open files, a strip over the editor (`Files::strip`).
+    fn files_tabs(
         &self,
         thread: ThreadKey,
         stops: &HashMap<PathBuf, FocusHandle>,
-        more: MenuDoor,
         files: &Files,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Option<Div> {
         use theme::*;
+        if files.strip().is_empty() {
+            return None;
+        }
         files.tab_scroll.settle(cx);
-        let tabs = files.tabs.iter().zip(files.stops()).enumerate().map(|(at, (tab, (_, semantics)))| {
+        // A tab's most is `SURFACE_TAB_MAX_W`, its close button and padding in it.
+        let name_most = SURFACE_TAB_MAX_W - S4 - 2. * S2 - IconSize::Compact.side();
+        let tabs = files.strip().iter().zip(files.stops()).enumerate().map(|(at, (tab, (_, semantics)))| {
             let active = files.active == Some(at);
             let dirty = matches!(&tab.body, TabBody::Code(editor) if editor.read(cx).is_dirty());
             let id = SharedString::from(format!("files-tab-{at}"));
@@ -1146,7 +1145,9 @@ impl FilesView {
                 .h(px(CTL))
                 .pl(px(S4))
                 .pr(px(S2))
-                .max_w(px(SURFACE_TAB_MAX_W))
+                // Never wider than the row: beside the tree the row can be
+                // narrower than a tab's most.
+                .max_w(gpui::relative(1.))
                 .rounded(px(R_CTL))
                 .text_size(px(T_MD))
                 .text_color(rgb(if active { TEXT } else { TEXT_2 }))
@@ -1154,7 +1155,7 @@ impl FilesView {
                 .when(tab.preview, |tab| tab.italic())
                 .cursor_pointer()
                 .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.select_tab(thread, at, cx)))
-                .child(div().min_w_0().truncate().child(semantics.name.clone()))
+                .child(div().min_w_0().max_w(px(name_most)).truncate().child(semantics.name.clone()))
                 .child(
                     icon_button(
                         format!("files-tab-close-{at}"),
@@ -1170,14 +1171,6 @@ impl FilesView {
                     })),
                 )
         }).collect::<Vec<_>>();
-        let door = |key: &'static str, glyph: &'static str, tip: &'static str, chord: Option<&'static str>| {
-            use ferrite_ui::components::{icon_button, IconSize, Tip as _};
-            let door = icon_button(key, glyph, IconSize::Standard, tip, cx);
-            match chord {
-                Some(action) => door.tip_with_key(tip, ferrite_ui::components::bound_chord(action)),
-                None => door.tip(tip),
-            }
-        };
         let chevron = |side: Side| {
             tab_scroll::chevron(
                 "files-tabs",
@@ -1192,76 +1185,39 @@ impl FilesView {
                 cx,
             )
         };
-        let press_more = cx.listener(move |_, _: &(), _, cx| cx.emit(FilesEvent::More { thread }));
-        ferrite_ui::components::surface_bar()
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .children(chevron(Side::Left))
-                    .child(
-                        div()
-                            .id("files-tabs")
-                            .debug_selector(|| "files-tabs".into())
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(S1))
-                            .overflow_x_scroll()
-                            .track_scroll(&*files.tab_scroll)
-                            .on_scroll_wheel(cx.listener(
-                                move |view, event: &gpui::ScrollWheelEvent, window, cx| {
-                                    let wheeled = view
-                                        .files_of(thread)
-                                        .is_some_and(|files| files.tab_scroll.wheel(event, window));
-                                    if wheeled {
-                                        cx.stop_propagation();
-                                        cx.notify();
-                                    }
-                                },
-                            ))
-                            .when(files.tabs.is_empty(), |strip| {
-                                strip.text_size(px(T_MD)).text_color(rgb(TEXT_2)).child("Files")
-                            })
-                            .children(tabs),
-                    )
-                    .children(chevron(Side::Right)),
-            )
-            .child(
-                door("files-go", icons::SEARCH, "Go to file or search", Some("cockpit::GoToFile"))
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        cx.emit(FilesEvent::GoToFile { thread });
-                    })),
-            )
-            .child(
-                door("files-refresh", icons::REFRESH, "Refresh file tree", None)
-                    .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        view.run_verb(thread, Verb::Refresh, cx);
-                    })),
-            )
-            .child(
-                door("files-collapse", icons::COLLAPSE_ALL, "Collapse all folders", None)
-                    .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        view.run_verb(thread, Verb::CollapseAll, cx);
-                    })),
-            )
-            .child(
-                door("files-tree-toggle", icons::LIST, "Hide file tree", Some("cockpit::ToggleFileTree"))
-                    .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        view.run_verb(thread, Verb::ToggleTree, cx);
-                    })),
-            )
-            .child(more.button(
-                icon_button("files-more", icons::ELLIPSIS, IconSize::Standard, "More", cx),
-                "More",
-                move |window, cx| press_more(&(), window, cx),
-            ))
+        Some(
+            div()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .h(px(ROW + S2))
+                .px(px(S2))
+                .children(chevron(Side::Left))
+                .child(
+                    div()
+                        .id("files-tabs")
+                        .debug_selector(|| "files-tabs".into())
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(S1))
+                        .overflow_x_scroll()
+                        .track_scroll(&*files.tab_scroll)
+                        .on_scroll_wheel(cx.listener(
+                            move |view, event: &gpui::ScrollWheelEvent, window, cx| {
+                                let wheeled = view
+                                    .files_of(thread)
+                                    .is_some_and(|files| files.tab_scroll.wheel(event, window));
+                                if wheeled {
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }
+                            },
+                        ))
+                        .children(tabs),
+                )
+                .children(chevron(Side::Right)),
+        )
     }
 
     fn files_editor(
@@ -1269,6 +1225,7 @@ impl FilesView {
         thread: ThreadKey,
         changes: &Entity<ChangesView>,
         files: &Files,
+        strip: Option<Div>,
         cx: &mut Context<Self>,
     ) -> Div {
         use theme::*;
@@ -1278,7 +1235,8 @@ impl FilesView {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .min_h_0();
+            .min_h_0()
+            .children(strip);
         let Some(tab) = files.active.map(|at| &files.tabs[at]) else {
             return column.child(
                 div()
@@ -1321,74 +1279,52 @@ impl FilesView {
                 .text_color(rgb(TEXT_2))
                 .child(label)
         };
-        let crumbs = relative
-            .components()
-            .map(|part| part.as_os_str().to_string_lossy().into_owned())
-            .collect::<Vec<_>>();
-        let breadcrumb = div()
-            .debug_selector(|| "files-breadcrumb".into())
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(S2))
-            .h(px(HEAD - S4))
-            .px(px(S4 + S4))
-            .text_size(px(T_MD))
-            .text_color(rgb(TEXT_2))
-            .whitespace_nowrap()
-            .overflow_hidden()
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .gap(px(S2))
-                    .overflow_hidden()
-                    .children(crumbs.into_iter().enumerate().flat_map(|(at, part)| {
-                        [
-                            (at > 0).then(|| div().child("/").into_any_element()),
-                            Some(div().child(SharedString::from(part)).into_any_element()),
-                        ]
-                    }).flatten()),
-            )
-            .children(match &tab.body {
-                TabBody::Code(editor) => match editor.read(cx).save_state() {
-                    SaveState::Saving(_) => Some("Saving"),
-                    SaveState::Saved => Some("Saved"),
-                    _ => None,
-                },
+        // What the open file offers beyond its text: its save state, its
+        // other face, its changes. The tree says which file it is.
+        let save_state = match &tab.body {
+            TabBody::Code(editor) => match editor.read(cx).save_state() {
+                SaveState::Saving(_) => Some("Saving"),
+                SaveState::Saved => Some("Saved"),
                 _ => None,
-            }
-            .map(|word| div().debug_selector(|| "files-save-state".into()).flex_shrink_0().child(word)))
-            .children((!matches!(tab.reading, Reading::Plain)).then(|| {
-                let (key, label) = match tab.reading {
-                    Reading::Rendered(_) => ("files-show-source", "Show source"),
-                    _ => ("files-show-rendered", "Show rendered"),
-                };
-                let at = files.active.unwrap_or_default();
-                text_action(key, label).on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
-                    view.toggle_reading(thread, at, window, cx)
+            },
+            _ => None,
+        };
+        let reading = !matches!(tab.reading, Reading::Plain);
+        let actions = (save_state.is_some() || reading || changed).then(|| {
+            div()
+                .debug_selector(|| "files-actions".into())
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .justify_end()
+                .gap(px(S2))
+                .h(px(ROW))
+                .px(px(S4))
+                .text_size(px(T_SM))
+                .text_color(rgb(TEXT_2))
+                .whitespace_nowrap()
+                .children(save_state.map(|word| {
+                    div().debug_selector(|| "files-save-state".into()).flex_shrink_0().child(word)
                 }))
-            }))
-            .children(changed.then(|| {
-                let path = relative_path.clone();
-                text_action("files-show-changes", "Show changes").on_click(cx.listener(
-                    move |_, _: &ClickEvent, _, cx| {
-                        cx.emit(FilesEvent::ShowChanges { thread, path: path.clone() })
-                    },
-                ))
-            }))
-            .children((files.remote.is_none()).then(|| {
-                let file = tab.path.clone();
-                text_action("files-open", "Open").on_click(cx.listener(
-                    move |_, _: &ClickEvent, _, cx| {
-                        if let Ok(url) = url::Url::from_file_path(&file) {
-                            cx.open_url(url.as_str());
-                        }
-                    },
-                ))
-            }));
+                .children(reading.then(|| {
+                    let (key, label) = match tab.reading {
+                        Reading::Rendered(_) => ("files-show-source", "Show source"),
+                        _ => ("files-show-rendered", "Show rendered"),
+                    };
+                    let at = files.active.unwrap_or_default();
+                    text_action(key, label).on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+                        view.toggle_reading(thread, at, window, cx)
+                    }))
+                }))
+                .children(changed.then(|| {
+                    let path = relative_path.clone();
+                    text_action("files-show-changes", "Show changes").on_click(cx.listener(
+                        move |_, _: &ClickEvent, _, cx| {
+                            cx.emit(FilesEvent::ShowChanges { thread, path: path.clone() })
+                        },
+                    ))
+                }))
+        });
         let retry_path = tab.path.clone();
         let open_path = tab.path.clone();
         let body = match (&tab.body, &tab.reading) {
@@ -1420,7 +1356,7 @@ impl FilesView {
                             .find(rendered.find.as_ref().and_then(|find| find.bar.marks(0))),
                         ),
                 )
-                .children(rendered.find.as_ref().map(|find| find.bar.bar()))
+                .children(rendered.find.as_ref().map(|find| find.bar.bar(cx)))
                 .on_action(cx.listener(move |view, _: &ferrite_pane::find::Next, _, cx| {
                     view.step_rendered_find(thread, true, cx)
                 }))
@@ -1458,11 +1394,14 @@ impl FilesView {
                                     .child("It has no text to show here."),
                             )
                             .child(
-                                ferrite_ui::components::form_button_on("files-open-original", theme::SEL, cx)
+                                ferrite_ui::components::text_button(
+                                    "files-open-original",
+                                    ferrite_ui::components::ButtonKind::Primary,
+                                    "Open in default app",
+                                    false,
+                                    cx,
+                                )
                                     .debug_selector(|| "files-open-original".into())
-                                    .h(px(LH_LG))
-                                    .px(px(CH))
-                                    .child(ferrite_ui::components::form_label("Open in default app", TEXT))
                                     .on_click({
                                         let file = open_path.clone();
                                         cx.listener(move |_, _: &ClickEvent, window, cx| {
@@ -1474,11 +1413,14 @@ impl FilesView {
                     )
                     .when(matches!(why, Unshown::Unreadable | Unshown::Remote(_)), |note| {
                         note.child(
-                            ferrite_ui::components::form_button("files-retry", cx)
+                            ferrite_ui::components::text_button(
+                                "files-retry",
+                                ferrite_ui::components::ButtonKind::Plain,
+                                "Try again",
+                                false,
+                                cx,
+                            )
                                 .debug_selector(|| "files-retry".into())
-                                .h(px(LH_LG))
-                                .px(px(CH))
-                                .child(ferrite_ui::components::form_label("Try again", TEXT_2))
                                 .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
                                     if let Some(at) = view.files_ref(thread).and_then(|files| {
                                         files.tabs.iter().position(|tab| tab.path == retry_path)
@@ -1491,46 +1433,55 @@ impl FilesView {
                     .into_any_element()
             }
         };
-        column.child(breadcrumb).child(body)
+        column.children(actions).child(body)
     }
 
+    /// The tree, the prototype's: `FILES_TREE_W` at the Panel's left on a
+    /// hairline, a file row each (`.frow`, Geist Mono 12 in `TEXT_2`, `S6`
+    /// in and `S5` more a level), the open file's on `SEL` in `TEXT`, a
+    /// changed file's name in git's ink. Go to file (⌘P) shows its filter
+    /// over it until a file opens. A right-click off the rows opens the
+    /// Files menu.
     fn files_tree(&self, thread: ThreadKey, files: &Files, cx: &mut Context<Self>) -> Div {
         use theme::*;
         let empty = files.filter.read(cx).text().is_empty();
-        let field = div()
-            .relative()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(S4))
-            .h(px(CTL))
-            .mx(px(S4))
-            .px(px(S4))
-            .rounded(px(R_CTL))
-            .bg(rgb(FLOAT))
-            .on_action(cx.listener(move |view, _: &OpenFirst, _, cx| {
-                view.open_first_match(thread, cx)
-            }))
-            .child(icon(icons::SEARCH, ICON, TEXT_2))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(T_MD))
-                    .child(files.filter.clone())
-                    .when(empty, |line| {
-                        line.child(
-                            div()
-                                .debug_selector(|| "files-filter-placeholder".into())
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .text_color(rgb(TEXT_2))
-                                .child("Filter, or ? to search in files"),
-                        )
-                    }),
-            );
+        let field = (files.finding || !empty).then(|| {
+            div()
+                .debug_selector(|| "files-filter".into())
+                .relative()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(S3))
+                .h(px(ROW))
+                .m(px(S2))
+                .px(px(S3))
+                .rounded(px(R_CTL))
+                .bg(HOVER)
+                .on_action(cx.listener(move |view, _: &OpenFirst, _, cx| {
+                    view.open_first_match(thread, cx)
+                }))
+                .child(icon(icons::SEARCH, ICON_SM, TEXT_3))
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(T_SM))
+                        .child(files.filter.clone())
+                        .when(empty, |line| {
+                            line.child(
+                                div()
+                                    .debug_selector(|| "files-filter-placeholder".into())
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .text_color(rgb(TEXT_3))
+                                    .child("Go to file, or ? to search"),
+                            )
+                        }),
+                )
+        });
         let listing = files.tree.rows();
         let active = files.active_path().map(Path::to_path_buf);
         let body = div()
@@ -1540,7 +1491,6 @@ impl FilesView {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&files.tree_scroll)
-            .px(px(S4))
             .children(
                 listing
                     .rows
@@ -1552,20 +1502,29 @@ impl FilesView {
                 div()
                     .debug_selector(|| "files-tree-note".into())
                     .flex_shrink_0()
-                    .p(px(S4))
+                    .px(px(S6))
+                    .py(px(S4))
                     .text_size(px(T_SM))
-                    .text_color(rgb(TEXT_2))
+                    .text_color(rgb(TEXT_3))
                     .child(SharedString::from(note))
-            }));
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |_, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(FilesEvent::More { thread, at: event.position });
+                }),
+            );
         div()
             .debug_selector(|| "files-tree-column".into())
             .flex()
             .flex_col()
             .flex_shrink_0()
+            .w(px(FILES_TREE_W))
             .h_full()
-            .gap(px(S2))
-            .child(div().h(px(CTL - S4)).flex_shrink_0())
-            .child(field)
+            .border_r_1()
+            .border_color(LINE)
+            .children(field)
             .child(body)
     }
 
@@ -1576,61 +1535,34 @@ impl FilesView {
         row: TreeRow,
         active: Option<&Path>,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Button {
         use theme::*;
         let path = row.entry.path.clone();
-        let selected = active == Some(path.as_path());
+        let state = if active == Some(path.as_path()) {
+            FileRowState::Picked
+        } else {
+            FileRowState::Rest
+        };
+        // A changed file's name is inked as git sees it.
         let ink = match row.status {
             Some(Status::Added) => OK,
             Some(Status::Modified) => WARN,
             Some(Status::Deleted) => DANGER,
-            None => TEXT,
+            None => state.ink(),
         };
         let id = SharedString::from(format!("files-row-{at}"));
         let dir = row.entry.dir;
         let (press, menu_path) = (path.clone(), path);
-        div()
-            .id(id.clone())
-            .debug_selector(move || id.to_string())
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(S3))
-            .h(px(ROW))
-            .pl(px(S2 + row.depth as f32 * S5))
-            .pr(px(S4))
-            .rounded(px(R_CTL))
-            .text_size(px(T_MD))
+        let name = div()
+            .min_w_0()
+            .truncate()
             .text_color(rgb(ink))
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .when(selected, |row| row.bg(SEL))
-            .when(!selected, |row| row.hover(|row| row.bg(SEL)))
-            .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .justify_center()
-                    .w(px(ICON_SM + S2))
-                    .child(if dir {
-                        ferrite_ui::components::chevron_at(
-                            if row.expanded { 1. } else { 0. },
-                            ICON_SM,
-                            TEXT_2,
-                        )
-                        .into_any_element()
-                    } else {
-                        icon(icons::CODE, ICON_SM, TEXT_2).into_any_element()
-                    }),
-            )
-            .child(div().flex_1().min_w_0().truncate().child(SharedString::from(row.entry.name)))
-            .children(row.status.map(|_| {
-                div()
-                    .flex_shrink_0()
-                    .size(px(DOT))
-                    .rounded_full()
-                    .bg(rgb(ink))
-            }))
+            .child(SharedString::from(row.entry.name))
+            .into_any_element();
+        file_row(id.clone(), state, [name], cx)
+            .debug_selector(move || id.to_string())
+            .flex_shrink_0()
+            .pl(px(S5 + S1 + row.depth as f32 * S5))
             .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
                 let Some(files) = view.files_of(thread) else {
                     return;

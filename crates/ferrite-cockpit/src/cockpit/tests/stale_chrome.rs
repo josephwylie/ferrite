@@ -1,12 +1,13 @@
 //! The stale-chrome matrix: the Cockpit draws its nav and each Pane as a
 //! cached part, rebuilt only when something it shows changes — so for every
-//! way chrome changes, a test that what is on screen (what the part last
-//! drew, `cockpit::drawn`) follows. One Thread on screen, the motion kit
-//! live, an active window, the keyboard in the first Pane.
+//! way chrome changes, a test that what is on screen (what the last frame
+//! drew) follows. One Thread on screen, the motion kit live, an active
+//! window, the keyboard in the first Pane.
 
 use super::*;
-use crate::cockpit::drawn;
 use ferrite_core::roster::PaneIdentity;
+use ferrite_ui::status_mark::Mark;
+use ferrite_ui::testing::{fill, status_mark_in};
 
 /// Let `ms` pass a display frame at a time, delivering each frame asked for.
 fn frames(cx: &mut gpui::VisualTestContext, ms: u64) {
@@ -70,8 +71,28 @@ fn open<'a>(
 }
 
 impl Board<'_> {
-    fn pane(&self, thread: usize) -> drawn::Pane {
-        drawn::pane(PaneIdentity::Thread(self.threads[thread]))
+    /// Thread `thread`'s nav row's selector.
+    fn row(&self, thread: usize) -> &'static str {
+        format!("nav-thread-{}", self.threads[thread].thread().get()).leak()
+    }
+
+    /// The width Thread `thread`'s Pane was laid out at.
+    fn cell_width(&mut self, thread: usize) -> f32 {
+        let cell = format!("view-thread-{}", self.threads[thread].thread().get());
+        let bounds = self.cx.debug_bounds(cell.leak()).expect("the Pane is drawn");
+        f32::from(bounds.size.width)
+    }
+
+    /// Whether a line's caret blinks: a line holds the keyboard in the
+    /// active window, its blink drawn by the loops overlay.
+    fn blinking(&mut self) -> bool {
+        self.cx.update(|window, _| ferrite_ui::loops_overlay::hosted_marks(window)) > 0
+    }
+
+    /// The working clock the Pane shows (`12s`).
+    fn clock(&mut self) -> Option<String> {
+        let clock = self.cx.update(|window, _| window.debug_text("progress-clock"))?;
+        clock.first().map(ToString::to_string)
     }
 
     fn send(&self, thread: usize, event: SessionEvent) {
@@ -93,13 +114,13 @@ impl Board<'_> {
     }
 }
 
-/// Seen: a Thread on the board finishes while the window is away; its
-/// Pane's head and its nav row say done at once, and both redraw it read
-/// the moment the window comes back.
+/// Seen: a Thread on the board finishes while the window is away; its nav
+/// row says done at once, and redraws it read the moment the window comes
+/// back.
 #[gpui::test]
 fn a_finish_while_the_window_is_away_is_drawn_done_until_it_returns(cx: &mut TestAppContext) {
     let b = solo("stale-attention", true, cx);
-    assert!(!b.pane(0).unread);
+    assert_eq!(status_mark_in(b.cx, b.row(0)), Some(Mark::Working));
     b.cx.deactivate_window();
     b.send(
         0,
@@ -116,22 +137,15 @@ fn a_finish_while_the_window_is_away_is_drawn_done_until_it_returns(cx: &mut Tes
     );
     tick(b.cx);
     frames(b.cx, 300);
-    assert!(b.pane(0).unread, "the Pane draws it done");
-    let row = b.threads[0];
-    assert!(
-        drawn::row(row).starts_with("Done "),
-        "and its nav row: {}",
-        drawn::row(row)
+    assert_eq!(
+        status_mark_in(b.cx, b.row(0)),
+        Some(Mark::Dot(ferrite_ui::theme::OK)),
+        "its nav row draws it done"
     );
     b.cx.update(|window, _| window.activate_window());
     tick(b.cx);
     frames(b.cx, 300);
-    assert!(!b.pane(0).unread, "seen: the Pane redraws it read");
-    assert!(
-        drawn::row(row).starts_with("Idle "),
-        "and so does its nav row: {}",
-        drawn::row(row)
-    );
+    assert_eq!(status_mark_in(b.cx, b.row(0)), None, "seen: its nav row redraws it read");
 }
 
 /// cmd-B slides the column to the rail: the Panes take the board's width
@@ -140,12 +154,12 @@ fn a_finish_while_the_window_is_away_is_drawn_done_until_it_returns(cx: &mut Tes
 fn the_panes_ride_the_nav_fold(cx: &mut TestAppContext) {
     let mut b = solo("stale-nav-ride", false, cx);
     let view = b.view.clone();
-    let before = b.pane(0).cell_width;
+    let before = b.cell_width(0);
     view.update(b.cx, |view, cx| view.set_nav_collapsed(true, cx));
     let mut last = before;
     for _ in 0..6 {
         frames(b.cx, 16);
-        let width = b.pane(0).cell_width;
+        let width = b.cell_width(0);
         assert!(
             (width - b.rect(0).w).abs() < 0.5,
             "on the board's own width each frame: {width} vs {}",
@@ -155,45 +169,41 @@ fn the_panes_ride_the_nav_fold(cx: &mut TestAppContext) {
         last = width;
     }
     frames(b.cx, 400);
-    let landed = b.pane(0).cell_width;
+    let landed = b.cell_width(0);
     assert!(landed > last, "wider beside the rail: {last} -> {landed}");
     frames(b.cx, 400);
-    assert_eq!(b.pane(0).cell_width, landed, "and stays there");
+    assert_eq!(b.cell_width(0), landed, "and stays there");
 }
 
 /// Window activation: leaving the window takes the keyboard from every
 /// line; coming back gives it to the focused Pane's again.
 #[gpui::test]
 fn leaving_and_returning_to_the_window_reaches_the_panes(cx: &mut TestAppContext) {
-    let b = solo("stale-activation", false, cx);
-    assert!(b.pane(0).editing);
+    let mut b = solo("stale-activation", false, cx);
+    assert!(b.blinking());
     b.cx.deactivate_window();
     frames(b.cx, 100);
-    assert!(!b.pane(0).editing, "an inactive window edits nowhere");
+    assert!(!b.blinking(), "an inactive window edits nowhere");
     b.cx.update(|window, _| window.activate_window());
     frames(b.cx, 100);
-    assert!(b.pane(0).editing, "back: the focused line edits again");
+    assert!(b.blinking(), "back: the focused line edits again");
 }
 
 /// Hover in the nav: a row under the pointer draws its wash at once, and
 /// drops it once the pointer leaves.
 #[gpui::test]
 fn a_nav_rows_hover_fades_in_and_out(cx: &mut TestAppContext) {
-    let b = solo("stale-hover", false, cx);
-    let row = debug_bounds(b.cx, format!("nav-thread-{}", b.threads[0].thread().get())).expect("a row");
-    b.cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
+    ferrite_ui::motion::testing::drive();
+    let (core, fake) = cockpit("stale-hover", 2);
+    let b = open(core, fake, &[], cx);
+    // The second Thread's row: the first is shown, its row washed as such.
+    let row = b.row(1);
+    let at = b.cx.debug_bounds(row).expect("a row");
+    assert_eq!(fill(b.cx, row), None, "at rest");
+    b.cx.simulate_mouse_move(at.center(), None, gpui::Modifiers::none());
     frames(b.cx, 200);
-    let key =
-        b.cx.update(|_, _| ferrite_ui::motion::testing::hover_values())
-            .into_iter()
-            .find(|(key, value)| key.starts_with("nav-thread-") && *value == 1.0)
-            .map(|(key, _)| key)
-            .expect("a row is hovered");
-    assert_eq!(
-        ferrite_nav::testing::drawn_hover(&key),
-        Some(1.0),
-        "drawn in"
-    );
+    let wash = fill(b.cx, row).expect("drawn in");
+    assert!((wash.a - ferrite_ui::theme::HOVER.hsla().a).abs() < 0.005, "drawn in: {wash:?}");
     b.cx.simulate_mouse_move(
         gpui::point(px(1200.), px(500.)),
         None,
@@ -201,9 +211,9 @@ fn a_nav_rows_hover_fades_in_and_out(cx: &mut TestAppContext) {
     );
     frames(b.cx, 300);
     assert!(
-        ferrite_nav::testing::drawn_hover(&key).is_none_or(|t| t == 0.0),
+        fill(b.cx, row).is_none_or(|wash| wash.a == 0.0),
         "drawn out: {:?}",
-        ferrite_nav::testing::drawn_hover(&key)
+        fill(b.cx, row)
     );
 }
 
@@ -230,17 +240,14 @@ fn the_slash_menu_opens_and_closes_over_its_pane(cx: &mut TestAppContext) {
 /// A working clock turns over on its Pane while the board sits still.
 #[gpui::test]
 fn a_working_clock_turns_over_on_its_pane(cx: &mut TestAppContext) {
-    let b = solo("stale-clock", true, cx);
-    let before = b
-        .pane(0)
-        .clock
-        .clone()
-        .expect("the premise: a working clock");
-    // The turn's clock is the wall clock: let a real second pass, and the
-    // pulse clock's ride for it.
-    std::thread::sleep(Duration::from_millis(1_100));
+    let clock = hold_wall_clock();
+    let mut b = solo("stale-clock", true, cx);
+    let before = b.clock().expect("the premise: a working clock");
+    // The turn's clock is Ferrite's: move it a second, and the pulse
+    // clock's ride for it.
+    clock.advance(Duration::from_millis(1_100));
     frames(b.cx, 1_100);
-    let after = b.pane(0).clock.clone().unwrap_or_default();
+    let after = b.clock().unwrap_or_default();
     assert_ne!(after, before, "the Pane redrew its clock");
 }
 

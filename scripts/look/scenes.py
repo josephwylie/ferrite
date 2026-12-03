@@ -3,7 +3,7 @@
 
     scenes.py list
     scenes.py shoot  --out DIR [--only id,id] [--keep]
-    scenes.py bounds --out FILE.json [--only id,id] [--keep]
+    scenes.py bounds --out FILE.json [--only id,id] [--also sel,sel] [--keep]
     scenes.py record --out DIR --motion NAME [--scale 20] [--frames 40]
 
 `shoot` starts one fv run of this checkout (skills/verify-ferrite/scripts/fv),
@@ -26,7 +26,14 @@ Seeding, with no model and no network:
   A turn can hold mid-step until scenes.py touches a signal file. A stand-in
   `codex` (fixtures/bin/codex) only answers --version: it outranks the
   installed Codex, so the model picker shows Ferrite's own Codex list. Both
-  are linked from /tmp/ferrite-look/bin-<run>, the path Settings › About shows.
+  are linked from /tmp/ferrite-look/bin-<run> (on Windows, batch files in
+  ~/ferrite-look/bin-<run>), the path Settings › About shows.
+- The forge is the host's `gh` with a config of the run's own, which sends
+  every request to a Unix socket scenes.py answers (forge.py; Windows has
+  none, so there `gh` is signed out): the
+  prototype's pull requests, and #566 on feat/one-token-set. Where it is
+  served, the run's repo has its GitHub origin, so the main Thread's branch
+  has the prototype's open pull request.
 - The run's repo (Project 1, renamed Ferrite) gets a small Rust tree with a
   branch `feat/one-token-set` three commits ahead of main plus uncommitted
   edits, so Changes, Review and the @ menu have real content. Storefront,
@@ -67,17 +74,26 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import forge
+
 HERE = Path(__file__).resolve().parent
 CHECKOUT = HERE.parent.parent
-FV = CHECKOUT / "skills" / "verify-ferrite" / "scripts" / "fv"
-BINARY = CHECKOUT / "target" / "debug" / "ferrite"  # the CLI fv runs
+WINDOWS = sys.platform == "win32"
+# fv on Windows is fv_windows.py: the run under %TEMP%, the CLI ferrite.exe
+# and the keymap's ctrl where macOS has cmd (skills/verify-ferrite, "Windows").
+FV = CHECKOUT / "skills" / "verify-ferrite" / "scripts" / ("fv_windows.py" if WINDOWS else "fv")
+BINARY = CHECKOUT / "target" / "debug" / ("ferrite.exe" if WINDOWS else "ferrite")  # the CLI fv runs
+TEMP = Path(tempfile.gettempdir()).resolve() if WINDOWS else Path("/tmp")
+# The scratch a run keeps beside its fv run: signals, the fake CLIs, logs.
+SCRATCH = Path.home() / "ferrite-look" if WINDOWS else Path("/tmp/ferrite-look")
 FIXTURES = HERE / "fixtures"
 SHOTS = CHECKOUT / "docs" / "design" / "look" / "shots"
-PROTO_STATES = Path("/tmp/ferrite-look/proto/states.json")
+PROTO_STATES = SCRATCH / "proto" / "states.json"
 
 MAIN_TITLE = "One token set for every surface"
 # The titles a main variant is parked under.
@@ -88,14 +104,16 @@ MAIN_PROMPT = "Ferrite's colours and sizes are all over the place. Put every sur
 
 # Landmarks `bounds` reads in every state (window points). Rows are added per run.
 LANDMARKS = [
-    "nav-column", "nav-titlebar", "nav-head", "nav-search", "nav-list", "nav-list-body", "nav-foot",
-    "view-head", "view-title", "view-breadcrumb", "view-branch", "title-tools", "history-arrows",
-    "board", "stage", "transcript-prompt", "transcript-answer", "turn-fold", "transcript-tail", "wrap-up",
+    "nav-column", "nav-head", "nav-search", "nav-list", "nav-list-body", "nav-foot",
+    "view-head", "view-title", "view-breadcrumb", "title-tools", "history-arrows",
+    "content-card", "board", "stage", "transcript-prompt", "transcript-answer", "turn-fold", "transcript-tail", "wrap-up",
     "composer-block", "composer-row", "composer-toolbar", "composer-footer", "composer-send", "composer-attach",
     "panel", "panel-head", "panel-tabs", "panel-body", "panel-context", "details-card",
     "question-island", "approval-prompt", "decision-actions", "find-bar", "palette", "settings-card",
     "context-menu", "mode-menu", "model-picker", "plan-usage-card", "choice-menu", "answer-menu",
-    "decision-allow-menu", "composer-menu-drawer", "lightbox", "review", "prs-board", "factory-board",
+    "decision-allow-menu", "composer-menu-drawer", "panel-tab-Overview", "panel-plus", "panel-maximize",
+    "panel-environment", "decision-head", "approval-well",
+    "question-choice-0-0", "question-choice-0-1", "decision-eyebrow", "lightbox", "review", "prs-board", "factory-board",
     "nav-undo-notice", "nav-hover-card", "empty-board", "start-hero", "draft-empty",
 ]
 
@@ -110,22 +128,28 @@ class Refused(Exception):
 class Run:
     def __init__(self, run_id, extra_env=None):
         self.id = run_id
-        self.root = Path(f"/tmp/fv-{run_id}")
+        self.root = TEMP / f"fv-{run_id}"
         self.repo = self.root / "repo"
-        self.signals = Path(f"/tmp/ferrite-look/signals-{run_id}")
+        self.signals = SCRATCH / f"signals-{run_id}"
         # Links to the fake CLIs, so Settings › About names this path and
         # not the checkout's.
-        self.bin = Path(f"/tmp/ferrite-look/bin-{run_id}")
+        self.bin = SCRATCH / f"bin-{run_id}"
+        self.forge = forge.Forge(SCRATCH / f"gh-{run_id}")
         self.evidence = CHECKOUT / "target" / "verify-ferrite" / run_id
         env = dict(os.environ)
         for name in ("FERRITE_SOCKET", "FERRITE_THREAD_ID", "FERRITE_BIN"):
             env.pop(name, None)
         env["PATH"] = f"{self.bin}{os.pathsep}{env.get('PATH', '')}"
         env["LOOK_SIGNALS"] = str(self.signals)
-        env["FERRITE_LOOK_LOG"] = str(Path(f"/tmp/ferrite-look/logs/{run_id}-fake.log"))
+        env["FERRITE_LOOK_LOG"] = str(SCRATCH / "logs" / f"{run_id}-fake.log")
         env["FV_RUN"] = run_id
-        env["SHELL"] = "/bin/zsh"
-        env["ZDOTDIR"] = str(FIXTURES / "zsh")  # the Terminal tab's prompt and test run
+        if not WINDOWS:
+            env["SHELL"] = "/bin/zsh"
+            env["ZDOTDIR"] = str(FIXTURES / "zsh")  # the Terminal tab's prompt and test run
+        # The glyph art held where the prototype's shots catch it: New thread
+        # and the board at t = 0.001s (a state on its own run may hold another).
+        env["FERRITE_ART_TIME"] = "0.001"
+        env.update(forge.env(self.forge.folder))
         env.update(extra_env or {})
         self.env = env
         self.launched = False
@@ -152,7 +176,13 @@ class Run:
         shutil.rmtree(self.bin, ignore_errors=True)
         self.bin.mkdir(parents=True)
         for cli in (FIXTURES / "bin").iterdir():
-            (self.bin / cli.name).symlink_to(cli)
+            if WINDOWS:
+                # Windows runs a CLI by its extension: the fake claude through
+                # this Python, the fake codex's one answer as a batch file.
+                (self.bin / f"{cli.name}.cmd").write_text(windows_cli(cli))
+            else:
+                (self.bin / cli.name).symlink_to(cli)
+        self.forge.start()
         started = time.monotonic()
         self.fv("launch", self.id)
         self.launched = True
@@ -164,6 +194,7 @@ class Run:
             self.launched = False
         shutil.rmtree(self.signals, ignore_errors=True)
         shutil.rmtree(self.bin, ignore_errors=True)
+        self.forge.stop()
 
     def cli(self, *args, check=True):
         done = self.fv("cli", "--", *args, check=check)
@@ -177,6 +208,8 @@ class Run:
     # window
 
     def key(self, *keys):
+        if WINDOWS:
+            keys = tuple("-".join("ctrl" if part == "cmd" else part for part in key.split("-")) for key in keys)
         return self.cli("window", "key", "--", *keys)
 
     def type(self, text):
@@ -189,8 +222,9 @@ class Run:
         else:
             args += ["--x", round(x), "--y", round(y)]
         args += ["--right"] * right + ["--double"] * double + ["--command"] * command
-        # A row still sliding into the list is drawn clipped for a moment.
-        deadline = time.monotonic() + 2.0
+        # A row still sliding into the list (or a panel opening) is drawn
+        # clipped for a moment, longer on a slowed clock.
+        deadline = time.monotonic() + 2.0 * self.slowed
         while True:
             try:
                 return self.cli(*args, check=check)
@@ -198,6 +232,15 @@ class Run:
                 if "out of sight" not in str(why) or time.monotonic() > deadline:
                     raise
                 time.sleep(0.25)
+
+    @property
+    def slowed(self):
+        """How many times slower than real the window's motion runs."""
+        return float(self.env.get("FERRITE_MOTION_SCALE", "1"))
+
+    def wait_motion(self, seconds):
+        """Wait out a motion `seconds` long on the real clock."""
+        time.sleep(seconds * self.slowed)
 
     def find(self, selector):
         answer = self.cli("window", "find", "--", selector, check=False)
@@ -238,6 +281,7 @@ class Look:
         self.threads = {}  # title -> id
         self.mains = {}  # scene -> id
         self.shown = None  # the main variant on screen
+        self.strips = set()  # Threads whose panel strip opens as the prototype's
         self.parked = 0  # main variants parked since
         self.projects = {}
 
@@ -251,7 +295,7 @@ class Look:
     def start(self, title, project="Ferrite", prompt=None, scene="", focus=False, until="done", model="opus"):
         cwd = self.projects.get(project, self.run.repo)
         args = ["thread", "start", "--cwd", cwd, "--title", title, "--ready", "--timeout-ms", "30000",
-                f"--args=--model", f"--args={model}"]
+                f"--args=--model", f"--args={model}", "--args=--effort", "--args=high"]
         if focus:
             args.append("--focus")
         if scene:
@@ -280,6 +324,17 @@ class Look:
             time.sleep(0.2)
         time.sleep(0.5)
 
+    def pin(self, tid):
+        """Pin `tid` from its title's menu, as the operator does: the
+        prototype draws the main Thread as the sidebar's first row, over the
+        rows whose Decisions wait, and only a pin stands over those
+        (`nav_state`). Its title menu then says Unpin, the app's word."""
+        self.focus(tid)
+        self.run.click("view-title")
+        self.run.wait("context-menu")
+        self.run.click("context-menu-row-1")  # Pin
+        time.sleep(0.4)
+
     def focus(self, tid):
         self.run.cli("thread", "focus", str(tid))
         self.run.wait(f"view-thread-{tid}")
@@ -305,6 +360,7 @@ class Look:
                     "ends": None}
             tid = self.start(MAIN_TITLE, scene=scene, focus=True)
             self.mains[scene] = tid
+            self.pin(tid)
             if scene == "attach":
                 self.focus(tid)
                 self.run.click("composer-block")
@@ -331,7 +387,26 @@ class Look:
         if self.run.find(f"view-thread-{tid}") is None:
             self.focus(tid)
         self.nav_top()
+        self.strip(tid)
         return tid
+
+    def strip(self, tid):
+        """The shown Thread's panel strip as the prototype opens it
+        (`open:['overview','changes']`): Changes beside Overview, Overview
+        shown. Once per Thread, before a state acts; the panel is left as
+        it was and the pointer off the tab it pressed."""
+        if tid in self.strips:
+            return
+        self.strips.add(tid)
+        if self.run.find("panel-tab-Changes") is None:
+            was_open = self.run.find("panel") is not None
+            self.run.key("cmd-shift-d")
+            self.run.wait("panel-tab-Changes")
+            self.run.click("panel-tab-Overview")
+            if not was_open:
+                self.run.key("alt-cmd-b")
+                self.run.wait_motion(0.8)
+        pointer_off_nav(self)
 
     # chrome
 
@@ -351,22 +426,26 @@ class Look:
         draws a thread, unless the state says otherwise. The panel's tab is
         the state's: `prepare` puts it back on Overview."""
         if (self.run.find("panel") is not None) != panel:
-            self.run.key("alt-cmd-b")
-            time.sleep(0.8)  # opening the panel closes the details card as it goes
+            # Windows reads ctrl-alt as AltGr, so the chord never lands there.
+            if WINDOWS:
+                self.run.click("panel-toggle")
+            else:
+                self.run.key("alt-cmd-b")
+            self.run.wait_motion(0.8)  # opening the panel closes the details card as it goes
         if (self.run.find("details-card") is not None) != details:
             self.run.key("cmd-shift-b")
-            time.sleep(0.5)
+            self.run.wait_motion(0.5)
 
     def hover_row(self, title, back_to=None):
         """The pointer resting on a sidebar row, the main Thread still shown:
         a click moves the pointer there (and opens that Thread), then the
         main Thread is brought back by the CLI without moving it."""
         tid = self.threads[title]
-        self.run.click(f"nav-card-line1-{tid}")
+        self.run.click(f"nav-thread-{tid}")
         shown = back_to or self.mains[self.shown]
         self.run.cli("thread", "focus", str(shown))
         self.run.wait(f"view-thread-{shown}")
-        self.run.wait(f"nav-card-snooze-{tid}")
+        self.run.wait(f"nav-snooze-{tid}")
         return tid
 
     # seeding
@@ -380,39 +459,40 @@ class Look:
     def sidebar(self):
         self.seed()
         self.once("sidebar", lambda: seed_sidebar(self))
+        # The prototype's Factory has Tasks that need you from its first
+        # Thread on: the dot on the sidebar's board icon.
+        self.once("factory-shown", lambda: factory_seeded(self))
+
+
+def windows_cli(cli):
+    """A fake CLI as a batch file Windows can run."""
+    if cli.name == "codex":
+        return '@if "%~1"=="--version" (echo codex-cli 0.999.0& exit /b 0)\n@exit /b 1\n'
+    return f'@"{sys.executable}" "{cli}" %*\n'
 
 
 def git(repo, *args):
-    subprocess.run(["git", "-C", str(repo), "-c", "user.name=Look", "-c", "user.email=look@localhost", *args],
-                   check=True, capture_output=True)
+    """What git said, `args` run in `repo`."""
+    return subprocess.run(["git", "-C", str(repo), "-c", "user.name=Look", "-c", "user.email=look@localhost",
+                           *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
 def theme(greys, corners):
-    head = "\n".join(f"// {line}" for line in [
-        "Ferrite's look, in one place.", "", "Every colour, corner and row height the app draws comes from here.",
-        "Nothing outside this file names a literal grey."]) + "\n\n"
-    lines = ["use gpui::{rgb, Rgba};", "", "pub type Token = u32;", "",
-             "pub const fn surface(depth: u32) -> Token {", "    0x171717 + depth * 0x050505", "}", ""]
-    lines += [f"pub const ROW_{n}: f32 = {h}.0;" for n, h in enumerate([28, 30, 32, 41, 44, 28])]
-    lines += ["", "pub mod surface {", "    use super::*;"] + [f"    {g}" for g in greys] + ["}", "", "pub mod radius {"]
-    lines += [f"    {c}" for c in corners] + ["}", ""]
-    return head + "\n".join(lines) + "\n"
+    """theme.rs as the prototype's Review shows it: the surface greys, then
+    the corner sizes."""
+    lines = ["pub mod surface {"] + [f"    {g}" for g in greys] + ["}", "pub mod radius {"]
+    lines += [f"    {c}" for c in corners] + ["}"]
+    return "\n".join(lines) + "\n"
 
 
 def seed_repo(look):
     """A Rust tree on main, then feat/one-token-set: three commits ahead and
     some edits left uncommitted, so Changes and Review have content."""
     repo = look.run.repo
-    old_greys = ["pub const GROUND: u32 = 0x171717;", "pub const BLOCK: u32 = 0x262626;",
-                 "pub const ENV_STRIP: u32 = 0x262626;", "pub const CARD: u32 = 0x1f1f1f;",
-                 "pub const RAISED: u32 = 0x222222;", "pub const SHEET: u32 = 0x1c1c1c;",
-                 "pub const MENU: u32 = 0x242424;", "pub const WELL: u32 = 0x141414;",
-                 "pub const TOAST: u32 = 0x2a2a2a;"]
-    old_corners = ["pub const TIGHT: f32 = 2.0;", "pub const CONTROL: f32 = 6.0;", "pub const CARD: f32 = 10.0;",
-                   "pub const PANE: f32 = 12.0;", "pub const COMPOSER: f32 = 16.0;"]
-    new_greys = ["pub const GROUND: Token = surface(0);", "pub const SUNKEN: Token = surface(1);",
-                 "pub const SURFACE: Token = surface(2);", "pub const FLOAT: Token = surface(3);"]
-    new_corners = ["pub const CONTROL: f32 = 6.0;", "pub const CARD: f32 = 8.0;", "pub const PANE: f32 = 12.0;"]
+    old_greys = ["pub const BLOCK: u32 = 0x262626;", "pub const ENV_STRIP: u32 = 0x262626;"]
+    old_corners = ["pub const TIGHT: f32 = 2.0;", "pub const COMPOSER: f32 = 16.0;"]
+    new_greys = ["pub const SUNKEN: Token = surface(1);", "pub const FLOAT: Token = surface(3);"]
+    new_corners = ["pub const CONTROL: f32 = 6.0;"]
     files = {
         "crates/ferrite-ui/src/theme.rs": theme(old_greys, old_corners),
         "crates/ferrite-ui/src/theme_tests.rs": "use super::theme;\n\n#[test]\nfn four_surfaces() {}\n",
@@ -424,28 +504,30 @@ def seed_repo(look):
     for name in ("card", "shelf", "list", "chrome"):
         files[f"crates/ferrite-nav/src/{name}.rs"] = "use gpui::rgb;\n\n" + "".join(
             f"pub fn part_{n}() -> u32 {{ rgb(0x2a2a2a) }}\n" for n in range(12 if name == "card" else 6))
-    for name in ("composer", "tabs"):
-        files[f"crates/ferrite-pane/src/{name}.rs"] = "use gpui::rgb;\n\n" + "".join(
+    for path in ("crates/ferrite-pane/src/composer.rs", "crates/ferrite-panel/src/tabs.rs"):
+        files[path] = "use gpui::rgb;\n\n" + "".join(
             f"pub fn part_{n}() -> u32 {{ rgb(0x1e1e1e) }}\n" for n in range(10))
     for path, text in files.items():
         (repo / path).parent.mkdir(parents=True, exist_ok=True)
         (repo / path).write_text(text)
+    # The picture the main turn's third Read reads (`turns.json`).
+    picture("sidebar-before.png", repo / "docs/design/sidebar-before.png")
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "The look before the token set")
     git(repo, "checkout", "-q", "-b", "feat/one-token-set")
     (repo / "crates/ferrite-ui/src/theme.rs").write_text(theme(new_greys, new_corners))
     git(repo, "commit", "-qam", "Fold nine surface greys into four")
-    for name in ("card", "shelf"):
-        path = repo / f"crates/ferrite-nav/src/{name}.rs"
-        path.write_text(path.read_text().replace("rgb(0x2a2a2a)", "theme::surface::SURFACE"))
+    path = repo / "crates/ferrite-nav/src/card.rs"
+    path.write_text(path.read_text().replace("rgb(0x2a2a2a)", "theme::surface::SURFACE"))
     git(repo, "commit", "-qam", "Nav reads the surface tokens")
     path = repo / "crates/ferrite-pane/src/composer.rs"
     path.write_text(path.read_text().replace("rgb(0x1e1e1e)", "theme::surface::FLOAT"))
     git(repo, "commit", "-qam", "Composer reads the float surface")
-    path = repo / "crates/ferrite-pane/src/tabs.rs"
+    path = repo / "crates/ferrite-panel/src/tabs.rs"
     path.write_text(path.read_text().replace("rgb(0x1e1e1e)", "theme::surface::SUNKEN").replace("part_9", "tab_strip"))
-    path = repo / "crates/ferrite-nav/src/list.rs"
-    path.write_text(path.read_text().replace("rgb(0x2a2a2a)", "theme::surface::GROUND"))
+    if look.run.forge.served:
+        git(repo, "remote", "add", "origin", f"{forge.REPOSITORY}.git")
+        forge.HEAD_OIDS["feat/one-token-set"] = git(repo, "rev-parse", "feat/one-token-set")
 
 
 def seed_projects(look):
@@ -463,70 +545,147 @@ def seed_projects(look):
         look.projects[name] = path
 
 
+# The pictures the prototype attaches and reads, cut from a shot: (left,
+# top, right, bottom) of `thread.jpg`. The prototype draws each as the same
+# landscape picture, a sidebar beside lines: the shot's sidebar and its
+# transcript, and its transcript and its panel.
+PICTURES = {"sidebar-before.png": (0, 72, 1440, 972), "panel-after.png": (1440, 72, 2880, 972)}
+
+
+def picture(name, out):
+    """`name` of `PICTURES`, written to `out` as a PNG at most 900px."""
+    from PIL import Image
+    image = Image.open(SHOTS / "thread.jpg").crop(PICTURES[name])
+    image.thumbnail((900, 900))
+    image.save(out, "PNG")
+
+
 def seed_attachments(look):
     folder = look.run.root / "attach"
     folder.mkdir(exist_ok=True)
-    for name, source, crop in (("sidebar-before.png", "thread.jpg", (1800, 480, 0, 0)),
-                               ("panel-after.png", "thread.jpg", (1800, 640, 0, 2240))):
-        h, w, y, x = crop
-        subprocess.run(["sips", "-s", "format", "png", "--cropToHeightWidth", str(h), str(w), "--cropOffset",
-                        str(y), str(x), str(SHOTS / source), "--out", str(folder / name)],
-                       check=True, capture_output=True)
-        subprocess.run(["sips", "-Z", "900", str(folder / name)], check=True, capture_output=True)
+    for name in PICTURES:
+        picture(name, folder / name)
     (folder / "tokens-audit.md").write_text("# Token audit\n\n9 greys, 5 corners, 6 row heights.\n")
     (folder / "radius-notes.md").write_text("# Radius notes\n\n6 controls, 8 cards, 12 panes.\n")
     (folder / "board.fig").write_bytes(b"FIG\x00look")
 
 
-PARKED = [("Old sidebar spacing pass", "Ferrite"), ("Spike: glass controls", "Ferrite"),
-          ("Invoice PDF fonts", "Storefront"), ("Docs search index", "Docs")]
+# The prototype's Parked count, the filler under the four the empty board
+# lists as recent (its `recent`), parked last, the newest on top. The main
+# variants the scenes park after (`Look.main`) count on from it.
+PARKED_SHELF = 37
+PARKED = [("Nightly backup restores to a fresh box", "Infra"), ("Panel tabs keep their order", "Ferrite"),
+          ("Remote links guide", "Docs"), ("Find marks native text", "Ferrite")]
+FILLER = [("Tooltip delay on the rail", "Ferrite"), ("Coupon codes stack", "Storefront"),
+          ("Disk alert for the build host", "Infra"), ("Keyboard shortcuts page", "Docs"),
+          ("Drag a tab to a new window", "Ferrite"), ("Gift card balance check", "Storefront"),
+          ("Postgres minor upgrade", "Infra"), ("Changelog for 0.15", "Docs"),
+          ("Composer history on arrow up", "Ferrite"), ("Shipping rates by zone", "Storefront"),
+          ("Rotate the CI runner image", "Infra"), ("Install guide for Linux", "Docs"),
+          ("Settings search ranks exact words", "Ferrite"), ("Wishlist sync across devices", "Storefront"),
+          ("Log retention to 30 days", "Infra"), ("Glossary of Ferrite words", "Docs"),
+          ("Bell sound per Project", "Ferrite"), ("Refund emails show the total", "Storefront"),
+          ("DNS for the docs preview", "Infra"), ("Screenshots for the README", "Docs"),
+          ("Minimap click lands mid-turn", "Ferrite"), ("Product page image zoom", "Storefront"),
+          ("Backup bucket lifecycle", "Infra"), ("FAQ on remote machines", "Docs"),
+          ("Thread export as Markdown", "Ferrite"), ("Cart badge counts bundles", "Storefront"),
+          ("Swap file on the build host", "Infra"), ("Typos in the quick start", "Docs"),
+          ("Panel width kept per Thread", "Ferrite"), ("Address autocomplete", "Storefront"),
+          ("Staging TLS on the new box", "Infra"), ("Docs nav keeps its scroll", "Docs"),
+          ("Usage ring rounds to a whole percent", "Ferrite")]
 
-# Bottom row first: each new Thread lands on top.
+# The prototype's list under the main Thread (`needs()` and `recent` in
+# docs/design/look/prototype.html), bottom row first: a Thread lands on top
+# as its turn ends. "rest": stopped mid-turn, so no finish waits to be seen
+# and the row is unmarked (a headless window never has the operator's focus,
+# so a finish it shows is never seen); "done": the green dot; "blocked": a
+# Decision waits, the amber dot. Decisions lead the list, the oldest request
+# first, so the question (the prototype's second row) is asked first.
 SIDEBAR = [
-    ("Release 0.16 checklist", "Ferrite", "Walk the 0.16 release checklist."),
-    ("Search page loads results as you type", "Storefront", "Load search results as you type."),
-    ("Nightly backup restores to a fresh box", "Infra", "Make the nightly backup restore to a fresh box."),
-    ("Panel tabs keep their order", "Ferrite", "Keep panel tabs in the order they were opened."),
-    ("Remote links guide", "Docs", "Write the remote links guide."),
-    ("Find marks native text", "Ferrite", "Make find mark native text."),
-    ("Rotate the staging certificates", "Infra", "Keep working until stopped."),
-    ("Checkout keeps the cart on a failed card", "Storefront", "Keep the cart when a card payment fails."),
-    ("Server::serve sleeps until a client wakes it", "Ferrite", "Make Server::serve sleep until a client wakes it."),
+    ("Release 0.16 checklist", "Ferrite", "Walk the 0.16 release checklist.", "rest"),
+    ("Search page loads in one request", "Storefront", "Load search results in one request.", "rest"),
+    ("Nightly backup restores to a fresh box", "Infra", "Make the nightly backup restore to a fresh box.", "rest"),
+    ("Panel tabs keep their order", "Ferrite", "Keep panel tabs in the order they were opened.", "rest"),
+    ("Remote links guide", "Docs", "Write the remote links guide.", "rest"),
+    ("Find marks native text", "Ferrite", "Make find mark native text.", "rest"),
+    ("Rotate the staging deploy keys", "Infra", "Rotate the staging deploy keys.", "done"),
+    ("Server::serve sleeps until a client wakes it", "Ferrite", "Make Server::serve sleep until a client wakes it.",
+     "blocked"),
+    ("Checkout keeps the cart on a failed card", "Storefront", "Keep the cart when a card payment fails.", "blocked"),
 ]
+# The row the prototype hovers for Snooze and Park, and its done one.
+HOVERED = SIDEBAR[-2][0]
+DONE_ROW = SIDEBAR[-3]
+# The Working shelf, bottom row first, each turn held mid-step. The
+# prototype's last, a failed build, works here: a failed Thread rests in
+# the list.
+WORKING = [("Windows build on DirectX 11", "Ferrite"), ("Titler runs once per Thread", "Docs"),
+           ("Copy a Project to mac-studio", "Ferrite"), ("Review slot resizes with the seam", "Ferrite")]
 SNOOZED = [("Lightbox closes on Escape", "Ferrite"), ("Toast timing for a finish", "Storefront")]
 
 
 def seed_parked(look):
+    filler = FILLER[len(FILLER) - max(PARKED_SHELF - len(PARKED) - look.parked, 0):]
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(lambda entry: park(look, *entry), filler))
     for title, project in PARKED:
-        tid = look.start(title, project, prompt="Make find mark native text.")
-        look.run.cli("thread", "close", str(tid))
+        # A second apart: the board orders its recents by when each was last
+        # used, kept to the second.
+        time.sleep(1.1)
+        park(look, title, project)
+
+
+def park(look, title, project):
+    tid = look.start(title, project, prompt="Make find mark native text.")
+    look.run.cli("thread", "close", str(tid))
+
+
+def seed_row(look, title, project, prompt, how, focus=False):
+    if how != "rest":
+        return look.start(title, project, prompt=prompt, until="blocked" if how == "blocked" else "done")
+    tid = look.start(title, project, scene="rest", focus=focus)
+    (look.run.signals / "held-hold").unlink(missing_ok=True)
+    look.prompt(tid, prompt, "working")
+    # Long enough on the Working shelf that the list notes it arrive back
+    # when it stops, so the rows keep the order they were seeded in.
+    look.held("hold")
+    look.run.cli("thread", "stop", str(tid))
+    look.run.cli("agent", "wait", str(tid), "--timeout-ms", "20000")
+    time.sleep(1.0)
+    return tid
 
 
 def seed_sidebar(look):
-    first, rest = SIDEBAR[0], SIDEBAR[1:]
-    bottom = look.start(first[0], first[1], prompt=first[2], focus=True)
+    bottom = seed_row(look, *SIDEBAR[0], focus=True)
     look.focus(bottom)
     # Snooze two from their rows' strip, as the user does, while each is
     # the top row and in view.
     for title, project in SNOOZED:
         tid = look.start(title, project, prompt="Make find mark native text.")
         look.hover_row(title, back_to=bottom)
-        look.run.click(f"nav-card-snooze-{tid}")
+        look.run.click(f"nav-snooze-{tid}")
         look.run.wait("context-menu")
         look.run.click("context-menu-row-0")
         time.sleep(0.4)
-    for title, project, prompt in rest:
-        look.start(title, project, prompt=prompt, until="working" if "until stopped" in prompt else "done")
+    for title, project in WORKING:
+        look.start(title, project, prompt="Keep working until stopped.", until="working")
+    for row in SIDEBAR[1:]:
+        seed_row(look, *row)
 
 
 # --- states
 
 STATES = {}
+# The states shown only as the app opens: each runs on an app of its own,
+# launched with these variables.
+OWN_RUN = {}
 
 
-def state(sid, note="", panel=True):
+def state(sid, note="", panel=True, env=None):
     def register(fn):
         STATES[sid] = (fn, note, panel)
+        if env is not None:
+            OWN_RUN[sid] = env
         return fn
     return register
 
@@ -544,9 +703,11 @@ def s_board(look):
     run.wait("empty-board", seconds=3)
 
 
-@state("launch", "The prototype's launch screen; Ferrite has none.", panel=False)
+@state("launch", "The launch screen the app opens on, its art held at the prototype's shot (4s in).",
+       panel=False, env={"FERRITE_HEADLESS_LAUNCH": "1", "FERRITE_ART_TIME": "4"})
 def s_launch(look):
-    raise Skip("Ferrite has no launch screen yet; docs/design/look/README.md says it gets built")
+    look.run.wait("launch-enter", seconds=10)
+    time.sleep(2.0)  # Enter fades in 1.2s after the screen shows, over 0.6s
 
 
 @state("tokens", "The prototype's token sheet.", panel=False)
@@ -586,15 +747,20 @@ def s_live_finished(look):
 @state("agents", "Three subagents: one working, two done.")
 def s_agents(look):
     look.main("agents")
-    if look.run.find("agent-open-toolu_look_audit") is None:
-        look.run.click("agent-card-title")
-        look.run.wait("agent-open-toolu_look_audit")
+    if look.run.find("agent-row-toolu_look_audit") is None:
+        look.run.click("agent-step-title")
+        look.run.wait("agent-row-toolu_look_audit")
+        # The pointer rests left of the column, so the row is not drawn
+        # hovered.
+        row = look.run.find("agent-step-title")
+        look.run.click(x=row["x"] - 60, y=row["y"] + row["height"] / 2)
+        time.sleep(0.4)
 
 
 @state("agent", "A subagent's own view, opened from its row.")
 def s_agent(look):
     s_agents(look)
-    look.run.click("agent-open-toolu_look_audit")
+    look.run.click("agent-row-toolu_look_audit")
     time.sleep(0.6)
 
 
@@ -603,10 +769,10 @@ def s_rich(look):
     look.main("rich")
 
 
-@state("pop-message", "The answer's menu (right press on the answer).", panel=False)
+@state("pop-message", "The answer's menu, from its ⋯.")
 def s_pop_message(look):
     look.main("rich")
-    look.run.click("transcript-answer", right=True)
+    look.run.click("answer-more")
     look.run.wait("answer-menu")
 
 
@@ -621,36 +787,17 @@ def s_attach(look):
         time.sleep(0.5)
 
 
-@state("lightbox", "The sent image opened in the lightbox.", panel=False)
+@state("lightbox", "The Composer's staged image opened in the lightbox.")
 def s_lightbox(look):
-    look.main("attach")
-    transcript_key(look, "home")  # the pinned prompt band covers the image at the tail
-    look.run.click("sent-image")
+    s_attach(look)
+    look.run.click("tray-image-0")
     look.run.wait("lightbox")
     time.sleep(0.6)
-
-
-@state("pinned-prompt", "The prompt band pinned over the transcript's top (the attach Thread at its tail).")
-def s_pinned_prompt(look):
-    look.main("attach")
-    transcript_key(look, "end")
-    look.run.wait("transcript-pinned-prompt")
 
 
 @state("ends", "A stopped turn, then a turn whose session ended.")
 def s_ends(look):
     look.main("ends")
-
-
-@state("minimap", "The pointer on the transcript: the minimap rail and its ticks.")
-def s_minimap(look):
-    look.main("ends")
-    box = look.run.find("transcript-prompt") or look.run.find("transcript-tail")
-    if box is None:
-        raise Refused("no transcript row to rest the pointer on")
-    look.run.click(x=box["x"] - 60, y=box["y"] + 4)
-    time.sleep(0.4)
-    look.run.wait("transcript-minimap")
 
 
 @state("approval", "A permission Decision for git push, a prompt queued behind it.")
@@ -659,7 +806,7 @@ def s_approval(look):
     queue_message(look)
 
 
-@state("pop-allow", "The menu beside Allow once.", panel=False)
+@state("pop-allow", "The menu beside Allow once.")
 def s_pop_allow(look):
     tid = look.main("approval")
     queue_message(look)
@@ -672,10 +819,11 @@ def s_pop_allow(look):
     raise Refused("no request-more-<thread>-<serial> drawn")
 
 
-@state("question", "An AskUserQuestion Decision, a prompt queued behind it.")
+@state("question", "An AskUserQuestion Decision, a prompt queued behind it, its first option picked.")
 def s_question(look):
     look.main("question")
     queue_message(look)
+    look.run.click("question-choice-0-0")
 
 
 def queue_message(look):
@@ -707,13 +855,28 @@ def s_steps(look):
 
 
 def open_steps(look):
+    """The prototype's steps screen: the fold open, its third group (the
+    commands and edits) open, and in it the second call, theme.rs's edit.
+    `window find` answers the last element drawn under a selector, so the
+    summary found is the third group's. Step rows are CTL_SM (24) apart,
+    the open list S1 (2) under its summary; the pointer then rests left of
+    the column, so no row is drawn hovered."""
     run = look.run
-    if run.find("tool-group-summary") is None and run.find("tool-group-members") is None:
+    if run.find("tool-group-summary") is None:
         run.click("turn-fold")
         time.sleep(0.5)
-    if run.find("tool-group-summary") and run.find("tool-group-members") is None:
-        run.click("tool-group-summary")
+    last = run.find("tool-group-summary")
+    if last is None:
+        raise Refused("no step group drawn")
+    middle = last["y"] + last["height"] / 2
+    if run.find("tool-group-members") is None:
+        run.click(x=last["x"] + 40, y=middle)
         time.sleep(0.5)
+        run.wait("tool-group-members")
+        run.click(x=last["x"] + 300, y=middle + 12 + 2 + 24 + 12)
+        time.sleep(0.5)
+    run.click(x=last["x"] - 60, y=middle)
+    time.sleep(0.4)
 
 
 def transcript_key(look, key):
@@ -727,36 +890,41 @@ def transcript_key(look, key):
 def s_scroll_end(look):
     look.main("")
     open_steps(look)
-    first = look.run.find("tool-call")
-    if first is None:
-        raise Refused("no step row drawn")
-    for n in (2, 0):  # the third step, then the first, as the prototype opens them
-        look.run.click(x=first["x"] + 40, y=first["y"] + first["height"] * (n + 0.5))
-        time.sleep(0.4)
+    # The prototype opens the thoughts and the reads too: the third
+    # summary's row, then the two above it, bottom up so none moves.
+    last = look.run.find("tool-group-summary")
+    middle = last["y"] + last["height"] / 2
+    for above in (1, 2):
+        look.run.click(x=last["x"] + 40, y=middle - above * 24)
+        time.sleep(0.5)
+    look.run.click(x=last["x"] - 60, y=middle)
     transcript_key(look, "home")
     look.run.wait("scroll-to-end")
 
 
-@state("cite-pill", "Text selected in the answer: the Cite pill.", panel=False)
+@state("cite-pill", "Text selected in the answer: the Cite pill.")
 def s_cite_pill(look):
     look.main("")
     box = look.run.find("transcript-answer")
     if box is None:
         raise Refused("no transcript-answer drawn")
-    x, y = int(box["x"]), int(box["y"] + 10)
-    look.run.cli("window", "drag", "--from-x", x + 2, "--from-y", y, "--to-x", x + 330, "--to-y", y)
+    # The prototype's drag: 8 into the paragraph, from its left edge over
+    # six tenths of its width.
+    x, y = int(box["x"]), int(box["y"] + 8)
+    to = int(box["x"] + 0.6 * box["width"])
+    look.run.cli("window", "drag", "--from-x", x + 1, "--from-y", y, "--to-x", to, "--to-y", y)
     look.run.wait("selection-reply")
     time.sleep(0.3)
 
 
-@state("cite-pop", "The Cite pill pressed: its comment popover.", panel=False)
+@state("cite-pop", "The Cite pill pressed: its comment popover.")
 def s_cite_pop(look):
     s_cite_pill(look)
     look.run.click("selection-reply-quote")
     look.run.wait("cite-comment-field")
 
 
-@state("menu-slash", "The / menu.", panel=False)
+@state("menu-slash", "The / menu.")
 def s_menu_slash(look):
     look.main("")
     look.run.click("composer-block")
@@ -764,7 +932,7 @@ def s_menu_slash(look):
     look.run.wait("composer-menu-drawer")
 
 
-@state("menu-at", "The @ menu filtered by 'the'.", panel=False)
+@state("menu-at", "The @ menu filtered by 'the'.")
 def s_menu_at(look):
     look.main("")
     look.run.click("composer-block")
@@ -773,7 +941,7 @@ def s_menu_at(look):
     time.sleep(0.8)
 
 
-@state("menu-skill", "The $ menu.", panel=False)
+@state("menu-skill", "The $ menu.")
 def s_menu_skill(look):
     look.main("")
     look.run.click("composer-block")
@@ -781,9 +949,20 @@ def s_menu_skill(look):
     look.run.wait("composer-menu-drawer")
 
 
-@state("details", "The Thread details card.")
+@state("details", "The Thread details card, its Context group shown as the prototype's is.")
 def s_details(look):
     look.main("")
+    if look.run.find("details-card") is None:
+        look.run.key("cmd-shift-b")
+        look.run.wait("details-card")
+    if look.run.find("details-context") is None:
+        look.run.click("details-choose")
+        look.run.wait("context-menu")
+        pick_row(look, "context-menu", "Context window")
+        time.sleep(0.3)
+    if look.run.find("context-menu") is not None:
+        look.run.key("escape")  # shuts the menu, not the card
+        time.sleep(0.3)
 
 
 @state("find", "Find in the transcript: 'token'.")
@@ -792,27 +971,53 @@ def s_find(look):
     look.run.key("cmd-f")
     look.run.wait("find-bar")
     look.run.type("token")
+    # The prototype's find is on the answer's match, the work folded over
+    # the rest; a step back from the prompt's lands there without opening
+    # the work.
+    look.run.key("shift-enter")
     time.sleep(0.4)
 
 
-@state("review", "Review beside the Thread: the branch's diff.", panel=False)
-def s_review(look):
-    look.main("")
+def review_open(look):
+    # A Thread of its own: the comment the review states leave stays on
+    # its Composer, away from the main Thread's.
+    look.main("review")
     palette(look, "Review branch")
-    look.run.wait("review")
+    look.run.wait("review-lines")
     time.sleep(0.8)
+
+
+@state("review", "Review beside the Thread: the branch's diff, a comment on its first added line.", panel=False)
+def s_review(look):
+    review_open(look)
+    # The prototype's open file is theme.rs, the last of the four here
+    # (card.rs, composer.rs, tabs.rs, theme.rs): card.rs folds, theme.rs
+    # opens, and under its row come its first line, the two greys removed,
+    # then the first added line.
+    look.run.click("review-line-0")
+    time.sleep(0.3)
+    look.run.click("review-line-3")
+    time.sleep(0.3)
+    look.run.click("review-line-7")
+    look.run.key("c")
+    look.run.wait("review-comment-field")
+    look.run.type("Name these by job, not by depth.")
+    look.run.key("enter")
+    look.run.wait("review-comment")
+    look.run.click("composer-block")
+    time.sleep(0.4)
 
 
 @state("review-bases", "Review's base picker.", panel=False)
 def s_review_bases(look):
-    s_review(look)
+    review_open(look)
     look.run.key("shift-b")
     look.run.wait("review-bases")
 
 
 @state("review-comment", "A comment being written on a Review line.", panel=False)
 def s_review_comment(look):
-    s_review(look)
+    review_open(look)
     look.run.key("c")
     look.run.wait("review-comment-field")
 
@@ -833,9 +1038,6 @@ def factory_board(look):
     look.main("")
     palette(look, "Factory: Storefront")
     look.run.wait("factory-board")
-    # Started with the board shown, a Task that needs you toasts only in
-    # passing, so no toast is left over every later state.
-    seed_factory(look)
     if look.run.find("factory-tab-board"):
         look.run.click("factory-tab-board")
         time.sleep(0.4)
@@ -843,10 +1045,10 @@ def factory_board(look):
 
 for _sid, _press, _landmark, _note in (
         ("factory-coordinator", "factory-tab-coordinator", "coordinator-surface", "the Coordinator tab"),
-        ("factory-workflows", "factory-tab-workflows", "workflows-empty", "the Workflows tab: none yet"),
+        ("factory-workflows", "factory-tab-workflows", "workflows-head", "the Workflows tab: its plan, build, test, ship"),
         ("factory-archive", "factory-archive", "factory-archive-list", "the Archive"),
         ("factory-new-task", "factory-new-task", "new-task-card", "the New task sheet"),
-        ("factory-task", "factory-card-t-3", "task-panel", "a Task that asks a question, opened")):
+        ("factory-task", "factory-card-t-5", "task-panel", "a Task that asks a question, opened")):
     def _factory_driver(press, landmark):
         def driver(look):
             factory_board(look)
@@ -859,10 +1061,28 @@ for _sid, _press, _landmark, _note in (
 
 @state("prs", "The Pull requests board.", panel=False)
 def s_prs(look):
+    prs_board(look)
+
+
+def prs_board(look):
+    if not look.run.forge.served:
+        raise Refused("no forge to list pull requests from (forge.py)")
     look.main("")
-    look.run.click("nav-pull-requests")
+    # The foot's button opens the shown Thread's own pull request once it
+    # has one, so the board is reached by its command.
+    palette(look, "Pull requests")
     look.run.wait("prs-board")
-    time.sleep(1.0)
+    look.run.wait(f"prs-row-{forge.PULL_REQUESTS[-1][0]}")
+    time.sleep(0.4)
+
+
+@state("prs-open", "The Pull requests board's open pull request: #566, the prototype's (its panel's Pull request tab).",
+       panel=False)
+def s_prs_open(look):
+    prs_board(look)
+    look.run.click(f"prs-row-{forge.OPEN_PR}")
+    look.run.wait("pr-checks")
+    time.sleep(0.6)
 
 
 @state("settings", "Settings › Connections.", panel=False)
@@ -874,60 +1094,60 @@ def s_settings(look):
     time.sleep(0.4)
 
 
-@state("palette", "The command palette.", panel=False)
+@state("palette", "The command palette.")
 def s_palette(look):
     look.main("")
     look.run.key("cmd-k")
     look.run.wait("palette")
 
 
-@state("pop-attach", "The + menu.", panel=False)
+@state("pop-attach", "The + menu.")
 def s_pop_attach(look):
     look.main("")
     look.run.click("composer-attach")
     look.run.wait("choice-menu")
 
 
-@state("pop-mode", "The permission mode menu.", panel=False)
+@state("pop-mode", "The permission mode menu.")
 def s_pop_mode(look):
     tid = look.main("")
     look.run.click(f"mode-picker-{tid}")
     look.run.wait("mode-menu")
 
 
-@state("pop-model", "The model picker.", panel=False)
+@state("pop-model", "The model picker.")
 def s_pop_model(look):
     tid = look.main("")
     look.run.click(f"model-picker-{tid}")
     look.run.wait("model-picker")
 
 
-@state("pop-usage", "The usage ring's card.", panel=False)
+@state("pop-usage", "The usage ring's card.")
 def s_pop_usage(look):
     look.main("")
     look.run.click("plan-usage-ring")
     look.run.wait("plan-usage-card")
 
 
-@state("pop-title", "The Thread's menu under its title.", panel=False)
+@state("pop-title", "The Thread's menu under its title.")
 def s_pop_title(look):
     look.main("")
     look.run.click("view-title")
     look.run.wait("context-menu")
 
 
-@state("pop-snooze", "Snooze on a hovered sidebar row.", panel=False)
+@state("pop-snooze", "Snooze on a hovered sidebar row.")
 def s_pop_snooze(look):
     look.main("")
-    tid = look.hover_row(SIDEBAR[-1][0])
-    look.run.click(f"nav-card-snooze-{tid}")
+    tid = look.hover_row(HOVERED)
+    look.run.click(f"nav-snooze-{tid}")
     look.run.wait("context-menu")
 
 
 @state("nav-hover-card", "The sidebar row's hover card.", panel=False)
 def s_nav_hover_card(look):
     look.main("")
-    look.hover_row(SIDEBAR[-1][0])
+    look.hover_row(HOVERED)
     look.run.wait("nav-hover-card")
     time.sleep(0.6)
 
@@ -935,7 +1155,38 @@ def s_nav_hover_card(look):
 @state("ctx-thread", "A sidebar row's context menu (right press).", panel=False)
 def s_ctx_thread(look):
     look.main("")
-    look.run.click(f"nav-card-line1-{look.threads[SIDEBAR[-1][0]]}", right=True)
+    look.run.click(f"nav-thread-{look.threads[HOVERED]}", right=True)
+    look.run.wait("context-menu")
+
+
+@state("ctx-thread-sub", "A sidebar row's context menu, Open in's submenu beside it.", panel=False)
+def s_ctx_thread_sub(look):
+    look.main("")
+    look.run.click(f"nav-thread-{look.threads[HOVERED]}", right=True)
+    look.run.wait("context-menu")
+    look.run.key("down")  # the cursor on Open in, the first row
+    look.run.key("right")
+    look.run.wait("context-submenu")
+
+
+@state("ctx-parked", "The Parked shelf header's context menu (right press).", panel=False)
+def s_ctx_parked(look):
+    look.main("")
+    look.run.click("nav-shelf-parked", right=True)
+    look.run.wait("context-menu")
+
+
+@state("ctx-filter", "The sidebar's Filter menu.", panel=False)
+def s_ctx_filter(look):
+    look.main("")
+    look.run.click("nav-filter")
+    look.run.wait("context-menu")
+
+
+@state("ctx-factory", "The sidebar's Factory menu.", panel=False)
+def s_ctx_factory(look):
+    look.main("")
+    look.run.click("nav-factory")
     look.run.wait("context-menu")
 
 
@@ -946,12 +1197,25 @@ def s_ctx_pane(look):
     look.run.wait("context-menu")
 
 
+# The two rows the multi-select states pick.
+PICKED = (SIDEBAR[-1][0], SIDEBAR[-2][0])
+
+
 @state("nav-multiselect", "Two sidebar rows picked with ⌘-press.", panel=False)
 def s_nav_multiselect(look):
     look.main("")
-    for title in (SIDEBAR[-1][0], SIDEBAR[-2][0]):
-        look.run.click(f"nav-card-line1-{look.threads[title]}", command=True)
+    for title in PICKED:
+        look.run.click(f"nav-thread-{look.threads[title]}", command=True)
     pointer_off_nav(look)  # or the row's hover card covers the pick
+
+
+@state("ctx-multiselect", "The context menu on two picked sidebar rows: Park (2).", panel=False)
+def s_ctx_multiselect(look):
+    look.main("")
+    for title in PICKED:
+        look.run.click(f"nav-thread-{look.threads[title]}", command=True)
+    look.run.click(f"nav-thread-{look.threads[PICKED[-1]]}", right=True)
+    look.run.wait("context-menu")
 
 
 def pointer_off_nav(look):
@@ -967,6 +1231,15 @@ def pointer_off_nav(look):
 def s_rename(look):
     look.main("")
     look.run.click("view-title", double=True)
+    look.run.wait("rename-field")
+
+
+@state("rename-row", "Renaming a sidebar row's title in place, from its menu.", panel=False)
+def s_rename_row(look):
+    look.main("")
+    look.run.click(f"nav-thread-{look.mains[look.shown]}", right=True)
+    look.run.wait("context-menu")
+    look.run.key("r")
     look.run.wait("rename-field")
 
 
@@ -1000,6 +1273,15 @@ for _tab, _key, _note in (("tab-changes", "cmd-shift-d", "Changes"), ("tab-files
             look.main("")
             look.run.key(key)
             time.sleep(1.2)
+            if key == "cmd-shift-f":  # the prototype's Files shows one file open beside the tree
+                look.run.click("files-row-0")
+                time.sleep(0.6)
+                look.run.click("files-row-1")
+                time.sleep(0.6)
+                look.run.click("files-row-2")
+                time.sleep(0.6)
+                look.run.click("files-row-3")
+                time.sleep(1.0)
         return driver
     state(_tab, f"The side panel's {_note} tab.")(_make(_key))
 
@@ -1016,16 +1298,37 @@ def s_tab_terminal(look):
     time.sleep(1.0)
 
 
-@state("tab-side", "The side panel's Side chat tab.")
+# The prototype's side chat: one quick question, answered.
+SIDE_QUESTION = "Why three corners and not two?"
+SIDE_ANSWER = "Controls, cards and panes nest inside each other, so each needs its own size."
+
+
+@state("tab-side", "The side panel's Side chat tab, a quick question answered.")
 def s_tab_side(look):
     # A scene of its own: the fork leaves a "forked into a new Thread" row
     # in the main transcript, which later states must not show.
     surface(look, "Side chat", scene="side")
+    look.run.click("side-chat-composer")
+    look.run.type(SIDE_QUESTION)
+    look.run.key("enter")
+    deadline = time.monotonic() + 30
+    while SIDE_ANSWER not in " ".join(look.run.text("side-chat") or []):
+        if time.monotonic() > deadline:
+            raise Refused("the side chat's answer never came")
+        time.sleep(0.3)
+    pointer_off_nav(look)
 
 
-@state("tab-background", "The side panel's Background tab.")
+@state("tab-background", "The side panel's Background tab: two commands running, two finished.")
 def s_tab_background(look):
-    surface(look, "Background")
+    side_thread(look, "Dev server", "Start the dev server.", until=None)
+    look.run.wait("background-details", seconds=20)
+    look.chrome(panel=True)
+    look.run.click("panel-plus")
+    look.run.wait("context-menu")
+    pick_row(look, "context-menu", "Background")
+    # The pick leaves the pointer over a Finished row.
+    pointer_off_nav(look)
 
 
 @state("tab-browser", "The side panel's Browser tab (CEF is off headless).")
@@ -1084,6 +1387,7 @@ def side_thread(look, title, prompt, until="done", project="Ferrite"):
     tid = look.threads.get(title) or look.start(title, project, focus=True, prompt=prompt, until=until)
     look.focus(tid)
     look.nav_top()
+    look.strip(tid)
     return tid
 
 
@@ -1136,12 +1440,65 @@ for _page in ("new-threads", "permissions", "behaviour", "notifications", "serve
     state(f"settings-{_page}", f"Settings › {_page}.", panel=False)(_page_driver(_page))
 
 
+def connections_add(look, mode="remote"):
+    """Settings › Connections with its pairing dialog up, reaching by `mode`."""
+    look.main("")
+    look.run.key("cmd-,")
+    look.run.wait("settings-card")
+    look.run.click("settings-page-connections")
+    look.run.click("connection-add")
+    look.run.wait("connection-dialog")
+    look.run.click(f"connection-mode-{mode}")
+    # The pointer off the card it chose, onto the dialog's title.
+    dialog = look.run.find("connection-dialog")
+    look.run.click(x=dialog["x"] + 40, y=dialog["y"] + 20)
+    time.sleep(0.4)
+
+
+@state("settings-connection-add", "Settings › Connections › Add, by remote link.", panel=False)
+def s_settings_connection_add(look):
+    connections_add(look)
+
+
+@state("settings-connection-add-ssh", "Settings › Connections › Add, by SSH.", panel=False)
+def s_settings_connection_add_ssh(look):
+    connections_add(look, "ssh")
+
+
+@state("settings-project-remove", "Settings › Projects asking before it removes a Project.", panel=False)
+def s_settings_project_remove(look):
+    look.main("")
+    look.run.key("cmd-,")
+    look.run.wait("settings-card")
+    look.run.click("settings-page-projects")
+    look.run.click("project-remove-1")
+    look.run.wait("project-confirm-1")
+    time.sleep(0.4)
+
+
+@state("project-editor", "The Project card editing a Project (palette: Edit project Ferrite).", panel=False)
+def s_project_editor(look):
+    look.main("")
+    palette(look, "Edit project Ferrite")
+    look.run.wait("project-editor-card")
+    time.sleep(0.4)
+
+
+@state("settings-connection-error", "The pairing dialog refusing an empty host.", panel=False)
+def s_settings_connection_error(look):
+    connections_add(look)
+    look.run.click("connection-submit")
+    look.run.wait("connection-error")
+    time.sleep(0.4)
+
+
 @state("toast", "A done toast: another Thread finished while this one is shown (sidebar folded).", panel=False)
 def s_toast(look):
     look.main("")
     fold_sidebar(look)
-    tid = look.threads[SIDEBAR[0][0]]
-    look.prompt(tid, "Walk the 0.16 release checklist.", "done")
+    title, _, prompt, _ = DONE_ROW
+    tid = look.threads[title]
+    look.prompt(tid, prompt, "done")
     look.run.wait(f"toast-{tid}", seconds=6)
 
 
@@ -1192,7 +1549,7 @@ def s_background_dialog(look):
     look.run.wait("background-dialog")
 
 
-@state("shelf-parked", "The sidebar's Parked shelf opened.", panel=False)
+@state("shelf-parked", "The sidebar's Parked shelf opened.")
 def s_shelf_parked(look):
     look.main("")
     # The shelf sits below the fold of a full sidebar: reach it with the
@@ -1216,11 +1573,11 @@ def s_update_notice(look):
                "a debug-only env var that puts ferrite_update's state at Ready { version }")
 
 
-@state("parked-undo", "Park on a hovered row, the Undo notice up.", panel=False)
+@state("parked-undo", "Park on a hovered row, the Undo notice up.")
 def s_parked_undo(look):
     look.main("")
-    tid = look.hover_row(SIDEBAR[-1][0])
-    look.run.click(f"nav-card-park-{tid}")
+    tid = look.hover_row(HOVERED)
+    look.run.click(f"nav-park-{tid}")
     look.run.wait("nav-undo-notice")
 
 
@@ -1239,8 +1596,7 @@ def toggle_suggestions(look):
     run = look.run
     run.key("cmd-,")
     run.wait("settings-card")
-    run.click("settings-search")
-    run.type("Suggest")
+    run.click("settings-page-behaviour")
     run.wait("settings-placeholder-suggestions")
     run.click("settings-placeholder-suggestions")
     time.sleep(0.4)
@@ -1256,16 +1612,101 @@ def s_allowance_warning(look):
     time.sleep(1.0)
 
 
+# The prototype's Workflow, its Steps the cards' chips. Each Step's
+# instructions are what tells the fake agent (fixtures/turns.json) which
+# Step a Worker is on.
+FACTORY_STEPS = (
+    ("plan", "Plan the change: what moves and what proves it."),
+    ("build", "Build what the plan says."),
+    ("test", "Run the tests and fix what fails."),
+    ("ship", "Open the pull request and report its head."),
+)
+
+
+def seed_workflow(run, pid):
+    """The Storefront's Workflow, plan → build → test → ship, saved: a
+    shipped Task is Ready to approve."""
+    wid = run.cli("workflow", "create", "--name", "Ship a change", "--project", pid)["workflow"]["id"]
+    steps = [run.cli("workflow", "get", wid)["workflow"]["draft"]["steps"][0]["id"]]
+    for _ in FACTORY_STEPS[1:]:
+        steps.append(run.cli("step", "add", wid)["step"])
+    for (name, instructions), step in zip(FACTORY_STEPS, steps):
+        last = step == steps[-1]
+        run.cli("step", "edit", wid, step, "--name", name, "--instructions", instructions,
+                "--model", "opus", "--effort", "high", "--on-finished", "approval" if last else "next", "--on-unable", "human")
+    run.cli("workflow", "save", wid)
+    return wid, dict(zip(steps, (name for name, _ in FACTORY_STEPS)))
+
+
+def factory_until(run, pid, done, what, seconds=150):
+    """Wait until `done(tasks)` holds of the Project's Tasks, each as
+    (status, Step name)."""
+    deadline = time.time() + seconds
+    while True:
+        tasks = run.cli("task", "list", "--project", pid)["tasks"]
+        board = {t["title"]: (t["status"], t.get("step")) for t in tasks}
+        if done(board):
+            return board
+        if time.time() > deadline:
+            raise Refused(f"the Factory never reached {what}: {board}")
+        time.sleep(1.0)
+
+
+def factory_seeded(look):
+    """The Factory's Tasks, started with its board shown: a Task that needs
+    you toasts only in passing, so no toast is left over every later
+    state."""
+    palette(look, "Factory: Storefront")
+    look.run.wait("factory-board")
+    seed_factory(look)
+
+
 def seed_factory(look):
+    """The prototype's board, run through the Storefront's Workflow two at
+    work at once (Settings › Behaviour): the Tasks that ship, ask or give up
+    go first and free their places; three of the shipped are approved; then
+    two hold Working at their Steps and the last three wait in Queued, one
+    of them sent on to build."""
     def build():
         run = look.run
         project = run.cli("project", "list")["projects"]
         pid = next(p["id"] for p in project if p["label"] == "Storefront")
-        for title in ("Checkout keeps the cart", "Toast timing for a finish", "Which currency for refunds?",
-                      "Push to the release branch", "Rate limit the sign-in route", "Lightbox closes on Escape",
-                      "Tax rounding in the invoice PDF", "Empty state for search", "Nav rail folds at 208px"):
-            run.cli("task", "start", title, "--project", pid)
-        time.sleep(8.0)
+        run.key("cmd-,")
+        run.wait("settings-card")
+        run.click("settings-page-behaviour")
+        run.click("settings-factory-limit-0")
+        run.key("escape")
+        wid, names = seed_workflow(run, pid)
+        started = {}
+
+        def start(*titles):
+            for title in titles:
+                started[title] = run.cli("task", "start", title, "--project", pid, "--workflow", wid)["task"]["id"]
+
+        def at(board, title, status, step):
+            return board.get(title) is not None and board[title][0] == status and names.get(board[title][1]) == step
+
+        start("Upgrade Postgres to 18", "Session import picker", "Allowance warning at 80%",
+              "Mermaid diagrams draw on screen", "Which currency for refunds?", "Push to the release branch",
+              "Checkout keeps the cart", "Toast timing for a finish")
+        shipped = ("Session import picker", "Allowance warning at 80%", "Mermaid diagrams draw on screen",
+                   "Checkout keeps the cart", "Toast timing for a finish")
+        factory_until(run, pid, lambda board: all(at(board, t, "approval", "ship") for t in shipped)
+                      and at(board, "Which currency for refunds?", "needs_human", "plan")
+                      and at(board, "Push to the release branch", "needs_human", "ship")
+                      and at(board, "Upgrade Postgres to 18", "needs_human", "build"), "its shipped and asking Tasks")
+        for title in shipped[:3]:
+            run.cli("task", "approve", started[title])
+        # Unable to go on, it waits on you; stopped, it is the Stopped lane's.
+        run.cli("task", "stop", started["Upgrade Postgres to 18"])
+        start("Rate limit the sign-in route", "Lightbox closes on Escape")
+        factory_until(run, pid, lambda board: at(board, "Rate limit the sign-in route", "working", "build")
+                      and at(board, "Lightbox closes on Escape", "working", "test"), "two at work")
+        start("Tax rounding in the invoice PDF", "Empty state for search", "Nav rail folds at 208px")
+        run.cli("task", "redirect", started["Nav rail folds at 208px"], next(s for s, n in names.items() if n == "build"))
+        factory_until(run, pid, lambda board: at(board, "Nav rail folds at 208px", "queued", "build")
+                      and all(board[t][0] == "completed" for t in shipped[:3])
+                      and board["Upgrade Postgres to 18"][0] == "stopped", "the prototype's board")
     look.once("factory", build)
 
 
@@ -1301,6 +1742,16 @@ def each_state(args, act):
             started = time.monotonic()
             try:
                 fn, note, panel = STATES[sid]
+                if sid in OWN_RUN:
+                    alone = Run(f"{run.id}-{sid}", OWN_RUN[sid])
+                    try:
+                        alone.launch()
+                        fn(Look(alone))
+                        act(Look(alone), sid)
+                    finally:
+                        alone.stop()
+                    report["states"][sid] = {"ok": True, "note": note}
+                    continue
                 prepare(look, sid, panel)
                 fn(look)
                 time.sleep(0.4)
@@ -1321,7 +1772,8 @@ def each_state(args, act):
                 print(f"{sid:20} {'ok' if state['ok'] else 'NOT REACHED'} {state.get('why', '')[:140]}",
                       file=sys.stderr)
                 try:
-                    settle(look, sid)
+                    if sid not in OWN_RUN:
+                        settle(look, sid)
                 except (Refused, KeyError) as why:
                     print(f"{sid:20} settle: {why}", file=sys.stderr)
     finally:
@@ -1371,18 +1823,21 @@ def prepare(look, sid, panel):
 
 def settle(look, sid):
     """Undo what a state leaves that the next would show."""
-    if sid == "scroll-end":  # the fold closed again, the transcript at its tail
+    if sid in ("steps", "scroll-end"):  # the fold closed again, the transcript at its tail
         look.run.click("turn-fold", check=False)
         transcript_key(look, "end")
     if sid == "panel-maximized" and look.run.find("panel-restore"):
         look.run.click("panel-restore")
     if sid.startswith("toast") and look.run.find("nav-column") is None:
         look.run.key("cmd-b")  # the sidebar back, folded for the toast
-    if sid.startswith("tab-") and look.run.find("panel-tab-Overview"):  # the next tab opens beside Overview alone
+    if sid.startswith("tab-") and look.run.find("panel-tab-Overview"):  # the next tab opens beside Overview and Changes
         close_other_tabs(look, sid)
-    if sid == "nav-multiselect":  # each row pressed again leaves the pick
-        for title in (SIDEBAR[-1][0], SIDEBAR[-2][0]):
-            look.run.click(f"nav-card-line1-{look.threads[title]}", command=True, check=False)
+        look.strips.discard(look.mains.get(look.shown))  # Changes went with the others
+    if sid == "ctx-multiselect":
+        look.run.key("escape")
+    if sid in ("nav-multiselect", "ctx-multiselect"):  # each row pressed again leaves the pick
+        for title in PICKED:
+            look.run.click(f"nav-thread-{look.threads[title]}", command=True, check=False)
     if sid == "parked-undo":  # the row that slid under the pointer shows its hover card
         pointer_off_nav(look)
     if sid == "ghost-text":
@@ -1420,7 +1875,7 @@ def cmd_shoot(args):
 
     def act(look, sid):
         fn, note, panel = STATES[sid]
-        if sid not in ("board",):
+        if sid not in ("board",) and sid not in OWN_RUN:
             look.chrome(panel=panel, details=(sid == "details"))
             reopen(look, sid)
         look.run.shot(out / f"{sid}.png")
@@ -1433,9 +1888,11 @@ def reopen(look, sid):
     """Opening the panel or details card can close a popup the state opened:
     run the state again when its landmark is gone."""
     landmark = {"pop-attach": "choice-menu", "pop-mode": "mode-menu", "pop-model": "model-picker",
+                "pop-allow": "decision-allow-menu", "pop-snooze": "context-menu", "lightbox": "lightbox",
                 "pop-usage": "plan-usage-card", "pop-title": "context-menu", "pop-message": "answer-menu",
                 "menu-slash": "composer-menu-drawer", "menu-at": "composer-menu-drawer",
-                "menu-skill": "composer-menu-drawer", "palette": "palette", "find": "find-bar"}.get(sid)
+                "menu-skill": "composer-menu-drawer", "palette": "palette", "find": "find-bar",
+                "cite-pill": "selection-reply", "cite-pop": "cite-comment-field"}.get(sid)
     if landmark and look.run.find(landmark) is None:
         STATES[sid][0](look)
         time.sleep(0.4)
@@ -1446,9 +1903,10 @@ def cmd_bounds(args):
 
     def act(look, sid):
         fn, note, panel = STATES[sid]
-        look.chrome(panel=panel, details=(sid == "details"))
-        reopen(look, sid)
-        names = LANDMARKS + [f"nav-card-line1-{tid}" for tid in look.threads.values()]
+        if sid not in OWN_RUN:
+            look.chrome(panel=panel, details=(sid == "details"))
+            reopen(look, sid)
+        names = LANDMARKS + [f"nav-thread-{tid}" for tid in look.threads.values()] + args.also
         with ThreadPoolExecutor(8) as pool:  # each find is a CLI process; they only read
             boxes = dict(zip(names, pool.map(look.run.find, names)))
         result[sid] = {name: {k: box[k] for k in ("x", "y", "width", "height")}
@@ -1507,11 +1965,21 @@ def m_prompt(look):
     return lambda: look.run.key("enter")
 
 
-@motion("chevron", "The turn fold's chevron opening.")
+@motion("chevron", "A step group's chevron turning as it opens (the fold's own never turns).")
 def m_chevron(look):
     tid = look.start("Chevron", focus=True, prompt=MAIN_PROMPT)
     look.focus(tid)
-    return lambda: look.run.click("turn-fold")
+    look.run.click("turn-fold")
+    look.run.wait("tool-group-summary")
+    time.sleep(float(look.run.env.get("FERRITE_MOTION_SCALE", "1")) * 0.5)
+    group = look.run.find("tool-group-summary")
+    return lambda: look.run.click(x=group["x"] + 40, y=group["y"] + group["height"] / 2)
+
+
+@motion("fold", "A turn's end: its work folds away under Worked for.")
+def m_fold(look):
+    look.main("live")
+    return lambda: look.run.signal("release-live")
 
 
 @motion("menu", "The + menu opening.")
@@ -1521,11 +1989,50 @@ def m_menu(look):
     return lambda: look.run.click("composer-attach")
 
 
+@motion("hover", "The pointer coming to rest on the Composer's + (an icon button's hover blend).")
+def m_hover(look):
+    tid = look.start("Hover", focus=True, prompt="Make find mark native text.")
+    look.focus(tid)
+    look.run.wait("composer-attach")
+    return lambda: look.run.cli("window", "drag", "--from-selector", "composer-block",
+                                "--to-selector", "composer-attach")
+
+
+@motion("slash", "The / menu rising in.")
+def m_slash(look):
+    tid = look.start("Slash", focus=True, prompt="Make find mark native text.")
+    look.focus(tid)
+    look.run.click("composer-block")
+    return lambda: look.run.type("/")
+
+
+@motion("rowhover", "The pointer coming to rest on a sidebar row (a row's hover blend).")
+def m_rowhover(look):
+    other = look.start("Hover target", prompt="Make find mark native text.")
+    tid = look.start("Row hover", focus=True, prompt="Make find mark native text.")
+    look.focus(tid)
+    look.run.wait(f"nav-thread-{other}")
+    # The slowed clock slows the list's own moves too: let them land.
+    look.run.wait_motion(0.4)
+    return lambda: look.run.cli("window", "drag", "--from-selector", "composer-block",
+                                "--to-selector", f"nav-thread-{other}")
+
+
 @motion("popover", "The model picker opening.")
 def m_popover(look):
     tid = look.start("Popover", focus=True, prompt="Make find mark native text.")
     look.focus(tid)
     return lambda: look.run.click(f"model-picker-{tid}")
+
+
+@motion("popover-close", "The model picker closing on esc.")
+def m_popover_close(look):
+    tid = look.start("Popover", focus=True, prompt="Make find mark native text.")
+    look.focus(tid)
+    look.run.click(f"model-picker-{tid}")
+    look.run.wait("model-picker")
+    time.sleep(10)  # its entrance, slowed by the scale, has played out
+    return lambda: look.run.key("escape")
 
 
 @motion("dialog", "The Settings sheet opening.")
@@ -1544,10 +2051,75 @@ def m_chips(look):
     return lambda: look.run.cli("window", "attach", folder / "panel-after.png", folder / "radius-notes.md")
 
 
-@motion("lightbox", "The lightbox growing from its thumbnail.")
+def staged_image(look, title):
+    """A Thread with panel-after.png staged in its Composer, as the prototype's lightbox opens from."""
+    tid = look.start(title, focus=True, prompt="Make find mark native text.")
+    look.focus(tid)
+    look.run.click("composer-block")
+    look.run.cli("window", "attach", look.run.root / "attach" / "panel-after.png")
+    look.run.wait("tray-image-0")
+
+
+@motion("lightbox", "The lightbox flying out of its thumbnail.")
 def m_lightbox(look):
-    look.main("attach")
-    return lambda: look.run.click("sent-image")
+    staged_image(look, "Lightbox")
+    return lambda: look.run.click("tray-image-0")
+
+
+@motion("lightbox-close", "The lightbox flying back into its thumbnail.")
+def m_lightbox_close(look):
+    staged_image(look, "Lightbox")
+    look.run.click("tray-image-0")
+    look.run.wait("lightbox")
+    time.sleep(20)  # its flight out, slowed by the scale, has played out
+    return lambda: look.run.key("escape")
+
+
+@motion("tab", "A side panel tab switch, Overview to Changes.")
+def m_tab(look):
+    look.main("")
+    look.chrome(panel=True)
+    look.run.key("cmd-shift-d")
+    look.run.wait("panel-tab-Changes")
+    look.run.click("panel-tab-Overview")
+    time.sleep(0.6)
+    return lambda: look.run.click("panel-tab-Changes")
+
+
+@motion("panel-close", "The side panel closing (alt-cmd-b).")
+def m_panel_close(look):
+    look.main("")
+    look.chrome(panel=True)
+    return lambda: look.run.key("alt-cmd-b")
+
+
+@motion("panel-open", "The side panel opening (alt-cmd-b).")
+def m_panel_open(look):
+    look.main("")
+    look.chrome(panel=False)
+    return lambda: look.run.key("alt-cmd-b")
+
+
+@motion("maximize", "The side panel maximised from its button.")
+def m_maximize(look):
+    look.main("")
+    look.chrome(panel=True)
+    look.run.wait("panel-maximize")
+    return lambda: look.run.click("panel-maximize")
+
+
+@motion("card-in", "A permission request card arriving at the transcript's foot.")
+def m_card_in(look):
+    tid = look.start(MAIN_TITLE, scene="approval", focus=True)
+    look.focus(tid)
+    return lambda: look.prompt(tid, MAIN_PROMPT, None)
+
+
+@motion("pick", "A question's first option picked.")
+def m_pick(look):
+    look.main("question")
+    look.run.wait("question-choice-0-0")
+    return lambda: look.run.click("question-choice-0-0")
 
 
 def cmd_record(args):
@@ -1602,6 +2174,9 @@ def main(argv):
         p.add_argument("--only")
         p.add_argument("--keep", action="store_true", help="leave the fv run up")
         p.add_argument("--run", help="the fv run id (default look<time>)")
+        if name == "bounds":
+            p.add_argument("--also", type=lambda names: names.split(","), default=[],
+                           help="more selectors to measure: a surface's rows, say")
     p = sub.add_parser("record")
     p.add_argument("--out", required=True)
     p.add_argument("--motion", required=True, choices=sorted(MOTIONS))

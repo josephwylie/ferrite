@@ -3,15 +3,8 @@
 //! Keep disclosure/order rules aligned with the row renderer. The native
 //! rendering tests compare both projections, including hidden tool details.
 use super::*;
+use super::tools::argument_is_path;
 use ferrite_core::transcript::tools::{self, ToolKind};
-
-/// How a turn's end reads in the transcript, if it says anything: an
-/// interrupted or failed one, as core words it (`failed · 0.1s ·
-/// <message>`). A completed turn says nothing at its end: its fold, at its
-/// top, says how long it worked (`transcript::turns`).
-pub(crate) fn turn_stamp(end: &ferrite_core::transcript::TurnEnd) -> Option<String> {
-    (!end.completed()).then(|| end.text())
-}
 
 /// What a running turn's live row says of its newest call (T3's
 /// `liveWorkEntryLabel`): a command by its program alone, as its state
@@ -286,11 +279,12 @@ pub(crate) fn call_markdown(tool: &ToolBlock) -> String {
     call_line(tool).markdown(argument_is_path(tool))
 }
 
-/// A call's label as the row draws it. A call on a file (`Read src/x.rs`)
-/// has its path in a run of its own, a link painted over the row's press
-/// overlay so that a click opens the file instead of folding the row; the
-/// verb before it is chrome (`Read `), not text a selection takes, so
-/// copying the row gives the path. Any other call is one run.
+/// A call's label as the row draws it. A call on a file (`Read x.rs`) has
+/// the file's name alone (never its path) in a run of its own, a link to
+/// the file painted over the row's press overlay so that a click opens it
+/// instead of folding the row; the verb before it is chrome (`Read `), not
+/// text a selection takes, so copying the row gives the name. Any other
+/// call is one run.
 pub(crate) enum CallPieces {
     Whole(String),
     File {
@@ -305,8 +299,12 @@ pub(crate) fn call_pieces(tool: &ToolBlock) -> CallPieces {
         return CallPieces::Whole(call_markdown(tool));
     }
     let line = call_line(tool);
+    let name = std::path::Path::new(&line.argument)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(&line.argument);
     CallPieces::File {
-        path: path_link(&line.argument, &line.argument),
+        path: path_link(name, &line.argument),
         verb: line.verb,
     }
 }
@@ -412,9 +410,9 @@ pub(crate) fn agent_title(tool: &ToolBlock) -> String {
     }
 }
 
-/// A card's title, its agents counted by kind: `3 subagents`, `2 delegates`,
+/// The steps' title, their agents counted by kind: `3 subagents`, `2 delegates`,
 /// `1 subagent and 1 delegate`.
-pub(crate) fn agent_card_title(calls: &[&ToolBlock]) -> String {
+pub(crate) fn agent_steps_title(calls: &[&ToolBlock]) -> String {
     let delegates = calls
         .iter()
         .filter(|call| tools::policy(&call.name).kind == ToolKind::Delegate)
@@ -431,16 +429,16 @@ pub(crate) fn agent_card_title(calls: &[&ToolBlock]) -> String {
     }
 }
 
-/// How a card's agents stand (T3's `subagentDisplay`): `1 working · 2
+/// How the steps' agents stand (T3's `subagentDisplay`): `1 working · 2
 /// done`, counted in that order, then failed and stopped.
-pub(crate) fn agent_card_status(tools: &[&ToolBlock]) -> String {
-    use super::agents::Standing::*;
+pub(crate) fn agent_steps_status(tools: &[&ToolBlock]) -> String {
+    use super::AgentRun::*;
     [(Running, "working"), (Done, "done"), (Failed, "failed"), (Stopped, "stopped")]
         .into_iter()
-        .filter_map(|(standing, word)| {
+        .filter_map(|(run, word)| {
             let count = tools
                 .iter()
-                .filter(|tool| super::agents::Standing::of(tool) == standing)
+                .filter(|tool| super::AgentRun::of(tool) == run)
                 .count();
             (count > 0).then(|| format!("{count} {word}"))
         })
@@ -466,28 +464,11 @@ pub(crate) fn group_summary(members: &[Block]) -> String {
             count => format!("Thought (\u{d7}{count})"),
         };
     }
-    let mut integrations: Vec<&str> = Vec::new();
-    let mut actions: Vec<(Action, Vec<&ToolBlock>)> = Vec::new();
-    for tool in tools.iter().copied() {
-        match Action::of(tool) {
-            None => {
-                let ToolKind::Mcp(server) = tools::policy(&tool.name).kind else {
-                    continue;
-                };
-                if !integrations.contains(&server) {
-                    integrations.push(server);
-                }
-            }
-            Some(action) => match actions.iter_mut().find(|(seen, _)| *seen == action) {
-                Some((_, calls)) => calls.push(tool),
-                None => actions.push((action, vec![tool])),
-            },
-        }
-    }
-    let mut chosen: Vec<usize> = (0..actions.len()).collect();
-    chosen.sort_by_key(|at| (actions[*at].0.priority(), *at));
-    chosen.truncate(2);
-    chosen.sort_unstable();
+    let Tally {
+        integrations,
+        actions,
+        chosen,
+    } = tally(&tools);
     let mut labels = Vec::new();
     if !integrations.is_empty() {
         let noun = if integrations.len() == 1 {
@@ -495,7 +476,8 @@ pub(crate) fn group_summary(members: &[Block]) -> String {
         } else {
             "integrations"
         };
-        labels.push(format!("Used {} {noun}", sentence_list(&integrations)));
+        let names: Vec<&str> = integrations.iter().map(|(server, _)| *server).collect();
+        labels.push(format!("Used {} {noun}", sentence_list(&names)));
     }
     let integrated = tools.len() - actions.iter().map(|(_, calls)| calls.len()).sum::<usize>();
     let named: usize = chosen.iter().map(|at| actions[*at].1.len()).sum();
@@ -525,6 +507,62 @@ pub(crate) fn group_summary(members: &[Block]) -> String {
         })
         .collect();
     sentence_list(&labels)
+}
+
+/// The call whose kind a group's summary names first (`group_summary`):
+/// its first integration's, else its first named action's. `None` for
+/// thoughts alone.
+pub(crate) fn group_lead(members: &[Block]) -> Option<&ToolBlock> {
+    let tools: Vec<&ToolBlock> = group_tools(members).collect();
+    let Tally {
+        integrations,
+        actions,
+        chosen,
+    } = tally(&tools);
+    integrations
+        .first()
+        .map(|(_, call)| *call)
+        .or_else(|| chosen.first().map(|at| actions[*at].1[0]))
+}
+
+/// A group's calls as its summary counts them: the integrations its MCP
+/// calls used (each with its first call), each action with its calls in
+/// the order they first appear, and the at most two actions named — the
+/// weightier first chosen (`Action::priority`), kept in that order.
+struct Tally<'a> {
+    integrations: Vec<(&'a str, &'a ToolBlock)>,
+    actions: Vec<(Action, Vec<&'a ToolBlock>)>,
+    chosen: Vec<usize>,
+}
+
+fn tally<'a>(tools: &[&'a ToolBlock]) -> Tally<'a> {
+    let mut integrations: Vec<(&str, &ToolBlock)> = Vec::new();
+    let mut actions: Vec<(Action, Vec<&ToolBlock>)> = Vec::new();
+    for tool in tools.iter().copied() {
+        match Action::of(tool) {
+            None => {
+                let ToolKind::Mcp(server) = tools::policy(&tool.name).kind else {
+                    continue;
+                };
+                if !integrations.iter().any(|(seen, _)| *seen == server) {
+                    integrations.push((server, tool));
+                }
+            }
+            Some(action) => match actions.iter_mut().find(|(seen, _)| *seen == action) {
+                Some((_, calls)) => calls.push(tool),
+                None => actions.push((action, vec![tool])),
+            },
+        }
+    }
+    let mut chosen: Vec<usize> = (0..actions.len()).collect();
+    chosen.sort_by_key(|at| (actions[*at].0.priority(), *at));
+    chosen.truncate(2);
+    chosen.sort_unstable();
+    Tally {
+        integrations,
+        actions,
+        chosen,
+    }
 }
 
 /// `a`, `a and b`, `a, b, and c`.
@@ -645,10 +683,10 @@ pub(crate) fn call_failed(tool: &ToolBlock) -> bool {
 
 /// The calls a shut group shows under its summary while it works, drawn
 /// whole (a suite's bar, a command's live line): its newest running call.
-/// A subagent card shut shows its trigger alone (T3's); settled, a shut
+/// Agent steps shut show their row alone (T3's); settled, a shut
 /// group shows nothing under it.
 pub(crate) fn group_live<'a>(members: &'a [Block], agents: &super::AgentFaces) -> Vec<&'a Block> {
-    if is_agent_card(members, agents) {
+    if is_agent_steps(members, agents) {
         return Vec::new();
     }
     members
@@ -659,9 +697,9 @@ pub(crate) fn group_live<'a>(members: &'a [Block], agents: &super::AgentFaces) -
         .collect()
 }
 
-/// Whether a group is agents started together: T3's subagent card
-/// (`agents::render_agent_card`).
-pub(crate) fn is_agent_card(members: &[Block], agents: &super::AgentFaces) -> bool {
+/// Whether a group is agents started together, drawn as agent steps
+/// (`agents::render_agent_steps`).
+pub(crate) fn is_agent_steps(members: &[Block], agents: &super::AgentFaces) -> bool {
     group_tools(members).next().is_some_and(|tool| agents.draws(tool))
 }
 
@@ -778,15 +816,11 @@ pub(crate) fn collect_block_text(
                     let _ = selection.markdown(block.id, source);
                 }
             };
-            if super::prompt_clamps(line) {
+            if super::prompt::prompt_clamps(line) {
                 selection.behind(DisclosureId::Prompt(block.id), collect);
             } else {
                 collect();
             }
-        }
-        Body::Paragraph { spans } | Body::Heading { spans, .. } | Body::Bullet { spans } => {
-            let (text, _) = inline(spans);
-            let _ = selection.line(block.id, text, Vec::new());
         }
         // A thought's one-line preview is its label, not text; open, its
         // whole body is.
@@ -798,26 +832,22 @@ pub(crate) fn collect_block_text(
             }
         }
         Body::Notice(text) => {
-            let _ = selection.line(block.id, super::notice_line(text), Vec::new());
+            let _ = selection.line(block.id, super::turn_end::notice_line(text), Vec::new());
         }
         Body::Meta(text) => {
             let _ = selection.line(block.id, text.clone(), Vec::new());
         }
         Body::TurnEnd(end) => {
-            if let Some(stamp) = turn_stamp(end) {
-                let _ = selection.line(block.id, stamp, Vec::new());
-            }
+            let _ = selection.line(block.id, end.text(), Vec::new());
         }
-        // A divider, not the conversation: a sweep reads across it.
-        Body::Compaction(_) | Body::WrapUp(_) => {}
-        Body::Plan(steps) => {
-            for step in steps {
-                let _ = selection.line(block.id, step.text.clone(), Vec::new());
-            }
-        }
-        Body::Code { source, .. } => {
-            let _ = selection.line(block.id, source.clone(), Vec::new());
-        }
+        // A divider, not the conversation: a sweep reads across it. Prose
+        // and code are their Markdown row's (`collect_row_text`).
+        Body::Compaction(_)
+        | Body::WrapUp(_)
+        | Body::Paragraph { .. }
+        | Body::Heading { .. }
+        | Body::Bullet { .. }
+        | Body::Code { .. } => {}
         Body::Tool(tool) => collect_tool_text(block.id, tool, expanded, agents, selection),
     }
 }
@@ -836,10 +866,10 @@ pub(crate) fn collect_group_text(
     let Some(leader) = members.first() else {
         return;
     };
-    if is_agent_card(members, agents) {
+    if is_agent_steps(members, agents) {
         let tools: Vec<_> = group_tools(members).collect();
-        let _ = selection.line(leader.id, agent_card_title(&tools), Vec::new());
-        let _ = selection.line(leader.id, agent_card_status(&tools), Vec::new());
+        let _ = selection.line(leader.id, agent_steps_title(&tools), Vec::new());
+        let _ = selection.line(leader.id, agent_steps_status(&tools), Vec::new());
     } else {
         let _ = selection.line(leader.id, group_summary(members), Vec::new());
     }
@@ -916,13 +946,10 @@ fn collect_tool_details(block: BlockId, tool: &ToolBlock, selection: &TextRuns) 
     }
 }
 
-/// A diff's selectable code, in the order its rows register it.
+/// A diff's selectable code, in the order its open step registers it.
 fn collect_diff_text(block: BlockId, diff: &Diff, selection: &TextRuns) {
-    let (cap, _) = hunk_rows(diff.hunks.iter().map(|hunk| hunk.lines.len()).sum());
-    for row in diff_rows(diff, cap) {
-        if let DiffRow::Line(side) = row {
-            let _ = selection.line(block, side.body, Vec::new());
-        }
+    for side in step_diff_lines(diff).0 {
+        let _ = selection.line(block, side.body, Vec::new());
     }
 }
 

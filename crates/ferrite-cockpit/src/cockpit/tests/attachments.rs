@@ -88,7 +88,7 @@ fn a_dropped_image_that_is_gone_stops_the_send_until_it_is_repaired(cx: &mut Tes
     tick(cx);
     assert!(
         cx.debug_bounds("attachment-failed").is_some(),
-        "the tile says it failed"
+        "the chip says it failed"
     );
 
     cx.simulate_keystrokes("enter");
@@ -110,7 +110,7 @@ fn a_dropped_image_that_is_gone_stops_the_send_until_it_is_repaired(cx: &mut Tes
     tick(cx);
     assert!(
         cx.debug_bounds("attachment-failed").is_none(),
-        "Retry on the tile finds the repaired file"
+        "a press on the chip finds the repaired file"
     );
 
     cx.simulate_keystrokes("enter");
@@ -129,7 +129,7 @@ fn a_file_repaired_at_the_same_path_sends_without_a_retry(cx: &mut TestAppContex
     tick(cx);
     assert_eq!(sent_with(&fake, WORDS), 0);
     assert_eq!(
-        cx.debug_bounds("attachment-status")
+        cx.debug_bounds("attachment-failed")
             .map(|bounds| bounds.size.width > px(0.)),
         Some(true),
         "the chip says Missing"
@@ -237,7 +237,7 @@ fn a_workspace_file_that_goes_missing_stops_the_send(cx: &mut TestAppContext) {
 
     assert_eq!(sent_with(&fake, WORDS), 0);
     assert_eq!(held_files(&view, cx), [notes]);
-    assert!(cx.debug_bounds("attachment-status").is_some());
+    assert!(cx.debug_bounds("attachment-failed").is_some());
 }
 
 #[gpui::test]

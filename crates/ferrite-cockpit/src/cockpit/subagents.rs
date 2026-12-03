@@ -4,7 +4,6 @@ use ferrite_core::activity::{
     ActivityView, AgentInfo, AgentStatus, DecisionHandle, PendingDecision, Subject,
 };
 use ferrite_pane::decision::{self, Cards};
-use ferrite_ui::theme;
 
 /// Pending handles can share a destination. Visit each destination once,
 /// retaining request discovery order and wrapping after the current one.
@@ -261,17 +260,10 @@ impl CockpitView {
 
     /// The Decision cards this Pane's selected Subject shows, as a snapshot
     /// of the cockpit: the requests, their owner's provider and context,
-    /// and the Pane's forms. `overlay` cards lie on the plane over the
-    /// transcript's foot; the transcript's own cards scroll with its rows.
-    pub(super) fn decision_cards(
-        &self,
-        index: usize,
-        overlay: bool,
-        short: bool,
-        cx: &gpui::App,
-    ) -> Option<Cards> {
+    /// and the Pane's forms. They scroll with the transcript's rows.
+    pub(super) fn decision_cards(&self, index: usize, cx: &gpui::App) -> Option<Cards> {
         let subject = self.panes.get(index)?.read(cx).selected.clone();
-        self.decision_inputs(index, &subject, overlay, short, cx)
+        self.decision_inputs(index, &subject, cx)
     }
 
     /// The cards of `subject`'s requests, answered through Pane `index`'s
@@ -281,8 +273,6 @@ impl CockpitView {
         &self,
         index: usize,
         subject: &Subject,
-        overlay: bool,
-        short: bool,
         cx: &gpui::App,
     ) -> Option<Cards> {
         let pane = self.panes.get(index)?;
@@ -362,10 +352,7 @@ impl CockpitView {
             rich: pane.read(cx).rich.clone(),
             forms: self.decisions.read(cx).forms(pane.identity)?.clone(),
             request_error: pane.read(cx).request_error.clone(),
-            short,
-            overlay,
             narrow: false,
-            inset: theme::tx_inset_at(0., true),
             requests,
             kept_in: None,
         })

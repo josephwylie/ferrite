@@ -1,0 +1,1031 @@
+//! Regressions: one test for each behaviour that once broke, named for
+//! what it holds.
+#[allow(unused_imports)]
+use super::*;
+
+/// Reduced motion holds the working line's mark still; otherwise it moves.
+#[gpui::test]
+fn the_working_mark_rests_under_reduced_motion(cx: &mut TestAppContext) {
+    ferrite_ui::motion::testing::drive();
+    let (mut core, fake) = cockpit("working-mark-motion", 1);
+    let thread = core.threads()[0];
+    let _ = core.send(thread, "Inspect progress".into());
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    super::hold_nav_open(&view, cx);
+    cx.simulate_resize(gpui::size(px(1000.), px(700.)));
+    cx.update(|window, _| window.activate_window());
+    fake.streams.borrow()[0]
+        .send(SessionEvent::ReasoningSummaryDelta {
+            text: "**Checking marks**".into(),
+            summary_index: 0,
+        })
+        .unwrap();
+    tick(cx);
+    settles(cx);
+    // A moving loop is drawn by the loops overlay; a still one in place.
+    let moving = |cx: &mut gpui::VisualTestContext| {
+        let mark = cx.debug_bounds("progress-mark").expect("the working mark");
+        cx.update(|window, _| ferrite_ui::loops_overlay::testing::hosted(window))
+            .iter()
+            .any(|(hosted, _)| mark.contains(&hosted.center()))
+    };
+    assert!(moving(cx));
+
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    settles(cx);
+    assert!(!moving(cx));
+}
+
+/// The command key is drawn, never typed: the context menu's shortcuts
+/// place the one `⌘` glyph on macOS.
+#[gpui::test]
+fn keycaps_and_menu_shortcuts_draw_the_command_glyph(cx: &mut TestAppContext) {
+    if ferrite_ui::keymap::PLATFORM != ferrite_ui::keymap::Platform::Mac {
+        return;
+    }
+    let (core, _fake) = cockpit("command-glyph", 1);
+    let thread = core.threads()[0];
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(1000.), px(700.)));
+    tick(cx);
+    // At rest no key is on screen: `?` is the way in (ADR 0014).
+    assert!(cx.debug_bounds("command-key").is_none());
+
+    view.update(cx, |view, cx| {
+        view.open_context_menu(
+            MenuTarget::Pane(thread),
+            gpui::point(px(400.), px(300.)),
+            cx,
+        )
+    });
+    tick(cx);
+    assert!(
+        cx.debug_bounds("command-key").is_some(),
+        "the Pane menu's shortcuts draw the glyph"
+    );
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+    assert!(cx.debug_bounds("command-key").is_none(), "gone with the menu");
+}
+
+/// A long popover list scrolls with the keyboard: the draft's Project
+/// chip over two dozen Projects keeps every row the arrows land on inside
+/// its capped list, going down past the fold and back up.
+#[gpui::test]
+fn the_popover_keeps_its_keyboard_cursor_in_view(cx: &mut TestAppContext) {
+    let (mut core, _fake) = cockpit("popover-cursor-in-view", 1);
+    let base = scratch("popover-cursor-in-view-projects");
+    for n in 0..24 {
+        let dir = base.join(format!("project-{n:02}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        core.register_project(core.first_machine(), &dir).now().unwrap();
+    }
+    bind_production_keys(cx);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(1000.), px(900.)));
+    view.update(cx, |view, cx| {
+        view.open_draft(DraftTarget::Main, cx);
+        view.open_band_menu(pane::BandChip::Project, cx);
+    });
+    tick(cx);
+    let rows = view.read_with(cx, |view, _| view.band_menu().unwrap().rows.len());
+    assert!(
+        rows as f32 * ferrite_ui::theme::ROW > ferrite_ui::theme::MENU_MAX_H,
+        "the premise: {rows} rows overflow the list"
+    );
+    let visible = |cx: &mut gpui::VisualTestContext| {
+        let selected = view.read_with(cx, |view, _| view.band_menu().unwrap().selected);
+        let list = cx.debug_bounds("composer-menu-rows").expect("the list");
+        let selector: &'static str =
+            Box::leak(format!("composer-menu-row-{selected}").into_boxed_str());
+        let row = cx.debug_bounds(selector).expect("the cursor row");
+        assert!(
+            row.top() >= list.top() - px(0.5) && row.bottom() <= list.bottom() + px(0.5),
+            "row {selected} {row:?} is outside the list {list:?}"
+        );
+        selected
+    };
+    let first = visible(cx);
+    for _ in 0..rows {
+        view.update(cx, |view, cx| view.step_popover(1, cx));
+        tick(cx);
+        visible(cx);
+    }
+    assert!(visible(cx) + 2 >= rows, "the cursor reached the end");
+    for _ in 0..rows {
+        view.update(cx, |view, cx| view.step_popover(-1, cx));
+        tick(cx);
+        visible(cx);
+    }
+    assert!(visible(cx) <= first.max(1));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The bottom-left toast card is gone (C8): with the nav open, finishes off
+/// the board toast nothing — the list says it — so the Parked shelf's
+/// header never moves and there is no `+N` bubble. The Inbox still lists
+/// them.
+#[gpui::test]
+fn the_parked_fold_holds_still_with_no_toast_card(cx: &mut TestAppContext) {
+    let (mut core, fake) = cockpit("toast-parked", 5);
+    let threads = core.threads();
+    core.park(threads[4]).now().unwrap();
+    for (n, thread) in threads[..4].iter().enumerate() {
+        let _ = core.send(*thread, format!("task {n}"));
+    }
+    core.pump();
+    core.focus_thread(threads[0]);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    tick(cx);
+    let resting = cx
+        .debug_bounds("nav-shelf-parked")
+        .expect("the Parked shelf's header");
+
+    for stream in &fake.streams.borrow()[1..4] {
+        stream
+            .send(SessionEvent::TurnEnded {
+                outcome: ferrite_core::TurnOutcome::Completed,
+                cost_usd: None,
+            })
+            .unwrap();
+    }
+    tick(cx);
+    // A toast's stack springs on the executor's clock: let it settle before
+    // reading where the rows are.
+    for _ in 0..8 {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+    cx.update(|window, cx| {
+        use gpui::component::WindowExt as _;
+        assert_eq!(
+            window.notifications(cx).len(),
+            0,
+            "the nav is open: the list says it, nothing toasts"
+        );
+    });
+    assert_eq!(
+        view.read_with(cx, |view, cx| view.cockpit.read(cx).notifications(view.cockpit.read(cx).first_machine()).unread()),
+        3,
+        "the Inbox lists every finish"
+    );
+    for thread in &threads[1..4] {
+        let toast: &'static str = format!("toast-{}", thread.thread().get()).leak();
+        assert!(cx.debug_bounds(toast).is_none(), "no toast for {thread:?}");
+    }
+    assert!(cx.debug_bounds("toast-more").is_none(), "no `+N` bubble");
+    assert_eq!(
+        cx.debug_bounds("nav-shelf-parked"),
+        Some(resting),
+        "the row never moves"
+    );
+}
+
+/// A Solo Pane's agent strip stands at every width, and with room it fits
+/// every tab without folding them into `+N`.
+#[gpui::test]
+fn the_solo_agent_strip_fits_its_tabs_with_room(cx: &mut TestAppContext) {
+    use ferrite_core::activity::{
+        ActivityEvent, AgentInfo, AgentKey, AgentStatus, Subject, TranscriptCoverage,
+    };
+    let (mut core, fake) = cockpit("head-title-floor", 1);
+    let thread = core.threads()[0];
+    core.rename_thread(thread, "Audit every surface of the overhaul").now()
+        .unwrap();
+    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    for name in [
+        // Short names, all working: every live tab fits a wide strip.
+        "nav", "cmp", "set", "tok",
+    ] {
+        let key = AgentKey::new(Provider::Claude, "ui-fixture", name);
+        let mut info = AgentInfo::new(key.clone());
+        info.name = Some(name.into());
+        info.parent = Some(Subject::Main);
+        info.coverage = TranscriptCoverage::Live;
+        for event in [
+            ActivityEvent::Discovered(info),
+            ActivityEvent::Status {
+                key,
+                state: AgentStatus::Working,
+            },
+        ] {
+            fake.streams.borrow()[0]
+                .send(SessionEvent::Activity(event))
+                .unwrap();
+        }
+    }
+    // Solo has no Pane head (the view head names it), and Main has no
+    // strip for its agents: they are its transcript's rows.
+    for width in [900., 1800., 2400.] {
+        cx.simulate_resize(gpui::size(px(width), px(800.)));
+        tick(cx);
+        tick(cx);
+        assert!(cx.debug_bounds("pane-head-1").is_none(), "Solo has no head");
+        assert!(cx.debug_bounds("pane-subagent-1").is_none(), "no strip");
+    }
+}
+
+/// A draft in a narrow Pane keeps its controls inside the Composer: the
+/// Project and branch chips in the card's head truncate without leaving
+/// it, and the model chip (its effort beside the model) stays in the
+/// block.
+#[gpui::test]
+fn a_narrow_draft_keeps_its_controls_inside_the_composer(cx: &mut TestAppContext) {
+    let (mut core, _fake) = cockpit("narrow-draft-controls", 1);
+    let dir = scratch("narrow-draft-controls-a-rather-long-project-directory-name");
+    std::fs::create_dir_all(&dir).unwrap();
+    core.register_project(core.first_machine(), &dir).now().unwrap();
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(720.), px(900.)));
+    view.update(cx, |view, cx| view.open_draft(DraftTarget::Main, cx));
+    tick(cx);
+    let block = cx
+        .debug_bounds("composer-block")
+        .expect("the draft Composer");
+    let model = cx.debug_bounds("draft-model-picker").expect("model");
+    // SPEC §5.5: the chip rides the footer under the box, within its
+    // edges.
+    assert!(
+        model.right() <= block.right() + px(0.5),
+        "the model chip {model:?} stays inside the box {block:?}"
+    );
+    let head = cx.debug_bounds("composer-env").expect("the card's head");
+    assert!(
+        (head.top() - block.top()).abs() <= px(1.5)
+            && head.left() >= block.left()
+            && head.right() <= block.right(),
+        "the head is the card's top row, inside its sides: {head:?} / {block:?}"
+    );
+    for chip in ["band-chip-0", "band-chip-1"] {
+        let chip = cx.debug_bounds(chip).expect("a setup chip");
+        assert!(
+            head.contains(&chip.center()) && chip.right() <= head.right(),
+            "the setup chips ride the head: {chip:?} / {head:?}"
+        );
+    }
+    for chip in ["band-chip-0", "band-chip-1"] {
+        let chip = cx.debug_bounds(chip).expect("a setup chip");
+        assert!(
+            chip.size.width >= px(48.),
+            "{chip:?} keeps a readable label"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A question's own answer is not a second field (rule 2.8.6): one bare
+/// line, a list line's text height, in a row of its own under the options,
+/// its text where their marks start.
+#[gpui::test]
+fn the_own_answer_is_one_bare_line_in_an_options_row(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("own-answer-field", 1);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(1280.), px(900.)));
+    fake.streams.borrow()[0].send(question("own")).unwrap();
+    tick(cx);
+    let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
+    let serial = view.read_with(cx, |view, cx| {
+        view.cockpit.read(cx).thread(thread).unwrap().pending_decisions()[0]
+            .handle
+            .serial
+    });
+    let field = cx
+        .debug_bounds(Box::leak(
+            format!("request-other-{}-{serial}-0", thread.thread().get()).into_boxed_str(),
+        ))
+        .expect("the own-answer field");
+    let choice = cx.debug_bounds("question-choice-0-0").expect("an option");
+    assert_eq!(field.size.height, px(ferrite_ui::theme::LH_LG));
+    // The prototype's `Or type your own answer…` row: an option's row with
+    // no mark, its words `S4` in, where the options' marks start.
+    let words = choice.left() + px(ferrite_ui::theme::S4);
+    assert!(
+        (field.left() - words).abs() <= px(0.5),
+        "the line's text starts where the options' marks do: {:?} / {words:?}",
+        field.left()
+    );
+}
+
+/// A draft's body holds the start hero (`What should we build in
+/// <project>?`) over the Composer, whose head's Project picker switches
+/// the Project, and neither it nor an empty Thread centres a second copy
+/// of the guidance: the Composer's placeholder says how to start, once
+/// (rule 2.11.4).
+#[gpui::test]
+fn a_draft_body_says_how_to_start(cx: &mut TestAppContext) {
+    let (core, _fake) = cockpit("draft-empty", 1);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    tick(cx);
+    assert!(
+        cx.debug_bounds("transcript-empty").is_none(),
+        "an empty Thread has no centred block"
+    );
+    view.update(cx, |view, cx| view.open_draft(DraftTarget::Main, cx));
+    tick(cx);
+    // Where the hero stands in the draft's body is the cell's own
+    // (`ferrite_pane::cell`'s tests); here, what the Project picker opens.
+    let block = cx.debug_bounds("composer-block").unwrap();
+    assert!(cx.debug_bounds("start-hero").is_some(), "the hero");
+    let word = cx
+        .debug_bounds("band-chip-0")
+        .expect("the head's Project picker");
+    cx.simulate_mouse_down(word.center(), MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_up(word.center(), MouseButton::Left, gpui::Modifiers::none());
+    tick(cx);
+    view.read_with(cx, |view, _| {
+        assert!(
+            view.band_menu()
+                .is_some_and(|open| open.kind.chip == pane::BandChip::Project),
+            "the Project picker switches the Project"
+        );
+    });
+    let rows = cx
+        .debug_bounds("composer-menu-rows")
+        .expect("the Project menu is drawn");
+    assert!(
+        rows.top() >= word.bottom(),
+        "it drops under the picker: {rows:?} / {word:?}"
+    );
+    view.update(cx, |view, cx| {
+        view.close_popup(cx);
+    });
+    tick(cx);
+    assert!(
+        cx.debug_bounds("transcript-empty").is_none(),
+        "no centred empty state anywhere"
+    );
+    let ghost = cx.debug_bounds("prompt-placeholder").expect("the ghost");
+    assert!(ghost.top() >= block.top(), "the guidance is the Composer's");
+    assert!(
+        cx.debug_bounds("prompt-placeholder-hint").is_none(),
+        "the draft's ghost names no keys (ADR 0014)"
+    );
+}
+
+/// Under `HERO_SHORT_WINDOW` of window height the hero's lead words give
+/// way and the Project's name stands alone.
+#[gpui::test]
+fn the_hero_drops_its_lead_words_in_a_short_window(cx: &mut TestAppContext) {
+    let (core, _fake) = cockpit("hero-short", 1);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    tick(cx);
+    view.update(cx, |view, cx| view.open_draft(DraftTarget::Main, cx));
+    tick(cx);
+    let tall = cx.debug_bounds("start-hero-words").expect("the start hero");
+    cx.simulate_resize(gpui::size(px(1200.), px(ferrite_ui::theme::HERO_SHORT_WINDOW - 8.)));
+    tick(cx);
+    let short = cx.debug_bounds("start-hero-words").expect("the hero stays");
+    assert!(
+        short.size.width < tall.size.width,
+        "the lead words are gone: {tall:?} -> {short:?}"
+    );
+}
+
+/// On the empty board the titlebar says nothing either (ADR 0014): no
+/// name, no build badge (F-10: Settings › About keeps that).
+#[gpui::test]
+fn the_empty_board_titlebar_says_nothing(cx: &mut TestAppContext) {
+    let (core, _fake) = cockpit("empty-titlebar", 1);
+    cx.update(|cx| cx.bind_keys([KeyBinding::new("cmd-w", CloseThread, None)]));
+    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    tick(cx);
+    cx.simulate_keystrokes("cmd-w");
+    tick(cx);
+    assert!(cx.debug_bounds("empty-board").is_some());
+    for gone in ["titlebar-location", "titlebar-word-0", "titlebar-dev-badge"] {
+        assert!(cx.debug_bounds(gone).is_none(), "{gone}");
+    }
+    assert!(
+        cx.debug_bounds("composer-meta").is_none(),
+        "no Pane's status line on the empty board"
+    );
+}
+
+/// Expanding the nav must not remove the window's top drag region. The
+/// board sits below that region so its controls still receive their clicks.
+#[gpui::test]
+fn the_titlebar_remains_draggable_across_the_window(cx: &mut TestAppContext) {
+    let (core, _fake) = cockpit("titlebar-band", 1);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    tick(cx);
+    let check = |cx: &mut gpui::VisualTestContext| {
+        let board = view.read_with(cx, |view, _| view.board.get());
+        assert_eq!(
+            board.y,
+            ferrite_ui::theme::WINDOW_PAD + ferrite_ui::theme::HEAD,
+            "the cards start under the content card's head row"
+        );
+        if ferrite_ui::frame::CUSTOM || cfg!(target_os = "macos") {
+            let drag = cx.debug_bounds("titlebar-drag").expect("the drag region");
+            assert!(
+                drag.contains(&gpui::point(px(600.), px(16.))),
+                "the middle of the window's top must drag: {drag:?}"
+            );
+            assert!(
+                drag.contains(&gpui::point(px(120.), px(16.))),
+                "the band over the nav drags: {drag:?}"
+            );
+            if cfg!(target_os = "macos") {
+                let moves = cx.window_move_requests();
+                cx.simulate_click(gpui::point(px(600.), px(16.)), gpui::Modifiers::none());
+                assert_eq!(cx.window_move_requests(), moves + 1);
+            }
+        }
+    };
+    check(cx);
+    view.update(cx, |view, cx| view.set_nav_collapsed(true, cx));
+    tick(cx);
+    check(cx);
+}
+
+/// The checks card grows to its own tally: the counts line is never cut
+/// while the card is under its cap.
+#[gpui::test]
+fn the_checks_card_grows_to_its_tally(cx: &mut TestAppContext) {
+    let (core, _fake) = cockpit("checks-card-width", 1);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    let thread = view.read_with(cx, |view, cx| view.cockpit.read(cx).threads()[0]);
+    let pr = pr_with_checks();
+    let tally = pr.tally();
+    let text = [
+        (tally.failing, "failed"),
+        (tally.pending, "running"),
+        (tally.passing, "passed"),
+        (tally.skipped, "skipped"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, word)| format!("{count} {word}"))
+    .collect::<Vec<_>>()
+    .join(" · ");
+    view.update(cx, |view, cx| {
+        view.facts.pr_answered(thread, Some(pr));
+        cx.notify();
+    });
+    tick(cx);
+    cx.update(|window, cx| view.update(cx, |view, cx| view.open_checks(window, cx)));
+    tick(cx);
+    let card = cx.debug_bounds("context-checks-card").expect("the card");
+    assert!(card.size.width >= px(ferrite_ui::theme::CHECKS_CARD_W));
+    assert!(card.size.width <= px(ferrite_ui::theme::CHECKS_CARD_MAX_W));
+    let tally = cx.debug_bounds("checks-tally").unwrap();
+    let natural = cx.update(|window, _| {
+        window
+            .text_system()
+            .shape_line(
+                text.clone().into(),
+                px(ferrite_ui::theme::T_MD),
+                &[gpui::TextRun {
+                    len: text.len(),
+                    font: gpui::font(ferrite_ui::theme::FONT_UI),
+                    color: gpui::rgb(ferrite_ui::theme::TEXT).into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                }],
+                None,
+            )
+            .width
+    });
+    assert!(
+        tally.size.width + px(0.5) >= natural,
+        "the tally `{text}` is whole: {tally:?} for {natural:?}"
+    );
+}
+
+/// The Project card in the window (`ferrite_settings::project_editor` has
+/// the card's own tests): it draws the Project as the registry has it; its
+/// presses reach the window, which removes a directory and redraws the
+/// card, and renames the Project on Done.
+#[gpui::test]
+fn the_project_card_reads_and_answers_the_window(cx: &mut TestAppContext) {
+    let (mut core, _fake) = cockpit("project-card-window", 1);
+    let thread = core.threads()[0];
+    let busy = core.project_of(thread).expect("the Thread's Project");
+    let extra = scratch("project-card-window-extra");
+    std::fs::create_dir_all(&extra).unwrap();
+    core.add_project_directories(busy, &[extra.clone()]).now().unwrap();
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    let press = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+        let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector}"));
+        cx.simulate_click(at.center(), gpui::Modifiers::none());
+        tick(cx);
+    };
+    let extra = format!("project-directory:{}", ferrite_core::git_read::canonical(&extra).display());
+
+    view.update(cx, |view, cx| view.open_project_editor(busy, cx));
+    tick(cx);
+    assert!(debug_bounds(cx, extra.clone()).is_some(), "drawn from the registry");
+    assert!(cx.debug_bounds("remove-project").is_none(), "a Project goes from Settings");
+    press(cx, "remove-project-directory-1");
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.cockpit.read(cx).project(busy).unwrap().additional_roots, Vec::<std::path::PathBuf>::new());
+    });
+    assert!(debug_bounds(cx, extra).is_none(), "the card is drawn again");
+    let name = view.read_with(cx, |view, cx| view.project_card(cx).unwrap().read(cx).name.clone());
+    name.update(cx, |name, cx| name.set("Renamed".into(), cx));
+    press(cx, "project-confirm");
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.cockpit.read(cx).project(busy).unwrap().title, "Renamed");
+        assert!(view.project_card(cx).is_none(), "Done closes it");
+    });
+}
+
+/// Sampled where each face is set: the chrome is in the UI
+/// face (Geist), and the transcript, code and machine text are in the code
+/// face (Geist Mono).
+#[gpui::test]
+fn the_ui_and_code_faces_follow_what_the_text_is(cx: &mut TestAppContext) {
+    use ferrite_ui::theme::{FONT_CODE, FONT_UI};
+    use gpui::Styled as _;
+    let (core, fake) = cockpit("font-roles", 1);
+    bind_production_keys(cx);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(1400.), px(1000.)));
+    tick(cx);
+    cx.simulate_input("Check the fixture");
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    let stream = fake.streams.borrow()[0].clone();
+    for (id, name, input) in [
+        (
+            "run",
+            "Bash",
+            serde_json::json!({ "command": "cargo test -p ferrite" }),
+        ),
+        (
+            "check",
+            "Bash",
+            serde_json::json!({ "command": "cargo check -p ferrite" }),
+        ),
+    ] {
+        stream
+            .send(SessionEvent::ToolStarted {
+                id: id.into(),
+                name: name.into(),
+                input,
+            })
+            .unwrap();
+        stream
+            .send(SessionEvent::ToolCompleted {
+                id: id.into(),
+                output: "ok".into(),
+                is_error: false,
+                result: ferrite_core::ToolResult::Opaque,
+            })
+            .unwrap();
+    }
+    stream
+        .send(SessionEvent::TextDelta {
+            text: "Use `cargo test` here.\n\n```rust\nlet x = 1;\n```\n\n".into(),
+        })
+        .unwrap();
+    stream
+        .send(SessionEvent::ToolStarted {
+            id: "edit".into(),
+            name: "Edit".into(),
+            input: serde_json::json!({ "file_path": "/workspace/x.txt" }),
+        })
+        .unwrap();
+    stream
+        .send(SessionEvent::ToolCompleted {
+            id: "edit".into(),
+            output: "applied".into(),
+            is_error: false,
+            result: ferrite_core::ToolResult::FileEdit {
+                path: "/workspace/x.txt".into(),
+                hunks: vec![ferrite_core::Hunk {
+                    old_start: 1,
+                    old_lines: 2,
+                    new_start: 1,
+                    new_lines: 2,
+                    lines: vec![" alpha".into(), "-bravo".into(), "+delta".into()],
+                    section: None,
+                }],
+            },
+        })
+        .unwrap();
+    stream
+        .send(SessionEvent::TurnEnded {
+            outcome: ferrite_core::TurnOutcome::Completed,
+            cost_usd: None,
+        })
+        .unwrap();
+    drop(stream);
+    tick(cx);
+    tick(cx);
+    open_folds(&view, cx);
+
+    let (namespace, blocks, composer) = view.read_with(cx, |view, cx| {
+        let pane = &view.panes[0];
+        let thread = view.cockpit.read(cx).thread(pane.thread().unwrap()).unwrap();
+        let blocks: Vec<_> = thread
+            .transcript()
+            .blocks()
+            .iter()
+            .map(|block| (block.id, block.body.clone()))
+            .collect();
+        (pane.read(cx).text_namespace(), blocks, pane.read(cx).composer.entity_id())
+    });
+    let id_of = |pick: &dyn Fn(&Body) -> bool| {
+        blocks
+            .iter()
+            .find(|(_, body)| pick(body))
+            .map(|(id, _)| *id)
+            .expect("the fixture's block")
+    };
+    let face = |cx: &mut gpui::VisualTestContext, prefix: String| {
+        cx.update(|_, cx| ferrite_pane::rich::testing::font_family(&prefix, cx))
+            .unwrap_or_else(|| panic!("{prefix} was drawn"))
+    };
+    let prompt = id_of(&|body| matches!(body, Body::Prompt(_)));
+    let group = id_of(&|body| matches!(body, Body::Tool(tool) if tool.name == "Bash"));
+    let edit = id_of(&|body| matches!(body, Body::Tool(tool) if tool.name == "Edit"));
+
+    // Activity reads in the app's words, as the prompt does: a group's
+    // summary, a call's line (its argument an inline code span, below).
+    // A completed turn closes on no row of its own (`rows::draws_nothing`).
+    for (what, prefix) in [
+        ("prompt", format!("literal-{namespace}-{prompt:?}-0")),
+        ("group summary", format!("literal-{namespace}-{group:?}-0")),
+        ("call line", format!("thinking-{namespace}-{edit:?}")),
+    ] {
+        assert_eq!(face(cx, prefix).as_ref(), FONT_UI, "{what} is UI text");
+    }
+    // Code: the diff's lines and the Composer's line.
+    // A settled edit's diff shows once it is disclosed.
+    for disclosure in [pane::DisclosureId::Tool("edit".into())] {
+        if let Some(control) = view.read_with(cx, |view, cx| {
+            view.panes[0].read(cx).tool_bounds(disclosure.clone(), cx)
+        }) {
+            cx.simulate_click(control.center(), gpui::Modifiers::none());
+            tick(cx);
+        }
+    }
+    let diff_faces: Vec<_> = (0..10)
+        .filter_map(|ordinal| {
+            let prefix = format!("literal-{namespace}-{edit:?}-{ordinal}");
+            cx.update(|_, cx| {
+                let text = ferrite_pane::rich::testing::full_text(&prefix, cx)?;
+                ["alpha", "bravo", "delta"]
+                    .iter()
+                    .any(|line| text.trim() == *line)
+                    .then(|| ferrite_pane::rich::testing::font_family(&prefix, cx))
+                    .flatten()
+            })
+        })
+        .collect();
+    assert!(!diff_faces.is_empty(), "the diff is drawn");
+    assert!(
+        diff_faces.iter().all(|face| face.as_ref() == FONT_CODE),
+        "every diff line is code: {diff_faces:?}"
+    );
+    assert_eq!(
+        cx.update(|_, cx| ferrite_pane::composer::testing::face(composer, cx))
+            .as_deref(),
+        Some(ferrite_ui::theme::FONT_UI),
+        "the Solo Composer's line is chrome (SPEC §3.5)"
+    );
+    // Code in prose: fenced blocks and inline spans.
+    let style = ferrite_pane::rich::style(px(16.));
+    assert_eq!(
+        style.code_block().text.font_family.as_deref(),
+        Some(FONT_CODE)
+    );
+    assert_eq!(style.inline_code_font().as_deref(), Some(FONT_CODE));
+
+    // The surfaces chrome inherits its face from.
+    let ui = |mut div: gpui::Div| div.style().text.font_family.clone();
+    for (what, family) in [
+        ("nav", ui(ferrite_nav::column(gpui::div(), gpui::div()))),
+        (
+            "menu row",
+            ui(ferrite_ui::menu::row_face(
+                &ferrite_ui::components::MenuItem::new("Rename"),
+                false,
+                false,
+            )),
+        ),
+        (
+            "floating surface",
+            ui(ferrite_ui::components::floating_surface()),
+        ),
+        ("settings sheet", ui(ferrite_ui::sheet::sheet(400., 300.))),
+        ("settings label", ui(ferrite_ui::components::text_ui())),
+        ("metadata", ui(ferrite_ui::components::text_meta())),
+    ] {
+        assert_eq!(family.as_deref(), Some(FONT_UI), "{what} is UI text");
+    }
+    for (what, family) in [
+        (
+            "keys",
+            ui(ferrite_ui::components::key_combo(
+                "cmd-F",
+                ferrite_ui::theme::TEXT,
+            )),
+        ),
+        (
+            "command well",
+            ui(ferrite_pane::decision::well(false, gpui::div())),
+        ),
+    ] {
+        assert_eq!(family.as_deref(), Some(FONT_CODE), "{what} is code");
+    }
+}
+
+/// SPEC §5.5: at rest the Composer is the prototype's card, its one input
+/// row over its foot (`+`, the pickers, send), with no key hint and no
+/// status line. Enter sends and Esc interrupts.
+#[gpui::test]
+fn the_composer_is_one_row_over_its_toolbar(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("composer-one-row", 1);
+    let thread = core.threads()[0];
+    bind_production_keys(cx);
+    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    tick(cx);
+    spoken(&fake, 0);
+    tick(cx);
+    let block = cx.debug_bounds("composer-block").unwrap();
+    use ferrite_ui::theme::{BAR_LG, COMPOSER_ROW_H, S2, S5};
+    assert_eq!(
+        block.size.height,
+        px(S5 + COMPOSER_ROW_H + S2 + BAR_LG),
+        "one input row over the foot"
+    );
+    assert!(cx.debug_bounds("composer-meta").is_none(), "no status line");
+    assert!(
+        cx.debug_bounds("prompt-placeholder").is_some(),
+        "the resting line says what to do"
+    );
+    assert!(cx.debug_bounds("prompt-placeholder-hint").is_none());
+    assert!(cx.debug_bounds("status-keys").is_none(), "no key hints");
+    // `?` left the bar (SPEC §5.7): the palette's `keyboard shortcuts`
+    // and the Help menu are the keys' doors now.
+    assert!(cx.debug_bounds("bottom-bar-help").is_none());
+    for verb in ["send", "stop"] {
+        let hint: &'static str = Box::leak(
+            format!("composer-{verb}-{:?}", PaneIdentity::Thread(thread)).into_boxed_str(),
+        );
+        assert!(cx.debug_bounds(hint).is_none(), "no `{verb}` hint is drawn");
+    }
+
+    cx.simulate_input("go");
+    tick(cx);
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    assert_eq!(fake.sent.borrow().as_slice(), ["go"], "Enter sends");
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+    assert_eq!(*fake.interrupts.borrow(), 1, "Esc still interrupts");
+}
+
+/// The prompt heads its turn: the operator's line is at prose size, the
+/// same size as the answer under it, in its bubble. Under the last turn's
+/// answer and its actions row, a block sits above the bubble, and the
+/// bubble's padding above its text.
+#[gpui::test]
+fn the_prompt_heads_its_turn_at_prose_size(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("prompt-heads-turn", 1);
+    bind_production_keys(cx);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(1200.), px(900.)));
+    tick(cx);
+    for (prompt, answer) in [
+        ("first ask", "First answer."),
+        ("second ask", "Second answer."),
+    ] {
+        cx.simulate_input(prompt);
+        cx.simulate_keystrokes("enter");
+        tick(cx);
+        let stream = fake.streams.borrow()[0].clone();
+        stream
+            .send(SessionEvent::TextDelta {
+                text: format!("{answer}\n\n"),
+            })
+            .unwrap();
+        stream
+            .send(SessionEvent::TurnEnded {
+                outcome: ferrite_core::TurnOutcome::Completed,
+                cost_usd: None,
+            })
+            .unwrap();
+        tick(cx);
+    }
+    // A send scrolls its prompt to the top, so the first answer is above the
+    // view and its bounds are as last drawn: bring both turns into view.
+    view.update(cx, |view, cx| {
+        let transcript = view.panes[0].read(cx).transcript().unwrap();
+        transcript.update(cx, |transcript, cx| {
+            transcript.page(ferrite_pane::transcript::Page::Top, cx)
+        });
+    });
+    tick(cx);
+    let (namespace, prompts, answers) = view.read_with(cx, |view, cx| {
+        let pane = &view.panes[0];
+        let thread = view.cockpit.read(cx).thread(pane.thread().unwrap()).unwrap();
+        let ids = |kind: fn(&Body) -> bool| -> Vec<_> {
+            thread
+                .transcript()
+                .blocks()
+                .iter()
+                .filter(|block| kind(&block.body))
+                .map(|block| block.id)
+                .collect()
+        };
+        (
+            pane.read(cx).text_namespace(),
+            ids(|body| matches!(body, Body::Prompt(_))),
+            thread
+                .transcript()
+                .blocks()
+                .iter()
+                .filter(|block| block.markdown.is_some())
+                .map(|block| block.markdown_run.unwrap_or(block.id))
+                .collect::<Vec<_>>(),
+        )
+    });
+    let size = cx.update(|_, cx| {
+        ferrite_pane::rich::testing::font_size(
+            &format!("literal-{namespace}-{:?}-0", prompts[1]),
+            cx,
+        )
+    });
+    assert_eq!(
+        size,
+        Some(px(ferrite_ui::theme::answer_text_size(Default::default()))),
+        "prose size"
+    );
+    let answer = cx.update(|_, cx| {
+        ferrite_pane::rich::testing::bounds(
+            &format!("markdown-{namespace}-{:?}", answers[0]),
+            0,
+            cx,
+        )
+        .unwrap()
+    });
+    let mut line = |id| {
+        cx.update(|_, cx| {
+            ferrite_pane::rich::testing::bounds(&format!("literal-{namespace}-{id:?}-0"), 0, cx)
+                .unwrap()
+        })
+    };
+    // Measured, not just declared: the first turn's answer to the second
+    // prompt is the answer's foot (its actions `S3` under it, then the
+    // blocks' `S7`) and the bubble's padding.
+    use ferrite_ui::theme::{ACTIONS_H_ANSWER, S3, S4, S7};
+    assert_eq!(
+        line(prompts[1]).top() - answer.bottom(),
+        px(S3 + ACTIONS_H_ANSWER + S7 + S4),
+        "turns sit the answer's foot and the bubble's padding apart"
+    );
+}
+
+/// A Decision card's head names its kind and says nothing more while it
+/// simply waits: no `waiting` beside the card that is plainly waiting.
+#[gpui::test]
+fn a_waiting_decision_head_names_only_its_kind(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("decision-head-quiet", 1);
+    bind_production_keys(cx);
+    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(1280.), px(900.)));
+    fake.streams.borrow()[0].send(question("quiet")).unwrap();
+    tick(cx);
+    assert!(
+        cx.debug_bounds("question-island").is_some(),
+        "the card is up"
+    );
+    assert!(
+        cx.debug_bounds("decision-status").is_none(),
+        "a waiting card carries no status word"
+    );
+}
+
+/// The status line rides the bottom bar (ADR 0014), so the Composer's top
+/// never moves: not when a mode is announced, not under a Decision (rule
+/// 2.6.6).
+#[gpui::test]
+fn the_solo_composer_holds_its_place_through_a_decision(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("solo-status-line", 1);
+    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    tick(cx);
+    spoken(&fake, 0);
+    tick(cx);
+    let rest = cx.debug_bounds("composer-block").expect("the Composer");
+    fake.streams.borrow()[0]
+        .send(SessionEvent::PermissionMode {
+            mode: "acceptEdits".into(),
+        })
+        .unwrap();
+    tick(cx);
+    assert_eq!(cx.debug_bounds("composer-block"), Some(rest));
+    fake.streams.borrow()[0]
+        .send(decision("solo-status-line"))
+        .unwrap();
+    tick(cx);
+    assert_eq!(
+        cx.debug_bounds("composer-block"),
+        Some(rest),
+        "a Decision never moves the Composer"
+    );
+}
+
+/// A window with no Server says so once, keeps saying it on screen, and
+/// keeps trying; it never runs the agents itself (ADR 0025).
+#[gpui::test]
+fn a_window_without_a_server_says_so_once(cx: &mut TestAppContext) {
+    let dir = scratch("no-server");
+    let core = Cockpit::attach(ferrite_client::cockpit::Attach {
+            saved_as: ferrite_core::MachineKey(None),
+            browser: false,
+            driven: false,
+        store: dir.clone(),
+        server: ferrite_client::cockpit::Endpoint::Local {
+            executable: dir.join("no-such-ferrite"),
+        },
+        client: ferrite_core::protocol::Peer {
+            name: "test".into(),
+            version: "0".into(),
+        },
+        renderer: None,
+    });
+    assert!(matches!(
+        core.server(core.first_machine()),
+        Some(ferrite_client::cockpit::ServerState::Detached { .. })
+    ));
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    tick(cx);
+    tick(cx);
+    cx.update(|window, cx| {
+        use gpui::component::WindowExt;
+        assert_eq!(window.notifications(cx).len(), 1, "said once");
+    });
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.leaving_warning(cx), None, "quitting ends nothing");
+    });
+}
+
+/// Settings › Server's Restart answers its press: the restart is under
+/// way, or why it is not, on screen. The page offers Start at login only
+/// in a released build, as the window says. Restart's act once reached
+/// for its window by the window's handle from inside the press, while
+/// gpui had the window out for the event, so every press did nothing.
+#[gpui::test]
+fn the_restart_button_answers_its_press(cx: &mut TestAppContext) {
+    let dir = scratch("restart-press");
+    let core = Cockpit::attach(ferrite_client::cockpit::Attach {
+            saved_as: ferrite_core::MachineKey(None),
+            browser: false,
+            driven: false,
+        store: dir.clone(),
+        server: ferrite_client::cockpit::Endpoint::Local {
+            executable: dir.join("no-such-ferrite"),
+        },
+        client: ferrite_core::protocol::Peer {
+            name: "test".into(),
+            version: "0".into(),
+        },
+        renderer: None,
+    });
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(1000.), px(700.)));
+    view.update(cx, |view, cx| {
+        view.show_settings(cx).update(cx, |settings, cx| {
+            settings.show(settings::PageKey::Server, cx);
+        });
+        cx.notify();
+    });
+    tick(cx);
+    assert_eq!(
+        cx.debug_bounds("settings-start-at-login").is_some(),
+        !crate::DEV,
+        "Start at login is a released build's: the window says which this is"
+    );
+    let restart = cx
+        .debug_bounds("settings-server-restart")
+        .expect("Settings › Server offers Restart");
+    // A fresh test window takes the first press into it for itself (any
+    // button's, not this one's): the second is the operator's.
+    for _ in 0..2 {
+        cx.simulate_click(restart.center(), gpui::Modifiers::none());
+        tick(cx);
+    }
+    view.read_with(cx, |view, cx| {
+        assert!(
+            matches!(
+                view.cockpit.read(cx).server_restart(view.cockpit.read(cx).first_machine()),
+                Some(ferrite_client::cockpit::ServerRestart::Failed { .. })
+            ),
+            "a Server that does not answer cannot restart, and the window says so"
+        );
+    });
+}

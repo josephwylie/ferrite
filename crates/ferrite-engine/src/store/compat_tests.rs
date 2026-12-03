@@ -298,12 +298,16 @@ pub(crate) const FIXTURES: &[(&str, &str, usize, u64)] = &[
     // Repinned for image reads: a tool row carries `image` (`false`).
     // Repinned for update_plan: progress carries `before_wrap_up` (`None`).
     // Repinned for HD70: a tool row carries `findings` (`[]` here).
-    ("v1", V1, 5, 6135979135795186372),
+    // Repinned when a finished turn stopped keeping a plan block: loading
+    // shows `Progress` without `plan_touched`.
+    ("v1", V1, 5, 5232674142773877343),
     // Repinned for HD64: a tool row carries its background work (`None`).
     // Repinned for image reads: a tool row carries `image` (`false`).
     // Repinned for update_plan: progress carries `before_wrap_up` (`None`).
     // Repinned for HD70: a tool row carries `findings` (`[]` here).
-    ("v8-handover", V8_HANDOVER, 13, 15732288469131379798),
+    // Repinned when a finished turn stopped keeping a plan block: loading
+    // shows `Progress` without `plan_touched`.
+    ("v8-handover", V8_HANDOVER, 13, 12177132485253144325),
     // Repinned when `ContextDetails` dropped `usable_window` and
     // `auto_compact_threshold`: the record still loads, without them.
     // Repinned for HD64: a tool row carries its background work (`None`
@@ -312,7 +316,9 @@ pub(crate) const FIXTURES: &[(&str, &str, usize, u64)] = &[
     // Repinned for image reads: a tool row carries `image` (`false` here).
     // Repinned for update_plan: progress carries `before_wrap_up` (`None`).
     // Repinned for HD70: a tool row carries `findings` (`[]` here).
-    ("v11-activity", V11_ACTIVITY, 31, 24188390312491795),
+    // Repinned when a finished turn stopped keeping a plan block: loading
+    // shows `Progress` without `plan_touched`.
+    ("v11-activity", V11_ACTIVITY, 31, 210607404832041922),
     // Repinned at schema 15: its observation now reads `prompt_id: None`.
     // Repinned for update_plan: progress carries `before_wrap_up` (`None`).
     // All four fixtures repinned for 39785ffd (a turn that ends in its answer
@@ -320,13 +326,16 @@ pub(crate) const FIXTURES: &[(&str, &str, usize, u64)] = &[
     // shows. Found by running the pinned value across the commits since
     // 68ed21a6: it held through 4c680c57 and moved at 39785ffd, unchanged
     // since. Nothing a log holds changed, only what loading it shows.
-    ("v12-torn", V12_TORN, 10, 2402536873348441209),
+    // Repinned when a finished turn stopped keeping a plan block: loading
+    // shows `Progress` without `plan_touched`.
+    ("v12-torn", V12_TORN, 10, 4877578810818087266),
 ];
 
 /// Old logs load to exactly what they always showed — and still do after a
 /// writer reopens them, which is when any repair or upgrade happens.
 #[test]
 fn old_format_fixtures_load_identically_before_and_after_reopening() {
+    let mut moved = Vec::new();
     for (name, log, records, pinned) in FIXTURES.iter().rev() {
         let dir = scratch(&format!("fixture-{name}"));
         plant(&dir, 5, log);
@@ -339,17 +348,15 @@ fn old_format_fixtures_load_identically_before_and_after_reopening() {
         );
         let before = observed(&store, id);
         if fingerprint(&before) != *pinned {
-            eprintln!("{name} fingerprint {}", fingerprint(&before));
+            moved.push(format!("{name} fingerprint {}:\n{before}", fingerprint(&before)));
+            continue;
         }
-        assert_eq!(
-            fingerprint(&before),
-            *pinned,
-            "{name} no longer loads as it did:\n{before}"
-        );
         drop(store.writer(id).unwrap());
         let after = observed(&Store::open(&dir).unwrap(), id);
         assert_eq!(before, after, "{name}: reopening changed what it shows");
     }
+    // Every moved fixture at once, so one run repins them all.
+    assert!(moved.is_empty(), "no longer loads as it did:\n{}", moved.join("\n"));
 }
 
 /// Invariant 1 (ADR 0009): every event logged today is still logged, in

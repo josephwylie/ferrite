@@ -4,11 +4,12 @@ use std::time::Duration;
 use ferrite_core::activity::DecisionHandle;
 use ferrite_core::notifications::RequestKind;
 use ferrite_core::ThreadId;
-use ferrite_ui::testing::{click, mount, record, shows, Heard};
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use ferrite_ui::testing::{builds, click, mount, record, shows, Heard};
+use ferrite_ui::theme::{TOAST_GAP, TOAST_W};
+use gpui::{point, size, Entity, TestAppContext, VisualTestContext};
 
 use super::*;
-use crate::notifications::{Detail, State, ALERT_DELAY, DONE_TOAST, NEEDS_YOU_TOAST};
+use crate::notifications::{Detail, State, ALERT_DELAY, ASK_TOAST, DONE_TOAST};
 
 /// One machine the window holds, as a test keeps it: its Notices (id,
 /// Thread, read) and its live requests (id, Thread, read).
@@ -142,8 +143,8 @@ impl Kept {
             target: alert.target.clone(),
             thread: alert.thread,
             title: format!("Thread {number}").into(),
-            state: if alert.needs_you() {
-                State::NeedsYou(RequestKind::Permission)
+            state: if alert.request() {
+                State::Ask(RequestKind::Permission)
             } else {
                 State::Done
             },
@@ -161,8 +162,8 @@ fn posting(alert: &Alert) -> Posting {
     let tag = format!("post-{}-{}", alert.thread.machine().get(), alert.thread.thread().get());
     Posting {
         tag,
-        needs_you: alert.needs_you(),
-        word: if alert.needs_you() { "needs you" } else { "done" },
+        needs_you: alert.request(),
+        word: if alert.request() { "needs you" } else { "done" },
         title: format!("Thread {}", alert.thread.thread().get()),
         detail: String::new(),
         agent: None,
@@ -173,9 +174,6 @@ fn posting(alert: &Alert) -> Posting {
 /// What the toasts said, in words a test compares.
 fn said(event: &ToastEvent) -> String {
     match event {
-        ToastEvent::Answer(machine, id, answer) => {
-            format!("answer {} {} {answer:?}", machine.get(), id.handle.request_id)
-        }
         ToastEvent::Open(verb) => format!("open {verb:?}"),
         ToastEvent::Rang(Rang {
             withdraw,
@@ -188,9 +186,14 @@ fn said(event: &ToastEvent) -> String {
     }
 }
 
+/// The pane the test window hangs its toasts in.
+fn pane() -> Bounds<Pixels> {
+    Bounds::new(point(px(40.), px(8.)), size(px(600.), px(400.)))
+}
+
 /// The toasts in a window of their own, reading `kept` as the Cockpit
-/// reads itself, tending as it notifies, hung with the nav folded, and
-/// what they say heard.
+/// reads itself, tending as it notifies, hung in `pane` with the nav
+/// folded, and what they say heard.
 fn open(
     kept: Kept,
     cx: &mut TestAppContext,
@@ -210,8 +213,7 @@ fn open(
         toasts.place(
             Place {
                 folded: true,
-                nav_w: 0.,
-                board_right: 0.,
+                pane: pane(),
             },
             cx,
         );
@@ -252,7 +254,7 @@ fn finish(kept: &Entity<Kept>, thread: ThreadKey, id: u64, cx: &mut VisualTestCo
 
 fn standing(view: &Entity<ToastsView>, cx: &mut VisualTestContext) -> Vec<(u32, u64)> {
     view.read_with(cx, |view, _| {
-        view.needs_you()
+        view.inbox()
             .toasts()
             .iter()
             .map(|toast| (toast.alert.thread.machine().get(), toast.alert.thread.thread().get()))
@@ -264,7 +266,7 @@ const TICK: Duration = Duration::from_millis(16);
 
 /// FL-18, ADR 0017: a request off the board waits its second, then
 /// toasts, chimes the needs-you chime and posts its system notification,
-/// once; the toast draws its row with its answers.
+/// once.
 #[gpui::test]
 fn a_request_waits_its_second_then_toasts_chimes_and_posts(cx: &mut TestAppContext) {
     let mut kept = kept();
@@ -277,7 +279,7 @@ fn a_request_waits_its_second_then_toasts_chimes_and_posts(cx: &mut TestAppConte
     assert!(heard.take().is_empty());
     wait(cx, TICK);
     assert_eq!(standing(&view, cx), [(0, 2)]);
-    assert!(shows(cx, "toast-2") && shows(cx, "toast-allow-2") && shows(cx, "toast-deny-2"));
+    assert!(shows(cx, "toast-2"));
     assert_eq!(
         heard.take(),
         ["rang withdraw=[] sound=Some(NeedsYou) post=[\"post-0-2\"]"]
@@ -381,7 +383,7 @@ fn a_toast_goes_on_its_own_clock(cx: &mut TestAppContext) {
     ask(&kept, here(3), 1, cx);
     wait(cx, ALERT_DELAY);
     heard.take();
-    wait(cx, NEEDS_YOU_TOAST - TICK);
+    wait(cx, ASK_TOAST - TICK);
     assert!(shows(cx, "toast-3"), "a request stands eight");
     wait(cx, TICK);
     assert!(standing(&view, cx).is_empty() && !shows(cx, "toast-3"));
@@ -409,42 +411,72 @@ fn another_machines_first_hearing_is_quiet(cx: &mut TestAppContext) {
     assert!(shows(cx, "toast-1-5"), "named by its machine");
 }
 
-/// A toast's buttons say what was asked, about its record on its machine,
-/// and the window takes the toast down as it hears them: it goes at once,
-/// no face fading where it stood. One that goes on its own fades.
+/// The prototype's `.toast`: it stands `TOAST_GAP` in from its pane's top
+/// right corner, `TOAST_W` wide, and in a pane too narrow for that as wide
+/// as the pane leaves room for.
 #[gpui::test]
-fn its_buttons_answer_and_open_on_its_machine_and_go_at_once(cx: &mut TestAppContext) {
+fn a_toast_stands_in_its_panes_top_right_corner(cx: &mut TestAppContext) {
+    let (view, kept, _heard, cx) = open(kept(), cx);
+    ask(&kept, here(2), 1, cx);
+    wait(cx, ALERT_DELAY);
+    let toast = cx.debug_bounds("toast-2").expect("it toasts");
+    let gap = px(TOAST_GAP);
+    assert_eq!(
+        (toast.top(), toast.right(), toast.size.width),
+        (pane().top() + gap, pane().right() - gap, px(TOAST_W)),
+        "{toast:?} in {:?}",
+        pane()
+    );
+    let narrow = Bounds::new(pane().origin, size(px(200.), px(400.)));
+    view.update(cx, |toasts, cx| toasts.place(Place { folded: true, pane: narrow }, cx));
+    cx.run_until_parked();
+    let toast = cx.debug_bounds("toast-2").expect("it toasts");
+    assert_eq!(
+        (toast.left(), toast.right()),
+        (narrow.left() + gap, narrow.right() - gap),
+        "{toast:?} in {narrow:?}"
+    );
+}
+
+/// A press anywhere on a toast opens its record on its machine, a
+/// request's or a finish's, and the window takes the toast down as it
+/// hears it: it goes at once, no face fading where it stood. One that goes
+/// on its own fades.
+#[gpui::test]
+fn a_press_opens_its_record_on_its_machine_and_it_goes_at_once(cx: &mut TestAppContext) {
     ferrite_ui::motion::testing::drive();
     let (view, kept, heard, cx) = open(kept(), cx);
     // The window acts on what was asked, and takes the toast down.
     cx.update(|_, cx| {
         cx.subscribe(&view, |toasts, event: &ToastEvent, cx| {
             let (machine, target) = match event {
-                ToastEvent::Answer(machine, id, _) => (*machine, RowTarget::Decision(id.clone())),
                 ToastEvent::Open(Verb::OpenDecision(machine, id)) => {
                     (*machine, RowTarget::Decision(id.clone()))
                 }
+                ToastEvent::Open(Verb::Open(machine, id)) => (*machine, RowTarget::Notice(*id)),
                 _ => return,
             };
             toasts.update(cx, |toasts, cx| toasts.drop_toast(machine, &target, cx));
         })
         .detach()
     });
-    let machine = on(1, 5).machine();
-    let open_seven = format!("open {:?}", Verb::OpenDecision(machine, request(on(1, 7), 7)));
-    for (thread, button, said) in [
-        (5, "toast-allow-1-5", "answer 1 r5 Allow".to_string()),
-        (6, "toast-deny-1-6", "answer 1 r6 Deny".to_string()),
-        (7, "toast-open-1-7", open_seven),
-    ] {
-        ask(&kept, on(1, thread), thread, cx);
-        wait(cx, ALERT_DELAY);
-        heard.take();
-        click(cx, button);
-        assert_eq!(heard.take(), [said]);
-        assert!(standing(&view, cx).is_empty(), "{button}");
-        assert!(!shows(cx, "toast-leaving"), "{button}: it went at once");
-    }
+    let on_box = on(1, 5).machine();
+    let asked = request(on(1, 5), 5);
+    ask(&kept, on(1, 5), 5, cx);
+    wait(cx, ALERT_DELAY);
+    heard.take();
+    click(cx, "toast-1-5");
+    assert_eq!(heard.take(), [format!("open {:?}", Verb::OpenDecision(on_box, asked))]);
+    assert!(standing(&view, cx).is_empty(), "a request's toast went");
+    assert!(!shows(cx, "toast-leaving"), "it went at once");
+
+    finish(&kept, here(3), 1, cx);
+    wait(cx, ALERT_DELAY);
+    heard.take();
+    click(cx, "toast-3");
+    assert_eq!(heard.take(), [format!("open {:?}", Verb::Open(here(3).machine(), notice(1)))]);
+    assert!(standing(&view, cx).is_empty(), "a finish's toast went");
+    assert!(!shows(cx, "toast-leaving"), "it went at once");
 
     // One that goes on its own leaves softly.
     ask(&kept, here(2), 9, cx);
@@ -463,8 +495,7 @@ fn a_toast_shows_only_folded_and_worded(cx: &mut TestAppContext) {
     assert!(shows(cx, "toast-2"));
     let hang = |folded| Place {
         folded,
-        nav_w: 0.,
-        board_right: 0.,
+        pane: pane(),
     };
     view.update(cx, |toasts, cx| toasts.place(hang(false), cx));
     cx.run_until_parked();
@@ -493,20 +524,20 @@ fn a_toast_shows_only_folded_and_worded(cx: &mut TestAppContext) {
 #[gpui::test]
 fn it_draws_only_as_what_it_shows_moves(cx: &mut TestAppContext) {
     let (_view, kept, _heard, cx) = open(kept(), cx);
-    let idle = crate::testing::toast_renders();
+    let idle = builds("toasts");
     for _ in 0..3 {
         change(&kept, cx, |_| {});
     }
-    assert_eq!(crate::testing::toast_renders(), idle, "nothing to show");
+    assert_eq!(builds("toasts"), idle, "nothing to show");
     ask(&kept, here(2), 1, cx);
-    let asked = crate::testing::toast_renders();
+    let asked = builds("toasts");
     wait(cx, ALERT_DELAY);
-    assert!(crate::testing::toast_renders() > asked, "it drew its toast");
-    let up = crate::testing::toast_renders();
+    assert!(builds("toasts") > asked, "it drew its toast");
+    let up = builds("toasts");
     for _ in 0..3 {
         change(&kept, cx, |_| {});
     }
-    assert_eq!(crate::testing::toast_renders(), up, "the toast stands as it was");
+    assert_eq!(builds("toasts"), up, "the toast stands as it was");
 }
 
 /// The window let a machine go: its toasts go and what was heard of it,
@@ -523,7 +554,7 @@ fn forgetting_a_machine_takes_its_toasts_down(cx: &mut TestAppContext) {
     let (stays, gone) = (here(2).machine(), on(1, 5).machine());
     let marks = |cx: &mut VisualTestContext| {
         view.read_with(cx, |view, _| {
-            (view.needs_you().presented(stays), view.needs_you().presented(gone))
+            (view.inbox().presented(stays), view.inbox().presented(gone))
         })
     };
     assert_eq!(marks(cx), (Some(notice(1)), Some(notice(1))), "both heard");

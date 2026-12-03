@@ -4,7 +4,7 @@
 //! settings with what ends in Completed.
 #[allow(unused_imports)]
 use super::*;
-use ferrite_factory::direct::{DirectSheet, TaskPick};
+use ferrite_factory::direct::TaskPick;
 use crate::cockpit::workflows::{Field, Pick};
 use ferrite_core::factory_board::{Board, Destination, Override, Status, Task, ThenReturn};
 use ferrite_core::protocol::TaskAction;
@@ -60,7 +60,7 @@ fn task(project: ProjectId, status: Status, extra: serde_json::Value) -> Task {
 }
 
 /// A window whose Task asks are kept, with the Task's panel open.
-fn panel<'a>(
+pub(super) fn panel<'a>(
     cx: &'a mut TestAppContext,
     name: &str,
     status: Status,
@@ -529,91 +529,6 @@ fn a_menu_the_sheet_opened_goes_with_it(cx: &mut TestAppContext) {
     tick(cx);
     assert!(!shows(cx, "context-menu"));
     assert!(!shows(cx, "rework-sheet"));
-}
-
-/// Escape, its close button, Cancel and a press on the veil each close
-/// each sheet. A menu it opened closes before it does.
-#[gpui::test]
-fn escape_the_close_button_and_the_veil_each_close_each_sheet(cx: &mut TestAppContext) {
-    let (view, cx) = panel(
-        cx,
-        "direct-close",
-        Status::Approval,
-        serde_json::json!({ "result": "Checks pass" }),
-    );
-    for sheet in [DirectSheet::Rework, DirectSheet::Redirect] {
-        let open = |cx: &mut gpui::VisualTestContext| {
-            view.update(cx, |view, cx| view.open_direct_sheet(sheet, cx));
-            tick(cx);
-            assert!(up(&view, cx), "{sheet:?}: the sheet is up");
-        };
-        open(cx);
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-        assert!(!up(&view, cx), "{sheet:?}: escape closes it");
-
-        for button in ["direct-close", "direct-cancel"] {
-            open(cx);
-            click(cx, button);
-            assert!(!up(&view, cx), "{sheet:?}: {button} closes it");
-        }
-
-        open(cx);
-        cx.simulate_click(gpui::point(px(20.), px(780.)), gpui::Modifiers::none());
-        cx.run_until_parked();
-        assert!(!up(&view, cx), "{sheet:?}: a press on the veil closes it");
-    }
-
-    view.update(cx, |view, cx| view.open_direct_sheet(DirectSheet::Rework, cx));
-    tick(cx);
-    click(cx, "rework-to");
-    assert!(shows(cx, "context-menu"), "the recipient menu");
-    cx.simulate_keystrokes("escape");
-    tick(cx);
-    assert!(!shows(cx, "context-menu"), "escape closes the menu first");
-    assert!(up(&view, cx), "and leaves the sheet up");
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    assert!(!up(&view, cx));
-}
-
-/// A Task's sheet, Settings and the New task sheet replace one another
-/// with no exit, and what was typed stays for the sheet's next opening.
-#[gpui::test]
-fn a_tasks_sheet_and_another_sheet_replace_one_another(cx: &mut TestAppContext) {
-    let (view, cx) = panel(
-        cx,
-        "direct-replace",
-        Status::Approval,
-        serde_json::json!({ "result": "Checks pass" }),
-    );
-    let open = |cx: &mut gpui::VisualTestContext| {
-        view.update(cx, |view, cx| view.open_direct_sheet(DirectSheet::Rework, cx));
-        tick(cx);
-    };
-    open(cx);
-    cx.simulate_input("Kept");
-    tick(cx);
-    cx.simulate_keystrokes("cmd-,");
-    tick(cx);
-    assert!(view.read_with(cx, |view, cx| view.settings_open(cx)), "Settings replaces the sheet");
-    assert!(!up(&view, cx));
-    assert!(!shows(cx, "rework-sheet"), "with no exit");
-
-    open(cx);
-    assert!(!view.read_with(cx, |view, cx| view.settings_open(cx)), "the sheet replaces Settings");
-    assert!(!shows(cx, "settings-card"));
-    assert_eq!(typed(&view, cx), "Kept");
-
-    view.update(cx, |view, cx| view.open_new_task(cx));
-    tick(cx);
-    assert!(view.read_with(cx, |view, cx| view.new_task(cx).is_some()), "New task replaces it");
-    assert!(!up(&view, cx));
-    assert!(!shows(cx, "rework-sheet"));
-    open(cx);
-    assert!(view.read_with(cx, |view, cx| view.new_task(cx).is_none()), "and it replaces New task");
-    assert!(!shows(cx, "new-task-card"));
-    assert_eq!(typed(&view, cx), "Kept");
 }
 
 /// AC: a Workflow's approval settings choose who approves; agent approval

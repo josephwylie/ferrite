@@ -3,18 +3,14 @@
 //! Cockpit owns roster and cross-pane commands. This module owns the expensive
 //! per-Subject row snapshot, native text, selection document and viewport.
 
+mod actions;
+mod arrival;
+pub(crate) mod divider;
+mod fold_away;
 mod message_menu;
 mod find;
-mod outputs;
-
-/// The folders a changed-files card can open, by their keys
-/// (`DisclosureId::Folder`).
-pub fn changes_folders(
-    changes: &[ferrite_core::transcript::outputs::Changed],
-    root: Option<&std::path::Path>,
-) -> Vec<String> {
-    outputs::folders(&outputs::tree(changes, root))
-}
+mod pill;
+mod render_row;
 mod reply;
 #[cfg(any(test, feature = "test-support"))]
 pub use find::FindState;
@@ -32,11 +28,13 @@ use ferrite_core::{
     ThreadId,
 };
 use gpui::{
-    base::ElementExt, div, list, prelude::*, px, AnyElement, App, Context, Entity, EventEmitter,
+    base::ElementExt, div, list, prelude::*, px, AnyElement, App, Context, EventEmitter,
     FocusHandle, IntoElement, MouseButton, Render, SharedString, Window,
 };
 
 use self::{
+    actions::answer_times,
+    arrival::Arrival,
     rows::{live_anchor, RowId, RowKind, RowShape, TranscriptRow, TranscriptRows},
     scroll::{EaseStep, EaseTarget, Settled},
 };
@@ -100,19 +98,19 @@ pub enum Page {
 /// Where the transcript takes its own viewport. Every move of it that is not
 /// the list's native tail follow goes through `TranscriptView::navigate`, which
 /// first revokes whatever else was moving it (an ease, a held send prompt, a
-/// band jump's pending offset), so two movers never compete for the offset.
+/// prompt jump's pending offset), so two movers never compete for the offset.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Navigate {
     /// The reader took the scroll (wheel, scrollbar): nothing automatic
-    /// moves it any more. The room a band jump left stays.
+    /// moves it any more. The room a prompt jump left stays.
     Reader,
     Page { down: bool },
     Top,
     /// The live tail, following it from there: eased (the Scroll to end
     /// pill), or at once (End, a prompt letting go).
     Tail { eased: bool },
-    /// A turn's band at the top of the view, scrolled `offset` px on.
-    Band { turn: usize, offset: f32 },
+    /// A turn's prompt at the top of the view, scrolled `offset` px on.
+    TurnPrompt { turn: usize, offset: f32 },
     /// A cited message's row: where it lies if its top is in view, else
     /// its top at the top.
     Cite { row: usize },
@@ -136,9 +134,9 @@ enum Navigate {
 pub enum ScrollTarget {
     /// The top of the rows.
     Top,
-    /// `offset` pixels below the top of turn `turn`'s prompt band (0 is the
+    /// `offset` pixels below the top of turn `turn`'s prompt (0 is the
     /// first prompt in the window).
-    TurnBand { turn: usize, offset: f32 },
+    TurnPrompt { turn: usize, offset: f32 },
 }
 
 /// The paths a call names, read from the Thread's checkout: inside it,
@@ -158,9 +156,10 @@ fn relative_paths(input: &mut TranscriptInput) {
 
 /// One call's path argument, relative inside `root`. The diffs keep their
 /// whole paths: a hunk's section is read off the file on disk
-/// (`pane::file_section`).
+/// (`pane::file_section`); so does a picture's, which its row draws from
+/// the file (`pane::tools::shown_image`).
 pub(crate) fn relative_call(tool: &mut ferrite_core::transcript::ToolBlock, root: &std::path::Path) {
-    if !pane::argument_is_path(tool) {
+    if !pane::tools::argument_is_path(tool) || tool.image {
         return;
     }
     if let Some(inside) =
@@ -196,16 +195,16 @@ pub struct TranscriptPresentation<'a> {
     /// The Pane stands alone (Solo): the first row takes the body's top
     /// padding, which board Panes do not have.
     pub solo: bool,
-    /// Whether the model's thinking shows as `∴` rows (Settings'
-    /// `show_thinking`, the palette's `show thinking`).
+    /// Whether the model's thinking shows, as `Thought (×3)` step rows
+    /// (Settings' `show_thinking`, the palette's `hide thinking`).
     pub thinking: bool,
     /// The subagents this transcript's calls started, by call. Reconciliation
     /// applies their standing to the blocks; a call with a
     /// face opens its agent (`TranscriptEvent::OpenAgent`).
     pub agents: pane::AgentFaces,
-    /// Whether a sent prompt's Edit, Rewind and Fork can be asked now:
-    /// `None` while its agent offers none (they are not drawn), `Err` with
-    /// why not while they stand disabled.
+    /// Whether a sent prompt's Edit can be asked now: `None` while its
+    /// agent cannot rewind (it is not drawn), `Err` with why not while it
+    /// stands disabled.
     pub rewind: Option<Result<(), SharedString>>,
     /// Whether a selected passage can be quoted into a Composer: the Pane
     /// draws one (a subagent's tab does not), so a drag offers its Reply.
@@ -280,7 +279,7 @@ impl TranscriptInput {
     fn shape(&self) -> RowShape {
         let mut shape = RowShape {
             top_pad: if self.presentation.solo {
-                theme::S6
+                theme::S7
             } else {
                 theme::S5
             },
@@ -288,12 +287,14 @@ impl TranscriptInput {
                 .presentation
                 .working
                 .as_ref()
-                .and_then(|working| working.header_key()),
+                .and_then(WorkingTail::heading),
+            // A pending Decision stands for the turn while it waits, as
+            // the prototype's ask card stands under its steps alone.
             live: self
                 .presentation
                 .working
-                .as_ref()
-                .map(|working| working.key),
+                .clone()
+                .filter(|_| self.presentation.pending_call.is_none()),
             live_open: false,
             open_folds: self
                 .body
@@ -304,13 +305,14 @@ impl TranscriptInput {
                     _ => None,
                 })
                 .collect(),
-            tail: self.presentation.tail.as_ref().map(|tail| tail.key),
+            tail: self.presentation.tail.clone(),
             pending_call: self.presentation.pending_call.clone(),
             thinking: self.presentation.thinking,
             note: self.presentation.note.clone(),
             earlier: self.presentation.earlier,
-            parent: self.presentation.parent.is_some(),
+            parent: self.presentation.parent.clone(),
             delegates: self.presentation.agents.delegate_calls(),
+            spent: Default::default(),
         };
         shape.live_open = live_anchor(&self.body.blocks, &shape)
             .is_some_and(|anchor| self.body.expanded.contains(&anchor));
@@ -329,21 +331,13 @@ pub enum TranscriptEvent {
     },
     /// A press on an agent call's row: open the subagent it started.
     OpenAgent(String),
-    /// A press on a sent prompt's Edit, Rewind or Fork, at `at`.
-    Prompt {
-        block: BlockId,
-        action: PromptAction,
-        at: gpui::Point<gpui::Pixels>,
-    },
+    /// A press on a sent prompt's Edit: back to before it, its words back
+    /// in the Composer.
+    Edit(BlockId),
     /// A selection's `Cite` (or a message's Attach), its words empty, and
     /// the Block that showed the passage: a Reply chip in the Pane's tray
     /// (`Composer::reply`).
     Reply(ferrite_core::replies::Reply, Option<BlockId>, Option<gpui::base::TextSelectionAnchor>),
-    /// An answer's Fork: a new Thread holding the conversation through
-    /// the answer whose last block is `after`.
-    Fork {
-        after: BlockId,
-    },
     /// A background call's `View live output ▸`: the Background tasks
     /// pane.
     OpenBackground,
@@ -354,9 +348,6 @@ pub enum TranscriptEvent {
     /// (`#N`, or its forge address) pressed: that PR's native detail, or
     /// its forge `url` where no Project of this repository reads it.
     OpenPullRequest { number: u64, url: String },
-    /// A changed-files card's `Open diff`, or a press on one of its files
-    /// (as the turn named it): the Changes Surface, on that file.
-    OpenChanges(Option<String>),
     /// A wrap-up's next step pressed: its words, sent as the next prompt.
     Send(String),
     /// The boundary row's `Copy full history`: the whole conversation to
@@ -366,110 +357,17 @@ pub enum TranscriptEvent {
     OpenParent,
 }
 
-/// What a sent prompt's actions ask of its Thread.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PromptAction {
-    /// Back to before it, its words back in the Composer.
-    Edit,
-    /// Back to before it, choosing whether its files come back too; its
-    /// words come back to the Composer either way.
-    Rewind,
-    /// A new Thread from the conversation before it.
-    Fork,
-}
-
-/// The press target over an agent call's whole row: it asks the cockpit to
-/// open the agent (`TranscriptEvent::OpenAgent`), whose transcript then
-/// takes the Pane's body; a Delegate's opens its Thread on its machine,
-/// and says so (T3's `Open on pc`).
-fn agent_opener(call: &str, on: Option<&str>, view: Entity<TranscriptView>) -> AnyElement {
-    let opened = call.to_owned();
-    let tip = on.map_or_else(|| "Open agent".to_owned(), |machine| format!("Open on {machine}"));
-    div()
-        .id(SharedString::from(format!("agent-open-{call}")))
-        .debug_selector({
-            let call = call.to_owned();
-            move || format!("agent-open-{call}")
-        })
-        .absolute()
-        .inset_0()
-        .cursor_pointer()
-        .tooltip(ferrite_ui::menu::tooltip(tip))
-        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-            cx.stop_propagation();
-            gpui::base::TextSelection::clear(window, cx);
-            let opened = opened.clone();
-            view.update(cx, |_, cx| cx.emit(TranscriptEvent::OpenAgent(opened)));
-        })
-        .into_any_element()
-}
-
-/// A background call's `View live output ▸`, live while its work runs:
-/// pressed, it asks the cockpit for the Background tasks pane.
-fn background_opener(tool: &ferrite_core::transcript::ToolBlock, view: Option<&Entity<TranscriptView>>) -> Option<AnyElement> {
-    let view = view.filter(|_| tool.in_background())?.clone();
-    Some(
-        pane::background_link()
-            .id(SharedString::from(format!("background-open-{}", tool.call)))
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                cx.stop_propagation();
-                gpui::base::TextSelection::clear(window, cx);
-                view.update(cx, |_, cx| cx.emit(TranscriptEvent::OpenBackground));
-            })
-            .into_any_element(),
-    )
-}
-
-/// A wrap-up's next steps as buttons, the recommended one first and
-/// primary (Claude's), with the keys that press it from an empty line: a
-/// press sends its words once (`TranscriptView::press_step`).
-fn wrap_up_steps(
-    wrap: &ferrite_core::wrap_up::WrapUp,
-    view: &Entity<TranscriptView>,
-    cx: &App,
-) -> Vec<AnyElement> {
-    wrap.next
-        .iter()
-        .enumerate()
-        .map(|(index, step)| {
-            let id = SharedString::from(format!("wrap-up-step-{}-{index}", wrap.call));
-            let button = if index == 0 {
-                let keys = crate::decision::chord_keys(
-                    "cockpit::SendNextStep",
-                    ferrite_ui::keymap::WRAP_UP_EMPTY,
-                );
-                crate::decision::primary_action(id.clone(), step.clone(), keys, cx)
-            } else {
-                crate::decision::secondary_action(
-                    id.clone(),
-                    step.clone(),
-                    Vec::new(),
-                    false,
-                    false,
-                    cx,
-                )
-            };
-            let view = view.clone();
-            let (call, words) = (wrap.call.clone(), step.clone());
-            div()
-                .debug_selector(move || id.to_string())
-                .child(button.on_click(move |_, _, cx| {
-                    view.update(cx, |view, cx| view.press_step(&call, words.clone(), cx));
-                }))
-                .into_any_element()
-        })
-        .collect()
-}
-
 /// A stable GPUI entity for one Pane Subject's heavy transcript subtree.
 pub struct TranscriptView {
     input: TranscriptInput,
     rows: TranscriptRows,
     /// Rows appended at the tail while the operator watched, and when: they
-    /// come in over their motion (`arrival_fade`). First paint, a history
-    /// window growing at its head and a row scrolled back into view never
-    /// do.
+    /// come in over their motion (`arrival::Entrance`). First paint, a
+    /// history window growing at its head and a row scrolled back into view
+    /// never do.
     arrivals: HashMap<RowId, Arrival>,
+    /// A turn's work folding away under its fold at its end.
+    fold_away: Option<fold_away::FoldAway>,
     /// When the streaming answer last grew: its new words fade in by the
     /// run (`rich::Markdown::streaming`), and this transcript asks for the
     /// frames until the last has landed.
@@ -494,7 +392,7 @@ pub struct TranscriptView {
     /// The wrap-up boxes a step was pressed on, by call, so a second press
     /// (a double-click) sends nothing before the sent prompt reaches the
     /// transcript and spends the box.
-    used_steps: HashSet<String>,
+    used_steps: std::collections::BTreeSet<String>,
     /// Cited Blocks Go to source found gone from this transcript: their
     /// Quote rows say so.
     missing_sources: HashSet<BlockId>,
@@ -506,7 +404,7 @@ pub struct TranscriptView {
     /// The answers with their path targets linked, against the checkout
     /// and the paths this window's calls named.
     linked: LinkedProse,
-    /// Room past the last row so a band jump can put its band at the top
+    /// Room past the last row so a prompt jump can put its prompt at the top
     /// of a transcript shorter than that (a board Pane with its first prompt
     /// scrolled away, R2): see `Runway`.
     runway: Rc<Cell<Runway>>,
@@ -530,7 +428,7 @@ pub struct TranscriptView {
     list_h: Rc<Cell<f32>>,
     /// Each open group's list scroll, by its group, kept while the
     /// transcript lives.
-    group_lists: std::cell::RefCell<HashMap<DisclosureId, Rc<pane::GroupList>>>,
+    group_lists: std::cell::RefCell<HashMap<DisclosureId, Rc<pane::tools::GroupList>>>,
     /// The texts copy and find read, in row order, each with its row.
     texts: Vec<(usize, RunText)>,
     /// The find bar, while it is open (⌘F).
@@ -539,17 +437,13 @@ pub struct TranscriptView {
     /// the left press that may be selecting landed.
     reply: Option<reply::SelectionReply>,
     pressed_at: Option<gpui::Point<gpui::Pixels>>,
-    /// A turn card's menu, while open, and where each card's `⋯` was laid
-    /// out for it to hang under (`outputs`).
-    output_menu: Option<outputs::OutputMenu>,
-    output_doors: outputs::Doors,
     /// A message's or a link's menu, while open (`message_menu`).
     message_menu: Option<message_menu::MessageMenu>,
     /// The answers pinned as chapters (`message_menu`), by last block.
     pinned: HashSet<BlockId>,
 }
 
-/// The scroll room a band jump adds under the last row: the jump's row and
+/// The scroll room a prompt jump adds under the last row: the jump's row and
 /// its offset into it (until the list has laid it out), the room, and how
 /// tall the rows from the jump's row down were when it was sized — rows
 /// arriving later use the room up, so the tail never floats above it.
@@ -628,7 +522,7 @@ impl TranscriptView {
         let rows = TranscriptRows::new(
             &input.body.blocks,
             &input.shape(),
-            Grid::pane(input.presentation.reading_size, input.presentation.solo).size,
+            Grid::of(input.presentation.reading_size).size,
         );
         let scroll = TranscriptScroll::new(rows.len());
         scroll.scroll_to_bottom();
@@ -651,6 +545,7 @@ impl TranscriptView {
             input,
             rows,
             arrivals: HashMap::new(),
+            fold_away: None,
             streamed_at: None,
             landed_at: None,
             answer_times: times,
@@ -663,7 +558,7 @@ impl TranscriptView {
             controls_end: cx.focus_handle().tab_stop(true),
             document: gpui::base::TextSelectionDocument::new(scope, cx),
             heights: Default::default(),
-            used_steps: HashSet::new(),
+            used_steps: Default::default(),
             missing_sources: HashSet::new(),
             cited: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -681,8 +576,6 @@ impl TranscriptView {
             find: None,
             reply: None,
             pressed_at: None,
-            output_menu: None,
-            output_doors: outputs::Doors::default(),
             message_menu: None,
             pinned: HashSet::new(),
         };
@@ -810,12 +703,19 @@ impl TranscriptView {
                 .rev()
                 .find(|row| !matches!(row.kind(), RowKind::Working | RowKind::LiveTail | RowKind::Tail))
                 .map(|row| row.id().clone());
-            let delta = self.rows.reconcile(
-                &self.input.body.blocks,
-                &self.input.shape(),
-                self.grid().size,
-            );
-            self.scroll.reconcile(&delta);
+            let previous = self.rows.clone();
+            if namespace_changed {
+                self.fold_away = None;
+            }
+            self.drop_fold_away();
+            self.reproject();
+            // A turn's end: its fold rises in as its work on screen shuts.
+            if !namespace_changed {
+                self.note_turn_end(&previous, cx);
+                if self.start_fold_away(&previous, cx) {
+                    self.reproject();
+                }
+            }
             let send_pending = std::mem::take(&mut self.jump_to_new_prompt);
             // What was moving the old history's viewport has nothing to
             // move in the new one.
@@ -837,7 +737,7 @@ impl TranscriptView {
             {
                 self.streamed_at = Some(cx.background_executor().now());
             }
-            self.note_arrivals(tail, cx);
+            self.note_arrivals(tail, send_pending && !namespace_changed, cx);
             let live: HashSet<&str> = self
                 .input
                 .body
@@ -870,28 +770,6 @@ impl TranscriptView {
         true
     }
 
-    /// Stamp the content rows that now follow what was the newest: appended
-    /// live. The working row and the Decision after them are not content.
-    fn note_arrivals(&mut self, tail: Option<RowId>, cx: &App) {
-        let now = cx.background_executor().now();
-        self.arrivals.retain(|_, arrival| arrival.moving(now));
-        let Some(tail) = tail else {
-            return;
-        };
-        let rows = self.rows.rows();
-        let Some(at) = rows.iter().rposition(|row| *row.id() == tail) else {
-            return;
-        };
-        for row in &rows[at + 1..] {
-            if !matches!(row.kind(), RowKind::Working | RowKind::LiveTail | RowKind::Tail) {
-                self.arrivals.insert(
-                    row.id().clone(),
-                    Arrival::new(arrival_fade(row.kind()), now),
-                );
-            }
-        }
-    }
-
     /// Whether a sent prompt is held at the top for its turn.
     #[cfg(any(test, feature = "test-support"))]
     pub fn send_anchored(&self) -> bool {
@@ -904,115 +782,10 @@ impl TranscriptView {
         self.grid().line
     }
 
-    /// The room under the last row a band jump left (`Runway`).
+    /// The room under the last row a prompt jump left (`Runway`).
     #[cfg(any(test, feature = "test-support"))]
     pub fn runway_room(&self) -> f32 {
         self.runway.get().room
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn arrivals(&self) -> usize {
-        self.arrivals.len()
-    }
-
-    /// How far the sent bubbles still popping in are (`arriving`).
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn bubbles_arriving(&self, cx: &App) -> Vec<f32> {
-        let now = cx.background_executor().now();
-        self.arrivals
-            .values()
-            .filter(|arrival| {
-                arrival.spec == ferrite_ui::motion::BUBBLE_IN && arrival.moving(now)
-            })
-            .map(|arrival| {
-                arrival.drawn.map_or(0., |drawn| {
-                    arrival
-                        .spec
-                        .progress_at(now.saturating_duration_since(drawn))
-                })
-            })
-            .collect()
-    }
-
-    /// How far along each row still on its way in is now (0 until a frame
-    /// draws it), read without starting a clock.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn arriving(&self, cx: &App) -> Vec<f32> {
-        let now = cx.background_executor().now();
-        self.arrivals
-            .values()
-            .filter(|arrival| arrival.moving(now))
-            .map(|arrival| {
-                arrival.drawn.map_or(0., |drawn| {
-                    arrival
-                        .spec
-                        .progress_at(now.saturating_duration_since(drawn))
-                })
-            })
-            .collect()
-    }
-
-    /// How far a live-appended row is into its motion, while it moves. Its
-    /// clock starts on the frame that first draws it: the frame after a
-    /// send or a turn's end is the heaviest there is, and a clock started
-    /// at the change would have spent most of the entrance before a pixel
-    /// of it showed. A row that arrives whole plays its whole fade, the
-    /// turn's end or not; only streamed words land early (`landed_at`).
-    fn arrival(&mut self, row: &RowId, cx: &App) -> Option<f32> {
-        if ferrite_ui::motion::reduced_motion(cx) {
-            return None;
-        }
-        let now = cx.background_executor().now();
-        let arrival = self.arrivals.get_mut(row)?;
-        // The sent bubble pops where it lands, not on its way up: held at
-        // its first frame, unstarted, until the send's ease is done.
-        if self.scroll.easing() && self.send_anchor.as_ref() == Some(row) {
-            *arrival = Arrival::new(arrival.spec, now);
-            return Some(0.);
-        }
-        arrival.drawn(now)
-    }
-
-    /// A streamed fade's linear progress, landing with the turn's end.
-    fn streamed_progress(&self, at: Instant, now: Instant) -> f32 {
-        gpui::base::text::fade_progress(
-            at,
-            now,
-            ferrite_ui::motion::STREAM_FADE.duration(),
-            self.landing(),
-        )
-    }
-
-    /// The turn's end, and how quickly what still fades lands from it.
-    fn landing(&self) -> Option<(Instant, std::time::Duration)> {
-        self.landed_at
-            .map(|ended| (ended, ferrite_ui::motion::STREAM_LAND))
-    }
-
-    /// Whether the streaming answer's newest words still fade at `now`.
-    fn streaming_fade(&self, now: Instant) -> bool {
-        self.streamed_at
-            .is_some_and(|at| self.streamed_progress(at, now) < 1.)
-    }
-
-    /// When the turn ended, while the newest answer's words still land.
-    fn answer_landing(&self, cx: &App) -> Option<Instant> {
-        let now = cx.background_executor().now();
-        self.landed_at
-            .filter(|_| self.input.presentation.working.is_none() && self.streaming_fade(now))
-    }
-
-    /// Whether a fade is still running (a row arriving, the streaming
-    /// answer's newest words): the transcript asks for its next frame, from
-    /// this one place.
-    fn fading(&self, cx: &App) -> bool {
-        if ferrite_ui::motion::reduced_motion(cx) {
-            return false;
-        }
-        let now = cx.background_executor().now();
-        self.scroll.easing()
-            || self.streaming_fade(now)
-            || self.arrivals.values().any(|arrival| arrival.moving(now))
     }
 
     /// The newest content row: the working row and the Decision stand
@@ -1137,7 +910,7 @@ impl TranscriptView {
         };
         // The running turn's trailing work folds into the live row.
         let worked = rows[at + 1..].iter().any(|row| match row.kind() {
-            RowKind::Activity | RowKind::Group | RowKind::Reasoning => true,
+            RowKind::Activity | RowKind::Group | RowKind::Agents | RowKind::Reasoning => true,
             RowKind::LiveTail => !row.blocks().is_empty(),
             _ => false,
         });
@@ -1147,7 +920,7 @@ impl TranscriptView {
     }
 
     /// Stop what moved the viewport on its own: an ease on its way, the
-    /// sent prompt's hold, a band jump still sizing its room. The room
+    /// sent prompt's hold, a prompt jump still sizing its room. The room
     /// already under the rows stays, used up as they arrive.
     fn revoke_automatic_movement(&mut self) {
         self.cited = None;
@@ -1196,7 +969,7 @@ impl TranscriptView {
                     self.scroll.scroll_to_bottom();
                 }
             }
-            Navigate::Band { turn, offset } => {
+            Navigate::TurnPrompt { turn, offset } => {
                 let Some((index, row)) = self
                     .rows
                     .rows()
@@ -1208,7 +981,7 @@ impl TranscriptView {
                     return;
                 };
                 let into = row.gap() + offset;
-                // A band brought to the very top gets the room to get
+                // A prompt brought to the very top gets the room to get
                 // there (the room is sized once the list has laid the rows
                 // out); any other offset is clamped at the end, as a
                 // browser clamps a scroll past it.
@@ -1248,7 +1021,9 @@ impl TranscriptView {
                 else {
                     return;
                 };
-                let into = (row.gap() - theme::S6).max(0.);
+                // `S6` of room over the bubble: its own gap's, or the foot
+                // of the answer above it when it stands flush.
+                let into = row.gap() - theme::S6;
                 self.send_anchor = Some(row.id().clone());
                 self.runway.set(Runway {
                     jump: Some(into),
@@ -1291,12 +1066,12 @@ impl TranscriptView {
         );
     }
 
-    /// Scroll to `target` (a scene's Solo views): the top, or a turn's band.
+    /// Scroll to `target` (a scene's Solo views): the top, or a turn's prompt.
     pub fn scroll_to(&mut self, target: ScrollTarget, cx: &mut Context<Self>) {
         self.navigate(
             match target {
                 ScrollTarget::Top => Navigate::Top,
-                ScrollTarget::TurnBand { turn, offset } => Navigate::Band { turn, offset },
+                ScrollTarget::TurnPrompt { turn, offset } => Navigate::TurnPrompt { turn, offset },
             },
             cx,
         );
@@ -1334,7 +1109,7 @@ impl TranscriptView {
             .iter()
             .rev()
             .find(|row| row.kind() == RowKind::Answer { narration: false })?;
-        Some(actions_key(&self.answer_id(answer_first(row.blocks()))))
+        Some(actions::actions_key(&self.answer_id(actions::answer_first(row.blocks()))))
     }
 
     /// An answer row's id, by its first block.
@@ -1401,7 +1176,7 @@ impl TranscriptView {
             let block = &row.blocks()[0];
             let first = block.markdown_run.unwrap_or(block.id);
             let _ = selection.answer(first, self.linked.answer(first, source));
-        } else if row.kind() == RowKind::Group {
+        } else if matches!(row.kind(), RowKind::Group | RowKind::Agents) {
             let Some(group) = Self::group_id(row) else {
                 return;
             };
@@ -1434,7 +1209,7 @@ impl TranscriptView {
     /// Compare every logical fragment (including offscreen rows) against the
     /// actual renderer, so disclosure and copy projections cannot drift.
     #[cfg(test)]
-    pub(crate) fn assert_text_projection(&self, cx: &mut Context<Self>) {
+    pub(crate) fn assert_text_projection(&self, window: &mut Window, cx: &mut Context<Self>) {
         let selection = self.text_runs();
         let _ = selection.capture_members(|| {
             for row in self.rows.rows() {
@@ -1448,7 +1223,7 @@ impl TranscriptView {
         let _ = selection.capture_members(|| {
             for row in self.rows.rows() {
                 selection.begin_row();
-                let _ = self.render_row(row, &selection, None, None, cx);
+                let _ = self.render_row(row, &selection, None, window, cx);
             }
         });
         assert_eq!(
@@ -1459,16 +1234,6 @@ impl TranscriptView {
         );
     }
 
-    /// What a row reads besides its block.
-    fn row_cx<'a>(&'a self, selection: &'a TextRuns) -> pane::RowCx<'a> {
-        pane::RowCx {
-            selection,
-            preview: &self.input.body.preview,
-            grid: self.grid(),
-            skills: &self.input.presentation.skills,
-        }
-    }
-
     /// Send a wrap-up step's words as the next prompt, once: nothing when
     /// the box is spent already (a step of it was pressed, or the Thread
     /// went past it), so a repeat press sends nothing.
@@ -1476,6 +1241,7 @@ impl TranscriptView {
         let offered = ferrite_core::wrap_up::offered(&self.input.body.blocks)
             .is_some_and(|wrap| wrap.call == call);
         if offered && self.used_steps.insert(call.to_owned()) {
+            self.reproject();
             cx.emit(TranscriptEvent::Send(words));
             cx.notify();
         }
@@ -1490,381 +1256,31 @@ impl TranscriptView {
         self.press_step(&call, words, cx);
     }
 
-    /// The live row's press, when the running turn has trailing work: it
-    /// opens that work's rows above it (`rows::live_anchor`).
-    fn line_disclosure(&self, view: Entity<Self>) -> Option<LineDisclosure> {
-        let call = live_anchor(&self.input.body.blocks, &self.input.shape())?;
-        Some(LineDisclosure {
-            open: self.tool_state(&call) == DisclosureState::Expanded,
-            toggle: Rc::new(move |_, cx| {
-                view.update(cx, |view, cx| view.toggle_disclosure(call.clone(), cx))
-            }),
-        })
-    }
-
-    /// A settled turn's fold (`pane::turn_fold`): a press toggles it
-    /// (`DisclosureId::Turn`), opening the turn's work in place under it.
-    fn render_fold(&self, fold: &turns::Fold, view: Option<Entity<Self>>) -> AnyElement {
-        let id = DisclosureId::Turn(fold.prompt);
-        let open = self.tool_state(&id) == DisclosureState::Expanded;
-        let targeted = self
-            .tool_targeted(&id)
-            .then_some(&self.input.presentation.disclosure_focus);
-        let toggle = view.map(|view| -> Rc<dyn Fn(&mut Window, &mut App)> {
-            let id = id.clone();
-            Rc::new(move |_, cx| {
-                view.update(cx, |view, cx| {
-                    view.clear_output_selection(cx);
-                    view.toggle_disclosure(id.clone(), cx);
-                })
-            })
-        });
-        pane::turn_fold(
-            pane::FoldFace {
-                key: SharedString::from(format!(
-                    "turn-fold-{}-{id:?}",
-                    self.input.presentation.namespace
-                )),
-                label: &fold.label,
-                started: fold.started.as_deref(),
-                open,
-                targeted,
-            },
-            toggle,
-        )
-    }
-
-    fn render_row(
-        &self,
-        row: &TranscriptRow,
-        selection: &TextRuns,
-        view: Option<Entity<Self>>,
-        window: Option<&mut Window>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        if row.kind() == RowKind::Working {
-            return match &self.input.presentation.working {
-                Some(working) => working.header(),
-                None => div().into_any_element(),
-            };
-        }
-        if row.kind() == RowKind::Boundary {
-            return earlier_boundary(self.input.presentation.earlier, view);
-        }
-        if row.kind() == RowKind::Parent {
-            return match &self.input.presentation.parent {
-                Some(parent) => parent_divider(parent, view),
-                None => div().into_any_element(),
-            };
-        }
-        if row.kind() == RowKind::LiveTail {
-            return match &self.input.presentation.working {
-                Some(working) => {
-                    let disclosure = view.and_then(|view| self.line_disclosure(view));
-                    working.live(row.blocks(), disclosure)
-                }
-                None => div().into_any_element(),
-            };
-        }
-        if let Some(fold) = row.fold() {
-            return self.render_fold(fold, view);
-        }
-        if row.kind() == RowKind::Outputs {
-            return self.render_outputs(row, cx);
-        }
-        if row.kind() == RowKind::Tail {
-            return match (&self.input.presentation.tail, window) {
-                (Some(tail), Some(window)) => div()
-                    .debug_selector(|| "transcript-tail".into())
-                    .w_full()
-                    .min_w_0()
-                    .flex_shrink_0()
-                    .child((tail.render)(window, cx))
-                    .into_any_element(),
-                _ => div().into_any_element(),
-            };
-        }
-        let blocks = row.blocks();
-        if row.kind() == RowKind::Divider {
-            return date_divider(&blocks[0]).into_any_element();
-        }
-        if let Some(Body::Compaction(compaction)) = blocks.first().map(|block| &block.body) {
-            return compaction_divider(compaction).into_any_element();
-        }
-        if row.kind() == RowKind::Note {
-            return note_line(row.source().unwrap_or_default()).into_any_element();
-        }
-        if let Some(source) = row.source() {
-            let first = answer_first(blocks);
-            // Prose on the column's edge, narration (more work follows it
-            // in its turn) at the answer's full ink, as both reference apps
-            // draw it: it is the content, not a footnote to the work. A
-            // turn's answer carries its actions under it (narration is the
-            // work's, and copies with it) once it is written: the answer
-            // still streaming above the working row has none, so the
-            // working line stands right under its words.
-            let narration = row.kind() == RowKind::Answer { narration: true };
-            let newest = self
-                .newest_content()
-                .is_some_and(|last| last.id() == row.id());
-            let streaming = self.input.presentation.working.is_some() && newest;
-            let landing = self.answer_landing(cx).filter(|_| newest);
-            let id = self.answer_id(first);
-            let shown = self.actions_shown(&id);
-            let time = blocks
-                .iter()
-                .find_map(|block| self.answer_times.get(&block.id))
-                .map(|at| {
-                    message_time(SharedString::from(format!("{id}-time")), "answer-time", at)
-                });
-            let last = blocks.last().map_or(first, |block| block.id);
-            let actions = (!narration && !streaming).then(|| {
-                message_actions(shown)
-                    .debug_selector(|| "answer-actions".into())
-                    // The first icon's ink, not its box, on the prose's
-                    // edge (one left edge).
-                    .ml(px(
-                        -(theme::MESSAGE_ACTION - theme::ICON_SM) / 2.
-                    ))
-                    .child(self.copy_action(row.id(), source.to_owned()))
-                    .children(view.as_ref().and_then(|view| {
-                        let allowed = self.input.presentation.rewind.as_ref()?;
-                        Some(self.message_door(
-                            row.id(),
-                            ("answer-fork", ferrite_ui::icons::BRANCH, "Fork from here"),
-                            allowed,
-                            view.clone(),
-                            move |_, _, cx| cx.emit(TranscriptEvent::Fork { after: last }),
-                        ))
-                    }))
-                    .children(view.as_ref().map(|view| {
-                        let text = source.to_owned();
-                        let row_id = row.id().clone();
-                        self.message_door(
-                            row.id(),
-                            (
-                                "answer-more",
-                                ferrite_ui::icons::ELLIPSIS,
-                                message_menu::MORE_LABEL,
-                            ),
-                            &Ok(()),
-                            view.clone(),
-                            move |view, at, cx| {
-                                let menu = view.answer_menu(&row_id, last, text.clone(), at);
-                                view.open_message_menu(menu, cx)
-                            },
-                        )
-                    }))
-                    .children(self.pinned.contains(&last).then(|| {
-                        div()
-                            .debug_selector(|| "answer-chapter".into())
-                            .flex_shrink_0()
-                            .text_color(gpui::rgb(theme::TEXT_2))
-                            .child("Chapter")
-                    }))
-                    .children(time)
-            });
-            let right_id = row.id().clone();
-            let right_source = source.to_owned();
-            return div()
-                .id(id.clone())
-                .flex()
-                .items_start()
-                .min_w_0()
-                .w_full()
-                .flex_shrink_0()
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
-                        cx.stop_propagation();
-                        let menu = view.answer_menu(&right_id, last, right_source.clone(), event.position);
-                        view.right_click_message(menu, window, cx);
-                    }),
-                )
-                .when(actions.is_some(), |row| {
-                    row.flex_col()
-                        .group(MESSAGE_GROUP)
-                        .on_hover(actions_listener(&id))
-                })
-                .child(
-                    // The prose alone, its actions under it apart.
-                    div()
-                        .debug_selector(|| "transcript-answer".into())
-                        .w_full()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            selection
-                                .answer(first, self.linked.answer(first, source))
-                                .streaming(streaming && !ferrite_ui::motion::reduced_motion(cx))
-                                .landing(landing),
-                        ),
-                )
-                .children(actions.map(|actions| actions.mt(px(theme::S3))))
-                .into_any_element();
-        }
-        let Some(block) = blocks.first() else {
-            return div().into_any_element();
-        };
-        if matches!(&block.body, Body::Thinking(text) if text.trim().is_empty()) {
-            return div().into_any_element();
-        }
-        if let Some(visual) = crate::visual::visual_of(block) {
-            return self.visuals.row(
-                block.id,
-                visual,
-                self.content_width(),
-                self.input.presentation.reading_size,
-                selection,
-                cx,
-            );
-        }
-        let row_cx = self.row_cx(selection);
-        if row.kind() == RowKind::Group {
-            return self.render_group(row, &row_cx, view, window);
-        }
-        if let (Body::Prompt(line), None) = (&block.body, &block.wake) {
-            // Its send time, Edit, Rewind, Fork and `Copy`, under the
-            // bubble's right edge. The three
-            // that cut need the id it was sent as and an agent that can.
-            let cuts = block
-                .prompt_id
-                .as_ref()
-                .zip(self.input.presentation.rewind.as_ref())
-                .zip(view.as_ref());
-            let id = SharedString::from(format!(
-                "prompt-{}-{:?}",
-                self.input.presentation.namespace, block.id
-            ));
-            let time = block.sent_at.as_deref().map(|at| {
-                message_time(
-                    SharedString::from(format!("{id}-time")),
-                    "prompt-sent-at",
-                    at,
-                )
-            });
-            let actions = message_actions(self.actions_shown(&id))
-                .children(time)
-                .children(cuts.into_iter().flat_map(|((_, allowed), view)| {
-                    [PromptAction::Edit, PromptAction::Rewind, PromptAction::Fork].map(|action| {
-                        self.prompt_action(row.id(), block.id, action, allowed, view.clone())
-                    })
-                }))
-                // Its words, as the bubble shows them: the attachments'
-                // trailer is chips, never copied text.
-                .child(
-                    self.copy_action(row.id(), ferrite_core::prompt_files::split(line.clone()).0),
-                );
-            let words = ferrite_core::prompt_files::split(line.clone()).0;
-            let prompt_block = block.id;
-            let cuts = cuts.map(|((_, allowed), _)| allowed.clone());
-            let joins = row.joins();
-            let face = pane::PromptFace {
-                sources: self.quote_sources(line, view.as_ref()),
-                above: joins.above,
-                below: joins.below,
-                clamp: pane::prompt_clamps(line).then(|| {
-                    let clamp = DisclosureId::Prompt(block.id);
-                    let open = self.tool_state(&clamp) == DisclosureState::Expanded;
-                    pane::PromptClamp {
-                        open,
-                        toggle: self.clamp_toggle(clamp, open, view.clone()),
-                    }
-                }),
-            };
-            return div()
-                .id(id.clone())
-                .group(MESSAGE_GROUP)
-                .on_hover(actions_listener(&id))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
-                        cx.stop_propagation();
-                        let menu = message_menu::MessageMenu {
-                            target: message_menu::Target::Prompt {
-                                block: prompt_block,
-                                cuts: cuts.clone(),
-                            },
-                            plain: words.clone(),
-                            markdown: words.clone(),
-                            at: event.position,
-                        };
-                        view.right_click_message(menu, window, cx);
-                    }),
-                )
-                .w_full()
-                .min_w_0()
-                .child(pane::prompt_row(
-                    block,
-                    line,
-                    &row_cx,
-                    face,
-                    Some(actions.into_any_element()),
-                ))
-                .into_any_element();
-        }
-        match &block.body {
-            // A step pressed is on its way as the next prompt: the box is spent.
-            Body::WrapUp(wrap) if self.used_steps.contains(&wrap.call) => div().into_any_element(),
-            Body::WrapUp(wrap) => pane::render_wrap_up(
-                view.as_ref()
-                    .map_or_else(Vec::new, |view| wrap_up_steps(wrap, view, cx)),
-            ),
-            _ => self.render_work(block, &row_cx, view.as_ref(), false),
-        }
-    }
-
-    /// One block on its own row or in a group's list: a call
-    /// (`render_call`), or any other block, a thought opening and shutting
-    /// under the pointer and the keys.
-    fn render_work(
-        &self,
-        block: &ferrite_core::transcript::Block,
-        row_cx: &pane::RowCx,
-        view: Option<&Entity<Self>>,
-        grouped: bool,
-    ) -> AnyElement {
-        if let Body::Tool(tool) = &block.body {
-            return self.render_call(block, tool, row_cx, view, grouped);
-        }
-        let call = match &block.body {
-            Body::Thinking(text) if !text.trim().is_empty() => Some(DisclosureId::Reasoning(block.id)),
-            Body::Prompt(_) if block.wake.is_some() => Some(DisclosureId::Prompt(block.id)),
-            _ => None,
-        };
-        // Still being thought: the running turn's last block.
-        let live = self.input.presentation.working.is_some()
-            && self
-                .input
-                .body
-                .blocks
-                .last()
-                .is_some_and(|last| last.id == block.id);
-        pane::render_block(
-            block,
-            row_cx,
-            call.as_ref()
-                .is_some_and(|call| self.tool_state(call) == DisclosureState::Expanded),
-            live,
-            call.as_ref().and_then(|call| {
-                view.map(|view| self.disclosure_control(call, false, view.clone()))
-            }),
-        )
-    }
-
-    /// A row's width (the list's, less the row insets), once laid out.
-    fn content_width(&self) -> Option<f32> {
-        let width = self.list_w.get();
-        (width > 0.).then_some(theme::tx_column(width, self.input.presentation.solo))
-    }
-
-    /// The transcript's grid: the reading size in Solo, a half step under
-    /// it in the side chat (`theme::tx_size`).
+    /// The transcript's grid: the reading size on its line.
     fn grid(&self) -> Grid {
-        Grid::pane(
-            self.input.presentation.reading_size,
-            self.input.presentation.solo,
-        )
+        Grid::of(self.input.presentation.reading_size)
+    }
+
+    /// The rows' shape: the input's, with what the view holds of its own:
+    /// a folding turn's fold held open, the wrap-ups a step was pressed on
+    /// spent.
+    fn row_shape(&self) -> RowShape {
+        let mut shape = self.input.shape();
+        if let Some(fold) = &self.fold_away {
+            shape.open_folds.insert(fold.prompt);
+        }
+        shape.spent = self.used_steps.clone();
+        shape
+    }
+
+    /// Project the rows again from the input and the view's own state.
+    fn reproject(&mut self) {
+        let delta = self.rows.reconcile(
+            &self.input.body.blocks,
+            &self.row_shape(),
+            self.grid().size,
+        );
+        self.scroll.reconcile(&delta);
     }
 
     /// A visual's page changed height: the list re-measures its row (off
@@ -1879,172 +1295,6 @@ impl TranscriptView {
         if let Some(index) = index {
             self.scroll.list_state().remeasure_items(index..index + 1);
             cx.notify();
-        }
-    }
-
-    /// One call as its row draws it, alone or in a group: its disclosure
-    /// (the whole line the pointer's toggle, its `›`, the keyboard's
-    /// target, its folds) when it has details to open. `grouped`: it stands
-    /// in a group's card, so its open body takes no card of its own.
-    fn render_call(
-        &self,
-        stamped: &ferrite_core::transcript::Block,
-        tool: &ferrite_core::transcript::ToolBlock,
-        row_cx: &pane::RowCx,
-        view: Option<&Entity<Self>>,
-        grouped: bool,
-    ) -> AnyElement {
-        let block = stamped.id;
-        if self.input.presentation.agents.draws(tool) {
-            let face = self.input.presentation.agents.get(&tool.call);
-            let open = view
-                .filter(|_| face.is_some_and(pane::AgentFace::opens))
-                .map(|view| {
-                    let on = face.and_then(|face| face.on.as_ref()).map(|on| on.machine.as_str());
-                    agent_opener(&tool.call, on, view.clone())
-                });
-            let targeted = self
-                .tool_targeted(DisclosureId::Tool(tool.call.clone()))
-                .then_some(&self.input.presentation.disclosure_focus);
-            return pane::render_agent(
-                block,
-                tool,
-                row_cx,
-                pane::AgentRowCx {
-                    face,
-                    open,
-                    targeted,
-                    ground: theme::GROUND,
-                },
-            );
-        }
-        let call = DisclosureId::Tool(tool.call.clone());
-        let expanded = self.tool_state(&call) == DisclosureState::Expanded;
-        let disclosure = view
-            .filter(|_| pane::tool_has_details(tool))
-            .map(|view| self.disclosure_control(&call, true, view.clone()));
-        pane::render_tool(
-            block,
-            tool,
-            row_cx,
-            pane::ToolCx {
-                expanded,
-                grouped,
-                disclosure,
-                live: background_opener(tool, view),
-                at: stamped.at.clone(),
-            },
-        )
-    }
-
-    /// The disclosure naming a group row: its first call's (what the live
-    /// row opens, `rows::live_anchor`), or a group of thoughts alone, its
-    /// first thought's.
-    fn group_id(row: &TranscriptRow) -> Option<DisclosureId> {
-        let blocks = row.blocks();
-        blocks
-            .iter()
-            .find_map(|block| match &block.body {
-                Body::Tool(tool) => Some(tool.call.clone()),
-                _ => None,
-            })
-            .or_else(|| blocks.first().map(|block| format!("thoughts-{:?}", block.id)))
-            .map(DisclosureId::Group)
-    }
-
-    fn group_expanded(&self, row: &TranscriptRow) -> bool {
-        Self::group_id(row).is_some_and(|id| self.tool_state(id) == DisclosureState::Expanded)
-    }
-
-    /// A group row (`pane::render_tool_group`): its summary is the
-    /// disclosure — the whole line under the pointer, its chevron always
-    /// shown — and its calls, open, are each the row they would be alone.
-    fn render_group(
-        &self,
-        row: &TranscriptRow,
-        row_cx: &pane::RowCx,
-        view: Option<Entity<Self>>,
-        window: Option<&mut Window>,
-    ) -> AnyElement {
-        let Some(id) = Self::group_id(row) else {
-            return div().into_any_element();
-        };
-        let expanded = self.group_expanded(row);
-        let disclosure = view
-            .clone()
-            .map(|view| self.disclosure_control(&id, true, view));
-        if pane::is_agent_card(row.blocks(), &self.input.presentation.agents) {
-            let clock = pane::AgentClock::across(
-                pane::group_tools(row.blocks())
-                    .filter_map(|tool| self.input.presentation.agents.get(&tool.call)?.clock),
-            );
-            let rows = if expanded {
-                row.blocks()
-                    .iter()
-                    .map(|block| self.render_work(block, row_cx, view.as_ref(), true))
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            return pane::render_agent_card(
-                row.blocks(),
-                row_cx,
-                pane::AgentCardCx {
-                    disclosure,
-                    open: expanded,
-                    clock,
-                    providers: pane::group_tools(row.blocks())
-                        .map(|tool| Some(self.input.presentation.agents.get(&tool.call)?.provider))
-                        .collect(),
-                    rows,
-                    ground: theme::GROUND,
-                },
-            );
-        }
-        let opened = expanded
-            && row
-                .blocks()
-                .iter()
-                .any(|block| self.tool_state(self.member_id(block)) == DisclosureState::Expanded);
-        let list = expanded.then(|| {
-            let mut lists = self.group_lists.borrow_mut();
-            lists.entry(id.clone()).or_default().clone()
-        });
-        let members = move || {
-            let drawn: Vec<&ferrite_core::transcript::Block> = if expanded {
-                row.blocks().iter().collect()
-            } else {
-                pane::group_live(row.blocks(), &self.input.presentation.agents)
-            };
-            drawn
-                .into_iter()
-                .map(|block| self.render_work(block, row_cx, view.as_ref(), true))
-                .collect()
-        };
-        let group = pane::render_tool_group(
-            row.blocks(),
-            row_cx,
-            pane::GroupCx {
-                disclosure,
-                members: Box::new(members),
-                list: list.as_deref().map(|list| (list, opened)),
-                view_h: self.list_h.get(),
-                ground: theme::GROUND,
-            },
-        );
-        if let (Some(list), Some(window)) = (list.as_deref(), window) {
-            if !list.settled() {
-                window.request_animation_frame();
-            }
-        }
-        group
-    }
-
-    /// The disclosure a group member opens by: a call's, a thought's.
-    fn member_id(&self, block: &ferrite_core::transcript::Block) -> DisclosureId {
-        match &block.body {
-            Body::Tool(tool) => DisclosureId::Tool(tool.call.clone()),
-            _ => DisclosureId::Reasoning(block.id),
         }
     }
 
@@ -2075,7 +1325,7 @@ impl TranscriptView {
                             .get(&tool.call)
                             .is_some_and(pane::AgentFace::opens)
                     } else {
-                        pane::tool_has_details(tool)
+                        pane::tools::tool_has_details(tool)
                     };
                     if stop {
                         stops.push(DisclosureId::Tool(tool.call.clone()));
@@ -2095,7 +1345,7 @@ impl TranscriptView {
                         stops.push(DisclosureId::Turn(fold.prompt));
                     }
                 }
-                RowKind::Group => {
+                RowKind::Group | RowKind::Agents => {
                     let Some(id) = Self::group_id(row) else {
                         continue;
                     };
@@ -2126,697 +1376,6 @@ impl TranscriptView {
         stops
     }
 
-    /// A header's disclosure: the whole header toggles under the pointer,
-    /// its chevron turning; `shown` keeps the chevron in view (a group's,
-    /// whose line is only ever a disclosure) where a reasoning row's shows
-    /// under the pointer.
-    fn disclosure_control(
-        &self,
-        call: &DisclosureId,
-        shown: bool,
-        view: Entity<Self>,
-    ) -> pane::Disclosure {
-        let call = call.clone();
-        let clicked = call.clone();
-        let expanded = self.tool_state(&call) == DisclosureState::Expanded;
-        let targeted = self.tool_targeted(&call);
-        let control = pane::tool_disclosure_control(
-            &call,
-            expanded,
-            targeted,
-            &self.input.presentation.disclosure_focus,
-            self.grid().gutter(),
-        )
-        // The disclosure overlay fills the rendered header. Keep the handler
-        // on it so the chevron, label, and trailing row text share one target.
-        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-            cx.stop_propagation();
-            gpui::base::TextSelection::clear(window, cx);
-            view.update(cx, |view, cx| {
-                view.clear_output_selection(cx);
-                view.toggle_disclosure(clicked.clone(), cx);
-            });
-        });
-        #[cfg(any(test, feature = "test-support"))]
-        let control = {
-            let sink = self.disclosure_bounds.clone();
-            let measured = call.clone();
-            control.on_children_prepainted(move |bounds, _, _| {
-                // The hit box is the overlay's last child; a keyboard ring
-                // may precede it.
-                if let Some(bounds) = bounds.last() {
-                    sink.borrow_mut().insert(measured.clone(), *bounds);
-                }
-            })
-        };
-        pane::Disclosure {
-            overlay: Some(control.into_any_element()),
-            chevron: Some(pane::disclosure_chevron(
-                SharedString::from(format!("chevron-{call:?}")),
-                expanded,
-                targeted || shown,
-            )),
-            targeted,
-            focus: None,
-        }
-    }
-
-    /// A message's `Copy` (`components::copy_button`, the message action's
-    /// door): `text` to the clipboard, a check for `COPIED_HOLD_MS` after.
-    fn copy_action(&self, row: &RowId, text: String) -> AnyElement {
-        let id = gpui::ElementId::from(SharedString::from(format!(
-            "message-copy-{}-{row:?}",
-            self.input.presentation.namespace
-        )));
-        // The hover blend draws through this cached view: ask for its next
-        // frame.
-        let t = ferrite_ui::motion::hover_t(&ferrite_ui::pointer::hover_key(&id));
-        if t > 0. && t < 1. {
-            crate::file_links::mark_fading();
-        }
-        div()
-            .debug_selector(|| "message-copy".into())
-            .flex_shrink_0()
-            .child(ferrite_ui::components::copy_button(id, text))
-            .into_any_element()
-    }
-
-    /// A long prompt's `Show full message` / `Show less` (T3's ghost-muted
-    /// xs button): `TEXT_2` meta type, `TEXT` on the raised hover
-    /// ground, toggling its clamp (`DisclosureId::Prompt`).
-    fn clamp_toggle(&self, clamp: DisclosureId, open: bool, view: Option<Entity<Self>>) -> AnyElement {
-        div()
-            .id(SharedString::from(format!(
-                "prompt-clamp-{}-{clamp:?}",
-                self.input.presentation.namespace
-            )))
-            .debug_selector(|| "prompt-clamp-toggle".into())
-            .flex()
-            .items_center()
-            .h(px(theme::MESSAGE_ACTION))
-            .px(px(theme::S3))
-            .rounded(px(theme::R_CTL))
-            .text_size(px(theme::T_SM))
-            .text_color(gpui::rgb(theme::TEXT_2))
-            .cursor_pointer()
-            .hover(|style| style.bg(theme::HOVER).text_color(gpui::rgb(theme::TEXT)))
-            .child(if open { "Show less" } else { "Show full message" })
-            .when_some(view, |button, view| {
-                button.on_click(move |_, _, cx| {
-                    view.update(cx, |view, cx| view.toggle_disclosure(clamp.clone(), cx))
-                })
-            })
-            .into_any_element()
-    }
-
-    /// One of a sent prompt's Edit, Rewind and Fork, asking the cockpit
-    /// for it (`TranscriptEvent::Prompt`).
-    fn prompt_action(
-        &self,
-        row: &RowId,
-        block: BlockId,
-        action: PromptAction,
-        allowed: &Result<(), SharedString>,
-        view: Entity<Self>,
-    ) -> AnyElement {
-        let face = match action {
-            PromptAction::Edit => ("message-edit", ferrite_ui::icons::PENCIL, "Edit"),
-            PromptAction::Rewind => ("message-rewind", ferrite_ui::icons::BACK, "Rewind to here"),
-            PromptAction::Fork => ("message-fork", ferrite_ui::icons::BRANCH, "Fork from here"),
-        };
-        self.message_door(row, face, allowed, view, move |_, at, cx| {
-            cx.emit(TranscriptEvent::Prompt { block, action, at })
-        })
-    }
-
-    /// A message action's door — its selector, glyph and label — doing
-    /// `press` at the press's point, or, while it cannot be asked
-    /// (`allowed`), its glyph faded and its tooltip saying why.
-    fn message_door(
-        &self,
-        row: &RowId,
-        (selector, glyph, label): (&'static str, &'static str, &'static str),
-        allowed: &Result<(), SharedString>,
-        view: Entity<Self>,
-        press: impl Fn(&mut Self, gpui::Point<gpui::Pixels>, &mut Context<Self>) + 'static,
-    ) -> AnyElement {
-        let id = gpui::ElementId::from(SharedString::from(format!(
-            "{selector}-{}-{row:?}",
-            self.input.presentation.namespace
-        )));
-        let door = div()
-            .id(id.clone())
-            .debug_selector(move || selector.into())
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .justify_center()
-            .size(px(theme::MESSAGE_ACTION))
-            .rounded(px(theme::R_CTL));
-        let face = |opacity| {
-            ferrite_ui::icons::icon(glyph, theme::ICON_SM, theme::TEXT_2)
-                .opacity(opacity)
-        };
-        let door = match allowed {
-            Err(why) => door
-                .tooltip(ferrite_ui::menu::tooltip(format!("{label} \u{b7} {why}")))
-                .child(face(0.4)),
-            Ok(()) => {
-                let key = ferrite_ui::pointer::hover_key(&id);
-                // The hover blend draws through this cached view: ask for
-                // its next frame.
-                let t = ferrite_ui::motion::hover_t(&key);
-                if t > 0. && t < 1. {
-                    crate::file_links::mark_fading();
-                }
-                use ferrite_ui::pointer::PointerPressed;
-                door.hover_raised(key)
-                    .press_raised()
-                    .tooltip(ferrite_ui::menu::tooltip(label))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |event, _, cx| {
-                        cx.stop_propagation();
-                        let at = event.position();
-                        view.update(cx, |view, cx| press(view, at, cx));
-                    })
-                    .child(face(1.))
-            }
-        };
-        door.into_any_element()
-    }
-
-    /// How far the rows run on under the transcript's foot, past the
-    /// list's own foot room (its padding and runway, which hold no row).
-    fn rows_below(&self) -> gpui::Pixels {
-        let state = self.scroll.list_state();
-        let below = state.max_offset_for_scrollbar().y + state.scroll_px_offset_for_scrollbar().y;
-        below - px(theme::body_pad_b(self.input.presentation.solo) + self.runway.get().room)
-    }
-
-    /// How far a message's actions are shown: under the pointer, or (a
-    /// scene's) held there.
-    fn actions_shown(&self, message: &SharedString) -> f32 {
-        ferrite_ui::motion::hover_t(&actions_key(message))
-    }
-
-    /// Scroll to end (T3 Code's): while the reader is scrolled away from
-    /// the tail, a pill over the transcript's foot eases back to it. It
-    /// shows `SCROLL_END_SHOW_DELAY_MS` after it is first wanted in this
-    /// namespace (so a Subject switch never flashes it) and goes at once,
-    /// with no fade; never while the find bar is open, nor while a
-    /// programmatic scroll moves.
-    fn scroll_to_end_pill(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        // Within a couple of lines of the end there is nothing to scroll to.
-        let wanted = !self.scroll.is_following_tail()
-            && !self.scroll.easing()
-            && self.find.is_none()
-            && self.rows_below() >= px(2. * self.grid().line);
-        if !wanted {
-            self.scroll_end_wanted = None;
-            return None;
-        }
-        let now = cx.background_executor().now();
-        let delay = std::time::Duration::from_millis(theme::SCROLL_END_SHOW_DELAY_MS);
-        let since = match &self.scroll_end_wanted {
-            Some((namespace, since)) if *namespace == self.input.presentation.namespace => *since,
-            _ => {
-                self.scroll_end_wanted = Some((self.input.presentation.namespace.clone(), now));
-                cx.spawn(async move |view, cx| {
-                    cx.background_executor().timer(delay).await;
-                    let _ = view.update(cx, |view, cx| {
-                        if matches!(&view.scroll_end_wanted, Some((_, wanted)) if *wanted == now) {
-                            cx.notify();
-                        }
-                    });
-                })
-                .detach();
-                now
-            }
-        };
-        if now.saturating_duration_since(since) < delay {
-            return None;
-        }
-        let id = gpui::ElementId::from(SharedString::from(format!(
-            "transcript-scroll-end-{}",
-            self.input.presentation.namespace
-        )));
-        let key = ferrite_ui::pointer::hover_key(&id);
-        let t = ferrite_ui::motion::hover_t(&key);
-        if t > 0. && t < 1. {
-            crate::file_links::mark_fading();
-        }
-        let weak = cx.entity().downgrade();
-        let queued = (self.input.presentation.queued > 0).then(|| {
-            div()
-                .debug_selector(|| "scroll-to-end-queued".into())
-                .text_color(gpui::rgb(theme::TEXT_2))
-                .child(format!("· {} queued", self.input.presentation.queued))
-        });
-        Some(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom(px(theme::S4))
-                .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .id(id)
-                        .debug_selector(|| "scroll-to-end".into())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(theme::S2))
-                        .h(px(theme::CTL_SM))
-                        .px(px(theme::S3))
-                        .rounded_full()
-                        .whitespace_nowrap()
-                        .bg(gpui::rgb(theme::GROUND))
-                        .border_1()
-                        .border_color(ferrite_ui::motion::mix(
-                            theme::LINE_2.into(),
-                            theme::LINE_2.into(),
-                            t,
-                        ))
-                        .shadow(ferrite_ui::components::float_shadow())
-                        .font_family(theme::FONT_UI)
-                        .text_size(px(theme::T_SM))
-                        .line_height(px(theme::LH_SM))
-                        .font_weight(theme::W_LABEL)
-                        .text_color(gpui::rgb(theme::TEXT))
-                        .cursor_pointer()
-                        .on_hover(ferrite_ui::motion::hover_listener(key))
-                        // Down, not click: the press never takes focus from
-                        // the Composer (the transcript root's own press would).
-                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                            cx.stop_propagation();
-                            let _ = weak.update(cx, |view, cx| view.scroll_to_end(cx));
-                        })
-                        .child(ferrite_ui::icons::icon(
-                            ferrite_ui::icons::CHEVRON_DOWN,
-                            theme::ICON,
-                            theme::TEXT_2,
-                        ))
-                        .child("Scroll to end")
-                        .children(queued),
-                )
-                .into_any_element(),
-        )
-    }
-
-    /// Scroll to end's press: the pill goes at once, the room and the sent
-    /// prompt's hold are let go, and the transcript eases to the tail (at
-    /// once under reduced motion), following it from there.
-    fn scroll_to_end(&mut self, cx: &mut Context<Self>) {
-        self.navigate(Navigate::Tail { eased: true }, cx);
-    }
-}
-
-/// A row appended live, on its way in: noted when it arrived, its clock
-/// started by the first frame that draws it ([`Arrival::drawn`]).
-#[derive(Clone, Copy, Debug)]
-struct Arrival {
-    spec: ferrite_ui::motion::MotionSpec,
-    noted: Instant,
-    drawn: Option<Instant>,
-}
-
-impl Arrival {
-    fn new(spec: ferrite_ui::motion::MotionSpec, now: Instant) -> Self {
-        Self {
-            spec,
-            noted: now,
-            drawn: None,
-        }
-    }
-
-    /// Whether it still moves at `now`: drawn, for its spec's length; not
-    /// yet drawn (scrolled away, say), for as long from its arrival, after
-    /// which it simply stands there when it is.
-    fn moving(&self, now: Instant) -> bool {
-        let since = self.drawn.unwrap_or(self.noted);
-        now.saturating_duration_since(since) < self.spec.duration()
-    }
-
-    /// Drawn now: how far into its motion, while it moves. The first draw
-    /// starts its clock.
-    fn drawn(&mut self, now: Instant) -> Option<f32> {
-        if self.drawn.is_none() && self.moving(now) {
-            self.drawn = Some(now);
-        }
-        let drawn = self.drawn?;
-        self.moving(now)
-            .then(|| self.spec.progress_at(now.saturating_duration_since(drawn)))
-    }
-}
-
-/// How a row appended live comes in: the operator's bubble pops in over
-/// `BUBBLE_IN` (`motion::bubble_face`), what the agent streams fades in
-/// over `STREAM_FADE`, opacity only.
-fn arrival_fade(kind: RowKind) -> ferrite_ui::motion::MotionSpec {
-    if kind == RowKind::Prompt {
-        ferrite_ui::motion::BUBBLE_IN
-    } else {
-        ferrite_ui::motion::STREAM_FADE
-    }
-}
-
-/// A transcript menu (a card's, an answer's), hung at the press that
-/// opened it, kept inside the window, over everything after it.
-fn hang_menu(
-    id: &'static str,
-    at: gpui::Point<gpui::Pixels>,
-    corner: gpui::Anchor,
-    shell: gpui::Div,
-) -> AnyElement {
-    gpui::deferred(
-        gpui::anchored()
-            .anchor(corner)
-            .position(at)
-            .snap_to_window_with_margin(px(theme::WINDOW_PAD))
-            .child(ferrite_ui::motion::float_in(
-                ferrite_ui::motion::MENU,
-                id,
-                shell,
-                ferrite_ui::motion::Opens::Down,
-            )),
-    )
-    .with_priority(ferrite_ui::layer::MENU)
-    .into_any_element()
-}
-
-/// The group a message row names: its actions show under the pointer
-/// anywhere on it.
-const MESSAGE_GROUP: &str = "transcript-message";
-
-/// A message's actions (`MESSAGE_ACTION`s in a row), laid out at rest but
-/// shown only under the pointer anywhere on the message, the latest
-/// answer's too (Claude's: actions, not content, never stand at rest), at
-/// `shown` (`actions_listener`).
-fn message_actions(shown: f32) -> gpui::Div {
-    div()
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(theme::S1))
-        .h(px(theme::MESSAGE_ACTION))
-        .opacity(shown)
-}
-
-/// The block an answer row is known by: its Markdown run's first.
-fn answer_first(blocks: &[ferrite_core::transcript::Block]) -> BlockId {
-    let first = blocks.first().expect("markdown row has a block");
-    first.markdown_run.unwrap_or(first.id)
-}
-
-/// The hover key a message's actions blend under.
-fn actions_key(message: &SharedString) -> SharedString {
-    format!("actions:{message}").into()
-}
-
-/// The pointer on a message: its actions fade in and out over 200ms with
-/// no wait (`motion::ACTIONS`, T3's).
-fn actions_listener(message: &SharedString) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
-    ferrite_ui::motion::hover_listener_with(
-        actions_key(message),
-        ferrite_ui::motion::ACTIONS,
-        ferrite_ui::motion::ACTIONS,
-    )
-}
-
-/// A message's time among its actions, as T3's reads (`8:26 pm`,
-/// `yesterday at 8:26 pm`, `11/9 8:26 pm`: `clock::day_aware_label`), its
-/// day in a tooltip (`8:26 pm, 9th November 2026`); meta type in
-/// `TEXT_2`. Read as the row draws; the transcript is drawn again as
-/// each minute turns, on the pulse clock's one timer, so it never goes
-/// stale past midnight. A log from before stamps were kept shows the time
-/// it printed (`7:31 pm`).
-fn message_time(
-    id: SharedString,
-    selector: &'static str,
-    stamp: &str,
-) -> gpui::Stateful<gpui::Div> {
-    let time = div()
-        .id(id)
-        .debug_selector(move || selector.into())
-        .px(px(theme::S2))
-        .text_size(px(theme::T_SM))
-        .line_height(px(theme::LH_SM))
-        .text_color(gpui::rgb(theme::TEXT_2));
-    let Some(at) = ferrite_core::clock::parse_local(stamp) else {
-        // A log from before stamps were kept: the time it printed.
-        return time.child(SharedString::from(stamp.to_owned()));
-    };
-    // The Cockpit's sweep redraws the transcript as the minute turns over
-    // (`CockpitView::message_minute`), the only time the label can change.
-    let now = ferrite_core::clock::now();
-    time.child(SharedString::from(ferrite_core::clock::day_aware_label(
-        at, now,
-    )))
-    .tooltip(ferrite_ui::menu::tooltip(
-        ferrite_core::clock::day_aware_tooltip(at),
-    ))
-}
-
-/// A long thread's date divider (`RowKind::Divider`) over the first prompt
-/// of a new day: the day, centred and quiet in `TEXT_2` at the meta
-/// size, between `LINE` hairlines.
-/// The owner's note under the first prompt (`TranscriptPresentation::note`): one
-/// quiet line.
-fn note_line(text: &str) -> gpui::Div {
-    div()
-        .debug_selector(|| "transcript-note".into())
-        .w_full()
-        .min_w_0()
-        .h(px(theme::LH_SM))
-        .font_family(theme::FONT_UI)
-        .text_size(px(theme::T_SM))
-        .line_height(px(theme::LH_SM))
-        .text_color(gpui::rgb(theme::TEXT_2))
-        .child(SharedString::from(text.to_string()))
-}
-
-/// What stands over the first row when the Thread began before it
-/// (`RowKind::Boundary`): quiet words saying earlier messages are not shown
-/// and why, `Copy full history` under them when the Thread's log can give it
-/// back, and a hairline between it and the history that is shown.
-fn earlier_boundary(earlier: Option<Earlier>, view: Option<Entity<TranscriptView>>) -> AnyElement {
-    let copy = earlier.filter(|earlier| earlier.copyable).and(view).map(|view| {
-        pane::inline_button("earlier-copy", "Copy full history")
-            .debug_selector(|| "earlier-copy".into())
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                cx.stop_propagation();
-                gpui::base::TextSelection::clear(window, cx);
-                view.update(cx, |_, cx| cx.emit(TranscriptEvent::CopyFullHistory));
-            })
-    });
-    div()
-        .debug_selector(|| "earlier-boundary".into())
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(theme::S2))
-        .w_full()
-        .min_w_0()
-        .pb(px(theme::S2))
-        .font_family(theme::FONT_UI)
-        .text_size(px(theme::T_SM))
-        .line_height(px(theme::LH_SM))
-        .text_color(gpui::rgb(theme::TEXT_2))
-        .text_center()
-        .child("Earlier messages aren\u{2019}t shown here. This view keeps the latest.")
-        .children(copy)
-        .child(div().w_full().h(px(theme::HAIRLINE_W)).bg(divider_line()))
-        .into_any_element()
-}
-
-/// A Delegate's divider (T3's `TimelineSystemDivider` under its `Subagent
-/// of`): between hairlines, the bot and `Delegate of`, then `· Release
-/// check on mac` at 70%, cut at `PARENT_DETAIL_W`. While its machine is
-/// reached it is a pill that opens the parent (`Open parent thread`).
-/// Ferrite's noun is Delegate where T3 says Subagent (ADR 0047).
-fn parent_divider(parent: &ParentLink, view: Option<Entity<TranscriptView>>) -> AnyElement {
-    use ferrite_ui::{components, icons};
-    let content = div()
-        .flex()
-        .min_w_0()
-        .items_center()
-        .gap(px(theme::S3))
-        .text_size(px(theme::T_SM))
-        .line_height(px(theme::LH_SM))
-        .child(icons::icon(icons::BOT, theme::ICON_SM, theme::TEXT_2).flex_shrink_0())
-        .child(div().flex_shrink_0().font_weight(theme::W_LABEL).child("Delegate of"))
-        .child(
-            div()
-                .debug_selector(|| "parent-divider-detail".into())
-                .min_w_0()
-                .max_w(px(theme::PARENT_DETAIL_W))
-                .truncate()
-                .opacity(0.7)
-                .child(SharedString::from(format!(
-                    "\u{b7}\u{a0}{} on {}",
-                    parent.title, parent.machine
-                ))),
-        );
-    let pill = match view.filter(|_| parent.opens) {
-        Some(view) => components::button("parent-divider-open")
-            .debug_selector(|| "parent-divider-open".into())
-            .accessibility_label("Open parent thread")
-            .tooltip_builder(ferrite_ui::menu::tooltip("Open parent thread"))
-            .min_w_0()
-            .h(px(theme::PARENT_PILL_H))
-            .px(px(theme::S4))
-            .py(px(theme::S2))
-            .rounded_full()
-            .border_1()
-            .border_color(divider_line())
-            .text_color(gpui::rgb(theme::TEXT_2))
-            .child(content)
-            .on_click(move |_, _, cx| view.update(cx, |_, cx| cx.emit(TranscriptEvent::OpenParent)))
-            .into_any_element(),
-        None => div()
-            .min_w_0()
-            .px(px(theme::S4))
-            .py(px(theme::S2))
-            .child(content)
-            .into_any_element(),
-    };
-    divider(divider_line())
-        .debug_selector(|| "parent-divider".into())
-        .text_color(gpui::rgb(theme::TEXT_2))
-        .child(pill)
-        .child(divider_rule(divider_line()))
-        .into_any_element()
-}
-
-fn date_divider(prompt: &Block) -> gpui::Div {
-    let day = prompt
-        .sent_at
-        .as_deref()
-        .and_then(ferrite_core::clock::parse_local)
-        .map(|at| ferrite_core::clock::day_heading(at, ferrite_core::clock::now()))
-        .unwrap_or_default();
-    divider(divider_line())
-        .debug_selector(|| "date-divider".into())
-        .text_color(gpui::rgb(theme::TEXT_2))
-        .child(div().flex_shrink_0().child(SharedString::from(day)))
-        .child(divider_rule(divider_line()))
-}
-
-/// T3's line / label / line separator: 12px text `S5` from a
-/// hairline either side in `rule`, `S2` above and below. The
-/// caller adds the label and the second rule.
-fn divider(rule: gpui::Hsla) -> gpui::Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(theme::S5))
-        .w_full()
-        .min_w_0()
-        .py(px(theme::S2))
-        .font_family(theme::FONT_UI)
-        .text_size(px(theme::T_SM))
-        .line_height(px(theme::LH_SM))
-        .child(divider_rule(rule))
-}
-
-/// A divider's hairline ink: `LINE` at 70% (T3's `bg-border/70`).
-fn divider_line() -> gpui::Hsla {
-    gpui::Hsla::from(theme::LINE).opacity(0.7)
-}
-
-fn divider_rule(ink: gpui::Hsla) -> gpui::Div {
-    div().flex_1().h(px(theme::HAIRLINE_W)).bg(ink)
-}
-
-/// A context compaction (`RowKind::Compaction`, T3's
-/// `ContextCompactionTimelineRow`): `Minimize2 · Context compacted 367K →
-/// 27.7K tokens` centred between hairlines, the arrow a 12px icon, in
-/// `TEXT_2`; shining (`Shine::Activity`) while it runs. A failure reads
-/// in `DANGER` with `CircleAlert`, its reason after a `·` at 80%, and its
-/// rules in `DANGER` at 30%.
-pub(crate) fn compaction_divider(compaction: &ferrite_core::transcript::Compaction) -> gpui::Div {
-    use ferrite_ui::{components, icons};
-    let failed = compaction.report.failure.is_some();
-    let ink = if failed { theme::DANGER } else { theme::TEXT_2 };
-    let rule: gpui::Hsla = if failed {
-        gpui::Hsla::from(gpui::rgb(theme::DANGER)).opacity(0.3)
-    } else {
-        divider_line()
-    };
-    let glyph = |path| icons::icon(path, theme::ICON_SM, ink).flex_shrink_0();
-    let mut label = div()
-        .flex()
-        .min_w_0()
-        .items_center()
-        .gap(px(theme::S3))
-        .child(glyph(if failed { icons::CIRCLE_ALERT } else { icons::MINIMIZE }));
-    let title = compaction.title();
-    label = match compaction.counts() {
-        Some((before, after)) => label
-            .child(SharedString::from(format!("{title} {before}")))
-            .child(glyph(icons::ARROW_RIGHT))
-            .child(SharedString::from(format!("{after} tokens"))),
-        None if compaction.running => label.child(components::shine(title, ink, components::Shine::Activity)),
-        None => label.child(title),
-    };
-    if let Some(reason) = compaction.report.failure.as_deref().filter(|r| !r.is_empty()) {
-        label = label.child(
-            div()
-                .min_w_0()
-                .truncate()
-                .opacity(0.8)
-                .child(SharedString::from(format!("\u{b7} {reason}"))),
-        );
-    }
-    divider(rule)
-        .debug_selector(|| "compaction-divider".into())
-        .text_color(gpui::rgb(ink))
-        .child(label)
-        .child(divider_rule(rule))
-}
-
-/// The top fade (`EDGE_FADE`): the ground (T3's stops) fading to nothing, over
-/// what scrolls under the top of the transcript.
-fn top_fade() -> gpui::Div {
-    ferrite_ui::components::fade(
-        gpui::rgb(theme::GROUND).into(),
-        false,
-        theme::EDGE_FADE,
-        &theme::TX_TOP_FADE_STOPS,
-    )
-}
-
-/// The foot fade: the same fill rising from the transcript's foot while a
-/// row runs on under it (the reader scrolled away from the tail, or the
-/// tail grown past it), so a row cut there fades into the Composer rather
-/// than ending on a hard cut.
-fn bottom_fade() -> gpui::Div {
-    ferrite_ui::components::edge_fade(gpui::rgb(theme::GROUND).into(), true)
-}
-
-/// When each turn's answer finished, by the turn's last prose block: its
-/// turn end's `completed_at` (`7:31 pm`), when core observed one.
-fn answer_times(blocks: &[Block]) -> HashMap<BlockId, String> {
-    let mut times = HashMap::new();
-    let mut prose = None;
-    for block in blocks {
-        match &block.body {
-            Body::Prompt(_) => prose = None,
-            Body::Paragraph { .. }
-            | Body::Heading { .. }
-            | Body::Bullet { .. }
-            | Body::Code { .. } => prose = Some(block.id),
-            Body::TurnEnd(end) => {
-                if let (Some(id), Some(at)) = (prose.take(), end.completed_at.clone()) {
-                    times.insert(id, at);
-                }
-            }
-            _ => {}
-        }
-    }
-    times
 }
 
 /// What prose path targets resolve against: the checkout, and every path
@@ -2827,7 +1386,7 @@ fn target_context(input: &TranscriptInput) -> TargetContext {
         let Body::Tool(tool) = &block.body else {
             continue;
         };
-        if pane::argument_is_path(tool) && !known.contains(&tool.summary) {
+        if pane::tools::argument_is_path(tool) && !known.contains(&tool.summary) {
             known.push(tool.summary.clone());
         }
         for diff in &tool.diffs {
@@ -2855,6 +1414,7 @@ impl Render for TranscriptView {
             .set_path_scope(self.input.presentation.namespace.clone());
         self.settle_found(window, cx);
         self.settle_cited(window, cx);
+        self.settle_fold_away(cx);
         if self.fading(cx) {
             window.request_animation_frame();
         }
@@ -2866,51 +1426,67 @@ impl Render for TranscriptView {
         }
         let grid = self.grid();
         let solo = self.input.presentation.solo;
-        let row_inset = theme::tx_inset_at(self.list_w.get(), solo);
         let list = list(
             self.scroll.list_state().clone(),
             move |index, window, cx| {
                 let Some(row) = rows.get(index).cloned() else {
                     return div().into_any_element();
                 };
-                let (element, arrival) = view.update(cx, |view, cx| {
+                let (element, arrival, folding) = view.update(cx, |view, cx| {
                     selection.begin_row();
                     let element =
-                        view.render_row(&row, &selection, Some(cx.entity()), Some(window), cx);
+                        view.render_row(&row, &selection, Some(cx.entity()), window, cx);
                     // A path underline mid-fade: draw again next frame.
                     if crate::file_links::take_fading() {
                         cx.notify();
                     }
-                    (element, view.arrival(row.id(), cx))
+                    (element, view.arrival(row.id(), cx), view.folding(row.id(), cx))
                 });
-                let bubble = row.kind() == RowKind::Prompt;
                 // Every row is wrapped: a list item is laid out as its own
                 // root, where a bare row's `w_full` has no parent width to
                 // resolve against and shrinks to its text. The wrapper holds
-                // the transcript column's inset (`tx_inset`), centres the
-                // reading column (`TX_W` at most), and holds the
-                // row's own gap above it (the first row's is the body's top
-                // padding: the list's own top padding flickers mid-scroll).
+                // the column's side padding (`S6`), centres the text column
+                // (`TX_TEXT_W` at most, the prototype's 672 `.tx` less its
+                // padding), and holds the row's own gap above it (the first
+                // row's is the body's top padding: the list's own top
+                // padding flickers mid-scroll).
                 let gap = row.gap();
-                let wrapper = div().w_full().pt(px(gap)).px(px(row_inset));
+                let wrapper = div().w_full().pt(px(gap)).px(px(theme::S6));
                 // A row appended live comes in where it stands (its frames
                 // come from the transcript's render, `fading`): the sent
-                // bubble pops from its right edge, the rest fade.
+                // bubble pops from its right edge, a step and what a turn's
+                // end brings rise, the rest fade.
                 let column = div()
                     .w_full()
-                    .max_w(px(theme::TX_W))
+                    .max_w(px(theme::TX_TEXT_W))
                     .mx_auto()
                     .child(element);
-                match arrival {
-                    Some(t) if bubble => wrapper.child(ferrite_ui::motion::bubble_face(column, t)),
-                    Some(t) => wrapper.opacity(t).child(column),
-                    None => wrapper.child(column),
+                let wrapper = match (arrival, arrival::Entrance::of(row.kind())) {
+                    (Some(t), arrival::Entrance::Pop) => {
+                        wrapper.child(ferrite_ui::motion::bubble_face(column, t))
+                    }
+                    (Some(t), arrival::Entrance::Rise(_)) => {
+                        wrapper.child(ferrite_ui::motion::rise_face(column, t))
+                    }
+                    (Some(t), arrival::Entrance::Fade) => wrapper.opacity(t).child(column),
+                    (None, _) => wrapper.child(column),
+                };
+                // A turn's work folding away under its fold shuts, its gap
+                // with it.
+                match folding {
+                    None => wrapper.into_any_element(),
+                    Some(fold_away::Folding::Hidden) => div().into_any_element(),
+                    Some(fold_away::Folding::Shutting(t)) => ferrite_ui::motion::fold_body(
+                        SharedString::from(format!("fold-away-{:?}", row.id())),
+                        1. - t,
+                        wrapper,
+                    )
+                    .into_any_element(),
                 }
-                .into_any_element()
             },
         )
         // The bottom padding is the list's own: it counts in the scroll
-        // extent and the tail follow. A band jump's room rides it.
+        // extent and the tail follow. A prompt jump's room rides it.
         .pb(px(
             theme::body_pad_b(self.input.presentation.solo) + self.runway.get().room
         ))
@@ -2925,7 +1501,6 @@ impl Render for TranscriptView {
         let list_w = self.list_w.clone();
         let list_h = self.list_h.clone();
         let reading = self.input.presentation.reading_size;
-        let inset = row_inset;
         let pad_b = theme::body_pad_b(solo);
         let list = div()
             .on_children_prepainted(move |_, window, cx| {
@@ -2951,8 +1526,8 @@ impl Render for TranscriptView {
                         });
                     }
                 }
-                // A band jump's room: enough under the last row for the
-                // band to reach the top, used up as rows arrive under it.
+                // A prompt jump's room: enough under the last row for the
+                // prompt to reach the top, used up as rows arrive under it.
                 // The list was laid out with the room as it was: a room this
                 // layout changed is laid out once more.
                 {
@@ -3049,22 +1624,16 @@ impl Render for TranscriptView {
                                 crate::visual::visual_of(block).map(|visual| (index, visual))
                             })
                             .collect();
-                        shelf.reach(&state, &visuals, &height_of, reading, inset, window, cx);
+                        shelf.reach(&state, &visuals, &height_of, reading, theme::S6, window, cx);
                     });
                 }
                 list_h.set(f32::from(scroll.list_state().viewport_bounds().size.height));
                 let width = scroll.list_state().viewport_bounds().size.width;
                 if (f32::from(width) - list_w.get()).abs() >= 0.5 {
-                    // A visual row lays its page out from it, and the rows'
-                    // inset follows it (`tx_inset_at`): draw again.
+                    // A visual row lays its page out from it: draw again.
                     let had_visuals = !gaps.visual_rows().is_empty();
-                    let inset_moved =
-                        theme::tx_inset_at(f32::from(width), solo) != inset;
                     list_w.set(f32::from(width));
-                    if inset_moved {
-                        scroll.remeasure_held();
-                    }
-                    again |= had_visuals || inset_moved;
+                    again |= had_visuals;
                 }
                 if again {
                     let weak = weak.clone();
@@ -3111,22 +1680,13 @@ impl Render for TranscriptView {
             } else {
                 self.input.presentation.selection_scope
             });
-        // Scrolled past the body's top padding: a fade over the padding
-        // alone would dim the first row (the list's logical top can name a
-        // later row while the rows fit, so read the pixel offset).
-        let scrolled = -self.scroll.list_state().scroll_px_offset_for_scrollbar().y
-            > px(self.input.shape().top_pad.max(1.));
-        // A row runs on under the foot: it fades into the Composer, as
-        // Codex's do, rather than ending on a hard cut.
-        let cut_below = self.rows_below() > px(0.);
         let latest = self.scroll_to_end_pill(cx);
         if crate::file_links::take_fading() {
             cx.notify();
         }
         let reply = self.reply_float(window, cx);
-        let output_menu = self.output_menu_float(cx);
         let message_menu = self.message_menu_float(cx);
-        let find_bar = self.find_bar();
+        let find_bar = self.find_bar(cx);
         div()
             .relative()
             .flex()
@@ -3151,28 +1711,8 @@ impl Render for TranscriptView {
                         self.scroll.list_state(),
                     )),
             )
-            // What scrolls under the top fades out into the card.
-            .children(scrolled.then(|| {
-                div()
-                    .debug_selector(|| "transcript-top-fade".into())
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .child(top_fade())
-            }))
-            .children(cut_below.then(|| {
-                div()
-                    .debug_selector(|| "transcript-bottom-fade".into())
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .right_0()
-                    .child(bottom_fade())
-            }))
             .children(latest)
             .children(reply)
-            .children(output_menu)
             .children(message_menu)
             .children(find_bar)
             .on_action(cx.listener(|view, _: &crate::find::Next, _, cx| view.find_step(true, cx)))
@@ -3185,9 +1725,7 @@ impl Render for TranscriptView {
 
 #[cfg(test)]
 mod tests {
-    use super::{answer_times, Arrival};
-    use ferrite_ui::motion::{BUBBLE_IN, STREAM_FADE};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     #[gpui::test]
     fn an_unchanged_presentation_does_not_build_a_body(cx: &mut gpui::TestAppContext) {
@@ -3322,74 +1860,8 @@ mod tests {
         assert!(cx.debug_bounds("tooltip").is_some(), "its tooltip, at rest");
     }
 
-    /// A row's entrance starts on the frame that first draws it, however
-    /// long the frame after its arrival took: the whole entrance plays.
-    #[test]
-    fn an_arrival_starts_its_clock_on_its_first_draw() {
-        let noted = Instant::now();
-        let ms = |ms: u64| noted + Duration::from_millis(ms);
-        let mut arrival = Arrival::new(BUBBLE_IN, noted);
-        assert_eq!(
-            arrival.drawn(ms(200)),
-            Some(0.0),
-            "drawn late, from its start"
-        );
-        let half = arrival.drawn(ms(200) + BUBBLE_IN.duration() / 2).unwrap();
-        assert!(half > 0.0 && half < 1.1, "mid-entrance: {half}");
-        assert!(arrival.moving(ms(200) + BUBBLE_IN.duration() - Duration::from_millis(1)));
-        assert_eq!(
-            arrival.drawn(ms(200) + BUBBLE_IN.duration()),
-            None,
-            "landed"
-        );
-    }
-
-    /// A row never drawn (scrolled away) asks for frames no longer than
-    /// its entrance would have run, and then simply stands there.
-    #[test]
-    fn an_arrival_never_drawn_stops_asking() {
-        let noted = Instant::now();
-        let mut arrival = Arrival::new(STREAM_FADE, noted);
-        assert!(arrival.moving(noted + STREAM_FADE.duration() / 2));
-        let late = noted + STREAM_FADE.duration();
-        assert!(!arrival.moving(late));
-        assert_eq!(arrival.drawn(late), None, "drawn after: no entrance");
-    }
-    use ferrite_core::transcript::{Body, Input, Transcript};
+    use ferrite_core::transcript::{Input, Transcript};
     use ferrite_core::SessionEvent;
-
-    fn turn(transcript: &mut Transcript, prompt: &str, answer: &str, at: Option<&str>) {
-        transcript.apply(Input::Prompt(prompt.into()));
-        transcript.apply(Input::Event(SessionEvent::TextDelta {
-            text: answer.into(),
-        }));
-        if let Some(at) = at {
-            transcript.apply(Input::CompletionObservation {
-                elapsed_ms: 1_000,
-                completed_at: at.into(),
-                input_tokens: None,
-                output_tokens: None,
-            });
-        }
-    }
-
-    /// An answer's time is when its turn finished, keyed by the turn's last
-    /// prose; a turn never observed to finish has none.
-    #[test]
-    fn an_answer_is_timed_by_its_turn_end() {
-        let mut transcript = Transcript::default();
-        turn(&mut transcript, "one", "First.\n\n", Some("7:10 pm"));
-        turn(&mut transcript, "two", "Second.\n\n", None);
-        let times = answer_times(transcript.blocks());
-        let prose: Vec<_> = transcript
-            .blocks()
-            .iter()
-            .filter(|block| matches!(block.body, Body::Paragraph { .. }))
-            .map(|block| block.id)
-            .collect();
-        assert_eq!(times.len(), 1);
-        assert_eq!(times.get(&prose[0]).map(String::as_str), Some("7:10 pm"));
-    }
 
     /// A transcript in a window, showing nothing yet.
     fn linking_view<'a>(
@@ -3471,6 +1943,113 @@ mod tests {
 
     /// `nav.rs` linked to the `src/nav.rs` a call read.
     const NAV: &str = "[nav.rs](<src/nav.rs>)";
+
+    /// Show `transcript` as content revision `revision` with its running
+    /// turn's working tail, as the Pane does, and draw it.
+    fn show_live(
+        view: &gpui::Entity<super::TranscriptView>,
+        transcript: &Transcript,
+        revision: u64,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        view.update(cx, |view, cx| {
+            let presentation = super::TranscriptPresentation {
+                content_revision: (revision, 0),
+                working: crate::pane::working_tail(crate::pane::WorkingFacts {
+                    transcript,
+                    thread: ferrite_core::ThreadId::new(1),
+                    starting: false,
+                    solo: true,
+                    focused: true,
+                    // Still marks: their loops would ask for every frame.
+                    reduce_motion: true,
+                }),
+                ..view.input.presentation.clone()
+            };
+            let body = super::TranscriptBody {
+                blocks: transcript.blocks().to_vec(),
+                preview: view.input.body.preview.clone(),
+                expanded: Default::default(),
+                target: None,
+            };
+            view.reconcile(presentation, || body, crate::select::TranscriptText::default(), cx);
+        });
+        cx.run_until_parked();
+    }
+
+    /// Deliver the frame the last draw asked for: whether it asked, besides
+    /// the frame loops' lease.
+    fn frame(cx: &mut gpui::VisualTestContext) -> bool {
+        let asked = cx.update(|window, cx| {
+            let loops = ferrite_ui::motion::testing::frame_leased(window, cx);
+            window.simulate_next_frame(cx) > usize::from(loops)
+        });
+        cx.run_until_parked();
+        asked
+    }
+
+    /// Deliver frames 16ms apart until the window asks for none.
+    fn settle(cx: &mut gpui::VisualTestContext) {
+        for _ in 0..64 {
+            if !frame(cx) {
+                return;
+            }
+            cx.executor().advance_clock(Duration::from_millis(16));
+        }
+        panic!("the window never stopped asking for frames");
+    }
+
+    /// A new Thread's first prompt pops in too: the transcript was empty,
+    /// but the operator's send put it there.
+    #[gpui::test]
+    fn the_first_prompt_of_an_empty_transcript_arrives(cx: &mut gpui::TestAppContext) {
+        ferrite_ui::motion::testing::drive();
+        let (view, cx) = linking_view("first-prompt-transcript", cx);
+        show(&view, &Transcript::default(), 1, None, cx);
+        view.update(cx, |view, cx| view.scroll_to_new_prompt(cx));
+        let mut transcript = Transcript::default();
+        transcript.apply(Input::Prompt("Fix the nav".into()));
+        show(&view, &transcript, 2, None, cx);
+        assert_eq!(view.read_with(cx, |view, _| view.arrivals()), 1, "the bubble pops");
+    }
+
+    /// A turn's end folds its work away: the call on screen stays, shutting
+    /// under the new `Worked for` (which rises in) over `motion::FOLD_AWAY`;
+    /// then its row goes and nothing asks for frames.
+    #[gpui::test]
+    fn a_turns_work_folds_away_at_its_end(cx: &mut gpui::TestAppContext) {
+        ferrite_ui::motion::testing::drive();
+        let (view, cx) = linking_view("fold-away-transcript", cx);
+        let mut transcript = Transcript::default();
+        transcript.apply(Input::Prompt("Fix the nav".into()));
+        // The call, then prose after it: the call stands as a row of its own.
+        read(&mut transcript, "c1", "src/nav.rs");
+        say(&mut transcript, "Fixed.");
+        show_live(&view, &transcript, 1, cx);
+        settle(cx);
+        transcript.apply(Input::Event(SessionEvent::TurnEnded {
+            outcome: ferrite_core::TurnOutcome::Completed,
+            cost_usd: None,
+        }));
+        transcript.apply(Input::CompletionObservation {
+            elapsed_ms: 2_000,
+            completed_at: "2026-11-09T20:01:30+00:00".into(),
+            input_tokens: None,
+            output_tokens: None,
+        });
+        show_live(&view, &transcript, 2, cx);
+        let folding = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |view, _| view.work_folding_away())
+        };
+        assert!(folding(cx), "the call shuts under the fold");
+        assert!(cx.debug_bounds("turn-fold-shut").is_some(), "the fold stands shut");
+        assert!(frame(cx), "and asks for its frames");
+        cx.executor()
+            .advance_clock(Duration::from_millis(ferrite_ui::theme::MOTION_FOLD_AWAY.ms));
+        settle(cx);
+        assert!(!folding(cx), "shut: the row has gone");
+        assert!(!frame(cx), "landed: no more frames");
+    }
 
     /// An answer drawn before any call named `src/nav.rs` links its
     /// `nav.rs` once one does, though the answer itself did not change.

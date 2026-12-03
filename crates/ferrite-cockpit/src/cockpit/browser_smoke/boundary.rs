@@ -1,9 +1,10 @@
 //! A closed UI handshake for the real provider boundary scenario. All page
 //! actions remain provider browser calls; this helper only supplies operator
-//! pointer gestures and the actual Reload toolbar action. While a hold is
+//! pointer gestures and the page menu's actual Reload. While a hold is
 //! asked, each tick adds a line to the hold trace (`hold_trace`), so a run
 //! says what the window saw when the hold went.
 use super::*;
+use crate::cockpit::context_menu::MenuTarget;
 use ferrite_core::browser::State;
 use ferrite_pane::visual::hold_trace;
 use std::path::Path;
@@ -117,7 +118,23 @@ impl Scenario {
                     );
                 }
                 "reload" => {
-                    if !super::annotations::click(window, cx, "browser-reload") {
+                    // Reload is the page's menu's: opened on the page, then
+                    // its row pressed on a later tick.
+                    let row = view.read(cx).context_menu().and_then(|menu| {
+                        menu.rows
+                            .iter()
+                            .position(|row| row.as_ref().is_some_and(|(item, _)| item.label == "Reload"))
+                    });
+                    let Some(row) = row else {
+                        let Some(page) = window.debug_bounds("browser-page") else {
+                            return Ok(false);
+                        };
+                        view.update(cx, |view, cx| {
+                            view.open_context_menu(MenuTarget::BrowserPage(thread), page.center(), cx)
+                        });
+                        return Ok(false);
+                    };
+                    if !super::annotations::click(window, cx, &format!("context-menu-row-{row}")) {
                         return Ok(false);
                     }
                 }

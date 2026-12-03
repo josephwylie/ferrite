@@ -1,14 +1,15 @@
 //! Find (⌘F): a query over the text a surface shows — the focused Pane's
 //! transcript, or its preview in the Panel. Every occurrence is washed
-//! (`FIND_MARK`), the one the find is on more strongly (`FIND_ACTIVE_WASH`)
-//! and brought into view; ⏎ / ⇧⏎ (⌘G / ⌘⇧G) step through them, wrapping,
+//! (`FIND_MARK`); in a transcript the one the find is on is filled `TEXT`
+//! with its glyphs in `SURFACE` (the prototype's `mark.cur`), in a preview
+//! washed more strongly (`FIND_ACTIVE_WASH`); it is brought into view; ⏎ / ⇧⏎ (⌘G / ⌘⇧G) step through them, wrapping,
 //! and esc closes the bar — while its line holds the keyboard; elsewhere
 //! esc keeps its own meaning (in the Composer it interrupts), and ⌘F takes
 //! the keyboard back to the bar. Smart case: a query with a capital letter
 //! matches case, one without ignores it.
 //!
-//! The bar is a one-row float hung at the top right of the text (the
-//! palette's input row: `❯`, the query, then the count). Its host owns
+//! The bar is a one-row float hung at the top right of the text
+//! ([`Find::bar`]). Its host owns
 //! what is searched: it hands the bar its text as units, in reading order,
 //! and maps the hit the bar is on back to where that text is drawn.
 
@@ -35,6 +36,10 @@ pub(crate) const KEY_CONTEXT: &str = "Find";
 /// not drawn.
 pub const REVEAL_FRAMES: u8 = 4;
 
+/// How far down its host the bar's foot stands: hung at its top, `BAR`
+/// tall.
+pub(crate) const BAR_FOOT: f32 = BAR;
+
 /// What the line asks for: its first line (the text a find counts in puts
 /// every run on a line of its own, so a query must not cross one). Smart
 /// case: a capital letter anywhere makes the whole query match case.
@@ -59,9 +64,11 @@ impl Query {
     }
 }
 
-/// The marks a native text paints for `query`: every occurrence, and its
-/// `active`th (counted in the text) more strongly, reporting where it
-/// painted into `report`. None before a query.
+/// The marks a native text paints for `query`, the prototype's `mark`:
+/// every occurrence washed `FIND_MARK` as tall as its glyphs, `R_MARK`
+/// round and a hairline past them, its `active`th (counted in the text)
+/// filled `TEXT` with its glyphs in `SURFACE`, reporting where it painted
+/// into `report`. None before a query.
 pub(crate) fn marks(
     query: &Query,
     active: Option<usize>,
@@ -75,7 +82,10 @@ pub(crate) fn marks(
         case_sensitive: query.case_sensitive,
         active,
         wash: FIND_MARK.into(),
-        active_wash: FIND_ACTIVE_WASH.into(),
+        active_wash: rgb(TEXT).into(),
+        active_ink: rgb(SURFACE).into(),
+        radius: px(R_MARK),
+        overhang: px(HAIRLINE_W),
         report: report.clone(),
     })
 }
@@ -257,65 +267,76 @@ impl Find {
         marks(&self.query, active.map(|hit| hit.ordinal), &self.report)
     }
 
-    /// What the count reads: `3/17`, `no matches`, or nothing before a
-    /// query.
+    /// What the count reads: `3 of 17` (the prototype's `.find`), `no
+    /// matches`, or nothing before a query.
     pub fn count(&self) -> Option<SharedString> {
         if self.query.needle.is_empty() {
             return None;
         }
         Some(match self.active {
-            Some(at) => format!("{}/{}", at + 1, self.hits.len()).into(),
+            Some(at) => format!("{} of {}", at + 1, self.hits.len()).into(),
             None => "no matches".into(),
         })
     }
 
-    /// The bar: the palette's input row as a float of its own — the
-    /// `search` icon in `TEXT_2`, the query in `TEXT`, the count
-    /// muted at the right — hung `S3` under the top right of its host, the
-    /// text it searches (`relative`). A host narrower than the bar narrows
-    /// the query, never the count. It opens like every float (`float_in`).
-    pub fn bar(&self) -> Div {
-        let bar = ferrite_ui::menu::float()
+    /// The bar, the prototype's `.find`: a `BAR`-high glass float `FIND_W`
+    /// wide, hung right under the head at the top right of its host (the
+    /// text it searches, `relative`), `S4` in from its edge. In it the
+    /// `search` icon, the query in `TEXT`, the count in `TEXT_3`, then
+    /// Previous (the prototype's `up` arrow), Next (its `down` chevron) and
+    /// Close, each pressing the bar's own action. A host
+    /// narrower than the bar narrows the query, never the count. It opens
+    /// like every float (`float_in`).
+    pub fn bar(&self, cx: &App) -> Div {
+        use ferrite_ui::components::{self, icon_button, IconSize};
+        use ferrite_ui::glass::{glass, Glass};
+        use ferrite_ui::icons;
+        let press = |id: &'static str, glyph, label: &'static str, action: Box<dyn gpui::Action>| {
+            icon_button(id, glyph, IconSize::Bar, label, cx)
+                .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+        };
+        let bar = glass(Glass::Menu)
             .debug_selector(|| "find-bar".into())
+            .occlude()
+            .cursor_default()
+            .flex()
+            .items_center()
+            .gap(px(S3))
             .w(px(FIND_W))
+            .h(px(BAR))
             .min_w_0()
+            .pl(px(WELL_PAD_X))
+            .pr(px(S2))
+            .text_size(px(T_SM))
+            .line_height(px(LH_SM))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(icons::icon(icons::SEARCH, ICON_SM, TEXT))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(S4))
-                    .h(px(ROW))
-                    .px(px(FLOAT_PAD_X))
-                    .child(ferrite_ui::icons::icon(
-                        ferrite_ui::icons::SEARCH,
-                        ICON,
-                        TEXT_2,
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .font_family(FONT_UI)
-                            .line_height(px(LH_LG))
-                            .text_color(rgb(TEXT))
-                            .child(self.field.clone()),
-                    )
-                    .children(self.count().map(|count| {
-                        div()
-                            .debug_selector(|| "find-count".into())
-                            .flex_shrink_0()
-                            .ml(px(S5))
-                            .whitespace_nowrap()
-                            .text_color(rgb(TEXT_2))
-                            .child(count)
-                    })),
-            );
+                    .flex_1()
+                    .min_w_0()
+                    .font_family(FONT_UI)
+                    .text_color(rgb(TEXT))
+                    .child(self.field.clone()),
+            )
+            .children(self.count().map(|count| {
+                components::tabular(
+                    div()
+                        .debug_selector(|| "find-count".into())
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .text_color(rgb(TEXT_3))
+                        .child(count),
+                )
+            }))
+            .child(press("find-previous", icons::ARROW_UP, "Previous", Box::new(Previous)))
+            .child(press("find-next", icons::CHEVRON_DOWN, "Next", Box::new(Next)))
+            .child(press("find-close", icons::CLOSE, "Close", Box::new(Close)));
         div()
             .absolute()
-            .top(px(S3))
-            .left(px(S6))
-            .right(px(S6))
+            .top_0()
+            .left(px(S4))
+            .right(px(S4))
             .flex()
             .justify_end()
             // It fades in (T3's 150ms), and goes at once.
@@ -394,23 +415,23 @@ mod tests {
                 }),
                 "the first hit in view"
             );
-            assert_eq!(find.count().as_deref(), Some("2/4"));
+            assert_eq!(find.count().as_deref(), Some("2 of 4"));
             assert_eq!(find.step(true).map(|hit| hit.ordinal), Some(1));
             assert_eq!(find.step(true).map(|hit| hit.unit), Some(3));
             assert_eq!(find.step(true).map(|hit| hit.unit), Some(0), "wraps");
             assert_eq!(find.step(false).map(|hit| hit.unit), Some(3), "and back");
             assert!(!find.search(units, 0, cx), "the same query");
-            assert_eq!(find.count().as_deref(), Some("4/4"), "keeps its place");
+            assert_eq!(find.count().as_deref(), Some("4 of 4"), "keeps its place");
             // The first unit trimmed away: its index now names another
             // occurrence until the host puts the bar back on its own.
             find.go_to(1);
             find.search(units[1..].iter().copied(), 0, cx);
-            assert_eq!(find.count().as_deref(), Some("2/3"));
+            assert_eq!(find.count().as_deref(), Some("2 of 3"));
             find.keep(Hit {
                 unit: 1,
                 ordinal: 0,
             });
-            assert_eq!(find.count().as_deref(), Some("1/3"), "the same occurrence");
+            assert_eq!(find.count().as_deref(), Some("1 of 3"), "the same occurrence");
             find.type_query("BETA", cx);
             find.search(units, 0, cx);
             assert_eq!(find.count().as_deref(), Some("no matches"));

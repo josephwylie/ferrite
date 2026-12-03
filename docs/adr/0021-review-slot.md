@@ -30,12 +30,17 @@ take reviewr itself instead, so its fixes and features keep arriving.
    commands and the window call. Ferrite's own scopes, diff parser,
    selection and comment model (`ferrite_core::review`) are gone.
 2. **The compare is the Review; one slot, no new surface.** The Review is
-   a GPUI view (`review.rs`, `ReviewView`) that takes the reader slot
-   beside its Pane (`attachment_preview::Body::Review`), laid out,
-   dragged and closed like any reader (F-14). ⌘⇧D (`review branch`, in the
-   palette and the menu) opens it at the branch scope; the palette's
-   `review changes` and the files-changed card's `review` open it at the
-   uncommitted scope. A Review already open beside the Pane switches scope
+   a GPUI view (`ReviewView`) that takes the slot beside its Pane, laid
+   out, dragged and closed with its slide (`beside.rs`, `ReaderSlides`,
+   `SLOT_OPEN`/`SLOT_CLOSE`). The slot holds only the Review, which needs
+   the board's width and takes line comments; files, images and command
+   output open in the Panel's Preview tab (ADR 0004). A Review is a
+   Thread's, so the slot is keyed by its Thread. ⌘⇧D (`review branch`, in
+   the palette and the menu) opens it at the branch scope; the palette's
+   `review changes` and the Panel's Changes tab, which lists the Thread's
+   edited files and ends in `Review changes`, open it at the uncommitted
+   scope (`Beside::Review(Uncommitted)`). The Panel gives way while the
+   Review is open. A Review already open beside the Pane switches scope
    rather than opening another.
 3. **Four scopes, as reviewr reads them, where the checkout is.**
    *Uncommitted* is the worktree against `HEAD`, untracked files included;
@@ -96,30 +101,40 @@ take reviewr itself instead, so its fixes and features keep arriving.
    point 7) and reviewr's index copies under the git dir (gone when the
    Engine halts, `git::end_sessions`) are the only writes; the real index
    and the worktree are never touched.
-5. **Rows as reviewr builds them, drawn as Ferrite draws diffs.** Each
-   file is a head (its path, a rename's `old → new`, its `+N −N`) over its
-   rows: numbered on both sides, signed and washed like every diff in a
-   transcript, in Ferrite's syntax colours, the words reviewr pairs as
-   edited washed deeper (`DIFF_*_WORD`), and long unchanged runs folded
-   (`⋯ N lines`; a click, or ⏎ on it, opens it in place). A click or ↑↓
-   picks a row; shift-click, a drag across rows or ⇧↑↓ stretches the pick
-   within one file (a drag past the file's last row holds there). A
-   right-click opens the app's context menu on the pick (keeping a range
-   that holds the row, else picking it): *Comment*, *Open file at this
-   line* (the reader, at the row's new number or a removed row's old one;
-   disabled on a machine) and *Copy* (the rows' text, without signs or
-   numbers). The rows read at the operator's reading size; the bar and
-   footer are chrome, at the UI size.
-6. **Comments are reviewr's, and wait on the Composer.** `c`, ⏎ or `+
-   comment` opens a field under the pick; ⏎ (or `↵ add`; esc or `esc
-   cancel` drops it) makes reviewr's comment — the file, the side and
+5. **Rows as reviewr builds them, drawn as the prototype's `.reader`.**
+   The slot reads `SUNKEN`. Its head is the Review's own
+   (`ReviewView::head`, which the slot places as its drag handle):
+   `Review`, the four scopes and `PR` as tabs, what the shown diff adds
+   up to, and the close. Each changed file is one row
+   (`ferrite_ui::file_row`, the `.frow`): a fold chevron, its path, its
+   `+N −N`. The first file opens and the rest fold; a press, or ⏎ on its
+   row, opens or folds one. An open file's rows sit on one gutter, the
+   line's number (a removed line's old one) and its sign, in Geist Mono
+   `T_SM` on the prototype's 1.7 line at the Standard reading size,
+   following the operator's reading size, washed added or removed, in
+   one ink; long unchanged runs fold (`⋯ N lines`; a click, or ⏎ on it,
+   opens it in place). Nothing is picked until asked: the first ↓ picks
+   the first line, a press picks its row; shift-click, a drag across rows
+   or ⇧↑↓ stretches the pick within one file (a drag past the file's last
+   row holds there). The pick is drawn while the Review holds the
+   keyboard. A right-click opens the app's context menu on the pick
+   (keeping a range that holds the row, else picking it): *Comment*,
+   *Open file at this line* (the file in the Panel, beside the Review
+   rather than over it, at the row's new number or a removed row's old
+   one; disabled on a machine) and *Copy* (the rows' text, without signs
+   or numbers).
+6. **Comments are reviewr's, and wait on the Composer.** `c`, ⏎ or the
+   comment button on the pick's last row opens a field under the pick, in
+   the card a comment hangs in (the prototype's `.cmt`), with its add and
+   its cancel; ⏎ (or add; esc or cancel drops it) makes reviewr's comment — the file, the side and
    range its rows anchor to (new side unless every row was removed), the
    rows as marked diff lines, the words, whether it was made on a diff or
    a whole file, and the commit it was read at — and puts it on the Pane's
    Composer in reviewr's comment store, where the comments wait as one
    attachment chip (`N review comments`, × drops them all) and hang under
-   the range's last row wherever that diff (or file) shows again. One
-   comment comes back off the shelf by its own × there, or ⌫ on its row
+   the range's last row, each in its `.cmt` card, wherever that diff (or
+   file) shows again. One comment comes back off the shelf by its card's
+   ×, or ⌫ on its row
    (the latest first), by its id, which is never reused. They become
    prompt text at the send seam (`Composer::prompt` →
    `ferrite::attach`): the operator's words, a blank line, then reviewr's
@@ -174,8 +189,8 @@ take reviewr itself instead, so its fixes and features keep arriving.
 8. **Keys in their own context.** The Review's keys are bound in `Review
    && !Composer` (never while a field of it takes text), the comment
    field's ⏎/esc in `ReviewComment`, the search field's ↑↓/⏎/esc in
-   `ReviewSearch`, all after the bare rows they shadow. They are listed in
-   the slot's footer, not on the shortcuts sheet. The cockpit's focus pump
+   `ReviewSearch`, all after the bare rows they shadow. They are not on
+   the shortcuts sheet. The cockpit's focus pump
    leaves the keyboard on the Review (or a field of it) from the frame it
    takes it.
 
@@ -204,21 +219,24 @@ take reviewr itself instead, so its fixes and features keep arriving.
   lists its entries on demand (`git::all_files_in`), which would need a
   read per directory.
 
-## Amendment (2026-10-21, UI refresh phase 7a)
+Superseded: the reader slot's files, images and command output, and the
+files-changed card's `review` verb (the Panel's Preview and Changes tabs
+replace them). The `Review · branch` title row, the file-count bar, the
+per-file head, the key-hint footer, `+ comment`, syntax colours and the
+deeper wash on paired words (`DIFF_*_WORD`) in the rows (the prototype's
+`.reader` replaces them).
 
-The status line's changed-files card and its `review` verb are gone. The
-Solo panel's Changes tab (SPEC §5.6) lists the Thread's edited files and
-ends in `Review changes`, which opens `Beside::Review(Uncommitted)` beside
-the Pane as the card's verb did; the panel gives way while the Review is
-open.
+## Amendment (2026-12-03): the Review is a column of the content card
 
-## Amendment (2026-10-24): the reader slot is the Review's
-
-Files, images and command output no longer open in the reader slot: they
-open in the Panel's Preview tab (SPEC §5.6.3, ADR 0004's amendment). The
-slot beside the Pane holds only the Review, which needs the board's width
-and takes line comments; it keeps its slide (`beside.rs`, `ReaderSlides`,
-`SLOT_OPEN`/`SLOT_CLOSE`). A Review is a Thread's, so the slot is keyed by
-its Thread. A review line's *Open file at this line* opens the file in the
-Panel, beside the Review rather than over it.
-
+The prototype has no reader slot: its `.reader` is the content card's right
+column beside the pane column, as the side panel is. So the slot and the
+board tree that laid it out (`ReaderSlides`, `board_layouts`, its seam and
+its swap drag) are gone. The Review's column (`beside.rs`) stands from the
+card's top to its foot, its head level with the view head, `SUNKEN` with a
+`LINE` hairline at its left, at the prototype's 1.1 : 1 against the pane
+column (`READER_SHARE`). Its left edge drags its share for the session. It
+slides as the side panel does, over `SLIDE` (`SLOT_OPEN` and `SLOT_CLOSE`
+are gone). The panel gives way while it is open, as phase 7a said, and
+showing the panel closes it, so *Open file at this line* closes the Review
+and opens the file in the Panel. A Review opened from the palette takes the
+keyboard from its first frame, since its column is drawn from that frame.

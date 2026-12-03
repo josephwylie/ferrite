@@ -7,7 +7,7 @@
 use super::*;
 use crate::cockpit::surfaces::{SurfaceId, Surfaces};
 use crate::cockpit::panel::least_w;
-use ferrite_ui::theme::{CAPTION_ALLOWANCE, DOCK_THREAD_MIN_W, MOTION_SLIDE};
+use ferrite_ui::theme::{MOTION_SLIDE, WINDOW_PAD};
 
 fn window<'a>(
     name: &str,
@@ -95,14 +95,17 @@ fn the_panel_slides_open_and_shut(cx: &mut TestAppContext) {
     );
     let right = card_right(&view, cx);
     assert!(
-        right > 1600. - least_w() + 20.0 && right < 1600.,
+        right > 1600. - least_w() + 20.0 && right < 1600. - WINDOW_PAD,
         "the board follows: {right}"
     );
-    assert!((1600. - right - closing).abs() < 0.5, "to the drawn edge");
+    assert!(
+        (1600. - WINDOW_PAD - right - closing).abs() < 0.5,
+        "to the drawn edge"
+    );
 
     at(MOTION_SLIDE.ms, cx);
     assert_eq!(cx.debug_bounds("panel"), None, "let go once shut");
-    assert_eq!(card_right(&view, cx), 1600.);
+    assert_eq!(card_right(&view, cx), 1600. - WINDOW_PAD);
     assert_eq!(frame(cx), 0, "at rest, nothing asks for a frame");
 
     toggle_panel(&view, cx);
@@ -203,7 +206,7 @@ fn the_nav_slides_open_and_shut(cx: &mut TestAppContext) {
 
     fold_nav(true, &view, cx);
     at(MOTION_SLIDE.ms, cx);
-    assert_eq!(board_left(cx), 0.0);
+    assert_eq!(board_left(cx), WINDOW_PAD, "the card keeps the window's pad");
     assert_eq!(cx.debug_bounds("nav-column"), None, "let go once shut");
 }
 
@@ -220,8 +223,8 @@ fn reduced_motion_lands_both_columns(cx: &mut TestAppContext) {
     assert_eq!(panel_w(cx), 0.0);
     fold_nav(true, &view, cx);
     frame(cx);
-    assert_eq!(board_left(cx), 0.0);
-    assert_eq!(card_right(&view, cx), 1600.);
+    assert_eq!(board_left(cx), WINDOW_PAD);
+    assert_eq!(card_right(&view, cx), 1600. - WINDOW_PAD);
     assert_eq!(frame(cx), 0);
 
     toggle_panel(&view, cx);
@@ -246,20 +249,18 @@ fn drawn_w(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> f32 
     view.read_with(cx, |view, cx| view.panel_target_w(cx))
 }
 
-/// Visiting Files, then Overview again, leaves the compact panel as it
-/// was, through closing, reopening and a restart: a tool's floor is drawn,
-/// never saved as the operator's width.
+/// Files and Overview draw at the one compact width, through closing,
+/// reopening and a restart: no tab saves a width of its own.
 #[gpui::test]
-fn a_tools_floor_is_not_the_operators_width(cx: &mut TestAppContext) {
+fn every_tab_draws_at_the_compact_width(cx: &mut TestAppContext) {
     let (view, cx) = window("column-floor", 1600., cx);
     let thread = thread(&view, cx);
     assert_eq!(drawn_w(&view, cx), least_w());
 
     show(&view, SurfaceId::Files, cx);
-    let files = drawn_w(&view, cx);
-    assert!(files > 700.0, "Files takes most of the window: {files}");
+    assert_eq!(drawn_w(&view, cx), least_w(), "Files at the same width");
     show(&view, SurfaceId::Overview, cx);
-    assert_eq!(drawn_w(&view, cx), least_w(), "back to the compact width");
+    assert_eq!(drawn_w(&view, cx), least_w());
 
     toggle_panel(&view, cx);
     toggle_panel(&view, cx);
@@ -278,13 +279,13 @@ fn a_tools_floor_is_not_the_operators_width(cx: &mut TestAppContext) {
     assert_eq!(restarted.map(|state| state.width), Some(0.0));
 }
 
-/// A width the operator dragged is theirs: a tool's floor draws over it
-/// and gives it back, and it is what a restart reads.
+/// A width the operator dragged is theirs: every tab draws at it, and it is
+/// what a restart reads.
 #[gpui::test]
-fn a_dragged_width_survives_a_visit_to_a_wider_tool(cx: &mut TestAppContext) {
+fn a_dragged_width_is_every_tabs_and_survives_a_restart(cx: &mut TestAppContext) {
     let (view, cx) = window("column-drag", 1600., cx);
     let thread = thread(&view, cx);
-    drag_edge(1600. - 480., cx);
+    drag_edge(1600. - WINDOW_PAD - 480., cx);
     settle(cx);
     assert_eq!(
         drawn_w(&view, cx),
@@ -293,7 +294,7 @@ fn a_dragged_width_survives_a_visit_to_a_wider_tool(cx: &mut TestAppContext) {
     );
 
     show(&view, SurfaceId::Files, cx);
-    assert!(drawn_w(&view, cx) > 700.0);
+    assert_eq!(drawn_w(&view, cx), 480.0);
     show(&view, SurfaceId::Overview, cx);
     assert_eq!(drawn_w(&view, cx), 480.0);
 
@@ -303,20 +304,6 @@ fn a_dragged_width_survives_a_visit_to_a_wider_tool(cx: &mut TestAppContext) {
     let dir = view.read_with(cx, |view, _| view.prefs.dir.clone());
     let restarted = Surfaces::saved_in(&dir, thread.thread());
     assert_eq!(restarted.map(|state| state.width), Some(480.0));
-}
-
-/// In a narrow window a wide tool leaves the board its least, and Overview
-/// is compact again after it.
-#[gpui::test]
-fn a_wide_tool_in_a_narrow_window_leaves_the_board_its_least(cx: &mut TestAppContext) {
-    let width = 900. + CAPTION_ALLOWANCE;
-    let (view, cx) = window("column-narrow", width, cx);
-    show(&view, SurfaceId::Files, cx);
-    let files = drawn_w(&view, cx);
-    assert!(files <= width - DOCK_THREAD_MIN_W, "{files}");
-    assert!(card_right(&view, cx) >= DOCK_THREAD_MIN_W - 1.0);
-    show(&view, SurfaceId::Overview, cx);
-    assert_eq!(drawn_w(&view, cx), least_w());
 }
 
 /// The keyboard inside a Panel that slides shut is taken back at once: what
@@ -441,6 +428,6 @@ fn reduced_motion_turned_on_mid_slide_lands_it(cx: &mut TestAppContext) {
     cx.update(|_, cx| cx.set_reduce_motion(true));
     frame(cx);
     assert_eq!(cx.debug_bounds("panel"), None, "landed shut");
-    assert_eq!(card_right(&view, cx), 1600.);
+    assert_eq!(card_right(&view, cx), 1600. - WINDOW_PAD);
     assert_eq!(frame(cx), 0);
 }

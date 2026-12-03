@@ -26,9 +26,10 @@ fn box_row(
     debug_bounds(cx, format!("nav-thread-{}", on(machine, thread))).expect("box's row")
 }
 
-/// Rename from box's row menu opens the field in that row, on its title,
-/// and ↵ renames the Thread on box (D1): the field is drawn where the
-/// keys are sent.
+/// Rename from box's row menu opens the field in that row, in its title's
+/// place (its words on the title's edge, its `CTL` box hung `S4` into the
+/// row's gap, on the row's line), and ↵ renames the Thread on box (D1):
+/// the field is drawn where the keys are sent.
 #[gpui::test]
 fn rename_from_a_machines_row_menu_renames_it_there(cx: &mut TestAppContext) {
     bind_production_keys(cx);
@@ -40,12 +41,16 @@ fn rename_from_a_machines_row_menu_renames_it_there(cx: &mut TestAppContext) {
     until(cx, |cx| view.read_with(cx, |view, _| view.pane_for(theirs).is_some()));
     tick(cx);
     let row = box_row(cx, on_box, theirs);
+    let title = debug_bounds(cx, format!("nav-title-{}", on(on_box, theirs))).expect("its title");
     cx.simulate_mouse_down(row.center(), gpui::MouseButton::Right, gpui::Modifiers::none());
     tick(cx);
     cx.simulate_keystrokes("r");
     tick(cx);
     let field = cx.debug_bounds("rename-field").expect("the rename field is drawn");
     assert!(row.contains(&field.origin), "in box's row: {field:?} {row:?}");
+    assert_eq!(field.left() + px(ferrite_ui::theme::S4), title.left(), "its words on the title's edge");
+    assert_eq!(field.size.height, px(ferrite_ui::theme::CTL));
+    assert!((field.center().y - row.center().y).abs() <= px(0.5), "on the row's line");
     let editor = view.read_with(cx, |view, _| view.rename.shown().unwrap().1.clone());
     editor.update(cx, |editor, cx| editor.set("Renamed on box".into(), cx));
     cx.simulate_keystrokes("enter");
@@ -151,17 +156,11 @@ fn search_and_the_parked_shelf_hold_every_machines_threads(cx: &mut TestAppConte
     every.sort();
     assert_eq!(found, every, "the search holds every machine's Threads");
     for thread in [open_there, parked_there] {
-        let result = debug_bounds(cx, format!("nav-result-{}", on(on_box, thread)))
-            .expect("box's result");
-        let glyph = debug_bounds(cx, format!("nav-card-machine-{}", on(on_box, thread)))
-            .expect("a result wears its machine's glyph");
-        assert!(result.contains(&glyph.center()), "{glyph:?} on {result:?}");
-        assert_eq!(tooltip_at(cx, glyph.center()).as_deref(), Some("box"), "it names box");
+        assert!(
+            debug_bounds(cx, format!("nav-result-{}", on(on_box, thread))).is_some(),
+            "box's result"
+        );
     }
-    assert!(
-        debug_bounds(cx, format!("nav-card-machine-{}", mine.thread().get())).is_none(),
-        "this computer's result draws none"
-    );
     cx.simulate_keystrokes("escape");
     tick(cx);
 
@@ -175,23 +174,13 @@ fn search_and_the_parked_shelf_hold_every_machines_threads(cx: &mut TestAppConte
     assert_eq!(delete, parked, "Delete parked threads takes what the shelf lists");
     let row = debug_bounds(cx, format!("nav-thread-{}", on(on_box, parked_there)))
         .expect("its row on the shelf");
-    let glyph = debug_bounds(cx, format!("nav-card-machine-{}", on(on_box, parked_there)))
-        .expect("the slim row wears its machine's glyph");
-    assert!(row.contains(&glyph.center()), "{glyph:?} on {row:?}");
-    assert_eq!(glyph.size.width, px(ferrite_ui::theme::ICON));
-    let time = debug_bounds(cx, format!("nav-slim-time-{}", on(on_box, parked_there)))
+    let time = debug_bounds(cx, format!("nav-row-time-{}", on(on_box, parked_there)))
         .expect("its age");
     assert_eq!(
         time.right(),
         row.right() - px(ferrite_ui::theme::S4),
         "the age ends the row's right column"
     );
-    assert_eq!(
-        glyph.right() + px(ferrite_ui::theme::S2),
-        time.left(),
-        "the glyph stands just before it"
-    );
-    assert_eq!(tooltip_at(cx, glyph.center()).as_deref(), Some("box"), "it names box");
     cx.simulate_click(row.center(), gpui::Modifiers::none());
     until_said(cx, "box's parked Thread never revived", |cx| {
         view.read_with(cx, |view, cx| view.cockpit.read(cx).thread(parked_there).is_some())
@@ -246,7 +235,6 @@ fn every_row_and_palette_verb_reaches_its_threads_machine(cx: &mut TestAppContex
     for verb in [
         MenuVerb::Pin,
         MenuVerb::Rename,
-        MenuVerb::Fork,
         MenuVerb::NewThread,
         MenuVerb::CopyPath,
         MenuVerb::CopyLink,
@@ -290,9 +278,11 @@ fn every_row_and_palette_verb_reaches_its_threads_machine(cx: &mut TestAppContex
     view.read_with(cx, |view, cx| assert_eq!(view.focused_thread(cx), Some(theirs)));
     until_said(cx, "box never streamed its answer", |cx| shows(&view, theirs, "box's answer", cx));
 
-    // Fork makes a Thread on box.
+    // Fork (the palette's, on the focused Thread) makes a Thread on box.
     let before = box_threads(cx);
-    run(MenuVerb::Fork, cx);
+    view.update_in(cx, |view, window, cx| {
+        view.run_command(crate::palette::Command::Fork, window, cx)
+    });
     until_said(cx, "box never forked", |cx| box_threads(cx) == before + 1);
 
     // New thread in this project drafts in box's Project.
@@ -522,7 +512,7 @@ fn with_a_machine_off_a_new_thread_starts_on_this_computer(cx: &mut TestAppConte
 }
 
 /// Open on box's Connections row has Settings edit box, and the page says
-/// so atop it, as T3 Code's settings say the environment they apply to.
+/// so atop it; about this computer it says nothing.
 #[gpui::test]
 fn open_in_connections_names_the_machine_settings_edit(cx: &mut TestAppContext) {
     bind_production_keys(cx);
@@ -539,7 +529,7 @@ fn open_in_connections_names_the_machine_settings_edit(cx: &mut TestAppContext) 
         cx.update(|window, _| window.debug_text("settings-scope"))
             .map(|lines| lines.join(" "))
     };
-    assert_eq!(scope(cx).as_deref(), Some("Applying settings on this computer"));
+    assert_eq!(scope(cx), None, "this computer goes without saying");
     let open = connection_act(&view, "connection-open-1", cx);
     cx.update(|window, cx| open(window, cx));
     tick(cx);

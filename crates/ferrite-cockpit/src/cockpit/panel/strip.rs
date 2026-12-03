@@ -1,20 +1,19 @@
-//! The Panel's head row and its empty body (ADR 0039; T3's
-//! `RightPanelTabs`, `t3-reference/panel-composer.md` §4.1): one strip of
-//! Surface tabs, the `+` after the last, and maximize at the row's end.
+//! The Panel's head row and its empty body (ADR 0039), the prototype's
+//! `.tabs`: one strip of Surface tabs, the `+` after the last, and
+//! maximize at the row's end. The prototype draws no maximize: it stays
+//! clear until the pointer or the keyboard comes to it, and stands while
+//! the Panel is maximized; every tab's menu offers it too.
 //!
-//! A tab is 24 tall and never wider than 144; the shown one carries the
-//! selection, the others read subtle and wash under the pointer. Its
-//! leading 16px button holds the kind's icon and, under the pointer, the
-//! tab's ×, so the tab never changes width. A middle click closes it; a
-//! right click opens its menu (Close, Close others, Close to the right,
-//! Close all, and a File's Copy path). Dragged sideways past
-//! `S3` and let go over another tab, it moves there; a
+//! A tab is the shared `controls::tab`, its title cut at
+//! `SURFACE_TAB_MAX_W`; the shown one carries the selection. A middle
+//! click closes it; a right click opens its menu (Close, Close others,
+//! Close to the right, Close all, Maximize panel or Restore panel size,
+//! and a File's Copy path). Dragged
+//! sideways past `S3` and let go over another tab, it moves there; a
 //! shorter move is still a click. On overflow a chevron stands at each end
 //! with more to show, easing by `tab_scroll_step` (snapping under reduced
 //! motion); the wheel's turn scrolls them sideways; the shown tab is
-//! scrolled into view. A Surface with work going on (a side chat
-//! answering, an agent working, background work) wears a pending dot at
-//! its icon's corner.
+//! scrolled into view.
 //!
 //! The `+` menu and "Open a surface" list the same openers (`Opener`), each
 //! with its letter; one that cannot run here is dimmed and says why.
@@ -23,7 +22,7 @@ use super::*;
 use crate::cockpit::menu_button::{Door, Edge};
 use ferrite_ui::tab_scroll::{self, Side};
 use ferrite_ui::components::{IconSize, Tip as _};
-use ferrite_ui::icons::{self, icon};
+use ferrite_ui::icons;
 
 /// One row of the `+` menu and of "Open a surface", in T3's order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,36 +74,6 @@ impl Opener {
             Self::Background => "G",
             Self::Overview => "O",
         }
-    }
-
-    fn icon(self) -> &'static str {
-        match self {
-            Self::Browser => icons::GLOBE,
-            Self::Terminal => icons::TERMINAL,
-            Self::Files => icons::FOLDER,
-            Self::Changes => icons::DIFF,
-            Self::PullRequest => icons::GIT_PULL_REQUEST,
-            Self::SideChat => icons::MESSAGES_SQUARE,
-            Self::Background => icons::CLOCK,
-            Self::Overview => icons::PANEL_RIGHT,
-        }
-    }
-}
-
-/// A Surface's icon in its tab. Overview and Background have no T3
-/// counterpart: the Panel's own `PANEL_RIGHT`, and `CLOCK` for work left
-/// running.
-fn surface_icon(id: &SurfaceId) -> &'static str {
-    match id {
-        SurfaceId::Overview => icons::PANEL_RIGHT,
-        SurfaceId::Changes => icons::DIFF,
-        SurfaceId::Files => icons::FOLDER,
-        SurfaceId::Background => icons::CLOCK,
-        SurfaceId::File(_) => icons::FILE,
-        SurfaceId::Browser => icons::GLOBE,
-        SurfaceId::Terminal(_) => icons::TERMINAL,
-        SurfaceId::SideChat(_) => icons::MESSAGES_SQUARE,
-        SurfaceId::PullRequest(_) => icons::GIT_PULL_REQUEST,
     }
 }
 
@@ -173,8 +142,9 @@ impl CockpitView {
         }
     }
 
-    /// The `+` menu's rows: every opener, its letter at the row's end, an
-    /// unavailable one disabled with its reason.
+    /// The `+` menu's rows (the prototype's `add` float): every opener by
+    /// its name alone, its letter at the row's end, an unavailable one
+    /// disabled with its reason.
     pub(in crate::cockpit) fn surface_menu_rows(
         &self,
         thread: ThreadKey,
@@ -184,7 +154,6 @@ impl CockpitView {
             .into_iter()
             .map(|opener| {
                 let mut item = menu::Item::new(opener.label()).shortcut(opener.letter());
-                item.leading = Some((opener.icon(), ferrite_ui::theme::TEXT_2));
                 if let Some(why) = self.opener_unavailable(thread, opener, cx) {
                     item.disabled = true;
                     item.why = Some(why.into());
@@ -232,6 +201,12 @@ impl CockpitView {
                 at + 1 < count,
             ),
             row("Close all".into(), MenuVerb::CloseAllSurfaces, count > 0),
+            None,
+            row(
+                if state.maximized { "Restore panel size" } else { "Maximize panel" }.into(),
+                MenuVerb::TogglePanelMaximized,
+                true,
+            ),
         ]);
         rows
     }
@@ -264,6 +239,7 @@ impl CockpitView {
             MenuVerb::CloseAllSurfaces => {
                 self.close_surfaces(thread, CloseSelection::All, cx)
             }
+            MenuVerb::TogglePanelMaximized => self.toggle_panel_maximized(thread, cx),
             MenuVerb::CopyPath => {
                 if let SurfaceId::File(path) = &id {
                     cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
@@ -273,23 +249,9 @@ impl CockpitView {
         }
     }
 
-    /// Whether a Surface has work going on that its tab should say (T3's
-    /// pending dot): a side chat answering, background work running.
-    pub(crate) fn surface_pending(&self, thread: ThreadKey, id: &SurfaceId, cx: &gpui::App) -> bool {
-        match id {
-            SurfaceId::SideChat(tab) => self.side_chat_running(thread, *tab, cx),
-            SurfaceId::Background => self.cockpit.read(cx).thread(thread).is_some_and(|open| {
-                open.transcript()
-                    .background_calls()
-                    .any(|call| call.in_background())
-            }),
-            _ => false,
-        }
-    }
-
     /// A tab's title (T3's `surfaceTitle`): the singletons' names, a file's
-    /// name (a command's own), the shell's `Terminal N`, the side chat's
-    /// title.
+    /// name (a command's own), the first shell's `Terminal` and the later
+    /// ones' `Terminal N`, the side chat's title.
     fn surface_title(&self, thread: ThreadKey, id: &SurfaceId, cx: &gpui::App) -> SharedString {
         match id {
             SurfaceId::Overview => "Overview".into(),
@@ -298,15 +260,16 @@ impl CockpitView {
             SurfaceId::Background => "Background".into(),
             SurfaceId::Browser => "Browser".into(),
             SurfaceId::File(path) => self.file_surface_title(thread, path, cx),
+            SurfaceId::Terminal(1) => "Terminal".into(),
             SurfaceId::Terminal(number) => format!("Terminal {number}").into(),
             SurfaceId::SideChat(tab) => self.panel.side_chat.read(cx).title(thread, *tab),
             SurfaceId::PullRequest(number) => format!("#{number}").into(),
         }
     }
 
-    /// The head row: the tabs in a strip that scrolls sideways, the `+`
-    /// after it, then maximize, short of the title bar's Panel toggle at
-    /// the window's edge. The gaps drag the window.
+    /// The head row, the prototype's `.tabs`: `HEAD` high, `S4` in, the
+    /// tabs `S1` apart in a strip that scrolls sideways, the `+` after it,
+    /// then maximize at the row's end. The gaps drag the window.
     pub(super) fn surface_head(&self, thread: ThreadKey, cx: &mut Context<Self>) -> Div {
         use ferrite_ui::theme::*;
         let state = self.panel.surfaces.get(thread);
@@ -326,19 +289,21 @@ impl CockpitView {
         let plus = self.surface_plus(thread, cx);
         // Each face its own id: a tooltip shown before the toggle belongs to
         // the old face and goes with it, not left reading the old label.
-        let (id, glyph) = if maximized {
-            ("panel-restore", icons::MINIMIZE)
+        let (id, glyph, name) = if maximized {
+            ("panel-restore", icons::MINIMIZE, "Restore panel size")
         } else {
-            ("panel-maximize", icons::MAXIMIZE)
-        };
-        let name = if maximized {
-            "Restore panel size"
-        } else {
-            "Maximize panel"
+            ("panel-maximize", icons::MAXIMIZE, "Maximize panel")
         };
         let semantics = Semantics::button(name);
         let handle = self.panel.focus.register(PanelControl::Maximize, semantics.clone(), cx);
+        let shown = if maximized {
+            1.
+        } else {
+            ferrite_ui::motion::hover_t(&ferrite_ui::pointer::hover_key(&id.into()))
+        };
         let maximize = controls::icon_stop(id, glyph, IconSize::Standard, &handle, &semantics, cx)
+            .opacity(shown)
+            .focus_visible(|style| ferrite_ui::components::control_focus(style).opacity(1.))
             .occlude()
             .tip(name)
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
@@ -360,23 +325,22 @@ impl CockpitView {
                 cx,
             )
         };
-        // The title bar's tools keep the row's right end.
-        let toggle = TITLE_TOOLS_W + S2;
         div()
             .debug_selector(|| "panel-head".into())
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(S2))
+            .gap(px(S1))
             .h(px(HEAD))
             .pl(px(S4))
-            .pr(px(super::tools_inset() + toggle))
+            .pr(px(S4 + CAPTION_ALLOWANCE))
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_w_0()
                     .items_center()
+                    .gap(px(S1))
                     .children(chevron(Side::Left))
                     .child(
                         // As wide as the tabs and no wider, so the `+`
@@ -386,7 +350,7 @@ impl CockpitView {
                             .debug_selector(|| "panel-tabs".into())
                             .flex()
                             .items_center()
-                            .gap(px(S2))
+                            .gap(px(S1))
                             .min_w_0()
                             .overflow_x_scroll()
                             .track_scroll(&**scroll)
@@ -401,13 +365,7 @@ impl CockpitView {
                             .children(strip),
                     )
                     .children(chevron(Side::Right))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_shrink_0()
-                            .pl(px(S2))
-                            .child(plus),
-                    ),
+                    .child(plus),
             )
             .child(maximize)
     }
@@ -417,7 +375,7 @@ impl CockpitView {
         self.panel.tabs_scroll.running(cx) || self.tools.files.read(cx).tabs_scrolling(cx)
     }
 
-    /// One tab (T3's `group/tab`, see the module doc).
+    /// One tab (see the module doc).
     fn surface_tab(
         &self,
         thread: ThreadKey,
@@ -426,114 +384,25 @@ impl CockpitView {
         active: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        use ferrite_ui::components::ContextPress as _;
         use ferrite_ui::theme::*;
         let element = gpui::ElementId::from(SharedString::from(format!("panel-tab-{at}")));
-        let key = ferrite_ui::pointer::hover_key(&element);
         let selector = surface_selector(id);
-        let close_id = id.clone();
-        // Read from the tab's own hover, not a group hover: a display that
-        // changes between prepaint and paint panics gpui.
-        let hovered = ferrite_ui::motion::hover_t(&key) > 0.;
-        let glyph = if hovered {
-            div()
-                .flex()
-                .debug_selector({
-                    let selector = selector.clone();
-                    move || format!("{selector}-x")
-                })
-                .child(icon(icons::CLOSE, ICON_SM, TEXT))
-        } else {
-            // A pull request's icon says its state, in its state's ink.
-            let (glyph, ink) = match (id, self.pr_tone(thread, cx)) {
-                (SurfaceId::PullRequest(_), Some(tone)) => (tone.glyph(), tone.ink()),
-                _ => (
-                    surface_icon(id),
-                    if active { TEXT } else { TEXT_2 },
-                ),
-            };
-            let pending = self.surface_pending(thread, id, cx).then(|| {
-                div()
-                    .debug_selector({
-                        let selector = selector.clone();
-                        move || format!("{selector}-pending")
-                    })
-                    .absolute()
-                    .right(px(-S1))
-                    .bottom(px(-S1))
-                    .size(px(DOT))
-                    .rounded_full()
-                    .bg(rgb(ink))
-            });
-            div()
-                .relative()
-                .flex()
-                .child(icon(glyph, ICON_SM, ink))
-                .children(pending)
-        };
-        let close_key = SharedString::from(format!("panel-tab-close-{at}"));
-        let close = div()
-            .id(close_key.clone())
-            .debug_selector({
-                let selector = selector.clone();
-                move || format!("{selector}-close")
-            })
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .justify_center()
-            .size(px(MARK))
-            .rounded(px(R_CAP))
-            .hover_control(close_key)
-            .child(glyph)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                view.close_surface(thread, &close_id, cx);
-            }));
         let pressed = id.clone();
         let middle = id.clone();
         let held = id.clone();
         let control = PanelControl::Tab(id.clone());
-        let semantics = Semantics::tab(self.surface_title(thread, id, cx), active);
+        let title = self.surface_title(thread, id, cx);
+        let semantics = Semantics::tab(title.clone(), active);
         let handle = self.panel.focus.register(control.clone(), semantics.clone(), cx);
-        div()
-            .id(element)
+        let label = div().max_w(px(SURFACE_TAB_MAX_W)).truncate().child(title);
+        let view = cx.entity().downgrade();
+        ferrite_ui::controls::tab(element, label, active, cx)
             .debug_selector(move || selector.clone())
-            .relative()
-            .flex()
             .flex_shrink_0()
-            .items_center()
-            .gap(px(S1))
-            .h(px(CTL_SM))
-            .max_w(px(SURFACE_TAB_MAX_W))
-            .pl(px(S3))
-            .pr(px(S4))
-            .rounded(px(R_CTL))
-            .text_size(px(T_SM))
-            .font_weight(W_LABEL)
             .occlude()
-            .map(|face| {
-                // The shown tab carries the selection, and steps it up
-                // under the pointer; the rest wash.
-                if active {
-                    face.hover_carried(key).text_color(rgb(TEXT))
-                } else {
-                    face.hover_row(key).text_color(rgb(if hovered {
-                        TEXT
-                    } else {
-                        TEXT_2
-                    }))
-                }
-            })
-            .map(|tab| controls::focusable(tab, &handle, &semantics))
+            .map(|tab| controls::button_stop(tab, &handle, &semantics))
             .child(self.panel.focus.measured(control))
-            .child(close)
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(self.surface_title(thread, id, cx)),
-            )
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
                 view.activate_surface(thread, &pressed, cx);
             }))
@@ -561,17 +430,11 @@ impl CockpitView {
                     view.close_surface(thread, &middle, cx);
                 }),
             )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |view, event: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    view.open_context_menu(
-                        MenuTarget::SurfaceTab { thread, at },
-                        event.position,
-                        cx,
-                    );
-                }),
-            )
+            .context_press(move |position, _, cx| {
+                let _ = view.update(cx, |view, cx| {
+                    view.open_context_menu(MenuTarget::SurfaceTab { thread, at }, position, cx);
+                });
+            })
             .into_any_element()
     }
 
@@ -580,7 +443,7 @@ impl CockpitView {
         let semantics = Semantics::button("Open a surface");
         let handle = self.panel.focus.register(PanelControl::Plus, semantics.clone(), cx);
         let plus =
-            controls::icon_stop("panel-plus", icons::PLUS, IconSize::Compact, &handle, &semantics, cx)
+            controls::icon_stop("panel-plus", icons::PLUS, IconSize::Standard, &handle, &semantics, cx)
                 .occlude()
                 .child(self.panel.focus.measured(PanelControl::Plus));
         self.doors()
@@ -609,9 +472,9 @@ impl CockpitView {
         );
     }
 
-    /// "Open a surface": the Panel with no tab shown (T3's empty panel).
-    /// Its rows are the `+` menu's; a bare letter, the arrows and ⏎ work
-    /// while it holds the keyboard.
+    /// "Open a surface": the Panel with no tab shown, a group of the `+`
+    /// menu's rows, each its label and letter; a bare letter, the arrows
+    /// and ⏎ work while it holds the keyboard.
     pub(super) fn surface_empty(&self, thread: ThreadKey, cx: &mut Context<Self>) -> AnyElement {
         use ferrite_ui::theme::*;
         let highlight = self.panel.empty_highlight;
@@ -619,25 +482,22 @@ impl CockpitView {
             let why = self.opener_unavailable(thread, opener, cx);
             let id = SharedString::from(format!("panel-open-{}", opener.letter()));
             let selector = id.to_string();
-            let key = ferrite_ui::pointer::hover_key(&gpui::ElementId::from(id.clone()));
-            div()
-                .id(id)
+            let label = div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .when(why.is_some(), |label| label.text_color(rgb(TEXT_3)))
+                .child(opener.label());
+            let letter = div()
+                .flex_shrink_0()
+                .font_family(FONT_CODE)
+                .font_weight(W_CODE)
+                .text_size(px(T_XS))
+                .text_color(rgb(TEXT_3))
+                .child(opener.letter());
+            ferrite_ui::components::row_button(id, div().flex().flex_1().child(label).child(letter), highlight == at, cx)
                 .debug_selector(move || selector.clone())
-                .flex()
-                .items_center()
-                .gap(px(S4))
-                .w_full()
-                .h(px(BAR))
-                .px(px(S4))
-                .rounded(px(R_CARD))
-                .text_size(px(T_MD))
-                .when(why.is_some(), |row| row.opacity(0.5))
-                .when(highlight == at, |row| row.bg(HOVER))
-                .when(why.is_none(), |row| row.hover_raised(key))
-                .when_some(why, |row, why| row.tooltip(ferrite_ui::menu::tooltip(why)))
-                .child(icon(opener.icon(), ICON, TEXT_2))
-                .child(div().flex_1().min_w_0().truncate().child(opener.label()))
-                .child(ferrite_ui::components::key_cap(opener.letter()))
+                .when_some(why, |row, why| row.tip(why))
                 .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
                     view.run_opener(thread, opener, cx);
                 }))
@@ -657,7 +517,6 @@ impl CockpitView {
             )
             .flex()
             .flex_col()
-            .items_center()
             .flex_1()
             .min_h_0()
             .on_key_down(cx.listener(move |view, event: &gpui::KeyDownEvent, _, cx| {
@@ -666,23 +525,9 @@ impl CockpitView {
                 }
             }))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                ferrite_ui::group::groups()
                     .w_full()
-                    .max_w(px(SURFACE_EMPTY_W))
-                    .py(px(S7))
-                    .child(
-                        div()
-                            .debug_selector(|| "panel-empty-head".into())
-                            .mb(px(S5))
-                            .text_center()
-                            .text_size(px(T_MD))
-                            .font_weight(W_LABEL)
-                            .text_color(rgb(TEXT))
-                            .child("Open a surface"),
-                    )
-                    .child(div().flex().flex_col().gap(px(S1)).children(rows)),
+                    .child(ferrite_ui::group::group("panel-empty-list", "Open a surface", None).children(rows)),
             )
             .into_any_element()
     }

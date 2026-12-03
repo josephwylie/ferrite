@@ -42,15 +42,17 @@ use ferrite_core::protocol::{
 };
 use ferrite_core::pull_request::{PrSource, PrState, PrTarget};
 use ferrite_core::ThreadKey;
-use ferrite_ui::components::{IconSize, MenuDoor};
+use ferrite_ui::components::{tabular, text_button, ButtonKind, IconSize, MenuDoor};
 use ferrite_ui::icons::{self, icon};
+use ferrite_ui::list_row::{group_head, group_row};
 use ferrite_ui::menu;
 use ferrite_ui::pointer::{Pointer as _, PointerPressed as _};
 use ferrite_ui::source::Source;
+use ferrite_ui::status_mark::Mark;
 use ferrite_ui::stop::{self, Semantics};
 use gpui::prelude::*;
 use gpui::{
-    div, px, rgb, AnyElement, AnyView, Bounds, ClickEvent, Context, Div, EventEmitter,
+    div, px, rgb, AnyElement, AnyView, App, Bounds, ClickEvent, Context, Div, EventEmitter,
     FocusHandle, Pixels, SharedString, WeakEntity, Window,
 };
 
@@ -123,6 +125,16 @@ impl PrTone {
 
     pub fn settled(self) -> bool {
         matches!(self, Self::Merged | Self::Closed)
+    }
+
+    /// The state as the one chip: its glyph and word in its ink.
+    pub fn chip(self) -> Div {
+        use ferrite_ui::theme::*;
+        ferrite_ui::components::chip()
+            .font_weight(W_LABEL)
+            .text_color(rgb(self.ink()))
+            .child(icon(self.glyph(), ICON_SM, self.ink()))
+            .child(self.label())
     }
 }
 
@@ -679,7 +691,7 @@ impl PullRequestView {
             .text_size(px(T_SM))
             .child(self.pr_header(target, shown.branch, reading, more, &stops, cx))
             .children(self.pr_action_notice(target, cx))
-            .child(self.pr_content(shown, code, &stops, &this))
+            .child(self.pr_content(shown, code, &stops, &this, cx))
             .into_any_element()
     }
 
@@ -694,13 +706,14 @@ impl PullRequestView {
         code: Option<AnyView>,
         stops: &HashMap<PrStop, FocusHandle>,
         this: &WeakEntity<Self>,
+        cx: &App,
     ) -> Div {
         let PrShown { target, tab, branch } = shown;
         let read = self.reads.get(target);
         let snapshot = read.and_then(|read| read.snapshot.as_ref());
         let body = match (snapshot, read.and_then(PrRead::failure)) {
             (Some(pr), _) => match tab {
-                PrTab::Summary => self.pr_summary(target, pr),
+                PrTab::Summary => self.pr_summary(target, pr, this, cx),
                 PrTab::Guide => self.pr_guide(target, branch, pr, this),
                 PrTab::Timeline => self.pr_timeline(target, pr),
                 PrTab::Code => code.map_or_else(|| div().into_any_element(), AnyView::into_any_element),
@@ -710,7 +723,7 @@ impl PullRequestView {
         };
         let notice = read.and_then(|read| match (read.reading(), read.failure()) {
             (true, _) if snapshot.is_some() => Some(pr_refreshing()),
-            (_, Some(failure)) => Some(pr_failed(target, failure, snapshot.is_some(), this)),
+            (_, Some(failure)) => Some(pr_failed(target, failure, snapshot.is_some(), this, cx)),
             _ => None,
         });
         div()
@@ -799,7 +812,7 @@ impl PullRequestView {
                     }),
             );
         let primary = if tone.settled() || !branch_pr {
-            pr_pill(tone).into_any_element()
+            tone.chip().debug_selector(|| "pr-pill".into()).into_any_element()
         } else {
             self.pr_primary(target, tone, stops, cx)
         };
@@ -955,8 +968,9 @@ impl PullRequestView {
         use ferrite_ui::theme::*;
         let (said, ink, buttons) = self.pr_action_words(target)?;
         let buttons = buttons.into_iter().map(|(id, label, retry)| {
-            let chip =
-                pr_chip(id, label).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+            let chip = text_button(id, ButtonKind::Plain, label, false, cx)
+                .debug_selector(move || id.into())
+                .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     if retry {
                         view.retry(target, cx);
@@ -970,7 +984,7 @@ impl PullRequestView {
             if retry {
                 chip
             } else {
-                chip.w(px(PR_LEAVE_CHIP_W)).justify_center()
+                chip.w(px(PR_LEAVE_CHIP_W))
             }
         });
         Some(
@@ -1073,6 +1087,9 @@ impl PullRequestView {
             .border_t(px(HAIRLINE_W))
             .border_color(LINE)
             .flex()
+            // In the Panel's width the checks and the comments drop under
+            // the views.
+            .flex_wrap()
             .flex_shrink_0()
             .items_center()
             .gap(px(S4))
@@ -1109,76 +1126,46 @@ impl PullRequestView {
             .into_any_element()
     }
 
-    /// Summary: the description and checks below the persistent PR identity.
-    fn pr_summary(&self, target: PrTarget, pr: &WirePr) -> AnyElement {
+    /// Summary, as the prototype's PR tab reads a pull request: the
+    /// description, then its checks and its comments as groups
+    /// (`list_row::group_head`), their rows' words `S6` in as the
+    /// description's are.
+    fn pr_summary(
+        &self,
+        target: PrTarget,
+        pr: &WirePr,
+        this: &WeakEntity<Self>,
+        cx: &App,
+    ) -> AnyElement {
         use ferrite_ui::theme::*;
-        let checks = pr
-            .checks
-            .iter()
-            .enumerate()
-            .map(|(index, check)| {
-                let (glyph, ink) = match check.status {
-                    WireCheckStatus::Success => (icons::CHECK_CIRCLE, OK),
-                    WireCheckStatus::Failure => (icons::X_CIRCLE, DANGER),
-                    WireCheckStatus::Running | WireCheckStatus::Pending => {
-                        (icons::CIRCLE_DASHED, WARN)
-                    }
-                    WireCheckStatus::Skipped | WireCheckStatus::Unknown => {
-                        (icons::CIRCLE_MINUS, TEXT_2)
-                    }
-                };
-                let row = div()
-                    .id(("pr-check", index))
-                    .debug_selector(move || format!("pr-check-{index}"))
-                    .flex()
-                    .items_center()
-                    .gap(px(S4))
-                    .h(px(ROW))
-                    .child(icon(glyph, ICON_SM, ink))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(SharedString::from(check.name.clone())),
-                    );
-                match check.url.clone() {
-                    Some(url) => row
-                        .cursor_pointer()
-                        .hover(|row| row.underline())
-                        .child(icon(icons::EXTERNAL, ICON_SM, TEXT_2))
-                        .on_click(move |_: &ClickEvent, _, cx| cx.open_url(&url))
-                        .into_any_element(),
-                    None => row.into_any_element(),
-                }
-            })
-            .collect::<Vec<_>>();
+        let checks = (!pr.checks.is_empty()).then(|| {
+            let passed = pr.checks.iter().filter(|check| check.status == WireCheckStatus::Success);
+            let count = format!("{} of {}", passed.count(), pr.checks.len());
+            pr_group("pr-checks-group", "Checks", count, check_rows(pr, cx))
+        });
+        let comments = (!pr.comments.is_empty()).then(|| {
+            let rows = comment_rows(target, pr, this, cx);
+            pr_group("pr-comments-group", "Comments", pr.comments.len().to_string(), rows)
+        });
         pr_scroll("pr-summary")
+            .px(px(S6 - S4))
             .when(!pr.body.is_empty(), |summary| {
                 summary.child(
                     div()
                         .debug_selector(|| "pr-body".into())
-                        .mt(px(S5))
+                        .px(px(S4))
                         .child(self.pr_prose(format!("pr-body-{target:?}"), &pr.body)),
                 )
             })
-            .when(!pr.checks.is_empty(), |summary| {
-                summary
-                    .child(
-                        div()
-                            .mt(px(S5))
-                            .font_weight(W_LABEL)
-                            .text_color(rgb(TEXT_2))
-                            .child("Checks"),
-                    )
-                    .children(checks)
-            })
+            .children(checks)
             .when(pr.more_checks(), |summary| {
-                summary.child(pr_more(
+                summary.child(div().px(px(S4)).child(pr_more(
                     "pr-more-checks",
                     "More checks than are shown. See all on the forge",
                     &pr.url,
-                ))
+                )))
             })
+            .children(comments)
             .into_any_element()
     }
 
@@ -1336,6 +1323,7 @@ impl PullRequestView {
                         .rounded(px(R_CTL))
                         .bg(SEL)
                         .font_family(FONT_CODE)
+                        .font_weight(W_CODE)
                         .text_size(px(T_SM))
                         .text_color(rgb(TEXT_2))
                         .overflow_x_hidden()
@@ -1418,6 +1406,7 @@ fn pr_failed(
     failure: &PrFailure,
     stale: bool,
     this: &WeakEntity<PullRequestView>,
+    cx: &gpui::App,
 ) -> AnyElement {
     use ferrite_ui::theme::*;
     let said = if stale {
@@ -1429,10 +1418,12 @@ fn pr_failed(
     } else {
         failure.note.clone()
     };
-    let retry = pr_chip("pr-retry", "Retry").on_click(on(this, move |_, _: &ClickEvent, _, cx| {
-        cx.stop_propagation();
-        cx.emit(PrEvent::Read(target));
-    }));
+    let retry = text_button("pr-retry", ButtonKind::Plain, "Retry", false, cx)
+        .debug_selector(|| "pr-retry".into())
+        .on_click(on(this, move |_, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            cx.emit(PrEvent::Read(target));
+        }));
     div()
         .debug_selector(|| "pr-failed".into())
         .flex()
@@ -1468,6 +1459,122 @@ fn on<E: ?Sized + 'static>(
     }
 }
 
+/// One of Summary's groups, the prototype's: its head, then its rows `S1`
+/// apart, `S4` under what stands before it.
+fn pr_group(
+    selector: &'static str,
+    name: &'static str,
+    count: String,
+    rows: Vec<AnyElement>,
+) -> Div {
+    use ferrite_ui::theme::*;
+    div()
+        .debug_selector(move || selector.into())
+        .flex()
+        .flex_col()
+        .gap(px(S1))
+        .mt(px(S4))
+        .child(group_head(name, count))
+        .children(rows)
+}
+
+/// The checks as the prototype's PR tab rolls them up: each that has not
+/// passed a row of its own over its state, first; then those that passed
+/// as one row naming them over "All pass", or over how many when others
+/// did not. A row opens its run on the forge, the passed row the PR's
+/// checks there.
+fn check_rows(pr: &WirePr, cx: &App) -> Vec<AnyElement> {
+    use ferrite_ui::theme::*;
+    let checks_page = format!("{}/checks", pr.url);
+    let open = |url: String| move |_: &ClickEvent, _: &mut Window, cx: &mut App| cx.open_url(&url);
+    let mut rows: Vec<AnyElement> = pr
+        .checks
+        .iter()
+        .enumerate()
+        .filter(|(_, check)| check.status != WireCheckStatus::Success)
+        .map(|(index, check)| {
+            let (mark, state) = match check.status {
+                WireCheckStatus::Failure => (Some(Mark::Dot(DANGER)), "Failed"),
+                WireCheckStatus::Running => (Some(Mark::Working), "Running"),
+                WireCheckStatus::Pending => (Some(Mark::Working), "Waiting"),
+                WireCheckStatus::Skipped => (None, "Skipped"),
+                WireCheckStatus::Success | WireCheckStatus::Unknown => (None, "Unknown"),
+            };
+            let url = check.url.clone().unwrap_or_else(|| checks_page.clone());
+            group_row(("pr-check", index), mark, check.name.clone(), state, cx)
+                .debug_selector(move || format!("pr-check-{index}"))
+                .on_click(open(url))
+                .into_any_element()
+        })
+        .collect();
+    let passed: Vec<&str> = pr
+        .checks
+        .iter()
+        .filter(|check| check.status == WireCheckStatus::Success)
+        .map(|check| check.name.as_str())
+        .collect();
+    if !passed.is_empty() {
+        let meta = if rows.is_empty() {
+            "All pass".to_string()
+        } else {
+            format!("{} pass", passed.len())
+        };
+        rows.push(
+            group_row("pr-checks-passed", Some(Mark::Dot(OK)), passed.join(", "), meta, cx)
+                .debug_selector(|| "pr-checks-passed".into())
+                .on_click(open(checks_page))
+                .into_any_element(),
+        );
+    }
+    rows
+}
+
+/// The comments as the prototype's PR tab lists them: each its bubble,
+/// its first line (a review with no words, its verdict) over who wrote
+/// it and how long ago. A row opens Timeline, where it reads whole.
+fn comment_rows(
+    target: PrTarget,
+    pr: &WirePr,
+    this: &WeakEntity<PullRequestView>,
+    cx: &App,
+) -> Vec<AnyElement> {
+    use ferrite_ui::theme::*;
+    pr.comments
+        .iter()
+        .enumerate()
+        .map(|(index, comment)| {
+            let line = comment
+                .body
+                .lines()
+                .find(|line| !line.trim().is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    let verdict = comment.verdict.and_then(ferrite_ui::pull_request::review_verdict);
+                    verdict.map(|(text, _)| text.to_string())
+                })
+                .unwrap_or_else(|| comment.anchor.clone());
+            let age = stamp_age(&comment.created_at);
+            let meta = if age.is_empty() {
+                comment.author.clone()
+            } else {
+                format!("{} \u{b7} {age}", comment.author)
+            };
+            group_row(
+                ("pr-comment-row", index),
+                Some(Mark::Icon(icons::MESSAGE_CIRCLE, TEXT_3)),
+                line,
+                meta,
+                cx,
+            )
+            .debug_selector(move || format!("pr-comment-row-{index}"))
+            .on_click(on(this, move |view, _: &ClickEvent, _, cx| {
+                view.select(target, PrTab::Timeline, false, cx);
+            }))
+            .into_any_element()
+        })
+        .collect()
+}
+
 /// The way past a read's cap: `url`, the PR where the forge holds the rest.
 fn pr_more(id: &'static str, said: &'static str, url: &str) -> AnyElement {
     use ferrite_ui::theme::*;
@@ -1486,29 +1593,6 @@ fn pr_more(id: &'static str, said: &'static str, url: &str) -> AnyElement {
         .child(icon(icons::EXTERNAL, ICON_SM, TEXT_2))
         .on_click(move |_: &ClickEvent, _, cx| cx.open_url(&url))
         .into_any_element()
-}
-
-/// A merged or closed PR's pill (T3's outline Badge): its state's icon and
-/// word in its ink.
-pub(crate) fn pr_pill(tone: PrTone) -> Div {
-    use ferrite_ui::theme::*;
-    div()
-        .debug_selector(|| "pr-pill".into())
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(S2))
-        .h(px(CTL_SM))
-        .min_w(px(CTL_SM))
-        .px(px(S3))
-        .rounded(px(R_CARD))
-        .border_1()
-        .border_color(LINE)
-        .bg(HOVER)
-        .font_weight(W_LABEL)
-        .text_color(rgb(tone.ink()))
-        .child(icon(tone.glyph(), ICON, tone.ink()))
-        .child(tone.label())
 }
 
 /// A refresh over the last good content: it stays, a mark turns above it.
@@ -1540,6 +1624,10 @@ type PrNotice = (String, u32, Vec<(&'static str, &'static str, bool)>);
 /// The width of the chip that dismisses a notice, whatever it is called.
 const PR_LEAVE_CHIP_W: f32 = 112.;
 
+/// The PR over every view, headed as the prototype's PR tab heads it: its
+/// title 13/500, its branches `INSET_XS` under it in code at `T_SM` in
+/// `TEXT_3` with its files and lines changed at their end, then who opened
+/// it, when it last changed, and the command that checks it out.
 fn pr_identity(pr: &WirePr) -> Div {
     use ferrite_ui::theme::*;
     let author = pr.author.as_ref().map(|author| {
@@ -1547,15 +1635,15 @@ fn pr_identity(pr: &WirePr) -> Div {
             .debug_selector(|| "pr-author".into())
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(S3))
             .child(
                 div()
-                    .size(px(16.))
+                    .size(px(ICON_LG))
                     .rounded_full()
                     .bg(SEL)
                     .children(pr.author_avatar_url.as_ref().map(|url| {
                         gpui::img(SharedString::from(url.clone()))
-                            .size(px(16.))
+                            .size(px(ICON_LG))
                             .rounded_full()
                     })),
             )
@@ -1579,8 +1667,8 @@ fn pr_identity(pr: &WirePr) -> Div {
             .debug_selector(|| "pr-files".into())
             .flex()
             .items_center()
-            .gap(px(6.))
-            .child(icon(icons::DIFF, 14., TEXT_2))
+            .gap(px(S3))
+            .child(icon(icons::DIFF, ICON, TEXT_3))
             .child(SharedString::from(format!(
                 "{count} {}",
                 if count == 1 { "file" } else { "files" }
@@ -1590,27 +1678,77 @@ fn pr_identity(pr: &WirePr) -> Div {
         .debug_selector(|| "pr-identity".into())
         .flex_shrink_0()
         .min_w_0()
-        .px(px(16.))
-        .pt(px(4.))
-        .pb(px(16.))
-        .text_size(px(12.))
-        .text_color(rgb(TEXT_2))
+        .px(px(S6))
+        .pt(px(S2))
+        .pb(px(S6))
+        .text_size(px(T_SM))
+        .line_height(px(LH_SM))
+        .text_color(rgb(TEXT_3))
         .child(
             div()
                 .debug_selector(|| "pr-title".into())
                 .truncate()
-                .text_size(px(16.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_size(px(T_MD))
+                .line_height(px(LH_MD))
+                .font_weight(W_LABEL)
                 .text_color(rgb(TEXT))
                 .child(SharedString::from(pr.title.clone())),
+        )
+        // Both rows wrap: in the Panel's width the counts and the checkout
+        // command drop under the branch and the author, nothing is cut.
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(S4))
+                .mt(px(INSET_XS))
+                .child(
+                    div()
+                        .flex()
+                        .flex_grow_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(S3))
+                        .font_family(FONT_CODE)
+                        .child(div().truncate().child(SharedString::from(pr.base.clone())))
+                        .child("←")
+                        .child(pr_copyable(
+                            "pr-copy-head",
+                            pr.head.clone(),
+                            "Copy branch name",
+                        )),
+                )
+                // The counts wrap as one.
+                .child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(S4))
+                        .children(files)
+                        .children(pr.additions.map(|count| {
+                            tabular(div())
+                                .debug_selector(|| "pr-additions".into())
+                                .text_color(rgb(OK))
+                                .child(SharedString::from(format!("+{count}")))
+                        }))
+                        .children(pr.deletions.map(|count| {
+                            tabular(div())
+                                .debug_selector(|| "pr-deletions".into())
+                                .text_color(rgb(DANGER))
+                                .child(SharedString::from(format!("−{count}")))
+                        })),
+                ),
         )
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
-                .gap(px(8.))
-                .min_h(px(20.))
-                .mt(px(8.))
+                .gap(px(S4))
+                .min_h(px(CTL_XS))
+                .mt(px(S4))
                 .children(author)
                 .when(pr.author.is_some() && pr.updated_at.is_some(), |row| {
                     row.child("·")
@@ -1623,45 +1761,6 @@ fn pr_identity(pr: &WirePr) -> Div {
                         format!("gh pr checkout {}", pr.number),
                         "Copy checkout command",
                     )
-                })),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .min_h(px(20.))
-                .mt(px(16.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_w_0()
-                        .items_center()
-                        .gap(px(6.))
-                        .font_family(FONT_CODE)
-                        .child(div().truncate().child(SharedString::from(pr.base.clone())))
-                        .child("←")
-                        .child(pr_copyable(
-                            "pr-copy-head",
-                            pr.head.clone(),
-                            "Copy branch name",
-                        )),
-                )
-                .children(files)
-                .children(pr.additions.map(|count| {
-                    div()
-                        .debug_selector(|| "pr-additions".into())
-                        .font_family(FONT_CODE)
-                        .text_color(rgb(OK))
-                        .child(SharedString::from(format!("+{count}")))
-                }))
-                .children(pr.deletions.map(|count| {
-                    div()
-                        .debug_selector(|| "pr-deletions".into())
-                        .font_family(FONT_CODE)
-                        .text_color(rgb(DANGER))
-                        .child(SharedString::from(format!("−{count}")))
                 })),
         )
 }
@@ -1681,25 +1780,6 @@ fn pr_copyable(id: &'static str, text: String, tooltip: &'static str) -> gpui::S
         .on_click(move |_: &ClickEvent, _, cx| {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(value.clone()))
         })
-}
-
-fn pr_chip(id: &'static str, label: &'static str) -> gpui::Stateful<Div> {
-    use ferrite_ui::theme::*;
-    div()
-        .id(id)
-        .debug_selector(|| id.into())
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .h(px(CTL_SM))
-        .px(px(S4))
-        .rounded(px(R_CTL))
-        .bg(SEL)
-        .font_weight(W_LABEL)
-        .text_color(rgb(TEXT))
-        .hover_control(ferrite_ui::pointer::hover_key(&gpui::ElementId::from(id)))
-        .press_control()
-        .child(label)
 }
 
 fn pr_note(note: SharedString) -> AnyElement {
