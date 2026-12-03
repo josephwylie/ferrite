@@ -1113,10 +1113,10 @@ fn a_machines_notice_sits_on_a_rows_grid(cx: &mut TestAppContext) {
     let row = debug_bounds(cx, format!("nav-thread-{}", mine.thread().get())).expect("the row");
     let title = debug_bounds(cx, format!("nav-title-{}", mine.thread().get())).expect("its title");
     let words = cx.debug_bounds("nav-notice-words").expect("the notice's words");
-    let dot = cx.debug_bounds("nav-notice-dot").expect("the notice's dot");
+    let mark = cx.debug_bounds("nav-notice-mark").expect("the notice's mark");
     assert_eq!(words.left(), title.left(), "its words on the title's edge");
     let slot = row.left() + px(S4 + ICON / 2.0);
-    assert!((dot.center().x - slot).abs() <= px(0.5), "its dot in the mark's slot: {dot:?}");
+    assert!((mark.center().x - slot).abs() <= px(0.5), "its dot in the mark's slot: {mark:?}");
 }
 
 /// This computer's rows keep their bare ids and name no machine, beside
