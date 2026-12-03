@@ -16,9 +16,8 @@ fn an_unreadable_settings_file_is_never_saved_over(cx: &mut TestAppContext) {
         CockpitView::new_with_settings(core, Provider::Claude, prefs, cx)
     });
     tick(cx);
-    view.read_with(cx, |view, _| {
-        assert!(view.unreadable_told, "the window said so")
-    });
+    let told = cx.update(|window, _| window.debug_text("notification-card")).unwrap_or_default().join(" ");
+    assert!(told.contains("Settings could not be read"), "the window says so: {told}");
 
     view.update(cx, |view, cx| {
         view.change_settings(|settings| settings.confirm_delete = false, cx)
