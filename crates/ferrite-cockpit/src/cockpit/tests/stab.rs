@@ -686,7 +686,7 @@ fn the_ui_and_code_faces_follow_what_the_text_is(cx: &mut TestAppContext) {
 
     // Activity reads in the app's words, as the prompt does: a group's
     // summary, a call's line (its argument an inline code span, below).
-    // A quick turn closes on no stamp (`pane::turn_stamp`).
+    // A completed turn closes on no row of its own (`rows::draws_nothing`).
     for (what, prefix) in [
         ("prompt", format!("literal-{namespace}-{prompt:?}-0")),
         ("group summary", format!("literal-{namespace}-{group:?}-0")),

@@ -377,8 +377,10 @@ pub(crate) struct AgentRowCx<'a> {
 /// Two or more agents started together: a step row (the bot, `3
 /// subagents`, how they stand in `T_SM` `TEXT_3`, how long they have run,
 /// a chevron that turns when it opens), and open, their rows in a step
-/// list (`tools::step_list`) that snaps open.
+/// list (`tools::step_list`) that snaps open. `leader` is the first of
+/// `members`.
 pub(crate) fn render_agent_steps(
+    leader: &Block,
     members: &[Block],
     row_cx: &RowCx,
     steps: AgentStepsCx,
@@ -390,9 +392,6 @@ pub(crate) fn render_agent_steps(
         clock,
         rows,
     } = steps;
-    let Some(leader) = members.first() else {
-        return div().into_any_element();
-    };
     let tools: Vec<&ToolBlock> = text::group_tools(members).collect();
     let key = tools
         .first()

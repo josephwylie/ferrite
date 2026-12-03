@@ -8,7 +8,7 @@ use gpui::{div, prelude::*, px, AnyElement, App, Context, Entity, MouseButton, S
 
 use super::actions::{actions_listener, answer_first, message_actions, message_time, MESSAGE_GROUP};
 use super::divider::{compaction_divider, date_divider, earlier_boundary, note_line, parent_divider};
-use super::rows::{live_anchor, RowKind, TranscriptRow};
+use super::rows::{live_anchor, Held, RowKind, TranscriptRow};
 use super::{message_menu, turns, LineDisclosure, TranscriptEvent, TranscriptView};
 use crate::pane::{self, DisclosureId, DisclosureState};
 use crate::select::TextRuns;
@@ -158,47 +158,31 @@ impl TranscriptView {
         row: &TranscriptRow,
         selection: &TextRuns,
         view: Option<Entity<Self>>,
-        window: Option<&mut Window>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if row.kind() == RowKind::Working {
-            return match &self.input.presentation.working {
-                Some(working) => working.header(),
-                None => div().into_any_element(),
-            };
-        }
-        if row.kind() == RowKind::Boundary {
-            return earlier_boundary(self.input.presentation.earlier, view);
-        }
-        if row.kind() == RowKind::Parent {
-            return match &self.input.presentation.parent {
-                Some(parent) => parent_divider(parent, view),
-                None => div().into_any_element(),
-            };
-        }
-        if row.kind() == RowKind::LiveTail {
-            return match &self.input.presentation.working {
-                Some(working) => {
+        if let Some(held) = row.held() {
+            return match held {
+                Held::Heading(heading) => heading.render(),
+                Held::Parent(parent) => parent_divider(parent, view),
+                Held::Live(working) => {
                     let disclosure = view.and_then(|view| self.line_disclosure(view));
                     working.live(row.blocks(), disclosure, cx)
                 }
-                None => div().into_any_element(),
-            };
-        }
-        if let Some(fold) = row.fold() {
-            return self.render_fold(fold, view, cx);
-        }
-        if row.kind() == RowKind::Tail {
-            return match (&self.input.presentation.tail, window) {
-                (Some(tail), Some(window)) => div()
+                Held::Tail(tail) => div()
                     .debug_selector(|| "transcript-tail".into())
                     .w_full()
                     .min_w_0()
                     .flex_shrink_0()
                     .child((tail.render)(window, cx))
                     .into_any_element(),
-                _ => div().into_any_element(),
             };
+        }
+        if row.kind() == RowKind::Boundary {
+            return earlier_boundary(self.input.presentation.earlier, view);
+        }
+        if let Some(fold) = row.fold() {
+            return self.render_fold(fold, view, cx);
         }
         let blocks = row.blocks();
         if row.kind() == RowKind::Divider {
@@ -538,10 +522,10 @@ impl TranscriptView {
         row: &TranscriptRow,
         row_cx: &pane::block::RowCx,
         view: Option<Entity<Self>>,
-        window: Option<&mut Window>,
+        window: &mut Window,
         cx: &App,
     ) -> AnyElement {
-        let Some(id) = Self::group_id(row) else {
+        let (Some(id), Some(leader)) = (Self::group_id(row), row.blocks().first()) else {
             return div().into_any_element();
         };
         let expanded = self.group_expanded(row);
@@ -563,6 +547,7 @@ impl TranscriptView {
                 Vec::new()
             };
             return pane::render_agent_steps(
+                leader,
                 row.blocks(),
                 row_cx,
                 pane::AgentStepsCx {
@@ -595,6 +580,7 @@ impl TranscriptView {
                 .collect()
         };
         let group = pane::tools::render_tool_group(
+            leader,
             row.blocks(),
             row_cx,
             pane::tools::GroupCx {
@@ -605,10 +591,8 @@ impl TranscriptView {
             },
             cx,
         );
-        if let (Some(list), Some(window)) = (list.as_deref(), window) {
-            if !list.settled() {
-                window.request_animation_frame();
-            }
+        if list.as_deref().is_some_and(|list| !list.settled()) {
+            window.request_animation_frame();
         }
         group
     }

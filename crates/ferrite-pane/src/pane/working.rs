@@ -34,20 +34,21 @@ impl PartialEq for WorkingTail {
 }
 
 impl WorkingTail {
-    /// The header's key while a turn runs; `None` with no turn running (a
-    /// Session starting).
-    pub(crate) fn header_key(&self) -> Option<u64> {
+    /// The running turn's header row, while a turn runs; `None` with no
+    /// turn running (a Session starting).
+    pub(crate) fn heading(&self) -> Option<TurnHeading> {
         match &*self.state {
-            Working::Turn { header, .. } => Some(hash_of(header)),
-            _ => None,
+            Working::Turn { header, .. } => Some(TurnHeading(header.clone())),
+            Working::Starting { .. } => None,
         }
     }
 
-    /// The running turn's header (`turn_header`).
-    pub(crate) fn header(&self) -> AnyElement {
-        match &*self.state {
-            Working::Turn { header, .. } => turn_header(header).into_any_element(),
-            _ => div().into_any_element(),
+    /// A Session starting, `key` its live row's.
+    #[cfg(test)]
+    pub(crate) fn starting(key: u64) -> Self {
+        Self {
+            key,
+            state: Rc::new(Working::Starting { still: true }),
         }
     }
 
@@ -85,6 +86,27 @@ fn hash_of(value: &impl std::hash::Hash) -> u64 {
 enum Working {
     Turn { header: Header, live: Live },
     Starting { still: bool },
+}
+
+/// The running turn's header row (`turn_header`) as the transcript's rows
+/// carry it: equal while it draws the same.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TurnHeading(Header);
+
+impl TurnHeading {
+    pub(crate) fn render(&self) -> AnyElement {
+        turn_header(&self.0).into_any_element()
+    }
+
+    /// A header whose clock reads `seconds`.
+    #[cfg(test)]
+    pub(crate) fn reading(seconds: &str) -> Self {
+        Self(Header {
+            started: None,
+            seconds: Some(seconds.to_owned()),
+            compacting: false,
+        })
+    }
 }
 
 /// The running turn's header facts.

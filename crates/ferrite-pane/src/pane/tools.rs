@@ -371,8 +371,9 @@ impl GroupList {
 /// in it, that plus the member's body, never past the transcript's height),
 /// scrolling in itself, pinned to its end while it is there. Shut, a
 /// working call alone stands under it, so a live suite's bar stays in view.
-/// Opening and shutting snap.
+/// Opening and shutting snap. `leader` is the first of `members`.
 pub(crate) fn render_tool_group(
+    leader: &Block,
     members: &[Block],
     row_cx: &RowCx,
     state: GroupCx,
@@ -384,9 +385,6 @@ pub(crate) fn render_tool_group(
         list,
         view_h,
     } = state;
-    let Some(leader) = members.first() else {
-        return div().into_any_element();
-    };
     let leader_key = text::group_tools(members)
         .next()
         .map_or_else(|| format!("{:?}", leader.id), |tool| tool.call.clone());

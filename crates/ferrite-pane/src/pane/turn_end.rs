@@ -78,16 +78,15 @@ pub fn strip_button(
         .flex_shrink_0()
 }
 
-/// How a turn ended (`text::turn_stamp`), one selectable run that copies
-/// back as it reads: an interrupted one is a muted activity line, all
-/// `TEXT_2` (the operator did it; nothing failed); a failed one leads
-/// with `failed` in `DANGER`. A completed turn has no row at its end: its
-/// fold says how long it worked.
+/// How a turn that did not complete ended (`TurnEnd::text`), one
+/// selectable run that copies back as it reads: an interrupted one is a
+/// muted activity line, all `TEXT_2` (the operator did it; nothing
+/// failed); a failed one leads with `failed` in `DANGER`. A completed
+/// turn's end is never a row (`rows::draws_nothing`): its fold says how
+/// long it worked.
 pub(super) fn turn_end(block: BlockId, end: &ferrite_core::transcript::TurnEnd, row_cx: &RowCx) -> AnyElement {
     use ferrite_core::TurnOutcome;
-    let Some(text) = text::turn_stamp(end) else {
-        return div().into_any_element();
-    };
+    let text = end.text();
     let mut highlights = separators(&text);
     if matches!(end.outcome, TurnOutcome::Error(_)) && text.starts_with(theme::words::FAILED) {
         highlights.insert(

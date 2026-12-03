@@ -50,7 +50,7 @@ pub use usage::{
     plan_usage_fraction, plan_usage_popover, plan_usage_ring, usage_ink,
 };
 pub(crate) use work_row::{StepControl, StepPress};
-pub(crate) use working::{turn_fold, FoldFace};
+pub(crate) use working::{turn_fold, FoldFace, TurnHeading};
 pub use working::{background_clock, background_link, working_tail, WorkingFacts, WorkingTail};
 pub(crate) use wrap_up::render_wrap_up;
 #[cfg(test)]
@@ -1836,7 +1836,7 @@ mod tests {
     impl Render for ShowsBlocks {
         fn render(
             &mut self,
-            _window: &mut gpui::Window,
+            window: &mut gpui::Window,
             cx: &mut Context<Self>,
         ) -> impl IntoElement {
             self.display_revision = self.display_revision.wrapping_add(1);
@@ -1900,7 +1900,7 @@ mod tests {
             let selection = self.selection.clone();
             self.transcript.update(cx, |transcript, cx| {
                 transcript.reconcile(presentation, || body, selection, cx);
-                transcript.assert_text_projection(cx);
+                transcript.assert_text_projection(window, cx);
             });
             self.transcript.clone()
         }
@@ -2556,8 +2556,8 @@ mod tests {
         let blocks: Vec<Block> = transcript.blocks().to_vec();
         let ids: Vec<ferrite_core::transcript::BlockId> = blocks
             .iter()
-            // A completed turn's end draws no row (`text::turn_stamp`).
-            .filter(|block| !matches!(&block.body, Body::TurnEnd(end) if text::turn_stamp(end).is_none()))
+            // A completed turn's end draws no row (`rows::draws_nothing`).
+            .filter(|block| !matches!(&block.body, Body::TurnEnd(end) if end.completed()))
             .map(|block| {
                 if block.markdown.is_some() {
                     block.markdown_run.unwrap_or(block.id)
@@ -3086,9 +3086,8 @@ mod tests {
         assert_eq!(text::byte_size(3 * 1024 * 1024), "3.0 MB");
     }
 
-    /// A turn's end leads with the lexicon's own lowercase words; a
-    /// finished one says nothing at its end (its fold says how long it
-    /// worked, however quick).
+    /// A turn's end that did not complete leads with the lexicon's own
+    /// lowercase words.
     #[test]
     fn turn_ends_speak_the_lexicon() {
         use ferrite_core::transcript::TurnEnd;
@@ -3102,16 +3101,10 @@ mod tests {
             output_tokens: Some(3_700),
         };
         use ferrite_core::TurnOutcome::*;
-        use text::turn_stamp;
-        assert_eq!(turn_stamp(&end(Completed, 100)), None);
-        assert_eq!(turn_stamp(&end(Completed, 322_000)), None);
+        assert_eq!(end(Interrupted, 100).text(), "You stopped after 0.1s");
         assert_eq!(
-            turn_stamp(&end(Interrupted, 100)).as_deref(),
-            Some("You stopped after 0.1s")
-        );
-        assert_eq!(
-            turn_stamp(&end(Error("API Error: 529 overloaded".into()), 100)).as_deref(),
-            Some("failed \u{b7} 0.1s \u{b7} API Error: 529 overloaded")
+            end(Error("API Error: 529 overloaded".into()), 100).text(),
+            "failed \u{b7} 0.1s \u{b7} API Error: 529 overloaded"
         );
     }
 
