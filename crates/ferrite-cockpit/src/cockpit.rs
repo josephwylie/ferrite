@@ -9,7 +9,6 @@ mod attachments;
 mod background_dialog_view;
 mod background_work;
 pub(crate) mod beside;
-mod board_layouts;
 mod branch_reads;
 mod browser;
 #[cfg(feature = "browser-smoke")]
@@ -69,7 +68,7 @@ mod settings_view;
 mod setup_sync;
 mod sheets;
 mod side_chat_view;
-mod slot_drag;
+mod files_drag;
 mod rename;
 mod returns;
 use ferrite_ui::components::rename_field;
@@ -106,7 +105,7 @@ use std::time::Duration;
 use ferrite_client::cockpit::{Cockpit, ProviderChoice, ThreadView};
 use ferrite_core::draft::DraftTarget;
 use ferrite_core::followup;
-use ferrite_core::layout::{self, Edge, SeamId, Tree, Zone};
+use ferrite_core::layout;
 use ferrite_core::roster::PaneIdentity;
 use ferrite_core::sound::Sound;
 use ferrite_pane::page::PageSource;
@@ -154,7 +153,7 @@ use ferrite_pane::decision;
 use ferrite_pane::cell::footer::{effort_chip_label, effort_in_force, tuning_hold, turn_running};
 #[cfg(test)]
 use ferrite_pane::cell::footer::{plugins, TUNING_BUSY_HINT, TUNING_PENDING_HINT};
-use ferrite_pane::cell::{band_trigger, PaneDrag, HERO_TRIGGER};
+use ferrite_pane::cell::{band_trigger, HERO_TRIGGER};
 use ferrite_pane::pane::{self, PaneView};
 use ferrite_ui::menu;
 use ferrite_pane::select::TranscriptText;
@@ -390,16 +389,11 @@ pub struct CockpitView {
     usage_popover_held: bool,
     /// Why the last Session control was refused (`session_control`).
     session_control_error: session_control::SessionControlError,
-    /// The board's bounds as the last frame laid it out: what an act (a
-    /// seam press, a drop) measures in when it has no window to measure.
+    /// The board's bounds as the last frame laid it out: what an act
+    /// measures in when it has no window to measure.
     board: std::cell::Cell<layout::Rect>,
-    /// A board slot or native files being dragged: the lifted slot, the
-    /// wash a release would fill, the slots' sizes for its ghost, the Pane
-    /// the files hover (`slot_drag`).
-    slot_drag: slot_drag::SlotDrag,
-    /// Each board's arrangement as the operator left it, and the seam
-    /// being dragged (`board_layouts`).
-    board_layouts: board_layouts::BoardLayouts,
+    /// The Pane native files are being dragged over (`files_drag`).
+    files_drag: files_drag::FilesDrag,
     /// The operator's settings and where they save; every change saves.
     prefs: Preferences,
     /// What each Thread's Composer holds unsent.
@@ -454,9 +448,8 @@ pub struct CockpitView {
     task_toasts: std::collections::HashMap<(MachineId, String), ferrite_core::factory_board::Status>,
     /// The empty board: its selected row and the list's own focus.
     empty_board: Entity<ferrite_nav::empty_board::EmptyBoardView>,
-    /// Each Thread's reader slot (its Review) sliding open or shut
-    /// (`beside.rs`).
-    reader_slides: beside::ReaderSlides,
+    /// The Review's column as the operator sized it (`beside.rs`).
+    review_column: beside::ReviewColumn,
     columns: columns::Columns,
     /// The machines this window holds (ADR 0026, ADR 0045); `None` in a
     /// window on an Engine of its own.
@@ -828,8 +821,7 @@ impl CockpitView {
             session_control_error: Default::default(),
             facts: Facts::with_auto_title(prefs.settings.auto_title),
             board: std::cell::Cell::new(layout::Rect::default()),
-            slot_drag: Default::default(),
-            board_layouts: Default::default(),
+            files_drag: Default::default(),
             unsent: drafts::Unsent::load(&prefs.dir),
             cited_sources,
             prefs,
@@ -854,7 +846,7 @@ impl CockpitView {
             prs,
             task_toasts: Default::default(),
             empty_board,
-            reader_slides: Default::default(),
+            review_column: Default::default(),
             machines,
         };
         // A Cockpit notification is the earliest common point after core
@@ -1465,7 +1457,7 @@ impl CockpitView {
 impl Render for CockpitView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         ferrite_ui::motion::hover_frame_start(cx);
-        self.tend_reader_slides(cx);
+        self.measure_review_column(window);
         if let Some((_, editor)) = self.rename.shown() {
             let line = editor.read(cx).focus_handle(cx);
             if !line.is_focused(window) {
@@ -1486,8 +1478,7 @@ impl Render for CockpitView {
         // loops). Each reads what this frame drew, never the clock again: a
         // slide that ended between the draw and here still asks for the one
         // frame that lands it at rest.
-        let sliding =
-            self.reader_slides.moving() || self.columns.moving() || self.tabs_scrolling(cx);
+        let sliding = self.columns.moving() || self.tabs_scrolling(cx);
         let fading = ferrite_ui::motion::hover_fades_active();
         if fading || sliding {
             // A blend is drawn again by the view that paints it alone: a
@@ -1914,24 +1905,12 @@ impl CockpitView {
             frame().flex().child(self.factory_board(window, cx))
         } else if self.prs_shown() {
             frame().flex().child(self.prs.clone())
-        } else if let Some((board, tree)) = self
-            .board(cx)
-            .and_then(|board| self.board_tree(board, cx).map(|tree| (board, tree)))
-        {
-            // A board is its split tree: the Pane and its reader at the
-            // rects the tree gives them, a grab band over the seam, and —
-            // while a slot is being dragged — the wash that says what a
-            // release would do. Absolute geometry, so a seam drag moves
-            // exactly the two sides it sits between.
-            self.tree_board(board, tree, window, cx)
         } else if visible.is_empty() {
             // Nothing open: the board says how to start instead of lying
             // blank.
             frame().flex().child(self.empty_board.clone())
         } else {
-            // The shown Pane, the whole board. No tree lays out slots
-            // here, so none of its sizes stands.
-            self.slot_drag.laid_out([]);
+            // The shown Pane, the whole board.
             frame()
                 .flex()
                 .flex_col()
@@ -1942,7 +1921,8 @@ impl CockpitView {
         // content card (`window_row`), then what floats over them. Chrome
         // inherits `FONT_UI` with tabular figures.
         let panel = self.panel_element(window, cx);
-        let card = self.content_card(self.view_head(cx), grid, panel);
+        let review = self.review_column(cx);
+        let card = self.content_card(self.view_head(cx), grid, review, panel);
         div()
             .flex()
             .flex_col()
@@ -2110,29 +2090,20 @@ impl CockpitView {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|view, event: &MouseUpEvent, _, cx| {
-                    view.end_seam_drag(cx);
                     view.finish_nav_resize(cx);
+                    view.review_pointer_released();
                     view.panel_pointer_released(event.position, cx);
-                    if view.slot_drag.release() {
-                        cx.notify();
-                    }
                 }),
             )
-            .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, window, cx| {
+            .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
                 // The pointer inside the nav column holds the tree's order
                 // still (C8); leaving it re-ranks.
                 let inside = f32::from(event.position.x) < view.nav_width();
                 view.nav_view
                     .update(cx, |nav, cx| nav.set_hovered(inside, cx));
                 view.nav_pointer_moved(event.position, event.dragging(), cx);
+                view.review_pointer_moved(event.position, event.dragging(), cx);
                 view.panel_pointer_moved(event.position, event.dragging(), cx);
-                if view.board_layouts.seam_held() {
-                    if event.dragging() {
-                        view.drag_seam(event.position, window, cx);
-                    } else {
-                        view.end_seam_drag(cx);
-                    }
-                }
             }))
             // A press anywhere the popovers did not swallow dismisses the
             // open Composer menu, picker and band popover — Pane bodies,

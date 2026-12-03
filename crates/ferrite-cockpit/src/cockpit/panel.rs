@@ -253,10 +253,14 @@ fn panel_w(state: &ThreadSurfaces, window: f32, nav: f32) -> f32 {
 }
 
 impl CockpitView {
-    /// The Pane whose panel shows this frame (see the module doc), if any.
+    /// The Pane whose panel shows this frame (see the module doc), if any:
+    /// none while its Review holds the side of the content card.
     pub(super) fn panel_pane(&self, cx: &gpui::App) -> Option<usize> {
         let index = self.panel_candidate_index(cx)?;
         let pane = &self.panes[index];
+        if pane.review.is_open() {
+            return None;
+        }
         match pane.thread() {
             Some(thread) => self.panel_open(thread),
             None => pane.read(cx).preview.is_open(),
@@ -315,6 +319,13 @@ impl CockpitView {
     }
 
     pub(super) fn apply_surface(&mut self, thread: ThreadKey, action: SurfaceAction) -> bool {
+        // Shown, the panel takes the side of the content card back from
+        // the Review (`beside.rs`).
+        if matches!(action, SurfaceAction::Open(_) | SurfaceAction::Reopen | SurfaceAction::SetOpen(true)) {
+            if let Some(index) = self.pane_for(thread) {
+                self.panes[index].review.close();
+            }
+        }
         self.panel.surfaces.apply(thread, self.prefs.settings.panel_shown, action)
     }
 
@@ -618,13 +629,15 @@ impl CockpitView {
     /// are, and the operator's choice is what a Thread's Panel next starts
     /// as. A draft's Panel, shown for its preview alone, puts the preview
     /// away. Showing asks the Thread's Session for a fresh context reading.
+    /// With the Review open, the panel shows in its place.
     pub(super) fn toggle_panel_now(&mut self, cx: &mut Context<Self>) {
         let Some(owner) = self.panel_candidate(cx) else {
             return;
         };
         let shown = match owner.thread() {
             Some(thread) => {
-                let shown = !self.panel_open(thread);
+                let reviewing = self.pane_for(thread).is_some_and(|index| self.panes[index].review.is_open());
+                let shown = reviewing || !self.panel_open(thread);
                 self.apply_surface(thread, SurfaceAction::SetOpen(shown));
                 if shown {
                     self.refresh_context(thread, cx);

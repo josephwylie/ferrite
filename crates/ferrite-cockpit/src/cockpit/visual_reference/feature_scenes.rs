@@ -32,7 +32,6 @@ pub(super) const STATES: &[&str] = &[
     "review-pr",
     "review-search",
     "reader-line",
-    "review-slide",
     "review-comment",
     "review-notices",
     "review-error",
@@ -90,15 +89,6 @@ pub(super) fn build(state: &str) -> (Scene, Setup) {
         "review-pr" => review(Staged::Pr),
         "review-search" => review(Staged::Search),
         "reader-line" => reader(),
-        "review-slide" => {
-            // The Review halfway through its slide in beside the Pane.
-            let (scene, setup) = review(Staged::Uncommitted);
-            let held: Setup = Box::new(move |view, window, cx| {
-                view.fixture_hold_reader(Some(0.5));
-                setup(view, window, cx)
-            });
-            (scene, held)
-        }
         "review-comment" => review(Staged::Comment),
         "review-notices" => review(Staged::Notices),
         "review-error" => review(Staged::Error),
@@ -183,7 +173,7 @@ fn review(staged: Staged) -> (Scene, Setup) {
         let reading = view.prefs.settings.reading_size;
         let review =
             cx.new(|cx| ReviewView::new(composer.clone(), ReviewScope::Uncommitted, reading, cx));
-        view.panes[index].review.show(review.clone(), "main".into());
+        view.panes[index].review.show(review.clone());
         window.focus(&review.focus_handle(cx), cx);
         review.update(cx, |review, cx| {
             review.show(ReviewScope::Uncommitted, changed_files(), cx)

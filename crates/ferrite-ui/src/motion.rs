@@ -37,9 +37,8 @@
 //! | slim row action | [`HOVER_REVEAL`] 150ms standard | under the pointer a slim row's time fades out and its Revive or Wake fades in; its badge comes up from 40% greyscale |
 //! | undo notice | [`UNDO_NOTICE`] 200ms Tailwind `ease-out` | the foot's `Parked, Undo ⌘Z` fades in, and out before it goes |
 //! | thread-state line | [`LINE_IN`] 150ms Tailwind `ease-out`, opacity only | the background-work line at the transcript's foot fades in when work begins; it goes at once |
-//! | sidebar (cmd-B), right panel | [`SLIDE`] 200ms CSS `ease-out` | the nav column and the Panel's column slide open and shut (`cockpit::columns`): the board follows the drawn width every frame, a reversal turns around from the width on screen, and what is sliding out takes no input. A drag, a maximize and a width floor change still land at once; reduced motion lands every one |
+//! | sidebar (cmd-B), Review, right panel | [`SLIDE`] 200ms CSS `ease-out` | the nav column, the Review's and the Panel's slide open and shut (`cockpit::columns`), each column's face laid out at its width at rest and clipped so it never re-wraps: the board follows the drawn width every frame, a reversal turns around from the width on screen, and what is sliding out takes no input. A drag, a maximize and a width floor change still land at once; reduced motion lands every one |
 //! | nav card recede | [`HOVER_REVEAL`] 150ms standard, opacity only | a receded working Thread card (70%) comes up to full under the pointer or the nav's keyboard cursor and goes back as it leaves; its fill and its hover strip snap; reduced motion snaps it too |
-//! | (Ferrite's) slot slide | [`SLOT_OPEN`] 240ms / [`SLOT_CLOSE`] 200ms, [`EASE_SNAP`] | the Review beside its Pane, in the reader slot (`cockpit/beside.rs`): a [`Reveal`] on its split's share (`Tree::reveal`) slides it in from its far edge while the Pane narrows, every frame, its content laid out at its resting size and clipped so it never re-wraps; closing slides it out, a little quicker, and only then is the slot removed; a flip mid-slide turns around; a seam drag lands it |
 //! | zoom | [`IMAGE_ZOOM`] 240ms | the image viewer's zoom (`image_viewer.rs`): a click between fit and actual size and ⌘= ⌘- ⌘0 ease the picture's scale with an interruptible [`Tween`] on its logarithm, the point under the pointer held still; a pinch and a pan follow the hand with no ease |
 //! | image in | [`FADE_QUICK`] 150ms | an image that lands in the viewer after its preview is up fades in; one replacing another crossfades with it (opacity only) |
 //! | chevron rotate | [`CHEVRON`] 200ms standard | every disclosure chevron (the transcript's step rows, a subagent card's, the nav's shelves, the Panel's folds) turns its quarter as its fold flips ([`settled`]); the folds themselves snap, as Claude's tool steps do. A turn's `Worked for` chevron never turns, as the prototype's does not |
@@ -369,17 +368,11 @@ pub const CHIP_OUT: MotionSpec = timed(theme::MOTION_CHIP_OUT);
 /// The usage ring's arc and ink moving to a new reading.
 pub const USAGE_ARC: MotionSpec = timed(theme::MOTION_USAGE_ARC);
 pub const USAGE_INK: MotionSpec = timed(theme::MOTION_USAGE_INK);
-/// The nav column and the right panel's column opening and shutting, and
-/// the model picker rail's pill sliding between providers.
+/// The nav column, the Review's and the right panel's opening and
+/// shutting, and the model picker rail's pill sliding between providers.
 pub const SLIDE: MotionSpec = timed(theme::MOTION_SLIDE);
 /// A scrollbar thumb fading out and widening.
 pub const SCROLLBAR_FADE: MotionSpec = timed(theme::MOTION_SCROLLBAR_FADE);
-/// A board slot sliding in beside its owner, and out again a little
-/// quicker (a [`Reveal`]): the Review beside its Pane.
-pub const SLOT_OPEN: MotionSpec = timed(theme::MOTION_SLOT_OPEN);
-pub const SLOT_CLOSE: MotionSpec = timed(theme::MOTION_SLOT_CLOSE);
-// A slot's exit is quicker than its entrance.
-const _: () = assert!(theme::MOTION_SLOT_CLOSE.ms < theme::MOTION_SLOT_OPEN.ms);
 
 /// The lightbox's picture growing in from where it was opened.
 pub const LIGHTBOX_GROW: MotionSpec = timed(theme::MOTION_LIGHTBOX);
@@ -1060,8 +1053,7 @@ impl Tween {
 /// owner lays the slot out at [`Reveal::value`] (a share of a split, a
 /// column's width), asks for frames while it is [`Reveal::running`], and
 /// keeps the slot until it is [`Reveal::shut`]: a slot outlives its close
-/// by its exit. The Review beside its Pane rides one (`SLOT_OPEN`,
-/// `SLOT_CLOSE`).
+/// by its exit. Each column of the window rides one (`SLIDE`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Reveal {
     open: bool,
@@ -2546,18 +2538,17 @@ mod tests {
         assert!(!tween.running(t0, true), "no frame is asked for");
     }
 
-    /// A slot slides in over `SLOT_OPEN` and out over `SLOT_CLOSE`, turns
-    /// around mid-flight from where it is, and is shut only once its exit
-    /// has run.
+    /// A slot slides in over `SLIDE` and out over it, turns around
+    /// mid-flight from where it is, and is shut only once its exit has run.
     #[test]
     fn a_reveal_slides_open_and_shut_and_turns_around() {
         let t0 = Instant::now();
         let ms = |m: u64| t0 + Duration::from_millis(m);
-        let mut slot = Reveal::opening(SLOT_OPEN, SLOT_CLOSE, t0);
+        let mut slot = Reveal::opening(SLIDE, SLIDE, t0);
         assert_eq!(slot.value(t0, false), 0.0, "it starts shut");
         let mid = slot.value(ms(60), false);
         assert!(mid > 0.0 && mid < 1.0 && slot.running(ms(60), false));
-        assert!(mid > 0.5, "an ease-out is past halfway at a quarter: {mid}");
+        assert!(mid > 0.3, "an ease-out is ahead of linear: {mid}");
 
         slot.set(false, ms(60), false);
         close(
@@ -2570,8 +2561,8 @@ mod tests {
             !slot.shut(ms(60), false),
             "a closing slot outlives its close"
         );
-        assert!(slot.shut(ms(60 + theme::MOTION_SLOT_CLOSE.ms), false));
-        assert_eq!(slot.value(ms(60 + theme::MOTION_SLOT_CLOSE.ms), false), 0.0);
+        assert!(slot.shut(ms(60 + theme::MOTION_SLIDE.ms), false));
+        assert_eq!(slot.value(ms(60 + theme::MOTION_SLIDE.ms), false), 0.0);
 
         slot.set(true, ms(400), false);
         slot.land(ms(410));
@@ -2579,7 +2570,7 @@ mod tests {
         assert!(!slot.running(ms(410), false));
 
         // At rest from the start: no entrance.
-        let rest = Reveal::open(SLOT_OPEN, SLOT_CLOSE, t0);
+        let rest = Reveal::open(SLIDE, SLIDE, t0);
         assert_eq!(rest.value(t0, false), 1.0);
         assert!(!rest.running(t0, false));
     }
@@ -2587,7 +2578,7 @@ mod tests {
     #[test]
     fn reduced_motion_snaps_a_reveal() {
         let t0 = Instant::now();
-        let mut slot = Reveal::opening(SLOT_OPEN, SLOT_CLOSE, t0);
+        let mut slot = Reveal::opening(SLIDE, SLIDE, t0);
         assert_eq!(slot.value(t0, true), 1.0);
         assert!(!slot.running(t0, true));
         slot.set(false, t0, true);

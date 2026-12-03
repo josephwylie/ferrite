@@ -124,10 +124,12 @@ fn comments(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> Vec
     })
 }
 
-/// The uncommitted edit opens beside the Thread holding the keyboard: the
-/// keys pick a range (the first ↓ its first line) and comment on it, esc closes the slot, and the next
-/// send carries the comment after the operator's words, as herdr-reviewr
-/// sends a review.
+/// The uncommitted edit opens from the palette beside the Thread, holding
+/// the keyboard from its first frame: the keys pick a range (the first ↓
+/// its first line) and comment on it, the Composer the palette was opened
+/// over hearing none of them; esc closes the Review, and the next send
+/// carries the comment after the operator's words, as herdr-reviewr sends
+/// a review.
 #[gpui::test]
 fn a_comment_on_the_uncommitted_work_rides_the_next_prompt(cx: &mut TestAppContext) {
     let (core, fake, _repo) = edited("review-uncommitted");
@@ -135,10 +137,14 @@ fn a_comment_on_the_uncommitted_work_rides_the_next_prompt(cx: &mut TestAppConte
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1440.), px(900.)));
     tick(cx);
-    open_review(&view, Scope::Uncommitted, cx);
+    cx.simulate_keystrokes("cmd-k");
+    tick(cx);
+    cx.simulate_input("Review changes");
+    cx.simulate_keystrokes("enter");
+    until(cx, |cx| cx.debug_bounds("review-lines").is_some());
     assert!(
-        cx.debug_bounds("review-head").is_some(),
-        "in the reader slot"
+        cx.update(|window, cx| view.read(cx).panes[0].review.focused(window, cx)),
+        "the Review holds the keyboard"
     );
     cx.simulate_keystrokes("down down shift-down c");
     tick(cx);
@@ -156,13 +162,17 @@ fn a_comment_on_the_uncommitted_work_rides_the_next_prompt(cx: &mut TestAppConte
     );
     assert!(
         cx.debug_bounds("review-attachment").is_some(),
-        "the comments wait on the shelf"
+        "the comments wait on the shelf, the Composer's line empty"
+    );
+    assert!(
+        view.read_with(cx, |view, cx| view.panes[0].read(cx).composer.read(cx).text().is_empty()),
+        "the Composer heard none of the Review's keys"
     );
     cx.simulate_keystrokes("escape");
     tick(cx);
     assert!(
         view.read_with(cx, |view, _| !view.panes[0].review.is_open()),
-        "esc closes the slot"
+        "esc closes the Review"
     );
     cx.simulate_input("Please address these.");
     cx.simulate_keystrokes("enter");

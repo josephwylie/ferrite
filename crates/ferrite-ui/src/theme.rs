@@ -616,8 +616,6 @@ pub const VIEW_TITLE_MIN_W: f32 = 5.0 * S4;
 pub const TRAFFIC_X: f32 = WINDOW_PAD + S4;
 pub const TRAFFIC_Y: f32 = WINDOW_PAD + (HEAD - ICON) / 2.0;
 pub const TRAFFIC_W: f32 = 3.0 * ICON + 2.0 * S3;
-/// Between Panes on the board, both axes.
-pub const GRID_GAP: f32 = ferrite_core::layout::GRID_GAP;
 
 // ----------------------------------------------------------------- panel
 
@@ -1016,15 +1014,9 @@ pub const SCROLLBAR_GUTTER: f32 = 2.0 * S1 + SCROLLBAR_THUMB_W_HOVER;
 // **One card**. The window is a row of the nav on the bare ground and
 // the content card (the Cockpit's `window_row`), `WINDOW_PAD` in from the
 // window's other edges, `R_PANE`, a `LINE` ring a hairline outside it. The
-// card is a row of the pane column (its head row, `HEAD`, over the board)
-// and the side panel, and clips them. A Pane fills the board flush,
-// square and unringed. Cells on a
-// board are `BOARD_SEAM` apart; a seam is the gutter's centre line and its
-// 9px grab band (`SEAM_GRAB` in the cockpit) that resizes its two sides,
-// clamped to 22–78% of the board. A default grid's aligned seams are one
-// line that drags as one, and under the pointer and while held the whole
-// line draws `SEAM_LINE_W` of `TEXT_3` in the gutter, fading in over
-// `MOTION_BUTTON_HOVER`.
+// card is a row of the pane column (its head row, `HEAD`, over the board),
+// the Review's column (`READER_SHARE` of it) and the side panel, and clips
+// them. A Pane fills the board flush, square and unringed.
 //
 // **The Pane.** `GROUND`, its content starting at its own edges: no
 // ring, no radius.
@@ -1075,17 +1067,6 @@ pub const CAPTION_RESIZE_EDGE: f32 = 4.0;
 pub const WINDOW_MIN_W: f32 = 640.0 + CAPTION_ALLOWANCE;
 pub const WINDOW_MIN_H: f32 = 26.0 * S6;
 
-/// 8px — the gutter between two cards on a board, the tree's gap
-/// (`layout::Tree::rects`): the core's `GRID_GAP`. Its centre line is the
-/// seam.
-pub const BOARD_SEAM: f32 = GRID_GAP;
-/// 2px — the line a seam draws in its gutter under the pointer and while
-/// held (`TEXT_3`); at rest the gutter alone separates the cards.
-pub const SEAM_LINE_W: f32 = S1;
-
-/// A dragged slot's ghost head's inline inset: one cell.
-pub const HEAD_PAD_X: f32 = CH;
-
 /// The `Background work` dialog (T3's `BackgroundWorkDetails`): a sheet
 /// 512 wide, one section per task 20px apart.
 pub const BACKGROUND_DIALOG_W: f32 = 32.0 * S6;
@@ -1108,15 +1089,10 @@ pub const CHECKS_ROW_H: f32 = ROW;
 /// before the code.
 pub const READER_NUMBER_W: f32 = 6.0 * CH;
 pub const READER_NUMBER_GAP: f32 = 2.0 * CH;
-/// The share of a Pane's slot a Review opening beside it takes, and how
-/// far a drag can take the seam between them (the board's 22–78%).
-pub const READER_SHARE: f32 = 0.5;
-
-/// The Pane a live drag picked up, dimmed in its slot until the release.
-pub const DRAG_SOURCE_OPACITY: f32 = 0.5;
-/// The miniature that rides the pointer while a slot is dragged: see-through
-/// enough that the board under it still reads.
-pub const DRAG_GHOST_OPACITY: f32 = 0.86;
+/// The share of the content card the Review's column takes until its edge
+/// is dragged: the prototype's `.reader` at flex 1.1 beside the pane
+/// column's 1.
+pub const READER_SHARE: f32 = 1.1 / 2.1;
 
 /// **The home**: what an empty board shows — the steel mark `HOME_MARK_H`
 /// tall, then `S6` lower the greeting (`components::greeting`)
@@ -1562,10 +1538,6 @@ pub const MOTION_LIGHTBOX_FROM_SCALE: f32 = 0.3;
 /// A tooltip, after gpui's 300ms delay; the nav's, T3's.
 pub const MOTION_TOOLTIP_IN: Timing = Timing { ms: 120, ease: EASE_SNAP };
 pub const MOTION_NAV_TOOLTIP_IN: Timing = Timing { ms: 150, ease: EASE_STANDARD };
-/// A board slot (the Review beside its Pane) slides in, and out a little
-/// quicker before it is removed.
-pub const MOTION_SLOT_OPEN: Timing = Timing { ms: 240, ease: EASE_SNAP };
-pub const MOTION_SLOT_CLOSE: Timing = Timing { ms: 200, ease: EASE_SNAP };
 /// The image viewer's zoom between fit and actual size.
 pub const MOTION_IMAGE_ZOOM: Timing = Timing { ms: 240, ease: EASE_EXPO };
 /// What a row shows under the pointer: a turn fold's words brightening, a
@@ -1577,7 +1549,8 @@ pub const MOTION_FOLD: Timing = Timing { ms: 150, ease: EASE_OUT_CSS };
 /// The nav list's FLIP: a row that moves, enters or leaves travels
 /// `MOTION_NAV_LIST_TRAVEL` at most.
 pub const MOTION_NAV_LIST: Timing = Timing { ms: 150, ease: EASE_OUT_CSS };
-/// The sidebar, the panel and the model picker's rail pill sliding.
+/// The sidebar, the Review, the panel and the model picker's rail pill
+/// sliding.
 pub const MOTION_SLIDE: Timing = Timing { ms: 200, ease: EASE_OUT_CSS };
 /// The Panel's tab strip easing to where a chevron sent it.
 pub const MOTION_TAB_SCROLL: Timing = Timing { ms: 200, ease: EASE_STANDARD };
