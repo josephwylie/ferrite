@@ -74,9 +74,8 @@ impl CockpitView {
         view
     }
 
-    /// The head's presses (a surface tab, Clear completed, New task), a
-    /// Task's card, and the open Task's panel's tabs, commands and the
-    /// Workers it had.
+    /// The head's presses (a surface tab, New task), a Task's card, and
+    /// the open Task's panel's tabs, commands and the Workers it had.
     fn on_factory_event(
         &mut self,
         _: Entity<FactoryView>,
@@ -92,7 +91,6 @@ impl CockpitView {
                 }
                 self.factory_surface(*surface, cx)
             }
-            FactoryEvent::Clear => self.clear_completed(cx),
             FactoryEvent::NewTask => self.open_new_task(cx),
             FactoryEvent::OpenTask(task) => {
                 if let Some(machine) = self.factory_machine() {
@@ -346,18 +344,20 @@ impl CockpitView {
         let toast = Notification::new()
             .id1::<TaskToast>(task_toast(machine, &task))
             .content(move |_, _, _| {
+                use ferrite_ui::theme::{T_MD, T_SM, TEXT_3, W_LABEL};
                 div()
                     .flex()
                     .flex_col()
                     .min_w_0()
-                    .text_sm()
+                    .text_size(px(T_MD))
+                    .child(div().truncate().font_weight(W_LABEL).child(heading.clone()))
                     .child(
                         div()
                             .truncate()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(heading.clone()),
+                            .text_size(px(T_SM))
+                            .text_color(rgb(TEXT_3))
+                            .child(line.clone()),
                     )
-                    .child(div().truncate().child(line.clone()))
                     .into_any_element()
             })
             .with_type(if status.needs_you() {
@@ -504,29 +504,16 @@ impl CockpitView {
             .collect()
     }
 
-    /// What the Factory's head and the Board draw: the Project and its
-    /// Factory as the board says them now, at a window of `query`'s size,
-    /// and the open Task's panel it asks for. Read while the Factory's view
-    /// draws, so it never reads that view: what it keeps comes in `query`.
+    /// What the Board draws: the Project's Factory as the board says it
+    /// now, and the open Task's panel it asks for. Read while the
+    /// Factory's view draws, so it never reads that view: what it keeps
+    /// comes in `query`.
     fn factory_inputs(&self, query: &FactoryQuery, cx: &gpui::App) -> Option<FactoryInputs> {
         let key = self.factory_project()?;
         let board = self.cockpit.read(cx).factory(key.machine());
         let project = key.project();
         Some(FactoryInputs {
-            title: self
-                .cockpit
-                .read(cx)
-                .project(key)
-                .map(|project| project.title.clone())
-                .unwrap_or_else(|| "Project".into()),
             cards: board.on_board(project).map(TaskCard::of).collect(),
-            board_w: self.board_rect(query.viewport, cx).w,
-            archived: board.archive(project, "").count(),
-            proposals: board
-                .proposals_of(project)
-                .filter(|proposal| proposal.status == ferrite_core::factory_board::ProposalStatus::Pending)
-                .count(),
-            workflows: board.workflows_of(project).count(),
             trouble: board.trouble_of(project).map(str::to_string),
             panel: query.panel.as_ref().and_then(|panel| self.task_panel_inputs(panel, cx)),
         })

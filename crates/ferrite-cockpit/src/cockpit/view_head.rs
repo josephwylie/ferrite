@@ -124,17 +124,17 @@ impl CockpitView {
         !self.empty_board_shown(cx) && !self.destination_shown() && self.focused_thread(cx).is_some()
     }
 
-    /// The Factory's crumbs: its Project, `Factory`, then the Task whose
-    /// panel is on screen.
+    /// The Factory's crumbs: its Project, `Factory`, `Archive` while the
+    /// Archive shows, then the Task whose panel is on screen.
     fn factory_crumbs(&self, cx: &gpui::App) -> Vec<AnyElement> {
         let (Some(project), Some(view)) = (self.factory_project(), self.factory()) else {
             return Vec::new();
         };
-        let surface = view.read(cx).surface();
-        let task = self
-            .open_task_now(cx)
-            .filter(|_| surface == Surface::Board);
-        let factory = if task.is_some() {
+        let view = view.read(cx);
+        let on_board = view.surface() == Surface::Board;
+        let archive = on_board && view.archive_shown();
+        let task = self.open_task_now(cx).filter(|_| on_board);
+        let factory = if task.is_some() || archive {
             quiet_crumb("Factory".into())
         } else {
             current_crumb("Factory".into())
@@ -143,6 +143,11 @@ impl CockpitView {
             quiet_crumb(self.project_title(project, cx)).into_any_element(),
             factory.debug_selector(|| "view-head-factory".into()).into_any_element(),
         ];
+        if archive {
+            let word: SharedString = "Archive".into();
+            let word = if task.is_some() { quiet_crumb(word) } else { current_crumb(word) };
+            crumbs.push(word.debug_selector(|| "view-head-archive".into()).into_any_element());
+        }
         crumbs.extend(task.map(|task| {
             current_crumb(task.title.clone().into())
                 .debug_selector(|| "view-head-task".into())

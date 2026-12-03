@@ -932,7 +932,7 @@ for _sid, _press, _landmark, _note in (
         ("factory-workflows", "factory-tab-workflows", "workflows-empty", "the Workflows tab: none yet"),
         ("factory-archive", "factory-archive", "factory-archive-list", "the Archive"),
         ("factory-new-task", "factory-new-task", "new-task-card", "the New task sheet"),
-        ("factory-task", "factory-card-t-3", "task-panel", "a Task that asks a question, opened")):
+        ("factory-task", "factory-card-t-5", "task-panel", "a Task that asks a question, opened")):
     def _factory_driver(press, landmark):
         def driver(look):
             factory_board(look)
@@ -1346,15 +1346,29 @@ def s_allowance_warning(look):
 
 
 def seed_factory(look):
+    """The prototype's board: two at work at once (Settings › Behaviour), so
+    the Tasks that end, give up or ask go first and free their places, then
+    two hold Working and the last three wait in Queued."""
     def build():
         run = look.run
         project = run.cli("project", "list")["projects"]
         pid = next(p["id"] for p in project if p["label"] == "Storefront")
-        for title in ("Checkout keeps the cart", "Toast timing for a finish", "Which currency for refunds?",
-                      "Push to the release branch", "Rate limit the sign-in route", "Lightbox closes on Escape",
-                      "Tax rounding in the invoice PDF", "Empty state for search", "Nav rail folds at 208px"):
-            run.cli("task", "start", title, "--project", pid)
-        time.sleep(8.0)
+        run.key("cmd-,")
+        run.wait("settings-card")
+        run.click("settings-page-behaviour")
+        run.click("settings-factory-limit-0")
+        run.key("escape")
+        started = {}
+        for title in ("Upgrade Postgres to 18", "Mermaid diagrams draw on screen", "Allowance warning at 80%",
+                      "Session import picker", "Which currency for refunds?", "Push to the release branch",
+                      "Checkout keeps the cart", "Toast timing for a finish", "Rate limit the sign-in route",
+                      "Lightbox closes on Escape", "Tax rounding in the invoice PDF", "Empty state for search",
+                      "Nav rail folds at 208px"):
+            started[title] = run.cli("task", "start", title, "--project", pid)["task"]["id"]
+        time.sleep(10.0)
+        # Unable to go on, it waits on you; stopped, it is the Stopped lane's.
+        run.cli("task", "stop", started["Upgrade Postgres to 18"])
+        time.sleep(1.0)
     look.once("factory", build)
 
 

@@ -975,10 +975,31 @@
    ]
   },
   {
+   "id": "worker-unable",
+   "match": [
+    "Upgrade Postgres to 18"
+   ],
+   "actions": [
+    {
+     "say": "The image's libpq is too old for Postgres 18."
+    },
+    {
+     "mcp": "report_outcome",
+     "args": {
+      "outcome": "unable",
+      "summary": "The base image's libpq is too old for Postgres 18."
+     }
+    }
+   ]
+  },
+  {
    "id": "worker-done",
    "match": [
     "Checkout keeps the cart",
-    "Toast timing for a finish"
+    "Toast timing for a finish",
+    "Session import picker",
+    "Allowance warning at 80%",
+    "Mermaid diagrams draw on screen"
    ],
    "actions": [
     {

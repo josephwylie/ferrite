@@ -299,6 +299,9 @@ pub const WINDOW_PAD: f32 = 8.0;
 pub const AGE_W: f32 = 28.0;
 /// A list row of two lines (the prototype's `.prrow`).
 pub const ROW_TALL: f32 = 44.0;
+/// A board's lane (the prototype's `.col6`), and its head.
+pub const LANE_W: f32 = 280.0;
+pub const LANE_HEAD: f32 = 36.0;
 
 // ----------------------------------------------------------------- motion
 

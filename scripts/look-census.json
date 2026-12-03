@@ -10,15 +10,15 @@
     "radius": 0,
     "duration": 14,
     "colour": 4,
-    "face": 1,
-    "size": 24
+    "face": 0,
+    "size": 23
   },
   "ferrite-factory": {
     "radius": 0,
     "duration": 0,
     "colour": 1,
     "face": 0,
-    "size": 9
+    "size": 6
   },
   "ferrite-focus-notify": {
     "radius": 0,
@@ -98,6 +98,6 @@
     "size": 11
   },
   "theme tokens": {
-    "named": 466
+    "named": 468
   }
 }

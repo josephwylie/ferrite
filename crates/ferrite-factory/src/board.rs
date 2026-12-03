@@ -1,12 +1,13 @@
-//! A Project's Factory board (ADR 0037, #220): its head, the surface shown
-//! (the Coordinator's, the Workflows editor, the Archive's list or the
-//! Board's six columns of Task cards) and the open Task's panel beside the
-//! columns.
+//! A Project's Factory board (ADR 0037, #220): the surface shown (the
+//! Coordinator's, the Workflows editor, the Archive's list or the Board's
+//! six lanes of Task cards) and the open Task's panel beside the lanes.
+//! Its surface tabs, the way to the Archive and New task stand at the end
+//! of the window's view head (`head_tools`), as the prototype's do.
 //!
 //! `FactoryView` owns what the Factory keeps while it stands in the
 //! window's board (ADR 0041): which surface shows and whether the Archive
 //! stands in the Board's place, the open Task and its panel's tab, the last
-//! command's note, the New task sheet as last closed, the columns' scroll,
+//! command's note, the New task sheet as last closed, the lanes' scroll,
 //! the skills found, the open picker's rows and its five leaf views. It
 //! reads the board through a `Source` the window makes over itself and a
 //! test over a fixture, asking with the open Task (`FactoryQuery`). What
@@ -20,14 +21,13 @@ use std::cell::Cell;
 
 use ferrite_core::factory_board::{self, Status, Task, TaskId};
 use ferrite_core::protocol::TaskAction;
-use ferrite_core::provider::Provider;
 use ferrite_core::ThreadKey;
+use ferrite_ui::components::{icon_button, inset_ring, led, text_button, ButtonKind, IconSize};
 use ferrite_ui::source::Source;
+use ferrite_ui::status_mark::{status_mark, Mark};
+use ferrite_ui::{icons, theme};
 use gpui::prelude::*;
-use gpui::{
-    div, px, rgb, AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, Pixels,
-    SharedString, Size, Window,
-};
+use gpui::{div, px, rgb, AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, SharedString, Window};
 
 use crate::archive::ArchiveView;
 use crate::coordinator::CoordinatorView;
@@ -42,76 +42,8 @@ mod panel;
 mod tests;
 pub use panel::{HadWorker, TaskPanel, WorkerTab};
 
-/// The Task panel's width beside the columns.
+/// The Task panel's width beside the lanes.
 pub const TASK_PANEL_W: f32 = 480.;
-/// A column's narrowest: the six share the board's width down to this,
-/// so they fit a 1440 pt window with the sidebar open, and the board
-/// scrolls sideways past it (the Task panel open, a narrower window).
-const COLUMN_MIN_W: f32 = 168.;
-
-/// How the six columns take the board's width: shared, when they fit at
-/// their narrowest; otherwise as many whole columns as fit share it, so a
-/// sideways scroll a column at a time starts and ends on a column's edge.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct ColumnFit {
-    /// Columns in view at once.
-    shown: usize,
-    /// Each one's width while they scroll; `None` while all six fit.
-    width: Option<f32>,
-}
-
-impl ColumnFit {
-    /// In a scroll area `area` wide: the columns in view and the gap after
-    /// each fill it but for one gap, the gutter its left pad keeps once
-    /// scrolled, so the next column starts at its right edge.
-    fn of(area: f32) -> Self {
-        let gap = ferrite_ui::theme::S5;
-        let room = area - gap;
-        let all = Status::ALL.len();
-        let shown = ((room / (COLUMN_MIN_W + gap)).floor() as usize).clamp(1, all);
-        Self {
-            shown,
-            width: (shown < all).then(|| (room / shown as f32 - gap).max(0.)),
-        }
-    }
-
-    /// A column and the gap after it.
-    fn step(self) -> f32 {
-        self.width
-            .map_or(0., |width| width + ferrite_ui::theme::S5)
-    }
-
-    /// The scroll that puts column `first` first: past the left pad, a
-    /// gap's gutter before it and the column before ending at the edge.
-    fn offset(self, first: usize) -> f32 {
-        match first {
-            0 => 0.,
-            _ => {
-                self.step() * first as f32 + ferrite_ui::theme::S6
-                    - ferrite_ui::theme::S5
-            }
-        }
-    }
-
-    /// The first column in view once column `at` is: the one now first
-    /// (at scroll `offset`) while `at` is in view from it, else the
-    /// nearest that brings `at` in.
-    fn first_showing(self, at: usize, offset: Pixels) -> usize {
-        let step = self.step();
-        if step <= 0. {
-            return 0;
-        }
-        let now = (-f32::from(offset) / step).round().max(0.) as usize;
-        let first = if at < now {
-            at
-        } else if at >= now + self.shown {
-            at + 1 - self.shown
-        } else {
-            now
-        };
-        first.min(Status::ALL.len() - self.shown)
-    }
-}
 
 /// What the Factory shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,10 +102,10 @@ pub struct FactoryView {
     note: Option<SharedString>,
     /// The New task sheet as it was closed, for when it opens again.
     kept: Option<KeptNewTask>,
-    /// The columns' sideways scroll, and the open Task, its column and how
-    /// many columns fit when it last brought that column into view.
-    columns: gpui::ScrollHandle,
-    revealed: Cell<Option<(String, usize, usize)>>,
+    /// The lanes' scroll, and the open Task and its lane when it last
+    /// brought that lane into view.
+    lanes: gpui::ScrollHandle,
+    revealed: Cell<Option<(TaskId, usize)>>,
     /// The Board, the Workflows or the Coordinator's.
     surface: Surface,
     /// The skills each Workflow Step's Provider has installed.
@@ -208,8 +140,6 @@ pub enum FactoryEvent {
     /// A surface tab: that surface shows; the Board's gives the Archive
     /// back.
     Surface(Surface),
-    /// Clear completed: the Completed Tasks go to the Archive at once.
-    Clear,
     /// New task: its sheet opens, as it was last closed.
     NewTask,
     /// A Task's card: its panel opens.
@@ -224,10 +154,9 @@ pub enum FactoryEvent {
     ReadWorker(Option<ThreadKey>),
 }
 
-/// What the Factory asks the window to answer: the size of the window it
-/// draws in, and the open Task's panel, while the Board shows.
+/// What the Factory asks the window to answer: the open Task's panel,
+/// while the Board shows.
 pub struct FactoryQuery {
-    pub viewport: Size<Pixels>,
     pub panel: Option<PanelQuery>,
 }
 
@@ -242,62 +171,46 @@ pub struct PanelQuery {
     pub reading: Option<ThreadKey>,
 }
 
-/// What the Factory's head and the Board draw from the window: the Project
-/// and its Factory as the board says them now.
+/// What the Board draws from the window: the Project's Factory as the
+/// board says it now.
 pub struct FactoryInputs {
-    /// The Project's title.
-    pub title: String,
     /// The Tasks on the board, as their cards say them.
     pub cards: Vec<TaskCard>,
-    /// The board's width, which the columns and the Task panel share.
-    pub board_w: f32,
-    /// How many the Archive holds.
-    pub archived: usize,
-    /// The Coordinator's waiting proposals, and the Project's Workflows.
-    pub proposals: usize,
-    pub workflows: usize,
     /// Why the Factory's store could not be read.
     pub trouble: Option<String>,
     /// The open Task's panel, as asked: none once the Task is gone.
     pub panel: Option<TaskPanel>,
 }
 
-/// One Task as its card says it.
+/// One Task as its card says it (the prototype's `.task`): its title over
+/// its chip.
 pub struct TaskCard {
     id: TaskId,
     title: String,
     status: Status,
-    provider: Provider,
-    /// Its Step, whether it is deciding an approval, and what it runs on.
-    agent: String,
-    /// Its result or stop reason.
-    outcome: Option<String>,
-    /// Its pull request.
-    pr: Option<String>,
+    chip: CardChip,
+}
+
+/// What a card's chip says: its pull request, else the Step it is on,
+/// else what it runs on.
+#[derive(Debug, PartialEq)]
+enum CardChip {
+    Pr(u64),
+    Said(String),
 }
 
 impl TaskCard {
     pub fn of(task: &Task) -> Self {
+        let chip = match (&task.delivery.pr, task.current_step()) {
+            (Some(pr), _) => CardChip::Pr(pr.number),
+            (None, Some(step)) => CardChip::Said(step.name.clone()),
+            (None, None) => CardChip::Said(factory_board::agent_label(&task.agent)),
+        };
         Self {
             id: task.id.clone(),
             title: task.title.clone(),
             status: task.status,
-            provider: task.agent.provider,
-            agent: match task.current_step() {
-                Some(step) => format!(
-                    "{}{} \u{b7} {}",
-                    step.name,
-                    if task.oversight.deciding {
-                        " \u{b7} approval decision"
-                    } else {
-                        ""
-                    },
-                    factory_board::agent_label(&task.agent)
-                ),
-                None => factory_board::agent_label(&task.agent),
-            },
-            outcome: task.outcome().map(str::to_string),
-            pr: crate::delivery::card_line(task),
+            chip,
         }
     }
 }
@@ -314,7 +227,7 @@ impl FactoryView {
             tab: TaskTab::Overview,
             note: None,
             kept: None,
-            columns: gpui::ScrollHandle::new(),
+            lanes: gpui::ScrollHandle::new(),
             revealed: Default::default(),
             surface: Surface::Board,
             skills: Default::default(),
@@ -461,18 +374,105 @@ impl FactoryView {
         })
     }
 
-    /// The board as `inputs` say it: its head, why its store could not be
-    /// read, and the surface shown: the Coordinator's, the Workflows
-    /// editor, the Archive's list or the Board's columns, with the open
-    /// Task's panel beside the Archive and the columns.
+    /// What the Factory puts at the end of the window's view head (the
+    /// prototype's head): the last command's note, the surface tabs, and
+    /// on the Board the way to the Archive, which rests while the Archive
+    /// shows; New task on every surface.
+    pub fn head_tools(&self, cx: &mut Context<Self>) -> Div {
+        use theme::*;
+        let on_board = self.surface == Surface::Board;
+        let tabs = [
+            (Surface::Coordinator, "Coordinator"),
+            (Surface::Board, "Board"),
+            (Surface::Workflows, "Workflows"),
+        ]
+        .map(|(surface, word)| {
+            let id = format!("factory-tab-{}", word.to_lowercase());
+            let selector = id.clone();
+            // The Archive is the Board's own view, under none of the tabs.
+            let selected = self.surface == surface && !(surface == Surface::Board && self.archive_shown);
+            ferrite_ui::controls::tab(SharedString::from(id), word, selected, cx)
+                .debug_selector(move || selector.clone())
+                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(FactoryEvent::Surface(surface));
+                }))
+        });
+        let archive = on_board.then(|| {
+            text_button("factory-archive", ButtonKind::Quiet, "Archive", self.archive_shown, cx)
+                .debug_selector(|| "factory-archive".into())
+                .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    view.open_archive();
+                    cx.notify();
+                }))
+        });
+        let new_task = text_button(
+            "factory-new-task",
+            ButtonKind::Primary,
+            led(icons::PLUS, "New task", ButtonKind::Primary.ink()),
+            false,
+            cx,
+        )
+        .debug_selector(|| "factory-new-task".into())
+        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            cx.emit(FactoryEvent::NewTask);
+        }));
+        div()
+            .flex()
+            .min_w_0()
+            .items_center()
+            .gap(px(S6))
+            .children(self.note.clone().map(|note| self.note_line(note, cx)))
+            .child(div().flex().flex_shrink_0().items_center().gap(px(S2)).children(tabs))
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(S2))
+                    .children(archive)
+                    .child(new_task),
+            )
+    }
+
+    /// What the last command said back, and its dismiss; it gives way
+    /// first in a narrow head.
+    fn note_line(&self, note: SharedString, cx: &mut Context<Self>) -> Div {
+        use theme::*;
+        div()
+            .debug_selector(|| "factory-note".into())
+            .flex()
+            .min_w_0()
+            .items_center()
+            .gap(px(S2))
+            .text_size(px(T_SM))
+            .text_color(rgb(TEXT_2))
+            .child(div().min_w_0().truncate().child(note))
+            .child(
+                icon_button("factory-note-dismiss", icons::CLOSE, IconSize::Compact, "Dismiss", cx)
+                    .debug_selector(|| "factory-note-dismiss".into())
+                    .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        view.note = None;
+                        cx.notify();
+                    })),
+            )
+    }
+
+    /// The board as `inputs` say it: why its store could not be read, and
+    /// the surface shown: the Coordinator's, the Workflows editor, the
+    /// Archive's list or the Board's lanes, with the open Task's panel
+    /// beside the Archive and the lanes.
     fn board(&self, mut inputs: FactoryInputs, cx: &mut Context<Self>) -> Div {
+        use theme::*;
         // With no Task on the Board, how to start one stands in its place.
         let panel = inputs
             .panel
             .take()
             .filter(|_| self.archive_shown || !inputs.cards.is_empty())
             .map(|panel| self.task_panel(panel, cx));
-        let inputs = &inputs;
         let body = match self.surface {
             Surface::Workflows => self.leaves.editor.clone().into_any_element(),
             Surface::Coordinator => self.leaves.coordinator.clone().into_any_element(),
@@ -484,9 +484,8 @@ impl FactoryView {
                 .child(self.leaves.archive.clone())
                 .children(panel)
                 .into_any_element(),
-            Surface::Board => self.board_columns(inputs, panel, cx),
+            Surface::Board => self.lanes(&inputs, panel, cx),
         };
-        use ferrite_ui::theme::*;
         div()
             .debug_selector(|| "factory-board".into())
             .flex_1()
@@ -495,144 +494,19 @@ impl FactoryView {
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .rounded(px(R_CARD))
-            .bg(rgb(GROUND))
             .font_family(FONT_UI)
             .text_size(px(T_MD))
             .line_height(px(LH_LG))
             .text_color(rgb(TEXT))
-            .child(self.head(inputs, cx))
-            .children(inputs.trouble.clone().map(trouble))
+            .children(inputs.trouble.map(trouble))
             .child(body)
     }
 
-    /// The head: the Project's title, its Tasks, the surface tabs, the
-    /// note, and the Board's own buttons.
-    fn head(&self, inputs: &FactoryInputs, cx: &mut Context<Self>) -> Div {
-        use ferrite_ui::theme::*;
-        let count = match inputs.cards.len() {
-            0 => "No tasks".to_string(),
-            1 => "1 task".to_string(),
-            n => format!("{n} tasks"),
-        };
-        let completed = inputs.cards.iter().any(|card| card.status == Status::Completed);
-        let on_board = self.surface == Surface::Board && !self.archive_shown;
-        div()
-            .debug_selector(|| "factory-head".into())
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(S5))
-            .h(px(CTL + S6))
-            .px(px(S6))
-            // The title gives way first, so the head's buttons stay in a
-            // narrow board: text never shrinks below its width otherwise.
-            .child(
-                div()
-                    .debug_selector(|| "factory-title".into())
-                    .min_w_0()
-                    .truncate()
-                    .font_weight(W_LABEL)
-                    .text_color(rgb(TEXT))
-                    .child(SharedString::from(format!("{} \u{b7} Factory", inputs.title))),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "factory-count".into())
-                    .flex_shrink_0()
-                    .text_size(px(T_SM))
-                    .text_color(rgb(TEXT_2))
-                    .child(SharedString::from(count)),
-            )
-            .child(self.surface_tabs(inputs, cx))
-            .child(div().flex_1())
-            .children(self.note.clone().map(|note| {
-                div()
-                    .id("factory-note")
-                    .debug_selector(|| "factory-note".into())
-                    .flex()
-                    .items_center()
-                    .gap(px(S2))
-                    .min_w_0()
-                    .text_size(px(T_SM))
-                    .text_color(rgb(TEXT_2))
-                    .child(div().min_w_0().truncate().child(note))
-                    .child(
-                        div()
-                            .id("factory-note-dismiss")
-                            .debug_selector(|| "factory-note-dismiss".into())
-                            .flex_shrink_0()
-                            .cursor_pointer()
-                            .child(ferrite_ui::icons::icon(
-                                ferrite_ui::icons::CLOSE,
-                                ICON,
-                                TEXT_2,
-                            ))
-                            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
-                                view.note = None;
-                                cx.notify();
-                            })),
-                    )
-            }))
-            // Clear, while Completed holds a Task: in the head, where it
-            // stays clickable however far the columns scroll.
-            .when(on_board && completed, |head| {
-                head.child(
-                    ferrite_ui::components::ghost_button("factory-clear", "Clear completed", cx)
-                        .flex_shrink_0()
-                        .debug_selector(|| "factory-clear".into())
-                        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
-                            cx.stop_propagation();
-                            cx.emit(FactoryEvent::Clear);
-                        })),
-                )
-            })
-            // The way to the Archive, with how many it holds.
-            .when(on_board, |head| {
-                let label = match inputs.archived {
-                    0 => "Archive".to_string(),
-                    n => format!("Archive \u{b7} {n}"),
-                };
-                head.child(
-                    ferrite_ui::components::ghost_button("factory-archive", label, cx)
-                        .debug_selector(|| "factory-archive".into())
-                        .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
-                            cx.stop_propagation();
-                            view.open_archive();
-                            cx.notify();
-                        })),
-                )
-            })
-            .child(
-                ferrite_ui::components::text_button(
-                    "factory-new-task",
-                    ferrite_ui::components::ButtonKind::Plain,
-                    ferrite_ui::components::led(
-                        ferrite_ui::icons::PLUS,
-                        "New task",
-                        ferrite_ui::components::ButtonKind::Plain.ink(),
-                    ),
-                    false,
-                    cx,
-                )
-                .debug_selector(|| "factory-new-task".into())
-                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    cx.emit(FactoryEvent::NewTask);
-                })),
-            )
-    }
-
-    /// The Board: its six columns of Task cards with the open Task's
-    /// `panel` beside them, which the root draws; while it holds no Task,
-    /// how to start one.
-    fn board_columns(
-        &self,
-        inputs: &FactoryInputs,
-        panel: Option<AnyElement>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        use ferrite_ui::theme::*;
+    /// The Board (the prototype's `.cols`): a lane for each status with the
+    /// open Task's `panel` beside them, which the root draws; while it
+    /// holds no Task, how to start one.
+    fn lanes(&self, inputs: &FactoryInputs, panel: Option<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
+        use theme::*;
         if inputs.cards.is_empty() {
             return div()
                 .debug_selector(|| "factory-empty".into())
@@ -642,17 +516,7 @@ impl FactoryView {
                 .items_center()
                 .justify_center()
                 .gap(px(S4))
-                .child(ferrite_ui::icons::icon(
-                    ferrite_ui::icons::BOARD,
-                    S7,
-                    TEXT_2,
-                ))
-                .child(
-                    div()
-                        .font_weight(W_LABEL)
-                        .text_color(rgb(TEXT))
-                        .child("No tasks yet"),
-                )
+                .child(div().font_weight(W_LABEL).child("No tasks yet"))
                 .child(
                     div()
                         .text_size(px(T_SM))
@@ -662,7 +526,20 @@ impl FactoryView {
                 .into_any_element();
         }
         let open = self.open.as_deref();
-        let mut columns = div()
+        // The open Task's lane comes into view beside its panel, and again
+        // when the Task moves lane.
+        if let Some(task) = open.and_then(|open| inputs.cards.iter().find(|card| card.id == open)) {
+            let at = Status::ALL
+                .iter()
+                .position(|each| *each == task.status)
+                .unwrap_or_default();
+            let key = (task.id.clone(), at);
+            if self.revealed.take().as_ref() != Some(&key) {
+                self.lanes.scroll_to_item(at);
+            }
+            self.revealed.set(Some(key));
+        }
+        let lanes = div()
             .id("factory-columns")
             .debug_selector(|| "factory-columns".into())
             .flex_1()
@@ -670,182 +547,101 @@ impl FactoryView {
             .min_h_0()
             .flex()
             .flex_row()
-            .gap(px(S5))
-            .px(px(S6))
-            .pb(px(S6))
-            .overflow_x_scroll()
-            .track_scroll(&self.columns);
-        let fit = ColumnFit::of(
-            inputs.board_w - if panel.is_some() { TASK_PANEL_W } else { 0. },
-        );
-        // The open Task's column comes into view beside its panel, and
-        // again when the Task moves column, whole columns either side.
-        if let Some(task) = open.and_then(|open| inputs.cards.iter().find(|card| card.id == open)) {
-            let at = Status::ALL
-                .iter()
-                .position(|each| *each == task.status)
-                .unwrap_or_default();
-            let key = (task.id.clone(), at, fit.shown);
-            if self.revealed.take().as_ref() != Some(&key) {
-                let first = fit.first_showing(at, self.columns.offset().x);
-                self.columns
-                    .set_offset(gpui::point(px(-fit.offset(first)), px(0.)));
-            }
-            self.revealed.set(Some(key));
-        }
-        for status in Status::ALL {
-            let in_column: Vec<&TaskCard> = inputs
-                .cards
-                .iter()
-                .filter(|card| card.status == status)
-                .collect();
-            let key = status_key(status);
-            let mut column = div()
-                .id(SharedString::from(format!("factory-column-{key}")))
-                .debug_selector({
-                    let key = key.clone();
-                    move || format!("factory-column-{key}")
-                })
-                .flex()
-                .flex_col()
-                .map(|column| match fit.width {
-                    Some(width) => column.flex_shrink_0().w(px(width)),
-                    None => column.flex_1().min_w(px(COLUMN_MIN_W)),
-                })
-                .min_h_0()
-                .gap(px(S4))
-                .overflow_y_scroll()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(S4))
-                        .h(px(CTL))
-                        .flex_shrink_0()
-                        .child(ferrite_ui::status_mark::dot(status_ink(status)))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .font_weight(W_LABEL)
-                                .text_size(px(T_MD))
-                                .text_color(rgb(TEXT))
-                                .child(status.column()),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(px(T_SM))
-                                .text_color(rgb(TEXT_2))
-                                .child(SharedString::from(in_column.len().to_string())),
-                        ),
-                );
-            if in_column.is_empty() {
-                column = column.child(
-                    div()
-                        .text_size(px(T_SM))
-                        .text_color(rgb(TEXT_2))
-                        .child("None"),
-                );
-            }
-            for task in in_column {
-                column = column.child(self.task_card(task, open == Some(task.id.as_str()), cx));
-            }
-            columns = columns.child(column);
-        }
+            .items_start()
+            .gap(px(S4))
+            .pt(px(S2))
+            .px(px(S4))
+            .pb(px(S4))
+            .overflow_scroll()
+            .track_scroll(&self.lanes)
+            .children(Status::ALL.map(|status| self.lane(status, inputs, open, cx)));
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_row()
-            .child(columns)
+            .child(lanes)
             .children(panel)
             .into_any_element()
     }
 
-    /// One Task's card: its title, its Worker's Provider and model, and
-    /// its result or stop reason.
+    /// One status's lane (the prototype's `.col6`): its name and count,
+    /// then its Tasks' cards.
+    fn lane(&self, status: Status, inputs: &FactoryInputs, open: Option<&str>, cx: &mut Context<Self>) -> Div {
+        use theme::*;
+        let cards: Vec<&TaskCard> = inputs.cards.iter().filter(|card| card.status == status).collect();
+        let key = status_key(status);
+        let head = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(S4))
+            .h(px(LANE_HEAD))
+            .px(px(S3))
+            .mb(px(-S3))
+            .font_weight(W_LABEL)
+            .child(status.column())
+            .child(
+                div()
+                    .flex_1()
+                    .text_color(rgb(TEXT_3))
+                    .child(SharedString::from(cards.len().to_string())),
+            );
+        div()
+            .debug_selector(move || format!("factory-column-{key}"))
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .w(px(LANE_W))
+            .gap(px(S3))
+            .px(px(S3))
+            .pb(px(S3))
+            .rounded(px(R_PANE))
+            .bg(rgb(SUNKEN))
+            .child(head)
+            .children(cards.into_iter().map(|card| self.task_card(card, open == Some(card.id.as_str()), cx)))
+    }
+
+    /// One Task's card: its title over its chip; the open one keeps the
+    /// ring the pointer gives the others.
     fn task_card(&self, task: &TaskCard, open: bool, cx: &mut Context<Self>) -> AnyElement {
-        use ferrite_ui::theme::*;
+        use theme::*;
         let id = task.id.clone();
         let key = format!("factory-card-{}", task.id);
-        let agent_key = format!("{key}-agent");
-        let outcome_key = format!("{key}-outcome");
-        let card = div()
+        let chip_key = format!("{key}-chip");
+        let chip = match &task.chip {
+            CardChip::Pr(number) => ferrite_ui::components::chip()
+                .child(icons::icon(icons::GIT_PULL_REQUEST, ICON_SM, TEXT_2))
+                .child(SharedString::from(format!("#{number}"))),
+            CardChip::Said(said) => ferrite_ui::components::chip().child(SharedString::from(said.clone())),
+        };
+        div()
             .id(SharedString::from(key.clone()))
             .debug_selector(move || key.clone())
             .flex()
             .flex_col()
             .flex_shrink_0()
-            .min_w_0()
-            .gap(px(S2))
+            .w_full()
+            .gap(px(S3))
             .p(px(S5))
-            .rounded(px(R_CTL))
-            .border_1()
-            .border_color(LINE)
+            .rounded(px(R_CARD))
+            .bg(rgb(SURFACE))
+            .shadow(inset_ring(if open { LINE_2 } else { LINE }))
+            .hover(|card| card.shadow(inset_ring(LINE_2)))
             .cursor_pointer()
-            .map(|card| {
-                if open {
-                    card.bg(SEL)
-                } else {
-                    card.bg(SEL)
-                        .hover(|card| card.bg(SEL))
-                }
-            })
             .child(
                 div()
-                    .text_size(px(T_SM))
-                    .text_color(rgb(TEXT_2))
-                    .child(SharedString::from(format!("#{}", task.id))),
-            )
-            .child(
-                div()
-                    .text_color(rgb(TEXT))
-                    .line_clamp(2)
-                    .text_ellipsis()
+                    .font_weight(W_LABEL)
+                    .line_height(px(LH_LG))
                     .child(SharedString::from(task.title.clone())),
             )
             .child(
                 div()
-                    .debug_selector(move || agent_key.clone())
                     .flex()
-                    .items_center()
-                    .min_w_0()
+                    .flex_wrap()
                     .gap(px(S2))
-                    .text_size(px(T_SM))
-                    .text_color(rgb(TEXT_2))
-                    .child({
-                        let (mark, ink) = ferrite_ui::provider::mark(task.provider);
-                        ferrite_ui::icons::icon(mark, ICON_SM, ink)
-                    })
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(SharedString::from(task.agent.clone())),
-                    ),
+                    .child(chip.font_weight(W_LABEL).debug_selector(move || chip_key.clone())),
             )
-            .children(task.outcome.clone().map(|line| {
-                div()
-                    .debug_selector(move || outcome_key.clone())
-                    .text_size(px(T_SM))
-                    .text_color(rgb(if task.status == Status::Stopped {
-                        DANGER
-                    } else {
-                        TEXT
-                    }))
-                    .line_clamp(3)
-                    .text_ellipsis()
-                    .child(SharedString::from(line))
-            }))
-            .children(task.pr.clone().map(|line| {
-                let pr_key = format!("factory-card-{}-pr", task.id);
-                div()
-                    .debug_selector(move || pr_key.clone())
-                    .text_size(px(T_SM))
-                    .text_color(rgb(TEXT_2))
-                    .child(SharedString::from(line))
-            }))
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
                 if view.open.as_deref() == Some(id.as_str()) {
                     view.open = None;
@@ -853,62 +649,16 @@ impl FactoryView {
                 } else {
                     cx.emit(FactoryEvent::OpenTask(id.clone()));
                 }
-            }));
-        card.into_any_element()
-    }
-
-    /// The surface tabs: Coordinator, Board and Workflows, each with its
-    /// count.
-    fn surface_tabs(&self, inputs: &FactoryInputs, cx: &mut Context<Self>) -> Div {
-        use ferrite_ui::theme::*;
-        let counts = [
-            (Surface::Coordinator, "Coordinator", inputs.proposals),
-            (Surface::Board, "Board", inputs.cards.len()),
-            (Surface::Workflows, "Workflows", inputs.workflows),
-        ];
-        let mut tabs = div().flex().items_center().gap(px(S2));
-        for (surface, word, count) in counts {
-            let key = format!("factory-tab-{}", word.to_lowercase());
-            // The Archive is the board's own view, under none of the tabs.
-            let selected =
-                self.surface == surface && !(surface == Surface::Board && self.archive_shown);
-            tabs = tabs.child(
-                div()
-                    .id(SharedString::from(key.clone()))
-                    .debug_selector(move || key.clone())
-                    .flex()
-                    .items_center()
-                    .gap(px(S2))
-                    .px(px(S4))
-                    .h(px(CTL))
-                    .rounded(px(R_CTL))
-                    .cursor_pointer()
-                    .text_size(px(T_MD))
-                    .font_weight(if selected { W_LABEL } else { W_BODY })
-                    .text_color(rgb(if selected { TEXT } else { TEXT_2 }))
-                    .when(selected, |tab| tab.bg(SEL))
-                    .when(!selected, |tab| tab.hover(|tab| tab.bg(HOVER)))
-                    .child(word)
-                    .child(
-                        div()
-                            .text_color(rgb(TEXT_2))
-                            .child(SharedString::from(count.to_string())),
-                    )
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        cx.emit(FactoryEvent::Surface(surface))
-                    })),
-            );
-        }
-        tabs
+            }))
+            .into_any_element()
     }
 }
 
 impl Render for FactoryView {
-    /// The Factory board: its head, why its store could not be read, and
-    /// the surface shown.
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The Factory board: why its store could not be read, and the surface
+    /// shown.
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let query = FactoryQuery {
-            viewport: window.viewport_size(),
             panel: self.panel_query(cx),
         };
         match self.inputs.read(&query, cx) {
@@ -918,36 +668,28 @@ impl Render for FactoryView {
     }
 }
 
-/// Why the Factory's store could not be read, over the board.
+/// Why the Factory's store could not be read, over the board: a row with
+/// the failed mark.
 fn trouble(trouble: String) -> AnyElement {
-    use ferrite_ui::theme::*;
+    use theme::*;
     div()
         .debug_selector(|| "factory-trouble".into())
         .flex()
+        .flex_shrink_0()
         .items_center()
         .gap(px(S4))
-        .mx(px(S6))
-        .mb(px(S5))
-        .p(px(S5))
-        .rounded(px(R_CTL))
-        .border_1()
-        .border_color(LINE)
-        .bg(SEL)
-        .child(ferrite_ui::status_mark::dot(DANGER))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(T_SM))
-                .text_color(rgb(TEXT))
-                .child(SharedString::from(trouble)),
-        )
+        .h(px(ROW))
+        .px(px(S6))
+        .text_size(px(T_SM))
+        .text_color(rgb(TEXT_2))
+        .child(status_mark(Some(Mark::Dot(DANGER))))
+        .child(div().flex_1().min_w_0().truncate().child(SharedString::from(trouble)))
         .into_any_element()
 }
 
 /// The ink a status is said in.
 pub(crate) fn status_ink(status: Status) -> u32 {
-    use ferrite_ui::theme::*;
+    use theme::*;
     match status {
         Status::Working => OK,
         Status::NeedsHuman | Status::Approval => WARN,
