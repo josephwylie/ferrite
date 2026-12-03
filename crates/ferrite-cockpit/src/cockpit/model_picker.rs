@@ -1853,4 +1853,25 @@ mod tests {
         assert_eq!(tab_rows(&rows, Tab::Provider(Provider::Claude), favourites), [1, 0]);
         assert_eq!(tab_rows(&rows, Tab::Provider(Provider::Codex), favourites), [2]);
     }
+
+    /// FL-13: every model with a ladder shows exactly one inverse step — the
+    /// effort in force, else the CLI's own — whether or not the Session has
+    /// announced its models.
+    #[test]
+    fn the_effort_ladder_always_has_a_chosen_step() {
+        let fallback = ferrite_core::models::fallback(Provider::Claude);
+        let saved = ferrite_core::settings::Settings::default().effort_for(Provider::Claude).map(str::to_owned);
+        for announced in [&[][..], &fallback[..]] {
+            for model in &fallback {
+                let value = Some(model.value.as_str()).filter(|value| *value != "default");
+                match effort_ladder_of(None, saved.as_deref(), Provider::Claude, value, announced) {
+                    Some((steps, labels, chosen)) => {
+                        assert_eq!(steps.len(), labels.len());
+                        assert!(chosen.is_some(), "{} shows its level", model.value);
+                    }
+                    None => assert!(model.efforts.is_empty(), "{} has no ladder", model.value),
+                }
+            }
+        }
+    }
 }

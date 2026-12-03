@@ -569,33 +569,6 @@ fn decision_keys_resolve_only_on_an_empty_line(cx: &mut TestAppContext) {
     });
 }
 
-/// FL-13: every model with a ladder shows exactly one inverse step — the
-/// effort in force, else the CLI's own.
-#[gpui::test]
-fn the_effort_ladder_always_has_a_chosen_step(cx: &mut TestAppContext) {
-    let (core, _fake) = cockpit("effort-ladder", 1);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    tick(cx);
-    let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
-    for model in ferrite_core::models::fallback(Provider::Claude) {
-        view.update(cx, |view, cx| {
-            let _ = view.cockpit.update(cx, |cockpit, _| cockpit.set_model(
-                thread,
-                Some(model.value.clone()).filter(|value| value != "default"),
-            ).now());
-        });
-        tick(cx);
-        let ladder = view.read_with(cx, |view, cx| view.effort_ladder(thread, cx));
-        match ladder {
-            Some((steps, labels, chosen)) => {
-                assert_eq!(steps.len(), labels.len());
-                assert!(chosen.is_some(), "{} shows its level", model.value);
-            }
-            None => assert!(model.efforts.is_empty(), "{} has no ladder", model.value),
-        }
-    }
-}
-
 /// Three Threads in one registered Project, the first focused: the third
 /// waits on a Bash approval, the second finished out of sight.
 fn palette_states<'a>(
