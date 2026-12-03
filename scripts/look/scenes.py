@@ -897,24 +897,38 @@ def s_find(look):
     time.sleep(0.4)
 
 
-@state("review", "Review beside the Thread: the branch's diff.", panel=False)
-def s_review(look):
+def review_open(look):
     look.main("")
     palette(look, "Review branch")
-    look.run.wait("review")
+    look.run.wait("review-lines")
     time.sleep(0.8)
+
+
+@state("review", "Review beside the Thread: the branch's diff, a comment on its first added line.", panel=False)
+def s_review(look):
+    review_open(look)
+    # card.rs opens first, under its row: two lines of context, twelve
+    # removed, then the first added line.
+    look.run.click("review-line-15")
+    look.run.key("c")
+    look.run.wait("review-comment-field")
+    look.run.type("Name these by job, not by depth.")
+    look.run.key("enter")
+    look.run.wait("review-comment")
+    look.run.click("composer-block")
+    time.sleep(0.4)
 
 
 @state("review-bases", "Review's base picker.", panel=False)
 def s_review_bases(look):
-    s_review(look)
+    review_open(look)
     look.run.key("shift-b")
     look.run.wait("review-bases")
 
 
 @state("review-comment", "A comment being written on a Review line.", panel=False)
 def s_review_comment(look):
-    s_review(look)
+    review_open(look)
     look.run.key("c")
     look.run.wait("review-comment-field")
 

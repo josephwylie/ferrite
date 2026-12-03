@@ -41,10 +41,9 @@
 use super::*;
 use super::slot_drag::{GhostFace, PaneGhost};
 use ferrite_review::{
-    BasePicked, BasesAsked, CommitPicked, FileOpened, FilesAsked, MenuAsked, PrAsked, ReviewView,
-    ScopePicked, Searched,
+    BasePicked, BasesAsked, CloseAsked, CommitPicked, FileOpened, FilesAsked, MenuAsked, PrAsked,
+    ReviewView, ScopePicked, Searched,
 };
-use ferrite_pane::preview::reading_head;
 use ferrite_reviewr::ferrite::Read;
 use ferrite_reviewr::model::{CommitPick, Scope};
 use ferrite_ui::motion::{Reveal, SLOT_CLOSE, SLOT_OPEN};
@@ -264,6 +263,12 @@ impl CockpitView {
                     line: *line,
                 };
                 view.open_context_menu(target, *at, cx)
+            })
+            .detach();
+            cx.subscribe(&review, move |view, _, _: &CloseAsked, cx| {
+                if let Some(index) = view.pane_for(thread) {
+                    view.close_review(index, cx);
+                }
             })
             .detach();
             review
@@ -620,10 +625,9 @@ impl CockpitView {
     }
 
     /// A Thread's review as its own board slot (ADR 0021): the review under
-    /// its head (`reading_head` — `Review · dev` and its ×, the slot's drag
-    /// handle). A press lands on the Pane that opened it; escape closes it.
-    /// Mid-slide the slot lies at `pin` (`reader_pin`), the cell clipping
-    /// it.
+    /// its head (`ReviewView::head`, the slot's drag handle). A press lands
+    /// on the Pane that opened it; escape closes it. Mid-slide the slot
+    /// lies at `pin` (`reader_pin`), the cell clipping it.
     pub(super) fn reader_cell(
         &self,
         owner: ThreadKey,
@@ -641,46 +645,7 @@ impl CockpitView {
             reader: true,
             size: self.slot_drag.size(leaf).unwrap_or((super::slot_drag::GHOST_MAX_W, super::slot_drag::GHOST_MAX_H)),
         };
-        // `Review · main`: the surface's name in the head's ink, what it
-        // reads dim after it, as the preview's head names its file.
-        let label = div()
-            .flex()
-            .min_w_0()
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .font_weight(W_LABEL)
-                    .text_color(rgb(TEXT))
-                    .child("Review"),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(rgb(TEXT_2))
-                    .child(format!(" \u{b7} {}", shown.title)),
-            );
-        let close = ferrite_ui::components::icon_button(
-            "close-review",
-            ferrite_ui::icons::CLOSE,
-            ferrite_ui::components::IconSize::Standard,
-            "Close the review",
-            cx,
-        )
-        .tip_with_key(
-            "Close the review",
-            ferrite_ui::components::bound_chord_in(
-                "reader::Close",
-                Some(ferrite_ui::keymap::READER),
-            ),
-        )
-        .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-            cx.stop_propagation();
-            if let Some(index) = view.pane_for(owner) {
-                view.close_review(index, cx);
-            }
-        }))
-        .into_any_element();
+        let head = shown.view.update(cx, |review, cx| review.head(cx));
         let slot = div()
             .debug_selector(|| "review-slot".into())
             .track_focus(&slot.focus)
@@ -692,11 +657,11 @@ impl CockpitView {
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .bg(rgb(GROUND))
+            .bg(rgb(SUNKEN))
             .font_family(FONT_UI)
             .text_size(px(T_MD))
             .line_height(px(LH_LG))
-            .child(head_drag(leaf, face)(reading_head(label, [close])))
+            .child(head_drag(leaf, face)(head))
             .child(shown.view.clone())
             .on_action(cx.listener(move |view, _: &panel::preview::Close, _, cx| {
                 if let Some(index) = view.pane_for(owner) {

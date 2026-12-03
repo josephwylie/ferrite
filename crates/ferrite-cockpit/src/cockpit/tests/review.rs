@@ -125,7 +125,7 @@ fn comments(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> Vec
 }
 
 /// The uncommitted edit opens beside the Thread holding the keyboard: the
-/// keys pick a range and comment on it, esc closes the slot, and the next
+/// keys pick a range (the first ↓ its first line) and comment on it, esc closes the slot, and the next
 /// send carries the comment after the operator's words, as herdr-reviewr
 /// sends a review.
 #[gpui::test]
@@ -137,10 +137,10 @@ fn a_comment_on_the_uncommitted_work_rides_the_next_prompt(cx: &mut TestAppConte
     tick(cx);
     open_review(&view, Scope::Uncommitted, cx);
     assert!(
-        cx.debug_bounds("reader-head").is_some(),
+        cx.debug_bounds("review-head").is_some(),
         "in the reader slot"
     );
-    cx.simulate_keystrokes("down shift-down c");
+    cx.simulate_keystrokes("down down shift-down c");
     tick(cx);
     assert!(cx.debug_bounds("review-comment-field").is_some());
     cx.simulate_input("keep it 1");
@@ -179,8 +179,8 @@ fn a_comment_on_the_uncommitted_work_rides_the_next_prompt(cx: &mut TestAppConte
     );
 }
 
-/// The mouse does it all too: a click picks a line, `+ comment` opens the
-/// field, and a scope's token switches the review to it.
+/// The mouse does it all too: a click picks a line, its comment button
+/// opens the field, and a scope's tab switches the review to it.
 #[gpui::test]
 fn the_mouse_picks_comments_and_switches_scope(cx: &mut TestAppContext) {
     let (core, _fake, _repo) = edited("review-mouse");
@@ -189,6 +189,9 @@ fn the_mouse_picks_comments_and_switches_scope(cx: &mut TestAppContext) {
     cx.simulate_resize(gpui::size(px(1440.), px(900.)));
     tick(cx);
     open_review(&view, Scope::Uncommitted, cx);
+    let line = cx.debug_bounds("review-line-1").expect("drawn");
+    cx.simulate_click(line.center(), gpui::Modifiers::none());
+    tick(cx);
     let comment = cx
         .debug_bounds("review-add-comment")
         .expect("beside the pick");
@@ -205,7 +208,7 @@ fn the_mouse_picks_comments_and_switches_scope(cx: &mut TestAppContext) {
     let review = view
         .read_with(cx, |view, _| view.panes[0].review.review())
         .expect("a review is open");
-    let token = cx.debug_bounds("review-scope-branch").expect("on the bar");
+    let token = cx.debug_bounds("review-scope-branch").expect("in the head");
     cx.simulate_click(token.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     assert_eq!(
@@ -292,8 +295,8 @@ fn shift_click_ranges_and_the_chip_drops_the_comments(cx: &mut TestAppContext) {
         cx.debug_bounds("panel").is_some(),
         "the panel stays with the Beside slot open"
     );
-    let first = cx.debug_bounds("review-line-0").expect("drawn");
-    let last = cx.debug_bounds("review-line-2").expect("drawn");
+    let first = cx.debug_bounds("review-line-1").expect("drawn");
+    let last = cx.debug_bounds("review-line-3").expect("drawn");
     cx.simulate_click(first.center(), gpui::Modifiers::none());
     cx.simulate_click(last.center(), gpui::Modifiers::shift());
     tick(cx);
@@ -331,9 +334,9 @@ fn the_right_click_menu_comments_opens_and_copies(cx: &mut TestAppContext) {
     open_review(&view, Scope::Uncommitted, cx);
     let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
     let none = gpui::Modifiers::none();
-    let first = cx.debug_bounds("review-line-0").expect("drawn").center();
-    let second = cx.debug_bounds("review-line-1").expect("drawn").center();
-    let added = cx.debug_bounds("review-line-2").expect("drawn").center();
+    let first = cx.debug_bounds("review-line-1").expect("drawn").center();
+    let second = cx.debug_bounds("review-line-2").expect("drawn").center();
+    let added = cx.debug_bounds("review-line-3").expect("drawn").center();
     let right_click = |at, cx: &mut gpui::VisualTestContext| {
         cx.simulate_mouse_down(at, gpui::MouseButton::Right, none);
         tick(cx);
@@ -353,7 +356,7 @@ fn the_right_click_menu_comments_opens_and_copies(cx: &mut TestAppContext) {
     };
     view.read_with(cx, |view, _| {
         let menu = view.context_menu().expect("a right-click opens it");
-        assert_eq!(menu.target, MenuTarget::Review { thread, line: 1 });
+        assert_eq!(menu.target, MenuTarget::Review { thread, line: 2 });
         let labels: Vec<&str> = menu
             .rows
             .iter()
@@ -475,12 +478,13 @@ fn the_last_turn_reads_what_changed_since_the_prompt(cx: &mut TestAppContext) {
         .expect("a review is open");
     until(cx, |cx| {
         review.read_with(cx, |review, _| {
-            review.place(0).map(|(path, _)| path.to_string())
+            review.place(1).map(|(path, _)| path.to_string())
         }) == Some("notes.md".into())
     });
     review.read_with(cx, |review, _| {
-        assert_eq!(review.place(0), Some(("notes.md", 1)));
-        assert_eq!(review.place(1), None, "only the turn's own change");
+        assert_eq!(review.place(0), None, "the file's row");
+        assert_eq!(review.place(1), Some(("notes.md", 1)));
+        assert_eq!(review.place(2), None, "only the turn's own change");
     });
 }
 
@@ -599,7 +603,7 @@ fn the_close_door_closes_the_review_and_never_picks_the_slot_up(cx: &mut TestApp
     open_review(&view, Scope::Uncommitted, cx);
     let dragging = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| cx.has_active_drag());
 
-    let door = cx.debug_bounds("close-review").expect("the head's close door").center();
+    let door = cx.debug_bounds("review-close").expect("the head's close door").center();
     let away = gpui::point(door.x - px(60.), door.y + px(40.));
     cx.simulate_mouse_down(door, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_move(away, MouseButton::Left, Modifiers::none());
@@ -611,7 +615,7 @@ fn the_close_door_closes_the_review_and_never_picks_the_slot_up(cx: &mut TestApp
         "a press released off the door closes nothing"
     );
 
-    let head = cx.debug_bounds("reader-head").expect("the review's head");
+    let head = cx.debug_bounds("review-head").expect("the review's head");
     let title = gpui::point(head.left() + px(30.), head.center().y);
     cx.simulate_mouse_down(title, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_move(
@@ -623,7 +627,7 @@ fn the_close_door_closes_the_review_and_never_picks_the_slot_up(cx: &mut TestApp
     cx.simulate_mouse_up(title, MouseButton::Left, Modifiers::none());
     tick(cx);
 
-    let door = cx.debug_bounds("close-review").expect("the head's close door");
+    let door = cx.debug_bounds("review-close").expect("the head's close door");
     cx.simulate_click(door.center(), Modifiers::none());
     tick(cx);
     assert!(
