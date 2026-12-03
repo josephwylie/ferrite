@@ -241,6 +241,11 @@ impl Operator {
         self.cx.update(|window, _| window.focused_debug_selector())
     }
 
+    /// What the system clipboard holds as text, as a paste would give it.
+    pub(super) fn clipboard(&mut self) -> Option<String> {
+        self.cx.update(|_, cx| cx.read_from_clipboard()).and_then(|item| item.text())
+    }
+
     /// Every prompt the provider was sent, in order.
     pub(super) fn sent(&self) -> Vec<String> {
         self.provider.sent.borrow().clone()
