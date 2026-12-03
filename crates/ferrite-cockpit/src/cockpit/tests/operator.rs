@@ -80,10 +80,14 @@ impl Operator {
         saved: &Path,
     ) -> (Entity<CockpitView>, VisualTestContext) {
         std::fs::create_dir_all(saved).unwrap();
-        let prefs = Preferences {
+        let mut prefs = Preferences {
             dir: saved.to_path_buf(),
             ..Preferences::ephemeral()
         };
+        // The operator's settings.json, read as launch reads it.
+        if saved.join(ferrite_core::settings::Settings::FILE).exists() {
+            prefs.settings = ferrite_core::settings::Settings::load(saved).unwrap();
+        }
         let (view, cx) = add_cockpit_window(cx, |_, cx| {
             CockpitView::new_with_settings(core, Provider::Claude, prefs, cx)
         });
