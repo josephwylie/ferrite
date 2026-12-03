@@ -1254,7 +1254,7 @@ pub fn checks_head(pr: &PullRequest) -> Div {
 /// groups its jobs under a workflow and the card says so; a run that
 /// belongs to no workflow — a posted commit status — is grouped under
 /// `status` rather than being given a heading it does not have. It is the
-/// one menu section title, so the steps''s groups read as a menu's do.
+/// one menu section title, so the card's groups read as a menu's do.
 pub fn checks_group(workflow: Option<&str>, first: bool) -> Div {
     ferrite_ui::menu::section(workflow.unwrap_or("status").to_string(), None, None)
         .flex_shrink_0()
@@ -2702,7 +2702,7 @@ mod tests {
         );
     }
 
-    /// A written file's patch is the whole file, so the steps' draws a
+    /// A written file's patch is the whole file, so the card draws a
     /// bounded number of rows and accounts for the rest. Every line is
     /// still counted — the cap is what is drawn, never what is claimed.
     #[test]
