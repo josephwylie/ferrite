@@ -583,6 +583,36 @@ fn a_tool_row_in_a_side_chat_unfolds_in_its_tab(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |view, cx| expanded(view, cx)), Some(true));
 }
 
+/// An answer longer than the Panel is wide wraps inside the side chat, as
+/// the prototype's does, rather than running past its edge.
+#[gpui::test]
+fn a_side_chat_answer_wraps_to_the_panel(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered("side-chat-wrap", cx);
+    open_chat(&view, cx);
+    cx.simulate_input("why three corners?");
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    let answer = "Controls, cards and panes nest inside each other, so each needs its own size. ".repeat(3);
+    fake.streams.borrow()[1]
+        .send(SessionEvent::TextDelta { text: format!("{answer}\n\n") })
+        .unwrap();
+    fake.streams.borrow()[1]
+        .send(SessionEvent::TurnEnded {
+            outcome: ferrite_core::TurnOutcome::Completed,
+            cost_usd: None,
+        })
+        .unwrap();
+    tick(cx);
+    tick(cx);
+    let chat = cx.debug_bounds("side-chat").expect("the side chat");
+    let drawn = cx.debug_bounds("transcript-answer").expect("its answer");
+    assert!(chat.contains(&drawn.origin), "the side chat's answer: {drawn:?} in {chat:?}");
+    assert!(
+        drawn.size.height > px(2. * ferrite_ui::theme::LH_LG),
+        "it wraps to lines of its own: {drawn:?}"
+    );
+}
+
 /// Whether `thread`'s transcript holds `text` anywhere.
 fn holds(view: &CockpitView, thread: ThreadKey, text: &str, cx: &gpui::App) -> bool {
     view.cockpit.read(cx).thread(thread).is_some_and(|open| {

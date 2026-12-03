@@ -544,6 +544,8 @@ impl SideChatView {
             .font_family(FONT_UI)
             .text_size(px(T_MD))
             .line_height(px(LH_LG))
+            // The Panel holds its rows to one line; a conversation wraps.
+            .whitespace_normal()
             .text_color(rgb(TEXT))
             .child(body)
             .child(self.foot(inputs, tab, cx))
