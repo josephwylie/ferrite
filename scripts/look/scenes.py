@@ -1068,7 +1068,9 @@ def prs_board(look):
     if not look.run.forge.served:
         raise Refused("no forge to list pull requests from (forge.py)")
     look.main("")
-    look.run.click("nav-pull-requests")
+    # The foot's button opens the shown Thread's own pull request once it
+    # has one, so the board is reached by its command.
+    palette(look, "Pull requests")
     look.run.wait("prs-board")
     look.run.wait(f"prs-row-{forge.PULL_REQUESTS[-1][0]}")
     time.sleep(0.4)

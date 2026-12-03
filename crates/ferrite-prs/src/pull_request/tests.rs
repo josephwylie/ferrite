@@ -222,6 +222,32 @@ fn the_header_and_identity_stay_on_every_view(cx: &mut TestAppContext) {
     }
 }
 
+/// At the Panel's width the branch, the counts, the checkout command and
+/// the checks line are each drawn whole, as wide as in a wide window.
+#[gpui::test]
+fn nothing_of_the_head_is_cut_at_the_panels_width(cx: &mut TestAppContext) {
+    let (_host, reader, cx) = open(PrTab::Summary, cx);
+    let mut pr = snapshot(WirePrState::Open);
+    pr.head = "feat/one-token-set".into();
+    pr.author = Some("josephwylie".into());
+    pr.updated_at = Some("2026-11-15T08:00:00Z".into());
+    pr.changed_files = Some(9);
+    pr.additions = Some(212);
+    pr.deletions = Some(340);
+    read(&reader, pr, cx);
+    const PARTS: [&str; 5] = ["pr-copy-head", "pr-files", "pr-deletions", "pr-copy-checkout", "pr-checks"];
+    let drawn = |cx: &mut VisualTestContext| {
+        PARTS.map(|part| cx.update(|window, _| window.debug_bounds(part)).unwrap_or_else(|| panic!("{part} drawn")))
+    };
+    let wide = drawn(cx);
+    let panel = px(320.);
+    cx.simulate_resize(gpui::size(panel, px(700.)));
+    for ((part, wide), narrow) in PARTS.into_iter().zip(wide).zip(drawn(cx)) {
+        assert_eq!(narrow.size.width, wide.size.width, "{part} is as wide as in a wide window");
+        assert!(narrow.right() <= panel, "{part} ends inside the Panel: {narrow:?}");
+    }
+}
+
 /// Another view fades in once; the same view again, or an update that
 /// changes nothing, does not replay it.
 #[gpui::test]

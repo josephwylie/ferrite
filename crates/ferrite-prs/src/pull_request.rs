@@ -1087,6 +1087,9 @@ impl PullRequestView {
             .border_t(px(HAIRLINE_W))
             .border_color(LINE)
             .flex()
+            // In the Panel's width the checks and the comments drop under
+            // the views.
+            .flex_wrap()
             .flex_shrink_0()
             .items_center()
             .gap(px(S4))
@@ -1691,16 +1694,19 @@ fn pr_identity(pr: &WirePr) -> Div {
                 .text_color(rgb(TEXT))
                 .child(SharedString::from(pr.title.clone())),
         )
+        // Both rows wrap: in the Panel's width the counts and the checkout
+        // command drop under the branch and the author, nothing is cut.
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(px(S4))
                 .mt(px(INSET_XS))
                 .child(
                     div()
                         .flex()
-                        .flex_1()
+                        .flex_grow_1()
                         .min_w_0()
                         .items_center()
                         .gap(px(S3))
@@ -1730,6 +1736,7 @@ fn pr_identity(pr: &WirePr) -> Div {
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(px(S4))
                 .min_h(px(CTL_XS))
