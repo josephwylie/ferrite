@@ -1430,24 +1430,17 @@ pub const SETTINGS_FIELD_W: f32 = 12.0 * S6;
 /// approval's box is at most `DECISION_CARD_W` wide, on the column's left
 /// (Claude's 480); its head band is 48 (`LH_LG` and `S5`
 /// above and below), its body inside 16 of padding.
-///
-/// Where a card still docks over the transcript's foot (the requests
-/// overlay) it lies on the plane, `DECISION_PAD_Y` inside.
-pub const DECISION_PAD_Y: f32 = S4;
 pub const DECISION_CARD_W: f32 = 30.0 * S6;
 pub const DECISION_MENU_W: f32 = 19.0 * S6;
 /// 24px — the well to the answer row (Claude's approval).
 pub const DECISION_ACTIONS_GAP: f32 = S7;
-/// Option rows sit flush; a description adds a line under the label.
-pub const DECISION_ROW_GAP: f32 = 0.0;
 /// A question's text to its rows, and one question to the next.
 pub const DECISION_QUESTION_GAP: f32 = S4;
 pub const DECISION_WELL_MIN_H: f32 = LH_LG + 2.0 * S3;
 pub const DECISION_INPUT_MAX_H: f32 = 10.0 * S6;
-/// A question body's scroll cap inside the card (head and footer stay
+/// A form body's scroll cap inside the card (head and footer stay
 /// pinned); container-relative, never a window fraction.
 pub const DECISION_BODY_MAX_H: f32 = 20.0 * S6;
-pub const DECISION_SHORT_BODY_MAX_H: f32 = 2.0 * (CTL + LH_LG) + DECISION_ROW_GAP;
 /// The scroll gutter a body keeps free for its thumb.
 pub const DECISION_SCROLL_GUTTER: f32 = S2;
 /// A question's own answer (rule 2.8.6) is not a second field: it is one

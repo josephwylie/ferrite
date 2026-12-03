@@ -17,13 +17,7 @@ impl Cards {
         let serial = handle.serial;
         let (head, title, error) = self.preamble(&request);
         let mut children = vec![head.into_any_element()];
-        // A short Pane gives up the prose first — the head and the command
-        // still say what is asked.
-        children.extend(
-            title
-                .filter(|_| !self.short)
-                .map(|title| decision::section(title).into_any_element()),
-        );
+        children.extend(title.map(|title| decision::section(title).into_any_element()));
         let asked = self
             .asked
             .iter()
@@ -40,8 +34,7 @@ impl Cards {
             &request.decision,
             &self.rich,
             format!(
-                "approval-input-{}-{}-{}-{}",
-                if self.overlay { "overlay" } else { "tail" },
+                "approval-input-{}-{}-{}",
                 thread.thread().get(),
                 handle.generation,
                 serial
@@ -215,7 +208,7 @@ impl Cards {
             });
         }
         children.push(decision::section(actions).into_any_element());
-        self.frame(decision::approval_card(serial, children), self.overlay)
+        self.frame(decision::approval_card(serial, children))
             .into_any_element()
     }
 
