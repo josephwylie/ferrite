@@ -1073,7 +1073,7 @@ impl CockpitView {
         self.take_handed_back_prompts(cx);
         let models_changed = self.cockpit.update(cx, |cockpit, _| cockpit.take_models_changed());
         let tuning_availability_changed = self.model_picker().is_some_and(|open| {
-            open.pane.thread().is_some_and(|thread| {
+            open.pane().and_then(PaneIdentity::thread).is_some_and(|thread| {
                 self.cockpit
                     .read(cx)
                     .thread(thread)

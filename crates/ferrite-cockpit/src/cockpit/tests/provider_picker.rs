@@ -992,7 +992,7 @@ fn the_draft_model_chip_sets_its_effort_in_the_reasoning_column(cx: &mut TestApp
     tick(cx);
     view.read_with(cx, |view, _| {
         let open = view.model_picker().expect("the model picker is open");
-        assert!(matches!(open.pane, PaneIdentity::Draft(_)));
+        assert!(matches!(open.pane(), Some(PaneIdentity::Draft(_))));
     });
     let high = steps
         .iter()

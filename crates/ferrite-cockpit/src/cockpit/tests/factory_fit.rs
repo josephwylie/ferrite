@@ -723,7 +723,7 @@ fn the_workflow_menus_offer_what_applies_and_keep_the_selection_in_view(cx: &mut
     );
 }
 
-/// O5: the Coordinator's settings fit beside each other in the window.
+/// O5: the Coordinator's model chip fits in the window.
 #[gpui::test]
 fn the_coordinators_settings_fit_the_window(cx: &mut TestAppContext) {
     let fake = Fake::default();
@@ -743,14 +743,8 @@ fn the_coordinators_settings_fit_the_window(cx: &mut TestAppContext) {
     });
     tick(cx);
     let board = bounds(cx, "factory-board".into());
-    for chooser in [
-        "coordinator-provider",
-        "coordinator-model",
-        "coordinator-effort",
-    ] {
-        let at = bounds(cx, chooser.into());
-        assert!(inside(at, board), "{chooser}: {at:?} in {board:?}");
-    }
+    let at = bounds(cx, "coordinator-model".into());
+    assert!(inside(at, board), "the model chip: {at:?} in {board:?}");
 }
 
 /// #238 round 2: the New task sheet's Process menu opens over the sheet,

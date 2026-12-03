@@ -265,7 +265,11 @@ impl CockpitView {
                 if self.model_picker_open(identity) {
                     self.close_popup(cx);
                 } else {
-                    self.open_model_picker(identity, super::model_picker::Column::List, cx);
+                    self.open_model_picker(
+                        super::model_picker::Target::Pane(identity),
+                        super::model_picker::Column::List,
+                        cx,
+                    );
                 }
             }
             ask => {

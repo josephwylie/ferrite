@@ -259,6 +259,10 @@ impl CockpitView {
             self.ensure_answer(&open, cx);
         }
         self.ensure_fields(cx);
+        // The Coordinator's picker reads what it runs on from the board.
+        if self.coordinator_picker_open() {
+            self.rebuild_model_picker(cx);
+        }
         cx.notify();
     }
 

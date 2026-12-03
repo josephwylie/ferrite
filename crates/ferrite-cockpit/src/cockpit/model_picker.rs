@@ -16,11 +16,14 @@
 //! an announcement or a turn starting or ending. Its keys answer on its own
 //! element, as the palette's do, but for esc, which is the slot's. A pick or
 //! a star it says as a `ModelPickerEvent`: re-aiming a Thread is a Server
-//! ask, and the favourites are the window's settings. The slot keeps the
-//! Pane it hangs over.
+//! ask, and the favourites are the window's settings. The slot keeps what
+//! it re-aims (`Target`): a Pane's, or the Factory's Coordinator's opening
+//! box, whose model chip opens the same picker.
 
 use super::*;
+use ferrite_core::factory_board::Agent;
 use ferrite_core::settings::FavouriteModel;
+use ferrite_factory::picker::Trigger;
 use ferrite_pane::composer::Role;
 use ferrite_ui::components::MenuItem;
 use ferrite_ui::theme::*;
@@ -45,11 +48,31 @@ pub(super) enum Column {
     Reasoning,
 }
 
+/// What the picker re-aims and hangs from.
+#[derive(Clone)]
+pub(super) enum Target {
+    /// A Pane's Thread, or its draft's band, under its Composer.
+    Pane(PaneIdentity),
+    /// The shown Factory's Coordinator before it runs, under its opening
+    /// box (`card`); `chip` is its model chip, whose press shuts it.
+    Coordinator { chip: Trigger, card: Trigger },
+}
+
 /// The picker as the popup slot holds it.
 pub(super) struct ModelPicker {
-    /// The Pane whose Composer it hangs over.
-    pub(super) pane: PaneIdentity,
+    pub(super) target: Target,
     pub(super) view: Entity<ModelPickerView>,
+}
+
+impl ModelPicker {
+    /// The Pane whose Composer it hangs over, unless it is the
+    /// Coordinator's.
+    pub(super) fn pane(&self) -> Option<PaneIdentity> {
+        match self.target {
+            Target::Pane(pane) => Some(pane),
+            Target::Coordinator { .. } => None,
+        }
+    }
 }
 
 /// What the root reads for the picker (`model_picker_inputs`).
@@ -741,17 +764,31 @@ fn model_row(
 impl CockpitView {
     /// The model chip's door: the picker on its model list.
     pub(super) fn open_provider_picker(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
-        self.open_model_picker(PaneIdentity::Thread(thread), Column::List, cx);
+        self.open_model_picker(Target::Pane(PaneIdentity::Thread(thread)), Column::List, cx);
     }
 
     /// `/effort`'s and the palette's door: the same picker, the keyboard in
     /// its Reasoning column.
     pub(super) fn open_effort_picker(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
-        self.open_model_picker(PaneIdentity::Thread(thread), Column::Reasoning, cx);
+        self.open_model_picker(Target::Pane(PaneIdentity::Thread(thread)), Column::Reasoning, cx);
     }
 
     pub(super) fn model_picker_open(&self, pane: PaneIdentity) -> bool {
-        self.model_picker().is_some_and(|open| open.pane == pane)
+        self.model_picker().is_some_and(|open| open.pane() == Some(pane))
+    }
+
+    /// The Coordinator's model chip's door: the picker opens, or shuts.
+    pub(super) fn toggle_coordinator_picker(&mut self, chip: Trigger, card: Trigger, cx: &mut Context<Self>) {
+        if self.coordinator_picker_open() {
+            self.close_popup(cx);
+        } else {
+            self.open_model_picker(Target::Coordinator { chip, card }, Column::List, cx);
+        }
+    }
+
+    pub(super) fn coordinator_picker_open(&self) -> bool {
+        self.model_picker()
+            .is_some_and(|open| matches!(open.target, Target::Coordinator { .. }))
     }
 
     /// The open picker's view, for a test to read.
@@ -760,33 +797,25 @@ impl CockpitView {
         self.model_picker().map(|open| open.view.read(cx))
     }
 
-    /// Open the picker for `pane` (a Thread's, or a draft's band), the
-    /// keyboard in `column`.
-    pub(super) fn open_model_picker(
-        &mut self,
-        pane: PaneIdentity,
-        column: Column,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(inputs) = self.model_picker_inputs(pane, cx) else {
+    /// Open the picker for `target` (a Thread's, a draft's band, or the
+    /// Coordinator's), the keyboard in `column`.
+    pub(super) fn open_model_picker(&mut self, target: Target, column: Column, cx: &mut Context<Self>) {
+        let Some(inputs) = self.model_picker_inputs(&target, cx) else {
             return;
         };
         let view = cx.new(|cx| ModelPickerView::new(column, inputs, cx));
         cx.subscribe(&view, Self::on_model_picker_event).detach();
-        self.show_popup(
-            Popup::ModelPicker(ModelPicker { pane, view }),
-            cx,
-        );
+        self.show_popup(Popup::ModelPicker(ModelPicker { target, view }), cx);
     }
 
     /// Derive the open picker again from what stands now — after a pick,
     /// an announcement, a turn starting or ending — keeping its tab, its
     /// search, its column and its cursor's row.
     pub(super) fn rebuild_model_picker(&mut self, cx: &mut Context<Self>) {
-        let Some((pane, view)) = self.model_picker().map(|open| (open.pane, open.view.clone())) else {
+        let Some((target, view)) = self.model_picker().map(|open| (open.target.clone(), open.view.clone())) else {
             return;
         };
-        match self.model_picker_inputs(pane, cx) {
+        match self.model_picker_inputs(&target, cx) {
             Some(inputs) => view.update(cx, |picker, cx| picker.fill(inputs, cx)),
             None => {
                 self.close_popup(cx);
@@ -794,13 +823,13 @@ impl CockpitView {
         }
     }
 
-    /// What the picker lists for `pane`: every Provider's models and the
-    /// Reasoning column's rungs for the Thread or the draft's binding,
-    /// held while its turn runs (`tuning_hold`), the Providers whose CLI is
-    /// missing, and the favourites.
-    fn model_picker_inputs(&self, pane: PaneIdentity, cx: &gpui::App) -> Option<ModelPickerInputs> {
-        let (mut rows, mut efforts, current, handover, hold) = match pane {
-            PaneIdentity::Thread(thread) => {
+    /// What the picker lists for `target`: every Provider's models and the
+    /// Reasoning column's rungs for the Thread, the draft's binding or the
+    /// Coordinator, held while a Thread's turn runs (`tuning_hold`), the
+    /// Providers whose CLI is missing, and the favourites.
+    fn model_picker_inputs(&self, target: &Target, cx: &gpui::App) -> Option<ModelPickerInputs> {
+        let (mut rows, mut efforts, current, handover, hold) = match *target {
+            Target::Pane(PaneIdentity::Thread(thread)) => {
                 let open = self.cockpit.read(cx).thread(thread)?;
                 let current = open.provider();
                 let chosen = open.model().map(str::to_string);
@@ -831,7 +860,7 @@ impl CockpitView {
                     tuning_hold(&open),
                 )
             }
-            PaneIdentity::Draft(_) => {
+            Target::Pane(pane @ PaneIdentity::Draft(_)) => {
                 let index = self.index_of(pane)?;
                 let draft = self.panes[index].read(cx).draft()?;
                 let choice = draft.binding.provider();
@@ -850,6 +879,28 @@ impl CockpitView {
                     })
                     .unwrap_or_default();
                 (self.listable(machine, rows, current, None, cx), efforts, current, None, None)
+            }
+            // A pick re-aims it as a Thread's does (`Provision`, `Effort`):
+            // it runs on nothing yet, so nothing holds or hands over.
+            Target::Coordinator { .. } => {
+                let machine = self.factory_project()?.machine();
+                let Agent { provider, model, effort } = self.coordinator_agent(cx);
+                let (rows, _) = self.provider_rows(
+                    machine,
+                    provider,
+                    model.as_deref(),
+                    None,
+                    false,
+                    Consequence::Provision,
+                    cx,
+                );
+                let announced = self.cockpit.read(cx).model_catalog(machine, provider);
+                let efforts = effort_ladder_of(effort.as_deref(), None, provider, model.as_deref(), &announced)
+                    .map(|(steps, _, chosen)| {
+                        effort_rows(steps, chosen, |level| Consequence::Effort(Some(level)))
+                    })
+                    .unwrap_or_default();
+                (self.listable(machine, rows, provider, None, cx), efforts, provider, None, None)
             }
         };
         Self::hold_tuning_rows(&mut rows, hold);
@@ -948,23 +999,26 @@ impl CockpitView {
     /// kept open on it, the keyboard in its column. A turn that began since
     /// the picker drew holds every row instead.
     pub(super) fn pick_in_model_picker(&mut self, picked: Picked, cx: &mut Context<Self>) {
-        let Some((pane, view)) = self.model_picker().map(|open| (open.pane, open.view.clone())) else {
+        let Some((target, view)) = self.model_picker().map(|open| (open.target.clone(), open.view.clone())) else {
             return;
         };
-        if self.picker_held(pane, cx) {
+        if self.picker_held(&target, cx) {
             self.rebuild_model_picker(cx);
             return;
         }
         let Some(consequence) = view.update(cx, |picker, cx| picker.take(picked, cx)) else {
             return;
         };
-        self.apply_picker_choice(pane, consequence, cx);
+        self.apply_picker_choice(&target, consequence, cx);
         self.rebuild_model_picker(cx);
     }
 
     /// A turn started, or a change still waits on the provider: a visible
     /// choice must not become a certain refusal in the transcript.
-    fn picker_held(&self, pane: PaneIdentity, cx: &gpui::App) -> bool {
+    fn picker_held(&self, target: &Target, cx: &gpui::App) -> bool {
+        let Target::Pane(pane) = target else {
+            return false;
+        };
         pane.thread().is_some_and(|thread| {
             self.cockpit
                 .read(cx)
@@ -974,7 +1028,26 @@ impl CockpitView {
         })
     }
 
-    fn apply_picker_choice(&mut self, pane: PaneIdentity, choice: Consequence, cx: &mut Context<Self>) {
+    fn apply_picker_choice(&mut self, target: &Target, choice: Consequence, cx: &mut Context<Self>) {
+        let pane = match target {
+            Target::Pane(pane) => *pane,
+            Target::Coordinator { .. } => {
+                let mut agent = self.coordinator_agent(cx);
+                match choice {
+                    Consequence::Provision(choice) => {
+                        if choice.provider != agent.provider {
+                            agent.effort = None;
+                        }
+                        agent.provider = choice.provider;
+                        agent.model = choice.model;
+                    }
+                    Consequence::Effort(effort) => agent.effort = effort,
+                    _ => return,
+                }
+                self.aim_coordinator(agent, cx);
+                return;
+            }
+        };
         match (choice, pane.thread()) {
             (Consequence::Provision(choice), Some(thread)) => self.pick_provider(thread, choice, cx),
             (Consequence::Effort(effort), Some(thread)) => self.pick_effort(thread, effort, cx),
@@ -1012,10 +1085,11 @@ impl CockpitView {
         }))
     }
 
-    /// The picker, hung from its Pane's Composer as the prototype hangs it
-    /// from the foot: its right edge the send button and `S4` in from the
-    /// box's, its foot `S2` into the foot's top; kept inside the window. It
-    /// waits a frame for the box to be laid out.
+    /// The picker, hung from its Pane's Composer (or the Coordinator's
+    /// opening box) as the prototype hangs it from the foot: its right edge
+    /// the send button and `S4` in from the box's, its foot `S2` into the
+    /// foot's top; kept inside the window. It waits a frame for the box to
+    /// be laid out.
     pub(super) fn model_picker_element(
         &self,
         open: &ModelPicker,
@@ -1023,8 +1097,14 @@ impl CockpitView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let index = self.index_of(open.pane)?;
-        let Some(card) = self.panes[index].read(cx).geometry.get().composer else {
+        let card = match &open.target {
+            Target::Pane(pane) => {
+                let index = self.index_of(*pane)?;
+                self.panes[index].read(cx).geometry.get().composer
+            }
+            Target::Coordinator { card, .. } => card.bounds(),
+        };
+        let Some(card) = card else {
             ferrite_ui::motion::request_frame(window);
             return None;
         };

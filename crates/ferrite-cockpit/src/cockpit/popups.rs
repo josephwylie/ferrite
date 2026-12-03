@@ -6,7 +6,7 @@
 
 use super::context_menu::ContextMenu;
 use super::mode_menu::ModeMenu;
-use super::model_picker::ModelPicker;
+use super::model_picker::{ModelPicker, Target};
 use super::*;
 use ferrite_ui::motion::{self, FloatMotion, Opens};
 use std::cell::RefCell;
@@ -72,7 +72,10 @@ impl Popup {
         let hit = |key: &str| triggers.hit(key, at);
         match self {
             Popup::Mode(menu) => hit(&ferrite_pane::cell::mode_chip_trigger(menu.thread)),
-            Popup::ModelPicker(picker) => hit(&ferrite_pane::cell::model_chip_trigger(picker.pane)),
+            Popup::ModelPicker(picker) => match &picker.target {
+                Target::Pane(pane) => hit(&ferrite_pane::cell::model_chip_trigger(*pane)),
+                Target::Coordinator { chip, .. } => chip.bounds().is_some_and(|chip| chip.contains(&at)),
+            },
             Popup::Band(menu) => hit(&band_trigger(menu.kind.chip)),
             Popup::ContextMenu(menu) => {
                 menu.sub.is_some() && hit(context_menu::SUBMENU)
@@ -395,8 +398,14 @@ impl CockpitView {
             Some(_) if dialog_took_focus => false,
             Some(Popup::ContextMenu(_)) => true,
             Some(Popup::Mode(menu)) => on(menu.thread, Some(menu.generation)),
+            Some(Popup::ModelPicker(ModelPicker {
+                target: Target::Coordinator { .. },
+                ..
+            })) => self.coordinator_opening_shown(cx),
             Some(Popup::ModelPicker(picker)) => {
-                let pane = picker.pane;
+                let Some(pane) = picker.pane() else {
+                    return;
+                };
                 let lives = match pane {
                     PaneIdentity::Thread(thread) => self.cockpit.read(cx).thread(thread).is_some(),
                     PaneIdentity::Draft(_) => self

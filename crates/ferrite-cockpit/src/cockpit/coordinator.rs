@@ -10,7 +10,6 @@ use ferrite_factory::board::Surface;
 use ferrite_core::factory_board::{Act, Agent, Proposal, ProposalStatus};
 use ferrite_core::protocol::{CoordinatorAction, Done};
 use ferrite_factory::coordinator::{CoordinatorEvent, CoordinatorInputs, CoordinatorView, ProposalCard};
-use ferrite_factory::picker::CoordinatorPick;
 use ferrite_ui::source::Source;
 
 impl CockpitView {
@@ -37,6 +36,7 @@ impl CockpitView {
         proposals.sort_by_key(|proposal| proposal.status != ProposalStatus::Pending);
         Some(CoordinatorInputs {
             models: self.cockpit.read(cx).model_catalog(key.machine(), agent.provider),
+            picker_open: self.coordinator_picker_open(),
             agent,
             starting: coordinator.is_some_and(|c| c.starting || c.thread.is_some()),
             error: coordinator.and_then(|c| c.error.clone()),
@@ -74,8 +74,8 @@ impl CockpitView {
     ) {
         match event {
             CoordinatorEvent::Send => self.speak_to_coordinator(cx),
-            CoordinatorEvent::Picks { picks, trigger, at } => {
-                self.open_picks(picks.clone(), trigger, *at, cx)
+            CoordinatorEvent::ModelPicker { chip, card } => {
+                self.toggle_coordinator_picker(chip.clone(), card.clone(), cx)
             }
             CoordinatorEvent::Accept(proposal) => self.accept_proposal(proposal, cx),
             CoordinatorEvent::Dismiss(proposal) => self.dismiss_proposal(proposal, cx),
@@ -107,6 +107,13 @@ impl CockpitView {
             .then(|| self.coordinator_thread(cx))
             .flatten()
             .filter(|thread| self.pane_for(*thread).is_some())
+    }
+
+    /// The Coordinator surface shows its opening box: it has no Pane yet.
+    pub(super) fn coordinator_opening_shown(&self, cx: &gpui::App) -> bool {
+        self.factory()
+            .is_some_and(|view| view.read(cx).surface() == Surface::Coordinator)
+            && self.coordinator_pane(cx).is_none()
     }
 
     /// What the Coordinator runs on: the Factory's choice, else the
@@ -205,26 +212,11 @@ impl CockpitView {
         self.coordinator_ask(action, cx);
     }
 
-    pub(crate) fn apply_coordinator_pick(&mut self, pick: CoordinatorPick, cx: &mut Context<Self>) {
+    /// Re-aim the Coordinator: it runs on `agent` from its first word.
+    pub(super) fn aim_coordinator(&mut self, agent: Agent, cx: &mut Context<Self>) {
         let Some(project) = self.factory_project() else {
             return;
         };
-        let mut agent = self.coordinator_agent(cx);
-        match pick {
-            CoordinatorPick::Provider(provider) => {
-                if agent.provider != provider {
-                    agent = Agent {
-                        provider,
-                        model: None,
-                        effort: None,
-                    };
-                }
-            }
-            CoordinatorPick::Model(model) => agent.model = (!model.is_empty()).then_some(model),
-            CoordinatorPick::Effort(effort) => {
-                agent.effort = (!effort.is_empty()).then_some(effort)
-            }
-        }
         self.coordinator_ask(
             CoordinatorAction::Agent {
                 project: project.project(),

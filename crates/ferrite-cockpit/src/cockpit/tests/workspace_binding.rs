@@ -592,8 +592,8 @@ fn delayed_bootstrap_preserves_edited_composer_focus_and_another_drafts_picker(
             Some(PaneIdentity::Draft(other))
         );
         assert_eq!(
-            view.model_picker().unwrap().pane,
-            PaneIdentity::Draft(other)
+            view.model_picker().unwrap().pane(),
+            Some(PaneIdentity::Draft(other))
         );
         let first = view
             .panes
