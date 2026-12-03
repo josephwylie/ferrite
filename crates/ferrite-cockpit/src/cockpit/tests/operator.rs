@@ -20,6 +20,8 @@ pub(super) const COMPOSER: &str = "focused-prompt-editor";
 pub(super) struct Operator {
     cx: VisualTestContext,
     view: Entity<CockpitView>,
+    /// The test's Server, for what stands behind it: its forge.
+    server: Entity<Cockpit>,
     provider: Fake,
     /// Where the window keeps what outlives it: drafts, settings, tabs.
     saved: PathBuf,
@@ -63,10 +65,11 @@ impl Operator {
         platform: ferrite_ui::keymap::Platform,
     ) -> Self {
         bind_platform_keys(cx, platform);
-        let (view, window) = Self::window(cx, core, saved);
+        let (view, server, window) = Self::window(cx, core, saved);
         let mut operator = Self {
             cx: window,
             view,
+            server,
             provider: provider.clone(),
             saved: saved.to_path_buf(),
         };
@@ -78,7 +81,7 @@ impl Operator {
         cx: &mut TestAppContext,
         core: Cockpit,
         saved: &Path,
-    ) -> (Entity<CockpitView>, VisualTestContext) {
+    ) -> (Entity<CockpitView>, Entity<Cockpit>, VisualTestContext) {
         std::fs::create_dir_all(saved).unwrap();
         let mut prefs = Preferences {
             dir: saved.to_path_buf(),
@@ -91,7 +94,8 @@ impl Operator {
         let (view, cx) = add_cockpit_window(cx, |_, cx| {
             CockpitView::new_with_settings(core, Provider::Claude, prefs, cx)
         });
-        (view, VisualTestContext::from_window(cx.window_handle(), cx))
+        let server = view.read_with(cx, |view, _| view.cockpit.clone());
+        (view, server, VisualTestContext::from_window(cx.window_handle(), cx))
     }
 
     /// Quit and launch again on `core`: the window waits out its save, as
@@ -102,8 +106,8 @@ impl Operator {
         self.cx.update(|window, _| window.remove_window());
         self.cx.run_until_parked();
         let mut app = self.cx.cx.clone();
-        let (view, window) = Self::window(&mut app, core, &self.saved);
-        (self.view, self.cx, self.provider) = (view, window, provider.clone());
+        let (view, server, window) = Self::window(&mut app, core, &self.saved);
+        (self.view, self.server, self.cx, self.provider) = (view, server, window, provider.clone());
         self.resize(1000., 700.);
     }
 
@@ -124,6 +128,16 @@ impl Operator {
     /// made in a row (`"cmd-enter cmd-enter"`).
     pub(super) fn press(&mut self, keys: &str) {
         self.cx.simulate_keystrokes(keys);
+        self.settle();
+    }
+
+    /// Press and let go of `key`, as a keyboard sends it: what a control
+    /// does on ⏎ or space it does on the let-go.
+    pub(super) fn activate(&mut self, key: &str) {
+        self.press(key);
+        self.cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+        });
         self.settle();
     }
 
@@ -166,6 +180,32 @@ impl Operator {
         self.settle();
     }
 
+    /// From now on the forge says `pr` of the PR of the checkout at
+    /// `checkout`'s branch: what the window reads next, it reads there.
+    pub(super) fn forge_says(&mut self, checkout: &Path, pr: ferrite_reviewr::forge::PrView) {
+        self.server
+            .update(&mut self.cx, |server, _| server.fixture_forge(checkout.to_path_buf(), pr));
+    }
+
+    /// From now on each whole-PR read of the checkout at `checkout` waits
+    /// at the forge until the test answers it (`waiting_reads`).
+    pub(super) fn hold_reads(&mut self, checkout: &Path) {
+        self.server
+            .update(&mut self.cx, |server, _| server.fixture_hold_pr_reads(checkout.to_path_buf()));
+    }
+
+    /// The whole-PR reads waiting at the forge since the last look, oldest
+    /// first.
+    pub(super) fn waiting_reads(&mut self) -> Vec<ferrite_client::cockpit::HeldRead> {
+        self.server.update(&mut self.cx, |server, _| server.take_held_reads())
+    }
+
+    /// How many times the forge was asked for a branch's PR, as the nav's
+    /// label reads it, since the last look.
+    pub(super) fn label_reads(&mut self) -> usize {
+        self.server.update(&mut self.cx, |server, _| server.take_label_reads())
+    }
+
     /// Let the window's beat come round and what it started finish.
     pub(super) fn settle(&mut self) {
         tick(&mut self.cx);
@@ -176,6 +216,24 @@ impl Operator {
     pub(super) fn pause(&mut self) {
         self.cx.executor().advance_clock(Duration::from_secs(2));
         self.cx.run_until_parked();
+    }
+
+    /// The operator waits `long`, doing nothing: what waits on time (a
+    /// paced read) has come due.
+    pub(super) fn wait(&mut self, long: Duration) {
+        leap(&mut self.cx, long);
+    }
+
+    /// Click the open menu's row whose words are `words`.
+    #[track_caller]
+    pub(super) fn choose(&mut self, words: &str) {
+        let rows = self.all("context-menu-row-");
+        let row = rows
+            .iter()
+            .find(|row| self.text(row).first().map(String::as_str) == Some(words))
+            .unwrap_or_else(|| panic!("no menu row reads {words:?}: {:?}", self.menu()))
+            .clone();
+        self.click(&row);
     }
 
     /// Wait until `done`, for work off the window's thread to land.
@@ -226,6 +284,19 @@ impl Operator {
             .count()
     }
 
+    /// The open menu's rows, top to bottom, by their words (a row's key
+    /// left off); empty while no menu is drawn.
+    pub(super) fn menu(&mut self) -> Vec<String> {
+        let prefix = "context-menu-row-";
+        let mut rows: Vec<(usize, String)> = self
+            .all(prefix)
+            .into_iter()
+            .filter_map(|id| id[prefix.len()..].parse().ok().map(|at: usize| (at, id)))
+            .collect();
+        rows.sort();
+        rows.into_iter().map(|(_, id)| self.text(&id).remove(0)).collect()
+    }
+
     /// What the shown Composer holds as typed, its drawn lines joined by
     /// newlines; empty when its placeholder shows.
     pub(super) fn draft(&mut self) -> String {
@@ -273,6 +344,12 @@ impl Operator {
             && inner.top() >= outer.top()
             && inner.right() <= outer.right()
             && inner.bottom() <= outer.bottom()
+    }
+
+    /// How tall `id` is drawn, in pixels.
+    #[track_caller]
+    pub(super) fn height(&mut self, id: &str) -> f32 {
+        f32::from(self.bounds(id).size.height)
     }
 
     /// Whether `lower` is drawn wholly under `upper`.

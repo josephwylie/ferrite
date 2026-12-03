@@ -32,6 +32,7 @@ mod factory_fit;
 mod files;
 mod find;
 mod palette_and_keys;
+mod forge;
 mod forks;
 mod window_frame;
 mod hands;

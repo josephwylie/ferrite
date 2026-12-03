@@ -65,6 +65,9 @@ pub(super) struct InProcess {
     /// (`fixture_hold_pr_reads`), and the reads waiting.
     forge_held: HashSet<PathBuf>,
     held_reads: Vec<HeldRead>,
+    /// How many times its forge was asked for a checkout's PR, as the nav
+    /// label reads it (`take_label_reads`).
+    label_reads: usize,
     /// What its disk says is free (`fixture_free_disk`), in place of the
     /// volume.
     free_disk: Option<u64>,
@@ -92,6 +95,7 @@ impl InProcess {
             forge_lists: HashMap::new(),
             forge_held: HashSet::new(),
             held_reads: Vec::new(),
+            label_reads: 0,
             free_disk: None,
             session_roots: Vec::new(),
             browser_accepts: false,
@@ -487,6 +491,7 @@ impl Link for InProcess {
         path: &Path,
     ) -> io::Result<Receiver<io::Result<Option<ferrite_core::pull_request::PullRequest>>>> {
         if let Some(view) = self.forge_fixture.get(&checkout_key(path)) {
+            self.label_reads += 1;
             let reading = ferrite_core::pull_request::PullRequest::of_view(view);
             return Ok(read_here(move || Ok(reading)));
         }
@@ -884,6 +889,12 @@ impl Cockpit {
     /// The whole-PR reads held since the last call, oldest first.
     pub fn take_held_reads(&mut self) -> Vec<HeldRead> {
         std::mem::take(&mut self.fixture().held_reads)
+    }
+
+    /// How many times a fixture world's forge was asked for a checkout's
+    /// PR as the nav label reads it (`pull_request`), since the last call.
+    pub fn take_label_reads(&mut self) -> usize {
+        std::mem::take(&mut self.fixture().label_reads)
     }
 
     /// Whether a fixture world's forge answers for the checkout at `path`:
