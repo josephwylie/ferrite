@@ -1111,6 +1111,29 @@ fn context_items(list: &serde_json::Value, key: &str) -> Vec<ferrite_core::Conte
         .collect()
 }
 
+/// The servers an `mcp_status` answer lists (`mcpServers`), each with how
+/// it stands.
+fn mcp_servers(list: &serde_json::Value) -> Vec<ferrite_core::McpServer> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|server| {
+            Some(ferrite_core::McpServer {
+                name: server["name"].as_str()?.to_owned(),
+                status: match server["status"].as_str() {
+                    Some("connected") => ferrite_core::McpStatus::Connected,
+                    Some("connecting" | "pending") => ferrite_core::McpStatus::Connecting,
+                    Some("needs-auth") => ferrite_core::McpStatus::NeedsAuth,
+                    Some("failed") => ferrite_core::McpStatus::Failed,
+                    Some("disabled") => ferrite_core::McpStatus::Disabled,
+                    _ => ferrite_core::McpStatus::Unknown,
+                },
+                error: server["error"].as_str().map(str::to_owned),
+            })
+        })
+        .collect()
+}
+
 fn control_events(action: &SessionControl, response: &serde_json::Value) -> Vec<SessionEvent> {
     match action {
         SessionControl::RefreshContext => {
@@ -1142,26 +1165,7 @@ fn control_events(action: &SessionControl, response: &serde_json::Value) -> Vec<
             ]
         }
         SessionControl::RefreshMcp => vec![SessionEvent::McpServers {
-            servers: response["mcpServers"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|server| {
-                    let name = server["name"].as_str()?.to_owned();
-                    Some(ferrite_core::McpServer {
-                        name,
-                        status: match server["status"].as_str() {
-                            Some("connected") => ferrite_core::McpStatus::Connected,
-                            Some("connecting" | "pending") => ferrite_core::McpStatus::Connecting,
-                            Some("needs-auth") => ferrite_core::McpStatus::NeedsAuth,
-                            Some("failed") => ferrite_core::McpStatus::Failed,
-                            Some("disabled") => ferrite_core::McpStatus::Disabled,
-                            _ => ferrite_core::McpStatus::Unknown,
-                        },
-                        error: server["error"].as_str().map(str::to_owned),
-                    })
-                })
-                .collect(),
+            servers: mcp_servers(&response["mcpServers"]),
         }],
         SessionControl::SetPermissionMode { mode } => {
             vec![SessionEvent::PermissionMode { mode: mode.clone() }]
