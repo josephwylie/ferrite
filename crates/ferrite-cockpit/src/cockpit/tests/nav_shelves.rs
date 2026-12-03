@@ -437,9 +437,9 @@ fn the_shown_threads_card_scrolls_into_view(cx: &mut TestAppContext) {
     );
 }
 
-/// A card under the pointer shows its detail to its right, top-aligned
-/// 4px away and at most 320px wide, its pull request under a rule; with
-/// its Snooze menu open it shows none.
+/// A card under the pointer shows its detail to its right, 4px away, its
+/// head on the row's line and at most `DETAILS_W` wide, its pull request
+/// under a rule; with its Snooze menu open it shows none.
 #[gpui::test]
 fn a_hovered_card_shows_its_detail_card(cx: &mut TestAppContext) {
     let (core, _fake) = cockpit("nav-hover-card", 2);
@@ -471,8 +471,11 @@ fn a_hovered_card_shows_its_detail_card(cx: &mut TestAppContext) {
         (detail.left() - row.right() - px(4.)).abs() <= px(0.5),
         "{detail:?} right of {row:?}"
     );
-    assert!((detail.top() - row.top()).abs() <= px(0.5), "top-aligned");
-    assert!(detail.size.width <= px(ferrite_ui::theme::TOOLTIP_MAX_W));
+    assert!(
+        (detail.top() + px(ferrite_ui::theme::S2) - row.top()).abs() <= px(0.5),
+        "its head on the row's line"
+    );
+    assert!(detail.size.width <= px(ferrite_ui::theme::DETAILS_W));
     let prs = cx
         .debug_bounds("nav-hover-card-prs")
         .expect("its pull request");

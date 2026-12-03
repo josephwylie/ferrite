@@ -1,5 +1,5 @@
 ---
-status: accepted, amended 2026-12-03 (the tools move into the head; the prototype's Panel)
+status: accepted
 date: 2026-11-10
 ---
 
@@ -29,69 +29,66 @@ One head row: the tabs, a **+** menu listing every Surface with a
 one-letter key (unavailable ones dimmed, with the reason), and maximize,
 clear at rest as the look prototype draws the row (it comes up under the
 pointer or the keyboard, stands while maximized, and every tab's menu
-offers it). An empty Panel shows the same list as "Open a surface". Each Thread's
-tabs, its active tab, maximized and width persist across restarts; an
-agent may reveal a Surface but not take the Panel from a tab the operator
-just chose. The title bar keeps only the Panel toggle; the per-surface
-tab strips, expand and close buttons and the dock's columns go.
+offers it). An empty Panel shows the same list as "Open a surface". Each
+Thread's tabs, its active tab, maximized and width persist across
+restarts; an agent may reveal a Surface but not take the Panel from a tab
+the operator just chose. There are no per-surface tab strips, expand or
+close buttons, and no dock columns.
+
+The window is the look prototype's (`docs/design/look/`): the sidebar on
+the bare ground and one content card holding the Pane and the Panel. The
+Panel's toggle and the details card's end the Pane's own head, against
+the Panel while it shows and at the card's edge once it is hidden.
 
 The Review slot and a Thread beside another stay where they are: they
 are the board's layout, not side surfaces.
 
-## Amendment (2026-11-21): a Subagent opens in the Pane, not the Panel
+## The Panel is the prototype's
 
-The agent Surface is gone. A Subagent had two views, its full chat in the
-Pane (the Pane switching its Subject to it) and a compact one held in the
-Panel, and the operator wants only the full chat. Every way to a Subagent
-(its `Ran agent` row, the `Background work` dialog's `Open subagent`, an
-agent card's `Open` on the Background Surface, the details card's Lineage
-rows) now switches the Pane's Subject. A
-`panel.json` written before this still loads: a tab of a kind this build
-no longer has is dropped, and every other tab is kept.
-
-The Subagent's chat has no head over it either. The strip that stood
-there (back, `Main ›` crumbs, the agent's mark, name and state word,
-what its transcript covers, `Stop`) said again what lives elsewhere: the
-title bar's back arrow (⌘[) and Escape on a finished Subagent go back,
-the details card's Lineage names each agent and its state, and Background
-work's `Stop` (or Escape on a running Subagent) stops it. Its
-`Retry` for a saved history that failed to load went with it; opening the
-Subagent again asks again.
-
-## Amendment (2026-12-03): the tools move into the head
-
-The window is now the look prototype's (`docs/design/look/`): the
-sidebar on the bare ground and one content card holding the Pane and the
-Panel. The details card's toggle and the Panel's no longer stand at the
-window's edge over both heads: they end the Pane's own head, against the
-Panel while it shows and at the card's edge once it is hidden. The head
-names a Subagent again, as crumbs only: the Project, the Thread's title
-(pressed, back to the Thread's own chat) and the agent's name, with no
-strip under it; the back arrow and Escape still go back.
-
-## Amendment (2026-12-03): the prototype's Panel
-
-The Panel is the look prototype's (`docs/design/look/prototype.html`).
+The Panel is drawn as `docs/design/look/prototype.html` draws it.
 
 - **One width per Thread.** Every tab draws at it: `SIDE_PANEL_W` until
-  the operator drags the column's left edge, then as dragged. The File
-  and Files tabs no longer widen the Panel to a reading floor of their
-  own; a maximize still takes the board.
+  the operator drags the column's left edge, then as dragged; a maximize
+  takes the board.
 - **A tab is its title.** No icon, no × and no pending dot. A middle
   click or its right-click menu's Close closes it.
-- **No tool head rows.** The Changes view's verbs join its scope picker's
-  menu, a file's stage, reviewed and open doors show under the pointer,
-  and its files are no longer filtered by name. The Terminal's settings
-  join its right-click menu. The side chat's Bring back and Delete stand
-  in a foot over its Composer. Files is its tree at the left beside the
-  one file shown: its tabs show only once two files are open, Go to file
-  (⌘P) shows the tree's filter, and its menu (Refresh, Collapse all, the
-  settings) opens on a right-click in the tree. The Browser is its
-  address and Annotate over the page; Back, Forward, Reload, New tab,
-  Close tab and Open in system browser are the page's right-click menu,
-  and ⏎ in the address is Go.
-- **The Overview says less.** Changes is one line, `+N −M` over the first
-  names, opening the Changes tab, then Review changes and Create PR; the
-  per-file blocks and their hunks are the Changes tab's alone. Context is
-  its reading and a meter; the stacked bar, its legend and lists and the
-  turn's token accounting are no longer drawn.
+- **No tool head rows.** The Changes view's verbs are its scope picker's
+  menu, and a file's stage, reviewed and open doors show under the
+  pointer. The Terminal's settings are its right-click menu. The side
+  chat's Bring back and Delete stand in a foot over its Composer. Files is
+  its tree at the left beside the one file shown: its tabs show only once
+  two files are open, Go to file (⌘P) shows the tree's filter, and its
+  menu (Refresh, Collapse all, the settings) opens on a right-click in the
+  tree. The Browser is its address and Annotate over the page; Back,
+  Forward, Reload, New tab, Close tab and Open in system browser are the
+  page's right-click menu, and ⏎ in the address is Go.
+- **The Overview says little.** Changes is one line, `+N −M` over the
+  first names, opening the Changes tab, then Review changes and Create PR;
+  a file's hunks are the Changes tab's alone. Context is its reading and a
+  meter. Connectors is a row each server.
+
+## A Subagent opens in the Pane
+
+A Subagent has one view, its full chat in the Pane. Every way to a
+Subagent (its step row, the `Background work` dialog's `Open subagent`,
+its row on the Background Surface, the details card's Lineage rows)
+switches the Pane's Subject. There is no agent Surface: a `panel.json`
+that names a tab of a kind this build does not have drops that tab and
+keeps every other.
+
+The head names a Subagent as crumbs only: the Project, the Thread's title
+(pressed, back to the Thread's own chat) and the agent's name, with no
+strip under it. The back arrow (⌘[) and Escape on a finished Subagent go
+back, the details card's Lineage names each agent and its state, and
+Background work's `Stop` (or Escape on a running Subagent) stops it.
+Opening a Subagent whose saved history failed to load asks again.
+
+Superseded: a compact agent Surface in the Panel beside the full chat,
+and a strip over the Subagent's chat (back, `Main ›` crumbs, the agent's
+mark, name and state word, its transcript's coverage, `Stop`, `Retry`).
+The Pane's Subject and the head's crumbs replace them. The title bar's
+Panel toggle and the window-edge toggles over both heads are replaced by
+the toggles at the end of the Pane's head. The File and Files tabs'
+reading floors, the tool head rows, the Changes filter, the Overview's
+per-file blocks, its stacked context bar with its legend and lists, and
+Connectors' fold are replaced by the prototype's Panel above.

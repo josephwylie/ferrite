@@ -26,9 +26,10 @@ fn box_row(
     debug_bounds(cx, format!("nav-thread-{}", on(machine, thread))).expect("box's row")
 }
 
-/// Rename from box's row menu opens the field in that row, on its title,
-/// and ↵ renames the Thread on box (D1): the field is drawn where the
-/// keys are sent.
+/// Rename from box's row menu opens the field in that row, in its title's
+/// place (its words on the title's edge, its `CTL` box hung `S4` into the
+/// row's gap, on the row's line), and ↵ renames the Thread on box (D1):
+/// the field is drawn where the keys are sent.
 #[gpui::test]
 fn rename_from_a_machines_row_menu_renames_it_there(cx: &mut TestAppContext) {
     bind_production_keys(cx);
@@ -40,12 +41,16 @@ fn rename_from_a_machines_row_menu_renames_it_there(cx: &mut TestAppContext) {
     until(cx, |cx| view.read_with(cx, |view, _| view.pane_for(theirs).is_some()));
     tick(cx);
     let row = box_row(cx, on_box, theirs);
+    let title = debug_bounds(cx, format!("nav-title-{}", on(on_box, theirs))).expect("its title");
     cx.simulate_mouse_down(row.center(), gpui::MouseButton::Right, gpui::Modifiers::none());
     tick(cx);
     cx.simulate_keystrokes("r");
     tick(cx);
     let field = cx.debug_bounds("rename-field").expect("the rename field is drawn");
     assert!(row.contains(&field.origin), "in box's row: {field:?} {row:?}");
+    assert_eq!(field.left() + px(ferrite_ui::theme::S4), title.left(), "its words on the title's edge");
+    assert_eq!(field.size.height, px(ferrite_ui::theme::CTL));
+    assert!((field.center().y - row.center().y).abs() <= px(0.5), "on the row's line");
     let editor = view.read_with(cx, |view, _| view.rename.shown().unwrap().1.clone());
     editor.update(cx, |editor, cx| editor.set("Renamed on box".into(), cx));
     cx.simulate_keystrokes("enter");
@@ -230,7 +235,6 @@ fn every_row_and_palette_verb_reaches_its_threads_machine(cx: &mut TestAppContex
     for verb in [
         MenuVerb::Pin,
         MenuVerb::Rename,
-        MenuVerb::Fork,
         MenuVerb::NewThread,
         MenuVerb::CopyPath,
         MenuVerb::CopyLink,
@@ -274,9 +278,11 @@ fn every_row_and_palette_verb_reaches_its_threads_machine(cx: &mut TestAppContex
     view.read_with(cx, |view, cx| assert_eq!(view.focused_thread(cx), Some(theirs)));
     until_said(cx, "box never streamed its answer", |cx| shows(&view, theirs, "box's answer", cx));
 
-    // Fork makes a Thread on box.
+    // Fork (the palette's, on the focused Thread) makes a Thread on box.
     let before = box_threads(cx);
-    run(MenuVerb::Fork, cx);
+    view.update_in(cx, |view, window, cx| {
+        view.run_command(crate::palette::Command::Fork, window, cx)
+    });
     until_said(cx, "box never forked", |cx| box_threads(cx) == before + 1);
 
     // New thread in this project drafts in box's Project.

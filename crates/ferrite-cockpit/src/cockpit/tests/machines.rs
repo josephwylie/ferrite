@@ -12,6 +12,8 @@ use crate::cockpit::server::Gone;
 use crate::machines::{Connection, Machines, Reach};
 use ferrite_core::machine::{self, Bridge, Failure, Machine, Tunnel};
 use ferrite_core::{MachineId, MachineKey, SavedThread};
+use ferrite_ui::status_mark::Mark;
+use ferrite_ui::theme;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -885,7 +887,7 @@ fn the_connections_rows_are_the_windows_environments(cx: &mut TestAppContext) {
                 .iter()
                 .find(|action| action.id.starts_with("connection-retry-"))
                 .map(|action| (action.id.to_string(), action.label.to_string()));
-            (row.name.to_string(), row.status.to_string(), row.detail.as_ref().map(|detail| detail.to_string()), row.connected, retry)
+            (row.name.to_string(), row.status.to_string(), row.detail.as_ref().map(|detail| detail.to_string()), row.mark, retry)
         })
         .collect();
     assert_eq!(
@@ -895,17 +897,17 @@ fn the_connections_rows_are_the_windows_environments(cx: &mut TestAppContext) {
                 "Local environment".into(),
                 "Run agents on this computer. Turn off to use Ferrite only with remote environments.".into(),
                 None,
-                true,
+                Some(Mark::Dot(theme::OK)),
                 None,
             ),
             (
                 "box".into(),
                 "Needs attention".into(),
                 Some(reason),
-                false,
+                Some(Mark::Dot(theme::DANGER)),
                 Some(("connection-retry-1".into(), "Sign in".into())),
             ),
-            ("spare".into(), "Disconnected".into(), None, false, None),
+            ("spare".into(), "Disconnected".into(), None, None, None),
         ],
     );
     let open = rows(cx)[1]
@@ -3294,12 +3296,17 @@ fn a_saved_edit_clears_an_earlier_refusal(cx: &mut TestAppContext) {
     };
     let (view, cx, remote) = settings_on_a_machine(cx, "rd-resave", &there);
     let blocked = refuse_writes(&remote);
-    ferrite_ui::testing::reach_setting(cx, "settings-factory-limit-1");
-    let more = cx.debug_bounds("settings-factory-limit-1").unwrap().center();
-    cx.simulate_click(more, gpui::Modifiers::none());
+    // The refusal is said above the stepper, so it is found again for
+    // each press.
+    let more = |cx: &mut gpui::VisualTestContext| {
+        ferrite_ui::testing::reach_setting(cx, "settings-factory-limit-1");
+        let more = cx.debug_bounds("settings-factory-limit-1").unwrap().center();
+        cx.simulate_click(more, gpui::Modifiers::none());
+    };
+    more(cx);
     until(cx, |cx| matches!(defaults_said(&view, cx), (Ok(5), Some(said)) if said.contains("Not saved on box")));
     std::fs::remove_dir(blocked).unwrap();
-    cx.simulate_click(more, gpui::Modifiers::none());
+    more(cx);
     until(cx, |_| {
         Settings::load(&remote).is_ok_and(|written| written.factory_tasks_at_once == 6)
     });

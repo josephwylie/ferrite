@@ -375,11 +375,11 @@ fn picks_span_the_drawing_order_and_a_menu_takes_them(cx: &mut TestAppContext) {
         cx.simulate_click(at, modifiers);
         cx.run_until_parked();
     };
-    press(cx, 1, Modifiers::command());
+    press(cx, 1, Modifiers::secondary_key());
     press(cx, 3, Modifiers::shift());
     assert_eq!(picked(cx), [1, 2, 3]);
     assert!(heard.take().is_empty(), "a pick opens nothing");
-    press(cx, 2, Modifiers::command());
+    press(cx, 2, Modifiers::secondary_key());
     assert_eq!(picked(cx), [1, 3], "it takes it back out");
     assert_eq!(view.read_with(cx, |nav, _| nav.menu_threads(thread(3))), [thread(1), thread(3)]);
     assert_eq!(view.read_with(cx, |nav, _| nav.menu_threads(thread(4))), [thread(4)]);
@@ -388,7 +388,7 @@ fn picks_span_the_drawing_order_and_a_menu_takes_them(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(picked(cx).is_empty(), "a menu off the pick lets it go");
     heard.take();
-    press(cx, 1, Modifiers::command());
+    press(cx, 1, Modifiers::secondary_key());
     press(cx, 2, Modifiers::none());
     assert!(picked(cx).is_empty());
     assert_eq!(heard.take(), ["press 2"]);
@@ -574,6 +574,44 @@ fn a_hover_card_names_the_model_as_the_window_does(cx: &mut TestAppContext) {
         let card = crate::testing::drawn_hover_card();
         assert!(card.iter().any(|line| line == named), "{named} in {card:?}");
     }
+}
+
+/// A hover card leaves as a popover does: once the pointer goes it stays
+/// drawn until `MOTION_POPOVER_OUT` has passed, then is gone.
+#[gpui::test]
+fn a_hover_card_leaves_as_a_popover_does(cx: &mut TestAppContext) {
+    use ferrite_ui::motion;
+    use ferrite_ui::theme::{MOTION_CONTROL_HOVER, MOTION_POPOVER_OUT, ROW};
+    motion::testing::drive();
+    let (_view, _kept, _heard, _doors, cx) = open(kept(&[(1, Section::Active)]), cx);
+    // A frame as the window's root draws one: the hover clock stamped at
+    // its top, the views still fading at the last frame's tail notified
+    // with it, and the blends ticked at its tail.
+    let frame = |cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.update(|_, cx| {
+            motion::hover_frame_start(cx);
+            motion::hover_fading_views().into_iter().for_each(|view| cx.notify(view));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            motion::hover_fades_active();
+        });
+        cx.run_until_parked();
+    };
+    let frames = |ms: u64, cx: &mut VisualTestContext| (0..=ms / 16 + 1).for_each(|_| frame(cx));
+    let at = center(cx, "nav-thread-1".into());
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    frames(MOTION_CONTROL_HOVER.ms, cx);
+    assert!(shows(cx, "nav-hover-card"), "under the pointer");
+    let row = cx.debug_bounds("nav-thread-1").expect("its row");
+    let away = gpui::point(row.center().x, row.bottom() + px(3. * ROW));
+    cx.simulate_mouse_move(away, None, Modifiers::none());
+    frame(cx);
+    assert!(shows(cx, "nav-hover-card"), "leaving");
+    frames(MOTION_POPOVER_OUT.ms, cx);
+    assert!(!shows(cx, "nav-hover-card"), "gone once it has left");
 }
 
 /// A Thread's row is one line (the prototype's `.nrow.t`): `ROW` high

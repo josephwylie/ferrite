@@ -1,5 +1,5 @@
-//! Picking rows in the nav (T3 Code's sidebar selection): ⌘-click toggles
-//! a row into the pick and ⇧-click extends it from the last one picked,
+//! Picking rows in the nav (T3 Code's sidebar selection): ⌘-click (ctrl
+//! off macOS) toggles a row into the pick and ⇧-click extends it from the last one picked,
 //! in the order the nav draws its rows. Picked rows wear
 //! `SEL`, and the context menu's Park takes them all. A plain
 //! press, or a right click on a row outside the pick, clears it.
@@ -56,17 +56,17 @@ impl NavView {
         }
     }
 
-    /// A left press on a row: ⌘ toggles it in the pick and ⇧ extends the
-    /// pick to it, and either answers `true` (the press is the pick's, the
-    /// row does not open). A plain press clears the pick and answers
-    /// `false`: the row opens.
+    /// A left press on a row: ⌘ (ctrl off macOS) toggles it in the pick
+    /// and ⇧ extends the pick to it, and either answers `true` (the press
+    /// is the pick's, the row does not open). A plain press clears the
+    /// pick and answers `false`: the row opens.
     pub(super) fn pick_card(
         &mut self,
         thread: ThreadKey,
         modifiers: gpui::Modifiers,
         cx: &mut Context<Self>,
     ) -> bool {
-        if modifiers.platform {
+        if modifiers.secondary() {
             match self.picked.iter().position(|picked| *picked == thread) {
                 Some(at) => {
                     self.picked.remove(at);

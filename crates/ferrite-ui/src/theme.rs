@@ -303,6 +303,11 @@ pub const COMPOSER_W: f32 = 640.0;
 pub const PALETTE_W: f32 = 560.0;
 pub const SETTINGS_W: f32 = 820.0;
 pub const SETTINGS_H: f32 = 600.0;
+/// The Settings sheet's list of pages (`.sheet aside`).
+pub const SETTINGS_ASIDE_W: f32 = 168.0;
+/// A setting's card (`.set`), and its mark (`.set .ico`).
+pub const SET_H: f32 = 62.0;
+pub const SET_ICON: f32 = 36.0;
 pub const DETAILS_W: f32 = 300.0;
 pub const FIND_W: f32 = 300.0;
 pub const TOAST_W: f32 = 240.0;
@@ -1370,40 +1375,32 @@ pub const MENU_PATH_TAIL: usize = 48;
 // ---------------------------------------------------------- Settings sheet
 //
 // **The Settings sheet** is the prototype's `.sheet`: the sheet recipe
-// (`SURFACE`, `R_PANE`, the `lift`) with no head and no close control;
-// Escape and a press on the veil close it.
+// (`SURFACE`, `R_PANE`, the `lift`) at `SETTINGS_W` × `SETTINGS_H`, with
+// no head and no close control; Escape and a press on the veil close it.
 //
-// - **Sidebar** (`SETTINGS_SIDEBAR_W`, the prototype's `aside` on
-//   `SUNKEN`): one `SETTINGS_NAV_ROW_H` float row per page, About last
-//   among them (`components::row_button`), the page shown lit. ↑/↓ step
-//   pages while the sheet holds focus.
-// - **Content**, `S7` in: when the page is about another machine, a line
-//   saying so (12px `TEXT_3`); then a group's heading
-//   (`components::section_label`, the page's own name atop a page whose
-//   first group has none), then its settings, each a card (`.set`,
-//   `SETTINGS_CARD_H` at least): the name over its description (12px
-//   `TEXT_3`) at the left, the control at the right. A dependent setting
-//   (`Row::nested`) stands `SETTINGS_NEST` in.
+// - **The list** (`SETTINGS_ASIDE_W`, the prototype's `aside` on
+//   `SUNKEN`, `S4` above and below, `S2` either side): one float row
+//   (`components::row_button`) per page, `HAIRLINE_W` apart, the page
+//   shown lit. ↑/↓ step pages while the sheet holds focus.
+// - **The page**, `S7` in, its parts `S4` apart: when it is about another
+//   machine, `Applying settings on …` (12px `TEXT_3`); then each group's
+//   heading (`components::section_label`, `S5` above it after another
+//   group, the page's own name atop a page whose first group has none),
+//   then its settings, each a card (`.set`, `SET_H`, `R_CARD`, a `LINE`
+//   ring, `S5` in and between): an Environment's or a Project's mark
+//   (`.set .ico`, `SET_ICON`), the name (13/500) over its line (12px
+//   `TEXT_3`, `INSET_XS` under it), the control at the right. A dependent
+//   setting stands `S7` in, under the one it depends on. A button the
+//   page offers (`+ Add`) stands under its cards.
 // - **Controls**: an on/off setting is the toggle; a choice of two or
 //   three is a row of tabs (`controls::segments`); a longer list is the
 //   value and a chevron on the plain button (`controls::chooser`); an
 //   action is the plain button; a size is `‹ 14px ›`.
-// - **About** is a list of facts: the key at the left, the value at the
-//   right in `TEXT_2`. A path copies on click.
-pub const SETTINGS_SIDEBAR_W: f32 = 168.0;
-pub const SETTINGS_NAV_ROW_H: f32 = ROW;
-/// A setting's card at its least (`.set`), and its mark (`.set .ico`).
-pub const SETTINGS_CARD_H: f32 = 62.0;
-pub const SETTINGS_ICON: f32 = 36.0;
-/// How far a dependent setting stands in under its parent.
-pub const SETTINGS_NEST: f32 = S7;
+// - **A fact** (About) is its value at the right in mono `TEXT_2`; a path
+//   copies on a press.
 pub const SETTINGS_STEPPER_VALUE_W: f32 = 3.0 * S6;
 /// A chooser's widest value before it truncates (a model's name).
 pub const SETTINGS_MENU_MAX_W: f32 = 14.0 * S6;
-/// An About key's column, so every value starts on one edge.
-pub const SETTINGS_FACT_KEY_W: f32 = 7.0 * S6;
-/// A typed field on a Settings row (Machines' ssh target).
-pub const SETTINGS_FIELD_W: f32 = 12.0 * S6;
 // --------------------------------------------------------------- decisions
 
 /// The Decision's card is the prototype's `.ask` (`ferrite_pane::decision`,
