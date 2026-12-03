@@ -580,23 +580,37 @@ fn a_hover_card_names_the_model_as_the_window_does(cx: &mut TestAppContext) {
 /// drawn until `MOTION_POPOVER_OUT` has passed, then is gone.
 #[gpui::test]
 fn a_hover_card_leaves_as_a_popover_does(cx: &mut TestAppContext) {
-    use ferrite_ui::theme::{MOTION_POPOVER_OUT, ROW};
-    ferrite_ui::motion::testing::drive();
+    use ferrite_ui::motion;
+    use ferrite_ui::theme::{MOTION_CONTROL_HOVER, MOTION_POPOVER_OUT, ROW};
+    motion::testing::drive();
     let (_view, _kept, _heard, _doors, cx) = open(kept(&[(1, Section::Active)]), cx);
-    let step = |ms: u64, cx: &mut VisualTestContext| {
-        cx.executor().advance_clock(Duration::from_millis(ms));
-        cx.update(|window, cx| window.simulate_next_frame(cx));
+    // A frame as the window's root draws one: the hover clock stamped at
+    // its top, the views still fading at the last frame's tail notified
+    // with it, and the blends ticked at its tail.
+    let frame = |cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.update(|_, cx| {
+            motion::hover_frame_start(cx);
+            motion::hover_fading_views().into_iter().for_each(|view| cx.notify(view));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            motion::hover_fades_active();
+        });
         cx.run_until_parked();
     };
-    rest_on(cx, "nav-thread-1");
+    let frames = |ms: u64, cx: &mut VisualTestContext| (0..=ms / 16 + 1).for_each(|_| frame(cx));
+    let at = center(cx, "nav-thread-1".into());
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    frames(MOTION_CONTROL_HOVER.ms, cx);
     assert!(shows(cx, "nav-hover-card"), "under the pointer");
     let row = cx.debug_bounds("nav-thread-1").expect("its row");
     let away = gpui::point(row.center().x, row.bottom() + px(3. * ROW));
     cx.simulate_mouse_move(away, None, Modifiers::none());
-    step(16, cx);
+    frame(cx);
     assert!(shows(cx, "nav-hover-card"), "leaving");
-    step(MOTION_POPOVER_OUT.ms, cx);
-    step(16, cx);
+    frames(MOTION_POPOVER_OUT.ms, cx);
     assert!(!shows(cx, "nav-hover-card"), "gone once it has left");
 }
 
