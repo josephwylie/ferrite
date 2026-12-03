@@ -240,11 +240,12 @@ fn the_slash_menu_opens_and_closes_over_its_pane(cx: &mut TestAppContext) {
 /// A working clock turns over on its Pane while the board sits still.
 #[gpui::test]
 fn a_working_clock_turns_over_on_its_pane(cx: &mut TestAppContext) {
+    let clock = hold_wall_clock();
     let mut b = solo("stale-clock", true, cx);
     let before = b.clock().expect("the premise: a working clock");
-    // The turn's clock is the wall clock: let a real second pass, and the
-    // pulse clock's ride for it.
-    std::thread::sleep(Duration::from_millis(1_100));
+    // The turn's clock is Ferrite's: move it a second, and the pulse
+    // clock's ride for it.
+    clock.advance(Duration::from_millis(1_100));
     frames(b.cx, 1_100);
     let after = b.clock().unwrap_or_default();
     assert_ne!(after, before, "the Pane redrew its clock");
