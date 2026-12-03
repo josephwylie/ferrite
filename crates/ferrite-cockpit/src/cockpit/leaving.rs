@@ -181,6 +181,7 @@ mod tests {
     fn the_question_names_who_is_working_and_who_waits() {
         assert_eq!(in_flight(0, 0), None);
         assert_eq!(in_flight(1, 0).unwrap(), "1 agent is working");
+        assert_eq!(in_flight(0, 1).unwrap(), "1 agent is waiting on a Decision");
         assert_eq!(
             in_flight(0, 2).unwrap(),
             "2 agents are waiting on a Decision"

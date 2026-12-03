@@ -46,23 +46,6 @@ fn closing_while_an_agent_works_asks_first(cx: &mut TestAppContext) {
     });
 }
 
-/// A Thread waiting on a Decision is counted as waiting, not working.
-#[gpui::test]
-fn a_pending_decision_is_named_as_waiting(cx: &mut TestAppContext) {
-    let (core, fake) = cockpit("leaving-decision", 1);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    fake.streams.borrow()[0].send(decision("d1")).unwrap();
-    tick(cx);
-
-    let warning = view
-        .read_with(cx, |view, cx| view.leaving_warning(cx))
-        .unwrap();
-    assert!(
-        warning.starts_with("1 agent is waiting on a Decision."),
-        "{warning}"
-    );
-}
-
 /// A Session still starting runs no turn: a launch's revival or a model
 /// change in flight is nothing to ask about.
 #[gpui::test]

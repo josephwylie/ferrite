@@ -3305,7 +3305,7 @@ fn the_import_door_passes_a_refusal_through_unchanged() {
 }
 
 #[test]
-fn a_decision_is_pending_against_the_thread_that_raised_it() {
+fn a_decision_is_pending_against_the_thread_that_raised_it_and_holds_it_from_work() {
     let (mut cockpit, fake) = cockpit("pending");
     let one = cockpit.open(cockpit.first_machine(), Provider::Claude, main_choice()).unwrap();
     let two = cockpit.open(cockpit.first_machine(), Provider::Claude, main_choice()).unwrap();
@@ -3325,6 +3325,10 @@ fn a_decision_is_pending_against_the_thread_that_raised_it() {
     );
     assert_eq!(cockpit.thread(two).and_then(|open| open.pending()), None);
     assert_eq!(cockpit.blocked(), vec![one]);
+    assert!(
+        !cockpit.thread(one).unwrap().at_work(),
+        "a Thread a Decision holds waits; it is not working"
+    );
 }
 
 #[test]
