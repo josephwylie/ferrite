@@ -43,9 +43,12 @@ pub fn dot(hue: u32) -> Div {
         .bg(rgb(hue))
 }
 
-/// The working ring: a circle `S1` wider than a dot, its border 1.5px in
+/// The working ring: a circle `S1` wider than a dot, its border 1px in
 /// `WORK` (`icons::SPIN_RING`) and open on its right quarter, turning once
-/// every `MOTION_SPIN_MS` and still under reduced motion. The window's
+/// every `MOTION_SPIN_MS` and still under reduced motion. It is drawn at
+/// that one size wherever a status mark stands — a sidebar row, a pull
+/// request's row, the palette, the panel's rows — as the prototype's
+/// `.d-working` is, a 9px box with its 1.5px border computed to 1px. The window's
 /// loops overlay draws it (`loops_overlay`), so its turning redraws no
 /// view.
 pub fn working_ring() -> AnyElement {
