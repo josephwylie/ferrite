@@ -3305,7 +3305,7 @@ fn the_import_door_passes_a_refusal_through_unchanged() {
 }
 
 #[test]
-fn a_decision_is_pending_against_the_thread_that_raised_it_and_holds_it_from_work() {
+fn a_decision_is_pending_against_the_thread_that_raised_it() {
     let (mut cockpit, fake) = cockpit("pending");
     let one = cockpit.open(cockpit.first_machine(), Provider::Claude, main_choice()).unwrap();
     let two = cockpit.open(cockpit.first_machine(), Provider::Claude, main_choice()).unwrap();
@@ -3324,6 +3324,25 @@ fn a_decision_is_pending_against_the_thread_that_raised_it_and_holds_it_from_wor
         "Write"
     );
     assert_eq!(cockpit.thread(two).and_then(|open| open.pending()), None);
+    assert_eq!(cockpit.blocked(), vec![one]);
+}
+
+/// A turn that stops on a Decision holds its Thread from work: the Thread
+/// waits, and leaving counts it as waiting, not working.
+#[test]
+fn a_decision_mid_turn_holds_its_thread_from_work() {
+    let (mut cockpit, fake) = cockpit("pending-mid-turn");
+    let one = cockpit.open(cockpit.first_machine(), Provider::Claude, main_choice()).unwrap();
+    let _ = cockpit.send(one, "write it".into());
+    fake.streams.borrow()[0].send(text("writing")).unwrap();
+    cockpit.pump();
+    assert!(cockpit.thread(one).unwrap().at_work(), "the premise: its turn works");
+
+    fake.streams.borrow()[0]
+        .send(decision("perm_01", "Write"))
+        .unwrap();
+    cockpit.pump();
+
     assert_eq!(cockpit.blocked(), vec![one]);
     assert!(
         !cockpit.thread(one).unwrap().at_work(),
