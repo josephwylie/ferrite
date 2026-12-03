@@ -453,8 +453,8 @@ pub(super) fn tray(entity: &Entity<Composer>, now: Instant, cx: &App) -> Option<
                         gpui::base::Placement::Top
                     })
                     .align(gpui::base::Align::End)
-                    .offset(px(4.))
-                    .margin(px(16.))
+                    .offset(px(theme::S2))
+                    .margin(px(theme::S6))
                     .child(panel(entity, index, reply, cx)),
             )
             .with_priority(ferrite_ui::layer::MENU)

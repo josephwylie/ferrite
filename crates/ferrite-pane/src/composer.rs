@@ -1610,7 +1610,7 @@ fn runs_for(
         {
             run.underline = Some(UnderlineStyle {
                 color: Some(rgb(ferrite_ui::theme::TEXT_2).into()),
-                thickness: px(1.),
+                thickness: px(ferrite_ui::theme::HAIRLINE_W),
                 wavy: false,
             });
         }

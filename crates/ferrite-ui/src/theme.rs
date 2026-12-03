@@ -805,9 +805,11 @@ pub const FLOAT_PAD_X: f32 = MENU_ROW_PAD_X;
 /// before it scrolls.
 pub const MENU_W: f32 = 10.0 * S6;
 /// The rows' width of a menu the prototype draws at its own width (its
-/// `.pop`'s content): the snooze menu's and an answer's, the title's.
+/// `.pop`'s content): the snooze menu's and an answer's, the title's, the
+/// panel's `+`.
 pub const MENU_ROWS_W: f32 = 230.0;
 pub const TITLE_MENU_ROWS_W: f32 = 210.0;
+pub const SURFACE_MENU_ROWS_W: f32 = 200.0;
 pub const MENU_MAX_H: f32 = 15.0 * ROW;
 
 /// Install Longbridge once per app, then map its semantic theme to Ferrite's

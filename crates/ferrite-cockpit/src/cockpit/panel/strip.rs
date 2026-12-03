@@ -173,8 +173,9 @@ impl CockpitView {
         }
     }
 
-    /// The `+` menu's rows: every opener, its letter at the row's end, an
-    /// unavailable one disabled with its reason.
+    /// The `+` menu's rows (the prototype's `add` float): every opener by
+    /// its name alone, its letter at the row's end, an unavailable one
+    /// disabled with its reason.
     pub(in crate::cockpit) fn surface_menu_rows(
         &self,
         thread: ThreadKey,
@@ -184,7 +185,6 @@ impl CockpitView {
             .into_iter()
             .map(|opener| {
                 let mut item = menu::Item::new(opener.label()).shortcut(opener.letter());
-                item.leading = Some((opener.icon(), ferrite_ui::theme::TEXT_2));
                 if let Some(why) = self.opener_unavailable(thread, opener, cx) {
                     item.disabled = true;
                     item.why = Some(why.into());

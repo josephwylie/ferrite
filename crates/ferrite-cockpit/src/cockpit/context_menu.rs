@@ -69,11 +69,13 @@ pub(super) enum MenuTarget {
 
 impl MenuTarget {
     /// The width of its rows where the prototype draws the menu at its own
-    /// (its `.pop`'s content): the snooze menu's, the title's.
+    /// (its `.pop`'s content): the snooze menu's, the title's, the panel's
+    /// `+`.
     fn rows_w(&self) -> Option<f32> {
         match self {
             MenuTarget::Snooze(_) => Some(ferrite_ui::theme::MENU_ROWS_W),
             MenuTarget::Pane(_) => Some(ferrite_ui::theme::TITLE_MENU_ROWS_W),
+            MenuTarget::SurfaceMenu(_) => Some(ferrite_ui::theme::SURFACE_MENU_ROWS_W),
             _ => None,
         }
     }
