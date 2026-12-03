@@ -258,7 +258,7 @@
      "use": "limits"
     },
     {
-     "use": "intro"
+     "say": "The theme file holds nine surface greys and five corner sizes. I'll fold them into four surfaces and three corners."
     },
     {
      "use": "reads"
@@ -280,7 +280,7 @@
      "use": "wrap"
     },
     {
-     "use": "answer"
+     "say": "Nav, panel, transcript and composer now read from one token set. Nine surface greys became four and five corner sizes became three. 48 tests pass."
     }
    ]
   },
@@ -561,7 +561,7 @@
    ],
    "actions": [
     {
-     "say": "Folding the surface greys"
+     "use": "thoughts"
     },
     {
      "hold": true

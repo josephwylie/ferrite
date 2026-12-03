@@ -65,9 +65,10 @@ pub(crate) enum RowKind {
     /// Two or more routine calls in a row, folded under one summary
     /// (`Ran 4 commands, read 1 file`). It spaces as a call does.
     Group,
-    /// Two or more agents started together, on their card (`3
-    /// subagents`): work, but no step, so it stands apart from the steps
-    /// around it, as the prototype's card is a `.steps` block of its own.
+    /// Two or more agents started together, drawn as agent steps under
+    /// one row (`3 subagents`): work, but no step, so it stands apart from
+    /// the steps around it, as the prototype's agents are a `.steps` block
+    /// of their own.
     Agents,
     Reasoning,
     Notice,
@@ -137,8 +138,8 @@ impl RowKind {
 /// stand `S7` apart (`.tx`). A prompt and a turn's answer carry that `S7`
 /// at their own foot (`TranscriptView::foot`), where their actions hang
 /// under the pointer, so the row after them stands flush. Inside a turn's
-/// work (`.work`) its steps touch, and its narration, visuals, agent
-/// cards and steps stand `S5` apart. A row that answers the one above it (a decision
+/// work (`.work`) its steps touch, and its narration, visuals, agents
+/// started together and steps stand `S5` apart. A row that answers the one above it (a decision
 /// record, an interrupted or failed turn's end) sits flush under it.
 pub(crate) fn gap_before(previous: Option<RowKind>, kind: RowKind, reading: f32) -> f32 {
     use ferrite_ui::theme;
@@ -2010,7 +2011,7 @@ mod tests {
     /// The prototype's rhythm (at Standard): blocks stand `S7` apart, a
     /// prompt and an answer carrying it at their foot (so the row after
     /// them stands flush); a turn's steps touch, its narration, visuals,
-    /// agent cards and steps stand `S5` apart; a row that answers the one above it
+    /// agents started together and steps stand `S5` apart; a row that answers the one above it
     /// hangs flush; the first row stands on the body's top padding alone.
     #[test]
     fn the_gap_table_lists_the_work_and_spaces_the_blocks() {

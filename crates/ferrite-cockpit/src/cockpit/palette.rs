@@ -37,23 +37,13 @@ impl Floats {
     }
 }
 
-/// A Thread's state as the palette's context word reads it: the lexicon's
-/// word for every state that has one — a waiting Thread's what it waits
-/// for, as its nav row says — a parked Thread's age, nothing for idle.
-fn state_word(row: &nav::ThreadRow, age: SharedString) -> SharedString {
-    use ferrite_ui::theme::words;
-    match row.status {
-        nav::RowStatus::Working => words::WORKING.into(),
-        nav::RowStatus::Background => words::BACKGROUND.into(),
-        nav::RowStatus::NeedsYou => match row.tail {
-            nav::NavTail::Waiting(kind) => kind.into(),
-            _ => words::NEEDS_YOU.into(),
-        },
-        nav::RowStatus::Failing => words::FAILING.into(),
-        nav::RowStatus::Failed => words::FAILED.into(),
-        nav::RowStatus::Done => words::DONE.into(),
-        nav::RowStatus::Idle => SharedString::default(),
-        nav::RowStatus::Parked => age,
+/// A Thread's state as the palette's context word reads it: its state's
+/// word (a waiting Thread's what it waits for), a parked Thread's age,
+/// nothing at rest.
+fn state_word(status: nav::ThreadState, age: SharedString) -> SharedString {
+    match status {
+        nav::ThreadState::Parked => age,
+        status => status.word().map(SharedString::from).unwrap_or_default(),
     }
 }
 
@@ -527,7 +517,7 @@ impl CockpitView {
                     .last_used(thread)
                     .map(|at| ferrite_ui::age::since_label(at, now))
                     .unwrap_or_default();
-                let word = state_word(&row, age);
+                let word = state_word(row.status, age);
                 let ordinal = order.iter().position(|listed| *listed == thread);
                 let scope = self
                     .facts
@@ -536,7 +526,7 @@ impl CockpitView {
                 // Another machine's Thread is named after its machine, as
                 // in the Inbox.
                 let title = self.row_title(thread, cx);
-                let name = if row.status == nav::RowStatus::Parked {
+                let name = if row.status == nav::ThreadState::Parked {
                     SharedString::from(format!("Parked \u{b7} {title}"))
                 } else {
                     title

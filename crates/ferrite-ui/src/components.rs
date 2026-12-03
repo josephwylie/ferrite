@@ -578,11 +578,7 @@ fn layer(color: theme::Paint, y: f32, blur: f32, spread: f32) -> BoxShadow {
 /// answers no pointer; the caller lays it absolute over the scroller's
 /// edge.
 pub fn edge_fade(fill: Hsla, rising: bool) -> Div {
-    edge_fade_over(fill, rising, theme::EDGE_FADE)
-}
-
-/// `edge_fade` over `height` (the nav's is `NAV_EDGE_FADE`).
-pub fn edge_fade_over(fill: Hsla, rising: bool, height: f32) -> Div {
+    let height = theme::EDGE_FADE;
     let at = |a: f32| Hsla { a, ..fill };
     let angle = if rising { 0. } else { 180. };
     let quarter = (height / 4.).round();
@@ -776,16 +772,6 @@ pub fn glyph(text: impl Into<SharedString>, ink: u32) -> Div {
         .whitespace_nowrap()
         .text_color(rgb(ink))
         .child(text.into())
-}
-
-/// A status dot: Geist Mono's `●` (the prototype's `.dot`), set as text.
-pub fn status_dot(ink: u32) -> Div {
-    glyph("\u{25cf}", ink)
-}
-
-/// A hollow status dot (parked, the prototype's `○`), set as text.
-pub fn status_ring(ink: u32) -> Div {
-    glyph("\u{25cb}", ink)
 }
 
 // ------------------------------------------------------------------ loops
@@ -2713,20 +2699,6 @@ mod tests {
         assert_eq!(ringed.style().box_shadow, focus.box_shadow);
         let mut plain = focused(div(), false);
         assert_eq!(plain.style().box_shadow, None);
-    }
-
-    #[test]
-    fn marks_hold_their_boxes() {
-        // The dots are the face's own glyphs, typed in their ink.
-        let mut dot = status_dot(theme::OK);
-        assert_eq!(
-            dot.style().text.color,
-            Some(rgb(theme::OK).into()),
-            "● in its ink"
-        );
-        assert_eq!(dot.style().background, None, "typed, not painted");
-        let mut ring = status_ring(theme::TEXT_3);
-        assert_eq!(ring.style().text.color, Some(rgb(theme::TEXT_3).into()));
     }
 
     #[test]

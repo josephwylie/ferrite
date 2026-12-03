@@ -216,7 +216,7 @@ impl SessionCard {
             let connected = server.status == McpStatus::Connected;
             let mut line = row()
                 .group(SharedString::from(format!("mcp-row-{index}")))
-                .child(ferrite_ui::components::status_dot(dot))
+                .child(ferrite_ui::status_mark::dot(dot))
                 .child(
                     div()
                         .id(("mcp-server-name", index))
@@ -335,7 +335,7 @@ impl SessionCard {
         }
         for (index, task) in self.tasks.into_iter().enumerate() {
             let mut line = row()
-                .child(ferrite_ui::components::status_dot(if task.working {
+                .child(ferrite_ui::status_mark::dot(if task.working {
                     OK
                 } else {
                     TEXT_3

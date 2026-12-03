@@ -837,7 +837,7 @@ pub fn needs_input() -> Div {
             .text_size(px(theme::T_SM))
             .line_height(px(theme::LH_SM))
             .text_color(rgb(theme::WARN))
-            .child(components::status_dot(theme::WARN))
+            .child(ferrite_ui::status_mark::dot(theme::WARN))
             .child(theme::words::NEEDS_INPUT),
     )
 }
@@ -861,7 +861,7 @@ pub fn sending() -> Div {
         .items_center()
         .gap(px(theme::CH))
         .text_color(rgb(theme::TEXT_2))
-        .child(components::status_dot(theme::OK))
+        .child(ferrite_ui::status_mark::dot(theme::OK))
         .child(theme::words::SENDING)
 }
 

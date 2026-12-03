@@ -179,22 +179,21 @@ fn a_finish_is_done_until_it_is_seen(cx: &mut TestAppContext) {
     tick(cx);
     view.read_with(cx, |view, cx| {
         let finished = view.thread_row(threads[1], cx);
-        assert_eq!(finished.status, nav::RowStatus::Done, "off the screen");
-        assert_eq!(finished.tail, nav::NavTail::Done);
+        assert_eq!(finished.status, nav::ThreadState::Done, "off the screen");
         assert_eq!(
-            finished.status.ink(),
-            ferrite_ui::theme::TEXT_2,
-            "a dim check, never ochre"
+            finished.status.mark(),
+            Some(ferrite_ui::status_mark::Mark::Dot(ferrite_ui::theme::OK)),
+            "the green done dot, never amber"
         );
-        assert_eq!(view.thread_row(threads[0], cx).status, nav::RowStatus::Idle);
+        assert_eq!(view.thread_row(threads[0], cx).status.mark(), None, "at rest, no mark");
     });
 
     view.update(cx, |view, cx| view.land_on_thread(threads[1], cx));
     tick(cx);
     view.read_with(cx, |view, cx| {
         let read = view.thread_row(threads[1], cx);
-        assert_eq!(read.status, nav::RowStatus::Idle, "seen on its Pane");
-        assert_ne!(read.tail, nav::NavTail::Done);
+        assert_eq!(read.status, nav::ThreadState::Rest, "seen on its Pane");
+        assert_eq!(read.status.mark(), None, "its dot gone");
     });
 
     cx.update(|window, _| window.activate_window());
@@ -207,12 +206,12 @@ fn a_finish_is_done_until_it_is_seen(cx: &mut TestAppContext) {
     };
     assert_eq!(
         status(&view, cx),
-        nav::RowStatus::Done,
+        nav::ThreadState::Done,
         "on the screen, but the window is away"
     );
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
-    assert_eq!(status(&view, cx), nav::RowStatus::Idle, "seen on return");
+    assert_eq!(status(&view, cx), nav::ThreadState::Rest, "seen on return");
 }
 
 /// A window that opens without focus has seen nothing yet: a finish on
@@ -234,10 +233,10 @@ fn a_window_opened_unfocused_sees_nothing_until_focused(cx: &mut TestAppContext)
             view.thread_row(view.cockpit.read(cx).threads()[0], cx).status
         })
     };
-    assert_eq!(status(&view, cx), nav::RowStatus::Done, "not yet seen");
+    assert_eq!(status(&view, cx), nav::ThreadState::Done, "not yet seen");
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
-    assert_eq!(status(&view, cx), nav::RowStatus::Idle, "seen once focused");
+    assert_eq!(status(&view, cx), nav::ThreadState::Rest, "seen once focused");
 }
 
 /// A finish on the Pane the operator is already on is read as it is

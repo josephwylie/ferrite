@@ -439,8 +439,6 @@ pub mod words {
     pub const INTERRUPTED: &str = "interrupted";
     /// Live work.
     pub const WORKING: &str = "working";
-    /// Main is idle while its Subagents or background tasks still work.
-    pub const BACKGROUND: &str = "background";
     /// What a waiting agent needs: its plan approved.
     pub const PLAN: &str = "plan";
     /// Not working and nothing unseen.
@@ -603,8 +601,6 @@ pub const VIEW_TITLE_MIN_W: f32 = 5.0 * S4;
 pub const TRAFFIC_X: f32 = WINDOW_PAD + S4;
 pub const TRAFFIC_Y: f32 = WINDOW_PAD + (HEAD - ICON) / 2.0;
 pub const TRAFFIC_W: f32 = 3.0 * ICON + 2.0 * S3;
-/// The history arrows in the head row, past the traffic lights.
-pub const HISTORY_X: f32 = TRAFFIC_X + TRAFFIC_W + S4;
 /// Between Panes on the board, both axes.
 pub const GRID_GAP: f32 = ferrite_core::layout::GRID_GAP;
 
@@ -1002,12 +998,12 @@ pub const SCROLLBAR_THUMB_W_HOVER: f32 = S3;
 pub const SCROLLBAR_GUTTER: f32 = 2.0 * S1 + SCROLLBAR_THUMB_W_HOVER;
 // ---------------------------------------------------- pane frame and board
 //
-// **One card** (SPEC §4). The window is the nav on the bare ground and
-// the content card beside it, `WINDOW_PAD` in from the window's other
-// edges, `R_PANE`, ringed in `LINE` (the Cockpit's `card_seams`), the
-// board under its head row (`HEAD`). The board starts at the card's left
-// edge, which moves with the nav's width when cmd-B folds it, at once.
-// A Pane fills it flush, square and unringed. Cells on a
+// **One card**. The window is a row of the nav on the bare ground and
+// the content card (the Cockpit's `window_row`), `WINDOW_PAD` in from the
+// window's other edges, `R_PANE`, a `LINE` ring a hairline outside it. The
+// card is a row of the pane column (its head row, `HEAD`, over the board)
+// and the side panel, and clips them. A Pane fills the board flush,
+// square and unringed. Cells on a
 // board are `BOARD_SEAM` apart; a seam is the gutter's centre line and its
 // 9px grab band (`SEAM_GRAB` in the cockpit) that resizes its two sides,
 // clamped to 22–78% of the board. A default grid's aligned seams are one
@@ -1021,11 +1017,11 @@ pub const SCROLLBAR_GUTTER: f32 = 2.0 * S1 + SCROLLBAR_THUMB_W_HOVER;
 // **Solo's head** is the card's head row: the Thread's crumbs and its
 // tools (the Cockpit's `view_head`); the body starts under it.
 //
-// **The window chrome** (ADR 0014, SPEC §4). The head rows are the nav's
-// head (the traffic lights' row) and the card's, the window's drag strip
-// down to their foot (`frame::board_top`), and the slot the view head and
-// the panel's tabs fill; the cards start below it. There
-// is no bottom bar: the view switcher sits in the nav's foot.
+// **The window chrome** (ADR 0014). The head rows are the nav's head (the
+// traffic lights' row), the card's and the panel's tabs, over the window's
+// drag strip down to their foot (`frame::board_top`): a press no control
+// in a row takes drags the window. There is no bottom bar: the view
+// switcher sits in the nav's foot.
 //
 // **Text rasterisation** (F-17). The prototype's glyphs are greyscale with
 // no stem darkening (`-webkit-font-smoothing: antialiased`); gpui-pre-macos
@@ -1451,9 +1447,6 @@ pub const DECISION_INPUT_MAX_H: f32 = 10.0 * S6;
 /// A question body's scroll cap inside the card (head and footer stay
 /// pinned); container-relative, never a window fraction.
 pub const DECISION_BODY_MAX_H: f32 = 20.0 * S6;
-/// Below a 360px Pane the body caps at two described option rows and
-/// scrolls, so the head and the answer row always stay in reach.
-pub const DECISION_SHORT_PANE_H: f32 = 22.0 * S6;
 pub const DECISION_SHORT_BODY_MAX_H: f32 = 2.0 * (CTL + LH_LG) + DECISION_ROW_GAP;
 /// The scroll gutter a body keeps free for its thumb.
 pub const DECISION_SCROLL_GUTTER: f32 = S2;
@@ -1464,15 +1457,8 @@ pub const DECISION_SCROLL_GUTTER: f32 = S2;
 pub const QUESTION_OTHER_H: f32 = LH_LG;
 
 // ----------------------------------------------------------------- sidebar
-//
-// **Titles truncate against a definite width.** gpui only measures an
-// ellipsis against a width it knows on the line's first measure, so every
-// truncating box is pinned to what its row leaves it, measured from the
-// face's own advances (`nav::Measure`).
 
 pub const NAV_EDGE_TAB_W: f32 = S5 + S1;
-/// The parked mark's `terminal`, at half ink.
-pub const NAV_PARKED_OPACITY: f32 = 0.5;
 pub const NAV_SCROLLBAR_GUTTER: f32 = S4;
 const _: () = assert!(NAV_SCROLLBAR_GUTTER == 2. * HAIRLINE_W + SCROLLBAR_THUMB_W_HOVER);
 pub const NAV_AUTO_FOLD_BOARD_W: f32 = 35.0 * S6;
@@ -1490,8 +1476,6 @@ pub const NAV_AUTO_FOLD_HYSTERESIS: f32 = 24.0;
 
 /// The title while the titler rewrites it.
 pub const NAV_RETITLING_OPACITY: f32 = 0.55;
-/// 12px — the list's edge fade, not the transcript's `EDGE_FADE`.
-pub const NAV_EDGE_FADE: f32 = S5;
 /// The first `NAV_PARKED_PAGE_FIRST` parked rows show, then `Show 25 more`
 /// pages `NAV_PARKED_PAGE` at a time (the prototype's Parked shelf).
 pub const NAV_PARKED_PAGE_FIRST: usize = 4;

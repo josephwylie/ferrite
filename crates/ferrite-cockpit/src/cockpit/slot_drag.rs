@@ -194,7 +194,7 @@ impl Render for PaneGhost {
             ferrite_ui::icons::icon(ferrite_ui::icons::FILE, theme::ICON, theme::TEXT_2)
                 .into_any_element()
         } else {
-            ferrite_ui::components::status_dot(theme::TEXT_2).into_any_element()
+            ferrite_ui::status_mark::dot(theme::TEXT_2).into_any_element()
         };
         let head = div()
             .flex()

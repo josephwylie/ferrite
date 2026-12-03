@@ -556,7 +556,7 @@ impl TranscriptView {
         let disclosure = view
             .clone()
             .map(|view| self.disclosure_control(&id, true, view));
-        if pane::is_agent_card(row.blocks(), &self.input.presentation.agents) {
+        if pane::is_agent_steps(row.blocks(), &self.input.presentation.agents) {
             let clock = pane::AgentClock::across(
                 pane::group_tools(row.blocks())
                     .filter_map(|tool| self.input.presentation.agents.get(&tool.call)?.clock),
@@ -569,10 +569,10 @@ impl TranscriptView {
             } else {
                 Vec::new()
             };
-            return pane::render_agent_card(
+            return pane::render_agent_steps(
                 row.blocks(),
                 row_cx,
-                pane::AgentCardCx {
+                pane::AgentStepsCx {
                     disclosure,
                     open: expanded,
                     clock,
