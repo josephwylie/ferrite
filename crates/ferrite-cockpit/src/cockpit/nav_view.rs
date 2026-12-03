@@ -773,55 +773,26 @@ impl CockpitView {
 
     /// One Thread's nav row, entirely from caches: the name core has (there
     /// is no display name), its state, the cached Project and checkout
-    /// facts, and its word. Not selected: `nav_state` decides what carries
-    /// the selection.
+    /// facts. Not selected: `nav_state` decides what carries the selection.
     pub(super) fn thread_row(&self, key: ThreadKey, cx: &gpui::App) -> nav::ThreadRow {
         let facts = self.facts.get(key);
         let open = self.cockpit.read(cx).thread(key);
-        let now = ferrite_core::clock::system_time();
         // A Notice not yet seen makes a quiet Thread done.
         let unread = self
             .cockpit
             .read(cx)
             .notifications(key.machine())
             .attention(key.thread());
-        // The tail reads the Pane's own head slot, so the nav and the Pane
-        // never disagree about a Thread (C10).
-        let slot =
-            open.and_then(|open| pane::thread_word(open, facts.map(|facts| &facts.wall), unread));
-        // The mark is squared with that word (`pane::dot_state`): a row whose
-        // tail says `failed` never wears an idle dot.
         let status = match open {
-            None => nav::RowStatus::Parked,
-            Some(open) => {
-                let failing = facts.is_some_and(|facts| facts.wall.tests_failing);
-                nav::RowStatus::of(
-                    pane::dot_state(
-                        pane::wall_state(
-                            Some(&open.turn()),
-                            open.pending_decisions()
-                                .iter()
-                                .any(|pending| pending.decision.blocks_execution()),
-                            failing,
-                        ),
-                        slot.as_ref(),
-                    ),
-                    unread,
-                    open.background_work(),
-                )
-            }
+            None => nav::ThreadState::Parked,
+            Some(open) => nav::ThreadState::of(open, unread),
         };
-        let age = facts
-            .and_then(|facts| facts.last_used)
-            .map(|at| ferrite_ui::age::since_label(at, now))
-            .unwrap_or_default();
         let row = nav::ThreadRow {
             key,
             name: self.facts.name(key),
             status,
             project: facts.and_then(|facts| facts.project_label.clone()),
             selected: false,
-            tail: nav::NavTail::of(status, slot.as_ref(), age),
             branch: facts.and_then(Self::checkout_branch),
             worktree: facts.and_then(|facts| facts.worktree.clone()),
             pr: self.facts.pr(key).map(nav::NavPr::of),
@@ -839,9 +810,8 @@ impl CockpitView {
         drawn::record_row(
             key,
             format!(
-                "{:?} {:?} branch={:?} pr={:?} provider={:?} {}",
+                "{:?} branch={:?} pr={:?} provider={:?} {}",
                 row.status,
-                row.tail,
                 row.branch,
                 row.pr.as_ref().map(|pr| (pr.number, pr.state)),
                 row.provider,

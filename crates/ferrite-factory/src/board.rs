@@ -722,7 +722,7 @@ impl FactoryView {
                         .gap(px(S4))
                         .h(px(CTL))
                         .flex_shrink_0()
-                        .child(ferrite_ui::components::status_dot(status_ink(status)))
+                        .child(ferrite_ui::status_mark::dot(status_ink(status)))
                         .child(
                             div()
                                 .min_w_0()
@@ -933,7 +933,7 @@ fn trouble(trouble: String) -> AnyElement {
         .border_1()
         .border_color(LINE)
         .bg(SEL)
-        .child(ferrite_ui::components::status_dot(DANGER))
+        .child(ferrite_ui::status_mark::dot(DANGER))
         .child(
             div()
                 .flex_1()

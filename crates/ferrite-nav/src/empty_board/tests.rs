@@ -71,7 +71,6 @@ fn open(
                 .iter()
                 .map(|&(number, open)| RecentRow {
                     thread: thread(number),
-                    status: RowStatus::Idle,
                     name: format!("Thread {number}").into(),
                     project: Some("ferrite".into()),
                     age: Some("3m".into()),

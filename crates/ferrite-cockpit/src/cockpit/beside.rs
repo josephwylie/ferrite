@@ -838,10 +838,9 @@ pub(super) fn head_drag(leaf: Leaf, face: GhostFace) -> impl FnOnce(Div) -> AnyE
 }
 
 impl CockpitView {
-    /// The board the cards lay out in, in window coordinates (theme WP-C):
-    /// the content card's, from its left edge (`card_left`) and from under
-    /// its head row (`frame::board_top`) to its foot, `board_right` short
-    /// of the window's right edge (the panel and the window's pad).
+    /// The board in window coordinates, where the shell's row lays it out
+    /// (`content_card`): what has to know it before layout does, the
+    /// tree's rects, the auto-fold and the floats anchored to the board.
     pub(super) fn board_bounds(&self, window: &Window, cx: &gpui::App) -> layout::Rect {
         let bounds = self.board_rect(window.viewport_size(), cx);
         self.board.set(bounds);
@@ -849,15 +848,19 @@ impl CockpitView {
     }
 
     /// The board at a window of `viewport`'s size (`board_bounds`), kept
-    /// nowhere: what a read of the root may take.
+    /// nowhere: what a read of the root may take. The content card stands
+    /// the window's pad in from the window's edges and the nav's slot in
+    /// from its left; the board is the card under its head, short of the
+    /// panel.
     pub(super) fn board_rect(&self, viewport: gpui::Size<Pixels>, cx: &gpui::App) -> layout::Rect {
-        let top = ferrite_ui::frame::board_top();
-        let left = self.card_left();
+        use ferrite_ui::theme::{HEAD, WINDOW_PAD};
+        let (x, y) = (self.nav_slot_w(), WINDOW_PAD + HEAD);
+        let right = WINDOW_PAD + self.panel_column_w(cx);
         layout::Rect {
-            x: left,
-            y: top,
-            w: (f32::from(viewport.width) - left - self.board_right(cx)).max(0.0),
-            h: (f32::from(viewport.height) - top - ferrite_ui::theme::WINDOW_PAD).max(0.0),
+            x,
+            y,
+            w: (f32::from(viewport.width) - x - right).max(0.0),
+            h: (f32::from(viewport.height) - y - WINDOW_PAD).max(0.0),
         }
     }
 
@@ -931,10 +934,8 @@ impl CockpitView {
 
     /// A board: Panes and readers at their tree rects as this frame draws
     /// them (`slid_tree`: a reader sliding takes the room it has so far),
-    /// seams over the gaps, the drop preview on top. Coordinates are the
-    /// board's own — the frame is `relative`, its origin the content
-    /// card's left edge — so the rects the tree computes for the window are
-    /// shifted back by that origin.
+    /// seams over the gaps, the drop preview on top. The tree lays out in
+    /// window coordinates; the board draws each rect from its own origin.
     pub(super) fn tree_board(
         &self,
         on: Board,
@@ -943,9 +944,9 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) -> Div {
         let bounds = self.board_bounds(window, cx);
-        let origin_x = self.card_left();
         let local = |rect: layout::Rect| layout::Rect {
-            x: rect.x - origin_x,
+            x: rect.x - bounds.x,
+            y: rect.y - bounds.y,
             ..rect
         };
         let mut board = div().relative().flex_1().min_w_0().min_h_0();
@@ -1051,7 +1052,7 @@ impl CockpitView {
                     let band = local(seam.band);
                     layout::Rect {
                         x: band.x + (band.w - line_w) / 2.0,
-                        y: top,
+                        y: top - bounds.y,
                         w: line_w,
                         h: bottom - top,
                     }
@@ -1065,9 +1066,10 @@ impl CockpitView {
                         .iter()
                         .map(|member| local(member.band).x + member.band.w)
                         .fold(f32::NEG_INFINITY, f32::max);
+                    let band = local(seam.band);
                     layout::Rect {
                         x: left,
-                        y: seam.band.y + (seam.band.h - line_w) / 2.0,
+                        y: band.y + (band.h - line_w) / 2.0,
                         w: right - left,
                         h: line_w,
                     }

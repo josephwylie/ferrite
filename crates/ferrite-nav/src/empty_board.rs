@@ -21,7 +21,6 @@
 //! names stay the window's.
 
 use ferrite_core::ThreadKey;
-use ferrite_pane::mark::{mark, RowStatus};
 use ferrite_ui::pointer::{Pointer, PointerPressed};
 use ferrite_ui::source::Source;
 use gpui::prelude::*;
@@ -61,11 +60,10 @@ impl StartRow {
     }
 }
 
-/// A Thread used lately, as its nav row says it (its mark, name and
-/// Project), how long since, and whether a Pane shows it.
+/// A Thread used lately: its name and Project, how long since, and
+/// whether a Pane shows it.
 pub struct RecentRow {
     pub thread: ThreadKey,
-    pub status: RowStatus,
     pub name: SharedString,
     pub project: Option<SharedString>,
     pub age: Option<SharedString>,
@@ -337,7 +335,6 @@ impl Render for EmptyBoardView {
         let recent_rows = recent.into_iter().map(
             |RecentRow {
                  thread,
-                 status,
                  name,
                  project,
                  age,
@@ -345,7 +342,8 @@ impl Render for EmptyBoardView {
              }| {
                 home_row(
                     ("empty-board-recent", thread.thread().get() as usize),
-                    mark(status, false),
+                    ferrite_ui::icons::icon(ferrite_ui::icons::CLOCK, ICON_SM, TEXT_2)
+                        .into_any_element(),
                     div().text_color(rgb(TEXT)).child(name),
                     div()
                         .children(project)

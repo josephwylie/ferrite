@@ -309,53 +309,9 @@ impl PrsView {
         cx.notify();
     }
 
-    /// The destination's crumbs: its Project, `Pull requests`, then the PR
-    /// whose detail shows.
-    pub fn head(&self, project: Option<SharedString>) -> Vec<AnyElement> {
-        use ferrite_ui::theme as t;
-        let crumb = |text: SharedString, current: bool| {
-            div()
-                .flex_shrink_0()
-                .text_size(px(t::T_MD))
-                .when(current, |crumb| crumb.font_weight(t::W_LABEL))
-                .text_color(rgb(if current {
-                    t::TEXT
-                } else {
-                    t::TEXT_2
-                }))
-                .child(text)
-        };
-        let detail = self.detail.then_some(self.selected).flatten();
-        let separator = || {
-            div()
-                .flex_shrink_0()
-                .text_color(rgb(t::TEXT_2))
-                .child("/")
-                .into_any_element()
-        };
-        let mut crumbs = Vec::new();
-        if let Some(project) = project {
-            crumbs.push(crumb(project, false).into_any_element());
-            crumbs.push(separator());
-        }
-        crumbs.push(
-            crumb("Pull requests".into(), detail.is_none())
-                .debug_selector(|| "view-head-prs".into())
-                .into_any_element(),
-        );
-        if let Some(number) = detail {
-            crumbs.push(separator());
-            crumbs.push(crumb(format!("#{number}").into(), true).into_any_element());
-        }
-        vec![div()
-            .debug_selector(|| "view-breadcrumb".into())
-            .flex()
-            .flex_shrink(1.)
-            .min_w_0()
-            .items_center()
-            .gap(px(t::S5))
-            .children(crumbs)
-            .into_any_element()]
+    /// The PR whose detail shows, for the view head's last crumb.
+    pub fn detail_shown(&self) -> Option<u64> {
+        self.detail.then_some(self.selected).flatten()
     }
 
     /// The destination: its scope and filter over the list, or the open PR.

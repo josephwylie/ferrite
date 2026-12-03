@@ -494,90 +494,103 @@ impl CockpitView {
         cx.notify();
     }
 
-    /// Where the content card starts: the nav's edge, or the window's pad
-    /// while the nav is folded.
-    pub(super) fn card_left(&self) -> f32 {
+    /// The window's left gutter: the nav as far in as it is this frame, or
+    /// the window's pad while it is narrower (the prototype's
+    /// `.nav[hidden]+.content`). The content card starts at its edge.
+    pub(super) fn nav_slot_w(&self) -> f32 {
         self.nav_width().max(ferrite_ui::theme::WINDOW_PAD)
     }
 
-    /// The content card's edges (the prototype's `.content` and
-    /// `.panel`): a `LINE` ring `HAIRLINE_W` outside the card at `R_PANE`,
-    /// and the Panel's `LINE` hairline at its left, the card's height. They
-    /// paint over the regions and take no pointer, so a region needs no
-    /// edge of its own.
-    pub(super) fn card_seams(&self, panel_w: f32) -> gpui::Div {
-        use ferrite_ui::theme::{HAIRLINE_W, LINE, R_PANE, WINDOW_PAD};
-        let ring = WINDOW_PAD - HAIRLINE_W;
+    /// The window (the prototype's `.win`): the nav's slot and the content
+    /// card in a row, the window's pad around them but at the nav's side.
+    pub(super) fn window_row(&self, card: Div, cx: &mut Context<Self>) -> Div {
+        use ferrite_ui::theme::WINDOW_PAD;
         div()
-            .debug_selector(|| "card-seams".into())
-            .absolute()
-            .inset_0()
-            .child(
-                div()
-                    .debug_selector(|| "content-card".into())
-                    .absolute()
-                    .top(px(ring))
-                    .bottom(px(ring))
-                    .left(px(self.card_left() - HAIRLINE_W))
-                    .right(px(ring))
-                    .rounded(px(R_PANE + HAIRLINE_W))
-                    .border(px(HAIRLINE_W))
-                    .border_color(LINE),
-            )
-            .when(panel_w > 0.0, |seams| {
-                seams.child(
-                    div()
-                        .debug_selector(|| "panel-seam".into())
-                        .absolute()
-                        .top(px(WINDOW_PAD))
-                        .bottom(px(WINDOW_PAD))
-                        .right(px(WINDOW_PAD + panel_w - HAIRLINE_W))
-                        .w(px(HAIRLINE_W))
-                        .bg(LINE),
-                )
-            })
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .pt(px(WINDOW_PAD))
+            .pr(px(WINDOW_PAD))
+            .pb(px(WINDOW_PAD))
+            .child(self.nav_slot(cx))
+            .child(card)
     }
 
-    /// The nav column as far in as it is this frame, its face pinned to the
-    /// card's edge and clipped as it slides, under a veil that takes the
-    /// pointer while it slides out.
-    pub(super) fn nav(&self) -> Option<AnyElement> {
+    /// The content card (the prototype's `.content`): the pane column (the
+    /// view head over the board) and the side panel in a row, `R_PANE`,
+    /// clipping what it holds. Its `LINE` ring hangs a hairline outside its
+    /// box, as the prototype's box-shadow does: the ring is the border of a
+    /// box a hairline larger all round, which the clip leaves to the ring.
+    pub(super) fn content_card(&self, head: AnyElement, board: Div, panel: Option<AnyElement>) -> Div {
+        use ferrite_ui::theme::{HAIRLINE_W, LINE, R_PANE};
+        let pane_column = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .child(head)
+            .child(
+                div()
+                    .debug_selector(|| "board".into())
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(board),
+            );
+        div()
+            .debug_selector(|| "content-card".into())
+            .relative()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_w_0()
+            .m(px(-HAIRLINE_W))
+            .rounded(px(R_PANE + HAIRLINE_W))
+            .border(px(HAIRLINE_W))
+            .border_color(LINE)
+            .overflow_hidden()
+            .child(pane_column)
+            .children(panel)
+    }
+
+    /// The nav's slot: the column as far in as it is this frame, its face
+    /// pinned to the card's edge and clipped as it slides, under a veil
+    /// that takes the pointer while it slides out.
+    fn nav_slot(&self, cx: &mut Context<Self>) -> Div {
         let drawn = self.nav_width();
+        let slot = div()
+            .relative()
+            .flex_shrink_0()
+            .w(px(self.nav_slot_w()))
+            .overflow_hidden();
         if drawn <= 0.0 {
-            return None;
+            return slot;
         }
-        // The arrows' room: they are drawn over the drag strip
-        // (`history_arrows_element`).
-        let arrows = div().flex_shrink_0().w(px(2.0 * ferrite_ui::theme::CTL));
+        // The history arrows stand in the sidebar's head while it is open,
+        // in the view head while it folds (`view_head`).
+        let arrows = (!self.columns.nav_folded()).then(|| self.history_arrows(cx));
         let face = nav::column(nav::head(arrows), self.nav_rows())
             .w(px(self.nav_expanded_width()))
             .absolute()
             .top_0()
             .right_0();
-        Some(
-            div()
-                .relative()
-                .flex_shrink_0()
-                .h_full()
-                .w(px(drawn))
-                .overflow_hidden()
-                .child(face)
-                .when(self.columns.nav_folded(), |column| column.child(columns::veil()))
-                .into_any_element(),
-        )
+        slot.child(face)
+            .when(self.columns.nav_folded(), |column| column.child(columns::veil()))
     }
 
-    /// The sidebar's edge tab on the content card's left edge, halfway down
-    /// the card under its head, riding the edge as the nav slides.
-    pub(super) fn nav_edge_tab(&self, cx: &mut Context<Self>) -> AnyElement {
-        use ferrite_ui::theme::{HAIRLINE_W, WINDOW_PAD};
-
+    /// The sidebar's edge tab, a float over the resize rail on the content
+    /// card's left edge: its open side over the card's ring, halfway down
+    /// the board.
+    pub(super) fn nav_edge_tab(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let open = !self.columns.nav_folded();
+        let board = self.board_bounds(window, cx);
         div()
             .absolute()
-            .top(px(ferrite_ui::frame::board_top()))
-            .bottom(px(WINDOW_PAD))
-            .left(px(self.card_left() - HAIRLINE_W))
+            .top(px(board.y))
+            .h(px(board.h))
+            .left(px(board.x - ferrite_ui::theme::HAIRLINE_W))
             .flex()
             .items_center()
             .child(nav::edge_tab(open).on_mouse_down(

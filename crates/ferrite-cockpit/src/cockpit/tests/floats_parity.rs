@@ -729,7 +729,11 @@ fn the_palette_jumps_to_a_project_and_names_a_threads_directory(cx: &mut TestApp
             .expect("a row per Project with an open Thread")
     });
     assert_eq!(row.section, Section::Projects);
-    assert_eq!(row.status, Some(nav::RowStatus::NeedsYou), "its roll-up");
+    assert_eq!(
+        row.status,
+        Some(nav::ThreadState::Waiting(nav::Ask::Approval)),
+        "its roll-up"
+    );
     assert_eq!(row.context.as_ref(), "3 threads");
     let shown = home_relative(&here());
     assert_eq!(detail.as_deref(), Some(shown.as_str()), "the cursor's cwd");

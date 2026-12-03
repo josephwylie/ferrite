@@ -91,9 +91,9 @@ impl AgentClock {
         }
     }
 
-    /// A card's clock, T3's `subagentGroupTiming`: from its agents' earliest
+    /// The steps' clock, T3's `subagentGroupTiming`: from its agents' earliest
     /// start, counting while any runs, else to their latest end. An agent
-    /// known only by how long it took has no place on that line, so the card
+    /// known only by how long it took has no place on that line, so the steps'
     /// reads at least its time.
     pub(crate) fn across(clocks: impl Iterator<Item = Self>) -> Option<Self> {
         let clocks: Vec<Self> = clocks.collect();
@@ -396,17 +396,17 @@ pub(crate) struct AgentRowCx<'a> {
 /// subagents`, how they stand in `T_SM` `TEXT_3`, how long they have run,
 /// a chevron that turns when it opens), and open, their rows in a step
 /// list (`tools::step_list`) that snaps open.
-pub(crate) fn render_agent_card(
+pub(crate) fn render_agent_steps(
     members: &[Block],
     row_cx: &RowCx,
-    card: AgentCardCx,
+    steps: AgentStepsCx,
 ) -> AnyElement {
-    let AgentCardCx {
+    let AgentStepsCx {
         disclosure,
         open,
         clock,
         rows,
-    } = card;
+    } = steps;
     let Some(leader) = members.first() else {
         return div().into_any_element();
     };
@@ -431,28 +431,28 @@ pub(crate) fn render_agent_card(
         .w_full()
         .child(
             div()
-                .debug_selector(|| "agent-card-title".into())
+                .debug_selector(|| "agent-step-title".into())
                 .flex_shrink_0()
-                .child(row_cx.selection.line(leader.id, text::agent_card_title(&tools), Vec::new())),
+                .child(row_cx.selection.line(leader.id, text::agent_steps_title(&tools), Vec::new())),
         )
         .child(
             div()
-                .debug_selector(|| "agent-card-status".into())
+                .debug_selector(|| "agent-step-status".into())
                 .flex_1()
                 .min_w_0()
                 .truncate()
                 .text_size(px(theme::T_SM))
                 .text_color(rgb(TEXT_3))
-                .child(row_cx.selection.line(leader.id, text::agent_card_status(&tools), Vec::new())),
+                .child(row_cx.selection.line(leader.id, text::agent_steps_status(&tools), Vec::new())),
         );
     let mut trigger = work_row::work_row(work_row::WorkRow {
-        key: SharedString::from(format!("agent-card-{key}")),
+        key: SharedString::from(format!("agent-step-{key}")),
         icon: ferrite_core::transcript::tools::ToolIcon::Bot,
         mark: None,
         failed: false,
         error: false,
         label: words.into_any_element(),
-        tail: clock.map(|clock| elapsed("agent-card-elapsed", clock).into_any_element()),
+        tail: clock.map(|clock| elapsed("agent-step-elapsed", clock).into_any_element()),
         at: None,
         open: Some(open),
         press: overlay,
@@ -471,7 +471,7 @@ pub(crate) fn render_agent_card(
     }
     let panel = open.then(|| {
         super::tools::step_list()
-            .debug_selector(|| "agent-card-panel".into())
+            .debug_selector(|| "agent-step-panel".into())
             .flex()
             .flex_col()
             .children(rows)
@@ -489,14 +489,14 @@ pub(crate) fn render_agent_card(
 
 /// What a subagent group draws besides its calls: its disclosure, whether
 /// it is open, how long its agents have run, and their rows (open).
-pub(crate) struct AgentCardCx {
+pub(crate) struct AgentStepsCx {
     pub disclosure: Option<Disclosure>,
     pub open: bool,
     pub clock: Option<AgentClock>,
     pub rows: Vec<AnyElement>,
 }
 
-/// An agent's standing as its row and its card count it.
+/// An agent's standing as its row and the steps' row count it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Standing {
     Running,
@@ -641,44 +641,44 @@ mod tests {
         assert_eq!(tool(&blocks[0]).state, ToolState::Stopped);
     }
 
-    /// A card's clock is T3's `subagentGroupTiming`: earliest start to latest
+    /// The steps' clock is T3's `subagentGroupTiming`: earliest start to latest
     /// end, not its longest agent, and it counts while any agent runs.
     #[test]
-    fn a_cards_clock_runs_from_the_earliest_start_to_the_latest_end() {
+    fn the_steps_clock_runs_from_the_earliest_start_to_the_latest_end() {
         use std::time::{Duration, SystemTime};
         let at = |s: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(1_000 + s);
         let ran = |from, to| AgentClock::Ran { from: at(from), to: at(to) };
-        let card = |clocks: &[AgentClock]| AgentClock::across(clocks.iter().copied());
+        let steps = |clocks: &[AgentClock]| AgentClock::across(clocks.iter().copied());
 
-        assert_eq!(card(&[]), None);
+        assert_eq!(steps(&[]), None);
         assert_eq!(
-            card(&[ran(0, 10), ran(5, 20)]).map(AgentClock::elapsed),
+            steps(&[ran(0, 10), ran(5, 20)]).map(AgentClock::elapsed),
             Some(Duration::from_secs(20)),
             "overlapping agents: neither one's own 10s or 15s"
         );
         assert_eq!(
-            card(&[ran(0, 84), AgentClock::Took(Duration::ZERO)]).map(AgentClock::elapsed),
+            steps(&[ran(0, 84), AgentClock::Took(Duration::ZERO)]).map(AgentClock::elapsed),
             Some(Duration::from_secs(84)),
-            "a launch that failed at once does not stand for the card"
+            "a launch that failed at once does not stand for the steps"
         );
         assert_eq!(
-            card(&[AgentClock::Took(Duration::from_secs(9)), ran(0, 4)]).map(AgentClock::elapsed),
+            steps(&[AgentClock::Took(Duration::from_secs(9)), ran(0, 4)]).map(AgentClock::elapsed),
             Some(Duration::from_secs(9)),
             "an agent known only by its length still counts"
         );
         let started = ferrite_core::clock::instant();
         assert!(
             matches!(
-                card(&[AgentClock::Since(started), AgentClock::Took(Duration::ZERO)]),
+                steps(&[AgentClock::Since(started), AgentClock::Took(Duration::ZERO)]),
                 Some(AgentClock::Since(at)) if at == started
             ),
             "it counts while any agent runs"
         );
     }
 
-    /// A card counts its agents by how they stand, as T3's does.
+    /// The steps' row counts its agents by how they stand.
     #[test]
-    fn an_agent_row_and_its_card_read_as_t3s() {
+    fn an_agent_row_and_its_steps_count_their_agents() {
         let blocks = agents(&[("a", "Agent"), ("b", "Agent"), ("c", "Agent")]);
         let mut running = tool(&blocks[0]).clone();
         running.result_line = Some("Reading nav.rs".into());
@@ -688,10 +688,10 @@ mod tests {
         let mut failed = running.clone();
         failed.state = ToolState::Failed(String::new());
         let tools = [&running, &done, &done];
-        assert_eq!(text::agent_card_title(&tools), "3 subagents");
-        assert_eq!(text::agent_card_status(&tools), "1 working \u{b7} 2 done");
+        assert_eq!(text::agent_steps_title(&tools), "3 subagents");
+        assert_eq!(text::agent_steps_status(&tools), "1 working \u{b7} 2 done");
         let tools = [&done, &failed];
-        assert_eq!(text::agent_card_status(&tools), "1 done \u{b7} 1 failed");
+        assert_eq!(text::agent_steps_status(&tools), "1 done \u{b7} 1 failed");
         let elapsed = |s| agent_elapsed(std::time::Duration::from_secs(s));
         assert_eq!(
             [elapsed(45), elapsed(125), elapsed(3_780)],
@@ -778,9 +778,9 @@ mod tests {
         );
     }
 
-    /// A card counts its agents by kind, a Delegate under Ferrite's noun.
+    /// The steps' row counts its agents by kind, a Delegate under Ferrite's noun.
     #[test]
-    fn a_card_of_delegates_says_delegates() {
+    fn steps_of_delegates_say_delegates() {
         let mut transcript = Transcript::default();
         for (id, name) in [("a", "mcp__ferrite__delegate_task"), ("b", "delegate_task"), ("c", "Agent")] {
             transcript.apply(Input::Event(SessionEvent::ToolStarted {
@@ -790,8 +790,8 @@ mod tests {
             }));
         }
         let calls: Vec<&ToolBlock> = transcript.blocks().iter().map(tool).collect();
-        assert_eq!(text::agent_card_title(&calls[..2]), "2 delegates");
-        assert_eq!(text::agent_card_title(&calls[1..]), "1 subagent and 1 delegate");
+        assert_eq!(text::agent_steps_title(&calls[..2]), "2 delegates");
+        assert_eq!(text::agent_steps_title(&calls[1..]), "1 subagent and 1 delegate");
     }
 
     /// A refused call has no Delegate: it stays a tool row, its error kept.

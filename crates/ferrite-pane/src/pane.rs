@@ -22,7 +22,7 @@ mod usage;
 mod working;
 mod work_row;
 mod wrap_up;
-pub(crate) use agents::{is_agent, render_agent, render_agent_card, AgentCardCx, AgentRowCx};
+pub(crate) use agents::{is_agent, render_agent, render_agent_steps, AgentStepsCx, AgentRowCx};
 pub use agents::{AgentClock, AgentFace, AgentFaces, AgentRun, Elsewhere};
 pub use background_work::{
     background_work_line, inline_action, inline_button, now_line, present as present_background_work,
@@ -43,7 +43,7 @@ pub use menus::{menu_item, menu_popover, menu_row, picker_row, MenuRow};
 use output::{call_body, render_diff, running_tests, step_diff, step_diff_lines};
 pub use output::{diff_number_cells, test_elbow, trail_diff_stat, DiffKind, DiffPaint, TestElbow};
 pub use prompt::{prompt_text, PromptText};
-pub(crate) use text::{collect_block_text, collect_group_text, group_live, group_tools, is_agent_card};
+pub(crate) use text::{collect_block_text, collect_group_text, group_live, group_tools, is_agent_steps};
 pub use turn_end::{failure_strip, strip_button};
 pub use usage::{
     compact_count, context_meter_segments, context_segments, context_summary, context_usage, ctx_meter_ink,
@@ -651,7 +651,6 @@ pub struct PaneWiring {
     /// The open `/` or `@` popover for this Pane's Composer, rows wired to
     /// their picks in the cockpit and hung above the input line here (#23).
     pub menu: Option<AnyElement>,
-    pub activity_decisions: Option<AnyElement>,
     /// The Composer's controls, wired in the cockpit (SPEC §5.5).
     pub toolbar: Option<ComposerControls>,
     /// An empty Thread's hero (`Hero`): it stands centred over its body
@@ -662,25 +661,6 @@ pub struct PaneWiring {
     /// What the Thread offers when its provider lost the conversation it
     /// saved (`resume_offer`), the first row of the Composer's stack.
     pub resume_offer: Option<AnyElement>,
-}
-
-/// The wall's state matrix (glance.md §4), selected from O(1) reads plus the
-/// folded tests flag. Pure so the matrix is assertable without a window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WallState {
-    Working,
-    /// Working with a red test suite: the green dot, the failure in red words.
-    Failing,
-    /// A Decision waits: amber dot, amber edge, `needs you`.
-    Decision,
-    /// The Session closed under the Thread: red dot, red edge, its reason.
-    Blocked,
-    /// Turn complete: quiet history, active Composer and a muted `done` —
-    /// green never means finished.
-    Done,
-    Idle,
-    /// No transcript in memory at all — the cockpit could not open it.
-    Parked,
 }
 
 pub fn transcript_status(status: AgentStatus, fresh: bool) -> Status {
@@ -695,38 +675,14 @@ pub fn transcript_status(status: AgentStatus, fresh: bool) -> Status {
     }
 }
 
-/// glance.md's matrix, one row per state. Transcript owns the turn's meaning;
-/// the Pane chooses its presentation alongside Decisions and test results.
-pub fn wall_state(turn: Option<&Turn>, pending: bool, tests_failing: bool) -> WallState {
-    let Some(turn) = turn else {
-        return WallState::Parked;
-    };
-    let status = turn.status;
-    if pending || status == Status::Blocked {
-        return WallState::Decision;
-    }
-    match status {
-        Status::Closed => WallState::Blocked,
-        Status::Streaming if tests_failing => WallState::Failing,
-        Status::Streaming => WallState::Working,
-        _ if turn.completed() => WallState::Done,
-        _ => WallState::Idle,
-    }
-}
-
-/// Everything the `render_pane` slots read for one frame, gathered once by the
-/// skeleton. **Foundation-owned:** only the integrator adds a field, so no
-/// package edits this struct. The owned wiring pieces are `Option`s that the
-/// slot named in their doc `take()`s.
+/// What the Composer's slot reads for one frame, gathered once by
+/// `render_pane`. The owned wiring pieces are `Option`s the slot `take()`s.
 pub(crate) struct PaneCtx<'a> {
     pub view: &'a PaneView,
     pub transcript: &'a Transcript,
     pub focused: bool,
     /// The Main Subject's pending Decision.
     pub decision: Option<&'a Decision>,
-    /// Activity requests (or a question expander) exist for this Pane, so
-    /// the plain Decision card steps aside.
-    pub has_activity_decisions: bool,
     pub queued: &'a [ferrite_core::prompt_queue::QueueItem],
     pub composer_empty: bool,
     pub suggestion: Option<&'a str>,
@@ -736,8 +692,6 @@ pub(crate) struct PaneCtx<'a> {
     /// `composer_slot`.
     pub attachments: Option<AnyElement>,
     pub menu: Option<AnyElement>,
-    /// `dock_slot`: activity requests that were not docked in the body.
-    pub activity_decisions: Option<AnyElement>,
     /// `composer_slot`: the Solo box's controls.
     pub toolbar: Option<ComposerControls>,
     /// `PaneWiring::resume_offer`, for `composer_slot`.
@@ -760,16 +714,11 @@ pub fn render_pane(
         transcript: retained_transcript,
         attachments,
         menu,
-        activity_decisions,
         toolbar,
         start,
         details,
         resume_offer,
     } = wiring;
-    let has_activity_decisions = activity_decisions.is_some();
-    // The Decision is the transcript's tail now (`decision_tail`): no card
-    // is laid over the body or docked above the Composer at this level.
-    let _ = activity_decisions;
     let key = view.thread().map_or(0, |key| key.thread().get());
     let shell = record_card(pane_shell(), view);
     // A selected subagent the Activity no longer holds has no transcript
@@ -786,20 +735,16 @@ pub fn render_pane(
         transcript,
         focused,
         decision,
-        has_activity_decisions,
         queued: thread.queue(),
         composer_empty,
         suggestion: thread.suggestion(),
         drop_target,
         attachments,
         menu,
-        activity_decisions: None,
         toolbar,
         resume_offer,
     };
 
-    // A Pane has no head: the nav's row names the Thread (C2, ADR 0014),
-    // and the body starts at the Pane's own top edge, a subagent's too.
     let mut pane = shell;
     view.rich
         .file_context(workspace.map(WorkspaceBinding::cwd), &view.preview);
@@ -821,9 +766,6 @@ pub fn render_pane(
             .flex_1()
             .min_h_0()
             .min_w_0()
-            // Nothing paints under the head: the body clips at its
-            // own top edge — the Pane's edge in Solo, the head rule
-            // on a board.
             .overflow_hidden()
             .when(child_request, |body| {
                 body.key_context("Decision SubagentDecision")
@@ -854,8 +796,6 @@ pub fn render_pane(
             }
         },
     ));
-    // The order is head · body · progress · dock · composer.
-    pane = pane.children(dock_slot(&mut cx));
     // The drop sheet covers the Pane beneath the Composer, which
     // paints after it and so stays in view, edged in `TEXT`.
     pane = pane.children(drop_target.then(crate::prompt_drop::sheet));
@@ -863,23 +803,7 @@ pub fn render_pane(
     pane_frame(pane, key)
 }
 
-// ---------------------------------------------------------- render_pane slots
-// Each slot's body belongs to one package; its signature and `PaneCtx` are
-// the integrator's.
-
-/// WP-F · between the body and the Composer. Every request — Main's
-/// plain approval included — is the one Decision card in the body's
-/// requests overlay (`activity_decisions`), and a failed send is that
-/// card's own error line, so nothing docks here; the slot keeps any
-/// activity requests it is handed undocked.
-fn dock_slot(cx: &mut PaneCtx) -> Vec<AnyElement> {
-    if !cx.has_activity_decisions {
-        return Vec::new();
-    }
-    cx.activity_decisions.take().into_iter().collect()
-}
-
-/// WP-D · the Composer: Main's alone. A subagent takes no prompts, so
+/// The Composer: Main's alone. A subagent takes no prompts, so
 /// its transcript runs to the Pane's foot.
 fn composer_slot(cx: &mut PaneCtx) -> Option<AnyElement> {
     if !cx.view.is_main() {
@@ -940,7 +864,7 @@ fn pane_shell() -> Div {
         .overflow_hidden()
 }
 
-/// The Pane root (F-1).
+/// The Pane root.
 fn pane_frame(pane: Div, key: u64) -> Stateful<Div> {
     div()
         .id(gpui::ElementId::Name(SharedString::from(format!(
@@ -1169,118 +1093,6 @@ pub fn draft_picker(
         .map(|chip| components::focused(chip, focused))
 }
 
-/// What a pending request asks of the operator, as the lexicon names it:
-/// a Question, a plan to approve (Claude's `ExitPlanMode`), or an approval.
-fn request_kind(decision: &Decision) -> &'static str {
-    if questions_of(decision).is_some() {
-        theme::words::QUESTION
-    } else if decision.tool_name == "ExitPlanMode" {
-        theme::words::PLAN
-    } else {
-        theme::words::APPROVAL
-    }
-}
-
-/// One lexicon word for where a Thread stands (rule 2.11.2), as the nav
-/// row reads it (`mark::NavTail::of`). Each variant is one state.
-#[derive(Clone, Debug, PartialEq)]
-pub enum HeadSlot {
-    /// `needs you · approval` / `needs you · question` — `WARN` on
-    /// `needs you` only.
-    NeedsYou(&'static str),
-    /// `failing 2` (a test run), or bare `failing`.
-    Failing(Option<usize>),
-    /// A closed Session, or a turn that ended in an error.
-    Failed,
-    /// `working 12s`: whole seconds (`progress::live_seconds`).
-    Working(String),
-    Done,
-    Interrupted,
-    Parked,
-}
-
-/// The state vocabulary the nav reads:
-/// `needs you` > `failing` > `failed` > `working` > `done` >
-/// `interrupted` > `parked`; idle is nothing. A finish is `done` only while
-/// `unread` (not yet seen), as the nav row's mark is
-/// (`mark::RowStatus::of`); seen, it is idle. A turn that ended in an error
-/// is a finish too: `failed` until seen, then idle (its failure line stays
-/// in the transcript). A Session that closed under its Thread stays
-/// `failed`: that is a standing state, not a finish.
-fn state_word(
-    state: WallState,
-    kind: Option<&'static str>,
-    card: &WallCard,
-    turn: Option<&Turn>,
-    unread: bool,
-) -> Option<HeadSlot> {
-    use ferrite_core::TurnOutcome;
-    // A request pending anywhere in the Thread (a subagent's too) is what
-    // needs you, whatever Main is doing.
-    if let Some(kind) = kind {
-        return Some(HeadSlot::NeedsYou(kind));
-    }
-    Some(match state {
-        WallState::Decision => HeadSlot::NeedsYou(kind.unwrap_or(theme::words::APPROVAL)),
-        WallState::Failing => HeadSlot::Failing(card.failing_count),
-        WallState::Blocked => HeadSlot::Failed,
-        WallState::Working => HeadSlot::Working(
-            turn.and_then(Turn::elapsed)
-                .map(ferrite_core::progress::live_seconds)
-                .unwrap_or_default(),
-        ),
-        WallState::Parked => HeadSlot::Parked,
-        WallState::Done | WallState::Idle => match turn.and_then(|turn| turn.outcome.as_ref()) {
-            Some(TurnOutcome::Error(_)) if unread => HeadSlot::Failed,
-            _ if unread => HeadSlot::Done,
-            Some(TurnOutcome::Interrupted) => HeadSlot::Interrupted,
-            _ => return None,
-        },
-    })
-}
-
-/// The state a Thread's dot shows: its wall state, squared with the state
-/// word beside it so the two can never disagree. A turn that ended in an
-/// error reads `failed` until seen, so its dot is `DANGER` like a closed
-/// Session's until then;
-/// a `failing` word is always a `DANGER` dot. Every surface that draws a
-/// Thread's dot — the nav, the rail — reads
-/// it through here.
-pub fn dot_state(state: WallState, word: Option<&HeadSlot>) -> WallState {
-    match word {
-        Some(HeadSlot::Failed) if state != WallState::Blocked => WallState::Blocked,
-        Some(HeadSlot::Failing(_)) => WallState::Failing,
-        _ => state,
-    }
-}
-
-/// A Thread's state word away from its Pane, read exactly as the Pane
-/// reads it.
-pub fn thread_word(
-    open: ThreadView<'_>,
-    card: Option<&WallCard>,
-    unread: bool,
-) -> Option<HeadSlot> {
-    let empty = WallCard::default();
-    let card = card.unwrap_or(&empty);
-    let turn = open.turn();
-    let decision = open.pending();
-    let state = wall_state(
-        Some(&turn),
-        decision.is_some_and(Decision::blocks_execution),
-        card.tests_failing,
-    );
-    let pending = open.pending_decisions();
-    let kind = (!pending.is_empty() || state == WallState::Decision).then(|| {
-        pending
-            .first()
-            .map(|request| request_kind(&request.decision))
-            .or_else(|| decision.map(request_kind))
-            .unwrap_or(theme::words::APPROVAL)
-    });
-    state_word(state, kind, card, Some(&turn), unread)
-}
-
 /// The Pane's offer when its provider no longer holds the conversation the
 /// Thread saved: what happened and what the way on costs, above the one
 /// button that takes it (`action`). The Composer's column holds it.
@@ -1300,8 +1112,6 @@ pub fn resume_offer(key: u64, line: SharedString, action: gpui::component::butto
         .child(div().flex().child(action))
         .into_any_element()
 }
-
-// ------------------------------------------------------------- tile text
 
 // ------------------------------------------------------------- the head
 
@@ -1444,7 +1254,7 @@ pub fn checks_head(pr: &PullRequest) -> Div {
 /// groups its jobs under a workflow and the card says so; a run that
 /// belongs to no workflow — a posted commit status — is grouped under
 /// `status` rather than being given a heading it does not have. It is the
-/// one menu section title, so the card's groups read as a menu's do.
+/// one menu section title, so the steps''s groups read as a menu's do.
 pub fn checks_group(workflow: Option<&str>, first: bool) -> Div {
     ferrite_ui::menu::section(workflow.unwrap_or("status").to_string(), None, None)
         .flex_shrink_0()
@@ -2876,8 +2686,10 @@ mod tests {
         runs.iter().filter(|(_, _, _, run)| run == text).count()
     }
 
+    /// A turn that completed without a cost is done until seen.
     #[test]
-    fn the_wall_reads_turn_completion_without_a_cost() {
+    fn a_turn_completed_without_a_cost_is_done() {
+        use crate::status::ThreadState;
         let mut transcript = Transcript::default();
         transcript.apply(Input::Prompt("finish the task".into()));
         transcript.apply(Input::Event(SessionEvent::TurnEnded {
@@ -2885,12 +2697,12 @@ mod tests {
             cost_usd: None,
         }));
         assert_eq!(
-            wall_state(Some(&Turn::of(&transcript)), false, false),
-            WallState::Done
+            ThreadState::read(&Turn::of(&transcript), None, false, true),
+            ThreadState::Done
         );
     }
 
-    /// A written file's patch is the whole file, so the card draws a
+    /// A written file's patch is the whole file, so the steps' draws a
     /// bounded number of rows and accounts for the rest. Every line is
     /// still counted — the cap is what is drawn, never what is claimed.
     #[test]
@@ -3413,45 +3225,6 @@ mod tests {
         ] {
             assert_eq!(check_word(state, detail), word, "{state:?} {detail}");
         }
-    }
-
-    /// What the nav row's state word reads from each state: a pending
-    /// request is what needs you, a red suite counts its failures, and
-    /// idle, or a finish already seen, says nothing.
-    #[test]
-    fn each_state_says_its_word() {
-        use theme::words;
-        let failing = WallCard {
-            failing_count: Some(2),
-            ..Default::default()
-        };
-        let word = |state, kind, unread| state_word(state, kind, &failing, None, unread);
-        assert_eq!(word(WallState::Idle, None, false), None, "idle says nothing");
-        assert_eq!(
-            word(WallState::Done, None, false),
-            None,
-            "a finish already seen says nothing"
-        );
-        assert_eq!(
-            word(WallState::Done, None, true),
-            Some(HeadSlot::Done),
-            "a finish not yet seen is done"
-        );
-        assert_eq!(
-            word(WallState::Failing, None, false),
-            Some(HeadSlot::Failing(Some(2)))
-        );
-        assert_eq!(
-            word(WallState::Decision, None, false),
-            Some(HeadSlot::NeedsYou(words::APPROVAL))
-        );
-        assert_eq!(
-            word(WallState::Working, Some(words::QUESTION), false),
-            Some(HeadSlot::NeedsYou(words::QUESTION)),
-            "a request pending anywhere needs you"
-        );
-        assert_eq!(word(WallState::Blocked, None, false), Some(HeadSlot::Failed));
-        assert_eq!(word(WallState::Parked, None, false), Some(HeadSlot::Parked));
     }
 
     /// #11: import is offered exactly while a Thread has no conversation —
