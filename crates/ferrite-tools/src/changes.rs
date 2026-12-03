@@ -1066,15 +1066,17 @@ impl ChangesView {
         let (fold_path, review_path, open_path) =
             (file.path.clone(), file.path.clone(), file.path.clone());
         let (stage_path, staged) = (file.path.clone(), file.staged);
-        let hover = SharedString::from(format!("changes-file-{at}-hover"));
+        let row_id = SharedString::from(format!("changes-file-{at}"));
+        // The doors show while the row is under the pointer.
+        let lit = ferrite_ui::motion::hover_t(&ferrite_ui::pointer::hover_key(&row_id.clone().into())) > 0.0;
         // A door of this file's row, its key naming the row.
         let door = |key: String, glyph: &'static str, tip: &'static str, state: IconState| {
             use ferrite_ui::components::{icon_button_as, IconSize, Tip as _};
             icon_button_as(key, glyph, IconSize::Inline, tip, state, cx).tip(tip)
         };
         let doors = div()
-            .hidden()
-            .group_hover(hover.clone(), |doors| doors.flex())
+            .flex()
+            .when(!lit, |doors| doors.hidden())
             .flex_shrink_0()
             .items_center()
             .gap(px(S1))
@@ -1147,9 +1149,8 @@ impl ChangesView {
                 .into_any_element()
         }))
         .chain([doors.into_any_element()]);
-        let head = ferrite_ui::group::file_row(SharedString::from(format!("changes-file-{at}")), !folded, false, parts, cx)
+        let head = ferrite_ui::group::file_row(row_id, !folded, false, parts, cx)
             .debug_selector(move || format!("changes-file-{at}"))
-            .group(hover)
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.toggle_fold(diff, &fold_path, cx)));
         let hunks = (!folded).then(|| {
             let hunks = if changes.hide_whitespace {
