@@ -5,7 +5,7 @@ Reads `cargo clippy --message-format=json` on stdin, counts the
 `clippy::disallowed_methods` diagnostics in each source file and compares them
 with scripts/raw-presses.json. Run locally with:
 
-    cargo clippy --locked -p ferrite-cockpit -p ferrite-pane -p ferrite-frame \\
+    cargo clippy --locked -p ferrite-cockpit -p ferrite-pane -p ferrite-web -p ferrite-frame \\
         -p ferrite -p ferrite-review -p ferrite-factory -p ferrite-tools -p ferrite-nav \\
         -p ferrite-settings -p ferrite-prs -p ferrite-terminal \\
         --message-format=json \\

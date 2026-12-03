@@ -138,8 +138,8 @@ def workspace(root: Path) -> dict[str, Package]:
 
 # The window's crates. Each builds without the Server process, so an edit to
 # the Server rebuilds no window code; their tests may still run a Server.
-WINDOW_CHAIN = ("ferrite-client", "ferrite-ui", "ferrite-terminal", "ferrite-pane", "ferrite-frame", "ferrite-review",
-                "ferrite-factory", "ferrite-tools", "ferrite-nav", "ferrite-settings", "ferrite-prs",
+WINDOW_CHAIN = ("ferrite-client", "ferrite-ui", "ferrite-web", "ferrite-terminal", "ferrite-pane", "ferrite-frame",
+                "ferrite-review", "ferrite-factory", "ferrite-tools", "ferrite-nav", "ferrite-settings", "ferrite-prs",
                 "ferrite-cockpit")
 
 
@@ -280,7 +280,7 @@ def rule(path: str) -> str | None:
 # replaces a run still waiting) and every night.
 BROWSER_FILES = {"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml", ".github/workflows/browser-window.yml",
                  "scripts/ci_scope.py", "scripts/install-app.sh", "scripts/stage-windows.ps1", "scripts/copy-chromium-windows.ps1"}
-BROWSER_INPUTS = ("vendor/", ".cargo/", "scripts/patches/", "crates/ferrite/", "crates/ferrite-pane/src/visual/",
+BROWSER_INPUTS = ("vendor/", ".cargo/", "scripts/patches/", "crates/ferrite/", "crates/ferrite-web/",
                   "crates/ferrite-pane/src/annotation_editor")
 CEF_GATE = re.compile(r'feature\s*=\s*"(cef|browser-smoke)"')
 

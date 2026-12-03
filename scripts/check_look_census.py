@@ -32,7 +32,7 @@ THEME = "crates/ferrite-ui/src/theme.rs"
 # The crates that draw. The rest hold no view.
 CRATES = ("ferrite", "ferrite-cockpit", "ferrite-factory", "ferrite-focus-notify", "ferrite-frame", "ferrite-nav",
           "ferrite-pane", "ferrite-prs", "ferrite-review", "ferrite-reviewr", "ferrite-settings", "ferrite-terminal",
-          "ferrite-tools", "ferrite-ui")
+          "ferrite-tools", "ferrite-ui", "ferrite-web")
 # Tests, and the harnesses that drive the window rather than draw it.
 TEST_FILE = re.compile(r"(^|/)(tests?|testing|benches|demo|headless|smoke|browser_smoke|visual_reference)(\.rs$|/)"
                        r"|_tests?\.rs$")

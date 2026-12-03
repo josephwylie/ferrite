@@ -230,14 +230,14 @@ class SelectionTests(unittest.TestCase):
 
     def test_packaged_browser_runs_for_what_only_it_sees_whole(self):
         paths = ["crates/ferrite-cockpit/src/cockpit/browser/controls.rs", "crates/ferrite-cockpit/src/cockpit/browser_smoke.rs",
-                 "crates/ferrite-core/src/browser_annotations.rs", "crates/ferrite-pane/src/visual/engine.rs",
+                 "crates/ferrite-core/src/browser_annotations.rs", "crates/ferrite-web/src/engine.rs",
                  "crates/ferrite-pane/src/annotation_editor.rs", "crates/ferrite/src/lib.rs", "crates/ferrite-ui/Cargo.toml",
                  "Cargo.lock", "vendor/gpui-pre/src/window.rs", "scripts/install-app.sh", "scripts/probe-browser-window.py",
                  "scripts/patches/agent-browser-0.41.2-ferrite.patch", ".github/workflows/browser-window.yml",
                  # Each can break the macOS pass alone.
-                 "crates/ferrite/assets/app-icon.png", "Cargo.toml", "crates/ferrite-pane/src/visual/web/cef/input.rs",
-                 "crates/ferrite-pane/src/visual/web/cef/handlers.rs", "crates/ferrite-pane/src/visual/browser_control/native.rs",
-                 "crates/ferrite-pane/src/visual/web/cef/profile.rs", "scripts/browser_resources.py",
+                 "crates/ferrite/assets/app-icon.png", "Cargo.toml", "crates/ferrite-web/src/web/cef/input.rs",
+                 "crates/ferrite-web/src/web/cef/handlers.rs", "crates/ferrite-web/src/browser_control/native.rs",
+                 "crates/ferrite-web/src/web/cef/profile.rs", "scripts/browser_resources.py",
                  "vendor/gpui-base/src/macos_accessibility.rs"]
         for path in paths:
             with self.subTest(path=path):
