@@ -130,6 +130,13 @@ pub enum Role {
 /// The context every Composer's focused node carries, whatever its role.
 pub const KEY_CONTEXT: &str = "Composer";
 
+/// Every live Composer's focus, so a lit caret can tell another line holds
+/// the keyboard: one caret at a time.
+#[derive(Default)]
+struct Lines(Vec<gpui::WeakFocusHandle>);
+
+impl gpui::Global for Lines {}
+
 /// The focused node's key context for a line in this state.
 pub(crate) fn key_context(role: Role, empty: bool, history: bool, menu: bool) -> gpui::KeyContext {
     let mut context = gpui::KeyContext::default();
@@ -274,8 +281,12 @@ impl EventEmitter<Edited> for Composer {}
 impl Composer {
     pub fn new(cx: &mut Context<Self>) -> Self {
         crate::pane::init_components(cx);
+        let focus_handle = cx.focus_handle();
+        let lines = cx.default_global::<Lines>();
+        lines.0.retain(|line| line.upgrade().is_some());
+        lines.0.push(focus_handle.downgrade());
         Self {
-            focus_handle: cx.focus_handle(),
+            focus_handle,
             files_focus: cx.focus_handle(),
             line: Line::default(),
             files: crate::draft_files::DraftFiles::new(),
@@ -1966,17 +1977,25 @@ impl Element for LineElement {
         let focused =
             self.composer.read(cx).focus_handle.is_focused(window) && window.is_window_active();
         let now = cx.background_executor().now();
-        // One caret at a time: another line holding the keyboard (a Review
-        // field, a rename) has it, so this one's lit block goes dark.
-        let elsewhere = !self.composer.read(cx).focus_handle.contains_focused(window, cx)
-            && window
-                .context_stack()
-                .iter()
-                .any(|context| context.contains(KEY_CONTEXT));
+        // One caret at a time: another line holding the keyboard in the
+        // page (a Review field) has it, so this one's lit block goes dark;
+        // a float's line (the palette's) leaves it blinking under the float.
+        let elsewhere = {
+            let own = &self.composer.read(cx).focus_handle;
+            cx.try_global::<Lines>().is_some_and(|lines| {
+                lines
+                    .0
+                    .iter()
+                    .filter_map(gpui::WeakFocusHandle::upgrade)
+                    .any(|line| line != *own && line.is_focused(window))
+            })
+        };
         let (blink_from, lit, under_float) = self.composer.update(cx, |composer, cx| {
             composer.sync_focus(focused, now);
             // So does the comment field that holds the keyboard.
-            let lit = composer.caret_lit && !elsewhere && composer.comment_focus(window, cx).is_none();
+            let lit = composer.caret_lit
+                && (composer.caret_under_float || !elsewhere)
+                && composer.comment_focus(window, cx).is_none();
             (composer.blink_from, lit, composer.caret_under_float)
         });
         // A lit line (Solo's, the focused board Pane's) draws its block
