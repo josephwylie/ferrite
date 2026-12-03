@@ -139,9 +139,6 @@ pub(crate) fn render_block(
         // while it is `live`, then `Thought` (`thought_label`), and the
         // whole thought stands under its label (`tools::step_body`) in
         // `T_SM` `TEXT_3` (the prototype's `.tht`).
-        // A blank thought from an older log (redacted thinking, before the
-        // fold learned to drop it) draws nothing — not even its margin.
-        Body::Thinking(thought) if thought.trim().is_empty() => div().into_any_element(),
         Body::Thinking(thought) => {
             let (overlay, _, targeted) = disclosure_parts(disclosure);
             let label = thought_label(thought, expanded, live);

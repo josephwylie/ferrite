@@ -309,6 +309,7 @@ impl TranscriptInput {
             earlier: self.presentation.earlier,
             parent: self.presentation.parent.is_some(),
             delegates: self.presentation.agents.delegate_calls(),
+            spent: Default::default(),
         };
         shape.live_open = live_anchor(&self.body.blocks, &shape)
             .is_some_and(|anchor| self.body.expanded.contains(&anchor));
@@ -388,7 +389,7 @@ pub struct TranscriptView {
     /// The wrap-up boxes a step was pressed on, by call, so a second press
     /// (a double-click) sends nothing before the sent prompt reaches the
     /// transcript and spends the box.
-    used_steps: HashSet<String>,
+    used_steps: std::collections::BTreeSet<String>,
     /// Cited Blocks Go to source found gone from this transcript: their
     /// Quote rows say so.
     missing_sources: HashSet<BlockId>,
@@ -554,7 +555,7 @@ impl TranscriptView {
             controls_end: cx.focus_handle().tab_stop(true),
             document: gpui::base::TextSelectionDocument::new(scope, cx),
             heights: Default::default(),
-            used_steps: HashSet::new(),
+            used_steps: Default::default(),
             missing_sources: HashSet::new(),
             cited: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -704,22 +705,12 @@ impl TranscriptView {
                 self.fold_away = None;
             }
             self.drop_fold_away();
-            let delta = self.rows.reconcile(
-                &self.input.body.blocks,
-                &self.row_shape(),
-                self.grid().size,
-            );
-            self.scroll.reconcile(&delta);
+            self.reproject();
             // A turn's end: its fold rises in as its work on screen shuts.
             if !namespace_changed {
                 self.note_turn_end(&previous, cx);
                 if self.start_fold_away(&previous, cx) {
-                    let delta = self.rows.reconcile(
-                        &self.input.body.blocks,
-                        &self.row_shape(),
-                        self.grid().size,
-                    );
-                    self.scroll.reconcile(&delta);
+                    self.reproject();
                 }
             }
             let send_pending = std::mem::take(&mut self.jump_to_new_prompt);
@@ -1247,6 +1238,7 @@ impl TranscriptView {
         let offered = ferrite_core::wrap_up::offered(&self.input.body.blocks)
             .is_some_and(|wrap| wrap.call == call);
         if offered && self.used_steps.insert(call.to_owned()) {
+            self.reproject();
             cx.emit(TranscriptEvent::Send(words));
             cx.notify();
         }
@@ -1264,6 +1256,28 @@ impl TranscriptView {
     /// The transcript's grid: the reading size on its line.
     fn grid(&self) -> Grid {
         Grid::of(self.input.presentation.reading_size)
+    }
+
+    /// The rows' shape: the input's, with what the view holds of its own:
+    /// a folding turn's fold held open, the wrap-ups a step was pressed on
+    /// spent.
+    fn row_shape(&self) -> RowShape {
+        let mut shape = self.input.shape();
+        if let Some(fold) = &self.fold_away {
+            shape.open_folds.insert(fold.prompt);
+        }
+        shape.spent = self.used_steps.clone();
+        shape
+    }
+
+    /// Project the rows again from the input and the view's own state.
+    fn reproject(&mut self) {
+        let delta = self.rows.reconcile(
+            &self.input.body.blocks,
+            &self.row_shape(),
+            self.grid().size,
+        );
+        self.scroll.reconcile(&delta);
     }
 
     /// A visual's page changed height: the list re-measures its row (off

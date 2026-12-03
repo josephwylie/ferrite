@@ -187,6 +187,9 @@ pub(crate) struct RowShape {
     /// The `delegate_task` calls a Delegate answers for: they fold as
     /// agents do, where any other is an ordinary call.
     pub delegates: std::collections::BTreeSet<String>,
+    /// The wrap-ups a step was pressed on, by call: spent, they draw no
+    /// row while the step's prompt is on its way.
+    pub spent: std::collections::BTreeSet<String>,
 }
 
 /// One renderable transcript unit. Its blocks are owned so a list callback
@@ -612,13 +615,15 @@ fn project(blocks: &[Block], shape: &RowShape, reading: f32) -> Vec<Rc<Transcrip
             .skipped
             .extend(blocks[live..].iter().map(|block| block.id));
     }
-    // A wrap-up draws only while its steps are on offer.
+    // A wrap-up draws only while its steps are on offer and none of them
+    // was pressed.
     let offered = ferrite_core::wrap_up::offered(blocks).map(|wrap| wrap.call.as_str());
     projection.skipped.extend(
         blocks
             .iter()
             .filter(|block| {
-                matches!(&block.body, Body::WrapUp(wrap) if Some(wrap.call.as_str()) != offered)
+                matches!(&block.body, Body::WrapUp(wrap)
+                    if Some(wrap.call.as_str()) != offered || shape.spent.contains(&wrap.call))
             })
             .map(|block| block.id),
     );

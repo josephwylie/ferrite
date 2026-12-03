@@ -326,9 +326,6 @@ impl TranscriptView {
         let Some(block) = blocks.first() else {
             return div().into_any_element();
         };
-        if matches!(&block.body, Body::Thinking(text) if text.trim().is_empty()) {
-            return div().into_any_element();
-        }
         if let Some(visual) = crate::visual::visual_of(block) {
             return self.visuals.row(
                 block.id,
@@ -421,8 +418,6 @@ impl TranscriptView {
                 .into_any_element();
         }
         match &block.body {
-            // A step pressed is on its way as the next prompt: the box is spent.
-            Body::WrapUp(wrap) if self.used_steps.contains(&wrap.call) => div().into_any_element(),
             Body::WrapUp(wrap) => pane::render_wrap_up(
                 view.as_ref()
                     .map_or_else(Vec::new, |view| wrap_up_steps(wrap, view, cx)),

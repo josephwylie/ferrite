@@ -10,14 +10,14 @@ use ferrite_core::transcript::BlockId;
 use gpui::App;
 
 use super::arrival::Arrival;
-use super::rows::{RowId, RowKind, RowShape, TranscriptRows};
+use super::rows::{RowId, RowKind, TranscriptRows};
 use super::TranscriptView;
 
 /// A turn's work on its way under its fold.
 pub(super) struct FoldAway {
     /// The prompt the fold stands under (`DisclosureId::Turn`): its fold is
     /// held open in the rows' shape until the work has shut.
-    prompt: BlockId,
+    pub(super) prompt: BlockId,
     /// The rows the fold leaves standing.
     kept: HashSet<RowId>,
     /// The rows it took that were on screen: they shut. The rest it holds
@@ -35,15 +35,6 @@ pub(super) enum Folding {
 }
 
 impl TranscriptView {
-    /// The rows' shape: the input's, with a folding turn's fold held open.
-    pub(super) fn row_shape(&self) -> RowShape {
-        let mut shape = self.input.shape();
-        if let Some(fold) = &self.fold_away {
-            shape.open_folds.insert(fold.prompt);
-        }
-        shape
-    }
-
     /// The fold a running turn just took at its end: the newest, where
     /// `previous` (the rows until now) had the turn's `Working for` and
     /// not it. Its row and the prompt it stands under.
@@ -122,12 +113,7 @@ impl TranscriptView {
             return;
         }
         self.fold_away = None;
-        let delta = self.rows.reconcile(
-            &self.input.body.blocks,
-            &self.row_shape(),
-            self.grid().size,
-        );
-        self.scroll.reconcile(&delta);
+        self.reproject();
     }
 
     /// Whether a turn's work is folding away (`folding`).
