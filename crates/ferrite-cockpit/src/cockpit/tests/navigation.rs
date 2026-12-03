@@ -359,8 +359,12 @@ fn a_focus_the_server_asks_for_shows_at_once(cx: &mut TestAppContext) {
     let threads = core.threads();
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     tick(cx);
+    let drawn = |thread: ThreadKey, cx: &mut gpui::VisualTestContext| {
+        cx.debug_bounds(format!("view-thread-{}", thread.thread().get()).leak()).is_some()
+    };
     let first = shown(&view, cx).expect("a Thread shows");
     let second = *threads.iter().find(|thread| **thread != first).unwrap();
+    assert!(drawn(first, cx) && !drawn(second, cx), "the premise: Solo on the first");
     view.update(cx, |view, cx| {
         view.cockpit
             .update(cx, |cockpit, _| cockpit.fixture_task_alert(ferrite_core::protocol::ServerMessage::Focus {
@@ -369,7 +373,7 @@ fn a_focus_the_server_asks_for_shows_at_once(cx: &mut TestAppContext) {
             }));
     });
     tick(cx);
-    assert_eq!(shown(&view, cx), Some(second));
+    assert!(drawn(second, cx) && !drawn(first, cx), "the board shows the Thread asked for");
 }
 
 /// The shown Thread's Pane is drawn as `view-thread-<id>`, and no other
