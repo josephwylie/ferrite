@@ -350,7 +350,7 @@ impl NavView {
         let face = self.pickable_row(face, thread, cx)
             .on_click(cx.listener(move |nav, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                if nav.pick_card(thread, event.modifiers(), cx) {
+                if nav.pick_row(thread, event.modifiers(), cx) {
                     return;
                 }
                 nav.close_snooze(cx);

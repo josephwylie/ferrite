@@ -464,7 +464,7 @@ impl Render for NavView {
         .into_iter()
         .flatten()
         {
-            row.picked = self.card_picked(row.key);
+            row.picked = self.row_picked(row.key);
         }
         self.content(&inputs, window, cx).into_any_element()
     }

@@ -425,7 +425,7 @@ impl CockpitView {
         self.close_popup(cx);
         self.floats.palette = None;
         self.floats.shortcuts = None;
-        let first = self.first_nav_card(cx);
+        let first = self.first_nav_thread(cx);
         self.focus_nav_on(first, window, cx);
     }
 
