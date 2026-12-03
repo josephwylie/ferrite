@@ -22,7 +22,7 @@ mod usage;
 mod working;
 mod work_row;
 mod wrap_up;
-pub(crate) use agents::{is_agent, render_agent, render_agent_card, AgentCardCx, AgentRowCx};
+pub(crate) use agents::{is_agent, render_agent, render_agent_steps, AgentStepsCx, AgentRowCx};
 pub use agents::{AgentClock, AgentFace, AgentFaces, AgentRun, Elsewhere};
 pub use background_work::{
     background_work_line, inline_action, inline_button, now_line, present as present_background_work,
@@ -43,7 +43,7 @@ pub use menus::{menu_item, menu_popover, menu_row, picker_row, MenuRow};
 use output::{call_body, render_diff, running_tests, step_diff, step_diff_lines};
 pub use output::{diff_number_cells, test_elbow, trail_diff_stat, DiffKind, DiffPaint, TestElbow};
 pub use prompt::{prompt_text, PromptText};
-pub(crate) use text::{collect_block_text, collect_group_text, group_live, group_tools, is_agent_card};
+pub(crate) use text::{collect_block_text, collect_group_text, group_live, group_tools, is_agent_steps};
 pub use turn_end::{failure_strip, strip_button};
 pub use usage::{
     compact_count, context_meter_segments, context_segments, context_summary, context_usage, ctx_meter_ink,
@@ -1258,7 +1258,7 @@ pub fn checks_head(pr: &PullRequest) -> Div {
 /// groups its jobs under a workflow and the card says so; a run that
 /// belongs to no workflow — a posted commit status — is grouped under
 /// `status` rather than being given a heading it does not have. It is the
-/// one menu section title, so the card's groups read as a menu's do.
+/// one menu section title, so the steps''s groups read as a menu's do.
 pub fn checks_group(workflow: Option<&str>, first: bool) -> Div {
     ferrite_ui::menu::section(workflow.unwrap_or("status").to_string(), None, None)
         .flex_shrink_0()
@@ -2707,7 +2707,7 @@ mod tests {
         );
     }
 
-    /// A written file's patch is the whole file, so the card draws a
+    /// A written file's patch is the whole file, so the steps' draws a
     /// bounded number of rows and accounts for the rest. Every line is
     /// still counted — the cap is what is drawn, never what is claimed.
     #[test]

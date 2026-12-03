@@ -654,7 +654,7 @@ def s_live_finished(look):
 def s_agents(look):
     look.main("agents")
     if look.run.find("agent-open-toolu_look_audit") is None:
-        look.run.click("agent-card-title")
+        look.run.click("agent-step-title")
         look.run.wait("agent-open-toolu_look_audit")
 
 
