@@ -317,6 +317,8 @@ pub struct Markdown {
     /// The stream ended at this instant: what still fades lands within
     /// `motion::STREAM_LAND`.
     landing: Option<std::time::Instant>,
+    /// Its paragraphs and list items wrap pretty (`pretty`).
+    pretty: bool,
 }
 
 impl Markdown {
@@ -350,6 +352,14 @@ impl Markdown {
 
     pub fn muted(mut self) -> Self {
         self.muted = true;
+        self
+    }
+
+    /// Wrap its paragraphs and list items so none ends on a lone word, as
+    /// the transcript's prose does (the prototype's
+    /// `.tx p,.tx li{text-wrap:pretty}`).
+    pub fn pretty(mut self) -> Self {
+        self.pretty = true;
         self
     }
 
@@ -414,6 +424,7 @@ impl Markdown {
             find: None,
             streaming: false,
             landing: None,
+            pretty: false,
         }
     }
 }
@@ -515,6 +526,8 @@ impl gpui::RenderOnce for Markdown {
         } else {
             text_style
         };
+        let text_style =
+            text_style.with_prose_wrap(self.pretty.then_some(gpui::TextWrap::Pretty));
         let actions_namespace = self.id.clone();
         let (cwd, preview) = self.cache.1.borrow().clone();
         let scope = self.cache.path_scope();
@@ -903,7 +916,7 @@ pub fn style_at(rem_size: gpui::Pixels, base: gpui::Pixels) -> TextViewStyle {
         // A fence is the block box (the prototype's `.code`): `CODE_FILL`,
         // `R_CARD` corners, a 1px `LINE`, its head (`CODE_HEAD_H`) and `S1`
         // over the code, `S5` at the sides and under it, a step under the
-        // prose on code's line. The hairline takes room here, so the
+        // prose on code's line, its code in one `TEXT_2` ink. The hairline takes room here, so the
         // padding gives it back.
         .with_code_background(gpui::transparent_black())
         .with_code_block(
@@ -922,7 +935,7 @@ pub fn style_at(rem_size: gpui::Pixels, base: gpui::Pixels) -> TextViewStyle {
                 .font_weight(theme::W_BODY)
                 .text_size(px(code_size))
                 .line_height(px(code_line))
-                .text_color(rgb(theme::SYN_PLAIN)),
+                .text_color(rgb(theme::TEXT_2)),
         )
         // Inline code is the file chip's face (`inline_code_wash`): mono
         // `TEXT` at body weight.

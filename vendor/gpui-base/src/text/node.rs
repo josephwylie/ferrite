@@ -2753,6 +2753,7 @@ impl BlockNode {
             BlockNode::Paragraph(paragraph) => div()
                 .id(("p", ix))
                 .when_some(node_cx.style.prose_max_width(), |p, width| p.max_w(width))
+                .when_some(node_cx.style.prose_wrap(), |p, wrap| p.text_wrap(wrap))
                 .child(paragraph.render(node_cx, window, cx))
                 .into_any_element(),
             BlockNode::Heading {

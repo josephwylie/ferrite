@@ -168,6 +168,7 @@ fn refinement(style: &TextStyle) -> TextStyleRefinement {
         underline: style.underline,
         strikethrough: style.strikethrough,
         white_space: Some(style.white_space),
+        text_wrap: Some(style.text_wrap),
         text_overflow: style.text_overflow.clone(),
         text_align: Some(style.text_align),
         line_clamp: style.line_clamp,

@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use gpui::{FontWeight, HighlightStyle, Hsla, Pixels, Rems, SharedString, StyleRefinement, px, rems};
+use gpui::{
+    FontWeight, HighlightStyle, Hsla, Pixels, Rems, SharedString, StyleRefinement, TextWrap, px,
+    rems,
+};
 
 use crate::ColorTokens;
 
@@ -40,6 +43,7 @@ pub struct TextViewStyle {
     list_bullet: StyleRefinement,
     list_ordinal: StyleRefinement,
     prose_max_width: Option<Pixels>,
+    prose_wrap: Option<TextWrap>,
     list_hang: Option<ListHang>,
     list_item_gap: Pixels,
     link_underline_on_hover: bool,
@@ -119,6 +123,7 @@ impl PartialEq for TextViewStyle {
             && self.list_bullet == other.list_bullet
             && self.list_ordinal == other.list_ordinal
             && self.prose_max_width == other.prose_max_width
+            && self.prose_wrap == other.prose_wrap
             && self.list_hang == other.list_hang
             && self.list_item_gap == other.list_item_gap
             && self.link_underline_on_hover == other.link_underline_on_hover
@@ -184,6 +189,7 @@ impl TextViewStyle {
             list_bullet: StyleRefinement::default(),
             list_ordinal: StyleRefinement::default(),
             prose_max_width: None,
+            prose_wrap: None,
             list_hang: None,
             list_item_gap: px(0.),
             link_underline_on_hover: false,
@@ -420,6 +426,14 @@ impl TextViewStyle {
         self
     }
 
+    /// Ferrite: where paragraphs and list items break their lines
+    /// (`TextWrap`); headings, code blocks and tables keep the inherited
+    /// wrap. `None` (the default) leaves prose on the inherited wrap too.
+    pub fn with_prose_wrap(mut self, wrap: Option<TextWrap>) -> Self {
+        self.prose_wrap = wrap;
+        self
+    }
+
     /// Sets a fixed hang for list text (see [`ListHang`]). `None` (the
     /// default) keeps the measured marker column.
     pub fn with_list_hang(mut self, hang: Option<ListHang>) -> Self {
@@ -442,6 +456,11 @@ impl TextViewStyle {
     /// The prose measure, when set.
     pub fn prose_max_width(&self) -> Option<Pixels> {
         self.prose_max_width
+    }
+
+    /// Where prose breaks its lines, when set.
+    pub fn prose_wrap(&self) -> Option<TextWrap> {
+        self.prose_wrap
     }
 
     /// The fixed list hang, when set.

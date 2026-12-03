@@ -1,14 +1,15 @@
 //! Find (⌘F): a query over the text a surface shows — the focused Pane's
 //! transcript, or its preview in the Panel. Every occurrence is washed
-//! (`FIND_MARK`), the one the find is on more strongly (`FIND_ACTIVE_WASH`)
-//! and brought into view; ⏎ / ⇧⏎ (⌘G / ⌘⇧G) step through them, wrapping,
+//! (`FIND_MARK`); in a transcript the one the find is on is filled `TEXT`
+//! with its glyphs in `SURFACE` (the prototype's `mark.cur`), in a preview
+//! washed more strongly (`FIND_ACTIVE_WASH`); it is brought into view; ⏎ / ⇧⏎ (⌘G / ⌘⇧G) step through them, wrapping,
 //! and esc closes the bar — while its line holds the keyboard; elsewhere
 //! esc keeps its own meaning (in the Composer it interrupts), and ⌘F takes
 //! the keyboard back to the bar. Smart case: a query with a capital letter
 //! matches case, one without ignores it.
 //!
-//! The bar is a one-row float hung at the top right of the text (the
-//! palette's input row: `❯`, the query, then the count). Its host owns
+//! The bar is a one-row float hung at the top right of the text
+//! ([`Find::bar`]). Its host owns
 //! what is searched: it hands the bar its text as units, in reading order,
 //! and maps the hit the bar is on back to where that text is drawn.
 
@@ -59,9 +60,11 @@ impl Query {
     }
 }
 
-/// The marks a native text paints for `query`: every occurrence, and its
-/// `active`th (counted in the text) more strongly, reporting where it
-/// painted into `report`. None before a query.
+/// The marks a native text paints for `query`, the prototype's `mark`:
+/// every occurrence washed `FIND_MARK` as tall as its glyphs, `R_MARK`
+/// round and a hairline past them, its `active`th (counted in the text)
+/// filled `TEXT` with its glyphs in `SURFACE`, reporting where it painted
+/// into `report`. None before a query.
 pub(crate) fn marks(
     query: &Query,
     active: Option<usize>,
@@ -75,7 +78,10 @@ pub(crate) fn marks(
         case_sensitive: query.case_sensitive,
         active,
         wash: FIND_MARK.into(),
-        active_wash: FIND_ACTIVE_WASH.into(),
+        active_wash: rgb(TEXT).into(),
+        active_ink: rgb(SURFACE).into(),
+        radius: px(R_MARK),
+        overhang: px(HAIRLINE_W),
         report: report.clone(),
     })
 }
@@ -273,7 +279,8 @@ impl Find {
     /// wide, hung right under the head at the top right of its host (the
     /// text it searches, `relative`), `S4` in from its edge. In it the
     /// `search` icon, the query in `TEXT`, the count in `TEXT_3`, then
-    /// Previous, Next and Close, each pressing the bar's own action. A host
+    /// Previous (the prototype's `up` arrow), Next (its `down` chevron) and
+    /// Close, each pressing the bar's own action. A host
     /// narrower than the bar narrows the query, never the count. It opens
     /// like every float (`float_in`).
     pub fn bar(&self, cx: &App) -> Div {
@@ -317,7 +324,7 @@ impl Find {
                         .child(count),
                 )
             }))
-            .child(press("find-previous", icons::CHEVRON_UP, "Previous", Box::new(Previous)))
+            .child(press("find-previous", icons::ARROW_UP, "Previous", Box::new(Previous)))
             .child(press("find-next", icons::CHEVRON_DOWN, "Next", Box::new(Next)))
             .child(press("find-close", icons::CLOSE, "Close", Box::new(Close)));
         div()

@@ -337,6 +337,48 @@ impl WrappedLine {
         Ok(())
     }
 
+    /// Ferrite's patch: [`Self::paint`] again with every glyph in `ink` and
+    /// no decorations, for a caller that masks it to part of the line, as a
+    /// find's current match is drawn over its mark.
+    pub fn paint_inked(
+        &self,
+        origin: Point<Pixels>,
+        line_height: Pixels,
+        align: TextAlign,
+        bounds: Option<Bounds<Pixels>>,
+        ink: Hsla,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<()> {
+        let align_width = match bounds {
+            Some(bounds) => Some(bounds.size.width),
+            None => self.layout.wrap_width,
+        };
+        let runs: Vec<DecorationRun> = self
+            .decoration_runs
+            .iter()
+            .map(|run| DecorationRun {
+                len: run.len,
+                color: ink,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            })
+            .collect();
+        paint_line(
+            origin,
+            &self.layout.unwrapped_layout,
+            line_height,
+            align,
+            align_width,
+            &runs,
+            &self.wrap_boundaries,
+            None,
+            window,
+            cx,
+        )
+    }
+
     /// Paint the background of line of text to the window.
     pub fn paint_background(
         &self,

@@ -298,7 +298,8 @@ impl TranscriptView {
             let prose = selection
                 .answer(first, self.linked.answer(first, source))
                 .streaming(streaming && !ferrite_ui::motion::reduced_motion(cx))
-                .landing(landing);
+                .landing(landing)
+                .pretty();
             let prose = if narration { prose.ink(theme::TEXT_2) } else { prose };
             let right_id = row.id().clone();
             let right_source = source.to_owned();
