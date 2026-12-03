@@ -3,7 +3,8 @@
 
 use super::*;
 use super::prompt::{prompt_row, wake_row, PromptFace};
-use super::tools::{activity_note, disclosure_parts, edge_cut, render_tool, thought_label, Disclosure, DISCLOSURE_ROW};
+use super::tools::{activity_note, edge_cut, render_tool, thought_label};
+use super::work_row::StepControl;
 use super::turn_end::{notice_line, separators, turn_end};
 
 /// What a transcript row is set at: the reading size and its line. The
@@ -89,13 +90,13 @@ impl RowCx<'_> {
 }
 
 /// A tool row's disclosure state: whether its details (its output fold,
-/// its diffs) are open, the keyboard's target and toggle, and when it began.
+/// its diffs) are open, its control, and when it began.
 pub(crate) struct ToolCx {
     pub expanded: bool,
-    pub disclosure: Option<Disclosure>,
+    pub control: StepControl,
     /// Its work running in the background: `View live output ▸`, pressed
     /// to open the Background tasks pane (`working::background_link`).
-    pub live: Option<AnyElement>,
+    pub link: Option<AnyElement>,
     /// Its block's stamp (`Block::at`): the row's hover time.
     pub at: Option<String>,
 }
@@ -113,7 +114,8 @@ pub(crate) fn render_block(
     row_cx: &RowCx,
     expanded: bool,
     live: bool,
-    disclosure: Option<Disclosure>,
+    control: StepControl,
+    cx: &gpui::App,
 ) -> AnyElement {
     let grid = row_cx.grid();
     let selection = row_cx.selection;
@@ -131,7 +133,7 @@ pub(crate) fn render_block(
         | Body::Bullet { .. }
         | Body::Code { .. } => row.into_any_element(),
         Body::Prompt(text) => match &block.wake {
-            Some(wake) => wake_row(block, wake, text, row_cx, expanded, disclosure),
+            Some(wake) => wake_row(block, wake, text, row_cx, expanded, control, cx),
             None => prompt_row(block, text, row_cx, PromptFace::default(), None),
         },
         // A thought (T3's): the brain, the thought flattened to one line
@@ -140,7 +142,6 @@ pub(crate) fn render_block(
         // whole thought stands under its label (`tools::step_body`) in
         // `T_SM` `TEXT_3` (the prototype's `.tht`).
         Body::Thinking(thought) => {
-            let (overlay, _, targeted) = disclosure_parts(disclosure);
             let label = thought_label(thought, expanded, live);
             let header = work_row::work_row(work_row::WorkRow {
                 key: SharedString::from(format!("reasoning-row-{:?}", block.id)),
@@ -157,10 +158,9 @@ pub(crate) fn render_block(
                 tail: None,
                 at: block.at.clone(),
                 open: Some(expanded),
-                press: overlay,
-            })
-            .group(DISCLOSURE_ROW);
-            let header = Disclosure::ground(targeted, header);
+                control,
+                link: None,
+            }, cx);
             let body = expanded.then(|| {
                 super::tools::step_body()
                     .debug_selector(|| "reasoning-body".into())
@@ -201,8 +201,9 @@ pub(crate) fn render_block(
                 tail: None,
                 at: block.at.clone(),
                 open: None,
-                press: None,
-            }))
+                control,
+                link: None,
+            }, cx))
             .into_any_element()
         }
         // A decision record (`allowed Write`) or a revival note, under the
@@ -227,10 +228,11 @@ pub(crate) fn render_block(
             row_cx,
             ToolCx {
                 expanded,
-                disclosure,
-                live: None,
+                control,
+                link: None,
                 at: block.at.clone(),
             },
+            cx,
         ),
     }
 }

@@ -49,6 +49,7 @@ pub use usage::{
     compact_count, context_meter_segments, context_segments, context_summary, context_usage, ctx_meter_ink,
     plan_usage_fraction, plan_usage_popover, plan_usage_ring, usage_ink,
 };
+pub(crate) use work_row::{StepControl, StepPress};
 pub(crate) use working::{turn_fold, FoldFace};
 pub use working::{background_clock, background_link, working_tail, WorkingFacts, WorkingTail};
 pub(crate) use wrap_up::render_wrap_up;
@@ -1578,7 +1579,7 @@ mod tests {
     struct StartingAndWorking(Transcript);
 
     impl Render for StartingAndWorking {
-        fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
             let line = |selector: &'static str, line: AnyElement| {
                 div().debug_selector(move || selector.into()).child(line)
             };
@@ -1592,7 +1593,7 @@ mod tests {
                     reduce_motion: true,
                 })
                 .expect("a running turn")
-                .live(&[], None)
+                .live(&[], None, cx)
             };
             div()
                 .w_full()

@@ -12,7 +12,7 @@
 //! count and the shut group's live rows then read as any group's do.
 use super::*;
 use super::block::RowCx;
-use super::tools::{Disclosure, DISCLOSURE_ROW};
+use super::work_row::StepControl;
 use std::collections::BTreeMap;
 
 /// How a subagent stands, for its call's row (T3's subagent statuses).
@@ -281,17 +281,17 @@ fn unlink(text: &str) -> String {
 /// at most `AGENT_TITLE_MAX` of the row (and a Delegate's `on pc` beside
 /// it), what it does in `T_SM` `TEXT_3` (its progress while it runs, else
 /// its result or standing), how long it has run, and a `›` ([`agent_row`]
-/// says which words). It says nothing of which provider runs it. `open`,
-/// laid over the whole row, opens the agent's own transcript. `targeted`:
-/// the keyboard's walk has landed on the row (its focus, whose keys open
-/// the agent and stop it); it wears `SEL`, as a targeted disclosure does.
+/// says which words). It says nothing of which provider runs it. Its
+/// control (`work_row::step_row`) opens the agent's own transcript, and
+/// holds the keys that open and stop it while the keyboard's walk is on it.
 pub(crate) fn render_agent(
     block: BlockId,
     tool: &ToolBlock,
     row_cx: &RowCx,
     face: AgentRowCx,
+    cx: &gpui::App,
 ) -> AnyElement {
-    let AgentRowCx { face, open, targeted } = face;
+    let AgentRowCx { face, control } = face;
     let selection = row_cx.selection;
     let AgentRow {
         standing,
@@ -332,7 +332,7 @@ pub(crate) fn render_agent(
                 .text_color(rgb(TEXT_3))
                 .child(selection.line(block, detail, Vec::new())),
         );
-    let row = work_row::work_row(work_row::WorkRow {
+    work_row::work_row(work_row::WorkRow {
         key: SharedString::from(format!("agent-row-{}", tool.call)),
         icon: ferrite_core::transcript::tools::ToolIcon::Bot,
         mark: Some(standing_mark(standing)),
@@ -343,23 +343,10 @@ pub(crate) fn render_agent(
             .and_then(|face| face.clock)
             .map(|clock| elapsed("agent-elapsed", clock).into_any_element()),
         at: None,
-        open: open.is_some().then_some(false),
-        press: open,
-    });
-    match targeted {
-        Some(focus) => row
-            .bg(theme::SEL)
-            .child(
-                div()
-                    .debug_selector(|| "tool-disclosure-keyboard-target".into())
-                    .absolute()
-                    .inset_0(),
-            )
-            .track_focus(focus)
-            .key_context("ToolDisclosure")
-            .into_any_element(),
-        None => row.into_any_element(),
-    }
+        open: control.press.is_some().then_some(false),
+        control,
+        link: None,
+    }, cx)
 }
 
 /// An agent's mark in its row's `ICON`-wide slot.
@@ -384,12 +371,11 @@ fn standing_mark(standing: Standing) -> AnyElement {
 }
 
 /// What an agent row draws besides its call: how its agent stands (none
-/// when no agent answers for the call), its opener and the keyboard's
-/// target.
+/// when no agent answers for the call), and its control: a press that
+/// opens the agent, and the keyboard's target.
 pub(crate) struct AgentRowCx<'a> {
     pub face: Option<&'a AgentFace>,
-    pub open: Option<AnyElement>,
-    pub targeted: Option<&'a gpui::FocusHandle>,
+    pub control: StepControl,
 }
 
 /// Two or more agents started together: a step row (the bot, `3
@@ -400,9 +386,10 @@ pub(crate) fn render_agent_steps(
     members: &[Block],
     row_cx: &RowCx,
     steps: AgentStepsCx,
+    cx: &gpui::App,
 ) -> AnyElement {
     let AgentStepsCx {
-        disclosure,
+        control,
         open,
         clock,
         rows,
@@ -411,15 +398,6 @@ pub(crate) fn render_agent_steps(
         return div().into_any_element();
     };
     let tools: Vec<&ToolBlock> = text::group_tools(members).collect();
-    let (overlay, targeted, focus) = match disclosure {
-        Some(Disclosure {
-            overlay,
-            targeted,
-            focus,
-            ..
-        }) => (overlay, targeted, focus),
-        None => (None, false, None),
-    };
     let key = tools
         .first()
         .map_or_else(|| format!("{:?}", leader.id), |tool| tool.call.clone());
@@ -445,7 +423,7 @@ pub(crate) fn render_agent_steps(
                 .text_color(rgb(TEXT_3))
                 .child(row_cx.selection.line(leader.id, text::agent_steps_status(&tools), Vec::new())),
         );
-    let mut trigger = work_row::work_row(work_row::WorkRow {
+    let trigger = work_row::work_row(work_row::WorkRow {
         key: SharedString::from(format!("agent-step-{key}")),
         icon: ferrite_core::transcript::tools::ToolIcon::Bot,
         mark: None,
@@ -455,20 +433,9 @@ pub(crate) fn render_agent_steps(
         tail: clock.map(|clock| elapsed("agent-step-elapsed", clock).into_any_element()),
         at: None,
         open: Some(open),
-        press: overlay,
-    })
-    .group(DISCLOSURE_ROW);
-    if targeted {
-        trigger = trigger.bg(theme::SEL).child(
-            div()
-                .debug_selector(|| "tool-disclosure-keyboard-target".into())
-                .absolute()
-                .inset_0(),
-        );
-        if let Some(focus) = &focus {
-            trigger = trigger.track_focus(focus).key_context("ToolDisclosure");
-        }
-    }
+        control,
+        link: None,
+    }, cx);
     let panel = open.then(|| {
         super::tools::step_list()
             .debug_selector(|| "agent-step-panel".into())
@@ -487,10 +454,10 @@ pub(crate) fn render_agent_steps(
         .into_any_element()
 }
 
-/// What a subagent group draws besides its calls: its disclosure, whether
-/// it is open, how long its agents have run, and their rows (open).
+/// What a subagent group draws besides its calls: its control, whether it
+/// is open, how long its agents have run, and their rows (open).
 pub(crate) struct AgentStepsCx {
-    pub disclosure: Option<Disclosure>,
+    pub control: StepControl,
     pub open: bool,
     pub clock: Option<AgentClock>,
     pub rows: Vec<AnyElement>,

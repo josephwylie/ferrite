@@ -852,10 +852,6 @@ pub const OUTPUT_INLINE_BYTES: usize = 8 * 1024;
 /// be the transcript rather than a note in it.
 pub const HUNK_MAX_ROWS: usize = 24;
 
-/// 20px — an invisible hit area, not a drawn thing: a step's disclosure
-/// target over its icon (the whole row toggles too) and a prompt action's
-/// button.
-pub const TOOL_DISCLOSURE_HIT: f32 = ICON_SM + S4;
 /// One mono cell at reading size `size`: Geist Mono's advance
 /// (`CODE_ADVANCE`), 7.8px at Standard; a unit only inside code.
 pub fn tx_cell(size: f32) -> f32 {
