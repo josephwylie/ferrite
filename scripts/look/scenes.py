@@ -1607,6 +1607,18 @@ def m_hover(look):
                                 "--to-selector", "composer-attach")
 
 
+@motion("rowhover", "The pointer coming to rest on a sidebar row (a row's hover blend).")
+def m_rowhover(look):
+    other = look.start("Hover target", prompt="Make find mark native text.")
+    tid = look.start("Row hover", focus=True, prompt="Make find mark native text.")
+    look.focus(tid)
+    look.run.wait(f"nav-thread-{other}")
+    # The slowed clock slows the list's own moves too: let them land.
+    time.sleep(float(look.run.env.get("FERRITE_MOTION_SCALE", "1")) * 0.4)
+    return lambda: look.run.cli("window", "drag", "--from-selector", "composer-block",
+                                "--to-selector", f"nav-thread-{other}")
+
+
 @motion("popover", "The model picker opening.")
 def m_popover(look):
     tid = look.start("Popover", focus=True, prompt="Make find mark native text.")
