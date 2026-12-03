@@ -19,7 +19,7 @@ use gpui::prelude::*;
 use gpui::{div, px, rgb, AnyElement, App, Div, FontWeight, Hsla, SharedString, Stateful};
 
 use ferrite_ui::components::{self, icon_button, IconSize};
-use ferrite_ui::icons::{self, icon};
+use ferrite_ui::icons;
 use ferrite_ui::status_mark::status_mark;
 use ferrite_ui::theme::*;
 use ferrite_ui::motion;
@@ -60,7 +60,7 @@ impl NavPr {
 }
 
 impl NavPrState {
-    fn glyph(self) -> &'static str {
+    pub(crate) fn glyph(self) -> &'static str {
         match self {
             NavPrState::Open | NavPrState::Closed => icons::GIT_PULL_REQUEST,
             NavPrState::Draft => icons::GIT_PULL_REQUEST_DRAFT,
@@ -105,7 +105,7 @@ pub enum RowKind {
 
 /// The Project's tag (the prototype's `.ptag`): its first two letters,
 /// capitals.
-pub fn tag_text(project: &str) -> SharedString {
+fn tag_text(project: &str) -> SharedString {
     project.chars().take(2).collect::<String>().to_uppercase().into()
 }
 
@@ -328,32 +328,6 @@ pub fn wake_button(id: RowTag, cx: &App) -> Button {
 /// A parked row's Revive.
 pub fn revive_button(id: RowTag, cx: &App) -> Button {
     action("nav-revive", id, icons::UNDO_2, "Revive", cx)
-}
-
-/// A pull request's line on the hover card: its glyph, its number and its
-/// title.
-pub fn pr_line(pr: &NavPr) -> Div {
-    let tint = pr.state.tint();
-    div()
-        .flex()
-        .flex_1()
-        .min_w_0()
-        .items_center()
-        .gap(px(S3))
-        .child(icon(pr.state.glyph(), ICON_SM, tint))
-        .child(components::tabular(
-            div()
-                .flex_shrink_0()
-                .text_color(rgb(TEXT))
-                .child(format!("#{}", pr.number)),
-        ))
-        .children(pr.title.clone().map(|title| {
-            div()
-                .min_w_0()
-                .truncate()
-                .text_color(rgb(TEXT_ROW))
-                .child(title)
-        }))
 }
 
 #[cfg(test)]

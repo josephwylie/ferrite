@@ -576,6 +576,30 @@ fn a_hover_card_names_the_model_as_the_window_does(cx: &mut TestAppContext) {
     }
 }
 
+/// A hover card leaves as a popover does: once the pointer goes it stays
+/// drawn until `MOTION_POPOVER_OUT` has passed, then is gone.
+#[gpui::test]
+fn a_hover_card_leaves_as_a_popover_does(cx: &mut TestAppContext) {
+    use ferrite_ui::theme::{MOTION_POPOVER_OUT, ROW};
+    ferrite_ui::motion::testing::drive();
+    let (_view, _kept, _heard, _doors, cx) = open(kept(&[(1, Section::Active)]), cx);
+    let step = |ms: u64, cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    };
+    rest_on(cx, "nav-thread-1");
+    assert!(shows(cx, "nav-hover-card"), "under the pointer");
+    let row = cx.debug_bounds("nav-thread-1").expect("its row");
+    let away = gpui::point(row.center().x, row.bottom() + px(3. * ROW));
+    cx.simulate_mouse_move(away, None, Modifiers::none());
+    step(16, cx);
+    assert!(shows(cx, "nav-hover-card"), "leaving");
+    step(MOTION_POPOVER_OUT.ms, cx);
+    step(16, cx);
+    assert!(!shows(cx, "nav-hover-card"), "gone once it has left");
+}
+
 /// A Thread's row is one line (the prototype's `.nrow.t`): `ROW` high
 /// whatever its checkout says, a hairline from the next, its age `AGE_W`
 /// wide against the row's `S4` padding.
