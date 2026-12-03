@@ -8,6 +8,7 @@
 use super::menu_button::Edge;
 use super::*;
 use ferrite_pane::link_target::{thread_link, Open};
+use ferrite_core::spawn::NoConsoleWindow;
 
 /// What a right-click was on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1348,13 +1349,22 @@ fn row_height(item: &menu::Item) -> f32 {
     }
 }
 
-/// A Terminal window at `path`: macOS's Terminal, else the desktop's
-/// default emulator started there.
+/// A Terminal window at `path`: macOS's Terminal, Windows' default
+/// terminal (`start` gives the shell a console of its own, which the
+/// window's process has none of), else the desktop's default emulator
+/// started there.
 fn terminal_at(path: &std::path::Path) -> std::process::Command {
     let mut command = if cfg!(target_os = "macos") {
         let mut open = std::process::Command::new("open");
         open.args(["-a", "Terminal"]).arg(path);
         open
+    } else if cfg!(windows) {
+        let mut start = std::process::Command::new("cmd");
+        start
+            .args(["/C", "start", "", "cmd"])
+            .current_dir(path)
+            .no_console_window();
+        start
     } else {
         let mut emulator = std::process::Command::new("x-terminal-emulator");
         emulator.current_dir(path);
@@ -1391,5 +1401,15 @@ mod tests {
         assert_eq!(command.get_program(), "open");
         let args: Vec<_> = command.get_args().filter_map(|arg| arg.to_str()).collect();
         assert_eq!(args, ["-a", "Terminal", "/work/repo"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_terminal_opens_at_the_checkout() {
+        let command = terminal_at(std::path::Path::new("C:/work/repo"));
+        assert_eq!(command.get_program(), "cmd");
+        let args: Vec<_> = command.get_args().filter_map(|arg| arg.to_str()).collect();
+        assert_eq!(args, ["/C", "start", "", "cmd"]);
+        assert_eq!(command.get_current_dir(), Some(std::path::Path::new("C:/work/repo")));
     }
 }
