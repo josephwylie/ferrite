@@ -656,6 +656,11 @@ def s_agents(look):
     if look.run.find("agent-open-toolu_look_audit") is None:
         look.run.click("agent-card-title")
         look.run.wait("agent-open-toolu_look_audit")
+        # The pointer rests left of the column, so the card is not drawn
+        # hovered.
+        card = look.run.find("agent-card-title")
+        look.run.click(x=card["x"] - 60, y=card["y"] + card["height"] / 2)
+        time.sleep(0.4)
 
 
 @state("agent", "A subagent's own view, opened from its row.")
@@ -670,10 +675,10 @@ def s_rich(look):
     look.main("rich")
 
 
-@state("pop-message", "The answer's menu (right press on the answer).", panel=False)
+@state("pop-message", "The answer's menu, from its ⋯.")
 def s_pop_message(look):
     look.main("rich")
-    look.run.click("transcript-answer", right=True)
+    look.run.click("answer-more")
     look.run.wait("answer-menu")
 
 
@@ -809,23 +814,34 @@ def transcript_key(look, key):
 def s_scroll_end(look):
     look.main("")
     open_steps(look)
+    # The prototype opens the thoughts and the reads too: the third
+    # summary's row, then the two above it, bottom up so none moves.
+    last = look.run.find("tool-group-summary")
+    middle = last["y"] + last["height"] / 2
+    for above in (1, 2):
+        look.run.click(x=last["x"] + 40, y=middle - above * 24)
+        time.sleep(0.5)
+    look.run.click(x=last["x"] - 60, y=middle)
     transcript_key(look, "home")
     look.run.wait("scroll-to-end")
 
 
-@state("cite-pill", "Text selected in the answer: the Cite pill.", panel=False)
+@state("cite-pill", "Text selected in the answer: the Cite pill.")
 def s_cite_pill(look):
     look.main("")
     box = look.run.find("transcript-answer")
     if box is None:
         raise Refused("no transcript-answer drawn")
-    x, y = int(box["x"]), int(box["y"] + 10)
-    look.run.cli("window", "drag", "--from-x", x + 2, "--from-y", y, "--to-x", x + 330, "--to-y", y)
+    # The prototype's drag: 8 into the paragraph, from its left edge over
+    # six tenths of its width.
+    x, y = int(box["x"]), int(box["y"] + 8)
+    to = int(box["x"] + 0.6 * box["width"])
+    look.run.cli("window", "drag", "--from-x", x + 1, "--from-y", y, "--to-x", to, "--to-y", y)
     look.run.wait("selection-reply")
     time.sleep(0.3)
 
 
-@state("cite-pop", "The Cite pill pressed: its comment popover.", panel=False)
+@state("cite-pop", "The Cite pill pressed: its comment popover.")
 def s_cite_pop(look):
     s_cite_pill(look)
     look.run.click("selection-reply-quote")
@@ -1511,7 +1527,8 @@ def reopen(look, sid):
     landmark = {"pop-attach": "choice-menu", "pop-mode": "mode-menu", "pop-model": "model-picker",
                 "pop-usage": "plan-usage-card", "pop-title": "context-menu", "pop-message": "answer-menu",
                 "menu-slash": "composer-menu-drawer", "menu-at": "composer-menu-drawer",
-                "menu-skill": "composer-menu-drawer", "palette": "palette", "find": "find-bar"}.get(sid)
+                "menu-skill": "composer-menu-drawer", "palette": "palette", "find": "find-bar",
+                "cite-pill": "selection-reply", "cite-pop": "cite-comment-field"}.get(sid)
     if landmark and look.run.find(landmark) is None:
         STATES[sid][0](look)
         time.sleep(0.4)
