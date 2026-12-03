@@ -6,6 +6,7 @@ pub mod controls;
 #[cfg(any(test, feature = "test-support"))]
 pub mod face;
 pub mod field;
+pub mod file_row;
 pub mod float;
 pub mod form;
 pub mod frame;

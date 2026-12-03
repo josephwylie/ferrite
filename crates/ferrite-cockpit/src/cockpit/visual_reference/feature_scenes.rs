@@ -209,7 +209,7 @@ fn review(staged: Staged) -> (Scene, Setup) {
                     )
                 });
                 // Rows 6–9: the four lines that build `summary` (new 4–7).
-                review.update(cx, |review, cx| review.stage_pick(6, 9, cx));
+                review.update(cx, |review, cx| review.stage_pick(7, 10, cx));
             }
             Staged::Commits => review.update(cx, |review, cx| {
                 review.pick_scope(ReviewScope::Commits, cx);
@@ -220,7 +220,7 @@ fn review(staged: Staged) -> (Scene, Setup) {
                 review.stage_search("status_line", search_results(), window, cx)
             }),
             Staged::Comment => review.update(cx, |review, cx| {
-                review.stage_pick(8, 8, cx);
+                review.stage_pick(9, 9, cx);
                 review.stage_comment("Keep this to open Threads?", window, cx);
             }),
             Staged::Notices => review.update(cx, |review, cx| {

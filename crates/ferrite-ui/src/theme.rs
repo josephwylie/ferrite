@@ -305,6 +305,10 @@ pub const THUMB: f32 = 56.0;
 pub const WINDOW_PAD: f32 = 8.0;
 /// A row's age, right-aligned in its column.
 pub const AGE_W: f32 = 28.0;
+/// A comment hung in a diff (`.cmt`): its card in from the diff's left
+/// edge, and its line, `T_MD` at 1.4 (18.2), whole.
+pub const COMMENT_INDENT: f32 = 48.0;
+pub const LH_COMMENT: f32 = 18.0;
 
 // ----------------------------------------------------------------- motion
 
@@ -519,8 +523,6 @@ pub const SYN_PUNCT: u32 = SYN_PLAIN;
 /// A diff row's changed words: the row's hue at this alpha, over the row's
 /// own wash (`DIFF_ADD`, `DIFF_DEL`).
 pub const DIFF_WORD_ALPHA: f32 = 0.26;
-pub const DIFF_ADDED_WORD: Paint = mix(OK, DIFF_WORD_ALPHA);
-pub const DIFF_REMOVED_WORD: Paint = mix(DANGER, DIFF_WORD_ALPHA);
 /// How far a shimmer over an ink other than `TEXT_2` lifts it toward
 /// white at its crest (`components::shimmer_crest`); over `TEXT_2` it
 /// crests at `TEXT`.
@@ -561,6 +563,14 @@ const CODE_LINE_RATIO: f32 = 1.6;
 /// A code size's line height, whole (`LH_CODE` at `T_SM`).
 pub fn code_line_height(size: f32) -> f32 {
     (size * CODE_LINE_RATIO).round()
+}
+
+/// A Review diff's line: the prototype's 1.7 (`.diff`).
+const DIFF_LINE_RATIO: f32 = 1.7;
+
+/// A Review diff size's line height, whole (20 at `T_SM`).
+pub fn diff_line_height(size: f32) -> f32 {
+    (size * DIFF_LINE_RATIO).round()
 }
 
 /// 0.6em, Geist Mono's advance width (600/1000 em): every glyph's cell.
