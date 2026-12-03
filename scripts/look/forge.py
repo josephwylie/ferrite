@@ -74,8 +74,10 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    daemon_threads = True
+# Windows has no Unix sockets, so a run there has no forge (scenes.py).
+if hasattr(socketserver, "UnixStreamServer"):
+    class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+        daemon_threads = True
 
 
 class Forge:
