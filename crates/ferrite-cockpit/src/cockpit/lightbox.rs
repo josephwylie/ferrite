@@ -254,14 +254,24 @@ impl CockpitView {
 const ZOOM_LEVELS: [u16; 5] = [25, 50, 100, 150, 200];
 
 /// The picture's face, the prototype's `.lb-img`: the viewer on the
-/// ground at `R_CARD`, ringed and lifted (`components::lift`).
+/// ground at `R_CARD`, lifted (`components::lift`) with a `LINE_2` ring of
+/// its own over the lift's, as the prototype lists one before `--lift`:
+/// two hairlines deep.
 fn picture_face(viewer: Entity<ferrite_pane::image_viewer::ImageViewer>) -> Div {
+    let mut shadow = ferrite_ui::components::lift();
+    shadow.push(gpui::BoxShadow {
+        inset: false,
+        color: theme::LINE_2.into(),
+        offset: gpui::Point::default(),
+        blur_radius: px(0.),
+        spread_radius: px(theme::HAIRLINE_W),
+    });
     div()
         .flex()
         .overflow_hidden()
         .rounded(px(theme::R_CARD))
         .bg(rgb(theme::GROUND))
-        .shadow(ferrite_ui::components::lift())
+        .shadow(shadow)
         .child(viewer)
 }
 

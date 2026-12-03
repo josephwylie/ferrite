@@ -95,7 +95,8 @@ LANDMARKS = [
     "panel", "panel-head", "panel-tabs", "panel-body", "panel-context", "details-card",
     "question-island", "approval-prompt", "decision-actions", "find-bar", "palette", "settings-card",
     "context-menu", "mode-menu", "model-picker", "plan-usage-card", "choice-menu", "answer-menu",
-    "decision-allow-menu", "composer-menu-drawer", "lightbox", "review", "prs-board", "factory-board",
+    "decision-allow-menu", "composer-menu-drawer", "lightbox", "lightbox-stage", "lightbox-caption", "review",
+    "prs-board", "factory-board",
     "nav-undo-notice", "nav-hover-card", "empty-board", "start-hero", "draft-empty",
 ]
 
@@ -470,7 +471,7 @@ def seed_attachments(look):
     folder = look.run.root / "attach"
     folder.mkdir(exist_ok=True)
     for name, source, crop in (("sidebar-before.png", "thread.jpg", (1800, 480, 0, 0)),
-                               ("panel-after.png", "thread.jpg", (1800, 640, 0, 2240))):
+                               ("panel-after.png", "thread.jpg", (1116, 1800, 0, 1080))):
         h, w, y, x = crop
         subprocess.run(["sips", "-s", "format", "png", "--cropToHeightWidth", str(h), str(w), "--cropOffset",
                         str(y), str(x), str(SHOTS / source), "--out", str(folder / name)],
@@ -631,11 +632,10 @@ def s_attach(look):
         time.sleep(0.5)
 
 
-@state("lightbox", "The sent image opened in the lightbox.", panel=False)
+@state("lightbox", "The Composer's staged image opened in the lightbox.")
 def s_lightbox(look):
-    look.main("attach")
-    transcript_key(look, "home")  # the pinned prompt band covers the image at the tail
-    look.run.click("sent-image-0")
+    s_attach(look)
+    look.run.click("tray-image-0")
     look.run.wait("lightbox")
     time.sleep(0.6)
 
@@ -1561,11 +1561,29 @@ def m_hover(look):
                                 "--to-selector", "composer-attach")
 
 
+@motion("slash", "The / menu rising in.")
+def m_slash(look):
+    tid = look.start("Slash", focus=True, prompt="Make find mark native text.")
+    look.focus(tid)
+    look.run.click("composer-block")
+    return lambda: look.run.type("/")
+
+
 @motion("popover", "The model picker opening.")
 def m_popover(look):
     tid = look.start("Popover", focus=True, prompt="Make find mark native text.")
     look.focus(tid)
     return lambda: look.run.click(f"model-picker-{tid}")
+
+
+@motion("popover-close", "The model picker closing on esc.")
+def m_popover_close(look):
+    tid = look.start("Popover", focus=True, prompt="Make find mark native text.")
+    look.focus(tid)
+    look.run.click(f"model-picker-{tid}")
+    look.run.wait("model-picker")
+    time.sleep(10)  # its entrance, slowed by the scale, has played out
+    return lambda: look.run.key("escape")
 
 
 @motion("dialog", "The Settings sheet opening.")
@@ -1584,18 +1602,27 @@ def m_chips(look):
     return lambda: look.run.cli("window", "attach", folder / "panel-after.png", folder / "radius-notes.md")
 
 
+def staged_image(look, title):
+    """A Thread with panel-after.png staged in its Composer, as the prototype's lightbox opens from."""
+    tid = look.start(title, focus=True, prompt="Make find mark native text.")
+    look.focus(tid)
+    look.run.click("composer-block")
+    look.run.cli("window", "attach", look.run.root / "attach" / "panel-after.png")
+    look.run.wait("tray-image-0")
+
+
 @motion("lightbox", "The lightbox flying out of its thumbnail.")
 def m_lightbox(look):
-    look.main("attach")
-    return lambda: look.run.click("sent-image-0")
+    staged_image(look, "Lightbox")
+    return lambda: look.run.click("tray-image-0")
 
 
 @motion("lightbox-close", "The lightbox flying back into its thumbnail.")
 def m_lightbox_close(look):
-    look.main("attach")
-    look.run.click("sent-image-0")
+    staged_image(look, "Lightbox")
+    look.run.click("tray-image-0")
     look.run.wait("lightbox")
-    time.sleep(0.6)
+    time.sleep(20)  # its flight out, slowed by the scale, has played out
     return lambda: look.run.key("escape")
 
 
