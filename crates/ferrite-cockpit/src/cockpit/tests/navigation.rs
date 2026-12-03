@@ -86,9 +86,10 @@ fn the_arrows_lead_the_head_and_step_on_a_click(cx: &mut TestAppContext) {
         view.set_nav_collapsed(true, cx);
     });
     tick(cx);
+    use ferrite_ui::theme::{S4, TRAFFIC_W, TRAFFIC_X};
     assert_eq!(
         cx.debug_bounds("history-back").map(|bounds| bounds.left()),
-        Some(px(ferrite_ui::theme::HISTORY_X)),
+        Some(px(TRAFFIC_X + TRAFFIC_W + S4)),
         "folded, beside the traffic lights"
     );
     let title = cx.debug_bounds("view-title").expect("the title");

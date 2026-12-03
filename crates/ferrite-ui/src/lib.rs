@@ -6,6 +6,7 @@ pub mod controls;
 #[cfg(any(test, feature = "test-support"))]
 pub mod face;
 pub mod field;
+pub mod file_row;
 pub mod float;
 pub mod form;
 pub mod frame;
@@ -15,6 +16,7 @@ pub mod group;
 pub mod icons;
 pub mod keymap;
 pub mod layer;
+pub mod list_row;
 pub mod loops_overlay;
 pub mod menu;
 pub mod motion;
@@ -34,6 +36,7 @@ pub mod stop;
 pub mod tab_scroll;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
+pub mod text_width;
 pub mod theme;
 mod working_mark;
 

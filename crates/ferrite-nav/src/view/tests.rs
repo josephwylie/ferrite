@@ -7,7 +7,7 @@ use gpui::{px, Focusable, KeyBinding, Modifiers, MouseButton, TestAppContext, Vi
 
 use super::*;
 use crate::notifications::{Detail, RowTarget, State};
-use crate::{NavItem, NavTail, RowStatus, ThreadRow};
+use crate::{NavItem, ThreadRow, ThreadState};
 
 /// What the window keeps that the nav draws, as a test keeps it.
 struct Kept {
@@ -61,10 +61,9 @@ impl Kept {
         ThreadRow {
             key: thread(number),
             name: name.into(),
-            status: RowStatus::Idle,
+            status: ThreadState::Rest,
             project: None,
             selected: self.shown == Some(number),
-            tail: NavTail::None,
             branch: self.branches.get(&number).map(|&branch| branch.into()),
             worktree: None,
             pr: None,
@@ -599,57 +598,4 @@ fn a_thread_row_is_one_line_a_hairline_from_the_next(cx: &mut TestAppContext) {
     let age = at(cx, "nav-row-time", 1);
     assert_eq!(age.size.width, px(AGE_W));
     assert_eq!(branched.right() - age.right(), px(S4));
-}
-
-/// A wheel turn over the list, `y` pixels.
-fn wheel(cx: &mut VisualTestContext, y: f32) {
-    cx.simulate_event(gpui::ScrollWheelEvent {
-        position: gpui::point(px(100.), px(200.)),
-        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(y))),
-        ..Default::default()
-    });
-    cx.run_until_parked();
-}
-
-fn active(count: u64) -> Kept {
-    let listed: Vec<_> = (1..=count).map(|number| (number, Section::Active)).collect();
-    kept(&listed)
-}
-
-/// The list fades at whichever edge has rows past it, 12px deep, never
-/// slicing a row against the head or the foot: the foot while rows remain
-/// below, the top once it has scrolled, and neither edge with nothing past
-/// it.
-#[gpui::test]
-fn the_list_fades_at_the_edges_rows_pass(cx: &mut TestAppContext) {
-    let (_view, _kept, _heard, _doors, cx) = open(active(24), cx);
-    cx.simulate_resize(gpui::size(px(1000.), px(320.)));
-    cx.run_until_parked();
-    assert!(shows(cx, "nav-fade-foot"), "rows below: the foot fades");
-    assert_eq!(
-        cx.debug_bounds("nav-fade-foot").unwrap().size.height,
-        px(ferrite_ui::theme::NAV_EDGE_FADE)
-    );
-    assert!(!shows(cx, "nav-fade-top"), "at the top: nothing above");
-    wheel(cx, -40.);
-    assert!(shows(cx, "nav-fade-top"), "scrolled: the top fades");
-    assert!(shows(cx, "nav-fade-foot"));
-    wheel(cx, -40_000.);
-    assert!(shows(cx, "nav-fade-top"));
-    assert!(!shows(cx, "nav-fade-foot"), "at the end: nothing below");
-}
-
-/// A list scrolled in a short window and grown back until it fits has
-/// nothing above it: its top fade goes with the frame that clamps the
-/// scroll, whatever the render before it read.
-#[gpui::test]
-fn a_list_grown_back_to_fit_drops_its_top_fade(cx: &mut TestAppContext) {
-    let (_view, _kept, _heard, _doors, cx) = open(active(10), cx);
-    cx.simulate_resize(gpui::size(px(1000.), px(320.)));
-    cx.run_until_parked();
-    wheel(cx, -40_000.);
-    assert!(shows(cx, "nav-fade-top"), "scrolled: the top fades");
-    cx.simulate_resize(gpui::size(px(1000.), px(1200.)));
-    cx.run_until_parked();
-    assert!(!shows(cx, "nav-fade-top"), "it all fits: no fade stays");
 }

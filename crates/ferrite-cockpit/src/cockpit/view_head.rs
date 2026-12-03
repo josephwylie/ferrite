@@ -1,22 +1,17 @@
-//! The view head (SPEC §5.2): the content card's head row over the board
-//! (the prototype's `.head`).
+//! The view head (the prototype's `.head`): the pane column's first row,
+//! `HEAD` high. Its crumbs name what the board shows: a Thread's Project
+//! and title, a side chat's parent between them, and while the Pane shows
+//! a subagent, the agent's name after the Thread's title; the Factory's
+//! and the pull requests' trails alike. The title is the door to the
+//! Thread's menu (a press hangs it under the title, a double-click renames
+//! the Thread in place). The head's tools stand at its end (ADR 0039): the
+//! details card's toggle and the Panel's; over a destination, its own
+//! (`destination_tools`). While the sidebar is folded the
+//! head also holds the traffic lights' room and the history arrows, which
+//! otherwise stand in the sidebar's head.
 //!
-//! Solo names the focused Thread with a breadcrumb (`solo_head`): its
-//! Project and a side chat's parent in `TEXT_3`, then its title. The title
-//! is the door to the Thread's menu (a press hangs it under the title, a
-//! double-click renames the Thread in place). While the Pane shows a
-//! subagent the Thread's title steps back into the crumbs and the agent's
-//! name is the title. The head's two tools stand at its right end (ADR
-//! 0039): the details card's toggle and the Panel's. Everything else the
-//! old tools opened is a Surface of the Panel, opened from its `+` menu or
-//! its chord.
-//!
-//! The head is an overlay laid after the titlebar's drag strip (the
-//! frame's titlebar), over the card the board already paints: it paints
-//! nothing and adds no layout. Only its controls occlude, so a press
-//! anywhere else in the row still lands on the strip beneath and drags the
-//! window (on Windows, the controls take their region out of the strip's
-//! `Drag` hit test the same way).
+//! The titlebar's drag strip lies under the row: only its controls take
+//! the pointer, so a press anywhere else in it drags the window.
 
 use super::*;
 use ferrite_core::activity::Subject;
@@ -26,27 +21,24 @@ use ferrite_ui::components::{bound_chord, icon_button_as, IconSize, IconState, T
 use ferrite_ui::{icons, theme};
 
 impl CockpitView {
-    /// The head over the board: the shown Thread's name, when the board
-    /// shows one, and its tools.
+    /// The head over the board: the crumbs of what the board shows, and,
+    /// for a Thread, its tools.
     pub(super) fn view_head(&self, cx: &mut Context<Self>) -> AnyElement {
         #[cfg(test)]
         drawn::built_head();
-        let mut parts = Vec::new();
-        if self.factory().is_some() {
-            parts.extend(self.factory_head(cx));
+        let crumbs = if self.factory().is_some() {
+            self.factory_crumbs(cx)
         } else if self.prs_shown() {
-            let prs = self.prs.read(cx);
-            let project = prs
-                .project()
-                .and_then(|project| self.cockpit.read(cx).project(project))
-                .map(|project| SharedString::from(project.title.clone()));
-            parts.extend(prs.head(project));
-        } else if !self.empty_board_shown(cx) {
-            parts.extend(self.solo_head(cx).into_iter().flatten());
-        }
+            self.prs_crumbs(cx)
+        } else if self.empty_board_shown(cx) {
+            Vec::new()
+        } else {
+            self.thread_crumbs(cx)
+        };
         let menu_thread = self
             .focused_thread(cx)
             .filter(|_| !self.empty_board_shown(cx) && !self.destination_shown());
+        let folded = self.columns.nav_folded();
         div()
             .debug_selector(|| "view-head".into())
             .when_some(menu_thread, |head, thread| {
@@ -58,67 +50,41 @@ impl CockpitView {
                     }),
                 )
             })
-            .absolute()
-            .top(px(theme::WINDOW_PAD))
-            .left(px(self.card_left()))
-            .right(px(self.view_head_end(cx)))
+            .flex_shrink_0()
             .h(px(theme::HEAD))
             .flex()
             .items_center()
             .gap(px(theme::S2))
-            .pl(px(self.view_head_pad_l()))
-            .pr(px(theme::S4))
+            .pl(px(if folded { theme::S4 } else { theme::S6 }))
+            .pr(px(theme::S4 + self.caption_room(cx)))
             .font_family(theme::FONT_UI)
             .text_size(px(theme::T_MD))
             .font_weight(theme::W_BODY)
             .line_height(px(theme::LH_LG))
             .whitespace_nowrap()
-            .children(parts)
+            .when(folded, |head| {
+                head.child(div().flex_shrink_0().w(px(theme::TRAFFIC_W)))
+                    .child(self.history_arrows(cx).mx(px(theme::S2)))
+            })
+            .when(!crumbs.is_empty(), |head| head.child(breadcrumb(crumbs)))
             .children(self.head_tools(cx))
             .into_any_element()
     }
 
-    /// Where the view head ends, in from the window's right edge: the
-    /// board's edge, or — with no Panel, on Windows — short of the caption
-    /// buttons.
-    fn view_head_end(&self, cx: &gpui::App) -> f32 {
-        let right = self.board_right(cx);
+    /// What the head leaves at its end for the caption buttons: on
+    /// Windows with no Panel beside it, they stand over the card's corner.
+    fn caption_room(&self, cx: &gpui::App) -> f32 {
         if self.panel_drawn_pane(cx).is_none() && ferrite_ui::frame::CUSTOM {
-            right.max(super::panel::tools_inset())
+            super::panel::tools_inset() - theme::WINDOW_PAD
         } else {
-            right
+            0.
         }
     }
 
-    /// The head's padding at its start: `S6`, or clear of the history
-    /// arrows while the folded sidebar leaves them over the card.
-    fn view_head_pad_l(&self) -> f32 {
-        let arrows_end = theme::HISTORY_X + 2.0 * theme::CTL;
-        theme::S6.max(arrows_end + theme::S4 - self.card_left())
-    }
-
-    /// The history arrows, over the window's drag strip so they take their
-    /// presses: at the right end of the sidebar's head (its slot,
-    /// `nav::head`, holds their room), riding its edge as it slides; over
-    /// the card's head while the sidebar is folded.
-    pub(super) fn history_arrows_element(&self, cx: &mut Context<Self>) -> AnyElement {
-        let row = div()
-            .absolute()
-            .top(px(theme::WINDOW_PAD))
-            .h(px(theme::HEAD))
-            .flex()
-            .items_center();
-        let row = if self.columns.nav_folded() {
-            row.left(px(theme::HISTORY_X))
-        } else {
-            row.left_0().w(px(self.nav_width() - theme::S4)).justify_end()
-        };
-        row.child(self.history_arrows(cx)).into_any_element()
-    }
-
-    /// Back and forward (`history`), each disabled at its end. Its tooltip
-    /// names the chord, as Claude's `Back ⌘[` does.
-    pub(super) fn history_arrows(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// Back and forward (`history`), each disabled at its end, its tooltip
+    /// naming the chord: in the sidebar's head, or the view head's while
+    /// the sidebar is folded.
+    pub(super) fn history_arrows(&self, cx: &mut Context<Self>) -> Div {
         let back = history_arrow(
             "history-back",
             icons::BACK,
@@ -150,7 +116,6 @@ impl CockpitView {
             .occlude()
             .child(back)
             .child(forward)
-            .into_any_element()
     }
 
     /// Whether the head shows its tools: for a Thread, not a draft or the
@@ -159,53 +124,91 @@ impl CockpitView {
         !self.empty_board_shown(cx) && !self.destination_shown() && self.focused_thread(cx).is_some()
     }
 
-    /// The Factory's breadcrumb: its Project, `Factory`, then the Task
-    /// whose panel is on screen.
-    fn factory_head(&self, cx: &gpui::App) -> Vec<AnyElement> {
+    /// The Factory's crumbs: its Project, `Factory`, `Archive` while the
+    /// Archive shows, then the Task whose panel is on screen.
+    fn factory_crumbs(&self, cx: &gpui::App) -> Vec<AnyElement> {
         let (Some(project), Some(view)) = (self.factory_project(), self.factory()) else {
             return Vec::new();
         };
-        let surface = view.read(cx).surface();
-        let project = self
-            .cockpit
+        let view = view.read(cx);
+        let on_board = view.surface() == Surface::Board;
+        let archive = on_board && view.archive_shown();
+        let task = self.open_task_now(cx).filter(|_| on_board);
+        let factory = if task.is_some() || archive {
+            quiet_crumb("Factory".into())
+        } else {
+            current_crumb("Factory".into())
+        };
+        let mut crumbs = vec![
+            quiet_crumb(self.project_title(project, cx)).into_any_element(),
+            factory.debug_selector(|| "view-head-factory".into()).into_any_element(),
+        ];
+        if archive {
+            let word: SharedString = "Archive".into();
+            let word = if task.is_some() { quiet_crumb(word) } else { current_crumb(word) };
+            crumbs.push(word.debug_selector(|| "view-head-archive".into()).into_any_element());
+        }
+        crumbs.extend(task.map(|task| {
+            current_crumb(task.title.clone().into())
+                .debug_selector(|| "view-head-task".into())
+                .into_any_element()
+        }));
+        crumbs
+    }
+
+    /// The pull requests' crumbs: their Project, `Pull requests`, then the
+    /// PR whose detail shows; there `Pull requests` is the way back to the
+    /// list.
+    fn prs_crumbs(&self, cx: &gpui::App) -> Vec<AnyElement> {
+        let prs = self.prs.read(cx);
+        let detail = prs.detail_shown();
+        let list: SharedString = "Pull requests".into();
+        let list = match detail {
+            Some(_) => {
+                let prs = self.prs.clone();
+                crumb("view-head-prs", "view-head-prs", "Back to the list".into(), move |_, _, cx| {
+                    cx.stop_propagation();
+                    prs.update(cx, |prs, cx| prs.close_detail(cx));
+                })
+                .child(div().min_w_0().truncate().child(list))
+                .into_any_element()
+            }
+            None => current_crumb(list)
+                .debug_selector(|| "view-head-prs".into())
+                .into_any_element(),
+        };
+        let mut crumbs: Vec<AnyElement> = prs
+            .project()
+            .map(|project| quiet_crumb(self.project_title(project, cx)).into_any_element())
+            .into_iter()
+            .collect();
+        crumbs.push(list);
+        crumbs.extend(detail.map(|number| current_crumb(format!("#{number}").into()).into_any_element()));
+        crumbs
+    }
+
+    /// A Project's title, for a crumb.
+    fn project_title(&self, project: ProjectKey, cx: &gpui::App) -> SharedString {
+        self.cockpit
             .read(cx)
             .project(project)
             .map(|project| SharedString::from(project.title.clone()))
-            .unwrap_or_else(|| "Project".into());
-        let crumb = |text: SharedString, current: bool| {
-            div()
-                .flex_shrink_0()
-                .when(current, |crumb| crumb.font_weight(theme::W_LABEL))
-                .text_color(rgb(if current { theme::TEXT } else { theme::TEXT_3 }))
-                .child(text)
-        };
-        let task = self
-            .open_task_now(cx)
-            .filter(|_| surface == Surface::Board);
-        let mut crumbs = vec![
-            crumb(project, false).into_any_element(),
-            separator(),
-            crumb("Factory".into(), task.is_none())
-                .debug_selector(|| "view-head-factory".into())
-                .into_any_element(),
-        ];
-        if let Some(task) = task {
-            crumbs.push(separator());
-            crumbs.push(
-                crumb(task.title.clone().into(), true)
-                    .debug_selector(|| "view-head-task".into())
-                    .flex_shrink(1.)
-                    .min_w_0()
-                    .truncate()
-                    .into_any_element(),
-            );
-        }
-        vec![breadcrumb(crumbs)]
+            .unwrap_or_else(|| "Project".into())
     }
 
     /// The head's tools at its right end (ADR 0039): the details card's
-    /// toggle and the Panel's, each pressed while its column shows.
+    /// toggle and the Panel's, each pressed while its column shows; over a
+    /// destination, the destination's own.
     fn head_tools(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.destination_shown() {
+            return self.destination_tools(cx).map(|tools| {
+                tools
+                    .debug_selector(|| "title-tools".into())
+                    .flex_shrink_0()
+                    .ml_auto()
+                    .into_any_element()
+            });
+        }
         if !self.panel_toggle_shown(cx) {
             return None;
         }
@@ -237,35 +240,28 @@ impl CockpitView {
         )
     }
 
-    /// Solo: the breadcrumb, `/` between its items — the Project (a click
-    /// starts a new Thread in it), a side chat's parent Thread, then the
-    /// Thread's title; or, while the Pane shows a subagent, the Thread's
-    /// title as a crumb back to it and the agent's name.
-    fn solo_head(&self, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
-        let thread = self.focused_thread(cx)?;
-        let mut crumbs = Vec::new();
-        if let Some(project) = self.head_project(thread, cx) {
-            crumbs.extend([project, separator()]);
-        }
-        let parent = self.panel.side_chat.read(cx).owner_of(thread);
-        if let Some(parent) = parent {
-            crumbs.extend([self.head_parent(parent, cx), separator()]);
+    /// A Thread's crumbs: its Project (a click starts a new Thread in
+    /// it), a side chat's parent Thread, then the Thread's title; or, while
+    /// the Pane shows a subagent, the Thread's title as a crumb back to it
+    /// and the agent's name.
+    fn thread_crumbs(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(thread) = self.focused_thread(cx) else {
+            return Vec::new();
+        };
+        let mut crumbs: Vec<AnyElement> = self.head_project(thread, cx).into_iter().collect();
+        if let Some(parent) = self.panel.side_chat.read(cx).owner_of(thread) {
+            crumbs.push(self.head_parent(parent, cx));
         }
         match self.shown_agent(thread, cx) {
-            Some(agent) => crumbs.extend([self.head_thread(thread, cx), separator(), agent_title(agent)]),
+            Some(agent) => crumbs.extend([
+                self.head_thread(thread, cx),
+                current_crumb(agent)
+                    .debug_selector(|| "view-head-agent".into())
+                    .into_any_element(),
+            ]),
             None => crumbs.push(self.view_title(thread, cx)),
         }
-        let mut parts = vec![breadcrumb(crumbs)];
-        if let Some(parent) = parent {
-            parts.push(
-                div()
-                    .flex_1()
-                    .h_full()
-                    .child(self.parent_room_probe(parent, cx))
-                    .into_any_element(),
-            );
-        }
-        Some(parts)
+        crumbs
     }
 
     /// The name of the subagent `thread`'s Pane shows, while it shows one.
@@ -322,23 +318,10 @@ impl CockpitView {
         .into_any_element()
     }
 
-    /// A side chat's parent Thread, a crumb: a click opens it. While the
-    /// row overflows it collapses to a literal `...`, its room measured as
-    /// the row's width changes (`ParentRoom`); its tooltip keeps the whole
-    /// title.
+    /// A side chat's parent Thread, a crumb: a click opens it; its tooltip
+    /// keeps the whole title.
     fn head_parent(&self, parent: ThreadKey, cx: &mut Context<Self>) -> AnyElement {
         let title = self.facts.name(parent).clone();
-        let mut room = self.head_parent_room.get();
-        room.collapsed = room.collapses(self.parent_title_w(parent, cx));
-        self.head_parent_room.set(room);
-        let shown = if room.collapsed {
-            div()
-                .debug_selector(|| "view-head-parent-collapsed".into())
-                .child("...")
-        } else {
-            div().min_w_0().truncate().child(title.clone())
-        };
-        let probe = self.head_parent_room.clone();
         crumb(
             ("view-head-parent", parent.thread().get() as usize),
             "view-head-parent",
@@ -349,48 +332,8 @@ impl CockpitView {
             }),
         )
         .aria_label(format!("Open parent thread: {title}"))
-        .child(shown)
-        .child(
-            gpui::canvas(
-                move |bounds, _, _| {
-                    let mut room = probe.get();
-                    room.parent = f32::from(bounds.size.width);
-                    probe.set(room);
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .size_full(),
-        )
+        .child(div().min_w_0().truncate().child(title))
         .into_any_element()
-    }
-
-    /// The parent's title drawn whole, as wide as the head would draw it.
-    fn parent_title_w(&self, parent: ThreadKey, cx: &gpui::App) -> f32 {
-        let title = self.facts.name(parent);
-        ferrite_nav::Measure::Text(cx, self.nav_expanded_width())
-            .ui(title.as_ref(), theme::T_MD, theme::W_BODY)
-            .min(theme::CRUMB_MAX_W)
-    }
-
-    /// The head's spare width after the breadcrumb, laid out: once it says
-    /// the parent should show otherwise than it does, the frame is drawn
-    /// again.
-    fn parent_room_probe(&self, parent: ThreadKey, cx: &gpui::App) -> impl IntoElement {
-        let need = self.parent_title_w(parent, cx);
-        let probe = self.head_parent_room.clone();
-        gpui::canvas(
-            move |bounds, window, _| {
-                let mut room = probe.get();
-                room.spare = Some(f32::from(bounds.size.width));
-                probe.set(room);
-                if room.collapses(need) != room.collapsed {
-                    window.refresh();
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .size_full()
     }
 
     /// The Thread's title, the breadcrumb's current item at `W_LABEL` in
@@ -474,8 +417,16 @@ fn title_door(key: ThreadKey) -> Door {
     Door::new(MenuTarget::Thread(key), Edge::Left)
 }
 
-/// The breadcrumb: its items `S2` apart, giving way before the tools.
+/// The breadcrumb: its crumbs `S2` apart with a `/` between each two,
+/// giving way before the tools.
 fn breadcrumb(crumbs: Vec<AnyElement>) -> AnyElement {
+    let mut items = Vec::with_capacity(2 * crumbs.len());
+    for crumb in crumbs {
+        if !items.is_empty() {
+            items.push(separator());
+        }
+        items.push(crumb);
+    }
     div()
         .debug_selector(|| "view-breadcrumb".into())
         .flex()
@@ -483,7 +434,7 @@ fn breadcrumb(crumbs: Vec<AnyElement>) -> AnyElement {
         .min_w_0()
         .items_center()
         .gap(px(theme::S2))
-        .children(crumbs)
+        .children(items)
         .into_any_element()
 }
 
@@ -512,45 +463,24 @@ fn crumb(
         .on_click(press)
 }
 
-/// A subagent's name, the title while its Pane shows it.
-fn agent_title(name: SharedString) -> AnyElement {
+/// A crumb that names and does nothing (the prototype's `.t3`): `TEXT_3`.
+fn quiet_crumb(text: SharedString) -> Div {
     div()
-        .debug_selector(|| "view-head-agent".into())
+        .flex_shrink_0()
+        .text_color(rgb(theme::TEXT_3))
+        .child(text)
+}
+
+/// The current crumb (the prototype's `.title`): `W_LABEL` in `TEXT`, cut
+/// before the tools, never narrower than `VIEW_TITLE_MIN_W`.
+fn current_crumb(text: SharedString) -> Div {
+    div()
         .flex_shrink(1.)
         .min_w(px(theme::VIEW_TITLE_MIN_W))
         .truncate()
         .font_weight(theme::W_LABEL)
         .text_color(rgb(theme::TEXT))
-        .child(name)
-        .into_any_element()
-}
-
-/// The breadcrumb parent's room as the last frame laid it out.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct ParentRoom {
-    /// The parent's width, and the head's spare width after the row (none
-    /// before the row is first laid out).
-    parent: f32,
-    spare: Option<f32>,
-    /// The parent shows as `...`.
-    collapsed: bool,
-}
-
-impl ParentRoom {
-    /// Whether a parent whose whole title is `need` wide shows as `...`:
-    /// once the row has no spare width (it overflows), and until the spare
-    /// width would hold the whole title with `S4` to
-    /// spare, so a measure a hair off never sets it flickering.
-    fn collapses(self, need: f32) -> bool {
-        let Some(spare) = self.spare else {
-            return false;
-        };
-        if self.collapsed {
-            self.parent + spare < need + theme::S4
-        } else {
-            spare <= 0.
-        }
-    }
+        .child(text)
 }
 
 /// The breadcrumb's `/`, in `TEXT_3`.
@@ -561,31 +491,4 @@ fn separator() -> AnyElement {
         .text_color(rgb(theme::TEXT_3))
         .child("/")
         .into_any_element()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::ParentRoom;
-    use ferrite_ui::theme::S4;
-
-    /// T3's breadcrumb parent: whole while the row has room, a literal
-    /// `...` once it overflows, whole again only when the row would hold
-    /// the whole title (and its slack), so it never flickers at the edge.
-    #[test]
-    fn the_breadcrumb_parent_collapses_while_the_row_overflows() {
-        let need = 120.;
-        let room = |parent: f32, spare: f32, collapsed: bool| ParentRoom {
-            parent,
-            spare: Some(spare),
-            collapsed,
-        };
-        assert!(!ParentRoom::default().collapses(need), "before any layout: whole");
-        assert!(!room(need, 40., false).collapses(need), "room: whole");
-        assert!(room(60., 0., false).collapses(need), "overflowing: `...`");
-        assert!(room(14., 100., true).collapses(need), "not yet room for it all");
-        assert!(
-            !room(14., need - 14. + S4, true).collapses(need),
-            "room again: whole"
-        );
-    }
 }

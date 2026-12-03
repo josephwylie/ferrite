@@ -13,9 +13,9 @@ in priority order: **blocked** (a Decision waits), **done** (a turn finished tha
 what it already knows exactly — the transcript's status, Activity's pending
 Decisions and working descendants, the transcript's background tasks, and
 the unread Notices of `ferrite_core::notifications`. `cockpit::Attention`
-names the four; `nav::RowStatus` keeps Ferrite's finer states (failing,
-failed, background, parked) as faces within them — failing and background
-are working, failed and parked are idle — and its `Ord` agrees with
+names the four; `ferrite_pane::status::ThreadState` is what every surface
+draws (waiting, done, working, failed, at rest, parked), faces within
+them — failed and parked are idle — and its `Ord` agrees with
 `Attention`, so a heading's roll-up is the `max` of its rows and the
 attention sort is a stable sort on it — of the loose rows, of each Group's
 members, of the Groups in a section and of the sections, each by its
@@ -212,7 +212,7 @@ moves a row. Three readings broke it, and now read one fact,
 - **The Notice waits for background tasks**, as it waits for Subagents. A
   turn that ended with a shell running was a finish, so the Thread read
   `done` (and toasted) while its shell ran on.
-- **Work behind Main outranks an unseen finish.** `RowStatus::of` ranked
+- **Work behind Main outranks an unseen finish.** The row's state ranked
   `done` above background work; working is working, whatever finished
   before it.
 - **A window that starts watching a Thread is told what runs now**
@@ -231,8 +231,8 @@ activity. Pending Decisions still lead the list, oldest request first.
 ## Amendment (2026-12-03): the prototype's marks in the sidebar
 
 On the operator's decision, a Thread in the sidebar is working, done or
-at rest, and its row draws the prototype's mark (`nav::mark_of`, drawn by
-`ferrite_ui::status_mark`): the grey working ring (`WORK`, turning once a
+at rest, and its row draws the prototype's mark (`ThreadState::mark`,
+drawn by `ferrite_ui::status_mark`): the grey working ring (`WORK`, turning once a
 `MOTION_SPIN_MS`, still under reduced motion) for working, failing and
 background work; the green dot (`OK`) for done; the amber dot (`WARN`,
 `.d-approval`, `.d-input`) for a Decision waiting on an approval or a

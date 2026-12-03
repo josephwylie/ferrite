@@ -967,16 +967,14 @@ fn answer_gutter_and_padding_survive_wrapping_resize(cx: &mut TestAppContext) {
             );
             ferrite_pane::rich::testing::bounds(&id, 0, cx).unwrap()
         });
-        let size = theme::answer_text_size(Default::default());
         for delta in [
             // Prose starts on the row's left edge.
             text.left() - answer.left(),
             // The row owns no padding: the list's gap table spaces rows.
             text.top() - answer.top(),
             answer.bottom() - text.bottom(),
-            // The text runs one cell past the row: a trailing space hangs
-            // there (`rich::Markdown`).
-            answer.right() + px(theme::tx_cell(size)) - text.right(),
+            // The text runs to the row's right edge.
+            answer.right() - text.right(),
         ] {
             assert!(
                 delta.abs() <= px(1.),
@@ -1168,8 +1166,8 @@ fn a_loop_frame_leaves_the_cached_transcript_untouched(cx: &mut TestAppContext) 
     );
 }
 
-/// A row appended while the operator watches fades in over
-/// `motion::STREAM_FADE` and then asks for nothing.
+/// A row appended while the operator watches comes in (a step rises over
+/// `motion::RISE_IN`) and then asks for nothing.
 #[gpui::test]
 fn a_live_appended_row_fades_in_and_then_rests(cx: &mut TestAppContext) {
     ferrite_ui::motion::testing::drive();
@@ -1208,9 +1206,9 @@ fn a_live_appended_row_fades_in_and_then_rests(cx: &mut TestAppContext) {
         .unwrap();
     tick(cx);
     assert_eq!(arrivals(cx), 1, "the appended row is stamped");
-    assert!(display_frames(cx) > 0, "and fades in");
+    assert!(display_frames(cx) > 0, "and rises in");
     cx.executor().advance_clock(Duration::from_millis(
-        ferrite_ui::theme::MOTION_STREAM.ms,
+        ferrite_ui::theme::MOTION_RISE.ms,
     ));
     settle(cx);
     assert_eq!(display_frames(cx), 0, "landed: no more frames");
@@ -2354,33 +2352,6 @@ fn a_read_rows_path_opens_in_files_and_its_verb_unfolds_the_row(cx: &mut TestApp
         view.read_with(cx, |view, cx| view.tools.files.read(cx).active_path(thread)),
         Some(file),
         "the path opened in Files"
-    );
-}
-
-/// A move in the nav rebuilds it without laying out a character again:
-/// each character's width is laid out once (`nav::Measure`), not once per
-/// title per build.
-#[gpui::test]
-fn a_nav_rebuild_lays_out_no_character_again(cx: &mut TestAppContext) {
-    bind_production_keys(cx);
-    let (core, _fake) = cockpit("nav-measure-once", 4);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    hide_panel(&view, cx);
-    tick(cx);
-    cx.simulate_keystrokes("cmd-shift-e down");
-    tick(cx);
-    let (nav, shaped) = (crate::cockpit::drawn::nav_renders(), ferrite_nav::testing::shaped());
-    assert!(shaped > 0, "the premise: the nav measured its titles");
-    cx.simulate_keystrokes("down up down");
-    tick(cx);
-    assert!(
-        crate::cockpit::drawn::nav_renders() > nav,
-        "the premise: the moves rebuilt the nav"
-    );
-    assert_eq!(
-        ferrite_nav::testing::shaped(),
-        shaped,
-        "a nav rebuild laid out a character again"
     );
 }
 

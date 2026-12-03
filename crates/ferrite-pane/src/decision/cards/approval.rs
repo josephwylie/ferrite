@@ -35,8 +35,7 @@ impl Cards {
             &request.decision,
             &self.rich,
             format!(
-                "approval-input-{}-{}-{}-{}",
-                if self.overlay { "overlay" } else { "tail" },
+                "approval-input-{}-{}-{}",
                 thread.thread().get(),
                 handle.generation,
                 serial
@@ -265,7 +264,7 @@ impl Cards {
             });
         }
         children.push(decision::section(actions).into_any_element());
-        self.frame(decision::card(serial, children), self.overlay)
+        self.frame(decision::card(serial, children))
             .into_any_element()
     }
 

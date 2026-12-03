@@ -651,17 +651,14 @@ impl CockpitView {
         Some(ferrite_ui::components::FloatPlace { floor, limit_right }.card_corner(trigger, up))
     }
 
-    /// The limits a surface summoned from the window's bar rests within
-    /// (ADR 0014): its foot over the bar's top, its right edge inside the
-    /// window's margin.
+    /// The limits a surface summoned with no field to hang from rests
+    /// within: its foot on the board's, its right edge inside the content
+    /// card's.
     pub(super) fn bar_place(&self, cx: &gpui::App) -> ferrite_ui::components::FloatPlace {
-        use ferrite_ui::theme::WINDOW_PAD;
-        // The board stops at the bar and `board_right` short of the
-        // window's right edge.
         let board = self.board.get();
         ferrite_ui::components::FloatPlace {
             floor: board.y + board.h,
-            limit_right: board.x + board.w + self.board_right(cx) - WINDOW_PAD,
+            limit_right: board.x + board.w + self.panel_column_w(cx),
         }
     }
 

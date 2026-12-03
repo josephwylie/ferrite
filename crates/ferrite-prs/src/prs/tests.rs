@@ -41,6 +41,7 @@ fn row(number: u64, title: &str, state: WirePrState) -> WirePrRow {
         head: format!("feature/{number}"),
         base: "main".into(),
         updated_at: "2026-11-12".into(),
+        checks: None,
     }
 }
 
@@ -159,10 +160,10 @@ impl Render for Code {
     }
 }
 
-/// The window's side of the PRs.
+/// The window's side of the PRs: its view head's end holds what the
+/// PRs put there, over the PRs themselves.
 struct Host {
     prs: Entity<PrsView>,
-    projects: Vec<(ProjectKey, SharedString)>,
     /// What the forge lists, by Project and state.
     lists: HashMap<(ProjectKey, WirePrFilter), ReviewPullRequests>,
     /// What each PR's detail reads, by number.
@@ -170,8 +171,14 @@ struct Host {
 }
 
 impl Render for Host {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().flex().flex_col().child(self.prs.clone())
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tools = self.prs.update(cx, |prs, cx| prs.head_tools(cx));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().h(px(ferrite_ui::theme::HEAD)).children(tools))
+            .child(self.prs.clone())
     }
 }
 
@@ -197,9 +204,8 @@ fn open(rows: Vec<WirePrRow>, more: bool, cx: &mut TestAppContext) -> (Entity<Ho
     bind_keys(cx);
     let (host, cx) = mount(cx, |_, cx| {
         let root = cx.entity();
-        let inputs = Source::of(&root, |host: &Host, _: &(), _| {
+        let inputs = Source::of(&root, |_: &Host, _: &(), _| {
             Some(PrsInputs {
-                projects: host.projects.clone(),
                 stops: HashMap::new(),
             })
         });
@@ -243,7 +249,6 @@ fn open(rows: Vec<WirePrRow>, more: bool, cx: &mut TestAppContext) -> (Entity<Ho
             .collect();
         Host {
             prs,
-            projects: vec![(project(), "ferrite".into()), (other(), "other".into())],
             lists,
             pulls: HashMap::from([(7, full_pr()), (3, older_pr())]),
         }
@@ -326,7 +331,7 @@ fn a_merged_pr_shows_its_state_and_no_merge_line(cx: &mut TestAppContext) {
     show(&host, Some(project()), cx);
     click(cx, "prs-row-7");
     assert!(shows(cx, "pr-body"));
-    assert!(shows(cx, "pr-pill"), "its state");
+    assert!(shows(cx, "prs-state"), "its state");
     assert!(!shows(cx, "pr-merge"), "merged: nothing to merge");
 }
 
@@ -353,7 +358,9 @@ fn back_from_a_pr_returns_to_the_list_as_it_was_left(cx: &mut TestAppContext) {
     prs.update(cx, |prs, cx| prs.open_detail(7, cx));
     cx.run_until_parked();
     assert!(shows(cx, "prs-detail") && !shows(cx, "prs-rows"));
-    click(cx, "prs-back");
+    assert!(!shows(cx, "prs-filters"), "the filters are the list's");
+    prs.update(cx, |prs, cx| prs.close_detail(cx));
+    cx.run_until_parked();
     assert!(shows(cx, "prs-rows"), "the list again");
     prs.read_with(cx, |prs, _| {
         assert_eq!(prs.filter(), WirePrFilter::All, "its filter");
@@ -436,18 +443,17 @@ fn the_prs_are_walked_by_keys(cx: &mut TestAppContext) {
     assert_eq!(heard.take(), [format!("{:?}", PrsEvent::Leave)], "esc again asks for the board");
 }
 
-/// Another Project chosen reads its list, and the mark on the last one
-/// goes with it.
+/// Shown on another Project, the PRs read its list, and the mark on the
+/// last one goes with it.
 #[gpui::test]
-fn choosing_another_project_reads_its_list_and_lets_the_mark_go(cx: &mut TestAppContext) {
+fn another_project_shown_reads_its_list_and_lets_the_mark_go(cx: &mut TestAppContext) {
     let (host, cx) = open(two_rows(), false, cx);
     show(&host, Some(project()), cx);
     let prs = prs(&host, cx);
     cx.simulate_keystrokes("down");
     assert_eq!(prs.read_with(cx, |prs, _| prs.selected()), Some(7));
     let heard = record(cx, &prs, |event: &PrsEvent| format!("{event:?}"));
-    click(cx, &format!("prs-project-{}-{}", other().machine().get(), other().project().get()));
-    settle(cx);
+    show(&host, Some(other()), cx);
     assert_eq!(heard.take(), [format!("{:?}", PrsEvent::Read(other(), WirePrFilter::Open))]);
     assert_eq!(prs.read_with(cx, |prs, _| prs.project()), Some(other()));
     assert!(shows(cx, "prs-row-7"));
@@ -477,15 +483,39 @@ fn a_filter_reads_its_own_list(cx: &mut TestAppContext) {
     assert!(shows(cx, "prs-row-7"));
 }
 
-/// With no Project, the view says so and asks the window for one.
+/// With no Project, the view says so and asks the window for one, and
+/// the head holds no filters.
 #[gpui::test]
 fn with_no_project_the_view_asks_to_add_one(cx: &mut TestAppContext) {
     let (host, cx) = open(two_rows(), false, cx);
-    host.update(cx, |host, _| host.projects.clear());
     show(&host, None, cx);
     assert!(shows(cx, "prs-no-project"));
+    assert!(!shows(cx, "prs-filters"));
     let prs = prs(&host, cx);
     let heard = record(cx, &prs, |event: &PrsEvent| format!("{event:?}"));
     click(cx, "prs-add-project");
     assert_eq!(heard.take(), [format!("{:?}", PrsEvent::AddProject)]);
+}
+
+/// A row's mark says its head's checks while open, and its state once
+/// merged or closed; a PR with no checks has none.
+#[gpui::test]
+fn a_rows_mark_says_its_checks_or_its_end(cx: &mut TestAppContext) {
+    let with = |number, state, checks| WirePrRow { checks, ..row(number, "A change", state) };
+    let rows = vec![
+        with(1, WirePrState::Open, Some(WireCheckStatus::Running)),
+        with(2, WirePrState::Open, Some(WireCheckStatus::Success)),
+        with(3, WirePrState::Open, Some(WireCheckStatus::Failure)),
+        with(4, WirePrState::Open, None),
+        with(5, WirePrState::Merged, Some(WireCheckStatus::Failure)),
+    ];
+    let marks: Vec<_> = rows.iter().map(row_mark).collect();
+    use ferrite_ui::theme::{DANGER, MERGED, OK};
+    assert_eq!(
+        marks,
+        [Some(Mark::Working), Some(Mark::Dot(OK)), Some(Mark::Dot(DANGER)), None, Some(Mark::Dot(MERGED))]
+    );
+    let (host, cx) = open(rows, false, cx);
+    show(&host, Some(project()), cx);
+    assert!(shows(cx, "working-ring"), "checks running");
 }

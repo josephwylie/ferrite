@@ -587,6 +587,18 @@ pub enum WireCheckStatus {
     Unknown,
 }
 
+impl From<forge::CheckStatus> for WireCheckStatus {
+    fn from(status: forge::CheckStatus) -> Self {
+        match status {
+            forge::CheckStatus::Success => Self::Success,
+            forge::CheckStatus::Failure => Self::Failure,
+            forge::CheckStatus::Running => Self::Running,
+            forge::CheckStatus::Pending => Self::Pending,
+            forge::CheckStatus::Skipped => Self::Skipped,
+        }
+    }
+}
+
 /// A review, a plain comment, or an inline finding on the pull request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WirePrComment {
@@ -698,13 +710,7 @@ impl From<forge::PrSnapshot> for WirePr {
                 .into_iter()
                 .map(|check| WireCheck {
                     name: check.name,
-                    status: match check.status {
-                        forge::CheckStatus::Success => WireCheckStatus::Success,
-                        forge::CheckStatus::Failure => WireCheckStatus::Failure,
-                        forge::CheckStatus::Running => WireCheckStatus::Running,
-                        forge::CheckStatus::Pending => WireCheckStatus::Pending,
-                        forge::CheckStatus::Skipped => WireCheckStatus::Skipped,
-                    },
+                    status: check.status.into(),
                     url: check.url,
                 })
                 .collect(),
@@ -796,6 +802,9 @@ pub struct WirePrRow {
     pub head: String,
     pub base: String,
     pub updated_at: String,
+    /// Its head commit's checks, rolled up; none when none ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<WireCheckStatus>,
 }
 
 impl From<forge::PrRow> for WirePrRow {
@@ -814,6 +823,7 @@ impl From<forge::PrRow> for WirePrRow {
             head: row.head_ref,
             base: row.base_ref,
             updated_at: row.updated_at,
+            checks: row.checks.map(WireCheckStatus::from),
         }
     }
 }

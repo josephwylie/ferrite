@@ -955,16 +955,16 @@ fn agents_started_together_draw_one_card_that_opens_on_their_rows(cx: &mut TestA
     child(&fake, "Birch", AgentStatus::Idle);
     child(&fake, "Cedar", AgentStatus::Idle);
     tick(cx);
-    let trigger = cx.debug_bounds("agent-card-Atlas").expect("one card");
-    assert!(cx.debug_bounds("agent-card-title").is_some());
-    assert!(cx.debug_bounds("agent-card-status").is_some());
+    let trigger = cx.debug_bounds("agent-step-Atlas").expect("one row for the steps");
+    assert!(cx.debug_bounds("agent-step-title").is_some());
+    assert!(cx.debug_bounds("agent-step-status").is_some());
     assert!(
         cx.debug_bounds("agent-row-Atlas").is_none(),
-        "shut, the card is its trigger alone"
+        "shut, the steps are their row alone"
     );
     cx.simulate_click(trigger.center(), gpui::Modifiers::none());
     cx.run_until_parked();
-    let panel = cx.debug_bounds("agent-card-panel").expect("it snaps open");
+    let panel = cx.debug_bounds("agent-step-panel").expect("it snaps open");
     for row in ["agent-row-Atlas", "agent-row-Birch", "agent-row-Cedar"] {
         let bounds = cx.debug_bounds(row).unwrap_or_else(|| panic!("{row}"));
         assert!(panel.contains(&bounds.center()), "{row} in the panel");
@@ -1285,7 +1285,7 @@ fn a_waiting_agent_opened_from_its_row_answers_its_own_request(cx: &mut TestAppC
     }
     tick(cx);
 
-    click(cx, "agent-card-Atlas");
+    click(cx, "agent-step-Atlas");
     click(cx, "agent-open-Cedar");
     assert_eq!(selected(&view, cx), Subject::Subagent(key("Cedar")));
     let serial = view.read_with(cx, |view, cx| {

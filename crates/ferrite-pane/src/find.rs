@@ -257,14 +257,14 @@ impl Find {
         marks(&self.query, active.map(|hit| hit.ordinal), &self.report)
     }
 
-    /// What the count reads: `3/17`, `no matches`, or nothing before a
-    /// query.
+    /// What the count reads: `3 of 17` (the prototype's `.find`), `no
+    /// matches`, or nothing before a query.
     pub fn count(&self) -> Option<SharedString> {
         if self.query.needle.is_empty() {
             return None;
         }
         Some(match self.active {
-            Some(at) => format!("{}/{}", at + 1, self.hits.len()).into(),
+            Some(at) => format!("{} of {}", at + 1, self.hits.len()).into(),
             None => "no matches".into(),
         })
     }
@@ -394,23 +394,23 @@ mod tests {
                 }),
                 "the first hit in view"
             );
-            assert_eq!(find.count().as_deref(), Some("2/4"));
+            assert_eq!(find.count().as_deref(), Some("2 of 4"));
             assert_eq!(find.step(true).map(|hit| hit.ordinal), Some(1));
             assert_eq!(find.step(true).map(|hit| hit.unit), Some(3));
             assert_eq!(find.step(true).map(|hit| hit.unit), Some(0), "wraps");
             assert_eq!(find.step(false).map(|hit| hit.unit), Some(3), "and back");
             assert!(!find.search(units, 0, cx), "the same query");
-            assert_eq!(find.count().as_deref(), Some("4/4"), "keeps its place");
+            assert_eq!(find.count().as_deref(), Some("4 of 4"), "keeps its place");
             // The first unit trimmed away: its index now names another
             // occurrence until the host puts the bar back on its own.
             find.go_to(1);
             find.search(units[1..].iter().copied(), 0, cx);
-            assert_eq!(find.count().as_deref(), Some("2/3"));
+            assert_eq!(find.count().as_deref(), Some("2 of 3"));
             find.keep(Hit {
                 unit: 1,
                 ordinal: 0,
             });
-            assert_eq!(find.count().as_deref(), Some("1/3"), "the same occurrence");
+            assert_eq!(find.count().as_deref(), Some("1 of 3"), "the same occurrence");
             find.type_query("BETA", cx);
             find.search(units, 0, cx);
             assert_eq!(find.count().as_deref(), Some("no matches"));

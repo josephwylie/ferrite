@@ -63,7 +63,6 @@ impl NavView {
                     .flex_1()
                     .min_h_0()
                     .child(list)
-                    .children(crate::edge_fades(&self.scroll))
                     .child(crate::scrollbar(&self.scroll, self.hovered)),
             )
             .children(self.undo_bar(window, cx))
@@ -224,11 +223,10 @@ impl NavView {
             now,
             reduced,
         });
-        let measure = crate::Measure::Text(cx, inputs.width);
         let ghosts = ghosts.into_iter().map(|ghost| {
             let (top, opacity) = ghost.at(now);
             let face = &ghost.face;
-            let face = crate::ghost_row(&face.row, face.kind, face.time.clone(), &measure);
+            let face = crate::ghost_row(&face.row, face.kind, face.time.clone());
             div()
                 .absolute()
                 .left_0()
@@ -309,7 +307,6 @@ impl NavView {
             self.thread_title(inputs, row, cx),
             self.listed_doors(inputs, row, cx),
             renaming(inputs, thread),
-            &crate::Measure::Text(cx, inputs.width),
         )
         .children(self.cursor_reveal(NavItem::Thread(thread)))
         .children(self.shown_reveal(row))
@@ -495,7 +492,6 @@ impl NavView {
                 held: false,
             },
             renaming(inputs, thread),
-            &crate::Measure::Text(cx, inputs.width),
         )
         .children(self.cursor_reveal(NavItem::Thread(thread)))
         .children(self.shown_reveal(row))

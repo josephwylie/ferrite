@@ -519,12 +519,12 @@ fn typed_text_survives_what_happens_around_it(cx: &mut TestAppContext) {
             "the notice covers {button}"
         );
     }
-    let board = bounds(cx, "factory-board".into());
+    let head = bounds(cx, "view-head".into());
     for button in ["factory-note-dismiss", "factory-new-task"] {
         let at = bounds(cx, button.into());
         assert!(
-            board.left() <= at.left() && at.right() <= board.right(),
-            "{button} in the head: {at:?} in {board:?}"
+            head.left() <= at.left() && at.right() <= head.right(),
+            "{button} in the head: {at:?} in {head:?}"
         );
     }
     click(cx, "factory-note-dismiss");

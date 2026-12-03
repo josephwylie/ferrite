@@ -86,7 +86,7 @@ fn find_scrolls_to_an_occurrence_the_list_has_not_laid_out(cx: &mut TestAppConte
     cx.simulate_input("needle");
     settle(&view, cx);
     let found = state(&view, cx).unwrap();
-    assert_eq!(found.count.as_deref(), Some("1/1"));
+    assert_eq!(found.count.as_deref(), Some("1 of 1"));
     let row = found.row.unwrap();
     let painted = found.painted.expect("the occurrence painted");
     let shown = viewport(&view, cx);
@@ -143,7 +143,7 @@ fn a_press_on_the_bar_takes_the_keys_back_from_the_composer(cx: &mut TestAppCont
     tick(cx);
     cx.simulate_input("mark");
     settle(&view, cx);
-    assert_eq!(state(&view, cx).unwrap().count.as_deref(), Some("1/1"));
+    assert_eq!(state(&view, cx).unwrap().count.as_deref(), Some("1 of 1"));
     assert_eq!(composer_text(&view, cx), "");
 }
 
@@ -184,22 +184,22 @@ fn find_steps_both_ways_and_wraps(cx: &mut TestAppContext) {
     settle(&view, cx);
     let count = |cx: &mut gpui::VisualTestContext| state(&view, cx).unwrap().count.unwrap();
     // Everything is in view: the first occurrence in view is the first.
-    assert_eq!(count(cx).as_ref(), "1/3");
+    assert_eq!(count(cx).as_ref(), "1 of 3");
     cx.simulate_keystrokes("enter");
     tick(cx);
-    assert_eq!(count(cx).as_ref(), "2/3", "⏎ steps forward");
+    assert_eq!(count(cx).as_ref(), "2 of 3", "⏎ steps forward");
     cx.simulate_keystrokes("cmd-g");
     tick(cx);
-    assert_eq!(count(cx).as_ref(), "3/3", "and ⌘G");
+    assert_eq!(count(cx).as_ref(), "3 of 3", "and ⌘G");
     cx.simulate_keystrokes("enter");
     tick(cx);
-    assert_eq!(count(cx).as_ref(), "1/3", "wrapping");
+    assert_eq!(count(cx).as_ref(), "1 of 3", "wrapping");
     cx.simulate_keystrokes("shift-enter");
     tick(cx);
-    assert_eq!(count(cx).as_ref(), "3/3", "⇧⏎ steps back");
+    assert_eq!(count(cx).as_ref(), "3 of 3", "⇧⏎ steps back");
     cx.simulate_keystrokes("cmd-shift-g");
     tick(cx);
-    assert_eq!(count(cx).as_ref(), "2/3", "and ⌘⇧G");
+    assert_eq!(count(cx).as_ref(), "2 of 3", "and ⌘⇧G");
     assert!(
         view.read_with(cx, |view, _| view.floats.palette.is_none()),
         "⌘G steps and opens nothing else"
@@ -212,7 +212,7 @@ fn find_steps_both_ways_and_wraps(cx: &mut TestAppContext) {
     // New text under the same query keeps the bar's place.
     say(&fake, "A late mark arrives.\n\n");
     tick(cx);
-    assert_eq!(count(cx).as_ref(), "2/4");
+    assert_eq!(count(cx).as_ref(), "2 of 4");
 }
 
 /// Output past `OUTPUT_INLINE_BYTES`, opened, scrolls in its own bounded
@@ -258,7 +258,7 @@ fn find_reaches_into_a_scrolling_output(cx: &mut TestAppContext) {
     cx.simulate_input("needle");
     settle(&view, cx);
     let found = state(&view, cx).unwrap();
-    assert_eq!(found.count.as_deref(), Some("1/1"));
+    assert_eq!(found.count.as_deref(), Some("1 of 1"));
     let painted = found.painted.expect("the occurrence painted");
     let shown = viewport(&view, cx);
     assert!(
@@ -335,7 +335,7 @@ fn find_opens_the_folds_that_hide_a_hit(cx: &mut TestAppContext) {
     let found = state(&view, cx).unwrap();
     assert_eq!(
         found.count.as_deref(),
-        Some("1/2"),
+        Some("1 of 2"),
         "folded text is counted"
     );
     assert!(
@@ -347,7 +347,7 @@ fn find_opens_the_folds_that_hide_a_hit(cx: &mut TestAppContext) {
 
     cx.simulate_keystrokes("enter");
     settle(&view, cx);
-    assert_eq!(state(&view, cx).unwrap().count.as_deref(), Some("2/2"));
+    assert_eq!(state(&view, cx).unwrap().count.as_deref(), Some("2 of 2"));
     assert!(!shut(&view, cx), "the call's output opened for its hit");
     in_view(&view, cx);
 
@@ -483,7 +483,7 @@ fn find_in_a_code_reader_centres_its_line(cx: &mut TestAppContext) {
     );
     cx.simulate_input("needle");
     tick(cx);
-    assert_eq!(reader_state(&view, cx).unwrap().0.as_deref(), Some("1/1"));
+    assert_eq!(reader_state(&view, cx).unwrap().0.as_deref(), Some("1 of 1"));
     let scrolled = view.read_with(cx, |view, cx| {
         view
             .preview_tab(0, cx)
@@ -544,7 +544,7 @@ fn find_in_a_markdown_reader_scrolls_to_the_occurrence(cx: &mut TestAppContext) 
         tick(cx);
     }
     let (count, painted) = reader_state(&view, cx).unwrap();
-    assert_eq!(count.as_deref(), Some("1/1"));
+    assert_eq!(count.as_deref(), Some("1 of 1"));
     let painted = painted.expect("the occurrence painted");
     let shown = view.read_with(cx, |view, cx| {
         view.preview_tab(0, cx).markdown_scroll.bounds()
@@ -613,7 +613,7 @@ fn find_in_a_markdown_reader_starts_in_view(cx: &mut TestAppContext) {
     cx.simulate_input("needle");
     settle_reader(&view, cx);
     let (count, painted) = reader_state(&view, cx).unwrap();
-    assert_eq!(count.as_deref(), Some("2/3"), "the needle in view");
+    assert_eq!(count.as_deref(), Some("2 of 3"), "the needle in view");
     assert!(reader_shows(&view, painted.expect("painted"), cx));
 }
 
@@ -640,11 +640,11 @@ fn find_counts_what_a_markdown_view_marks(cx: &mut TestAppContext) {
     open(cx);
     cx.simulate_input("alpha beta");
     settle_reader(&view, cx);
-    assert_eq!(reader_state(&view, cx).unwrap().0.as_deref(), Some("1/2"));
+    assert_eq!(reader_state(&view, cx).unwrap().0.as_deref(), Some("1 of 2"));
     cx.simulate_keystrokes("enter");
     settle_reader(&view, cx);
     let (count, painted) = reader_state(&view, cx).unwrap();
-    assert_eq!(count.as_deref(), Some("2/2"));
+    assert_eq!(count.as_deref(), Some("2 of 2"));
     assert!(
         reader_shows(&view, painted.expect("the last occurrence painted"), cx),
         "the bar's occurrence is the one brought into view"
@@ -654,7 +654,7 @@ fn find_counts_what_a_markdown_view_marks(cx: &mut TestAppContext) {
     cx.simulate_input("label");
     settle_reader(&view, cx);
     let (count, painted) = reader_state(&view, cx).unwrap();
-    assert_eq!(count.as_deref(), Some("1/1"));
+    assert_eq!(count.as_deref(), Some("1 of 1"));
     assert!(painted.is_some(), "the card reports where it painted");
 }
 
@@ -688,7 +688,7 @@ fn find_counts_a_fence_drawn_as_its_diagram(cx: &mut TestAppContext) {
     cx.simulate_input("needle");
     settle_reader(&view, cx);
     let (count, painted) = reader_state(&view, cx).unwrap();
-    assert_eq!(count.as_deref(), Some("1/2"));
+    assert_eq!(count.as_deref(), Some("1 of 2"));
     assert!(
         painted
             .expect("the diagram reports")
@@ -698,7 +698,7 @@ fn find_counts_a_fence_drawn_as_its_diagram(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     settle_reader(&view, cx);
     let (count, painted) = reader_state(&view, cx).unwrap();
-    assert_eq!(count.as_deref(), Some("2/2"));
+    assert_eq!(count.as_deref(), Some("2 of 2"));
     let painted = painted.expect("the last occurrence painted");
     assert!(
         painted.size.height < diagram.size.height,

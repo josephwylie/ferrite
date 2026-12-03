@@ -506,7 +506,7 @@ fn with_a_machine_off_a_new_thread_starts_on_this_computer(cx: &mut TestAppConte
 }
 
 /// Open on box's Connections row has Settings edit box, and the page says
-/// so atop it, as T3 Code's settings say the environment they apply to.
+/// so atop it; about this computer it says nothing.
 #[gpui::test]
 fn open_in_connections_names_the_machine_settings_edit(cx: &mut TestAppContext) {
     bind_production_keys(cx);
@@ -523,7 +523,7 @@ fn open_in_connections_names_the_machine_settings_edit(cx: &mut TestAppContext) 
         cx.update(|window, _| window.debug_text("settings-scope"))
             .map(|lines| lines.join(" "))
     };
-    assert_eq!(scope(cx).as_deref(), Some("Applying settings on this computer"));
+    assert_eq!(scope(cx), None, "this computer goes without saying");
     let open = connection_act(&view, "connection-open-1", cx);
     cx.update(|window, cx| open(window, cx));
     tick(cx);

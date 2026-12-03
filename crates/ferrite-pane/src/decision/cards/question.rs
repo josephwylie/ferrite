@@ -44,7 +44,6 @@ impl Cards {
         }
         let sending = request.submitting;
         let answers = forms.0.borrow()[&handle].answers.clone();
-        let scroll = forms.0.borrow()[&handle].scroll.clone();
         // The question the digit keys and the cursor pick in.
         let target = digit_question(&answers, &questions);
         let cursor = target.map(|qi| {
@@ -54,28 +53,7 @@ impl Cards {
                 .min(questions[qi].options.len().saturating_sub(1))
         });
         let single = questions.len() == 1;
-        let overlay = self.overlay;
-        let mut content = div()
-            .id(("question-content", handle.serial as usize))
-            .debug_selector(|| "question-scroll-content".into())
-            .w_full()
-            .min_w_0()
-            .flex_shrink_1()
-            .flex()
-            .flex_col()
-            .gap(px(theme::S5));
-        if self.overlay {
-            content = content
-                .max_h(px(if self.short {
-                    theme::DECISION_SHORT_BODY_MAX_H
-                } else {
-                    theme::DECISION_BODY_MAX_H
-                }))
-                .overflow_y_scroll()
-                .track_scroll(&scroll)
-                .vertical_scrollbar(&scroll)
-                .pr(px(theme::DECISION_SCROLL_GUTTER));
-        }
+        let mut content = div().w_full().min_w_0().flex_shrink_1().flex().flex_col().gap(px(theme::S5));
         for (qi, question) in questions.iter().enumerate() {
             let keyed = target == Some(qi);
             let multi = question.multi_select;
@@ -262,7 +240,7 @@ impl Cards {
             ))
             .into_any_element(),
         );
-        self.frame(decision::card(handle.serial, children), overlay)
+        self.frame(decision::card(handle.serial, children))
             .into_any_element()
     }
 }

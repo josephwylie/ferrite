@@ -106,7 +106,7 @@ pub(super) fn turn_end(block: BlockId, end: &ferrite_core::transcript::TurnEnd, 
             .min_w_0()
             .child(row_cx.selection.line(block, text, highlights)),
     );
-    components::tabular(activity_line(row_cx.grid(), None, words))
+    components::tabular(activity_line(row_cx.grid(), words))
         .debug_selector(|| "turn-stamp".into())
         .into_any_element()
 }

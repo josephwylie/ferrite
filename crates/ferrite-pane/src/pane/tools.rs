@@ -2,7 +2,7 @@
 //! disclosure that opens either.
 
 use super::*;
-use super::block::{content_row, mark_gutter, RowCx, ToolCx};
+use super::block::{content_row, RowCx, ToolCx};
 use super::prompt::inline_image;
 use super::turn_end::separators;
 
@@ -36,12 +36,10 @@ pub(crate) fn argument_is_path(tool: &ToolBlock) -> bool {
         && (file_tool || !tool.diffs.is_empty())
 }
 
-/// An activity row's line (a call, a group's summary, a visual, a notice,
-/// the stamp; the reference's `Edited 3 files ›`): plain words a step under
-/// the prose (`Grid::activity`) in `TEXT_2` on the row's own line, from
-/// the column's edge — no icon, no time — after a `mark` where the row has
-/// one (the stamp's `✻`).
-pub(crate) fn activity_line(grid: Grid, mark: Option<AnyElement>, words: Div) -> Div {
+/// An activity row's line (a visual's call, a turn's stamp): plain words a
+/// step under the prose (`Grid::activity`) in `TEXT_2` on the row's own
+/// line, from the column's edge.
+pub(crate) fn activity_line(grid: Grid, words: Div) -> Div {
     let small = grid.activity();
     div()
         .flex()
@@ -52,7 +50,6 @@ pub(crate) fn activity_line(grid: Grid, mark: Option<AnyElement>, words: Div) ->
         .relative()
         .text_size(px(small.size))
         .text_color(rgb(TEXT_2))
-        .children(mark.map(|mark| mark_gutter(grid, mark)))
         .child(words.flex().items_center().min_w_0())
 }
 
@@ -209,7 +206,7 @@ pub(super) fn thought_label(thought: &str, expanded: bool, live: bool) -> Shared
 /// decision record, why a page is missing): a step under the prose in
 /// `TEXT_2`.
 pub(crate) fn activity_note(grid: Grid) -> Div {
-    content_row(grid)
+    content_row()
         .text_size(px(grid.activity().size))
         .text_color(rgb(TEXT_2))
 }
@@ -583,16 +580,15 @@ pub(super) fn disclosure_parts(
     }
 }
 
-/// A reasoning row's click target: an overlay over the whole row, so the
-/// label toggles it too. The row keeps its own mark in the gutter (`∴`);
-/// the disclosure is the trailing chevron (`disclosure_chevron`). Nothing
-/// grounds the row under the pointer.
+/// A step row's click target (a call's, a group's, a thought's): an
+/// overlay over the whole row, so the label toggles it too. The row keeps
+/// its icon; the disclosure is the trailing chevron
+/// (`disclosure_chevron`). Nothing grounds the row under the pointer.
 pub fn tool_disclosure_control(
     call: &DisclosureId,
     expanded: bool,
     targeted: bool,
     focus: &FocusHandle,
-    hit: f32,
 ) -> Div {
     let tooltip = match (call, expanded) {
         (DisclosureId::Reasoning(_), false) => "Show reasoning",
@@ -602,9 +598,8 @@ pub fn tool_disclosure_control(
         (_, false) => "Show tool details",
         (_, true) => "Hide tool details",
     };
-    // The whole row is the target; its gutter keeps the named `hit` box
-    // (the 2-cell gutter, with the tooltip) where the row's mark hangs, so
-    // the pointer finds the same target it always has.
+    // The whole row is the target; the named box over the row's icon
+    // carries the tooltip.
     div()
         .absolute()
         .inset_0()
@@ -619,8 +614,7 @@ pub fn tool_disclosure_control(
             div()
                 .id(SharedString::from(format!("tool-button-{call}")))
                 .flex_shrink_0()
-                .w(px(hit))
-                .h(px(hit.max(theme::TOOL_DISCLOSURE_HIT)))
+                .size(px(theme::TOOL_DISCLOSURE_HIT))
                 .tooltip(ferrite_ui::menu::tooltip(tooltip)),
         )
 }

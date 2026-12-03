@@ -36,6 +36,7 @@ fn row(number: u64, title: &str, state: WirePrState) -> WirePrRow {
         head: format!("feature/{number}"),
         base: "main".into(),
         updated_at: "2026-11-12".into(),
+        checks: None,
     }
 }
 
@@ -299,7 +300,7 @@ fn a_project_pr_opened_on_code_reads_its_diff(cx: &mut TestAppContext) {
     lands(cx, "pr-body");
     click(cx, "pr-tab-Code");
     until(cx, |cx| read(7, cx) == Some(1));
-    click(cx, "prs-back");
+    click(cx, "view-head-prs");
     click(cx, "prs-row-3");
     until(cx, |cx| read(3, cx) == Some(0));
     assert_eq!(read(7, cx), Some(1), "the PR left keeps what it read");
@@ -365,9 +366,9 @@ fn a_pr_opened_again_is_read_again_and_follows_the_forge(cx: &mut TestAppContext
     lands(cx, "prs-row-7");
     click(cx, "prs-row-7");
     lands(cx, "pr-body");
-    assert!(shows(cx, "pr-pill"), "the header shows the PR lifecycle");
+    assert!(shows(cx, "prs-state"), "the head shows the PR lifecycle");
     assert_eq!(state(cx), Some(WirePrState::Open));
-    click(cx, "prs-back");
+    click(cx, "view-head-prs");
 
     world.view.update(cx, |view, cx| {
         view.cockpit.update(cx, |cockpit, _| cockpit.fixture_hold_pr_reads(world.path.clone()))
@@ -400,7 +401,7 @@ fn a_pr_opened_again_is_read_again_and_follows_the_forge(cx: &mut TestAppContext
         "the new forge state lands"
     );
     assert!(shows(cx, "pr-body"));
-    assert!(shows(cx, "pr-pill"));
+    assert!(shows(cx, "prs-state"));
 }
 
 /// On a Thread whose branch has a PR the footer keeps opening that PR in
@@ -508,10 +509,10 @@ fn a_foreign_pr_with_the_same_number_keeps_its_repository(cx: &mut TestAppContex
     });
 }
 
-/// The scope offers the window's Projects: one chosen reads its own
-/// list from its repository.
+/// The palette offers each Project's pull requests: one chosen reads its
+/// own list from its repository.
 #[gpui::test]
-fn the_scope_offers_the_windows_projects_and_reads_the_one_chosen(cx: &mut TestAppContext) {
+fn the_palette_offers_each_projects_list_and_reads_the_one_chosen(cx: &mut TestAppContext) {
     let (world, cx) = world("prs-scope", 1, two_rows(), false, cx);
     world.view.update(cx, |view, cx| {
         view.cockpit
@@ -519,14 +520,28 @@ fn the_scope_offers_the_windows_projects_and_reads_the_one_chosen(cx: &mut TestA
     });
     click(cx, "nav-pull-requests");
     lands(cx, "prs-row-3");
-    click(
-        cx,
-        &format!(
-            "prs-project-{}-{}",
-            world.project.machine().get(),
-            world.project.project().get()
-        ),
-    );
+    let title = world.view.read_with(cx, |view, cx| {
+        view.cockpit.read(cx).project(world.project).unwrap().title.clone()
+    });
+    let wanted = format!("Pull requests: {title}");
+    world.view.update_in(cx, |view, window, cx| {
+        view.open_palette(crate::palette::PaletteScope::All, &wanted, window, cx)
+    });
+    tick(cx);
+    world.view.update(cx, |view, cx| {
+        let palette = view.floats.palette.clone().expect("the palette");
+        palette.update(cx, |palette, cx| {
+            let at = palette
+                .survivors()
+                .iter()
+                .position(|row| row.name.as_ref() == wanted)
+                .unwrap_or_else(|| panic!("{wanted} among the rows"));
+            palette.set_cursor(at, cx);
+        });
+    });
+    tick(cx);
+    cx.simulate_keystrokes("enter");
+    tick(cx);
     lands(cx, "prs-row-9");
     assert!(!shows(cx, "prs-row-3"), "the chosen Project's list, not the last one's");
 }
@@ -567,7 +582,7 @@ fn a_pr_opened_again_keeps_the_view_it_was_left_on(cx: &mut TestAppContext) {
     lands(cx, "pr-body");
     click(cx, "pr-tab-Timeline");
     lands(cx, "pr-snippet-0");
-    click(cx, "prs-back");
+    click(cx, "view-head-prs");
     click(cx, "prs-row-7");
     lands(cx, "pr-snippet-0");
 }

@@ -1183,7 +1183,6 @@ impl ConnectionsView {
         let mut remote = vec![settings::Row::new(
             "Add environment",
             "SSH host alias username port",
-            vec![],
             settings::Control::ConnectionForm(form),
         )];
         for Listed {
@@ -1382,7 +1381,6 @@ fn connection_row(row: settings::ConnectionRow) -> settings::Row {
     settings::Row::new(
         row.name.clone(),
         row.target.clone(),
-        vec![row.status.clone()],
         settings::Control::ConnectionRow(row),
     )
 }
@@ -1490,7 +1488,6 @@ mod tests {
     /// it as the sheet host lays it.
     struct Host {
         page: Entity<ConnectionsView>,
-        search: Entity<InputState>,
         focus: FocusHandle,
     }
 
@@ -1500,11 +1497,9 @@ mod tests {
             let sheet = ferrite_ui::frame::SettingsSheet {
                 pages: vec![settings::page(settings::PageKey::Connections, groups)],
                 selected: settings::PageKey::Connections,
-                search: self.search.clone(),
                 focus: self.focus.clone(),
                 select: Rc::new(|_, _, _| {}),
                 step: Box::new(|_, _, _| {}),
-                close: Box::new(|_, _| {}),
             };
             let drawn = ferrite_ui::frame::active().settings(sheet, window, cx);
             div()
@@ -1534,9 +1529,8 @@ mod tests {
         launch(cx);
         let kept = cx.new(|_| Kept(inputs));
         let source = Source::of(&kept, |kept: &Kept, _: &(), _| Some(kept.0.clone()));
-        let (host, cx) = mount(cx, move |window, cx| Host {
+        let (host, cx) = mount(cx, move |_, cx| Host {
             page: cx.new(|_| ConnectionsView::new(source)),
-            search: cx.new(|cx| InputState::new(window, cx).placeholder("Search")),
             focus: cx.focus_handle(),
         });
         cx.simulate_resize(gpui::size(px(1000.), px(700.)));

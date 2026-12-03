@@ -302,7 +302,7 @@ pub(super) fn running_tests(
     grid: Grid,
 ) -> Div {
     let small = grid.activity();
-    let line = content_row(grid)
+    let line = content_row()
         .debug_selector(|| "tool-test-progress".into())
         .items_center()
         .text_size(px(small.size))
@@ -1115,7 +1115,7 @@ pub(super) fn render_diff(
                 .font_family(theme::FONT_CODE)
                 .child(trail_diff_stat(diff.added, diff.removed)),
         );
-    content_row(content).pt(px(theme::S3)).child(
+    content_row().pt(px(theme::S3)).child(
         on_cells(diff_well(grid))
             .debug_selector(|| "diff-box".into())
             .py(px(0.))

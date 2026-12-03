@@ -245,21 +245,13 @@ fn a_failed_threads_dot_is_blocked_until_the_failure_is_seen(cx: &mut TestAppCon
     view.read_with(cx, |view, cx| {
         let thread = view.cockpit.read(cx).threads()[0];
         let row = view.thread_row(thread, cx);
+        assert_eq!(row.status, nav::ThreadState::Failed, "unseen, it failed");
         assert_eq!(
-            row.tail,
-            nav::NavTail::Failed,
-            "unseen, the tail says failed"
+            row.status.mark(),
+            Some(ferrite_ui::status_mark::Mark::Dot(ferrite_ui::theme::DANGER)),
+            "its row wears the red dot"
         );
-        assert_eq!(
-            row.status.ink(),
-            ferrite_ui::theme::DANGER,
-            "and the nav and rail mark say it too"
-        );
-        assert_eq!(
-            pane::thread_word(view.cockpit.read(cx).thread(thread).unwrap(), None, true),
-            Some(pane::HeadSlot::Failed),
-            "the Pane's word agrees"
-        );
+        assert_eq!(row.status.word(), Some(ferrite_ui::theme::words::FAILED));
     });
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
@@ -267,12 +259,8 @@ fn a_failed_threads_dot_is_blocked_until_the_failure_is_seen(cx: &mut TestAppCon
         let thread = view.cockpit.read(cx).threads()[0];
         assert!(!view.cockpit.read(cx).notifications(view.cockpit.read(cx).first_machine()).attention(thread.thread()), "seen");
         let row = view.thread_row(thread, cx);
-        assert_ne!(row.tail, nav::NavTail::Failed, "seen, it says nothing");
-        assert_eq!(row.status, nav::RowStatus::Idle, "and wears no dot");
-        assert_eq!(
-            pane::thread_word(view.cockpit.read(cx).thread(thread).unwrap(), None, false),
-            None,
-            "nor does the Pane"
-        );
+        assert_eq!(row.status, nav::ThreadState::Rest, "seen, it is at rest");
+        assert_eq!(row.status.mark(), None, "and wears no dot");
+        assert_eq!(row.status.word(), None, "nor says a word");
     });
 }

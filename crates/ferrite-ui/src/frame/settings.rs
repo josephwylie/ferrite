@@ -1,16 +1,15 @@
 //! What the Settings sheet holds: pages of groups of rows, each row a
 //! setting and the control that changes it. The Cockpit says which
 //! settings exist and what a change does (`CockpitView::change_settings`
-//! owns values and persistence); the frame lays them out, searches them
-//! and draws their controls (`ferrite-frame`).
+//! owns values and persistence); the frame lays them out and draws their
+//! controls (`ferrite-frame`).
 
 use std::rc::Rc;
 
 use gpui::component::input::InputState;
 use gpui::{App, Entity, FocusHandle, SharedString, Window};
 
-/// The Settings pages, in sidebar order. `About` is pinned to the
-/// sidebar's foot, apart from the settings.
+/// The Settings pages, in sidebar order, `About` last among them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PageKey {
     #[default]
@@ -302,8 +301,7 @@ pub enum Control {
     },
 }
 
-/// One setting: its label, an optional one-line hint, the words search
-/// also finds it by (every option label), and its control.
+/// One setting: its label, an optional one-line hint, and its control.
 #[derive(Clone)]
 pub struct Row {
     pub title: SharedString,
@@ -311,7 +309,6 @@ pub struct Row {
     /// The chord the hint opens with, as `components::bound_chord` spells
     /// this platform's key table (`cmd-B`, `ctrl-B`): drawn as keys.
     pub keys: Option<SharedString>,
-    pub words: Vec<SharedString>,
     pub control: Control,
     /// A dependent setting, drawn indented under the row before it.
     pub nested: bool,
@@ -330,17 +327,11 @@ pub enum GivesWay {
 }
 
 impl Row {
-    pub fn new(
-        title: impl Into<SharedString>,
-        hint: impl Into<SharedString>,
-        words: Vec<SharedString>,
-        control: Control,
-    ) -> Self {
+    pub fn new(title: impl Into<SharedString>, hint: impl Into<SharedString>, control: Control) -> Self {
         Self {
             title: title.into(),
             hint: hint.into(),
             keys: None,
-            words,
             control,
             nested: false,
         }
@@ -369,18 +360,6 @@ impl Row {
             Control::Action { button: None, .. } => GivesWay::ActionValue,
             _ => GivesWay::Label,
         }
-    }
-
-    /// Case-insensitive substring on the label, the hint, the option
-    /// labels, and the group and page it sits in (`claude` finds every
-    /// Claude row).
-    pub fn matches(&self, query: &str, page: &str, group: Option<&str>) -> bool {
-        let query = query.to_lowercase();
-        [self.title.as_ref(), self.hint.as_ref(), page]
-            .into_iter()
-            .chain(group)
-            .chain(self.words.iter().map(|word| word.as_ref()))
-            .any(|text| text.to_lowercase().contains(&query))
     }
 }
 
@@ -425,9 +404,10 @@ impl Group {
 pub struct Page {
     pub key: PageKey,
     pub groups: Vec<Group>,
-    /// What the page's settings apply to, said atop it (T3 Code's scope
-    /// sentence, `Applying settings on box`); a group that alone applies
-    /// to a machine says it in its own `Applies to` row.
+    /// The other machine the page's settings apply to, said atop it in
+    /// `TEXT_3` (`Applying settings on box`); about this computer, nothing.
+    /// A group that alone applies to a machine says it in its own
+    /// `Applies to` row.
     pub scope: Option<SharedString>,
 }
 
@@ -474,19 +454,12 @@ pub fn choices<T: Clone + 'static>(
     if options.len() > 3 {
         return chooser(id, title, detail, options, change);
     }
-    let keywords: Vec<_> = options.iter().map(|(label, _, _)| label.clone()).collect();
     let (options, pick) = erase(options, change);
-    Row::new(
-        title,
-        detail,
-        keywords,
-        Control::Tokens { id, options, pick },
-    )
+    Row::new(title, detail, Control::Tokens { id, options, pick })
 }
 
 /// A choice from a list: the current value and a chevron; the menu keeps
-/// every value, the standing one checked. Search also indexes the hidden
-/// labels.
+/// every value, the standing one checked.
 pub fn chooser<T: Clone + 'static>(
     id: &'static str,
     title: &'static str,
@@ -494,7 +467,6 @@ pub fn chooser<T: Clone + 'static>(
     options: Vec<(SharedString, bool, T)>,
     change: impl Fn(T, &mut App) + 'static,
 ) -> Row {
-    let keywords: Vec<_> = options.iter().map(|(label, _, _)| label.clone()).collect();
     let selected = options
         .iter()
         .find(|(_, selected, _)| *selected)
@@ -504,7 +476,6 @@ pub fn chooser<T: Clone + 'static>(
     Row::new(
         title,
         detail,
-        keywords,
         Control::Chooser {
             id,
             selected,
@@ -549,7 +520,6 @@ pub fn toggle(
     Row::new(
         title,
         detail,
-        Vec::new(),
         Control::Toggle {
             id,
             checked,
@@ -571,7 +541,6 @@ pub fn stepper(
     Row::new(
         title,
         detail,
-        vec![value.clone()],
         Control::Stepper {
             id,
             value,
@@ -584,7 +553,7 @@ pub fn stepper(
 
 /// A file the operator may choose in place of a built-in (a sound): its
 /// name, or `built_in`'s words, then a token per `acts` (`Play`,
-/// `Choose…`, `Use built-in`). Searchable by the name.
+/// `Choose…`, `Use built-in`).
 pub fn file_choice(
     id: &'static str,
     title: &'static str,
@@ -597,16 +566,11 @@ pub fn file_choice(
         .and_then(|file| file.file_name())
         .map(|name| name.to_string_lossy().into_owned().into())
         .unwrap_or_else(|| built_in.into());
-    Row::new(
-        title,
-        detail,
-        vec![value.clone()],
-        Control::FileChoice { id, value, acts },
-    )
+    Row::new(title, detail, Control::FileChoice { id, value, acts })
 }
 
 /// A row whose title and hint are the operator's own words (a machine's
-/// name and ssh target), offering a token per act. Searchable by both.
+/// name and ssh target), offering a token per act.
 pub fn named(
     id: &'static str,
     nth: usize,
@@ -614,8 +578,7 @@ pub fn named(
     detail: SharedString,
     acts: Vec<(SharedString, Act)>,
 ) -> Row {
-    let words = vec![title.clone(), detail.clone()];
-    Row::new(title, detail, words, Control::Named { id, nth, acts })
+    Row::new(title, detail, Control::Named { id, nth, acts })
 }
 
 /// A field, and the token that takes what is typed in it.
@@ -630,7 +593,6 @@ pub fn entry(
     Row::new(
         title,
         detail,
-        Vec::new(),
         Control::Entry {
             id,
             field,
@@ -641,10 +603,8 @@ pub fn entry(
 }
 
 /// A read-only fact (About): its key at the left, its value at the right.
-/// Searchable by both.
 pub fn fact(title: &'static str, value: SharedString) -> Row {
-    let words = vec![value.clone()];
-    Row::new(title, "", words, Control::Fact { value })
+    Row::new(title, "", Control::Fact { value })
 }
 
 /// A row that says where something stands (its hint) and, when there is
@@ -658,13 +618,9 @@ pub fn action(
     button: Option<SharedString>,
     act: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Row {
-    let words = std::iter::once(value.clone())
-        .chain(button.iter().cloned())
-        .collect();
     Row::new(
         title,
         detail,
-        words,
         Control::Action {
             id,
             value,
@@ -683,11 +639,9 @@ pub fn path_fact(
     on_copy: impl Fn(&mut App) + 'static,
 ) -> Row {
     let shown: SharedString = home_relative(&path, std::env::var("HOME").ok().as_deref()).into();
-    let words = vec![shown.clone(), path.clone().into()];
     Row::new(
         title,
         "",
-        words,
         Control::PathFact {
             path,
             shown,

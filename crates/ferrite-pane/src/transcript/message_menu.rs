@@ -300,8 +300,9 @@ impl TranscriptView {
 /// The answer's `⋯`'s tooltip, Claude's.
 pub(super) const MORE_LABEL: &str = "Message actions";
 
-/// A message's menu, its top left corner at the press that opened it,
-/// kept inside the window, over everything after it.
+/// A message's menu, its top left corner at `at` (the right press that
+/// opened it, or under its `⋯`), kept inside the window, over everything
+/// after it.
 fn hang_menu(id: &'static str, at: gpui::Point<gpui::Pixels>, shell: gpui::Div) -> AnyElement {
     gpui::deferred(
         gpui::anchored()

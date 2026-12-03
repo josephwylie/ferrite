@@ -7,7 +7,9 @@ use ferrite_ui::frame::settings::{
     ConnectionAction, ConnectionForm, ConnectionMode, ConnectionRow, ConnectionSuggestions,
     ConnectionSync, WindowAct,
 };
+use gpui::component::input::InputState;
 use gpui::component::ElementExt;
+use gpui::Entity;
 
 /// A setting's name: 13/500 `TEXT`.
 fn name(value: impl Into<SharedString>) -> Div {

@@ -622,6 +622,8 @@ pub struct PrRow {
     pub base_ref: String,
     /// The forge's ISO-8601 time of the last change.
     pub updated_at: String,
+    /// Its head commit's checks, rolled up; none when none ran.
+    pub checks: Option<CheckStatus>,
 }
 
 /// A repository's pull requests, most recently changed first.
@@ -699,7 +701,7 @@ pub fn list(
             "query($o:String!,$n:String!){{repository(owner:$o,name:$n){{\
              pullRequests(first:{LIST_CAP},states:[{}],orderBy:{{field:UPDATED_AT,direction:DESC}}){{\
              pageInfo{{hasNextPage}} nodes{{number title url state isDraft headRefName baseRefName \
-             updatedAt author{{login}}}}}}}}}}",
+             updatedAt author{{login}} commits(last:1){{nodes{{commit{{statusCheckRollup{{state}}}}}}}}}}}}}}}}",
             filter.states()
         );
         let vars = [
@@ -734,6 +736,9 @@ fn parse_list(connection: &Value) -> Option<PrList> {
             head_ref: node["headRefName"].as_str().unwrap_or_default().to_string(),
             base_ref: node["baseRefName"].as_str().unwrap_or_default().to_string(),
             updated_at: node["updatedAt"].as_str().unwrap_or_default().to_string(),
+            checks: rollup_state(
+                node["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"].as_str(),
+            ),
         })
         .collect();
     Some(PrList { rows, more: connection["pageInfo"]["hasNextPage"].as_bool().unwrap_or(false) })
@@ -1275,6 +1280,18 @@ fn build_snapshot(node: &Value, sync: Sync) -> PrSnapshot {
     }
 }
 
+/// A commit's checks rolled up, as GitHub says it (`StatusState`): none
+/// when none ran.
+fn rollup_state(state: Option<&str>) -> Option<CheckStatus> {
+    match state? {
+        "SUCCESS" => Some(CheckStatus::Success),
+        "FAILURE" | "ERROR" => Some(CheckStatus::Failure),
+        "PENDING" => Some(CheckStatus::Running),
+        "EXPECTED" => Some(CheckStatus::Pending),
+        _ => None,
+    }
+}
+
 fn parse_state(s: &str) -> PrState {
     match s {
         "MERGED" => PrState::Merged,
@@ -1604,6 +1621,24 @@ mod tests {
         assert_eq!(derive_merge(Some("UNKNOWN"), Some("DIRTY")), Merge::Conflicting);
         assert_eq!(derive_merge(None, Some("DIRTY")), Merge::Conflicting);
         assert_eq!(derive_merge(None, None), Merge::Clean);
+    }
+
+    #[test]
+    fn a_list_row_carries_its_head_commits_checks_rolled_up() {
+        let connection = serde_json::json!({
+            "pageInfo": {"hasNextPage": false},
+            "nodes": [
+                {"number": 9, "state": "OPEN",
+                 "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "PENDING"}}}]}},
+                {"number": 8, "state": "OPEN",
+                 "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "ERROR"}}}]}},
+                {"number": 7, "state": "OPEN",
+                 "commits": {"nodes": [{"commit": {"statusCheckRollup": null}}]}},
+            ]
+        });
+        let rows = parse_list(&connection).unwrap().rows;
+        let checks: Vec<_> = rows.iter().map(|row| row.checks).collect();
+        assert_eq!(checks, [Some(CheckStatus::Running), Some(CheckStatus::Failure), None]);
     }
 
     #[test]

@@ -320,9 +320,6 @@ impl TranscriptView {
         let Some(block) = blocks.first() else {
             return div().into_any_element();
         };
-        if matches!(&block.body, Body::Thinking(text) if text.trim().is_empty()) {
-            return div().into_any_element();
-        }
         if let Some(visual) = crate::visual::visual_of(block) {
             return self.visuals.row(
                 block.id,
@@ -334,7 +331,7 @@ impl TranscriptView {
             );
         }
         let row_cx = self.row_cx(selection);
-        if row.kind() == RowKind::Group {
+        if matches!(row.kind(), RowKind::Group | RowKind::Agents) {
             return self.render_group(row, &row_cx, view, window);
         }
         if let (Body::Prompt(line), None) = (&block.body, &block.wake) {
@@ -415,8 +412,6 @@ impl TranscriptView {
                 .into_any_element();
         }
         match &block.body {
-            // A step pressed is on its way as the next prompt: the box is spent.
-            Body::WrapUp(wrap) if self.used_steps.contains(&wrap.call) => div().into_any_element(),
             Body::WrapUp(wrap) => pane::render_wrap_up(
                 view.as_ref()
                     .map_or_else(Vec::new, |view| wrap_up_steps(wrap, view, cx)),
@@ -555,7 +550,7 @@ impl TranscriptView {
         let disclosure = view
             .clone()
             .map(|view| self.disclosure_control(&id, true, view));
-        if pane::is_agent_card(row.blocks(), &self.input.presentation.agents) {
+        if pane::is_agent_steps(row.blocks(), &self.input.presentation.agents) {
             let clock = pane::AgentClock::across(
                 pane::group_tools(row.blocks())
                     .filter_map(|tool| self.input.presentation.agents.get(&tool.call)?.clock),
@@ -568,10 +563,10 @@ impl TranscriptView {
             } else {
                 Vec::new()
             };
-            return pane::render_agent_card(
+            return pane::render_agent_steps(
                 row.blocks(),
                 row_cx,
-                pane::AgentCardCx {
+                pane::AgentStepsCx {
                     disclosure,
                     open: expanded,
                     clock,
@@ -644,7 +639,6 @@ impl TranscriptView {
             expanded,
             targeted,
             &self.input.presentation.disclosure_focus,
-            self.grid().gutter(),
         )
         // The disclosure overlay fills the rendered header. Keep the handler
         // on it so the chevron, label, and trailing row text share one target.

@@ -27,6 +27,10 @@ Seeding, with no model and no network:
   `codex` (fixtures/bin/codex) only answers --version: it outranks the
   installed Codex, so the model picker shows Ferrite's own Codex list. Both
   are linked from /tmp/ferrite-look/bin-<run>, the path Settings › About shows.
+- The forge is the host's `gh` with a config of the run's own, which sends
+  every request to a Unix socket scenes.py answers (forge.py): the
+  prototype's pull requests, and no PR for any branch. The run's repo has a
+  GitHub origin only while the Pull requests state shows it.
 - The run's repo (Project 1, renamed Ferrite) gets a small Rust tree with a
   branch `feat/one-token-set` three commits ahead of main plus uncommitted
   edits, so Changes, Review and the @ menu have real content. Storefront,
@@ -70,6 +74,8 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+import forge
 
 HERE = Path(__file__).resolve().parent
 CHECKOUT = HERE.parent.parent
@@ -118,6 +124,7 @@ class Run:
         # Links to the fake CLIs, so Settings › About names this path and
         # not the checkout's.
         self.bin = Path(f"/tmp/ferrite-look/bin-{run_id}")
+        self.forge = forge.Forge(f"/tmp/ferrite-look/gh-{run_id}")
         self.evidence = CHECKOUT / "target" / "verify-ferrite" / run_id
         env = dict(os.environ)
         for name in ("FERRITE_SOCKET", "FERRITE_THREAD_ID", "FERRITE_BIN"):
@@ -128,6 +135,7 @@ class Run:
         env["FV_RUN"] = run_id
         env["SHELL"] = "/bin/zsh"
         env["ZDOTDIR"] = str(FIXTURES / "zsh")  # the Terminal tab's prompt and test run
+        env.update(forge.env(self.forge.folder))
         env.update(extra_env or {})
         self.env = env
         self.launched = False
@@ -155,6 +163,7 @@ class Run:
         self.bin.mkdir(parents=True)
         for cli in (FIXTURES / "bin").iterdir():
             (self.bin / cli.name).symlink_to(cli)
+        self.forge.start()
         started = time.monotonic()
         self.fv("launch", self.id)
         self.launched = True
@@ -166,6 +175,7 @@ class Run:
             self.launched = False
         shutil.rmtree(self.signals, ignore_errors=True)
         shutil.rmtree(self.bin, ignore_errors=True)
+        self.forge.stop()
 
     def cli(self, *args, check=True):
         done = self.fv("cli", "--", *args, check=check)
@@ -656,8 +666,13 @@ def s_live_finished(look):
 def s_agents(look):
     look.main("agents")
     if look.run.find("agent-open-toolu_look_audit") is None:
-        look.run.click("agent-card-title")
+        look.run.click("agent-step-title")
         look.run.wait("agent-open-toolu_look_audit")
+        # The pointer rests left of the column, so the row is not drawn
+        # hovered.
+        row = look.run.find("agent-step-title")
+        look.run.click(x=row["x"] - 60, y=row["y"] + row["height"] / 2)
+        time.sleep(0.4)
 
 
 @state("agent", "A subagent's own view, opened from its row.")
@@ -672,10 +687,10 @@ def s_rich(look):
     look.main("rich")
 
 
-@state("pop-message", "The answer's menu (right press on the answer).", panel=False)
+@state("pop-message", "The answer's menu, from its ⋯.")
 def s_pop_message(look):
     look.main("rich")
-    look.run.click("transcript-answer", right=True)
+    look.run.click("answer-more")
     look.run.wait("answer-menu")
 
 
@@ -812,23 +827,34 @@ def transcript_key(look, key):
 def s_scroll_end(look):
     look.main("")
     open_steps(look)
+    # The prototype opens the thoughts and the reads too: the third
+    # summary's row, then the two above it, bottom up so none moves.
+    last = look.run.find("tool-group-summary")
+    middle = last["y"] + last["height"] / 2
+    for above in (1, 2):
+        look.run.click(x=last["x"] + 40, y=middle - above * 24)
+        time.sleep(0.5)
+    look.run.click(x=last["x"] - 60, y=middle)
     transcript_key(look, "home")
     look.run.wait("scroll-to-end")
 
 
-@state("cite-pill", "Text selected in the answer: the Cite pill.", panel=False)
+@state("cite-pill", "Text selected in the answer: the Cite pill.")
 def s_cite_pill(look):
     look.main("")
     box = look.run.find("transcript-answer")
     if box is None:
         raise Refused("no transcript-answer drawn")
-    x, y = int(box["x"]), int(box["y"] + 10)
-    look.run.cli("window", "drag", "--from-x", x + 2, "--from-y", y, "--to-x", x + 330, "--to-y", y)
+    # The prototype's drag: 8 into the paragraph, from its left edge over
+    # six tenths of its width.
+    x, y = int(box["x"]), int(box["y"] + 8)
+    to = int(box["x"] + 0.6 * box["width"])
+    look.run.cli("window", "drag", "--from-x", x + 1, "--from-y", y, "--to-x", to, "--to-y", y)
     look.run.wait("selection-reply")
     time.sleep(0.3)
 
 
-@state("cite-pop", "The Cite pill pressed: its comment popover.", panel=False)
+@state("cite-pop", "The Cite pill pressed: its comment popover.")
 def s_cite_pop(look):
     s_cite_pill(look)
     look.run.click("selection-reply-quote")
@@ -874,24 +900,38 @@ def s_find(look):
     time.sleep(0.4)
 
 
-@state("review", "Review beside the Thread: the branch's diff.", panel=False)
-def s_review(look):
+def review_open(look):
     look.main("")
     palette(look, "Review branch")
-    look.run.wait("review")
+    look.run.wait("review-lines")
     time.sleep(0.8)
+
+
+@state("review", "Review beside the Thread: the branch's diff, a comment on its first added line.", panel=False)
+def s_review(look):
+    review_open(look)
+    # card.rs opens first, under its row: two lines of context, twelve
+    # removed, then the first added line.
+    look.run.click("review-line-15")
+    look.run.key("c")
+    look.run.wait("review-comment-field")
+    look.run.type("Name these by job, not by depth.")
+    look.run.key("enter")
+    look.run.wait("review-comment")
+    look.run.click("composer-block")
+    time.sleep(0.4)
 
 
 @state("review-bases", "Review's base picker.", panel=False)
 def s_review_bases(look):
-    s_review(look)
+    review_open(look)
     look.run.key("shift-b")
     look.run.wait("review-bases")
 
 
 @state("review-comment", "A comment being written on a Review line.", panel=False)
 def s_review_comment(look):
-    s_review(look)
+    review_open(look)
     look.run.key("c")
     look.run.wait("review-comment-field")
 
@@ -925,7 +965,7 @@ for _sid, _press, _landmark, _note in (
         ("factory-workflows", "factory-tab-workflows", "workflows-empty", "the Workflows tab: none yet"),
         ("factory-archive", "factory-archive", "factory-archive-list", "the Archive"),
         ("factory-new-task", "factory-new-task", "new-task-card", "the New task sheet"),
-        ("factory-task", "factory-card-t-3", "task-panel", "a Task that asks a question, opened")):
+        ("factory-task", "factory-card-t-5", "task-panel", "a Task that asks a question, opened")):
     def _factory_driver(press, landmark):
         def driver(look):
             factory_board(look)
@@ -939,9 +979,11 @@ for _sid, _press, _landmark, _note in (
 @state("prs", "The Pull requests board.", panel=False)
 def s_prs(look):
     look.main("")
+    git(look.run.repo, "remote", "add", "origin", f"{forge.REPOSITORY}.git")
     look.run.click("nav-pull-requests")
     look.run.wait("prs-board")
-    time.sleep(1.0)
+    look.run.wait(f"prs-row-{forge.PULL_REQUESTS[-1][0]}")
+    time.sleep(0.4)
 
 
 @state("settings", "Settings › Connections.", panel=False)
@@ -1334,8 +1376,7 @@ def toggle_suggestions(look):
     run = look.run
     run.key("cmd-,")
     run.wait("settings-card")
-    run.click("settings-search")
-    run.type("Suggest")
+    run.click("settings-page-behaviour")
     run.wait("settings-placeholder-suggestions")
     run.click("settings-placeholder-suggestions")
     time.sleep(0.4)
@@ -1352,15 +1393,29 @@ def s_allowance_warning(look):
 
 
 def seed_factory(look):
+    """The prototype's board: two at work at once (Settings › Behaviour), so
+    the Tasks that end, give up or ask go first and free their places, then
+    two hold Working and the last three wait in Queued."""
     def build():
         run = look.run
         project = run.cli("project", "list")["projects"]
         pid = next(p["id"] for p in project if p["label"] == "Storefront")
-        for title in ("Checkout keeps the cart", "Toast timing for a finish", "Which currency for refunds?",
-                      "Push to the release branch", "Rate limit the sign-in route", "Lightbox closes on Escape",
-                      "Tax rounding in the invoice PDF", "Empty state for search", "Nav rail folds at 208px"):
-            run.cli("task", "start", title, "--project", pid)
-        time.sleep(8.0)
+        run.key("cmd-,")
+        run.wait("settings-card")
+        run.click("settings-page-behaviour")
+        run.click("settings-factory-limit-0")
+        run.key("escape")
+        started = {}
+        for title in ("Upgrade Postgres to 18", "Mermaid diagrams draw on screen", "Allowance warning at 80%",
+                      "Session import picker", "Which currency for refunds?", "Push to the release branch",
+                      "Checkout keeps the cart", "Toast timing for a finish", "Rate limit the sign-in route",
+                      "Lightbox closes on Escape", "Tax rounding in the invoice PDF", "Empty state for search",
+                      "Nav rail folds at 208px"):
+            started[title] = run.cli("task", "start", title, "--project", pid)["task"]["id"]
+        time.sleep(10.0)
+        # Unable to go on, it waits on you; stopped, it is the Stopped lane's.
+        run.cli("task", "stop", started["Upgrade Postgres to 18"])
+        time.sleep(1.0)
     look.once("factory", build)
 
 
@@ -1482,6 +1537,8 @@ def settle(look, sid):
         pointer_off_nav(look)
     if sid == "ghost-text":
         toggle_suggestions(look)
+    if sid == "prs":  # the repo off the forge again
+        git(look.run.repo, "remote", "remove", "origin")
     if sid == "shelf-parked":  # the shelf folded on its last row, the list back at its top
         for key in ("cmd-shift-e", "end", "left", "home", "escape"):
             look.run.key(key)
@@ -1530,7 +1587,8 @@ def reopen(look, sid):
     landmark = {"pop-attach": "choice-menu", "pop-mode": "mode-menu", "pop-model": "model-picker",
                 "pop-usage": "plan-usage-card", "pop-title": "context-menu", "pop-message": "answer-menu",
                 "menu-slash": "composer-menu-drawer", "menu-at": "composer-menu-drawer",
-                "menu-skill": "composer-menu-drawer", "palette": "palette", "find": "find-bar"}.get(sid)
+                "menu-skill": "composer-menu-drawer", "palette": "palette", "find": "find-bar",
+                "cite-pill": "selection-reply", "cite-pop": "cite-comment-field"}.get(sid)
     if landmark and look.run.find(landmark) is None:
         STATES[sid][0](look)
         time.sleep(0.4)
@@ -1623,6 +1681,18 @@ def m_hover(look):
     look.run.wait("composer-attach")
     return lambda: look.run.cli("window", "drag", "--from-selector", "composer-block",
                                 "--to-selector", "composer-attach")
+
+
+@motion("rowhover", "The pointer coming to rest on a sidebar row (a row's hover blend).")
+def m_rowhover(look):
+    other = look.start("Hover target", prompt="Make find mark native text.")
+    tid = look.start("Row hover", focus=True, prompt="Make find mark native text.")
+    look.focus(tid)
+    look.run.wait(f"nav-thread-{other}")
+    # The slowed clock slows the list's own moves too: let them land.
+    time.sleep(float(look.run.env.get("FERRITE_MOTION_SCALE", "1")) * 0.4)
+    return lambda: look.run.cli("window", "drag", "--from-selector", "composer-block",
+                                "--to-selector", f"nav-thread-{other}")
 
 
 @motion("popover", "The model picker opening.")

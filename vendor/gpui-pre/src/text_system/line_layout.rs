@@ -244,8 +244,11 @@ impl LineLayout {
 
             let next_x = glyphs.peek().map_or(self.width, |(_, _, x)| *x);
             let width = next_x - last_boundary_x;
+            // Ferrite's patch: a space after the line's first word hangs, as
+            // in `LineWrapper::wrap_line`.
+            let hangs = ch == ' ' && first_non_whitespace_ix.is_some();
 
-            if width > wrap_width && boundary > last_boundary {
+            if width > wrap_width && boundary > last_boundary && !hangs {
                 // When used line_clamp, we should limit the number of lines.
                 if let Some(max_lines) = max_lines
                     && boundaries.len() >= max_lines.saturating_sub(1)

@@ -687,12 +687,11 @@ pub(super) fn menu_surface<K, V: 'static>(
     // the longest name shown, measured in the row's face (a match
     // draws at `W_LABEL`), so no name is ever cut.
     let label_w = matches!(text, Some(Kind::Commands)).then(|| {
-        // A label's advance reads no column width.
-        let measure = nav::Measure::Text(cx, 0.);
         open.rows
             .iter()
             .map(|row| {
-                measure.ui(
+                ferrite_ui::text_width::ui(
+                    cx,
                     &row.name,
                     ferrite_ui::theme::T_MD,
                     ferrite_ui::theme::W_LABEL,

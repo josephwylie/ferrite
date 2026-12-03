@@ -4,8 +4,8 @@
 //! (`app_owns_titlebar_drag`): AppKit would otherwise move the window from
 //! any press in the titlebar's height, and Pane heads, which are dragged to
 //! rearrange the board, must remain interactive. An empty strip across the
-//! whole window starts the native move (`mac_drag_region`), with the board
-//! below it. Windows gives nothing — a window either wears the
+//! whole window, under the head rows, starts the native move
+//! (`mac_drag_region`) for a press no control in a row takes. Windows gives nothing — a window either wears the
 //! whole system titlebar or draws every part of one itself. Ferrite draws
 //! the titlebar there: one empty band the window drags by, and the caption
 //! buttons at the window's top-right corner where Windows puts them.
@@ -40,8 +40,8 @@ use ferrite_ui::pointer::{Pointer, PointerPressed};
 use ferrite_ui::theme::*;
 
 /// It is the window's titlebar and no more: the strip the window drags by,
-/// down to the foot of the head rows (`board_top`), and, on Windows, the
-/// caption buttons at its right end.
+/// under the head rows and down to their foot (`board_top`), and, on
+/// Windows, the caption buttons at its right end.
 ///
 /// `draggable` is false while a menu, popover or the settings panel is
 /// open. Such an overlay can reach into the band, and the drag would take

@@ -37,23 +37,13 @@ impl Floats {
     }
 }
 
-/// A Thread's state as the palette's context word reads it: the lexicon's
-/// word for every state that has one — a waiting Thread's what it waits
-/// for, as its nav row says — a parked Thread's age, nothing for idle.
-fn state_word(row: &nav::ThreadRow, age: SharedString) -> SharedString {
-    use ferrite_ui::theme::words;
-    match row.status {
-        nav::RowStatus::Working => words::WORKING.into(),
-        nav::RowStatus::Background => words::BACKGROUND.into(),
-        nav::RowStatus::NeedsYou => match row.tail {
-            nav::NavTail::Waiting(kind) => kind.into(),
-            _ => words::NEEDS_YOU.into(),
-        },
-        nav::RowStatus::Failing => words::FAILING.into(),
-        nav::RowStatus::Failed => words::FAILED.into(),
-        nav::RowStatus::Done => words::DONE.into(),
-        nav::RowStatus::Idle => SharedString::default(),
-        nav::RowStatus::Parked => age,
+/// A Thread's state as the palette's context word reads it: its state's
+/// word (a waiting Thread's what it waits for), a parked Thread's age,
+/// nothing at rest.
+fn state_word(status: nav::ThreadState, age: SharedString) -> SharedString {
+    match status {
+        nav::ThreadState::Parked => age,
+        status => status.word().map(SharedString::from).unwrap_or_default(),
     }
 }
 
@@ -208,9 +198,9 @@ impl CockpitView {
     }
 
     /// What the palette lists as it opens, in the order it draws them:
-    /// every Thread, the Projects and their Factories, then every command
-    /// (`All`). The import picker opens empty and fills when its listing
-    /// answers (`open_import_palette`).
+    /// every Thread, the Projects, their Factories and pull requests, then
+    /// every command (`All`). The import picker opens empty and fills when
+    /// its listing answers (`open_import_palette`).
     fn palette_inputs(
         &self,
         scope: PaletteScope,
@@ -222,6 +212,7 @@ impl CockpitView {
                 let mut rows = self.palette_thread_rows(cx);
                 rows.extend(self.palette_project_rows(cx));
                 rows.extend(self.palette_factory_rows(cx));
+                rows.extend(self.palette_prs_rows(cx));
                 rows.extend(self.palette_command_rows(window, cx));
                 rows
             }
@@ -348,6 +339,7 @@ impl CockpitView {
                 }
             }
             Act::Factory(project) => self.open_factory(project, cx),
+            Act::PullRequests(project) => self.open_prs(Some(project), cx),
             Act::Command(command) => self.run_command(command, window, cx),
             Act::Adopt { path, into } => self.adopt_file(into, &path, window, cx),
             Act::NewProjectOn { machine, .. } => self.open_project_creator_on(machine, cx),
@@ -527,7 +519,7 @@ impl CockpitView {
                     .last_used(thread)
                     .map(|at| ferrite_ui::age::since_label(at, now))
                     .unwrap_or_default();
-                let word = state_word(&row, age);
+                let word = state_word(row.status, age);
                 let ordinal = order.iter().position(|listed| *listed == thread);
                 let scope = self
                     .facts
@@ -536,7 +528,7 @@ impl CockpitView {
                 // Another machine's Thread is named after its machine, as
                 // in the Inbox.
                 let title = self.row_title(thread, cx);
-                let name = if row.status == nav::RowStatus::Parked {
+                let name = if row.status == nav::ThreadState::Parked {
                     SharedString::from(format!("Parked \u{b7} {title}"))
                 } else {
                     title
@@ -610,6 +602,24 @@ impl CockpitView {
                     used: None,
                     act: Act::Factory(key),
                 }
+            })
+            .collect()
+    }
+
+    /// Every Project's pull requests (`Act::PullRequests`),
+    /// `Pull requests: <Project>`: the PRs' one way to another Project.
+    fn palette_prs_rows(&self, cx: &gpui::App) -> Vec<PaletteRow> {
+        self.every_project(cx)
+            .into_iter()
+            .map(|(key, _, title)| PaletteRow {
+                section: PaletteSection::Projects,
+                name: format!("Pull requests: {title}").into(),
+                context: SharedString::default(),
+                status: None,
+                detail: None,
+                keys: None,
+                used: None,
+                act: Act::PullRequests(key),
             })
             .collect()
     }
