@@ -226,7 +226,7 @@ impl TranscriptRow {
         self.source.as_deref()
     }
 
-    /// What the row is, for the gap table and the prompt band.
+    /// What the row is, for the gap table and the prompt jumps.
     pub(crate) fn kind(&self) -> RowKind {
         self.kind
     }

@@ -271,7 +271,7 @@ impl TranscriptView {
     }
 
     /// Each render while a landing is due: scroll the passage into the
-    /// reading band once it has painted (`settle_hit`). The settle is this
+    /// reading line once it has painted (`settle_hit`). The settle is this
     /// landing's own movement, so the mark it set survives it.
     pub(super) fn settle_cited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(cited) = self.cited.as_mut() else {

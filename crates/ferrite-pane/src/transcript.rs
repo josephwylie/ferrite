@@ -98,19 +98,19 @@ pub enum Page {
 /// Where the transcript takes its own viewport. Every move of it that is not
 /// the list's native tail follow goes through `TranscriptView::navigate`, which
 /// first revokes whatever else was moving it (an ease, a held send prompt, a
-/// band jump's pending offset), so two movers never compete for the offset.
+/// prompt jump's pending offset), so two movers never compete for the offset.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Navigate {
     /// The reader took the scroll (wheel, scrollbar): nothing automatic
-    /// moves it any more. The room a band jump left stays.
+    /// moves it any more. The room a prompt jump left stays.
     Reader,
     Page { down: bool },
     Top,
     /// The live tail, following it from there: eased (the Scroll to end
     /// pill), or at once (End, a prompt letting go).
     Tail { eased: bool },
-    /// A turn's band at the top of the view, scrolled `offset` px on.
-    Band { turn: usize, offset: f32 },
+    /// A turn's prompt at the top of the view, scrolled `offset` px on.
+    TurnPrompt { turn: usize, offset: f32 },
     /// A cited message's row: where it lies if its top is in view, else
     /// its top at the top.
     Cite { row: usize },
@@ -134,9 +134,9 @@ enum Navigate {
 pub enum ScrollTarget {
     /// The top of the rows.
     Top,
-    /// `offset` pixels below the top of turn `turn`'s prompt band (0 is the
+    /// `offset` pixels below the top of turn `turn`'s prompt (0 is the
     /// first prompt in the window).
-    TurnBand { turn: usize, offset: f32 },
+    TurnPrompt { turn: usize, offset: f32 },
 }
 
 /// The paths a call names, read from the Thread's checkout: inside it,
@@ -401,7 +401,7 @@ pub struct TranscriptView {
     /// The answers with their path targets linked, against the checkout
     /// and the paths this window's calls named.
     linked: LinkedProse,
-    /// Room past the last row so a band jump can put its band at the top
+    /// Room past the last row so a prompt jump can put its prompt at the top
     /// of a transcript shorter than that (a board Pane with its first prompt
     /// scrolled away, R2): see `Runway`.
     runway: Rc<Cell<Runway>>,
@@ -440,7 +440,7 @@ pub struct TranscriptView {
     pinned: HashSet<BlockId>,
 }
 
-/// The scroll room a band jump adds under the last row: the jump's row and
+/// The scroll room a prompt jump adds under the last row: the jump's row and
 /// its offset into it (until the list has laid it out), the room, and how
 /// tall the rows from the jump's row down were when it was sized — rows
 /// arriving later use the room up, so the tail never floats above it.
@@ -779,7 +779,7 @@ impl TranscriptView {
         self.grid().line
     }
 
-    /// The room under the last row a band jump left (`Runway`).
+    /// The room under the last row a prompt jump left (`Runway`).
     #[cfg(any(test, feature = "test-support"))]
     pub fn runway_room(&self) -> f32 {
         self.runway.get().room
@@ -917,7 +917,7 @@ impl TranscriptView {
     }
 
     /// Stop what moved the viewport on its own: an ease on its way, the
-    /// sent prompt's hold, a band jump still sizing its room. The room
+    /// sent prompt's hold, a prompt jump still sizing its room. The room
     /// already under the rows stays, used up as they arrive.
     fn revoke_automatic_movement(&mut self) {
         self.cited = None;
@@ -966,7 +966,7 @@ impl TranscriptView {
                     self.scroll.scroll_to_bottom();
                 }
             }
-            Navigate::Band { turn, offset } => {
+            Navigate::TurnPrompt { turn, offset } => {
                 let Some((index, row)) = self
                     .rows
                     .rows()
@@ -978,7 +978,7 @@ impl TranscriptView {
                     return;
                 };
                 let into = row.gap() + offset;
-                // A band brought to the very top gets the room to get
+                // A prompt brought to the very top gets the room to get
                 // there (the room is sized once the list has laid the rows
                 // out); any other offset is clamped at the end, as a
                 // browser clamps a scroll past it.
@@ -1063,12 +1063,12 @@ impl TranscriptView {
         );
     }
 
-    /// Scroll to `target` (a scene's Solo views): the top, or a turn's band.
+    /// Scroll to `target` (a scene's Solo views): the top, or a turn's prompt.
     pub fn scroll_to(&mut self, target: ScrollTarget, cx: &mut Context<Self>) {
         self.navigate(
             match target {
                 ScrollTarget::Top => Navigate::Top,
-                ScrollTarget::TurnBand { turn, offset } => Navigate::Band { turn, offset },
+                ScrollTarget::TurnPrompt { turn, offset } => Navigate::TurnPrompt { turn, offset },
             },
             cx,
         );
@@ -1483,7 +1483,7 @@ impl Render for TranscriptView {
             },
         )
         // The bottom padding is the list's own: it counts in the scroll
-        // extent and the tail follow. A band jump's room rides it.
+        // extent and the tail follow. A prompt jump's room rides it.
         .pb(px(
             theme::body_pad_b(self.input.presentation.solo) + self.runway.get().room
         ))
@@ -1523,8 +1523,8 @@ impl Render for TranscriptView {
                         });
                     }
                 }
-                // A band jump's room: enough under the last row for the
-                // band to reach the top, used up as rows arrive under it.
+                // A prompt jump's room: enough under the last row for the
+                // prompt to reach the top, used up as rows arrive under it.
                 // The list was laid out with the room as it was: a room this
                 // layout changed is laid out once more.
                 {

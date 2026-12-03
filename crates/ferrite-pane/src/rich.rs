@@ -377,7 +377,7 @@ impl Markdown {
     }
 
     /// Draw `ferrite-chip:` links as a prompt's inline chips (a prompt's
-    /// band: its words, then its files), opening in `preview` — an image
+    /// bubble: its words, then its files), opening in `preview` — an image
     /// among the prompt's `images`; its code in the prompt's own chip.
     pub fn chips(
         mut self,
@@ -473,8 +473,8 @@ impl gpui::RenderOnce for Markdown {
             }
             None => text_style,
         };
-        // A prompt's band runs its words the band's whole width (the
-        // prototype's `.prompt .txt` has no measure).
+        // A prompt's bubble runs its words its whole width (the
+        // prototype's `.turn` has no measure).
         let text_style = if self.quiet {
             text_style
                 .with_inline_code(gpui::HighlightStyle {
@@ -531,7 +531,7 @@ impl gpui::RenderOnce for Markdown {
             .then_some(self.source);
         let view = TextView::new(&state)
             .link_renderer(move |url, label, window, cx| {
-                // A prompt's file, as its band's chip.
+                // A prompt's file, as its bubble's chip.
                 if let Some(name) = url.strip_prefix(SKILL_SCHEME) {
                     let skill = skills.iter().find(|skill| skill.name == name)?;
                     return Some(crate::pane::prompt::skill_token(label, skill, window));
