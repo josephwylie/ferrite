@@ -134,7 +134,7 @@ class Run:
         # Links to the fake CLIs, so Settings › About names this path and
         # not the checkout's.
         self.bin = SCRATCH / f"bin-{run_id}"
-        self.forge = None if WINDOWS else forge.Forge(SCRATCH / f"gh-{run_id}")
+        self.forge = forge.Forge(SCRATCH / f"gh-{run_id}")
         self.evidence = CHECKOUT / "target" / "verify-ferrite" / run_id
         env = dict(os.environ)
         for name in ("FERRITE_SOCKET", "FERRITE_THREAD_ID", "FERRITE_BIN"):
@@ -149,8 +149,7 @@ class Run:
         # The glyph art held where the prototype's shots catch it: New thread
         # and the board at t = 0.001s (a state on its own run may hold another).
         env["FERRITE_ART_TIME"] = "0.001"
-        if self.forge:
-            env.update(forge.env(self.forge.folder))
+        env.update(forge.env(self.forge.folder))
         env.update(extra_env or {})
         self.env = env
         self.launched = False
@@ -183,8 +182,7 @@ class Run:
                 (self.bin / f"{cli.name}.cmd").write_text(windows_cli(cli))
             else:
                 (self.bin / cli.name).symlink_to(cli)
-        if self.forge:
-            self.forge.start()
+        self.forge.start()
         started = time.monotonic()
         self.fv("launch", self.id)
         self.launched = True
@@ -196,8 +194,7 @@ class Run:
             self.launched = False
         shutil.rmtree(self.signals, ignore_errors=True)
         shutil.rmtree(self.bin, ignore_errors=True)
-        if self.forge:
-            self.forge.stop()
+        self.forge.stop()
 
     def cli(self, *args, check=True):
         done = self.fv("cli", "--", *args, check=check)
@@ -298,7 +295,7 @@ class Look:
     def start(self, title, project="Ferrite", prompt=None, scene="", focus=False, until="done", model="opus"):
         cwd = self.projects.get(project, self.run.repo)
         args = ["thread", "start", "--cwd", cwd, "--title", title, "--ready", "--timeout-ms", "30000",
-                f"--args=--model", f"--args={model}"]
+                f"--args=--model", f"--args={model}", "--args=--effort", "--args=high"]
         if focus:
             args.append("--focus")
         if scene:
