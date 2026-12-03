@@ -651,24 +651,7 @@ impl CockpitView {
         })
     }
 
-    /// The background work line's title for Pane `index`, as it draws.
-    #[cfg(test)]
-    pub(super) fn background_work_title(&self, index: usize, cx: &App) -> Option<String> {
-        let inputs = self.background_inputs(self.panes.get(index)?.thread()?, false, cx)?;
-        let work = inputs.line_work();
-        let tasks: Vec<BackgroundTask> = work.iter().map(|work| work.task.clone()).collect();
-        pane::present_background_work(&tasks, inputs.waiting(&work)).map(|presented| presented.title)
-    }
 
-    /// Why the line says the stop of task `id` of Pane `index` failed.
-    #[cfg(test)]
-    pub(super) fn background_stop_reason(&self, index: usize, id: &str, cx: &App) -> Option<String> {
-        let inputs = self.background_inputs(self.panes.get(index)?.thread()?, false, cx)?;
-        match self.background.read(cx).stop_state(&inputs, &StopTarget::Command(id.into()))? {
-            StopState::Refused(why) => Some(why),
-            _ => None,
-        }
-    }
 
     /// The line under Pane `index`'s transcript, if it is a Main's.
     pub(super) fn background_work_tail(&self, index: usize, cx: &App) -> Option<TranscriptTail> {

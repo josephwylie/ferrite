@@ -97,10 +97,7 @@ fn a_watch_whose_digest_lands_while_the_window_acts_still_reaches_the_card(cx: &
             .collect()
     });
     assert!(menu.contains(&"Stop watching".to_string()), "{menu:?}");
-    assert_eq!(
-        view.read_with(cx, |view, cx| view.background_work_title(0, cx)),
-        Some("Running \u{b7} Watching pull request #48".into())
-    );
+    assert_eq!(background_title(cx).as_deref(), Some("Running \u{b7} Watching pull request #48"));
 }
 
 /// A watch is background work (T3's `Watching pull request #N`): while it
@@ -124,12 +121,8 @@ fn a_watch_holds_the_thread_working_while_checks_run_or_until_merged(cx: &mut Te
         tick(cx);
     };
     let seen = |cx: &mut gpui::VisualTestContext| {
-        view.read_with(cx, |view, cx| {
-            (
-                view.nav_state(cx).working.iter().any(|row| row.key == thread),
-                view.background_work_title(0, cx),
-            )
-        })
+        let working = view.read_with(cx, |view, cx| view.nav_state(cx).working.iter().any(|row| row.key == thread));
+        (working, background_title(cx))
     };
     assert_eq!(seen(cx), (false, None), "the premise: at rest");
 

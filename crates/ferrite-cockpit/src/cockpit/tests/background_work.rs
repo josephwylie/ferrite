@@ -76,7 +76,7 @@ fn details_opens_the_background_work_dialog_and_it_outlasts_the_work(cx: &mut Te
 fn one_running_subagent_is_waited_on_once(cx: &mut TestAppContext) {
     use ferrite_core::activity::{ActivityEvent, AgentInfo, AgentKey, AgentStatus, Subject, TranscriptCoverage};
     let (core, fake) = cockpit("background-one-subagent", 1);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     let key = |native: &str| AgentKey::new(Provider::Claude, "ui-fixture", native);
     let emit = |event: ActivityEvent| {
         fake.streams.borrow()[0].send(SessionEvent::Activity(event)).unwrap();
@@ -97,11 +97,7 @@ fn one_running_subagent_is_waited_on_once(cx: &mut TestAppContext) {
         });
     }
     tick(cx);
-    assert_eq!(
-        view.read_with(cx, |view, cx| view.background_work_title(0, cx)).as_deref(),
-        Some("Waiting on a subagent")
-    );
-    assert!(debug_bounds(cx, "background-work-line".into()).is_some());
+    assert_eq!(background_title(cx).as_deref(), Some("Waiting on a subagent"));
 }
 
 /// A refused `Stop` clears its `Stopping...`, says why beside the line,
@@ -194,8 +190,10 @@ fn press_stop(cx: &mut gpui::VisualTestContext) {
     tick(cx);
 }
 
-fn reason(view: &gpui::Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> Option<String> {
-    view.read_with(cx, |view, cx| view.background_stop_reason(0, "task:1", cx))
+/// What the line's refusal says, as drawn.
+fn refusal(cx: &mut gpui::VisualTestContext) -> Option<String> {
+    let said = cx.update(|window, _| window.debug_text("background-stop-refused"))?;
+    Some(said.join(" "))
 }
 
 /// A provider's refusal is the reason the line gives, even when the wait
@@ -204,7 +202,7 @@ fn reason(view: &gpui::Entity<CockpitView>, cx: &mut gpui::VisualTestContext) ->
 fn the_wait_running_out_keeps_the_providers_reason(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("background-stop-reason-kept", 1);
     *fake.native_controls.borrow_mut() = true;
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     running(&fake, &[("task:1", "cargo test")]);
     tick(cx);
     press_stop(cx);
@@ -212,7 +210,7 @@ fn the_wait_running_out_keeps_the_providers_reason(cx: &mut TestAppContext) {
     tick(cx);
     cx.executor().advance_clock(super::super::background_work::STOP_SETTLES_WITHIN);
     tick(cx);
-    assert_eq!(reason(&view, cx).as_deref(), Some("no such task"));
+    assert_eq!(refusal(cx).as_deref(), Some("Couldn\u{2019}t stop: no such task"));
 }
 
 /// A Retry owns its own wait: the first press's timer cannot cut it short.
@@ -243,7 +241,7 @@ fn an_earlier_stops_timer_does_not_cut_a_retry_short(cx: &mut TestAppContext) {
 fn a_late_refusal_is_not_blamed_on_the_retry(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("background-stop-late-blame", 1);
     *fake.native_controls.borrow_mut() = true;
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     running(&fake, &[("task:1", "cargo test")]);
     tick(cx);
     press_stop(cx);
@@ -255,7 +253,7 @@ fn a_late_refusal_is_not_blamed_on_the_retry(cx: &mut TestAppContext) {
     assert!(debug_bounds(cx, "background-stopping".into()).is_some(), "the retry still waits");
     refuse_stop_later(&fake, "task:1");
     tick(cx);
-    assert_eq!(reason(&view, cx).as_deref(), Some("no such task"));
+    assert_eq!(refusal(cx).as_deref(), Some("Couldn\u{2019}t stop: no such task"));
 }
 
 /// A stop is remembered only while its task runs.

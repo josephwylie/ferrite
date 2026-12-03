@@ -71,12 +71,8 @@ fn start(view: &Entity<CockpitView>, thread: ThreadKey, cx: &mut gpui::VisualTes
 fn an_open_delegate_holds_its_parent_working_and_draws_in_the_lineage(cx: &mut TestAppContext) {
     let (view, thread, cx) = window("delegates-working", cx);
     let seen = |cx: &mut gpui::VisualTestContext| {
-        view.read_with(cx, |view, cx| {
-            (
-                view.nav_state(cx).working.iter().any(|row| row.key == thread),
-                view.background_work_title(0, cx),
-            )
-        })
+        let working = view.read_with(cx, |view, cx| view.nav_state(cx).working.iter().any(|row| row.key == thread));
+        (working, background_title(cx))
     };
     assert_eq!(seen(cx), (false, None), "the premise: at rest");
 
@@ -280,6 +276,5 @@ fn the_background_line_counts_delegates_as_delegates(cx: &mut TestAppContext) {
         },
         cx,
     );
-    let title = view.read_with(cx, |view, cx| view.background_work_title(0, cx));
-    assert_eq!(title.as_deref(), Some("Waiting on 2 delegates"));
+    assert_eq!(background_title(cx).as_deref(), Some("Waiting on 2 delegates"));
 }

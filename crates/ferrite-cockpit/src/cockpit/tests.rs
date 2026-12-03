@@ -1207,6 +1207,13 @@ fn bound_cockpit_as(
     (cockpit, fake, checkout)
 }
 
+/// The title of the line under the transcript (what its background work
+/// waits on), as drawn; `None` when no line is drawn.
+fn background_title(cx: &mut gpui::VisualTestContext) -> Option<String> {
+    let said = cx.update(|window, _| window.debug_text("background-work-line"))?;
+    said.first().map(ToString::to_string)
+}
+
 fn composer_text(view: &gpui::Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> String {
     view.read_with(cx, |view, cx| {
         view.panes[0].read(cx).composer.read(cx).text().to_string()
