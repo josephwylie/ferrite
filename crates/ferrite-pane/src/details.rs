@@ -18,8 +18,9 @@ use gpui::{div, px, AnyElement, Bounds, Context, Entity, FocusHandle, MouseButto
 use crate::cell::{DetailsRead, PaneAsk, PaneAsks};
 use crate::pane::PaneView;
 
+/// How the card shows this frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Standing {
+enum Showing {
     Hidden,
     Open,
     /// Went at the instant: still drawn, answering no pointer, until its
@@ -83,18 +84,18 @@ impl DetailsCard {
         self.previous_pages.set(0);
     }
 
-    /// This frame's standing, `exit` after it was closed. Reduced motion
-    /// leaves nothing to stand out.
-    pub fn standing(&self, exit: MotionSpec, now: Instant, reduced: bool) -> Standing {
+    /// How the card shows this frame, `exit` after it was closed. Reduced
+    /// motion leaves nothing to stand out.
+    fn showing(&self, exit: MotionSpec, now: Instant, reduced: bool) -> Showing {
         let open = self.open.get();
         let leaving =
             self.exit
                 .borrow_mut()
                 .stage(open.then_some(&()), |_, _| true, exit, now, reduced);
         match (open, leaving) {
-            (true, _) => Standing::Open,
-            (false, Some(((), left))) => Standing::Leaving(left),
-            (false, None) => Standing::Hidden,
+            (true, _) => Showing::Open,
+            (false, Some(((), left))) => Showing::Leaving(left),
+            (false, None) => Showing::Hidden,
         }
     }
 
@@ -126,12 +127,12 @@ pub(crate) fn card(
     let find_open = pane
         .read(cx).transcript()
         .is_some_and(|transcript| transcript.read(cx).find_open());
-    let standing = pane.read(cx).details.standing(
+    let showing = pane.read(cx).details.showing(
         motion::DIALOG,
         cx.background_executor().now(),
         motion::reduced_motion(cx),
     );
-    if standing == Standing::Hidden {
+    if showing == Showing::Hidden {
         pane.read(cx).details.drawn.set(None);
         return None;
     }
@@ -203,8 +204,8 @@ pub(crate) fn card(
         .child(body);
     let drawn = pane.read(cx).details.drawn.clone();
     let card = ferrite_ui::components::on_bounds(card, move |bounds, _, _| drawn.set(Some(bounds)));
-    let card = match standing {
-        Standing::Leaving(left) => {
+    let card = match showing {
+        Showing::Leaving(left) => {
             motion::float_out(left, motion::DIALOG, card, DETAILS_ORIGIN).into_any_element()
         }
         _ => motion::dialog_in_casting(
