@@ -198,10 +198,9 @@ pub(crate) fn skill_token(
             body,
             theme::SKILL_TIP_W,
         ))
-        .child(ferrite_ui::icons::icon_stroked(
+        .child(ferrite_ui::icons::icon(
             ferrite_ui::icons::BOX,
             icon_side,
-            theme::ICON_STROKE,
             theme::MERGED,
         ))
         .child(SharedString::from(label))

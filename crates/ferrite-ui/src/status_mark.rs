@@ -38,8 +38,8 @@ pub fn status_mark(mark: Option<Mark>) -> Div {
         }))
 }
 
-/// The working ring: a circle `S1` wider than a dot, stroked
-/// `ICON_STROKE` in `WORK` and open on its right quarter, turning once
+/// The working ring: a circle `S1` wider than a dot, its border 1.5px in
+/// `WORK` (`icons::SPIN_RING`) and open on its right quarter, turning once
 /// every `MOTION_SPIN_MS` and still under reduced motion. The window's
 /// loops overlay draws it (`loops_overlay`), so its turning redraws no
 /// view.

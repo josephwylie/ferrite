@@ -249,11 +249,19 @@ pub const BAR: f32 = 32.0;
 /// The Composer's foot, the palette's query, the failure strip.
 pub const BAR_LG: f32 = 40.0;
 
-/// Icons: 14 drawn, 16 in a row's lead, 12 small; every stroke 1.5 of 24.
+/// Icons: 14 drawn, 16 in a row's lead, 12 small.
 pub const ICON: f32 = 14.0;
 pub const ICON_LG: f32 = 16.0;
 pub const ICON_SM: f32 = 12.0;
+/// A line icon's stroke, of a 24-unit box (the prototype's `svg.i`): what
+/// it draws scales with the icon (`icon_stroke`).
 pub const ICON_STROKE: f32 = 1.5;
+
+/// The stroke a line icon drawn `size` px wide draws, in px: 0.875 at
+/// `ICON`, 0.75 at `ICON_SM`.
+pub const fn icon_stroke(size: f32) -> f32 {
+    ICON_STROKE * size / 24.0
+}
 /// A status dot.
 pub const DOT: f32 = 7.0;
 

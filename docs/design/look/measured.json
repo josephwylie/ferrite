@@ -1,6 +1,6 @@
 {
  "meta": {
-  "generated": "2026-12-02T16:52:01.243Z",
+  "generated": "2026-12-03T00:55:15.329Z",
   "prototype": "docs/design/look/prototype.html",
   "prototypeSha256": "596994adac7a031b2978b53d8d01398f63f4f6514d6f8ece4ae07397c3e398c4",
   "window": {
@@ -3489,41 +3489,61 @@
    "count": 508,
    "heights": {
     "7": 469,
-    "12": 2,
-    "12.73": 1,
-    "12.53": 10,
-    "11.96": 4,
-    "12.29": 6,
-    "12.3": 1,
-    "11.53": 1,
-    "12.27": 1,
-    "11.94": 1,
-    "11.95": 2,
-    "12.68": 4,
-    "9.75": 1,
-    "11.02": 1,
+    "9": 1,
     "11.54": 1,
-    "12.54": 2,
-    "11.93": 1
+    "11.96": 1,
+    "12.29": 3,
+    "12.67": 2,
+    "11.02": 4,
+    "9.75": 3,
+    "11.92": 1,
+    "10.36": 2,
+    "9.7": 1,
+    "11.53": 1,
+    "10.43": 2,
+    "10.99": 2,
+    "9.77": 1,
+    "11.93": 1,
+    "10.31": 1,
+    "12.54": 1,
+    "12.73": 1,
+    "10.42": 1,
+    "11.94": 2,
+    "10.98": 1,
+    "12.55": 1,
+    "11.08": 1,
+    "12.3": 1,
+    "11.97": 1,
+    "11.52": 2
    },
    "widths": {
     "7": 469,
-    "12": 2,
-    "12.73": 1,
-    "12.53": 10,
-    "11.96": 4,
-    "12.29": 6,
-    "12.3": 1,
-    "11.53": 1,
-    "12.27": 1,
-    "11.94": 1,
-    "11.95": 2,
-    "12.68": 4,
-    "9.75": 1,
-    "11.02": 1,
+    "9": 1,
     "11.54": 1,
-    "12.54": 2,
-    "11.93": 1
+    "11.96": 1,
+    "12.29": 3,
+    "12.67": 2,
+    "11.02": 4,
+    "9.75": 3,
+    "11.92": 1,
+    "10.36": 2,
+    "9.7": 1,
+    "11.53": 1,
+    "10.43": 2,
+    "10.99": 2,
+    "9.77": 1,
+    "11.93": 1,
+    "10.31": 1,
+    "12.54": 1,
+    "12.73": 1,
+    "10.42": 1,
+    "11.94": 2,
+    "10.98": 1,
+    "12.55": 1,
+    "11.08": 1,
+    "12.3": 1,
+    "11.97": 1,
+    "11.52": 2
    },
    "first": {
     "state": "thread",
@@ -12714,11 +12734,11 @@
   "readmeCheck": [
    {
     "what": "Streamed text",
-    "readme": "400ms linear fade",
+    "readme": "500ms `cubic-bezier(.165,.84,.44,1)`: each word sharpens from a 4px blur and rises 2px",
     "measuredIn": "500ms cubic-bezier(0.165, 0.84, 0.44, 1) (word-in on span.w)",
     "measuredOut": "-",
     "also": "",
-    "match": false
+    "match": true
    },
    {
     "what": "Prompt bubble arriving",
@@ -12737,11 +12757,35 @@
     "match": true
    },
    {
+    "what": "Buttons",
+    "readme": "hover 150ms, press scales to .97",
+    "measuredIn": "none: appears at once",
+    "measuredOut": "-",
+    "also": "",
+    "match": false
+   },
+   {
+    "what": "Icon buttons, rows, tabs, Send",
+    "readme": "hover 120ms, press scales to .96",
+    "measuredIn": "none: appears at once",
+    "measuredOut": "-",
+    "also": "",
+    "match": false
+   },
+   {
     "what": "Menus",
     "readme": "100ms in, 80ms out",
     "measuredIn": "none: appears at once",
     "measuredOut": "removed at once (0ms)",
     "also": "composer menus (/ @ $): 180ms cubic-bezier(0.165, 0.84, 0.44, 1) (rise-in on div.cmenu)",
+    "match": false
+   },
+   {
+    "what": "Composer menus",
+    "readme": "180ms `cubic-bezier(.165,.84,.44,1)` rise in",
+    "measuredIn": "none: appears at once",
+    "measuredOut": "-",
+    "also": "",
     "match": false
    },
    {
@@ -12762,11 +12806,27 @@
    },
    {
     "what": "Chips",
-    "readme": "300ms in, 160ms out",
+    "readme": "300ms `cubic-bezier(.2,.9,.3,1)` in, 160ms out",
     "measuredIn": "300ms cubic-bezier(0.2, 0.9, 0.3, 1) (chip-in on span.chip)",
     "measuredOut": "160ms ease (transition opacity on span.chip.out)",
     "also": "",
     "match": true
+   },
+   {
+    "what": "Lightbox",
+    "readme": "260ms `cubic-bezier(.165,.84,.44,1)`",
+    "measuredIn": "none: appears at once",
+    "measuredOut": "-",
+    "also": "",
+    "match": false
+   },
+   {
+    "what": "Launch",
+    "readme": "exits over 750ms, the app arrives at 720ms over 500ms",
+    "measuredIn": "none: appears at once",
+    "measuredOut": "-",
+    "also": "",
+    "match": false
    }
   ]
  },
@@ -35682,12 +35742,22 @@
   },
   {
    "section": "Fonts",
-   "claim": "icon stroke 1.5",
+   "claim": "icon stroke 1.5 of 24 (drawn 0.875 at 14px)",
    "state": "thread",
    "selector": ".head .ib svg.i",
    "fact": "stroke",
-   "expected": "1.5",
-   "actual": "1.5",
+   "expected": "0.875",
+   "actual": "0.88",
+   "agrees": true
+  },
+  {
+   "section": "Fonts",
+   "claim": "small icon stroke 1.5 of 24 (drawn 0.75 at 12px)",
+   "state": "thread",
+   "selector": ".worked svg.i",
+   "fact": "stroke",
+   "expected": "0.75",
+   "actual": "0.75",
    "agrees": true
   },
   {
@@ -37894,7 +37964,7 @@
    "fact": "motion:Streamed text",
    "expected": "400ms linear",
    "actual": "500ms cubic-bezier(0.165, 0.84, 0.44, 1) (word-in on span.w); out -",
-   "agrees": false
+   "agrees": true
   },
   {
    "section": "Motion",
