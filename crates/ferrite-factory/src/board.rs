@@ -640,7 +640,7 @@ impl FactoryView {
                     .flex()
                     .flex_wrap()
                     .gap(px(S2))
-                    .child(chip.font_weight(W_LABEL).debug_selector(move || chip_key.clone())),
+                    .child(chip.debug_selector(move || chip_key.clone())),
             )
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
                 if view.open.as_deref() == Some(id.as_str()) {

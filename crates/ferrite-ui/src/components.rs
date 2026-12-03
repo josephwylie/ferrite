@@ -1796,7 +1796,7 @@ pub fn send_ink(interrupt: bool) -> u32 {
 /// The one chip, the prototype's `.chip`: `CTL_SM` high, `S4` in at its
 /// start and `S1` at its end, where its remove (`chip_remove`) sits, its
 /// parts `S3` apart at `R_CTL`; the control fill (`CONTROL`) in a `LINE_2`
-/// hairline, `T_SM` words in `TEXT_2`. The caller gives it its id, its
+/// hairline, `T_SM` words at `W_LABEL` in `TEXT_2`. The caller gives it its id, its
 /// mark and words, and its press.
 pub fn chip() -> Div {
     text_ui()
@@ -1814,6 +1814,7 @@ pub fn chip() -> Div {
         .shadow(inset_ring(theme::LINE_2))
         .text_size(px(theme::T_SM))
         .line_height(px(theme::LH_SM))
+        .font_weight(theme::W_LABEL)
         .text_color(rgb(theme::TEXT_2))
         .whitespace_nowrap()
 }
