@@ -1404,12 +1404,11 @@ fn the_panel_slides_shut_when_focus_moves_to_a_draft(cx: &mut TestAppContext) {
     assert_eq!(panel_width(cx), None, "then gone");
 }
 
-/// A preview opening in a shown Panel snaps it to its wide width, its card
-/// laid out at that width against the board's edge, and closing its tab
-/// shows the sections at once, the width kept (narrowing is the
-/// operator's).
+/// A preview opening in a shown Panel keeps its width, its card laid out
+/// at that width against the board's edge, and closing its tab shows the
+/// sections at once.
 #[gpui::test]
-fn a_preview_snaps_the_panel_wide(cx: &mut TestAppContext) {
+fn a_preview_opens_at_the_panels_width(cx: &mut TestAppContext) {
     use crate::cockpit::panel::least_w;
     use ferrite_ui::theme::S6;
     ferrite_ui::motion::testing::drive();
@@ -1424,26 +1423,22 @@ fn a_preview_snaps_the_panel_wide(cx: &mut TestAppContext) {
         })
     });
     cx.run_until_parked();
-    let wide = view.read_with(cx, |view, cx| view.panel_column_w(cx));
-    assert!(wide > least_w() + 100., "a 1600 window previews wide: {wide}");
-    assert_eq!(panel_width(cx), Some(wide), "wide at once");
-    let card_right = 1600. - ferrite_ui::theme::WINDOW_PAD - wide;
+    let width = view.read_with(cx, |view, cx| view.panel_column_w(cx));
+    assert_eq!(width, least_w(), "the Thread's one width");
+    assert_eq!(panel_width(cx), Some(width), "at once");
+    let card_right = 1600. - ferrite_ui::theme::WINDOW_PAD - width;
     assert!((solo_card_right(&view, cx) - card_right).abs() <= 1.);
     let card = cx
         .debug_bounds("panel-preview")
         .expect("the preview's card");
     assert!(
-        (f32::from(card.size.width) - (wide - S6 - S6)).abs() <= 0.5,
+        (f32::from(card.size.width) - (width - S6 - S6)).abs() <= 0.5,
         "laid out at its width: {card:?}"
     );
 
     view.update(cx, |view, cx| view.close_preview(0, cx));
     cx.run_until_parked();
-    assert_eq!(
-        panel_width(cx),
-        Some(least_w()),
-        "the compact width back: the preview's floor was never saved"
-    );
+    assert_eq!(panel_width(cx), Some(least_w()));
     assert!(
         cx.debug_bounds("panel-sections").is_some(),
         "the sections, at once"

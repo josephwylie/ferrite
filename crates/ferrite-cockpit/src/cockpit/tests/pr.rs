@@ -528,6 +528,9 @@ fn a_prs_code_view_reads_the_published_diff(cx: &mut TestAppContext) {
             ))) == Some(1)
         })
     });
+    let row = cx.debug_bounds("changes-file-0").expect("the file's row");
+    cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
+    cx.run_until_parked();
     assert!(
         cx.debug_bounds("changes-stage-0").is_none(),
         "published files cannot stage local files"

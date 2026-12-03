@@ -372,17 +372,19 @@ fn block_text(block: &ferrite_core::transcript::Block) -> String {
 }
 
 /// The side chat's head (T3's): 36 tall under the tab strip, its title,
-/// Bring back and Trash. Bring back waits for a finished reply, then puts
-/// the side chat's run into the main Thread's next message; Trash takes
-/// the chat away, a second press first when deletes are confirmed.
+/// Bring back and Delete, at its foot. Bring back waits for a finished
+/// reply, then puts the side chat's run into the main Thread's next
+/// message; Delete takes the chat away, a second press first when deletes
+/// are confirmed.
 #[gpui::test]
-fn the_side_chat_head_brings_back_and_trashes(cx: &mut TestAppContext) {
+fn the_side_chat_foot_brings_back_and_deletes(cx: &mut TestAppContext) {
     let (view, fake, cx) = answered("side-chat-head", cx);
     open_chat(&view, cx);
     let owner = owner(&view, cx);
     let id = side_tabs(&view, owner, cx)[0];
-    let head = cx.debug_bounds("side-chat-head").expect("its head");
-    assert_eq!(head.size.height, px(ferrite_ui::theme::SURFACE_BAR_H));
+    let foot = cx.debug_bounds("side-chat-foot").expect("its foot");
+    let composer = cx.debug_bounds("side-chat-composer").expect("its composer");
+    assert_eq!(foot.bottom(), composer.top(), "the foot sits over the composer");
     let blocked = view.read_with(cx, |view, cx| bring_back_blocked(view, owner, id, cx));
     assert_eq!(blocked, Some("Available after a finished reply."));
     let back = cx.debug_bounds("side-chat-bring-back").unwrap();
@@ -402,14 +404,11 @@ fn the_side_chat_head_brings_back_and_trashes(cx: &mut TestAppContext) {
     tick(cx);
     let blocked = view.read_with(cx, |view, cx| bring_back_blocked(view, owner, id, cx));
     assert_eq!(blocked, Some("Available after a finished reply."), "still answering");
-    let dot = format!("panel-tab-SideChat-{id}-pending");
-    assert!(debug_bounds(cx, dot.clone()).is_some(), "its tab's pending dot");
     send(SessionEvent::TurnEnded {
         outcome: ferrite_core::TurnOutcome::Completed,
         cost_usd: None,
     });
     tick(cx);
-    assert!(debug_bounds(cx, dot).is_none(), "answered: no dot");
     assert_eq!(view.read_with(cx, |view, cx| bring_back_blocked(view, owner, id, cx)), None);
     let back = cx.debug_bounds("side-chat-bring-back").unwrap();
     cx.simulate_click(back.center(), gpui::Modifiers::none());

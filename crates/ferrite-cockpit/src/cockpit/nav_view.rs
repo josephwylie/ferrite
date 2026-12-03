@@ -613,10 +613,8 @@ impl CockpitView {
             MenuTarget::File(thread) => self.tools.files.read(cx).pressed(thread),
             MenuTarget::FilesMore(_)
             | MenuTarget::ChangesScope(_)
-            | MenuTarget::ChangesMore(_)
             | MenuTarget::ChangesBase(_)
             | MenuTarget::Terminal(_)
-            | MenuTarget::TerminalMore(_)
             | MenuTarget::SurfaceMenu(_)
             | MenuTarget::SurfaceTab { .. }
             | MenuTarget::PrMore(_)

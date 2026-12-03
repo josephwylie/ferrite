@@ -157,9 +157,8 @@ fn free_disk_is_read_at_launch_and_again_each_minute(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("nav-free-disk").is_none(), "the minute's sweep reads it again");
 }
 
-/// F-14: a file opens at a line in the Panel's preview — the Panel wide,
-/// the board giving up the width — and closing it gives the Pane its board
-/// back.
+/// F-14: a file opens at a line in the Panel's preview at the Panel's one
+/// width, the board unmoved, and closing it leaves the board as it was.
 #[gpui::test]
 fn a_file_opens_in_the_panel_and_closes(cx: &mut TestAppContext) {
     let dir = scratch("frame-reader");
@@ -192,21 +191,17 @@ fn a_file_opens_in_the_panel_and_closes(cx: &mut TestAppContext) {
         )
     });
     assert_eq!(line, Some(3));
-    // The Panel widens to read it (SPEC §5.6.3): the board gives up what
-    // it gains.
-    let wide = view.read_with(cx, |view, cx| view.panel_column_w(cx));
-    assert!(wide > crate::cockpit::panel::least_w());
-    assert!(
-        (narrowed - (whole - (wide - crate::cockpit::panel::least_w()))).abs() <= 1.0,
-        "the board gives way: {narrowed} of {whole}"
+    assert_eq!(
+        view.read_with(cx, |view, cx| view.panel_column_w(cx)),
+        crate::cockpit::panel::least_w(),
+        "every tab at the Thread's width"
     );
+    assert!((narrowed - whole).abs() <= 0.5, "the board unmoved: {narrowed} of {whole}");
     assert!(cx.debug_bounds("panel-preview").is_some());
     view.update(cx, |view, cx| view.close_preview(0, cx));
     tick(cx);
     cx.executor().advance_clock(Duration::from_millis(250));
     tick(cx);
-    // Closed, the Panel is back at the operator's width: the file's floor
-    // was never saved.
     let back = cx.update(|window, cx| view.read(cx).pane_rects(window, cx)[0].1.w);
     assert!(cx.debug_bounds("panel-preview").is_none());
     assert!(

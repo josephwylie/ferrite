@@ -1,21 +1,24 @@
-//! The Panel's Changes section: what the Thread edited — the agent's own
-//! edits (`ThreadFacts::changed_files`, with their rolled-up `+N −N`), not
+//! The Overview's Changes group: what the Thread edited — the agent's own
+//! edits (`ThreadFacts::changed_files`, with their rolled-up `+N −M`), not
 //! a git diff against the base (SPEC §8) — and its pull request once one
 //! exists.
 //!
-//! Under the section head, the summary line (`N files changed`, its
-//! diffstat, and `Create PR` at the right until a pull request exists),
-//! which folds and unfolds every file at once; one block per file, whose
-//! hunks fold under its head (`hunks`); `Review changes`; and the pull
-//! request's row once there is one. With neither, no section at all.
+//! One row says what changed (`+212 −340` over the first names) and opens
+//! the Changes Surface; the pull request's row opens it as a Surface; then
+//! `Review changes`, and `Create PR` until a pull request exists. With
+//! neither edits nor a pull request, no group at all.
 
 use super::overview::{OverviewEvent, OverviewInputs, OverviewView};
 use super::*;
 use ferrite_core::docview::FileChange;
-use ferrite_core::pull_request::{CheckState, PrState, PullRequest};
+use ferrite_core::pull_request::{CheckState, PullRequest};
+use ferrite_prs::pull_request::PrTone;
+use ferrite_ui::components::{ghost_button, text_button, ButtonKind};
+use ferrite_ui::group::{group, group_row};
+use ferrite_ui::status_mark::Mark;
 
 impl OverviewView {
-    /// The Changes section (see the module doc): none with no edits and no
+    /// The Changes group (see the module doc): none with no edits and no
     /// pull request.
     pub(super) fn changes_section(&self, inputs: &OverviewInputs, cx: &mut Context<Self>) -> Option<Div> {
         use ferrite_ui::theme::*;
@@ -25,244 +28,64 @@ impl OverviewView {
         if files.is_empty() && pr.is_none() {
             return None;
         }
-        let mut section = div()
-            .flex()
-            .flex_col()
-            .gap(px(S1))
-            .child(panel_section_head("panel-changes-head", "Changes"));
+        let count = (!files.is_empty()).then(|| files.len().to_string());
+        let mut section = group("panel-changes", "Changes", count);
         if !files.is_empty() {
-            let create_pr = pr.is_none();
-            section = section.child(self.changes_summary(thread, files, create_pr, cx));
-            let cwd = inputs.folder.as_deref();
-            for (index, file) in files.iter().enumerate() {
-                section =
-                    section.child(self.panel_file_block(thread, index, file, cwd, cx));
-            }
-            section = section.child(review_changes(cx));
-        }
-        Some(section.children(pr.map(|pr| pr_row(thread, pr, cx))))
-    }
-
-    /// The summary line: `N files changed` and the diffstat, folding and
-    /// unfolding every file at once, its chevron on the content edge and
-    /// its words on the text column. Under the pointer its words blend up
-    /// to `TEXT`, as the nav's fold headings do; a press lands at
-    /// `TEXT`. With `create_pr`, Claude's `Create PR` ends it.
-    fn changes_summary(
-        &self,
-        thread: ThreadKey,
-        files: &[FileChange],
-        create_pr: bool,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<Div> {
-        use ferrite_ui::theme::*;
-        let added = files.iter().map(|file| file.added).sum();
-        let removed = files.iter().map(|file| file.removed).sum();
-        let count = files.len();
-        let noun = if count == 1 { "file" } else { "files" };
-        let section_key = SharedString::from(format!("panel-changes-section-{}", thread.thread().get()));
-        let all = self.files_unfolded(thread, files.iter().map(|file| file.path.as_str()));
-        let paths: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
-        div()
-            .id("panel-changes-section")
-            .debug_selector(|| "panel-changes-section".into())
-            .relative()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .h(px(BAR))
-            .pl(px(PANEL_ROW_TEXT_X))
-            .pr(px(PANEL_ROW_ICON_X))
-            .text_size(px(T_SM))
-            .text_color(ferrite_ui::motion::hover_blend(
-                &section_key,
-                rgb(TEXT_2).into(),
-                rgb(TEXT).into(),
-            ))
-            .on_hover(ferrite_ui::motion::hover_listener(section_key))
-            .active(|style| style.text_color(rgb(TEXT)))
-            .cursor_pointer()
-            .tooltip(ferrite_ui::menu::tooltip(if all {
-                "Collapse all"
-            } else {
-                "Expand all"
-            }))
-            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                view.toggle_files(thread, paths.clone(), cx);
-            }))
-            .child(
-                div()
-                    .absolute()
-                    .left(px(PANEL_ROW_ICON_X))
-                    .top(px((BAR - ICON_LG) / 2.))
-                    .child(ferrite_ui::components::fold_chevron(
-                        "panel-files-chevron",
-                        all,
-                        ICON_LG,
-                        TEXT_2,
-                    )),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .font_weight(W_LABEL)
-                    .child(SharedString::from(format!("{count} {noun} changed"))),
-            )
-            .child(diffstat(added, removed))
-            .when(create_pr, |line| {
-                line.child(create_pr_button(thread, cx).ml(px(S5)))
-            })
-    }
-
-    /// One changed file's block (r8): its head (48, `SEL`) — the name,
-    /// which opens the file in the preview as a file link does, its `+N −N`,
-    /// and its directory under it — and, unfolded, its hunks (`hunks`).
-    /// The rest of the head folds and unfolds them; under the pointer its
-    /// icon turns to the fold's chevron, which turns a quarter with the
-    /// fold (`fold_chevron`).
-    fn panel_file_block(
-        &self,
-        thread: ThreadKey,
-        index: usize,
-        file: &FileChange,
-        cwd: Option<&std::path::Path>,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        use ferrite_ui::theme::*;
-        let raw = std::path::PathBuf::from(&file.path);
-        let path = match cwd {
-            Some(cwd) if !raw.is_absolute() => cwd.join(&raw),
-            _ => raw,
-        };
-        let name = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_string();
-        // The directory as the operator knows it: under the Thread's
-        // checkout, from there; elsewhere, whole.
-        let dir = path
-            .parent()
-            .map(|dir| {
-                cwd.and_then(|cwd| ferrite_pane::file_links::inside_checkout(dir, cwd))
-                    .unwrap_or(dir)
-                    .display()
-                    .to_string()
-            })
-            .filter(|dir| !dir.is_empty());
-        let shown_path = match &dir {
-            Some(dir) => format!("{dir}/{name}"),
-            None => name.clone(),
-        };
-        let actions = file_actions(index, shown_path, path.clone(), dir.is_some(), cx);
-        let unfolded = self.file_unfolded(thread, file, cx);
-        let group = SharedString::from(format!("panel-file-head-{index}"));
-        let slot = div()
-            .debug_selector(move || format!("panel-file-fold-{index}"))
-            .relative()
-            .size(px(ICON_LG))
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .group_hover(group.clone(), |style| style.invisible())
-                    .child(icon(icons::FILE, ICON_LG, TEXT_2)),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .invisible()
-                    .group_hover(group.clone(), |style| style.visible())
-                    .child(ferrite_ui::components::fold_chevron(
-                        ("panel-file-chevron", index),
-                        unfolded,
-                        ICON_LG,
-                        TEXT_2,
-                    )),
+            let added = files.iter().map(|file| file.added).sum();
+            let removed = files.iter().map(|file| file.removed).sum();
+            let stat = ferrite_ui::components::tabular(div()).child(pane::trail_diff_stat(added, removed));
+            section = section.child(
+                group_row(
+                    "panel-changes-row",
+                    Some(Mark::Icon(icons::DIFF, TEXT_3)),
+                    stat,
+                    file_names(files),
+                    cx,
+                )
+                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    cx.emit(OverviewEvent::OpenChanges(thread));
+                })),
             );
-        let fold_path = file.path.clone();
-        let head = file_head_row(slot, dir.is_some())
-            .id(("panel-file-head", index))
-            .group(group.clone())
-            .bg(SEL)
-            .cursor_pointer()
-            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                view.toggle_file(thread, fold_path.clone(), cx);
-            }))
-            .child(
+        }
+        section = section.children(pr.map(|pr| pr_row(thread, pr, cx)));
+        if !files.is_empty() {
+            section = section.child(
                 div()
                     .flex()
-                    .items_center()
                     .gap(px(S4))
+                    .px(px(S4))
+                    .py(px(S2))
                     .child(
-                        div()
-                            .id(("panel-file", index))
-                            .debug_selector(move || format!("panel-file-{index}"))
-                            .flex_shrink(1.)
-                            .min_w_0()
-                            .truncate()
-                            .cursor_pointer()
-                            .font_weight(W_LABEL)
-                            .text_color(rgb(TEXT))
-                            .child(SharedString::from(name))
-                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                                cx.stop_propagation();
-                                cx.emit(OverviewEvent::Preview(path.clone()));
-                            })),
+                        ghost_button("panel-review-changes", "Review changes", cx)
+                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(OverviewEvent::Review))),
                     )
-                    .child(div().flex_1())
-                    .child(diffstat(file.added, file.removed)),
-            )
-            .children(dir.map(|dir| {
-                div()
-                    .truncate()
-                    .text_size(px(T_SM))
-                    .text_color(rgb(TEXT_2))
-                    .child(SharedString::from(dir))
-            }))
-            .child(
-                actions
-                    .invisible()
-                    .group_hover(group, |style| style.visible()),
+                    .when(pr.is_none(), |row| {
+                        row.child(
+                            text_button("panel-create-pr", ButtonKind::Primary, "Create PR", false, cx).on_click(
+                                cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(OverviewEvent::CreatePr(thread))),
+                            ),
+                        )
+                    }),
             );
-        div()
-            .flex()
-            .flex_col()
-            .flex_shrink_0()
-            .rounded(px(R_CARD))
-            .overflow_hidden()
-            .child(head)
-            .children(self.hunks_element(thread, index, &file.path, unfolded))
+        }
+        Some(section)
     }
 }
 
-/// The `Create PR` button at the end of the summary line
-/// (`CTL_SM`): a press stops at it, so the line does not fold.
-fn create_pr_button(thread: ThreadKey, cx: &mut Context<OverviewView>) -> gpui::Stateful<Div> {
-    use ferrite_ui::theme::*;
-    let id = gpui::ElementId::from("panel-create-pr");
-    let key = ferrite_ui::pointer::hover_key(&id);
-    div()
-        .id(id)
-        .debug_selector(|| "panel-create-pr".into())
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .h(px(CTL_SM))
-        .px(px(S4))
-        .rounded(px(R_CTL))
-        .bg(SEL)
-        .text_size(px(T_MD))
-        .font_weight(W_LABEL)
-        .text_color(rgb(TEXT))
-        .hover_control(key)
-        .press_control()
-        .child("Create PR")
-        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-            cx.stop_propagation();
-            cx.emit(OverviewEvent::CreatePr(thread));
-        }))
+/// The changed files by name, as many as read at a glance: `theme.rs`,
+/// `theme.rs and card.rs`, `theme.rs, card.rs and 7 more`.
+fn file_names(files: &[FileChange]) -> String {
+    let name = |file: &FileChange| {
+        std::path::Path::new(&file.path)
+            .file_name()
+            .map_or_else(|| file.path.clone(), |name| name.to_string_lossy().into_owned())
+    };
+    match files {
+        [] => String::new(),
+        [one] => name(one),
+        [one, two] => format!("{} and {}", name(one), name(two)),
+        [one, two, rest @ ..] => format!("{}, {} and {} more", name(one), name(two), rest.len()),
+    }
 }
 
 /// What `Create PR` asks the agent, after Claude's own: commit, push, open
@@ -295,180 +118,33 @@ pub(super) fn create_pr_prompt(branch: Option<&str>, base: Option<&str>) -> Stri
     prompt
 }
 
-/// `Review changes`: the Review beside the Pane on the uncommitted work.
-fn review_changes(cx: &mut Context<OverviewView>) -> gpui::Stateful<Div> {
+/// The pull request's row: its state's glyph and ink, its title over its
+/// number and how its checks stand (`#566 · checks failing`, the words in
+/// `DANGER` when they fail); a press opens it as a Surface of the Panel.
+fn pr_row(thread: ThreadKey, pr: &PullRequest, cx: &mut Context<OverviewView>) -> gpui::component::button::Button {
     use ferrite_ui::theme::*;
-    let review_id = gpui::ElementId::from("panel-review-changes");
-    let review_key = ferrite_ui::pointer::hover_key(&review_id);
-    div()
-        .id(review_id)
-        .debug_selector(|| "panel-review-changes".into())
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .h(px(BAR))
-        .mt(px(S5))
-        .rounded(px(R_CTL))
-        .bg(SEL)
-        .text_size(px(T_MD))
-        .font_weight(W_LABEL)
-        .text_color(rgb(TEXT))
-        .hover_control(review_key)
-        .press_control()
-        .child("Review changes")
-        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(OverviewEvent::Review)))
-}
-
-/// The pull request's row: its glyph and `#N` on the content edge, its
-/// state and checks dim after it (`Open · checks failing`, the checks word
-/// in its state ink when it needs the operator); a click opens it as a
-/// Surface of the Panel.
-fn pr_row(
-    thread: ThreadKey,
-    pr: &PullRequest,
-    cx: &mut Context<OverviewView>,
-) -> gpui::Stateful<Div> {
-    use ferrite_ui::theme::*;
-    let glyph = match pr.state {
-        PrState::Merged => icons::GIT_MERGE,
-        PrState::Open | PrState::Closed => icons::GIT_PULL_REQUEST,
+    let tone = PrTone::of_reading(pr.state, pr.draft);
+    let number = format!("#{}", pr.number);
+    let (checks, ink) = match pr.checks {
+        Some(CheckState::Passing) => ("checks passing", TEXT_3),
+        Some(CheckState::Failing) => ("checks failing", DANGER),
+        Some(CheckState::Pending) => ("checks running", TEXT_3),
+        Some(CheckState::Skipped) => ("checks skipped", TEXT_3),
+        None => ("", TEXT_3),
     };
-    let checks = pr.checks.map(|checks| match checks {
-        CheckState::Passing => ("checks passing", TEXT_2),
-        CheckState::Failing => ("checks failing", DANGER),
-        CheckState::Pending => ("checks running", TEXT_2),
-        CheckState::Skipped => ("checks skipped", TEXT_2),
-    });
-    super::sections::detail_row(
+    group_row(
         "panel-pr",
-        glyph,
-        format!("#{}", pr.number),
-        Some(ferrite_pane::details::content::pr_state_word(pr).to_string()),
+        Some(Mark::Icon(tone.glyph(), tone.ink())),
+        pr.title.clone().unwrap_or_else(|| number.clone()),
+        super::sections::lead_then_word(&number, checks, ink),
+        cx,
     )
-    .mt(px(S4))
-    .cursor_pointer()
-    .tooltip(ferrite_ui::menu::tooltip("Open pull request"))
-    .children(checks.map(|(word, ink)| {
-        div()
-            .flex_shrink_0()
-            .text_size(px(T_SM))
-            .text_color(rgb(ink))
-            .child(word)
-    }))
     .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(OverviewEvent::OpenPr(thread))))
-}
-
-/// A file block's head row (`PANEL_ROW_H`): its icon slot on the card's
-/// inset (`S4`), its lines (the caller's children) on the
-/// text column, centred down the row. The icon sits on the first of two
-/// lines, or centred beside one.
-fn file_head_row(slot: impl IntoElement, two_lines: bool) -> Div {
-    use ferrite_ui::theme::*;
-    div()
-        .relative()
-        .flex()
-        .flex_col()
-        .justify_center()
-        .flex_shrink_0()
-        .h(px(PANEL_ROW_H))
-        .pl(px(S4 + PANEL_ROW_TEXT_X))
-        .pr(px(S4))
-        .rounded(px(R_CTL))
-        .child(
-            div()
-                .absolute()
-                .left(px(S4))
-                .top(px(if two_lines {
-                    PANEL_ROW_ICON_Y
-                } else {
-                    (PANEL_ROW_H - ICON_LG) / 2.
-                }))
-                .child(slot),
-        )
-}
-
-/// A changed file's actions, laid over its head's diffstat and shown while
-/// the pointer is on the head (`PANEL_FILE_ACTION`): copy the path as the
-/// block reads it, and open the file in the app the system gives it. A
-/// click on the name previews it; the rest of the head folds its hunks.
-fn file_actions(
-    index: usize,
-    shown_path: String,
-    path: std::path::PathBuf,
-    two_lines: bool,
-    cx: &mut Context<OverviewView>,
-) -> Div {
-    use ferrite_ui::theme::*;
-    let door = |id: &'static str, glyph: &'static str, tooltip: &'static str| {
-        let element = gpui::ElementId::from((id, index));
-        let key = ferrite_ui::pointer::hover_key(&element);
-        div()
-            .id(element)
-            .debug_selector(move || format!("{id}-{index}"))
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(PANEL_FILE_ACTION))
-            .rounded(px(R_CTL))
-            .cursor_pointer()
-            .bg(ferrite_ui::motion::hover_blend(
-                &key,
-                SEL.into(),
-                SEL.into(),
-            ))
-            .on_hover(ferrite_ui::motion::hover_listener(key))
-            .press_control()
-            .tooltip(ferrite_ui::menu::tooltip(tooltip))
-            .child(icon(glyph, ICON, TEXT))
-    };
-    div()
-        .absolute()
-        // Centred on the name's line.
-        .top(px((PANEL_ROW_H
-            - LH_LG
-            - if two_lines { LH_SM } else { 0. })
-            / 2.
-            + (LH_LG - PANEL_FILE_ACTION) / 2.))
-        .right(px(S3))
-        .flex()
-        .gap(px(S1))
-        .pl(px(S2))
-        .bg(SEL)
-        .child(
-            div()
-                .debug_selector(move || format!("panel-file-copy-{index}"))
-                .child(
-                    ferrite_ui::components::copy_button(("panel-file-copy", index), shown_path)
-                        .tooltip_text("Copy path")
-                        .door(PANEL_FILE_ACTION, ICON, R_CTL)
-                        .on_raised(),
-                ),
-        )
-        .child(
-            door("panel-file-open", icons::EXTERNAL, "Open in its app").on_click(cx.listener(
-                move |_, _: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    ferrite_pane::preview::open_original(&path, window, cx);
-                },
-            )),
-        )
-}
-
-/// A file count's `+N −N` in the chrome's code face, the signs in the diff
-/// hues (`pane::trail_diff_stat`).
-fn diffstat(added: usize, removed: usize) -> Div {
-    use ferrite_ui::theme::*;
-    div()
-        .flex_shrink_0()
-        .font_family(FONT_CODE)
-        .text_size(px(T_SM))
-        .child(pane::trail_diff_stat(added, removed))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::create_pr_prompt;
+    use super::{create_pr_prompt, file_names};
 
     /// `Create PR` names the branch and its base when it knows them, and
     /// says nothing of either when it does not.
@@ -480,5 +156,19 @@ mod tests {
         assert!(prompt.ends_with("\n\nBranch: fix-nav\nBase branch: main"));
         let bare = create_pr_prompt(None, None);
         assert!(bare.ends_with("instead of creating a duplicate."));
+    }
+
+    /// The row names the first files and counts the rest.
+    #[test]
+    fn the_changes_row_names_two_files_then_counts() {
+        let file = |path: &str| ferrite_core::docview::FileChange {
+            path: path.into(),
+            added: 1,
+            removed: 1,
+        };
+        assert_eq!(file_names(&[file("crates/ui/theme.rs")]), "theme.rs");
+        assert_eq!(file_names(&[file("a/theme.rs"), file("b/card.rs")]), "theme.rs and card.rs");
+        let nine: Vec<_> = (0..9).map(|n| file(&format!("f{n}.rs"))).collect();
+        assert_eq!(file_names(&nine), "f0.rs, f1.rs and 7 more");
     }
 }

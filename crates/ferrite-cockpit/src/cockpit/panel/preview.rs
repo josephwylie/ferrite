@@ -18,9 +18,6 @@
 //! it holds the keyboard closes it. ⌘F finds in it (`PreviewFind`, the
 //! transcript's bar).
 //!
-//! While a File shows the Panel is at least a reading width (`panel`'s
-//! floor, the theme's `PANEL_PREVIEW_*`).
-//!
 //! A page (`ferrite_pane::page`: an `.html` file or a local address, opened
 //! from its card in the transcript) reads live in the same card: its head
 //! names it by its title, a press there opening its menu (reload, open in

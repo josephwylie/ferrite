@@ -141,7 +141,7 @@ that happened to touch it, and nothing in the code said whose a field was.
   owns every diff the window has read, a Thread's Changes and each pull
   request's Code: its scope, the files read and the read still out, the
   folds and reviewed marks, the wrap, whitespace and test-file toggles,
-  the filter field, the list's scroll, and the last stage git refused.
+  the list's scroll, and the last stage git refused.
   One view for the window, with no render of its own: the root draws a
   diff wherever it shows (`changes_pane`), as the Panel's Changes Surface,
   a PR's Code in the Panel or the PRs' detail, since two of them can

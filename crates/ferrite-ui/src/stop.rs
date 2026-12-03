@@ -60,6 +60,15 @@ pub fn focusable<E: StatefulInteractiveElement>(
     }
 }
 
+/// A shared kit button made a stop, as `focusable` makes an element one:
+/// the button names its role and itself; its own `selected` carries the
+/// selection.
+pub fn button_stop(button: Button, handle: &FocusHandle, semantics: &Semantics) -> Button {
+    stop(button, handle)
+        .role(semantics.role)
+        .accessibility_label(semantics.name.clone())
+}
+
 /// A stop that is the shared icon button, named as `semantics` say; the
 /// button gives itself its role and name.
 pub fn icon_stop(

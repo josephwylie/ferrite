@@ -1,6 +1,6 @@
 //! The Panel's File Surface (`panel/preview.rs`, SPEC §5.6.3): a file opens
-//! in its own tab at its line, the Panel widened and the line in view; its
-//! tab's × and esc close it, never the turn;
+//! in its own tab at its line, at the Panel's width, the line in view; a
+//! middle click on its tab and esc close it, never the turn;
 //! ⌘W in it closes it, not the Pane; each Thread keeps its own, the Panel
 //! showing the focused Pane's; focus moving to another Pane takes the
 //! keyboard out of an image; a draft previews in the Panel and keeps it
@@ -67,10 +67,10 @@ fn open(
 }
 
 /// A file opened at a line: its File tab appears beside `Overview` and is
-/// shown, the Panel widened, the target line in view; its tab's × closes
-/// it and the Panel shows `Overview` again, as wide as it was left.
+/// shown at the Panel's width, the target line in view; closing its tab
+/// shows `Overview` again, the width never moving.
 #[gpui::test]
-fn a_file_at_a_line_opens_wide_and_closes_back_to_the_sections(cx: &mut TestAppContext) {
+fn a_file_at_a_line_opens_at_the_panels_width_and_closes_back_to_the_sections(cx: &mut TestAppContext) {
     let (view, _fake, cx) = window("preview-line", 1, cx);
     let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
     view.update(cx, |view, cx| view.open_panel(thread, cx));
@@ -85,8 +85,7 @@ fn a_file_at_a_line_opens_wide_and_closes_back_to_the_sections(cx: &mut TestAppC
         "beside the sections'"
     );
     assert!(cx.debug_bounds("panel-preview").is_some(), "and shown");
-    let wide = panel_w(cx).expect("shown");
-    assert!(wide > least_w() + 100., "wide: {wide}");
+    assert_eq!(panel_w(cx), Some(least_w()), "one width for every tab");
     let scrolled = view.read_with(cx, |view, cx| {
         view
             .preview_tab(0, cx)
@@ -102,9 +101,7 @@ fn a_file_at_a_line_opens_wide_and_closes_back_to_the_sections(cx: &mut TestAppC
         "line 150 is brought to the middle: {scrolled:?}"
     );
 
-    let close = cx.debug_bounds("panel-tab-File-lines.rs-close").expect("its ×");
-    cx.simulate_click(close.center(), gpui::Modifiers::none());
-    tick(cx);
+    super::close_tab("panel-tab-File-lines.rs", cx);
     assert!(view.read_with(cx, |view, cx| view.panes[0].read(cx).preview.document().is_none()));
     assert!(
         cx.debug_bounds("panel-tab-File-lines.rs").is_none(),
@@ -114,15 +111,11 @@ fn a_file_at_a_line_opens_wide_and_closes_back_to_the_sections(cx: &mut TestAppC
         cx.debug_bounds("panel-sections").is_some(),
         "back to the sections"
     );
-    assert_eq!(
-        panel_w(cx),
-        Some(least_w()),
-        "the preview's floor was never the operator's width"
-    );
+    assert_eq!(panel_w(cx), Some(least_w()));
 }
 
 /// `Overview` picked while a preview is open keeps the preview's tab, and
-/// the Panel at the operator's width; its tab brings the document back.
+/// the Panel at its one width; its tab brings the document back.
 #[gpui::test]
 fn another_tab_keeps_the_preview_for_later(cx: &mut TestAppContext) {
     let (view, _fake, cx) = window("preview-tabs", 1, cx);
@@ -132,9 +125,9 @@ fn another_tab_keeps_the_preview_for_later(cx: &mut TestAppContext) {
     let overview = cx.debug_bounds("panel-tab-Overview").unwrap();
     cx.simulate_click(overview.center(), gpui::Modifiers::none());
     tick(cx);
-    assert_eq!(panel_w(cx), Some(least_w()));
+    assert_eq!(panel_w(cx), Some(wide));
     assert!(cx.debug_bounds("panel-preview").is_none());
-    // Overview shows whole from the frame that narrows the Panel.
+    // Overview shows whole from the frame it is picked.
     let strip = cx.debug_bounds("panel-tabs").unwrap();
     let overview = cx.debug_bounds("panel-tab-Overview").unwrap();
     assert!(
@@ -217,7 +210,7 @@ fn escape_and_cmd_w_in_the_preview_close_it_not_the_turn_or_the_pane(cx: &mut Te
 
 /// Each Thread keeps its own preview: focus moving to another Pane shows
 /// that Pane's Panel, at its own width, the first's preview kept; focus
-/// coming back finds it, wide.
+/// coming back finds it as it was.
 #[gpui::test]
 fn each_thread_keeps_its_own_preview(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("preview-threads", 2);

@@ -812,6 +812,15 @@ fn panel_tabs(
     })
 }
 
+/// Close the Panel tab drawn as `selector` the way a pointer does: a
+/// middle click on it (the prototype's tabs carry no ×).
+fn close_tab(selector: &str, cx: &mut gpui::VisualTestContext) {
+    let tab = bounds(cx, selector.to_owned());
+    cx.simulate_mouse_down(tab.center(), gpui::MouseButton::Middle, gpui::Modifiers::none());
+    cx.simulate_mouse_up(tab.center(), gpui::MouseButton::Middle, gpui::Modifiers::none());
+    tick(cx);
+}
+
 /// Opening `id` twice through `open` leaves one tab for it, shown: the
 /// Panel's one door (`upsert_surface`).
 fn opens_once(

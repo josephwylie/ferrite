@@ -41,14 +41,12 @@ pub(super) enum MenuTarget {
     File(ThreadKey),
     /// The Files pane's `⋯`.
     FilesMore(ThreadKey),
-    /// The Changes scope dropdown, and its `⋯`.
+    /// The Changes scope picker: the scopes and the view's verbs.
     ChangesScope(ferrite_tools::changes::Diff),
-    ChangesMore(ferrite_tools::changes::Diff),
     /// The Changes toolbar's base: the branches to compare against.
     ChangesBase(ferrite_tools::changes::Diff),
-    /// The terminal's right-click, and its `⋯`.
+    /// The terminal's right-click: its verbs and its settings.
     Terminal(ThreadKey),
-    TerminalMore(ThreadKey),
     /// The Panel head's `+`: every Surface the Thread's Panel can open.
     SurfaceMenu(ThreadKey),
     /// A Panel tab's right-click, by its place in the strip.
@@ -66,12 +64,22 @@ pub(super) enum MenuTarget {
 
 impl MenuTarget {
     /// The width of its rows where the prototype draws the menu at its own
-    /// (its `.pop`'s content): the snooze menu's, the title's.
+    /// (its `.pop`'s content): the snooze menu's, the title's, the `+`'s.
     fn rows_w(&self) -> Option<f32> {
         match self {
             MenuTarget::Snooze(_) => Some(ferrite_ui::theme::MENU_ROWS_W),
             MenuTarget::Pane(_) => Some(ferrite_ui::theme::TITLE_MENU_ROWS_W),
+            MenuTarget::SurfaceMenu(_) => Some(ferrite_ui::theme::PLUS_MENU_ROWS_W),
             _ => None,
+        }
+    }
+
+    /// How far under its button the menu drops: the prototype's pops 6,
+    /// its snooze menu 4.
+    fn drop_gap(&self) -> f32 {
+        match self {
+            MenuTarget::Snooze(_) => ferrite_ui::theme::S2,
+            _ => ferrite_ui::theme::S3,
         }
     }
 }
@@ -301,7 +309,7 @@ impl CockpitView {
         from_door: bool,
         cx: &mut Context<Self>,
     ) {
-        let gap = px(ferrite_ui::theme::S2);
+        let gap = px(target.drop_gap());
         let (x, corner) = match edge {
             Edge::Left => (button.left(), gpui::Anchor::TopLeft),
             Edge::Right => (button.right(), gpui::Anchor::TopRight),
@@ -461,18 +469,13 @@ impl CockpitView {
             MenuTarget::FilesMore(thread) => rows = files_rows(self.tools.files.read(cx).more_rows(thread)),
             MenuTarget::ChangesScope(diff) => {
                 use ferrite_tools::changes::Row;
-                rows = (self.tools.changes.read(cx).scope_rows(diff).into_iter())
+                rows = (self.tools.changes.read(cx).menu_rows(diff).into_iter())
                     .map(|row| {
                         row.map(|(item, row)| match row {
                             Row::Verb(verb) => (item, MenuVerb::Changes(verb)),
                             Row::Sub(sub) => (item, MenuVerb::Submenu(Submenu::Changes(sub))),
                         })
                     })
-                    .collect()
-            }
-            MenuTarget::ChangesMore(diff) => {
-                rows = (self.tools.changes.read(cx).more_rows(diff).into_iter())
-                    .map(|row| row.map(|(item, verb)| (item, MenuVerb::Changes(verb))))
                     .collect()
             }
             MenuTarget::ChangesBase(diff) => {
@@ -483,20 +486,11 @@ impl CockpitView {
             MenuTarget::BrowserPage(thread) => rows = self.browser_page_rows(thread, cx),
             MenuTarget::Details(_) => rows = self.details_menu_rows(),
             MenuTarget::Terminal(_) => {
-                rows = self
-                    .tools.terminals
-                    .read(cx)
-                    .context_rows()
-                    .into_iter()
-                    .map(|row| row.map(|(item, verb)| (item, MenuVerb::Terminal(verb))))
-                    .collect()
-            }
-            MenuTarget::TerminalMore(_) => {
                 use ferrite_tools::terminal::Row;
                 rows = self
                     .tools.terminals
                     .read(cx)
-                    .more_rows()
+                    .context_rows()
                     .into_iter()
                     .map(|row| {
                         row.map(|(item, row)| match row {
@@ -1018,7 +1012,6 @@ impl CockpitView {
             }
             (
                 MenuTarget::ChangesScope(diff)
-                | MenuTarget::ChangesMore(diff)
                 | MenuTarget::ChangesBase(diff),
                 MenuVerb::Changes(verb),
             ) => self
@@ -1028,7 +1021,7 @@ impl CockpitView {
                 self.run_browser_page_verb(thread, verb, cx)
             }
             (
-                MenuTarget::Terminal(thread) | MenuTarget::TerminalMore(thread),
+                MenuTarget::Terminal(thread),
                 MenuVerb::Terminal(verb),
             ) => self.run_terminal_verb(thread, verb, cx),
             (MenuTarget::Prompt { thread, block }, MenuVerb::Rewind | MenuVerb::RewindCode) => {
@@ -1088,10 +1081,8 @@ impl CockpitView {
                     | MenuTarget::File(_)
                     | MenuTarget::FilesMore(_)
                     | MenuTarget::ChangesScope(_)
-                    | MenuTarget::ChangesMore(_)
                     | MenuTarget::ChangesBase(_)
                     | MenuTarget::Terminal(_)
-                    | MenuTarget::TerminalMore(_)
                     | MenuTarget::SurfaceMenu(_)
                     | MenuTarget::SurfaceTab { .. }
                     | MenuTarget::PrMore(_)

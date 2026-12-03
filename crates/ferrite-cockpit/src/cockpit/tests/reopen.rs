@@ -82,7 +82,7 @@ fn a_closed_side_chat_is_ended_not_reopened_and_no_fork_is_substituted(cx: &mut 
     );
 
     let id = side_tabs(&view, thread, cx)[0];
-    click(format!("panel-tab-SideChat-{id}-close"), cx);
+    super::close_tab(&format!("panel-tab-SideChat-{id}"), cx);
     assert_eq!(side(cx), 0);
     assert!(
         !palette_names(&view, cx)

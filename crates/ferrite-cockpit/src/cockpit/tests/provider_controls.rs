@@ -236,8 +236,10 @@ fn contract_permission_and_mcp_auth_controls_are_native(cx: &mut TestAppContext)
     assert!(cx.debug_bounds("mcp-authorize-0").is_none());
 }
 
+/// The provider's own reading is what the Overview's Context says: its
+/// count over its window. The turn's accounting is kept, not drawn.
 #[gpui::test]
-fn contract_native_accounting_is_visible(cx: &mut TestAppContext) {
+fn contract_native_context_reads_in_the_overview(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("native-usage-details-ui", 1);
     let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1600.), px(1000.)));
@@ -264,18 +266,10 @@ fn contract_native_accounting_is_visible(cx: &mut TestAppContext) {
     }
     tick(cx);
     cx.run_until_parked();
-    for selector in [
-        "usage-scope-turn",
-        "usage-input-100",
-        "usage-cached-input-20",
-        "usage-output-30",
-        "usage-reasoning-output-10",
-    ] {
-        assert!(
-            cx.debug_bounds(selector).is_some(),
-            "missing native accounting field: {selector}"
-        );
+    for selector in ["context-usage-current-12000", "context-usage-maximum-180000", "context-usage-context-7"] {
+        assert!(cx.debug_bounds(selector).is_some(), "missing native context reading: {selector}");
     }
+    assert!(cx.debug_bounds("usage-input-100").is_none(), "the turn's accounting is kept, not drawn");
     assert!(
         cx.debug_bounds("usage-cost-0.04").is_none(),
         "the cost is kept, not shown"
@@ -440,9 +434,7 @@ fn background_work_lives_in_its_row_the_rail_and_the_pane(cx: &mut TestAppContex
         cx.debug_bounds("tool-background-live").is_none(),
         "handed back, the row settles to plain text"
     );
-    let close = cx.debug_bounds("panel-tab-Background-close").expect("its tab's ×");
-    cx.simulate_click(close.center(), gpui::Modifiers::none());
-    tick(cx);
+    super::close_tab("panel-tab-Background", cx);
     assert!(cx.debug_bounds("background-pane").is_none());
     assert!(cx.debug_bounds("panel-background-finished").is_some());
 }

@@ -39,7 +39,7 @@ use gpui::{App, FocusHandle, SharedString, Window};
 
 use super::*;
 use ferrite_prs::PrTab;
-pub(crate) use ferrite_ui::stop::{focusable, icon_stop, Semantics};
+pub(crate) use ferrite_ui::stop::{button_stop, icon_stop, Semantics};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum PanelControl {

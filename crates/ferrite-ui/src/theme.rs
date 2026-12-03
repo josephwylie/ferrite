@@ -196,6 +196,8 @@ pub const TX_LINE_RATIO: f32 = 1.5;
 /// The Composer's input: `T_LG` on 20.
 pub const LH_LG: f32 = 20.0;
 pub const LH_CODE: f32 = 19.0;
+/// Code at `T_SM` on 1.7 (20.4), the prototype's `.diff` and `.term`.
+pub const LH_DIFF: f32 = 20.0;
 
 /// What is read.
 pub const W_BODY: FontWeight = FontWeight(450.0);
@@ -299,6 +301,8 @@ pub const WINDOW_PAD: f32 = 8.0;
 pub const AGE_W: f32 = 28.0;
 
 // ----------------------------------------------------------------- motion
+/// A meter under its reading (`.meter`'s top margin).
+pub const METER_GAP: f32 = 7.0;
 
 /// One row of the README's motion table: a duration and its curve.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -601,23 +605,6 @@ pub const SURFACE_TAB_SCROLL_SHARE: f32 = 0.75;
 /// A Surface's own row under the head (the Files editor's tabs and doors,
 /// the Terminal's `⋯`).
 pub const SURFACE_BAR_H: f32 = BAR + S2;
-/// "Open a surface": the empty panel's column.
-pub const SURFACE_EMPTY_W: f32 = 20.0 * S6;
-/// The file preview beside the panel: its share of the window, within these.
-pub const PANEL_PREVIEW_SHARE: f32 = 0.42;
-pub const PANEL_PREVIEW_MIN_W: f32 = 26.0 * S6;
-pub const PANEL_PREVIEW_MAX_W: f32 = 51.0 * S6;
-/// A panel file block's two-line head: its icon on the content edge, its
-/// text one `ROW` in.
-pub const PANEL_ROW_H: f32 = 2.0 * CTL_SM;
-pub const PANEL_ROW_ICON_X: f32 = 0.0;
-pub const PANEL_ROW_ICON_Y: f32 = S4;
-pub const PANEL_ROW_TEXT_X: f32 = ROW;
-/// A changed file's actions, laid over its diffstat under the pointer.
-pub const PANEL_FILE_ACTION: f32 = CTL_XS;
-/// A hunk's inset and its sign column, in code cells.
-pub const PANEL_HUNK_INSET_CELLS: f32 = 1.0;
-pub const PANEL_HUNK_SIGN_CELLS: f32 = 2.5;
 
 // ---------------------------------------------------------------- checks
 
@@ -658,6 +645,8 @@ pub const TITLE_MENU_ROWS_W: f32 = 210.0;
 pub const MENU_MAX_H: f32 = 15.0 * ROW;
 
 /// Install Longbridge once per app, then map its semantic theme to Ferrite's
+/// The Panel's `+` menu: its openers' rows.
+pub const PLUS_MENU_ROWS_W: f32 = 200.0;
 /// tokens. Constructors also call this for standalone test windows. The
 /// window mounts the toolkit Root for Settings search input and focus.
 pub fn init_components(cx: &mut gpui::App) {
@@ -953,12 +942,7 @@ pub const TERMINAL_PILL_LIFT: f32 = S7 + S4;
 /// The least the editor beside the tree keeps; a Panel narrower than the
 /// tree and this has the tree as a page over the editor.
 pub const FILES_EDITOR_MIN_W: f32 = 16.0 * S6;
-/// The Panel's least width while Files or Changes shows (`files-code.png`:
-/// the column 1000 of 1666, the thread 666): `FILES_SHARE` of the room
-/// right of the nav, never under `FILES_MIN_W`. Wide or maximized, the
-/// thread keeps at least `DOCK_THREAD_MIN_W`.
-pub const FILES_SHARE: f32 = 0.6;
-pub const FILES_MIN_W: f32 = 26.0 * S6;
+/// What a wide or maximized Panel leaves the thread.
 pub const DOCK_THREAD_MIN_W: f32 = 30.0 * S6;
 // ------------------------------------------------- markdown and scrollbars
 
@@ -1179,7 +1163,7 @@ pub const HERO_SWITCHER_RULE_HOVER: u32 = 0x99;
 /// Any pad or line change here must update `pane::composer_fixed_height` in
 /// the same commit.
 pub const COMPOSER_ROW_H: f32 = LH_LG;
-/// The context meter's state steps (`pane::ctx_meter_ink`):
+/// The context meter's state steps (`pane::context_ink`):
 /// `WARN` from `CTX_METER_WARN`, `DANGER` from `CTX_METER_FULL`.
 pub const CTX_METER_WARN: f32 = 0.60;
 pub const CTX_METER_FULL: f32 = 0.85;
@@ -1194,7 +1178,6 @@ pub const TOKEN_ICON: f32 = T_LG;
 pub const TOKEN_ICON_GAP_EM: f32 = 0.2;
 /// The skill's card above it: the description wraps at this width.
 pub const SKILL_TIP_W: f32 = 16.0 * S6;
-pub const USAGE_CARD_BAR_H: f32 = S2;
 /// Where a usage reading turns from neutral to `WARN` (80%) — a fraction
 /// of the window, not a count — on the status line's
 /// account windows and the card alike.
@@ -1204,22 +1187,6 @@ pub const USAGE_TIGHT: f32 = 0.80;
 /// its state and two quiet actions (`needs sign-in`, `Sign in`,
 /// `Reconnect`).
 pub const SESSION_CARD_W: f32 = 26.0 * S6;
-pub const USAGE_LEGEND_TEXT_X: f32 = S7;
-pub const USAGE_SHARE_W: f32 = 44.0;
-/// What fills the context window, one ink per category in the stacked bar
-/// and its legend: Claude's saturated category hues (sampled on
-/// claude/side-panel.png) — blue messages, orange-red system tools, teal
-/// MCP tools, amber system prompt — and its light grey for every other
-/// category (skills, memory files, any it names anew), a dark grey for the
-/// autocompact buffer and the deferred tools, the track's for free space.
-pub const CTX_MESSAGES: u32 = STEEL;
-pub const CTX_TOOLS: u32 = OXIDE;
-pub const CTX_MCP: u32 = OK;
-pub const CTX_PROMPT: u32 = WARN;
-pub const CTX_OTHER: u32 = TEXT_2;
-pub const CTX_BUFFER: u32 = TEXT_3;
-pub const CTX_FREE: u32 = SUNKEN;
-pub const CTX_DEFERRED: u32 = CTX_BUFFER;
 /// 28px — the air a fitted image keeps from its preview card's edges (the
 /// image viewer): a Solo transcript's text inset. Zoomed past the card,
 /// the picture pans right to them.

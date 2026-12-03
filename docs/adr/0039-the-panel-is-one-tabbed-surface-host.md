@@ -1,5 +1,5 @@
 ---
-status: accepted, amended 2026-12-03 (the tools move into the head)
+status: accepted, amended 2026-12-03 (the tools move into the head; the prototype's Panel)
 date: 2026-11-10
 ---
 
@@ -66,3 +66,26 @@ Panel while it shows and at the card's edge once it is hidden. The head
 names a Subagent again, as crumbs only: the Project, the Thread's title
 (pressed, back to the Thread's own chat) and the agent's name, with no
 strip under it; the back arrow and Escape still go back.
+
+## Amendment (2026-12-03): the prototype's Panel
+
+The Panel is the look prototype's (`docs/design/look/prototype.html`).
+
+- **One width per Thread.** Every tab draws at it: `SIDE_PANEL_W` until
+  the operator drags the column's left edge, then as dragged. The File
+  and Files tabs no longer widen the Panel to a reading floor of their
+  own; a maximize still takes the board.
+- **A tab is its title.** No icon, no × and no pending dot. A middle
+  click or its right-click menu's Close closes it.
+- **No tool head rows.** The Changes view's verbs join its scope picker's
+  menu, a file's stage, reviewed and open doors show under the pointer,
+  and its files are no longer filtered by name. The Terminal's settings
+  join its right-click menu. The side chat's Bring back and Delete stand
+  in a foot over its Composer. Files' row of open files and the Browser's
+  toolbar are not yet the prototype's (a tree beside one file; an address
+  and Annotate).
+- **The Overview says less.** Changes is one line, `+N −M` over the first
+  names, opening the Changes tab, then Review changes and Create PR; the
+  per-file blocks and their hunks are the Changes tab's alone. Context is
+  its reading and a meter; the stacked bar, its legend and lists and the
+  turn's token accounting are no longer drawn.

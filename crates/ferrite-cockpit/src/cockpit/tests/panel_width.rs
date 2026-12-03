@@ -1,5 +1,5 @@
-//! The Panel's width: the one the operator drags to is theirs, and a
-//! tool's own least (Files, Changes, a file) only widens what is drawn.
+//! The Panel's width: the one the operator drags to is theirs, and every
+//! tab draws at it.
 use super::*;
 use crate::cockpit::panel::least_w;
 use crate::cockpit::surfaces::SurfaceId;
@@ -81,28 +81,23 @@ fn back_to_overview(cx: &mut gpui::VisualTestContext) {
     leap(cx, Duration::from_secs(1));
 }
 
-/// A drag made on a tool whose least is wider than the drag keeps what the
-/// operator pulled to, not the tool's least: Overview shows it again.
+/// A drag made on any tab is the width every tab draws at: Files at it,
+/// and Overview after.
 #[gpui::test]
-fn a_drag_on_a_wide_tool_saves_the_width_dragged_to(cx: &mut TestAppContext) {
+fn a_drag_on_any_tab_is_every_tabs_width(cx: &mut TestAppContext) {
     let (view, thread, cx) = window("panel-width-drag", 1400., cx);
     show(&view, thread, SurfaceId::Files, cx);
-    let files = drawn(cx);
-    assert!(files > 500., "Files draws wide: {files}");
+    assert_eq!(drawn(cx), least_w(), "Files at the Panel's width");
     let to = 380. + CAPTION_ALLOWANCE;
     drag_to(to, 1400., cx);
     assert_eq!(chosen(&view, thread, cx), to, "what the pointer chose");
-    assert_eq!(
-        drawn(cx),
-        files,
-        "Files still draws no narrower than its least"
-    );
+    assert_eq!(drawn(cx), to, "Files follows the drag");
     show(&view, thread, SurfaceId::Overview, cx);
     assert_eq!(drawn(cx), to, "Overview is the width chosen");
 }
 
 /// At each window width, each tool opened and left again: the width chosen
-/// is the one saved, the Panel comes back to it, and the chat keeps its
+/// is the one saved, every tab draws at it, and the chat keeps its
 /// least. Each width is wider by the head's allowance, which the Panel
 /// takes from the window, and the window by the content card's two pads.
 #[gpui::test]
@@ -117,6 +112,7 @@ fn every_tool_leaves_the_chosen_width_alone_at_any_window_width(cx: &mut TestApp
         let rest = drawn(cx);
         for id in [SurfaceId::Files, SurfaceId::Changes, SurfaceId::Browser] {
             show(&view, thread, id.clone(), cx);
+            assert_eq!(drawn(cx), rest, "{id:?} at the chosen width at {window_w}");
             if id == SurfaceId::Files {
                 let editor = f32::from(cx.debug_bounds("files-editor").expect("the editor").size.width);
                 assert!(

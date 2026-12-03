@@ -152,17 +152,6 @@ impl CockpitView {
         self.pull_request.read(cx).snapshot(self.pr_tab_target(thread)?)
     }
 
-    /// The PR's state: its snapshot's, else the nav's reading's.
-    pub(crate) fn pr_tone(&self, thread: ThreadKey, cx: &gpui::App) -> Option<PrTone> {
-        self.pr_snapshot(thread, cx)
-            .map(PrTone::of_snapshot)
-            .or_else(|| {
-                self.facts
-                    .pr(thread)
-                    .map(|pr| PrTone::of_reading(pr.state, pr.draft))
-            })
-    }
-
     /// Whether `target` is the PR of its Thread's branch.
     pub(in crate::cockpit) fn branch_pr(&self, target: PrTarget) -> bool {
         match target.source {
