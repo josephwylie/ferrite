@@ -188,6 +188,9 @@ pub struct NavInputs {
     /// The Factory door, and whether one of its boards needs the operator;
     /// none without a Project to show.
     pub factory: Option<bool>,
+    /// What stands in the board's place that one of the nav's buttons
+    /// opens: that button is drawn pressed.
+    pub screen: Option<NavScreen>,
     /// The context menu standing, when it is on something of the nav's.
     pub menu: Option<NavMenu>,
     /// The menu up from one of the nav's buttons.
@@ -211,6 +214,20 @@ impl NavInputs {
     pub fn shelf_open(&self, shelf: Shelf) -> bool {
         self.open_shelves.contains(&shelf)
     }
+}
+
+/// A screen one of the nav's buttons opens, its button pressed while it
+/// shows (the prototype's `aria-pressed`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavScreen {
+    /// A Project's Factory board: the search row's Factory button.
+    Factory,
+    /// A new Thread's draft: the search row's New thread button.
+    Draft,
+    /// The Settings sheet: the foot's Settings button.
+    Settings,
+    /// The PRs: the foot's Pull requests button.
+    PullRequests,
 }
 
 /// What a menu the nav asks the window for is on.

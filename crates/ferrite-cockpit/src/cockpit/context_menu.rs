@@ -18,6 +18,9 @@ pub(super) enum MenuTarget {
     Snooze(ThreadKey),
     /// A Pane — the same Thread, but the rename opens in the head.
     Pane(ThreadKey),
+    /// The view head's title: the prototype's title menu, the Thread's own
+    /// acts, the rename in the head.
+    Title(ThreadKey),
     /// The Parked shelf's header at the foot of the nav.
     Parked,
     /// The search row's Filter button: a Project to filter by.
@@ -71,7 +74,9 @@ impl MenuTarget {
     fn rows_w(&self) -> Option<f32> {
         match self {
             MenuTarget::Snooze(_) => Some(ferrite_ui::theme::MENU_ROWS_W),
-            MenuTarget::Thread(_) | MenuTarget::Pane(_) => Some(ferrite_ui::theme::TITLE_MENU_ROWS_W),
+            MenuTarget::Thread(_) | MenuTarget::Pane(_) | MenuTarget::Title(_) => {
+                Some(ferrite_ui::theme::TITLE_MENU_ROWS_W)
+            }
             _ => None,
         }
     }
@@ -81,6 +86,8 @@ impl MenuTarget {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum MenuVerb {
     Rename,
+    /// A new Thread holding all of this one's conversation.
+    Fork,
     Snooze(ferrite_core::snooze::Preset),
     SnoozeCustom,
     Wake,
@@ -362,6 +369,23 @@ impl CockpitView {
             // The nav row: where a Thread lives in the roster — open it,
             // park it, delete it.
             MenuTarget::Thread(key) => self.thread_rows(key, &mut rows, cx),
+            // The title: Rename, Pin, Snooze, Park thread, Fork, as the
+            // prototype's title menu lists them.
+            MenuTarget::Title(key) => {
+                rows.push(Some((menu::Item::new("Rename"), MenuVerb::Rename)));
+                rows.push(Some(if self.pins(cx).contains(&key) {
+                    (menu::Item::new("Unpin"), MenuVerb::Unpin)
+                } else {
+                    (menu::Item::new("Pin"), MenuVerb::Pin)
+                }));
+                rows.push(Some((menu::Item::new("Snooze"), MenuVerb::Submenu(Submenu::Snooze))));
+                rows.push(Some((
+                    menu::Item::new("Park thread")
+                        .shortcut(bound_chord("cockpit::CloseThread").unwrap_or_default()),
+                    MenuVerb::Park,
+                )));
+                rows.push(Some((menu::Item::new("Fork"), MenuVerb::Fork)));
+            }
             // A row's Snooze: the presets, then past a rule a time of its
             // own, as the prototype's snooze menu sets its field apart.
             MenuTarget::Snooze(_) => {
@@ -692,7 +716,9 @@ impl CockpitView {
                 (menu::Item::new("Finder"), MenuVerb::Reveal),
                 (menu::Item::new("Terminal"), MenuVerb::OpenTerminal),
             ],
-            (Submenu::Snooze, MenuTarget::Thread(_) | MenuTarget::Pane(_)) => self.snooze_rows(),
+            (Submenu::Snooze, MenuTarget::Thread(_) | MenuTarget::Pane(_) | MenuTarget::Title(_)) => {
+                self.snooze_rows()
+            }
             (Submenu::Snooze, _) => Vec::new(),
             (Submenu::Files(sub), MenuTarget::File(thread) | MenuTarget::FilesMore(thread)) => self
                 .tools.files
@@ -937,7 +963,10 @@ impl CockpitView {
             }, cx),
             (_, MenuVerb::Factory(index)) => self.factory_pick(index, cx),
             (
-                MenuTarget::Thread(key) | MenuTarget::Pane(key) | MenuTarget::Snooze(key),
+                MenuTarget::Thread(key)
+                | MenuTarget::Pane(key)
+                | MenuTarget::Title(key)
+                | MenuTarget::Snooze(key),
                 MenuVerb::Snooze(preset),
             ) => {
                 if let Some(until) = preset.until(ferrite_core::clock::system_time()) {
@@ -948,7 +977,10 @@ impl CockpitView {
                 }
             }
             (
-                MenuTarget::Thread(key) | MenuTarget::Pane(key) | MenuTarget::Snooze(key),
+                MenuTarget::Thread(key)
+                | MenuTarget::Pane(key)
+                | MenuTarget::Title(key)
+                | MenuTarget::Snooze(key),
                 MenuVerb::SnoozeCustom,
             ) => {
                 self.nav_view
@@ -961,9 +993,10 @@ impl CockpitView {
             (MenuTarget::Thread(key), MenuVerb::Rename) => {
                 self.start_rename(RenameTarget::Thread(key), cx)
             }
-            (MenuTarget::Pane(key), MenuVerb::Rename) => {
+            (MenuTarget::Pane(key) | MenuTarget::Title(key), MenuVerb::Rename) => {
                 self.start_rename(RenameTarget::ViewTitle(key), cx)
             }
+            (MenuTarget::Title(key), MenuVerb::Fork) => self.fork_thread(key, cx),
             (MenuTarget::Thread(key) | MenuTarget::Pane(key), MenuVerb::Focus) => {
                 if self.pane_for(key).is_some() {
                     self.focus_thread(key, cx);
@@ -971,8 +1004,10 @@ impl CockpitView {
                     self.revive_thread(key, cx);
                 }
             }
-            (MenuTarget::Thread(key), MenuVerb::Pin) => self.set_pinned(key, true, cx),
-            (MenuTarget::Thread(key), MenuVerb::Unpin) => self.set_pinned(key, false, cx),
+            (MenuTarget::Thread(key) | MenuTarget::Title(key), MenuVerb::Pin) => self.set_pinned(key, true, cx),
+            (MenuTarget::Thread(key) | MenuTarget::Title(key), MenuVerb::Unpin) => {
+                self.set_pinned(key, false, cx)
+            }
             // One act (`Cockpit::park_thread`), straight into the parked
             // rows.
             (MenuTarget::Thread(key), MenuVerb::Park)
@@ -982,7 +1017,7 @@ impl CockpitView {
                 self.park_listed(&keys, cx);
                 self.parked_changed(cx);
             }
-            (MenuTarget::Thread(key) | MenuTarget::Pane(key), MenuVerb::Park) => {
+            (MenuTarget::Thread(key) | MenuTarget::Pane(key) | MenuTarget::Title(key), MenuVerb::Park) => {
                 self.close_pane(PaneIdentity::Thread(key), cx);
                 // A Thread parked from the nav may have had no Pane in
                 // this view, so the grid did not change: refresh the rows.
@@ -1078,6 +1113,7 @@ impl CockpitView {
                 let project = match target {
                     MenuTarget::Thread(key)
                     | MenuTarget::Pane(key)
+                    | MenuTarget::Title(key)
                     | MenuTarget::Snooze(key) => {
                         self.cockpit.read(cx).project_of(key)
                     }

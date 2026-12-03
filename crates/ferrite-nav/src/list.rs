@@ -5,13 +5,13 @@
 use std::time::SystemTime;
 
 use gpui::prelude::*;
-use gpui::{div, px, rgb, AnyElement, Div, Hsla, SharedString, Stateful};
+use gpui::{div, px, rgb, Div, Hsla, SharedString, Stateful};
 
 use ferrite_ui::icons;
 use ferrite_ui::theme::*;
 use ferrite_ui::{components, motion};
 
-use super::{chord_glyphs, row, Shelf};
+use super::{row, Shelf};
 
 /// The list (the prototype's `.nav-list`): at least the scroll area's
 /// height, so the spacer can push the shelves to its foot, `S4` under its
@@ -148,46 +148,15 @@ pub fn empty_words(project: Option<&str>) -> String {
 }
 
 /// The empty list (the prototype's `.nav-none`): its words at `T_SM` in
-/// `TEXT_3`, `S3` × `S4` in, and under them the way forward — the Parked
-/// shelf's link when it holds Threads, else the new-thread chord.
-pub fn empty(key: &'static str, words: impl Into<SharedString>, parked: Option<AnyElement>) -> Div {
-    let hint: Option<AnyElement> = match parked {
-        Some(parked) => Some(parked),
-        None => components::bound_chord("cockpit::NewThread").map(|keys| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(S2))
-                .child(chord_glyphs(&keys))
-                .child("New thread")
-                .into_any_element()
-        }),
-    };
+/// `TEXT_3`, `S3` × `S4` in. The way forward is the head's New thread and
+/// the foot's shelves, so it says nothing more.
+pub fn empty(key: &'static str, words: impl Into<SharedString>) -> Div {
     div()
         .debug_selector(move || key.into())
-        .flex()
-        .flex_col()
         .flex_shrink_0()
-        .gap(px(S2))
         .px(px(S4))
         .py(px(S3))
         .text_size(px(T_SM))
         .text_color(rgb(TEXT_3))
         .child(words.into())
-        .children(hint)
-}
-
-/// The empty list's way to its parked Threads: `Show parked threads`,
-/// strong under the pointer. Its press unfolds the Parked shelf.
-pub fn parked_link() -> Stateful<Div> {
-    const KEY: &str = "nav-empty-parked";
-    let blend = SharedString::from(KEY);
-    let t = motion::hover_t(&blend);
-    div()
-        .id(KEY)
-        .debug_selector(|| KEY.into())
-        .cursor_pointer()
-        .text_color(motion::mix(rgb(TEXT_3).into(), rgb(TEXT).into(), t))
-        .on_hover(motion::hover_row(blend))
-        .child("Show parked threads")
 }

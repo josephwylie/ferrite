@@ -5,7 +5,7 @@
 
 use ferrite_core::ThreadKey;
 use ferrite_pane::composer::{Composer, Edited, Role};
-use ferrite_ui::components::{icon_button, IconSize};
+use ferrite_ui::components::{icon_button, icon_button_as, IconSize, IconState};
 use ferrite_ui::icons;
 use ferrite_ui::theme::{MOTION_UNDO_NOTICE, NAV_UNDO_SHOWN_MS};
 use gpui::prelude::*;
@@ -14,7 +14,7 @@ use gpui::{
     SharedString, Stateful, Window,
 };
 
-use super::{NavEvent, NavInputs, NavMenu, NavView};
+use super::{NavEvent, NavInputs, NavMenu, NavScreen, NavView};
 use crate::{chrome, NavTooltip};
 
 /// What the last Park or Snooze did, which ⌘Z takes back while its notice
@@ -140,7 +140,8 @@ impl NavView {
             cx,
         );
         let factory = inputs.factory.map(|needs_you| {
-            self.door(chrome::factory_button(needs_you, cx), NavMenu::Factory, "Factory", inputs, cx)
+            let shown = inputs.screen == Some(NavScreen::Factory);
+            self.door(chrome::factory_button(needs_you, shown, cx), NavMenu::Factory, "Factory", inputs, cx)
                 .into_any_element()
         });
         let add = icon_button("nav-add-project", icons::PLUS, IconSize::Standard, "Add project", cx)
@@ -149,7 +150,8 @@ impl NavView {
                 cx.stop_propagation();
                 cx.emit(NavEvent::AddProject);
             }));
-        let new = icon_button("nav-new-thread", icons::PEN_LINE, IconSize::Standard, "New thread", cx)
+        let pressed = |screen| IconState::Toggle(inputs.screen == Some(screen));
+        let new = icon_button_as("nav-new-thread", icons::PEN_LINE, IconSize::Standard, "New thread", pressed(NavScreen::Draft), cx)
             .nav_action_tooltip("New thread", "cockpit::NewThread")
             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
@@ -193,7 +195,7 @@ impl NavView {
             })
             .collect();
         let body = if rows.is_empty() {
-            crate::list::empty("nav-no-results", "No threads found", None)
+            crate::list::empty("nav-no-results", "No threads found")
                 .into_any_element()
         } else {
             chrome::results(rows).into_any_element()
@@ -264,17 +266,19 @@ impl NavView {
     /// Panel, else the destination), Usage (the shown Provider's plan),
     /// free disk and the update door.
     pub(super) fn foot(&self, inputs: &NavInputs, cx: &mut Context<Self>) -> Div {
-        let settings = icon_button("nav-settings", icons::SLIDERS, IconSize::Standard, "Settings", cx)
+        let pressed = |screen| IconState::Toggle(inputs.screen == Some(screen));
+        let settings = icon_button_as("nav-settings", icons::SLIDERS, IconSize::Standard, "Settings", pressed(NavScreen::Settings), cx)
             .nav_action_tooltip("Settings", "cockpit::OpenSettings")
             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 cx.emit(NavEvent::Settings);
             }));
-        let pulls = icon_button(
+        let pulls = icon_button_as(
             "nav-pull-requests",
             icons::GIT_PULL_REQUEST,
             IconSize::Standard,
             "Pull requests",
+            pressed(NavScreen::PullRequests),
             cx,
         )
             .nav_tooltip("Pull requests")

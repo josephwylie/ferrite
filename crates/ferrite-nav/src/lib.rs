@@ -443,11 +443,6 @@ pub fn head_width(brand: f32) -> f32 {
     2.0 * S4 + TRAFFIC_W + 3.0 * S1 + S2 + brand + 2.0 * CTL + S4
 }
 
-/// A chord as it is drawn, its key a capital: `cmd-k` → `⌘K`.
-fn chord_glyphs(keys: &str) -> String {
-    components::chord_text(keys).to_uppercase()
-}
-
 // ------------------------------------------------------------- the list
 
 /// The scrolling list under the head: the only thing in the column that

@@ -193,7 +193,7 @@ impl NavView {
             }
         }
         if state.pinned.is_empty() && state.active.is_empty() {
-            rows.push(self.empty(inputs, cx));
+            rows.push(self.empty(inputs));
         }
         let now = cx.background_executor().now();
         let reduced = motion::reduced_motion(cx);
@@ -278,19 +278,9 @@ impl NavView {
             .child(flip::flip_list(&self.motion, body))
     }
 
-    /// The list with nothing above its shelves: its words, and Ferrite's
-    /// way forward under them.
-    fn empty(&self, inputs: &NavInputs, cx: &mut Context<Self>) -> AnyElement {
-        let state = &inputs.state;
-        let words = list::empty_words(inputs.filtered.as_deref());
-        let parked = (!state.parked.is_empty() && !inputs.shelf_open(Shelf::Parked)).then(|| {
-            list::parked_link()
-                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
-                    cx.emit(NavEvent::SetShelfOpen(Shelf::Parked, true));
-                }))
-                .into_any_element()
-        });
-        list::empty("nav-empty", words, parked).into_any_element()
+    /// The list with nothing above its shelves: its words.
+    fn empty(&self, inputs: &NavInputs) -> AnyElement {
+        list::empty("nav-empty", list::empty_words(inputs.filtered.as_deref())).into_any_element()
     }
 
     /// A shelf's header, wired: its press folds or opens the shelf.

@@ -1158,10 +1158,14 @@ pub fn key_selector(keys: &str) -> &'static str {
 }
 
 /// One key on its own cap, the prototype's `.cap`: the glyph in
-/// `FONT_CODE` (a glyph it lacks in `FONT_KEYS`) `T_2XS`/`W_LABEL`
-/// `TEXT_2` on `CAP`, `MARK` high and at least as wide, `INSET_XS` either
-/// side, at `R_CAP`.
+/// `FONT_CODE`, or past the Latin set its subset holds in `FONT_KEYS`,
+/// `T_2XS`/`W_LABEL` `TEXT_2` on `CAP`, `MARK` high and at least as wide,
+/// `INSET_XS` either side, at `R_CAP`.
 pub fn key_cap(key: impl Into<SharedString>) -> Div {
+    let key = key.into();
+    let latin = key
+        .chars()
+        .all(|glyph| glyph.is_ascii() || matches!(glyph, '\u{2191}' | '\u{2193}'));
     div()
         .flex()
         .flex_shrink_0()
@@ -1173,16 +1177,16 @@ pub fn key_cap(key: impl Into<SharedString>) -> Div {
         .rounded(px(theme::R_CAP))
         .bg(theme::CAP)
         .font(gpui::Font {
-            family: theme::FONT_CODE.into(),
+            family: if latin { theme::FONT_CODE } else { theme::FONT_KEYS }.into(),
             features: FontFeatures::default(),
-            fallbacks: Some(gpui::FontFallbacks::from_fonts(vec![theme::FONT_KEYS.into()])),
+            fallbacks: None,
             weight: theme::W_LABEL,
             style: gpui::FontStyle::Normal,
         })
         .text_size(px(theme::T_2XS))
         .line_height(px(theme::MARK))
         .text_color(rgb(theme::TEXT_2))
-        .child(key.into())
+        .child(key)
 }
 
 /// A chord as its glyphs, one stroke after another: `cmd-k` → `⌘K`.
@@ -1939,6 +1943,10 @@ pub struct MenuItem {
     /// A small icon after the label, what it marks said in its own tooltip
     /// (T3's `ProjectEnvironmentBadge`: a Project on another machine).
     pub mark: Option<(&'static str, SharedString)>,
+    /// It says what to type rather than names an act (the snooze menu's
+    /// `30m, 3h, 2d or a date…`): `T_SM` in `TEXT_3`, as the prototype's
+    /// `.mi.t3`.
+    pub hint: bool,
 }
 
 impl MenuItem {
@@ -1994,6 +2002,10 @@ impl MenuItem {
         self.destructive = true;
         self
     }
+    pub fn hint(mut self) -> Self {
+        self.hint = true;
+        self
+    }
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -2022,7 +2034,7 @@ pub struct RowInks {
 /// destructive row's label is `DANGER` in every live state; armed, it also
 /// holds the cursor's ground — colour on the word, never a wash.
 pub fn row_inks(item: &MenuItem, cursor: bool, armed: bool) -> RowInks {
-    if item.disabled {
+    if item.disabled || item.hint {
         return RowInks {
             label: theme::TEXT_3,
             detail: theme::TEXT_3,
@@ -2667,6 +2679,12 @@ mod tests {
         assert_eq!(style.background, Some(Fill::from(theme::mix(theme::INK, 0.12))));
         assert_eq!(style.text.font_family, Some(theme::FONT_CODE.into()));
         assert_eq!(style.text.font_size, Some(px(10.).into()));
+        let mut enter = key_cap("\u{23ce}");
+        assert_eq!(
+            enter.style().text.font_family,
+            Some(theme::FONT_KEYS.into()),
+            "a glyph past the prototype's Latin subset is drawn in its fallback"
+        );
     }
 
     #[test]

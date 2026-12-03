@@ -137,6 +137,7 @@ impl Kept {
                 notice: None,
                 filtered: None,
                 factory: self.factory.then_some(false),
+                screen: None,
                 menu: self.menu,
                 door_up: self.door_up,
                 open,

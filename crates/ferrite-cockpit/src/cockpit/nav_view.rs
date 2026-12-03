@@ -10,7 +10,7 @@ use super::*;
 use ferrite_core::provider::Provider;
 use ferrite_core::snooze::Preset;
 use ferrite_nav::view::{
-    MenuAt, NavAsked, NavEvent, NavInputs, NavLook, NavMenu, NavSources, NavView,
+    MenuAt, NavAsked, NavEvent, NavInputs, NavLook, NavMenu, NavScreen, NavSources, NavView,
     OpenThread, UndoAct,
 };
 use ferrite_ui::source::Source;
@@ -66,6 +66,23 @@ fn nav_menu(target: MenuTarget) -> Option<NavMenu> {
         MenuTarget::NavFactory => NavMenu::Factory,
         _ => return None,
     })
+}
+
+/// The screen standing that one of the nav's buttons opens: the Settings
+/// sheet over all, else the destination in the board's place, else a
+/// focused draft.
+fn nav_screen(view: &CockpitView, model: &Cockpit, cx: &gpui::App) -> Option<NavScreen> {
+    if view.settings_open(cx) {
+        Some(NavScreen::Settings)
+    } else if view.factory_project().is_some() {
+        Some(NavScreen::Factory)
+    } else if view.prs_shown() {
+        Some(NavScreen::PullRequests)
+    } else if matches!(model.roster().focused(), Some(PaneIdentity::Draft(_))) {
+        Some(NavScreen::Draft)
+    } else {
+        None
+    }
 }
 
 /// The nav's menu button for `menu`: the Filter menu hangs from its
@@ -194,7 +211,7 @@ impl CockpitView {
             .into_iter()
             .map(|(preset, _)| (menu::Item::new(preset.label()), MenuVerb::Snooze(preset)))
             .collect();
-        rows.push((menu::Item::new("Custom…"), MenuVerb::SnoozeCustom));
+        rows.push((menu::Item::new("30m, 3h, 2d or a date…").hint(), MenuVerb::SnoozeCustom));
         rows
     }
 
@@ -288,6 +305,7 @@ fn nav_inputs(
             .and_then(|project| model.project(project))
             .map(|project| project.title.clone().into()),
         factory,
+        screen: nav_screen(view, model, cx),
         menu: view.context_menu().and_then(|menu| nav_menu(menu.target)),
         door_up: view
             .context_menu()
@@ -609,6 +627,7 @@ impl CockpitView {
         match target {
             MenuTarget::Thread(key)
             | MenuTarget::Pane(key)
+            | MenuTarget::Title(key)
             | MenuTarget::Snooze(key) => self.thread_path(key, cx),
             MenuTarget::File(thread) => self.tools.files.read(cx).pressed(thread),
             MenuTarget::FilesMore(_)

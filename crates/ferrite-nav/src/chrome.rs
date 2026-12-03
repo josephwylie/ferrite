@@ -116,15 +116,24 @@ pub fn filter_button(project: Option<&str>, cx: &App) -> Button {
     }
 }
 
-/// The Factory button: the board glyph, with the prototype's `ACCENT` dot
-/// at its corner, ringed in the ground, while a Task needs the operator.
-pub fn factory_button(needs_you: bool, cx: &App) -> Button {
-    let button = icon_button("nav-factory", icons::BOARD, IconSize::Standard, "Factory", cx);
+/// The Factory button: the board glyph, pressed while a Factory `shown`,
+/// with the prototype's `ACCENT` dot at its corner, cut out of the ground
+/// around it, while a Task needs the operator.
+pub fn factory_button(needs_you: bool, shown: bool, cx: &App) -> Button {
+    let button = components::icon_button_as(
+        "nav-factory",
+        icons::BOARD,
+        IconSize::Standard,
+        "Factory",
+        components::IconState::Toggle(shown),
+        cx,
+    );
     if !needs_you {
         return button;
     }
-    // A `S3` dot `S2 + HAIRLINE_W` in from the corner, its `S1` ring
-    // outside it.
+    // A `S3` dot `S2 + HAIRLINE_W` in from the corner, a ring of the
+    // ground `S1` wide outside it: a disc in the ground under the dot, so
+    // no edge blends the two.
     let inset = S2 + HAIRLINE_W - S1;
     button.relative().child(
         div()
@@ -132,11 +141,10 @@ pub fn factory_button(needs_you: bool, cx: &App) -> Button {
             .absolute()
             .top(px(inset))
             .right(px(inset))
-            .size(px(S3 + 2.0 * S1))
+            .p(px(S1))
             .rounded_full()
-            .border(px(S1))
-            .border_color(rgb(GROUND))
-            .bg(rgb(ACCENT)),
+            .bg(rgb(GROUND))
+            .child(div().size(px(S3)).rounded_full().bg(rgb(ACCENT))),
     )
 }
 

@@ -154,8 +154,9 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
             cell.w(px(width)).flex_shrink_0()
         })
         .child(gpui::StyledText::new(label).with_highlights(highlights));
-    // A badge rides the label's line; a note takes a line of its own under
-    // it, and the row grows to hold both.
+    // A badge rides the label's line; a note (the prototype's `.mi.tall`
+    // second line, `T_XS` `TEXT_3`) wraps under it, and the row grows to
+    // hold both.
     let label = match (&item.badge, &item.note) {
         (None, None) => label.into_any_element(),
         (badge, note) => div()
@@ -175,10 +176,10 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
             .children(note.clone().map(|note| {
                 div()
                     .min_w_0()
-                    .truncate()
-                    .text_size(px(T_SM))
+                    .whitespace_normal()
+                    .text_size(px(T_XS))
                     .line_height(px(LH_SM))
-                    .text_color(rgb(dim))
+                    .text_color(rgb(TEXT_3))
                     .child(note)
             }))
             .into_any_element(),
@@ -188,14 +189,14 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
         .items_center()
         .gap(px(S4))
         .min_w_0()
-        .h(px(if item.note.is_some() {
-            FLOAT_ROW_NOTE_H
-        } else {
-            ROW
-        }))
+        .map(|row| match item.note {
+            Some(_) => row.min_h(px(FLOAT_ROW_NOTE_H)).py(px(S2)),
+            None => row.h(px(ROW)),
+        })
         .px(px(MENU_ROW_PAD_X))
         .rounded(px(R_CTL))
         .whitespace_nowrap()
+        .when(item.hint, |row| row.text_size(px(T_SM)))
         .when(armed || (cursor && !item.disabled), |row| {
             row.bg(HOVER)
         })

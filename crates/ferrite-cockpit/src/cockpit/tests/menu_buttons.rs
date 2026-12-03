@@ -155,19 +155,8 @@ fn the_view_titles_menu_button_owns_its_menu(cx: &mut TestAppContext) {
     let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
     let door = Door {
         button: "view-title".into(),
-        target: MenuTarget::Thread(thread),
-        rows: labels(&[
-            "Open in",
-            "Pin",
-            "Rename",
-            "New thread in this project",
-            "Copy path",
-            "Copy thread link",
-            "Refresh PR status",
-            "Snooze",
-            "Park thread",
-            "Delete thread",
-        ]),
+        target: MenuTarget::Title(thread),
+        rows: labels(&["Rename", "Pin", "Snooze", "Park thread", "Fork"]),
         edge: Edge::Left,
     };
     let show = |cx: &mut gpui::VisualTestContext| {

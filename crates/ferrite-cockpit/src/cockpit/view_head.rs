@@ -414,7 +414,7 @@ fn history_arrow(
 /// The title as the door to the Thread's menu, which hangs under it from
 /// its left edge.
 fn title_door(key: ThreadKey) -> Door {
-    Door::new(MenuTarget::Thread(key), Edge::Left)
+    Door::new(MenuTarget::Title(key), Edge::Left)
 }
 
 /// The breadcrumb: its crumbs `S2` apart with a `/` between each two,
