@@ -16,7 +16,6 @@ use ferrite_ui::controls;
 use ferrite_ui::frame::settings::{Control, Group, Page, PageKey, Row, CLI_DEFAULT};
 use ferrite_ui::frame::SettingsSheet;
 use ferrite_ui::icons::{self, icon};
-use ferrite_ui::pointer::Pointer;
 use ferrite_ui::sheet::{sheet, Drawn};
 use ferrite_ui::status_mark::{self, Mark};
 use ferrite_ui::theme::*;
@@ -501,13 +500,13 @@ fn control(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
             .child(fact_value(&title, value))
             .child(
                 buttons().children(acts.into_iter().enumerate().map(|(at, (label, act))| {
-                        components::ghost_button((id, at), label, cx)
-                            .debug_selector(move || format!("{id}-{at}"))
-                            .on_click(move |_, _, cx| {
-                                cx.stop_propagation();
-                                act(cx);
-                            })
-                    })),
+                    components::ghost_button((id, at), label, cx)
+                        .debug_selector(move || format!("{id}-{at}"))
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            act(cx);
+                        })
+                })),
             )
             .into_any_element(),
         // A read-only fact (About): its value at the right in `TEXT_2`
@@ -531,54 +530,35 @@ fn control(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
                 .into_any_element(),
             None => fact_value(&title, value).truncate().into_any_element(),
         },
-        // A path fact, copied whole on a click. The copy mark sits after it
-        // in structure ink, brightening under the pointer, and turns to a
-        // check once copied.
-        Control::PathFact {
-            path,
-            shown,
-            copied,
-            on_copy,
-        } => {
-            let id = gpui::ElementId::from(SharedString::from(format!("settings-copy-{title}")));
-            let key = ferrite_ui::pointer::hover_key(&id);
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .min_w_0()
-                .gap(px(CH))
-                .px(px(CH))
-                .mr(px(-CH))
-                .group(COPY_GROUP)
-                .hover_raised(key)
-                // The check confirms the copy, as `components::copy_button`'s
-                // does: gpui hides a tooltip on the press and builds the next
-                // once, so a swapped one would show late and go stale.
-                .tooltip(ferrite_ui::menu::tooltip("Copy path"))
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.clone()));
-                    on_copy(cx);
-                })
-                // One line, cut from its start: a path's end names it.
-                .child(
-                    fact_value(&title, shown)
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis_start(),
-                )
-                .child(
-                    icon(
-                        if copied { icons::CHECK } else { icons::COPY },
-                        ICON_SM,
-                        if copied { OK } else { TEXT_3 },
-                    )
+        // A path fact: the path from `~`, cut from its start (a path's end
+        // names it), then the one copy button, which copies it whole.
+        Control::PathFact { path, shown } => div()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .gap(px(S2))
+            .child(
+                fact_value(&title, shown)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis_start(),
+            )
+            .child(
+                div()
                     .flex_shrink_0()
-                    .group_hover(COPY_GROUP, |style| style.text_color(rgb(TEXT_2))),
-                )
-                .into_any_element()
-        }
+                    .debug_selector({
+                        let title = title.clone();
+                        move || format!("settings-copy-{title}")
+                    })
+                    .child(
+                        components::copy_button(
+                            SharedString::from(format!("settings-copy-{title}")),
+                            path,
+                        )
+                        .tooltip_text("Copy path"),
+                    ),
+            )
+            .into_any_element(),
     }
 }
 
@@ -586,7 +566,6 @@ fn control(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
 const CLI_DEFAULT_NOTE: &str = "follows the CLI";
 
 /// A path fact's hover reaches its copy mark through this group.
-const COPY_GROUP: &str = "settings-copy";
 
 fn fact_value(title: &SharedString, value: SharedString) -> Div {
     let title = title.clone();

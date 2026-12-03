@@ -284,13 +284,8 @@ pub enum Control {
         button: Option<SharedString>,
         act: Rc<dyn Fn(&mut Window, &mut App)>,
     },
-    /// A path shown from `~`, copied whole on a click.
-    PathFact {
-        path: String,
-        shown: SharedString,
-        copied: bool,
-        on_copy: Act,
-    },
+    /// A path shown from `~`, with the copy button that copies it whole.
+    PathFact { path: String, shown: SharedString },
 }
 
 /// One setting: its label, an optional one-line hint, and its control.
@@ -592,23 +587,9 @@ pub fn action(
 
 /// A path fact: shown from `~` when it lies under the home directory, and
 /// copied whole on a click; `copied` once it has been.
-pub fn path_fact(
-    title: &'static str,
-    path: String,
-    copied: bool,
-    on_copy: impl Fn(&mut App) + 'static,
-) -> Row {
+pub fn path_fact(title: &'static str, path: String) -> Row {
     let shown: SharedString = home_relative(&path, std::env::var("HOME").ok().as_deref()).into();
-    Row::new(
-        title,
-        "",
-        Control::PathFact {
-            path,
-            shown,
-            copied,
-            on_copy: Rc::new(on_copy),
-        },
-    )
+    Row::new(title, "", Control::PathFact { path, shown })
 }
 
 /// `path` from `~` when it lies under `home`.

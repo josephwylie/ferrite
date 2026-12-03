@@ -14,7 +14,8 @@ use ferrite_core::roster::PaneIdentity;
 use ferrite_core::{MachineId, ProjectKey};
 use ferrite_pane::band::Band;
 use ferrite_pane::composer::{Composer, Role};
-use ferrite_ui::components::{self, home_relative};
+use ferrite_ui::components::{self, home_relative, MenuItem};
+use ferrite_ui::icons;
 use ferrite_ui::pointer::Pointer;
 use ferrite_ui::sheet;
 use ferrite_ui::source::Source;
@@ -22,7 +23,7 @@ use ferrite_ui::theme::*;
 use gpui::component::button::Button;
 use gpui::prelude::*;
 use gpui::{
-    div, px, rgb, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    div, px, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
     MouseButton, MouseDownEvent, ScrollHandle, SharedString, Window,
 };
 
@@ -291,38 +292,34 @@ impl ProjectEditorView {
             ));
         let mut rows = Vec::new();
         for (index, directory) in directories.into_iter().enumerate() {
-            let mut actions = div().flex().items_center().gap(px(4.));
             // An existing Project's main directory is fixed: Threads,
             // worktrees and titles all hang off it. A staged one is not
             // real yet, so any row can go.
-            if editing.is_none() || index > 0 {
-                actions = actions.child(
-                    ferrite_ui::form::destructive_button(
-                        ("remove-project-directory", index),
-                        "Remove",
-                        false,
-                        cx,
-                    )
-                    .debug_selector(move || format!("remove-project-directory-{index}"))
-                    .on_click(cx.listener(
-                        move |view, _: &ClickEvent, _, cx| {
-                            cx.stop_propagation();
-                            match editing {
-                                None => view.drop_staged_directory(index, cx),
-                                Some(project) => {
-                                    cx.emit(ProjectEditorEvent::RemoveDirectory(project, index))
-                                }
-                            }
-                        },
-                    )),
-                );
-            }
+            let remove = (editing.is_none() || index > 0).then(|| {
+                components::icon_button(
+                    SharedString::from(format!("remove-project-directory-{index}")),
+                    icons::CLOSE,
+                    components::IconSize::Inline,
+                    "Remove directory",
+                    cx,
+                )
+                .debug_selector(move || format!("remove-project-directory-{index}"))
+                .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    match editing {
+                        None => view.drop_staged_directory(index, cx),
+                        Some(project) => {
+                            cx.emit(ProjectEditorEvent::RemoveDirectory(project, index))
+                        }
+                    }
+                }))
+            });
             rows.push(directory_row(
                 index,
                 directory.display().to_string().into(),
                 home_relative(&directory).into(),
                 index == 0,
-                actions,
+                remove,
             ));
         }
         body = body.child(ferrite_ui::form::directory_list(rows));
@@ -437,17 +434,17 @@ fn add_directory(label: &'static str, cx: &App) -> Button {
     .debug_selector(|| "project-add-directory".into())
 }
 
-/// One directory: its name, `main` beside the first, and its path under
-/// it as the operator reads it (`shown`, home spelled `~`) in `TEXT_2`,
-/// one line cut from its start — a path's end names it — and whole in the
-/// tooltip. Under the pointer the row takes `SEL`, hung a cell
-/// outside the text's edge, so the text stays on the sheet's column.
+/// One directory, a list row (`menu::row_face`, the prototype's `.mi`): its
+/// name, where it is as the operator reads it (`shown`, home spelled `~`),
+/// `main` on the first, and what removes it; the whole path in its
+/// tooltip. It hangs its own padding outside the sheet's column, so its
+/// words stand on the column's edge.
 fn directory_row(
     index: usize,
     path: SharedString,
     shown: SharedString,
     main: bool,
-    actions: impl IntoElement,
+    remove: Option<Button>,
 ) -> gpui::Stateful<Div> {
     // The final directory component distinguishes neighboring project roots;
     // a shared parent prefix does not. Native Path semantics also preserve
@@ -459,60 +456,22 @@ fn directory_row(
         .unwrap_or(path.as_ref())
         .to_string()
         .into();
+    let mut item = MenuItem::new(name).detail(shown);
+    if main {
+        item = item.tag("main");
+    }
     let selector: SharedString = format!("project-directory:{path}").into();
-    div()
-        .id(("project-directory-row", index))
-        .flex()
-        .items_center()
+    let id = gpui::ElementId::from(("project-directory-row", index));
+    let key = ferrite_ui::pointer::hover_key(&id);
+    ferrite_ui::menu::row_face(&item, false, false)
+        .id(id)
+        .debug_selector(move || selector.to_string())
         .flex_shrink_0()
-        .ml(px(-CH))
-        .px(px(CH))
-        .py(px(S2))
-        .gap(px(2.0 * CH))
-        .hover_raised(format!("project-directory-row-{index}"))
-        .tooltip(ferrite_ui::menu::tooltip(path.clone()))
+        .mx(px(-MENU_ROW_PAD_X))
+        .hover_float(key)
+        .tooltip(ferrite_ui::menu::tooltip(path))
         .cursor_default()
-        .child(
-            div()
-                .id(selector.clone())
-                .debug_selector(move || selector.to_string())
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .flex()
-                        .items_baseline()
-                        .gap(px(2.0 * CH))
-                        .child(
-                            components::text_ui()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(rgb(TEXT))
-                                .child(name),
-                        )
-                        .when(main, |line| {
-                            line.child(
-                                components::text_ui()
-                                    .flex_shrink_0()
-                                    .text_color(rgb(TEXT_2))
-                                    .debug_selector(|| "project-directory-main".into())
-                                    .child("main"),
-                            )
-                        }),
-                )
-                .child(
-                    components::text_ui()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis_start()
-                        .text_color(rgb(TEXT_2))
-                        .child(shown),
-                ),
-        )
-        .child(div().flex_shrink_0().child(actions))
+        .children(remove)
 }
 
 #[cfg(test)]

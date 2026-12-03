@@ -1282,6 +1282,25 @@ def s_settings_connection_add_ssh(look):
     connections_add(look, "ssh")
 
 
+@state("settings-project-remove", "Settings › Projects asking before it removes a Project.", panel=False)
+def s_settings_project_remove(look):
+    look.main("")
+    look.run.key("cmd-,")
+    look.run.wait("settings-card")
+    look.run.click("settings-page-projects")
+    look.run.click("project-remove-1")
+    look.run.wait("project-confirm-1")
+    time.sleep(0.4)
+
+
+@state("project-editor", "The Project card editing a Project (palette: Edit project Ferrite).", panel=False)
+def s_project_editor(look):
+    look.main("")
+    palette(look, "Edit project Ferrite")
+    look.run.wait("project-editor-card")
+    time.sleep(0.4)
+
+
 @state("settings-connection-error", "The pairing dialog refusing an empty host.", panel=False)
 def s_settings_connection_error(look):
     connections_add(look)

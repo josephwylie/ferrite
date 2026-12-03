@@ -35,7 +35,7 @@
   "crates/ferrite-factory/src/new_task.rs": 4,
   "crates/ferrite-factory/src/workflows/inspector.rs": 6,
   "crates/ferrite-factory/src/workflows/outline.rs": 9,
-  "crates/ferrite-frame/src/settings.rs": 2,
+  "crates/ferrite-frame/src/settings.rs": 1,
   "crates/ferrite-frame/src/settings/connections.rs": 3,
   "crates/ferrite-frame/src/titlebar.rs": 3,
   "crates/ferrite-nav/src/empty_board.rs": 2,
