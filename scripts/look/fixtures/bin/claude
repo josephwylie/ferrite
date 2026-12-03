@@ -68,6 +68,8 @@ class Session:
         self.interrupted = threading.Event()
         self.busy = False
         self.mcp_ready = False
+        # Each running subagent's task id, by the call that started it.
+        self.tasks = {}
         self.ids = itertools.count(1)
         with open(os.path.join(FIXTURES, "turns.json")) as f:
             script = json.loads(f.read().replace("{cwd}", self.cwd.replace("\\", "/")))
@@ -306,7 +308,8 @@ class Session:
     def act(self, action, parent=None):
         """One scripted step. Keys:
         say / think: stream a text or thinking block (`chunk`, `every_ms`).
-        tool: a tool call with `input` and `result`; `hold` leaves it running.
+        tool: a tool call with `input` and `result`; `hold` leaves it running;
+        in a subagent, `progress` is the summary its task reports once the call starts.
         ask: a tool call that asks permission first (`suggestions`).
         question: AskUserQuestion with `questions`.
         plan: ExitPlanMode asking approval of `plan`.
@@ -331,6 +334,9 @@ class Session:
                 self.last_text = action["say"]
         if "tool" in action:
             tid = self.tool_use(action["tool"], action.get("input", {}), parent)
+            if "progress" in action:
+                self.frame("system", subtype="task_progress", task_id=self.tasks[parent], tool_use_id=parent,
+                           summary=action["progress"], last_tool_name=action["tool"])
             if action.get("hold") or action.get("until"):
                 self.hold(action.get("until"))
             self.pause(action.get("ms", 40))
@@ -418,6 +424,7 @@ class Session:
                     "run_in_background": agent.get("background", False)}
             tid = self.tool_use("Agent", args, parent, agent.get("key") and f"toolu_look_{agent['key']}")
             task = uuid.uuid4().hex[:17]
+            self.tasks[tid] = task
             self.frame("system", subtype="task_started", task_id=task, tool_use_id=tid,
                        description=agent["description"], subagent_type=args["subagent_type"],
                        is_backgrounded=args["run_in_background"], spawn_depth=1, task_type="local_agent",
