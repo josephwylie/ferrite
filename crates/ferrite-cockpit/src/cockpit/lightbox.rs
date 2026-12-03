@@ -24,9 +24,6 @@ use ferrite_ui::theme;
 
 gpui::actions!(lightbox, [Close]);
 
-/// Over every float and the toasts: nothing else answers while it is up.
-const LIGHTBOX_PRIORITY: usize = ferrite_ui::layer::LIGHTBOX;
-
 impl CockpitView {
     /// The focused Pane's lightbox, while it has one open. Focus moving to
     /// another Pane (⌘}) takes the keyboard there, the lightbox kept for
@@ -172,7 +169,7 @@ impl CockpitView {
                 lightbox_root,
                 theme::VEIL_LIGHTBOX,
             ))
-            .with_priority(LIGHTBOX_PRIORITY)
+            .with_priority(ferrite_ui::layer::LIGHTBOX)
             .into_any_element(),
         )
     }
@@ -244,7 +241,7 @@ impl CockpitView {
             .child(ferrite_ui::motion::fly_back(left, stage, gone.from, to));
         Some(
             deferred(ferrite_ui::motion::dim_out(left, root, theme::VEIL_LIGHTBOX))
-                .with_priority(LIGHTBOX_PRIORITY)
+                .with_priority(ferrite_ui::layer::LIGHTBOX)
                 .into_any_element(),
         )
     }

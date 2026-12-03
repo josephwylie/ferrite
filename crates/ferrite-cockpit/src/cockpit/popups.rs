@@ -428,8 +428,9 @@ impl CockpitView {
         }
     }
 
-    /// The popup up or leaving, drawn over everything but the lightbox:
-    /// over the sheets too, whose pickers open the context menu.
+    /// The popup up or leaving, drawn over everything: over the sheets,
+    /// whose pickers open the context menu, and the lightbox, whose
+    /// picture does.
     pub(super) fn popup_element(
         &mut self,
         window: &mut Window,
