@@ -995,10 +995,10 @@ pub fn style_at(rem_size: gpui::Pixels, base: gpui::Pixels) -> TextViewStyle {
         // code, tables and rules keep the column.
         .with_prose_max_width(Some(px((theme::MEASURE_CH * cell).round())))
         // A list (the prototype's `.tx ul`): its text `list_hang` in, the
-        // marker in the item's ink `S4` before it.
+        // marker in the item's ink `MARKER_GAP` before it.
         .with_list_hang(Some(gpui::base::text::ListHang {
             width: px(list_hang(size)),
-            gap: px(theme::S4),
+            gap: px(MARKER_GAP),
         }))
         .with_list_markers(
             gpui::StyleRefinement::default().text_color(rgb(theme::TEXT)),
@@ -1019,6 +1019,10 @@ pub fn style_at(rem_size: gpui::Pixels, base: gpui::Pixels) -> TextViewStyle {
     }
     style
 }
+
+/// A list marker's room before its item's text: where Blink sets the
+/// prototype's disc (`.tx ul`), its ink 11px short of the text.
+const MARKER_GAP: f32 = theme::S4 + theme::S1;
 
 /// How far in a list's text starts at reading size `size` (the
 /// prototype's `.tx ul{padding-left:18px}`); quoted text starts there too.
@@ -1620,7 +1624,7 @@ mod file_link_tests {
                     .layout_line("10.", px(font_size), &[run], None)
                     .width
             });
-            let column = hang.max(ten + px(theme::S4));
+            let column = hang.max(ten + px(MARKER_GAP));
             let (nine, ten) = (card(cx, "nine.md"), card(cx, "ten.md"));
             assert!(
                 (nine.left() - ten.left()).abs() < px(0.5),
