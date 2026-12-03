@@ -20,7 +20,7 @@ use ferrite_pane::composer::{Composer, Role};
 use ferrite_ui::source::Source;
 use gpui::prelude::*;
 use gpui::{
-    div, px, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, MouseButton,
+    div, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, MouseButton,
     MouseDownEvent, Pixels, Point, SharedString, Window,
 };
 
@@ -218,7 +218,6 @@ impl NewTaskView {
             }));
         let focused = self.instructions.read(cx).focus_handle(cx).is_focused(window);
         let pr_focused = self.pr.read(cx).focus_handle(cx).is_focused(window);
-        let process_trigger = Trigger::default();
         let mut body = ferrite_ui::form::body()
             .child(
                 div()
@@ -244,51 +243,26 @@ impl NewTaskView {
                         cx.listener(|view, _: &MouseDownEvent, _, cx| view.focus_pr(true, cx)),
                     )
                     .child(ferrite_ui::field::text_field(
-                        "Pull request (optional): owner/repository#number or its URL".into(),
-                        self.pr.clone(),
+                        "Pull request".into(),
+                        ferrite_ui::field::hinted(
+                            self.pr.clone(),
+                            "Optional: owner/repository#number or its URL",
+                            self.pr.read(cx).text().is_empty(),
+                        ),
                         pr_focused,
                         "new-task-pr-focused",
                     )),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(ferrite_ui::theme::S2))
-                    .child(ferrite_ui::components::section_label("Process"))
-                    .child(
-                        div()
-                            .id("new-task-process")
-                            .debug_selector(|| "new-task-process".into())
-                            .flex()
-                            .items_center()
-                            .gap(px(ferrite_ui::theme::S2))
-                            .h(px(ferrite_ui::theme::CTL))
-                            .px(px(ferrite_ui::theme::S4))
-                            .rounded(px(ferrite_ui::theme::R_CTL))
-                            .border_1()
-                            .border_color(ferrite_ui::theme::LINE_2)
-                            .cursor_pointer()
-                            .child(div().flex_1().child(process))
-                            .child(ferrite_ui::icons::icon(
-                                ferrite_ui::icons::CHEVRON_DOWN,
-                                ferrite_ui::theme::ICON,
-                                ferrite_ui::theme::TEXT_2,
-                            ))
-                            .relative()
-                            .child(process_trigger.probe())
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |_, event: &MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    cx.emit(NewTaskEvent::PickProcess(
-                                        process_trigger.clone(),
-                                        event.position,
-                                    ));
-                                }),
-                            ),
-                    ),
-            );
+            .child(ferrite_ui::field::labelled(
+                "Process",
+                crate::picker::picker_button(
+                    "new-task-process",
+                    process.to_string(),
+                    false,
+                    |_, trigger, at, cx| cx.emit(NewTaskEvent::PickProcess(trigger, at)),
+                    cx,
+                ),
+            ));
         if let Some(error) = self.error.clone() {
             body = body.child(
                 ferrite_ui::form::error_line(error).debug_selector(|| "new-task-error".into()),
