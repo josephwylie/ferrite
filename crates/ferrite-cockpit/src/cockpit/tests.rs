@@ -1136,10 +1136,15 @@ fn press(cx: &mut gpui::VisualTestContext, position: gpui::Point<Pixels>, count:
 /// popovers' same-depth tie-breaks are tested against exactly the order
 /// launch binds.
 fn bind_production_keys(cx: &mut TestAppContext) {
+    bind_platform_keys(cx, ferrite_ui::keymap::Platform::Mac);
+}
+
+/// `platform`'s whole key table, bound as launch binds it there.
+fn bind_platform_keys(cx: &mut TestAppContext, platform: ferrite_ui::keymap::Platform) {
     cx.update(|cx| {
         // Launch initializes the toolkit before binding Ferrite’s keys.
         ferrite_pane::pane::init_components(cx);
-        let table = ferrite_ui::keymap::bindings(ferrite_ui::keymap::Platform::Mac);
+        let table = ferrite_ui::keymap::bindings(platform);
         let bindings = ferrite_frame::keys::load(table, cx);
         cx.bind_keys(bindings);
     });

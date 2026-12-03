@@ -1,31 +1,66 @@
 //! Shortcuts that open or jump to threads.
-#[allow(unused_imports)]
+use super::operator::Operator;
 use super::*;
+
+fn row(thread: ThreadKey) -> String {
+    format!("nav-thread-{}", thread.thread().get())
+}
+
+/// A window wide enough that the nav stands open beside the board.
+fn opened(core: Cockpit, fake: &Fake, cx: &mut TestAppContext) -> Operator {
+    let mut op = Operator::open(cx, core, fake);
+    op.resize(1600., 900.);
+    op
+}
+
+/// `core` and a second Project, `elsewhere` (the scratch folder), with
+/// the titles of the first Thread's Project and of `elsewhere`.
+fn two_projects(name: &str) -> (Cockpit, Fake, String, String) {
+    let (mut core, fake) = cockpit(name, 1);
+    let elsewhere = core
+        .register_project(core.first_machine(), &std::env::temp_dir().canonicalize().unwrap())
+        .now().unwrap();
+    let here = core.project_of(core.threads()[0]).expect("a bound Thread");
+    assert_ne!(here, elsewhere);
+    let title = |project| core.project(project).unwrap().title.clone();
+    let (here, elsewhere) = (title(here), title(elsewhere));
+    (core, fake, here, elsewhere)
+}
+
+/// Run the palette's command that reads `words`.
+fn command(op: &mut Operator, words: &str) {
+    op.press("cmd-k");
+    op.type_text(words);
+    op.press("enter");
+}
+
+/// The shown draft's Project, as its hero names it.
+fn draft_project(op: &mut Operator) -> String {
+    assert!(op.shows("draft-empty"), "a draft is shown");
+    op.text("start-hero-project").join(" ")
+}
 
 /// AC3, one Thread at a time: ⌘D puts the Thread that needs answering on
 /// screen in place of the one the operator was reading.
 #[gpui::test]
 fn one_key_shows_the_thread_that_needs_answering(cx: &mut TestAppContext) {
-    bind_production_keys(cx);
     let (core, fake) = cockpit("jump-solo", 3);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    let threads = view.read_with(cx, |view, cx| view.cockpit.read(cx).threads());
-    view.update(cx, |view, cx| view.focus_thread(threads[0], cx));
-    fake.streams.borrow()[2].send(decision("perm_03")).unwrap();
-    tick(cx);
-    let shown = |cx: &mut gpui::VisualTestContext| -> Vec<ThreadKey> {
+    let threads = core.threads();
+    let mut op = opened(core, &fake, cx);
+    op.click(&row(threads[0]));
+    op.hear_on(2, decision("perm_03"));
+    let shown = |op: &mut Operator| -> Vec<ThreadKey> {
         threads
             .iter()
             .copied()
-            .filter(|thread| debug_bounds(cx, format!("pane-root-{}", thread.thread().get())).is_some())
+            .filter(|thread| op.shows(&format!("pane-root-{}", thread.thread().get())))
             .collect()
     };
-    assert_eq!(shown(cx), [threads[0]]);
+    assert_eq!(shown(&mut op), [threads[0]]);
 
-    cx.simulate_keystrokes("cmd-d");
-    tick(cx);
+    op.press("cmd-d");
 
-    assert_eq!(shown(cx), [threads[2]], "the waiting Thread alone is on screen");
+    assert_eq!(shown(&mut op), [threads[2]], "the waiting Thread alone is on screen");
 }
 
 /// #20: cmd-t is the browser-tab spelling of a new Thread, and cmd-n —
@@ -33,76 +68,46 @@ fn one_key_shows_the_thread_that_needs_answering(cx: &mut TestAppContext) {
 /// cockpit::NewThread; the keymap table carries both rows.
 #[gpui::test]
 fn cmd_t_opens_a_new_thread_and_cmd_n_still_does(cx: &mut TestAppContext) {
-    let (core, _fake) = cockpit("cmd-t", 1);
-    cx.update(|cx| {
-        cx.bind_keys([
-            KeyBinding::new("cmd-t", NewThread, None),
-            KeyBinding::new("cmd-n", NewThread, None),
-        ]);
-    });
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    tick(cx);
+    let (core, fake) = cockpit("cmd-t", 1);
+    let mut op = Operator::open(cx, core, &fake);
+    assert!(!op.shows("draft-empty"), "the Thread is shown");
 
-    cx.simulate_keystrokes("cmd-t");
-    view.read_with(cx, |view, cx| {
-        assert_eq!(view.panes.len(), 2, "cmd-t opened a draft");
-        assert!(view.panes[view.focused(cx)].read(cx).draft().is_some());
-    });
+    op.press("cmd-t");
+    assert!(op.shows("draft-empty"), "cmd-t opened a draft");
+    op.type_text("begun");
 
     // cmd-n reaches the same action; with that draft still up it
     // re-focuses it rather than stacking a second.
-    cx.simulate_keystrokes("cmd-n");
-    view.read_with(cx, |view, cx| {
-        assert_eq!(view.panes.len(), 2, "and cmd-n reuses the standing draft");
-        assert!(view.panes[view.focused(cx)].read(cx).draft().is_some());
-    });
+    op.press("cmd-n");
+    assert!(op.shows("draft-empty"));
+    assert_eq!(op.draft(), "begun", "and cmd-n reuses the standing draft");
 }
 
 /// cmd-t on a Thread opens the new draft in that Thread's Project, not
 /// wherever the last draft ran: the operator is in that Project now.
 #[gpui::test]
 fn cmd_t_from_a_thread_starts_in_its_project(cx: &mut TestAppContext) {
-    let (mut core, _fake) = cockpit("cmd-t-project", 1);
-    let elsewhere = core
-        .register_project(core.first_machine(), &std::env::temp_dir().canonicalize().unwrap())
-        .now().unwrap();
-    let here = core.project_of(core.threads()[0]).expect("a bound Thread");
-    assert_ne!(here, elsewhere);
-    cx.update(|cx| cx.bind_keys([KeyBinding::new("cmd-t", NewThread, None)]));
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    view.update(cx, |view, _| view.launch.worked_in(elsewhere));
-    tick(cx);
+    let (core, fake, here, elsewhere) = two_projects("cmd-t-project");
+    let mut op = Operator::open(cx, core, &fake);
+    command(&mut op, &format!("New thread in {elsewhere}"));
+    assert_eq!(draft_project(&mut op), elsewhere, "the last draft ran elsewhere");
+    op.press("cmd-w");
+    assert!(!op.shows("draft-empty"), "back on the Thread");
 
-    cx.simulate_keystrokes("cmd-t");
-    view.read_with(cx, |view, cx| {
-        let draft = view.panes[view.focused(cx)]
-            .read(cx).draft()
-            .expect("cmd-t opened a draft");
-        assert_eq!(draft.binding.project(), here);
-    });
+    op.press("cmd-t");
+    assert_eq!(draft_project(&mut op), here);
 }
 
 /// The Thread cmd-t is pressed on outranks the nav filter: the operator
 /// is in that Thread's Project, whatever the nav is narrowed to.
 #[gpui::test]
 fn cmd_t_from_a_thread_outranks_the_nav_filter(cx: &mut TestAppContext) {
-    let (mut core, _fake) = cockpit("cmd-t-over-filter", 1);
-    let here = core.project_of(core.threads()[0]).expect("a bound Thread");
-    let filtered = core
-        .register_project(core.first_machine(), &std::env::temp_dir().canonicalize().unwrap())
-        .now().unwrap();
-    cx.update(|cx| cx.bind_keys([KeyBinding::new("cmd-t", NewThread, None)]));
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    view.update(cx, |view, _| view.nav_filter = Some(filtered));
-    tick(cx);
+    let (core, fake, here, elsewhere) = two_projects("cmd-t-over-filter");
+    let mut op = Operator::open(cx, core, &fake);
+    command(&mut op, &format!("Filter: {elsewhere}"));
 
-    cx.simulate_keystrokes("cmd-t");
-    view.read_with(cx, |view, cx| {
-        let draft = view.panes[view.focused(cx)]
-            .read(cx).draft()
-            .expect("cmd-t opened a draft");
-        assert_eq!(draft.binding.project(), here);
-    });
+    op.press("cmd-t");
+    assert_eq!(draft_project(&mut op), here);
 }
 
 /// A draft left standing in another Project follows cmd-t to the
@@ -110,41 +115,26 @@ fn cmd_t_from_a_thread_outranks_the_nav_filter(cx: &mut TestAppContext) {
 /// the draft itself, the Thread focus last left.
 #[gpui::test]
 fn cmd_t_from_a_thread_brings_the_standing_draft_to_its_project(cx: &mut TestAppContext) {
-    let (mut core, _fake) = cockpit("cmd-t-standing-draft", 1);
+    let (core, fake, here, elsewhere) = two_projects("cmd-t-standing-draft");
     let thread = core.threads()[0];
-    let here = core.project_of(thread).expect("a bound Thread");
-    let elsewhere = core
-        .register_project(core.first_machine(), &std::env::temp_dir().canonicalize().unwrap())
-        .now().unwrap();
-    cx.update(|cx| cx.bind_keys([KeyBinding::new("cmd-t", NewThread, None)]));
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    view.update(cx, |view, cx| view.open_draft_in_project(elsewhere, cx));
-    tick(cx);
-    let project = |view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext| {
-        view.read_with(cx, |view, cx| {
-            view.panes[view.focused(cx)]
-                .read(cx).draft()
-                .expect("the draft is focused")
-                .binding
-                .project()
-        })
-    };
+    let mut op = opened(core, &fake, cx);
+    command(&mut op, &format!("New thread in {elsewhere}"));
+    assert_eq!(draft_project(&mut op), elsewhere);
 
-    cx.simulate_keystrokes("cmd-t");
+    op.press("cmd-t");
     assert_eq!(
-        project(&view, cx),
+        draft_project(&mut op),
         here,
         "pressed on the draft, it follows the Thread focus last left"
     );
 
-    view.update(cx, |view, cx| {
-        view.open_draft_in_project(elsewhere, cx);
-        view.cockpit.update(cx, |cockpit, _| cockpit.focus(PaneIdentity::Thread(thread)));
-    });
-    tick(cx);
-    cx.simulate_keystrokes("cmd-t");
+    command(&mut op, &format!("New thread in {elsewhere}"));
+    assert_eq!(draft_project(&mut op), elsewhere);
+    op.click(&row(thread));
+    assert!(!op.shows("draft-empty"), "the Thread is shown, the draft standing");
+    op.press("cmd-t");
     assert_eq!(
-        project(&view, cx),
+        draft_project(&mut op),
         here,
         "pressed on the Thread, it follows"
     );
@@ -157,19 +147,12 @@ fn typed_over_ctrl_a(
     name: &str,
     cx: &mut TestAppContext,
 ) -> String {
-    let (core, _fake) = cockpit(name, 1);
-    cx.update(|cx| {
-        ferrite_pane::pane::init_components(cx);
-        let bindings = ferrite_frame::keys::load(ferrite_ui::keymap::bindings(platform), cx);
-        cx.bind_keys(bindings);
-    });
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    tick(cx);
-    cx.simulate_input("hello");
-    cx.simulate_keystrokes("ctrl-a");
-    cx.simulate_input("x");
-    tick(cx);
-    composer_text(&view, cx)
+    let (core, fake) = cockpit(name, 1);
+    let mut op = Operator::open_on(cx, core, &fake, platform);
+    op.type_text("hello");
+    op.press("ctrl-a");
+    op.type_text("x");
+    op.draft()
 }
 
 /// Windows and Linux: ctrl-a in a text field selects all of it, so what

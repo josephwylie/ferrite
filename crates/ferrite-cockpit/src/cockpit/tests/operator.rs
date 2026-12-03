@@ -27,7 +27,7 @@ pub(super) struct Operator {
 
 impl Operator {
     /// A launch on `core` with nothing saved, the window focused at
-    /// 1000 × 700 under the production key table.
+    /// 1000 × 700 under the production key table (the Mac's).
     pub(super) fn open(cx: &mut TestAppContext, core: Cockpit, provider: &Fake) -> Self {
         let saved = Preferences::ephemeral().dir;
         Self::open_saved(cx, core, provider, &saved)
@@ -40,7 +40,29 @@ impl Operator {
         provider: &Fake,
         saved: &Path,
     ) -> Self {
-        bind_production_keys(cx);
+        Self::launch(cx, core, provider, saved, ferrite_ui::keymap::Platform::Mac)
+    }
+
+    /// A launch with nothing saved under `platform`'s key table, as
+    /// Ferrite binds it on that system.
+    pub(super) fn open_on(
+        cx: &mut TestAppContext,
+        core: Cockpit,
+        provider: &Fake,
+        platform: ferrite_ui::keymap::Platform,
+    ) -> Self {
+        let saved = Preferences::ephemeral().dir;
+        Self::launch(cx, core, provider, &saved, platform)
+    }
+
+    fn launch(
+        cx: &mut TestAppContext,
+        core: Cockpit,
+        provider: &Fake,
+        saved: &Path,
+        platform: ferrite_ui::keymap::Platform,
+    ) -> Self {
+        bind_platform_keys(cx, platform);
         let (view, window) = Self::window(cx, core, saved);
         let mut operator = Self {
             cx: window,
