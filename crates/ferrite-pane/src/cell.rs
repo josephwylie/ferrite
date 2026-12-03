@@ -224,8 +224,6 @@ pub struct DraftInputs {
 pub struct ThreadInputs {
     /// Its Project's and branch's words, once its facts are known.
     pub facts: Option<(Option<SharedString>, Option<SharedString>)>,
-    /// The Decision cards on its plane, which the cell draws.
-    pub decisions: Option<crate::decision::Cards>,
     /// Its details card stands beside the transcript when there is room
     /// (`ThreadSurfaces::details_inline_open`).
     pub details_inline_open: bool,
@@ -552,7 +550,7 @@ fn content(
     let cell = cell.debug_selector(move || format!("view-thread-{}", thread.thread().get()));
     // Over a link, the roster can list a Thread a frame before its facts
     // land: the cell stays an empty shell until they do.
-    let Some(mut inputs) = thread_inputs else {
+    let Some(inputs) = thread_inputs else {
         return cell;
     };
     let retained_transcript = pane.read(cx).transcript().map(|transcript| {
@@ -570,7 +568,6 @@ fn content(
             .into_any_element()
     });
     let attachments = Composer::attachments(&pane.read(cx).composer, &pane.read(cx).preview, cx);
-    let activity_decisions = inputs.decisions.take().and_then(|cards| cards.render(window, cx));
     let details_card = crate::details::card(
         thread,
         pane,
@@ -627,7 +624,6 @@ fn content(
         transcript: retained_transcript,
         attachments,
         menu,
-        activity_decisions,
         details: details_card,
         details_lane_width: crate::details::lane_width(&pane.read(cx).details, inputs.details_inline_open),
         toolbar,

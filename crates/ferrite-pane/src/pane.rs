@@ -651,7 +651,6 @@ pub struct PaneWiring {
     /// The open `/` or `@` popover for this Pane's Composer, rows wired to
     /// their picks in the cockpit and hung above the input line here (#23).
     pub menu: Option<AnyElement>,
-    pub activity_decisions: Option<AnyElement>,
     /// The Composer's controls, wired in the cockpit (SPEC §5.5).
     pub toolbar: Option<ComposerControls>,
     /// An empty Thread's hero (`Hero`): it stands centred over its body
@@ -715,19 +714,14 @@ pub fn wall_state(turn: Option<&Turn>, pending: bool, tests_failing: bool) -> Wa
     }
 }
 
-/// Everything the `render_pane` slots read for one frame, gathered once by the
-/// skeleton. **Foundation-owned:** only the integrator adds a field, so no
-/// package edits this struct. The owned wiring pieces are `Option`s that the
-/// slot named in their doc `take()`s.
+/// What the Composer's slot reads for one frame, gathered once by
+/// `render_pane`. The owned wiring pieces are `Option`s the slot `take()`s.
 pub(crate) struct PaneCtx<'a> {
     pub view: &'a PaneView,
     pub transcript: &'a Transcript,
     pub focused: bool,
     /// The Main Subject's pending Decision.
     pub decision: Option<&'a Decision>,
-    /// Activity requests (or a question expander) exist for this Pane, so
-    /// the plain Decision card steps aside.
-    pub has_activity_decisions: bool,
     pub queued: &'a [ferrite_core::prompt_queue::QueueItem],
     pub composer_empty: bool,
     pub suggestion: Option<&'a str>,
@@ -737,8 +731,6 @@ pub(crate) struct PaneCtx<'a> {
     /// `composer_slot`.
     pub attachments: Option<AnyElement>,
     pub menu: Option<AnyElement>,
-    /// `dock_slot`: activity requests that were not docked in the body.
-    pub activity_decisions: Option<AnyElement>,
     /// `composer_slot`: the Solo box's controls.
     pub toolbar: Option<ComposerControls>,
     /// `PaneWiring::resume_offer`, for `composer_slot`.
@@ -761,17 +753,12 @@ pub fn render_pane(
         transcript: retained_transcript,
         attachments,
         menu,
-        activity_decisions,
         toolbar,
         start,
         details,
         details_lane_width,
         resume_offer,
     } = wiring;
-    let has_activity_decisions = activity_decisions.is_some();
-    // The Decision is the transcript's tail now (`decision_tail`): no card
-    // is laid over the body or docked above the Composer at this level.
-    let _ = activity_decisions;
     let key = view.thread().map_or(0, |key| key.thread().get());
     let shell = record_card(pane_shell(), view);
     // A selected subagent the Activity no longer holds has no transcript
@@ -788,20 +775,16 @@ pub fn render_pane(
         transcript,
         focused,
         decision,
-        has_activity_decisions,
         queued: thread.queue(),
         composer_empty,
         suggestion: thread.suggestion(),
         drop_target,
         attachments,
         menu,
-        activity_decisions: None,
         toolbar,
         resume_offer,
     };
 
-    // A Pane has no head: the nav's row names the Thread (C2, ADR 0014),
-    // and the body starts at the Pane's own top edge, a subagent's too.
     let mut pane = shell;
     view.rich
         .file_context(workspace.map(WorkspaceBinding::cwd), &view.preview);
@@ -823,9 +806,6 @@ pub fn render_pane(
             .flex_1()
             .min_h_0()
             .min_w_0()
-            // Nothing paints under the head: the body clips at its
-            // own top edge — the Pane's edge in Solo, the head rule
-            // on a board.
             .overflow_hidden()
             .when(child_request, |body| {
                 body.key_context("Decision SubagentDecision")
@@ -857,8 +837,6 @@ pub fn render_pane(
             }
         },
     ));
-    // The order is head · body · progress · dock · composer.
-    pane = pane.children(dock_slot(&mut cx));
     // The drop sheet covers the Pane beneath the Composer, which
     // paints after it and so stays in view, edged in `TEXT`.
     pane = pane.children(drop_target.then(crate::prompt_drop::sheet));
@@ -866,23 +844,7 @@ pub fn render_pane(
     pane_frame(pane, key)
 }
 
-// ---------------------------------------------------------- render_pane slots
-// Each slot's body belongs to one package; its signature and `PaneCtx` are
-// the integrator's.
-
-/// WP-F · between the body and the Composer. Every request — Main's
-/// plain approval included — is the one Decision card in the body's
-/// requests overlay (`activity_decisions`), and a failed send is that
-/// card's own error line, so nothing docks here; the slot keeps any
-/// activity requests it is handed undocked.
-fn dock_slot(cx: &mut PaneCtx) -> Vec<AnyElement> {
-    if !cx.has_activity_decisions {
-        return Vec::new();
-    }
-    cx.activity_decisions.take().into_iter().collect()
-}
-
-/// WP-D · the Composer: Main's alone. A subagent takes no prompts, so
+/// The Composer: Main's alone. A subagent takes no prompts, so
 /// its transcript runs to the Pane's foot.
 fn composer_slot(cx: &mut PaneCtx) -> Option<AnyElement> {
     if !cx.view.is_main() {
@@ -943,7 +905,7 @@ fn pane_shell() -> Div {
         .overflow_hidden()
 }
 
-/// The Pane root (F-1).
+/// The Pane root.
 fn pane_frame(pane: Div, key: u64) -> Stateful<Div> {
     div()
         .id(gpui::ElementId::Name(SharedString::from(format!(
@@ -1304,8 +1266,6 @@ pub fn resume_offer(key: u64, line: SharedString, action: gpui::component::butto
         .child(div().flex().child(action))
         .into_any_element()
 }
-
-// ------------------------------------------------------------- tile text
 
 // ------------------------------------------------------------- the head
 

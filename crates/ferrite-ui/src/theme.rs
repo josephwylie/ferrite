@@ -595,8 +595,6 @@ pub const VIEW_TITLE_MIN_W: f32 = 5.0 * S4;
 pub const TRAFFIC_X: f32 = WINDOW_PAD + S4;
 pub const TRAFFIC_Y: f32 = WINDOW_PAD + (HEAD - ICON) / 2.0;
 pub const TRAFFIC_W: f32 = 3.0 * ICON + 2.0 * S3;
-/// The history arrows in the head row, past the traffic lights.
-pub const HISTORY_X: f32 = TRAFFIC_X + TRAFFIC_W + S4;
 /// Between Panes on the board, both axes.
 pub const GRID_GAP: f32 = ferrite_core::layout::GRID_GAP;
 
@@ -1447,9 +1445,6 @@ pub const DECISION_INPUT_MAX_H: f32 = 10.0 * S6;
 /// A question body's scroll cap inside the card (head and footer stay
 /// pinned); container-relative, never a window fraction.
 pub const DECISION_BODY_MAX_H: f32 = 20.0 * S6;
-/// Below a 360px Pane the body caps at two described option rows and
-/// scrolls, so the head and the answer row always stay in reach.
-pub const DECISION_SHORT_PANE_H: f32 = 22.0 * S6;
 pub const DECISION_SHORT_BODY_MAX_H: f32 = 2.0 * (CTL + LH_LG) + DECISION_ROW_GAP;
 /// The scroll gutter a body keeps free for its thumb.
 pub const DECISION_SCROLL_GUTTER: f32 = S2;

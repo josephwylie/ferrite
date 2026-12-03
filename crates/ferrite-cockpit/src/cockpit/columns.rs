@@ -568,9 +568,9 @@ impl CockpitView {
         if drawn <= 0.0 {
             return slot;
         }
-        // The arrows' room: they are drawn over the drag strip
-        // (`history_arrows_element`).
-        let arrows = div().flex_shrink_0().w(px(2.0 * ferrite_ui::theme::CTL));
+        // The history arrows stand in the sidebar's head while it is open,
+        // in the view head while it folds (`view_head`).
+        let arrows = (!self.columns.nav_folded()).then(|| self.history_arrows(cx));
         let face = nav::column(nav::head(arrows), self.nav_rows())
             .w(px(self.nav_expanded_width()))
             .absolute()

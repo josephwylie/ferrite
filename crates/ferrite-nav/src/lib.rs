@@ -530,8 +530,8 @@ pub fn content(width: f32) -> Div {
 
 /// The sidebar's head (the prototype's `.nav-head`): `HEAD` high, the
 /// window's traffic lights in their slot, the brand, and at the right
-/// `arrows`.
-pub fn head(arrows: impl IntoElement) -> Div {
+/// the history `arrows` while they stand here.
+pub fn head(arrows: Option<impl IntoElement>) -> Div {
     div()
         .debug_selector(|| "nav-head".into())
         .flex()
@@ -551,7 +551,7 @@ pub fn head(arrows: impl IntoElement) -> Div {
                 .child("Ferrite"),
         )
         .child(div().flex_1())
-        .child(arrows)
+        .children(arrows)
 }
 
 /// The narrowest the sidebar holds its head whole, the brand `brand` wide:
@@ -983,7 +983,7 @@ mod tests {
         assert_eq!(style.padding.left, Some(px(S4).into()));
         assert_eq!(style.padding.right, Some(px(S4).into()));
         assert_eq!(style.background, None, "the ground shows through");
-        let mut head = head(div());
+        let mut head = head(Some(div()));
         let style = head.style();
         assert_eq!(style.size.height, Some(px(HEAD).into()));
         assert_eq!(style.padding.left, Some(px(S4).into()));

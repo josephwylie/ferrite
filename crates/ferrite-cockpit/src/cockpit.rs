@@ -345,8 +345,6 @@ pub struct CockpitView {
     /// The Inbox's alerts and the toast float that shows them.
     pub(crate) toasts: Entity<ferrite_nav::toasts::ToastsView>,
     native_copy: Option<String>,
-    /// The breadcrumb parent's room, as the last frame laid it out.
-    head_parent_room: std::rc::Rc<std::cell::Cell<view_head::ParentRoom>>,
     /// What the nav and the Pane head say about a Thread beyond an O(1)
     /// read — checkout, Project, a parked row's provider, the Wall card —
     /// refreshed by moment, never per frame.
@@ -828,7 +826,6 @@ impl CockpitView {
             history: Default::default(),
             usage_popover_held: false,
             session_control_error: Default::default(),
-            head_parent_room: Default::default(),
             facts: Facts::with_auto_title(prefs.settings.auto_title),
             board: std::cell::Cell::new(layout::Rect::default()),
             slot_drag: Default::default(),
@@ -2195,7 +2192,6 @@ impl CockpitView {
             // band is open, as it would answer the frame's hit test there.
             .child(crate::frame().titlebar(!self.overlay_open(cx), maximized))
             .child(self.window_row(card, cx))
-            .child(self.history_arrows_element(cx))
             .when(!self.columns.nav_folded(), |root| root.child(self.nav_resize_rail(cx)))
             .child(self.nav_edge_tab(window, cx))
             .children(self.popup_element(window, cx))
