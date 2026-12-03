@@ -1785,6 +1785,12 @@ def m_chevron(look):
     return lambda: look.run.click("turn-fold")
 
 
+@motion("fold", "A turn's end: its work folds away under Worked for.")
+def m_fold(look):
+    look.main("live")
+    return lambda: look.run.signal("release-live")
+
+
 @motion("menu", "The + menu opening.")
 def m_menu(look):
     tid = look.start("Menu", focus=True, prompt="Make find mark native text.")
