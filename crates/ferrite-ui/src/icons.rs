@@ -16,7 +16,9 @@
 //! `theme::ICON_STROKE` of a 24-unit box, so its drawn stroke scales with
 //! its size (`theme::icon_stroke`): `Assets` sets the root's
 //! `stroke-width` in the file's own viewBox (`restroke`), whatever width it
-//! was drawn with (Lucide ships 2).
+//! was drawn with (Lucide ships 2). Where the prototype draws a glyph (its
+//! `IC`), the file is that drawing on its 24-unit box; the others keep
+//! Lucide's shapes.
 //!
 //! The marks (`MARKS`) are drawn as their files draw them: the fill
 //! logomarks (`codex.svg` and `claude.svg`, their path data copied verbatim
@@ -94,8 +96,7 @@ icons![
     "forward",
     "diff",
     // (end title bar)
-    // ---- UI refresh icons (SPEC §3.7): Lucide's shapes on a 24 grid,
-    // stroked 2 as Lucide ships them (`icon()` restrokes them to 1px).
+    // ---- UI refresh icons (SPEC §3.7), on a 24 grid.
     "panel-right",
     "details",
     "search",
@@ -188,13 +189,12 @@ icons![
     "flask-conical-off",
     // The prototype's own glyphs (`docs/design/look/prototype.html`'s
     // `IC`): the sidebar's foot, its search row and a row's actions, and
-    // its 12px carets.
+    // its 12px caret.
     "sliders",
     "pen-line",
     "park",
     "clock-face",
     "caret-right",
-    "caret-down",
 ];
 
 icons![
@@ -271,13 +271,13 @@ pub const BOARD: &str = "icons/board.svg";
 // (end WP-E)
 
 // ---- WP-F icon names (append consts above the end line)
-/// The machine a Thread runs on (the Panel's Details: Environment), Lucide's
-/// laptop on the 24 grid.
+/// The machine a Thread runs on (the Panel's Details: Environment), the
+/// prototype's laptop.
 pub const LAPTOP: &str = "icons/laptop.svg";
 /// An MCP server (the Panel's Details: Connectors), Lucide's plug.
 pub const PLUG: &str = "icons/plug.svg";
 /// Another machine (the nav row of a Thread that lives on one, and its
-/// hover card), Lucide's server: T3 Code's `EnvironmentMachineIcon`.
+/// hover card), the prototype's server.
 pub const SERVER: &str = "icons/server.svg";
 
 /// A machine's icon, T3 Code's `EnvironmentMachineIcon`: this computer's
@@ -292,11 +292,11 @@ pub const fn machine(here: bool) -> &'static str {
 // (end WP-F)
 
 // ---- Title-bar icon names (Wave 2 lane N)
-/// The head's history arrows: Claude's chevrons, taller than
-/// `CHEVRON_RIGHT` (16 of the 24 grid, 11pt at the doors' 16).
+/// The head's history arrows: the prototype's `right`, and turned round
+/// for Back.
 pub const BACK: &str = "icons/back.svg";
 pub const FORWARD: &str = "icons/forward.svg";
-/// Review the branch's changes: Claude's `±` in a rounded square.
+/// Review the branch's changes: the prototype's `±`.
 pub const DIFF: &str = "icons/diff.svg";
 // (end title bar)
 
@@ -400,7 +400,7 @@ pub const FOLDER_PLUS: &str = "icons/folder-plus.svg";
 pub const LIST_FILTER: &str = "icons/list-filter.svg";
 pub const FACTORY: &str = "icons/factory.svg";
 pub const CHART_NO_AXES_COLUMN: &str = "icons/chart-no-axes-column.svg";
-/// A transcript work row's glyphs (`tools::ToolIcon`), Lucide's.
+/// A transcript work row's glyphs (`tools::ToolIcon`).
 pub const SQUARE_PEN: &str = "icons/square-pen.svg";
 pub const EYE: &str = "icons/eye.svg";
 /// A watched PR's eye as a press stops it (T3's `EyeOffIcon`).
@@ -437,14 +437,13 @@ pub const TEXT_WRAP: &str = "icons/text-wrap.svg";
 pub const PILCROW: &str = "icons/pilcrow.svg";
 pub const FLASK_OFF: &str = "icons/flask-conical-off.svg";
 /// The prototype's glyphs: Settings' sliders, New thread's pen, Park's
-/// box, Snooze's clock, the carets a shelf and the history arrows point
-/// with, and the working ring (`status_mark`).
+/// box, Snooze's clock, and the caret a shelf points with (the
+/// prototype's `right`, drawn as `CHEVRON_RIGHT` is).
 pub const SLIDERS: &str = "icons/sliders.svg";
 pub const PEN_LINE: &str = "icons/pen-line.svg";
 pub const PARK: &str = "icons/park.svg";
 pub const CLOCK_FACE: &str = "icons/clock-face.svg";
 pub const CARET_RIGHT: &str = "icons/caret-right.svg";
-pub const CARET_DOWN: &str = "icons/caret-down.svg";
 /// The working ring (the prototype's `.d-working`), a mark: its file is the
 /// ring's 9px box and 1.5px border, open on its right quarter.
 pub const SPIN_RING: &str = "icons/spin-ring.svg";
