@@ -218,8 +218,9 @@ class Run:
         else:
             args += ["--x", round(x), "--y", round(y)]
         args += ["--right"] * right + ["--double"] * double + ["--command"] * command
-        # A row still sliding into the list is drawn clipped for a moment.
-        deadline = time.monotonic() + 2.0
+        # A row still sliding into the list (or a panel opening) is drawn
+        # clipped for a moment, longer on a slowed clock.
+        deadline = time.monotonic() + 2.0 * self.slowed
         while True:
             try:
                 return self.cli(*args, check=check)
@@ -227,6 +228,15 @@ class Run:
                 if "out of sight" not in str(why) or time.monotonic() > deadline:
                     raise
                 time.sleep(0.25)
+
+    @property
+    def slowed(self):
+        """How many times slower than real the window's motion runs."""
+        return float(self.env.get("FERRITE_MOTION_SCALE", "1"))
+
+    def wait_motion(self, seconds):
+        """Wait out a motion `seconds` long on the real clock."""
+        time.sleep(seconds * self.slowed)
 
     def find(self, selector):
         answer = self.cli("window", "find", "--", selector, check=False)
@@ -381,7 +391,7 @@ class Look:
             self.run.click("panel-tab-Overview")
             if not was_open:
                 self.run.key("alt-cmd-b")
-                time.sleep(0.8)
+                self.run.wait_motion(0.8)
         pointer_off_nav(self)
 
     # chrome
@@ -403,10 +413,10 @@ class Look:
         the state's: `prepare` puts it back on Overview."""
         if (self.run.find("panel") is not None) != panel:
             self.run.key("alt-cmd-b")
-            time.sleep(0.8)  # opening the panel closes the details card as it goes
+            self.run.wait_motion(0.8)  # opening the panel closes the details card as it goes
         if (self.run.find("details-card") is not None) != details:
             self.run.key("cmd-shift-b")
-            time.sleep(0.5)
+            self.run.wait_motion(0.5)
 
     def hover_row(self, title, back_to=None):
         """The pointer resting on a sidebar row, the main Thread still shown:
@@ -1743,7 +1753,7 @@ def m_rowhover(look):
     look.focus(tid)
     look.run.wait(f"nav-thread-{other}")
     # The slowed clock slows the list's own moves too: let them land.
-    time.sleep(float(look.run.env.get("FERRITE_MOTION_SCALE", "1")) * 0.4)
+    look.run.wait_motion(0.4)
     return lambda: look.run.cli("window", "drag", "--from-selector", "composer-block",
                                 "--to-selector", f"nav-thread-{other}")
 
