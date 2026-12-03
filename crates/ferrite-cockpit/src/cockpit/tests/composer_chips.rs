@@ -89,12 +89,11 @@ fn the_context_section_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppCo
     );
 }
 
-/// The model picker hangs over the Composer (T3's docked picker, `side=
-/// "top" align="start"`): its foot `S3` over the box, its
-/// left edge at its chip's, inside the window, a model row one
-/// `ROW` high.
+/// The model picker hangs from the Composer's foot as the prototype's
+/// does: its right edge the send button and `S4` in from the box's, its
+/// foot `S2` into the foot's top, over the model chip.
 #[gpui::test]
-fn the_model_picker_hangs_over_the_box_from_its_chip(cx: &mut TestAppContext) {
+fn the_model_picker_hangs_from_the_composer_foot(cx: &mut TestAppContext) {
     let (core, _fake) = cockpit("model-picker-place", 1);
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
@@ -111,18 +110,16 @@ fn the_model_picker_hangs_over_the_box_from_its_chip(cx: &mut TestAppContext) {
     let chip = debug_bounds(cx, format!("model-picker-{}", thread.thread().get()))
         .expect("the model chip rides the toolbar");
     let composer = cx.debug_bounds("composer-block").unwrap();
+    use ferrite_ui::theme::{BAR_LG, CTL, S2, S4};
     assert!(
-        (menu.bottom() - (composer.top() - px(ferrite_ui::theme::S3))).abs()
-            <= px(1.5),
-        "its foot over the box: {menu:?} / {composer:?}"
+        (menu.bottom() - (composer.bottom() - px(BAR_LG - S2))).abs() <= px(1.5),
+        "its foot into the box's foot: {menu:?} / {composer:?}"
     );
     assert!(
-        (menu.left() - chip.left()).abs() <= px(1.5),
-        "from its chip's left: {menu:?} / {chip:?}"
+        (menu.right() - (composer.right() - px(S4 + CTL + S4))).abs() <= px(1.5),
+        "the send button and S4 in from the box's right: {menu:?} / {composer:?}"
     );
-    assert!(menu.right() <= px(1600.));
-    let row = cx.debug_bounds("model-picker-row-0").expect("a model row");
-    assert_eq!(row.size.height, px(ferrite_ui::theme::ROW));
+    assert!(menu.bottom() <= chip.top(), "over its chip: {menu:?} / {chip:?}");
 }
 
 /// A tray image that cannot be read says so in its chip, in `DANGER`; one

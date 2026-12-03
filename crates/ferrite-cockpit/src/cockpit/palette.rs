@@ -1149,11 +1149,7 @@ impl CockpitView {
             Command::PermissionMode => {
                 if let (Some(thread), Some(generation)) = (thread, generation) {
                     self.show_popup(
-                        Popup::Mode(super::mode_menu::ModeMenu {
-                            thread,
-                            generation,
-                            preview: None,
-                        }),
+                        Popup::Mode(super::mode_menu::ModeMenu { thread, generation }),
                         cx,
                     );
                 }

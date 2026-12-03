@@ -215,31 +215,6 @@ fn escape_on_the_mode_menu_leaves_a_waiting_decision_unanswered(cx: &mut TestApp
     assert_eq!(up(&view, cx), [], "escape closes the menu");
 }
 
-/// The mode menu opened from the model picker's footer is the picker's:
-/// Escape closes the menu alone, and the picker closing takes the menu.
-#[gpui::test]
-fn the_mode_menu_from_the_model_picker_goes_before_it_and_with_it(cx: &mut TestAppContext) {
-    let (view, _fake, cx) = window(cx, "popups-mode-from-picker", 1);
-    open(&view, Kind::Picker, cx);
-    let from_picker = |cx: &mut gpui::VisualTestContext| {
-        press(cx, "model-picker-permissions".into());
-        tick(cx);
-        assert!(cx.debug_bounds("mode-menu").is_some(), "the picker's button opens the mode menu");
-        assert!(up(&view, cx).contains(&Kind::Picker), "over the picker");
-    };
-
-    from_picker(cx);
-    cx.simulate_keystrokes("escape");
-    tick(cx);
-    assert!(cx.debug_bounds("mode-menu").is_none(), "the first escape closes the menu");
-    assert_eq!(up(&view, cx), [Kind::Picker], "and leaves the picker up");
-
-    from_picker(cx);
-    press_nowhere(cx);
-    assert_eq!(up(&view, cx), [], "the picker closing takes the menu");
-    assert!(cx.debug_bounds("mode-menu").is_none());
-}
-
 /// Opening any popup over any other leaves the new one up alone.
 #[gpui::test]
 fn opening_a_popup_over_another_leaves_one_up(cx: &mut TestAppContext) {
@@ -544,25 +519,17 @@ fn rest_on(cx: &mut gpui::VisualTestContext, at: gpui::Point<gpui::Pixels>) {
 }
 
 /// A control whose popup is up shows no tooltip over it: the mode chip,
-/// the model chip, the `+` and the model picker's permissions button. At
-/// rest with nothing up, each shows its own.
+/// the model chip and the `+`. At rest with nothing up, each shows its own.
 #[gpui::test]
 fn a_control_whose_popup_is_up_shows_no_tooltip(cx: &mut TestAppContext) {
     let (view, _fake, cx) = window(cx, "popups-no-tooltip", 1);
     let key = view.read_with(cx, |view, _| view.panes[0].thread().unwrap().thread().get());
-    let mut controls = vec![
+    let controls = [
         format!("mode-picker-{key}"),
         format!("model-picker-{key}"),
         "composer-attach".to_string(),
     ];
-    controls.push(crate::cockpit::model_picker::PICKER_PERMISSIONS.to_string());
     for control in controls {
-        let picker_first = control == crate::cockpit::model_picker::PICKER_PERMISSIONS;
-        if picker_first {
-            let chip = debug_bounds(cx, format!("model-picker-{key}")).expect("the model chip");
-            cx.simulate_click(chip.center(), gpui::Modifiers::none());
-            tick(cx);
-        }
         let at = debug_bounds(cx, control.clone()).expect(&control).center();
         rest_on(cx, at);
         assert!(cx.debug_bounds("tooltip").is_some(), "{control}: its tooltip, at rest");
@@ -572,10 +539,6 @@ fn a_control_whose_popup_is_up_shows_no_tooltip(cx: &mut TestAppContext) {
         assert!(cx.debug_bounds("tooltip").is_none(), "{control}: no tooltip over its popup");
         cx.simulate_keystrokes("escape");
         tick(cx);
-        if picker_first {
-            cx.simulate_keystrokes("escape");
-            tick(cx);
-        }
         press_nowhere(cx);
     }
 }

@@ -45,14 +45,10 @@ pub(super) enum Keys {
     Composer(PaneIdentity),
 }
 
-/// The surface of the mode menu inside the model picker, and the key its
-/// bounds are recorded under.
-pub(super) const PICKER_MODE: &str = "picker-mode-in";
-
 impl Popup {
     fn keys(&self, cx: &gpui::App) -> Keys {
         match self {
-            Popup::ModelPicker(picker) if picker.mode.is_none() => {
+            Popup::ModelPicker(picker) => {
                 Keys::Field(picker.view.read(cx).search.read(cx).focus_handle(cx))
             }
             Popup::Attach { focus, .. } => Keys::Field(focus.clone()),
@@ -71,15 +67,12 @@ impl Popup {
     /// Whether a press at `at`, outside the popup's surface, is still its
     /// own: on the control that toggles it, which must shut it rather than
     /// see it closed and open it again, or on a surface drawn beside it (a
-    /// context menu's submenu, the model picker's mode menu).
+    /// context menu's submenu).
     fn owns(&self, at: Point<Pixels>, triggers: &Triggers) -> bool {
         let hit = |key: &str| triggers.hit(key, at);
         match self {
             Popup::Mode(menu) => hit(&ferrite_pane::cell::mode_chip_trigger(menu.thread)),
-            Popup::ModelPicker(picker) => {
-                hit(&ferrite_pane::cell::model_chip_trigger(picker.pane))
-                    || picker.mode.is_some() && hit(PICKER_MODE)
-            }
+            Popup::ModelPicker(picker) => hit(&ferrite_pane::cell::model_chip_trigger(picker.pane)),
             Popup::Band(menu) => hit(&band_trigger(menu.kind.chip)),
             Popup::ContextMenu(menu) => {
                 menu.sub.is_some() && hit(context_menu::SUBMENU)
@@ -257,14 +250,6 @@ impl CockpitView {
         }
     }
 
-    /// The mode the mode menu up previews.
-    pub(super) fn mode_preview_mut(&mut self) -> Option<&mut Option<String>> {
-        match self.popups.up_mut() {
-            Some(Popup::Mode(menu)) => Some(&mut menu.preview),
-            _ => None,
-        }
-    }
-
     /// Put `popup` up in place of whatever was, with no exit for that one.
     /// A rename in progress ends and the Composer's `/`/`@` menu closes.
     pub(super) fn show_popup(&mut self, popup: Popup, cx: &mut Context<Self>) {
@@ -308,18 +293,6 @@ impl CockpitView {
             }
             pane.composer(cx).update(cx, |composer, cx| composer.close_comment(cx));
         }
-    }
-
-    /// Escape on the popup up: the mode menu inside the model picker shuts
-    /// first, then the popup. Whether anything did.
-    pub(super) fn dismiss_popup(&mut self, cx: &mut Context<Self>) -> bool {
-        if let Some(Popup::ModelPicker(picker)) = self.popups.up_mut() {
-            if picker.mode.take().is_some() {
-                cx.notify();
-                return true;
-            }
-        }
-        self.close_popup(cx)
     }
 
     /// A popup takes the keyboard whole: the root holds focus while it is
@@ -378,13 +351,6 @@ impl CockpitView {
         }
     }
 
-    pub(super) fn model_picker_mut(&mut self) -> Option<&mut ModelPicker> {
-        match self.popups.up_mut() {
-            Some(Popup::ModelPicker(picker)) => Some(picker),
-            _ => None,
-        }
-    }
-
     pub(super) fn band_menu(&self) -> Option<&Popover<Band>> {
         match self.popups.up() {
             Some(Popup::Band(menu)) => Some(menu),
@@ -411,27 +377,12 @@ impl CockpitView {
     /// Pane's popup with it no longer focused or under a sheet, a
     /// Session's with that Session gone, the checks card with no checks,
     /// the plan card with no plan, a draft's band menu or picker with the
-    /// draft gone. The mode menu inside the picker goes with its Session.
-    /// A page's dialog taking the keyboard closes any.
+    /// draft gone. A page's dialog taking the keyboard closes any.
     pub(super) fn close_popup_with_nothing_to_draw(
         &mut self,
         dialog_took_focus: bool,
         cx: &mut Context<Self>,
     ) {
-        let stale_mode = self
-            .model_picker()
-            .and_then(|picker| picker.mode.as_ref())
-            .is_some_and(|menu| {
-                self.cockpit
-                    .read(cx)
-                    .thread(menu.thread)
-                    .is_none_or(|open| open.generation() != menu.generation)
-            });
-        if stale_mode {
-            if let Some(picker) = self.model_picker_mut() {
-                picker.mode = None;
-            }
-        }
         let on = |thread: ThreadKey, generation: Option<u64>| {
             self.focused_thread(cx) == Some(thread)
                 && !self.sheet_up(cx)
@@ -531,25 +482,16 @@ impl CockpitView {
             )
             .when(face.left.is_none(), |surface| {
                 surface.on_mouse_down_out(cx.listener(move |view, event: &MouseDownEvent, _, cx| {
-                    view.pressed_outside(id, event.position, cx);
+                    view.pressed_outside(event.position, cx);
                 }))
             });
         motion::float_at(face.motion, face.left, id, surface, opens)
     }
 
-    /// A press at `at` outside the popup's surface `id`: the popup closes
-    /// unless the press is its own. Outside the mode menu inside the model
-    /// picker, only that menu shuts, unless the press is on the button
-    /// that toggles it.
-    fn pressed_outside(&mut self, id: &'static str, at: Point<Pixels>, cx: &mut Context<Self>) {
-        if id == PICKER_MODE {
-            if !self.popups.triggers.hit(model_picker::PICKER_PERMISSIONS, at) {
-                if let Some(Popup::ModelPicker(picker)) = self.popups.up_mut() {
-                    picker.mode = None;
-                    cx.notify();
-                }
-            }
-        } else if self
+    /// A press at `at` outside the popup's surface: the popup closes
+    /// unless the press is its own.
+    fn pressed_outside(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if self
             .popups
             .up()
             .is_some_and(|popup| !popup.owns(at, &self.popups.triggers))

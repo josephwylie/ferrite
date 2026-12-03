@@ -1381,26 +1381,17 @@ pub const SLASH_MENU_W: f32 = 30.0 * S6;
 /// `min(21rem, 100vw - 2rem)`).
 pub const WORKSPACE_MENU_W: f32 = 21.0 * S6;
 /// The Composer's menus: an effort ladder at Claude's width, then the
-/// permission menu and the `+` menu at the prototype's (its mode and attach
-/// floats). A submenu opens `S1` beside its menu.
+/// menus its chips open, the permission menu and the `+` menu, at the
+/// prototype's (its mode and attach floats: 220 inside their `S2`). A
+/// submenu opens `S1` beside its menu.
 pub const EFFORT_MENU_W: f32 = 20.0 * S6;
-pub const MODE_MENU_W: f32 = 220.0;
-pub const ATTACH_MENU_W: f32 = 228.0;
-/// The model picker (T3's docked `ProviderModelPicker`): one popover over
-/// the Composer with no padding of its own, its columns a provider rail
-/// (`w-11`, `p-1 gap-1`), the searchable list (rail and list together
-/// `max-w-90`) and the Reasoning column (`w-48`), then a footer. The
-/// columns stand `MODEL_PICKER_H` tall whatever they show (`h-86.5`), so a
-/// tab, a search or a model with more rungs never resizes it.
-pub const MODEL_PICKER_H: f32 = 22.0 * S6;
-pub const MODEL_PICKER_LIST_W: f32 = 22.0 * S6;
-pub const MODEL_PICKER_RAIL_W: f32 = 11.0 * S2;
-/// A rail button's provider mark (`size-5` in its `size-6` box).
-pub const MODEL_PICKER_RAIL_ICON: f32 = ICON_LG + S2;
-/// The rail's selected pill: `right-1 h-5 w-0.75 rounded-full`, sliding
-/// between buttons (`RAIL_SLIDE`).
-pub const MODEL_PICKER_PILL_W: f32 = S2;
-pub const REASONING_W: f32 = 12.0 * S6;
+pub const CHIP_MENU_W: f32 = 228.0;
+/// The model picker, the prototype's model float: 440 inside its `S2`,
+/// the provider rail and the Reasoning column at the prototype's widths
+/// either side of the model list.
+pub const MODEL_PICKER_W: f32 = 448.0;
+pub const MODEL_PICKER_RAIL_W: f32 = 104.0;
+pub const REASONING_W: f32 = 130.0;
 pub const TOOLTIP_MAX_W: f32 = 20.0 * S6;
 /// **A toast** hangs top right of the transcript's column, `TOAST_TOP`
 /// under what it clears, never over the Composer the operator types in nor
@@ -1668,7 +1659,7 @@ pub const MOTION_FOLD: Timing = Timing { ms: 150, ease: EASE_OUT_CSS };
 /// The nav list's FLIP: a row that moves, enters or leaves travels
 /// `MOTION_NAV_LIST_TRAVEL` at most.
 pub const MOTION_NAV_LIST: Timing = Timing { ms: 150, ease: EASE_OUT_CSS };
-/// The sidebar, the panel and the model picker's rail pill sliding.
+/// The sidebar and the panel sliding.
 pub const MOTION_SLIDE: Timing = Timing { ms: 200, ease: EASE_OUT_CSS };
 /// The Panel's tab strip easing to where a chevron sent it.
 pub const MOTION_TAB_SCROLL: Timing = Timing { ms: 200, ease: EASE_STANDARD };

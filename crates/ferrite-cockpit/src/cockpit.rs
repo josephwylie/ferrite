@@ -2180,7 +2180,7 @@ impl CockpitView {
             // arrows run its rows before any field under it reads them.
             .capture_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
-                if key.key == "escape" && !key.modifiers.modified() && view.dismiss_popup(cx) {
+                if key.key == "escape" && !key.modifiers.modified() && view.close_popup(cx) {
                     cx.stop_propagation();
                 } else if let Some(index) = view.menu_mnemonic(key) {
                     cx.stop_propagation();

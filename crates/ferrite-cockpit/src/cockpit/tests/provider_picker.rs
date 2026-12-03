@@ -772,13 +772,13 @@ fn command_digits_jump_to_the_listed_models(cx: &mut TestAppContext) {
     });
 }
 
-/// One popover, `MODEL_PICKER_H` tall over its footer in every state: the
-/// 44 rail, the list and the 192 Reasoning column; switching tabs or
-/// searching never resizes it. A search hides the rail and ranks every
-/// Provider's models together.
+/// One popover at the prototype's size in every state: the search line
+/// over the rail, the list and the Reasoning column, rows `ROW` high;
+/// switching tabs or searching never resizes it. A search hides the rail
+/// and ranks every Provider's models together.
 #[gpui::test]
-fn the_model_picker_is_one_popover_of_one_height(cx: &mut TestAppContext) {
-    use ferrite_ui::theme::{MODEL_PICKER_H, MODEL_PICKER_RAIL_W, REASONING_W};
+fn the_model_picker_is_one_popover_of_one_size(cx: &mut TestAppContext) {
+    use ferrite_ui::theme::{MODEL_PICKER_RAIL_W, MODEL_PICKER_W, REASONING_W, ROW};
     let (core, _fake) = cockpit("picker-height", 1);
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
@@ -787,40 +787,22 @@ fn the_model_picker_is_one_popover_of_one_height(cx: &mut TestAppContext) {
     let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
     view.update(cx, |view, cx| view.open_provider_picker(thread, cx));
     tick(cx);
-    let body = cx.debug_bounds("model-picker-body").expect("the picker's columns");
     let whole = cx.debug_bounds("model-picker").expect("the picker");
-    assert_eq!(body.size.height, px(MODEL_PICKER_H));
+    assert_eq!(whole.size.width, px(MODEL_PICKER_W));
     let rail = cx.debug_bounds("model-picker-rail").expect("the rail");
     assert_eq!(rail.size.width, px(MODEL_PICKER_RAIL_W));
     let column = cx.debug_bounds("model-picker-reasoning").expect("the column");
     assert_eq!(column.size.width, px(REASONING_W));
-    let composer = cx.debug_bounds("composer-block").expect("the box");
-    assert!(whole.bottom() <= composer.top(), "over the Composer: {whole:?} / {composer:?}");
-    let footer = cx.debug_bounds("model-picker-footer").expect("the footer");
-    let permissions = cx.debug_bounds("model-picker-permissions");
-    if let Some(permissions) = permissions {
-        assert!(
-            footer.right() - permissions.right() <= px(ferrite_ui::theme::S5 + 1.),
-            "the permissions sit at the footer's far end"
-        );
-    }
+    assert_eq!(rail.size.height, column.size.height, "the columns stand one height");
+    let row = cx.debug_bounds("model-picker-row-0").expect("a model row");
+    assert_eq!(row.size.height, px(ROW));
 
-    let pill = cx.debug_bounds("model-picker-pill").unwrap();
     let codex = cx.debug_bounds("model-picker-rail-codex").unwrap();
     cx.simulate_click(codex.center(), gpui::Modifiers::none());
-    for _ in 0..20 {
-        cx.executor().advance_clock(Duration::from_millis(16));
-        cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
-    }
+    tick(cx);
     view.read_with(cx, |view, cx| {
         assert_eq!(picker(view, cx).tab, Tab::Provider(Provider::Codex))
     });
-    let slid = cx.debug_bounds("model-picker-pill").unwrap();
-    assert!(
-        (slid.center().y - codex.center().y).abs() <= px(1.),
-        "the pill slides to its button: {pill:?} → {slid:?} / {codex:?}"
-    );
     assert_eq!(cx.debug_bounds("model-picker").unwrap(), whole, "a tab never resizes it");
 
     cx.simulate_input("gpt");

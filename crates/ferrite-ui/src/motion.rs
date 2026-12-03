@@ -371,8 +371,7 @@ pub const CHIP_OUT: MotionSpec = timed(theme::MOTION_CHIP_OUT);
 /// The usage ring's arc and ink moving to a new reading.
 pub const USAGE_ARC: MotionSpec = timed(theme::MOTION_USAGE_ARC);
 pub const USAGE_INK: MotionSpec = timed(theme::MOTION_USAGE_INK);
-/// The nav column and the right panel's column opening and shutting, and
-/// the model picker rail's pill sliding between providers.
+/// The nav column and the right panel's column opening and shutting.
 pub const SLIDE: MotionSpec = timed(theme::MOTION_SLIDE);
 /// A scrollbar thumb fading out and widening.
 pub const SCROLLBAR_FADE: MotionSpec = timed(theme::MOTION_SCROLLBAR_FADE);

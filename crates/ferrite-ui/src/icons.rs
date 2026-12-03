@@ -201,6 +201,7 @@ icons![
     "caret-right",
     "caret-down",
     "spin-ring",
+    "tick",
 ];
 
 pub const SIDEBAR: &str = "icons/sidebar.svg";
@@ -214,6 +215,8 @@ pub const FOLDER: &str = "icons/folder.svg";
 pub const WARNING: &str = "icons/warning.svg";
 pub const PENCIL: &str = "icons/pencil.svg";
 pub const CHECK: &str = "icons/check.svg";
+/// The model picker's chosen model (the prototype's `tick`).
+pub const TICK: &str = "icons/tick.svg";
 pub const BRANCH: &str = "icons/branch.svg";
 pub const CODEX: &str = "icons/codex.svg";
 pub const CLAUDE: &str = "icons/claude.svg";

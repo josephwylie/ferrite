@@ -1,12 +1,12 @@
-//! The model picker (T3's docked `ProviderModelPicker`): a popup
-//! (`Popup::ModelPicker`) over the Composer holding the provider rail, the
-//! searchable model list, the Reasoning column and a footer,
-//! `MODEL_PICKER_H` tall whatever it shows. The model chip opens it on the
-//! list; `/effort` and the palette's `effort` open it in the Reasoning
-//! column. A pick re-aims the Thread (or the draft's band) and leaves it
-//! open, the keyboard then in the column: esc or a press outside shuts it.
-//! The footer's permission mode opens the mode menu inside it
-//! (`ModelPicker::mode`): the first esc shuts that, the next the picker.
+//! The model picker, the prototype's model float: a popup
+//! (`Popup::ModelPicker`) hung from the Composer's foot, its search line
+//! over three columns of the shared menu rows: the provider rail, the model
+//! list and the Reasoning column (the effort ladder). It stands as tall as
+//! its tallest column could, so a tab or a search never resizes it. The
+//! model chip opens it on the list; `/effort` and the palette's `effort`
+//! open it in the Reasoning column. A pick re-aims the Thread (or the
+//! draft's band) and leaves it open, the keyboard then in the column: esc
+//! or a press outside shuts it.
 //!
 //! A view of its own (ADR 0041), `ModelPickerView`, which the popup slot
 //! holds: its rows (every Provider's models, each carrying its pick), which
@@ -17,27 +17,18 @@
 //! element, as the palette's do, but for esc, which is the slot's. A pick or
 //! a star it says as a `ModelPickerEvent`: re-aiming a Thread is a Server
 //! ask, and the favourites are the window's settings. The slot keeps the
-//! Pane it hangs over and the mode menu, and the root draws the footer: the
-//! permission mode is the Session's.
+//! Pane it hangs over.
 
 use super::*;
 use ferrite_core::settings::FavouriteModel;
 use ferrite_pane::composer::Role;
+use ferrite_ui::components::MenuItem;
 use ferrite_ui::theme::*;
 
 gpui::actions!(
     model_picker,
     [Up, Down, Confirm, Dismiss, Left, Right, Jump1, Jump2, Jump3, Jump4, Jump5, Jump6, Jump7, Jump8, Jump9]
 );
-
-/// The key caps the first nine listed models wear: this platform's
-/// primary chord with 1 to 9, as the keymap binds them.
-static JUMP_LABELS: std::sync::LazyLock<[String; 9]> = std::sync::LazyLock::new(|| {
-    std::array::from_fn(|nth| {
-        let keys = ferrite_ui::keymap::PLATFORM.chord(&(nth + 1).to_string());
-        ferrite_ui::components::chord_text(&keys)
-    })
-});
 
 /// What the list shows while nothing is searched: the starred models, or
 /// one Provider's.
@@ -59,9 +50,6 @@ pub(super) struct ModelPicker {
     /// The Pane whose Composer it hangs over.
     pub(super) pane: PaneIdentity,
     pub(super) view: Entity<ModelPickerView>,
-    /// The permission mode menu the footer opened over the picker. The
-    /// root holds the keyboard while it is up.
-    pub(super) mode: Option<super::mode_menu::ModeMenu>,
 }
 
 /// What the root reads for the picker (`model_picker_inputs`).
@@ -71,8 +59,6 @@ pub(super) struct ModelPickerInputs {
     rows: Vec<Row>,
     /// The Reasoning column's rungs, each carrying its pick.
     efforts: Vec<Row>,
-    /// The model the column serves, named as the chip names it.
-    label: SharedString,
     /// The Pane's Provider, the tab it opens on with nothing starred.
     current: Provider,
     /// The Provider a pick hands the Thread over to, once its first prompt
@@ -122,7 +108,6 @@ pub(super) struct ModelPickerView {
     pub(super) shown: Vec<usize>,
     pub(super) efforts: Vec<Row>,
     pub(super) effort_cursor: usize,
-    model_label: SharedString,
     handover: Option<Provider>,
     pub(super) unavailable: Vec<(Provider, SharedString)>,
     favourites: Vec<FavouriteModel>,
@@ -130,8 +115,6 @@ pub(super) struct ModelPickerView {
     /// list reveals its cursor once (`revealed`).
     scroll: ScrollHandle,
     revealed: std::cell::Cell<bool>,
-    /// The rail pill's slide between tabs.
-    pill: std::cell::Cell<Option<ferrite_ui::motion::Tween>>,
     _edited: gpui::Subscription,
 }
 
@@ -218,23 +201,6 @@ fn rail_tabs() -> impl Iterator<Item = Tab> {
     std::iter::once(Tab::Favourites).chain(Provider::ALL.into_iter().map(Tab::Provider))
 }
 
-/// Where the rail's pill stands beside `tab`'s button: buttons are square
-/// across the rail's padded width, `S2` apart, a
-/// hairline (with its gap) under Favourites; the pill centred on its
-/// button.
-fn pill_top(tab: Tab) -> f32 {
-    let button = MODEL_PICKER_RAIL_W - 2. * S2;
-    let step = button + S2;
-    let top = match tab {
-        Tab::Favourites => S2,
-        Tab::Provider(provider) => {
-            let at = Provider::ALL.iter().position(|p| *p == provider).unwrap_or(0);
-            S2 + step + 1. + S2 + at as f32 * step
-        }
-    };
-    top + button / 2. - CTL_XS / 2.
-}
-
 impl ModelPickerView {
     /// The picker on what the root read: on Favourites when any model is
     /// starred, else on the Pane's Provider (T3's); the cursor on the model
@@ -264,13 +230,11 @@ impl ModelPickerView {
             shown: Vec::new(),
             efforts: Vec::new(),
             effort_cursor: 0,
-            model_label: SharedString::default(),
             handover: None,
             unavailable: Vec::new(),
             favourites: Vec::new(),
             scroll: ScrollHandle::new(),
             revealed: Default::default(),
-            pill: Default::default(),
             _edited: edited,
         };
         picker.fill(inputs, cx);
@@ -287,7 +251,6 @@ impl ModelPickerView {
         let ModelPickerInputs {
             rows,
             efforts,
-            label,
             handover,
             hold,
             unavailable,
@@ -304,7 +267,6 @@ impl ModelPickerView {
             .or_else(|| efforts.iter().position(|row| row.active))
             .unwrap_or(0);
         self.efforts = efforts;
-        self.model_label = label;
         self.handover = handover;
         self.unavailable = unavailable;
         self.favourites = favourites;
@@ -352,22 +314,9 @@ impl ModelPickerView {
         self.list(cx);
     }
 
-    /// Show `tab`'s models, the rail's pill sliding to its button.
+    /// Show `tab`'s models.
     pub(super) fn show_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        let now = cx.background_executor().now();
-        let reduced = ferrite_ui::motion::reduced_motion(cx);
-        if self.tab != tab {
-            let from = pill_top(self.tab);
-            self.pill.set(Some(ferrite_ui::motion::Tween::retarget(
-                self.pill.get(),
-                from,
-                pill_top(tab),
-                ferrite_ui::motion::SLIDE,
-                now,
-                reduced,
-            )));
-            self.tab = tab;
-        }
+        self.tab = tab;
         self.column = Column::List;
         self.list(cx);
     }
@@ -473,169 +422,94 @@ impl ModelPickerView {
         Some(consequence)
     }
 
-    fn rail(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let now = cx.background_executor().now();
-        let reduced = ferrite_ui::motion::reduced_motion(cx);
-        let top = match self.pill.get() {
-            Some(tween) => {
-                if tween.running(now, reduced) {
-                    ferrite_ui::motion::request_frame(window);
-                }
-                tween.value(now, reduced)
-            }
-            None => pill_top(self.tab),
-        };
-        let button = MODEL_PICKER_RAIL_W - 2. * S2;
+    /// The rail, the prototype's: a row per tab, the shown one lit; a
+    /// Provider that cannot serve stands dim, its reason its tooltip.
+    fn rail(&self, cx: &mut Context<Self>) -> Div {
         let mut rail = div()
             .debug_selector(|| "model-picker-rail".into())
-            .relative()
             .flex()
             .flex_col()
             .flex_shrink_0()
             .w(px(MODEL_PICKER_RAIL_W))
-            .p(px(S2))
-            .gap(px(S2))
-            .bg(TRANSPARENT)
-            .child(
-                div()
-                    .debug_selector(|| "model-picker-pill".into())
-                    .absolute()
-                    .right(px(S2))
-                    .top(px(top))
-                    .w(px(MODEL_PICKER_PILL_W))
-                    .h(px(CTL_XS))
-                    .rounded_full()
-                    .bg(rgb(ACCENT)),
-            );
+            .mr(px(S2))
+            .pr(px(S2))
+            .border_r_1()
+            .border_color(LINE);
         for tab in rail_tabs() {
-            let (selector, (path, ink), tip, reason) = match tab {
-                Tab::Favourites => (
-                    "model-picker-rail-favourites".to_string(),
-                    (ferrite_ui::icons::STAR, TEXT),
-                    SharedString::from("Favourites"),
-                    None,
-                ),
+            let (word, item) = match tab {
+                Tab::Favourites => ("favourites", MenuItem::new("Favourites")),
                 Tab::Provider(provider) => {
-                    let reason = self
-                        .unavailable
-                        .iter()
-                        .find(|(p, _)| *p == provider)
-                        .map(|(_, why)| why.clone());
-                    (
-                        format!("model-picker-rail-{}", ferrite_ui::provider::word(provider)),
-                        ferrite_ui::provider::mark(provider),
-                        reason
-                            .clone()
-                            .unwrap_or_else(|| ferrite_ui::provider::title(provider).into()),
-                        reason,
-                    )
+                    let item = MenuItem::new(ferrite_ui::provider::title(provider));
+                    let item = match self.unavailable.iter().find(|(p, _)| *p == provider) {
+                        Some((_, why)) => item.disabled_because(why.clone()),
+                        None => item,
+                    };
+                    (ferrite_ui::provider::word(provider), item)
                 }
             };
-            let dead = reason.is_some();
-            let id = SharedString::from(selector.clone());
+            let selector = format!("model-picker-rail-{word}");
+            let live = !item.disabled;
             rail = rail.child(
-                div()
-                    .id(id)
+                ferrite_ui::menu::item_row(SharedString::from(selector.clone()), &item, self.tab == tab, false)
                     .debug_selector(move || selector.clone())
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .justify_center()
-                    .size(px(button))
-                    .rounded(px(R_CTL))
-                    .when(dead, |button| button.opacity(0.5))
-                    .when(!dead, |button| {
-                        button
-                            .cursor_pointer()
-                            .hover(|style| style.bg(HOVER))
-                    })
-                    .tooltip(ferrite_ui::menu::tooltip(tip))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |picker, _: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            if !dead {
+                            if live {
                                 picker.show_tab(tab, cx);
                             }
                         }),
-                    )
-                    .child(ferrite_ui::icons::icon(path, MODEL_PICKER_RAIL_ICON, ink)),
+                    ),
             );
-            if tab == Tab::Favourites {
-                rail = rail.child(
-                    div()
-                        .flex_shrink_0()
-                        .h(px(1.))
-                        .bg(LINE),
-                );
-            }
         }
         rail
     }
 
-    fn list_column(&self, searching: bool, cx: &mut Context<Self>) -> Div {
-        // The prototype's `.msearch`: `ROW + S1` high, `S4` in, the search
-        // mark at `ICON_SM`, `T_SM`, over a `LINE` rule.
-        let search = div()
+    /// The prototype's `.msearch`: `ROW + S1` high across the picker, the
+    /// search mark and the line `S4` apart over a `LINE` rule.
+    fn search_line(&self, searching: bool) -> Div {
+        div()
+            .debug_selector(|| "model-picker-search".into())
+            .flex()
             .flex_shrink_0()
-            .px(px(S2))
-            .pt(px(S2))
+            .items_center()
+            .gap(px(S4))
+            .h(px(ROW + S1))
+            .px(px(S4))
+            .mb(px(S2))
+            .border_b_1()
+            .border_color(LINE)
+            .child(ferrite_ui::icons::icon(ferrite_ui::icons::SEARCH, ICON_SM, TEXT))
             .child(
                 div()
-                    .debug_selector(|| "model-picker-search".into())
+                    .relative()
                     .flex()
+                    .flex_1()
+                    .min_w_0()
                     .items_center()
-                    .gap(px(S4))
-                    .h(px(ROW + S1))
-                    .px(px(S4))
-                    .border_b_1()
-                    .border_color(LINE)
-                    .child(
-                        div().flex_shrink_0().child(ferrite_ui::icons::icon(
-                            ferrite_ui::icons::SEARCH,
-                            ICON_SM,
-                            TEXT_3,
-                        )),
-                    )
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .h(px(CTL_SM))
-                            .flex()
-                            .items_center()
-                            .font_family(FONT_UI)
-                            .text_size(px(T_SM))
-                            .line_height(px(LH_LG))
-                            .text_color(rgb(TEXT))
-                            .when(!searching, |line| {
-                                line.child(
-                                    div()
-                                        .absolute()
-                                        .left_0()
-                                        .text_color(rgb(TEXT_3))
-                                        .child("Search models..."),
-                                )
-                            })
-                            .child(div().w_full().child(self.search.clone())),
-                    ),
-            );
-        let live: Vec<usize> = self
-            .shown
-            .iter()
-            .copied()
-            .filter(|at| !self.rows[*at].inert)
-            .take(JUMP_LABELS.len())
-            .collect();
+                    .text_size(px(T_SM))
+                    .when(!searching, |line| {
+                        line.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .text_color(rgb(TEXT_3))
+                                .child("Search models..."),
+                        )
+                    })
+                    .child(div().w_full().child(self.search.clone())),
+            )
+    }
+
+    fn list_column(&self, searching: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let mut rows = div()
             .id("model-picker-rows")
+            .debug_selector(|| "model-picker-list".into())
             .flex()
             .flex_col()
             .flex_1()
-            .min_h_0()
-            .p(px(S2))
-            .gap(px(S1))
+            .min_w_0()
             .overflow_y_scroll()
             .track_scroll(&self.scroll);
         if !self.revealed.replace(true) {
@@ -643,11 +517,11 @@ impl ModelPickerView {
                 self.scroll.scroll_to_item(at);
             }
         }
+        let favourites_tab = self.tab == Tab::Favourites && !searching;
         for (place, at) in self.shown.iter().copied().enumerate() {
             let row = &self.rows[at];
             let choice = row_choice(row);
             let favourite = is_favourite(&self.favourites, row);
-            let jump = live.iter().position(|live| *live == at).map(|nth| JUMP_LABELS[nth].as_str());
             let handover = choice.is_some_and(|choice| Some(choice.provider) == self.handover);
             rows = rows.child(model_row(
                 place,
@@ -655,10 +529,9 @@ impl ModelPickerView {
                 row,
                 ModelRowFace {
                     provider: choice.map(|choice| choice.provider),
-                    cursor: self.column == Column::List && self.selected == at,
+                    cursor: self.selected == at,
                     favourite,
-                    star_on_hover: self.tab == Tab::Favourites && !searching,
-                    jump,
+                    star_shown: favourite && !favourites_tab,
                     note: handover.then_some("handover"),
                     why: self.hold.map(SharedString::from).or_else(|| {
                         (!row.detail.is_empty()).then(|| row.detail.clone())
@@ -668,98 +541,42 @@ impl ModelPickerView {
             ));
         }
         if self.shown.is_empty() {
-            rows = rows.child(
-                div()
-                    .px(px(S4))
-                    .py(px(S3))
-                    .text_size(px(T_MD))
-                    .text_color(rgb(TEXT_2))
-                    .child(if self.tab == Tab::Favourites && !searching {
-                        "No favourites yet"
-                    } else {
-                        "No models found"
-                    }),
-            );
+            rows = rows.child(ferrite_ui::menu::note(if favourites_tab {
+                "No favourites yet"
+            } else {
+                "No models found"
+            }));
         }
-        div()
-            .debug_selector(|| "model-picker-list".into())
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .bg(CODE_FILL)
-            .when(!searching, |list| list.border_l_1().border_color(LINE))
-            .child(search)
-            .child(rows)
+        rows
     }
 
+    /// The effort ladder, the prototype's last column: the rung in force
+    /// lit, or the cursor's while the keyboard is here.
     fn reasoning(&self, cx: &mut Context<Self>) -> Div {
-        let head = div().flex_shrink_0().px(px(S5)).pt(px(S4)).child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(S4))
-                .h(px(BAR))
-                .pb(px(S3))
-                .border_b_1()
-                .border_color(LINE)
-                .font_family(FONT_UI)
-                .text_size(px(T_MD))
-                .text_color(rgb(TEXT_2))
-                .child(div().flex_shrink_0().child("Reasoning"))
-                .child(
-                    div()
-                        .ml_auto()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(T_SM))
-                        .child(self.model_label.clone()),
-                ),
-        );
-        let mut rungs = div()
+        let mut column = div()
+            .debug_selector(|| "model-picker-reasoning".into())
             .flex()
             .flex_col()
-            .flex_1()
-            .min_h_0()
-            .gap(px(S1))
-            .px(px(S4))
-            .pt(px(S4))
-            .pb(px(S3))
-            .font_family(FONT_UI)
-            .text_size(px(T_MD));
+            .flex_shrink_0()
+            .w(px(REASONING_W))
+            .ml(px(S2))
+            .pl(px(S2))
+            .border_l_1()
+            .border_color(LINE);
         if self.efforts.is_empty() {
-            rungs = rungs.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(BAR))
-                    .px(px(S4))
-                    .text_color(rgb(TEXT_2))
-                    .child("No effort levels"),
-            );
+            column = column.child(ferrite_ui::menu::note("No effort levels"));
         }
         for (at, rung) in self.efforts.iter().enumerate() {
             let selector = format!("model-picker-effort-{at}");
-            let cursor = self.column == Column::Reasoning && self.effort_cursor == at;
-            let inert = rung.inert;
+            let lit = match self.column {
+                Column::Reasoning => self.effort_cursor == at,
+                Column::List => rung.active,
+            };
+            let item = MenuItem::new(rung.name.clone()).disabled(rung.inert);
             let why = (!rung.detail.is_empty()).then(|| rung.detail.clone());
-            rungs = rungs.child(
-                div()
-                    .id(SharedString::from(selector.clone()))
+            column = column.child(
+                ferrite_ui::menu::item_row(SharedString::from(selector.clone()), &item, lit, false)
                     .debug_selector(move || selector.clone())
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(px(S4))
-                    .h(px(ROW))
-                    .px(px(S4))
-                    .rounded(px(R_CTL))
-                    .when(cursor, |row| row.bg(HOVER))
-                    .when(inert, |row| row.opacity(0.64))
-                    .when(!inert, |row| {
-                        row.cursor_pointer()
-                            .hover(|style| style.bg(HOVER))
-                    })
                     .when_some(why, |row, why| row.tooltip(ferrite_ui::menu::tooltip(why)))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -767,52 +584,36 @@ impl ModelPickerView {
                             cx.stop_propagation();
                             cx.emit(ModelPickerEvent::Pick(Picked::Rung(at)));
                         }),
-                    )
-                    // The `.mi` inks: `TEXT_2`, `TEXT` chosen or under the cursor.
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(T_MD))
-                            .text_color(rgb(if rung.active || cursor { TEXT } else { TEXT_2 }))
-                            .child(rung.name.clone()),
-                    )
-                    .when(rung.active, |row| {
-                        row.child(ferrite_ui::icons::icon(
-                            ferrite_ui::icons::CHECK,
-                            ICON_SM,
-                            TEXT,
-                        ))
-                    }),
+                    ),
             );
         }
-        div()
-            .debug_selector(|| "model-picker-reasoning".into())
-            .flex()
-            .flex_col()
-            .flex_shrink_0()
-            .w(px(REASONING_W))
-            .border_l_1()
-            .border_color(LINE)
-            .bg(CODE_FILL)
-            .child(head)
-            .child(rungs)
+        column
+    }
+
+    /// How tall the columns stand: the rail, the ladder or the longest
+    /// tab, whichever lists most, so neither a tab nor a search resizes
+    /// the picker. A longer search scrolls, as does anything past
+    /// `MENU_MAX_H`.
+    fn columns_h(&self) -> f32 {
+        let tallest = rail_tabs()
+            .map(|tab| tab_rows(&self.rows, tab, &self.favourites).len())
+            .chain([rail_tabs().count(), self.efforts.len()])
+            .max()
+            .unwrap_or(1);
+        (tallest as f32 * ROW).min(MENU_MAX_H)
     }
 }
 
-/// The picker's body: the rail (unless a search lists every Provider), the
-/// list under its search line and the Reasoning column. Its keys answer
+/// The picker's body: the search line over the rail (unless a search lists
+/// every Provider), the list and the Reasoning column. Its keys answer
 /// here, where the search line holds the keyboard; esc goes on to the slot.
 impl Render for ModelPickerView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let searching = !self.query(cx).is_empty();
         div()
             .debug_selector(|| "model-picker-body".into())
             .flex()
-            .flex_row()
-            .h(px(MODEL_PICKER_H))
-            .min_h_0()
+            .flex_col()
             .on_action(cx.listener(|picker, _: &Up, _, cx| picker.step(-1, cx)))
             .on_action(cx.listener(|picker, _: &Down, _, cx| picker.step(1, cx)))
             .on_action(cx.listener(|picker, _: &Confirm, _, cx| picker.confirm(cx)))
@@ -827,9 +628,15 @@ impl Render for ModelPickerView {
             .on_action(cx.listener(|picker, _: &Jump7, _, cx| picker.jump(6, cx)))
             .on_action(cx.listener(|picker, _: &Jump8, _, cx| picker.jump(7, cx)))
             .on_action(cx.listener(|picker, _: &Jump9, _, cx| picker.jump(8, cx)))
-            .when(!searching, |body| body.child(self.rail(window, cx)))
-            .child(self.list_column(searching, cx))
-            .child(self.reasoning(cx))
+            .child(self.search_line(searching))
+            .child(
+                div()
+                    .flex()
+                    .h(px(self.columns_h()))
+                    .when(!searching, |columns| columns.child(self.rail(cx)))
+                    .child(self.list_column(searching, cx))
+                    .child(self.reasoning(cx)),
+            )
     }
 }
 
@@ -838,15 +645,17 @@ struct ModelRowFace {
     provider: Option<Provider>,
     cursor: bool,
     favourite: bool,
-    /// In Favourites every row is starred, so its star shows on hover.
-    star_on_hover: bool,
-    jump: Option<&'static str>,
+    /// A favourite's star stands at rest, but in Favourites, where every
+    /// row is one; any other shows under the pointer.
+    star_shown: bool,
     /// The muted word after the name (`handover`).
     note: Option<&'static str>,
     /// The tooltip: why the row is dead for now, else what the model is.
     why: Option<SharedString>,
 }
 
+/// A model row, the prototype's: the Provider's badge, the name, the tick
+/// on the model in force; the star at its right.
 fn model_row(
     place: usize,
     at: usize,
@@ -854,25 +663,29 @@ fn model_row(
     face: ModelRowFace,
     cx: &mut Context<ModelPickerView>,
 ) -> AnyElement {
-    let group = SharedString::from(format!("model-picker-row-{place}"));
-    let selector = group.to_string();
+    let id = SharedString::from(format!("model-picker-row-{place}"));
+    let selector = id.to_string();
     let star_selector = format!("model-picker-star-{place}");
-    let star_ink = if face.favourite { WARN } else { TEXT_2 };
-    let star_shown = face.favourite && !face.star_on_hover || face.cursor;
     let starred = row_choice(row).cloned();
+    let live = !row.inert;
+    let ink = match (live, face.cursor) {
+        (false, _) => TEXT_3,
+        (true, true) => TEXT,
+        (true, false) => TEXT_2,
+    };
     let star = div()
         .id(SharedString::from(star_selector.clone()))
         .debug_selector(move || star_selector.clone())
         .flex()
+        .flex_shrink_0()
         .items_center()
         .justify_center()
         .size(px(MARK))
         .rounded(px(R_CTL))
-        .cursor_pointer()
-        .when(!star_shown, |star| {
-            star.opacity(0.).group_hover(group.clone(), |style| style.opacity(1.))
+        .when(!face.star_shown, |star| {
+            star.opacity(0.).group_hover(id.clone(), |style| style.opacity(1.))
         })
-        .hover(|style| style.bg(HOVER))
+        .hover_control(format!("model-picker-star-{place}"))
         .tooltip(ferrite_ui::menu::tooltip(if face.favourite {
             "Remove from favourites"
         } else {
@@ -887,39 +700,16 @@ fn model_row(
                 }
             }),
         )
-        .child(ferrite_ui::icons::icon(ferrite_ui::icons::STAR, ICON_SM, star_ink));
-    let inert = row.inert;
-    div()
-        .id(group.clone())
-        .group(group.clone())
+        .child(ferrite_ui::icons::icon(
+            ferrite_ui::icons::STAR,
+            ICON_SM,
+            if face.favourite { WARN } else { ink },
+        ));
+    let face_row = ferrite_ui::menu::row_frame(face.cursor && live)
+        .group(id.clone())
         .debug_selector(move || selector.clone())
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(S4))
-        .h(px(ROW))
-        .px(px(S4))
-        .rounded(px(R_CTL))
-        .font_family(FONT_UI)
-        .text_size(px(T_MD))
-        .when(face.cursor, |row| row.bg(HOVER))
-        .when(inert, |row| row.opacity(0.64))
-        .when(!inert, |row| {
-            row.cursor_pointer()
-                .hover(|style| style.bg(HOVER))
-        })
-        .when_some(face.why, |row, why| row.tooltip(ferrite_ui::menu::tooltip(why)))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |_, _: &MouseDownEvent, _, cx| {
-                cx.stop_propagation();
-                cx.emit(ModelPickerEvent::Pick(Picked::Model(at)));
-            }),
-        )
-        .children(face.provider.map(|provider| {
-            let (path, ink) = ferrite_ui::provider::mark(provider);
-            ferrite_ui::icons::icon(path, ICON, ink)
-        }))
+        .text_color(rgb(ink))
+        .children(face.provider.map(ferrite_ui::provider::badge))
         .child(
             div()
                 .flex()
@@ -927,41 +717,23 @@ fn model_row(
                 .min_w_0()
                 .items_center()
                 .gap(px(S4))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(rgb(if row.active || face.cursor { TEXT } else { TEXT_2 }))
-                        .child(row.name.clone()),
-                )
-                .when(row.active, |name| {
-                    name.child(
-                        div()
-                            .debug_selector(|| "model-picker-check".into())
-                            .child(ferrite_ui::icons::icon(
-                                ferrite_ui::icons::CHECK,
-                                ICON_SM,
-                                TEXT,
-                            )),
-                    )
-                })
+                .child(div().min_w_0().truncate().child(row.name.clone()))
                 .children(face.note.map(|note| {
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(T_SM))
-                        .text_color(rgb(TEXT_2))
-                        .child(note)
+                    div().flex_shrink_0().text_size(px(T_SM)).text_color(rgb(TEXT_3)).child(note)
                 })),
         )
-        .child(
-            div()
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .gap(px(S3))
-                .child(star)
-                .children(face.jump.map(ferrite_ui::components::key_cap)),
+        .child(star)
+        .when(row.active, |row| {
+            row.child(ferrite_ui::icons::icon(ferrite_ui::icons::TICK, ICON_SM, ink))
+        });
+    ferrite_ui::menu::with_role(id, face_row, face.cursor, live)
+        .when_some(face.why, |row, why| row.tooltip(ferrite_ui::menu::tooltip(why)))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |_, _: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                cx.emit(ModelPickerEvent::Pick(Picked::Model(at)));
+            }),
         )
         .into_any_element()
 }
@@ -1002,11 +774,7 @@ impl CockpitView {
         let view = cx.new(|cx| ModelPickerView::new(column, inputs, cx));
         cx.subscribe(&view, Self::on_model_picker_event).detach();
         self.show_popup(
-            Popup::ModelPicker(ModelPicker {
-                pane,
-                view,
-                mode: None,
-            }),
+            Popup::ModelPicker(ModelPicker { pane, view }),
             cx,
         );
     }
@@ -1031,7 +799,7 @@ impl CockpitView {
     /// held while its turn runs (`tuning_hold`), the Providers whose CLI is
     /// missing, and the favourites.
     fn model_picker_inputs(&self, pane: PaneIdentity, cx: &gpui::App) -> Option<ModelPickerInputs> {
-        let (mut rows, mut efforts, label, current, handover, hold) = match pane {
+        let (mut rows, mut efforts, current, handover, hold) = match pane {
             PaneIdentity::Thread(thread) => {
                 let open = self.cockpit.read(cx).thread(thread)?;
                 let current = open.provider();
@@ -1047,11 +815,6 @@ impl CockpitView {
                     Consequence::Provision,
                     cx,
                 );
-                let label = ferrite_core::models::footer_name(
-                    current,
-                    open.running_model(),
-                    open.models(),
-                );
                 let efforts = self
                     .effort_ladder(thread, cx)
                     .map(|(steps, _, chosen)| {
@@ -1061,7 +824,6 @@ impl CockpitView {
                 (
                     self.listable(thread.machine(), rows, current, serving.as_deref(), cx),
                     efforts,
-                    label,
                     current,
                     Provider::ALL
                         .into_iter()
@@ -1079,9 +841,6 @@ impl CockpitView {
                 let (rows, _) = self.provider_rows(machine, current, model.as_deref(), None, false, |choice| {
                     Consequence::Band(BandChoice::Provider(choice))
                 }, cx);
-                let announced = self.cockpit.read(cx).announced_models(machine, current);
-                let label =
-                    ferrite_core::models::footer_name(current, model.as_deref(), &announced);
                 let efforts = self
                     .draft_effort_ladder(index, cx)
                     .map(|(steps, _, chosen)| {
@@ -1090,7 +849,7 @@ impl CockpitView {
                         })
                     })
                     .unwrap_or_default();
-                (self.listable(machine, rows, current, None, cx), efforts, label, current, None, None)
+                (self.listable(machine, rows, current, None, cx), efforts, current, None, None)
             }
         };
         Self::hold_tuning_rows(&mut rows, hold);
@@ -1113,7 +872,6 @@ impl CockpitView {
         Some(ModelPickerInputs {
             rows,
             efforts,
-            label: label.into(),
             current,
             handover,
             hold,
@@ -1250,15 +1008,14 @@ impl CockpitView {
     /// Esc on the picker's search line: the slot's.
     pub(super) fn register_model_picker_actions(&self, root: Div, cx: &mut Context<Self>) -> Div {
         root.on_action(cx.listener(|view, _: &Dismiss, _, cx| {
-            view.dismiss_popup(cx);
+            view.close_popup(cx);
         }))
     }
 
-    /// The picker, hung over its Pane's Composer: its foot
-    /// `S3` over the box, its left edge at the chip's (T3's
-    /// `side="top" align="start"`), kept inside the window, and the mode
-    /// menu its footer opened over it. It waits a frame for the box to be
-    /// laid out.
+    /// The picker, hung from its Pane's Composer as the prototype hangs it
+    /// from the foot: its right edge the send button and `S4` in from the
+    /// box's, its foot `S2` into the foot's top; kept inside the window. It
+    /// waits a frame for the box to be laid out.
     pub(super) fn model_picker_element(
         &self,
         open: &ModelPicker,
@@ -1267,173 +1024,40 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let index = self.index_of(open.pane)?;
-        let Some(field) = self.panes[index].read(cx).geometry.get().composer else {
+        let Some(card) = self.panes[index].read(cx).geometry.get().composer else {
             ferrite_ui::motion::request_frame(window);
             return None;
         };
-        let left = self
-            .trigger(&ferrite_pane::cell::model_chip_trigger(open.pane))
-            .map_or(field.left(), |chip| chip.left());
         let viewport = f32::from(window.viewport_size().width);
-        let width = (MODEL_PICKER_LIST_W + REASONING_W).min(viewport - 2. * WINDOW_PAD);
         let surface = ferrite_ui::components::floating_surface()
             .debug_selector(|| "model-picker".into())
-            .w(px(width))
-            .flex()
-            .flex_col()
+            .w(px(MODEL_PICKER_W.min(viewport - 2. * WINDOW_PAD)))
             .overflow_hidden()
             .child(ferrite_ui::art::wash(ferrite_ui::theme::ART.pop))
-            .child(open.view.clone())
-            .child(self.model_picker_footer(open, cx));
-        let mode = open
-            .mode
-            .as_ref()
-            .and_then(|menu| self.picker_mode_element(menu, face, window, cx));
+            .child(open.view.clone());
+        let corner = gpui::point(
+            card.right() - px(S4 + CTL + S4),
+            card.bottom() - px(BAR_LG - S2),
+        );
         Some(
-            div()
-                .child(
-                    anchored()
-                        .anchor(gpui::Anchor::BottomLeft)
-                        .position(gpui::point(left, field.top() - px(S3)))
-                        .snap_to_window_with_margin(px(WINDOW_PAD))
-                        .child(self.popup_face(
-                            face,
-                            "model-picker-in",
-                            surface,
-                            ferrite_ui::motion::Opens::Up,
-                            cx,
-                        )),
-                )
-                .children(mode)
+            anchored()
+                .anchor(gpui::Anchor::BottomRight)
+                .position(corner)
+                .snap_to_window_with_margin(px(WINDOW_PAD))
+                .child(self.popup_face(
+                    face,
+                    "model-picker-in",
+                    surface,
+                    ferrite_ui::motion::Opens::Up,
+                    cx,
+                ))
                 .into_any_element(),
-        )
-    }
-
-    /// Open the permission mode menu over the footer's button, or shut it.
-    fn toggle_picker_mode(&mut self, thread: ThreadKey, generation: u64, cx: &mut Context<Self>) {
-        if let Some(open) = self.model_picker_mut() {
-            open.mode = match open.mode.take() {
-                Some(_) => None,
-                None => Some(super::mode_menu::ModeMenu {
-                    thread,
-                    generation,
-                    preview: None,
-                }),
-            };
-            cx.notify();
-        }
-    }
-
-    /// The footer (T3's `ComposerPickerFooter`): the permission mode at its
-    /// far end, opening the permission menu over it. Speed and Ultracode
-    /// segments stand only where a model announces them, and no provider
-    /// announces either to Ferrite yet.
-    fn model_picker_footer(&self, open: &ModelPicker, cx: &mut Context<Self>) -> Div {
-        div()
-            .debug_selector(|| "model-picker-footer".into())
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(S4))
-            .px(px(S5))
-            .py(px(S4))
-            .border_t_1()
-            .border_color(LINE)
-            .bg(CODE_FILL)
-            .children(self.picker_permissions(open, cx))
-    }
-
-    /// The footer's permissions button: the mode's icon, its label and a
-    /// chevron; on a Thread that can switch modes it opens the permission
-    /// menu, on a draft it says the mode the Thread will start in.
-    fn picker_permissions(&self, open: &ModelPicker, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let pane = open.pane;
-        let (label, mode, opens) = match pane {
-            PaneIdentity::Thread(thread) => {
-                let open = self.cockpit.read(cx).thread(thread)?;
-                let modes = open.permission_modes();
-                if modes.is_empty() && open.permission_mode().is_none() {
-                    return None;
-                }
-                let mode = open.permission_mode().unwrap_or("default").to_string();
-                let opens = (!modes.is_empty()
-                    && open.supports_control(ferrite_core::ControlKind::SetPermissionMode))
-                .then(|| (thread, open.generation()));
-                (pane::permission_mode_label(&mode, &modes), mode, opens)
-            }
-            PaneIdentity::Draft(_) => {
-                let index = self.index_of(pane)?;
-                let draft = self.panes[index].read(cx).draft()?;
-                let mode = self
-                    .prefs
-                    .settings
-                    .permission_mode_for(draft.binding.provider().provider)
-                    .to_string();
-                (pane::permission_mode_label(&mode, &[]), mode, None)
-            }
-        };
-        let ink = if ferrite_ui::theme::mode_is_manual(&mode) {
-            WARN
-        } else {
-            TEXT_2
-        };
-        let lit = opens.is_some() && open.mode.is_some();
-        Some(
-            ferrite_ui::components::on_bounds(
-                div()
-                    .id("model-picker-permissions")
-                    .debug_selector(|| "model-picker-permissions".into())
-                    .ml_auto()
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(px(S3))
-                    .h(px(CTL))
-                    .px(px(S4))
-                    .rounded(px(R_CTL))
-                    .font_family(FONT_UI)
-                    .text_size(px(T_SM))
-                    .text_color(rgb(if lit { TEXT } else { ink }))
-                    .when(lit, |button| button.bg(HOVER))
-                    .when(opens.is_some(), |button| {
-                        button.cursor_pointer().hover(|style| {
-                            style
-                                .bg(HOVER)
-                                .text_color(rgb(TEXT))
-                        })
-                    })
-                    .tip_unless_open(lit, "Permission mode")
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, _: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            if let Some((thread, generation)) = opens {
-                                view.toggle_picker_mode(thread, generation, cx);
-                            }
-                        }),
-                    )
-                    .child(ferrite_ui::icons::icon(ferrite_ui::icons::SHIELD, 14., ink))
-                    .child(label)
-                    .when(opens.is_some(), |button| {
-                        button.child(ferrite_ui::icons::icon(
-                            ferrite_ui::icons::CHEVRON_UP,
-                            12.,
-                            TEXT_2,
-                        ))
-                    }),
-                self.record_trigger(PICKER_PERMISSIONS.into()),
-            )
-            .into_any_element(),
         )
     }
 }
 
-/// The key the picker footer's permissions button records its bounds
-/// under, where the permission menu then hangs.
-pub(super) const PICKER_PERMISSIONS: &str = "model-picker-permissions";
-
-/// The Reasoning column's rungs: the model's ladder in title case, the ✓
-/// on the level in force, each rung's line its tooltip.
+/// The Reasoning column's rungs: the model's ladder in title case, the
+/// level in force `active`, each rung's line its tooltip.
 fn effort_rows(
     steps: Vec<String>,
     chosen: Option<usize>,
@@ -1812,17 +1436,5 @@ mod tests {
         assert_eq!(tab_rows(&rows, Tab::Favourites, favourites), [1, 2]);
         assert_eq!(tab_rows(&rows, Tab::Provider(Provider::Claude), favourites), [1, 0]);
         assert_eq!(tab_rows(&rows, Tab::Provider(Provider::Codex), favourites), [2]);
-    }
-
-    /// The pill stands centred on its button, past the hairline under
-    /// Favourites for the Providers.
-    #[test]
-    fn the_rail_pill_centres_on_its_button() {
-        assert_eq!(pill_top(Tab::Favourites), 4. + 18. - 10.);
-        assert_eq!(pill_top(Tab::Provider(Provider::Claude)), 4. + 40. + 1. + 4. + 18. - 10.);
-        assert_eq!(
-            pill_top(Tab::Provider(Provider::Codex)) - pill_top(Tab::Provider(Provider::Claude)),
-            40.
-        );
     }
 }

@@ -613,8 +613,8 @@ that happened to touch it, and nothing in the code said whose a field was.
   view.** `ModelPickerView` (`cockpit/model_picker.rs`) owns what the
   provider, model and effort picker keeps while it is up: every Provider's
   model rows, each carrying its pick, and which of them the tab or the
-  search lists, the Reasoning column's rungs, the tab and the rail pill's
-  slide, the column the arrows act in and each column's cursor, the list's
+  search lists, the Reasoning column's rungs, the tab, the column the
+  arrows act in and each column's cursor, the list's
   scroll, the search line, and the favourites it ranks by. The popup slot
   holds it (`Popup::ModelPicker`), made as the picker opens, so it goes
   as the popup does, as the floats hold the palette. What it lists the

@@ -580,7 +580,7 @@ impl CockpitView {
     }
 
     pub(super) fn interrupt(&mut self, _: &Interrupt, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dismiss_popup(cx) {
+        if self.close_popup(cx) {
             return;
         }
         if let Some(transcript) = self.panes.get(self.focused(cx)).and_then(|pane| pane.read(cx).transcript()) {

@@ -619,7 +619,7 @@ impl AttachMenu {
         let (opens, picks) = (asks.clone(), asks.clone());
         ferrite_ui::menu::ChoiceMenu {
             submenus: submenus(connectors, plugins, asks),
-            width: Some(ferrite_ui::theme::ATTACH_MENU_W),
+            width: Some(ferrite_ui::theme::CHIP_MENU_W),
             hang_left: true,
             id: SharedString::from(format!("attach-menu-{index}")),
             trigger: pane::attach_button(open.is_some(), cx),
@@ -664,7 +664,7 @@ fn submenus(
             value: SharedString::default(),
             choices,
             submenus: Vec::new(),
-            width: ferrite_ui::theme::ATTACH_MENU_W,
+            width: ferrite_ui::theme::CHIP_MENU_W,
             on_pick: std::rc::Rc::new(move |at, _, cx| {
                 let act = acts.get(at).cloned().flatten();
                 asks.ask(PaneAsk::Connector { generation, act }, cx);
@@ -699,7 +699,7 @@ fn submenus(
                     value: SharedString::default(),
                     choices,
                     submenus: Vec::new(),
-                    width: ferrite_ui::theme::ATTACH_MENU_W,
+                    width: ferrite_ui::theme::CHIP_MENU_W,
                     // A pick starts the command on the line, a chip
                     // as the `/` menu's pick is.
                     on_pick: std::rc::Rc::new(move |at, _, cx| {
@@ -717,7 +717,7 @@ fn submenus(
             value: SharedString::default(),
             choices: Vec::new(),
             submenus: submenus_per_plugin,
-            width: ferrite_ui::theme::ATTACH_MENU_W,
+            width: ferrite_ui::theme::CHIP_MENU_W,
             // Its rows are the plugins' submenus: nothing to pick here.
             on_pick: std::rc::Rc::new(|_: usize, _: &mut Window, _: &mut gpui::App| {}),
         });

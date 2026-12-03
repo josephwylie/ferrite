@@ -74,12 +74,11 @@ the plan card came back on a Thread focused again later.
 
 The model picker, a draft's band menus and the attach (`+`) menu joined
 the slot as `Popup::ModelPicker`, `Popup::Band` and `Popup::Attach`. The
-permission mode menu opened from the picker's footer is no longer a
-popup of its own: it nests inside the picker, so the first Escape closes
-it and the second the picker, and it cannot outlive what it hangs from.
-The picker's own state later moved into a view the slot holds
-(`ModelPickerView`, ADR 0041); the slot keeps its Pane and the nested
-mode menu.
+picker's own state later moved into a view the slot holds
+(`ModelPickerView`, ADR 0041); the slot keeps its Pane. The picker once
+had a footer that opened the permission mode menu nested inside it; the
+prototype's picker has no footer, so the mode chip is the menu's one
+door and the nesting went with it.
 The Composer's `popover` field keeps only the text menus, and the bounds
 of the controls popups hang from moved into the slot. Five faults the
 old shape hid are pinned in `cockpit/tests/popups.rs`: a sheet opening
