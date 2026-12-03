@@ -208,12 +208,18 @@ fn command_entry(command: &Value) -> Option<ferrite_core::SessionCommand> {
         },
         None => {
             let source = command_source(display, description, builtin);
-            // A plugin's entry leads its description with the plugin's
-            // name in brackets: its tag says so now.
-            let description = source
-                .plugin()
-                .and_then(|plugin| description.strip_prefix(&format!("({plugin}) ")))
-                .unwrap_or(description);
+            // Where it comes from is its source's to say, so the mark the
+            // CLI writes into its description comes off: a plugin's name
+            // in brackets ahead of it, an installed skill's scope after it.
+            let description = match &source {
+                ferrite_core::CommandSource::Plugin { plugin } => description
+                    .strip_prefix(&format!("({plugin}) "))
+                    .unwrap_or(description),
+                ferrite_core::CommandSource::Skill => {
+                    skill_description(description).unwrap_or(description)
+                }
+                _ => description,
+            };
             ferrite_core::SessionCommand {
                 name: display.to_string(),
                 description: description.to_string(),
@@ -243,14 +249,22 @@ fn command_source(name: &str, description: &str, builtin: bool) -> ferrite_core:
             };
         }
     }
-    let marked = ["(user)", "(project)", "(claude.ai sync)"]
-        .iter()
-        .any(|mark| description.trim_end().ends_with(mark));
-    if marked {
+    if skill_description(description).is_some() {
         CommandSource::Skill
     } else {
         CommandSource::Command
     }
+}
+
+/// An installed skill's description without the scope it ends with
+/// (`(user)`, `(project)`, `(claude.ai sync)`); `None` where it ends with
+/// none.
+fn skill_description(description: &str) -> Option<&str> {
+    let description = description.trim_end();
+    ["(user)", "(project)", "(claude.ai sync)"]
+        .iter()
+        .find_map(|scope| description.strip_suffix(scope))
+        .map(str::trim_end)
 }
 
 /// `server:prompt (MCP)` → `mcp__server__prompt`, the server's name
@@ -2518,9 +2532,9 @@ mod tests {
     }
 
     /// Each entry says where it comes from as the CLI marks it (2.1.317's
-    /// shapes): `builtin`, a plugin's `plugin:name` led by `(plugin)` —
-    /// which its tag then says instead — an installed skill's `(user)`,
-    /// an MCP prompt, and an unmarked entry.
+    /// shapes): `builtin`, a plugin's `plugin:name` led by `(plugin)`, an
+    /// installed skill's `(user)`, an MCP prompt, and an unmarked entry.
+    /// The source says it, so the mark leaves the description.
     #[test]
     fn each_command_carries_its_source() {
         use ferrite_core::CommandSource;
@@ -2559,6 +2573,8 @@ mod tests {
             ]
         );
         assert_eq!(commands[1].description, "Write a failing test");
+        assert_eq!(commands[2].description, "PDFs.");
+        assert_eq!(commands[3].description, "Run a retro.");
     }
 
     /// An MCP prompt is listed by its display name but typed by its
