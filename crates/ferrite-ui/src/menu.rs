@@ -930,15 +930,6 @@ impl ChoiceContent {
         };
         // The rows the keyboard's cursors fill: none at rest.
         let lit = cursor.filter(|_| moved);
-        #[cfg(any(test, feature = "test-support"))]
-        testing::DRAWN.with(|drawn| {
-            drawn.set(testing::Drawn {
-                cursor,
-                sub,
-                deep,
-                lit,
-            })
-        });
         let mut surface = float()
             .debug_selector(|| "choice-menu".into())
             .key_context("PopupMenu")
@@ -1364,33 +1355,6 @@ impl RenderOnce for ChoiceMenu {
                 .content(move |_, _, cx| content.build(cx));
         }
         popover
-    }
-}
-
-/// What the open choice menu was last drawn with: the stale-chrome tests
-/// read what is on screen.
-#[cfg(any(test, feature = "test-support"))]
-pub mod testing {
-    use std::cell::Cell;
-
-    #[derive(Clone, Copy, Debug, Default, PartialEq)]
-    pub struct Drawn {
-        pub cursor: Option<usize>,
-        /// The open submenu's cursor; `None` while it is shut.
-        pub sub: Option<usize>,
-        /// The cursor one list further out; `None` while that is shut.
-        pub deep: Option<usize>,
-        /// The row the cursor fills: none until the keyboard moves it.
-        pub lit: Option<usize>,
-    }
-
-    thread_local! {
-        pub(super) static DRAWN: Cell<Drawn> = Cell::new(Drawn::default());
-    }
-
-    /// The open choice menu as last drawn.
-    pub fn drawn() -> Drawn {
-        DRAWN.with(Cell::get)
     }
 }
 

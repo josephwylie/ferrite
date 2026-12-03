@@ -184,21 +184,6 @@ fn draw(
     let acting = !editing && !doors.actions.is_empty() && (hover > 0.0 || doors.held);
     let (ink, weight) = title_face(row, hover);
     let opacity = if row.lost() { MACHINE_LOST_OPACITY } else { 1.0 };
-    #[cfg(any(test, feature = "test-support"))]
-    if live {
-        super::testing::DRAWN_HOVER.with(|drawn| drawn.borrow_mut().insert(key.clone(), hover));
-        super::testing::DRAWN_ROWS.with(|drawn| {
-            drawn.borrow_mut().insert(
-                row.key,
-                super::testing::DrawnRow {
-                    title: (ink, weight),
-                    mark: row.status.mark().filter(|_| kind == RowKind::Listed),
-                    actions: acting,
-                    opacity,
-                },
-            )
-        });
-    }
     let tag = row.project.as_deref().map(tag_text);
     let fill: Option<Hsla> = if row.selected || row.picked {
         Some(SEL.into())

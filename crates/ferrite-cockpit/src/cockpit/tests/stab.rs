@@ -19,13 +19,18 @@ fn the_working_mark_rests_under_reduced_motion(cx: &mut TestAppContext) {
         })
         .unwrap();
     tick(cx);
-    assert!(cx.debug_bounds("progress-mark-live").is_some());
-    assert!(cx.debug_bounds("progress-mark-still").is_none());
+    // A moving loop is drawn by the loops overlay; a still one in place.
+    let moving = |cx: &mut gpui::VisualTestContext| {
+        let mark = cx.debug_bounds("progress-mark").expect("the working mark");
+        cx.update(|window, _| ferrite_ui::loops_overlay::testing::hosted(window))
+            .iter()
+            .any(|(hosted, _)| mark.contains(&hosted.center()))
+    };
+    assert!(moving(cx));
 
     cx.update(|_, cx| cx.set_reduce_motion(true));
     tick(cx);
-    assert!(cx.debug_bounds("progress-mark-still").is_some());
-    assert!(cx.debug_bounds("progress-mark-live").is_none());
+    assert!(!moving(cx));
 }
 
 /// The command key is drawn, never typed: the empty board's keycaps and the

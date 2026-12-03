@@ -385,11 +385,7 @@ impl CockpitView {
                     .read(cx)
                     .thread(thread)
                     .is_some()
-                    .then(|| {
-                        #[cfg(test)]
-                        self.meter_slot(index, ask.viewport, cx);
-                        self.thread_inputs(thread)
-                    }),
+                    .then(|| self.thread_inputs(thread)),
             ),
         };
         // A Thread the model has not got yet draws an empty shell.
@@ -508,28 +504,6 @@ impl CockpitView {
                 .permission_mode_for(draft.binding.provider().provider)
                 .to_string(),
         }
-    }
-
-    /// Records the width Pane `index`'s slot was laid out at, in a window
-    /// of `viewport`'s size: the slot's width as the board laid it out this
-    /// frame (a dragged seam included), else the Pane's rect's.
-    #[cfg(test)]
-    fn meter_slot(&self, index: usize, viewport: gpui::Size<gpui::Pixels>, cx: &gpui::App) {
-        let identity = self.panes[index].identity;
-        let board = self.board_rect(viewport, cx);
-        let rect = self
-            .pane_rects_in(board, cx)
-            .into_iter()
-            .find(|(at, _)| *at == index)
-            .map(|(_, rect)| rect);
-        super::drawn::laid_out(
-            identity,
-            self.slot_drag
-                .size(super::beside::pane_leaf(identity))
-                .map(|(w, _)| w)
-                .or_else(|| rect.map(|rect| rect.w))
-                .unwrap_or(board.w),
-        );
     }
 
     /// What `thread`'s cell reads of the window.

@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use ferrite_ui::testing::{click, mount, record, shows, Heard};
+use ferrite_ui::testing::{builds, click, mount, record, shows, Heard};
 use gpui::{px, Focusable, KeyBinding, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
 use super::*;
@@ -253,14 +253,14 @@ fn it_draws_what_the_window_lists_and_redraws_only_as_that_moves(cx: &mut TestAp
     for selector in ["nav-thread-1", "nav-thread-2", "nav-thread-3", "nav-thread-4", "nav-shelf-working"] {
         assert!(shows(cx, selector), "{selector}");
     }
-    let drawn = crate::testing::nav_renders();
+    let drawn = builds("nav");
     change(&kept, cx, |_| {});
     change(&kept, cx, |_| {});
-    assert_eq!(crate::testing::nav_renders(), drawn, "nothing moved");
+    assert_eq!(builds("nav"), drawn, "nothing moved");
     change(&kept, cx, |kept| {
         kept.names.insert(1, "Fold regression");
     });
-    assert!(crate::testing::nav_renders() > drawn, "a name moved");
+    assert!(builds("nav") > drawn, "a name moved");
     assert!(names(&view, cx).contains(&"Fold regression".to_string()));
     change(&kept, cx, |kept| {
         kept.answers = false;
@@ -571,8 +571,8 @@ fn a_hover_card_names_the_model_as_the_window_does(cx: &mut TestAppContext) {
     let (_view, _kept, _heard, _doors, cx) = open(first, cx);
     for (number, named) in [(1, "Claude's model of 1"), (2, "Codex's model of 2")] {
         rest_on(cx, &format!("nav-thread-{number}"));
-        let card = crate::testing::drawn_hover_card();
-        assert!(card.iter().any(|line| line == named), "{named} in {card:?}");
+        let card = cx.update(|window, _| window.debug_text("nav-hover-card")).expect("its card");
+        assert!(card.iter().any(|line| line.as_ref() == named), "{named} in {card:?}");
     }
 }
 

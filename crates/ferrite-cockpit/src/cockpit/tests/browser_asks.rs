@@ -186,7 +186,7 @@ fn a_server_that_never_answers_a_browser_ask_leaves_the_window_responsive(cx: &m
     cx.simulate_click(reload, gpui::Modifiers::none());
     let press = pressed.elapsed();
 
-    let (pumps, renders) = (crate::cockpit::drawn::pumps(), crate::cockpit::RENDERS.with(std::cell::Cell::get));
+    let (pumps, renders) = (crate::cockpit::drawn::pumps(), crate::cockpit::drawn::cockpit_renders());
     let beats = std::time::Instant::now();
     for width in 0..20 {
         cx.simulate_resize(gpui::size(px(1600. - width as f32), px(900.)));
@@ -197,7 +197,7 @@ fn a_server_that_never_answers_a_browser_ask_leaves_the_window_responsive(cx: &m
     }
     let beats = beats.elapsed();
     let pumped = crate::cockpit::drawn::pumps() - pumps;
-    let drew = crate::cockpit::RENDERS.with(std::cell::Cell::get) - renders;
+    let drew = crate::cockpit::drawn::cockpit_renders() - renders;
     let (_, outstanding) = shown(&view, thread, cx);
     let waited: Vec<_> = waits::take().into_iter().filter(|wait| wait.op.starts_with("browser") && wait.waited).collect();
     eprintln!("SILENT_SERVER press={press:?} beats={beats:?} pumps={pumped} renders={drew} waited={waited:?}");

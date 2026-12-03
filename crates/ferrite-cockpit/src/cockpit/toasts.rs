@@ -49,7 +49,7 @@ impl CockpitView {
     /// whether each that may ring chimes and is posted.
     pub(super) fn toast_tending(&self, asked: &Asked, cx: &gpui::App) -> Tending {
         #[cfg(test)]
-        super::drawn::heard();
+        ferrite_ui::testing::built("hearings");
         let model = self.cockpit.read(cx);
         // Until its Server answers, a machine's Notices are none, not news:
         // hearing them would forget the requests heard of it. A machine

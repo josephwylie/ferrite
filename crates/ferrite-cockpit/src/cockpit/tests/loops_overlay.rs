@@ -6,11 +6,11 @@ use super::*;
 use ferrite_pane::composer::{caret_alpha, Caret};
 
 fn renders() -> usize {
-    crate::cockpit::RENDERS.with(std::cell::Cell::get)
+    crate::cockpit::drawn::cockpit_renders()
 }
 
 fn overlay_renders() -> usize {
-    ferrite_ui::loops_overlay::testing::overlay_renders()
+    ferrite_ui::testing::builds("overlay")
 }
 
 fn hosted(cx: &mut gpui::VisualTestContext) -> usize {
@@ -306,7 +306,7 @@ fn working_marks_draw_every_frame_in_the_overlay_unclipped(cx: &mut TestAppConte
     tick(cx);
     frames(cx, 500);
     assert!(
-        cx.debug_bounds("progress-mark-live").is_some(),
+        cx.debug_bounds("progress-mark").is_some(),
         "the premise"
     );
     let nav = cx.debug_bounds("nav-column").expect("the nav, held open");
@@ -315,7 +315,7 @@ fn working_marks_draw_every_frame_in_the_overlay_unclipped(cx: &mut TestAppConte
         .into_iter()
         .filter(|(mark, _)| mark.size.width == mark.size.height)
         .partition(|(mark, _)| nav.intersects(mark));
-    let live = cx.debug_bounds("progress-mark-live").unwrap();
+    let live = cx.debug_bounds("progress-mark").unwrap();
     assert!(
         marks.len() == 1 && live.intersect(&marks[0].0) == marks[0].0,
         "the working line's mark, and only it on the board: {marks:?} / {live:?}"

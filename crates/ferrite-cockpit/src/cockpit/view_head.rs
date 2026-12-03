@@ -25,7 +25,7 @@ impl CockpitView {
     /// for a Thread, its tools.
     pub(super) fn view_head(&self, cx: &mut Context<Self>) -> AnyElement {
         #[cfg(test)]
-        drawn::built_head();
+        ferrite_ui::testing::built("head");
         let crumbs = if self.factory().is_some() {
             self.factory_crumbs(cx)
         } else if self.prs_shown() {

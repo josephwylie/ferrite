@@ -549,6 +549,16 @@ fn on(machine: MachineId, thread: ThreadKey) -> String {
     format!("{}-{}", machine.get(), thread.thread().get())
 }
 
+/// What the standing hover card says, line by line: its title, then its
+/// facts, then its model.
+fn hover_card(cx: &mut gpui::VisualTestContext) -> Vec<String> {
+    cx.update(|window, _| window.debug_text("nav-hover-card"))
+        .expect("a hover card")
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
 /// The notices of the machines the window cannot reach, as the nav draws
 /// them.
 fn machine_notices(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
@@ -1028,8 +1038,10 @@ fn a_machines_threads_sit_in_the_one_list_and_name_it_on_hover(cx: &mut TestAppC
     cx.simulate_mouse_move(card.center(), None, gpui::Modifiers::none());
     tick(cx);
     assert!(cx.debug_bounds("nav-hover-card").is_some(), "its detail");
-    let said = ferrite_nav::testing::drawn_hover_card();
-    assert_eq!(said.first().map(String::as_str), Some("box"), "{said:?}");
+    let said = hover_card(cx);
+    let project = cx.update(|window, _| window.debug_text("nav-hover-project")).expect("its Project");
+    let first_fact = said.iter().position(|line| *line == project[0]).map(|at| said[at + 1].as_str());
+    assert_eq!(first_fact, Some("box"), "{said:?}");
     assert_eq!(
         said.last().map(String::as_str),
         Some("Claude"),
@@ -1053,7 +1065,7 @@ fn a_machines_threads_sit_in_the_one_list_and_name_it_on_hover(cx: &mut TestAppC
     tick(cx);
     cx.simulate_mouse_move(card.center(), None, gpui::Modifiers::none());
     tick(cx);
-    let said = ferrite_nav::testing::drawn_hover_card();
+    let said = hover_card(cx);
     assert_eq!(said.last().map(String::as_str), Some("Haiku 4.5"), "it ends on the model, as T3's does");
 }
 
@@ -1089,7 +1101,7 @@ fn an_unopened_machines_thread_names_its_model(cx: &mut TestAppContext) {
     let card = debug_bounds(cx, format!("nav-thread-{}", on(on_box, theirs))).expect("box's card");
     cx.simulate_mouse_move(card.center(), None, gpui::Modifiers::none());
     tick(cx);
-    let said = ferrite_nav::testing::drawn_hover_card();
+    let said = hover_card(cx);
     assert_eq!(said.last().map(String::as_str), Some("Haiku 4.5"), "{said:?}");
 }
 
@@ -1137,7 +1149,7 @@ fn this_computers_rows_name_no_machine(cx: &mut TestAppContext) {
     tick(cx);
     assert!(cx.debug_bounds("nav-hover-card").is_some(), "its detail");
     assert!(
-        !ferrite_nav::testing::drawn_hover_card().iter().any(|line| line == "box"),
+        !hover_card(cx).iter().any(|line| line == "box"),
         "names no machine"
     );
     assert!(machine_notices(&view, cx).is_empty(), "both are there");
@@ -1927,9 +1939,18 @@ fn a_lost_machine_holds_only_its_own_panes(cx: &mut TestAppContext) {
     });
     assert_ne!(connection(&view, 1, cx), Connection::Online, "Settings says so");
     assert_eq!(connection(&view, 0, cx), Connection::Online);
-    let card = |thread| ferrite_nav::testing::drawn_row(thread).expect("its row").opacity;
-    assert!(card(theirs) <= ferrite_ui::theme::MACHINE_LOST_OPACITY, "box's row, dimmed");
-    assert_eq!(card(mine), 1.0, "this computer's, not");
+    // A row's wash, shown or under the pointer, at the opacity it paints at.
+    let wash = |cx: &mut gpui::VisualTestContext, row: String| {
+        ferrite_ui::testing::fill(cx, row.leak()).expect("its wash").a
+    };
+    let shown = wash(cx, format!("nav-thread-{}", on(on_box, theirs)));
+    assert!(shown < theme::SEL.hsla().a - 0.005, "box's row, dimmed: {shown}");
+    let mine_row = debug_bounds(cx, format!("nav-thread-{}", mine.thread().get())).expect("this computer's row");
+    cx.simulate_mouse_move(mine_row.center(), None, gpui::Modifiers::none());
+    tick(cx);
+    let hovered = wash(cx, format!("nav-thread-{}", mine.thread().get()));
+    assert!((hovered - theme::HOVER.hsla().a).abs() < 0.005, "this computer's, not: {hovered}");
+    cx.simulate_mouse_move(gpui::point(px(900.), px(500.)), None, gpui::Modifiers::none());
     assert!(machine_notices(&view, cx).is_empty(), "nothing said within T3's grace");
     cx.executor().advance_clock(ferrite_nav::view::RECONNECT_GRACE);
     tick(cx);
