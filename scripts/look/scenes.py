@@ -1060,6 +1060,37 @@ def s_ctx_thread(look):
     look.run.wait("context-menu")
 
 
+@state("ctx-thread-sub", "A sidebar row's context menu, Open in's submenu beside it.", panel=False)
+def s_ctx_thread_sub(look):
+    look.main("")
+    look.run.click(f"nav-thread-{look.threads[HOVERED]}", right=True)
+    look.run.wait("context-menu")
+    look.run.key("down")  # the cursor on Open in, the first row
+    look.run.key("right")
+    look.run.wait("context-submenu")
+
+
+@state("ctx-parked", "The Parked shelf header's context menu (right press).", panel=False)
+def s_ctx_parked(look):
+    look.main("")
+    look.run.click("nav-shelf-parked", right=True)
+    look.run.wait("context-menu")
+
+
+@state("ctx-filter", "The sidebar's Filter menu.", panel=False)
+def s_ctx_filter(look):
+    look.main("")
+    look.run.click("nav-filter")
+    look.run.wait("context-menu")
+
+
+@state("ctx-factory", "The sidebar's Factory menu.", panel=False)
+def s_ctx_factory(look):
+    look.main("")
+    look.run.click("nav-factory")
+    look.run.wait("context-menu")
+
+
 @state("ctx-pane", "The transcript's context menu.", panel=False)
 def s_ctx_pane(look):
     look.main("")

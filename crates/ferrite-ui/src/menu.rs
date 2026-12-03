@@ -1300,8 +1300,9 @@ impl ChoiceContent {
     }
 }
 
-/// A submenu row's right end: the choice in force, then its `›`.
-fn chevron_cell(value: &SharedString, lit: bool) -> Div {
+/// A submenu row's right end: the choice in force (none for a bare
+/// parent row), then its `›` (the prototype's `right` at `sm`).
+pub fn chevron_cell(value: &SharedString, lit: bool) -> Div {
     div()
         .flex()
         .flex_shrink_0()

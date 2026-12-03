@@ -55,9 +55,9 @@ fn the_row_menu_reads_in_claudes_order(cx: &mut TestAppContext) {
     });
 }
 
-/// `Open in ›` opens its submenu beside the menu, `S1` off its
-/// right edge and level with its row: Finder and Terminal. Resting on
-/// another row closes it.
+/// A row's menu is the title menu's width; its `Open in ›` opens its
+/// submenu beside the menu, `S1` off its right edge and level with its
+/// row: Finder and Terminal. Resting on another row closes it.
 #[gpui::test]
 fn open_in_opens_its_submenu_beside_the_menu(cx: &mut TestAppContext) {
     let (core, _fake) = cockpit("row-menu-open-in", 1);
@@ -77,6 +77,11 @@ fn open_in_opens_its_submenu_beside_the_menu(cx: &mut TestAppContext) {
     cx.simulate_mouse_move(parent.center(), None, gpui::Modifiers::none());
     tick(cx);
     let menu = cx.debug_bounds("context-menu").expect("the menu");
+    assert_eq!(
+        menu.size.width,
+        px(ferrite_ui::theme::TITLE_MENU_ROWS_W + 2. * ferrite_ui::theme::S2),
+        "the title menu's width"
+    );
     let side = cx
         .debug_bounds("context-submenu")
         .expect("the pointer opens it");

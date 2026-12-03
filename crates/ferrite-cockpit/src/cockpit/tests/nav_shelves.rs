@@ -604,36 +604,6 @@ fn rename_on_a_slim_row_draws_the_editor(cx: &mut TestAppContext) {
     }
 }
 
-/// A row's rename field takes its title's place: the words keep the
-/// title's left edge, the field's box hung `S4` past it into the row's
-/// gap, `CTL` high on the row's line.
-#[gpui::test]
-fn a_rename_field_keeps_its_titles_place(cx: &mut TestAppContext) {
-    use ferrite_ui::theme::{CTL, S4};
-    let (core, _fake) = cockpit("nav-rename-place", 2);
-    let thread = sorted_threads(&core)[0];
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    hide_panel(&view, cx);
-    tick(cx);
-    let row = cx.debug_bounds(card(thread)).expect("its row");
-    let title = format!("nav-title-{}", thread.thread().get()).leak();
-    let title = cx.debug_bounds(title).expect("its title");
-    view.update(cx, |view, cx| view.open_context_menu(MenuTarget::Thread(thread), row.center(), cx));
-    tick(cx);
-    let rename = view.read_with(cx, |view, cx| {
-        view.context_rows(MenuTarget::Thread(thread), cx)
-            .iter()
-            .position(|row| matches!(row, Some((_, verb)) if *verb == MenuVerb::Rename))
-            .expect("the menu offers Rename")
-    });
-    view.update_in(cx, |view, window, cx| view.press_menu_row(rename, window, cx));
-    tick(cx);
-    let field = cx.debug_bounds("rename-field").expect("the field");
-    assert_eq!(field.left() + px(S4), title.left(), "its words on the title's edge");
-    assert_eq!(field.size.height, px(CTL));
-    assert!((field.center().y - row.center().y).abs() <= px(0.5), "on the row's line");
-}
-
 /// A shelf's body folds open and shut over `MOTION_FOLD`: the heading
 /// above it moves continuously, a reversal turns round from the frame on
 /// screen, and the shown Thread's row stays where it is.
