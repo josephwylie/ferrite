@@ -5,7 +5,7 @@
 //! the Panel instead (`panel_preview.rs`).
 
 use super::*;
-use ferrite_ui::theme::{BOARD_SEAM, MOTION_SLOT_CLOSE, MOTION_SLOT_OPEN};
+use ferrite_ui::theme::{GRID_GAP, MOTION_SLOT_CLOSE, MOTION_SLOT_OPEN};
 
 /// The focused Pane's Review, beside it: shown in its slot as the
 /// Changes tab's button opens one, no checkout read.
@@ -103,7 +103,7 @@ fn near(a: f32, b: f32) -> bool {
 fn the_reader_slides_open_and_shut_beside_its_pane(cx: &mut TestAppContext) {
     let (view, cx) = solo("reader-slide", cx);
     let whole = pane(&view, 0, cx);
-    let half = (whole.w - BOARD_SEAM) / 2.0;
+    let half = (whole.w - GRID_GAP) / 2.0;
 
     read(&view, cx);
     assert!(
@@ -124,7 +124,7 @@ fn the_reader_slides_open_and_shut_beside_its_pane(cx: &mut TestAppContext) {
         "the reader is laid out at its final width: {head:?}"
     );
     assert!(
-        near(f32::from(head.left()), opening.x + opening.w + BOARD_SEAM),
+        near(f32::from(head.left()), opening.x + opening.w + GRID_GAP),
         "and pinned to the seam it slides in from: {head:?} beside {opening:?}"
     );
 
@@ -182,7 +182,7 @@ fn a_reader_turns_around_mid_slide(cx: &mut TestAppContext) {
         "reopened, it turns around on screen"
     );
     settle(cx);
-    assert!(near(pane(&view, 0, cx).w, (whole - BOARD_SEAM) / 2.0));
+    assert!(near(pane(&view, 0, cx).w, (whole - GRID_GAP) / 2.0));
     assert!(view.read_with(cx, |view, _| view.panes[0].review.is_open()));
 }
 
@@ -219,7 +219,7 @@ fn a_seam_grabbed_mid_slide_lands_it(cx: &mut TestAppContext) {
         view.begin_seam_drag(board, layout::SeamId(Vec::new()), cx);
     });
     cx.run_until_parked();
-    assert!(near(pane(&view, 0, cx).w, (whole - BOARD_SEAM) / 2.0));
+    assert!(near(pane(&view, 0, cx).w, (whole - GRID_GAP) / 2.0));
     assert!(!view.read_with(cx, |view, _| view.reader_slides.moving()));
     view.update(cx, |view, cx| view.end_seam_drag(cx));
 }
@@ -257,7 +257,7 @@ fn reduced_motion_snaps_the_reader(cx: &mut TestAppContext) {
     cx.update(|_, cx| cx.set_reduce_motion(true));
     let whole = pane(&view, 0, cx).w;
     read(&view, cx);
-    assert!(near(pane(&view, 0, cx).w, (whole - BOARD_SEAM) / 2.0));
+    assert!(near(pane(&view, 0, cx).w, (whole - GRID_GAP) / 2.0));
     assert_eq!(frame(cx), 0);
     close(&view, cx);
     assert!(near(pane(&view, 0, cx).w, whole));

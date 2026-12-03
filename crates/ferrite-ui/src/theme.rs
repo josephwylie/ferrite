@@ -502,18 +502,6 @@ pub fn mode_word(id: &str) -> Option<gpui::SharedString> {
 
 // ---------------------------------------------------------------- syntax
 
-/// Code in diffs and fences takes the base hues by class.
-pub const SYN_KEYWORD: u32 = MERGED;
-pub const SYN_FUNCTION: u32 = STEEL;
-pub const SYN_TYPE: u32 = WARN;
-pub const SYN_STRING: u32 = OK;
-pub const SYN_NUMBER: u32 = OXIDE;
-/// Comments, set italic.
-pub const SYN_COMMENT: u32 = TEXT_3;
-/// Everything the highlighter leaves unclassed, punctuation with it.
-pub const SYN_PLAIN: u32 = TEXT;
-pub const SYN_PUNCT: u32 = SYN_PLAIN;
-
 /// A diff row's changed words: the row's hue at this alpha, over the row's
 /// own wash (`DIFF_ADD`, `DIFF_DEL`).
 pub const DIFF_WORD_ALPHA: f32 = 0.26;
@@ -625,10 +613,6 @@ pub const PANEL_PREVIEW_MAX_W: f32 = 51.0 * S6;
 /// text one `ROW` in.
 pub const PANEL_ROW_H: f32 = 2.0 * CTL_SM;
 pub const PANEL_ROW_ICON_X: f32 = 0.0;
-pub const PANEL_ROW_ICON_Y: f32 = S4;
-pub const PANEL_ROW_TEXT_X: f32 = ROW;
-/// A changed file's actions, laid over its diffstat under the pointer.
-pub const PANEL_FILE_ACTION: f32 = CTL_XS;
 /// A hunk's inset and its sign column, in code cells.
 pub const PANEL_HUNK_INSET_CELLS: f32 = 1.0;
 pub const PANEL_HUNK_SIGN_CELLS: f32 = 2.5;
@@ -652,10 +636,6 @@ pub fn body_pad_b(solo: bool) -> f32 {
 pub const ICON_DISABLED_OPACITY: f32 = 0.35;
 /// A row with a one-line note under its label (a mode's description).
 pub const FLOAT_ROW_NOTE_H: f32 = LH_LG + LH_SM + 2.0 * S2;
-/// A menu row's inline padding; a float's text sits there inside the
-/// float's own `S2`.
-pub const MENU_ROW_PAD_X: f32 = S4;
-pub const FLOAT_PAD_X: f32 = MENU_ROW_PAD_X;
 /// The context menu's least width, and any floating list's height cap
 /// before it scrolls.
 pub const MENU_W: f32 = 10.0 * S6;
@@ -769,8 +749,8 @@ pub fn init_components(cx: &mut gpui::App) {
     // keeps their margins on a Composer (`TOAST_FOOT`).
     theme.notification.placement = gpui::Anchor::BottomRight;
     theme.notification.margins = gpui::base::Edges {
-        top: px(HEAD + HEAD + TOAST_TOP),
-        right: px(TOAST_BOX_RIGHT),
+        top: px(HEAD + HEAD + S4),
+        right: px(S6),
         bottom: px(TOAST_FOOT),
         left: px(S4),
     };
@@ -867,12 +847,11 @@ pub fn tx_scaled(step: f32, reading: f32) -> f32 {
 pub const PROMPT_BUBBLE_MAX_W: f32 = 0.78;
 /// **A long prompt** (over `PROMPT_CLAMP_CHARS` visible characters or
 /// `PROMPT_CLAMP_LINES` lines) clamps to `PROMPT_CLAMP_H` under a
-/// `PROMPT_CLAMP_FADE` fade at its foot, with `Show full message` /
+/// `CTL` fade at its foot, with `Show full message` /
 /// `Show less` `S3` under it (T3's `max-h-44`).
 pub const PROMPT_CLAMP_CHARS: usize = 600;
 pub const PROMPT_CLAMP_LINES: usize = 8;
 pub const PROMPT_CLAMP_H: f32 = 11.0 * S6;
-pub const PROMPT_CLAMP_FADE: f32 = CTL;
 
 /// **A sent image's thumbnail** (Claude's, over its bubble): the picture
 /// at its own proportions, no larger than `THUMB_MAX_W` × `THUMB_MAX_H`
@@ -895,11 +874,10 @@ pub const DIFF_SIGN_CELLS: f32 = 2.0;
 pub const IMAGE_CELLS: f32 = 48.0;
 
 /// A running test's bar (the prototype's `.bar`): `TEST_BAR_CELLS` wide,
-/// `TEST_BAR_H` tall on a `LINE` track, `OK` fill at sub-pixel
+/// `S3` tall on a `LINE` track, `OK` fill at sub-pixel
 /// precision easing over `TEST_BAR_EASE_MS`, a cell's margin each side,
 /// `HAIRLINE_W` corners.
 pub const TEST_BAR_CELLS: f32 = 20.0;
-pub const TEST_BAR_H: f32 = S3;
 pub const TEST_BAR_EASE_MS: u64 = 300;
 /// **Message actions**: a prompt's (its send time, `Edit from here` and
 /// `Copy`, `S2` under its bubble's right edge) and a turn's
@@ -909,10 +887,9 @@ pub const TEST_BAR_EASE_MS: u64 = 300;
 /// `yesterday at 8:26 pm`: `clock::day_aware_label`). They show
 /// under the pointer anywhere on the message, and always under the
 /// thread's latest answer (Codex: the last answer is where you act). Each is
-/// a `MESSAGE_ACTION` square at `R_CTL`, its `ICON_SM` icon
+/// a `S7` square at `R_CTL`, its `ICON_SM` icon
 /// in `TEXT_2`, the raised hover blend; a copy turns to a check for
 /// `COPIED_HOLD_MS`. The time is meta type in `TEXT_2`.
-pub const MESSAGE_ACTION: f32 = S7;
 pub const COPIED_HOLD_MS: u64 = 1_500;
 /// **The edge fades**: what scrolls under the top of the transcript fades
 /// out over this height into the card, so no row ends on a hard cut; while rows run on under the foot (into the
@@ -921,7 +898,6 @@ pub const COPIED_HOLD_MS: u64 = 1_500;
 /// so a row cut right at the edge is hidden, held near-solid
 /// (`EDGE_FADE_KNEE`) over the next quarter, then eases out
 /// (`components::edge_fade`).
-pub const EDGE_FADE: f32 = S7;
 pub const EDGE_FADE_KNEE: f32 = 0.85;
 /// **The lightbox** (Claude's): an image over the whole window on
 /// `VEIL_LIGHTBOX`, darkening in over `FADE_QUICK`. A bar
@@ -936,9 +912,6 @@ pub const LIGHTBOX_BAR_H: f32 = S7 * 2.;
 pub const LIGHTBOX_SIDE: f32 = S7 * 2. + S6;
 pub const LIGHTBOX_FOOT_H: f32 = S7 + S6;
 pub const LIGHTBOX_ARROW: f32 = S7 + S5;
-pub const SELECTION_CITE_EDGE: f32 = S4;
-pub const SELECTION_CITE_NEAR: f32 = S4;
-pub const SELECTION_CITE_BELOW: f32 = S2;
 pub const SELECTION_CITE_MULTI_CLICK_MS: u64 = 500;
 /// How long the cursor stays lit, then dark, while it blinks.
 pub const TERMINAL_BLINK_MS: u64 = 530;
@@ -965,10 +938,6 @@ pub const FILES_MIN_W: f32 = 26.0 * S6;
 pub const DOCK_THREAD_MIN_W: f32 = 30.0 * S6;
 // ------------------------------------------------- markdown and scrollbars
 
-/// A quote's rule. Its text inset is the hang less the rule
-/// (`PROSE_HANG − QUOTE_RULE_W`, 26 at Standard), so quoted text starts
-/// where list text does.
-pub const QUOTE_RULE_W: f32 = S1;
 /// A Quote row (a selection's Reply, over the draft and the sent
 /// prompt) shows at most this many of its passage's lines.
 pub const QUOTE_ROW_LINES: usize = 2;
@@ -981,7 +950,6 @@ pub const CODE_ACTION_MIN_W: f32 = 9.0 * S4;
 /// A reading dialog (the html preview, What's New): the reading column's
 /// width, and a height cap before its body scrolls.
 pub const READING_DIALOG_MAX_H: f32 = 32.0 * S6;
-pub const INLINE_FILE_MIN_W: f32 = CH;
 pub const INLINE_FILE_MAX_W: f32 = 18.0 * S6;
 /// The prose line a file chip stands on at transcript size `size`: the
 /// prototype's `.fchip`, `CTL_XS` high and raised 1px, grows a `T_MD` line
@@ -993,9 +961,7 @@ pub fn file_chip_line(size: f32) -> f32 {
 /// hit strip at the scroller's right edge; while scrolling a `TEXT_3`
 /// thumb, wider and `TEXT_2` under the pointer (or dragged); idle, nothing.
 /// The thumb keeps `S1` from the edge and never gets shorter than `BAR_LG`.
-pub const SCROLLBAR_THUMB_W: f32 = S2;
-pub const SCROLLBAR_THUMB_W_HOVER: f32 = S3;
-pub const SCROLLBAR_GUTTER: f32 = 2.0 * S1 + SCROLLBAR_THUMB_W_HOVER;
+pub const SCROLLBAR_GUTTER: f32 = 2.0 * S1 + S3;
 // ---------------------------------------------------- pane frame and board
 //
 // **One card**. The window is a row of the nav on the bare ground and
@@ -1004,11 +970,11 @@ pub const SCROLLBAR_GUTTER: f32 = 2.0 * S1 + SCROLLBAR_THUMB_W_HOVER;
 // card is a row of the pane column (its head row, `HEAD`, over the board)
 // and the side panel, and clips them. A Pane fills the board flush,
 // square and unringed. Cells on a
-// board are `BOARD_SEAM` apart; a seam is the gutter's centre line and its
+// board are `GRID_GAP` apart; a seam is the gutter's centre line and its
 // 9px grab band (`SEAM_GRAB` in the cockpit) that resizes its two sides,
 // clamped to 22–78% of the board. A default grid's aligned seams are one
 // line that drags as one, and under the pointer and while held the whole
-// line draws `SEAM_LINE_W` of `TEXT_3` in the gutter, fading in over
+// line draws `S1` of `TEXT_3` in the gutter, fading in over
 // `MOTION_BUTTON_HOVER`.
 //
 // **The Pane.** `GROUND`, its content starting at its own edges: no
@@ -1060,17 +1026,6 @@ pub const CAPTION_RESIZE_EDGE: f32 = 4.0;
 pub const WINDOW_MIN_W: f32 = 640.0 + CAPTION_ALLOWANCE;
 pub const WINDOW_MIN_H: f32 = 26.0 * S6;
 
-/// 8px — the gutter between two cards on a board, the tree's gap
-/// (`layout::Tree::rects`): the core's `GRID_GAP`. Its centre line is the
-/// seam.
-pub const BOARD_SEAM: f32 = GRID_GAP;
-/// 2px — the line a seam draws in its gutter under the pointer and while
-/// held (`TEXT_3`); at rest the gutter alone separates the cards.
-pub const SEAM_LINE_W: f32 = S1;
-
-/// A dragged slot's ghost head's inline inset: one cell.
-pub const HEAD_PAD_X: f32 = CH;
-
 /// The `Background work` dialog (T3's `BackgroundWorkDetails`): a sheet
 /// 512 wide, one section per task 20px apart.
 pub const BACKGROUND_DIALOG_W: f32 = 32.0 * S6;
@@ -1083,10 +1038,6 @@ pub const BACKGROUND_LINE_DETAIL_OPACITY: f32 = 0.6;
 pub const CHECKS_CARD_W: f32 = 20.0 * S6;
 /// The card's widest: it grows to its tally and run names up to here.
 pub const CHECKS_CARD_MAX_W: f32 = 26.0 * S6;
-/// The card's heading row and one run's row: a menu row's height, so the
-/// card lists at the same pitch as every other floating list.
-pub const CHECKS_HEAD_H: f32 = ROW;
-pub const CHECKS_ROW_H: f32 = ROW;
 
 /// A file's numbered lines in the Panel's preview (`cockpit/panel/
 /// preview.rs`): line numbers in a 6-cell column, right-aligned, two cells
@@ -1109,21 +1060,19 @@ pub const DRAG_GHOST_OPACITY: f32 = 0.86;
 pub const HOME_MARK_H: f32 = 2.0 * LH_LG;
 pub const LH_HOME_TITLE: f32 = T_2XL * 1.2;
 /// The empty board: one column, the reading column's `TX_W`
-/// wide as the Composer is (narrower in a narrow board, `EMPTY_PAD` clear
+/// wide as the Composer is (narrower in a narrow board, `S7` clear
 /// of its edges), centred and lifted `EMPTY_LIFT` over the middle (the
 /// optical centre is above the measured one). Under the
 /// greeting, `S3` down, the CLIs found in `T_SM`; then,
 /// `EMPTY_SECTION_GAP` apart, the start actions and the recent Threads.
-pub const EMPTY_PAD: f32 = S7;
 pub const EMPTY_LIFT: f32 = 4.0 * S6;
 pub const EMPTY_SECTION_GAP: f32 = S7 + S4;
 /// A home row (an action or a recent Thread): `EMPTY_ROW_H`, radius
-/// `R_CTL`, `S5` in; an `EMPTY_ICON_W` column for its
+/// `R_CTL`, `S5` in; an `ICON_LG` column for its
 /// icon or state mark, `S5` before the label; the key or the
 /// project and age at the right in `T_SM` `TEXT_2`. The selected
 /// action is `SEL`, the rest the row hover.
 pub const EMPTY_ROW_H: f32 = LH_LG + S5;
-pub const EMPTY_ICON_W: f32 = ICON_LG;
 /// How many recent Threads the empty board lists (R13).
 pub const EMPTY_RECENT_MAX: usize = 4;
 
@@ -1141,47 +1090,46 @@ pub const HERO_SWITCHER_RULE: u32 = 0x59;
 pub const HERO_SWITCHER_RULE_HOVER: u32 = 0x99;
 // --------------------------------------------- composer, pickers and usage
 
-/// **The Composer is a box in the card** (SPEC §5.5). In Solo it stands
-/// under the reading column: at most `TX_W` wide, centred as
-/// the transcript is, and never nearer the card's sides and foot than
-/// `S5` (the shelf keeps the same column):
-/// `FLOAT` at `R_CARD`, a 1px `LINE_2` laid outside it (it takes
-/// no layout).
-///
-/// - **The working line** is not the stack's: it is the transcript's last
-///   row while a turn runs (`pane::working_tail`), spaced as the work is.
-/// - **The shelf** stands `S2` above the box its files are for:
-///   pending files at left, background tasks at right, chips
-///   `SHELF_CHIP_H` high at `R_CTL` on `SEL`, `T_SM`.
-/// - **The queue strip** (Claude's, when anything is queued): its own card
-///   at `R_CARD` on `SEL`, as wide as the box and
-///   `S4` over it, a `HEAD` row per message in the
-///   order they go. `N messages queued` at `W_LABEL` leads the first;
-///   each message in `TEXT_2` on one cut line, then its own
-///   `CTL_XS` icon buttons: send now, edit, remove. ↑ and ⌫ act
-///   on the latest.
-/// - **The input** is SF Pro `T_LG` on `COMPOSER_ROW_H`, padded
-///   `S5` / `S5` / `S4`,
-///   growing to `composer::MAX_ROWS` rows. No `❯`: the box says "type
-///   here". The placeholder (`TEXT_3`) overlays its first row.
-/// - **The caret is a bar** `CARET_W` wide and a row high at the cursor's
-///   shaped x, in `TEXT`, blinking softly (`MOTION_CARET_BLINK_MS`,
-///   `components::caret_blink`) in Solo and the focused board Pane whoever
-///   holds the keyboard; an unfocused board Pane draws none (SPEC §5.9).
-///   Typing restarts the blink solid.
-/// - **The toolbar** (`BAR_LG`, `S4`): the `+` attach button (`CTL`), a
-///   draft's Project and Workspace chips, the permission mode chip, a
-///   spacer, the model chip, the effort chip, and the send circle
-///   (`BAR`, `ACCENT`, `COMPOSER_SEND_GAP` after the chips).
-///   A chip is `T_MD`, `SEL` under the pointer; its menu
-///   rests above it.
-///
-/// A Group Pane's Composer is the compact box (`COMPACT_COMPOSER_*`, SPEC
-/// §5.9).
-///
-/// Any pad or line change here must update `pane::composer_fixed_height` in
-/// the same commit.
-pub const COMPOSER_ROW_H: f32 = LH_LG;
+// **The Composer is a box in the card** (SPEC §5.5). In Solo it stands
+// under the reading column: at most `TX_W` wide, centred as
+// the transcript is, and never nearer the card's sides and foot than
+// `S5` (the shelf keeps the same column):
+// `FLOAT` at `R_CARD`, a 1px `LINE_2` laid outside it (it takes
+// no layout).
+//
+// - **The working line** is not the stack's: it is the transcript's last
+//   row while a turn runs (`pane::working_tail`), spaced as the work is.
+// - **The shelf** stands `S2` above the box its files are for:
+//   pending files at left, background tasks at right, chips
+//   `SHELF_CHIP_H` high at `R_CTL` on `SEL`, `T_SM`.
+// - **The queue strip** (Claude's, when anything is queued): its own card
+//   at `R_CARD` on `SEL`, as wide as the box and
+//   `S4` over it, a `HEAD` row per message in the
+//   order they go. `N messages queued` at `W_LABEL` leads the first;
+//   each message in `TEXT_2` on one cut line, then its own
+//   `CTL_XS` icon buttons: send now, edit, remove. ↑ and ⌫ act
+//   on the latest.
+// - **The input** is SF Pro `T_LG` on `LH_LG`, padded
+//   `S5` / `S5` / `S4`,
+//   growing to `composer::MAX_ROWS` rows. No `❯`: the box says "type
+//   here". The placeholder (`TEXT_3`) overlays its first row.
+// - **The caret is a bar** `CARET_W` wide and a row high at the cursor's
+//   shaped x, in `TEXT`, blinking softly (`MOTION_CARET_BLINK_MS`,
+//   `components::caret_blink`) in Solo and the focused board Pane whoever
+//   holds the keyboard; an unfocused board Pane draws none (SPEC §5.9).
+//   Typing restarts the blink solid.
+// - **The toolbar** (`BAR_LG`, `S4`): the `+` attach button (`CTL`), a
+//   draft's Project and Workspace chips, the permission mode chip, a
+//   spacer, the model chip, the effort chip, and the send circle
+//   (`BAR`, `ACCENT`, `COMPOSER_SEND_GAP` after the chips).
+//   A chip is `T_MD`, `SEL` under the pointer; its menu
+//   rests above it.
+//
+// A Group Pane's Composer is the compact box (`COMPACT_COMPOSER_*`, SPEC
+// §5.9).
+//
+// Any pad or line change here must update `pane::composer_fixed_height` in
+// the same commit.
 /// The context meter's state steps (`pane::ctx_meter_ink`):
 /// `WARN` from `CTX_METER_WARN`, `DANGER` from `CTX_METER_FULL`.
 pub const CTX_METER_WARN: f32 = 0.60;
@@ -1192,12 +1140,10 @@ pub const COMPOSER_MAX_PANE_FRACTION: f32 = 0.45;
 /// The caret's bar: 2px wide (off the space scale: a caret is a hairline
 /// you can find), the row high.
 pub const CARET_W: f32 = S1;
-pub const TOKEN_ICON: f32 = T_LG;
 /// Between a sent token's icon and its name (T3's `gap-[0.2em]`).
 pub const TOKEN_ICON_GAP_EM: f32 = 0.2;
 /// The skill's card above it: the description wraps at this width.
 pub const SKILL_TIP_W: f32 = 16.0 * S6;
-pub const USAGE_CARD_BAR_H: f32 = S2;
 /// Where a usage reading turns from neutral to `WARN` (80%) — a fraction
 /// of the window, not a count — on the status line's
 /// account windows and the card alike.
@@ -1207,26 +1153,7 @@ pub const USAGE_TIGHT: f32 = 0.80;
 /// its state and two quiet actions (`needs sign-in`, `Sign in`,
 /// `Reconnect`).
 pub const SESSION_CARD_W: f32 = 26.0 * S6;
-pub const USAGE_LEGEND_TEXT_X: f32 = S7;
 pub const USAGE_SHARE_W: f32 = 44.0;
-/// What fills the context window, one ink per category in the stacked bar
-/// and its legend: Claude's saturated category hues (sampled on
-/// claude/side-panel.png) — blue messages, orange-red system tools, teal
-/// MCP tools, amber system prompt — and its light grey for every other
-/// category (skills, memory files, any it names anew), a dark grey for the
-/// autocompact buffer and the deferred tools, the track's for free space.
-pub const CTX_MESSAGES: u32 = STEEL;
-pub const CTX_TOOLS: u32 = OXIDE;
-pub const CTX_MCP: u32 = OK;
-pub const CTX_PROMPT: u32 = WARN;
-pub const CTX_OTHER: u32 = TEXT_2;
-pub const CTX_BUFFER: u32 = TEXT_3;
-pub const CTX_FREE: u32 = SUNKEN;
-pub const CTX_DEFERRED: u32 = CTX_BUFFER;
-/// 28px — the air a fitted image keeps from its preview card's edges (the
-/// image viewer): a Solo transcript's text inset. Zoomed past the card,
-/// the picture pans right to them.
-pub const IMAGE_INSET: f32 = S6;
 /// The scales ⌘= and ⌘- step an image through (1 is actual size: an image
 /// pixel to a point). Below the fit there is no stop: ⌘- lands on the fit.
 pub const IMAGE_ZOOM_STOPS: [f32; 11] = [
@@ -1269,12 +1196,11 @@ pub const COMPOSER_HERO_INPUT_H: f32 = 7.0 * S4;
 /// readable; a longer label (a provider's native mode) cuts here
 /// (`pane::composer_toolbar`).
 pub const TOOLBAR_LEAD_MAX_W: f32 = 11.0 * S6;
-pub const COMPOSER_TEXT_PAD_Y: f32 = (CTL - COMPOSER_ROW_H) / 2.0;
+pub const COMPOSER_TEXT_PAD_Y: f32 = (CTL - LH_LG) / 2.0;
 /// The plan-usage popover a click on the ring opens (the prototype's usage
 /// float): `USAGE_POP_W` wide. Its foot rests `S4` above the ring's box,
 /// its right edge on the box's.
 pub const USAGE_POP_W: f32 = 260.0;
-pub const CONTEXT_RING: f32 = ICON;
 pub const CONTEXT_RING_STROKE: f32 = 2.0;
 // ----------------------------------------- menus, sheets and notifications
 
@@ -1308,35 +1234,30 @@ pub const MODEL_PICKER_LIST_W: f32 = 22.0 * S6;
 pub const MODEL_PICKER_RAIL_W: f32 = 11.0 * S2;
 /// A rail button's provider mark (`size-5` in its `size-6` box).
 pub const MODEL_PICKER_RAIL_ICON: f32 = ICON_LG + S2;
-/// The rail's selected pill: `right-1 h-5 w-0.75 rounded-full`, sliding
-/// between buttons (`RAIL_SLIDE`).
-pub const MODEL_PICKER_PILL_W: f32 = S2;
 pub const REASONING_W: f32 = 12.0 * S6;
 pub const TOOLTIP_MAX_W: f32 = 20.0 * S6;
-/// **A toast** hangs top right of the transcript's column, `TOAST_TOP`
-/// under what it clears, never over the Composer the operator types in nor
-/// the right panel: `TOAST_W` wide (less where the board is narrower), its
-/// right edge `TOAST_BOX_RIGHT` in from the board's (the panel's left while
-/// it shows), under a Pane's head or tab strip (`HEAD`), so it
-/// covers no head's controls (the kit's toast stack stands low on the
-/// right, `TOAST_FOOT`).
-/// One row of head (`◆ needs you · <title>`), one body line, then
-/// the quick answers: `CTL_XS` buttons (`Allow 1`, `Deny 3`, `Open ⏎`),
-/// `S4` over the float's edge.
-pub const TOAST_BOX_RIGHT: f32 = S6;
-pub const TOAST_TOP: f32 = S4;
+// **A toast** hangs top right of the transcript's column, `S4`
+// under what it clears, never over the Composer the operator types in nor
+// the right panel: `TOAST_W` wide (less where the board is narrower), its
+// right edge `S6` in from the board's (the panel's left while
+// it shows), under a Pane's head or tab strip (`HEAD`), so it
+// covers no head's controls (the kit's toast stack stands low on the
+// right, `TOAST_FOOT`).
+// One row of head (`◆ needs you · <title>`), one body line, then
+// the quick answers: `CTL_XS` buttons (`Allow 1`, `Deny 3`, `Open ⏎`),
+// `S4` over the float's edge.
 /// The kit's toasts (a copy's, a setup sync's) stand over the Composer of
 /// the board's lower right Pane, the newest lowest: their right edge on
-/// the Composer box's, their foot `TOAST_TOP` over its band, or over what
+/// the Composer box's, their foot `S4` over its band, or over what
 /// the operator answers at the transcript's foot (a Decision's card, a
 /// failed turn's Retry) when they would cover it
 /// (`cockpit::toasts::toast_home`).
 /// They never move for a sheet. With no Composer there, they stand
-/// `TOAST_FOOT` over the window's foot, `TOAST_BOX_RIGHT` in from the
+/// `TOAST_FOOT` over the window's foot, `S6` in from the
 /// board's right edge, clear of where a draft's Composer and band would
 /// be.
 pub const TOAST_FOOT: f32 =
-    BAR_LG + COMPOSER_HERO_INPUT_H + BAR_LG + BAR_LG + TOAST_TOP;
+    BAR_LG + COMPOSER_HERO_INPUT_H + BAR_LG + BAR_LG + S4;
 /// A kit toast at its tallest: its title, a bar or two lines, and the
 /// caption row its buttons end.
 pub const TOAST_KIT_H: f32 = 7.0 * S6;
@@ -1364,7 +1285,6 @@ pub const PALETTE_MAX_H: f32 = 12.0 * ROW;
 /// sheet size: its head two rows (the title and the one close control over
 /// a `LINE`), its body `S6` in, a footer under a `LINE`.
 pub const MODAL_HEAD_H: f32 = 2.0 * LH_LG;
-pub const MODAL_GAP: f32 = S4;
 /// Editors leave an even breathing edge while making room for a scrolling
 /// form at short desktop heights.
 pub const MODAL_VIEWPORT_FRACTION: f32 = 0.92;
@@ -1382,7 +1302,7 @@ pub const MENU_PATH_TAIL: usize = 48;
 // Escape and a press on the veil close it.
 //
 // - **Sidebar** (`SETTINGS_SIDEBAR_W`, the prototype's `aside` on
-//   `SUNKEN`): one `SETTINGS_NAV_ROW_H` float row per page, About last
+//   `SUNKEN`): one `ROW` float row per page, About last
 //   among them (`components::row_button`), the page shown lit. ↑/↓ step
 //   pages while the sheet holds focus.
 // - **Content**, `S7` in: when the page is about another machine, a line
@@ -1391,7 +1311,7 @@ pub const MENU_PATH_TAIL: usize = 48;
 //   first group has none), then its settings, each a card (`.set`,
 //   `SETTINGS_CARD_H` at least): the name over its description (12px
 //   `TEXT_3`) at the left, the control at the right. A dependent setting
-//   (`Row::nested`) stands `SETTINGS_NEST` in.
+//   (`Row::nested`) stands `S7` in.
 // - **Controls**: an on/off setting is the toggle; a choice of two or
 //   three is a row of tabs (`controls::segments`); a longer list is the
 //   value and a chevron on the plain button (`controls::chooser`); an
@@ -1399,12 +1319,9 @@ pub const MENU_PATH_TAIL: usize = 48;
 // - **About** is a list of facts: the key at the left, the value at the
 //   right in `TEXT_2`. A path copies on click.
 pub const SETTINGS_SIDEBAR_W: f32 = 168.0;
-pub const SETTINGS_NAV_ROW_H: f32 = ROW;
 /// A setting's card at its least (`.set`), and its mark (`.set .ico`).
 pub const SETTINGS_CARD_H: f32 = 62.0;
 pub const SETTINGS_ICON: f32 = 36.0;
-/// How far a dependent setting stands in under its parent.
-pub const SETTINGS_NEST: f32 = S7;
 pub const SETTINGS_STEPPER_VALUE_W: f32 = 3.0 * S6;
 /// A chooser's widest value before it truncates (a model's name).
 pub const SETTINGS_MENU_MAX_W: f32 = 14.0 * S6;
@@ -1434,26 +1351,16 @@ pub const DECISION_CARD_W: f32 = 30.0 * S6;
 pub const DECISION_MENU_W: f32 = 19.0 * S6;
 /// 24px — the well to the answer row (Claude's approval).
 pub const DECISION_ACTIONS_GAP: f32 = S7;
-/// A question's text to its rows, and one question to the next.
-pub const DECISION_QUESTION_GAP: f32 = S4;
 pub const DECISION_WELL_MIN_H: f32 = LH_LG + 2.0 * S3;
 pub const DECISION_INPUT_MAX_H: f32 = 10.0 * S6;
 /// A form body's scroll cap inside the card (head and footer stay
 /// pinned); container-relative, never a window fraction.
 pub const DECISION_BODY_MAX_H: f32 = 20.0 * S6;
-/// The scroll gutter a body keeps free for its thumb.
-pub const DECISION_SCROLL_GUTTER: f32 = S2;
-/// A question's own answer (rule 2.8.6) is not a second field: it is one
-/// bare input line on the option labels' column and in their face (SF Pro,
-/// SPEC §5.9), `LH_LG` high, placeholder `Or type your own answer…` in
-/// `TEXT_2`; the digit one past the last option arms it.
-pub const QUESTION_OTHER_H: f32 = LH_LG;
 
 // ----------------------------------------------------------------- sidebar
 
 pub const NAV_EDGE_TAB_W: f32 = S5 + S1;
-pub const NAV_SCROLLBAR_GUTTER: f32 = S4;
-const _: () = assert!(NAV_SCROLLBAR_GUTTER == 2. * HAIRLINE_W + SCROLLBAR_THUMB_W_HOVER);
+const _: () = assert!(S4 == 2. * HAIRLINE_W + S3);
 pub const NAV_AUTO_FOLD_BOARD_W: f32 = 35.0 * S6;
 /// The narrowest the Pane is let fall to: the nav folds to its rail
 /// rather than let the Pane drop under it.
@@ -1482,7 +1389,6 @@ pub const MOTION_NAV_LIST_TRAVEL: f32 = 40.0;
 /// More rows than this fading in one update snap instead.
 pub const NAV_LIST_MAX_FADED: usize = 40;
 
-pub const PROJECT_BADGE_GLYPH_W: f32 = S3;
 pub const PROJECT_BADGE_GROUND_ALPHA: u32 = 0x24;
 /// The badge's hues, in hash order: the base hues.
 pub const PROJECT_HUES: [u32; 8] = [WORK, DANGER, OXIDE, WARN, OK, STEEL, MERGED, TEXT_2];
@@ -1516,11 +1422,10 @@ pub const MOTION_ROW_IN: Timing = Timing { ms: 180, ease: EASE_EXPO };
 /// to land within it.
 pub const MOTION_STREAM_LAND_MS: u64 = 120;
 /// The approval card settles in from `MOTION_PROMOTE_FROM_OPACITY`,
-/// `MOTION_PROMOTE_DROP` above its place and `MOTION_PROMOTE_FROM_SCALE`
+/// `S3` above its place and `MOTION_PROMOTE_FROM_SCALE`
 /// from its top.
 pub const MOTION_PROMOTE: Timing = Timing { ms: 220, ease: EASE_OUT_CUBIC };
 pub const MOTION_PROMOTE_FROM_OPACITY: f32 = 0.75;
-pub const MOTION_PROMOTE_DROP: f32 = S3;
 pub const MOTION_PROMOTE_FROM_SCALE: f32 = 0.97;
 /// The working line's label rolls when its words change: the old face
 /// leaves `MOTION_MORPH_SHIFT` up as the new one comes in from as far
@@ -1534,7 +1439,6 @@ pub const MOTION_FADE_QUICK: Timing = Timing { ms: 150, ease: EASE };
 pub const MOTION_SEND_GLYPH_FROM: f32 = 0.5;
 /// How far a menu comes in off its opener, and the opacity it starts
 /// from: it is already legible on its first frame.
-pub const MOTION_MENU_SHIFT: f32 = S1;
 pub const MOTION_MENU_FROM_OPACITY: f32 = 0.3;
 /// The palette comes in as a dialog does and leaves quicker; its veil
 /// fades both ways.

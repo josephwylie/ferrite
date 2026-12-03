@@ -222,7 +222,7 @@ impl Cards {
                 .overflow_y_scroll()
                 .track_scroll(&scroll)
                 .vertical_scrollbar(&scroll)
-                .pr(px(theme::DECISION_SCROLL_GUTTER))
+                .pr(px(theme::S2))
                 .child(body)
                 .into_any_element(),
         );

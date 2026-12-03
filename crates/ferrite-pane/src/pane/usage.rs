@@ -7,7 +7,7 @@ use ferrite_core::transcript::RateLimits;
 use ferrite_core::{ContextDetails, ContextItem, RateLimitWindow};
 
 /// The footer's plan-usage ring (Claude's): the fullest account window the
-/// provider reported, drawn round a `CONTEXT_RING` circle in an icon
+/// provider reported, drawn round a `ICON` circle in an icon
 /// button's square (`components::icon_frame`, the prototype's `.ib`). Under the pointer its tooltip reads that window in one line
 /// (`Weekly · all models: 17% · Resets Tue 3:30 pm`); a click opens the
 /// popover above it (`plan_usage_card`, headed with the account's `plan`
@@ -176,7 +176,7 @@ fn plan_usage_card(limits: RateLimits, plan: Option<SharedString>, now: SystemTi
 }
 
 /// A usage ring (Claude's, measured on claude/answer-done.png): a
-/// `CONTEXT_RING` circle, its track `SEL`, `fraction` drawn
+/// `ICON` circle, its track `SEL`, `fraction` drawn
 /// round it from the top in the popover bar's ink (`usage_bar_ink`: accent
 /// blue, `WARN` once the window runs tight). `fraction` is clamped.
 /// A new reading sweeps the arc there over `motion::USAGE_ARC` and moves
@@ -203,7 +203,7 @@ impl RenderOnce for UsageRing {
             rgb(WARN).into(),
             tight,
         );
-        ferrite_ui::components::progress_ring(theme::CONTEXT_RING, fraction, ink)
+        ferrite_ui::components::progress_ring(theme::ICON, fraction, ink)
     }
 }
 
@@ -241,25 +241,25 @@ pub fn compact_count(count: u64) -> String {
 
 /// A context category's ink in the card's stacked bar and in its legend
 /// (`CTX_*`, Claude's): the categories with a hue of their own keep it;
-/// every other name, as in Claude's legend, is `CTX_OTHER`.
+/// every other name, as in Claude's legend, is `TEXT_2`.
 pub(super) fn category_ink(name: &str) -> u32 {
     let name = name.to_ascii_lowercase();
     if name.contains("deferred") {
-        theme::CTX_DEFERRED
+        theme::TEXT_3
     } else if name.contains("free") {
-        theme::CTX_FREE
+        theme::SUNKEN
     } else if name.contains("buffer") || name.contains("compact") {
-        theme::CTX_BUFFER
+        theme::TEXT_3
     } else if name.contains("message") {
-        theme::CTX_MESSAGES
+        theme::STEEL
     } else if name.contains("mcp") {
-        theme::CTX_MCP
+        theme::OK
     } else if name.contains("tool") {
-        theme::CTX_TOOLS
+        theme::OXIDE
     } else if name.contains("prompt") {
-        theme::CTX_PROMPT
+        theme::WARN
     } else {
-        theme::CTX_OTHER
+        theme::TEXT_2
     }
 }
 
@@ -317,7 +317,7 @@ pub fn context_segments(
 
 /// A context meter with no legend to keep: one segment per category in
 /// the window, in its `CTX_*` ink and at its share of `window`, or one
-/// `CTX_MESSAGES` segment when the provider names none; past
+/// `STEEL` segment when the provider names none; past
 /// `CTX_METER_WARN` every segment wears the state's ink (`ctx_meter_ink`).
 /// The Context section's bar uses it only when the provider names no
 /// categories; with them it keeps each category's ink to match its legend
@@ -332,7 +332,7 @@ pub fn context_meter_segments(
         .map(|details| context_segments(&details.categories, window))
         .unwrap_or_default();
     if segments.is_empty() {
-        segments.push((theme::CTX_MESSAGES, fraction));
+        segments.push((theme::STEEL, fraction));
     }
     if fraction >= theme::CTX_METER_WARN {
         let ink = ctx_meter_ink(fraction);
@@ -429,7 +429,7 @@ fn context_meter(
             .flex()
             .w_full()
             .mt(px(theme::S2))
-            .h(px(theme::USAGE_CARD_BAR_H))
+            .h(px(theme::S2))
             .gap(px(theme::HAIRLINE_W))
             .rounded_full()
             .overflow_hidden()
@@ -638,7 +638,7 @@ fn legend_row(selector: String, ink: u32, name: String, tokens: u64, share: Stri
         .child(
             div()
                 .flex_shrink_0()
-                .w(px(theme::USAGE_LEGEND_TEXT_X))
+                .w(px(theme::S7))
                 .child(
                     div()
                         .size(px(theme::ICON_SM))
@@ -745,7 +745,7 @@ impl RenderOnce for ContextList {
                 div()
                     .flex()
                     .flex_shrink_0()
-                    .w(px(theme::USAGE_LEGEND_TEXT_X))
+                    .w(px(theme::S7))
                     .child(components::fold_chevron(
                         "usage-legend-chevron",
                         unfolded,
@@ -779,7 +779,7 @@ impl RenderOnce for ContextList {
                             .flex_shrink_0()
                             .items_center()
                             .h(px(theme::CTL_SM))
-                            .pl(px(theme::USAGE_LEGEND_TEXT_X))
+                            .pl(px(theme::S7))
                             .text_color(rgb(TEXT_2))
                             .child(
                                 div()

@@ -431,7 +431,7 @@ pub(crate) fn prompt_row(
                         .child(ferrite_ui::components::fade(
                             theme::HOVER.into(),
                             true,
-                            theme::PROMPT_CLAMP_FADE,
+                            theme::CTL,
                             &[(0., 0.), (1., 1.)],
                         )),
                 )

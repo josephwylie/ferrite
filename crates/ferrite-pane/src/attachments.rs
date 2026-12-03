@@ -713,7 +713,7 @@ fn failed_tile(
 
 /// A quoted passage as Claude draws one over the sent prompt's bubble: the
 /// word Quote in `TEXT_2`, then the passage cut at `QUOTE_ROW_LINES`
-/// lines, behind a `QUOTE_RULE_W` `LINE` rule (Markdown's quote rule), and
+/// lines, behind a `S1` `LINE` rule (Markdown's quote rule), and
 /// under it the words the operator replied with, when there are any.
 pub fn quote_row(
     index: usize,
@@ -728,7 +728,7 @@ pub fn quote_row(
         .flex()
         .flex_col()
         .min_w_0()
-        .border_l(px(theme::QUOTE_RULE_W))
+        .border_l(px(theme::S1))
         .border_color(theme::LINE)
         .pl(px(theme::S4))
         .font_family(theme::FONT_UI)

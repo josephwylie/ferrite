@@ -130,7 +130,7 @@ fn home_row(
                 .flex_shrink_0()
                 .items_center()
                 .justify_center()
-                .w(px(EMPTY_ICON_W))
+                .w(px(ICON_LG))
                 .child(mark),
         )
         .child(label.flex_1().min_w_0().truncate())
@@ -371,7 +371,7 @@ impl Render for EmptyBoardView {
                 // labels' edge.
                 .child(
                     div()
-                        .pl(px(S5 + EMPTY_ICON_W + S5))
+                        .pl(px(S5 + ICON_LG + S5))
                         .pb(px(S3))
                         .text_size(px(T_SM))
                         .line_height(px(LH_SM))
@@ -402,7 +402,7 @@ impl Render for EmptyBoardView {
             .min_w_0()
             .overflow_hidden()
             .bg(rgb(GROUND))
-            .p(px(EMPTY_PAD))
+            .p(px(S7))
             .font_family(FONT_UI)
             .text_size(px(T_MD))
             .line_height(px(LH_LG))

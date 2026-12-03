@@ -74,7 +74,7 @@ impl Cards {
             if !single {
                 section = section.child(
                     decision::question_text(question.question.clone())
-                        .mb(px(theme::DECISION_QUESTION_GAP)),
+                        .mb(px(theme::S4)),
                 );
             }
             // The hint's `1–N pick` already says "choose any" for the
@@ -129,7 +129,7 @@ impl Cards {
                 section = section.child(
                     decision::well(false, preview.to_owned())
                         .debug_selector(move || format!("question-preview-{qi}"))
-                        .mt(px(theme::DECISION_QUESTION_GAP)),
+                        .mt(px(theme::S4)),
                 );
             }
             if question.allow_other {
@@ -160,7 +160,7 @@ impl Cards {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .h(px(theme::QUESTION_OTHER_H))
+                                .h(px(theme::LH_LG))
                                 .debug_selector(move || selector.clone())
                                 .cursor_text()
                                 .child(
@@ -168,7 +168,7 @@ impl Cards {
                                         Input::new(&forms.0.borrow()[&handle].inputs[qi])
                                             .appearance(false)
                                             .disabled(sending),
-                                        px(theme::QUESTION_OTHER_H),
+                                        px(theme::LH_LG),
                                     )
                                     .px(px(0.))
                                     .py(px(0.))

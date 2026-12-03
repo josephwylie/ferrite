@@ -11,7 +11,7 @@ fn sorted_threads(core: &Cockpit) -> Vec<ThreadKey> {
 
 #[gpui::test]
 fn the_nav_scrollbar_sits_beside_the_rows(cx: &mut TestAppContext) {
-    use ferrite_ui::theme::NAV_SCROLLBAR_GUTTER;
+    use ferrite_ui::theme::S4;
     let (core, _fake) = cockpit("nav-scrollbar-gutter", 2);
     let threads = sorted_threads(&core);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
@@ -22,7 +22,7 @@ fn the_nav_scrollbar_sits_beside_the_rows(cx: &mut TestAppContext) {
     let column = cx.debug_bounds("nav-column").expect("the column");
     let bar = cx.debug_bounds("nav-scrollbar").expect("the scrollbar");
     assert_eq!(bar.right(), column.right(), "in the column's padding, at its edge");
-    let strip = bar.right() - px(NAV_SCROLLBAR_GUTTER);
+    let strip = bar.right() - px(S4);
     for thread in threads {
         let row = cx
             .debug_bounds(format!("nav-thread-{}", thread.thread().get()).leak())

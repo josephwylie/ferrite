@@ -59,7 +59,7 @@ pub fn head(title: impl Into<SharedString>) -> Div {
         .justify_between()
         .gap(px(S5))
         .h(px(ROW))
-        .px(px(FLOAT_PAD_X))
+        .px(px(S4))
         .whitespace_nowrap()
         .text_color(rgb(TEXT_2))
         .child(
@@ -87,7 +87,7 @@ pub fn section(
         .items_center()
         .gap(px(S3))
         .h(px(CTL_SM + S1))
-        .px(px(FLOAT_PAD_X))
+        .px(px(S4))
         .whitespace_nowrap()
         .cursor_default()
         .text_size(px(T_XS))
@@ -128,7 +128,7 @@ pub fn key_label(keys: &str) -> Div {
 }
 
 /// A row's face with no id and no pointer role, the prototype's `.mi`:
-/// `ROW` high, `MENU_ROW_PAD_X` either side, its parts `S4` apart, radius
+/// `ROW` high, `S4` either side, its parts `S4` apart, radius
 /// `R_CTL`; a leading mark, the label (strong on its fuzzy matches), the
 /// description after it, the 12px ringed check (the prototype's `check`)
 /// on the standing choice in the row's ink, and the key hard right
@@ -199,7 +199,7 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
         } else {
             ROW
         }))
-        .px(px(MENU_ROW_PAD_X))
+        .px(px(S4))
         .rounded(px(R_CTL))
         .whitespace_nowrap()
         .when(armed || (cursor && !item.disabled), |row| {
@@ -297,7 +297,7 @@ pub fn note(text: impl Into<SharedString>) -> Div {
         .flex_shrink_0()
         .items_center()
         .min_h(px(ROW))
-        .px(px(FLOAT_PAD_X))
+        .px(px(S4))
         .cursor_default()
         .text_color(rgb(TEXT_2))
         .child(text.into())
@@ -337,7 +337,7 @@ pub fn footer_shell() -> Div {
         .items_center()
         .h(px(FLOAT_FOOT_H))
         .mt(px(S2))
-        .px(px(FLOAT_PAD_X))
+        .px(px(S4))
         .border_t_1()
         .border_color(LINE)
         .whitespace_nowrap()

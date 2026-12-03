@@ -57,7 +57,7 @@ impl Chip<'_> {
     /// The chip's width: its pads, the icon, its gap, the name and the
     /// location each shaped whole and rounded up with 1px to spare, so a
     /// name that fits is never ellipsized. Clamped to
-    /// `INLINE_FILE_MIN_W`…`INLINE_FILE_MAX_W`.
+    /// `CH`…`INLINE_FILE_MAX_W`.
     pub(crate) fn width(&self, size: Pixels, window: &mut Window) -> Pixels {
         let metrics = Metrics::at(size);
         let mut face = window.text_style();
@@ -82,7 +82,7 @@ impl Chip<'_> {
         let text = shaped(self.name) + shaped(self.location) + px(1.);
         (metrics.pad * 2. + px(metrics.icon) + metrics.gap + text)
             .ceil()
-            .clamp(px(theme::INLINE_FILE_MIN_W), px(theme::INLINE_FILE_MAX_W))
+            .clamp(px(theme::CH), px(theme::INLINE_FILE_MAX_W))
     }
 
     /// The chip drawn `width` wide at the top of a line `line` tall. It is

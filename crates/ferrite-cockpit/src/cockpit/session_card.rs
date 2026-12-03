@@ -148,7 +148,7 @@ impl SessionCard {
                 .items_center()
                 .gap(px(S4))
                 .min_h(px(ROW))
-                .px(px(FLOAT_PAD_X))
+                .px(px(S4))
                 .min_w_0()
         };
         let mut card = ferrite_ui::menu::float()
@@ -311,8 +311,8 @@ impl SessionCard {
             if let Some(error) = server.error {
                 card = card.child(
                     div()
-                        .pl(px(FLOAT_PAD_X + DOT + CH))
-                        .pr(px(FLOAT_PAD_X))
+                        .pl(px(S4 + DOT + CH))
+                        .pr(px(S4))
                         .text_size(px(T_MD))
                         .text_color(rgb(TEXT_2))
                         .whitespace_normal()

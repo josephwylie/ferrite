@@ -1227,8 +1227,8 @@ pub fn checks_head(pr: &PullRequest) -> Div {
         .items_center()
         .justify_between()
         .gap(px(theme::S4))
-        .h(px(theme::CHECKS_HEAD_H))
-        .px(px(theme::MENU_ROW_PAD_X))
+        .h(px(theme::ROW))
+        .px(px(theme::S4))
         .mb(px(theme::S4))
         .child(
             div()
@@ -1282,8 +1282,8 @@ pub fn check_row(index: usize, run: &Check) -> Stateful<Div> {
         // A status dot sits 8px from its text on every floating surface
         // (notification rows, MCP servers, runs).
         .gap(px(theme::S4))
-        .h(px(theme::CHECKS_ROW_H))
-        .px(px(theme::MENU_ROW_PAD_X))
+        .h(px(theme::ROW))
+        .px(px(theme::S4))
         .rounded(px(theme::R_CTL))
         // A matrix job's name can outrun the card; the whole of it is one
         // hover away.
@@ -1483,7 +1483,7 @@ pub fn card_error(message: impl Into<SharedString>) -> Div {
     ];
     components::text_meta()
         .flex_shrink_0()
-        .px(px(theme::MENU_ROW_PAD_X))
+        .px(px(theme::S4))
         .py(px(theme::S2))
         .text_color(rgb(TEXT))
         .whitespace_normal()
@@ -2806,7 +2806,7 @@ mod tests {
                 sign: "+",
                 sign_color: theme::OK,
                 number_color: theme::TEXT_3,
-                code_color: SYN_PLAIN,
+                code_color: TEXT,
                 wash: Some(DIFF_ADD),
             }
         );
@@ -2816,7 +2816,7 @@ mod tests {
                 sign: "-",
                 sign_color: theme::DANGER,
                 number_color: theme::TEXT_3,
-                code_color: SYN_PLAIN,
+                code_color: TEXT,
                 wash: Some(DIFF_DEL),
             }
         );
@@ -2826,7 +2826,7 @@ mod tests {
                 sign: "",
                 sign_color: TEXT_2,
                 number_color: TEXT_3,
-                code_color: theme::SYN_PLAIN,
+                code_color: theme::TEXT,
                 wash: None,
             }
         );
@@ -3398,7 +3398,7 @@ mod tests {
         assert_eq!(composer_row_limit(900., 0), crate::composer::MAX_ROWS);
         let limit = composer_row_limit(300., 0) as f32;
         assert!(
-            composer_fixed_height() + limit * theme::COMPOSER_ROW_H
+            composer_fixed_height() + limit * theme::LH_LG
                 <= 300. * theme::COMPOSER_MAX_PANE_FRACTION
         );
         // The queue is a 44px row per message and its 8 gap.

@@ -202,7 +202,7 @@ impl Render for PaneGhost {
             .flex_shrink_0()
             .gap(px(theme::S4))
             .h(px(theme::HEAD))
-            .px(px(theme::HEAD_PAD_X))
+            .px(px(theme::CH))
             .border_b_1()
             .border_color(theme::LINE)
             .font_family(theme::FONT_UI)

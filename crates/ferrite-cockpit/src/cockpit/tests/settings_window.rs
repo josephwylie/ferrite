@@ -653,13 +653,13 @@ fn settings_open_on_cmd_comma_and_every_change_saves(cx: &mut TestAppContext) {
         .debug_bounds("settings-page-about")
         .expect("About is a sidebar row");
     assert!(
-        about_row.top() > behaviour.bottom() + px(ferrite_ui::theme::SETTINGS_NAV_ROW_H),
+        about_row.top() > behaviour.bottom() + px(ferrite_ui::theme::ROW),
         "About ends the sidebar's pages"
     );
     assert!(about_row.bottom() <= card.bottom());
     assert_eq!(
         behaviour.size.height,
-        px(ferrite_ui::theme::SETTINGS_NAV_ROW_H)
+        px(ferrite_ui::theme::ROW)
     );
     cx.simulate_click(about_row.center(), gpui::Modifiers::none());
     tick(cx);

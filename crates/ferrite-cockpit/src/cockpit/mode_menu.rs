@@ -189,7 +189,7 @@ impl ModeSegments {
             .flex()
             .flex_col()
             .gap(px(S1))
-            .px(px(FLOAT_PAD_X))
+            .px(px(S4))
             .py(px(S2))
             .text_size(px(T_SM))
             .line_height(px(LH_SM))

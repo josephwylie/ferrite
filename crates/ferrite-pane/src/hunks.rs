@@ -190,11 +190,11 @@ pub fn hunks_element(index: usize, shown: &Shown, layout: Layout) -> Div {
         for line in hunk.iter().take(left) {
             let (glyph, sign_ink, ink, wash) = match line.sign {
                 Sign::Context => ("", TEXT_2, TEXT_2, None),
-                Sign::Added => ("+", OK, SYN_PLAIN, Some(DIFF_ADD)),
+                Sign::Added => ("+", OK, TEXT, Some(DIFF_ADD)),
                 Sign::Removed => (
                     "\u{2212}",
                     DANGER,
-                    SYN_PLAIN,
+                    TEXT,
                     Some(DIFF_DEL),
                 ),
             };

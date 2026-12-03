@@ -323,7 +323,7 @@ fn the_own_answer_is_one_bare_line_on_the_label_column(cx: &mut TestAppContext) 
         ))
         .expect("the own-answer field");
     let choice = cx.debug_bounds("question-choice-0-0").expect("an option");
-    assert_eq!(field.size.height, px(ferrite_ui::theme::QUESTION_OTHER_H));
+    assert_eq!(field.size.height, px(ferrite_ui::theme::LH_LG));
     // An option reads `1  label` (SPEC §5.9): its padding, the key's
     // one mono cell, the gap, then the label.
     let labels = choice.left()

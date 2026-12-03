@@ -43,17 +43,17 @@ fn a_request_toast_stands_top_right_clear_of_the_composer(cx: &mut TestAppContex
     let toast = cx
         .debug_bounds(selector)
         .expect("the nav folded: it toasts");
-    use ferrite_ui::theme::{HEAD, TOAST_BOX_RIGHT, TOAST_TOP, TOAST_W};
+    use ferrite_ui::theme::{HEAD, S6, S4, TOAST_W};
     let window = cx.update(|window, _| window.viewport_size());
     let panel = view.read_with(cx, |view, cx| view.panel_column_w(cx));
     assert!(panel > 0., "the premise: the panel shows");
-    // On the transcript's column, under the Pane heads, `TOAST_BOX_RIGHT`
+    // On the transcript's column, under the Pane heads, `S6`
     // in from the panel's left, or from a Details card standing there:
     // neither is ever covered.
     let card = cx.debug_bounds("details-card");
     let clear = card.map_or(panel, |card| f32::from(window.width - card.left()).max(panel));
-    let right = clear + TOAST_BOX_RIGHT;
-    let top = HEAD + HEAD + TOAST_TOP;
+    let right = clear + S6;
+    let top = HEAD + HEAD + S4;
     assert!(
         (toast.size.width - px(TOAST_W)).abs() <= px(1.),
         "{TOAST_W} wide: {toast:?}"

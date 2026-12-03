@@ -7,9 +7,9 @@
 //!
 //! The button is placed just past where the mouse went up (`S2` right,
 //! `S5` down: the prototype's `.citepill`), inside the window by
-//! `SELECTION_CITE_EDGE`; where the pointer is not on the selection (a
+//! `S4`; where the pointer is not on the selection (a
 //! keyboard or a far release) it stands at the selection's last line's end,
-//! `SELECTION_CITE_BELOW` under it. It shows at once, or
+//! `S2` under it. It shows at once, or
 //! `SELECTION_CITE_MULTI_CLICK_MS` after a double or triple click. A press
 //! clears the selection (the text selection's capture phase), so the
 //! button acts on the press, not the click. It goes when the selection
@@ -474,9 +474,9 @@ impl TranscriptView {
 
 /// T3's `resolveSelectionActionPosition` then its layout clamp: the button's
 /// top-left is `S2` right of and `S5` under the pointer where the pointer
-/// is on the selection (within `SELECTION_CITE_NEAR` of a line of it), else the last line's end,
-/// `SELECTION_CITE_BELOW` under it; held in `column`, then
-/// `SELECTION_CITE_EDGE` inside the window with the button's `size`.
+/// is on the selection (within `S4` of a line of it), else the last line's end,
+/// `S2` under it; held in `column`, then
+/// `S4` inside the window with the button's `size`.
 fn cite_place(
     column: Bounds<Pixels>,
     rects: &[Bounds<Pixels>],
@@ -484,7 +484,7 @@ fn cite_place(
     size: Size<Pixels>,
     window: Size<Pixels>,
 ) -> Point<Pixels> {
-    let near = px(theme::SELECTION_CITE_NEAR);
+    let near = px(theme::S4);
     let on_text = rects.iter().any(|rect| {
         pointer.x >= rect.left() - near
             && pointer.x <= rect.right() + near
@@ -494,11 +494,11 @@ fn cite_place(
     let preferred = match rects.last() {
         Some(last) if !on_text => gpui::point(
             last.right(),
-            last.bottom() + px(theme::SELECTION_CITE_BELOW),
+            last.bottom() + px(theme::S2),
         ),
         _ => pointer + gpui::point(px(theme::S2), px(theme::S5)),
     };
-    let edge = px(theme::SELECTION_CITE_EDGE);
+    let edge = px(theme::S4);
     let held = |value: Pixels, low: Pixels, high: Pixels, limit: Pixels, extent: Pixels| {
         let value = value.max(low).min(high).min(limit - edge);
         value.min(limit - extent - edge).max(edge)

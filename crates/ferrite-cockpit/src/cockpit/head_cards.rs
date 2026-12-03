@@ -95,7 +95,7 @@ impl PlanCard {
                     .flex()
                     .items_center()
                     .h(px(ROW))
-                    .px(px(FLOAT_PAD_X))
+                    .px(px(S4))
                     .child(
                         div()
                             .flex()

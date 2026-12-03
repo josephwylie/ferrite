@@ -25,7 +25,7 @@
 //! | selection move | none | the nav's one selection ground (`SEL`) moves at once: selection is keyboard-rate |
 //! | toasts | [`TOAST`] 200ms ease-out, its own height in / to 0.85 out | the Needs-you toast (FL-18), hung top right under the window's head, slides out from under it ([`toast_in`]); one that goes on its own fades away shrinking, drawn as a face that answers no pointer ([`toast_out`], [`Exits`]). The kit's toasts (the Server and update toasts) move the same way on the same two tokens (`DefaultToastMotion`; the card through Ferrite's patch to the vendored gpui-component) |
 //! | loops | pulse clock / display | the Composer's caret blink and the spinners ride [`loop_phase`] (one timer on a ~30fps grid, woken only when a loop's picture changes, parks) instead of a per-frame repeat; the working marks (the working line, nav, Pane heads, plan steps), whose orbs move at every instant, and the working line's shimmer, whose crest does, ride [`frame_loop`]: the display's rate, one request a frame for the window, only while one can be seen; no dot breathes |
-//! | menus | [`MENU_IN`] 100ms / [`MENU_OUT`] 80ms `ease`, 0.98 → 1 about the edge it hangs on, `MOTION_MENU_SHIFT` off its opener | the context menu and an answer's or an output's menu come in ([`float_in`]); the context menu goes as a face no pointer finds ([`float_gone`]); an answer's and an output's snap shut. Keys select at once |
+//! | menus | [`MENU_IN`] 100ms / [`MENU_OUT`] 80ms `ease`, 0.98 → 1 about the edge it hangs on, `S1` off its opener | the context menu and an answer's or an output's menu come in ([`float_in`]); the context menu goes as a face no pointer finds ([`float_gone`]); an answer's and an output's snap shut. Keys select at once |
 //! | popovers | [`POPOVER_IN`] 120ms / [`POPOVER_OUT`] 100ms `ease`, as a menu | the model picker, the permission menu and the plan, checks and session cards come in ([`float_in`]); all but the model picker (its search and focus are its own) go as a face no pointer finds ([`float_gone`]); opening one again draws the open one alone. Under reduced motion all snap |
 //! | dialog | [`DIALOG`] 200ms `ease`, 0.98 ↔ 1 | the Settings and Project sheets, in ([`dialog_in`]) and out ([`dialog_out`]), over their veil fading both ways with them ([`veil_in`], [`veil_out`]) |
 //! | sheet resize | [`DIALOG`] 200ms, width and height | the setup sheet's card (`cockpit/placement_view/card_size.rs`) between its faces (where a copy goes, how far it is, what it did) and as its folder browser opens: an interruptible [`Tween`] each way to the height its content was laid out at, clipped on the way; the new face's content swaps in ([`swap_in`]); reduced motion lands it |
@@ -100,7 +100,7 @@
 //!   dropped; opacity and scale carry it.
 //! - **Frost.** A fork-only paint effect; not ported. An edge fade is a
 //!   `linear_gradient` overlay in the surface's own fill (the transcript's
-//!   top fade, `EDGE_FADE`).
+//!   top fade, `S7`).
 //!
 //! # Reduced motion
 //!
@@ -440,7 +440,7 @@ fn scaled<E: Styled>(el: E, scale: f32, from: ScaleFrom) -> E {
 // the same).
 
 /// Which way a floating surface opens from its opener: it starts
-/// `MOTION_MENU_SHIFT` back toward the opener and settles away from it.
+/// `S1` back toward the opener and settles away from it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Opens {
     /// Below its opener (the nav's menus, the context menu, the bell).
@@ -460,7 +460,7 @@ impl Opens {
             Opens::Up => 1.0,
             Opens::InPlace => 0.0,
         };
-        toward * theme::MOTION_MENU_SHIFT * (1.0 - t)
+        toward * theme::S1 * (1.0 - t)
     }
 
     /// The edge it grows from: the one it hangs on.
@@ -513,7 +513,7 @@ fn grown<E: Styled>(el: E, t: f32, from: ScaleFrom) -> E {
 /// `menu-in` for a floating surface in flow (inside `anchored` or a
 /// wrapper): fades up from `MOTION_MENU_FROM_OPACITY` and grows from
 /// `MOTION_FLOAT_FROM_SCALE` about the edge it hangs on while settling
-/// `MOTION_MENU_SHIFT` away from its opener.
+/// `S1` away from its opener.
 pub fn float_in<E>(
     motion: FloatMotion,
     id: impl Into<ElementId>,
@@ -770,7 +770,7 @@ where
 }
 
 /// `code-approval-promote` for the approval card: from
-/// `MOTION_PROMOTE_FROM_OPACITY`, `MOTION_PROMOTE_DROP` above its place
+/// `MOTION_PROMOTE_FROM_OPACITY`, `S3` above its place
 /// and `MOTION_PROMOTE_FROM_SCALE` about its top, it settles over
 /// `PROMOTE_IN`.
 pub fn promote_in<E>(id: impl Into<ElementId>, element: E) -> impl IntoElement
@@ -784,7 +784,7 @@ where
             FROM_TOP,
         )
         .relative()
-        .top(px(-theme::MOTION_PROMOTE_DROP * (1.0 - t)))
+        .top(px(-theme::S3 * (1.0 - t)))
     })
 }
 

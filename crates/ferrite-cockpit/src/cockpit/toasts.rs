@@ -184,7 +184,7 @@ impl CockpitView {
     /// Where the kit's toasts stand, as their margins from the window's
     /// right edge and foot: over the Composer of the board's lower right
     /// Pane (`lower_right`), their right edge on its box's and their foot
-    /// `TOAST_TOP` over its stack, or over what the operator answers at its
+    /// `S4` over its stack, or over what the operator answers at its
     /// transcript's foot when they would cover it (`toast_foot`). With no
     /// Composer there, or the Factory or the pull requests in the board's
     /// place, the board's lower right corner (`TOAST_FOOT`). A sheet up
@@ -192,7 +192,7 @@ impl CockpitView {
     /// toasts stay home rather than rise into its card. So do they for a
     /// row scrolled out of sight, whose bounds are as it was last drawn.
     pub(super) fn toast_home(&self, window: &Window, cx: &gpui::App) -> (Pixels, Pixels) {
-        use ferrite_ui::theme::{HEAD, TOAST_BOX_RIGHT, TOAST_FOOT, TOAST_TOP};
+        use ferrite_ui::theme::{HEAD, S6, TOAST_FOOT, S4};
         let viewport = window.viewport_size();
         // A Pane the board does not show keeps where it was last drawn.
         let panes_shown =
@@ -210,12 +210,12 @@ impl CockpitView {
                 .cards
                 .filter(|_| answerable && in_sight())
                 .map(|cards| (cards, answers.buttons.unwrap_or(cards)));
-            let head = px(pane.y + HEAD + TOAST_TOP);
-            let foot = toast_foot(stack.top() - px(TOAST_TOP), field.right(), tall, head, answers);
+            let head = px(pane.y + HEAD + S4);
+            let foot = toast_foot(stack.top() - px(S4), field.right(), tall, head, answers);
             Some((field.right(), foot))
         });
         let (right, foot) = over_composer.unwrap_or_else(|| {
-            let right = px(self.toast_board_right(window, cx) + TOAST_BOX_RIGHT);
+            let right = px(self.toast_board_right(window, cx) + S6);
             (viewport.width - right, viewport.height - px(TOAST_FOOT))
         });
         (viewport.width - right, viewport.height - foot)
@@ -268,11 +268,11 @@ fn toast_foot(
     head: Pixels,
     answers: Option<(gpui::Bounds<Pixels>, gpui::Bounds<Pixels>)>,
 ) -> Pixels {
-    use ferrite_ui::theme::{TOAST_TOP, TOAST_W};
+    use ferrite_ui::theme::{S4, TOAST_W};
     let toasts = gpui::Bounds::from_corners(gpui::point(right - px(TOAST_W), home - tall), gpui::point(right, home));
     match answers {
         Some((cards, buttons)) if tall > px(0.) && toasts.intersects(&cards) => {
-            (cards.top() - px(TOAST_TOP)).max(head + tall).min(buttons.top() - px(TOAST_TOP))
+            (cards.top() - px(S4)).max(head + tall).min(buttons.top() - px(S4))
         }
         _ => home,
     }
@@ -745,7 +745,7 @@ impl CockpitView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferrite_ui::theme::{TOAST_TOP, TOAST_W};
+    use ferrite_ui::theme::{S4, TOAST_W};
     use gpui::{point, size, Bounds};
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> layout::Rect {
@@ -788,7 +788,7 @@ mod tests {
         let above = at(300., 500., 600., 190.);
         assert_eq!(foot(above, above), px(800.), "a card above them keeps them home");
         let under = at(300., 600., 600., 190.);
-        assert_eq!(foot(under, under), px(600. - TOAST_TOP), "over the card");
+        assert_eq!(foot(under, under), px(600. - S4), "over the card");
         assert_eq!(
             toast_foot(px(800.), px(1000.), px(100.), px(100.), None),
             px(800.),
@@ -810,6 +810,6 @@ mod tests {
         let short = at(300., 150., 600., 90.);
         let low = at(300., 170., 600., 60.);
         let foot = toast_foot(px(245.), px(1000.), px(100.), px(100.), Some((short, low)));
-        assert_eq!(foot, px(170. - TOAST_TOP), "over the buttons, past the head");
+        assert_eq!(foot, px(170. - S4), "over the buttons, past the head");
     }
 }

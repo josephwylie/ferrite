@@ -71,7 +71,7 @@ impl OverviewView {
             .flex_shrink_0()
             .items_center()
             .h(px(BAR))
-            .pl(px(PANEL_ROW_TEXT_X))
+            .pl(px(ROW))
             .pr(px(PANEL_ROW_ICON_X))
             .text_size(px(T_SM))
             .text_color(ferrite_ui::motion::hover_blend(
@@ -372,7 +372,7 @@ fn file_head_row(slot: impl IntoElement, two_lines: bool) -> Div {
         .justify_center()
         .flex_shrink_0()
         .h(px(PANEL_ROW_H))
-        .pl(px(S4 + PANEL_ROW_TEXT_X))
+        .pl(px(S4 + ROW))
         .pr(px(S4))
         .rounded(px(R_CTL))
         .child(
@@ -380,7 +380,7 @@ fn file_head_row(slot: impl IntoElement, two_lines: bool) -> Div {
                 .absolute()
                 .left(px(S4))
                 .top(px(if two_lines {
-                    PANEL_ROW_ICON_Y
+                    S4
                 } else {
                     (PANEL_ROW_H - ICON_LG) / 2.
                 }))
@@ -389,7 +389,7 @@ fn file_head_row(slot: impl IntoElement, two_lines: bool) -> Div {
 }
 
 /// A changed file's actions, laid over its head's diffstat and shown while
-/// the pointer is on the head (`PANEL_FILE_ACTION`): copy the path as the
+/// the pointer is on the head (`CTL_XS`): copy the path as the
 /// block reads it, and open the file in the app the system gives it. A
 /// click on the name previews it; the rest of the head folds its hunks.
 fn file_actions(
@@ -409,7 +409,7 @@ fn file_actions(
             .flex()
             .items_center()
             .justify_center()
-            .size(px(PANEL_FILE_ACTION))
+            .size(px(CTL_XS))
             .rounded(px(R_CTL))
             .cursor_pointer()
             .bg(ferrite_ui::motion::hover_blend(
@@ -429,7 +429,7 @@ fn file_actions(
             - LH_LG
             - if two_lines { LH_SM } else { 0. })
             / 2.
-            + (LH_LG - PANEL_FILE_ACTION) / 2.))
+            + (LH_LG - CTL_XS) / 2.))
         .right(px(S3))
         .flex()
         .gap(px(S1))
@@ -441,7 +441,7 @@ fn file_actions(
                 .child(
                     ferrite_ui::components::copy_button(("panel-file-copy", index), shown_path)
                         .tooltip_text("Copy path")
-                        .door(PANEL_FILE_ACTION, ICON, R_CTL)
+                        .door(CTL_XS, ICON, R_CTL)
                         .on_raised(),
                 ),
         )

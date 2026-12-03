@@ -153,7 +153,7 @@ fn a_sent_image_opens_in_the_lightbox(cx: &mut TestAppContext) {
     cx.run_until_parked();
     tick(cx);
     let rect = picture(&viewer, cx);
-    let inset = px(ferrite_ui::theme::IMAGE_INSET);
+    let inset = px(ferrite_ui::theme::S6);
     assert!(
         (rect.size.width - (stage.size.width - inset * 2.)).abs() <= px(1.)
             || (rect.size.height - (stage.size.height - inset * 2.)).abs() <= px(1.),

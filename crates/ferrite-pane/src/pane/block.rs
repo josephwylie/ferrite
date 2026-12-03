@@ -328,22 +328,22 @@ mod tests {
         assert_eq!(
             inks,
             vec![
-                (0..3, rgb(SYN_KEYWORD).into(), None),
-                (3..8, rgb(theme::SYN_PLAIN).into(), None),
-                (8..12, rgb(SYN_STRING).into(), None),
-                (12..14, rgb(theme::SYN_PLAIN).into(), None),
+                (0..3, rgb(MERGED).into(), None),
+                (3..8, rgb(theme::TEXT).into(), None),
+                (8..12, rgb(OK).into(), None),
+                (12..14, rgb(theme::TEXT).into(), None),
                 (
                     14..19,
-                    rgb(theme::SYN_COMMENT).into(),
+                    rgb(theme::TEXT_3).into(),
                     Some(gpui::FontStyle::Italic)
                 ),
             ]
         );
         for (class, ink) in [
-            (Class::Number, SYN_NUMBER),
-            (Class::Function, theme::SYN_FUNCTION),
-            (Class::Type, theme::SYN_TYPE),
-            (Class::Punct, theme::SYN_PUNCT),
+            (Class::Number, OXIDE),
+            (Class::Function, theme::STEEL),
+            (Class::Type, theme::WARN),
+            (Class::Punct, theme::TEXT),
         ] {
             let runs = code("x", Some(&tokens(&[("x", class)])));
             assert_eq!(runs[0].1.color, Some(rgb(ink).into()), "{class:?}");

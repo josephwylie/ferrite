@@ -102,7 +102,7 @@ impl BoardLayouts {
             return false;
         };
         drag.tree
-            .drag_linked(&drag.seam, bounds, pointer, ferrite_ui::theme::BOARD_SEAM)
+            .drag_linked(&drag.seam, bounds, pointer, ferrite_ui::theme::GRID_GAP)
     }
 
     /// The release: the dragged tree is kept, once. Whether a seam was

@@ -1102,7 +1102,7 @@ fn numbered_lines(
                         div()
                             .flex_shrink_0()
                             .pr(px(CH))
-                            .text_color(rgb(SYN_PLAIN))
+                            .text_color(rgb(TEXT))
                             .child(
                                 gpui::StyledText::new(SharedString::from(line.to_string()))
                                     .with_highlights(highlights),
@@ -1200,7 +1200,7 @@ fn cant_show(
         .items_center()
         .justify_center()
         .gap(px(S4))
-        .px(px(IMAGE_INSET))
+        .px(px(S6))
         .text_color(rgb(TEXT_2))
         .child(note)
         .children(detail.map(|detail| {

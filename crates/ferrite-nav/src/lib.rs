@@ -507,7 +507,7 @@ pub fn list_scroll(scroll: &ScrollHandle) -> Stateful<Div> {
         .track_scroll(scroll)
 }
 
-/// The list's scrollbar (`NAV_SCROLLBAR_GUTTER`): the overlay thumb in
+/// The list's scrollbar (`S4`): the overlay thumb in
 /// the column's right padding, beside the rows rather than over them, so
 /// it never covers a count or cuts a selected row's fill. It shows while
 /// the tree scrolls and while the pointer is over the nav (`revealed`),
@@ -518,7 +518,7 @@ pub fn scrollbar(scroll: &ScrollHandle, revealed: bool) -> Div {
         .right(px(-S4))
         .child(
             components::scrollbar_bar("nav-scrollbar", scroll)
-                .gutter(px(NAV_SCROLLBAR_GUTTER), px(HAIRLINE_W))
+                .gutter(px(S4), px(HAIRLINE_W))
                 .revealed(revealed),
         )
 }

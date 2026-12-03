@@ -922,7 +922,7 @@ pub fn style_at(rem_size: gpui::Pixels, base: gpui::Pixels) -> TextViewStyle {
                 .font_weight(theme::W_BODY)
                 .text_size(px(code_size))
                 .line_height(px(code_line))
-                .text_color(rgb(theme::SYN_PLAIN)),
+                .text_color(rgb(theme::TEXT)),
         )
         // Inline code is the file chip's face (`inline_code_wash`): mono
         // `TEXT` at body weight.
@@ -978,11 +978,11 @@ pub fn style_at(rem_size: gpui::Pixels, base: gpui::Pixels) -> TextViewStyle {
         )
         .with_blockquote(
             gpui::StyleRefinement::default()
-                .border_l(px(theme::QUOTE_RULE_W))
+                .border_l(px(theme::S1))
                 .border_color(theme::LINE)
                 .text_color(rgb(theme::TEXT_2))
                 .not_italic()
-                .pl(px(list_hang(size) - theme::QUOTE_RULE_W))
+                .pl(px(list_hang(size) - theme::S1))
                 .pr(px(0.)),
         )
         .with_rule(
@@ -1077,14 +1077,14 @@ fn heading(level: u8, base: gpui::Pixels) -> gpui::StyleRefinement {
 pub(crate) fn syntax_style(class: ferrite_core::transcript::Class) -> gpui::HighlightStyle {
     use ferrite_core::transcript::Class;
     let ink = match class {
-        Class::Plain => theme::SYN_PLAIN,
-        Class::Keyword => theme::SYN_KEYWORD,
-        Class::Str => theme::SYN_STRING,
-        Class::Number => theme::SYN_NUMBER,
-        Class::Comment => theme::SYN_COMMENT,
-        Class::Function => theme::SYN_FUNCTION,
-        Class::Type => theme::SYN_TYPE,
-        Class::Punct => theme::SYN_PUNCT,
+        Class::Plain => theme::TEXT,
+        Class::Keyword => theme::MERGED,
+        Class::Str => theme::OK,
+        Class::Number => theme::OXIDE,
+        Class::Comment => theme::TEXT_3,
+        Class::Function => theme::STEEL,
+        Class::Type => theme::WARN,
+        Class::Punct => theme::TEXT,
     };
     gpui::HighlightStyle {
         color: Some(rgb(ink).into()),
@@ -3139,7 +3139,7 @@ mod style_tests {
         );
         assert_eq!(
             style.blockquote().padding.left,
-            Some(px(list_hang(theme::T_MD) - theme::QUOTE_RULE_W).into()),
+            Some(px(list_hang(theme::T_MD) - theme::S1).into()),
             "quoted text starts where list text does"
         );
     }
@@ -3147,14 +3147,14 @@ mod style_tests {
     #[test]
     fn syntax_classes_paint_their_inks_and_comments_lean() {
         for (class, ink) in [
-            (Class::Plain, theme::SYN_PLAIN),
-            (Class::Keyword, theme::SYN_KEYWORD),
-            (Class::Str, theme::SYN_STRING),
-            (Class::Number, theme::SYN_NUMBER),
-            (Class::Comment, theme::SYN_COMMENT),
-            (Class::Function, theme::SYN_FUNCTION),
-            (Class::Type, theme::SYN_TYPE),
-            (Class::Punct, theme::SYN_PUNCT),
+            (Class::Plain, theme::TEXT),
+            (Class::Keyword, theme::MERGED),
+            (Class::Str, theme::OK),
+            (Class::Number, theme::OXIDE),
+            (Class::Comment, theme::TEXT_3),
+            (Class::Function, theme::STEEL),
+            (Class::Type, theme::WARN),
+            (Class::Punct, theme::TEXT),
         ] {
             let style = syntax_style(class);
             assert_eq!(style.color, Some(solid(ink)), "{class:?}");

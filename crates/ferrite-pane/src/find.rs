@@ -286,7 +286,7 @@ impl Find {
                     .items_center()
                     .gap(px(S4))
                     .h(px(ROW))
-                    .px(px(FLOAT_PAD_X))
+                    .px(px(S4))
                     .child(ferrite_ui::icons::icon(
                         ferrite_ui::icons::SEARCH,
                         ICON,

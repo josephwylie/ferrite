@@ -289,7 +289,7 @@ fn setting_row(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
     set_card()
         .justify_between()
         // A dependent setting stands under its parent, indented.
-        .when(row.nested, |card| card.ml(px(SETTINGS_NEST)))
+        .when(row.nested, |card| card.ml(px(S7)))
         .child(
             div()
                 .flex()

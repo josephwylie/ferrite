@@ -1595,7 +1595,7 @@ fn wire_text(text: &str, tokens: &[Token]) -> String {
 }
 
 /// What the shaper draws in a token's sigil's place: an em space, the
-/// icon's 1em square (`TOKEN_ICON` at `T_LG`).
+/// icon's 1em square (`T_LG` at `T_LG`).
 const ICON_SLOT: &str = "\u{2003}";
 /// How many bytes longer the shaped text is per icon slot.
 const SLOT_EXTRA: usize = ICON_SLOT.len() - 1;
@@ -1815,13 +1815,13 @@ impl Layout {
     }
 
     /// Where each token's icon paints in `bounds` scrolled by `scroll`
-    /// rows: a `TOKEN_ICON` square over its slot, centred on its row.
+    /// rows: a `T_LG` square over its slot, centred on its row.
     fn icons(
         &self,
         bounds: Bounds<Pixels>,
         scroll: usize,
     ) -> Vec<(Bounds<Pixels>, &'static str, u32)> {
-        let side = px(ferrite_ui::theme::TOKEN_ICON);
+        let side = px(ferrite_ui::theme::T_LG);
         self.tokens
             .iter()
             .filter_map(|token| {
@@ -2693,7 +2693,7 @@ mod tests {
         fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div()
                 .w(self.width)
-                .line_height(px(ferrite_ui::theme::COMPOSER_ROW_H))
+                .line_height(px(ferrite_ui::theme::LH_LG))
                 .on_action(cx.listener(Self::submit))
                 .on_action(cx.listener(Self::history_older))
                 .child(self.composer.clone())
@@ -3162,7 +3162,7 @@ mod tests {
         let composer = composer(&host, cx);
         let (bounds, pitch) = geometry(&composer, cx);
         assert_eq!(bounds.size.width, px(BOX_W));
-        assert_eq!(pitch, px(ferrite_ui::theme::COMPOSER_ROW_H));
+        assert_eq!(pitch, px(ferrite_ui::theme::LH_LG));
         assert_eq!(bounds.size.height, pitch, "empty: one row");
 
         cx.simulate_input("short");

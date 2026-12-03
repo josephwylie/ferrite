@@ -55,7 +55,7 @@ fn hue(name: &str) -> usize {
 /// hue at 14% and its monogram in the hue, mono 700 at
 /// `T_2XS`. T3 stretches the monogram to exactly 12px (6px for
 /// one glyph); gpui has no `textLength`, so each glyph takes a fixed
-/// `PROJECT_BADGE_GLYPH_W` cell, which spaces any two letters alike.
+/// `S3` cell, which spaces any two letters alike.
 pub fn project_badge(name: &str) -> Div {
     badge(name, MARK, 1.0)
 }
@@ -98,7 +98,7 @@ fn badge(name: &str, size: f32, saturation: f32) -> Div {
             div()
                 .flex()
                 .justify_center()
-                .w(px(PROJECT_BADGE_GLYPH_W * scale))
+                .w(px(S3 * scale))
                 .child(letter.to_string())
         }))
 }
@@ -146,6 +146,6 @@ mod tests {
             Some(gpui::Hsla::from(rgba((relay << 8) | 0x24)).into()),
             "14% of the hue"
         );
-        assert_eq!(2.0 * PROJECT_BADGE_GLYPH_W, 12.0, "two glyphs fill 12px");
+        assert_eq!(2.0 * S3, 12.0, "two glyphs fill 12px");
     }
 }

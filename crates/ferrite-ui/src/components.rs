@@ -569,7 +569,7 @@ fn layer(color: theme::Paint, y: f32, blur: f32, spread: f32) -> BoxShadow {
     }
 }
 
-/// An edge fade, `EDGE_FADE` tall, in `fill` — the surface it lies on:
+/// An edge fade, `S7` tall, in `fill` — the surface it lies on:
 /// solid over its first half (a line's cap height, so a row cut at the edge
 /// is hidden, not dimmed), then easing out: held near-solid
 /// (`EDGE_FADE_KNEE`) over the next quarter, where the rest of a cut line
@@ -578,7 +578,7 @@ fn layer(color: theme::Paint, y: f32, blur: f32, spread: f32) -> BoxShadow {
 /// answers no pointer; the caller lays it absolute over the scroller's
 /// edge.
 pub fn edge_fade(fill: Hsla, rising: bool) -> Div {
-    let height = theme::EDGE_FADE;
+    let height = theme::S7;
     let at = |a: f32| Hsla { a, ..fill };
     let angle = if rising { 0. } else { 180. };
     let quarter = (height / 4.).round();
@@ -2282,11 +2282,11 @@ impl FloatPlace {
 /// back and spans the item edge to edge. The kit draws the hover and cursor
 /// face (`tokens.strong` = `SELECTION`) on the item itself.
 pub fn kit_row(row: Div) -> Div {
-    row.flex_1().mx(px(-theme::MENU_ROW_PAD_X)).py(px(0.))
+    row.flex_1().mx(px(-theme::S4)).py(px(0.))
 }
 
 /// The scrollbar. gpui paints none of its own, so Ferrite's copy of the
-/// toolkit's draws it (`scrollbar.rs`): a `SCROLLBAR_THUMB_W` thumb in a
+/// toolkit's draws it (`scrollbar.rs`): a `S2` thumb in a
 /// `SCROLLBAR_GUTTER` gutter that widens under the pointer, drags, and fades
 /// out after the scroll stops (`MOTION_SCROLLBAR_LINGER_MS`) — and nothing
 /// at all when the content fits.
@@ -2427,7 +2427,7 @@ pub fn copy_button(id: impl Into<ElementId>, text: impl Into<SharedString>) -> C
         id: id.into(),
         text: text.into(),
         tooltip: "Copy".into(),
-        size: theme::MESSAGE_ACTION,
+        size: theme::S7,
         glyph: theme::ICON_SM,
         radius: theme::R_CTL,
         on_raised: false,

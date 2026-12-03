@@ -492,7 +492,7 @@ fn box_composer(view: &PaneView, transcript: Option<&Transcript>, stack: Compose
                 .child(div().flex_1().min_w_0().child(attachments)),
         );
     }
-    // The one line that grows: `COMPOSER_ROW_H` per visual row. The
+    // The one line that grows: `LH_LG` per visual row. The
     // placeholder overlays its first row while the line is empty.
     let mut line = div()
         .debug_selector(move || {
@@ -509,7 +509,7 @@ fn box_composer(view: &PaneView, transcript: Option<&Transcript>, stack: Compose
         .font_family(theme::FONT_UI)
         .font_weight(theme::W_BODY)
         .text_size(px(theme::T_LG))
-        .line_height(px(theme::COMPOSER_ROW_H))
+        .line_height(px(theme::LH_LG))
         .text_color(rgb(TEXT))
         .child(view.composer.clone());
     let ghost = placeholder(decision.is_some(), draft, transcript, suggestion);
@@ -545,7 +545,7 @@ fn box_composer(view: &PaneView, transcript: Option<&Transcript>, stack: Compose
         .flex()
         .items_start()
         .flex_1()
-        .min_h(px(theme::COMPOSER_ROW_H))
+        .min_h(px(theme::LH_LG))
         .min_w_0()
         .child(line);
     // The hero's box (a draft's, an empty Thread's: the ones that say where
@@ -991,7 +991,7 @@ pub(super) fn ghost_row(ghost: Ghost, left: f32) -> Div {
         .left(px(left))
         .right_0()
         .top_0()
-        .h(px(theme::COMPOSER_ROW_H))
+        .h(px(theme::LH_LG))
         .flex()
         .overflow_hidden()
         .whitespace_nowrap()
@@ -1000,7 +1000,7 @@ pub(super) fn ghost_row(ghost: Ghost, left: f32) -> Div {
             div()
                 .flex_shrink(1.)
                 .min_w_0()
-                .h(px(theme::COMPOSER_ROW_H))
+                .h(px(theme::LH_LG))
                 .truncate()
                 .child(ghost.head),
         )
@@ -1011,7 +1011,7 @@ pub(super) fn ghost_row(ghost: Ghost, left: f32) -> Div {
                     .flex()
                     .flex_shrink_0()
                     .items_center()
-                    .h(px(theme::COMPOSER_ROW_H))
+                    .h(px(theme::LH_LG))
                     .pl(px(theme::S4))
                     .child(ferrite_ui::components::key_cap(ACCEPT_HINT)),
             )
@@ -1070,7 +1070,7 @@ pub(super) fn composer_fixed_height() -> f32 {
 pub fn composer_row_limit(height: f32, queued: usize) -> usize {
     let fixed = composer_fixed_height();
     let queue = composer_queue_height(height, queued);
-    ((height * theme::COMPOSER_MAX_PANE_FRACTION - fixed - queue) / theme::COMPOSER_ROW_H)
+    ((height * theme::COMPOSER_MAX_PANE_FRACTION - fixed - queue) / theme::LH_LG)
         .floor()
         .max(1.)
         .min(crate::composer::MAX_ROWS as f32) as usize

@@ -886,7 +886,7 @@ fn the_cite_button_is_held_inside_the_window(cx: &mut TestAppContext) {
     tick(cx);
     drag(&view, cx, (1, 2), (3, 4));
     let button = cx.debug_bounds("selection-reply").expect("the button draws");
-    let edge = px(ferrite_ui::theme::SELECTION_CITE_EDGE);
+    let edge = px(ferrite_ui::theme::S4);
     assert!(
         button.left() >= edge
             && button.top() >= edge

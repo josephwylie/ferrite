@@ -30,12 +30,12 @@ use gpui::{
 const WIDTH: Pixels = px(theme::SCROLLBAR_GUTTER);
 const MIN_THUMB_SIZE: f32 = theme::BAR_LG;
 
-const THUMB_WIDTH: Pixels = px(theme::SCROLLBAR_THUMB_W);
-const THUMB_RADIUS: Pixels = px(theme::SCROLLBAR_THUMB_W / 2.);
+const THUMB_WIDTH: Pixels = px(theme::S2);
+const THUMB_RADIUS: Pixels = px(theme::S2 / 2.);
 const THUMB_INSET: Pixels = px(theme::S1);
 
-const THUMB_ACTIVE_WIDTH: Pixels = px(theme::SCROLLBAR_THUMB_W_HOVER);
-const THUMB_ACTIVE_RADIUS: Pixels = px(theme::SCROLLBAR_THUMB_W_HOVER / 2.);
+const THUMB_ACTIVE_WIDTH: Pixels = px(theme::S3);
+const THUMB_ACTIVE_RADIUS: Pixels = px(theme::S3 / 2.);
 
 /// C26: a thumb holds `MOTION_SCROLLBAR_LINGER_MS` (1.4s) after the last
 /// scroll frame, then fades over `MOTION_SCROLLBAR_FADE` (100ms): gone by 1.5s.
@@ -314,7 +314,7 @@ impl Scrollbar {
 
     /// A narrower hit strip than `SCROLLBAR_GUTTER`, the thumb `inset`
     /// from the edge: for a scroller that lays its bar in a padding of its
-    /// own (the nav's, `NAV_SCROLLBAR_GUTTER`).
+    /// own (the nav's, `S4`).
     pub fn gutter(mut self, gutter: Pixels, inset: Pixels) -> Self {
         self.gutter = gutter;
         self.inset = inset;
@@ -669,8 +669,8 @@ impl Element for Scrollbar {
                 }
                 let t = crate::motion::SCROLLBAR_FADE.progress(widen);
                 let width = px(crate::motion::lerp(
-                    theme::SCROLLBAR_THUMB_W,
-                    theme::SCROLLBAR_THUMB_W_HOVER,
+                    theme::S2,
+                    theme::S3,
                     t,
                 ));
                 let ink = if thumb_bg.a > 0.0 {

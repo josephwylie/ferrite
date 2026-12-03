@@ -160,7 +160,7 @@ pub(super) fn detail_row(
         .items_center()
         .gap(px(S4))
         .h(px(BAR))
-        .pl(px(PANEL_ROW_TEXT_X))
+        .pl(px(ROW))
         .pr(px(PANEL_ROW_ICON_X))
         .child(
             div()
@@ -283,7 +283,7 @@ fn connector_row(index: usize, server: &McpServer) -> Div {
         .items_center()
         .gap(px(S4))
         .h(px(BAR))
-        .pl(px(PANEL_ROW_TEXT_X))
+        .pl(px(ROW))
         .pr(px(PANEL_ROW_ICON_X))
         .child(
             div()

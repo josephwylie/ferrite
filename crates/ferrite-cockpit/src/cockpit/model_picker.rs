@@ -502,7 +502,7 @@ impl ModelPickerView {
                     .absolute()
                     .right(px(S2))
                     .top(px(top))
-                    .w(px(MODEL_PICKER_PILL_W))
+                    .w(px(S2))
                     .h(px(CTL_XS))
                     .rounded_full()
                     .bg(rgb(ACCENT)),

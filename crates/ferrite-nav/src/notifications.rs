@@ -740,7 +740,7 @@ fn toast_card(row: &Row, handle: Option<Handle>, width: f32) -> Div {
                 .items_center()
                 .justify_between()
                 .h(px(ROW))
-                .px(px(FLOAT_PAD_X))
+                .px(px(S4))
                 .whitespace_nowrap()
                 .child(
                     div()
@@ -769,14 +769,14 @@ fn toast_card(row: &Row, handle: Option<Handle>, width: f32) -> Div {
                 .h(px(ROW))
                 .items_center()
                 .min_w_0()
-                .px(px(FLOAT_PAD_X))
+                .px(px(S4))
                 .child(body),
         )
         .child(
             div()
                 .flex()
                 .gap(px(S3))
-                .px(px(FLOAT_PAD_X))
+                .px(px(S4))
                 .pb(px(S4))
                 .children(buttons),
         )

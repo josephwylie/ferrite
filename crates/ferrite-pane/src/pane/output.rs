@@ -353,7 +353,7 @@ pub(super) fn running_tests(
 }
 
 /// A running test's bar (the prototype's `.bar`): `TEST_BAR_CELLS` wide and
-/// `TEST_BAR_H` tall on a `LINE` track, a cell's margin each side,
+/// `S3` tall on a `LINE` track, a cell's margin each side,
 /// its `OK` fill at sub-pixel precision easing to each new count over
 /// `TEST_BAR_EASE_MS`.
 #[derive(IntoElement)]
@@ -404,7 +404,7 @@ impl gpui::RenderOnce for TestBar {
             .flex_shrink_0()
             .mx(px(self.cell))
             .w(px(width))
-            .h(px(theme::TEST_BAR_H))
+            .h(px(theme::S3))
             .rounded(px(theme::HAIRLINE_W))
             .overflow_hidden()
             .bg(theme::LINE)
@@ -1440,21 +1440,21 @@ impl DiffKind {
                 sign: "+",
                 sign_color: theme::OK,
                 number_color: theme::TEXT_3,
-                code_color: SYN_PLAIN,
+                code_color: TEXT,
                 wash: Some(DIFF_ADD),
             },
             Self::Removed => DiffPaint {
                 sign: "-",
                 sign_color: theme::DANGER,
                 number_color: theme::TEXT_3,
-                code_color: SYN_PLAIN,
+                code_color: TEXT,
                 wash: Some(DIFF_DEL),
             },
             Self::Context => DiffPaint {
                 sign: "",
                 sign_color: TEXT_2,
                 number_color: TEXT_3,
-                code_color: theme::SYN_PLAIN,
+                code_color: theme::TEXT,
                 wash: None,
             },
         }

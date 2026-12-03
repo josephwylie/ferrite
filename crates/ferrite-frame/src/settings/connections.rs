@@ -200,7 +200,7 @@ fn show_suggestions(
                         .items_center()
                         .gap(px(S4))
                         .h(px(ROW))
-                        .px(px(MENU_ROW_PAD_X))
+                        .px(px(S4))
                         .rounded(px(R_CTL))
                         .cursor_pointer()
                         .text_color(rgb(TEXT_2))

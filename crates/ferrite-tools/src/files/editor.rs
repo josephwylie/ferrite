@@ -908,7 +908,7 @@ impl Render for Editor {
             .font_family(theme::FONT_CODE)
             .text_size(px(theme::T_MD))
             .line_height(px(theme::LH_LG))
-            .text_color(rgb(theme::SYN_PLAIN))
+            .text_color(rgb(theme::TEXT))
             .on_mouse_move(
                 cx.listener(|editor, event: &MouseMoveEvent, _, cx| editor.drag(event, cx)),
             )

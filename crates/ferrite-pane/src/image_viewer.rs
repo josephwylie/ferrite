@@ -7,7 +7,7 @@
 //! images it was opened with (a prompt's); esc closes the lightbox.
 //!
 //! The image lies centred on the stage, fitted inside
-//! `IMAGE_INSET` and never drawn past its own size (an image pixel to a
+//! `S6` and never drawn past its own size (an image pixel to a
 //! point), at `R_CTL` with a 1px white-at-10% ring
 //! (`LINE`) for its edge on the dark ground. A click
 //! toggles fit and actual size, holding the point under the pointer still;
@@ -611,10 +611,10 @@ struct Frame {
 }
 
 impl Frame {
-    /// The scale that fits the image inside the stage's `IMAGE_INSET`,
+    /// The scale that fits the image inside the stage's `S6`,
     /// never past its own size.
     fn fit(&self) -> f32 {
-        let room = |side: Pixels| (f32::from(side) - 2.0 * theme::IMAGE_INSET).max(1.0);
+        let room = |side: Pixels| (f32::from(side) - 2.0 * theme::S6).max(1.0);
         (room(self.stage.size.width) / self.natural.width.max(1.0))
             .min(room(self.stage.size.height) / self.natural.height.max(1.0))
             .min(1.0)
@@ -816,7 +816,7 @@ mod tests {
     fn the_fit_contains_the_image_and_never_upscales() {
         let wide = frame(2000., 1000.);
         let rect = wide.lay(wide.fit(), point(0.5, 0.5));
-        let room = 1000. - 2. * theme::IMAGE_INSET;
+        let room = 1000. - 2. * theme::S6;
         assert!(close(f32::from(rect.size.width), room), "{rect:?}");
         assert!(close(
             f32::from(rect.size.width) / f32::from(rect.size.height),

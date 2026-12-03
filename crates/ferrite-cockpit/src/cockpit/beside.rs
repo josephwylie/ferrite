@@ -596,7 +596,7 @@ impl CockpitView {
             .map(|(owner, slide)| (reader_leaf(*owner), slide.drawn))
             .collect();
         if !reveals.is_empty() {
-            tree.reveal(&reveals, bounds, ferrite_ui::theme::BOARD_SEAM);
+            tree.reveal(&reveals, bounds, ferrite_ui::theme::GRID_GAP);
         }
         tree
     }
@@ -918,7 +918,7 @@ impl CockpitView {
                 self.slid_tree(tree, bounds)
             };
             return tree
-                .rects(bounds, ferrite_ui::theme::BOARD_SEAM)
+                .rects(bounds, ferrite_ui::theme::GRID_GAP)
                 .into_iter()
                 .filter_map(|(leaf, rect)| match Self::leaf_slot(board, leaf)? {
                     Slot::Pane(identity) => self.index_of(identity).map(|index| (index, rect)),
@@ -951,13 +951,13 @@ impl CockpitView {
         };
         let mut board = div().relative().flex_1().min_w_0().min_h_0();
         let rest: std::collections::HashMap<Leaf, layout::Rect> = tree
-            .rects(bounds, ferrite_ui::theme::BOARD_SEAM)
+            .rects(bounds, ferrite_ui::theme::GRID_GAP)
             .into_iter()
             .collect();
         let tree = self.slid_tree(tree, bounds);
         // A slot slid all the way shut takes no room and draws nothing.
         let rects: Vec<(Leaf, layout::Rect)> = tree
-            .rects(bounds, ferrite_ui::theme::BOARD_SEAM)
+            .rects(bounds, ferrite_ui::theme::GRID_GAP)
             .into_iter()
             .filter(|(_, rect)| rect.w > 0.0 && rect.h > 0.0)
             .collect();
@@ -1012,15 +1012,15 @@ impl CockpitView {
         // the board's top to its foot — and a 9px grab band over each seam.
         // At rest the line is nothing: the gutter separates the cards.
         // Under the pointer (any band of the set) and while held, the whole
-        // line draws `SEAM_LINE_W` of `TEXT_3`, fading in over
+        // line draws `S1` of `TEXT_3`, fading in over
         // `motion::HOVER_FADE`.
-        let seams = tree.seams(bounds, ferrite_ui::theme::BOARD_SEAM, SEAM_GRAB);
+        let seams = tree.seams(bounds, ferrite_ui::theme::GRID_GAP, SEAM_GRAB);
         let mut drawn: Vec<SeamId> = Vec::new();
         for seam in &seams {
             if drawn.contains(&seam.id) {
                 continue;
             }
-            let group = tree.linked(&seam.id, bounds, ferrite_ui::theme::BOARD_SEAM);
+            let group = tree.linked(&seam.id, bounds, ferrite_ui::theme::GRID_GAP);
             let members: Vec<&layout::Seam> = seams
                 .iter()
                 .filter(|other| group.contains(&other.id))
@@ -1038,7 +1038,7 @@ impl CockpitView {
                 .board_layouts
                 .holds_seam(on, members.iter().map(|member| &member.id));
             // The line spans the union of the set's bands, along its axis.
-            let line_w = ferrite_ui::theme::SEAM_LINE_W;
+            let line_w = ferrite_ui::theme::S1;
             let line = match seam.axis {
                 layout::Axis::Row => {
                     let top = members
@@ -1132,7 +1132,7 @@ impl CockpitView {
         }
         if let Some((target, zone)) = self.slot_drag.preview() {
             if let Some((_, rect)) = tree
-                .rects(bounds, ferrite_ui::theme::BOARD_SEAM)
+                .rects(bounds, ferrite_ui::theme::GRID_GAP)
                 .into_iter()
                 .find(|(leaf, _)| *leaf == target)
             {

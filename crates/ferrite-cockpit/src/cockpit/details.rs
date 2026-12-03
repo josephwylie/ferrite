@@ -11,11 +11,11 @@ use ferrite_ui::theme::*;
 /// on none of `cards` (each one's left and right), nearest the edge first.
 fn toast_inset(mut cards: Vec<(f32, f32)>, board: f32) -> f32 {
     cards.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let home = board - TOAST_BOX_RIGHT;
+    let home = board - S6;
     let mut right = home;
     for (left, card_right) in cards {
         if card_right > right - TOAST_W && left < right {
-            right = left - TOAST_BOX_RIGHT;
+            right = left - S6;
         }
     }
     home - right
