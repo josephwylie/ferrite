@@ -876,7 +876,7 @@ mod tests {
     /// ⌘= and ⌘- walk the stops from the fit, and ⌘- lands back on it.
     #[test]
     fn keys_step_the_zoom_through_its_stops() {
-        let frame = frame(4000., 2800.);
+        let frame = frame(4400., 3080.);
         let now = Instant::now();
         let mut zoom = Zoom::default();
         let fit = frame.fit();

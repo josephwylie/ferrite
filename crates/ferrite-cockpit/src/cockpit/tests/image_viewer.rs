@@ -515,6 +515,7 @@ fn a_read_picture_draws_under_its_row_and_opens(cx: &mut TestAppContext) {
 /// (`MOTION_LIGHTBOX`), then is gone.
 #[gpui::test]
 fn the_lightbox_flies_out_of_the_pressed_chip_and_back(cx: &mut TestAppContext) {
+    ferrite_ui::motion::testing::drive();
     let dir = scratch("viewer-origin-files");
     let image = dir.join("one.png");
     png(&image, 400, 300);
@@ -545,7 +546,7 @@ fn the_lightbox_flies_out_of_the_pressed_chip_and_back(cx: &mut TestAppContext) 
     assert!(cx.debug_bounds("lightbox").is_none(), "closed");
     assert!(cx.debug_bounds("lightbox-leaving").is_some(), "flying back");
     cx.executor().advance_clock(std::time::Duration::from_millis(300));
-    tick(cx);
+    display_frames(cx);
     assert!(cx.debug_bounds("lightbox-leaving").is_none(), "then gone");
 }
 

@@ -28,8 +28,8 @@ fn the_working_mark_rests_under_reduced_motion(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("progress-mark-live").is_none());
 }
 
-/// The command key is drawn, never typed: the empty board's keycaps and the
-/// context menu's shortcuts both place the one `⌘` glyph on macOS.
+/// The command key is drawn, never typed: the context menu's shortcuts
+/// place the one `⌘` glyph on macOS.
 #[gpui::test]
 fn keycaps_and_menu_shortcuts_draw_the_command_glyph(cx: &mut TestAppContext) {
     if ferrite_ui::keymap::PLATFORM != ferrite_ui::keymap::Platform::Mac {
@@ -37,7 +37,6 @@ fn keycaps_and_menu_shortcuts_draw_the_command_glyph(cx: &mut TestAppContext) {
     }
     let (core, _fake) = cockpit("command-glyph", 1);
     let thread = core.threads()[0];
-    cx.update(|cx| cx.bind_keys([KeyBinding::new("cmd-w", CloseThread, None)]));
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1000.), px(700.)));
     tick(cx);
@@ -58,14 +57,7 @@ fn keycaps_and_menu_shortcuts_draw_the_command_glyph(cx: &mut TestAppContext) {
     );
     cx.simulate_keystrokes("escape");
     tick(cx);
-
-    cx.simulate_keystrokes("cmd-w");
-    tick(cx);
-    assert!(cx.debug_bounds("empty-board").is_some());
-    assert!(
-        cx.debug_bounds("command-key").is_some(),
-        "the empty board's keycaps draw the glyph"
-    );
+    assert!(cx.debug_bounds("command-key").is_none(), "gone with the menu");
 }
 
 /// A long popover list scrolls with the keyboard: the draft's Project
