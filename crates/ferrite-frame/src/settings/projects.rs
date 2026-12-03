@@ -33,7 +33,7 @@ pub(super) fn row(title: SharedString, project: ProjectRow, cx: &App) -> Div {
             confirm,
         } => actions
             .child(
-                quiet_button(("project-cancel", index), "Cancel".into(), cx)
+                components::ghost_button(("project-cancel", index), "Cancel", cx)
                     .debug_selector(move || format!("project-cancel-{index}"))
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();

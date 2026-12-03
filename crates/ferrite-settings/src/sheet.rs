@@ -711,17 +711,17 @@ impl SettingsView {
         place: SharedString,
         cx: &Context<Self>,
     ) -> settings::Group {
-        let applies = settings::fact("Applies to", place);
-        let group = settings::Group::new(Some("Machine defaults"));
+        let group = settings::Group::new(Some("Machine defaults")).scope(format!("Applies to {place}"));
         let defaults = match defaults {
             Ok(defaults) => defaults,
-            Err(unread) => return group.rows([applies, unread.clone()]),
+            Err(unread) => return group.rows([unread.clone()]),
         };
         let at_once = defaults.factory_tasks_at_once;
         let tell = Self::teller(cx);
         group.rows(
-            std::iter::once(applies)
-                .chain(unsaved.clone())
+            unsaved
+                .clone()
+                .into_iter()
                 .chain([
                     settings::toggle(
                         "settings-auto-title",

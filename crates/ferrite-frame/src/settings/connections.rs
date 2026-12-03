@@ -126,7 +126,7 @@ fn mode_card(
         .tab_stop(!busy)
         .flex_1()
         .min_w_0()
-        .h(px(if compact { SETTINGS_ICON + 2.0 * S2 } else { SETTINGS_CARD_H }))
+        .h(px(if compact { SET_ICON + 2.0 * S2 } else { SET_H }))
         .px(px(S5))
         .justify_start()
         .rounded(px(R_CARD))
@@ -778,7 +778,7 @@ pub(super) fn row(row: ConnectionRow, cx: &App) -> Div {
                 .items_end()
                 .w_full()
                 .gap(px(S4))
-                .pl(px(SETTINGS_ICON + S5))
+                .pl(px(SET_ICON + S5))
                 .child(field(
                     "connection-projects-dir",
                     "Projects folder",
@@ -808,7 +808,7 @@ pub(super) fn row(row: ConnectionRow, cx: &App) -> Div {
                 .items_center()
                 .w_full()
                 .gap(px(S4))
-                .pl(px(SETTINGS_ICON + S5))
+                .pl(px(SET_ICON + S5))
                 .child(
                     sub_line("Remove this environment? Remote agents will keep running.")
                         .flex_1(),
