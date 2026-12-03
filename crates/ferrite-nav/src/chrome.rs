@@ -11,7 +11,7 @@ use gpui::{
 };
 
 use ferrite_core::provider::Provider;
-use ferrite_ui::components::{self, icon_button, IconSize};
+use ferrite_ui::components::{self, icon_button, icon_frame, IconSize, IconState};
 use ferrite_ui::icons::{self, icon};
 use ferrite_ui::menu;
 use ferrite_ui::project_badge::project_badge;
@@ -94,25 +94,18 @@ pub fn search_clear(cx: &App) -> Button {
         .nav_tooltip("Clear search")
 }
 
-/// The Filter button: the scoped Project's badge, else the list glyph.
+/// The Filter button: the list glyph, or the scoped Project's badge as
+/// its mark.
 pub fn filter_button(project: Option<&str>, cx: &App) -> Button {
-    let button = icon_button("nav-filter", icons::LIST, IconSize::Standard, "Filter by project", cx);
+    const ID: &str = "nav-filter";
+    const LABEL: &str = "Filter by project";
     match project {
-        None => button,
-        Some(name) => {
-            let badge = project_badge(name).debug_selector(|| "nav-filter-badge".into());
-            button.relative().child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(rgb(GROUND))
-                    .rounded(px(R_CTL))
-                    .child(badge),
-            )
-        }
+        None => icon_button(ID, icons::LIST, IconSize::Standard, LABEL, cx),
+        Some(name) => icon_frame(ID, IconSize::Standard, LABEL, IconState::Plain, cx, |_| {
+            project_badge(name)
+                .debug_selector(|| "nav-filter-badge".into())
+                .into_any_element()
+        }),
     }
 }
 

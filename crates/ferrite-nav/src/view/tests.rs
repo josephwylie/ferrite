@@ -294,8 +294,8 @@ fn its_presses_say_what_they_ask(cx: &mut TestAppContext) {
     let (_view, _kept, heard, _doors, cx) = open(first, cx);
     click(cx, "nav-thread-1");
     assert_eq!(heard.take(), ["press 1"]);
-    let card = cx.debug_bounds("nav-thread-1").unwrap().center();
-    cx.simulate_mouse_down(card, MouseButton::Right, Modifiers::none());
+    let row = cx.debug_bounds("nav-thread-1").unwrap().center();
+    cx.simulate_mouse_down(row, MouseButton::Right, Modifiers::none());
     cx.run_until_parked();
     assert_eq!(heard.take(), [format!("menu {:?} at the pointer", NavMenu::Thread(thread(1)))]);
     hover(cx, "nav-thread-2");
@@ -341,7 +341,7 @@ fn its_keys_walk_its_rows_and_open_the_one_chosen(cx: &mut TestAppContext) {
 /// them.
 fn hold_keys(view: &Entity<NavView>, cx: &mut VisualTestContext) {
     view.update_in(cx, |nav, window, cx| {
-        let start = nav.first_card(nav.inputs().unwrap());
+        let start = nav.first_thread(nav.inputs().unwrap());
         nav.take_keys(start, window, cx)
     });
     cx.run_until_parked();
@@ -384,8 +384,8 @@ fn picks_span_the_drawing_order_and_a_menu_takes_them(cx: &mut TestAppContext) {
     assert_eq!(picked(cx), [1, 3], "it takes it back out");
     assert_eq!(view.read_with(cx, |nav, _| nav.menu_threads(thread(3))), [thread(1), thread(3)]);
     assert_eq!(view.read_with(cx, |nav, _| nav.menu_threads(thread(4))), [thread(4)]);
-    let card = center(cx, "nav-thread-4".into());
-    cx.simulate_mouse_down(card, MouseButton::Right, Modifiers::none());
+    let row = center(cx, "nav-thread-4".into());
+    cx.simulate_mouse_down(row, MouseButton::Right, Modifiers::none());
     cx.run_until_parked();
     assert!(picked(cx).is_empty(), "a menu off the pick lets it go");
     heard.take();
@@ -493,7 +493,7 @@ fn a_menu_button_asks_for_its_menu_and_records_where_it_stands(cx: &mut TestAppC
     click(cx, "nav-snooze-1");
     let snooze = NavMenu::Snooze(thread(1));
     assert_eq!(heard.take(), ["door Filter".to_string(), "door Factory".into(), format!("door {snooze:?}")]);
-    assert!(doors.borrow().contains(&snooze), "the card's, as it stood");
+    assert!(doors.borrow().contains(&snooze), "the row's, as it stood");
     rest_on(cx, "nav-filter");
     assert!(shows(cx, "tooltip"), "shut: its tooltip");
     hover(cx, "nav-thread-1");

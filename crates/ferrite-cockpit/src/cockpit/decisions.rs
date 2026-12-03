@@ -618,7 +618,7 @@ impl CockpitView {
             target: ferrite_nav::notifications::RowTarget::Decision(notice.id.clone()),
             thread: key,
             title: self.row_title(key, cx),
-            state: State::NeedsYou(notice.kind),
+            state: State::Ask(notice.kind),
             detail,
             when: ferrite_ui::age::since_label(notice.at, now),
             read: notice.read,

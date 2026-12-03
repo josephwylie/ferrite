@@ -163,7 +163,7 @@ fn a_task_alert_toasts_chimes_and_posts_but_not_to_the_inbox(cx: &mut TestAppCon
     };
     let before = toasts(cx);
     let inbox_len = |view: &CockpitView, cx: &gpui::App| {
-        view.needs_you_rows(cx).len()
+        view.listed_inbox(cx).len()
     };
     let inbox_before = view.read_with(cx, |view, cx| inbox_len(view, cx));
     view.update(cx, |view, cx| {
@@ -189,7 +189,7 @@ fn a_task_alert_toasts_chimes_and_posts_but_not_to_the_inbox(cx: &mut TestAppCon
             inbox_before,
             "nothing reaches the Inbox"
         );
-        assert!(view.toasts.read(cx).needs_you().toasts().is_empty());
+        assert!(view.toasts.read(cx).inbox().toasts().is_empty());
     });
     assert_eq!(
         cx.delivered_system_notifications()

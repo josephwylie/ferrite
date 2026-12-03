@@ -22,8 +22,8 @@ fn under_the_pointer_the_status_gives_way_to_snooze_and_park(cx: &mut TestAppCon
     let thread = threads[0];
     let key = |name: &str| -> &'static str { format!("{name}-{}", thread.thread().get()).leak() };
     assert!(cx.debug_bounds(key("nav-park")).is_none(), "no actions at rest");
-    let card = cx.debug_bounds(key("nav-thread")).expect("the row");
-    cx.simulate_mouse_move(card.center(), None, gpui::Modifiers::none());
+    let row = cx.debug_bounds(key("nav-thread")).expect("the row");
+    cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
     tick(cx);
     let snooze = cx.debug_bounds(key("nav-snooze")).expect("Snooze stands");
     assert!(cx.debug_bounds(key("nav-park")).is_some(), "and Park");
@@ -52,8 +52,8 @@ fn under_the_pointer_the_status_gives_way_to_snooze_and_park(cx: &mut TestAppCon
     tick(cx);
     assert!(cx.debug_bounds(key("nav-park")).is_none());
 
-    let card = cx.debug_bounds(key("nav-thread")).expect("the row");
-    cx.simulate_mouse_move(card.center(), None, gpui::Modifiers::none());
+    let row = cx.debug_bounds(key("nav-thread")).expect("the row");
+    cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
     tick(cx);
     let park = cx.debug_bounds(key("nav-park")).expect("Park stands");
     cx.simulate_click(park.center(), gpui::Modifiers::none());
@@ -64,93 +64,93 @@ fn under_the_pointer_the_status_gives_way_to_snooze_and_park(cx: &mut TestAppCon
     );
 }
 
-/// The cards the nav draws, top to bottom.
-fn cards_top_down(
+/// The rows the nav draws, top to bottom.
+fn rows_top_down(
     cx: &mut gpui::VisualTestContext,
     threads: &[ThreadKey],
 ) -> Vec<(ThreadKey, gpui::Bounds<Pixels>)> {
-    let mut cards: Vec<_> = threads
+    let mut rows: Vec<_> = threads
         .iter()
         .filter_map(|thread| {
             let key: &'static str = format!("nav-thread-{}", thread.thread().get()).leak();
             cx.debug_bounds(key).map(|bounds| (*thread, bounds))
         })
         .collect();
-    cards.sort_by(|a, b| a.1.top().partial_cmp(&b.1.top()).unwrap());
-    cards
+    rows.sort_by(|a, b| a.1.top().partial_cmp(&b.1.top()).unwrap());
+    rows
 }
 
-/// Press-and-sweep: a press on one card's Park, dragged across two more
-/// cards while held, picks each card it crosses and parks all three on
-/// release; the card it never reached stays.
+/// Press-and-sweep: a press on one row's Park, dragged across two more
+/// rows while held, picks each row it crosses and parks all three on
+/// release; the row it never reached stays.
 #[gpui::test]
-fn a_park_press_swept_across_three_cards_parks_all_three(cx: &mut TestAppContext) {
-    let (core, _) = cockpit("nav-card-sweep", 4);
+fn a_park_press_swept_across_three_rows_parks_all_three(cx: &mut TestAppContext) {
+    let (core, _) = cockpit("nav-row-sweep", 4);
     let threads = sorted_threads(&core);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     hide_panel(&view, cx);
     cx.simulate_resize(gpui::size(px(1000.), px(900.)));
     tick(cx);
-    let cards = cards_top_down(cx, &threads);
-    assert_eq!(cards.len(), 4, "every card drawn");
-    let (first, a) = cards[0];
+    let rows = rows_top_down(cx, &threads);
+    assert_eq!(rows.len(), 4, "every row drawn");
+    let (first, a) = rows[0];
     cx.simulate_mouse_move(a.center(), None, gpui::Modifiers::none());
     tick(cx);
     let park: &'static str = format!("nav-park-{}", first.thread().get()).leak();
     let park = cx.debug_bounds(park).expect("Park under the pointer");
     cx.simulate_mouse_down(park.center(), MouseButton::Left, gpui::Modifiers::none());
     tick(cx);
-    for (thread, card) in &cards[1..3] {
-        cx.simulate_mouse_move(card.center(), Some(MouseButton::Left), gpui::Modifiers::none());
+    for (thread, row) in &rows[1..3] {
+        cx.simulate_mouse_move(row.center(), Some(MouseButton::Left), gpui::Modifiers::none());
         tick(cx);
         assert!(
-            view.read_with(cx, |view, cx| view.nav_view.read(cx).card_picked(*thread)),
-            "a swept card wears the picked fill"
+            view.read_with(cx, |view, cx| view.nav_view.read(cx).row_picked(*thread)),
+            "a swept row wears the picked fill"
         );
     }
-    let (_, last) = cards[2];
+    let (_, last) = rows[2];
     cx.simulate_mouse_up(last.center(), MouseButton::Left, gpui::Modifiers::none());
     tick(cx);
     let open = |view: &CockpitView, thread: ThreadKey, cx: &gpui::App| {
         view.cockpit.read(cx).thread(thread).is_some()
     };
-    for (thread, _) in &cards[..3] {
+    for (thread, _) in &rows[..3] {
         assert!(!view.read_with(cx, |view, cx| open(view, *thread, cx)), "swept and parked");
     }
     assert!(
-        view.read_with(cx, |view, cx| open(view, cards[3].0, cx)),
-        "the card the sweep never reached stays"
+        view.read_with(cx, |view, cx| open(view, rows[3].0, cx)),
+        "the row the sweep never reached stays"
     );
 }
 
-/// ⌘-click picks a card without opening it and ⇧-click extends the pick
-/// over the cards between; a right click on a picked card offers
+/// ⌘-click picks a row without opening it and ⇧-click extends the pick
+/// over the rows between; a right click on a picked row offers
 /// `Park (3)`, which parks them all.
 #[gpui::test]
-fn cmd_and_shift_click_pick_cards_and_park_takes_the_pick(cx: &mut TestAppContext) {
-    let (core, _) = cockpit("nav-card-pick", 4);
+fn cmd_and_shift_click_pick_rows_and_park_takes_the_pick(cx: &mut TestAppContext) {
+    let (core, _) = cockpit("nav-row-pick", 4);
     let threads = sorted_threads(&core);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     hide_panel(&view, cx);
     cx.simulate_resize(gpui::size(px(1000.), px(900.)));
     tick(cx);
-    let cards = cards_top_down(cx, &threads);
+    let rows = rows_top_down(cx, &threads);
     let shown = view.read_with(cx, |view, cx| view.focused_thread(cx));
-    cx.simulate_click(cards[0].1.center(), gpui::Modifiers::secondary_key());
+    cx.simulate_click(rows[0].1.center(), gpui::Modifiers::secondary_key());
     tick(cx);
     assert_eq!(
         view.read_with(cx, |view, cx| view.focused_thread(cx)),
         shown,
-        "a picking press does not open the card"
+        "a picking press does not open the row"
     );
-    cx.simulate_click(cards[2].1.center(), gpui::Modifiers::shift());
+    cx.simulate_click(rows[2].1.center(), gpui::Modifiers::shift());
     tick(cx);
-    let picked: Vec<ThreadKey> = cards[..3].iter().map(|(thread, _)| *thread).collect();
+    let picked: Vec<ThreadKey> = rows[..3].iter().map(|(thread, _)| *thread).collect();
     let keys: Vec<ThreadKey> = picked.iter().map(|thread| *thread).collect();
     assert_eq!(view.read_with(cx, |view, cx| view.nav_view.read(cx).picked.clone()), keys);
-    assert!(view.read_with(cx, |view, cx| view.nav_view.read(cx).card_picked(keys[1])));
+    assert!(view.read_with(cx, |view, cx| view.nav_view.read(cx).row_picked(keys[1])));
 
-    cx.simulate_mouse_down(cards[1].1.center(), MouseButton::Right, gpui::Modifiers::none());
+    cx.simulate_mouse_down(rows[1].1.center(), MouseButton::Right, gpui::Modifiers::none());
     tick(cx);
     let park = view.read_with(cx, |view, cx| {
         view.context_rows(MenuTarget::Thread(picked[1]), cx)
@@ -167,7 +167,7 @@ fn cmd_and_shift_click_pick_cards_and_park_takes_the_pick(cx: &mut TestAppContex
     for thread in &picked {
         assert!(view.read_with(cx, |view, cx| view.cockpit.read(cx).thread(*thread).is_none()));
     }
-    assert!(view.read_with(cx, |view, cx| view.cockpit.read(cx).thread(cards[3].0).is_some()));
+    assert!(view.read_with(cx, |view, cx| view.cockpit.read(cx).thread(rows[3].0).is_some()));
 }
 
 /// A working Thread's row wears the working ring in its mark slot (the
@@ -208,7 +208,7 @@ fn a_working_row_wears_the_working_ring(cx: &mut TestAppContext) {
     assert!((wash.a - ferrite_ui::theme::HOVER.hsla().a).abs() < 0.005, "{wash:?}");
 }
 
-/// C8 and ADR 0040: while Threads wait, their own cards say so — what
+/// C8 and ADR 0040: while Threads wait, their own rows say so — what
 /// each waits for — and head the list, oldest request first; there is no
 /// second strip of them. ⌘D walks them in the same order, and — the nav
 /// being open — no system toast card shows.
@@ -389,7 +389,7 @@ fn the_parked_shelf_shows_its_rows_and_its_menu_deletes_them(cx: &mut TestAppCon
         cx.debug_bounds(first_parked).is_none(),
         "folded, the shelf draws no parked row"
     );
-    assert!(cx.debug_bounds(live).is_some(), "an open Thread is a card");
+    assert!(cx.debug_bounds(live).is_some(), "an open Thread is a row");
 
     cx.simulate_click(door.center(), gpui::Modifiers::none());
     cx.run_until_parked();
@@ -400,7 +400,7 @@ fn the_parked_shelf_shows_its_rows_and_its_menu_deletes_them(cx: &mut TestAppCon
         cx.debug_bounds(first_parked).is_some(),
         "the parked rows are drawn"
     );
-    assert!(cx.debug_bounds(live).is_some(), "under the cards");
+    assert!(cx.debug_bounds(live).is_some(), "under the rows");
     let door = cx.debug_bounds("nav-shelf-parked").unwrap();
     cx.simulate_click(door.center(), gpui::Modifiers::none());
     cx.run_until_parked();
@@ -464,11 +464,11 @@ fn the_parked_shelf_shows_its_rows_and_its_menu_deletes_them(cx: &mut TestAppCon
     );
 }
 
-/// ⌘I (ADR 0040): the list takes the keys on its first card — the
+/// ⌘I (ADR 0040): the list takes the keys on its first row — the
 /// request that has waited longest — and Esc, or ⌘I again, gives them
 /// back. ⌘D walks the same queue.
 #[gpui::test]
-fn cmd_i_hands_the_list_the_keys_on_its_first_card(cx: &mut TestAppContext) {
+fn cmd_i_hands_the_list_the_keys_on_its_first_row(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("nav-cmd-i", 3);
     let threads = core.threads();
     bind_production_keys(cx);
@@ -483,8 +483,8 @@ fn cmd_i_hands_the_list_the_keys_on_its_first_card(cx: &mut TestAppContext) {
         view.update_in(cx, |view, window, cx| view.nav_view.read(cx).holds_keys(window))
     };
     let row = |thread: ThreadKey| -> &'static str { format!("nav-thread-{}", thread.thread().get()).leak() };
-    let oldest = cx.debug_bounds(row(threads[2])).expect("its card");
-    let next = cx.debug_bounds(row(threads[0])).expect("its card");
+    let oldest = cx.debug_bounds(row(threads[2])).expect("its row");
+    let next = cx.debug_bounds(row(threads[0])).expect("its row");
     assert!(oldest.top() < next.top(), "oldest first");
 
     cx.simulate_keystrokes("cmd-i");
@@ -493,7 +493,7 @@ fn cmd_i_hands_the_list_the_keys_on_its_first_card(cx: &mut TestAppContext) {
     assert_eq!(
         view.read_with(cx, |view, cx| view.nav_view.read(cx).cursor.clone().map(|cursor| cursor.item)),
         Some(nav::NavItem::Thread(threads[2])),
-        "on the first card"
+        "on the first row"
     );
     assert_eq!(
         view.read_with(cx, |view, cx| view.cockpit.read(cx).answer_target()),
@@ -511,7 +511,7 @@ fn cmd_i_hands_the_list_the_keys_on_its_first_card(cx: &mut TestAppContext) {
     assert!(!held(&view, cx), "⌘I again gives the keys back");
 }
 
-/// A Thread that starts work leaves the Active cards for the Working
+/// A Thread that starts work leaves the Active rows for the Working
 /// shelf, newest send first, and comes back when its turn ends.
 #[gpui::test]
 fn a_working_thread_moves_to_the_working_shelf_and_back(cx: &mut TestAppContext) {
@@ -555,7 +555,7 @@ fn a_working_thread_moves_to_the_working_shelf_and_back(cx: &mut TestAppContext)
     tick(cx);
     let (active, working) = sections(&view, cx);
     assert!(working.is_empty());
-    assert!(active.contains(&busy), "back among the cards");
+    assert!(active.contains(&busy), "back among the rows");
 }
 
 /// The single-Thread "confirm before deleting" setting is about one
@@ -767,9 +767,9 @@ fn the_cursor_clears_when_the_tree_lets_go(cx: &mut TestAppContext) {
     );
 }
 
-/// F2 on the keyboard cursor's card renames its Thread in place.
+/// F2 on the keyboard cursor's row renames its Thread in place.
 #[gpui::test]
-fn f2_renames_the_cursors_card(cx: &mut TestAppContext) {
+fn f2_renames_the_cursors_row(cx: &mut TestAppContext) {
     bind_production_keys(cx);
     let (core, _fake) = cockpit("nav-f2-rename", 2);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
@@ -780,7 +780,7 @@ fn f2_renames_the_cursors_card(cx: &mut TestAppContext) {
     let Some(nav::NavItem::Thread(thread)) =
         view.read_with(cx, |view, cx| view.nav_view.read(cx).cursor.clone().map(|c| c.item))
     else {
-        panic!("the cursor on a card");
+        panic!("the cursor on a row");
     };
     cx.simulate_keystrokes("f2");
     tick(cx);
@@ -789,13 +789,13 @@ fn f2_renames_the_cursors_card(cx: &mut TestAppContext) {
             view.rename.shown(),
             Some((RenameTarget::Thread(editing), _)) if editing == thread
         )),
-        "the card's title is the rename field"
+        "the row's title is the rename field"
     );
 }
 
-/// Claude's `Pinned`: the row menu's `Pin` puts a Thread's card at the
+/// Claude's `Pinned`: the row menu's `Pin` puts a Thread's row at the
 /// top of the list, over the others, and nowhere else; the pin is saved
-/// with the settings; `Unpin` puts the card back among them.
+/// with the settings; `Unpin` puts the row back among them.
 #[gpui::test]
 fn a_pinned_thread_heads_the_list_until_unpinned(cx: &mut TestAppContext) {
     let (core, _) = cockpit("nav-pinned", 3);
@@ -843,13 +843,13 @@ fn a_pinned_thread_heads_the_list_until_unpinned(cx: &mut TestAppContext) {
         );
         assert_eq!(menu(view, cx)[1], "Unpin");
     });
-    let card = |cx: &mut gpui::VisualTestContext, thread: ThreadKey| {
+    let row = |cx: &mut gpui::VisualTestContext, thread: ThreadKey| {
         cx.debug_bounds(format!("nav-thread-{}", thread.thread().get()).leak())
-            .expect("its card")
+            .expect("its row")
     };
-    let pinned = card(cx, threads[2]);
+    let pinned = row(cx, threads[2]);
     for other in &threads[..2] {
-        assert!(pinned.bottom() <= card(cx, *other).top(), "at the top");
+        assert!(pinned.bottom() <= row(cx, *other).top(), "at the top");
     }
 
     view.update_in(cx, |view, window, cx| {

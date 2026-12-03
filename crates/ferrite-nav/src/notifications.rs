@@ -1,6 +1,6 @@
-//! Needs you: every request that waits on the operator and every Thread
-//! that finished while they looked elsewhere (CONTEXT.md's Inbox,
-//! its alerts and toasts).
+//! The Inbox (CONTEXT.md's): every request that waits on the operator and
+//! every Thread that finished while they looked elsewhere, its alerts and
+//! toasts.
 //!
 //! Drawing and toasts only. What counts as waiting or finished is decided
 //! headless in `ferrite_core::notifications` — the rows this module draws
@@ -60,7 +60,7 @@ pub enum Verb {
 
 pub type Handle = Rc<dyn Fn(Verb, &mut Window, &mut App)>;
 
-/// A NeedsYou row has one actionable target, independent of provider wire
+/// An Inbox row has one actionable target, independent of provider wire
 /// data: an id on the row's machine.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RowTarget {
@@ -86,9 +86,9 @@ impl RowTarget {
 /// A row's state in the lexicon: what its mark and its word say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
-    /// A live request: `◆ needs you` for an approval, `? needs you` for a
-    /// question.
-    NeedsYou(RequestKind),
+    /// A live request, by what it asks: `◆ needs you` for an approval,
+    /// `? needs you` for a question.
+    Ask(RequestKind),
     /// A turn that failed, or whose last test run failed: `✗ failed`.
     Failed,
     /// A turn that finished: `✓ done`.
@@ -155,16 +155,16 @@ impl Row {
     /// The row's word in the lexicon.
     pub fn word(&self) -> &'static str {
         match self.state {
-            State::NeedsYou(_) => words::NEEDS_YOU,
+            State::Ask(_) => words::NEEDS_YOU,
             State::Failed => words::FAILED,
             State::Done => words::DONE,
-            State::Idle => "idle",
+            State::Idle => words::IDLE,
         }
     }
 
     /// Whether the row stands for a live request.
     pub fn request(&self) -> bool {
-        matches!(self.state, State::NeedsYou(_))
+        matches!(self.state, State::Ask(_))
     }
 
     /// What opening the row does.
@@ -292,14 +292,14 @@ pub fn done_words(
 /// cell of padding each side, the mark (2), the word (10) and the age (5).
 pub const ROW_TEXT_CELLS: usize = 76 - 2 - 2 - 10 - 5;
 
-// ----------------------------------------------------------------- NeedsYou
+// -------------------------------------------------------------------- Inbox
 
 /// How long an event waits before it alerts: a request answered, or a
 /// finish read, within it never interrupts anyone (ADR 0017).
 pub const ALERT_DELAY: Duration = Duration::from_secs(1);
 
 /// How long a toast for a request stands.
-pub const NEEDS_YOU_TOAST: Duration = Duration::from_secs(8);
+pub const ASK_TOAST: Duration = Duration::from_secs(8);
 
 /// How long a toast for a finished turn stands.
 pub const DONE_TOAST: Duration = Duration::from_secs(5);
@@ -324,14 +324,14 @@ impl Alert {
         self.thread.machine() == machine && self.target == *target
     }
 
-    /// A live request (needs you), not a finished turn.
-    pub fn needs_you(&self) -> bool {
+    /// A live request, not a finished turn.
+    pub fn request(&self) -> bool {
         matches!(self.target, RowTarget::Decision(_))
     }
 
     fn stands(&self) -> Duration {
-        if self.needs_you() {
-            NEEDS_YOU_TOAST
+        if self.request() {
+            ASK_TOAST
         } else {
             DONE_TOAST
         }
@@ -345,7 +345,7 @@ pub struct Toast {
     until: Instant,
 }
 
-/// What one `NeedsYou::ring` did: the events that rang (each owes its sound and
+/// What one `Inbox::ring` did: the events that rang (each owes its sound and
 /// its system notification), and whether the toasts changed.
 #[derive(Debug, Default)]
 pub struct Ring {
@@ -380,7 +380,7 @@ struct Heard {
 /// once, and opens in place. A machine not heard from yet cannot say
 /// whether its alerts still stand: they wait for it, no longer than a
 /// toast would stand.
-pub struct NeedsYou {
+pub struct Inbox {
     heard: HashMap<MachineId, Heard>,
     /// Heard and waiting out `ALERT_DELAY`, one per Thread: the newest.
     pending: Vec<(Alert, Instant)>,
@@ -390,7 +390,7 @@ pub struct NeedsYou {
     pub posted: BTreeMap<String, Alert>,
 }
 
-impl NeedsYou {
+impl Inbox {
     pub fn new() -> Self {
         Self {
             heard: HashMap::new(),
@@ -577,7 +577,7 @@ impl NeedsYou {
     }
 }
 
-impl Default for NeedsYou {
+impl Default for Inbox {
     fn default() -> Self {
         Self::new()
     }
@@ -595,8 +595,8 @@ struct Mark(&'static str, u32);
 
 fn mark(state: State) -> Mark {
     match state {
-        State::NeedsYou(RequestKind::Permission) => Mark(icons::SHIELD_QUESTION, WARN),
-        State::NeedsYou(RequestKind::Question) => Mark(icons::MESSAGE_CIRCLE_QUESTION, WARN),
+        State::Ask(RequestKind::Permission) => Mark(icons::SHIELD_QUESTION, WARN),
+        State::Ask(RequestKind::Question) => Mark(icons::MESSAGE_CIRCLE_QUESTION, WARN),
         State::Failed => Mark(icons::X_CIRCLE, DANGER),
         State::Done => Mark(icons::CHECK_CIRCLE, OK),
         State::Idle => Mark(icons::TERMINAL, TEXT_3),
@@ -879,7 +879,7 @@ mod tests {
     #[test]
     fn a_toast_marks_and_words_its_row_by_the_lexicon() {
         let waiting = row(
-            State::NeedsYou(RequestKind::Permission),
+            State::Ask(RequestKind::Permission),
             Detail::Run {
                 tool: "Bash".into(),
                 command: "gh issue close 212".into(),
@@ -891,7 +891,7 @@ mod tests {
             "needs you \u{b7} Bash wants to run gh issue close 212"
         );
         assert_eq!(
-            mark(State::NeedsYou(RequestKind::Question)),
+            mark(State::Ask(RequestKind::Question)),
             Mark(icons::MESSAGE_CIRCLE_QUESTION, WARN)
         );
         let failed = row(State::Failed, Detail::Words("357 passed; 2 failed".into()));
@@ -911,35 +911,35 @@ mod tests {
     /// or as soon as it is read.
     #[test]
     fn an_event_rings_after_its_delay_if_it_still_stands() {
-        let mut needs_you = NeedsYou::new();
+        let mut inbox = Inbox::new();
         let start = Instant::now();
         let waiting = request(2, 1);
         let shown = request(1, 2);
         let in_view = |alert: &Alert| alert.thread == here(1);
-        needs_you.hear(
+        inbox.hear(
             machine(0),
             false,
             [],
             [(waiting.clone(), here(2), false), (shown.clone(), here(1), false)],
             start,
         );
-        let ring = needs_you.ring(start, &|_| Some(true), &in_view);
+        let ring = inbox.ring(start, &|_| Some(true), &in_view);
         assert!(
-            ring.rang.is_empty() && needs_you.toasts().is_empty(),
+            ring.rang.is_empty() && inbox.toasts().is_empty(),
             "not yet"
         );
 
         let due = start + ALERT_DELAY;
-        let ring = needs_you.ring(due, &|_| Some(true), &in_view);
+        let ring = inbox.ring(due, &|_| Some(true), &in_view);
         let toast = Alert {
             target: RowTarget::Decision(waiting.clone()),
             thread: here(2),
         };
         assert_eq!(ring.rang, [toast], "the one in view stays quiet");
         assert!(ring.redraw);
-        assert_eq!(needs_you.toasts().len(), 1);
+        assert_eq!(inbox.toasts().len(), 1);
         // Heard once: hearing the same requests again adds nothing.
-        needs_you.hear(
+        inbox.hear(
             machine(0),
             false,
             [],
@@ -947,38 +947,38 @@ mod tests {
             due,
         );
         let later = due + ALERT_DELAY;
-        assert!(needs_you
+        assert!(inbox
             .ring(later, &|_| Some(true), &in_view)
             .rang
             .is_empty());
-        assert_eq!(needs_you.toasts().len(), 1);
+        assert_eq!(inbox.toasts().len(), 1);
         // Read (opened, or its Thread landed on): it goes.
-        let ring = needs_you.ring(later, &|_| Some(false), &in_view);
-        assert!(ring.redraw && needs_you.toasts().is_empty());
+        let ring = inbox.ring(later, &|_| Some(false), &in_view);
+        assert!(ring.redraw && inbox.toasts().is_empty());
 
         // A read Notice never waits; an unread one does, and one read
         // during its delay never rings.
         let read = NoticeId::from_u64(4);
         let unread = NoticeId::from_u64(5);
-        needs_you.hear(
+        inbox.hear(
             machine(0),
             false,
             [(read, here(5), true), (unread, here(6), false)],
             [],
             later,
         );
-        assert_eq!(needs_you.presented(machine(0)), Some(unread));
-        let ring = needs_you.ring(later + ALERT_DELAY, &|_| Some(false), &|_| false);
-        assert!(ring.rang.is_empty() && needs_you.toasts().is_empty());
+        assert_eq!(inbox.presented(machine(0)), Some(unread));
+        let ring = inbox.ring(later + ALERT_DELAY, &|_| Some(false), &|_| false);
+        assert!(ring.rang.is_empty() && inbox.toasts().is_empty());
     }
 
     /// A toast goes on its own: a request's after 8s, a finish's after 5s.
     #[test]
     fn toasts_expire_by_kind() {
-        let mut needs_you = NeedsYou::new();
+        let mut inbox = Inbox::new();
         let start = Instant::now();
         let asking = request(2, 1);
-        needs_you.hear(
+        inbox.hear(
             machine(0),
             false,
             [(NoticeId::from_u64(1), here(1), false)],
@@ -987,52 +987,52 @@ mod tests {
         );
         let shown = start + ALERT_DELAY;
         assert_eq!(
-            needs_you
+            inbox
                 .ring(shown, &|_| Some(true), &|_| false)
                 .rang
                 .len(),
             2
         );
-        let ring = needs_you.ring(shown + DONE_TOAST, &|_| Some(true), &|_| false);
+        let ring = inbox.ring(shown + DONE_TOAST, &|_| Some(true), &|_| false);
         assert!(ring.redraw);
-        assert_eq!(needs_you.toasts().len(), 1);
+        assert_eq!(inbox.toasts().len(), 1);
         assert!(
-            needs_you.toasts()[0].alert.needs_you(),
+            inbox.toasts()[0].alert.request(),
             "the request stands longer"
         );
-        needs_you.ring(shown + NEEDS_YOU_TOAST, &|_| Some(true), &|_| false);
-        assert!(needs_you.toasts().is_empty() && !needs_you.busy());
+        inbox.ring(shown + ASK_TOAST, &|_| Some(true), &|_| false);
+        assert!(inbox.toasts().is_empty() && !inbox.busy());
     }
 
     /// A Thread has one voice: a new event for it displaces what it had
     /// waiting, and its toast replaces the one it had standing.
     #[test]
     fn a_new_event_for_a_thread_replaces_its_toast() {
-        let mut needs_you = NeedsYou::new();
+        let mut inbox = Inbox::new();
         let start = Instant::now();
-        needs_you.hear(
+        inbox.hear(
             machine(0),
             false,
             [(NoticeId::from_u64(1), here(3), false)],
             [],
             start,
         );
-        needs_you.ring(start + ALERT_DELAY, &|_| Some(true), &|_| false);
+        inbox.ring(start + ALERT_DELAY, &|_| Some(true), &|_| false);
         // Two requests in the same second: only the newer rings.
         let at = start + DONE_TOAST / 2;
         let (first, second) = (request(3, 1), request(3, 2));
-        needs_you.hear(machine(0), false, [], [(first.clone(), here(3), false)], at);
-        needs_you.hear(
+        inbox.hear(machine(0), false, [], [(first.clone(), here(3), false)], at);
+        inbox.hear(
             machine(0),
             false,
             [],
             [(first, here(3), false), (second.clone(), here(3), false)],
             at,
         );
-        let ring = needs_you.ring(at + ALERT_DELAY, &|_| Some(true), &|_| false);
+        let ring = inbox.ring(at + ALERT_DELAY, &|_| Some(true), &|_| false);
         assert_eq!(ring.rang.len(), 1);
         assert_eq!(
-            needs_you
+            inbox
                 .toasts()
                 .iter()
                 .map(|t| &t.alert.target)
@@ -1040,9 +1040,9 @@ mod tests {
             [&RowTarget::Decision(second)]
         );
         // A button that acted takes its toast down.
-        let target = needs_you.toasts()[0].alert.target.clone();
-        needs_you.drop_toast(machine(0), &target);
-        assert!(needs_you.toasts().is_empty());
+        let target = inbox.toasts()[0].alert.target.clone();
+        inbox.drop_toast(machine(0), &target);
+        assert!(inbox.toasts().is_empty());
     }
 
     /// ADR 0045: a machine other than this computer is heard quietly the
@@ -1050,26 +1050,26 @@ mod tests {
     /// says after, its Threads apart from the same ids on this computer.
     #[test]
     fn another_machine_rings_only_for_what_is_new() {
-        let mut needs_you = NeedsYou::new();
+        let mut inbox = Inbox::new();
         let start = Instant::now();
         let on_box = machine(1);
         let held = request(3, 1);
-        needs_you.hear(on_box, true, [], [(held.clone(), on(1, 3), false)], start);
+        inbox.hear(on_box, true, [], [(held.clone(), on(1, 3), false)], start);
         assert!(
-            !needs_you.busy(),
+            !inbox.busy(),
             "what it held when first heard is not news"
         );
 
         let asked = request(3, 2);
-        needs_you.hear(
+        inbox.hear(
             on_box,
             true,
             [],
             [(held, on(1, 3), false), (asked.clone(), on(1, 3), false)],
             start,
         );
-        needs_you.hear(machine(0), false, [], [(request(3, 1), here(3), false)], start);
-        let ring = needs_you.ring(start + ALERT_DELAY, &|_| Some(true), &|_| false);
+        inbox.hear(machine(0), false, [], [(request(3, 1), here(3), false)], start);
+        let ring = inbox.ring(start + ALERT_DELAY, &|_| Some(true), &|_| false);
         assert_eq!(
             ring.rang,
             [
@@ -1084,31 +1084,31 @@ mod tests {
             ],
             "Thread 3 here and Thread 3 on box are two Threads"
         );
-        assert_eq!(needs_you.toasts().len(), 2);
-        needs_you.drop_toast(machine(0), &RowTarget::Decision(request(3, 1)));
-        assert_eq!(needs_you.toasts().len(), 1, "only this computer's went");
-        assert_eq!(needs_you.toasts()[0].alert.thread, on(1, 3));
+        assert_eq!(inbox.toasts().len(), 2);
+        inbox.drop_toast(machine(0), &RowTarget::Decision(request(3, 1)));
+        assert_eq!(inbox.toasts().len(), 1, "only this computer's went");
+        assert_eq!(inbox.toasts()[0].alert.thread, on(1, 3));
     }
 
     /// A machine not heard from yet is waited for no longer than the
     /// toast would have stood; one the window lets go is forgotten.
     #[test]
     fn a_machine_that_never_answers_is_given_up_on() {
-        let mut needs_you = NeedsYou::new();
+        let mut inbox = Inbox::new();
         let start = Instant::now();
         let on_box = machine(1);
-        needs_you.hear(on_box, true, [], [], start);
-        needs_you.hear(on_box, true, [], [(request(3, 2), on(1, 3), false)], start);
+        inbox.hear(on_box, true, [], [], start);
+        inbox.hear(on_box, true, [], [(request(3, 2), on(1, 3), false)], start);
         let due = start + ALERT_DELAY;
-        needs_you.ring(due, &|_| None, &|_| false);
-        assert!(needs_you.busy(), "waiting for box");
-        needs_you.ring(due + NEEDS_YOU_TOAST, &|_| None, &|_| false);
-        let ring = needs_you.ring(due + NEEDS_YOU_TOAST, &|_| Some(true), &|_| false);
+        inbox.ring(due, &|_| None, &|_| false);
+        assert!(inbox.busy(), "waiting for box");
+        inbox.ring(due + ASK_TOAST, &|_| None, &|_| false);
+        let ring = inbox.ring(due + ASK_TOAST, &|_| Some(true), &|_| false);
         assert!(ring.rang.is_empty(), "given up on");
 
-        needs_you.hear(on_box, true, [], [(request(3, 3), on(1, 3), false)], due);
-        needs_you.forget(on_box);
-        assert!(!needs_you.busy(), "let go");
-        assert_eq!(needs_you.presented(on_box), None);
+        inbox.hear(on_box, true, [], [(request(3, 3), on(1, 3), false)], due);
+        inbox.forget(on_box);
+        assert!(!inbox.busy(), "let go");
+        assert_eq!(inbox.presented(on_box), None);
     }
 }

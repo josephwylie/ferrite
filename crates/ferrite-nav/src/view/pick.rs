@@ -38,7 +38,7 @@ impl NavView {
     }
 
     /// Whether `thread`'s row wears the picked fill.
-    pub fn card_picked(&self, thread: ThreadKey) -> bool {
+    pub fn row_picked(&self, thread: ThreadKey) -> bool {
         self.picked.contains(&thread)
             || self
                 .park_sweep
@@ -60,7 +60,7 @@ impl NavView {
     /// and ⇧ extends the pick to it, and either answers `true` (the press
     /// is the pick's, the row does not open). A plain press clears the
     /// pick and answers `false`: the row opens.
-    pub(super) fn pick_card(
+    pub(super) fn pick_row(
         &mut self,
         thread: ThreadKey,
         modifiers: gpui::Modifiers,

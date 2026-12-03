@@ -49,11 +49,11 @@ use ferrite_core::provider::Provider;
 use ferrite_core::ThreadKey;
 
 use gpui::prelude::*;
-use gpui::{div, px, rgb, App, Div, Hsla, ScrollHandle, SharedString, Stateful};
+use gpui::{div, px, rgb, App, Div, ScrollHandle, SharedString, Stateful};
 
 pub use ferrite_pane::status::{Ask, ThreadState};
 use ferrite_ui::components;
-use ferrite_ui::motion;
+use ferrite_ui::status_mark::{status_mark, Mark};
 use ferrite_ui::theme::*;
 
 pub mod chrome;
@@ -436,13 +436,6 @@ pub fn head(arrows: Option<impl IntoElement>) -> Div {
         .children(arrows)
 }
 
-/// The narrowest the sidebar holds its head whole, the brand `brand` wide:
-/// the column's and the head's pads, the traffic lights, the brand and the
-/// two arrows, their gaps between.
-pub fn head_width(brand: f32) -> f32 {
-    2.0 * S4 + TRAFFIC_W + 3.0 * S1 + S2 + brand + 2.0 * CTL + S4
-}
-
 // ------------------------------------------------------------- the list
 
 /// The scrolling list under the head: the only thing in the column that
@@ -490,81 +483,53 @@ pub fn listed_row(row: &ThreadRow) -> Stateful<Div> {
 }
 
 /// A refusal from the last change (a Park's, a Snooze's), at the top of
-/// the list, until the next change succeeds: a `DANGER` dot and the refusal, dim, wrapping.
-/// Colour on the dot, never the row.
+/// the list, until the next change succeeds: the `DANGER` dot in the
+/// mark's slot on its first line, and the refusal, dim, wrapping where a
+/// row's title starts. Colour on the dot, never the row.
 pub fn notice(text: SharedString) -> Div {
-    notice_row(text, LH_LG)
+    div()
         .debug_selector(|| "nav-notice".into())
+        .flex()
+        .flex_shrink_0()
+        .items_start()
+        .gap(px(S4))
+        .px(px(S4))
         .py(px(S2))
+        .line_height(px(LH_LG))
         .text_size(px(T_SM))
         .text_color(rgb(TEXT_2))
+        .child(status_mark(Some(Mark::Dot(DANGER))).h(px(LH_LG)))
+        .child(div().flex_1().min_w_0().whitespace_normal().child(text))
 }
 
-/// A machine the window holds and cannot reach, at the top of the list in
-/// T3 Code's words for it (`machine_notices`), on the rows' left edge in
-/// the sidebar's notice type (T3's `SidebarThreadUndoNotice`: 11px on a
-/// 24px line in the muted ink), strong under the pointer as T3's inline
-/// button is. A button the cockpit wires: it signs in or tries again.
+/// A machine the window holds and cannot reach, at the top of the list:
+/// a row (`row_button`, the prototype's `.nrow`) with the `DANGER` dot in
+/// the mark's slot and its words (`machine_notices`) where a row's title
+/// starts. A button the cockpit wires: it signs in or tries again.
 pub fn machine_notice(
     machine: u32,
     text: SharedString,
     cx: &App,
 ) -> gpui::component::button::Button {
     let id: gpui::ElementId = ("nav-machine-notice", machine as usize).into();
-    let ink = motion::mix(
-        rgb(TEXT_2).into(),
-        rgb(TEXT).into(),
-        motion::hover_t(&ferrite_ui::pointer::hover_key(&id)),
-    );
-    let clear: Hsla = TRANSPARENT.into();
-    components::faded_button(id, clear, clear, clear, ink, cx)
-        .debug_selector(move || format!("nav-machine-notice-{machine}"))
-        .w_full()
-        .h_auto()
-        .p_0()
-        .child(
-            notice_row(text, LH_LG)
-                .w_full()
-                .text_size(px(T_XS))
-                .text_color(ink),
-        )
-}
-
-/// A notice's row on lines `line` tall, on a row's grid: a `DANGER` dot
-/// on the first line in the mark's slot, and its words where a row's
-/// title starts.
-fn notice_row(text: SharedString, line: f32) -> Div {
-    div()
+    let line = div()
         .flex()
-        .flex_shrink_0()
-        .items_start()
+        .items_center()
+        .w_full()
+        .min_w_0()
         .gap(px(S4))
-        .px(px(S4))
-        .line_height(px(line))
-        .child(
-            div()
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .justify_center()
-                .w(px(ICON))
-                .h(px(line))
-                .child(
-                    div()
-                        .debug_selector(|| "nav-notice-dot".into())
-                        .size(px(DOT))
-                        .rounded_full()
-                        .bg(rgb(DANGER)),
-                ),
-        )
+        .child(status_mark(Some(Mark::Dot(DANGER))).debug_selector(|| "nav-notice-mark".into()))
         .child(
             div()
                 .debug_selector(|| "nav-notice-words".into())
                 .flex_1()
                 .min_w_0()
-                .whitespace_normal()
+                .truncate()
+                .line_height(px(LH_LG))
                 .child(text),
-        )
+        );
+    components::row_button(id, line, false, cx)
+        .debug_selector(move || format!("nav-machine-notice-{machine}"))
 }
 
 // ------------------------------------------------------------- rename and drag
@@ -585,6 +550,7 @@ pub fn rename_target_thread(tag: RowTag, title: SharedString) -> Stateful<Div> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferrite_ui::motion;
 
     /// Rule 10 over the nav's render code (`ferrite_ui::face`).
     #[test]

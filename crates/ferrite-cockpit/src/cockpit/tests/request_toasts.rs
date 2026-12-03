@@ -31,7 +31,7 @@ fn a_request_toast_stands_in_the_panes_top_right_corner(cx: &mut TestAppContext)
     tick(cx);
     ring(cx);
     view.read_with(cx, |view, cx| {
-        assert_eq!(view.toasts.read(cx).needs_you().toasts().len(), 1, "it rings");
+        assert_eq!(view.toasts.read(cx).inbox().toasts().len(), 1, "it rings");
     });
     let selector: &'static str = format!("toast-{}", off_focus.thread().get()).leak();
     assert!(
@@ -108,7 +108,7 @@ fn a_finish_toast_pressed_lands_on_its_thread(cx: &mut TestAppContext) {
     tick(cx);
     ring(cx);
     view.read_with(cx, |view, cx| {
-        assert_eq!(view.toasts.read(cx).needs_you().toasts().len(), 1, "one toast, off screen")
+        assert_eq!(view.toasts.read(cx).inbox().toasts().len(), 1, "one toast, off screen")
     });
     let selector: &'static str = format!("toast-{}", threads[2].thread().get()).leak();
     let toast = cx.debug_bounds(selector).expect("the toast is up");
@@ -117,7 +117,7 @@ fn a_finish_toast_pressed_lands_on_its_thread(cx: &mut TestAppContext) {
     view.read_with(cx, |view, cx| {
         assert_eq!(view.focused_thread(cx), Some(threads[2]), "it landed on its Thread");
         assert!(
-            view.toasts.read(cx).needs_you().toasts().is_empty(),
+            view.toasts.read(cx).inbox().toasts().is_empty(),
             "a Thread on screen has no toast"
         )
     });

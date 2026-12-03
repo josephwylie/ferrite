@@ -324,7 +324,7 @@ fn nav_inputs(
     (inputs, projects)
 }
 
-/// The Projects with a Factory entry over the nav's cards: each one an
+/// The Projects with a Factory entry over the nav's rows: each one an
 /// operator's Thread or a Task is in or whose automatic starts are on,
 /// the chosen one's alone while the list is filtered to a Project,
 /// which shows it even when empty. Any other Project's Factory is the
@@ -821,7 +821,7 @@ impl CockpitView {
             activity_at: facts.and_then(|facts| facts.last_used),
             pinned: self.pins(cx).contains(&key),
             retitling: open.is_some_and(|open| open.titling()),
-            // The nav wears its own picks (`NavView::card_picked`).
+            // The nav wears its own picks (`NavView::row_picked`).
             picked: false,
             elsewhere: self.elsewhere_row(key, cx),
         };

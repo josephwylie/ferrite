@@ -227,7 +227,7 @@ that happened to touch it, and nothing in the code said whose a field was.
   A gone Thread's folds, hunks and scroll go with it.
 - **The toasts are the fourteenth.** `ToastsView` (`ferrite_nav::toasts`
   since the 2026-11-25 amendment; the root's side is `cockpit/toasts.rs`)
-  owns the Inbox's alerts (`NeedsYou`): what it heard of each machine,
+  owns the Inbox's alerts (`Inbox`): what it heard of each machine,
   what waits out its delay, the toasts standing and the system
   notifications posted, and the toast fading out. Its render is the toast
   float, drawing the newest toast's row as it read it and where the
@@ -1110,12 +1110,12 @@ hearing, and the pump knows nothing of them.
 
 - **`ToastsView` tends itself.** On the model's `Arrived`, a notify of
   the root or of the window's machines, it tends (`tend`): it hears what
-  each held machine's Notices say (`news`, `NeedsYou::hear`; ADR 0045),
+  each held machine's Notices say (`news`, `Inbox::hear`; ADR 0045),
   rings what waited out its delay and takes down what went
-  (`NeedsYou::ring`), keeps the system notifications posted, and looks.
+  (`Inbox::ring`), keeps the system notifications posted, and looks.
   A pump run that brought nothing emits no `Arrived` and notifies
   nothing, so it reads no Notice. The view holds one timer for the next
-  of its own times (`set_clock`, at `NeedsYou::next_due`): an alert's
+  of its own times (`set_clock`, at `Inbox::next_due`): an alert's
   one-second delay, a toast's five- or eight-second end, the wait for a
   machine not yet heard from. It is set again only when that time moves.
 - **The window plays and posts.** What a tend rang it says as

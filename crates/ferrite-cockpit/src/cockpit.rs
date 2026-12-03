@@ -1602,7 +1602,7 @@ impl CockpitView {
         // so it never stands as a File tab of its own.
         self.redirect_previews_to_files(cx);
         self.tend_panel(window, cx);
-        self.measure_nav_width(window, cx);
+        self.fit_nav_width(window, cx);
         self.update_auto_fold(window, cx);
         self.tend_columns(cx);
         self.tend_details(window, cx);
@@ -2156,7 +2156,6 @@ impl CockpitView {
             // band is open, as it would answer the frame's hit test there.
             .child(crate::frame().titlebar(!self.overlay_open(cx), maximized))
             .child(self.window_row(card, cx))
-            .when(!self.columns.nav_folded(), |root| root.child(self.nav_resize_rail(cx)))
             .children(self.popup_element(window, cx))
             .child(self.sheets.clone())
             .child(self.toast_float())

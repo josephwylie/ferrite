@@ -440,20 +440,11 @@ pub fn mode_note(mode: &str) -> Option<&'static str> {
 /// notifications, the subagent strip, the nav and the Pane heads cannot
 /// drift apart. Only the lead word of a line takes a colour (`word_ink`).
 pub mod words {
-    /// An agent is stopped until the operator acts (`WARN`).
+    /// A request's toast leads with it (`◆ needs you`, `WARN`).
     pub const NEEDS_YOU: &str = "needs you";
     /// The pill over a waiting Decision card (Claude's words; a pill's
     /// label, so sentence case).
     pub const NEEDS_INPUT: &str = "Needs your input";
-    /// `NEEDS_YOU` counted past one (`2 need you`).
-    pub const NEED_YOU: &str = "need you";
-
-    /// A count of waiting agents: `1 needs you`, `2 need you`. The nav's
-    /// tally and the bottom bar both say it so.
-    pub fn needs_you(count: usize) -> String {
-        let word = if count == 1 { NEEDS_YOU } else { NEED_YOU };
-        format!("{count} {word}")
-    }
     /// What a waiting agent needs: a permission request.
     pub const APPROVAL: &str = "approval";
     /// What a waiting agent needs: an answer.
@@ -1603,13 +1594,6 @@ mod tests {
     const SOURCE: &str = include_str!("theme.rs");
     const PROTOTYPE: &str = include_str!("../../../docs/design/look/prototype.html");
     const README: &str = include_str!("../../../docs/design/look/README.md");
-
-    /// One waiting agent `needs you`; more `need you`, on every surface.
-    #[test]
-    fn a_needs_you_count_agrees_with_its_number() {
-        assert_eq!(words::needs_you(1), "1 needs you");
-        assert_eq!(words::needs_you(2), "2 need you");
-    }
 
     /// WCAG 2.x relative luminance of an opaque `0xRRGGBB`.
     fn luminance(rgb: u32) -> f32 {

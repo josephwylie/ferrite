@@ -442,7 +442,7 @@ fn cmd_i_walks_the_list_requests_first(cx: &mut TestAppContext) {
         column.contains(&list.origin),
         "in the nav: {list:?} / {column:?}"
     );
-    let rows = view.read_with(cx, |view, cx| view.needs_you_rows(cx));
+    let rows = view.read_with(cx, |view, cx| view.listed_inbox(cx));
     let keys: Vec<ThreadKey> = rows.iter().map(|row| row.thread).collect();
     assert_eq!(rows.len(), 6, "idle open Thread is also in Inbox");
     assert!(rows[0].request() && rows[1].request(), "requests first");
@@ -500,7 +500,7 @@ fn a_requests_toast_opens_the_request_to_answer_there(cx: &mut TestAppContext) {
     tick(cx);
     let serial = view.read_with(cx, |view, cx| {
         assert_eq!(view.focused_thread(cx), Some(off), "it landed on the request's Thread");
-        assert!(view.toasts.read(cx).needs_you().toasts().is_empty(), "the toast went");
+        assert!(view.toasts.read(cx).inbox().toasts().is_empty(), "the toast went");
         view.shown_request(view.focused(cx), cx).expect("the request shows").handle.serial
     });
     let allow = bounds(cx, format!("request-allow-{}-{serial}", off.thread().get()));

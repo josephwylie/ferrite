@@ -2207,7 +2207,7 @@ fn needs_you_toast_comes_and_goes(
 #[gpui::test]
 fn the_needs_you_toast_rises_in_and_leaves_softly(cx: &mut TestAppContext) {
     let (rising, leaving) = needs_you_toast_comes_and_goes("toast-motion", false, cx);
-    eprintln!("NEEDS_YOU_TOAST rising={rising} leaving={leaving}");
+    eprintln!("ASK_TOAST rising={rising} leaving={leaving}");
 }
 
 /// The nav rebuilt alone — before the toast comes, and on every frame of
@@ -2217,7 +2217,7 @@ fn the_needs_you_toast_rises_in_and_leaves_softly(cx: &mut TestAppContext) {
 #[gpui::test]
 fn nav_rebuilds_starve_no_toast_frame(cx: &mut TestAppContext) {
     let (rising, leaving) = needs_you_toast_comes_and_goes("toast-motion-nav", true, cx);
-    eprintln!("NEEDS_YOU_TOAST_NAV rising={rising} leaving={leaving}");
+    eprintln!("ASK_TOAST_NAV rising={rising} leaving={leaving}");
 }
 
 /// Plays out a one-shot of `ms` a display frame at a time, the nav rebuilt
