@@ -50,13 +50,7 @@ impl CockpitView {
             folder.action = Some(Action::Reveal(path.clone()));
             rows.push(folder);
             if !self.elsewhere(thread.machine(), cx) {
-                let label = if cfg!(target_os = "macos") {
-                    "Open in Finder"
-                } else if cfg!(target_os = "windows") {
-                    "Open in File Explorer"
-                } else {
-                    "Open in file manager"
-                };
+                let label = format!("Open in {}", ferrite_ui::menu::FILE_MANAGER);
                 let mut open_in = Row::new(Item::OpenIn, label, icons::FOLDER);
                 open_in.tooltip = Some(path.to_string_lossy().into_owned());
                 open_in.action = Some(Action::Reveal(path));

@@ -33,6 +33,16 @@ use crate::theme::*;
 /// glyph.
 pub type Item = MenuItem;
 
+/// The platform's own file manager, as a verb that shows a path in it
+/// names it (`Reveal in Finder`, `Open in ▸ File Explorer`).
+pub const FILE_MANAGER: &str = if cfg!(target_os = "macos") {
+    "Finder"
+} else if cfg!(target_os = "windows") {
+    "File Explorer"
+} else {
+    "file manager"
+};
+
 // ------------------------------------------------------------ the grammar
 
 /// A float that lays out its own inside (the find bar, a card, a toast):

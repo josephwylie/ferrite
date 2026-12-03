@@ -10,7 +10,7 @@
 //!   and `⋯`.
 //! - **Tree** (`tree`): a filter field, folders that open on a press, git's
 //!   colour on each name; a right-click offers `Attach as context`, `Copy ›`
-//!   and `Show in Finder`.
+//!   and `Show in` the file manager.
 //! - **Editor** (`editor`): a text file edits, with Auto save. Prose (a
 //!   `.md` or `.txt`) opens as the reader reads it — the reading face,
 //!   Markdown rendered — and `Show source` swaps in the editor; a line to
@@ -97,7 +97,8 @@ pub enum Verb {
     ToggleAutoSave,
     ToggleWrap,
     TabSize(usize),
-    /// A tree row's: attach the file, copy its path, show it in Finder.
+    /// A tree row's: attach the file, copy its path, show it in the file
+    /// manager.
     Attach,
     CopyAbsolute,
     CopyRelative,
@@ -112,7 +113,7 @@ pub enum Sub {
 }
 
 /// What a row of a Files menu does: a verb, a submenu beside it, or
-/// `Show in Finder`, which the window answers.
+/// `Show in` the file manager, which the window answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
     Verb(Verb),
@@ -977,14 +978,16 @@ impl FilesView {
         }
     }
 
-    /// The tree row menu's rows. On a machine there is no Finder to show
+    /// The tree row menu's rows. On a machine there is no file manager to show
     /// the file in.
     pub fn row_rows(on_machine: bool) -> Vec<Option<(menu::Item, Row)>> {
         vec![
             Some((menu::Item::new("Attach as context"), Row::Verb(Verb::Attach))),
             Some((menu::Item::new("Copy"), Row::Sub(Sub::Copy))),
             None,
-            (!on_machine).then(|| (menu::Item::new("Show in Finder"), Row::Reveal)),
+            (!on_machine).then(|| {
+                (menu::Item::new(format!("Show in {}", menu::FILE_MANAGER)), Row::Reveal)
+            }),
         ]
     }
 

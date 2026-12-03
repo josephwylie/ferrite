@@ -158,7 +158,7 @@ pub(super) enum MenuVerb {
 }
 
 /// A Files menu's rows as the window's: its verbs and submenus, and
-/// `Show in Finder` the window's own `Reveal`.
+/// `Show in` the file manager the window's own `Reveal`.
 fn files_rows(rows: Vec<Option<(menu::Item, ferrite_tools::files::Row)>>) -> Vec<Option<(menu::Item, MenuVerb)>> {
     use ferrite_tools::files::Row;
     rows.into_iter()
@@ -175,7 +175,7 @@ fn files_rows(rows: Vec<Option<(menu::Item, ferrite_tools::files::Row)>>) -> Vec
 /// A parent row's submenu.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Submenu {
-    /// Where the Thread's checkout opens: Finder, a Terminal.
+    /// Where the Thread's checkout opens: the file manager, a Terminal.
     OpenIn,
     Snooze,
     /// The Files menus' parent rows: `Copy ›` and `Tab size ›`.
@@ -382,7 +382,7 @@ impl CockpitView {
                 rows.push(None);
                 if !self.elsewhere(machine, cx) {
                     rows.push(Some((
-                        menu::Item::new("Reveal in Finder"),
+                        menu::Item::new(format!("Reveal in {}", menu::FILE_MANAGER)),
                         MenuVerb::Reveal,
                     )));
                 }
@@ -599,7 +599,7 @@ impl CockpitView {
             }
         };
         let open = self.cockpit.read(cx).thread(thread);
-        // A machine's path is not in this computer's Finder or Terminal.
+        // A machine's path is not in this computer's file manager or Terminal.
         if !self.elsewhere(thread.machine(), cx) {
             rows.push(Some((
                 menu::Item::new("Open in"),
@@ -686,7 +686,7 @@ impl CockpitView {
     ) -> Vec<(menu::Item, MenuVerb)> {
         match (kind, target) {
             (Submenu::OpenIn, _) => vec![
-                (menu::Item::new("Finder"), MenuVerb::Reveal),
+                (menu::Item::new(menu::FILE_MANAGER), MenuVerb::Reveal),
                 (menu::Item::new("Terminal"), MenuVerb::OpenTerminal),
             ],
             (Submenu::Snooze, MenuTarget::Thread(_) | MenuTarget::Pane(_)) => self.snooze_rows(),

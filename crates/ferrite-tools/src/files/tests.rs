@@ -426,10 +426,10 @@ fn the_tree_asks_the_window_to_open_a_file_and_for_a_rows_menu(cx: &mut TestAppC
             Some(("Attach as context".into(), Row::Verb(Verb::Attach))),
             Some(("Copy".into(), Row::Sub(Sub::Copy))),
             None,
-            Some(("Show in Finder".into(), Row::Reveal)),
+            Some((format!("Show in {}", ferrite_ui::menu::FILE_MANAGER), Row::Reveal)),
         ]
     );
-    assert_eq!(rows(true)[3], None, "a machine has no Finder");
+    assert_eq!(rows(true)[3], None, "a machine has no file manager");
     let copy = view.read_with(cx, |view, _| view.sub_rows(thread(), Sub::Copy));
     assert_eq!(
         copy.into_iter().map(|(item, verb)| (item.label.to_string(), verb)).collect::<Vec<_>>(),
