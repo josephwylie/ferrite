@@ -300,7 +300,6 @@ fn a_refresh_keeps_the_place_in_the_list(cx: &mut TestAppContext) {
 fn show_changes_brings_a_file_far_down_the_list_into_view(cx: &mut TestAppContext) {
     let (view, thread, repo, cx) = window_of_files("changes-show", 30, cx);
     opened(&view, thread, cx);
-    view.update(cx, |view, cx| view.tools.changes.update(cx, |changes, cx| changes.toggle_fold_for_test(Diff::Changes(thread), "f025.rs", cx)));
     view.update(cx, |view, cx| view.open_in_files(thread, repo.join("f025.rs"), None, true, cx));
     tick(cx);
     assert!(cx.debug_bounds("changes").is_none(), "Files shows in the Panel");

@@ -349,7 +349,8 @@ fn the_pane_lists_each_changed_file_with_its_hunks_and_stat(cx: &mut TestAppCont
     assert_eq!(files_read(&changes, cx), Some(2));
     assert_eq!(scope_label(&changes, cx).as_deref(), Some("Uncommitted changes"));
     assert!(shows(cx, "changes-file-0") && shows(cx, "changes-file-1"));
-    assert!(shows(cx, "panel-hunks-0") && shows(cx, "panel-hunks-1"), "the hunks under each head");
+    assert!(shows(cx, "panel-hunks-0"), "the first file open, its hunks under its head");
+    assert!(!shows(cx, "panel-hunks-1"), "the rest folded");
     let edited = text("changes-file-0", cx);
     for said in ["a.rs", "+1", "\u{2212}1"] {
         assert!(edited.iter().any(|text| text == said), "a.rs says {said}: {edited:?}");
@@ -360,19 +361,21 @@ fn the_pane_lists_each_changed_file_with_its_hunks_and_stat(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn marking_reviewed_folds_the_file_and_a_press_on_its_head_folds_it(cx: &mut TestAppContext) {
+fn marking_reviewed_folds_the_file_and_a_press_on_its_head_opens_or_folds_it(cx: &mut TestAppContext) {
     let (_, changes, cx) = open(cx);
     read(&changes, two_files(), cx);
     assert!(!shows(cx, "changes-reviewed-0"), "a row's doors wait for the pointer");
     press_door(0, "changes-reviewed-0", cx);
     settle(cx);
     assert!(!shows(cx, "panel-hunks-0"), "reviewed folds it");
-    assert!(shows(cx, "panel-hunks-1"), "the other stays");
     assert!(changes.read_with(cx, |changes, _| changes.reviewed_for_test(diff(), "a.rs")));
     press_head(1, cx);
-    assert!(!shows(cx, "panel-hunks-1"), "a press folds it");
+    assert!(shows(cx, "panel-hunks-1"), "a press opens a folded file");
     press_head(1, cx);
-    assert!(shows(cx, "panel-hunks-1"), "and another opens it");
+    assert!(!shows(cx, "panel-hunks-1"), "and another folds it");
+    read(&changes, two_files(), cx);
+    assert!(shows(cx, "panel-hunks-1"), "a read with none open opens the first not reviewed");
+    assert!(!shows(cx, "panel-hunks-0"), "the reviewed one stays folded");
 }
 
 /// The row under the head: the scope picker at the left and the total at
@@ -588,6 +591,8 @@ fn a_reviewed_file_changed_afterwards_is_unreviewed_and_open_again(cx: &mut Test
 fn a_fold_keeps_the_place_in_the_list(cx: &mut TestAppContext) {
     let (_, changes, cx) = open(cx);
     read(&changes, tall_files(30), cx);
+    changes.update(cx, |changes, cx| changes.run_verb(diff(), Verb::ExpandAll, cx));
+    settle(cx);
     scroll("changes-scroll", gpui::point(px(0.), px(-2_000.)), cx);
     let (at, top) = first_head_in_view(30, cx);
     assert!(at > 0, "scrolled past the first file");
@@ -616,7 +621,7 @@ fn the_list_lays_out_the_files_in_view_whatever_the_size_of_the_diff(cx: &mut Te
 fn a_file_revealed_far_down_the_list_comes_into_view_unfolded(cx: &mut TestAppContext) {
     let (_, changes, cx) = open(cx);
     read(&changes, tall_files(30), cx);
-    changes.update(cx, |changes, cx| changes.toggle_fold_for_test(diff(), "f025.rs", cx));
+    assert!(!shows(cx, "panel-hunks-25"), "folded, as every file but the first");
     assert!(changes.read_with(cx, |changes, _| changes.lists(thread(), "f025.rs")));
     assert!(!changes.read_with(cx, |changes, _| changes.lists(thread(), "f031.rs")));
     changes.update(cx, |changes, cx| changes.reveal(diff(), "f025.rs", cx));

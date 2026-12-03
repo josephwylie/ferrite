@@ -8,10 +8,11 @@
 //!   and Expand all files, Word wrap, Hide whitespace changes, Hide test
 //!   files, Refresh. Against a branch, `Comparing <head> against <base>`
 //!   follows, the base a dropdown of its own.
-//! - **Each file** (`group::file_row`): its fold chevron, name and folder,
+//! - **Each file** (`file_row::file_row`): its fold chevron, name and folder,
 //!   `+N −M`, and under the pointer its stage, its reviewed mark (which
 //!   folds it away) and `↗` to open it in Files; then, unfolded, its hunks
-//!   (`ferrite_pane::hunks`).
+//!   (`ferrite_pane::hunks`). As the Review's, the first file is open and
+//!   the rest folded until the operator opens them.
 //!
 //! The diff is the Review core's (`ferrite_reviewr::ferrite::review_against`),
 //! read off the UI thread whenever the pane opens, the scope changes or
@@ -205,7 +206,9 @@ pub struct Changes {
     /// Files marked reviewed (folded, their circle filled), each with the
     /// revision of the hunks that were reviewed.
     reviewed: HashMap<String, u64>,
-    folded: HashSet<String>,
+    /// The files shown unfolded: on a read with none of them open, the
+    /// first not reviewed.
+    open: HashSet<String>,
     wrap: bool,
     hide_whitespace: bool,
     /// Test files left out of the list (`is_test_path`).
@@ -251,8 +254,24 @@ impl Changes {
             .collect();
         for path in stale {
             self.reviewed.remove(&path);
-            self.folded.remove(&path);
+            self.open.insert(path);
         }
+    }
+
+    /// A read landed: its files listed, a review of content since changed
+    /// forgotten, and the first file not reviewed open when none is.
+    fn land(&mut self, files: Vec<File>) {
+        self.forget_stale_reviews(&files);
+        self.open.retain(|path| files.iter().any(|file| &file.path == path));
+        if self.open.is_empty() {
+            self.open.extend(
+                files
+                    .iter()
+                    .find(|file| !self.reviewed.contains_key(&file.path))
+                    .map(|file| file.path.clone()),
+            );
+        }
+        self.load = Load::Read(files);
     }
 
     /// List the files Hide test files leaves, every one
@@ -286,7 +305,7 @@ impl Changes {
             scope,
             load: Load::Reading,
             reviewed: HashMap::new(),
-            folded: HashSet::new(),
+            open: HashSet::new(),
             wrap: true,
             hide_whitespace: false,
             hide_tests: false,
@@ -603,14 +622,13 @@ impl ChangesView {
                     return;
                 }
                 if let Some(changes) = view.diffs.get_mut(&diff).filter(|c| c.generation == generation) {
-                    changes.load = match outcome {
+                    match outcome {
                         Ok((files, branches)) => {
                             changes.branches = branches;
-                            changes.forget_stale_reviews(&files);
-                            Load::Read(files)
+                            changes.land(files);
                         }
-                        Err(why) => Load::Failed(why.to_string().into()),
-                    };
+                        Err(why) => changes.load = Load::Failed(why.to_string().into()),
+                    }
                     changes.relist();
                     cx.notify();
                 }
@@ -649,8 +667,7 @@ impl ChangesView {
                     changes.refreshing = false;
                     match files {
                         Ok(files) => {
-                            changes.forget_stale_reviews(&files);
-                            changes.load = Load::Read(files);
+                            changes.land(files);
                             changes.relist();
                         }
                         Err(error) if matches!(changes.load, Load::Read(_)) => {
@@ -710,7 +727,7 @@ impl ChangesView {
         let Some(changes) = self.diffs.get_mut(&diff) else {
             return;
         };
-        changes.folded.remove(path);
+        changes.open.insert(path.to_string());
         changes.relist();
         if let Load::Read(files) = &changes.load {
             let item = files
@@ -748,12 +765,12 @@ impl ChangesView {
                 cx.emit(ChangesEvent::Read { diff, keep_shown: false });
                 return;
             }
-            Verb::CollapseAll => {
+            Verb::CollapseAll => changes.open.clear(),
+            Verb::ExpandAll => {
                 if let Load::Read(files) = &changes.load {
-                    changes.folded = files.iter().map(|file| file.path.clone()).collect();
+                    changes.open = files.iter().map(|file| file.path.clone()).collect();
                 }
             }
-            Verb::ExpandAll => changes.folded.clear(),
             Verb::ToggleWrap => changes.wrap = !changes.wrap,
             Verb::ToggleWhitespace => changes.hide_whitespace = !changes.hide_whitespace,
             Verb::ToggleTests => changes.hide_tests = !changes.hide_tests,
@@ -769,8 +786,8 @@ impl ChangesView {
 
     fn toggle_fold(&mut self, diff: Diff, path: &str, cx: &mut Context<Self>) {
         if let Some(changes) = self.diffs.get_mut(&diff) {
-            if !changes.folded.remove(path) {
-                changes.folded.insert(path.to_string());
+            if !changes.open.remove(path) {
+                changes.open.insert(path.to_string());
             }
             changes.relist();
             cx.notify();
@@ -780,11 +797,11 @@ impl ChangesView {
     fn toggle_reviewed(&mut self, diff: Diff, path: &str, cx: &mut Context<Self>) {
         if let Some(changes) = self.diffs.get_mut(&diff) {
             if changes.reviewed.remove(path).is_some() {
-                changes.folded.remove(path);
+                changes.open.insert(path.to_string());
             } else if let Load::Read(files) = &changes.load {
                 if let Some(file) = files.iter().find(|file| file.path == path) {
                     changes.reviewed.insert(path.to_string(), file.revision);
-                    changes.folded.insert(path.to_string());
+                    changes.open.remove(path);
                 }
             }
             changes.relist();
@@ -1057,7 +1074,7 @@ impl ChangesView {
         cx: &mut Context<Self>,
     ) -> Div {
         use theme::*;
-        let folded = changes.folded.contains(&file.path);
+        let folded = !changes.open.contains(&file.path);
         let reviewed = changes.reviewed.get(&file.path) == Some(&file.revision);
         let (name, dir) = match file.path.rsplit_once('/') {
             Some((dir, name)) => (name.to_string(), dir.to_string()),
@@ -1149,7 +1166,12 @@ impl ChangesView {
                 .into_any_element()
         }))
         .chain([doors.into_any_element()]);
-        let head = ferrite_ui::group::file_row(row_id, !folded, false, parts, cx)
+        let state = if folded {
+            ferrite_ui::file_row::FileRowState::Rest
+        } else {
+            ferrite_ui::file_row::FileRowState::Open
+        };
+        let head = ferrite_ui::file_row::file_row(row_id, state, parts, cx)
             .debug_selector(move || format!("changes-file-{at}"))
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.toggle_fold(diff, &fold_path, cx)));
         let hunks = (!folded).then(|| {
@@ -1234,10 +1256,6 @@ impl ChangesView {
     pub fn stage_failure_for_test(&self, diff: Diff) -> Option<String> {
         let failure = self.diffs.get(&diff)?.stage_failure.as_ref()?;
         Some(format!("{} {}", failure.path, failure.message))
-    }
-
-    pub fn toggle_fold_for_test(&mut self, diff: Diff, path: &str, cx: &mut Context<Self>) {
-        self.toggle_fold(diff, path, cx);
     }
 
 

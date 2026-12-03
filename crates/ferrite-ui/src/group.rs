@@ -1,12 +1,11 @@
 //! A side panel's list, the prototype's `.groups`: named groups (`.gh`),
 //! each over its two-line rows (`.gr`). The Overview's sections, the
 //! Background tab's Running and Finished, a pull request's Checks and
-//! Comments are all one of these. A file's row in Changes and in the Files
-//! tree is the prototype's `.frow` (`file_row`).
+//! Comments are all one of these.
 
 use gpui::component::button::{Button, ButtonVariants};
 use gpui::prelude::*;
-use gpui::{div, px, rgb, AnyElement, App, Div, ElementId, SharedString};
+use gpui::{div, px, rgb, App, Div, ElementId, SharedString};
 
 use crate::status_mark::{status_mark, Mark};
 use crate::theme::*;
@@ -106,50 +105,5 @@ pub fn group_row(
                                 .child(sub),
                         ),
                 ),
-        )
-}
-
-/// A file's row, the prototype's `.frow`: `ROW` high, `S6` either side,
-/// its `parts` (a chevron, the path, the counts) `S4` apart, Geist Mono 12
-/// in `TEXT_2`; `HOVER` under the pointer over `motion::HOVER_ROW`. `open`
-/// (a file shown under its row) inks it `TEXT`; `selected` stands on `SEL`
-/// in `TEXT`. A tab stop; the caller adds the press.
-pub fn file_row(
-    id: impl Into<ElementId>,
-    open: bool,
-    selected: bool,
-    parts: impl IntoIterator<Item = AnyElement>,
-    cx: &App,
-) -> Button {
-    let id = id.into();
-    let key = pointer::hover_key(&id);
-    let ground = if selected {
-        SEL.into()
-    } else {
-        motion::hover_blend(&key, TRANSPARENT.into(), HOVER.into())
-    };
-    let ink = if open || selected { TEXT } else { TEXT_2 };
-    components::button(id)
-        .custom(pointer::button_variant(ground, rgb(ink).into(), ground, cx))
-        .when(ground.a > 0.0, |row| row.bg(ground))
-        .on_hover(motion::hover_row(key))
-        .tab_stop(true)
-        .w_full()
-        .h(px(ROW))
-        .px(px(S6))
-        .text_color(rgb(ink))
-        .child(
-            // The kit lays a button's children in a face of its own, at its
-            // own size and spacing: the parts carry the row's.
-            div()
-                .flex()
-                .items_center()
-                .size_full()
-                .min_w_0()
-                .gap(px(S4))
-                .font_family(FONT_CODE)
-                .font_weight(W_BODY)
-                .text_size(px(T_SM))
-                .children(parts),
         )
 }
