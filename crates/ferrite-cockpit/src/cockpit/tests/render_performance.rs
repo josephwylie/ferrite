@@ -1900,27 +1900,87 @@ fn frames_over(cx: &mut gpui::VisualTestContext, ms: u64) -> usize {
     frames
 }
 
-/// A menu the Cockpit draws settles from its opener (`motion::MENU_IN`):
-/// frames run while it lands, none after, and no Pane is rebuilt.
+/// A float the Cockpit draws over the board: the act that puts it up, and
+/// how long its entrance runs.
+struct Float {
+    name: &'static str,
+    open: fn(&Entity<CockpitView>, &[ThreadKey], &mut gpui::VisualTestContext),
+    ms: u64,
+    /// Whether it lands on the executor's clock, so its frames stop within
+    /// the test: the kit's toast slides on the wall clock.
+    lands: bool,
+}
+
+const FLOATS: [Float; 3] = [
+    Float {
+        name: "a menu",
+        open: |view, threads, cx| {
+            view.update(cx, |view, cx| {
+                view.open_context_menu(MenuTarget::Pane(threads[0]), gpui::point(px(400.), px(300.)), cx)
+            });
+            cx.run_until_parked();
+        },
+        ms: 160,
+        lands: true,
+    },
+    Float {
+        name: "the palette",
+        // Its first frame takes the keyboard from the Composer, whose Pane
+        // redraws its line once; the entrance is every frame after.
+        open: |view, _, cx| {
+            view.update_in(cx, |view, window, cx| {
+                view.open_palette(crate::palette::PaletteScope::All, "", window, cx)
+            });
+            cx.run_until_parked();
+            frames_over(cx, 16);
+        },
+        ms: theme::MOTION_DIALOG.ms + 16,
+        lands: true,
+    },
+    Float {
+        name: "a kit toast",
+        open: |_, _, cx| {
+            cx.update(|window, cx| {
+                use gpui::component::WindowExt;
+                window.push_notification(
+                    gpui::component::notification::Notification::new().message("Server restarted"),
+                    cx,
+                )
+            });
+        },
+        ms: 480,
+        lands: false,
+    },
+];
+
+/// A float comes in over the board with frames of its own — a menu
+/// settling from its opener (`motion::MENU_IN`), the palette on
+/// `dialog-in` over its veil, the kit's toast measuring itself as it
+/// slides — and no Pane is rebuilt for any of them (the kit's stack
+/// upstream rebuilt every view in the window on each frame a toast moved).
+/// One that lands on the executor's clock asks for no frame after.
 #[gpui::test]
-fn a_menu_eases_open_and_rebuilds_no_pane(cx: &mut TestAppContext) {
-    ferrite_ui::motion::testing::drive();
-    let (view, _fake, threads, cx) = solo_board("menu-entrance", cx);
-    view.update(cx, |view, cx| {
-        view.open_context_menu(
-            MenuTarget::Pane(threads[0]),
-            gpui::point(px(400.), px(300.)),
-            cx,
-        )
-    });
-    cx.run_until_parked();
-    let panes = pane_builds(&threads);
-    let frames = frames_over(cx, 160);
-    let built = built_since(&threads, &panes);
-    eprintln!("MENU_OPEN frames={frames} pane_builds={built:?}");
-    assert!(frames > 0, "the menu settles in: entrance frames run");
-    assert_eq!(built, [0], "opening it rebuilt a Pane");
-    assert_eq!(frames_over(cx, 160), 0, "frames stop once it has landed");
+fn a_float_coming_in_rebuilds_no_pane(cx: &mut TestAppContext) {
+    // Ferrite's times hold still, so a minute turning mid-entrance redraws
+    // no transcript.
+    let _clock = hold_wall_clock();
+    bind_production_keys(cx);
+    let (view, _fake, threads, cx) = solo_board("float-entrances", cx);
+    for float in FLOATS {
+        let name = float.name;
+        (float.open)(&view, &threads, cx);
+        let panes = pane_builds(&threads);
+        let frames = frames_over(cx, float.ms);
+        let built = built_since(&threads, &panes);
+        eprintln!("FLOAT_IN {name} frames={frames} pane_builds={built:?}");
+        assert!(frames > 0, "{name} comes in");
+        assert_eq!(built, [0], "{name} coming in rebuilt a Pane");
+        if float.lands {
+            assert_eq!(frames_over(cx, 160), 0, "{name}: frames stop once it has landed");
+        }
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+    }
 }
 
 /// The pointer on a row of a menu the Cockpit draws blends the row's wash
@@ -1959,36 +2019,6 @@ fn a_hover_on_a_menu_row_rebuilds_no_pane(cx: &mut TestAppContext) {
     let built = built_since(&threads, &panes);
     eprintln!("MENU_ROW_HOVER pane_builds={built:?}");
     assert_eq!(built, [0], "a menu row's hover rebuilt a Pane");
-}
-
-/// The kit's toast stack measures a toast as it slides in: that redraws
-/// the stack's own view, never every view in the window (its upstream
-/// `refresh_windows` rebuilt every Pane on every frame a toast moved).
-#[gpui::test]
-fn a_kit_toast_coming_in_rebuilds_no_pane(cx: &mut TestAppContext) {
-    // Ferrite's times hold still, so a minute turning while the toast
-    // comes in redraws no transcript.
-    let _clock = hold_wall_clock();
-    let (_view, _fake, threads, cx) = solo_board("kit-toast", cx);
-    cockpit_renders_over(cx, 2_500);
-    let panes = pane_builds(&threads);
-    cx.update(|window, cx| {
-        use gpui::component::WindowExt;
-        window.push_notification(
-            gpui::component::notification::Notification::new().message("Server restarted"),
-            cx,
-        )
-    });
-    // Each frame moves the clock the kit's card slides on, so it passes
-    // through its fractional offsets.
-    for _ in 0..30 {
-        cx.executor().advance_clock(Duration::from_millis(16));
-        cx.run_until_parked();
-        display_frames(cx);
-    }
-    let built = built_since(&threads, &panes);
-    eprintln!("KIT_TOAST_IN pane_builds={built:?}");
-    assert_eq!(built, [0], "a toast sliding in rebuilt a Pane");
 }
 
 /// The kit's toast card moves as Ferrite's own toasts do (the vendored
@@ -2253,27 +2283,6 @@ fn nav_rebuilds_starve_no_review_slide(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     plays_beside_nav_rebuilds(&view, theme::MOTION_SLIDE.ms, "review open", cx);
-}
-
-/// The palette comes in on `dialog-in` over its veil darkening in: frames
-/// while it does, no Pane rebuilt for them, none once it has landed.
-#[gpui::test]
-fn the_palette_comes_in_and_rebuilds_no_pane(cx: &mut TestAppContext) {
-    let (view, _fake, threads, cx) = solo_board("palette-entrance", cx);
-    view.update_in(cx, |view, window, cx| {
-        view.open_palette(crate::palette::PaletteScope::All, "", window, cx)
-    });
-    cx.run_until_parked();
-    // Its first frame takes the keyboard from the Composer, whose Pane
-    // redraws its line once; the entrance is every frame after.
-    let mut frames = frames_over(cx, 16);
-    let panes = pane_builds(&threads);
-    frames += frames_over(cx, theme::MOTION_DIALOG.ms + 16);
-    let built = built_since(&threads, &panes);
-    eprintln!("PALETTE_ENTRANCE frames={frames} pane_builds={built:?}");
-    assert!(frames > 0, "the palette comes in");
-    assert_eq!(built, [0], "its entrance rebuilt a Pane");
-    assert_eq!(display_frames(cx), 0, "landed: no more frames");
 }
 
 /// The model picker opens in its place — no frame drawn blank while it

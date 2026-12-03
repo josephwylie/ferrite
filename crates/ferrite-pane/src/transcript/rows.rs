@@ -1042,7 +1042,7 @@ mod tests {
             delegates: ["a".to_owned(), "b".to_owned()].into(),
             ..shape()
         };
-        assert_eq!(kinds(&transcript, &started), [Prompt, Group, Activity]);
+        assert_eq!(kinds(&transcript, &started), [Prompt, Agents, Activity]);
     }
 
     /// The running turn's shape: its header under its prompt, its live row

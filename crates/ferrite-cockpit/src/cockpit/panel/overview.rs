@@ -253,11 +253,12 @@ mod tests {
     fn an_overview_keeps_two_machines_threads_apart() {
         let mut overview = OverviewView::default();
         let (mine, boxes) = (ThreadKey::fixture(0, 3), ThreadKey::fixture(1, 3));
-        overview.scroll(mine);
-        overview.scroll(boxes);
-        assert_eq!(overview.scrolls.len(), 2);
+        let (read_to, top) = (gpui::point(px(0.), px(-120.)), gpui::Point::default());
+        overview.scroll(mine).set_offset(read_to);
+        assert_eq!(overview.scroll(boxes).offset(), top, "box's starts at the top");
+        overview.scroll(boxes).set_offset(gpui::point(px(0.), px(-40.)));
         overview.retain_threads(|key| key != boxes);
-        assert!(overview.scrolls.contains_key(&mine));
-        assert!(!overview.scrolls.contains_key(&boxes));
+        assert_eq!(overview.scroll(mine).offset(), read_to, "this computer's keeps its place");
+        assert_eq!(overview.scroll(boxes).offset(), top, "box's went with it");
     }
 }

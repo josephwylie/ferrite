@@ -380,13 +380,9 @@ fn a_changed_files_tab_offers_show_changes(cx: &mut TestAppContext) {
     }
     std::fs::write(checkout.join("fresh.rs"), "new\n").unwrap();
     view.update(cx, |view, cx| view.run_opener(thread, Opener::Changes, cx));
-    for _ in 0..400 {
-        tick(cx);
-        if view.read_with(cx, |view, cx| view.tools.changes.read(cx).files_read(Diff::Changes(thread)).is_some()) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    until(cx, |cx| {
+        view.read_with(cx, |view, cx| view.tools.changes.read(cx).files_read(Diff::Changes(thread)).is_some())
+    });
     open(&view, thread, &checkout.join("src/lib.rs"), true, cx);
     assert!(cx.debug_bounds("files-open").is_some());
     assert!(cx.debug_bounds("files-show-changes").is_none(), "unchanged");

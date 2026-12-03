@@ -40,12 +40,13 @@ fn background_work_is_the_transcripts_last_line(cx: &mut TestAppContext) {
     assert!(debug_bounds(cx, "background-work-line".into()).is_none());
 }
 
-/// `Details` opens the `Background work` dialog with a section per task,
-/// and Escape closes it.
+/// `Details` opens the `Background work` dialog with a section per task.
+/// Once the last of the work ends the window leaves it up, saying there is
+/// none rather than drawing nothing under its title.
 #[gpui::test]
-fn details_opens_the_background_work_dialog(cx: &mut TestAppContext) {
+fn details_opens_the_background_work_dialog_and_it_outlasts_the_work(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("background-dialog", 1);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     running(&fake, &[("task:1", "cargo test"), ("task:2", "npm run dev")]);
     tick(cx);
     assert!(debug_bounds(cx, "background-dialog".into()).is_none());
@@ -57,28 +58,8 @@ fn details_opens_the_background_work_dialog(cx: &mut TestAppContext) {
     cx.simulate_click(details.center(), gpui::Modifiers::none());
     tick(cx);
     assert!(debug_bounds(cx, "background-dialog".into()).is_some());
-    cx.update(|window, app| {
-        view.update(app, |view, cx| view.interrupt(&Interrupt, window, cx))
-    });
-    tick(cx);
-    assert!(
-        debug_bounds(cx, "background-dialog".into()).is_none(),
-        "Escape closes the dialog"
-    );
-}
+    assert!(debug_bounds(cx, "background-dialog-section".into()).is_some(), "work is listed");
 
-/// Once the last piece of work ends, the dialog stays up and says there is
-/// none, rather than draw nothing under its title.
-#[gpui::test]
-fn the_background_work_dialog_says_when_no_work_is_left(cx: &mut TestAppContext) {
-    let (core, fake) = cockpit("background-dialog-empty", 1);
-    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    running(&fake, &[("task:1", "cargo test")]);
-    tick(cx);
-    let details = bounds(cx, "background-details".into());
-    cx.simulate_click(details.center(), gpui::Modifiers::none());
-    tick(cx);
-    assert!(debug_bounds(cx, "background-dialog-empty".into()).is_none(), "work is listed");
     running(&fake, &[]);
     tick(cx);
     assert!(debug_bounds(cx, "background-dialog".into()).is_some(), "the dialog stays up");

@@ -305,11 +305,7 @@ fn the_stage_button_moves_a_file_into_and_out_of_the_index(cx: &mut TestAppConte
     assert!(staged(&repo).is_empty());
     let button = cx.debug_bounds("changes-stage-0").expect("a stage button on the first file");
     cx.simulate_click(button.center(), gpui::Modifiers::none());
-    let started = std::time::Instant::now();
-    while staged(&repo).is_empty() && started.elapsed() < READ_LOST_AFTER {
-        tick(cx);
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    until(cx, |_| !staged(&repo).is_empty());
     assert_eq!(staged(&repo), ["a.rs"]);
 }
 
@@ -322,25 +318,13 @@ fn reread(view: &Entity<CockpitView>, thread: ThreadKey, cx: &mut gpui::VisualTe
     wait_for_changes(view, thread, cx, |changes, diff| changes.files_read(diff).is_some());
 }
 
-const READ_LOST_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
-
 fn wait_for_changes(
     view: &Entity<CockpitView>,
     thread: ThreadKey,
     cx: &mut gpui::VisualTestContext,
     ready: impl Fn(&ferrite_tools::changes::ChangesView, Diff) -> bool,
 ) {
-    // By the clock, not by a count of looks: git reading a large diff on a
-    // loaded runner takes longer than any count that is quick here.
-    let started = std::time::Instant::now();
-    loop {
-        tick(cx);
-        if view.read_with(cx, |view, cx| ready(view.tools.changes.read(cx), Diff::Changes(thread))) {
-            return;
-        }
-        assert!(started.elapsed() < READ_LOST_AFTER, "the read never landed");
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    until(cx, |cx| view.read_with(cx, |view, cx| ready(view.tools.changes.read(cx), Diff::Changes(thread))));
 }
 
 #[gpui::test]

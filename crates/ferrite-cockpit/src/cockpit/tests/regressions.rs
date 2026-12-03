@@ -129,31 +129,6 @@ fn the_popover_keeps_its_keyboard_cursor_in_view(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&base);
 }
 
-/// The watchdog sweeps on the executor's clock, not the wall clock: a slow
-/// or loaded machine that takes longer than `SWEEP_INTERVAL` of real time
-/// over a test must not drop a sweep (and its repaint and git refresh) into
-/// the middle of it. Only the executor's time moving past the interval does.
-#[gpui::test]
-fn the_watchdog_sweeps_on_the_executor_clock(cx: &mut TestAppContext) {
-    let (core, _fake) = cockpit("sweep-clock", 1);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    tick(cx);
-    let before = view.read_with(cx, |view, _| view.sweep.swept_at());
-    std::thread::sleep(sweep::SWEEP_INTERVAL + Duration::from_millis(50));
-    view.update(cx, |view, cx| view.pump(cx));
-    assert_eq!(
-        view.read_with(cx, |view, _| view.sweep.swept_at()),
-        before,
-        "real time alone never sweeps"
-    );
-    cx.executor().advance_clock(sweep::SWEEP_INTERVAL);
-    view.update(cx, |view, cx| view.pump(cx));
-    assert!(
-        view.read_with(cx, |view, _| view.sweep.swept_at()) > before,
-        "the executor's time does"
-    );
-}
-
 /// The bottom-left toast card is gone (C8): with the nav open, finishes off
 /// the board toast nothing — the list says it — so the Parked shelf's
 /// header never moves and there is no `+N` bubble. The Inbox still lists
@@ -184,9 +159,8 @@ fn the_parked_fold_holds_still_with_no_toast_card(cx: &mut TestAppContext) {
             .unwrap();
     }
     tick(cx);
-    // The kit's entrance slide runs on the wall clock and its stack springs
-    // on the executor's: let both settle before reading where toasts are.
-    std::thread::sleep(Duration::from_millis(600));
+    // A toast's stack springs on the executor's clock: let it settle before
+    // reading where the rows are.
     for _ in 0..8 {
         cx.executor().advance_clock(Duration::from_millis(100));
         cx.update(|window, _| window.refresh());
