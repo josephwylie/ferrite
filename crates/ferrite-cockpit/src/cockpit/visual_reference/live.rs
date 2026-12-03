@@ -723,13 +723,11 @@ fn scenario(
         }
         live.shot(&format!("codex-toast-{round}"));
         live.dump(codex, "codex asking");
-        // The toast's `1 allow`, clicked.
-        let selector = format!("toast-allow-{}", codex.thread().get());
-        if !live.click(&selector, Modifiers::default()) {
-            focus_thread(live, codex);
-            live.key("1");
-            focus_thread(live, claude);
-        }
+        // The toast, pressed, opens the request; `1` allows it there.
+        live.click(&format!("toast-{}", codex.thread().get()), Modifiers::default());
+        focus_thread(live, codex);
+        live.key("1");
+        focus_thread(live, claude);
         if !allowed {
             allowed = shoot_running_suite(live, codex, 1, "codex-running");
         }
@@ -742,18 +740,16 @@ fn scenario(
     live.dump(codex, "codex after turn 1");
 
     if wants("deny") {
-        // ---- the toast's `3 deny`
+        // ---- the toast opens the request; `3` denies it there
         focus_thread(live, codex);
         live.send("Create a file NOTES.md containing one line: hello.");
         focus_thread(live, claude);
         codex_turns += 1;
         if asks_or_ends(live, "codex asks to write (toast)", codex, codex_turns, 240) {
             live.shot("codex-toast-deny");
-            let selector = format!("toast-deny-{}", codex.thread().get());
-            if !live.click(&selector, Modifiers::default()) {
-                focus_thread(live, codex);
-                live.key("3");
-            }
+            live.click(&format!("toast-{}", codex.thread().get()), Modifiers::default());
+            focus_thread(live, codex);
+            live.key("3");
             live.shot("codex-toast-denied");
         }
         live.wait("codex turn 2 ends", 240, &move |view, cx| {

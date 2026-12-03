@@ -1,6 +1,5 @@
 //! The Decision's answer paths and keys (WP-F). One door answers an
-//! approval whatever surface asked — the transcript's Decision row or a
-//! toast.
+//! approval whatever surface asked (`answer_approval_request`).
 //!
 //! `DecisionsView` (`ferrite_pane::decision`, ADR 0041) keeps the thread
 //! rules and each Pane's forms, answers the Decision keys, and says each
@@ -9,7 +8,6 @@
 //! from a snapshot the root takes (`decision_inputs`), as values the cell
 //! and the transcript draw themselves.
 
-use super::subagents::shown_on;
 use super::*;
 use ferrite_core::activity::{DecisionHandle, PendingDecision, Subject};
 use ferrite_pane::decision::{self, ApprovalChoice, Cards, ThreadRule};
@@ -148,46 +146,6 @@ impl CockpitView {
             .thread(thread)?
             .workspace()
             .map(|workspace| workspace.cwd().to_path_buf())
-    }
-
-    /// The approval `thread` waits on: the one its Pane shows, else Main's,
-    /// else any.
-    fn pending_approval(&self, thread: ThreadKey, cx: &App) -> Option<PendingDecision> {
-        let pending = self.cockpit.read(cx).thread(thread)?.pending_decisions();
-        let approval = |request: &&PendingDecision| {
-            matches!(request.decision.kind, ferrite_core::DecisionKind::Approval)
-                && !request.submitting
-        };
-        let pane = self.pane_for(thread).map(|index| &self.panes[index]);
-        pending
-            .iter()
-            .filter(approval)
-            .find(|request| pane.is_some_and(|pane| shown_on(pane.read(cx), request)))
-            .or_else(|| {
-                pending
-                    .iter()
-                    .filter(approval)
-                    .find(|request| matches!(request.subject, Some(Subject::Main) | None))
-            })
-            .or_else(|| pending.iter().find(approval))
-            .cloned()
-    }
-
-    /// Answer `thread`'s approval with one of its three options — the one
-    /// door the Decision row, the wall and a toast share. `note` rides the
-    /// answer: a denial's message, or the Thread's next prompt after an
-    /// allow.
-    pub(crate) fn answer_approval(
-        &mut self,
-        thread: ThreadKey,
-        choice: ApprovalChoice,
-        note: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(request) = self.pending_approval(thread, cx) {
-            self.answer_approval_request(thread, &request, choice, note, Some(window), cx);
-        }
     }
 
     /// One approval's answer (D-4). 1 allows. 2 adopts the provider's

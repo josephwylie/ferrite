@@ -15,12 +15,12 @@ use std::time::{Duration, Instant};
 
 use ferrite_core::notifications::{DecisionNoticeId, NoticeId, Notifications, RequestKind};
 use ferrite_core::{MachineId, ThreadId, ThreadKey};
+use gpui::component::button::Button;
 use gpui::prelude::*;
-use gpui::{div, px, rgb, AnyElement, App, Div, SharedString, Stateful, Window};
+use gpui::{div, px, rgb, App, Div, SharedString, Window};
 
-use ferrite_ui::components;
-use ferrite_ui::pointer::{Pointer, PointerPressed};
 use ferrite_ui::theme::*;
+use ferrite_ui::{components, icons};
 
 /// One alert as a system notification, which the window posts.
 #[derive(Clone, Debug, PartialEq)]
@@ -42,13 +42,6 @@ pub struct Posting {
     pub cwd: Option<std::path::PathBuf>,
 }
 
-/// A toast's quick answer to its request (`1 allow`, `3 deny`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum QuickAnswer {
-    Allow,
-    Deny,
-}
-
 /// What a click or a key on the Inbox's surfaces means. The cockpit answers
 /// each against the core and repaints. A Notice's and a request's ids are
 /// their machine's, so each verb names the machine it is about.
@@ -63,8 +56,6 @@ pub enum Verb {
     OpenDecision(MachineId, DecisionNoticeId),
     /// Hide one live request until its handle changes or ends.
     DismissDecision(MachineId, DecisionNoticeId),
-    /// A toast's `1 allow` / `3 deny`.
-    Answer(MachineId, DecisionNoticeId, QuickAnswer),
 }
 
 pub type Handle = Rc<dyn Fn(Verb, &mut Window, &mut App)>;
@@ -111,7 +102,7 @@ pub enum State {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Detail {
     /// `Bash wants to run gh issue close 212`: the command's head (up to
-    /// its first option), set as inline code in a toast.
+    /// its first option).
     Run {
         tool: SharedString,
         command: SharedString,
@@ -594,191 +585,102 @@ impl Default for NeedsYou {
 
 // ---------------------------------------------------------- marks, words
 
-/// A row's or toast's mark, typed in its 2-cell column: `◆` for an
-/// approval and `?` for a question, both `WARN`; `✗` `DANGER` for a
-/// failure; `✓` `TEXT_2` for a turn that finished.
+/// A toast's mark, an icon in its state's ink: a request's kind in `WARN`
+/// (`SHIELD_QUESTION` for an approval, `MESSAGE_CIRCLE_QUESTION` for a
+/// question), `X_CIRCLE` in `DANGER` for a failure, `CHECK_CIRCLE` in `OK`
+/// for a turn that finished; an idle row, which never toasts, its
+/// `TERMINAL` in `TEXT_3`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Mark(&'static str, u32);
 
 fn mark(state: State) -> Mark {
     match state {
-        State::NeedsYou(RequestKind::Permission) => Mark("\u{25c6}", WARN),
-        State::NeedsYou(RequestKind::Question) => Mark("?", WARN),
-        State::Failed => Mark("\u{2717}", DANGER),
-        State::Done => Mark("\u{2713}", TEXT_2),
-        State::Idle => Mark("", TEXT_2),
+        State::NeedsYou(RequestKind::Permission) => Mark(icons::SHIELD_QUESTION, WARN),
+        State::NeedsYou(RequestKind::Question) => Mark(icons::MESSAGE_CIRCLE_QUESTION, WARN),
+        State::Failed => Mark(icons::X_CIRCLE, DANGER),
+        State::Done => Mark(icons::CHECK_CIRCLE, OK),
+        State::Idle => Mark(icons::TERMINAL, TEXT_3),
+    }
+}
+
+/// What a toast says under its title: its word, then what the request
+/// needs or what became of the turn (`needs you · Bash wants to run gh
+/// issue close 212`, `done · worked for 3m 12s`).
+fn toast_line(row: &Row) -> SharedString {
+    match row.detail.text() {
+        detail if detail.is_empty() => row.word().into(),
+        detail => format!("{} \u{b7} {detail}", row.word()).into(),
     }
 }
 
 // ---------------------------------------------------------------- toasts
 
-/// A quick answer's button: the word (sentence case, a button's) in `ink`,
-/// then its key as a hint in `TEXT_2` (`Allow 1`, `Open ⏎`), on a
-/// `CTL_XS` button of the float's hover fill (`HOVER`), radius
-/// `R_CTL`.
-fn quick_pill(key: &'static str, word: &'static str, ink: gpui::Hsla) -> Div {
+/// A toast (the prototype's `.toast`, FL-18), `width` wide: a float with no
+/// buttons and no close. Pressed anywhere, it opens what it is about, on
+/// whichever machine.
+pub fn toast(row: &Row, handle: Handle, width: f32, cx: &App) -> Button {
+    let tag = crate::RowTag::of(row.thread, row.elsewhere);
+    let verb = row.open_verb();
+    let ground = rgb(FLOAT).into();
+    components::faded_button(tag.id("toast"), ground, ground, ground, rgb(TEXT).into(), cx)
+        .debug_selector(move || tag.key("toast").to_string())
+        .occlude()
+        .w(px(width))
+        .h_auto()
+        .p(px(S4))
+        .rounded(px(R_CARD))
+        .shadow(components::lift())
+        .child(toast_parts(row))
+        .on_click(move |_, window, cx| handle(verb.clone(), window, cx))
+}
+
+/// A toast on its way out (`ToastStage`): the same float, answering no
+/// pointer — nothing under it occluded, none of the live toast's
+/// selectors (`toast-leaving`).
+pub fn toast_face(row: &Row, width: f32) -> Div {
+    components::float_ground()
+        .debug_selector(|| "toast-leaving".into())
+        .w(px(width))
+        .p(px(S4))
+        .child(toast_parts(row))
+}
+
+/// What a toast holds, `S4` apart: its mark (`ICON`) beside its title
+/// (`T_MD`, `W_LABEL`, on `LH_TOAST`) over its line (`toast_line`: `T_SM`,
+/// `TEXT_3`, on `LH_MD`), each one line.
+fn toast_parts(row: &Row) -> Div {
+    let Mark(icon, ink) = mark(row.state);
     div()
         .flex()
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .gap(px(S3))
-        .h(px(CTL_XS))
-        .px(px(S4))
-        .rounded(px(R_CTL))
-        .bg(HOVER)
-        .whitespace_nowrap()
-        .child(div().text_color(ink).child(word))
-        .child(components::glyph(key, TEXT_2))
-}
-
-/// A quick answer in a toast: its pill, its word `TEXT`, under the
-/// pointer a step up over the one blend (`hover_quick`).
-fn quick_button(
-    id: impl Into<gpui::ElementId>,
-    key: &'static str,
-    word: &'static str,
-) -> Stateful<Div> {
-    let id = id.into();
-    let blend = ferrite_ui::pointer::hover_key(&id);
-    quick_pill(key, word, rgb(TEXT).into())
-        .id(id)
-        .hover_quick(blend)
-        .press_float()
-}
-
-/// A toast (the prototype's `.toast`, FL-18), in the float grammar with no
-/// close: the head (`◆ needs you · <title>`; `✓ done · <title>` for a
-/// finished turn), one body line,
-/// and the quick answers — `Allow 1` `Deny 3` `Open ⏎` for an approval,
-/// `Open ⏎` alone for a question or a finished turn — on whichever
-/// machine.
-pub fn toast(row: &Row, handle: Handle, width: f32) -> Div {
-    toast_card(row, Some(handle), width)
-}
-
-/// A toast on its way out (`ToastStage`): the same card, answering no
-/// pointer — its answers drawn at rest and pressing nothing, nothing under
-/// it occluded, none of the live toast's selectors (`toast-leaving`).
-pub fn toast_face(row: &Row, width: f32) -> Div {
-    toast_card(row, None, width)
-}
-
-fn toast_card(row: &Row, handle: Option<Handle>, width: f32) -> Div {
-    let tag = crate::RowTag::of(row.thread, row.elsewhere);
-    let machine = row.thread.machine();
-    let word = row.word();
-    let body: AnyElement = match &row.detail {
-        Detail::Run { tool, command } => div()
-            .flex()
-            .min_w_0()
-            .overflow_hidden()
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .text_color(rgb(TEXT))
-                    .child(format!("{tool} wants to run\u{a0}")),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(rgb(TEXT))
-                    .child(command.clone()),
-            )
-            .into_any_element(),
-        detail => div()
-            .min_w_0()
-            .truncate()
-            .text_color(rgb(TEXT))
-            .child(SharedString::from(detail.text()))
-            .into_any_element(),
-    };
-    let mut answers: Vec<(&'static str, &'static str, &'static str, Verb)> = Vec::new();
-    if let (RowTarget::Decision(id), State::NeedsYou(RequestKind::Permission)) =
-        (&row.target, row.state)
-    {
-        answers.push((
-            "toast-allow",
-            "1",
-            "Allow",
-            Verb::Answer(machine, id.clone(), QuickAnswer::Allow),
-        ));
-        answers.push((
-            "toast-deny",
-            "3",
-            "Deny",
-            Verb::Answer(machine, id.clone(), QuickAnswer::Deny),
-        ));
-    }
-    answers.push(("toast-open", "\u{23ce}", "Open", row.open_verb()));
-    let buttons = answers.into_iter().map(|(name, key, word, verb)| {
-        let Some(handle) = handle.clone() else {
-            return quick_pill(key, word, rgb(TEXT).into()).into_any_element();
-        };
-        quick_button(tag.id(name), key, word)
-            .debug_selector(move || tag.key(name).to_string())
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                handle(verb.clone(), window, cx)
-            })
-            .into_any_element()
-    });
-    let card = match handle {
-        Some(_) => ferrite_ui::menu::float()
-            .debug_selector(move || tag.key("toast").to_string())
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation()),
-        None => components::float_ground()
-            .p(px(0.))
-            .debug_selector(|| "toast-leaving".into()),
-    };
-    card.w(px(width))
+        .items_start()
+        .gap(px(S4))
+        .w_full()
+        .min_w_0()
+        .child(icons::icon(icon, ICON, ink))
         .child(
             div()
                 .flex()
-                .items_center()
-                .justify_between()
-                .h(px(ROW))
-                .px(px(FLOAT_PAD_X))
-                .whitespace_nowrap()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
                 .child(
                     div()
-                        .flex()
-                        .flex_1()
-                        .min_w_0()
-                        .items_center()
-                        // `◆ needs you` is one run, as the prototype types
-                        // it: the mark, a space, the word, in the word's ink.
-                        .child(components::glyph(
-                            format!("{} {word}", mark(row.state).0),
-                            word_ink(word),
-                        ))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(rgb(TEXT_2))
-                                .child(SharedString::from(format!(" \u{b7} {}", row.title))),
-                        ),
+                        .truncate()
+                        .text_size(px(T_MD))
+                        .line_height(px(LH_TOAST))
+                        .font_weight(W_LABEL)
+                        .text_color(rgb(TEXT))
+                        .child(row.title.clone()),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(T_SM))
+                        .line_height(px(LH_MD))
+                        .font_weight(W_BODY)
+                        .text_color(rgb(TEXT_3))
+                        .child(toast_line(row)),
                 ),
-        )
-        .child(
-            div()
-                .flex()
-                .h(px(ROW))
-                .items_center()
-                .min_w_0()
-                .px(px(FLOAT_PAD_X))
-                .child(body),
-        )
-        .child(
-            div()
-                .flex()
-                .gap(px(S3))
-                .px(px(FLOAT_PAD_X))
-                .pb(px(S4))
-                .children(buttons),
         )
 }
 
@@ -787,8 +689,8 @@ fn toast_card(row: &Row, handle: Option<Handle>, width: f32) -> Div {
 /// new one enters and the same one stays put); one that goes on its own —
 /// read elsewhere, resolved, timed out or replaced — leaves as its face
 /// (`toast_face`), fading over `motion::TOAST` (`motion::toast_out`),
-/// under whatever stands next. One the operator answers from the toast goes
-/// at once (`dismiss`). Under reduced motion nothing lingers.
+/// under whatever stands next. One the operator presses goes at once
+/// (`dismiss`). Under reduced motion nothing lingers.
 #[derive(Default)]
 pub struct ToastStage(ferrite_ui::motion::Exits<Row>);
 
@@ -810,8 +712,8 @@ impl ToastStage {
         )
     }
 
-    /// The operator answered or opened the standing toast: it goes at once,
-    /// as everything they dismiss does — only a toast that leaves on its own
+    /// The operator pressed the standing toast: it goes at once, as
+    /// everything they dismiss does — only a toast that leaves on its own
     /// fades.
     pub fn dismiss(&mut self) {
         self.0.dismiss();
@@ -878,7 +780,7 @@ mod tests {
 
     /// A toast that goes leaves for `TOAST_OUT`, while the same one standing
     /// on (its words updated) stays put; a new one replacing it sends the
-    /// old one out under it; one the operator answers goes at once. Reduced
+    /// old one out under it; one the operator presses goes at once. Reduced
     /// motion keeps nothing leaving.
     #[test]
     fn the_toast_stage_lets_a_toast_go_softly_and_keeps_one_that_stays() {
@@ -920,7 +822,7 @@ mod tests {
         stage.dismiss();
         assert!(
             stage.stage(None, ms(3_010), false).is_none(),
-            "answered: it goes at once"
+            "pressed: it goes at once"
         );
 
         let mut reduced = ToastStage::default();
@@ -971,30 +873,36 @@ mod tests {
         );
     }
 
-    /// The marks and words (WP-E): `◆`/`?` needs you in attention, `✗`
-    /// failed in red, `✓` done muted — and the badge never borrows red.
+    /// A toast's mark and line (the prototype's `.toast`): a request's kind
+    /// in attention, a failure in red, a finish in green, and under the
+    /// title the lexicon's word before what the row is about.
     #[test]
-    fn the_marks_and_words_follow_the_lexicon() {
-        let waiting = row(State::NeedsYou(RequestKind::Permission), Detail::None);
-        assert_eq!(waiting.word(), words::NEEDS_YOU);
-        assert_eq!(word_ink(waiting.word()), WARN);
-        assert_eq!(mark(waiting.state), Mark("\u{25c6}", WARN));
+    fn a_toast_marks_and_words_its_row_by_the_lexicon() {
+        let waiting = row(
+            State::NeedsYou(RequestKind::Permission),
+            Detail::Run {
+                tool: "Bash".into(),
+                command: "gh issue close 212".into(),
+            },
+        );
+        assert_eq!(mark(waiting.state), Mark(icons::SHIELD_QUESTION, WARN));
+        assert_eq!(
+            toast_line(&waiting),
+            "needs you \u{b7} Bash wants to run gh issue close 212"
+        );
         assert_eq!(
             mark(State::NeedsYou(RequestKind::Question)),
-            Mark("?", WARN)
+            Mark(icons::MESSAGE_CIRCLE_QUESTION, WARN)
         );
         let failed = row(State::Failed, Detail::Words("357 passed; 2 failed".into()));
+        assert_eq!(mark(failed.state), Mark(icons::X_CIRCLE, DANGER));
         assert_eq!(
-            (failed.word(), word_ink(failed.word())),
-            (words::FAILED, DANGER)
+            toast_line(&failed),
+            format!("{} \u{b7} 357 passed; 2 failed", words::FAILED)
         );
-        assert_eq!(mark(State::Failed), Mark("\u{2717}", DANGER));
         let done = row(State::Done, Detail::None);
-        assert_eq!(
-            (done.word(), word_ink(done.word())),
-            (words::DONE, TEXT_2)
-        );
-        assert_eq!(mark(State::Done), Mark("\u{2713}", TEXT_2));
+        assert_eq!(mark(done.state), Mark(icons::CHECK_CIRCLE, OK));
+        assert_eq!(toast_line(&done), "done", "nothing more to say");
         const { assert!(ROW_TEXT_CELLS >= 40) };
     }
 

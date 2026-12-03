@@ -177,8 +177,9 @@ pub const LIFT_SPREAD: f32 = -12.0;
 
 pub const FONT_UI: &str = "Inter";
 pub const FONT_CODE: &str = "Geist Mono";
-/// The face that draws the key glyphs Geist Mono lacks (`⌘` `⏎` `⌥`), as
-/// the prototype's Chromium falls back to it on macOS.
+/// The face that draws a key cap's glyphs past the Latin set (`⌘` `⏎` `⇧`
+/// `⌥`): the prototype loads Geist Mono's Latin subset alone, so its
+/// Chromium falls back to Menlo for them on macOS.
 pub const FONT_KEYS: &str = "Menlo";
 
 /// Key caps and project tags (in `FONT_CODE`).
@@ -201,6 +202,9 @@ pub const TX_LINE_RATIO: f32 = 1.5;
 /// The Composer's input: `T_LG` on 20.
 pub const LH_LG: f32 = 20.0;
 pub const LH_CODE: f32 = 19.0;
+/// A toast's title: `T_MD` at the prototype's `.toast` 1.35 (17.55),
+/// whole. The line under it, `T_SM` at 1.35 (16.2), draws on `LH_MD`.
+pub const LH_TOAST: f32 = 18.0;
 
 /// What is read.
 pub const W_BODY: FontWeight = FontWeight(450.0);
@@ -311,6 +315,8 @@ pub const SETTINGS_ASIDE_W: f32 = 168.0;
 pub const SET_H: f32 = 62.0;
 pub const SET_ICON: f32 = 36.0;
 pub const DETAILS_W: f32 = 300.0;
+/// A meter under its reading (`.meter`'s `margin-top`).
+pub const METER_TOP: f32 = 7.0;
 pub const FIND_W: f32 = 300.0;
 pub const TOAST_W: f32 = 240.0;
 /// An image the agent read, as a thumbnail.
@@ -796,7 +802,7 @@ pub fn init_components(cx: &mut gpui::App) {
     // keeps their margins on a Composer (`TOAST_FOOT`).
     theme.notification.placement = gpui::Anchor::BottomRight;
     theme.notification.margins = gpui::base::Edges {
-        top: px(HEAD + HEAD + TOAST_TOP),
+        top: px(HEAD + HEAD + TOAST_GAP),
         right: px(TOAST_BOX_RIGHT),
         bottom: px(TOAST_FOOT),
         left: px(S4),
@@ -1318,21 +1324,15 @@ pub const MODEL_PICKER_RAIL_ICON: f32 = ICON_LG + S2;
 pub const MODEL_PICKER_PILL_W: f32 = S2;
 pub const REASONING_W: f32 = 12.0 * S6;
 pub const TOOLTIP_MAX_W: f32 = 20.0 * S6;
-/// **A toast** hangs top right of the transcript's column, `TOAST_TOP`
-/// under what it clears, never over the Composer the operator types in nor
-/// the right panel: `TOAST_W` wide (less where the board is narrower), its
-/// right edge `TOAST_BOX_RIGHT` in from the board's (the panel's left while
-/// it shows), under a Pane's head or tab strip (`HEAD`), so it
-/// covers no head's controls (the kit's toast stack stands low on the
-/// right, `TOAST_FOOT`).
-/// One row of head (`◆ needs you · <title>`), one body line, then
-/// the quick answers: `CTL_XS` buttons (`Allow 1`, `Deny 3`, `Open ⏎`),
-/// `S4` over the float's edge.
-pub const TOAST_BOX_RIGHT: f32 = S6;
-pub const TOAST_TOP: f32 = S4;
+/// **A Thread's toast** (the prototype's `.toast`) stands `TOAST_GAP` in
+/// from the top right corner of the board's pane, over its head, short of
+/// the right panel and of a Details card in the way: `TOAST_W` wide (less
+/// where the pane is narrower), its mark beside its title over one line,
+/// `S4` apart inside `S4`, the title on `LH_TOAST`.
+pub const TOAST_GAP: f32 = S4;
 /// The kit's toasts (a copy's, a setup sync's) stand over the Composer of
 /// the board's lower right Pane, the newest lowest: their right edge on
-/// the Composer box's, their foot `TOAST_TOP` over its band, or over what
+/// the Composer box's, their foot `TOAST_GAP` over its band, or over what
 /// the operator answers at the transcript's foot (a Decision's card, a
 /// failed turn's Retry) when they would cover it
 /// (`cockpit::toasts::toast_home`).
@@ -1340,8 +1340,9 @@ pub const TOAST_TOP: f32 = S4;
 /// `TOAST_FOOT` over the window's foot, `TOAST_BOX_RIGHT` in from the
 /// board's right edge, clear of where a draft's Composer and band would
 /// be.
+pub const TOAST_BOX_RIGHT: f32 = S6;
 pub const TOAST_FOOT: f32 =
-    BAR_LG + COMPOSER_HERO_INPUT_H + BAR_LG + BAR_LG + TOAST_TOP;
+    BAR_LG + COMPOSER_HERO_INPUT_H + BAR_LG + BAR_LG + TOAST_GAP;
 /// A kit toast at its tallest: its title, a bar or two lines, and the
 /// caption row its buttons end.
 pub const TOAST_KIT_H: f32 = 7.0 * S6;

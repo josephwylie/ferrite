@@ -1202,10 +1202,10 @@ fn the_same_repository_on_two_machines_is_two_projects(cx: &mut TestAppContext) 
     assert_eq!(tooltip_at(cx, mark.center()).as_deref(), Some("On box"));
 }
 
-/// Details names the checkout a Thread works in: this computer's is the
-/// `Local checkout`, a linked machine's just its `Checkout`.
+/// Details names the machine a Thread works on: `This computer`, or a
+/// linked machine by its name.
 #[gpui::test]
-fn only_this_computers_checkout_is_local_in_details(cx: &mut TestAppContext) {
+fn details_names_the_machine_a_thread_works_on(cx: &mut TestAppContext) {
     let (mut core, _fake, machines, _agents) = two_machines("details-checkout", 1);
     let mine = core.threads()[0];
     let on_box = machines.held(1).unwrap();
@@ -1228,10 +1228,10 @@ fn only_this_computers_checkout_is_local_in_details(cx: &mut TestAppContext) {
         lines
     };
     let here = card(mine, cx);
-    assert!(here.iter().any(|line| line == "Local checkout"), "{here:?}");
+    assert!(here.iter().any(|line| line == "This computer"), "{here:?}");
     let there = card(theirs, cx);
-    assert!(there.iter().any(|line| line == "Checkout"), "{there:?}");
-    assert!(!there.iter().any(|line| line == "Local checkout"), "{there:?}");
+    assert!(there.iter().any(|line| line == "box"), "{there:?}");
+    assert!(!there.iter().any(|line| line == "This computer"), "{there:?}");
 }
 
 /// What the tooltip says once the pointer has rested on `at`.
@@ -2369,7 +2369,7 @@ fn a_machines_decision_rings_once_and_opens_in_place(cx: &mut TestAppContext) {
     });
 }
 
-/// A toast's open about box opens box's Thread in place, as a click on
+/// A toast about box, pressed, opens box's Thread in place, as a click on
 /// its notification does. Claude muted, a Decision on box toasts without
 /// a chime.
 #[gpui::test]
@@ -2397,8 +2397,8 @@ fn a_toast_press_opens_its_machines_thread_in_place(cx: &mut TestAppContext) {
         assert!(view.chimed.is_empty(), "Claude is muted");
     });
 
-    let button = debug_bounds(cx, format!("toast-open-{}", on(on_box, theirs))).expect("`⏎ open`");
-    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    let toast = debug_bounds(cx, format!("toast-{}", on(on_box, theirs))).expect("the toast");
+    cx.simulate_click(toast.center(), gpui::Modifiers::none());
     tick(cx);
     view.read_with(cx, |view, cx| {
         assert_eq!(view.focused_thread(cx), Some(theirs), "opened in place");

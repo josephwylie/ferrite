@@ -23,7 +23,7 @@
 //! | button press | [`PRESS`] 120ms `ease` to 0.97, both ways | a kit button (`components::faded_button`) squishes while held and comes back ([`pressable_lifting`]) |
 //! | row hover | [`HOVER_ROW`] 120ms `ease` | a nav row, the sidebar's own buttons and headings, a menu row, a float or palette row ([`hover_row`]) |
 //! | selection move | none | the nav's one selection ground (`SEL`) moves at once: selection is keyboard-rate |
-//! | toasts | [`TOAST`] 200ms ease-out, its own height in / to 0.85 out | the Needs-you toast (FL-18), hung top right under the window's head, slides out from under it ([`toast_in`]); one that goes on its own fades away shrinking, drawn as a face that answers no pointer ([`toast_out`], [`Exits`]). The kit's toasts (the Server and update toasts) move the same way on the same two tokens (`DefaultToastMotion`; the card through Ferrite's patch to the vendored gpui-component) |
+//! | toasts | [`TOAST`] 200ms ease-out, its own height in / to 0.85 out | the Needs-you toast (FL-18), standing in the top right corner of the board, drops in from the edge above it ([`toast_in`]); one that goes on its own fades away shrinking, drawn as a face that answers no pointer ([`toast_out`], [`Exits`]). The kit's toasts (the Server and update toasts) move the same way on the same two tokens (`DefaultToastMotion`; the card through Ferrite's patch to the vendored gpui-component) |
 //! | loops | pulse clock / display | the Composer's caret blink and the spinners ride [`loop_phase`] (one timer on a ~30fps grid, woken only when a loop's picture changes, parks) instead of a per-frame repeat; the working marks (the working line, nav, Pane heads, plan steps), whose orbs move at every instant, and the working line's shimmer, whose crest does, ride [`frame_loop`]: the display's rate, one request a frame for the window, only while one can be seen; no dot breathes |
 //! | menus | [`MENU_IN`] 100ms / [`MENU_OUT`] 80ms `ease`, 0.98 → 1 about the edge it hangs on, `MOTION_MENU_SHIFT` off its opener | the context menu and an answer's or an output's menu come in ([`float_in`]); the context menu goes as a face no pointer finds ([`float_gone`]); an answer's and an output's snap shut. Keys select at once |
 //! | popovers | [`POPOVER_IN`] 120ms / [`POPOVER_OUT`] 100ms `ease`, as a menu | the model picker, the permission menu and the plan, checks and session cards come in ([`float_in`]); all but the model picker (its search and focus are its own) go as a face no pointer finds ([`float_gone`]); opening one again draws the open one alone. Under reduced motion all snap |
@@ -667,11 +667,11 @@ where
     }
 }
 
-/// `toast-in` for a toast hung under the window's head: it fades up from
-/// 0 while sliding its own height down out from under the edge it hangs
-/// on, over `TOAST` (Claude's toasts rise their own height from the
-/// foot; Ferrite's hang at the head, so they drop). While it moves it is
-/// clipped to its resting box, so it never draws over the head.
+/// `toast-in` for a toast standing in the board's top right corner: it
+/// fades up from 0 while sliding its own height down from the edge above
+/// it, over `TOAST` (Claude's toasts rise their own height from the foot;
+/// Ferrite's stand at the top, so they drop). While it moves it is
+/// clipped to its resting box, so it never draws over what is above.
 pub fn toast_in<E>(id: impl Into<ElementId>, element: E) -> impl IntoElement
 where
     E: Styled + IntoElement + 'static,

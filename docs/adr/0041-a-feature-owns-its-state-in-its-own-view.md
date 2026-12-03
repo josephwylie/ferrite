@@ -232,8 +232,7 @@ that happened to touch it, and nothing in the code said whose a field was.
   notifications posted, and the toast fading out. Its render is the toast
   float, drawing the newest toast's row as it read it and where the
   window placed it (the amendment below). It emits
-  `ToastEvent`: a quick answer, or what a toast opens, each taking the
-  toast down at once. It hears the Notices and the machines and rings
+  `ToastEvent`: what a toast opens, taking the toast down at once. It hears the Notices and the machines and rings
   them itself, and hands the chime and the system notifications to the
   root (the amendment below, the toasts hear for themselves). Taking a
   toast down when the list opens what it was about stays the root's. The window carries the view's alerts

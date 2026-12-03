@@ -4,11 +4,11 @@ use super::*;
 
 /// FL-18 and C8: a request from a Thread off the focused Pane rings, but
 /// with the nav open its row is the queue and no toast draws; with the nav
-/// folded it toasts as one float top right of the transcript's column,
-/// `TOAST_W` wide under the Pane heads — never over a Composer or the
-/// right panel.
+/// folded it toasts as one float `TOAST_W` wide, `TOAST_GAP` in from the
+/// top right corner of the board's pane (the prototype's `.toast`) — never
+/// over a Details card or the right panel.
 #[gpui::test]
-fn a_request_toast_stands_top_right_clear_of_the_composer(cx: &mut TestAppContext) {
+fn a_request_toast_stands_in_the_panes_top_right_corner(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("toast-side", 2);
     let threads = core.threads();
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
@@ -43,25 +43,25 @@ fn a_request_toast_stands_top_right_clear_of_the_composer(cx: &mut TestAppContex
     let toast = cx
         .debug_bounds(selector)
         .expect("the nav folded: it toasts");
-    use ferrite_ui::theme::{HEAD, TOAST_BOX_RIGHT, TOAST_TOP, TOAST_W};
+    use ferrite_ui::theme::{TOAST_GAP, TOAST_W};
     let shown = cx.debug_bounds("panel").expect("the premise: the panel shows");
-    // On the transcript's column, under the Pane heads, `TOAST_BOX_RIGHT`
-    // in from the panel's left, or from a Details card standing there:
-    // neither is ever covered.
+    let head = cx.debug_bounds("view-head").expect("the pane's head");
+    // Over the pane's head, `TOAST_GAP` in from its top and from the
+    // panel's left, or from a Details card standing there: neither is ever
+    // covered.
     let card = cx.debug_bounds("details-card");
     let edge = card.map_or(shown.left(), |card| card.left().min(shown.left()));
-    let top = HEAD + HEAD + TOAST_TOP;
     assert!(
         (toast.size.width - px(TOAST_W)).abs() <= px(1.),
         "{TOAST_W} wide: {toast:?}"
     );
     assert!(
-        (toast.right() - (edge - px(TOAST_BOX_RIGHT))).abs() <= px(1.),
-        "{TOAST_BOX_RIGHT} in from {edge:?}: {toast:?}, Details card {card:?}"
+        (toast.right() - (edge - px(TOAST_GAP))).abs() <= px(1.),
+        "{TOAST_GAP} in from {edge:?}: {toast:?}, Details card {card:?}"
     );
     assert!(
-        (toast.top() - px(top)).abs() <= px(1.),
-        "{top} from the window's top: {toast:?}"
+        (toast.top() - (head.top() + px(TOAST_GAP))).abs() <= px(1.),
+        "{TOAST_GAP} under the pane's top {head:?}: {toast:?}"
     );
     assert!(
         card.is_none_or(|card| !card.intersects(&toast)),
@@ -83,10 +83,10 @@ fn a_request_toast_stands_top_right_clear_of_the_composer(cx: &mut TestAppContex
 }
 
 /// A finished turn keeps its toast rule: with the nav folded, a Thread off
-/// screen toasts its finish (only `⏎ open`), clear of the view's head, and
-/// the toast goes once its Thread is on screen.
+/// screen toasts its finish, and a press anywhere on the toast lands on
+/// that Thread, the toast gone at once.
 #[gpui::test]
-fn the_rails_one_toast_clears_the_view_head_and_goes_on_landing(cx: &mut TestAppContext) {
+fn a_finish_toast_pressed_lands_on_its_thread(cx: &mut TestAppContext) {
     // One Thread on screen, and another off it.
     let (mut core, fake) = cockpit("toast-geometry", 3);
     let threads = core.threads();
@@ -112,21 +112,10 @@ fn the_rails_one_toast_clears_the_view_head_and_goes_on_landing(cx: &mut TestApp
     });
     let selector: &'static str = format!("toast-{}", threads[2].thread().get()).leak();
     let toast = cx.debug_bounds(selector).expect("the toast is up");
-    let open: &'static str = format!("toast-open-{}", threads[2].thread().get()).leak();
-    assert!(cx.debug_bounds(open).is_some(), "a finish offers `⏎ open`");
-    let allow: &'static str = format!("toast-allow-{}", threads[2].thread().get()).leak();
-    assert!(cx.debug_bounds(allow).is_none(), "and no answers");
-    let head = cx.debug_bounds("view-head").expect("the view's head");
-    // Clear of it: under it, or beside it over the panel's column.
-    assert!(
-        !head.intersects(&toast),
-        "a toast {toast:?} would cover the view head at {head:?}"
-    );
-
-    // The Thread comes on screen: its toast goes.
-    view.update(cx, |view, cx| view.land_on_thread(threads[2], cx));
+    cx.simulate_click(toast.center(), gpui::Modifiers::none());
     tick(cx);
     view.read_with(cx, |view, cx| {
+        assert_eq!(view.focused_thread(cx), Some(threads[2]), "it landed on its Thread");
         assert!(
             view.toasts.read(cx).needs_you().toasts().is_empty(),
             "a Thread on screen has no toast"

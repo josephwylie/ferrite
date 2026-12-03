@@ -2146,8 +2146,6 @@ fn needs_you_toast_comes_and_goes(
         cx.debug_bounds("toast-leaving").is_some(),
         "its face fades out where it stood"
     );
-    let open: &'static str = format!("toast-open-{}", threads[2].thread().get()).leak();
-    assert!(cx.debug_bounds(open).is_none(), "with nothing to press");
     let mut leaving = 0;
     for _ in 0..(theme::MOTION_TOAST.ms + 32) / 16 {
         leaving += display_frame(&view, rebuild_nav, cx);
@@ -2174,8 +2172,8 @@ fn needs_you_toast_comes_and_goes(
 }
 
 /// The Needs-you toast (FL-18) rises in over `motion::TOAST` and, when it
-/// goes on its own, fades away over `TOAST_OUT` as a face with no answers
-/// to press — frames only while it moves.
+/// goes on its own, fades away over `TOAST_OUT` as a face that answers no
+/// pointer — frames only while it moves.
 #[gpui::test]
 fn the_needs_you_toast_rises_in_and_leaves_softly(cx: &mut TestAppContext) {
     let (rising, leaving) = needs_you_toast_comes_and_goes("toast-motion", false, cx);

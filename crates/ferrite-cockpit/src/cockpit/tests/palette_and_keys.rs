@@ -1,5 +1,5 @@
 //! The palette, its keys and commands, the shortcuts sheet, ⇧⇥, ⌘⌫, ⌘I,
-//! a toast's quick answers, the effort ladder and the keys an empty
+//! a request's toast pressed, the effort ladder and the keys an empty
 //! Composer line adds.
 #[allow(unused_imports)]
 use super::*;
@@ -471,10 +471,11 @@ fn cmd_i_walks_the_list_requests_first(cx: &mut TestAppContext) {
     assert_eq!(*fake.interrupts.borrow(), 0);
 }
 
-/// FL-18: a request's toast answers with its buttons — `1 allow`, `3
-/// deny` — through the approval answer, and leaves after each.
+/// FL-18: a request's toast has no answers of its own. Pressed anywhere,
+/// it lands on its Thread with the request showing and leaves; the request
+/// is answered there.
 #[gpui::test]
-fn a_toasts_quick_answers_answer_the_request_and_leave(cx: &mut TestAppContext) {
+fn a_requests_toast_opens_the_request_to_answer_there(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("toast-answers", 2);
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
@@ -494,32 +495,22 @@ fn a_toasts_quick_answers_answer_the_request_and_leave(cx: &mut TestAppContext) 
         .unwrap();
     tick(cx);
     ring(cx);
-    let allow: &'static str = format!("toast-allow-{}", off.thread().get()).leak();
-    let button = cx.debug_bounds(allow).expect("`1 allow`");
-    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    let toast = bounds(cx, format!("toast-{}", off.thread().get()));
+    cx.simulate_click(toast.center(), gpui::Modifiers::none());
+    tick(cx);
+    let serial = view.read_with(cx, |view, cx| {
+        assert_eq!(view.focused_thread(cx), Some(off), "it landed on the request's Thread");
+        assert!(view.toasts.read(cx).needs_you().toasts().is_empty(), "the toast went");
+        view.shown_request(view.focused(cx), cx).expect("the request shows").handle.serial
+    });
+    let allow = bounds(cx, format!("request-allow-{}-{serial}", off.thread().get()));
+    cx.simulate_click(allow.center(), gpui::Modifiers::none());
     tick(cx);
     assert!(fake
         .answered
         .borrow()
         .iter()
         .any(|(id, answer)| id == "one" && matches!(answer, DecisionAnswer::Allow { .. })));
-    view.read_with(cx, |view, cx| assert!(view.toasts.read(cx).needs_you().toasts().is_empty()));
-
-    fake.streams.borrow()[at]
-        .send(bash("two", "rm -rf target"))
-        .unwrap();
-    tick(cx);
-    ring(cx);
-    let deny: &'static str = format!("toast-deny-{}", off.thread().get()).leak();
-    let button = cx.debug_bounds(deny).expect("`3 deny`");
-    cx.simulate_click(button.center(), gpui::Modifiers::none());
-    tick(cx);
-    assert!(fake
-        .answered
-        .borrow()
-        .iter()
-        .any(|(id, answer)| id == "two" && matches!(answer, DecisionAnswer::Deny { .. })));
-    view.read_with(cx, |view, cx| assert!(view.toasts.read(cx).needs_you().toasts().is_empty()));
 }
 
 /// FL-19 / FL-12: an empty Composer line under a Decision resolves the

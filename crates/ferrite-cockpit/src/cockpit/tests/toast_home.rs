@@ -5,7 +5,7 @@
 use super::*;
 use gpui::component::notification::Notification;
 use gpui::component::WindowExt as _;
-use ferrite_ui::theme::{TOAST_TOP, TOAST_W};
+use ferrite_ui::theme::{TOAST_GAP, TOAST_W};
 
 /// A window of one Thread with the app's keys, 1440 by 900, its toasts
 /// at rest, and the Fake its agent speaks through.
@@ -44,12 +44,12 @@ fn toast_and_box(cx: &mut gpui::VisualTestContext) -> (Rect, Rect) {
 }
 
 /// The toast stands with its right edge on the Composer box's and its foot
-/// `TOAST_TOP` over the box, the top of a Thread's Composer stack.
+/// `TOAST_GAP` over the box, the top of a Thread's Composer stack.
 #[track_caller]
 fn on_the_composer(card: Rect, field: Rect, layout: &str) {
     assert!(
         (card.right() - field.right()).abs() <= px(1.)
-            && (card.bottom() - (field.top() - px(TOAST_TOP))).abs() <= px(1.),
+            && (card.bottom() - (field.top() - px(TOAST_GAP))).abs() <= px(1.),
         "{layout}: the toast at {card:?} is not over the Composer at {field:?}"
     );
 }
@@ -94,7 +94,7 @@ fn a_toast_stands_clear_of_a_waiting_decision(cx: &mut TestAppContext) {
     let island = bounds(cx, "question-island".into());
     let actions = bounds(cx, "decision-actions".into());
     assert!(
-        island.bottom() > field.top() - px(TOAST_TOP) - card.size.height
+        island.bottom() > field.top() - px(TOAST_GAP) - card.size.height
             && island.right() > field.right() - px(TOAST_W),
         "the Decision at {island:?} waits where a toast over the Composer at {field:?} would stand"
     );
@@ -118,7 +118,7 @@ fn a_decision_scrolled_away_lets_the_toast_home(cx: &mut TestAppContext) {
     tick(cx);
     toast("Copying app to box", cx);
     let (risen, field) = toast_and_box(cx);
-    assert!(risen.bottom() < field.top() - px(TOAST_TOP), "the premise: the toast at {risen:?} rose");
+    assert!(risen.bottom() < field.top() - px(TOAST_GAP), "the premise: the toast at {risen:?} rose");
     let transcript = view.read_with(cx, |view, cx| view.panes[0].read(cx).transcript().expect("its transcript"));
     transcript.update(cx, |transcript, cx| transcript.scroll_to(ferrite_pane::transcript::ScrollTarget::Top, cx));
     settles(cx);
@@ -140,7 +140,7 @@ fn a_toast_over_a_sheet_does_not_rise_for_the_decision_under_it(cx: &mut TestApp
     toast("Copy of app to box stopped", cx);
     let (risen, field) = toast_and_box(cx);
     assert!(
-        risen.bottom() < field.top() - px(TOAST_TOP),
+        risen.bottom() < field.top() - px(TOAST_GAP),
         "the premise: the toast at {risen:?} rose over the Decision"
     );
     cx.simulate_keystrokes("cmd-,");
