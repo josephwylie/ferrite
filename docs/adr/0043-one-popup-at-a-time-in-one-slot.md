@@ -77,9 +77,8 @@ the slot as `Popup::ModelPicker`, `Popup::Band` and `Popup::Attach`. The
 permission mode menu opened from the picker's footer is no longer a
 popup of its own: it nests inside the picker, so the first Escape closes
 it and the second the picker, and it cannot outlive what it hangs from.
-The picker's own state later moved into a view the slot holds
-(`ModelPickerView`, ADR 0041); the slot keeps its Pane and the nested
-mode menu.
+The picker's own state is a view the slot holds (`ModelPickerView`, ADR
+0041); the slot keeps its Pane and the nested mode menu.
 The Composer's `popover` field keeps only the text menus, and the bounds
 of the controls popups hang from moved into the slot. Five faults the
 old shape hid are pinned in `cockpit/tests/popups.rs`: a sheet opening
@@ -100,17 +99,20 @@ Space. The menu remembers it came from its button (`from_door`), so
 `Popup::owns` leaves a second press there to the button, which shuts it.
 While the menu is up the button wears `CHIP_OPEN` and has no tooltip.
 The nav, a view of its own, asks for the press with `NavEvent::Door`.
-The nav's Filter and Factory, a nav card's Snooze, the view title's
+The nav's Filter and Factory, a nav row's Snooze, the view title's
 chevron, the more doors of Files, Changes, Terminal and the PR, and the
-Panel's `+` are drawn this way. A page card's `⋯` lives in the transcript,
-a view in `ferrite-pane` that holds its own menus and cannot reach the
-slot: it is the same kit `MenuButton`, and the transcript hangs the card's
-menu under the bounds the button records, its right edge on the
-button's. Before, three ways hung these menus: from
-a canvas each button drew itself, at the pointer, over the button, or
-from the Panel's own bounds map. A second press closed the menu and
-opened it again, and the tooltip drew over the menu. Those faults are
-pinned in `cockpit/tests/menu_buttons.rs`.
+Panel's `+` are drawn this way. Three ways had hung these menus: from a
+canvas each button drew itself, at the pointer, over the button, or from
+the Panel's own bounds map. A second press closed the menu and opened it
+again, and the tooltip drew over the menu. Those faults are pinned in
+`cockpit/tests/menu_buttons.rs`.
+
+The transcript, a view in `ferrite-pane` that cannot reach the slot,
+holds one menu of its own, a message's or a link's, hung at the press
+that opens it.
+
+Superseded: a page card's `⋯` in the transcript, a kit `MenuButton` whose
+menu hung under its bounds. The transcript draws no page cards (ADR 0038).
 
 ## Precedent
 
@@ -122,10 +124,3 @@ no view of its own, so the slot is a plain value on the root, not a view.
 
 A **popup** is a menu or small card that hangs from a point or a control
 over the window, with no veil. _Avoid_ float and overlay.
-
-## Amendment (2026-12-03): the transcript has no page card
-
-On the operator's decision, the transcript draws no page cards (ADR 0038's
-amendment of the same date). The page card's `⋯`, which Menu buttons
-names, is gone with them. The transcript still holds one menu of its own,
-a message's or a link's, hung at the press that opens it.

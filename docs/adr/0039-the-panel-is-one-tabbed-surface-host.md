@@ -1,5 +1,5 @@
 ---
-status: accepted, amended 2026-12-03 (the tools move into the head)
+status: accepted
 date: 2026-11-10
 ---
 
@@ -30,39 +30,36 @@ one-letter key (unavailable ones dimmed, with the reason), and maximize.
 An empty Panel shows the same list as "Open a surface". Each Thread's
 tabs, its active tab, maximized and width persist across restarts; an
 agent may reveal a Surface but not take the Panel from a tab the operator
-just chose. The title bar keeps only the Panel toggle; the per-surface
-tab strips, expand and close buttons and the dock's columns go.
+just chose. There are no per-surface tab strips, expand or close buttons,
+and no dock columns.
+
+The window is the look prototype's (`docs/design/look/`): the sidebar on
+the bare ground and one content card holding the Pane and the Panel. The
+Panel's toggle and the details card's end the Pane's own head, against
+the Panel while it shows and at the card's edge once it is hidden.
 
 The Review slot and a Thread beside another stay where they are: they
 are the board's layout, not side surfaces.
 
-## Amendment (2026-11-21): a Subagent opens in the Pane, not the Panel
+## A Subagent opens in the Pane
 
-The agent Surface is gone. A Subagent had two views, its full chat in the
-Pane (the Pane switching its Subject to it) and a compact one held in the
-Panel, and the operator wants only the full chat. Every way to a Subagent
-(its `Ran agent` row, the `Background work` dialog's `Open subagent`, an
-agent card's `Open` on the Background Surface, the details card's Lineage
-rows) now switches the Pane's Subject. A
-`panel.json` written before this still loads: a tab of a kind this build
-no longer has is dropped, and every other tab is kept.
+A Subagent has one view, its full chat in the Pane. Every way to a
+Subagent (its step row, the `Background work` dialog's `Open subagent`,
+an agent card's `Open` on the Background Surface, the details card's
+Lineage rows) switches the Pane's Subject. There is no agent Surface: a
+`panel.json` that names a tab of a kind this build does not have drops
+that tab and keeps every other.
 
-The Subagent's chat has no head over it either. The strip that stood
-there (back, `Main ›` crumbs, the agent's mark, name and state word,
-what its transcript covers, `Stop`) said again what lives elsewhere: the
-title bar's back arrow (⌘[) and Escape on a finished Subagent go back,
-the details card's Lineage names each agent and its state, and Background
-work's `Stop` (or Escape on a running Subagent) stops it. Its
-`Retry` for a saved history that failed to load went with it; opening the
-Subagent again asks again.
-
-## Amendment (2026-12-03): the tools move into the head
-
-The window is now the look prototype's (`docs/design/look/`): the
-sidebar on the bare ground and one content card holding the Pane and the
-Panel. The details card's toggle and the Panel's no longer stand at the
-window's edge over both heads: they end the Pane's own head, against the
-Panel while it shows and at the card's edge once it is hidden. The head
-names a Subagent again, as crumbs only: the Project, the Thread's title
+The head names a Subagent as crumbs only: the Project, the Thread's title
 (pressed, back to the Thread's own chat) and the agent's name, with no
-strip under it; the back arrow and Escape still go back.
+strip under it. The back arrow (⌘[) and Escape on a finished Subagent go
+back, the details card's Lineage names each agent and its state, and
+Background work's `Stop` (or Escape on a running Subagent) stops it.
+Opening a Subagent whose saved history failed to load asks again.
+
+Superseded: a compact agent Surface in the Panel beside the full chat,
+and a strip over the Subagent's chat (back, `Main ›` crumbs, the agent's
+mark, name and state word, its transcript's coverage, `Stop`, `Retry`).
+The Pane's Subject and the head's crumbs replace them. The title bar's
+Panel toggle and the window-edge toggles over both heads are replaced by
+the toggles at the end of the Pane's head.
