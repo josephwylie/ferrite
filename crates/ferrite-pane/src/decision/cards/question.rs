@@ -73,9 +73,11 @@ impl Cards {
                 let pick_handle = handle.clone();
                 let owner = self.owner.clone();
                 let description = (!option.description.is_empty()).then(|| option.description.clone());
+                // The label and its description give way in step with
+                // their widths, so neither is squeezed to a column.
                 let words = div()
                     .flex()
-                    .flex_1()
+                    .flex_grow(1.)
                     .min_w_0()
                     .gap(px(theme::S3))
                     .child(div().min_w_0().child(label.to_string()))
