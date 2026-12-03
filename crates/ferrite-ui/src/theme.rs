@@ -1453,11 +1453,6 @@ pub const DECISION_SCROLL_GUTTER: f32 = S2;
 pub const QUESTION_OTHER_H: f32 = LH_LG;
 
 // ----------------------------------------------------------------- sidebar
-//
-// **Titles truncate against a definite width.** gpui only measures an
-// ellipsis against a width it knows on the line's first measure, so every
-// truncating box is pinned to what its row leaves it, measured from the
-// face's own advances (`nav::Measure`).
 
 pub const NAV_EDGE_TAB_W: f32 = S5 + S1;
 pub const NAV_SCROLLBAR_GUTTER: f32 = S4;
@@ -1477,8 +1472,6 @@ pub const NAV_AUTO_FOLD_HYSTERESIS: f32 = 24.0;
 
 /// The title while the titler rewrites it.
 pub const NAV_RETITLING_OPACITY: f32 = 0.55;
-/// 12px — the list's edge fade, not the transcript's `EDGE_FADE`.
-pub const NAV_EDGE_FADE: f32 = S5;
 /// The first `NAV_PARKED_PAGE_FIRST` parked rows show, then `Show 25 more`
 /// pages `NAV_PARKED_PAGE` at a time (the prototype's Parked shelf).
 pub const NAV_PARKED_PAGE_FIRST: usize = 4;

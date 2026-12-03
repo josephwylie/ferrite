@@ -32,6 +32,7 @@ pub mod stop;
 pub mod tab_scroll;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
+pub mod text_width;
 pub mod theme;
 mod working_mark;
 

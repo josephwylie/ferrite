@@ -578,11 +578,7 @@ fn layer(color: theme::Paint, y: f32, blur: f32, spread: f32) -> BoxShadow {
 /// answers no pointer; the caller lays it absolute over the scroller's
 /// edge.
 pub fn edge_fade(fill: Hsla, rising: bool) -> Div {
-    edge_fade_over(fill, rising, theme::EDGE_FADE)
-}
-
-/// `edge_fade` over `height` (the nav's is `NAV_EDGE_FADE`).
-pub fn edge_fade_over(fill: Hsla, rising: bool, height: f32) -> Div {
+    let height = theme::EDGE_FADE;
     let at = |a: f32| Hsla { a, ..fill };
     let angle = if rising { 0. } else { 180. };
     let quarter = (height / 4.).round();

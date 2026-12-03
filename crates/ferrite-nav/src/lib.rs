@@ -42,7 +42,6 @@
 //! 0041). Nothing here names the Cockpit, so an edit to one builds and
 //! tests without it.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::SystemTime;
 
@@ -50,10 +49,7 @@ use ferrite_core::provider::Provider;
 use ferrite_core::ThreadKey;
 
 use gpui::prelude::*;
-use gpui::{
-    div, px, rgb, AnyElement, App, Div, FontWeight, Hsla, ScrollHandle, SharedString,
-    Stateful,
-};
+use gpui::{div, px, rgb, App, Div, Hsla, ScrollHandle, SharedString, Stateful};
 
 pub use ferrite_pane::status::{Ask, ThreadState};
 use ferrite_ui::components;
@@ -61,7 +57,6 @@ use ferrite_ui::icons::{self, icon};
 use ferrite_ui::motion;
 use ferrite_ui::theme::*;
 
-mod fade;
 pub mod chrome;
 pub mod empty_board;
 pub mod flip;
@@ -155,9 +150,6 @@ impl NavCursor {
         }
     }
 }
-
-#[cfg(any(test, feature = "test-support"))]
-const INNER_W: f32 = WIDTH - 2.0 * S4;
 
 /// A shelf at the foot of the list (ADR 0040), in drawing order.
 pub use ferrite_core::settings::NavShelf as Shelf;
@@ -385,117 +377,6 @@ impl ThreadRow {
     }
 }
 
-// ------------------------------------------------------------- measuring
-
-/// The faces' own widths, a character at a time as each lays out alone:
-/// what gpui's truncation sums (`LineWrapper::width_for_char`), and what a
-/// truncating box is pinned against. Never the glyph's bare advance: the
-/// system face lays out wider than its advances at the UI's sizes (its
-/// optical size and tracking), so a box sized from them cut a name that
-/// fits (`ferri…` for `ferrite`). A sum without kerning errs wide, which
-/// keeps a name whole.
-///
-/// Each character's width is laid out once per face and size and kept
-/// (`ADVANCES`): a CoreText line per character on every nav build was most
-/// of the nav's draw time.
-#[derive(Clone, Copy)]
-pub enum Measure<'a> {
-    Text(&'a App, f32),
-    /// A fixed advance per character, for unit tests.
-    #[cfg(any(test, feature = "test-support"))]
-    Cells(f32),
-}
-
-impl Measure<'_> {
-    pub fn inner_width(&self) -> f32 {
-        match self {
-            Self::Text(_, width) => *width - 2.0 * S4,
-            #[cfg(any(test, feature = "test-support"))]
-            Self::Cells(_) => INNER_W,
-        }
-    }
-
-    /// `text` in the platform UI font at `size` and `weight`.
-    pub fn ui(&self, text: &str, size: f32, weight: FontWeight) -> f32 {
-        self.width(FONT_UI, text, size, weight)
-    }
-
-    /// `text` in the code face at `size` and `weight`.
-    pub fn code(&self, text: &str, size: f32, weight: FontWeight) -> f32 {
-        self.width(FONT_CODE, text, size, weight)
-    }
-
-    fn width(&self, family: &'static str, text: &str, size: f32, weight: FontWeight) -> f32 {
-        match self {
-            Measure::Text(cx, _) => {
-                let system = cx.text_system();
-                let font = gpui::Font {
-                    weight,
-                    ..gpui::font(family)
-                };
-                let id = system.resolve_font(&font);
-                ADVANCES.with_borrow_mut(|advances| {
-                    text.chars()
-                        .map(|ch| {
-                            *advances.entry((id, size.to_bits(), ch)).or_insert_with(|| {
-                                #[cfg(any(test, feature = "test-support"))]
-                                testing::SHAPED.with(|shaped| shaped.set(shaped.get() + 1));
-                                f32::from(system.layout_width(id, px(size), ch))
-                            })
-                        })
-                        .sum()
-                })
-            }
-            #[cfg(any(test, feature = "test-support"))]
-            Measure::Cells(advance) => text.chars().count() as f32 * advance,
-        }
-    }
-}
-
-thread_local! {
-    /// `Measure::Text`'s width of each character, by face, size and character.
-    static ADVANCES: RefCell<HashMap<(gpui::FontId, u32, char), f32>> = RefCell::default();
-}
-
-/// A line pinned to `width`, cut with an ellipsis where it runs past.
-///
-/// A pinned line needs a **definite** width on its very first measure.
-/// gpui caches a nowrap line's first measure permanently, and taffy only
-/// hands a text leaf a definite width when the leaf's flex container is a
-/// **column** whose own available width is definite — which taffy derives
-/// from the child's own min/max width. Hence: flex **column**, with min and
-/// max width pinned to the box. A rename field in the box takes it whole.
-fn fitted_in(
-    width: f32,
-    size: f32,
-    ink: Hsla,
-    weight: FontWeight,
-    text: impl IntoElement,
-) -> Div {
-    div()
-        .relative()
-        .flex()
-        .flex_col()
-        .flex_shrink(1.)
-        .min_w_0()
-        .w(px(width.max(0.0)))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .min_w(px(width.max(0.0)))
-                .max_w(px(width.max(0.0)))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(size))
-                .font_weight(weight)
-                .line_height(px(LH_LG))
-                .text_color(ink)
-                .child(text),
-        )
-}
-
 // ------------------------------------------------------------- the column
 
 /// The sidebar (the prototype's `.nav`): `WIDTH` wide on the bare ground,
@@ -642,39 +523,7 @@ pub fn scrollbar(scroll: &ScrollHandle, revealed: bool) -> Div {
         )
 }
 
-/// The list's edge fades, each drawn while rows run past its edge. Laid
-/// after the scroller, so each reads the scroll this frame's layout left.
-pub fn edge_fades(scroll: &ScrollHandle) -> [AnyElement; 2] {
-    let fill: gpui::Hsla = rgb(GROUND).into();
-    let top = div()
-        .debug_selector(|| "nav-fade-top".into())
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .child(components::edge_fade_over(fill, false, NAV_EDGE_FADE));
-    let foot = div()
-        .debug_selector(|| "nav-fade-foot".into())
-        .absolute()
-        .bottom_0()
-        .left_0()
-        .right_0()
-        .child(components::edge_fade_over(fill, true, NAV_EDGE_FADE));
-    [
-        // As `f32`: the scroller clamps a list that fits to `-0`, which
-        // `Pixels`' total order puts below zero.
-        fade::past_edge(scroll, |scroll| f32::from(scroll.offset().y) < 0., top)
-            .into_any_element(),
-        fade::past_edge(
-            scroll,
-            |scroll| scroll.max_offset().y + scroll.offset().y > px(0.),
-            foot,
-        )
-        .into_any_element(),
-    ]
-}
-
-/// A Thread's listed row at rest, laid out with fixed advances.
+/// A Thread's listed row at rest.
 #[cfg(any(test, feature = "test-support"))]
 pub fn listed_row(row: &ThreadRow) -> Stateful<Div> {
     thread_row(
@@ -684,7 +533,6 @@ pub fn listed_row(row: &ThreadRow) -> Stateful<Div> {
         row.name.clone(),
         RowDoors::default(),
         false,
-        &Measure::Cells(7.0),
     )
 }
 
@@ -973,13 +821,7 @@ pub mod testing {
     use ferrite_core::ThreadKey;
     use gpui::{FontWeight, Hsla, SharedString};
 
-    /// How many characters `Measure::Text` has laid out on this thread.
-    pub fn shaped() -> usize {
-        SHAPED.with(Cell::get)
-    }
-
     thread_local! {
-        pub(super) static SHAPED: Cell<usize> = const { Cell::new(0) };
         pub(super) static DRAWN_HOVER: RefCell<HashMap<SharedString, f32>> =
             RefCell::new(HashMap::new());
         pub(super) static DRAWN_ROWS: RefCell<HashMap<ThreadKey, DrawnRow>> =
