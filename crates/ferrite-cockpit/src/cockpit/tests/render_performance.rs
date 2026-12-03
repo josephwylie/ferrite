@@ -1430,8 +1430,8 @@ fn a_preview_opens_at_the_panels_width(cx: &mut TestAppContext) {
         .debug_bounds("panel-preview")
         .expect("the preview's card");
     assert!(
-        (f32::from(card.size.width) - (width - S6 - S6)).abs() <= 0.5,
-        "laid out at its width: {card:?}"
+        (f32::from(card.size.width) - (width - ferrite_ui::theme::HAIRLINE_W - S6 - S6)).abs() <= 0.5,
+        "laid out at its width, inside the panel's hairline: {card:?}"
     );
 
     view.update(cx, |view, cx| view.close_preview(0, cx));

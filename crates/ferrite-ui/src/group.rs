@@ -50,7 +50,8 @@ pub const ROW_H: f32 = S3 + LH_MD + S1 + LH_SM + S3;
 /// A group's row: `mark` in its slot by the first line, `title` in 13
 /// `TEXT` over `sub` in 12 `TEXT_3`, both cut at the row's end, `S4`
 /// either side at `R_CARD`; `HOVER` under the pointer over
-/// `motion::HOVER_ROW`. A tab stop; the caller adds the press.
+/// `motion::HOVER_ROW`. A tab stop, selected as `id`; the caller adds the
+/// press.
 pub fn group_row(
     id: impl Into<ElementId>,
     mark: Option<Mark>,
@@ -61,7 +62,9 @@ pub fn group_row(
     let id = id.into();
     let key = pointer::hover_key(&id);
     let ground = motion::hover_blend(&key, TRANSPARENT.into(), HOVER.into());
+    let selector = id.to_string();
     components::button(id)
+        .debug_selector(move || selector)
         .custom(pointer::button_variant(ground, rgb(TEXT).into(), ground, cx))
         .when(ground.a > 0.0, |row| row.bg(ground))
         .on_hover(motion::hover_row(key))

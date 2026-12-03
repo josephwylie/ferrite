@@ -340,7 +340,7 @@ fn the_plus_stays_in_view_past_overflowing_tabs(cx: &mut TestAppContext) {
     let (view, thread, cx) = solo("surfaces-overflow-plus", cx);
     let overview = cx.debug_bounds("panel-tab-Overview").unwrap();
     let plus = cx.debug_bounds("panel-plus").expect("the +");
-    assert_eq!(plus.left() - overview.right(), px(S2), "the + follows the last tab");
+    assert_eq!(plus.left() - overview.right(), px(S1), "the + follows the last tab, the strip's gap");
     for at in 0..12 {
         upsert(&view, thread, SurfaceId::File(format!("/tmp/overflowing-plus-{at}.rs").into()), cx);
     }
@@ -376,8 +376,8 @@ fn the_plus_stays_in_view_past_overflowing_tabs(cx: &mut TestAppContext) {
     }
     assert_eq!(
         menu.top() - plus.bottom(),
-        px(ferrite_ui::theme::S2),
-        "the menu {menu:?} hangs under the + {plus:?}"
+        px(ferrite_ui::theme::S3),
+        "the menu {menu:?} hangs under the + {plus:?}, as the prototype's pops"
     );
 }
 

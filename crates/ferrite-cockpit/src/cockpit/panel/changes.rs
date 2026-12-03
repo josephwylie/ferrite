@@ -57,13 +57,16 @@ impl OverviewView {
                     .py(px(S2))
                     .child(
                         ghost_button("panel-review-changes", "Review changes", cx)
+                            .debug_selector(|| "panel-review-changes".into())
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(OverviewEvent::Review))),
                     )
                     .when(pr.is_none(), |row| {
                         row.child(
-                            text_button("panel-create-pr", ButtonKind::Primary, "Create PR", false, cx).on_click(
-                                cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(OverviewEvent::CreatePr(thread))),
-                            ),
+                            text_button("panel-create-pr", ButtonKind::Primary, "Create PR", false, cx)
+                                .debug_selector(|| "panel-create-pr".into())
+                                .on_click(
+                                    cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(OverviewEvent::CreatePr(thread))),
+                                ),
                         )
                     }),
             );

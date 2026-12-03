@@ -384,7 +384,11 @@ fn the_side_chat_foot_brings_back_and_deletes(cx: &mut TestAppContext) {
     let id = side_tabs(&view, owner, cx)[0];
     let foot = cx.debug_bounds("side-chat-foot").expect("its foot");
     let composer = cx.debug_bounds("side-chat-composer").expect("its composer");
-    assert_eq!(foot.bottom(), composer.top(), "the foot sits over the composer");
+    assert_eq!(
+        composer.top() - foot.bottom(),
+        px(ferrite_ui::theme::S4),
+        "the foot sits over the composer, its margin between"
+    );
     let blocked = view.read_with(cx, |view, cx| bring_back_blocked(view, owner, id, cx));
     assert_eq!(blocked, Some("Available after a finished reply."));
     let back = cx.debug_bounds("side-chat-bring-back").unwrap();

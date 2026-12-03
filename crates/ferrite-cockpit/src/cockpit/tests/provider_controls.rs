@@ -1,7 +1,7 @@
 use super::*;
 
 #[gpui::test]
-fn contract_context_card_refreshes_and_shows_native_details(cx: &mut TestAppContext) {
+fn contract_context_reading_refreshes_once_on_open(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("native-context-ui", 1);
     *fake.native_controls.borrow_mut() = true;
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
@@ -47,25 +47,10 @@ fn contract_context_card_refreshes_and_shows_native_details(cx: &mut TestAppCont
         fake.controls.borrow().as_slice(),
         [ferrite_core::SessionControl::RefreshContext]
     );
-    // The legend is open, as Claude's: the window's categories, then the
-    // deferred ones apart, then the lists, folded.
-    let held = cx
-        .debug_bounds("context-category-0-12000")
-        .expect("the legend is always open");
-    let deferred = cx.debug_bounds("context-category-1-9000").unwrap();
-    let list = cx.debug_bounds("context-list-mcp-tools").unwrap();
-    assert!(
-        deferred.top() - held.bottom() >= px(ferrite_ui::theme::S3),
-        "deferred tools stand apart"
-    );
-    assert!(list.top() > deferred.bottom(), "the lists come last");
-    assert!(cx.debug_bounds("context-list-mcp-tools-0").is_none());
-    cx.simulate_click(list.center(), gpui::Modifiers::none());
-    cx.run_until_parked();
-    assert!(
-        cx.debug_bounds("context-list-mcp-tools-0").is_some(),
-        "a list folds open to its items"
-    );
+    // The reading is the prototype's: the share, then the count over the
+    // window the provider reported; the breakdown stays the provider's.
+    assert!(cx.debug_bounds("context-usage-current-12000").is_some(), "its count");
+    assert!(cx.debug_bounds("context-usage-maximum-180000").is_some(), "its window");
     cx.run_until_parked();
     assert_eq!(
         fake.controls.borrow().len(),
@@ -351,9 +336,10 @@ fn the_composer_mode_chip_opens_a_native_mode_menu_while_idle(cx: &mut TestAppCo
 
 /// Background work (HD64, Claude's `bg-tasks-panel.png`): no shelf over
 /// the Composer. A call launched into the background runs on past its
-/// turn, its row live (the running mark and its clock); the rail lists it
-/// with a stop square, and opens the Background tasks pane. Handed back,
-/// the row settles and the pane counts it finished.
+/// turn, its row live (the running mark and its clock); the Overview lists
+/// it, and the row opens the Background tasks pane, where its stop square
+/// shows under the pointer. Handed back, the row settles, the pane counts
+/// it finished and the Overview lets it go.
 #[gpui::test]
 fn background_work_lives_in_its_row_the_rail_and_the_pane(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("background-work", 1);
@@ -390,29 +376,33 @@ fn background_work_lives_in_its_row_the_rail_and_the_pane(cx: &mut TestAppContex
         cx.debug_bounds("tool-background-live").is_some(),
         "the launching row is live after its turn ended"
     );
-    assert!(cx.debug_bounds("panel-background-head").is_some());
+    assert!(cx.debug_bounds("panel-background-0").is_some(), "the Overview lists it");
+
+    // The row's `View live output ▸` opens the pane; a press on the
+    // command's row there opens it on its output.
+    let live = cx.debug_bounds("tool-background-live").unwrap();
+    cx.simulate_mouse_down(live.center(), gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_up(live.center(), gpui::MouseButton::Left, gpui::Modifiers::none());
+    tick(cx);
+    assert!(cx.debug_bounds("background-pane").is_some());
+    let row = cx.debug_bounds("background-running-0").unwrap();
+    assert!(cx.debug_bounds("background-output").is_none(), "a row, as the prototype's");
+    cx.simulate_click(row.center(), gpui::Modifiers::none());
+    tick(cx);
+    assert!(cx.debug_bounds("background-output").is_some());
+    tick(cx);
     let stop = cx
         .debug_bounds("background-stop-call")
-        .expect("the rail's row has a stop square");
+        .expect("under the pointer the row has a stop square");
     cx.simulate_click(stop.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     assert!(fake
         .controls
         .borrow()
         .contains(&ferrite_core::SessionControl::StopTask { id: "b1".into() }));
-
-    // The row's `View live output ▸` opens the pane, its card open on the
-    // command's output.
-    let live = cx.debug_bounds("tool-background-live").unwrap();
-    cx.simulate_mouse_down(live.center(), gpui::MouseButton::Left, gpui::Modifiers::none());
-    cx.simulate_mouse_up(live.center(), gpui::MouseButton::Left, gpui::Modifiers::none());
-    tick(cx);
-    assert!(cx.debug_bounds("background-pane").is_some());
-    assert!(cx.debug_bounds("background-running-0").is_some());
-    assert!(cx.debug_bounds("background-output").is_some());
-    // Its head closes it.
-    let head = cx.debug_bounds("background-running-0-head").unwrap();
-    cx.simulate_click(head.center(), gpui::Modifiers::none());
+    assert!(cx.debug_bounds("background-output").is_some(), "the stop leaves it open");
+    // A press on the row again closes it.
+    cx.simulate_click(row.center(), gpui::Modifiers::none());
     tick(cx);
     assert!(cx.debug_bounds("background-output").is_none());
 
@@ -436,7 +426,7 @@ fn background_work_lives_in_its_row_the_rail_and_the_pane(cx: &mut TestAppContex
     );
     super::close_tab("panel-tab-Background", cx);
     assert!(cx.debug_bounds("background-pane").is_none());
-    assert!(cx.debug_bounds("panel-background-finished").is_some());
+    assert!(cx.debug_bounds("panel-background").is_none(), "nothing runs");
 }
 
 /// A wrap-up box is used once: a double-click sends once, and the used box
