@@ -68,44 +68,35 @@ fn the_content_card_starts_at_the_sidebars_edge(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_edge_tab_folds_and_opens_the_nav(cx: &mut TestAppContext) {
-    use ferrite_ui::theme::{HAIRLINE_W, HEAD, NAV_EDGE_TAB_W, S4, TRAFFIC_W, TRAFFIC_X, WINDOW_PAD};
-    let (core, _fake) = cockpit("nav-edge-tab", 2);
+fn cmd_b_folds_and_opens_the_nav(cx: &mut TestAppContext) {
+    use ferrite_ui::theme::{HEAD, S4, TRAFFIC_W, TRAFFIC_X, WINDOW_PAD};
+    let (core, _fake) = cockpit("nav-fold-key", 2);
+    bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     hide_panel(&view, cx);
     cx.simulate_resize(gpui::size(px(1440.), px(900.)));
     tick(cx);
     let column = cx.debug_bounds("nav-column").expect("open, the column");
-    let tab = cx.debug_bounds("nav-edge-tab").expect("the tab");
-    assert!((tab.left() - column.right()).abs() <= px(HAIRLINE_W), "on the card's edge: {tab:?}");
-    let middle = (WINDOW_PAD + HEAD + 900. - WINDOW_PAD) / 2.;
-    assert!((tab.center().y - px(middle)).abs() <= px(0.5), "at the card's mid-height under its head");
     let back = cx.debug_bounds("history-back").expect("the back arrow");
     assert!(back.bottom() <= px(WINDOW_PAD + HEAD), "open, back sits in the sidebar's head: {back:?}");
     assert!(back.right() <= column.right(), "inside the sidebar");
-    assert!(cx.debug_bounds("nav-collapse").is_none(), "no other fold control");
+    assert!(cx.debug_bounds("nav-collapse").is_none(), "no fold control: the prototype folds by key");
 
-    cx.simulate_click(tab.center(), gpui::Modifiers::none());
+    cx.simulate_keystrokes("cmd-b");
     tick(cx);
-    assert!(view.read_with(cx, |view, _| view.columns.nav_folded()), "the tab folds it");
+    assert!(view.read_with(cx, |view, _| view.columns.nav_folded()), "cmd-b folds it");
     assert!(cx.debug_bounds("nav-column").is_none(), "folded, the column goes away");
-    let tab = cx.debug_bounds("nav-edge-tab").expect("the tab stays");
-    assert_eq!(tab.left(), px(WINDOW_PAD - HAIRLINE_W), "on the card's edge at the window's pad");
-    assert_eq!(tab.size.width, px(NAV_EDGE_TAB_W));
     let back = cx.debug_bounds("history-back").expect("the back arrow");
     assert_eq!(back.left(), px(TRAFFIC_X + TRAFFIC_W + S4), "beside the traffic lights");
 
-    cx.simulate_click(tab.center(), gpui::Modifiers::none());
+    cx.simulate_keystrokes("cmd-b");
     tick(cx);
     assert!(!view.read_with(cx, |view, _| view.columns.nav_folded()), "and opens it");
     assert!(cx.debug_bounds("nav-column").is_some());
 }
 
-/// A point on the resize rail clear of the edge tab, which hangs at the
-/// rail's middle.
 fn rail_grip(cx: &mut gpui::VisualTestContext) -> gpui::Point<gpui::Pixels> {
-    let rail = cx.debug_bounds("nav-resize-rail").unwrap();
-    gpui::point(rail.center().x, rail.top() + rail.size.height / 4.)
+    cx.debug_bounds("nav-resize-rail").unwrap().center()
 }
 
 #[gpui::test]

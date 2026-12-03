@@ -378,9 +378,11 @@ fn the_keyboard_walks_the_list_and_follows_a_parked_thread(cx: &mut TestAppConte
     }
 }
 
-/// The Filter menu lists every Project to filter by, and nothing else.
+/// The Filter menu lists every Project to filter by, and nothing else, and
+/// opens on its choice: the prototype fills a picker's chosen row.
 #[gpui::test]
 fn the_filter_menu_scopes_a_project(cx: &mut TestAppContext) {
+    use crate::cockpit::context_menu::MenuCursor;
     let (core, _fake) = cockpit("nav-filter", 3);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     hide_panel(&view, cx);
@@ -393,6 +395,7 @@ fn the_filter_menu_scopes_a_project(cx: &mut TestAppContext) {
         assert_eq!(menu.target, MenuTarget::NavFilter);
         let verbs: Vec<MenuVerb> = menu.rows.iter().flatten().map(|(_, verb)| *verb).collect();
         assert_eq!(verbs[0], MenuVerb::FilterProject(None), "All projects");
+        assert_eq!(menu.cursor, MenuCursor::Row(0), "on All projects, the choice standing");
         let project = verbs
             .iter()
             .find_map(|verb| match verb {

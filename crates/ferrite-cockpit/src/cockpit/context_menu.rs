@@ -208,7 +208,9 @@ pub(super) struct ContextMenu {
     /// The submenu open beside its parent row: that row's index and the
     /// submenu's rows.
     pub(super) sub: Option<(usize, Vec<(menu::Item, MenuVerb)>)>,
-    /// Where the keyboard's cursor stands; none until a key moves it.
+    /// Where the keyboard's cursor stands: on a picker's choice from the
+    /// start, filled as the prototype's chosen row; else none until a key
+    /// moves it.
     pub(super) cursor: MenuCursor,
 }
 
@@ -331,6 +333,7 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) {
         let rows = self.context_rows(target, cx);
+        let cursor = chosen_row(&rows).map_or(MenuCursor::Idle, MenuCursor::Row);
         self.show_popup(
             Popup::ContextMenu(ContextMenu {
                 target,
@@ -341,7 +344,7 @@ impl CockpitView {
                 from_door,
                 armed: None,
                 sub: None,
-                cursor: MenuCursor::Idle,
+                cursor,
             }),
             cx,
         );
@@ -834,9 +837,7 @@ impl CockpitView {
             ("up" | "down", cursor) => {
                 let from = match cursor {
                     MenuCursor::Row(at) => Some(at),
-                    // A picker's first arrow walks from its one checked
-                    // row, the choice already made, so ↓ ⏎ makes the next.
-                    _ => chosen_row(&open.rows),
+                    _ => None,
                 };
                 let forward = keystroke.key == "down";
                 let len = open.rows.len();

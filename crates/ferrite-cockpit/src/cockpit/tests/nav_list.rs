@@ -285,10 +285,6 @@ fn a_narrow_window_folds_the_nav_without_saving_it(cx: &mut TestAppContext) {
         "720px folds"
     );
     assert!(cx.debug_bounds("nav-column").is_none(), "the column is folded away");
-    assert!(
-        cx.debug_bounds("nav-edge-tab").is_some(),
-        "the edge tab stays to bring it back"
-    );
     assert_eq!(
         view.read_with(cx, |view, _| (
             view.columns.nav_collapsed(),

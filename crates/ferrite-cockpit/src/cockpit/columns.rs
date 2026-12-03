@@ -568,29 +568,6 @@ impl CockpitView {
         slot.child(face)
             .when(self.columns.nav_folded(), |column| column.child(columns::veil()))
     }
-
-    /// The sidebar's edge tab, a float over the resize rail on the content
-    /// card's left edge: its open side over the card's ring, halfway down
-    /// the board.
-    pub(super) fn nav_edge_tab(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let open = !self.columns.nav_folded();
-        let board = self.board_bounds(window, cx);
-        div()
-            .absolute()
-            .top(px(board.y))
-            .h(px(board.h))
-            .left(px(board.x - ferrite_ui::theme::HAIRLINE_W))
-            .flex()
-            .items_center()
-            .child(nav::edge_tab(open).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|view, _: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    view.toggle_nav_now(cx);
-                }),
-            ))
-            .into_any_element()
-    }
 }
 
 #[cfg(test)]

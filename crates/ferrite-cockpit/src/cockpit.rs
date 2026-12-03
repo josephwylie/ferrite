@@ -2192,7 +2192,6 @@ impl CockpitView {
             .child(crate::frame().titlebar(!self.overlay_open(cx), maximized))
             .child(self.window_row(card, cx))
             .when(!self.columns.nav_folded(), |root| root.child(self.nav_resize_rail(cx)))
-            .child(self.nav_edge_tab(window, cx))
             .children(self.popup_element(window, cx))
             .child(self.sheets.clone())
             .child(self.toast_float())

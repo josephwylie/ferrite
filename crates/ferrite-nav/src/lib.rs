@@ -53,7 +53,6 @@ use gpui::{div, px, rgb, App, Div, Hsla, ScrollHandle, SharedString, Stateful};
 
 pub use ferrite_pane::status::{Ask, ThreadState};
 use ferrite_ui::components;
-use ferrite_ui::icons::{self, icon};
 use ferrite_ui::motion;
 use ferrite_ui::theme::*;
 
@@ -444,52 +443,6 @@ pub fn head_width(brand: f32) -> f32 {
     2.0 * S4 + TRAFFIC_W + 3.0 * S1 + S2 + brand + 2.0 * CTL + S4
 }
 
-fn icon_ink(glyph: &'static str, size: f32, t: f32) -> gpui::Svg {
-    icon(glyph, size, TEXT).text_color(motion::mix(
-        rgb(TEXT_3).into(),
-        rgb(TEXT).into(),
-        t,
-    ))
-}
-
-const EDGE_TAB_KEY: &str = "nav-edge-tab";
-
-/// The sidebar's edge tab: `NAV_EDGE_TAB_W` by `HEAD` on the ground, its
-/// caret pointing the way the sidebar would go.
-pub fn edge_tab(open: bool) -> Stateful<Div> {
-    let t = motion::hover_t(&SharedString::from(EDGE_TAB_KEY));
-    let r = px(R_CTL);
-    div()
-        .id(EDGE_TAB_KEY)
-        .debug_selector(|| EDGE_TAB_KEY.into())
-        .flex()
-        .items_center()
-        .justify_center()
-        .w(px(NAV_EDGE_TAB_W))
-        .h(px(HEAD))
-        .rounded_tr(r)
-        .rounded_br(r)
-        .bg(rgb(GROUND))
-        .border_t_1()
-        .border_r_1()
-        .border_b_1()
-        .border_color(LINE)
-        .occlude()
-        .on_hover(motion::hover_row(EDGE_TAB_KEY.into()))
-        .child(
-            icon_ink(icons::CARET_RIGHT, ICON_SM, t)
-                .when(open, |glyph| {
-                    glyph.with_transformation(gpui::Transformation::rotate(gpui::radians(
-                        std::f32::consts::PI,
-                    )))
-                }),
-        )
-        .tooltip(ferrite_ui::menu::action_tooltip(
-            "Toggle sidebar",
-            "cockpit::ToggleNav",
-        ))
-}
-
 /// A chord as it is drawn, its key a capital: `cmd-k` → `⌘K`.
 fn chord_glyphs(keys: &str) -> String {
     components::chord_text(keys).to_uppercase()
@@ -721,19 +674,6 @@ mod tests {
         let style = head.style();
         assert_eq!(style.size.height, Some(px(HEAD).into()));
         assert_eq!(style.padding.left, Some(px(S4).into()));
-    }
-
-    #[test]
-    fn the_edge_tab_wears_the_ground_and_points_the_way() {
-        for open in [true, false] {
-            let mut tab = edge_tab(open);
-            let style = tab.style();
-            assert_eq!(style.background, Some(gpui::Hsla::from(rgb(GROUND)).into()));
-            assert_eq!(style.border_color, Some(gpui::Hsla::from(LINE)));
-            assert_eq!(style.border_widths.left, None, "no edge on the column's side");
-            assert_eq!(style.corner_radii.top_right, Some(px(R_CTL).into()));
-            assert_eq!(style.corner_radii.top_left, None);
-        }
     }
 
     /// A title the box cuts ends in an ellipsis on one line.

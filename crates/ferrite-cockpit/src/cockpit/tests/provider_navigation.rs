@@ -167,7 +167,7 @@ fn contract_native_discovery_dismissal_does_not_reopen_picker(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn a_folded_nav_leaves_only_its_edge_tab(cx: &mut TestAppContext) {
+fn a_folded_nav_leaves_nothing_behind(cx: &mut TestAppContext) {
     let (core, _fake) = cockpit("folded-nav-doors", 3);
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
@@ -180,10 +180,8 @@ fn a_folded_nav_leaves_only_its_edge_tab(cx: &mut TestAppContext) {
     let row: &'static str = format!("nav-thread-{}", first.get()).leak();
     assert!(cx.debug_bounds(row).is_none(), "folded, no rows");
     assert!(cx.debug_bounds("nav-column").is_none(), "no column");
-    let tab = bounds(cx, "nav-edge-tab".to_string());
-    let card_edge = ferrite_ui::theme::WINDOW_PAD - ferrite_ui::theme::HAIRLINE_W;
-    assert_eq!(tab.left(), px(card_edge), "on the content card's edge");
-    assert!(tab.top() >= px(ferrite_ui::theme::HEAD), "under the head row");
+    let board = bounds(cx, "board".to_string());
+    assert_eq!(board.left(), px(ferrite_ui::theme::WINDOW_PAD), "the card takes the window's pad");
 
     cx.simulate_keystrokes("cmd-b");
     tick(cx);
