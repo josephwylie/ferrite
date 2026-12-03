@@ -162,6 +162,12 @@ class Session:
             self.answer(rid, {})
         elif sub == "mcp_status":
             self.answer(rid, {"mcpServers": [{"name": "ferrite", "status": "connected"}]})
+        elif sub == "get_context_usage":
+            # What every assistant message's usage adds up to (`assistant`):
+            # the prototype's 27% · 109.9k / 400k.
+            self.answer(rid, {"totalTokens": 109904, "rawMaxTokens": 400000, "maxTokens": 400000,
+                              "model": self.model, "isAutoCompactEnabled": True,
+                              "categories": [{"name": "Messages", "tokens": 109904}]})
         else:
             self.answer(rid, {})
 

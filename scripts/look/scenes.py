@@ -326,8 +326,6 @@ class Look:
             self.parked += 1
             self.shown = None
             self.mains.pop(scene, None)  # parked before: played again
-        if scene == "":
-            self.once("parked-shelf", lambda: fill_parked(self))
         if scene not in self.mains:
             hold = {"live": "working", "agents": "working", "approval": "blocked", "question": "blocked",
                     "ends": None}
@@ -426,31 +424,21 @@ def git(repo, *args):
 
 
 def theme(greys, corners):
-    head = "\n".join(f"// {line}" for line in [
-        "Ferrite's look, in one place.", "", "Every colour, corner and row height the app draws comes from here.",
-        "Nothing outside this file names a literal grey."]) + "\n\n"
-    lines = ["use gpui::{rgb, Rgba};", "", "pub type Token = u32;", "",
-             "pub const fn surface(depth: u32) -> Token {", "    0x171717 + depth * 0x050505", "}", ""]
-    lines += [f"pub const ROW_{n}: f32 = {h}.0;" for n, h in enumerate([28, 30, 32, 41, 44, 28])]
-    lines += ["", "pub mod surface {", "    use super::*;"] + [f"    {g}" for g in greys] + ["}", "", "pub mod radius {"]
-    lines += [f"    {c}" for c in corners] + ["}", ""]
-    return head + "\n".join(lines) + "\n"
+    """theme.rs as the prototype's Review shows it: the surface greys, then
+    the corner sizes."""
+    lines = ["pub mod surface {"] + [f"    {g}" for g in greys] + ["}", "pub mod radius {"]
+    lines += [f"    {c}" for c in corners] + ["}"]
+    return "\n".join(lines) + "\n"
 
 
 def seed_repo(look):
     """A Rust tree on main, then feat/one-token-set: three commits ahead and
     some edits left uncommitted, so Changes and Review have content."""
     repo = look.run.repo
-    old_greys = ["pub const GROUND: u32 = 0x171717;", "pub const BLOCK: u32 = 0x262626;",
-                 "pub const ENV_STRIP: u32 = 0x262626;", "pub const CARD: u32 = 0x1f1f1f;",
-                 "pub const RAISED: u32 = 0x222222;", "pub const SHEET: u32 = 0x1c1c1c;",
-                 "pub const MENU: u32 = 0x242424;", "pub const WELL: u32 = 0x141414;",
-                 "pub const TOAST: u32 = 0x2a2a2a;"]
-    old_corners = ["pub const TIGHT: f32 = 2.0;", "pub const CONTROL: f32 = 6.0;", "pub const CARD: f32 = 10.0;",
-                   "pub const PANE: f32 = 12.0;", "pub const COMPOSER: f32 = 16.0;"]
-    new_greys = ["pub const GROUND: Token = surface(0);", "pub const SUNKEN: Token = surface(1);",
-                 "pub const SURFACE: Token = surface(2);", "pub const FLOAT: Token = surface(3);"]
-    new_corners = ["pub const CONTROL: f32 = 6.0;", "pub const CARD: f32 = 8.0;", "pub const PANE: f32 = 12.0;"]
+    old_greys = ["pub const BLOCK: u32 = 0x262626;", "pub const ENV_STRIP: u32 = 0x262626;"]
+    old_corners = ["pub const TIGHT: f32 = 2.0;", "pub const COMPOSER: f32 = 16.0;"]
+    new_greys = ["pub const SUNKEN: Token = surface(1);", "pub const FLOAT: Token = surface(3);"]
+    new_corners = ["pub const CONTROL: f32 = 6.0;"]
     files = {
         "crates/ferrite-ui/src/theme.rs": theme(old_greys, old_corners),
         "crates/ferrite-ui/src/theme_tests.rs": "use super::theme;\n\n#[test]\nfn four_surfaces() {}\n",
@@ -462,8 +450,8 @@ def seed_repo(look):
     for name in ("card", "shelf", "list", "chrome"):
         files[f"crates/ferrite-nav/src/{name}.rs"] = "use gpui::rgb;\n\n" + "".join(
             f"pub fn part_{n}() -> u32 {{ rgb(0x2a2a2a) }}\n" for n in range(12 if name == "card" else 6))
-    for name in ("composer", "tabs"):
-        files[f"crates/ferrite-pane/src/{name}.rs"] = "use gpui::rgb;\n\n" + "".join(
+    for path in ("crates/ferrite-pane/src/composer.rs", "crates/ferrite-panel/src/tabs.rs"):
+        files[path] = "use gpui::rgb;\n\n" + "".join(
             f"pub fn part_{n}() -> u32 {{ rgb(0x1e1e1e) }}\n" for n in range(10))
     for path, text in files.items():
         (repo / path).parent.mkdir(parents=True, exist_ok=True)
@@ -475,17 +463,14 @@ def seed_repo(look):
     git(repo, "checkout", "-q", "-b", "feat/one-token-set")
     (repo / "crates/ferrite-ui/src/theme.rs").write_text(theme(new_greys, new_corners))
     git(repo, "commit", "-qam", "Fold nine surface greys into four")
-    for name in ("card", "shelf"):
-        path = repo / f"crates/ferrite-nav/src/{name}.rs"
-        path.write_text(path.read_text().replace("rgb(0x2a2a2a)", "theme::surface::SURFACE"))
+    path = repo / "crates/ferrite-nav/src/card.rs"
+    path.write_text(path.read_text().replace("rgb(0x2a2a2a)", "theme::surface::SURFACE"))
     git(repo, "commit", "-qam", "Nav reads the surface tokens")
     path = repo / "crates/ferrite-pane/src/composer.rs"
     path.write_text(path.read_text().replace("rgb(0x1e1e1e)", "theme::surface::FLOAT"))
     git(repo, "commit", "-qam", "Composer reads the float surface")
-    path = repo / "crates/ferrite-pane/src/tabs.rs"
+    path = repo / "crates/ferrite-panel/src/tabs.rs"
     path.write_text(path.read_text().replace("rgb(0x1e1e1e)", "theme::surface::SUNKEN").replace("part_9", "tab_strip"))
-    path = repo / "crates/ferrite-nav/src/list.rs"
-    path.write_text(path.read_text().replace("rgb(0x2a2a2a)", "theme::surface::GROUND"))
 
 
 def seed_projects(look):
@@ -533,11 +518,12 @@ def seed_attachments(look):
     (folder / "board.fig").write_bytes(b"FIG\x00look")
 
 
-PARKED = [("Old sidebar spacing pass", "Ferrite"), ("Spike: glass controls", "Ferrite"),
-          ("Invoice PDF fonts", "Storefront"), ("Docs search index", "Docs")]
-# The prototype's Parked count, reached once the main scene plays
-# (`fill_parked`), the last four filler titles on top of the shelf.
+# The prototype's Parked count, the filler under the four the empty board
+# lists as recent (its `recent`), parked last, the newest on top. The main
+# variants the scenes park after (`Look.main`) count on from it.
 PARKED_SHELF = 37
+PARKED = [("Nightly backup restores to a fresh box", "Infra"), ("Panel tabs keep their order", "Ferrite"),
+          ("Remote links guide", "Docs"), ("Find marks native text", "Ferrite")]
 FILLER = [("Tooltip delay on the rail", "Ferrite"), ("Coupon codes stack", "Storefront"),
           ("Disk alert for the build host", "Infra"), ("Keyboard shortcuts page", "Docs"),
           ("Drag a tab to a new window", "Ferrite"), ("Gift card balance check", "Storefront"),
@@ -587,23 +573,19 @@ SNOOZED = [("Lightbox closes on Escape", "Ferrite"), ("Toast timing for a finish
 
 
 def seed_parked(look):
+    filler = FILLER[len(FILLER) - max(PARKED_SHELF - len(PARKED) - look.parked, 0):]
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(lambda entry: park(look, *entry), filler))
     for title, project in PARKED:
+        # A second apart: the board orders its recents by when each was last
+        # used, kept to the second.
+        time.sleep(1.1)
         park(look, title, project)
 
 
 def park(look, title, project):
     tid = look.start(title, project, prompt="Make find mark native text.")
     look.run.cli("thread", "close", str(tid))
-
-
-def fill_parked(look):
-    """The Parked shelf up to the prototype's count, counting the main
-    Threads the scenes before have parked (`Look.main`)."""
-    missing = FILLER[len(FILLER) - max(PARKED_SHELF - len(PARKED) - look.parked, 0):]
-    with ThreadPoolExecutor(4) as pool:
-        list(pool.map(lambda entry: park(look, *entry), missing[:-4]))
-    for title, project in missing[-4:]:
-        park(look, title, project)
 
 
 def seed_row(look, title, project, prompt, how, focus=False):
@@ -930,7 +912,10 @@ def s_find(look):
     look.run.key("cmd-f")
     look.run.wait("find-bar")
     look.run.type("token")
-    look.run.key("enter")  # the prototype's find is on its second match, the answer's
+    # The prototype's find is on the answer's match, the work folded over
+    # the rest; a step back from the prompt's lands there without opening
+    # the work.
+    look.run.key("shift-enter")
     time.sleep(0.4)
 
 
@@ -946,9 +931,15 @@ def review_open(look):
 @state("review", "Review beside the Thread: the branch's diff, a comment on its first added line.", panel=False)
 def s_review(look):
     review_open(look)
-    # card.rs opens first, under its row: two lines of context, twelve
-    # removed, then the first added line.
-    look.run.click("review-line-15")
+    # The prototype's open file is theme.rs, the last of the four here
+    # (card.rs, composer.rs, tabs.rs, theme.rs): card.rs folds, theme.rs
+    # opens, and under its row come its first line, the two greys removed,
+    # then the first added line.
+    look.run.click("review-line-0")
+    time.sleep(0.3)
+    look.run.click("review-line-3")
+    time.sleep(0.3)
+    look.run.click("review-line-7")
     look.run.key("c")
     look.run.wait("review-comment-field")
     look.run.type("Name these by job, not by depth.")
