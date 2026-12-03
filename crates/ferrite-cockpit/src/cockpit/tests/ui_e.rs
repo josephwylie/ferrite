@@ -44,23 +44,20 @@ fn a_request_toast_stands_top_right_clear_of_the_composer(cx: &mut TestAppContex
         .debug_bounds(selector)
         .expect("the nav folded: it toasts");
     use ferrite_ui::theme::{HEAD, TOAST_BOX_RIGHT, TOAST_TOP, TOAST_W};
-    let window = cx.update(|window, _| window.viewport_size());
-    let panel = view.read_with(cx, |view, cx| view.panel_column_w(cx));
-    assert!(panel > 0., "the premise: the panel shows");
+    let shown = cx.debug_bounds("panel").expect("the premise: the panel shows");
     // On the transcript's column, under the Pane heads, `TOAST_BOX_RIGHT`
     // in from the panel's left, or from a Details card standing there:
     // neither is ever covered.
     let card = cx.debug_bounds("details-card");
-    let clear = card.map_or(panel, |card| f32::from(window.width - card.left()).max(panel));
-    let right = clear + TOAST_BOX_RIGHT;
+    let edge = card.map_or(shown.left(), |card| card.left().min(shown.left()));
     let top = HEAD + HEAD + TOAST_TOP;
     assert!(
         (toast.size.width - px(TOAST_W)).abs() <= px(1.),
         "{TOAST_W} wide: {toast:?}"
     );
     assert!(
-        (toast.right() - (window.width - px(right))).abs() <= px(1.),
-        "{right} in from the window's edge: {toast:?}, Details card {card:?}"
+        (toast.right() - (edge - px(TOAST_BOX_RIGHT))).abs() <= px(1.),
+        "{TOAST_BOX_RIGHT} in from {edge:?}: {toast:?}, Details card {card:?}"
     );
     assert!(
         (toast.top() - px(top)).abs() <= px(1.),
@@ -70,7 +67,6 @@ fn a_request_toast_stands_top_right_clear_of_the_composer(cx: &mut TestAppContex
         card.is_none_or(|card| !card.intersects(&toast)),
         "{toast:?} covers the Details card {card:?}"
     );
-    let shown = cx.debug_bounds("panel").expect("the panel");
     assert!(
         !shown.intersects(&toast),
         "{toast:?} covers the panel {shown:?}"
@@ -78,6 +74,7 @@ fn a_request_toast_stands_top_right_clear_of_the_composer(cx: &mut TestAppContex
     // The kit's toasts are not this float: they stand on the Composer's
     // right edge (`toast_home`, ADR 0048 §2).
     let composer = cx.debug_bounds("composer-block").expect("the Composer");
+    let window = cx.update(|window, _| window.viewport_size());
     let kit_right = cx.update(|_, cx| gpui::component::Theme::global(cx).notification.margins.right);
     assert!(
         (window.width - kit_right - composer.right()).abs() <= px(1.),

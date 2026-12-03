@@ -279,8 +279,8 @@ fn retained_transcript_relative_file_links_use_the_thread_workspace_and_copy_tex
     hold_nav_open(&view, cx);
     cx.simulate_resize(gpui::size(px(1200.), px(600.)));
 
-    // Short enough to sit on one line of the reading column.
-    let suffix = " after reading the notes on this change and the review after it.";
+    // Short enough to sit on one line of the reading column, the chip with it.
+    let suffix = " after reading the notes on this change.";
     fake.streams.borrow()[0]
         .send(SessionEvent::TextDelta {
             text: format!("Before [guide](docs/guide.md:12){suffix}"),
@@ -578,11 +578,13 @@ fn partial_thinking_selection_survives_a_wrapping_resize(cx: &mut TestAppContext
     tick(cx);
     expand_reasoning_rows(&view, cx);
 
-    // The selection runs from the phrase to the body's end: a caret past
-    // the last byte clamps there, where a caret mid-paragraph would ride
-    // the shaping helper's wrap grid rather than the row's own.
+    // The selection runs from inside the phrase's first word to the body's
+    // end: a caret past the last byte clamps there, where a caret
+    // mid-paragraph would ride the shaping helper's wrap grid rather than
+    // the row's own; and a caret at a word's start can stand at the end of
+    // the line before it, past the row's right edge.
     let details = thinking_details(&view, cx, 0);
-    let start = details.find(selected).expect("the body carries it");
+    let start = details.find(selected).expect("the body carries it") + 'β'.len_utf8();
     let end = details.len();
     let expected = details[start..].to_owned();
     let from = wrapped_thinking_caret(&view, cx, 0, start);
@@ -605,7 +607,11 @@ fn partial_thinking_selection_survives_a_wrapping_resize(cx: &mut TestAppContext
     cx.simulate_mouse_move(to, MouseButton::Left, gpui::Modifiers::none());
     cx.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::none());
     cx.simulate_keystrokes("cmd-c");
-    assert_eq!(clipboard(cx).as_deref(), Some(expected.as_str()));
+    assert_eq!(
+        clipboard(cx).as_deref(),
+        Some(expected.as_str()),
+        "a drag {from:?} -> {to:?} over the thought {before_bounds:?}"
+    );
 
     // The selected endpoint is already below the first wrapped line. After
     // a narrower resize it must acquire a different native screen position.
