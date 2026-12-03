@@ -4,10 +4,11 @@
 use super::*;
 
 impl Cards {
-    /// A question (D-8): the form, in the Decision's row grammar — the `?`
-    /// head with the question, numbered options with the `❯` cursor and its
-    /// bar, the own-answer line, and the dim hint beside the form's Skip
-    /// and Send.
+    /// A question (D-8), the prototype's question card: the question as
+    /// its title, an option row each (`choice::option`, its radio, its
+    /// label and its description at the right), the row to type an answer
+    /// in, then Skip and Send. Several questions each lead their own rows.
+    /// The digits, ↑↓ and ⏎ still pick.
     pub(super) fn question_card(
         &self,
         request: PendingDecision,
@@ -44,8 +45,7 @@ impl Cards {
         let sending = request.submitting;
         let answers = forms.0.borrow()[&handle].answers.clone();
         let scroll = forms.0.borrow()[&handle].scroll.clone();
-        // The question the digit keys and the cursor pick in; only its rows
-        // show digits.
+        // The question the digit keys and the cursor pick in.
         let target = digit_question(&answers, &questions);
         let cursor = target.map(|qi| {
             forms
@@ -62,7 +62,8 @@ impl Cards {
             .min_w_0()
             .flex_shrink_1()
             .flex()
-            .flex_col();
+            .flex_col()
+            .gap(px(theme::S5));
         if self.overlay {
             content = content
                 .max_h(px(if self.short {
@@ -77,70 +78,71 @@ impl Cards {
         }
         for (qi, question) in questions.iter().enumerate() {
             let keyed = target == Some(qi);
-            let digit = |at: usize| {
-                (keyed && at < decision::DIGIT_KEYS)
-                    .then(|| SharedString::from((at + 1).to_string()))
-            };
-            let mut section = div()
-                .flex_shrink_0()
-                .w_full()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .when(qi > 0, |section| {
-                    section.mt(px(theme::S7))
-                });
-            // A lone question is the head itself; several each lead their
+            let multi = question.multi_select;
+            let mut section = div().flex_shrink_0().w_full().min_w_0().flex().flex_col();
+            // A lone question is the title itself; several each lead their
             // own rows.
             if !single {
-                section = section.child(
-                    decision::question_text(question.question.clone())
-                        .mb(px(theme::DECISION_QUESTION_GAP)),
-                );
+                section = section.child(decision::question_text(question.question.clone()).mb(px(theme::S4)));
             }
-            // The hint's `1–N pick` already says "choose any" for the
-            // question the digits reach; another multi-select says it here.
-            if question.multi_select && !keyed {
+            if multi {
                 section = section.child(decision::note("choose any"));
             }
-            let mut rows = div().w_full().min_w_0().flex().flex_col();
             for (oi, option) in question.options.iter().enumerate() {
                 let (label, recommended) = decision::split_recommended(&option.label);
+                let picked = answers[qi].picks.contains(&oi);
                 let pick_forms = forms.clone();
                 let pick_handle = handle.clone();
-                let multi = question.multi_select;
-                rows = rows.child(
-                    decision::option_row(
-                        ("question-choice", qi * 256 + oi),
-                        decision::Row {
-                            key: digit(oi),
-                            label: SharedString::from(label.to_string()),
-                            description: Some(option.description.clone().into()),
-                            recommended,
-                            cursor: keyed && cursor == Some(oi),
-                            picked: answers[qi].picks.contains(&oi),
-                            enabled: !sending,
-                            ..Default::default()
-                        },
-                    )
-                    .debug_selector(move || format!("question-choice-{qi}-{oi}"))
-                    .on_click({
-                        let owner = self.owner.clone();
-                        move |_, _, cx| {
+                let owner = self.owner.clone();
+                let description = (!option.description.is_empty()).then(|| option.description.clone());
+                let words = div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(theme::S3))
+                    .child(label.to_string())
+                    .when(recommended, |words| {
+                        words.child(
+                            div()
+                                .debug_selector(|| "decision-recommended".into())
+                                .flex_shrink_0()
+                                .text_color(rgb(theme::TEXT_3))
+                                .child("Recommended"),
+                        )
+                    });
+                let parts = [choice::mark(picked, multi).into_any_element(), words.into_any_element()]
+                    .into_iter()
+                    .chain(description.map(|text| {
+                        div()
+                            .flex_shrink(1.)
+                            .min_w_0()
+                            .text_right()
+                            .text_color(rgb(theme::TEXT_3))
+                            .child(text)
+                            .into_any_element()
+                    }));
+                section = section.child(
+                    choice::option(("question-choice", qi * 256 + oi), picked, keyed && cursor == Some(oi), parts, cx)
+                        .debug_selector(move || format!("question-choice-{qi}-{oi}"))
+                        .disabled(sending)
+                        .accessibility_label(SharedString::from(format!(
+                            "{label}{}",
+                            if picked { ", selected" } else { "" }
+                        )))
+                        .when(sending, |row| row.text_color(rgb(theme::TEXT_3)))
+                        .on_click(move |_, _, cx| {
                             if let Some(form) = pick_forms.0.borrow_mut().get_mut(&pick_handle) {
                                 pick_option(&mut form.answers[qi].picks, oi, multi);
                             }
                             pick_forms.set_cursor(&pick_handle, Some(oi));
                             let handle = pick_handle.clone();
                             ask(&owner, DecisionEvent::Picked { thread, handle }, cx);
-                        }
-                    }),
+                        }),
                 );
             }
-            section = section.child(rows);
             // The option in hand shows its preview (a layout, a snippet) in
-            // the command well's own style, as plain text: the cursor's
-            // option, else the one picked last.
+            // the command's block, as plain text: the cursor's option, else
+            // the one picked last.
             let previewed = (keyed.then_some(cursor).flatten())
                 .or_else(|| answers[qi].picks.last().copied())
                 .and_then(|at| question.options.get(at))
@@ -150,85 +152,60 @@ impl Cards {
                 section = section.child(
                     decision::well(false, preview.to_owned())
                         .debug_selector(move || format!("question-preview-{qi}"))
-                        .mt(px(theme::DECISION_QUESTION_GAP)),
+                        .mt(px(theme::S4)),
                 );
             }
             if question.allow_other {
-                // The own answer is not a second field: one bare line on
-                // the options' grid — an option row high, its digit where
-                // theirs stand, its text on their labels' column, in their
-                // face — that the digit one past the options arms.
+                // The own answer is the row the operator types in, under
+                // the options; the digit one past them arms it.
                 let selector = format!("request-other-{}-{}-{qi}", thread.thread().get(), handle.serial);
                 section = section.child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .min_h(px(theme::CTL))
-                        .flex()
-                        .items_center()
-                        .gap(px(theme::S4))
-                        .px(px(theme::S4))
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .w(px(theme::T_SM * theme::CODE_ADVANCE))
-                                .font_family(theme::FONT_CODE)
-                                .text_size(px(theme::T_SM))
-                                .text_color(rgb(theme::TEXT_2))
-                                .children(digit(question.options.len())),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .h(px(theme::QUESTION_OTHER_H))
-                                .debug_selector(move || selector.clone())
-                                .cursor_text()
-                                .child(
-                                    gpui::Styled::h(
-                                        Input::new(&forms.0.borrow()[&handle].inputs[qi])
-                                            .appearance(false)
-                                            .disabled(sending),
-                                        px(theme::QUESTION_OTHER_H),
-                                    )
-                                    .px(px(0.))
-                                    .py(px(0.))
-                                    .font_family(theme::FONT_UI)
-                                    .text_size(px(theme::T_MD))
-                                    .text_color(rgb(theme::TEXT)),
-                                ),
-                        ),
+                    choice::words_row().mt(px(theme::S2)).child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .debug_selector(move || selector.clone())
+                            .cursor_text()
+                            .child(
+                                gpui::Styled::h(
+                                    Input::new(&forms.0.borrow()[&handle].inputs[qi])
+                                        .appearance(false)
+                                        .disabled(sending),
+                                    px(theme::LH_LG),
+                                )
+                                .px(px(0.))
+                                .py(px(0.))
+                                .font_family(theme::FONT_UI)
+                                .text_size(px(theme::T_MD))
+                                .text_color(rgb(theme::TEXT)),
+                            ),
+                    ),
                 );
             }
             content = content.child(section);
         }
-        // A plain wait says nothing the card does not: only a status that
-        // adds something rides the head.
-        let status = if sending {
-            Some(decision::sending().into_any_element())
-        } else if working {
-            Some(decision::status("work continues").into_any_element())
-        } else if !request.decision.blocks_execution() {
-            Some(decision::status("answer when ready").into_any_element())
-        } else {
-            None
-        };
-        let lead = if single {
+        // A plain wait says nothing the card does not: only what adds
+        // something stands over it.
+        let eyebrow = decision::head_detail([
+            if working && !sending { "work continues" } else { "" },
+            if !working && !sending && !request.decision.blocks_execution() {
+                "answer when ready"
+            } else {
+                ""
+            },
+            if request.subject.is_none() { "agent unknown" } else { "" },
+        ]);
+        let title = if single {
             questions[0].question.clone()
         } else {
             format!("{} questions", questions.len())
         };
-        let head = decision::question_head(
-            lead,
-            decision::head_detail([if request.subject.is_none() {
-                "agent unknown"
-            } else {
-                ""
-            }]),
-            status,
-        );
-        let mut children = vec![
-            head.into_any_element(),
+        let mut children: Vec<AnyElement> = eyebrow
+            .map(|words| decision::eyebrow(words).into_any_element())
+            .into_iter()
+            .collect();
+        children.push(decision::title(title).into_any_element());
+        children.push(
             decision::section(
                 div()
                     .flex()
@@ -240,52 +217,49 @@ impl Cards {
                     .child(content),
             )
             .into_any_element(),
-        ];
+        );
         if let Some(error) = request.reply_error.as_ref().or_else(|| {
             self.request_error
                 .as_ref()
                 .filter(|(failed, _)| failed == &handle)
                 .map(|(_, error)| error)
         }) {
-            children.push(
-                decision::section(decision::error_line("not sent", error.clone()))
-                    .into_any_element(),
-            );
+            children.push(decision::section(decision::error_line("not sent", error.clone())).into_any_element());
         }
         if let Some(note) = self.forms.note(&handle) {
             children.push(self.note_field(&handle, note));
         }
-        // The form keeps its Skip and Send for the pointer (several
-        // questions, several picks, typed words); the rows carry their digits.
         let skip_handle = handle.clone();
         let submit_handle = handle.clone();
         let selector = format!("request-submit-{}-{}", thread.thread().get(), handle.serial);
         children.push(
-            decision::section(decision::footer([
-                decision::skip_button("question-skip", "Skip", cx)
-                    .disabled(sending)
-                    .on_click(self.act(move || DecisionEvent::Respond {
+            decision::section(decision::footer(
+                [
+                    components::text_button("question-skip", ButtonKind::Plain, "Skip", sending, cx)
+                        .on_click(self.act(move || DecisionEvent::Respond {
+                            thread,
+                            handle: skip_handle.clone(),
+                            answer: DecisionAnswer::Deny {
+                                message: decision::QUESTION_SKIPPED.into(),
+                            },
+                        }))
+                        .into_any_element(),
+                    components::text_button(
+                        "question-send",
+                        ButtonKind::Primary,
+                        if sending { "Sending\u{2026}" } else { "Send" },
+                        sending,
+                        cx,
+                    )
+                    .debug_selector(move || selector.clone())
+                    .on_click(self.act(move || DecisionEvent::SendQuestions {
                         thread,
-                        handle: skip_handle.clone(),
-                        answer: DecisionAnswer::Deny {
-                            message: decision::QUESTION_SKIPPED.into(),
-                        },
+                        handle: submit_handle.clone(),
                     }))
                     .into_any_element(),
-                decision::send_button(
-                    "question-send",
-                    if sending { "Sending\u{2026}" } else { "Send" },
-                    sending,
-                    !sending,
-                    cx,
-                )
-                .debug_selector(move || selector.clone())
-                .on_click(self.act(move || DecisionEvent::SendQuestions {
-                    thread,
-                    handle: submit_handle.clone(),
-                }))
-                .into_any_element(),
-            ]))
+                ],
+                false,
+            ))
             .into_any_element(),
         );
         self.frame(decision::card(handle.serial, children), overlay)

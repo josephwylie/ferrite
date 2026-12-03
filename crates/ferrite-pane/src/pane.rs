@@ -1610,16 +1610,13 @@ pub fn approval_input(
 ) -> Option<AnyElement> {
     use gpui::component::scroll::ScrollableElement as _;
 
-    // A command reads in Claude's command green; other input in the
-    // well's own ink.
-    let (source, ink) = match decision::shell_source(decision) {
-        Some(command) => (command.into_owned(), Some(theme::OK)),
-        None => (approval_source(decision)?, None),
+    let source = match decision::shell_source(decision) {
+        Some(command) => command.into_owned(),
+        None => approval_source(decision)?,
     };
     Some(
         div()
             .debug_selector(|| "approval-input".into())
-            .when_some(ink, |input, ink| input.text_color(rgb(ink)))
             .w_full()
             .min_w_0()
             .flex_shrink_0()

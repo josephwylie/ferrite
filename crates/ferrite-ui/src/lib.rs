@@ -10,6 +10,7 @@ pub mod float;
 pub mod form;
 pub mod frame;
 pub mod fuzzy;
+pub mod choice;
 pub mod group;
 pub mod icons;
 pub mod keymap;

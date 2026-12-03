@@ -61,11 +61,10 @@ fn near(a: gpui::Pixels, b: gpui::Pixels) -> bool {
     (a - b).abs() <= px(0.5)
 }
 
-/// D-1, D-3 (Claude's card): `Needs your input` over the box; the ask on
-/// the head band across the box's top; the command well 10px under it on
-/// the body's 16px edge; then `Deny` and the split `Allow once`, inline
-/// at the body's right edge in Solo, the box's last section, on the
-/// column's left.
+/// D-1, D-3 (the prototype's `.ask`): the ask as the card's title, `S5`
+/// in from its edge; the command's block `S4` under it on the same edge;
+/// then `Deny` and `Allow once`, its `⌄` inside it, at the card's right,
+/// the card's last row.
 #[gpui::test]
 fn the_decision_box_reads_head_well_options_hint(cx: &mut TestAppContext) {
     let (view, _fake, cx) = waiting(
@@ -78,54 +77,27 @@ fn the_decision_box_reads_head_well_options_hint(cx: &mut TestAppContext) {
         (view.panes[0].thread().unwrap(), request.handle.serial)
     });
     let card = cx.debug_bounds("question-island").expect("the box");
-    let pill = cx
-        .debug_bounds("decision-needs-input")
-        .expect("the pill over the box");
+    assert!(cx.debug_bounds("decision-eyebrow").is_none(), "an owned ask needs no eyebrow");
     let head = cx.debug_bounds("decision-head").expect("the head");
     let well = cx.debug_bounds("approval-well").expect("the command well");
     let allow = bounds(cx, format!("request-allow-{}-{serial}", thread.thread().get()));
     let more = bounds(cx, format!("request-more-{}-{serial}", thread.thread().get()));
     let deny = bounds(cx, format!("request-deny-{}-{serial}", thread.thread().get()));
     let gap = px(ferrite_ui::theme::S4);
-    let pad = px(ferrite_ui::theme::S6);
-    assert!(pill.bottom() <= card.top(), "{pill:?} / {card:?}");
-    // One left edge: the pill on the column, the box's ring `S2`
-    // outside it.
-    assert!(
-        near(
-            pill.left() - card.left(),
-            px(ferrite_ui::theme::S2)
-        ),
-        "{pill:?} / {card:?}"
-    );
-    // The band spans the box inside its 1px ring.
-    assert!(near(head.top() - card.top(), px(1.)), "{card:?} / {head:?}");
-    assert!(
-        near(head.left() - card.left(), px(1.)),
-        "{card:?} / {head:?}"
-    );
-    assert!(
-        near(card.right() - head.right(), px(1.)),
-        "{card:?} / {head:?}"
-    );
-    assert!(
-        near(well.left() - card.left(), pad),
-        "the body keeps the box's 16px edge: {well:?} / {card:?}"
-    );
-    assert!(
-        near(well.top() - head.bottom(), pad - px(1.)),
-        "the body's padding under the band: {head:?} / {well:?}"
-    );
-    // Inline in Solo: Deny, then the split button, ending at the body's
-    // right edge, one row, the box's last section.
-    assert!(deny.right() <= allow.left() && near(allow.right(), more.left()));
-    assert!(near(more.right(), well.right()), "{more:?} / {well:?}");
-    assert!(near(deny.top(), allow.top()) && near(allow.top(), more.top()));
-    assert!(deny.top() - well.bottom() >= gap - px(0.5));
-    assert!(
-        near(card.bottom() - more.bottom(), pad),
-        "{more:?} / {card:?}"
-    );
+    let pad = px(ferrite_ui::theme::S5);
+    assert!(near(head.top() - card.top(), pad), "{card:?} / {head:?}");
+    assert!(near(head.left() - card.left(), pad), "{card:?} / {head:?}");
+    assert!(near(well.left() - card.left(), pad), "{well:?} / {card:?}");
+    assert!(near(card.right() - well.right(), pad), "{well:?} / {card:?}");
+    assert!(near(well.top() - head.bottom(), gap), "{head:?} / {well:?}");
+    // One row: Deny, then Allow once with its `⌄` inside, ending at the
+    // card's inner edge.
+    assert!(deny.right() <= allow.left());
+    assert!(more.left() >= allow.left() && more.right() <= allow.right(), "{more:?} / {allow:?}");
+    assert!(near(allow.right(), well.right()), "{allow:?} / {well:?}");
+    assert!(near(deny.top(), allow.top()));
+    assert!(near(deny.top() - well.bottom(), gap), "{deny:?} / {well:?}");
+    assert!(near(card.bottom() - allow.bottom(), pad), "{allow:?} / {card:?}");
     assert!(
         cx.debug_bounds("decision-hints").is_none(),
         "the keys are on the buttons"
@@ -139,7 +111,7 @@ fn the_decision_box_reads_head_well_options_hint(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let always = bounds(cx, format!("request-always-{}-{serial}", thread.thread().get()));
     assert!(
-        always.top() >= more.bottom(),
+        always.top() >= allow.bottom(),
         "the menu hangs under the button"
     );
 }

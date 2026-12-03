@@ -1414,45 +1414,15 @@ mod tests {
                 .text_size(px(ferrite_ui::theme::T_MD))
                 .line_height(px(ferrite_ui::theme::LH_LG))
                 .children(self.decisions.iter().enumerate().map(|(at, decision)| {
-                    let rows = decision::approval_rows(decision, None, None)
-                        .into_iter()
-                        .enumerate()
-                        .map(|(row_at, row)| {
-                            decision::option_row(
-                                ("decision-row", at * 16 + row_at),
-                                decision::Row {
-                                    key: Some(row.key),
-                                    label: row.label,
-                                    code: row.code,
-                                    cursor: row_at == 0,
-                                    enabled: row.enabled,
-                                    ..Default::default()
-                                },
-                            )
-                            .into_any_element()
-                        });
                     decision::card(
                         at as u64,
-                        [
-                            decision::head(
-                                decision::kind_word(decision),
-                                Some(decision.tool_name.clone().into()),
-                                None,
-                            )
-                            .into_any_element(),
-                            decision::prose(ferrite_core::digest::decision_subject(decision))
-                                .into_any_element(),
-                        ]
-                        .into_iter()
-                        .chain(
-                            approval_input(decision, &self.cache, "decision-reference".into()).map(
-                                |input| {
-                                    decision::well(shell_command(decision), input)
-                                        .into_any_element()
-                                },
+                        [decision::title(decision::approval_lead(decision, None)).into_any_element()]
+                            .into_iter()
+                            .chain(
+                                approval_input(decision, &self.cache, "decision-reference".into()).map(
+                                    |input| decision::well(shell_command(decision), input).into_any_element(),
+                                ),
                             ),
-                        )
-                        .chain(rows),
                     )
                 }))
         }

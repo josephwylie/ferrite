@@ -198,6 +198,8 @@ pub const LH_LG: f32 = 20.0;
 pub const LH_CODE: f32 = 19.0;
 /// Code at `T_SM` on 1.7 (20.4), the prototype's `.diff` and `.term`.
 pub const LH_DIFF: f32 = 20.0;
+/// Code at `T_SM` on 1.5, the request card's command (`.ask pre`).
+pub const LH_PRE: f32 = 18.0;
 
 /// What is read.
 pub const W_BODY: FontWeight = FontWeight(450.0);
@@ -299,10 +301,16 @@ pub const THUMB: f32 = 56.0;
 pub const WINDOW_PAD: f32 = 8.0;
 /// A row's age, right-aligned in its column.
 pub const AGE_W: f32 = 28.0;
-
-// ----------------------------------------------------------------- motion
 /// A meter under its reading (`.meter`'s top margin).
 pub const METER_GAP: f32 = 7.0;
+/// A choice's radio (`.radio`): its side, and its ring at rest and picked.
+pub const RADIO: f32 = 14.0;
+pub const RADIO_RING: f32 = 1.5;
+pub const RADIO_RING_ON: f32 = 4.0;
+/// A request card's menu of answers (the prototype's allow pop).
+pub const ALLOW_MENU_W: f32 = 300.0;
+
+// ----------------------------------------------------------------- motion
 
 /// One row of the README's motion table: a duration and its curve.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -399,9 +407,6 @@ pub fn mode_note(mode: &str) -> Option<&'static str> {
 pub mod words {
     /// An agent is stopped until the operator acts (`WARN`).
     pub const NEEDS_YOU: &str = "needs you";
-    /// The pill over a waiting Decision card (Claude's words; a pill's
-    /// label, so sentence case).
-    pub const NEEDS_INPUT: &str = "Needs your input";
     /// `NEEDS_YOU` counted past one (`2 need you`).
     pub const NEED_YOU: &str = "need you";
 
@@ -436,8 +441,6 @@ pub mod words {
     /// The nav card's words where T3's differ: a question waits on the
     /// operator's input.
     pub const INPUT: &str = "input";
-    /// An answer is on its way to the provider.
-    pub const SENDING: &str = "sending";
 }
 
 /// A machine whose Server went (ADR 0026): what it last showed stays, at
@@ -642,11 +645,11 @@ pub const MENU_W: f32 = 10.0 * S6;
 /// `.pop`'s content): the snooze menu's and an answer's, the title's.
 pub const MENU_ROWS_W: f32 = 230.0;
 pub const TITLE_MENU_ROWS_W: f32 = 210.0;
+/// The Panel's `+` menu: its openers' rows.
+pub const PLUS_MENU_ROWS_W: f32 = 200.0;
 pub const MENU_MAX_H: f32 = 15.0 * ROW;
 
 /// Install Longbridge once per app, then map its semantic theme to Ferrite's
-/// The Panel's `+` menu: its openers' rows.
-pub const PLUS_MENU_ROWS_W: f32 = 200.0;
 /// tokens. Constructors also call this for standalone test windows. The
 /// window mounts the toolkit Root for Settings search input and focus.
 pub fn init_components(cx: &mut gpui::App) {
@@ -1377,35 +1380,9 @@ pub const SETTINGS_FACT_KEY_W: f32 = 7.0 * S6;
 pub const SETTINGS_FIELD_W: f32 = 12.0 * S6;
 // --------------------------------------------------------------- decisions
 
-/// The Decision (approvals, questions, forms, links — Main's and a
-/// Subagent's alike, rule 2.8) is the transcript's tail row, drawn as a box
-/// (SPEC §5.9 item 3) across the transcript column, Solo's and a Group
-/// Pane's alike: on the plane at `R_CARD`, an inset 1px `LINE` (the
-/// transcript cards' one ring), padded `S6`, its sections
-/// `S4` apart, its answer row `DECISION_ACTIONS_GAP` under the
-/// rest, in SF Pro. The head (a `shield` in
-/// `WARN`, a question's `?`; the lead 13 at `W_LABEL` `TEXT`;
-/// the context at the right in 12 `TEXT_2`), the command well (`SUNKEN`
-/// at `R_CTL`, Geist Mono 12.5, a `TEXT_2` `$ `), then the options:
-/// `CTL` rows at `R_CTL`, the key in Geist Mono 12 `TEXT_2`,
-/// the label in SF Pro 13, the cursor's row `SEL` and `TEXT`.
-/// No hint line: the keys are on the buttons and the option rows. An
-/// approval's box is at most `DECISION_CARD_W` wide, on the column's left
-/// (Claude's 480); its head band is 48 (`LH_LG` and `S5`
-/// above and below), its body inside 16 of padding.
-///
-/// Where a card still docks over the transcript's foot (the requests
-/// overlay) it lies on the plane, `DECISION_PAD_Y` inside.
-pub const DECISION_PAD_Y: f32 = S4;
-pub const DECISION_CARD_W: f32 = 30.0 * S6;
-pub const DECISION_MENU_W: f32 = 19.0 * S6;
-/// 24px — the well to the answer row (Claude's approval).
-pub const DECISION_ACTIONS_GAP: f32 = S7;
-/// Option rows sit flush; a description adds a line under the label.
-pub const DECISION_ROW_GAP: f32 = 0.0;
-/// A question's text to its rows, and one question to the next.
-pub const DECISION_QUESTION_GAP: f32 = S4;
-pub const DECISION_WELL_MIN_H: f32 = LH_LG + 2.0 * S3;
+/// The Decision's card is the prototype's `.ask` (`ferrite_pane::decision`,
+/// built from the base tokens); these are its caps where it holds more
+/// than the prototype drew. A long command scrolls in its block.
 pub const DECISION_INPUT_MAX_H: f32 = 10.0 * S6;
 /// A question body's scroll cap inside the card (head and footer stay
 /// pinned); container-relative, never a window fraction.
@@ -1413,14 +1390,9 @@ pub const DECISION_BODY_MAX_H: f32 = 20.0 * S6;
 /// Below a 360px Pane the body caps at two described option rows and
 /// scrolls, so the head and the answer row always stay in reach.
 pub const DECISION_SHORT_PANE_H: f32 = 22.0 * S6;
-pub const DECISION_SHORT_BODY_MAX_H: f32 = 2.0 * (CTL + LH_LG) + DECISION_ROW_GAP;
+pub const DECISION_SHORT_BODY_MAX_H: f32 = 2.0 * (ROW + LH_LG);
 /// The scroll gutter a body keeps free for its thumb.
 pub const DECISION_SCROLL_GUTTER: f32 = S2;
-/// A question's own answer (rule 2.8.6) is not a second field: it is one
-/// bare input line on the option labels' column and in their face (SF Pro,
-/// SPEC §5.9), `LH_LG` high, placeholder `Or type your own answer…` in
-/// `TEXT_2`; the digit one past the last option arms it.
-pub const QUESTION_OTHER_H: f32 = LH_LG;
 
 // ----------------------------------------------------------------- sidebar
 //

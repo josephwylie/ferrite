@@ -12,17 +12,17 @@ use std::rc::Rc;
 use ferrite_core::activity::{DecisionHandle, PendingDecision};
 use ferrite_core::provider::Provider;
 use ferrite_core::{DecisionAnswer, ThreadKey};
-use ferrite_ui::components::MenuButton as _;
-use ferrite_ui::theme;
+use ferrite_ui::components::{self, ButtonKind, IconSize, IconState, MenuButton as _, Tip as _};
+use ferrite_ui::{choice, icons, theme};
 use gpui::component::{
-    checkbox::Checkbox,
     input::{Input, InputState},
-    radio::{Radio, RadioGroup},
     scroll::ScrollableElement,
     Disableable,
 };
 use gpui::prelude::*;
-use gpui::{div, px, rgb, AnyElement, Div, Entity, KeyDownEvent, ScrollHandle, SharedString, Window};
+use gpui::{
+    deferred, div, px, rgb, AnyElement, ClickEvent, Div, Entity, KeyDownEvent, ScrollHandle, SharedString, Window,
+};
 
 use super::forms::{digit_question, pick_option, RequestForm, RequestForms};
 use super::{PickOption1, PickOption2, PickOption3, PickOption4};
@@ -67,9 +67,8 @@ fn native_keys<E: gpui::InteractiveElement>(element: E) -> E {
 /// Every request card's frame. In the transcript the card is the row
 /// itself, on the transcript's own column; in the requests overlay it lies
 /// on the plane, inset on the transcript's axes, so the rows it docks over
-/// do not show through. `narrow` is the compact inspector's column
-/// (`Cards::narrow`).
-fn request_frame(card: impl IntoElement, overlay: bool, narrow: bool, inset: f32) -> Div {
+/// do not show through.
+fn request_frame(card: impl IntoElement, overlay: bool, inset: f32) -> Div {
     native_keys(
         div()
             .w_full()
@@ -77,24 +76,13 @@ fn request_frame(card: impl IntoElement, overlay: bool, narrow: bool, inset: f32
             .min_h_0()
             .flex()
             .flex_col()
-            .gap(px(theme::S4))
             .overflow_hidden()
-            // The card's ring hangs `S2` past the transcript
-            // column, as every transcript card's does (one left edge).
             .when(overlay, |frame| {
                 frame
                     .bg(rgb(theme::GROUND))
                     // The transcript column's inset (`Cards::inset`).
-                    .pl(px(inset - theme::S2))
-                    .pr(px(inset))
-                    .py(px(theme::DECISION_PAD_Y))
-            })
-            .when(!overlay, |frame| frame.ml(px(-theme::S2)))
-            // Every card waits on the operator: Claude's pill says so over
-            // it, on the column, the one place its state takes a hue. In the
-            // compact inspector the room is the card's.
-            .when(!narrow && !overlay, |frame| {
-                frame.child(decision::needs_input().ml(px(theme::S2)))
+                    .px(px(inset))
+                    .py(px(theme::S4))
             })
             .child(card),
     )
@@ -130,7 +118,7 @@ pub struct Cards {
     /// transcript.
     pub overlay: bool,
     /// Drawn in the compact inspector's narrow column: the approval's
-    /// actions stack, and no pill names the wait.
+    /// answers stack.
     pub narrow: bool,
     /// The overlay's inset on the transcript's axes: the column's side
     /// padding (`S6`).
@@ -210,12 +198,10 @@ impl Cards {
     /// A request's card in its frame (`request_frame`). At a transcript's
     /// foot the card keeps where it is drawn (`kept_in`).
     fn frame(&self, card: AnyElement, overlay: bool) -> Div {
-        let frame = request_frame(card, overlay, self.narrow, self.inset);
+        let frame = request_frame(card, overlay, self.inset);
         let Some(geometry) = self.kept_in.clone() else {
             return frame;
         };
-        // The card is the frame's last child, under the pill that names the
-        // wait.
         frame.on_children_prepainted(move |children, _, _| {
             if let Some(&card) = children.last() {
                 let kept = geometry.get();
@@ -300,75 +286,42 @@ impl Cards {
         }
     }
 
-    /// The head's details: the provider, an approval's context, and
-    /// `agent unknown` when the provider named no owner.
-    fn detail(&self, tool: Option<&str>, context: bool, unowned: bool) -> Option<SharedString> {
-        decision::head_detail([
-            tool.unwrap_or_default(),
-            self.provider
-                .map(ferrite_ui::provider::word)
-                .unwrap_or_default(),
-            if context {
-                self.context.as_deref().unwrap_or_default()
-            } else {
-                ""
-            },
-            if unowned { "agent unknown" } else { "" },
-        ])
-    }
-
-    /// The head, the prose and the send error every non-question card
-    /// shares (`request-title-*`).
-    fn preamble(&self, request: &PendingDecision) -> (Div, Option<Div>, Option<SharedString>) {
+    /// The eyebrow, the title and the send error every card but a
+    /// question's opens with. An approval's title is its ask (`Allow Claude
+    /// to run this command?`), its eyebrow only an owner the provider did
+    /// not name. A form's or a link's title is what it asks
+    /// (`request-title-*`), its eyebrow what kind of request it is, from
+    /// which tool and provider.
+    fn preamble(&self, request: &PendingDecision) -> (Option<Div>, Div, Option<SharedString>) {
         let thread = self.thread;
         let decision = &request.decision;
-        // A status word rides the head only when it adds something — a
-        // card is waiting by being there.
-        let status = request
-            .submitting
-            .then(|| decision::sending().into_any_element());
-        let unowned = request.subject.is_none();
-        let head = if matches!(decision.kind, ferrite_core::DecisionKind::Approval) {
-            // The ask says who and what; the mode lives in the Composer's
-            // footer, so the head names only an owner it could not find.
-            decision::head(
-                decision::approval_lead(decision, self.provider),
-                unowned.then(|| SharedString::from("agent unknown")),
-                status,
+        let unowned = if request.subject.is_none() { "agent unknown" } else { "" };
+        let serial = request.handle.serial;
+        let (eyebrow, title) = if matches!(decision.kind, ferrite_core::DecisionKind::Approval) {
+            (
+                decision::head_detail([unowned]),
+                decision::title(decision::approval_lead(decision, self.provider)),
             )
         } else {
-            decision::head(
-                decision::kind_word(decision),
-                self.detail(
-                    Some(decision::tool_word(&decision.tool_name)),
-                    false,
-                    unowned,
-                ),
-                status,
-            )
-        };
-        let title = if decision.description.is_empty() && decision.tool_name.is_empty() {
-            Some(SharedString::from(
-                "The provider sent a request Ferrite could not read.",
-            ))
-        } else {
-            // The subject is printed once: prose that only repeats the
-            // command in the band below goes.
             let command = decision::shell_source(decision)
                 .map(std::borrow::Cow::into_owned)
                 .or_else(|| pane::approval_source(decision));
-            if matches!(decision.kind, ferrite_core::DecisionKind::Approval) {
-                decision::approval_prose(decision, command.as_deref())
+            let title = if decision.description.is_empty() && decision.tool_name.is_empty() {
+                Some("The provider sent a request Ferrite could not read.".to_string())
             } else {
                 decision::prose_beyond_subject(decision, command.as_deref())
-            }
-            .map(SharedString::from)
+            };
+            (
+                decision::head_detail([
+                    decision::kind_word(decision),
+                    decision::tool_word(&decision.tool_name),
+                    self.provider.map(ferrite_ui::provider::word).unwrap_or_default(),
+                    unowned,
+                ]),
+                decision::title(title.map_or_else(|| decision::kind_word(decision).into(), SharedString::from))
+                    .debug_selector(move || format!("request-title-{}-{serial}", thread.thread().get())),
+            )
         };
-        let serial = request.handle.serial;
-        let title = title.map(|title| {
-            decision::prose(title)
-                .debug_selector(move || format!("request-title-{}-{serial}", thread.thread().get()))
-        });
         let error = request
             .reply_error
             .clone()
@@ -379,6 +332,6 @@ impl Cards {
                     .filter(|(failed, _)| failed == &request.handle)
                     .map(|(_, error)| SharedString::from(error.clone()))
             });
-        (head, title, error)
+        (eyebrow.map(decision::eyebrow), title, error)
     }
 }
