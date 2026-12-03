@@ -144,53 +144,18 @@ fn the_decision_box_reads_head_well_options_hint(cx: &mut TestAppContext) {
     );
 }
 
-/// D-2: the head's words — the tool as the transcript names it, the
-/// provider, its context.
-#[gpui::test]
-fn the_head_names_its_provider_and_context(cx: &mut TestAppContext) {
-    let (view, _fake, cx) = waiting("parity-head", cx, bash("head", "ls"));
-    let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
-    let (provider, context) = view.read_with(cx, |view, cx| view.decision_context(thread, cx));
-    assert_eq!(provider, Some(Provider::Claude));
-    assert_eq!(
-        context.as_deref(),
-        Some("default"),
-        "Claude's permission mode"
-    );
+/// What the card's head says, as drawn.
+fn head(cx: &mut gpui::VisualTestContext) -> String {
+    cx.update(|window, _| window.debug_text("decision-head")).expect("a card's head").join(" ")
 }
 
-/// PS-01: the head states the sandbox the provider announced for this
-/// Thread. A later change to the default sandbox is for the next Session
-/// and leaves this card as it was; a Session that announced none shows no
-/// invented sandbox.
+/// D-2: the head asks in the Thread's provider's name. Its mode is the
+/// Composer footer's to show, not the head's.
 #[gpui::test]
-fn the_head_states_the_announced_sandbox_not_the_default(cx: &mut TestAppContext) {
-    let (view, fake, cx) = waiting("parity-sandbox", cx, bash("sandbox", "ls"));
-    let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
-    let context = |view: &gpui::Entity<CockpitView>, cx: &mut gpui::VisualTestContext| {
-        view.read_with(cx, |view, cx| view.decision_context(thread, cx).1)
-    };
-    assert_eq!(context(&view, cx).as_deref(), Some("default"));
-    *fake.sandbox.borrow_mut() = Some("workspace-write".into());
-    // A provider says its sandbox in a line it reads, which rings.
-    ferrite_core::doorbell::ring();
-    tick(cx);
-    assert_eq!(
-        context(&view, cx).as_deref(),
-        Some("workspace-write sandbox")
-    );
-    view.update(cx, |view, cx| {
-        view.change_defaults(
-            |defaults| defaults.codex_sandbox = Some("read-only".into()),
-            cx,
-        )
-    });
-    tick(cx);
-    assert_eq!(
-        context(&view, cx).as_deref(),
-        Some("workspace-write sandbox"),
-        "the default is for the next Session"
-    );
+fn the_head_names_its_provider(cx: &mut TestAppContext) {
+    let (_view, _fake, cx) = waiting("parity-head", cx, bash("head", "ls"));
+    let said = head(cx);
+    assert!(said.contains("Allow Claude to run this command?"), "{said}");
 }
 
 /// D-4, D-5: `2` with a standing answer offered sends it.
@@ -219,7 +184,7 @@ fn option_two_sends_the_providers_standing_answer(cx: &mut TestAppContext) {
 /// those.
 #[gpui::test]
 fn option_two_without_a_standing_answer_keeps_a_thread_rule(cx: &mut TestAppContext) {
-    let (view, fake, cx) = waiting("parity-two-rule", cx, bash("first", "gh issue close 212"));
+    let (_view, fake, cx) = waiting("parity-two-rule", cx, bash("first", "gh issue close 212"));
     cx.dispatch_action(PickOption2);
     tick(cx);
     assert!(
@@ -227,17 +192,6 @@ fn option_two_without_a_standing_answer_keeps_a_thread_rule(cx: &mut TestAppCont
         "{:?}",
         answered(&fake)
     );
-    let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
-    view.read_with(cx, |view, cx| {
-        assert_eq!(
-            view.decisions.read(cx).rules(),
-            [ferrite_pane::decision::ThreadRule {
-                thread,
-                tool: "Bash".into(),
-                pattern: "gh issue *".into(),
-            }]
-        );
-    });
     fake.streams.borrow()[0]
         .send(ask(bash("second", "gh issue list --state open")))
         .unwrap();
@@ -540,28 +494,28 @@ fn dismiss_skips_a_question(cx: &mut TestAppContext) {
     );
 }
 
-/// The transcript's tail redraws when the Decision does: the cursor moving
-/// changes its key, and an answered Decision leaves no tail.
+/// The card on the transcript's tail redraws as its Decision changes: ↓
+/// moves the cursor drawn to the next option, and an answered Decision
+/// leaves the transcript.
 #[gpui::test]
-fn the_tail_key_follows_the_cursor(cx: &mut TestAppContext) {
-    let (view, _fake, cx) = waiting("parity-tail", cx, bash("tail", "cargo test"));
-    let key = |view: &gpui::Entity<CockpitView>, cx: &mut gpui::VisualTestContext| {
-        view.read_with(cx, |view, cx| {
-            view.decision_tail(0, cx).map(|tail| tail.key)
-        })
+fn the_drawn_card_follows_the_cursor_and_goes_once_answered(cx: &mut TestAppContext) {
+    let SessionEvent::DecisionRequested { decision } = question("tail") else {
+        unreachable!("a question asks for a Decision")
     };
-    let before = key(&view, cx).expect("a waiting Decision is a tail");
+    let (_view, fake, cx) = waiting("parity-tail", cx, decision);
+    let under_cursor = |option: usize, cx: &mut gpui::VisualTestContext| {
+        let cursor = cx.debug_bounds("decision-cursor").expect("a cursor drawn");
+        let row = cx.debug_bounds(format!("question-choice-0-{option}").leak()).expect("the option drawn");
+        row.contains(&cursor.center())
+    };
+    assert!(under_cursor(0, cx), "the first option is under the cursor");
     cx.dispatch_action(ferrite_pane::decision::SelectNext);
     tick(cx);
-    let after = key(&view, cx).expect("still waiting");
-    assert_ne!(before, after, "the cursor is part of what the tail draws");
-    cx.dispatch_action(PickOption1);
+    assert!(under_cursor(1, cx), "the cursor drawn moved on");
+    cx.dispatch_action(ferrite_pane::decision::Confirm);
     tick(cx);
-    assert_eq!(
-        key(&view, cx),
-        None,
-        "an answered Decision leaves the transcript"
-    );
+    assert_eq!(answered(&fake).len(), 1, "{:?}", answered(&fake));
+    assert!(cx.debug_bounds("decision-head").is_none(), "an answered Decision leaves the transcript");
 }
 
 /// Claude's `Allow and switch to Auto`: the split menu offers the
