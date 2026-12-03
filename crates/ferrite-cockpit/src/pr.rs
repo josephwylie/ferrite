@@ -81,6 +81,19 @@ mod tests {
         assert!(paced.reading.is_none());
     }
 
+    /// The last reading stands while the next ask is out, until its
+    /// answer lands.
+    #[test]
+    fn a_reading_is_kept_while_the_next_is_asked() {
+        let now = Instant::now();
+        let mut paced = PrReading::default();
+        assert!(paced.reading.is_none(), "no PR known before an answer");
+        assert!(paced.ask(now, false));
+        paced.answered(Some(pr(PrState::Open, None)));
+        assert!(paced.ask(now, true));
+        assert_eq!(paced.reading.as_ref().map(|pr| pr.number), Some(123), "kept while asking");
+    }
+
     /// Automatic readings wait out thirty seconds per Thread; a manual one
     /// never waits, and nothing asks twice at once.
     #[test]
