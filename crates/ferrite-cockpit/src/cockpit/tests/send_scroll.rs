@@ -198,10 +198,8 @@ fn a_wheel_mid_ease_stops_it_where_it_stands(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_page_up_mid_ease_stops_it(cx: &mut TestAppContext) {
-    stopped_mid_ease("send-ease-page", cx, |view, cx| {
-        transcript(view, cx).update(cx, |transcript, cx| {
-            transcript.page(ferrite_pane::transcript::Page::Up, cx)
-        });
+    stopped_mid_ease("send-ease-page", cx, |_, cx| {
+        cx.dispatch_action(crate::cockpit::TranscriptPageUp);
         cx.run_until_parked();
     });
 }
