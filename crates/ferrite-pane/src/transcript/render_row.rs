@@ -337,7 +337,7 @@ impl TranscriptView {
             );
         }
         let row_cx = self.row_cx(selection);
-        if row.kind() == RowKind::Group {
+        if matches!(row.kind(), RowKind::Group | RowKind::Agents) {
             return self.render_group(row, &row_cx, view, window);
         }
         if let (Body::Prompt(line), None) = (&block.body, &block.wake) {

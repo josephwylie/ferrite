@@ -907,7 +907,7 @@ impl TranscriptView {
         };
         // The running turn's trailing work folds into the live row.
         let worked = rows[at + 1..].iter().any(|row| match row.kind() {
-            RowKind::Activity | RowKind::Group | RowKind::Reasoning => true,
+            RowKind::Activity | RowKind::Group | RowKind::Agents | RowKind::Reasoning => true,
             RowKind::LiveTail => !row.blocks().is_empty(),
             _ => false,
         });
@@ -1173,7 +1173,7 @@ impl TranscriptView {
             let block = &row.blocks()[0];
             let first = block.markdown_run.unwrap_or(block.id);
             let _ = selection.answer(first, self.linked.answer(first, source));
-        } else if row.kind() == RowKind::Group {
+        } else if matches!(row.kind(), RowKind::Group | RowKind::Agents) {
             let Some(group) = Self::group_id(row) else {
                 return;
             };
@@ -1342,7 +1342,7 @@ impl TranscriptView {
                         stops.push(DisclosureId::Turn(fold.prompt));
                     }
                 }
-                RowKind::Group => {
+                RowKind::Group | RowKind::Agents => {
                     let Some(id) = Self::group_id(row) else {
                         continue;
                     };

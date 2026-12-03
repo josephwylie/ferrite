@@ -205,7 +205,7 @@ impl Entrance {
     pub(super) fn of(kind: RowKind) -> Self {
         match kind {
             RowKind::Prompt => Self::Pop,
-            RowKind::Activity | RowKind::Group | RowKind::Reasoning => {
+            RowKind::Activity | RowKind::Group | RowKind::Agents | RowKind::Reasoning => {
                 Self::Rise(ferrite_ui::motion::RISE_IN)
             }
             RowKind::TurnFold | RowKind::WrapUp => Self::Rise(ferrite_ui::motion::RISE_FIN),

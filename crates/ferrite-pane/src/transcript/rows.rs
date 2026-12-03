@@ -65,6 +65,10 @@ pub(crate) enum RowKind {
     /// Two or more routine calls in a row, folded under one summary
     /// (`Ran 4 commands, read 1 file`). It spaces as a call does.
     Group,
+    /// Two or more agents started together, on their card (`3
+    /// subagents`): work, but no step, so it stands apart from the steps
+    /// around it, as the prototype's card is a `.steps` block of its own.
+    Agents,
     Reasoning,
     Notice,
     /// A decision record or a revival note: it hangs on an elbow under the
@@ -133,8 +137,8 @@ impl RowKind {
 /// stand `S7` apart (`.tx`). A prompt and a turn's answer carry that `S7`
 /// at their own foot (`TranscriptView::foot`), where their actions hang
 /// under the pointer, so the row after them stands flush. Inside a turn's
-/// work (`.work`) its steps touch, and its narration, visuals and steps
-/// stand `S5` apart. A row that answers the one above it (a decision
+/// work (`.work`) its steps touch, and its narration, visuals, agent
+/// cards and steps stand `S5` apart. A row that answers the one above it (a decision
 /// record, an interrupted or failed turn's end) sits flush under it.
 pub(crate) fn gap_before(previous: Option<RowKind>, kind: RowKind, reading: f32) -> f32 {
     use ferrite_ui::theme;
@@ -144,7 +148,7 @@ pub(crate) fn gap_before(previous: Option<RowKind>, kind: RowKind, reading: f32)
         return 0.;
     };
     let step = |kind| matches!(kind, Activity | Group | Reasoning | Notice);
-    let work = |kind| step(kind) || matches!(kind, Answer { narration: true } | Visual);
+    let work = |kind| step(kind) || matches!(kind, Answer { narration: true } | Visual | Agents);
     match (previous, kind) {
         (_, TurnEnd | Meta) | (Prompt | Answer { narration: false }, _) => 0.,
         (previous, kind) if step(previous) && step(kind) => 0.,
@@ -446,13 +450,28 @@ impl Projection<'_> {
     }
 }
 
-/// Where the running turn's trailing work starts (`turns::trailing_work`),
-/// while a turn runs: `None` when none does.
+/// Where the live row's work starts, while a turn runs (`None` when none
+/// does): the last run (`run_at`) of the turn's trailing work
+/// (`turns::trailing_work`), the one still going. The runs that ended
+/// before it keep their rows over the live row, as the prototype's `Read 3
+/// files` stands over `Editing theme.rs`.
 fn live_start(blocks: &[Block], shape: &RowShape) -> Option<usize> {
     shape.working?;
     let from = turns::open_turn(blocks).map_or(0, |prompt| prompt + 1);
-    let start = turns::trailing_work(blocks, from, |block| !draws_nothing(block, shape));
-    Some(start)
+    let draws = |block: &Block| !draws_nothing(block, shape);
+    let start = turns::trailing_work(blocks, from, draws);
+    let Some(last) = (start..blocks.len()).rev().find(|at| draws(&blocks[*at])) else {
+        return Some(start);
+    };
+    let run = run_at(&blocks[last], shape);
+    let mut first = last;
+    for at in (start..last).rev().filter(|at| draws(&blocks[*at])) {
+        if run.is_none() || run_at(&blocks[at], shape) != run {
+            break;
+        }
+        first = at;
+    }
+    Some(first)
 }
 
 /// What the live row opens, keying the running turn's trailing work: its
@@ -732,12 +751,17 @@ fn project(blocks: &[Block], shape: &RowShape, reading: f32) -> Vec<Rc<Transcrip
                 }
             }
             Body::Tool(_) | Body::Thinking(_) if !projection.skips(block) => {
-                if run_at(block, shape).is_some() {
+                if let Some(joined) = run_at(block, shape) {
                     let (members, end) = group_at(blocks, index - 1, projection);
                     if members.len() > 1 {
                         let run: Vec<Block> =
                             members.iter().map(|at| blocks[*at].clone()).collect();
-                        rows.push(row(RowId::Group(block.id), &run, None, RowKind::Group));
+                        let kind = if joined == Run::Agents {
+                            RowKind::Agents
+                        } else {
+                            RowKind::Group
+                        };
+                        rows.push(row(RowId::Group(block.id), &run, None, kind));
                         index = end;
                         continue;
                     }
@@ -773,11 +797,13 @@ fn project(blocks: &[Block], shape: &RowShape, reading: f32) -> Vec<Rc<Transcrip
         tail.tail_key = Some(key);
         rows.push(tail);
     }
-    // Prose with more work after it in its turn is narration.
+    // Prose with more work after it in its turn is narration, the live
+    // row's running work with the rest.
     let mut work_after = false;
     for row in rows.iter_mut().rev() {
         match row.kind {
-            RowKind::Activity | RowKind::Group | RowKind::Visual => work_after = true,
+            RowKind::Activity | RowKind::Group | RowKind::Agents | RowKind::Visual => work_after = true,
+            RowKind::LiveTail if !row.blocks.is_empty() => work_after = true,
             RowKind::Prompt | RowKind::Wake | RowKind::TurnEnd => work_after = false,
             RowKind::Answer { .. } => {
                 row.kind = RowKind::Answer {
@@ -1043,6 +1069,41 @@ mod tests {
                 (Answer { narration: true }, vec![]),
                 (Activity, vec!["agent".to_string()]),
                 (LiveTail, vec![]),
+            ]
+        );
+    }
+
+    /// The live row stands for the run still going: the runs before it in
+    /// the trailing work keep their rows, as the prototype's `Read 3 files`
+    /// stands over `Editing theme.rs`. Prose before running work is
+    /// narration, the live row's work with the rest.
+    #[test]
+    fn the_live_row_stands_for_the_run_still_going() {
+        use RowKind::*;
+        let mut transcript = Transcript::default();
+        prompt(&mut transcript, "go");
+        text(&mut transcript, "Looking.");
+        transcript.apply(Input::Event(SessionEvent::ContentBoundary));
+        bash(&mut transcript, "first");
+        let rows = TranscriptRows::new(transcript.blocks(), &running(), READING);
+        assert_eq!(
+            calls(&rows)[2..],
+            [
+                (Answer { narration: true }, vec![]),
+                (LiveTail, vec!["first".to_string()]),
+            ]
+        );
+        settle(&mut transcript, "first", false);
+        for id in ["a", "b"] {
+            call(&mut transcript, id, "Read");
+        }
+        let rows = TranscriptRows::new(transcript.blocks(), &running(), READING);
+        assert_eq!(
+            calls(&rows)[2..],
+            [
+                (Answer { narration: true }, vec![]),
+                (Activity, vec!["first".to_string()]),
+                (LiveTail, vec!["a".to_string(), "b".into()]),
             ]
         );
     }
@@ -1847,7 +1908,7 @@ mod tests {
             calls(&rows),
             [
                 (RowKind::Group, vec!["w".to_string(), "e".into()]),
-                (RowKind::Group, vec!["t".into(), "a".into()]),
+                (RowKind::Agents, vec!["t".into(), "a".into()]),
                 (RowKind::Activity, vec!["r".into()]),
                 (RowKind::Activity, vec!["lone".into()]),
             ]
@@ -1866,7 +1927,7 @@ mod tests {
         let rows = TranscriptRows::new(transcript.blocks(), &shape(), READING);
         assert_eq!(
             calls(&rows),
-            [(RowKind::Group, vec!["a".to_string(), "b".into()])]
+            [(RowKind::Agents, vec!["a".to_string(), "b".into()])]
         );
     }
 
@@ -1948,8 +2009,8 @@ mod tests {
 
     /// The prototype's rhythm (at Standard): blocks stand `S7` apart, a
     /// prompt and an answer carrying it at their foot (so the row after
-    /// them stands flush); a turn's steps touch, its narration, visuals
-    /// and steps stand `S5` apart; a row that answers the one above it
+    /// them stands flush); a turn's steps touch, its narration, visuals,
+    /// agent cards and steps stand `S5` apart; a row that answers the one above it
     /// hangs flush; the first row stands on the body's top padding alone.
     #[test]
     fn the_gap_table_lists_the_work_and_spaces_the_blocks() {
@@ -1981,6 +2042,8 @@ mod tests {
             (Some(narration), Activity, S5),
             (Some(Activity), narration, S5),
             (Some(Visual), Group, S5),
+            (Some(Group), Agents, S5),
+            (Some(Agents), LiveTail, S7),
             (Some(answer), TurnEnd, 0.),
             (Some(Activity), Meta, 0.),
             (Some(Meta), Tail, S7),
