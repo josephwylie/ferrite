@@ -233,16 +233,17 @@ fn an_empty_board_says_how_to_start(cx: &mut TestAppContext) {
     assert!(!shows(cx, "factory-columns"));
 }
 
-/// The head tools: a surface tab and New task, each asked of the window;
-/// the Archive is the board's own, and in its place the Board tab is
-/// what gives the board back.
+/// The head tools: a surface tab, the Archive and New task, each asked of
+/// the window; the head holds still while the Archive shows in the Board's
+/// place, and its Archive, held, asks nothing more.
 #[gpui::test]
-fn the_head_tools_ask_the_window_and_the_archive_is_its_own(cx: &mut TestAppContext) {
+fn the_head_tools_ask_the_window_and_hold_still(cx: &mut TestAppContext) {
     let (view, _kept, cx) = open(kept(every_column()), cx);
     let heard = record(cx, &view, FactoryEvent::clone);
     click(cx, "factory-tab-coordinator");
     click(cx, "factory-tab-workflows");
     click(cx, "factory-tab-board");
+    click(cx, "factory-archive");
     click(cx, "factory-new-task");
     assert_eq!(
         heard.take(),
@@ -250,19 +251,23 @@ fn the_head_tools_ask_the_window_and_the_archive_is_its_own(cx: &mut TestAppCont
             FactoryEvent::Surface(Surface::Coordinator),
             FactoryEvent::Surface(Surface::Workflows),
             FactoryEvent::Surface(Surface::Board),
+            FactoryEvent::Archive,
             FactoryEvent::NewTask,
         ]
     );
 
-    assert_eq!(text(cx, "factory-archive"), "Archive");
-    click(cx, "factory-archive");
-    assert!(heard.take().is_empty(), "the Archive asks nothing of the window");
+    let head = |cx: &mut VisualTestContext| cx.debug_bounds("factory-archive").expect("the Archive");
+    let before = head(cx);
+    view.update(cx, |view, cx| {
+        view.open_archive();
+        cx.notify();
+    });
+    cx.run_until_parked();
     assert!(shows(cx, "factory-archive-list"));
     assert!(!shows(cx, "factory-columns"), "in the Board's place");
-    assert!(shows(cx, "factory-archive"), "the head holds still");
+    assert_eq!(head(cx), before, "the head holds still");
     click(cx, "factory-archive");
-    assert!(view.read_with(cx, |view, _| view.archive_shown()), "pressed again, it rests");
-    assert!(view.read_with(cx, |view, _| view.archive_shown()));
+    assert!(heard.take().is_empty(), "held, it asks nothing");
 }
 
 /// A card asks for its Task's panel; once open, the card pressed again or

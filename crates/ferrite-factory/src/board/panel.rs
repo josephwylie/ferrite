@@ -105,8 +105,14 @@ impl FactoryView {
                     })),
             );
         }
-        let close = ferrite_ui::components::ghost_button("task-close", "Close", cx)
-            .debug_selector(|| "task-close".into())
+        let close = ferrite_ui::components::icon_button(
+            "task-close",
+            ferrite_ui::icons::CLOSE,
+            ferrite_ui::components::IconSize::Standard,
+            "Close",
+            cx,
+        )
+        .debug_selector(|| "task-close".into())
             .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
                 view.open = None;
                 cx.notify();
@@ -150,10 +156,12 @@ impl FactoryView {
             )
             .child(actions);
 
+        // The prototype's `.tabs`: `HEAD` high, the pills centred in it.
         let mut tabs = div()
             .flex()
             .flex_shrink_0()
             .items_center()
+            .h(px(HEAD))
             .gap(px(S2))
             .px(px(S6))
             .border_b_1()
