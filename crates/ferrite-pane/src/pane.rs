@@ -38,7 +38,7 @@ pub use composer::{
     stop_button,
     toolbar_chip, ComposerControls, PrimaryActions,
 };
-use composer::{composer_region, head_face, ComposerStack};
+use composer::{composer_card, head_face, ComposerStack};
 pub use menus::{menu_popover, menu_row, picker_row, MenuRow};
 use output::{call_body, render_diff, running_tests, step_diff, step_diff_lines};
 pub use output::{diff_number_cells, test_elbow, trail_diff_stat, DiffKind, DiffPaint, TestElbow};
@@ -885,7 +885,7 @@ fn composer_slot(cx: &mut PaneCtx) -> Option<AnyElement> {
         return None;
     }
     Some(
-        composer_region(
+        composer_card(
             cx.view,
             Some(cx.transcript),
             ComposerStack {
@@ -999,7 +999,7 @@ pub fn render_draft(view: &PaneView, state: DraftState<'_>) -> impl IntoElement 
     } = state;
     let key = view.identity.draft().map_or(0, DraftId::get);
     let shell = record_card(pane_box(), view);
-    let composer = composer_region(
+    let composer = composer_card(
         view,
         None,
         ComposerStack {

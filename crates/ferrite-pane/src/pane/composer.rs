@@ -69,7 +69,7 @@ pub fn mode_chip(label: SharedString) -> Div {
 
 /// A Composer picker (`components::picker`, the prototype's `.pick`):
 /// `face` and a chevron, lit while its menu is `open`. It may narrow past
-/// its words, which then cut (`box_composer`). The cockpit gives it its
+/// its words, which then cut (`composer_card`). The cockpit gives it its
 /// menu.
 pub fn toolbar_chip(
     id: impl Into<gpui::ElementId>,
@@ -177,7 +177,7 @@ fn send_glyph(steer: bool, extent: f32, ink: u32) -> impl IntoElement {
 }
 
 /// The Composer's controls, wired in the cockpit, each where the card lays
-/// it (`box_composer`): in its foot the `+`, the permission picker, then at
+/// it (`composer_card`): in its foot the `+`, the permission picker, then at
 /// the right the plan-usage ring, the model picker, stop and send; on an
 /// empty Thread or a draft, where the work runs in its head row (`head`).
 /// The queue rows carry `queue`, each queued message's action buttons
@@ -284,8 +284,8 @@ pub fn head_machine(mark: &'static str, name: SharedString) -> Stateful<Div> {
 
 // --------------------------------------------------------------- Composer
 
-/// The Composer stack's slice of `PaneState`, bundled so `composer_region`
-/// stays readable as the states grow.
+/// The Composer's slice of `PaneState`, bundled so `composer_card` stays
+/// readable as the states grow.
 pub(super) struct ComposerStack<'a> {
     pub(super) decision: Option<&'a Decision>,
     /// Prompts not yet picked up, newest first (`ThreadView::queue`): the
@@ -312,22 +312,6 @@ pub(super) struct ComposerStack<'a> {
     pub(super) offer: Option<AnyElement>,
 }
 
-/// The Composer stack (theme WP-D): the card (`box_composer`, SPEC §5.5).
-/// Running background work has no shelf: it is the transcript's last line
-/// (`background_work_line`) and in the rail and the Background tasks pane.
-/// The Pane lays the stack out `flex_shrink_0` below the body, so the
-/// transcript gives way. The Decision row is **not** here: it is the
-/// transcript's tail. While a Decision pends the input carries the
-/// `Decision` key context, so its keys answer with the keyboard in the
-/// Composer (#23).
-pub(super) fn composer_region(
-    view: &PaneView,
-    transcript: Option<&Transcript>,
-    stack: ComposerStack,
-) -> Div {
-    box_composer(view, transcript, stack)
-}
-
 /// The Composer, the prototype's `.composer`: a card at most `COMPOSER_W`
 /// wide, `FLOAT` at `R_CARD` in a 1px `LINE_2` laid outside it (glass over
 /// a draft's art), `S5` above the Pane's foot. Top to bottom it holds where
@@ -336,8 +320,12 @@ pub(super) fn composer_region(
 /// its foot (`BAR_LG`, `S2 S4 S4` in, its controls `S1` apart): the `+`
 /// and the permission picker at the left, the plan-usage ring, the model
 /// picker and Send at the right. Files dragged over it light its edge and
-/// say `Drop files to attach` over its contents.
-fn box_composer(view: &PaneView, transcript: Option<&Transcript>, stack: ComposerStack) -> Div {
+/// say `Drop files to attach` over its contents. The Pane lays it out
+/// `flex_shrink_0` below the body, so the transcript gives way. The
+/// Decision row is not here: it is the transcript's tail. While a Decision
+/// pends the input carries the `Decision` key context, so its keys answer
+/// with the keyboard in the Composer (#23).
+pub(super) fn composer_card(view: &PaneView, transcript: Option<&Transcript>, stack: ComposerStack) -> Div {
     let ComposerStack {
         decision,
         queued,
