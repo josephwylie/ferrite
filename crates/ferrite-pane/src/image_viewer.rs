@@ -958,4 +958,66 @@ mod tests {
         assert!(!is_image(Path::new("notes.md")));
         assert!(!is_image(Path::new("Makefile")));
     }
+
+    /// Draw the frame the window asks for, and let what it started land.
+    fn display_frames(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+
+    /// Stepping on never blanks the slot: before the next image is drawn the
+    /// picture on screen holds, and mid-crossfade whichever of the two shows
+    /// more holds, until the newest is all in.
+    #[gpui::test]
+    fn stepping_on_mid_crossfade_holds_the_picture_that_shows_more(cx: &mut gpui::TestAppContext) {
+        motion::testing::drive();
+        let dir = std::env::temp_dir().join(format!("ferrite-viewer-step-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let images: Vec<PathBuf> = ["one.png", "two.png", "three.png", "four.png"]
+            .iter()
+            .map(|name| dir.join(name))
+            .collect();
+        for image in &images {
+            image::RgbaImage::from_pixel(400, 300, image::Rgba([90, 140, 200, 255]))
+                .save(image)
+                .unwrap();
+        }
+        let (viewer, cx) = ferrite_ui::testing::mount(cx, |_, cx| ImageViewer::new(images[0].clone(), cx));
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            for _ in 0..30 {
+                cx.executor().advance_clock(Duration::from_millis(16));
+                display_frames(cx);
+            }
+        };
+        let step = |to: &PathBuf, cx: &mut gpui::VisualTestContext| {
+            viewer.update(cx, |viewer, cx| viewer.show(to.clone(), cx));
+        };
+        let leaving = |cx: &mut gpui::VisualTestContext| viewer.read_with(cx, |viewer, _| viewer.leaving());
+        settle(cx);
+        assert_eq!(leaving(cx), None);
+        // Two decodes on the way: the first picture holds.
+        step(&images[1], cx);
+        step(&images[2], cx);
+        assert_eq!(leaving(cx), Some((images[0].clone(), 1.0)));
+        // Three lands and fades in; past halfway, three holds for four.
+        cx.run_until_parked();
+        let fade = motion::FADE_QUICK.duration();
+        cx.executor().advance_clock(fade * 3 / 4);
+        display_frames(cx);
+        step(&images[3], cx);
+        let (held, from) = leaving(cx).unwrap();
+        assert_eq!(held, images[2]);
+        assert!(from > 0.5 && from < 1.0, "{from}");
+        // Four barely in, one comes back: three still shows more.
+        cx.run_until_parked();
+        cx.executor().advance_clock(fade / 10);
+        display_frames(cx);
+        step(&images[0], cx);
+        assert_eq!(leaving(cx).unwrap().0, images[2]);
+        settle(cx);
+        assert_eq!(leaving(cx), None, "let go once the newest is all in");
+        assert!(viewer.read_with(cx, |viewer, _| viewer.picture()).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

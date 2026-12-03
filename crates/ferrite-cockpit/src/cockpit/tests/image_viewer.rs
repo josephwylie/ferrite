@@ -216,50 +216,6 @@ fn a_second_image_swaps_in_place_and_arrows_step(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Stepping on never blanks the slot: before the next image is drawn the
-/// picture on screen holds, and mid-crossfade whichever of the two shows
-/// more holds, until the newest is all in.
-#[gpui::test]
-fn stepping_on_mid_crossfade_holds_the_picture_that_shows_more(cx: &mut TestAppContext) {
-    ferrite_ui::motion::testing::drive();
-    let dir = scratch("viewer-step-files");
-    let images: Vec<_> = ["one.png", "two.png", "three.png", "four.png"]
-        .iter()
-        .map(|name| dir.join(name))
-        .collect();
-    for image in &images {
-        png(image, 400, 300);
-    }
-    let (view, _fake, _, cx) = board("viewer-step", cx);
-    open_image(&view, &images[0], &images, cx);
-    settle(cx);
-    let (_, viewer) = shown(&view, cx).unwrap();
-    let leaving = |cx: &mut gpui::VisualTestContext| viewer.read_with(cx, |v, _| v.leaving());
-    assert_eq!(leaving(cx), None);
-    // Two decodes on the way, a frame drawn between: the first holds.
-    step_to(&view, &images[1], &images, cx);
-    step_to(&view, &images[2], &images, cx);
-    assert_eq!(leaving(cx), Some((images[0].clone(), 1.0)));
-    // Three lands and fades in; past halfway, three holds for four.
-    cx.run_until_parked();
-    let fade = Duration::from_millis(ferrite_ui::theme::MOTION_FADE_QUICK.ms);
-    cx.executor().advance_clock(fade * 3 / 4);
-    display_frames(cx);
-    step_to(&view, &images[3], &images, cx);
-    let (held, from) = leaving(cx).unwrap();
-    assert_eq!(held, images[2]);
-    assert!(from > 0.5 && from < 1.0, "{from}");
-    // Four barely in, one comes back: three still shows more.
-    cx.run_until_parked();
-    cx.executor().advance_clock(fade / 10);
-    display_frames(cx);
-    step_to(&view, &images[0], &images, cx);
-    assert_eq!(leaving(cx).unwrap().0, images[2]);
-    settle(cx);
-    assert_eq!(leaving(cx), None, "let go once the newest is all in");
-    assert!(viewer.read_with(cx, |v, _| v.picture()).is_some());
-    let _ = std::fs::remove_dir_all(&dir);
-}
 
 /// Esc closes the image — never interrupting the turn — and the keyboard
 /// is the Pane's Composer's again; ⌘W in the viewer closes it rather than
