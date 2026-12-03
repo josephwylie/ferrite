@@ -468,6 +468,8 @@ def seed_repo(look):
     for path, text in files.items():
         (repo / path).parent.mkdir(parents=True, exist_ok=True)
         (repo / path).write_text(text)
+    # The picture the main turn's third Read reads (`turns.json`).
+    picture("sidebar-before.png", repo / "docs/design/sidebar-before.png")
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "The look before the token set")
     git(repo, "checkout", "-q", "-b", "feat/one-token-set")
@@ -501,22 +503,31 @@ def seed_projects(look):
         look.projects[name] = path
 
 
+# The pictures the prototype attaches and reads, cut from a shot: (height,
+# width, top, left) of `thread.jpg`.
+PICTURES = {"sidebar-before.png": (1800, 480, 0, 0), "panel-after.png": (1800, 640, 0, 2240)}
+
+
+def picture(name, out):
+    """`name` of `PICTURES`, written to `out` as a PNG at most 900px."""
+    h, w, y, x = PICTURES[name]
+    if WINDOWS:  # no sips: Pillow, as sheet.py needs
+        from PIL import Image
+        image = Image.open(SHOTS / "thread.jpg").crop((x, y, x + w, y + h))
+        image.thumbnail((900, 900))
+        image.save(out, "PNG")
+        return
+    subprocess.run(["sips", "-s", "format", "png", "--cropToHeightWidth", str(h), str(w), "--cropOffset",
+                    str(y), str(x), str(SHOTS / "thread.jpg"), "--out", str(out)],
+                   check=True, capture_output=True)
+    subprocess.run(["sips", "-Z", "900", str(out)], check=True, capture_output=True)
+
+
 def seed_attachments(look):
     folder = look.run.root / "attach"
     folder.mkdir(exist_ok=True)
-    for name, source, crop in (("sidebar-before.png", "thread.jpg", (1800, 480, 0, 0)),
-                               ("panel-after.png", "thread.jpg", (1800, 640, 0, 2240))):
-        h, w, y, x = crop
-        if WINDOWS:  # no sips: Pillow, as sheet.py needs
-            from PIL import Image
-            image = Image.open(SHOTS / source).crop((x, y, x + w, y + h))
-            image.thumbnail((900, 900))
-            image.save(folder / name, "PNG")
-            continue
-        subprocess.run(["sips", "-s", "format", "png", "--cropToHeightWidth", str(h), str(w), "--cropOffset",
-                        str(y), str(x), str(SHOTS / source), "--out", str(folder / name)],
-                       check=True, capture_output=True)
-        subprocess.run(["sips", "-Z", "900", str(folder / name)], check=True, capture_output=True)
+    for name in PICTURES:
+        picture(name, folder / name)
     (folder / "tokens-audit.md").write_text("# Token audit\n\n9 greys, 5 corners, 6 row heights.\n")
     (folder / "radius-notes.md").write_text("# Radius notes\n\n6 controls, 8 cards, 12 panes.\n")
     (folder / "board.fig").write_bytes(b"FIG\x00look")

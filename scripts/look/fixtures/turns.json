@@ -35,9 +35,27 @@
    {
     "tool": "Read",
     "input": {
-     "file_path": "{cwd}/crates/ferrite-pane/src/composer.rs"
+     "file_path": "{cwd}/docs/design/sidebar-before.png"
     },
-    "result": "1\tuse ferrite_ui::theme;\n"
+    "result": {
+     "content": [
+      {
+       "type": "image",
+       "source": {
+        "type": "base64",
+        "media_type": "image/png",
+        "data": ""
+       }
+      }
+     ],
+     "tool_use_result": {
+      "type": "image",
+      "file": {
+       "base64": "",
+       "type": "image/png"
+      }
+     }
+    }
    }
   ],
   "work": [
