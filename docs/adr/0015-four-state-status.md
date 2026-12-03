@@ -48,7 +48,7 @@ row. Every reading of it reads one fact, `ActivityView::background_work`:
   live Subagent's status. A replay reads nothing as running, so without it
   a window opened mid-shell would read the Thread as at rest.
 
-**Faces.** A row draws the look prototype's mark (`ThreadState::mark`,
+**Faces.** A row draws the look prototype's mark (ADR 0052; `ThreadState::mark`,
 drawn by `ferrite_ui::status_mark`): the grey working ring (`WORK`, turning
 once a `MOTION_SPIN_MS`, still under reduced motion) for working, failing
 and background work; the green dot (`OK`) for done; the amber dot (`WARN`,
