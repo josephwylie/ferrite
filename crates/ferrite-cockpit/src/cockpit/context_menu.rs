@@ -150,6 +150,8 @@ pub(super) enum MenuVerb {
     CloseOtherSurfaces,
     CloseSurfacesRight,
     CloseAllSurfaces,
+    /// A Panel tab's menu: the Panel maximized, or back to its width.
+    TogglePanelMaximized,
     FilterProject(Option<ProjectKey>),
     OpenFactory(ProjectKey),
     /// A pull request Surface's row.

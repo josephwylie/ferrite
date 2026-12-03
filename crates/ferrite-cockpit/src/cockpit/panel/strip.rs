@@ -1,11 +1,14 @@
 //! The Panel's head row and its empty body (ADR 0039), the prototype's
 //! `.tabs`: one strip of Surface tabs, the `+` after the last, and
-//! maximize at the row's end.
+//! maximize at the row's end. The prototype draws no maximize: it stays
+//! clear until the pointer or the keyboard comes to it, and stands while
+//! the Panel is maximized; every tab's menu offers it too.
 //!
 //! A tab is the shared `controls::tab`, its title cut at
 //! `SURFACE_TAB_MAX_W`; the shown one carries the selection. A middle
 //! click closes it; a right click opens its menu (Close, Close others,
-//! Close to the right, Close all, and a File's Copy path). Dragged
+//! Close to the right, Close all, Maximize panel or Restore panel size,
+//! and a File's Copy path). Dragged
 //! sideways past `S3` and let go over another tab, it moves there; a
 //! shorter move is still a click. On overflow a chevron stands at each end
 //! with more to show, easing by `tab_scroll_step` (snapping under reduced
@@ -197,6 +200,12 @@ impl CockpitView {
                 at + 1 < count,
             ),
             row("Close all".into(), MenuVerb::CloseAllSurfaces, count > 0),
+            None,
+            row(
+                if state.maximized { "Restore panel size" } else { "Maximize panel" }.into(),
+                MenuVerb::TogglePanelMaximized,
+                true,
+            ),
         ]);
         rows
     }
@@ -229,6 +238,7 @@ impl CockpitView {
             MenuVerb::CloseAllSurfaces => {
                 self.close_surfaces(thread, CloseSelection::All, cx)
             }
+            MenuVerb::TogglePanelMaximized => self.toggle_panel_maximized(thread, cx),
             MenuVerb::CopyPath => {
                 if let SurfaceId::File(path) = &id {
                     cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
@@ -284,7 +294,14 @@ impl CockpitView {
         };
         let semantics = Semantics::button(name);
         let handle = self.panel.focus.register(PanelControl::Maximize, semantics.clone(), cx);
+        let shown = if maximized {
+            1.
+        } else {
+            ferrite_ui::motion::hover_t(&ferrite_ui::pointer::hover_key(&id.into()))
+        };
         let maximize = controls::icon_stop(id, glyph, IconSize::Standard, &handle, &semantics, cx)
+            .opacity(shown)
+            .focus_visible(|style| ferrite_ui::components::control_focus(style).opacity(1.))
             .occlude()
             .tip(name)
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
@@ -472,6 +489,7 @@ impl CockpitView {
             let letter = div()
                 .flex_shrink_0()
                 .font_family(FONT_CODE)
+                .font_weight(W_CODE)
                 .text_size(px(T_XS))
                 .text_color(rgb(TEXT_3))
                 .child(opener.letter());

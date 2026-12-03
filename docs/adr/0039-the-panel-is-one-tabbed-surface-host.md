@@ -26,8 +26,10 @@ Every way in (a file link, a changed file, ⇧⌘D, a side chat) goes
 through that one door.
 
 One head row: the tabs, a **+** menu listing every Surface with a
-one-letter key (unavailable ones dimmed, with the reason), and maximize.
-An empty Panel shows the same list as "Open a surface". Each Thread's
+one-letter key (unavailable ones dimmed, with the reason), and maximize,
+clear at rest as the look prototype draws the row (it comes up under the
+pointer or the keyboard, stands while maximized, and every tab's menu
+offers it). An empty Panel shows the same list as "Open a surface". Each Thread's
 tabs, its active tab, maximized and width persist across restarts; an
 agent may reveal a Surface but not take the Panel from a tab the operator
 just chose. The title bar keeps only the Panel toggle; the per-surface

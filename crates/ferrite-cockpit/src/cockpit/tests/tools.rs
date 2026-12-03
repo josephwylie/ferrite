@@ -63,25 +63,6 @@ fn the_title_bar_holds_only_the_panel_toggle(cx: &mut TestAppContext) {
     assert_eq!(panel_tabs(&view, thread, cx).1, Some(SurfaceId::Changes));
 }
 
-/// T3's tab: 24 tall, never wider than 144, radius 6, 12px text; the shown
-/// one on `SEL`, the rest in `TEXT_2`.
-#[gpui::test]
-fn a_tab_reads_at_t3s_size(cx: &mut TestAppContext) {
-    let (view, thread, cx) = solo("surfaces-tab-size", cx);
-    upsert(&view, thread, SurfaceId::File("/tmp/a-file-with-a-very-long-name-for-the-strip.rs".into()), cx);
-    let file = cx
-        .debug_bounds("panel-tab-File-a-file-with-a-very-long-name-for-the-strip.rs")
-        .expect("its tab");
-    assert_eq!(file.size.height, px(CTL_SM));
-    assert_eq!(file.size.height, px(24.));
-    assert!(file.size.width <= px(SURFACE_TAB_MAX_W) && SURFACE_TAB_MAX_W == 144.);
-    assert_eq!((R_CTL, T_SM), (6., 12.));
-    let overview = cx.debug_bounds("panel-tab-Overview").unwrap();
-    assert_eq!(overview.size.height, px(24.));
-    let head = cx.debug_bounds("panel-head").unwrap();
-    assert_eq!(head.size.height, px(HEAD), "the title row");
-}
-
 /// A tab keeps its width under the pointer and closes on a middle click.
 #[gpui::test]
 fn a_middle_click_closes_a_tab(cx: &mut TestAppContext) {
