@@ -47,18 +47,26 @@ impl Glass {
         }
     }
 
-    /// Its ring and, where it floats, the `lift`. A lifted surface wears
-    /// the lift's ring and one of its own, as the prototype stacks them
-    /// (`var(--lift),0 0 0 1px var(--line-2)`).
+    /// What it casts as shadows: where it floats, the lift's drop; Enter,
+    /// its ring inside. Its outer rings are edges instead (`outer_rings`).
     pub fn shadow(self) -> Vec<BoxShadow> {
         match self {
-            Glass::Composer => vec![ring(theme::LINE_2, false)],
-            Glass::Pill | Glass::Menu => {
-                let mut layers = vec![ring(theme::LINE_2, false)];
-                layers.extend(components::lift());
-                layers
-            }
+            Glass::Composer => Vec::new(),
+            Glass::Pill | Glass::Menu => components::float_shadow(),
             Glass::Enter => vec![ring(theme::LINE_2, true)],
+        }
+    }
+
+    /// How many `LINE_2` rings it wears just outside its box, stacked: the
+    /// Composer one, a lifted surface the lift's and one of its own
+    /// (`var(--lift),0 0 0 1px var(--line-2)`). Painted as edges, never as
+    /// spread shadows: a renderer paints a shadow under the whole box,
+    /// which the tint would let through, where CSS paints it outside.
+    fn outer_rings(self) -> usize {
+        match self {
+            Glass::Composer => 1,
+            Glass::Pill | Glass::Menu => 2,
+            Glass::Enter => 0,
         }
     }
 }
@@ -91,6 +99,7 @@ pub fn float(glass: Glass) -> GlassSurface {
 fn over(surface: Div, glass: Glass) -> GlassSurface {
     GlassSurface {
         blur: glass.blur(),
+        rings: glass.outer_rings(),
         div: surface.bg(glass.fill()).shadow(glass.shadow()),
     }
 }
@@ -101,6 +110,7 @@ fn over(surface: Div, glass: Glass) -> GlassSurface {
 pub fn backdrop(glass: Glass) -> GlassSurface {
     GlassSurface {
         blur: glass.blur(),
+        rings: 0,
         div: div()
             .absolute()
             .inset_0()
@@ -109,9 +119,11 @@ pub fn backdrop(glass: Glass) -> GlassSurface {
     }
 }
 
-/// A `div` that blurs what is painted behind its box before it paints.
+/// A `div` that blurs what is painted behind its box before it paints,
+/// and rings it after, outside its own clip.
 pub struct GlassSurface {
     blur: f32,
+    rings: usize,
     div: Div,
 }
 
@@ -211,7 +223,7 @@ impl Element for GlassSurface {
         window: &mut Window,
         cx: &mut App,
     ) {
-        // Under the surface's own opacity, as the tint it paints next.
+        // Under the surface's own opacity, as the tint it paints between.
         let corners = self.corners(window);
         let opacity = self.div.style().opacity;
         window.with_element_opacity(opacity, |window| {
@@ -219,6 +231,20 @@ impl Element for GlassSurface {
         });
         self.div
             .paint(id, inspector_id, bounds, layout, prepaint, window, cx);
+        let edge = px(theme::HAIRLINE_W);
+        let ring = gpui::quad(
+            bounds.dilate(edge),
+            corners.map(|radius| *radius + edge),
+            gpui::transparent_black(),
+            edge,
+            theme::LINE_2,
+            gpui::BorderStyle::Solid,
+        );
+        window.with_element_opacity(opacity, |window| {
+            for _ in 0..self.rings {
+                window.paint_quad(ring.clone());
+            }
+        });
     }
 }
 
@@ -244,18 +270,19 @@ mod tests {
         }
     }
 
-    /// `var(--lift),0 0 0 1px var(--line-2)`: the floats wear the lift and
-    /// a ring of their own; the Composer its ring alone, Enter its ring
-    /// inside.
+    /// `var(--lift),0 0 0 1px var(--line-2)`: the floats cast the lift's
+    /// drop and wear its ring and one of their own as edges, none under the
+    /// tint; the Composer its ring alone, Enter its ring inside.
     #[test]
-    fn floating_glass_wears_the_lift_and_a_ring() {
-        let ring = ring(theme::LINE_2, false);
+    fn floating_glass_casts_the_drop_and_wears_two_rings() {
         for kind in [Glass::Pill, Glass::Menu] {
-            let layers = kind.shadow();
-            assert_eq!(layers[0], ring);
-            assert_eq!(layers[1..], components::lift()[..]);
+            assert_eq!(kind.shadow(), components::float_shadow(), "{kind:?}");
+            assert_eq!(glass(kind).rings, 2, "{kind:?}");
         }
-        assert_eq!(Glass::Composer.shadow(), vec![ring]);
+        assert_eq!(Glass::Composer.shadow(), Vec::new());
+        assert_eq!(glass(Glass::Composer).rings, 1);
         assert!(Glass::Enter.shadow()[0].inset);
+        assert_eq!(glass(Glass::Enter).rings, 0);
+        assert_eq!(backdrop(Glass::Menu).rings, 0);
     }
 }
