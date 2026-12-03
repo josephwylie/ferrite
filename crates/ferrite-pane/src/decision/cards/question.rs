@@ -78,7 +78,7 @@ impl Cards {
                     .flex_1()
                     .min_w_0()
                     .gap(px(theme::S3))
-                    .child(label.to_string())
+                    .child(div().min_w_0().child(label.to_string()))
                     .when(recommended, |words| {
                         words.child(
                             div()

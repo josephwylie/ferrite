@@ -965,12 +965,18 @@ pub fn allow_menu_row(
     choice::answer(id, &item, cursor, press)
 }
 
-/// The menu's standing answer: `Always allow <pattern>` (bare `Always
-/// allow` when there is no pattern) and the note saying what it covers.
+/// The menu's standing answer: `Always allow <pattern>`, a prefix rule
+/// named by its prefix (`git push *` reads `Always allow git push`, as the
+/// prototype's), bare `Always allow` when there is no pattern; and the note
+/// saying what it covers.
 pub fn always_allow_words(pattern: &str) -> (SharedString, SharedString) {
-    let label = match pattern {
+    let covered = pattern
+        .strip_suffix(" *")
+        .or_else(|| pattern.strip_suffix(":*"))
+        .unwrap_or(pattern);
+    let label = match covered {
         "" => "Always allow".to_string(),
-        pattern => format!("Always allow {pattern}"),
+        covered => format!("Always allow {covered}"),
     };
     (
         label.into(),
@@ -1344,13 +1350,13 @@ mod tests {
     }
 
     /// The standing answer waits in the split's menu, named with its
-    /// pattern; its note says what that covers.
+    /// pattern, a prefix rule by its prefix; its note says what that
+    /// covers.
     #[test]
     fn always_allow_names_its_pattern() {
-        assert_eq!(
-            always_allow_words("gh issue *").0,
-            "Always allow gh issue *"
-        );
+        assert_eq!(always_allow_words("gh issue *").0, "Always allow gh issue");
+        assert_eq!(always_allow_words("git push:*").0, "Always allow git push");
+        assert_eq!(always_allow_words("cargo test").0, "Always allow cargo test");
         assert_eq!(always_allow_words("").0, "Always allow");
         assert!(always_allow_words("gh issue *")
             .1
