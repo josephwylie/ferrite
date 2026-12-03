@@ -2134,7 +2134,7 @@ impl Element for LineElement {
                         ),
                         // One selection colour everywhere, whoever paints it:
                         // the translucent wash, with `TEXT` runs over it.
-                        ferrite_ui::theme::ACCENT_SOFT,
+                        ferrite_ui::theme::SELECTION,
                     )
                     .corner_radii(radius)
                 })

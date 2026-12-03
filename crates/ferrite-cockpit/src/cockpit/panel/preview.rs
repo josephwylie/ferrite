@@ -410,7 +410,7 @@ impl FileSurfaceView {
             .min_w_0()
             .min_h_0()
             .child(body)
-            .children(find.map(|find| find.bar.bar()));
+            .children(find.map(|find| find.bar.bar(cx)));
         let body = match tab.fade {
             Some(key) => {
                 ferrite_ui::motion::swap_in(SharedString::from(format!("preview-swap-{key}")), body)

@@ -243,7 +243,7 @@ pub(crate) fn card(
                 .min_h_0()
                 .overflow_y_scroll()
                 .track_scroll(&scroll)
-                .text_size(px(13.))
+                .text_size(px(T_MD))
                 .font_weight(W_LABEL)
                 .child(sections),
         )
@@ -260,6 +260,7 @@ pub(crate) fn card(
         .w(px(DETAILS_W))
         // The menu's glass (`components::Glass::Menu`).
         .bg(FLOAT_MENU)
+        .shadow(ferrite_ui::components::Glass::Menu.edge())
         .max_w_full()
         .max_h_full()
         .min_w_0()

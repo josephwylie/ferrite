@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use gpui::{prelude::*, AnyElement, Context, Window};
+use gpui::{prelude::*, AnyElement, App, Context, Window};
 
 use super::{Navigate, RowShape, TranscriptRows, TranscriptView};
 use crate::pane::{DisclosureId, DisclosureState};
@@ -310,8 +310,8 @@ impl TranscriptView {
     }
 
     /// The bar over the transcript (`Find::bar`).
-    pub(super) fn find_bar(&self) -> Option<AnyElement> {
-        Some(self.find.as_ref()?.bar.bar().into_any_element())
+    pub(super) fn find_bar(&self, cx: &App) -> Option<AnyElement> {
+        Some(self.find.as_ref()?.bar.bar(cx).into_any_element())
     }
 
     /// What the bar reads and where its hit is — what the tests read.

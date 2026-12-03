@@ -2577,7 +2577,7 @@ impl Render for ReviewView {
                 self.find
                     .as_ref()
                     .filter(|_| self.search.is_none() && !self.pr_open)
-                    .map(|find| find.bar()),
+                    .map(|find| find.bar(cx)),
             );
         div()
             .debug_selector(|| "review".into())

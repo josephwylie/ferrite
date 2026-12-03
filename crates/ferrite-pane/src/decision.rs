@@ -1244,13 +1244,13 @@ pub fn chord_keys(action: &str, context: &str) -> Vec<SharedString> {
 }
 
 /// A button's label, the prototype's `.btn` (`T_SM` `W_LABEL`), and its
-/// keys, each on its own `key_cap` (Claude's two-cap `⌘` `↩`).
+/// keys, each on its own `key_cap` (Claude's two-cap `⌘` `↩`), the caps
+/// touching (`.cap+.cap` pulls each back over the space between them).
 fn labelled(label: SharedString, keys: Vec<SharedString>) -> Div {
     let caps = (!keys.is_empty()).then(|| {
         div()
             .debug_selector(|| "decision-key-caps".into())
             .flex()
-            .gap(px(theme::S1))
             .children(keys.into_iter().map(components::key_cap))
     });
     components::text_ui()

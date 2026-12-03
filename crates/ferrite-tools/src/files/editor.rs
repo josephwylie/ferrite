@@ -1004,7 +1004,7 @@ impl Render for Editor {
             .py(px(theme::S4)),
         )
         .children(self.status_bar(cx))
-        .children(self.find.as_ref().map(|find| find.bar()))
+        .children(self.find.as_ref().map(|find| find.bar(cx)))
     }
 }
 
@@ -1191,7 +1191,7 @@ impl Element for CodeLine {
                 };
                 window.paint_quad(fill(
                     Bounds::from_corners(point(left, top), point(right, top + line_height)),
-                    theme::ACCENT_SOFT,
+                    theme::SELECTION,
                 ));
                 top += line_height;
             }

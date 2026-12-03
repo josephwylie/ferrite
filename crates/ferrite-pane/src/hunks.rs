@@ -182,7 +182,7 @@ pub fn hunks_element(index: usize, shown: &Shown, layout: Layout) -> Div {
             area = area.child(
                 div()
                     .flex_shrink_0()
-                    .h(px(1.))
+                    .h(px(HAIRLINE_W))
                     .my(px(S2))
                     .bg(LINE),
             );

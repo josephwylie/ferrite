@@ -617,6 +617,16 @@ pub fn lift() -> Vec<BoxShadow> {
     vec![drop_shadow(), layer(theme::LINE_2, 0., 0., theme::HAIRLINE_W)]
 }
 
+/// A glass float's edge, the prototype's `var(--lift), 0 0 0 1px
+/// var(--line-2)`: the lift with a second `LINE_2` ring over its own, so
+/// the pills, the cite popover, the details card and the find bar read a
+/// brighter edge than a menu.
+pub fn glass_lift() -> Vec<BoxShadow> {
+    let mut shadow = lift();
+    shadow.push(layer(theme::LINE_2, 0., 0., theme::HAIRLINE_W));
+    shadow
+}
+
 /// The lift's drop alone, for a surface that draws its edge as a border of
 /// its own (the transcript's pills, until they are glass).
 pub fn float_shadow() -> Vec<BoxShadow> {
@@ -648,15 +658,23 @@ impl Glass {
             Glass::Menu => theme::FLOAT_MENU,
         }
     }
+
+    /// Its edge: the Composer's the `lift`, a float's the `glass_lift`.
+    pub fn edge(self) -> Vec<BoxShadow> {
+        match self {
+            Glass::Composer => lift(),
+            Glass::Pill | Glass::Menu => glass_lift(),
+        }
+    }
 }
 
-/// A glass surface (README: "controls are glass"): `FLOAT` at `tint`, the
-/// `lift` ring and drop, at `R_CARD`. The prototype frosts what lies behind
-/// it (`backdrop-filter: blur(14px)`); that blur is the one thing not drawn
-/// yet, and this is the one place it goes. The caller sizes, pads and
-/// places it.
+/// A glass surface (README: "controls are glass"): `FLOAT` at `tint` and
+/// its edge (`Glass::edge`), at `R_CARD`. The prototype frosts what lies
+/// behind it (`backdrop-filter: blur(14px)`); that blur is the one thing
+/// not drawn yet, and this is the one place it goes. The caller sizes,
+/// pads and places it.
 pub fn glass(tint: Glass) -> Div {
-    div().rounded(px(theme::R_CARD)).bg(tint.fill()).shadow(lift())
+    div().rounded(px(theme::R_CARD)).bg(tint.fill()).shadow(tint.edge())
 }
 
 /// **The outer ring**: a 1px ring in `ink` just outside its parent's box of
@@ -1140,8 +1158,9 @@ pub fn key_selector(keys: &str) -> &'static str {
 }
 
 /// One key on its own cap, the prototype's `.cap`: the glyph in
-/// `FONT_CODE` `T_2XS`/`W_LABEL` `TEXT_2` on `CAP`, `MARK` high and at
-/// least as wide, `INSET_XS` either side, at `R_CAP`.
+/// `FONT_CODE` (a glyph it lacks in `FONT_KEYS`) `T_2XS`/`W_LABEL`
+/// `TEXT_2` on `CAP`, `MARK` high and at least as wide, `INSET_XS` either
+/// side, at `R_CAP`.
 pub fn key_cap(key: impl Into<SharedString>) -> Div {
     div()
         .flex()
@@ -1153,9 +1172,14 @@ pub fn key_cap(key: impl Into<SharedString>) -> Div {
         .px(px(theme::INSET_XS))
         .rounded(px(theme::R_CAP))
         .bg(theme::CAP)
-        .font_family(theme::FONT_CODE)
+        .font(gpui::Font {
+            family: theme::FONT_CODE.into(),
+            features: FontFeatures::default(),
+            fallbacks: Some(gpui::FontFallbacks::from_fonts(vec![theme::FONT_KEYS.into()])),
+            weight: theme::W_LABEL,
+            style: gpui::FontStyle::Normal,
+        })
         .text_size(px(theme::T_2XS))
-        .font_weight(theme::W_LABEL)
         .line_height(px(theme::MARK))
         .text_color(rgb(theme::TEXT_2))
         .child(key.into())
@@ -1551,6 +1575,9 @@ pub enum IconSize {
     /// `CTL_XS` (20) around an `ICON`: a strip's or a title's small button
     /// (a tab's close, the tab row's chevrons, the title's menu).
     Compact,
+    /// `BAR_BUTTON` (22) around an `ICON_SM`: the find bar's steps and
+    /// close.
+    Bar,
     /// `CTL` (28) around an `ICON`: a head's, a bar's or a foot's button.
     Standard,
     /// The nav foot's, now `Standard`'s square: the nav still names it.
@@ -1563,6 +1590,7 @@ impl IconSize {
         match self {
             IconSize::Inline => (theme::CTL_XS, theme::ICON_SM),
             IconSize::Compact => (theme::CTL_XS, theme::ICON),
+            IconSize::Bar => (theme::BAR_BUTTON, theme::ICON_SM),
             IconSize::Standard | IconSize::Large => (theme::CTL, theme::ICON),
         }
     }
@@ -1583,6 +1611,9 @@ pub enum IconState {
     /// It turns something on and off (the Panel, the details) and says
     /// whether it is pressed: on, `TEXT` on `SEL` (`aria-pressed`).
     Toggle(bool),
+    /// The menu it opened is up: held on its hover face, `TEXT` on `HOVER`,
+    /// as the prototype keeps a pop's door lit.
+    Open,
     /// What it marks is done (a staged file, a reviewed one): `OK`.
     Done,
     /// Its next press destroys something (the side chat's trash): `DANGER`.
@@ -1626,6 +1657,7 @@ impl IconFace {
                 hover_ink: lit,
             },
             IconState::Toggle(true) => still(theme::SEL.into(), theme::SEL.into(), lit),
+            IconState::Open => still(theme::HOVER.into(), theme::HOVER.into(), lit),
             IconState::Done => still(clear, theme::HOVER.into(), rgb(theme::OK).into()),
             IconState::Armed => still(clear, theme::HOVER.into(), rgb(theme::DANGER).into()),
             IconState::Lit => still(
@@ -2545,14 +2577,22 @@ mod tests {
         assert_eq!(style.text.font_family, Some(theme::FONT_UI.into()));
     }
 
-    /// Glass is `FLOAT` kept at 72, 82 or 88%, in the `lift`.
+    /// Glass is `FLOAT` kept at 72, 82 or 88%; the Composer in the `lift`,
+    /// a float in the lift with a second `LINE_2` ring.
     #[test]
     fn glass_keeps_the_float_at_its_tint() {
-        for (tint, amount) in [(Glass::Composer, 0.72), (Glass::Pill, 0.82), (Glass::Menu, 0.88)] {
+        for (tint, amount, rings) in [
+            (Glass::Composer, 0.72, 1),
+            (Glass::Pill, 0.82, 2),
+            (Glass::Menu, 0.88, 2),
+        ] {
             let mut surface = glass(tint);
             let style = surface.style();
             assert_eq!(style.background, Some(Fill::from(theme::mix(theme::FLOAT, amount))));
-            assert_eq!(style.box_shadow, Some(lift()));
+            let shadow = style.box_shadow.clone().expect("an edge");
+            assert_eq!(shadow[..2], lift()[..]);
+            let ring = Hsla::from(theme::LINE_2);
+            assert_eq!(shadow.iter().filter(|layer| layer.color == ring).count(), rings);
         }
     }
 

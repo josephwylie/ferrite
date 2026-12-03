@@ -269,53 +269,62 @@ impl Find {
         })
     }
 
-    /// The bar: the palette's input row as a float of its own — the
-    /// `search` icon in `TEXT_2`, the query in `TEXT`, the count
-    /// muted at the right — hung `S3` under the top right of its host, the
-    /// text it searches (`relative`). A host narrower than the bar narrows
-    /// the query, never the count. It opens like every float (`float_in`).
-    pub fn bar(&self) -> Div {
-        let bar = ferrite_ui::menu::float()
+    /// The bar, the prototype's `.find`: a `BAR`-high glass float `FIND_W`
+    /// wide, hung right under the head at the top right of its host (the
+    /// text it searches, `relative`), `S4` in from its edge. In it the
+    /// `search` icon, the query in `TEXT`, the count in `TEXT_3`, then
+    /// Previous, Next and Close, each pressing the bar's own action. A host
+    /// narrower than the bar narrows the query, never the count. It opens
+    /// like every float (`float_in`).
+    pub fn bar(&self, cx: &App) -> Div {
+        use ferrite_ui::components::{self, icon_button, Glass, IconSize};
+        use ferrite_ui::icons;
+        let press = |id: &'static str, glyph, label: &'static str, action: Box<dyn gpui::Action>| {
+            icon_button(id, glyph, IconSize::Bar, label, cx)
+                .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+        };
+        let bar = components::glass(Glass::Menu)
             .debug_selector(|| "find-bar".into())
+            .occlude()
+            .cursor_default()
+            .flex()
+            .items_center()
+            .gap(px(S3))
             .w(px(FIND_W))
+            .h(px(BAR))
             .min_w_0()
+            .pl(px(WELL_PAD_X))
+            .pr(px(S2))
+            .text_size(px(T_SM))
+            .line_height(px(LH_SM))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(icons::icon(icons::SEARCH, ICON_SM, TEXT))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(S4))
-                    .h(px(ROW))
-                    .px(px(FLOAT_PAD_X))
-                    .child(ferrite_ui::icons::icon(
-                        ferrite_ui::icons::SEARCH,
-                        ICON,
-                        TEXT_2,
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .font_family(FONT_UI)
-                            .line_height(px(LH_LG))
-                            .text_color(rgb(TEXT))
-                            .child(self.field.clone()),
-                    )
-                    .children(self.count().map(|count| {
-                        div()
-                            .debug_selector(|| "find-count".into())
-                            .flex_shrink_0()
-                            .ml(px(S5))
-                            .whitespace_nowrap()
-                            .text_color(rgb(TEXT_2))
-                            .child(count)
-                    })),
-            );
+                    .flex_1()
+                    .min_w_0()
+                    .font_family(FONT_UI)
+                    .text_color(rgb(TEXT))
+                    .child(self.field.clone()),
+            )
+            .children(self.count().map(|count| {
+                components::tabular(
+                    div()
+                        .debug_selector(|| "find-count".into())
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .text_color(rgb(TEXT_3))
+                        .child(count),
+                )
+            }))
+            .child(press("find-previous", icons::CHEVRON_UP, "Previous", Box::new(Previous)))
+            .child(press("find-next", icons::CHEVRON_DOWN, "Next", Box::new(Next)))
+            .child(press("find-close", icons::CLOSE, "Close", Box::new(Close)));
         div()
             .absolute()
-            .top(px(S3))
-            .left(px(S6))
-            .right(px(S6))
+            .top_0()
+            .left(px(S4))
+            .right(px(S4))
             .flex()
             .justify_end()
             // It fades in (T3's 150ms), and goes at once.

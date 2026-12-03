@@ -894,7 +894,7 @@ pub fn style_at(rem_size: gpui::Pixels, base: gpui::Pixels) -> TextViewStyle {
                 .border_1()
                 .border_color(theme::LINE),
         )
-        .with_selection(theme::ACCENT_SOFT.into())
+        .with_selection(theme::SELECTION.into())
         .with_strong(gpui::HighlightStyle {
             color: Some(rgb(theme::TEXT).into()),
             font_weight: Some(theme::W_STRONG),

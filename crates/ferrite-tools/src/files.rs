@@ -1420,7 +1420,7 @@ impl FilesView {
                             .find(rendered.find.as_ref().and_then(|find| find.bar.marks(0))),
                         ),
                 )
-                .children(rendered.find.as_ref().map(|find| find.bar.bar()))
+                .children(rendered.find.as_ref().map(|find| find.bar.bar(cx)))
                 .on_action(cx.listener(move |view, _: &ferrite_pane::find::Next, _, cx| {
                     view.step_rendered_find(thread, true, cx)
                 }))

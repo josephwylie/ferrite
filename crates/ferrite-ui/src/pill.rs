@@ -14,10 +14,10 @@ pub enum Pill {
     ToEnd,
 }
 
-/// A glass pill: `CTL_SM` tall at `R_CTL` on `FLOAT_PILL`, a 1px `LINE_2`
-/// ring outside its box and the `LIFT` shadow (the blur behind the glass is the
-/// renderer's), `T_SM` words after an `ICON_SM` glyph in `TEXT_2`. The
-/// caller adds the press and the entrance.
+/// A glass pill: `CTL_SM` tall at `R_CTL` on `FLOAT_PILL` in the glass
+/// edge (`glass_lift`; the blur behind the glass is the renderer's),
+/// `T_SM` words after an `ICON_SM` glyph in `TEXT_2`. The caller adds the
+/// press and the entrance.
 pub fn glass_pill(
     id: impl Into<ElementId>,
     kind: Pill,
@@ -32,7 +32,7 @@ pub fn glass_pill(
         .h(px(theme::CTL_SM))
         .rounded(px(theme::R_CTL))
         .bg(theme::FLOAT_PILL)
-        .shadow(components::lift())
+        .shadow(components::glass_lift())
         .font_family(theme::FONT_UI)
         .text_size(px(theme::T_SM))
         .line_height(px(theme::LH_SM))

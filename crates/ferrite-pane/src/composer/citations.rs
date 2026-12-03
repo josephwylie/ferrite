@@ -452,8 +452,8 @@ pub(super) fn tray(entity: &Entity<Composer>, now: Instant, cx: &App) -> Option<
                     } else {
                         gpui::base::Placement::Top
                     })
-                    .align(gpui::base::Align::End)
-                    .offset(px(4.))
+                    .align(gpui::base::Align::Start)
+                    .offset(px(theme::S3))
                     .margin(px(16.))
                     .child(panel(entity, index, reply, cx)),
             )

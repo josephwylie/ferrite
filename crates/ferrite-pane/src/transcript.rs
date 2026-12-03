@@ -1683,7 +1683,7 @@ impl Render for TranscriptView {
         }
         let reply = self.reply_float(window, cx);
         let message_menu = self.message_menu_float(cx);
-        let find_bar = self.find_bar();
+        let find_bar = self.find_bar(cx);
         div()
             .relative()
             .flex()

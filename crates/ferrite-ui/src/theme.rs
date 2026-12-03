@@ -129,6 +129,8 @@ pub const HOVER: Paint = mix(INK, 0.045);
 pub const SEL: Paint = mix(INK, 0.08);
 /// `--accent-soft`: a picked option, an annotation.
 pub const ACCENT_SOFT: Paint = mix(ACCENT, 0.14);
+/// Selected text, wherever it is painted (`.tx ::selection`).
+pub const SELECTION: Paint = mix(ACCENT, 0.34);
 /// A button's or chip's glass fill, and under the pointer.
 pub const CONTROL: Paint = mix(INK, 0.05);
 pub const CONTROL_HOVER: Paint = mix(INK, 0.10);
@@ -175,6 +177,9 @@ pub const LIFT_SPREAD: f32 = -12.0;
 
 pub const FONT_UI: &str = "Inter";
 pub const FONT_CODE: &str = "Geist Mono";
+/// The face that draws the key glyphs Geist Mono lacks (`⌘` `⏎` `⌥`), as
+/// the prototype's Chromium falls back to it on macOS.
+pub const FONT_KEYS: &str = "Menlo";
 
 /// Key caps and project tags (in `FONT_CODE`).
 pub const T_2XS: f32 = 10.0;
@@ -246,6 +251,8 @@ pub const CTL_XS: f32 = 20.0;
 pub const MARK: f32 = 16.0;
 /// The find bar, the Enter button, the cite tray.
 pub const BAR: f32 = 32.0;
+/// An icon button in a `BAR` (`.find .ib`).
+pub const BAR_BUTTON: f32 = 22.0;
 /// The Composer's foot, the palette's query, the failure strip.
 pub const BAR_LG: f32 = 40.0;
 
@@ -277,7 +284,8 @@ pub const TX_TEXT_W: f32 = 640.0;
 pub const ACTIONS_H: f32 = 22.0;
 pub const ACTIONS_H_ANSWER: f32 = 18.0;
 /// A well's room inside its sides: the failure strip's before its mark
-/// (`.fail`), an open step's code rows' (`.sbody .out`, `.sdiff`).
+/// (`.fail`), the find bar's before its icon (`.find`), an open step's code
+/// rows' (`.sbody .out`, `.sdiff`).
 pub const WELL_PAD_X: f32 = 10.0;
 /// An open step's body, in from the column to stand under its label.
 pub const STEP_BODY_INDENT: f32 = 22.0;
@@ -744,7 +752,7 @@ pub fn init_components(cx: &mut gpui::App) {
     let mut highlight = (*theme.highlight_theme).clone();
     highlight.style.editor_gutter_background = Some(rgb(GROUND).into());
     theme.highlight_theme = std::sync::Arc::new(highlight);
-    theme.selection = ACCENT_SOFT.into();
+    theme.selection = SELECTION.into();
     theme.link = rgb(TEXT).into();
     theme.link_hover = rgb(TEXT).into();
     theme.link_active = rgb(TEXT).into();
@@ -1463,7 +1471,6 @@ pub const QUESTION_OTHER_H: f32 = LH_LG;
 
 // ----------------------------------------------------------------- sidebar
 
-pub const NAV_EDGE_TAB_W: f32 = S5 + S1;
 pub const NAV_SCROLLBAR_GUTTER: f32 = S4;
 const _: () = assert!(NAV_SCROLLBAR_GUTTER == 2. * HAIRLINE_W + SCROLLBAR_THUMB_W_HOVER);
 pub const NAV_AUTO_FOLD_BOARD_W: f32 = 35.0 * S6;
@@ -1880,7 +1887,7 @@ mod tests {
             assert_eq!(tokens.ring.color, solid(TEXT));
             assert_eq!(tokens.input.color, LINE_2.hsla());
             assert_eq!(tokens.border.color, LINE.hsla());
-            assert_eq!(tokens.selection.color, ACCENT_SOFT.hsla());
+            assert_eq!(tokens.selection.color, SELECTION.hsla());
             assert_eq!(tokens.caret.color, solid(TEXT));
             assert_eq!(tokens.link.color, solid(TEXT));
             assert_eq!(tokens.sidebar.color, solid(GROUND));
