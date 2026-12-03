@@ -1,6 +1,6 @@
-//! The status mark (the prototype's `.mk`): a state's dot, or the working
-//! ring turning, centred in an `ICON` × `MARK` slot. A row at rest keeps
-//! the slot and draws nothing in it.
+//! The status mark (the prototype's `.mk`): a state's dot, the working
+//! ring turning, or a kind's glyph, centred in an `ICON` × `MARK` slot. A
+//! row at rest keeps the slot and draws nothing in it.
 
 use std::time::Duration;
 
@@ -16,6 +16,8 @@ pub enum Mark {
     Dot(u32),
     /// The working ring.
     Working,
+    /// A kind's glyph, `ICON` across in this ink: a comment's bubble.
+    Glyph(&'static str, u32),
 }
 
 /// The mark's slot with `mark` centred in it; empty for none.
@@ -30,6 +32,7 @@ pub fn status_mark(mark: Option<Mark>) -> Div {
         .children(mark.map(|mark| match mark {
             Mark::Dot(hue) => dot(hue).into_any_element(),
             Mark::Working => working_ring(),
+            Mark::Glyph(path, ink) => icons::icon(path, theme::ICON, ink).into_any_element(),
         }))
 }
 

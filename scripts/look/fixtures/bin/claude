@@ -7,7 +7,8 @@ protocol (initialize, interrupt, mode changes, Ferrite's in-band MCP
 server) and plays one scripted turn per prompt from ../turns.json, in the
 frame shapes of the real captures in crates/ferrite-engine/tests/fixtures.
 
-A turn is chosen by the longest `match` string found in the prompt; a
+A turn is chosen by the longest `match` found in the prompt: a string, or
+a list of strings that are all found, as long as they are together; a
 prompt nothing matches gets the `default` turn. Each turn is a list of
 actions (see `Session.act`). Set FERRITE_LOOK_LOG to a file to log every
 frame both ways.
@@ -182,8 +183,9 @@ class Session:
             if turn.get("scene") not in (None, self.scene):
                 continue
             for key in turn.get("match", []):
-                here = (1 if turn.get("scene") else 0, len(key))
-                if key in prompt and here > rank:
+                keys = key if isinstance(key, list) else [key]
+                here = (1 if turn.get("scene") else 0, sum(map(len, keys)))
+                if all(each in prompt for each in keys) and here > rank:
                     best, rank = turn, here
         if best is None:
             best = next(t for t in self.turns if t.get("id") == "default")

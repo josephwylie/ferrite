@@ -5,10 +5,12 @@ stand-in on PATH can take its place). The run gives that `gh` a config of its
 own (GH_CONFIG_DIR) whose `http_unix_socket` sends every request, unencrypted,
 to the socket served here, and a token of its own (GH_TOKEN), so the
 operator's login is never read and nothing leaves the machine. The list
-answers with the prototype's pull requests; anything else finds none.
+answers with the prototype's pull requests, and #566 reads whole as the
+prototype's open pull request; anything else finds none.
 """
 
 import json
+import re
 import shutil
 import socketserver
 import threading
@@ -45,6 +47,43 @@ def node(number, title, head, minutes, checks):
             "commits": {"nodes": [{"commit": {"statusCheckRollup": rollup}}]}}
 
 
+def ago(minutes):
+    return (datetime.now(timezone.utc) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# The prototype's open pull request (prototype.html, the panel's `pr`
+# tab): its checks all pass, one review comment.
+OPEN_PR = 566
+CHECKS = ("build", "nextest", "clippy", "fmt", "census", "tangle", "look")
+
+
+def detail(number):
+    """Pull request `number` read whole; the prototype draws only #566."""
+    row = next((row for row in PULL_REQUESTS if row[0] == number), None)
+    if row is None or number != OPEN_PR:
+        return None
+    _, title, head, minutes, _ = row
+    checks = [{"__typename": "CheckRun", "name": name, "status": "COMPLETED", "conclusion": "SUCCESS",
+               "detailsUrl": f"{REPOSITORY}/actions/runs/{n}"} for n, name in enumerate(CHECKS)]
+    thread = {"id": "t1", "isResolved": False, "isOutdated": False, "path": "crates/ferrite-pane/src/tabs.rs",
+              "startLine": None, "line": 3, "originalStartLine": None, "originalLine": 3, "diffSide": "RIGHT",
+              "comments": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                           "nodes": [{"id": "c1", "author": {"login": "review-bot"},
+                                      "body": "Unused import in panel/tabs.rs", "createdAt": ago(5),
+                                      "diffHunk": "@@ -1,3 +1,3 @@\n use gpui::rgb;"}]}}
+    return {"number": number, "title": title, "url": f"{REPOSITORY}/pull/{number}",
+            "body": "Nav, panel, transcript and composer read from one token set.", "isDraft": False,
+            "state": "OPEN", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "baseRefName": "main",
+            "headRefName": head, "headRefOid": "8a3f2c1d9e0b4a6f7c5d3e2b1a0f9e8d7c6b5a4f", "isCrossRepository": False,
+            "author": {"login": LOGIN, "avatarUrl": None}, "updatedAt": ago(minutes), "changedFiles": 9,
+            "additions": 212, "deletions": 340,
+            "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {
+                "pageInfo": {"hasNextPage": False}, "nodes": checks}}}}]},
+            "reviews": {"pageInfo": {"hasPreviousPage": False}, "nodes": []},
+            "comments": {"pageInfo": {"hasPreviousPage": False}, "nodes": []},
+            "reviewThreads": {"pageInfo": {"hasPreviousPage": False}, "nodes": [thread]}}
+
+
 def answer(method, path, body):
     if method == "GET":
         return {"login": LOGIN} if path.rstrip("/").endswith("/user") else {}
@@ -52,6 +91,9 @@ def answer(method, path, body):
     if "pullRequests(first:" in query:
         nodes = [node(*row) for row in PULL_REQUESTS] if "states:[OPEN]" in query else []
         return {"data": {"repository": {"pullRequests": {"pageInfo": {"hasNextPage": False}, "nodes": nodes}}}}
+    asked = re.search(r"pullRequest\(number:(\d+)\)", query)
+    if asked:
+        return {"data": {"repository": {"pullRequest": detail(int(asked.group(1)))}}}
     return {"data": {"repository": {}}}
 
 

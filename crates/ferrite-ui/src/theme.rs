@@ -214,7 +214,8 @@ pub const S5: f32 = 12.0;
 pub const S6: f32 = 16.0;
 /// The transcript's top padding and its gap between turns.
 pub const S7: f32 = 20.0;
-/// The prototype's one 3px inset: a key cap's sides, an image chip's lead.
+/// The prototype's one 3px inset: a key cap's sides, an image chip's lead,
+/// a pull request's branches under its title.
 pub const INSET_XS: f32 = 3.0;
 
 pub const HAIRLINE_W: f32 = 1.0;

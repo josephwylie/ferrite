@@ -95,7 +95,7 @@ pub fn faded_button(
 /// caller-layer style: the kit draws a custom variant's rest a fifth toward
 /// transparent, and replays this layer in its selected state, so the
 /// blended face is exactly what shows. A clear ground paints nothing.
-fn blended(id: ElementId, ground: Hsla, press: Hsla, ink: Hsla, cx: &App) -> Button {
+pub(crate) fn blended(id: ElementId, ground: Hsla, press: Hsla, ink: Hsla, cx: &App) -> Button {
     button(id)
         .custom(crate::pointer::button_variant(ground, ink, press, cx))
         .when(ground.a > 0.0, |button| button.bg(ground))

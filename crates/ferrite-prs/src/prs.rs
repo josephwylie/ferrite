@@ -581,7 +581,7 @@ impl PrsView {
             branch: false,
         };
         let code = (tab == PrTab::Code).then(|| self.code.clone());
-        let content = reader.pr_content(shown, code, stops, &self.reader.downgrade());
+        let content = reader.pr_content(shown, code, stops, &self.reader.downgrade(), cx);
         div()
             .debug_selector(|| "prs-detail".into())
             .flex_1()

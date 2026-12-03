@@ -959,7 +959,7 @@ def factory_board(look):
 
 for _sid, _press, _landmark, _note in (
         ("factory-coordinator", "factory-tab-coordinator", "coordinator-surface", "the Coordinator tab"),
-        ("factory-workflows", "factory-tab-workflows", "workflows-empty", "the Workflows tab: none yet"),
+        ("factory-workflows", "factory-tab-workflows", "workflows-head", "the Workflows tab: its plan, build, test, ship"),
         ("factory-archive", "factory-archive", "factory-archive-list", "the Archive"),
         ("factory-new-task", "factory-new-task", "new-task-card", "the New task sheet"),
         ("factory-task", "factory-card-t-5", "task-panel", "a Task that asks a question, opened")):
@@ -975,12 +975,25 @@ for _sid, _press, _landmark, _note in (
 
 @state("prs", "The Pull requests board.", panel=False)
 def s_prs(look):
+    prs_board(look)
+
+
+def prs_board(look):
     look.main("")
     git(look.run.repo, "remote", "add", "origin", f"{forge.REPOSITORY}.git")
     look.run.click("nav-pull-requests")
     look.run.wait("prs-board")
     look.run.wait(f"prs-row-{forge.PULL_REQUESTS[-1][0]}")
     time.sleep(0.4)
+
+
+@state("prs-open", "The Pull requests board's open pull request: #566, the prototype's (its panel's Pull request tab).",
+       panel=False)
+def s_prs_open(look):
+    prs_board(look)
+    look.run.click(f"prs-row-{forge.OPEN_PR}")
+    look.run.wait("pr-checks")
+    time.sleep(0.6)
 
 
 @state("settings", "Settings › Connections.", panel=False)
@@ -1374,10 +1387,52 @@ def s_allowance_warning(look):
     time.sleep(1.0)
 
 
+# The prototype's Workflow, its Steps the cards' chips. Each Step's
+# instructions are what tells the fake agent (fixtures/turns.json) which
+# Step a Worker is on.
+FACTORY_STEPS = (
+    ("plan", "Plan the change: what moves and what proves it."),
+    ("build", "Build what the plan says."),
+    ("test", "Run the tests and fix what fails."),
+    ("ship", "Open the pull request and report its head."),
+)
+
+
+def seed_workflow(run, pid):
+    """The Storefront's Workflow, plan → build → test → ship, saved: a
+    shipped Task is Ready to approve."""
+    wid = run.cli("workflow", "create", "--name", "Ship a change", "--project", pid)["workflow"]["id"]
+    steps = [run.cli("workflow", "get", wid)["workflow"]["draft"]["steps"][0]["id"]]
+    for _ in FACTORY_STEPS[1:]:
+        steps.append(run.cli("step", "add", wid)["step"])
+    for (name, instructions), step in zip(FACTORY_STEPS, steps):
+        last = step == steps[-1]
+        run.cli("step", "edit", wid, step, "--name", name, "--instructions", instructions,
+                "--model", "opus", "--effort", "high", "--on-finished", "approval" if last else "next", "--on-unable", "human")
+    run.cli("workflow", "save", wid)
+    return wid, dict(zip(steps, (name for name, _ in FACTORY_STEPS)))
+
+
+def factory_until(run, pid, done, what, seconds=150):
+    """Wait until `done(tasks)` holds of the Project's Tasks, each as
+    (status, Step name)."""
+    deadline = time.time() + seconds
+    while True:
+        tasks = run.cli("task", "list", "--project", pid)["tasks"]
+        board = {t["title"]: (t["status"], t.get("step")) for t in tasks}
+        if done(board):
+            return board
+        if time.time() > deadline:
+            raise Refused(f"the Factory never reached {what}: {board}")
+        time.sleep(1.0)
+
+
 def seed_factory(look):
-    """The prototype's board: two at work at once (Settings › Behaviour), so
-    the Tasks that end, give up or ask go first and free their places, then
-    two hold Working and the last three wait in Queued."""
+    """The prototype's board, run through the Storefront's Workflow two at
+    work at once (Settings › Behaviour): the Tasks that ship, ask or give up
+    go first and free their places; three of the shipped are approved; then
+    two hold Working at their Steps and the last three wait in Queued, one
+    of them sent on to build."""
     def build():
         run = look.run
         project = run.cli("project", "list")["projects"]
@@ -1387,17 +1442,37 @@ def seed_factory(look):
         run.click("settings-page-behaviour")
         run.click("settings-factory-limit-0")
         run.key("escape")
+        wid, names = seed_workflow(run, pid)
         started = {}
-        for title in ("Upgrade Postgres to 18", "Mermaid diagrams draw on screen", "Allowance warning at 80%",
-                      "Session import picker", "Which currency for refunds?", "Push to the release branch",
-                      "Checkout keeps the cart", "Toast timing for a finish", "Rate limit the sign-in route",
-                      "Lightbox closes on Escape", "Tax rounding in the invoice PDF", "Empty state for search",
-                      "Nav rail folds at 208px"):
-            started[title] = run.cli("task", "start", title, "--project", pid)["task"]["id"]
-        time.sleep(10.0)
+
+        def start(*titles):
+            for title in titles:
+                started[title] = run.cli("task", "start", title, "--project", pid, "--workflow", wid)["task"]["id"]
+
+        def at(board, title, status, step):
+            return board.get(title) is not None and board[title][0] == status and names.get(board[title][1]) == step
+
+        start("Upgrade Postgres to 18", "Session import picker", "Allowance warning at 80%",
+              "Mermaid diagrams draw on screen", "Which currency for refunds?", "Push to the release branch",
+              "Checkout keeps the cart", "Toast timing for a finish")
+        shipped = ("Session import picker", "Allowance warning at 80%", "Mermaid diagrams draw on screen",
+                   "Checkout keeps the cart", "Toast timing for a finish")
+        factory_until(run, pid, lambda board: all(at(board, t, "approval", "ship") for t in shipped)
+                      and at(board, "Which currency for refunds?", "needs_human", "plan")
+                      and at(board, "Push to the release branch", "needs_human", "ship")
+                      and at(board, "Upgrade Postgres to 18", "needs_human", "build"), "its shipped and asking Tasks")
+        for title in shipped[:3]:
+            run.cli("task", "approve", started[title])
         # Unable to go on, it waits on you; stopped, it is the Stopped lane's.
         run.cli("task", "stop", started["Upgrade Postgres to 18"])
-        time.sleep(1.0)
+        start("Rate limit the sign-in route", "Lightbox closes on Escape")
+        factory_until(run, pid, lambda board: at(board, "Rate limit the sign-in route", "working", "build")
+                      and at(board, "Lightbox closes on Escape", "working", "test"), "two at work")
+        start("Tax rounding in the invoice PDF", "Empty state for search", "Nav rail folds at 208px")
+        run.cli("task", "redirect", started["Nav rail folds at 208px"], next(s for s, n in names.items() if n == "build"))
+        factory_until(run, pid, lambda board: at(board, "Nav rail folds at 208px", "queued", "build")
+                      and all(board[t][0] == "completed" for t in shipped[:3])
+                      and board["Upgrade Postgres to 18"][0] == "stopped", "the prototype's board")
     look.once("factory", build)
 
 
@@ -1519,7 +1594,7 @@ def settle(look, sid):
         pointer_off_nav(look)
     if sid == "ghost-text":
         toggle_suggestions(look)
-    if sid == "prs":  # the repo off the forge again
+    if sid in ("prs", "prs-open"):  # the repo off the forge again
         git(look.run.repo, "remote", "remove", "origin")
     if sid == "shelf-parked":  # the shelf folded on its last row, the list back at its top
         for key in ("cmd-shift-e", "end", "left", "home", "escape"):
