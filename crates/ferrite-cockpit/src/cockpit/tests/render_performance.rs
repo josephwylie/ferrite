@@ -280,7 +280,7 @@ fn retained_transcript_relative_file_links_use_the_thread_workspace_and_copy_tex
     cx.simulate_resize(gpui::size(px(1200.), px(600.)));
 
     // Short enough to sit on one line of the reading column, the chip with it.
-    let suffix = " after reading the notes on this change and the guide beside it.";
+    let suffix = " after reading the notes on this change and the guide.";
     fake.streams.borrow()[0]
         .send(SessionEvent::TextDelta {
             text: format!("Before [guide](docs/guide.md:12){suffix}"),
