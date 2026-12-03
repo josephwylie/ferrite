@@ -1,8 +1,8 @@
-//! The image lightbox's bar.
+//! The image lightbox's menu.
 #[allow(unused_imports)]
 use super::*;
 
-/// The lightbox's bar opens the original with the OS by its canonical
+/// The lightbox's menu opens the original with the OS by its canonical
 /// file URL, leaving the lightbox open and sending nothing; esc then
 /// closes it.
 #[gpui::test]
@@ -26,9 +26,13 @@ fn an_image_opens_its_canonical_original_without_sending_or_closing(cx: &mut Tes
             .open(unresolved, None, &[], None, window, cx);
     });
     tick(cx);
+    let picture = cx.debug_bounds("lightbox-stage").expect("the lightbox's picture");
+    cx.simulate_mouse_down(picture.center(), gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.simulate_mouse_up(picture.center(), gpui::MouseButton::Right, gpui::Modifiers::none());
+    tick(cx);
     let open = cx
-        .debug_bounds("lightbox-original")
-        .expect("the lightbox's bar offers the original");
+        .debug_bounds("context-menu-row-1")
+        .expect("its menu offers the original");
     cx.simulate_click(open.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     let opened = url::Url::parse(&cx.opened_url().expect("the OS received a file URL")).unwrap();

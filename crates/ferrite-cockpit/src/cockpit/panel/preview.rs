@@ -1200,7 +1200,7 @@ fn cant_show(
         .items_center()
         .justify_center()
         .gap(px(S4))
-        .px(px(IMAGE_INSET))
+        .px(px(S6))
         .text_color(rgb(TEXT_2))
         .child(note)
         .children(detail.map(|detail| {

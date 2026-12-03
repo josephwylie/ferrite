@@ -1,27 +1,26 @@
-//! The lightbox (Claude's): an image opened anywhere in a Pane — a sent
-//! image, a Composer chip, a file link, a ⌘-clicked path — shown over the
-//! whole window on a dim (`theme::LIGHTBOX_*`), never in the Panel. The
-//! Pane's preview holds it (`Preview::lightbox`, opened by `Preview::open`)
-//! and its image viewer is the stage: fit and actual size, zoom, pinch and
-//! pan (`image_viewer.rs`).
+//! The lightbox, the prototype's `.lb-img`: an image opened anywhere in a
+//! Pane — a sent image, a Composer chip, a file link, a ⌘-clicked path —
+//! shown over the whole window on a dim (`theme::VEIL_LIGHTBOX`), never in
+//! the Panel. The Pane's preview holds it (`Preview::lightbox`, opened by
+//! `Preview::open`) and its image viewer is the picture: click to zoom,
+//! pinch and pan (`image_viewer.rs`).
 //!
 //! The picture flies out of the thumbnail it was pressed on
-//! (`Lightbox::from`, `motion::fly_in`) over `MOTION_LIGHTBOX`, and closed,
-//! flies back into it (`fly_back`) as the dim lifts, a face no press
-//! finds. Its bar reads the file's name, with zoom (a menu:
-//! Zoom to fit, 25–200%), save a copy (a save panel,
-//! then the file copied there), open in its app and × at the right. With
-//! more than one image (a prompt's), ← → doors stand at its sides and the
-//! arrow keys step too, and `1 of N` says where it is. Esc, ⌘W, the × or
-//! a press on the dim around the image closes it and hands the keyboard
-//! back to the Pane. The dim darkens in over `FADE_QUICK`; under reduced
-//! motion it is simply there.
+//! (`Lightbox::from`, `motion::fly_in`) into its box
+//! (`Lightbox::picture`) over `MOTION_LIGHTBOX`, and closed, flies back
+//! into it (`fly_back`) as the dim lifts, a face no press finds. Under it
+//! its name is the caption, fading in after it, with `1 of N` among more
+//! than one image (a prompt's), whose ← → doors stand beside the picture;
+//! the arrow keys step too. A right click on the picture opens its context
+//! menu (`MenuTarget::Lightbox`): save a copy, open in its app, and the
+//! zoom levels. Esc, ⌘W or a press outside the picture closes it and hands
+//! the keyboard back to the Pane.
 
 use super::*;
 use ferrite_pane::preview::Lightbox;
-use ferrite_ui::icons::{self, icon};
-use ferrite_ui::menu;
-use ferrite_ui::theme::{self, FLOAT, LINE_2};
+use ferrite_ui::components::ContextPress as _;
+use ferrite_ui::icons;
+use ferrite_ui::theme;
 
 gpui::actions!(lightbox, [Close]);
 
@@ -71,160 +70,56 @@ impl CockpitView {
             return self.leaving_lightbox(window, cx);
         };
         let count = lightbox.gallery.len();
-        let path = lightbox.path().to_path_buf();
-        let name = path.file_name().map_or_else(
-            || path.display().to_string(),
-            |name| name.to_string_lossy().into_owned(),
-        );
-        let zoom_open = lightbox.zoom_menu;
-        let stops = lightbox.viewer.read(cx).zoom_target();
-        let bar = div()
-            .debug_selector(|| "lightbox-bar".into())
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .h(px(theme::LIGHTBOX_BAR_H))
-            .flex()
-            .items_center()
-            .gap(px(theme::S2))
-            .px(px(theme::S6))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(theme::T_MD))
-                    .font_weight(theme::W_LABEL)
-                    .text_color(rgb(theme::TEXT))
-                    .child(name.clone()),
-            )
-            .child(
-                door(
-                    "lightbox-zoom",
-                    icons::ZOOM_IN,
-                    "Zoom \u{b7} click the image",
-                    cx,
-                )
-                .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    if let Some(pane) = view.panes.get(index) {
-                        pane.read(cx).preview.set_zoom_menu(!zoom_open);
-                    }
-                    cx.notify();
-                })),
-            )
-            .child({
-                let path = path.clone();
-                door("lightbox-save", icons::DOWNLOAD, "Save a copy\u{2026}", cx).on_click(
-                    move |_, window, cx| {
-                        cx.stop_propagation();
-                        save_copy(path.clone(), &name, window, cx);
-                    },
-                )
-            })
-            .child({
-                let path = path.clone();
-                door("lightbox-original", icons::EXTERNAL, "Open in its app", cx).on_click(
-                    move |_, window, cx| {
-                        cx.stop_propagation();
-                        ferrite_pane::preview::open_original(&path, window, cx);
-                    },
-                )
-            })
-            .child(
-                door("lightbox-close", icons::CLOSE, "Close", cx).on_click(cx.listener(
-                    move |view, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        view.close_lightbox(index, cx);
-                    },
-                )),
-            );
-        let stepper = |key: &'static str, glyph: &'static str, by: isize, live: bool| {
-            let side = (theme::LIGHTBOX_SIDE - theme::LIGHTBOX_ARROW) / 2.;
-            let arrow = div()
-                .id(key)
-                .debug_selector(move || key.into())
+        let picture = lightbox.picture(window.viewport_size());
+        let stepper = |key: &'static str, glyph: &'static str, label: &'static str, by: isize, live: bool| {
+            use ferrite_ui::components::{icon_button_as, IconSize, IconState};
+            let state = if live {
+                IconState::Plain
+            } else {
+                IconState::Disabled(None)
+            };
+            let door = icon_button_as(key, glyph, IconSize::Standard, label, state, cx)
                 .absolute()
-                .top(gpui::relative(0.5))
-                .mt(px(-theme::LIGHTBOX_ARROW / 2.))
-                .size(px(theme::LIGHTBOX_ARROW))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(rgb(FLOAT))
-                .border_1()
-                .border_color(LINE_2)
-                .occlude()
-                .child(icon(
-                    glyph,
-                    theme::ICON,
-                    if live {
-                        theme::TEXT
-                    } else {
-                        theme::TEXT_2
-                    },
-                ))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .top(picture.center().y - px(IconSize::Standard.side() / 2.))
                 .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
                     view.step_lightbox(index, by, cx);
                 }));
+            let gap = px(theme::S5 + IconSize::Standard.side());
             if by < 0 {
-                arrow.left(px(side))
+                door.left(picture.left() - gap)
             } else {
-                arrow.right(px(side))
+                door.left(picture.right() + px(theme::S5))
             }
         };
-        let many = count > 1;
-        let zoom_menu = zoom_open.then(|| {
-            let level = |at: usize, label: String, to: Option<f32>| {
-                let checked = match (stops, to) {
-                    (None, None) => true,
-                    (Some(now), Some(to)) => (now - to).abs() < 0.001,
-                    _ => false,
-                };
-                let item = menu::Item::new(label).checked(checked);
-                let viewer = lightbox.viewer.clone();
-                menu::item_row(("lightbox-zoom-level", at), &item, false, false)
-                    .debug_selector(move || format!("lightbox-zoom-level-{at}"))
-                    .on_click(
-                    cx.listener(move |view, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        viewer.update(cx, |viewer, cx| viewer.zoom_to(to, cx));
-                        if let Some(pane) = view.panes.get(index) {
-                            pane.read(cx).preview.set_zoom_menu(false);
-                        }
-                        cx.notify();
-                    }),
-                )
-            };
-            menu::float()
-                .debug_selector(|| "lightbox-zoom-menu".into())
-                .absolute()
-                .top(px(theme::LIGHTBOX_BAR_H))
-                .right(px(theme::S6))
-                .w(px(theme::EFFORT_MENU_W))
-                .occlude()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(level(0, "Zoom to fit".into(), None))
-                .children([0.25, 0.5, 1.0, 1.5, 2.0].into_iter().enumerate().map(|(at, scale)| {
-                    level(at + 1, format!("{}%", (scale * 100.0) as u32), Some(scale))
-                }))
-        });
-        let stage = div()
+        let menu_on = cx.entity().downgrade();
+        let stage = picture_face(lightbox.viewer.clone())
             .debug_selector(|| "lightbox-stage".into())
-            .flex()
-            // A press on the picture is the viewer's (zoom, pan): only the
-            // dim around it closes.
+            // A press on the picture is the viewer's (zoom, pan) and a
+            // right click its menu: only a press outside it closes.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(lightbox.viewer.clone());
-        let stage = ferrite_ui::motion::fly_in(
-            "lightbox-fly",
-            stage,
-            lightbox.from,
-            stage_box(window, many),
+            .context_press(move |at, _, cx| {
+                let _ = menu_on.update(cx, |view, cx| {
+                    view.open_context_menu(MenuTarget::Lightbox, at, cx)
+                });
+            });
+        let stage = ferrite_ui::motion::fly_in("lightbox-fly", stage, lightbox.from, picture);
+        let caption = div()
+            .debug_selector(|| "lightbox-caption".into())
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(picture.bottom() + px(theme::S5))
+            .flex()
+            .justify_center()
+            .text_size(px(theme::T_SM))
+            .text_color(rgb(theme::TEXT_2))
+            .child(caption_text(lightbox.path(), lightbox.at, count));
+        // The prototype's `.lb-cap`: in over the dim's 200ms, after 100.
+        let caption = ferrite_ui::motion::fade_in(
+            "lightbox-caption",
+            caption,
+            ferrite_ui::motion::DIALOG.after(100),
+            1.,
         );
         let lightbox_root = div()
             .id("lightbox")
@@ -254,36 +149,22 @@ impl CockpitView {
                 },
             ))
             .child(stage)
-            .child(bar)
-            .children(zoom_menu)
-            .when(many, |root| {
+            .child(caption)
+            .when(count > 1, |root| {
                 root.child(stepper(
                     "lightbox-previous",
                     icons::BACK,
+                    "Previous image",
                     -1,
                     lightbox.at > 0,
                 ))
                 .child(stepper(
                     "lightbox-next",
                     icons::FORWARD,
+                    "Next image",
                     1,
                     lightbox.at + 1 < count,
                 ))
-                .child(
-                    div()
-                        .debug_selector(|| "lightbox-count".into())
-                        .absolute()
-                        .bottom_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(theme::LIGHTBOX_FOOT_H))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(theme::T_SM))
-                        .text_color(rgb(theme::TEXT_2))
-                        .child(count_text(lightbox.at, count)),
-                )
             });
         Some(
             deferred(ferrite_ui::motion::dim_in(
@@ -295,11 +176,58 @@ impl CockpitView {
             .into_any_element(),
         )
     }
+
+    /// The lightbox menu's rows (`MenuTarget::Lightbox`): save a copy, open
+    /// in its app, then the zoom levels, the one it stands at checked.
+    pub(super) fn lightbox_rows(&self, cx: &gpui::App) -> Vec<Option<(menu::Item, MenuVerb)>> {
+        let Some((_, lightbox)) = self.lightbox(cx) else {
+            return Vec::new();
+        };
+        let now = lightbox.viewer.read(cx).zoom_target();
+        let level = |label: SharedString, to: Option<u16>| {
+            let checked = match (now, to) {
+                (None, None) => true,
+                (Some(now), Some(to)) => (now * 100. - f32::from(to)).abs() < 0.1,
+                _ => false,
+            };
+            Some((menu::Item::new(label).checked(checked), MenuVerb::Zoom(to)))
+        };
+        [
+            Some((menu::Item::new("Save a copy\u{2026}"), MenuVerb::SaveCopy)),
+            Some((menu::Item::new("Open in its app"), MenuVerb::OpenOriginal)),
+            None,
+            level("Zoom to fit".into(), None),
+        ]
+        .into_iter()
+        .chain(ZOOM_LEVELS.map(|percent| level(format!("{percent}%").into(), Some(percent))))
+        .collect()
+    }
+
+    /// A lightbox menu row's verb, on the focused Pane's lightbox.
+    pub(super) fn run_lightbox_verb(
+        &mut self,
+        verb: MenuVerb,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((_, lightbox)) = self.lightbox(cx) else {
+            return;
+        };
+        let path = lightbox.path().to_path_buf();
+        match verb {
+            MenuVerb::SaveCopy => save_copy(path, window, cx),
+            MenuVerb::OpenOriginal => ferrite_pane::preview::open_original(&path, window, cx),
+            MenuVerb::Zoom(percent) => lightbox.viewer.update(cx, |viewer, cx| {
+                viewer.zoom_to(percent.map(|percent| f32::from(percent) / 100.), cx)
+            }),
+            _ => {}
+        }
+    }
 }
 
 impl CockpitView {
     /// The focused Pane's lightbox closed a moment ago, flying back into
-    /// its thumbnail as the dim lifts: no bar, and no press lands on it.
+    /// its thumbnail as the dim lifts: no caption, and no press lands on it.
     /// Reduced motion closes it at once.
     fn leaving_lightbox(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if ferrite_ui::motion::reduced_motion(cx) {
@@ -308,11 +236,8 @@ impl CockpitView {
         let pane = self.panes.get(self.focused(cx))?;
         let now = cx.background_executor().now();
         let (gone, left) = pane.read(cx).preview.leaving_lightbox(now)?;
-        let stage = div()
-            .debug_selector(|| "lightbox-leaving".into())
-            .flex()
-            .child(gone.viewer.clone());
-        let to = stage_box(window, gone.gallery.len() > 1);
+        let stage = picture_face(gone.viewer.clone()).debug_selector(|| "lightbox-leaving".into());
+        let to = gone.picture(window.viewport_size());
         let root = div()
             .absolute()
             .inset_0()
@@ -325,42 +250,45 @@ impl CockpitView {
     }
 }
 
-/// Where the picture stands in the window: under the bar, between the
-/// side doors and over the count when it is one of `many`.
-fn stage_box(window: &Window, many: bool) -> gpui::Bounds<gpui::Pixels> {
-    let sides = if many { theme::LIGHTBOX_SIDE } else { 0. };
-    let foot = if many { theme::LIGHTBOX_FOOT_H } else { 0. };
-    let viewport = window.viewport_size();
-    gpui::Bounds::new(
-        gpui::point(px(sides), px(theme::LIGHTBOX_BAR_H)),
-        gpui::size(
-            viewport.width - px(2. * sides),
-            viewport.height - px(theme::LIGHTBOX_BAR_H + foot),
-        ),
-    )
+/// The zoom levels the lightbox menu offers past `Zoom to fit`, in percent.
+const ZOOM_LEVELS: [u16; 5] = [25, 50, 100, 150, 200];
+
+/// The picture's face, the prototype's `.lb-img`: the viewer on the
+/// ground at `R_CARD`, ringed and lifted (`components::lift`).
+fn picture_face(viewer: Entity<ferrite_pane::image_viewer::ImageViewer>) -> Div {
+    div()
+        .flex()
+        .overflow_hidden()
+        .rounded(px(theme::R_CARD))
+        .bg(rgb(theme::GROUND))
+        .shadow(ferrite_ui::components::lift())
+        .child(viewer)
 }
 
-/// Where the lightbox is among its images: `2 of 5`.
-fn count_text(at: usize, count: usize) -> SharedString {
-    format!("{} of {count}", at + 1).into()
-}
-
-/// One of the bar's doors: the shared icon button on the dim. It occludes,
-/// so a press on it never reaches the dim.
-fn door(key: &'static str, glyph: &'static str, tip: &'static str, cx: &gpui::App) -> gpui::component::button::Button {
-    use ferrite_ui::components::{icon_button, IconSize, Tip};
-    icon_button(key, glyph, IconSize::Standard, tip, cx)
-        .occlude()
-        .tip(tip)
+/// The caption under the picture: its name, and among more than one image
+/// where it is, `panel-after.png · 2 of 5`.
+fn caption_text(path: &std::path::Path, at: usize, count: usize) -> SharedString {
+    let name = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    if count > 1 {
+        format!("{name} \u{b7} {} of {count}", at + 1).into()
+    } else {
+        name.into()
+    }
 }
 
 /// Save a copy of `path` where the operator chooses (the system's save
 /// panel, in Downloads, under its own name). A copy that fails says so.
-fn save_copy(path: std::path::PathBuf, name: &str, window: &mut Window, cx: &mut gpui::App) {
+fn save_copy(path: std::path::PathBuf, window: &mut Window, cx: &mut gpui::App) {
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
     use gpui::component::{notification::Notification, WindowExt};
     let directory =
         dirs_downloads().unwrap_or_else(|| path.parent().unwrap_or(path.as_path()).to_path_buf());
-    let chosen = cx.prompt_for_new_path(&directory, Some(name));
+    let chosen = cx.prompt_for_new_path(&directory, Some(&name));
     let handle = window.window_handle();
     cx.spawn(async move |cx| {
         let Ok(Ok(Some(to))) = chosen.await else {
@@ -388,11 +316,12 @@ fn dirs_downloads() -> Option<std::path::PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::count_text;
+    use super::caption_text;
+    use std::path::Path;
 
     #[test]
-    fn the_count_says_where_it_is_among_them() {
-        assert_eq!(count_text(0, 3), "1 of 3");
-        assert_eq!(count_text(2, 3), "3 of 3");
+    fn the_caption_says_its_name_and_where_it_is_among_them() {
+        assert_eq!(caption_text(Path::new("/a/one.png"), 0, 1), "one.png");
+        assert_eq!(caption_text(Path::new("/a/one.png"), 2, 3), "one.png \u{b7} 3 of 3");
     }
 }

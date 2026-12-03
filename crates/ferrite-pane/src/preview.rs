@@ -29,8 +29,8 @@ use std::{
 };
 
 use gpui::{
-    div, prelude::*, px, rgb, App, Bounds, Div, Entity, FocusHandle, Focusable as _, Pixels,
-    SharedString, Window,
+    div, point, prelude::*, px, rgb, size, App, Bounds, Div, Entity, FocusHandle, Focusable as _,
+    Pixels, SharedString, Size, Window,
 };
 
 use crate::image_viewer::ImageViewer;
@@ -79,14 +79,40 @@ pub struct Lightbox {
     /// size, for an opener with none): the picture flies out of it and back
     /// into it (`motion::fly_in`, `fly_back`).
     pub from: Bounds<Pixels>,
-    /// The zoom menu under the bar's zoom door is open.
-    pub zoom_menu: bool,
 }
 
 impl Lightbox {
     /// The image shown.
     pub fn path(&self) -> &Path {
         &self.gallery[self.at]
+    }
+
+    /// Where the picture stands in a window `viewport` large, the
+    /// prototype's `.lb-img` box: the image at its own proportions
+    /// (`LIGHTBOX_ASPECT` when its header cannot be read), never past its
+    /// own size, at most `LIGHTBOX_MAX_W` wide and `LIGHTBOX_MARGIN` clear
+    /// of the window's edges, centred.
+    pub fn picture(&self, viewport: Size<Pixels>) -> Bounds<Pixels> {
+        use ferrite_ui::theme::{LIGHTBOX_ASPECT, LIGHTBOX_MARGIN, LIGHTBOX_MAX_W};
+        let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
+        let room = size(
+            (width - 2. * LIGHTBOX_MARGIN).min(LIGHTBOX_MAX_W).max(1.),
+            (height - 2. * LIGHTBOX_MARGIN).max(1.),
+        );
+        let natural = crate::pane::prompt::image_facts(self.path())
+            .and_then(|facts| facts.size)
+            .filter(|&(w, h)| w > 0 && h > 0)
+            .map_or(size(room.width, room.width * LIGHTBOX_ASPECT), |(w, h)| {
+                size(w as f32, h as f32)
+            });
+        let scale = (room.width / natural.width)
+            .min(room.height / natural.height)
+            .min(1.);
+        let (w, h) = (natural.width * scale, natural.height * scale);
+        Bounds::new(
+            point(px((width - w) / 2.), px((height - h) / 2.)),
+            size(px(w), px(h)),
+        )
     }
 }
 
@@ -617,15 +643,7 @@ impl Preview {
             gallery,
             at,
             from,
-            zoom_menu: false,
         });
-    }
-
-    /// Open or shut the lightbox's zoom menu.
-    pub fn set_zoom_menu(&self, open: bool) {
-        if let Some(lightbox) = self.state.lock().unwrap().lightbox.as_mut() {
-            lightbox.zoom_menu = open;
-        }
     }
 
     /// The image open in the lightbox, if one is.
@@ -633,7 +651,7 @@ impl Preview {
         self.state.lock().unwrap().lightbox.clone()
     }
 
-    /// Close the lightbox (esc, its ×, a press on the dim around it) at
+    /// Close the lightbox (esc, ⌘W, a press outside the picture) at
     /// `now`: it flies back into its thumbnail (`leaving_lightbox`).
     pub fn close_lightbox(&self, now: Instant) {
         let mut state = self.state.lock().unwrap();

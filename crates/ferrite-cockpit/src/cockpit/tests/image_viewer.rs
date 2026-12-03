@@ -1,10 +1,11 @@
 //! The lightbox (`cockpit/lightbox.rs`) and its image viewer
-//! (`image_viewer.rs`): an image opens over the window from anywhere,
-//! swaps in place without ever blanking, steps with ← → and its doors,
-//! says `1 of N`, leaves a text preview where it was, closes on esc, the ×
-//! or a press on the dim with the keyboard back on the Pane, and zooms
-//! between fit and actual size — easing, asking for frames only while it
-//! moves, and never rebuilding the Panes under it.
+//! (`image_viewer.rs`): an image opens over the window from anywhere as
+//! the prototype's picture and caption, swaps in place without ever
+//! blanking, steps with ← → and its doors, leaves a text preview where it
+//! was, closes on esc or a press outside the picture with the keyboard
+//! back on the Pane, offers save, its app and the zoom levels on a right
+//! click, and zooms between fit and actual size — easing, asking for
+//! frames only while it moves, and never rebuilding the Panes under it.
 use super::*;
 use ferrite_pane::preview::Body;
 
@@ -84,11 +85,11 @@ fn picture(
         .expect("the picture is drawn")
 }
 
-/// A prompt's image, clicked under its band, opens in the lightbox: over
-/// the whole window on its dim, the Panel left as it was, its bar naming
-/// the file with zoom, save, the original and ×, `1 of 2` under it, the
-/// picture fitted inside the stage's inset and never past its own size;
-/// the viewer holds the keyboard.
+/// A prompt's image, clicked over its prompt, opens in the lightbox: over
+/// the whole window on its dim, the Panel left as it was, the picture at
+/// its own proportions at most `LIGHTBOX_MAX_W` wide, centred, and never
+/// past its own size, its caption `S5` under it and the ← → doors beside
+/// it; the viewer holds the keyboard.
 #[gpui::test]
 fn a_sent_image_opens_in_the_lightbox(cx: &mut TestAppContext) {
     let dir = scratch("viewer-sent-files");
@@ -129,47 +130,40 @@ fn a_sent_image_opens_in_the_lightbox(cx: &mut TestAppContext) {
     let window = cx.update(|window, _| window.viewport_size());
     let lightbox = cx.debug_bounds("lightbox").expect("the lightbox");
     assert_eq!(lightbox.size, window, "over the whole window");
-    for door in [
-        "lightbox-zoom",
-        "lightbox-save",
-        "lightbox-original",
-        "lightbox-close",
-        "lightbox-previous",
-        "lightbox-next",
-        "lightbox-count",
-    ] {
-        assert!(cx.debug_bounds(door).is_some(), "{door}");
-    }
-    let stage = cx.debug_bounds("image-viewer").expect("the viewer");
-    let bar = cx.debug_bounds("lightbox-bar").unwrap();
-    assert!(stage.top() >= bar.bottom(), "under the bar");
     assert!(cx
         .update(|window, cx| viewer.read(cx).held_focus(window))
         .is_some());
-    // The decode lands; the picture lies centred in the stage.
+    // The decode lands; the picture fills its box, the prototype's.
     cx.run_until_parked();
     tick(cx);
     open_image(&view, &wide, &[wide.clone(), small.clone()], cx);
-    cx.run_until_parked();
-    tick(cx);
+    settle(cx);
+    let stage = cx.debug_bounds("lightbox-stage").expect("the picture");
+    let max_w = px(ferrite_ui::theme::LIGHTBOX_MAX_W);
+    assert_eq!(stage.size, gpui::size(max_w, max_w / 1.6), "its own proportions");
+    assert_eq!(stage.center(), gpui::point(px(720.), px(450.)), "centred");
     let rect = picture(&viewer, cx);
-    let inset = px(ferrite_ui::theme::IMAGE_INSET);
     assert!(
-        (rect.size.width - (stage.size.width - inset * 2.)).abs() <= px(1.)
-            || (rect.size.height - (stage.size.height - inset * 2.)).abs() <= px(1.),
-        "fitted inside the inset: {rect:?} in {stage:?}"
+        (rect.size.width - stage.size.width).abs() <= px(1.)
+            && (rect.size.height - stage.size.height).abs() <= px(1.),
+        "the image fills it: {rect:?} in {stage:?}"
     );
-    assert!(
-        (rect.size.width / rect.size.height - 1.6).abs() < 0.01,
-        "its own proportions"
+    let caption = cx.debug_bounds("lightbox-caption").expect("its caption");
+    assert_eq!(caption.top(), stage.bottom() + px(ferrite_ui::theme::S5));
+    let (previous, next) = (
+        cx.debug_bounds("lightbox-previous").expect("the ← door"),
+        cx.debug_bounds("lightbox-next").expect("the → door"),
     );
-    assert!((rect.center().x - stage.center().x).abs() <= px(1.));
-    assert!((rect.center().y - stage.center().y).abs() <= px(1.));
+    assert!(previous.right() < stage.left() && next.left() > stage.right());
     open_image(&view, &small, &[wide.clone(), small.clone()], cx);
-    cx.run_until_parked();
-    tick(cx);
+    settle(cx);
     let rect = picture(&viewer, cx);
     assert_eq!(rect.size, gpui::size(px(120.), px(80.)), "never upscaled");
+    assert_eq!(
+        cx.debug_bounds("lightbox-stage").unwrap().size,
+        rect.size,
+        "the box is the picture"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -296,20 +290,19 @@ fn esc_closes_the_image_and_the_pane_takes_the_keyboard_back(cx: &mut TestAppCon
         1,
         "its Pane stays"
     );
-    // The ×, and a press on the dim beside the bar's name, close it too.
+    // A press on the picture is the viewer's; one outside it closes.
     open_image(&view, &image, &[], cx);
-    let close = cx.debug_bounds("lightbox-close").unwrap();
-    cx.simulate_click(close.center(), gpui::Modifiers::none());
+    settle(cx);
+    let stage = cx.debug_bounds("lightbox-stage").unwrap();
+    cx.simulate_click(stage.center(), gpui::Modifiers::none());
     tick(cx);
-    assert!(shown(&view, cx).is_none(), "the ×");
-    open_image(&view, &image, &[], cx);
-    let bar = cx.debug_bounds("lightbox-bar").unwrap();
+    assert!(shown(&view, cx).is_some(), "a press on the picture");
     cx.simulate_click(
-        gpui::point(bar.center().x, bar.center().y),
+        gpui::point(stage.left() - px(20.), stage.center().y),
         gpui::Modifiers::none(),
     );
     tick(cx);
-    assert!(shown(&view, cx).is_none(), "a press on the dim");
+    assert!(shown(&view, cx).is_none(), "a press outside the picture");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -556,26 +549,56 @@ fn the_lightbox_flies_out_of_the_pressed_chip_and_back(cx: &mut TestAppContext) 
     assert!(cx.debug_bounds("lightbox-leaving").is_none(), "then gone");
 }
 
-/// The bar's zoom door opens a menu of levels, Zoom to fit ticked; a level
-/// zooms the picture to it and shuts the menu.
+/// A right click on the picture opens its menu: Save a copy…, Open in its
+/// app, then the zoom levels, Zoom to fit checked. A level zooms the
+/// picture to it and shuts the menu, the lightbox still open.
 #[gpui::test]
-fn the_zoom_door_opens_a_menu_of_levels(cx: &mut TestAppContext) {
+fn a_right_click_on_the_picture_offers_its_menu(cx: &mut TestAppContext) {
     ferrite_ui::motion::testing::drive();
-    let dir = scratch("viewer-zoom-menu-files");
+    let dir = scratch("viewer-menu-files");
     let image = dir.join("large.png");
     png(&image, 2000, 1500);
-    let (view, _fake, _, cx) = board("viewer-zoom-menu", cx);
+    let (view, _fake, _, cx) = board("viewer-menu", cx);
     open_image(&view, &image, &[], cx);
     settle(cx);
     let (_, viewer) = shown(&view, cx).unwrap();
-    assert!(cx.debug_bounds("lightbox-zoom-menu").is_none());
-    let door = cx.debug_bounds("lightbox-zoom").unwrap();
-    cx.simulate_click(door.center(), gpui::Modifiers::none());
+    let stage = cx.debug_bounds("lightbox-stage").unwrap();
+    cx.simulate_mouse_down(stage.center(), gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.simulate_mouse_up(stage.center(), gpui::MouseButton::Right, gpui::Modifiers::none());
     settle(cx);
-    assert!(cx.debug_bounds("lightbox-zoom-menu").is_some(), "the door opens the menu");
-    let hundred = cx.debug_bounds("lightbox-zoom-level-3").expect("100% is the fourth row");
+    let menu = view.read_with(cx, |view, _| {
+        view.context_menu().map(|menu| {
+            let rows: Vec<_> = menu
+                .rows
+                .iter()
+                .map(|row| row.as_ref().map(|(item, verb)| (*verb, item.checked)))
+                .collect();
+            (menu.target, rows)
+        })
+    });
+    let level = |percent| Some((MenuVerb::Zoom(Some(percent)), false));
+    assert_eq!(
+        menu,
+        Some((
+            MenuTarget::Lightbox,
+            vec![
+                Some((MenuVerb::SaveCopy, false)),
+                Some((MenuVerb::OpenOriginal, false)),
+                None,
+                Some((MenuVerb::Zoom(None), true)),
+                level(25),
+                level(50),
+                level(100),
+                level(150),
+                level(200),
+            ]
+        ))
+    );
+    let hundred = cx.debug_bounds("context-menu-row-6").expect("100%");
     cx.simulate_click(hundred.center(), gpui::Modifiers::none());
     settle(cx);
-    assert!(cx.debug_bounds("lightbox-zoom-menu").is_none(), "a pick shuts it");
+    assert!(view.read_with(cx, |view, _| view.context_menu().is_none()), "a pick shuts it");
     assert_eq!(viewer.read_with(cx, |viewer, _| viewer.zoom_target()), Some(1.0));
+    assert!(shown(&view, cx).is_some(), "the lightbox stays");
+    let _ = std::fs::remove_dir_all(&dir);
 }

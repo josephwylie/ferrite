@@ -1037,19 +1037,14 @@ pub const COPIED_HOLD_MS: u64 = 1_500;
 /// (`components::edge_fade`).
 pub const EDGE_FADE: f32 = S7;
 pub const EDGE_FADE_KNEE: f32 = 0.85;
-/// **The lightbox** (Claude's): an image over the whole window on
-/// `VEIL_LIGHTBOX`, darkening in over `FADE_QUICK`. A bar
-/// `LIGHTBOX_BAR_H` tall along its top holds the file's name at the left
-/// and its doors at the right — zoom, save, open in its app, × —
-/// `CTL` squares in `TEXT`. With more than one image, ← →
-/// stand `LIGHTBOX_ARROW` round in `LIGHTBOX_SIDE` gutters, and `1 of N`
-/// in `TEXT_2` meta type in a `LIGHTBOX_FOOT_H` foot. The stage is
-/// what the bar, the gutters and the foot leave; a press on the dim
-/// around it closes the lightbox.
-pub const LIGHTBOX_BAR_H: f32 = S7 * 2.;
-pub const LIGHTBOX_SIDE: f32 = S7 * 2. + S6;
-pub const LIGHTBOX_FOOT_H: f32 = S7 + S6;
-pub const LIGHTBOX_ARROW: f32 = S7 + S5;
+/// **The lightbox**, the prototype's `.lb-img`: an image over the whole
+/// window on `VEIL_LIGHTBOX`, its picture at its own proportions
+/// (`LIGHTBOX_ASPECT` when its header cannot be read), never past its own
+/// size, at most `LIGHTBOX_MAX_W` wide and `LIGHTBOX_MARGIN` clear of the
+/// window's edges, centred; its name the caption `S5` under it.
+pub const LIGHTBOX_MAX_W: f32 = 880.0;
+pub const LIGHTBOX_MARGIN: f32 = 80.0;
+pub const LIGHTBOX_ASPECT: f32 = 0.62;
 pub const SELECTION_CITE_EDGE: f32 = S4;
 pub const SELECTION_CITE_NEAR: f32 = S4;
 pub const SELECTION_CITE_BELOW: f32 = S2;
@@ -1296,10 +1291,6 @@ pub const CTX_OTHER: u32 = TEXT_2;
 pub const CTX_BUFFER: u32 = TEXT_3;
 pub const CTX_FREE: u32 = SUNKEN;
 pub const CTX_DEFERRED: u32 = CTX_BUFFER;
-/// 28px — the air a fitted image keeps from its preview card's edges (the
-/// image viewer): a Solo transcript's text inset. Zoomed past the card,
-/// the picture pans right to them.
-pub const IMAGE_INSET: f32 = S6;
 /// The scales ⌘= and ⌘- step an image through (1 is actual size: an image
 /// pixel to a point). Below the fit there is no stop: ⌘- lands on the fit.
 pub const IMAGE_ZOOM_STOPS: [f32; 11] = [
@@ -1363,11 +1354,9 @@ pub const SLASH_MENU_W: f32 = 30.0 * S6;
 /// `S6` inside each window edge (T3's
 /// `min(21rem, 100vw - 2rem)`).
 pub const WORKSPACE_MENU_W: f32 = 21.0 * S6;
-/// The Composer's menus: an effort ladder at Claude's width, then the
-/// menus its chips open, the permission menu and the `+` menu, at the
-/// prototype's (its mode and attach floats: 220 inside their `S2`). A
-/// submenu opens `S1` beside its menu.
-pub const EFFORT_MENU_W: f32 = 20.0 * S6;
+/// The Composer's menus: the menus its chips open, the permission menu
+/// and the `+` menu, at the prototype's (its mode and attach floats: 220
+/// inside their `S2`). A submenu opens `S1` beside its menu.
 pub const CHIP_MENU_W: f32 = 228.0;
 /// The model picker, the prototype's model float: 440 inside its `S2`,
 /// the provider rail and the Reasoning column at the prototype's widths

@@ -664,13 +664,14 @@ slot (ADR 0043).
 
 The image lightbox is the second. What it keeps is each Pane's preview's
 `Lightbox` (`ferrite-pane`, `preview.rs`): the image viewer, the gallery
-and the image shown in it, where it grew from and whether its zoom menu
-is open, which only the preview's own methods write (`open`,
-`step_image`, `set_zoom_menu`, `close_lightbox`); the viewer is an entity
-of its own, which keeps the zoom and the pan. The root draws it over the
-window in `lightbox_element` (`cockpit/lightbox.rs`) for the focused Pane,
-and what stays on the root is the root's: handing the keyboard back to
-the Pane as it closes, and ⌘W closing it before anything else.
+and the image shown in it, and the thumbnail it flew out of, which only
+the preview's own methods write (`open`, `step_image`, `close_lightbox`);
+the viewer is an entity of its own, which keeps the zoom and the pan. The
+root draws it over the window in `lightbox_element`
+(`cockpit/lightbox.rs`) for the focused Pane, and what stays on the root
+is the root's: handing the keyboard back to the Pane as it closes, ⌘W
+closing it before anything else, and its right-click menu, a context
+menu in the popup slot (ADR 0043) like the details card's.
 
 A page's right-click menu is the third. What it keeps on the root's
 `Browser` is the right-click the page reported (`context`), which only
