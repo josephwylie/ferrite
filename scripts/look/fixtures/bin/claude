@@ -19,6 +19,7 @@ import os
 import queue
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -449,7 +450,7 @@ class Session:
                 "run_in_background": True}
         tid = self.tool_use("Bash", args, parent)
         task = uuid.uuid4().hex[:9]
-        output = os.path.join("/tmp", f"look-bg-{task}.output")
+        output = os.path.join(tempfile.gettempdir(), f"look-bg-{task}.output")
         with open(output, "w") as f:
             f.write(spec.get("output", ""))
         self.frame("system", subtype="task_started", task_id=task, tool_use_id=tid, description=args["description"],
@@ -459,6 +460,9 @@ class Session:
 
 
 def main(argv):
+    # Ferrite reads UTF-8 lines ending in a bare newline, on Windows too.
+    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     if argv[:1] in (["--version"], ["-v"]):
         print(f"{VERSION} (Claude Code)")
         return 0

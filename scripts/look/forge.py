@@ -6,6 +6,8 @@ own (GH_CONFIG_DIR) whose `http_unix_socket` sends every request, unencrypted,
 to the socket served here, and a token of its own (GH_TOKEN), so the
 operator's login is never read and nothing leaves the machine. The list
 answers with the prototype's pull requests; anything else finds none.
+Python on Windows serves no Unix socket: there the config is empty and no
+token is given, so `gh` is signed out and finds nothing.
 """
 
 import json
@@ -18,6 +20,7 @@ from pathlib import Path
 
 LOGIN = "josephwylie"
 REPOSITORY = "https://github.com/look/ferrite"
+SERVES = hasattr(socketserver, "UnixStreamServer")
 
 # The prototype's list (prototype.html, prsPane): number, title, head branch,
 # minutes since it last changed, its head commit's checks rolled up.
@@ -32,8 +35,10 @@ PULL_REQUESTS = [
 
 def env(folder):
     """What the run's processes need to read the forge from `folder`."""
-    return {"GH_CONFIG_DIR": str(folder), "GH_TOKEN": "look-fixture", "GH_NO_UPDATE_NOTIFIER": "1",
-            "GH_PROMPT_DISABLED": "1"}
+    env = {"GH_CONFIG_DIR": str(folder), "GH_NO_UPDATE_NOTIFIER": "1", "GH_PROMPT_DISABLED": "1"}
+    if SERVES:
+        env["GH_TOKEN"] = "look-fixture"
+    return env
 
 
 def node(number, title, head, minutes, checks):
@@ -74,8 +79,9 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    daemon_threads = True
+if SERVES:
+    class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+        daemon_threads = True
 
 
 class Forge:
@@ -88,6 +94,8 @@ class Forge:
     def start(self):
         shutil.rmtree(self.folder, ignore_errors=True)
         self.folder.mkdir(parents=True)
+        if not SERVES:
+            return
         socket = self.folder / "gh.sock"
         (self.folder / "config.yml").write_text(f"http_unix_socket: {socket}\ntelemetry: disabled\n")
         (self.folder / "hosts.yml").write_text(
