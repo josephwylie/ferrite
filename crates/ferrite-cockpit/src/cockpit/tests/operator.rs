@@ -200,6 +200,18 @@ impl Operator {
             .update(&mut self.cx, |server, _| server.fixture_forge(checkout.to_path_buf(), pr));
     }
 
+    /// From now on the forge lists `list` for the repository of the
+    /// checkout at `checkout`, filtered by `filter`.
+    pub(super) fn forge_lists(
+        &mut self,
+        checkout: &Path,
+        filter: ferrite_core::protocol::WirePrFilter,
+        list: ferrite_core::protocol::ReviewPullRequests,
+    ) {
+        self.server
+            .update(&mut self.cx, |server, _| server.fixture_pr_list(checkout.to_path_buf(), filter, list));
+    }
+
     /// From now on each whole-PR read of the checkout at `checkout` waits
     /// at the forge until the test answers it (`waiting_reads`).
     pub(super) fn hold_reads(&mut self, checkout: &Path) {
