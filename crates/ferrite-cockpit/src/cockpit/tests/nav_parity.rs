@@ -178,6 +178,21 @@ fn resizing_the_sidebar_persists_and_resets_without_losing_collapse(cx: &mut Tes
     assert_eq!(cx.debug_bounds("nav-column").unwrap().size.width, px(WIDTH));
     assert_eq!(ferrite_core::settings::Settings::load(&dir).unwrap().nav_width_px, None);
     assert!(!view.read_with(cx, |view, _| view.columns.nav_folded()));
+
+    // As narrow as it goes, the head stays whole: the brand clear of the
+    // arrows, both inside the column.
+    view.update(cx, |view, cx| {
+        view.prefs.settings.nav_width_px = Some(0.0);
+        cx.notify();
+    });
+    tick(cx);
+    let column = cx.debug_bounds("nav-column").unwrap();
+    assert_eq!(column.size.width, px(ferrite_ui::theme::NAV_MIN_W));
+    let brand = cx.debug_bounds("nav-brand").expect("the brand");
+    let back = cx.debug_bounds("history-back").expect("the back arrow");
+    let forward = cx.debug_bounds("history-forward").expect("the forward arrow");
+    assert!(brand.right() < back.left(), "the brand clear of the arrows: {brand:?} {back:?}");
+    assert!(forward.right() <= column.right(), "the arrows inside the column");
 }
 
 #[gpui::test]

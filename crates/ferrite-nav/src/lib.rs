@@ -437,13 +437,6 @@ pub fn head(arrows: Option<impl IntoElement>) -> Div {
         .children(arrows)
 }
 
-/// The narrowest the sidebar holds its head whole, the brand `brand` wide:
-/// the column's and the head's pads, the traffic lights, the brand and the
-/// two arrows, their gaps between.
-pub fn head_width(brand: f32) -> f32 {
-    2.0 * S4 + TRAFFIC_W + 3.0 * S1 + S2 + brand + 2.0 * CTL + S4
-}
-
 fn icon_ink(glyph: &'static str, size: f32, t: f32) -> gpui::Svg {
     icon(glyph, size, TEXT).text_color(motion::mix(
         rgb(TEXT_3).into(),

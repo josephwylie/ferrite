@@ -54,7 +54,6 @@ struct NavResize {
 
 pub(crate) struct Columns {
     nav_viewport_width: f32,
-    nav_brand_width: f32,
     nav_resize: Option<NavResize>,
     nav: ColumnSlide,
     panel: ColumnSlide,
@@ -82,7 +81,6 @@ impl Columns {
         let now = Instant::now();
         Self {
             nav_viewport_width: f32::INFINITY,
-            nav_brand_width: 0.0,
             nav_resize: None,
             nav: ColumnSlide::at_rest(true, now),
             panel: ColumnSlide::at_rest(false, now),
@@ -177,15 +175,15 @@ impl Columns {
 /// to the nav's own minimum.
 const BOARD_MIN_W: f32 = 640.0;
 
-fn clamp_nav_width(preferred: f32, viewport: f32, brand: f32) -> f32 {
-    let minimum = ferrite_ui::theme::NAV_MIN_W.max(brand.ceil());
-    let maximum = minimum.max(viewport.floor() - BOARD_MIN_W);
+fn clamp_nav_width(preferred: f32, viewport: f32) -> f32 {
+    use ferrite_ui::theme::NAV_MIN_W;
+    let maximum = NAV_MIN_W.max(viewport.floor() - BOARD_MIN_W);
     let preferred = if preferred.is_finite() {
         preferred
     } else {
         nav::WIDTH
     };
-    preferred.clamp(minimum, maximum)
+    preferred.clamp(NAV_MIN_W, maximum)
 }
 
 impl CockpitView {
@@ -194,38 +192,19 @@ impl CockpitView {
             || self.prefs.settings.nav_width_px.unwrap_or(nav::WIDTH),
             |drag| drag.width,
         );
-        clamp_nav_width(
-            preferred,
-            self.columns.nav_viewport_width,
-            self.columns.nav_brand_width,
-        )
+        clamp_nav_width(preferred, self.columns.nav_viewport_width)
     }
 
-    pub(super) fn measure_nav_width(&mut self, window: &Window, cx: &mut Context<Self>) {
-        use ferrite_ui::theme::{FONT_UI, T_MD, TEXT, W_STRONG};
+    /// The nav's width as the window has it this frame: a window that
+    /// changed width lets go of a resize under way, and the nav takes the
+    /// width it now clamps to.
+    pub(super) fn fit_nav_width(&mut self, window: &Window, cx: &mut Context<Self>) {
         let previous = self.nav_expanded_width();
         let width = f32::from(window.viewport_size().width);
         if self.columns.nav_viewport_width != width {
             self.cancel_nav_resize();
         }
         self.columns.nav_viewport_width = width;
-        let brand = window.text_system().shape_line(
-            "Ferrite".into(),
-            px(T_MD),
-            &[gpui::TextRun {
-                len: "Ferrite".len(),
-                font: gpui::Font {
-                    weight: W_STRONG,
-                    ..gpui::font(FONT_UI)
-                },
-                color: rgb(TEXT).into(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            }],
-            None,
-        );
-        self.columns.nav_brand_width = nav::head_width(f32::from(brand.width));
         let width = self.nav_expanded_width();
         if previous != width {
             // The Cockpit is drawing: the nav takes the width as it is.
@@ -264,7 +243,6 @@ impl CockpitView {
         let width = clamp_nav_width(
             drag.start_width + f32::from(position.x) - drag.start_x,
             self.columns.nav_viewport_width,
-            self.columns.nav_brand_width,
         );
         if drag.width != width {
             drag.width = width;
@@ -599,13 +577,12 @@ mod tests {
     use ferrite_ui::theme::NAV_MIN_W;
 
     #[test]
-    fn sidebar_width_preserves_the_brand_and_main_content() {
-        assert_eq!(clamp_nav_width(WIDTH, 1440.0, 180.0), WIDTH);
-        assert_eq!(clamp_nav_width(100.0, 1440.0, 180.0), NAV_MIN_W);
-        assert_eq!(clamp_nav_width(100.0, 1440.0, 226.2), 227.0);
-        assert_eq!(clamp_nav_width(1000.0, 1440.9, 180.0), 800.0);
-        assert_eq!(clamp_nav_width(WIDTH, 700.0, 226.2), 227.0);
-        assert_eq!(clamp_nav_width(f32::NAN, 1440.0, 180.0), WIDTH);
-        assert_eq!(clamp_nav_width(f32::INFINITY, 1440.0, 180.0), WIDTH);
+    fn the_sidebar_gives_way_to_the_board_down_to_its_least_width() {
+        assert_eq!(clamp_nav_width(WIDTH, 1440.0), WIDTH);
+        assert_eq!(clamp_nav_width(100.0, 1440.0), NAV_MIN_W);
+        assert_eq!(clamp_nav_width(1000.0, 1440.9), 800.0);
+        assert_eq!(clamp_nav_width(WIDTH, 700.0), NAV_MIN_W);
+        assert_eq!(clamp_nav_width(f32::NAN, 1440.0), WIDTH);
+        assert_eq!(clamp_nav_width(f32::INFINITY, 1440.0), WIDTH);
     }
 }

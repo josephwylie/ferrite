@@ -1617,7 +1617,7 @@ impl CockpitView {
         // so it never stands as a File tab of its own.
         self.redirect_previews_to_files(cx);
         self.tend_panel(window, cx);
-        self.measure_nav_width(window, cx);
+        self.fit_nav_width(window, cx);
         self.update_auto_fold(window, cx);
         self.tend_columns(cx);
         self.tend_details(window, cx);
