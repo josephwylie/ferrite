@@ -637,6 +637,7 @@ fn fact_value(title: &SharedString, value: SharedString) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::component::input::InputState;
 
     /// Settings is the sheet recipe with no head; a setting is the
     /// prototype's `.set` card.
