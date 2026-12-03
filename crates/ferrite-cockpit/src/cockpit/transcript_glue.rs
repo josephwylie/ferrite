@@ -5,9 +5,8 @@
 //! reading — copy and resend the prompt in view, scroll to a target, open a
 //! path in a reader.
 //!
-//! The prompt band answers nothing under the pointer, so copy and resend
-//! are commands here (the palette and the keymap call them), acting on the
-//! latest prompt.
+//! Copy and resend are commands here as well as the bubble's own actions
+//! (the palette and the keymap call them), acting on the latest prompt.
 
 use std::path::PathBuf;
 

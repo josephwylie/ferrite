@@ -735,33 +735,15 @@ def s_attach(look):
 @state("lightbox", "The sent image opened in the lightbox.", panel=False)
 def s_lightbox(look):
     look.main("attach")
-    transcript_key(look, "home")  # the pinned prompt band covers the image at the tail
+    transcript_key(look, "home")  # the sent image stands at the transcript's top
     look.run.click("sent-image")
     look.run.wait("lightbox")
     time.sleep(0.6)
 
 
-@state("pinned-prompt", "The prompt band pinned over the transcript's top (the attach Thread at its tail).")
-def s_pinned_prompt(look):
-    look.main("attach")
-    transcript_key(look, "end")
-    look.run.wait("transcript-pinned-prompt")
-
-
 @state("ends", "A stopped turn, then a turn whose session ended.")
 def s_ends(look):
     look.main("ends")
-
-
-@state("minimap", "The pointer on the transcript: the minimap rail and its ticks.")
-def s_minimap(look):
-    look.main("ends")
-    box = look.run.find("transcript-prompt") or look.run.find("transcript-tail")
-    if box is None:
-        raise Refused("no transcript row to rest the pointer on")
-    look.run.click(x=box["x"] - 60, y=box["y"] + 4)
-    time.sleep(0.4)
-    look.run.wait("transcript-minimap")
 
 
 @state("approval", "A permission Decision for git push, a prompt queued behind it.")
@@ -1778,11 +1760,15 @@ def m_prompt(look):
     return lambda: look.run.key("enter")
 
 
-@motion("chevron", "The turn fold's chevron opening.")
+@motion("chevron", "A step group's chevron turning as it opens (the fold's own never turns).")
 def m_chevron(look):
     tid = look.start("Chevron", focus=True, prompt=MAIN_PROMPT)
     look.focus(tid)
-    return lambda: look.run.click("turn-fold")
+    look.run.click("turn-fold")
+    look.run.wait("tool-group-summary")
+    time.sleep(float(look.run.env.get("FERRITE_MOTION_SCALE", "1")) * 0.5)
+    group = look.run.find("tool-group-summary")
+    return lambda: look.run.click(x=group["x"] + 40, y=group["y"] + group["height"] / 2)
 
 
 @motion("fold", "A turn's end: its work folds away under Worked for.")

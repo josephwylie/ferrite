@@ -46,7 +46,7 @@ pub fn prompt_text(
 /// The prompt's words with every Markdown character escaped (they are the
 /// operator's own, never markup) but for their code spans, which stay code
 /// (Claude draws them as chips); hard breaks where they broke the line,
-/// then one `ferrite-chip:` link per file, which the band renders as its
+/// then one `ferrite-chip:` link per file, which the bubble renders as its
 /// chip (`prompt_chip`).
 fn prompt_markdown(
     text: &str,
@@ -535,7 +535,7 @@ fn open_file(
     preview.open(path.to_path_buf(), None, gallery, window, cx);
 }
 
-/// A prompt's file as its band's inline chip (SPEC §5.4): the 12px image
+/// A prompt's file as its bubble's inline chip (SPEC §5.4): the 12px image
 /// mark (or the file mark), a cell, the name, all `TEXT`, on
 /// `SEL` at `R_CTL` with a cell of padding each side. A click opens it (an
 /// image in the Pane's preview, in the Panel, among its prompt's `gallery`).
