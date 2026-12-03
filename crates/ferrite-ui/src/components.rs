@@ -2155,7 +2155,7 @@ impl CheckMark {
             CheckMark::Running => working_mark(theme::ICON, theme::TEXT),
             CheckMark::Queued => ring().into_any_element(),
             CheckMark::Skipped => ring()
-                .child(div().w(px(theme::CHECK_SKIP_DASH)).h(px(1.)).bg(rgb(ink)))
+                .child(div().w(px(theme::CHECK_SKIP_DASH)).h(px(theme::HAIRLINE_W)).bg(rgb(ink)))
                 .into_any_element(),
         };
         div()

@@ -1361,6 +1361,9 @@ pub const IMAGE_DRAG_SLOP: f32 = 3.0;
 /// its top (the prototype's `.chip.img .mini`).
 pub const ATTACH_CHIP_H: f32 = SHELF_CHIP_H;
 pub const ATTACH_CHIP_MAX_W: f32 = 32.0 * CH;
+/// A cited reply's chip on the same shelf: its quote in `TEXT_2`, cut at
+/// this (the prototype's `.chip .q`), the chip as wide as its parts.
+pub const CITE_QUOTE_MAX_W: f32 = 340.0;
 pub const ATTACH_MINI: f32 = CTL_SM - S3;
 /// The pending tray never grows past this: a narrow Pane wraps its chips
 /// into more rows, and the rows scroll here so the field and Send stay on

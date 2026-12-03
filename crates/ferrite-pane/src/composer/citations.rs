@@ -486,24 +486,24 @@ pub(super) fn tray(entity: &Entity<Composer>, now: Instant, cx: &App) -> Option<
 /// What a chip shows of its reply: the quote's mark and words, and a pencil
 /// when it carries a comment.
 fn chip_face(_index: Option<usize>, reply: &Reply) -> Vec<AnyElement> {
-    let face = vec![
+    vec![
         icons::icon(icons::QUOTE, theme::ICON_SM, theme::TEXT_2).into_any_element(),
         div()
             .min_w_0()
+            .max_w(px(theme::CITE_QUOTE_MAX_W))
             .truncate()
             .text_size(px(theme::T_SM))
+            .text_color(rgb(theme::TEXT_2))
             .child(SharedString::from(reply_label(reply)))
             .into_any_element(),
-    ];
-    face
+    ]
 }
 
-/// A reply's chip (`components::chip`): its open button carries the
-/// chip's start inset, so the whole of its mark and words press.
+/// A reply's chip (`components::chip`), as wide as its parts: its open
+/// button carries the chip's start inset, so the whole of its mark and
+/// words press, and the words are cut at `CITE_QUOTE_MAX_W`.
 fn chip_shell() -> gpui::Div {
-    components::chip()
-        .pl_0()
-        .max_w(px(theme::ATTACH_CHIP_MAX_W))
+    components::chip().pl_0()
 }
 
 /// A reply taken off the draft at `left`, closing its place: its chip

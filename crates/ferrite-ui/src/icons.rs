@@ -177,7 +177,6 @@ icons![
     "corner-left-up",
     "star",
     "chevron-up",
-    "quote",
     "folder-git",
     // The Panel's Surfaces: a side chat's delete, the Changes toolbar's
     // view tools.
@@ -189,7 +188,9 @@ icons![
     "flask-conical-off",
     // The prototype's own glyphs (`docs/design/look/prototype.html`'s
     // `IC`): the sidebar's foot, its search row and a row's actions, and
-    // its 12px caret.
+    // its 12px caret; and its `QUOTE`, the Cite pill's and a cited reply's
+    // mark.
+    "quote",
     "sliders",
     "pen-line",
     "park",
