@@ -8,6 +8,7 @@
 use super::menu_button::Edge;
 use super::*;
 use ferrite_pane::link_target::{thread_link, Open};
+use ferrite_core::spawn::NoConsoleWindow;
 
 /// What a right-click was on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -164,7 +165,7 @@ pub(super) enum MenuVerb {
 }
 
 /// A Files menu's rows as the window's: its verbs and submenus, and
-/// `Show in Finder` the window's own `Reveal`.
+/// `Show in` the file manager the window's own `Reveal`.
 fn files_rows(rows: Vec<Option<(menu::Item, ferrite_tools::files::Row)>>) -> Vec<Option<(menu::Item, MenuVerb)>> {
     use ferrite_tools::files::Row;
     rows.into_iter()
@@ -181,7 +182,7 @@ fn files_rows(rows: Vec<Option<(menu::Item, ferrite_tools::files::Row)>>) -> Vec
 /// A parent row's submenu.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Submenu {
-    /// Where the Thread's checkout opens: Finder, a Terminal.
+    /// Where the Thread's checkout opens: the file manager, a Terminal.
     OpenIn,
     Snooze,
     /// The Files menus' parent rows: `Copy ›` and `Tab size ›`.
@@ -417,7 +418,7 @@ impl CockpitView {
                 rows.push(None);
                 if !self.elsewhere(machine, cx) {
                     rows.push(Some((
-                        menu::Item::new("Reveal in Finder"),
+                        menu::Item::new(format!("Reveal in {}", menu::FILE_MANAGER)),
                         MenuVerb::Reveal,
                     )));
                 }
@@ -634,7 +635,7 @@ impl CockpitView {
             }
         };
         let open = self.cockpit.read(cx).thread(thread);
-        // A machine's path is not in this computer's Finder or Terminal.
+        // A machine's path is not in this computer's file manager or Terminal.
         if !self.elsewhere(thread.machine(), cx) {
             rows.push(Some((
                 menu::Item::new("Open in"),
@@ -713,7 +714,7 @@ impl CockpitView {
     ) -> Vec<(menu::Item, MenuVerb)> {
         match (kind, target) {
             (Submenu::OpenIn, _) => vec![
-                (menu::Item::new("Finder"), MenuVerb::Reveal),
+                (menu::Item::new(menu::FILE_MANAGER), MenuVerb::Reveal),
                 (menu::Item::new("Terminal"), MenuVerb::OpenTerminal),
             ],
             (Submenu::Snooze, MenuTarget::Thread(_) | MenuTarget::Pane(_) | MenuTarget::Title(_)) => {
@@ -1378,13 +1379,22 @@ fn row_height(item: &menu::Item) -> f32 {
     }
 }
 
-/// A Terminal window at `path`: macOS's Terminal, else the desktop's
-/// default emulator started there.
+/// A Terminal window at `path`: macOS's Terminal, Windows' default
+/// terminal (`start` gives the shell a console of its own, which the
+/// window's process has none of), else the desktop's default emulator
+/// started there.
 fn terminal_at(path: &std::path::Path) -> std::process::Command {
     let mut command = if cfg!(target_os = "macos") {
         let mut open = std::process::Command::new("open");
         open.args(["-a", "Terminal"]).arg(path);
         open
+    } else if cfg!(windows) {
+        let mut start = std::process::Command::new("cmd");
+        start
+            .args(["/C", "start", "", "cmd"])
+            .current_dir(path)
+            .no_console_window();
+        start
     } else {
         let mut emulator = std::process::Command::new("x-terminal-emulator");
         emulator.current_dir(path);
@@ -1421,5 +1431,15 @@ mod tests {
         assert_eq!(command.get_program(), "open");
         let args: Vec<_> = command.get_args().filter_map(|arg| arg.to_str()).collect();
         assert_eq!(args, ["-a", "Terminal", "/work/repo"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_terminal_opens_at_the_checkout() {
+        let command = terminal_at(std::path::Path::new("C:/work/repo"));
+        assert_eq!(command.get_program(), "cmd");
+        let args: Vec<_> = command.get_args().filter_map(|arg| arg.to_str()).collect();
+        assert_eq!(args, ["/C", "start", "", "cmd"]);
+        assert_eq!(command.get_current_dir(), Some(std::path::Path::new("C:/work/repo")));
     }
 }

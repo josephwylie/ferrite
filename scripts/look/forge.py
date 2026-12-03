@@ -7,6 +7,10 @@ to the socket served here, and a token of its own (GH_TOKEN), so the
 operator's login is never read and nothing leaves the machine. The list
 answers with the prototype's pull requests, and #566 reads whole as the
 prototype's open pull request; anything else finds none.
+
+Python on Windows serves no Unix socket, so there the forge is not served
+(`Forge.served`) and the run's repo never gets the GitHub origin that would
+send `gh` to the network.
 """
 
 import json
@@ -116,8 +120,9 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    daemon_threads = True
+if hasattr(socketserver, "UnixStreamServer"):
+    class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+        daemon_threads = True
 
 
 class Forge:
@@ -134,8 +139,13 @@ class Forge:
         (self.folder / "config.yml").write_text(f"http_unix_socket: {socket}\ntelemetry: disabled\n")
         (self.folder / "hosts.yml").write_text(
             f"github.com:\n    user: {LOGIN}\n    oauth_token: look-fixture\n    git_protocol: https\n")
-        self.server = Server(str(socket), Handler)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        if "Server" in globals():
+            self.server = Server(str(socket), Handler)
+            threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    @property
+    def served(self):
+        return self.server is not None
 
     def stop(self):
         if self.server:

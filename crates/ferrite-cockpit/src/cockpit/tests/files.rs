@@ -339,7 +339,8 @@ fn a_rows_menu_opens_in_the_window_and_attach_reaches_the_composer(cx: &mut Test
             .flatten()
             .map(|(item, _)| item.label.to_string())
             .collect();
-        assert_eq!(names, ["Attach as context", "Copy", "Show in Finder"]);
+        let reveal = format!("Show in {}", ferrite_ui::menu::FILE_MANAGER);
+        assert_eq!(names, ["Attach as context", "Copy", reveal.as_str()]);
     });
     let copy = cx.debug_bounds("context-menu-row-1").expect("Copy");
     cx.simulate_mouse_move(copy.center(), None, gpui::Modifiers::none());

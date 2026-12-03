@@ -436,6 +436,15 @@ unchanged; registry cache markers and lockfiles omitted.
 
 Remove these when upstream gpui offers a headless renderer on Windows.
 
+- **A weight from 450 to 500 takes the family's 400** (`gpui-pre-windows`,
+  `direct_write.rs`, `make_font_from_font_collection`). DirectWrite answers
+  a weight no face meets as CSS does, with the 500 face, where macOS's
+  font-kit answers it with the family's 400; Ferrite's body text asks 450,
+  so Windows drew Geist Mono Medium where macOS draws Regular. In that range
+  the family's 400 of the same style now comes before DirectWrite's nearest,
+  so one `Font` draws the same face on both. Remove it when gpui resolves a
+  weight the same way on every platform.
+
 ## Taffy
 
 `taffy/` is the crates.io `taffy` **0.13.0** source from

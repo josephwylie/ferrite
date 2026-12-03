@@ -153,7 +153,7 @@ fn toggle_sits_in_one_place(
     which: &str,
 ) {
     use crate::cockpit::panel::least_w;
-    use ferrite_ui::theme::{S4, WINDOW_PAD};
+    use ferrite_ui::theme::{CAPTION_W, S4, WINDOW_PAD};
     let panel = cx.debug_bounds("panel").expect("shown");
     let tools = cx.debug_bounds("title-tools").expect("the tools");
     assert!(cx.debug_bounds("panel-toggle").is_some(), "{which}: the rail's door");
@@ -167,7 +167,14 @@ fn toggle_sits_in_one_place(
     let head = cx.debug_bounds("view-head").unwrap();
     assert_eq!(head.right(), px(1600. - WINDOW_PAD), "{which}: the head runs to the card's edge");
     let hidden = cx.debug_bounds("title-tools").expect("the tools stay");
-    assert_eq!(hidden.right(), head.right() - px(S4), "{which}: and its tools with it");
+    // Where the app draws its own titlebar, its caption buttons stand over
+    // the card's corner, and the tools stop short of them instead.
+    let end = if ferrite_ui::frame::CUSTOM {
+        px(1600. - 3. * CAPTION_W)
+    } else {
+        head.right()
+    };
+    assert_eq!(hidden.right(), end - px(S4), "{which}: and its tools with it");
     view.update(cx, |view, cx| view.toggle_panel_now(cx));
     tick(cx);
 }

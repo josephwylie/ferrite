@@ -1004,6 +1004,8 @@ def s_prs(look):
 
 
 def prs_board(look):
+    if not look.run.forge.served:
+        raise Refused("no forge to list pull requests from (forge.py)")
     look.main("")
     git(look.run.repo, "remote", "add", "origin", f"{forge.REPOSITORY}.git")
     look.run.click("nav-pull-requests")

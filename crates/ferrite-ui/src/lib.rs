@@ -45,9 +45,12 @@ use gpui::App;
 /// (`theme::FONT_UI`), Geist Mono for code (`theme::FONT_CODE`). gpui sets
 /// no variation axis, so each weight is its own static file: Inter's are
 /// instanced from its variable font at the text optical size, Book (450)
-/// among them, as the prototype draws. Each family's weights share their
-/// typographic family name, and CoreText / DirectWrite resolve the right
-/// one from `.font_weight(..)`: never reach a weight by family name.
+/// among them, as the prototype draws, and carry no `STAT` table:
+/// DirectWrite names a family from it, which made these `Inter Text`, Book
+/// at weight 1, and Windows drew the chrome in its fallback face. Each
+/// family's weights share their typographic family name, and CoreText /
+/// DirectWrite resolve the right one from `.font_weight(..)`: never reach a
+/// weight by family name.
 pub static UI_FACES: [&[u8]; 4] = [
     include_bytes!("../assets/fonts/Inter-Book.ttf"),
     include_bytes!("../assets/fonts/Inter-BookItalic.ttf"),
@@ -80,6 +83,17 @@ pub fn register_fonts(cx: &App) {
                 .collect(),
         )
         .expect("the bundled faces load");
+}
+
+#[cfg(test)]
+mod faces {
+    #[test]
+    fn no_bundled_face_carries_a_style_table() {
+        for face in super::fonts() {
+            let tables = u16::from_be_bytes([face[4], face[5]]) as usize;
+            assert!((0..tables).all(|i| &face[12 + 16 * i..][..4] != b"STAT"));
+        }
+    }
 }
 
 /// The vendored gpui's port of upstream zed#65952 (vendor/README.md): an

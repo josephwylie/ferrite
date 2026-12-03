@@ -57,7 +57,7 @@ fn the_row_menu_reads_in_claudes_order(cx: &mut TestAppContext) {
 
 /// A row's menu is the title menu's width; its `Open in ›` opens its
 /// submenu beside the menu, `S1` off its right edge and level with its
-/// row: Finder and Terminal. Resting on another row closes it.
+/// row: the file manager and Terminal. Resting on another row closes it.
 #[gpui::test]
 fn open_in_opens_its_submenu_beside_the_menu(cx: &mut TestAppContext) {
     let (core, _fake) = cockpit("row-menu-open-in", 1);
@@ -100,7 +100,7 @@ fn open_in_opens_its_submenu_beside_the_menu(cx: &mut TestAppContext) {
             .iter()
             .map(|(item, _)| item.label.to_string())
             .collect();
-        assert_eq!(names, ["Finder", "Terminal"]);
+        assert_eq!(names, [ferrite_ui::menu::FILE_MANAGER, "Terminal"]);
         assert_eq!(rows[0].1, MenuVerb::Reveal);
         assert_eq!(rows[1].1, MenuVerb::OpenTerminal);
     });
