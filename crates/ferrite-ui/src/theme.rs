@@ -322,6 +322,16 @@ pub const MOTION_STREAM: Timing = Timing { ms: 500, ease: EASE_OUT };
 pub const MOTION_BUBBLE: Timing = Timing { ms: 450, ease: EASE_OVERSHOOT };
 pub const MOTION_BUBBLE_FROM: f32 = 0.92;
 pub const MOTION_BUBBLE_RISE: f32 = 6.0;
+/// A step row arriving in a running turn (`.srow`): it fades in rising
+/// `MOTION_RISE_DROP`.
+pub const MOTION_RISE: Timing = Timing { ms: 350, ease: EASE_OUT };
+/// What a turn's end brings (`.fin`): its `Worked for` fold and its
+/// wrap-up rise the same way, slower.
+pub const MOTION_RISE_FIN: Timing = Timing { ms: 450, ease: EASE_OUT };
+pub const MOTION_RISE_DROP: f32 = 5.0;
+/// A turn's work folding away under its `Worked for` at its end
+/// (`.work.folding`).
+pub const MOTION_FOLD_AWAY: Timing = Timing { ms: 380, ease: EASE_STANDARD };
 pub const MOTION_CHEVRON: Timing = Timing { ms: 200, ease: EASE_STANDARD };
 /// Buttons: hover, and the press.
 pub const MOTION_BUTTON_HOVER: Timing = Timing { ms: 150, ease: EASE };
@@ -628,15 +638,9 @@ pub const CHECK_SKIP_DASH: f32 = S3 - HAIRLINE_W;
 
 /// The Pane body's bottom padding: Solo's (the prototype's `.tx`), and a
 /// Group Pane's over its compact Composer.
-pub const BODY_PAD_B: f32 = S6;
-pub const BODY_PAD_B_GROUP: f32 = S5;
-
 pub fn body_pad_b(solo: bool) -> f32 {
-    if solo { BODY_PAD_B } else { BODY_PAD_B_GROUP }
+    if solo { S6 } else { S5 }
 }
-/// The text column of every transcript and Composer row: a small glyph and
-/// its gap.
-pub const GUTTER_W: f32 = ICON_SM + S4;
 
 // --------------------------------------------------------------- controls
 
@@ -826,7 +830,7 @@ pub const HUNK_MAX_ROWS: usize = 24;
 
 /// 20px — an invisible hit area, not a drawn thing: a disclosure's gutter
 /// target (the whole row toggles too) and a prompt action's button.
-pub const TOOL_DISCLOSURE_HIT: f32 = GUTTER_W;
+pub const TOOL_DISCLOSURE_HIT: f32 = ICON_SM + S4;
 /// One cell of the transcript grid at reading size `size`: Geist Mono's
 /// advance (`CODE_ADVANCE`), 7.8px at Standard.
 pub fn tx_cell(size: f32) -> f32 {

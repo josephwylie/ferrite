@@ -1024,7 +1024,7 @@ fn style_hanging(rem_size: gpui::Pixels, base: gpui::Pixels, hang: f32) -> TextV
         )
         .with_rule(
             gpui::StyleRefinement::default()
-                .h(px(1.))
+                .h(px(theme::HAIRLINE_W))
                 .bg(theme::LINE)
                 .my(px(theme::S2))
                 .mr(px(hang)),

@@ -43,8 +43,10 @@
 //! | zoom | [`IMAGE_ZOOM`] 240ms | the image viewer's zoom (`image_viewer.rs`): a click between fit and actual size and ⌘= ⌘- ⌘0 ease the picture's scale with an interruptible [`Tween`] on its logarithm, the point under the pointer held still; a pinch and a pan follow the hand with no ease |
 //! | image in | [`FADE_QUICK`] 150ms | an image that lands in the viewer after its preview is up fades in; one replacing another crossfades with it (opacity only) |
 //! | chevron rotate | [`CHEVRON`] 200ms standard | every disclosure chevron (the transcript's step rows, a subagent card's, the nav's shelves, the Panel's folds) turns its quarter as its fold flips ([`settled`]); the folds themselves snap, as Claude's tool steps do. A turn's `Worked for` chevron never turns, as the prototype's does not |
-//! | stream fade | [`STREAM_FADE`] 500ms ease-out, opacity only | every transcript row appended at the tail while the operator watches, and each run of words streaming into an answer (`TextView::fresh`); a row's clock starts on the frame that first draws it, and a row that arrives whole plays its whole fade; at turn end a streamed run with more than [`STREAM_LAND`] left lands within it; never first paint, a history window growing at its head, or scroll-back |
-//! | bubble pop | [`BUBBLE_IN`] 450ms overshoot | the operator's prompt bubble appended at the tail: opacity, scale 0.92 → 1 from its right edge, a 6px rise ([`bubble_face`]) |
+//! | stream fade | [`STREAM_FADE`] 500ms ease-out, opacity only | every other transcript row appended at the tail while the operator watches, and each run of words streaming into an answer (`TextView::fresh`); a row's clock starts on the frame that first draws it, and a row that arrives whole plays its whole fade; at turn end a streamed run with more than [`STREAM_LAND`] left lands within it; never first paint, a history window growing at its head, or scroll-back |
+//! | bubble pop | [`BUBBLE_IN`] 450ms overshoot | the operator's prompt bubble appended at the tail, a new Thread's first included: opacity, scale 0.92 → 1 from its right edge, a 6px rise ([`bubble_face`]) |
+//! | step rise | [`RISE_IN`] 350ms ease-out | a step row (a call, a group, a thought, a note) appended to a running turn fades in rising 5px ([`rise_face`]), the prototype's `.srow` |
+//! | turn end | [`RISE_FIN`] 450ms ease-out, [`FOLD_AWAY`] 380ms standard | the turn's `Worked for` and its wrap-up rise in as its steps fold away under it: each step row on screen shuts with [`fold_body`], its gap with it, and only then do the rows go (the prototype's `.fin` and `.work.folding`) |
 //! | approval promote | [`PROMOTE_IN`] 220ms ease-out cubic | the approval card: from 0.75, 6px above, scale 0.97 from its top ([`promote_in`]) |
 //! | label roll | [`MORPH`] 180ms | the working line's words when they change ([`morph`]) |
 //! | message actions | [`ACTIONS`] 200ms standard, in and out | a message's actions under the pointer ([`hover_listener_with`]) |
@@ -315,6 +317,12 @@ pub const STREAM_FADE: MotionSpec = timed(theme::MOTION_STREAM);
 pub const STREAM_LAND: Duration = Duration::from_millis(theme::MOTION_STREAM_LAND_MS);
 /// The sent bubble's pop (`bubble_face`).
 pub const BUBBLE_IN: MotionSpec = timed(theme::MOTION_BUBBLE);
+/// A step row arriving in a running turn (`rise_face`).
+pub const RISE_IN: MotionSpec = timed(theme::MOTION_RISE);
+/// A turn's `Worked for` and its wrap-up arriving at its end (`rise_face`).
+pub const RISE_FIN: MotionSpec = timed(theme::MOTION_RISE_FIN);
+/// A turn's work folding away at its end (`fold_body`, shutting).
+pub const FOLD_AWAY: MotionSpec = timed(theme::MOTION_FOLD_AWAY);
 pub const FADE_QUICK: MotionSpec = timed(theme::MOTION_FADE_QUICK);
 pub const MENU_IN: MotionSpec = timed(theme::MOTION_MENU_IN);
 pub const MENU_OUT: MotionSpec = timed(theme::MOTION_MENU_OUT);
@@ -795,6 +803,15 @@ pub fn bubble_face<E: Styled>(el: E, t: f32) -> E {
     )
     .relative()
     .top(px(theme::MOTION_BUBBLE_RISE * (1.0 - t)))
+}
+
+/// The prototype's `rise-in`: `t` along its spec ([`RISE_IN`],
+/// [`RISE_FIN`]), opacity up to 1 as it rises `MOTION_RISE_DROP` into
+/// place. The caller holds the clock and draws its frames.
+pub fn rise_face<E: Styled>(el: E, t: f32) -> E {
+    el.opacity(t.clamp(0.0, 1.0))
+        .relative()
+        .top(px(theme::MOTION_RISE_DROP * (1.0 - t)))
 }
 
 /// A tooltip fading and growing in from `MOTION_FLOAT_FROM_SCALE` about

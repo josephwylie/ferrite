@@ -1,33 +1,47 @@
-//! How a row appended live comes in: the bubble's pop and the streamed
-//! answer's fade.
+//! How a row appended live comes in: the bubble's pop, a step's rise, the
+//! streamed answer's fade, and what a turn's end brings rising slower.
 
 use std::time::Instant;
 
 use gpui::App;
 
-use super::rows::{RowId, RowKind};
+use super::rows::{RowId, RowKind, TranscriptRows};
 use super::TranscriptView;
 
 impl TranscriptView {
     /// Stamp the content rows that now follow what was the newest: appended
     /// live. The working row and the Decision after them are not content.
-    pub(super) fn note_arrivals(&mut self, tail: Option<RowId>, cx: &App) {
+    /// An empty transcript's first rows are its first paint, unless the
+    /// operator's send put them there (`sent`).
+    pub(super) fn note_arrivals(&mut self, tail: Option<RowId>, sent: bool, cx: &App) {
         let now = cx.background_executor().now();
         self.arrivals.retain(|_, arrival| arrival.moving(now));
-        let Some(tail) = tail else {
-            return;
-        };
         let rows = self.rows.rows();
-        let Some(at) = rows.iter().rposition(|row| *row.id() == tail) else {
-            return;
+        let from = match tail {
+            Some(tail) => match rows.iter().rposition(|row| *row.id() == tail) {
+                Some(at) => at + 1,
+                None => return,
+            },
+            None if sent => 0,
+            None => return,
         };
-        for row in &rows[at + 1..] {
+        for row in &rows[from..] {
             if !matches!(row.kind(), RowKind::Working | RowKind::LiveTail | RowKind::Tail) {
                 self.arrivals.insert(
                     row.id().clone(),
-                    Arrival::new(arrival_fade(row.kind()), now),
+                    Arrival::new(Entrance::of(row.kind()).spec(), now),
                 );
             }
+        }
+    }
+
+    /// A running turn just ended (its rows until now `previous`): its
+    /// `Worked for` takes the place of its `Working for` and rises in.
+    pub(super) fn note_turn_end(&mut self, previous: &TranscriptRows, cx: &App) {
+        if let Some((fold, _)) = self.new_fold(previous) {
+            let now = cx.background_executor().now();
+            self.arrivals
+                .insert(fold, Arrival::new(ferrite_ui::motion::RISE_FIN, now));
         }
     }
 
@@ -134,6 +148,7 @@ impl TranscriptView {
         self.scroll.easing()
             || self.streaming_fade(now)
             || self.arrivals.values().any(|arrival| arrival.moving(now))
+            || self.fold_away.is_some()
     }
 }
 
@@ -147,7 +162,7 @@ pub(super) struct Arrival {
 }
 
 impl Arrival {
-    fn new(spec: ferrite_ui::motion::MotionSpec, now: Instant) -> Self {
+    pub(super) fn new(spec: ferrite_ui::motion::MotionSpec, now: Instant) -> Self {
         Self {
             spec,
             noted: now,
@@ -158,14 +173,14 @@ impl Arrival {
     /// Whether it still moves at `now`: drawn, for its spec's length; not
     /// yet drawn (scrolled away, say), for as long from its arrival, after
     /// which it simply stands there when it is.
-    fn moving(&self, now: Instant) -> bool {
+    pub(super) fn moving(&self, now: Instant) -> bool {
         let since = self.drawn.unwrap_or(self.noted);
         now.saturating_duration_since(since) < self.spec.duration()
     }
 
     /// Drawn now: how far into its motion, while it moves. The first draw
     /// starts its clock.
-    fn drawn(&mut self, now: Instant) -> Option<f32> {
+    pub(super) fn drawn(&mut self, now: Instant) -> Option<f32> {
         if self.drawn.is_none() && self.moving(now) {
             self.drawn = Some(now);
         }
@@ -176,13 +191,34 @@ impl Arrival {
 }
 
 /// How a row appended live comes in: the operator's bubble pops in over
-/// `BUBBLE_IN` (`motion::bubble_face`), what the agent streams fades in
-/// over `STREAM_FADE`, opacity only.
-fn arrival_fade(kind: RowKind) -> ferrite_ui::motion::MotionSpec {
-    if kind == RowKind::Prompt {
-        ferrite_ui::motion::BUBBLE_IN
-    } else {
-        ferrite_ui::motion::STREAM_FADE
+/// `BUBBLE_IN` (`motion::bubble_face`); a step rises over `RISE_IN` and a
+/// wrap-up over `RISE_FIN` (`motion::rise_face`); what the agent streams
+/// fades in over `STREAM_FADE`, opacity only.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Entrance {
+    Pop,
+    Rise(ferrite_ui::motion::MotionSpec),
+    Fade,
+}
+
+impl Entrance {
+    pub(super) fn of(kind: RowKind) -> Self {
+        match kind {
+            RowKind::Prompt => Self::Pop,
+            RowKind::Activity | RowKind::Group | RowKind::Reasoning => {
+                Self::Rise(ferrite_ui::motion::RISE_IN)
+            }
+            RowKind::TurnFold | RowKind::WrapUp => Self::Rise(ferrite_ui::motion::RISE_FIN),
+            _ => Self::Fade,
+        }
+    }
+
+    fn spec(self) -> ferrite_ui::motion::MotionSpec {
+        match self {
+            Self::Pop => ferrite_ui::motion::BUBBLE_IN,
+            Self::Rise(spec) => spec,
+            Self::Fade => ferrite_ui::motion::STREAM_FADE,
+        }
     }
 }
 

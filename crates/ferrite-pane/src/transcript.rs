@@ -6,6 +6,7 @@
 mod actions;
 mod arrival;
 pub(crate) mod divider;
+mod fold_away;
 mod message_menu;
 mod find;
 mod pill;
@@ -357,10 +358,12 @@ pub struct TranscriptView {
     input: TranscriptInput,
     rows: TranscriptRows,
     /// Rows appended at the tail while the operator watched, and when: they
-    /// come in over their motion (`arrival_fade`). First paint, a history
-    /// window growing at its head and a row scrolled back into view never
-    /// do.
+    /// come in over their motion (`arrival::Entrance`). First paint, a
+    /// history window growing at its head and a row scrolled back into view
+    /// never do.
     arrivals: HashMap<RowId, Arrival>,
+    /// A turn's work folding away under its fold at its end.
+    fold_away: Option<fold_away::FoldAway>,
     /// When the streaming answer last grew: its new words fade in by the
     /// run (`rich::Markdown::streaming`), and this transcript asks for the
     /// frames until the last has landed.
@@ -538,6 +541,7 @@ impl TranscriptView {
             input,
             rows,
             arrivals: HashMap::new(),
+            fold_away: None,
             streamed_at: None,
             landed_at: None,
             answer_times: times,
@@ -695,12 +699,29 @@ impl TranscriptView {
                 .rev()
                 .find(|row| !matches!(row.kind(), RowKind::Working | RowKind::LiveTail | RowKind::Tail))
                 .map(|row| row.id().clone());
+            let previous = self.rows.clone();
+            if namespace_changed {
+                self.fold_away = None;
+            }
+            self.drop_fold_away();
             let delta = self.rows.reconcile(
                 &self.input.body.blocks,
-                &self.input.shape(),
+                &self.row_shape(),
                 self.grid().size,
             );
             self.scroll.reconcile(&delta);
+            // A turn's end: its fold rises in as its work on screen shuts.
+            if !namespace_changed {
+                self.note_turn_end(&previous, cx);
+                if self.start_fold_away(&previous, cx) {
+                    let delta = self.rows.reconcile(
+                        &self.input.body.blocks,
+                        &self.row_shape(),
+                        self.grid().size,
+                    );
+                    self.scroll.reconcile(&delta);
+                }
+            }
             let send_pending = std::mem::take(&mut self.jump_to_new_prompt);
             // What was moving the old history's viewport has nothing to
             // move in the new one.
@@ -722,7 +743,7 @@ impl TranscriptView {
             {
                 self.streamed_at = Some(cx.background_executor().now());
             }
-            self.note_arrivals(tail, cx);
+            self.note_arrivals(tail, send_pending && !namespace_changed, cx);
             let live: HashSet<&str> = self
                 .input
                 .body
@@ -1376,6 +1397,7 @@ impl Render for TranscriptView {
             .set_path_scope(self.input.presentation.namespace.clone());
         self.settle_found(window, cx);
         self.settle_cited(window, cx);
+        self.settle_fold_away(cx);
         if self.fading(cx) {
             window.request_animation_frame();
         }
@@ -1393,7 +1415,7 @@ impl Render for TranscriptView {
                 let Some(row) = rows.get(index).cloned() else {
                     return div().into_any_element();
                 };
-                let (element, arrival) = view.update(cx, |view, cx| {
+                let (element, arrival, folding) = view.update(cx, |view, cx| {
                     selection.begin_row();
                     let element =
                         view.render_row(&row, &selection, Some(cx.entity()), Some(window), cx);
@@ -1401,9 +1423,8 @@ impl Render for TranscriptView {
                     if crate::file_links::take_fading() {
                         cx.notify();
                     }
-                    (element, view.arrival(row.id(), cx))
+                    (element, view.arrival(row.id(), cx), view.folding(row.id(), cx))
                 });
-                let bubble = row.kind() == RowKind::Prompt;
                 // Every row is wrapped: a list item is laid out as its own
                 // root, where a bare row's `w_full` has no parent width to
                 // resolve against and shrinks to its text. The wrapper holds
@@ -1416,18 +1437,35 @@ impl Render for TranscriptView {
                 let wrapper = div().w_full().pt(px(gap)).px(px(theme::S6));
                 // A row appended live comes in where it stands (its frames
                 // come from the transcript's render, `fading`): the sent
-                // bubble pops from its right edge, the rest fade.
+                // bubble pops from its right edge, a step and what a turn's
+                // end brings rise, the rest fade.
                 let column = div()
                     .w_full()
                     .max_w(px(theme::TX_TEXT_W))
                     .mx_auto()
                     .child(element);
-                match arrival {
-                    Some(t) if bubble => wrapper.child(ferrite_ui::motion::bubble_face(column, t)),
-                    Some(t) => wrapper.opacity(t).child(column),
-                    None => wrapper.child(column),
+                let wrapper = match (arrival, arrival::Entrance::of(row.kind())) {
+                    (Some(t), arrival::Entrance::Pop) => {
+                        wrapper.child(ferrite_ui::motion::bubble_face(column, t))
+                    }
+                    (Some(t), arrival::Entrance::Rise(_)) => {
+                        wrapper.child(ferrite_ui::motion::rise_face(column, t))
+                    }
+                    (Some(t), arrival::Entrance::Fade) => wrapper.opacity(t).child(column),
+                    (None, _) => wrapper.child(column),
+                };
+                // A turn's work folding away under its fold shuts, its gap
+                // with it.
+                match folding {
+                    None => wrapper.into_any_element(),
+                    Some(fold_away::Folding::Hidden) => div().into_any_element(),
+                    Some(fold_away::Folding::Shutting(t)) => ferrite_ui::motion::fold_body(
+                        SharedString::from(format!("fold-away-{:?}", row.id())),
+                        1. - t,
+                        wrapper,
+                    )
+                    .into_any_element(),
                 }
-                .into_any_element()
             },
         )
         // The bottom padding is the list's own: it counts in the scroll
@@ -1888,6 +1926,113 @@ mod tests {
 
     /// `nav.rs` linked to the `src/nav.rs` a call read.
     const NAV: &str = "[nav.rs](<src/nav.rs>)";
+
+    /// Show `transcript` as content revision `revision` with its running
+    /// turn's working tail, as the Pane does, and draw it.
+    fn show_live(
+        view: &gpui::Entity<super::TranscriptView>,
+        transcript: &Transcript,
+        revision: u64,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        view.update(cx, |view, cx| {
+            let presentation = super::TranscriptPresentation {
+                content_revision: (revision, 0),
+                working: crate::pane::working_tail(crate::pane::WorkingFacts {
+                    transcript,
+                    thread: ferrite_core::ThreadId::new(1),
+                    starting: false,
+                    solo: true,
+                    focused: true,
+                    // Still marks: their loops would ask for every frame.
+                    reduce_motion: true,
+                }),
+                ..view.input.presentation.clone()
+            };
+            let body = super::TranscriptBody {
+                blocks: transcript.blocks().to_vec(),
+                preview: view.input.body.preview.clone(),
+                expanded: Default::default(),
+                target: None,
+            };
+            view.reconcile(presentation, || body, crate::select::TranscriptText::default(), cx);
+        });
+        cx.run_until_parked();
+    }
+
+    /// Deliver the frame the last draw asked for: whether it asked, besides
+    /// the frame loops' lease.
+    fn frame(cx: &mut gpui::VisualTestContext) -> bool {
+        let asked = cx.update(|window, cx| {
+            let loops = ferrite_ui::motion::testing::frame_leased(window, cx);
+            window.simulate_next_frame(cx) > usize::from(loops)
+        });
+        cx.run_until_parked();
+        asked
+    }
+
+    /// Deliver frames 16ms apart until the window asks for none.
+    fn settle(cx: &mut gpui::VisualTestContext) {
+        for _ in 0..64 {
+            if !frame(cx) {
+                return;
+            }
+            cx.executor().advance_clock(Duration::from_millis(16));
+        }
+        panic!("the window never stopped asking for frames");
+    }
+
+    /// A new Thread's first prompt pops in too: the transcript was empty,
+    /// but the operator's send put it there.
+    #[gpui::test]
+    fn the_first_prompt_of_an_empty_transcript_arrives(cx: &mut gpui::TestAppContext) {
+        ferrite_ui::motion::testing::drive();
+        let (view, cx) = linking_view("first-prompt-transcript", cx);
+        show(&view, &Transcript::default(), 1, None, cx);
+        view.update(cx, |view, cx| view.scroll_to_new_prompt(cx));
+        let mut transcript = Transcript::default();
+        transcript.apply(Input::Prompt("Fix the nav".into()));
+        show(&view, &transcript, 2, None, cx);
+        assert_eq!(view.read_with(cx, |view, _| view.arrivals()), 1, "the bubble pops");
+    }
+
+    /// A turn's end folds its work away: the call on screen stays, shutting
+    /// under the new `Worked for` (which rises in) over `motion::FOLD_AWAY`;
+    /// then its row goes and nothing asks for frames.
+    #[gpui::test]
+    fn a_turns_work_folds_away_at_its_end(cx: &mut gpui::TestAppContext) {
+        ferrite_ui::motion::testing::drive();
+        let (view, cx) = linking_view("fold-away-transcript", cx);
+        let mut transcript = Transcript::default();
+        transcript.apply(Input::Prompt("Fix the nav".into()));
+        // The call, then prose after it: the call stands as a row of its own.
+        read(&mut transcript, "c1", "src/nav.rs");
+        say(&mut transcript, "Fixed.");
+        show_live(&view, &transcript, 1, cx);
+        settle(cx);
+        transcript.apply(Input::Event(SessionEvent::TurnEnded {
+            outcome: ferrite_core::TurnOutcome::Completed,
+            cost_usd: None,
+        }));
+        transcript.apply(Input::CompletionObservation {
+            elapsed_ms: 2_000,
+            completed_at: "2026-11-09T20:01:30+00:00".into(),
+            input_tokens: None,
+            output_tokens: None,
+        });
+        show_live(&view, &transcript, 2, cx);
+        let folding = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |view, _| view.work_folding_away())
+        };
+        assert!(folding(cx), "the call shuts under the fold");
+        assert!(cx.debug_bounds("turn-fold-shut").is_some(), "the fold stands shut");
+        assert!(frame(cx), "and asks for its frames");
+        cx.executor()
+            .advance_clock(Duration::from_millis(ferrite_ui::theme::MOTION_FOLD_AWAY.ms));
+        settle(cx);
+        assert!(!folding(cx), "shut: the row has gone");
+        assert!(!frame(cx), "landed: no more frames");
+    }
 
     /// An answer drawn before any call named `src/nav.rs` links its
     /// `nav.rs` once one does, though the answer itself did not change.

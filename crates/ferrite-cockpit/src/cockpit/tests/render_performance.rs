@@ -1168,8 +1168,8 @@ fn a_loop_frame_leaves_the_cached_transcript_untouched(cx: &mut TestAppContext) 
     );
 }
 
-/// A row appended while the operator watches fades in over
-/// `motion::STREAM_FADE` and then asks for nothing.
+/// A row appended while the operator watches comes in (a step rises over
+/// `motion::RISE_IN`) and then asks for nothing.
 #[gpui::test]
 fn a_live_appended_row_fades_in_and_then_rests(cx: &mut TestAppContext) {
     ferrite_ui::motion::testing::drive();
@@ -1208,9 +1208,9 @@ fn a_live_appended_row_fades_in_and_then_rests(cx: &mut TestAppContext) {
         .unwrap();
     tick(cx);
     assert_eq!(arrivals(cx), 1, "the appended row is stamped");
-    assert!(display_frames(cx) > 0, "and fades in");
+    assert!(display_frames(cx) > 0, "and rises in");
     cx.executor().advance_clock(Duration::from_millis(
-        ferrite_ui::theme::MOTION_STREAM.ms,
+        ferrite_ui::theme::MOTION_RISE.ms,
     ));
     settle(cx);
     assert_eq!(display_frames(cx), 0, "landed: no more frames");
