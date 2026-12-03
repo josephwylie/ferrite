@@ -1,21 +1,23 @@
 //! A Project's Archive (#226): Completed Tasks leave the board 7 days
-//! after completing, or at once with the board head's Clear completed. The
-//! Archive is searched by title and instructions; an archived Task opens in
-//! the ordinary Task panel, read-only, with its activity and the Workers it
-//! had.
+//! after completing, or at once with `ferrite task clear`. The Archive is
+//! searched by title and instructions; an archived Task opens in the
+//! ordinary Task panel, read-only, with its activity and the Workers it
+//! had. The Board's tab in the view head gives the board back.
 //!
 //! `ArchiveView` owns the search field and the earlier Worker being read
-//! (ADR 0041). Its render is the list beside the Task panel: it reads the
-//! archived Tasks that match its search, and the open Task, through a
-//! `Source`, which the Cockpit makes over itself and a test over a fixture.
-//! What a row or Board asks it says as an `ArchiveEvent`. Whether the
-//! Archive shows, the Task panel, and reopening an earlier Worker to be
-//! read stay the Cockpit's (`cockpit/archive.rs`).
+//! (ADR 0041). Its render is the list beside the Task panel: the search
+//! over a two-line row for each archived Task that matches, read with the
+//! open Task through a `Source`, which the Cockpit makes over itself and a
+//! test over a fixture. A row's press it says as an `ArchiveEvent`.
+//! Whether the Archive shows, the Task panel, and reopening an earlier
+//! Worker to be read stay the Cockpit's (`cockpit/archive.rs`).
 
 use ferrite_core::factory_board::{self, TaskId};
 use ferrite_core::ThreadKey;
 use ferrite_pane::composer::{Composer, Role};
+use ferrite_ui::list_row::two_line_row;
 use ferrite_ui::source::Source;
+use ferrite_ui::status_mark::Mark;
 use gpui::prelude::*;
 use gpui::{
     div, px, rgb, AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -28,7 +30,6 @@ pub struct ArchivedRow {
     pub title: String,
     pub completed_ms: Option<i64>,
     pub archived_ms: Option<i64>,
-    pub result: Option<String>,
 }
 
 /// What the Archive's list draws from the window.
@@ -47,8 +48,6 @@ pub struct ArchiveInputs {
 pub enum ArchiveEvent {
     /// An archived Task's row: open its panel.
     Open(TaskId),
-    /// Board: give the board back.
-    Close,
 }
 
 /// The Archive: its search, and the earlier Worker being read.
@@ -89,16 +88,14 @@ impl ArchiveView {
         }
     }
 
-    /// One archived Task: its title, when it completed and was archived,
-    /// and its result. Opening it starts nothing.
+    /// One archived Task: the completed mark, its title, then its id and
+    /// when it completed and was archived. Opening it starts nothing.
     fn row(&self, task: ArchivedRow, open: bool, cx: &mut Context<Self>) -> AnyElement {
-        use ferrite_ui::theme::*;
         let ArchivedRow {
             id,
             title,
             completed_ms,
             archived_ms,
-            result,
         } = task;
         let key = format!("factory-archive-{id}");
         let when = |label: &str, at: Option<i64>| {
@@ -112,54 +109,26 @@ impl ArchiveView {
         .into_iter()
         .flatten()
         .collect();
-        div()
-            .id(SharedString::from(key.clone()))
-            .debug_selector(move || key.clone())
-            .flex()
-            .flex_col()
-            .flex_shrink_0()
-            .gap(px(S2))
-            .p(px(S5))
-            .rounded(px(R_CTL))
-            .border_1()
-            .border_color(LINE)
-            .cursor_pointer()
-            .map(|row| {
-                if open {
-                    row.bg(SEL)
-                } else {
-                    row.bg(SEL).hover(|row| row.bg(SEL))
-                }
-            })
-            .child(
-                div()
-                    .text_color(rgb(TEXT))
-                    .truncate()
-                    .child(SharedString::from(title)),
-            )
-            .child(
-                div()
-                    .text_size(px(T_SM))
-                    .text_color(rgb(TEXT_2))
-                    .child(SharedString::from(meta.join(" \u{b7} "))),
-            )
-            .children(result.map(|result| {
-                div()
-                    .text_size(px(T_SM))
-                    .line_clamp(2)
-                    .text_ellipsis()
-                    .child(SharedString::from(result))
-            }))
-            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                cx.emit(ArchiveEvent::Open(id.clone()))
-            }))
-            .into_any_element()
+        two_line_row(
+            SharedString::from(key.clone()),
+            Some(Mark::Dot(ferrite_ui::theme::OK)),
+            title,
+            meta.join(" \u{b7} "),
+            open,
+            cx,
+        )
+        .debug_selector(move || key.clone())
+        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            cx.emit(ArchiveEvent::Open(id.clone()))
+        }))
+        .into_any_element()
     }
 }
 
 impl Render for ArchiveView {
-    /// The Archive's list: its head, its search, and each archived Task
-    /// that matches.
+    /// The Archive's list: its search over each archived Task that
+    /// matches.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use ferrite_ui::theme::*;
         let query = self.search.read(cx).text().to_string();
@@ -168,36 +137,27 @@ impl Render for ArchiveView {
         };
         let search = self.search.clone();
         let focused = search.read(cx).focus_handle(cx).is_focused(window);
-
-        let head = div()
-            .flex()
-            .items_center()
-            .gap(px(S4))
-            .child(
-                div()
-                    .font_weight(W_LABEL)
-                    .text_color(rgb(TEXT))
-                    .child("Archive"),
-            )
-            // The note gives way, so Board stays in a narrow board.
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(T_SM))
-                    .text_color(rgb(TEXT_2))
-                    .child("Completed tasks, 7 days after they complete or when cleared"),
-            )
-            .child(div().flex_1())
-            .child(
-                ferrite_ui::components::ghost_button("factory-archive-close", "Board", cx)
-                    .debug_selector(|| "factory-archive-close".into())
-                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        cx.emit(ArchiveEvent::Close);
-                    })),
-            );
-        let mut list = div()
+        let empty = found.is_empty().then(|| {
+            div()
+                .debug_selector(|| "factory-archive-empty".into())
+                .px(px(S4))
+                .py(px(S5))
+                .text_size(px(T_SM))
+                .text_color(rgb(TEXT_2))
+                .child(if any {
+                    "No archived task matches."
+                } else {
+                    "Completed tasks come here 7 days after they complete."
+                })
+        });
+        let rows: Vec<AnyElement> = found
+            .into_iter()
+            .map(|task| {
+                let open = open.as_deref() == Some(task.id.as_str());
+                self.row(task, open, cx)
+            })
+            .collect();
+        div()
             .id("factory-archive-list")
             .debug_selector(|| "factory-archive-list".into())
             .flex_1()
@@ -205,40 +165,24 @@ impl Render for ArchiveView {
             .min_h_0()
             .flex()
             .flex_col()
-            .gap(px(S4))
-            .px(px(S6))
-            .pb(px(S6))
+            .gap(px(S2))
+            .px(px(S4))
+            .pt(px(S2))
+            .pb(px(S5))
             .overflow_y_scroll()
-            .child(head)
             .child(
                 div()
                     .debug_selector(|| "factory-archive-search".into())
+                    .mb(px(S3))
                     .child(ferrite_ui::field::text_field(
                         "Search titles and instructions".into(),
                         search,
                         focused,
                         "factory-archive-search-focused",
                     )),
-            );
-        if found.is_empty() {
-            list = list.child(
-                div()
-                    .debug_selector(|| "factory-archive-empty".into())
-                    .py(px(S5))
-                    .text_size(px(T_SM))
-                    .text_color(rgb(TEXT_2))
-                    .child(if any {
-                        "No archived task matches."
-                    } else {
-                        "Nothing is archived yet."
-                    }),
-            );
-        }
-        for task in found {
-            let open = open.as_deref() == Some(task.id.as_str());
-            list = list.child(self.row(task, open, cx));
-        }
-        list
+            )
+            .children(empty)
+            .children(rows)
     }
 }
 
@@ -293,7 +237,6 @@ mod tests {
                     title: title.to_string(),
                     completed_ms: Some(1_000),
                     archived_ms: Some(2_000),
-                    result: Some("Fixed".into()),
                 })
                 .collect();
             Some(ArchiveInputs {
@@ -310,7 +253,7 @@ mod tests {
     #[gpui::test]
     fn each_archived_task_is_a_row(cx: &mut TestAppContext) {
         let (_view, _kept, cx) = open(kept(), cx);
-        for drawn in ["factory-archive-list", "factory-archive-search", "factory-archive-close"] {
+        for drawn in ["factory-archive-list", "factory-archive-search"] {
             assert!(shows(cx, drawn), "{drawn}");
         }
         assert!(shows(cx, "factory-archive-t-1"));
@@ -356,14 +299,13 @@ mod tests {
         assert_ne!(none_archived, no_match, "and it says which");
     }
 
-    /// A row asks for its Task's panel; Board asks for the board back.
+    /// A row asks for its Task's panel.
     #[gpui::test]
-    fn a_row_opens_its_task_and_board_gives_the_board_back(cx: &mut TestAppContext) {
+    fn a_row_opens_its_task(cx: &mut TestAppContext) {
         let (view, _kept, cx) = open(kept(), cx);
         let heard = record(cx, &view, ArchiveEvent::clone);
         click(cx, "factory-archive-t-4");
-        click(cx, "factory-archive-close");
-        assert_eq!(heard.take(), [ArchiveEvent::Open("t-4".into()), ArchiveEvent::Close]);
+        assert_eq!(heard.take(), [ArchiveEvent::Open("t-4".into())]);
     }
 
     /// The window's notify redraws the list from what it now keeps: a Task

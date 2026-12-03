@@ -5,7 +5,8 @@
 //! and the pull requests' trails alike. The title is the door to the
 //! Thread's menu (a press hangs it under the title, a double-click renames
 //! the Thread in place). The head's tools stand at its end (ADR 0039): the
-//! details card's toggle and the Panel's. While the sidebar is folded the
+//! details card's toggle and the Panel's; over a destination, its own
+//! (`destination_tools`). While the sidebar is folded the
 //! head also holds the traffic lights' room and the history arrows, which
 //! otherwise stand in the sidebar's head.
 //!
@@ -123,17 +124,17 @@ impl CockpitView {
         !self.empty_board_shown(cx) && !self.destination_shown() && self.focused_thread(cx).is_some()
     }
 
-    /// The Factory's crumbs: its Project, `Factory`, then the Task whose
-    /// panel is on screen.
+    /// The Factory's crumbs: its Project, `Factory`, `Archive` while the
+    /// Archive shows, then the Task whose panel is on screen.
     fn factory_crumbs(&self, cx: &gpui::App) -> Vec<AnyElement> {
         let (Some(project), Some(view)) = (self.factory_project(), self.factory()) else {
             return Vec::new();
         };
-        let surface = view.read(cx).surface();
-        let task = self
-            .open_task_now(cx)
-            .filter(|_| surface == Surface::Board);
-        let factory = if task.is_some() {
+        let view = view.read(cx);
+        let on_board = view.surface() == Surface::Board;
+        let archive = on_board && view.archive_shown();
+        let task = self.open_task_now(cx).filter(|_| on_board);
+        let factory = if task.is_some() || archive {
             quiet_crumb("Factory".into())
         } else {
             current_crumb("Factory".into())
@@ -142,6 +143,11 @@ impl CockpitView {
             quiet_crumb(self.project_title(project, cx)).into_any_element(),
             factory.debug_selector(|| "view-head-factory".into()).into_any_element(),
         ];
+        if archive {
+            let word: SharedString = "Archive".into();
+            let word = if task.is_some() { quiet_crumb(word) } else { current_crumb(word) };
+            crumbs.push(word.debug_selector(|| "view-head-archive".into()).into_any_element());
+        }
         crumbs.extend(task.map(|task| {
             current_crumb(task.title.clone().into())
                 .debug_selector(|| "view-head-task".into())
@@ -151,18 +157,32 @@ impl CockpitView {
     }
 
     /// The pull requests' crumbs: their Project, `Pull requests`, then the
-    /// PR whose detail shows.
+    /// PR whose detail shows; there `Pull requests` is the way back to the
+    /// list.
     fn prs_crumbs(&self, cx: &gpui::App) -> Vec<AnyElement> {
         let prs = self.prs.read(cx);
         let detail = prs.detail_shown();
         let list: SharedString = "Pull requests".into();
-        let list = if detail.is_some() { quiet_crumb(list) } else { current_crumb(list) };
+        let list = match detail {
+            Some(_) => {
+                let prs = self.prs.clone();
+                crumb("view-head-prs", "view-head-prs", "Back to the list".into(), move |_, _, cx| {
+                    cx.stop_propagation();
+                    prs.update(cx, |prs, cx| prs.close_detail(cx));
+                })
+                .child(div().min_w_0().truncate().child(list))
+                .into_any_element()
+            }
+            None => current_crumb(list)
+                .debug_selector(|| "view-head-prs".into())
+                .into_any_element(),
+        };
         let mut crumbs: Vec<AnyElement> = prs
             .project()
             .map(|project| quiet_crumb(self.project_title(project, cx)).into_any_element())
             .into_iter()
             .collect();
-        crumbs.push(list.debug_selector(|| "view-head-prs".into()).into_any_element());
+        crumbs.push(list);
         crumbs.extend(detail.map(|number| current_crumb(format!("#{number}").into()).into_any_element()));
         crumbs
     }
@@ -177,8 +197,18 @@ impl CockpitView {
     }
 
     /// The head's tools at its right end (ADR 0039): the details card's
-    /// toggle and the Panel's, each pressed while its column shows.
+    /// toggle and the Panel's, each pressed while its column shows; over a
+    /// destination, the destination's own.
     fn head_tools(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.destination_shown() {
+            return self.destination_tools(cx).map(|tools| {
+                tools
+                    .debug_selector(|| "title-tools".into())
+                    .flex_shrink_0()
+                    .ml_auto()
+                    .into_any_element()
+            });
+        }
         if !self.panel_toggle_shown(cx) {
             return None;
         }

@@ -141,7 +141,7 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) -> Entity<PrsView> {
         let root = cx.entity();
-        let inputs = Source::of(&root, |root: &Self, _: &(), cx| Some(root.prs_inputs(cx)));
+        let inputs = Source::of(&root, |root: &Self, _: &(), _| Some(root.prs_inputs()));
         let shown = Source::of(&root, |root: &Self, _: &(), cx| {
             let (target, tab) = root.prs.read(cx).open()?;
             root.pr_code(root.pr_shown(target, tab))
@@ -152,17 +152,12 @@ impl CockpitView {
     }
 
     /// Everything the PRs draw from.
-    fn prs_inputs(&self, cx: &gpui::App) -> PrsInputs {
-        let projects = self
-            .every_project(cx)
-            .into_iter()
-            .map(|(key, _, title)| (key, SharedString::from(title)))
-            .collect();
+    fn prs_inputs(&self) -> PrsInputs {
         let stops = self.panel.focus.handles(|control| match control {
             PanelControl::PrView(tab) => Some(PrStop::View(*tab)),
             _ => None,
         });
-        PrsInputs { projects, stops }
+        PrsInputs { stops }
     }
 
     /// The open PR's views, as the PRs declare them, enter the window's

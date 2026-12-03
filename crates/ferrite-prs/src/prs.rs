@@ -1,22 +1,29 @@
-//! The PRs destination as a view of its own (ADR 0041): one Project's pull
-//! requests, listed and read whole, in the board's place (as the Factory
-//! board is), whatever is checked out. The root holds it for the window's
-//! life, so what it holds outlives it being hidden. What it shows of the
-//! window it reads through a `Source` the root makes over itself
-//! (`prs_inputs`); what it asks of the window (a list read, a PR read, the
-//! board back, a Project added) it says as a `PrsEvent`, which the Cockpit
-//! answers once the view's own update has ended.
+//! The PRs destination as a view of its own (ADR 0041), the prototype's
+//! `prs` screen: one Project's pull requests, listed and read whole, in
+//! the board's place (as the Factory board is), whatever is checked out.
+//! The root holds it for the window's life, so what it holds outlives it
+//! being hidden. What it shows of the window it reads through a `Source`
+//! the root makes over itself (`prs_inputs`); what it asks of the window (a
+//! list read, a PR read, the board back, a Project added) it says as a
+//! `PrsEvent`, which the Cockpit answers once the view's own update has
+//! ended.
 //!
 //! The shape it holds:
 //!
-//! - **Scope:** a Project (the repository its root belongs to) and a state
-//!   `filter`. Each (Project, filter) keeps the last list read beside the
-//!   state of its newest read (`ListStatus`), so a refresh or a failure
-//!   never takes the rows away, and an answer lands only if it carries the
-//!   request still out for its list.
+//! - **Scope:** a Project (the repository its root belongs to), which the
+//!   view head names and the window sets (`show`), and a state `filter`,
+//!   whose tabs stand at the view head's end (`head_tools`). Each
+//!   (Project, filter) keeps the last list read beside the state of its
+//!   newest read (`ListStatus`), so a refresh or a failure never takes the
+//!   rows away, and an answer lands only if it carries the request still
+//!   out for its list.
+//! - **List:** each PR a two-line row (`list_row`): its mark, the checks
+//!   of its head rolled up while open, merged in `MERGED`, closed in
+//!   `DANGER`; its title; its number, author, branches and age.
 //! - **Selection:** the PR whose row is marked, and whether its detail
-//!   shows. Leaving the detail returns to the list as it was left: its
-//!   scroll, its mark, its filter and its scope.
+//!   shows. Leaving the detail (esc, or the head's `Pull requests` crumb)
+//!   returns to the list as it was left: its scroll, its mark, its filter
+//!   and its scope.
 //! - **Detail:** the PR as a Thread's PR tab shows it (`pr_content`), read
 //!   by number in the Project's repository (`PrTarget::project`), with no
 //!   actions: they belong to a Thread's own PR. The view holds the
@@ -32,12 +39,16 @@
 
 use std::collections::HashMap;
 
-use ferrite_core::protocol::{ReviewPullRequests, WirePrFilter, WirePrList, WirePrRow, WirePrUnread};
+use ferrite_core::protocol::{
+    ReviewPullRequests, WireCheckStatus, WirePrFilter, WirePrList, WirePrRow, WirePrUnread,
+};
 use ferrite_core::pull_request::PrTarget;
 use ferrite_core::ProjectKey;
-use ferrite_ui::icons::{self, icon};
-use ferrite_ui::pointer::Pointer as _;
+use ferrite_ui::components::{led, text_button, ButtonKind};
+use ferrite_ui::icons;
+use ferrite_ui::list_row::two_line_row;
 use ferrite_ui::source::Source;
+use ferrite_ui::status_mark::{status_mark, Mark};
 use ferrite_ui::stop::Semantics;
 use gpui::prelude::*;
 use gpui::{
@@ -85,8 +96,6 @@ pub struct PrsView {
 
 /// What the PRs draw from, as the Cockpit has it this frame.
 pub struct PrsInputs {
-    /// The Projects to scope to, in the registry's order, by title.
-    pub projects: Vec<(ProjectKey, SharedString)>,
     /// The handles of the stops `tab_stops` declared, as the root entered
     /// them in the window's row this frame.
     pub stops: HashMap<PrStop, FocusHandle>,
@@ -181,12 +190,18 @@ impl PrsView {
         cx.notify();
     }
 
-    /// Shown on `project`, its list read again.
+    /// Shown on `project`, its list read again. Another Project's list
+    /// starts with no row marked and no detail open.
     pub fn show(&mut self, project: Option<ProjectKey>, cx: &mut Context<Self>) {
-        self.project = project;
+        if self.project != project {
+            self.project = project;
+            self.selected = None;
+            self.detail = false;
+        }
         if let Some(project) = project {
             self.read_list(project, cx);
         }
+        cx.notify();
     }
 
     /// Ask for `project`'s list as the filter shows it, over the rows the
@@ -254,16 +269,6 @@ impl PrsView {
         cx.notify();
     }
 
-    fn choose_project(&mut self, project: ProjectKey, cx: &mut Context<Self>) {
-        if self.project != Some(project) {
-            self.project = Some(project);
-            self.selected = None;
-            self.detail = false;
-        }
-        self.read_list(project, cx);
-        cx.notify();
-    }
-
     fn choose_filter(&mut self, filter: WirePrFilter, cx: &mut Context<Self>) {
         self.filter = filter;
         if let Some(project) = self.project {
@@ -284,7 +289,8 @@ impl PrsView {
         cx.notify();
     }
 
-    fn close_detail(&mut self, cx: &mut Context<Self>) {
+    /// Back to the list as it was left: esc, or the view head's crumb.
+    pub fn close_detail(&mut self, cx: &mut Context<Self>) {
         self.detail = false;
         cx.notify();
     }
@@ -314,13 +320,77 @@ impl PrsView {
         self.detail.then_some(self.selected).flatten()
     }
 
-    /// The destination: its scope and filter over the list, or the open PR.
+    /// What the view head holds at its end: over the list, the
+    /// prototype's head tabs, the state filters `Open`, `Closed` and `All`
+    /// with the one shown chosen; over a PR's detail, its way to the forge
+    /// and its state. Nothing with no Project.
+    pub fn head_tools(&self, cx: &mut Context<Self>) -> Option<Div> {
+        self.project?;
+        if let Some((target, _)) = self.open() {
+            return Some(self.detail_tools(target, cx));
+        }
+        let tabs = FILTERS.map(|(filter, label)| {
+            let id = format!("prs-filter-{label}");
+            let selector = id.clone();
+            ferrite_ui::controls::tab(SharedString::from(id), label, filter == self.filter, cx)
+                .debug_selector(move || selector.clone())
+                .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    view.choose_filter(filter, cx);
+                }))
+        });
+        Some(
+            div()
+                .debug_selector(|| "prs-filters".into())
+                .flex()
+                .items_center()
+                .gap(px(ferrite_ui::theme::S2))
+                .children(tabs),
+        )
+    }
+
+    /// The open PR's tools in the view head: `Open on the forge` once it
+    /// has been read, then its state as last read, else as its row said.
+    fn detail_tools(&self, target: PrTarget, cx: &mut Context<Self>) -> Div {
+        use ferrite_ui::theme::{S4, TEXT_2, W_LABEL};
+        let snapshot = self.reader.read(cx).snapshot(target);
+        let url = snapshot.map(|pr| pr.url.clone());
+        let tone = snapshot.map(PrTone::of_snapshot).or_else(|| {
+            let row = self.rows().iter().find(|row| row.number == target.number)?;
+            Some(PrTone::of_wire(row.state, row.draft))
+        });
+        let open = url.map(|url| {
+            let label = led(icons::EXTERNAL, "Open on the forge", TEXT_2);
+            text_button("prs-open-external", ButtonKind::Quiet, label, false, cx)
+                .debug_selector(|| "prs-open-external".into())
+                .on_click(move |_: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.open_url(&url);
+                })
+        });
+        let state = tone.map(|tone| {
+            ferrite_ui::components::chip()
+                .debug_selector(|| "prs-state".into())
+                .font_weight(W_LABEL)
+                .text_color(rgb(tone.ink()))
+                .child(icons::icon(tone.glyph(), ferrite_ui::theme::ICON_SM, tone.ink()))
+                .child(tone.label())
+        });
+        div()
+            .flex()
+            .items_center()
+            .gap(px(S4))
+            .children(open)
+            .children(state)
+    }
+
+    /// The destination: the list, or the open PR.
     fn board(&self, inputs: PrsInputs, cx: &mut Context<Self>) -> Div {
         use ferrite_ui::theme::*;
         let body = match (self.project, self.open()) {
-            (None, _) => self.no_project(cx),
-            (Some(_), Some(open)) => self.detail(open, &inputs.stops, cx),
-            (Some(project), None) => self.list(project, &inputs.projects, cx),
+            (None, _) => self.no_project(cx).into_any_element(),
+            (Some(_), Some(open)) => self.detail(open, &inputs.stops, cx).into_any_element(),
+            (Some(project), None) => self.list(project, cx),
         };
         div()
             .debug_selector(|| "prs-board".into())
@@ -346,8 +416,6 @@ impl PrsView {
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .rounded(px(R_CARD))
-            .bg(rgb(GROUND))
             .font_family(FONT_UI)
             .text_size(px(T_MD))
             .line_height(px(LH_LG))
@@ -356,149 +424,27 @@ impl PrsView {
     }
 
     fn no_project(&self, cx: &mut Context<Self>) -> Div {
-        use ferrite_ui::theme::*;
-        div()
-            .debug_selector(|| "prs-no-project".into())
-            .flex_1()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(S4))
-            .child(icon(icons::GIT_PULL_REQUEST, S7, TEXT_2))
-            .child(
-                div()
-                    .font_weight(W_LABEL)
-                    .text_color(rgb(TEXT))
-                    .child("No project to read pull requests from"),
-            )
-            .child(
-                div()
-                    .text_size(px(T_SM))
-                    .text_color(rgb(TEXT_2))
-                    .child("Add a project, and its repository's pull requests list here."),
-            )
-            .child(
-                ferrite_ui::components::text_button(
-                    "prs-add-project",
-                    ferrite_ui::components::ButtonKind::Plain,
-                    ferrite_ui::components::led(
-                        icons::FOLDER_PLUS,
-                        "Add project",
-                        ferrite_ui::components::ButtonKind::Plain.ink(),
-                    ),
-                    false,
-                    cx,
-                )
-                .debug_selector(|| "prs-add-project".into())
-                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    cx.emit(PrsEvent::AddProject);
-                })),
-            )
+        let add = text_button(
+            "prs-add-project",
+            ButtonKind::Plain,
+            led(icons::FOLDER_PLUS, "Add project", ButtonKind::Plain.ink()),
+            false,
+            cx,
+        )
+        .debug_selector(|| "prs-add-project".into())
+        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            cx.emit(PrsEvent::AddProject);
+        }));
+        notice(
+            "prs-no-project",
+            "No project to read pull requests from".into(),
+            "Add a project, and its repository's pull requests list here.".into(),
+            add.into_any_element(),
+        )
     }
 
-    /// A pressable segment of a group: `label`, pressed while `on`.
-    fn segment(
-        &self,
-        id: SharedString,
-        label: SharedString,
-        on: bool,
-        press: impl Fn(&mut Self, &mut Context<Self>) + 'static,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        use ferrite_ui::theme::*;
-        let selector = id.to_string();
-        let key = ferrite_ui::pointer::hover_key(&gpui::ElementId::from(id.clone()));
-        div()
-            .id(id)
-            .debug_selector(move || selector.clone())
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .h(px(CTL_SM))
-            .px(px(S4))
-            .rounded(px(R_CTL))
-            .text_color(rgb(if on { TEXT } else { TEXT_2 }))
-            .map(|segment| {
-                if on {
-                    segment.bg(SEL)
-                } else {
-                    segment.hover_raised(key)
-                }
-            })
-            .child(label)
-            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                press(view, cx);
-            }))
-            .into_any_element()
-    }
-
-    /// The scope and the state filter, over the list.
-    fn scope_bar(
-        &self,
-        project: ProjectKey,
-        projects: &[(ProjectKey, SharedString)],
-        cx: &mut Context<Self>,
-    ) -> Div {
-        use ferrite_ui::theme::*;
-        let group = |segments: Vec<AnyElement>, selector: &'static str| {
-            div()
-                .debug_selector(move || selector.into())
-                .flex()
-                .flex_wrap()
-                .gap(px(S1))
-                .p(px(S1))
-                .rounded(px(R_CARD))
-                .bg(HOVER)
-                .children(segments)
-        };
-        let scope = projects
-            .iter()
-            .map(|(id, title)| {
-                let id = *id;
-                self.segment(
-                    format!("prs-project-{}-{}", id.machine().get(), id.project().get()).into(),
-                    title.clone(),
-                    id == project,
-                    move |view, cx| view.choose_project(id, cx),
-                    cx,
-                )
-            })
-            .collect();
-        let filters = FILTERS
-            .into_iter()
-            .map(|(filter, label)| {
-                self.segment(
-                    format!("prs-filter-{label}").into(),
-                    label.into(),
-                    filter == self.filter,
-                    move |view, cx| view.choose_filter(filter, cx),
-                    cx,
-                )
-            })
-            .collect();
-        div()
-            .debug_selector(|| "prs-scope".into())
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(S5))
-            .h_auto()
-            .min_h(px(CTL + S6))
-            .px(px(S6))
-            .py(px(S4))
-            .child(div().flex_1().min_w_0().child(group(scope, "prs-projects")))
-            .child(group(filters, "prs-filters"))
-    }
-
-    fn list(
-        &self,
-        project: ProjectKey,
-        projects: &[(ProjectKey, SharedString)],
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn list(&self, project: ProjectKey, cx: &mut Context<Self>) -> AnyElement {
         use ferrite_ui::theme::*;
         let read = self.lists.get(&(project, self.filter));
         let list = read.and_then(|read| read.list.as_ref());
@@ -507,104 +453,53 @@ impl PrsView {
             _ => None,
         });
         let reading = read.is_none_or(|read| matches!(read.status, ListStatus::Reading { .. }));
-        let rows: Vec<AnyElement> = list
-            .map(|list| list.rows.iter().map(|row| self.row(row, cx)).collect())
-            .unwrap_or_default();
-        let note = |id: &'static str, text: &'static str| {
-            div()
-                .debug_selector(move || id.into())
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(T_MD))
-                .text_color(rgb(TEXT_2))
-                .child(text)
-        };
-        let content = match (list, failure) {
-            (None, Some(failure)) => div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(S4))
-                .child(
-                    div()
-                        .debug_selector(|| "prs-failed".into())
-                        .text_color(rgb(DANGER))
-                        .child(SharedString::from(format!(
-                            "{}. {}",
-                            failure.list_headline(),
-                            failure.note
-                        ))),
+        let Some(list) = list else {
+            return match failure {
+                Some(failure) => notice(
+                    "prs-failed",
+                    failure.list_headline().into(),
+                    failure.note.clone().into(),
+                    self.retry(project, cx),
                 )
-                .child(self.retry(project, cx))
                 .into_any_element(),
-            (None, None) if reading => note("prs-reading", "Reading\u{2026}").into_any_element(),
-            (None, None) => note("prs-none", "No pull requests").into_any_element(),
-            (Some(list), _) if list.rows.is_empty() => note(
+                None if reading => quiet("prs-reading", "Reading\u{2026}"),
+                None => quiet("prs-none", "No pull requests"),
+            };
+        };
+        if list.rows.is_empty() {
+            return quiet(
                 "prs-empty",
                 match self.filter {
                     WirePrFilter::Open => "No open pull requests",
                     WirePrFilter::Closed => "No closed pull requests",
                     WirePrFilter::All => "No pull requests",
                 },
-            )
-            .into_any_element(),
-            (Some(list), _) => {
-                let more = list.more.then(|| {
-                    let index = list.rows.first().and_then(|row| index_of(&row.url));
-                    pr_more_link(
-                        "prs-more",
-                        format!(
-                            "Showing the {} most recently updated. See all on the forge",
-                            list.rows.len()
-                        ),
-                        index,
-                        cx,
-                    )
-                });
-                div()
-                    .id("prs-rows")
-                    .debug_selector(|| "prs-rows".into())
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .px(px(S4))
-                    .pb(px(S5))
-                    .children(rows)
-                    .children(more)
-                    .into_any_element()
-            }
-        };
-        let stale = list.is_some().then(|| failure).flatten().map(|failure| {
+            );
+        }
+        let stale = failure.map(|failure| {
             div()
                 .debug_selector(|| "prs-stale".into())
                 .flex()
                 .flex_shrink_0()
                 .items_center()
                 .gap(px(S4))
+                .h(px(ROW))
+                .mt(px(S4))
                 .px(px(S6))
-                .py(px(S2))
-                .text_color(rgb(DANGER))
-                .child(SharedString::from(format!(
+                .text_size(px(T_SM))
+                .text_color(rgb(TEXT_2))
+                .child(status_mark(Some(Mark::Dot(DANGER))))
+                .child(div().flex_1().min_w_0().truncate().child(SharedString::from(format!(
                     "{}. Showing the last read. {}",
                     failure.list_headline(),
                     failure.note
-                )))
+                ))))
                 .child(self.retry(project, cx))
         });
-        let refreshing = (list.is_some() && reading).then(|| {
-            div()
-                .debug_selector(|| "prs-refreshing".into())
-                .px(px(S6))
-                .py(px(S2))
-                .text_color(rgb(TEXT_2))
-                .child("Refreshing\u{2026}")
+        let rows: Vec<AnyElement> = list.rows.iter().map(|row| self.row(row, cx)).collect();
+        let more = list.more.then(|| {
+            let index = list.rows.first().and_then(|row| index_of(&row.url));
+            more_link(list.rows.len(), index, cx)
         });
         div()
             .debug_selector(|| "prs-list".into())
@@ -612,20 +507,29 @@ impl PrsView {
             .flex()
             .flex_col()
             .min_h_0()
-            .child(self.scope_bar(project, projects, cx))
             .children(stale)
-            .children(refreshing)
-            .child(content)
+            .child(
+                div()
+                    .id("prs-rows")
+                    .debug_selector(|| "prs-rows".into())
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(S2))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .px(px(S4))
+                    .pt(px(S5 + S1))
+                    .pb(px(S5))
+                    .children(rows)
+                    .children(more),
+            )
+            .into_any_element()
     }
 
     fn retry(&self, project: ProjectKey, cx: &mut Context<Self>) -> AnyElement {
-        ferrite_ui::components::text_button(
-            "prs-retry",
-            ferrite_ui::components::ButtonKind::Plain,
-            "Retry",
-            false,
-            cx,
-        )
+        text_button("prs-retry", ButtonKind::Plain, "Retry", false, cx)
             .debug_selector(|| "prs-retry".into())
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
@@ -634,90 +538,44 @@ impl PrsView {
             .into_any_element()
     }
 
-    /// A PR of the list: its state's glyph, its number and title, then who
-    /// opened it, between which branches, and when it was last touched.
+    /// A PR of the list: its mark, its title, then its number, who opened
+    /// it, between which branches, and when it was last touched.
     fn row(&self, row: &WirePrRow, cx: &mut Context<Self>) -> AnyElement {
-        use ferrite_ui::theme::*;
         let number = row.number;
-        let tone = PrTone::of_wire(row.state, row.draft);
-        let marked = self.selected == Some(number);
         let id = SharedString::from(format!("prs-row-{number}"));
         let selector = id.to_string();
-        let key = ferrite_ui::pointer::hover_key(&gpui::ElementId::from(id.clone()));
-        let age = crate::pull_request::read::stamp_age(&row.updated_at);
+        let age = row_age(&row.updated_at).map(|age| format!(" \u{b7} {age}"));
         let meta = format!(
-            "{} \u{b7} {} \u{2192} {}{}{age}",
+            "#{number} \u{b7} {} \u{b7} {} \u{2192} {}{}",
             row.author,
             row.head,
             row.base,
-            if age.is_empty() { "" } else { " \u{b7} " },
+            age.unwrap_or_default(),
         );
-        div()
-            .id(id)
-            .debug_selector(move || selector.clone())
-            .flex()
-            .flex_shrink_0()
-            .items_start()
-            .gap(px(S5))
-            .px(px(S4))
-            .py(px(S4))
-            .rounded(px(R_CTL))
-            .map(|line| {
-                if marked {
-                    line.hover_carried(key)
-                } else {
-                    line.hover_raised(key)
-                }
-            })
-            .child(div().flex_shrink_0().mt(px(S1)).child(icon(
-                tone.glyph(),
-                ICON_SM,
-                tone.ink(),
-            )))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(W_LABEL)
-                            .text_color(rgb(TEXT))
-                            .child(SharedString::from(row.title.clone())),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(T_SM))
-                            .text_color(rgb(TEXT_2))
-                            .child(SharedString::from(format!("#{number} \u{b7} {meta}"))),
-                    ),
-            )
-            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                view.open_detail(number, cx);
-            }))
-            .into_any_element()
+        two_line_row(
+            id,
+            row_mark(row),
+            row.title.clone(),
+            meta,
+            self.selected == Some(number),
+            cx,
+        )
+        .debug_selector(move || selector.clone())
+        .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            view.open_detail(number, cx);
+        }))
+        .into_any_element()
     }
 
-    /// The open PR: a way back to the list, its number on the forge, then
-    /// the views a Thread's PR tab has, drawn by the reader.
+    /// The open PR: the views a Thread's PR tab has, drawn by the reader.
     fn detail(
         &self,
         (target, tab): (PrTarget, PrTab),
         stops: &HashMap<PrStop, FocusHandle>,
         cx: &mut Context<Self>,
     ) -> Div {
-        use ferrite_ui::theme::*;
-        let number = target.number;
         let reader = self.reader.read(cx);
-        let snapshot = reader.snapshot(target);
-        let url = snapshot.map(|pr| pr.url.clone());
-        let tone = snapshot.map(PrTone::of_snapshot);
         let shown = PrShown {
             target,
             tab,
@@ -725,67 +583,13 @@ impl PrsView {
         };
         let code = (tab == PrTab::Code).then(|| self.code.clone());
         let content = reader.pr_content(shown, code, stops, &self.reader.downgrade());
-        let tone = tone.or_else(|| {
-            let row = self.rows().iter().find(|row| row.number == number)?;
-            Some(PrTone::of_wire(row.state, row.draft))
-        });
-        let back = div()
-            .id("prs-back")
-            .debug_selector(|| "prs-back".into())
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(S2))
-            .h(px(CTL_SM))
-            .px(px(S4))
-            .rounded(px(R_CTL))
-            .text_color(rgb(TEXT_2))
-            .hover_raised(ferrite_ui::pointer::hover_key(&gpui::ElementId::from(
-                "prs-back",
-            )))
-            .child(icon(icons::BACK, ICON_SM, TEXT_2))
-            .child("Pull requests")
-            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                view.close_detail(cx);
-            }));
-        let open = url.map(|url| {
-            div()
-                .id("prs-open-external")
-                .debug_selector(|| "prs-open-external".into())
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .gap(px(S2))
-                .cursor_pointer()
-                .text_color(rgb(TEXT_2))
-                .hover(|link| link.underline())
-                .child("Open on the forge")
-                .child(icon(icons::EXTERNAL, ICON_SM, TEXT_2))
-                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.open_url(&url)))
-        });
         div()
             .debug_selector(|| "prs-detail".into())
             .flex_1()
             .flex()
             .flex_col()
             .min_h_0()
-            .text_size(px(T_SM))
-            .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(px(S4))
-                    .h(px(CTL + S6))
-                    .px(px(S4))
-                    .border_b(px(HAIRLINE_W))
-                    .border_color(ferrite_ui::theme::LINE)
-                    .child(back)
-                    .child(div().flex_1())
-                    .children(open)
-                    .children(tone.map(crate::pull_request::pr_pill)),
-            )
+            .text_size(px(ferrite_ui::theme::T_SM))
             .child(content)
     }
 }
@@ -820,32 +624,88 @@ impl Render for PrsView {
     }
 }
 
-/// The way past a list's cap: the repository's PR index, when one of the
-/// rows names it.
-fn pr_more_link(
-    id: &'static str,
-    said: String,
-    index: Option<String>,
-    cx: &mut Context<PrsView>,
-) -> AnyElement {
+/// A row's mark (the prototype's `mk`): while open, its head's checks
+/// rolled up, running, passed or failed, none when none ran; once merged
+/// or closed, that state's ink (`PrTone`).
+fn row_mark(row: &WirePrRow) -> Option<Mark> {
+    let tone = PrTone::of_wire(row.state, row.draft);
+    if tone.settled() {
+        return Some(Mark::Dot(tone.ink()));
+    }
+    use ferrite_ui::theme::{DANGER, OK};
+    match row.checks? {
+        WireCheckStatus::Running | WireCheckStatus::Pending => Some(Mark::Working),
+        WireCheckStatus::Success => Some(Mark::Dot(OK)),
+        WireCheckStatus::Failure => Some(Mark::Dot(DANGER)),
+        WireCheckStatus::Skipped | WireCheckStatus::Unknown => None,
+    }
+}
+
+/// A row's age as the sidebar says a Thread's: `now` in its first minute,
+/// then `since_label`'s shorthand; none for a stamp that does not read.
+fn row_age(stamp: &str) -> Option<SharedString> {
+    let at = ferrite_core::clock::parse_stamp(stamp)?;
+    let age = ferrite_ui::age::since_label(at, ferrite_core::clock::system_time());
+    Some(if age.is_empty() { "now".into() } else { age })
+}
+
+/// What stands in a list's place while it says something: its title, a
+/// line under it and what to do, centred.
+fn notice(id: &'static str, title: SharedString, hint: SharedString, action: AnyElement) -> Div {
     use ferrite_ui::theme::*;
     div()
-        .id(id)
         .debug_selector(move || id.into())
+        .flex_1()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(S4))
+        .px(px(S6))
+        .child(div().font_weight(W_LABEL).text_color(rgb(TEXT)).child(title))
+        .child(
+            div()
+                .text_size(px(T_SM))
+                .text_color(rgb(TEXT_2))
+                .text_center()
+                .child(hint),
+        )
+        .child(action)
+}
+
+/// A list's quiet word in its place: reading, or none to list.
+fn quiet(id: &'static str, text: &'static str) -> AnyElement {
+    use ferrite_ui::theme::*;
+    div()
+        .debug_selector(move || id.into())
+        .flex_1()
         .flex()
         .items_center()
-        .gap(px(S2))
-        .px(px(S4))
-        .py(px(S4))
+        .justify_center()
         .text_color(rgb(TEXT_2))
-        .when_some(index, |link, index| {
-            link.cursor_pointer()
-                .hover(|link| link.underline())
-                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.open_url(&index)))
-        })
-        .child(SharedString::from(said))
-        .child(icon(icons::EXTERNAL, ICON_SM, TEXT_2))
+        .child(text)
         .into_any_element()
+}
+
+/// The way past a list's cap: the repository's PR index, when one of the
+/// rows names it.
+fn more_link(shown: usize, index: Option<String>, cx: &mut Context<PrsView>) -> AnyElement {
+    let said = format!("Showing the {shown} most recently updated. See all on the forge");
+    text_button(
+        "prs-more",
+        ButtonKind::Quiet,
+        led(icons::EXTERNAL, said, ButtonKind::Quiet.ink()),
+        index.is_none(),
+        cx,
+    )
+    .debug_selector(|| "prs-more".into())
+    .self_start()
+    .on_click(move |_: &ClickEvent, _, cx| {
+        if let Some(index) = &index {
+            cx.open_url(index);
+        }
+    })
+    .into_any_element()
 }
 
 #[cfg(test)]

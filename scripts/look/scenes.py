@@ -27,6 +27,10 @@ Seeding, with no model and no network:
   `codex` (fixtures/bin/codex) only answers --version: it outranks the
   installed Codex, so the model picker shows Ferrite's own Codex list. Both
   are linked from /tmp/ferrite-look/bin-<run>, the path Settings › About shows.
+- The forge is the host's `gh` with a config of the run's own, which sends
+  every request to a Unix socket scenes.py answers (forge.py): the
+  prototype's pull requests, and no PR for any branch. The run's repo has a
+  GitHub origin only while the Pull requests state shows it.
 - The run's repo (Project 1, renamed Ferrite) gets a small Rust tree with a
   branch `feat/one-token-set` three commits ahead of main plus uncommitted
   edits, so Changes, Review and the @ menu have real content. Storefront,
@@ -70,6 +74,8 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+import forge
 
 HERE = Path(__file__).resolve().parent
 CHECKOUT = HERE.parent.parent
@@ -116,6 +122,7 @@ class Run:
         # Links to the fake CLIs, so Settings › About names this path and
         # not the checkout's.
         self.bin = Path(f"/tmp/ferrite-look/bin-{run_id}")
+        self.forge = forge.Forge(f"/tmp/ferrite-look/gh-{run_id}")
         self.evidence = CHECKOUT / "target" / "verify-ferrite" / run_id
         env = dict(os.environ)
         for name in ("FERRITE_SOCKET", "FERRITE_THREAD_ID", "FERRITE_BIN"):
@@ -126,6 +133,7 @@ class Run:
         env["FV_RUN"] = run_id
         env["SHELL"] = "/bin/zsh"
         env["ZDOTDIR"] = str(FIXTURES / "zsh")  # the Terminal tab's prompt and test run
+        env.update(forge.env(self.forge.folder))
         env.update(extra_env or {})
         self.env = env
         self.launched = False
@@ -153,6 +161,7 @@ class Run:
         self.bin.mkdir(parents=True)
         for cli in (FIXTURES / "bin").iterdir():
             (self.bin / cli.name).symlink_to(cli)
+        self.forge.start()
         started = time.monotonic()
         self.fv("launch", self.id)
         self.launched = True
@@ -164,6 +173,7 @@ class Run:
             self.launched = False
         shutil.rmtree(self.signals, ignore_errors=True)
         shutil.rmtree(self.bin, ignore_errors=True)
+        self.forge.stop()
 
     def cli(self, *args, check=True):
         done = self.fv("cli", "--", *args, check=check)
@@ -938,7 +948,7 @@ for _sid, _press, _landmark, _note in (
         ("factory-workflows", "factory-tab-workflows", "workflows-empty", "the Workflows tab: none yet"),
         ("factory-archive", "factory-archive", "factory-archive-list", "the Archive"),
         ("factory-new-task", "factory-new-task", "new-task-card", "the New task sheet"),
-        ("factory-task", "factory-card-t-3", "task-panel", "a Task that asks a question, opened")):
+        ("factory-task", "factory-card-t-5", "task-panel", "a Task that asks a question, opened")):
     def _factory_driver(press, landmark):
         def driver(look):
             factory_board(look)
@@ -952,9 +962,11 @@ for _sid, _press, _landmark, _note in (
 @state("prs", "The Pull requests board.", panel=False)
 def s_prs(look):
     look.main("")
+    git(look.run.repo, "remote", "add", "origin", f"{forge.REPOSITORY}.git")
     look.run.click("nav-pull-requests")
     look.run.wait("prs-board")
-    time.sleep(1.0)
+    look.run.wait(f"prs-row-{forge.PULL_REQUESTS[-1][0]}")
+    time.sleep(0.4)
 
 
 @state("settings", "Settings › Connections.", panel=False)
@@ -1349,15 +1361,29 @@ def s_allowance_warning(look):
 
 
 def seed_factory(look):
+    """The prototype's board: two at work at once (Settings › Behaviour), so
+    the Tasks that end, give up or ask go first and free their places, then
+    two hold Working and the last three wait in Queued."""
     def build():
         run = look.run
         project = run.cli("project", "list")["projects"]
         pid = next(p["id"] for p in project if p["label"] == "Storefront")
-        for title in ("Checkout keeps the cart", "Toast timing for a finish", "Which currency for refunds?",
-                      "Push to the release branch", "Rate limit the sign-in route", "Lightbox closes on Escape",
-                      "Tax rounding in the invoice PDF", "Empty state for search", "Nav rail folds at 208px"):
-            run.cli("task", "start", title, "--project", pid)
-        time.sleep(8.0)
+        run.key("cmd-,")
+        run.wait("settings-card")
+        run.click("settings-page-behaviour")
+        run.click("settings-factory-limit-0")
+        run.key("escape")
+        started = {}
+        for title in ("Upgrade Postgres to 18", "Mermaid diagrams draw on screen", "Allowance warning at 80%",
+                      "Session import picker", "Which currency for refunds?", "Push to the release branch",
+                      "Checkout keeps the cart", "Toast timing for a finish", "Rate limit the sign-in route",
+                      "Lightbox closes on Escape", "Tax rounding in the invoice PDF", "Empty state for search",
+                      "Nav rail folds at 208px"):
+            started[title] = run.cli("task", "start", title, "--project", pid)["task"]["id"]
+        time.sleep(10.0)
+        # Unable to go on, it waits on you; stopped, it is the Stopped lane's.
+        run.cli("task", "stop", started["Upgrade Postgres to 18"])
+        time.sleep(1.0)
     look.once("factory", build)
 
 
@@ -1479,6 +1505,8 @@ def settle(look, sid):
         pointer_off_nav(look)
     if sid == "ghost-text":
         toggle_suggestions(look)
+    if sid == "prs":  # the repo off the forge again
+        git(look.run.repo, "remote", "remove", "origin")
     if sid == "shelf-parked":  # the shelf folded on its last row, the list back at its top
         for key in ("cmd-shift-e", "end", "left", "home", "escape"):
             look.run.key(key)

@@ -1,4 +1,4 @@
-//! The open Task's panel beside the Board's columns or the Archive's list:
+//! The open Task's panel beside the Board's lanes or the Archive's list:
 //! its status, Stop, Resume, Delete and Close, its tabs, and the tab shown:
 //! the Overview with the Task's say and pull request, Activity, Context,
 //! and its Worker tab, which draws the Worker's Pane the window lays out,
@@ -8,6 +8,8 @@ use ferrite_core::factory_board::{self, Status, Task};
 use ferrite_core::protocol::TaskAction;
 use ferrite_core::ThreadKey;
 use ferrite_pane::cell::CellSlot;
+use ferrite_ui::components::{led, row_button, text_button, ButtonKind};
+use ferrite_ui::status_mark::{status_mark, Mark};
 use gpui::prelude::*;
 use gpui::{div, px, rgb, AnyElement, ClickEvent, Context, SharedString};
 
@@ -138,7 +140,7 @@ impl FactoryView {
                     .gap(px(S4))
                     .text_size(px(T_SM))
                     .text_color(rgb(TEXT_2))
-                    .child(ferrite_ui::status_mark::dot(status_ink(task.status)))
+                    .child(status_mark(Some(Mark::Dot(status_ink(task.status)))))
                     .child(task.status.word())
                     .child("\u{b7}")
                     .child(SharedString::from(factory_board::agent_label(&task.agent)))
@@ -158,23 +160,10 @@ impl FactoryView {
             .border_color(LINE);
         for each in TaskTab::ALL {
             let key = format!("task-tab-{}", each.key());
-            let selected = each == tab;
+            let selector = key.clone();
             tabs = tabs.child(
-                div()
-                    .id(SharedString::from(key.clone()))
-                    .debug_selector(move || key.clone())
-                    .px(px(S4))
-                    .h(px(CTL))
-                    .flex()
-                    .items_center()
-                    .rounded(px(R_CTL))
-                    .cursor_pointer()
-                    .text_size(px(T_MD))
-                    .font_weight(if selected { W_LABEL } else { W_BODY })
-                    .text_color(rgb(if selected { TEXT } else { TEXT_2 }))
-                    .when(selected, |tab| tab.bg(SEL))
-                    .when(!selected, |tab| tab.hover(|tab| tab.bg(HOVER)))
-                    .child(each.word())
+                ferrite_ui::controls::tab(SharedString::from(key), each.word(), each == tab, cx)
+                    .debug_selector(move || selector.clone())
                     .on_click(
                         cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(FactoryEvent::Tab(each))),
                     ),
@@ -187,19 +176,6 @@ impl FactoryView {
                 let why_said = task.oversight.question.is_some()
                     || task.oversight.permission.is_some()
                     || task.status == Status::Approval;
-                let line = |label: &'static str, text: String| {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(S1))
-                        .child(
-                            div()
-                                .text_size(px(T_SM))
-                                .text_color(rgb(TEXT_2))
-                                .child(label),
-                        )
-                        .child(div().child(SharedString::from(text)))
-                };
                 div()
                     .id("task-overview")
                     .debug_selector(|| "task-overview".into())
@@ -214,15 +190,15 @@ impl FactoryView {
                         task.result
                             .clone()
                             .filter(|_| task.status != Status::Approval)
-                            .map(|result| line("Result", result)),
+                            .map(|result| fact("Result", result)),
                     )
                     .children(
                         task.reason
                             .clone()
                             .filter(|_| !why_said)
-                            .map(|reason| line("Why", reason).debug_selector(|| "task-why".into())),
+                            .map(|reason| fact("Why", reason).debug_selector(|| "task-why".into())),
                     )
-                    .child(line("Status", task.status.word().to_string()))
+                    .child(fact("Status", task.status.word().to_string()))
                     .children(crate::direction::says(task).then(|| self.leaves.direction.clone()))
                     .children(crate::delivery::task_delivery(task, cx))
                     .into_any_element()
@@ -243,38 +219,12 @@ impl FactoryView {
                         None => entry.text.clone(),
                     };
                     list = list.child(
-                        div()
-                            .debug_selector(move || format!("task-activity-{at}"))
-                            .flex()
-                            .gap(px(S4))
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .w(px(64.))
-                                    .text_size(px(T_SM))
-                                    .text_color(rgb(TEXT_2))
-                                    .child(who),
-                            )
-                            .child(div().flex_1().min_w_0().child(SharedString::from(text))),
+                        fact(who, text).debug_selector(move || format!("task-activity-{at}")),
                     );
                 }
                 list.into_any_element()
             }
             TaskTab::Context => {
-                let fact = |label: &'static str, text: String| {
-                    div()
-                        .flex()
-                        .gap(px(S4))
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .w(px(80.))
-                                .text_size(px(T_SM))
-                                .text_color(rgb(TEXT_2))
-                                .child(label),
-                        )
-                        .child(div().flex_1().min_w_0().child(SharedString::from(text)))
-                };
                 div()
                     .id("task-context")
                     .debug_selector(|| "task-context".into())
@@ -353,6 +303,17 @@ impl FactoryView {
 }
 
 /// An earlier Worker's transcript, to read: no Composer, nothing to send.
+/// A fact the panel states: its small label over what it says.
+fn fact(label: &'static str, text: String) -> gpui::Div {
+    use ferrite_ui::theme::{S1, TEXT_2, T_SM};
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(S1))
+        .child(div().text_size(px(T_SM)).text_color(rgb(TEXT_2)).child(label))
+        .child(div().min_w_0().child(SharedString::from(text)))
+}
+
 fn worker_read(text: String, cx: &mut Context<FactoryView>) -> AnyElement {
     use ferrite_ui::theme::*;
     let text = if text.trim().is_empty() {
@@ -369,17 +330,18 @@ fn worker_read(text: String, cx: &mut Context<FactoryView>) -> AnyElement {
         .gap(px(S4))
         .p(px(S6))
         .child(
-            div()
-                .id("task-worker-read-back")
-                .debug_selector(|| "task-worker-read-back".into())
-                .cursor_pointer()
-                .text_size(px(T_SM))
-                .text_color(rgb(TEXT_2))
-                .hover(|style| style.text_color(rgb(TEXT)))
-                .child("\u{2190} Its agents")
-                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
-                    cx.emit(FactoryEvent::ReadWorker(None))
-                })),
+            text_button(
+                "task-worker-read-back",
+                ButtonKind::Quiet,
+                led(ferrite_ui::icons::ARROW_LEFT, "Its agents", ButtonKind::Quiet.ink()),
+                false,
+                cx,
+            )
+            .debug_selector(|| "task-worker-read-back".into())
+            .self_start()
+            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                cx.emit(FactoryEvent::ReadWorker(None))
+            })),
         )
         .child(
             div()
@@ -415,30 +377,26 @@ fn worker_history(task: &Task, workers: Vec<HadWorker>, cx: &mut Context<Factory
         );
     for (at, HadWorker { thread, step }) in workers.into_iter().enumerate() {
         let name = step.unwrap_or_else(|| "Agent".to_string());
+        let content = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(S4))
+            .child(div().flex_1().min_w_0().truncate().child(SharedString::from(name)))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(T_SM))
+                    .text_color(rgb(TEXT_3))
+                    .child(SharedString::from(format!("Thread {}", thread.thread().get()))),
+            );
         list = list.child(
-            div()
-                .id(SharedString::from(format!("task-worker-history-{at}")))
+            row_button(SharedString::from(format!("task-worker-history-{at}")), content, false, cx)
                 .debug_selector(move || format!("task-worker-history-{at}"))
-                .cursor_pointer()
-                .hover(|style| style.bg(SEL))
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                     cx.emit(FactoryEvent::ReadWorker(Some(thread)))
-                }))
-                .flex()
-                .gap(px(S4))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(SharedString::from(name)),
-                )
-                .child(
-                    div()
-                        .text_size(px(T_SM))
-                        .text_color(rgb(TEXT_2))
-                        .child(SharedString::from(format!("Thread {}", thread.thread().get()))),
-                ),
+                })),
         );
     }
     list.into_any_element()
