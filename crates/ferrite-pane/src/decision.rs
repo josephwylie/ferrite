@@ -23,7 +23,6 @@ use gpui::prelude::*;
 use gpui::{actions, div, px, rgb, AnyElement, App, Div, ElementId, SharedString, Stateful};
 
 use ferrite_ui::{choice, components};
-use ferrite_ui::pointer::{Pointer, PointerPressed};
 use ferrite_ui::theme;
 
 mod cards;
@@ -996,6 +995,7 @@ pub fn key_action(
     verb: &'static str,
     with_verb: bool,
 ) -> Stateful<Div> {
+    use ferrite_ui::pointer::{Pointer as _, PointerPressed as _};
     div()
         .id(id)
         .group(id)
