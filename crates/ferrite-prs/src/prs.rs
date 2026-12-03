@@ -352,7 +352,7 @@ impl PrsView {
     /// The open PR's tools in the view head: `Open on the forge` once it
     /// has been read, then its state as last read, else as its row said.
     fn detail_tools(&self, target: PrTarget, cx: &mut Context<Self>) -> Div {
-        use ferrite_ui::theme::{S4, TEXT_2, W_LABEL};
+        use ferrite_ui::theme::{S4, TEXT_2};
         let snapshot = self.reader.read(cx).snapshot(target);
         let url = snapshot.map(|pr| pr.url.clone());
         let tone = snapshot.map(PrTone::of_snapshot).or_else(|| {
@@ -368,14 +368,7 @@ impl PrsView {
                     cx.open_url(&url);
                 })
         });
-        let state = tone.map(|tone| {
-            ferrite_ui::components::chip()
-                .debug_selector(|| "prs-state".into())
-                .font_weight(W_LABEL)
-                .text_color(rgb(tone.ink()))
-                .child(icons::icon(tone.glyph(), ferrite_ui::theme::ICON_SM, tone.ink()))
-                .child(tone.label())
-        });
+        let state = tone.map(|tone| tone.chip().debug_selector(|| "prs-state".into()));
         div()
             .flex()
             .items_center()
@@ -582,7 +575,7 @@ impl PrsView {
             branch: false,
         };
         let code = (tab == PrTab::Code).then(|| self.code.clone());
-        let content = reader.pr_content(shown, code, stops, &self.reader.downgrade());
+        let content = reader.pr_content(shown, code, stops, &self.reader.downgrade(), cx);
         div()
             .debug_selector(|| "prs-detail".into())
             .flex_1()

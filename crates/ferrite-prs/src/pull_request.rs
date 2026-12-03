@@ -42,7 +42,7 @@ use ferrite_core::protocol::{
 };
 use ferrite_core::pull_request::{PrSource, PrState, PrTarget};
 use ferrite_core::ThreadKey;
-use ferrite_ui::components::{IconSize, MenuDoor};
+use ferrite_ui::components::{text_button, ButtonKind, IconSize, MenuDoor};
 use ferrite_ui::icons::{self, icon};
 use ferrite_ui::menu;
 use ferrite_ui::pointer::{Pointer as _, PointerPressed as _};
@@ -123,6 +123,16 @@ impl PrTone {
 
     pub fn settled(self) -> bool {
         matches!(self, Self::Merged | Self::Closed)
+    }
+
+    /// The state as the one chip: its glyph and word in its ink.
+    pub fn chip(self) -> Div {
+        use ferrite_ui::theme::*;
+        ferrite_ui::components::chip()
+            .font_weight(W_LABEL)
+            .text_color(rgb(self.ink()))
+            .child(icon(self.glyph(), ICON_SM, self.ink()))
+            .child(self.label())
     }
 }
 
@@ -679,7 +689,7 @@ impl PullRequestView {
             .text_size(px(T_SM))
             .child(self.pr_header(target, shown.branch, reading, more, &stops, cx))
             .children(self.pr_action_notice(target, cx))
-            .child(self.pr_content(shown, code, &stops, &this))
+            .child(self.pr_content(shown, code, &stops, &this, cx))
             .into_any_element()
     }
 
@@ -694,6 +704,7 @@ impl PullRequestView {
         code: Option<AnyView>,
         stops: &HashMap<PrStop, FocusHandle>,
         this: &WeakEntity<Self>,
+        cx: &gpui::App,
     ) -> Div {
         let PrShown { target, tab, branch } = shown;
         let read = self.reads.get(target);
@@ -710,7 +721,7 @@ impl PullRequestView {
         };
         let notice = read.and_then(|read| match (read.reading(), read.failure()) {
             (true, _) if snapshot.is_some() => Some(pr_refreshing()),
-            (_, Some(failure)) => Some(pr_failed(target, failure, snapshot.is_some(), this)),
+            (_, Some(failure)) => Some(pr_failed(target, failure, snapshot.is_some(), this, cx)),
             _ => None,
         });
         div()
@@ -799,7 +810,7 @@ impl PullRequestView {
                     }),
             );
         let primary = if tone.settled() || !branch_pr {
-            pr_pill(tone).into_any_element()
+            tone.chip().debug_selector(|| "pr-pill".into()).into_any_element()
         } else {
             self.pr_primary(target, tone, stops, cx)
         };
@@ -955,8 +966,9 @@ impl PullRequestView {
         use ferrite_ui::theme::*;
         let (said, ink, buttons) = self.pr_action_words(target)?;
         let buttons = buttons.into_iter().map(|(id, label, retry)| {
-            let chip =
-                pr_chip(id, label).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+            let chip = text_button(id, ButtonKind::Plain, label, false, cx)
+                .debug_selector(move || id.into())
+                .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     if retry {
                         view.retry(target, cx);
@@ -970,7 +982,7 @@ impl PullRequestView {
             if retry {
                 chip
             } else {
-                chip.w(px(PR_LEAVE_CHIP_W)).justify_center()
+                chip.w(px(PR_LEAVE_CHIP_W))
             }
         });
         Some(
@@ -1336,6 +1348,7 @@ impl PullRequestView {
                         .rounded(px(R_CTL))
                         .bg(SEL)
                         .font_family(FONT_CODE)
+                        .font_weight(W_CODE)
                         .text_size(px(T_SM))
                         .text_color(rgb(TEXT_2))
                         .overflow_x_hidden()
@@ -1418,6 +1431,7 @@ fn pr_failed(
     failure: &PrFailure,
     stale: bool,
     this: &WeakEntity<PullRequestView>,
+    cx: &gpui::App,
 ) -> AnyElement {
     use ferrite_ui::theme::*;
     let said = if stale {
@@ -1429,10 +1443,12 @@ fn pr_failed(
     } else {
         failure.note.clone()
     };
-    let retry = pr_chip("pr-retry", "Retry").on_click(on(this, move |_, _: &ClickEvent, _, cx| {
-        cx.stop_propagation();
-        cx.emit(PrEvent::Read(target));
-    }));
+    let retry = text_button("pr-retry", ButtonKind::Plain, "Retry", false, cx)
+        .debug_selector(|| "pr-retry".into())
+        .on_click(on(this, move |_, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            cx.emit(PrEvent::Read(target));
+        }));
     div()
         .debug_selector(|| "pr-failed".into())
         .flex()
@@ -1486,29 +1502,6 @@ fn pr_more(id: &'static str, said: &'static str, url: &str) -> AnyElement {
         .child(icon(icons::EXTERNAL, ICON_SM, TEXT_2))
         .on_click(move |_: &ClickEvent, _, cx| cx.open_url(&url))
         .into_any_element()
-}
-
-/// A merged or closed PR's pill (T3's outline Badge): its state's icon and
-/// word in its ink.
-pub(crate) fn pr_pill(tone: PrTone) -> Div {
-    use ferrite_ui::theme::*;
-    div()
-        .debug_selector(|| "pr-pill".into())
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(S2))
-        .h(px(CTL_SM))
-        .min_w(px(CTL_SM))
-        .px(px(S3))
-        .rounded(px(R_CARD))
-        .border_1()
-        .border_color(LINE)
-        .bg(HOVER)
-        .font_weight(W_LABEL)
-        .text_color(rgb(tone.ink()))
-        .child(icon(tone.glyph(), ICON, tone.ink()))
-        .child(tone.label())
 }
 
 /// A refresh over the last good content: it stays, a mark turns above it.
@@ -1681,25 +1674,6 @@ fn pr_copyable(id: &'static str, text: String, tooltip: &'static str) -> gpui::S
         .on_click(move |_: &ClickEvent, _, cx| {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(value.clone()))
         })
-}
-
-fn pr_chip(id: &'static str, label: &'static str) -> gpui::Stateful<Div> {
-    use ferrite_ui::theme::*;
-    div()
-        .id(id)
-        .debug_selector(|| id.into())
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .h(px(CTL_SM))
-        .px(px(S4))
-        .rounded(px(R_CTL))
-        .bg(SEL)
-        .font_weight(W_LABEL)
-        .text_color(rgb(TEXT))
-        .hover_control(ferrite_ui::pointer::hover_key(&gpui::ElementId::from(id)))
-        .press_control()
-        .child(label)
 }
 
 fn pr_note(note: SharedString) -> AnyElement {
