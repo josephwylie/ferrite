@@ -612,36 +612,29 @@ fn a_sent_prompt_shows_stop_before_its_first_event(cx: &mut TestAppContext) {
     );
 }
 
-/// The primary actions: while a turn runs with something typed, stop
-/// stands beside send, each a `CTL` square, so the operator can steer or
-/// interrupt from the same row. Each does its own act.
+/// The one primary button (the prototype's `.send`): while a turn runs
+/// with something typed, Steer stands where Stop stood, the same `CTL`
+/// square, and Stop is gone; Esc still stops the turn (the queue test).
 #[gpui::test]
-fn a_running_turn_with_text_shows_stop_beside_send(cx: &mut TestAppContext) {
-    let (mut core, fake) = cockpit("stop-beside-send", 1);
+fn a_running_turn_with_text_steers_where_stop_stood(cx: &mut TestAppContext) {
+    let (mut core, _fake) = cockpit("steer-for-stop", 1);
     let thread = core.threads()[0];
     let _ = core.send(thread, "Go".into());
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1200.), px(800.)));
     tick(cx);
-    assert!(cx.debug_bounds("composer-stop").is_some(), "stop alone");
+    let stop = cx.debug_bounds("composer-stop").expect("stop alone");
     assert!(cx.debug_bounds("composer-send").is_none(), "no send when empty");
+    assert_eq!(stop.size.width, px(ferrite_ui::theme::CTL));
     view.update(cx, |view, cx| {
         view.panes[0]
             .composer(cx)
             .update(cx, |composer, cx| composer.set("Also this".into(), cx));
     });
     tick(cx);
-    let stop = cx.debug_bounds("composer-stop").expect("stop stays");
-    let send = cx.debug_bounds("composer-send").expect("send joins it");
-    assert!(stop.right() <= send.left(), "stop before send: {stop:?} / {send:?}");
-    assert_eq!(stop.size.width, px(ferrite_ui::theme::CTL));
-    assert_eq!(send.size.width, px(ferrite_ui::theme::CTL));
-    cx.simulate_click(stop.center(), gpui::Modifiers::none());
-    tick(cx);
-    assert_eq!(*fake.interrupts.borrow(), 1, "stop interrupts");
-    view.read_with(cx, |view, cx| {
-        assert_eq!(view.panes[0].read(cx).composer.read(cx).text(), "Also this", "and keeps the text");
-    });
+    let steer = cx.debug_bounds("composer-send").expect("steer");
+    assert!(cx.debug_bounds("composer-stop").is_none(), "one button");
+    assert_eq!(steer, stop, "steer stands where stop stood");
 }
 
 /// T3's model trigger: the provider's mark leads the chip, then the model,

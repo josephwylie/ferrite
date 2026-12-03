@@ -32,7 +32,7 @@ pub const TUNING_PENDING_HINT: &str = "Available once the last change is accepte
 /// Whether a turn runs on this Thread for the stop affordances: from the
 /// moment a prompt is sent — before the provider's first event, which
 /// `busy` waits for — through a starting Session to the turn's end. The
-/// Composer reads it (`pane::primary_actions`), so a way to stop is in view
+/// Composer reads it (`pane::Primary`), so a way to stop is in view
 /// from the first frame.
 pub fn turn_running(open: &ThreadView) -> bool {
     open.busy() || open.operator_turn()
@@ -240,16 +240,15 @@ pub(super) fn toolbar(
         mode,
         ring,
         model: model_chip,
-        stop: stop_button(running, line_empty, asks, cx),
         // A draft waiting on a copy is sent there once it is in.
-        send: send_button(running, line_empty, asks, cx).filter(|_| !waits),
+        primary: (!waits).then(|| primary_button(running, line_empty, asks, cx)),
         head,
         queue,
     }
 }
 
 /// Whether this Pane's turn runs, and whether its line is empty: what
-/// decides its primary actions (`pane::primary_actions`).
+/// decides its primary button (`pane::Primary`).
 fn running_and_empty(
     thread: Option<ThreadKey>,
     pane: &Entity<PaneView>,
@@ -459,26 +458,17 @@ fn queue_acts(
         .collect()
 }
 
-/// Send: Enter's act, steering a running turn (`pane::primary_actions`).
-fn send_button(running: bool, empty: bool, asks: &PaneAsks, cx: &App) -> Option<AnyElement> {
-    if !pane::primary_actions(running, empty).send {
-        return None;
-    }
-    let button = pane::send_button(running, cx)
-        .on_click(asks.press(PaneAsk::Send))
-        .into_any_element();
-    Some(button)
-}
-
-/// Stop, while the turn runs: Esc's act, which keeps what is typed.
-fn stop_button(running: bool, empty: bool, asks: &PaneAsks, cx: &App) -> Option<AnyElement> {
-    if !pane::primary_actions(running, empty).stop {
-        return None;
-    }
-    let button = pane::stop_button(cx)
-        .on_click(asks.press(PaneAsk::Stop))
-        .into_any_element();
-    Some(button)
+/// The primary button, pressed: Stop is Esc's act, Send and Steer Enter's.
+fn primary_button(running: bool, empty: bool, asks: &PaneAsks, cx: &App) -> AnyElement {
+    let primary = pane::Primary::of(running, empty);
+    let ask = if primary == pane::Primary::Stop {
+        PaneAsk::Stop
+    } else {
+        PaneAsk::Send
+    };
+    pane::primary_button(primary, cx)
+        .on_click(asks.press(ask))
+        .into_any_element()
 }
 
 /// The box's `+` and its menu (Claude's), as it reads for Pane `index`:

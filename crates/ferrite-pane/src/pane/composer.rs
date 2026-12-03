@@ -95,26 +95,42 @@ pub fn attach_button(open: bool, cx: &gpui::App) -> gpui::component::button::But
     .tip_unless_open(open, "Attach files")
 }
 
-/// Which of the Composer's primary actions stand: Send at rest, as the
-/// prototype's card always shows it; stop while a turn runs, and both while
-/// a turn runs with text to steer it (stop first).
+/// The Composer's one primary button, the prototype's `.send` (Send,
+/// steer, Stop: one button): Send at rest, as the prototype's card always
+/// shows it; Stop while a turn runs, Esc's act; Steer while it runs with
+/// text on the line, Enter's act, Esc still stopping it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PrimaryActions {
-    pub stop: bool,
-    pub send: bool,
+pub enum Primary {
+    Send,
+    Steer,
+    Stop,
 }
 
-pub fn primary_actions(running: bool, empty: bool) -> PrimaryActions {
-    PrimaryActions {
-        stop: running,
-        send: !running || !empty,
+impl Primary {
+    pub fn of(running: bool, empty: bool) -> Self {
+        match (running, empty) {
+            (false, _) => Self::Send,
+            (true, false) => Self::Steer,
+            (true, true) => Self::Stop,
+        }
     }
 }
 
-/// Send (`components::send_button`): its arrow, morphing into the steer
-/// glyph while a turn runs (`send_glyph`). The tooltip names the key.
-pub fn send_button(steer: bool, cx: &gpui::App) -> gpui::component::button::Button {
-    let verb = if steer { "Steer" } else { "Send" };
+/// The primary button as `primary` stands (`components::send_button`):
+/// Send's arrow, morphing into the steer glyph (`send_glyph`), or Stop's
+/// square on the interrupt fill. The tooltip names the key.
+pub fn primary_button(primary: Primary, cx: &gpui::App) -> gpui::component::button::Button {
+    if primary == Primary::Stop {
+        return components::send_button(
+            "composer-stop",
+            icon(icons::STOP, theme::ICON, components::send_ink(true)),
+            true,
+            cx,
+        )
+        .debug_selector(|| "composer-stop".into())
+        .tip_with_key("Interrupt", components::bound_chord("cockpit::Interrupt"));
+    }
+    let steer = primary == Primary::Steer;
     components::send_button(
         "composer-send",
         send_glyph(steer, theme::ICON, components::send_ink(false)),
@@ -122,20 +138,7 @@ pub fn send_button(steer: bool, cx: &gpui::App) -> gpui::component::button::Butt
         cx,
     )
     .debug_selector(|| "composer-send".into())
-    .tip_with_key(verb, Some(components::spell_chord("enter")))
-}
-
-/// Stop: the send square interrupting (`components::send_button`), its
-/// `stop` glyph; the tooltip says `Interrupt` and names the key.
-pub fn stop_button(cx: &gpui::App) -> gpui::component::button::Button {
-    components::send_button(
-        "composer-stop",
-        icon(icons::STOP, theme::ICON, components::send_ink(true)),
-        true,
-        cx,
-    )
-    .debug_selector(|| "composer-stop".into())
-    .tip_with_key("Interrupt", components::bound_chord("cockpit::Interrupt"))
+    .tip_with_key(if steer { "Steer" } else { "Send" }, Some(components::spell_chord("enter")))
 }
 
 /// The send circle's glyph, morphing between `arrow-up` and the steer
@@ -178,7 +181,7 @@ fn send_glyph(steer: bool, extent: f32, ink: u32) -> impl IntoElement {
 
 /// The Composer's controls, wired in the cockpit, each where the card lays
 /// it (`composer_card`): in its foot the `+`, the permission picker, then at
-/// the right the plan-usage ring, the model picker, stop and send; on an
+/// the right the plan-usage ring, the model picker and the primary button; on an
 /// empty Thread or a draft, where the work runs in its head row (`head`).
 /// The queue rows carry `queue`, each queued message's action buttons
 /// (`queued_send_now`, `queued_edit`, `queued_close`), in the queue's
@@ -191,9 +194,8 @@ pub struct ComposerControls {
     pub ring: Option<AnyElement>,
     /// The model picker: in a narrow card its words cut first.
     pub model: Option<AnyElement>,
-    /// Stop, while a turn runs (`primary_actions`), before send.
-    pub stop: Option<AnyElement>,
-    pub send: Option<AnyElement>,
+    /// Send, Steer or Stop (`Primary`).
+    pub primary: Option<AnyElement>,
     /// Where the work runs: a draft's pickers, an empty Thread's words.
     pub head: Vec<AnyElement>,
     pub queue: Vec<Vec<AnyElement>>,
@@ -472,9 +474,9 @@ pub(super) fn composer_card(view: &PaneView, transcript: Option<&Transcript>, st
             .overflow_hidden()
             .child(model)
     });
-    let send = controls
-        .send
-        .map(|send| div().flex().flex_shrink_0().ml(px(theme::S2)).child(send));
+    let primary = controls
+        .primary
+        .map(|primary| div().flex().flex_shrink_0().ml(px(theme::S2)).child(primary));
     field = field.child(
         div()
             .debug_selector(|| "composer-toolbar".into())
@@ -492,8 +494,7 @@ pub(super) fn composer_card(view: &PaneView, transcript: Option<&Transcript>, st
             .child(div().flex_1().min_w_0())
             .children(controls.ring)
             .children(model)
-            .children(controls.stop.map(|stop| div().flex().flex_shrink_0().ml(px(theme::S2)).child(stop)))
-            .children(send),
+            .children(primary),
     );
     // Files hovering the Pane: the card's edge in `PRIMARY_RING`, and (last,
     // so it paints over the contents) one line that says what letting go

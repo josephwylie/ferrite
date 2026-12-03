@@ -33,10 +33,9 @@ pub use block::{code, Grid};
 pub use composer::model_label;
 pub use composer::{
     attach_button, composer_row_limit, head_machine, head_word, mode_chip, model_effort_chip,
-    offers_import, ChipMark, ModelChip, permission_mode_label, queued_close, queued_count,
-    primary_actions, queued_edit, queued_send_now, queued_sends_now, queued_takes_back, send_button,
-    stop_button,
-    toolbar_chip, ComposerControls, PrimaryActions,
+    offers_import, ChipMark, ModelChip, permission_mode_label, primary_button, queued_close,
+    queued_count, queued_edit, queued_send_now, queued_sends_now, queued_takes_back,
+    toolbar_chip, ComposerControls, Primary,
 };
 use composer::{composer_card, head_face, ComposerStack};
 pub use composer::in_column;
