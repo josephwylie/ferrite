@@ -58,16 +58,13 @@ impl CockpitView {
                     }),
                 )
             })
-            .absolute()
-            .top(px(theme::WINDOW_PAD))
-            .left(px(self.card_left()))
-            .right(px(self.view_head_end(cx)))
+            .flex_shrink_0()
             .h(px(theme::HEAD))
             .flex()
             .items_center()
             .gap(px(theme::S2))
             .pl(px(self.view_head_pad_l()))
-            .pr(px(theme::S4))
+            .pr(px(theme::S4 + self.caption_room(cx)))
             .font_family(theme::FONT_UI)
             .text_size(px(theme::T_MD))
             .font_weight(theme::W_BODY)
@@ -78,15 +75,13 @@ impl CockpitView {
             .into_any_element()
     }
 
-    /// Where the view head ends, in from the window's right edge: the
-    /// board's edge, or — with no Panel, on Windows — short of the caption
-    /// buttons.
-    fn view_head_end(&self, cx: &gpui::App) -> f32 {
-        let right = self.board_right(cx);
+    /// What the head leaves at its end for the caption buttons: on
+    /// Windows with no Panel beside it, they stand over the card's corner.
+    fn caption_room(&self, cx: &gpui::App) -> f32 {
         if self.panel_drawn_pane(cx).is_none() && ferrite_ui::frame::CUSTOM {
-            right.max(super::panel::tools_inset())
+            super::panel::tools_inset() - theme::WINDOW_PAD
         } else {
-            right
+            0.
         }
     }
 
@@ -94,7 +89,7 @@ impl CockpitView {
     /// arrows while the folded sidebar leaves them over the card.
     fn view_head_pad_l(&self) -> f32 {
         let arrows_end = theme::HISTORY_X + 2.0 * theme::CTL;
-        theme::S6.max(arrows_end + theme::S4 - self.card_left())
+        theme::S6.max(arrows_end + theme::S4 - self.nav_slot_w())
     }
 
     /// The history arrows, over the window's drag strip so they take their

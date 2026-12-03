@@ -1900,11 +1900,7 @@ impl CockpitView {
             window.focus(&wanted, cx);
         }
 
-        // The cards start under the head row (`frame::board_top`), flush to
-        // the panel (`board_bounds`), riding or at rest.
-        let board_top = ferrite_ui::frame::board_top();
-        let panel_w = self.panel_column_w(cx);
-        let frame = || div().flex_1().min_w_0().min_h_0().pt(px(board_top));
+        let frame = || div().flex_1().min_w_0().min_h_0();
         let visible = self.visible_indices(cx);
         // The empty board names the provider CLIs it found: ask once.
         if self.cockpit.read(cx).environment_available()
@@ -1945,16 +1941,14 @@ impl CockpitView {
                 .child(self.pane_slot(visible[0], window, cx))
         };
 
-        // A terminal multiplexer's window (theme WP-C): the sidebar and the
-        // board side by side over the bottom bar, the 1px seam between
-        // them, and the titlebar band laid over their tops. Chrome inherits
-        // Geist (`FONT_UI`) with tabular figures; the transcript and code
-        // set Geist Mono themselves.
+        // The window over its titlebar's drag strip: the sidebar and the
+        // content card (`window_row`), then what floats over them. Chrome
+        // inherits `FONT_UI` with tabular figures.
+        let panel = self.panel_element(window, cx);
+        let card = self.content_card(self.view_head(cx), grid, panel);
         div()
             .flex()
             .flex_col()
-            // `relative`, so the titlebar strip below can lie over the band
-            // the board reserves rather than take a row of its own.
             .relative()
             .size_full()
             .bg(rgb(ferrite_ui::theme::GROUND))
@@ -2195,44 +2189,15 @@ impl CockpitView {
                 view.typing_leaves_control(&event.keystroke, window, cx);
             }))
             .on_action(cx.listener(Self::open_settings))
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .children(self.nav())
-                    // The board lies from the content card's left edge —
-                    // the column's width this frame — so it rides cmd-B
-                    // with the column, every frame (F-12).
-                    .child(
-                        div()
-                            .debug_selector(|| "board".into())
-                            .absolute()
-                            .top_0()
-                            .bottom(px(ferrite_ui::theme::WINDOW_PAD))
-                            .right(px(self.board_right(cx)))
-                            .left(px(self.card_left()))
-                            .flex()
-                            .child(grid),
-                    ),
-            )
-            // The window's own titlebar, where the platform makes the app
-            // draw one. It is the last thing over the band and the first
-            // thing under a menu: an overlay that reached into the band
-            // would be answering the frame's hit test, not its own rows, so
-            // the drag region stands down while one is open.
+            // The titlebar's drag strip lies under the head rows: a press
+            // no control in a row takes falls through to it. The drag
+            // region stands down while an overlay that may reach into the
+            // band is open, as it would answer the frame's hit test there.
             .child(crate::frame().titlebar(!self.overlay_open(cx), maximized))
-            .child(self.view_head(cx))
+            .child(self.window_row(card, cx))
             .child(self.history_arrows_element(cx))
             .when(!self.columns.nav_folded(), |root| root.child(self.nav_resize_rail(cx)))
-            .child(self.nav_edge_tab(cx))
-            // The panel over the strip's right end: its tabs take
-            // their presses, the gaps between them still drag.
-            .children(self.panel_element(window, cx))
-            .child(self.card_seams(panel_w))
+            .child(self.nav_edge_tab(window, cx))
             .children(self.popup_element(window, cx))
             .child(self.sheets.clone())
             .child(self.toast_float())

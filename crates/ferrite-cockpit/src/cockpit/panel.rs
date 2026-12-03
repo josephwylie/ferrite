@@ -608,12 +608,6 @@ impl CockpitView {
             .map_or(0., |index| self.panel_rest_w(index))
     }
 
-    /// What the board leaves at its right: the panel's column as far in as
-    /// it is (SPEC §4), inside the content card's edge the window's pad in.
-    pub(super) fn board_right(&self, cx: &gpui::App) -> f32 {
-        self.panel_column_w(cx) + ferrite_ui::theme::WINDOW_PAD
-    }
-
     /// ⌥⌘B, the View menu, the palette and the title bar's toggle: show or
     /// hide the panel, saved.
     pub(super) fn toggle_panel(&mut self, _: &TogglePanel, _: &mut Window, cx: &mut Context<Self>) {
@@ -737,11 +731,11 @@ impl CockpitView {
 
     // ------------------------------------------------------------ drawing
 
-    /// The panel's column, while it shows: inside the content card at its
-    /// right (the prototype's `.panel`), from the card's top to its foot,
-    /// after the head row's drag strip, so its tabs take their presses and
-    /// the gaps between them still drag the window. Its left hairline is
-    /// the card's (`card_seams`).
+    /// The panel's column, while it shows: the content card's last child
+    /// (the prototype's `.panel`), as wide as its slide has it, with a
+    /// `LINE` hairline at its left. Its face keeps its rest width, pinned
+    /// to the card's right edge and clipped as it slides. Its tabs take
+    /// their presses; the gaps between them drag the window.
     pub(super) fn panel_element(
         &self,
         window: &mut Window,
@@ -807,16 +801,15 @@ impl CockpitView {
                     }),
                 )
         });
+        let drawn = self.panel_column_w(cx);
         Some(
             div()
                 .debug_selector(|| "panel".into())
-                .absolute()
-                .top(px(WINDOW_PAD))
-                .right(px(WINDOW_PAD))
-                .bottom(px(WINDOW_PAD))
-                .w(px(self.panel_column_w(cx)))
+                .relative()
+                .flex_shrink_0()
+                .w(px(drawn))
                 .overflow_hidden()
-                .bg(rgb(GROUND))
+                .when(drawn > 0., |panel| panel.border_l(px(HAIRLINE_W)).border_color(LINE))
                 .child(
                     div()
                         .absolute()

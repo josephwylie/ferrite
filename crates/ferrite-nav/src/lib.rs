@@ -502,8 +502,8 @@ fn fitted_in(
 // ------------------------------------------------------------- the column
 
 /// The sidebar (the prototype's `.nav`): `WIDTH` wide on the bare ground,
-/// from the window's pad at its top to the pad at its foot, `S4` in from
-/// either side; its head, then the nav's own column (`content`).
+/// the window's height inside its pad, `S4` in from either side; its head,
+/// then the nav's own column (`content`).
 pub fn column(head: impl IntoElement, body: impl IntoElement) -> Div {
     div()
         .debug_selector(|| "nav-column".into())
@@ -512,7 +512,6 @@ pub fn column(head: impl IntoElement, body: impl IntoElement) -> Div {
         .flex_shrink_0()
         .h_full()
         .w(px(WIDTH))
-        .py(px(WINDOW_PAD))
         .px(px(S4))
         .font_family(FONT_UI)
         .text_size(px(T_MD))
@@ -974,15 +973,13 @@ mod tests {
         }
     }
 
-    /// The sidebar stands on the bare ground, `SIDEBAR_W` wide, between the
-    /// window's pads and `S4` in from either side.
+    /// The sidebar stands on the bare ground, `SIDEBAR_W` wide and `S4` in
+    /// from either side.
     #[test]
-    fn the_nav_is_a_bare_column_in_the_window_pad() {
+    fn the_nav_is_a_bare_column() {
         let mut column = column(div(), div());
         let style = column.style();
         assert_eq!(style.size.width, Some(px(WIDTH).into()));
-        assert_eq!(style.padding.top, Some(px(WINDOW_PAD).into()));
-        assert_eq!(style.padding.bottom, Some(px(WINDOW_PAD).into()));
         assert_eq!(style.padding.left, Some(px(S4).into()));
         assert_eq!(style.padding.right, Some(px(S4).into()));
         assert_eq!(style.background, None, "the ground shows through");

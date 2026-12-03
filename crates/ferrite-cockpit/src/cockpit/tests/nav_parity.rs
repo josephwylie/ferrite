@@ -46,8 +46,8 @@ fn the_content_card_starts_at_the_sidebars_edge(cx: &mut TestAppContext) {
     let column = cx.debug_bounds("nav-column").expect("the column");
     assert!(cx.debug_bounds("nav-seam").is_none(), "no seam");
     assert_eq!(column.left(), px(0.), "at the window edge");
-    assert_eq!(column.top(), px(0.));
-    assert_eq!(column.bottom(), px(700.), "its pad inside it");
+    assert_eq!(column.top(), px(WINDOW_PAD), "the window's pad in");
+    assert_eq!(column.bottom(), px(700. - WINDOW_PAD));
     let width = view.read_with(cx, |view, _| view.nav_width());
     assert!((width - f32::from(column.right())).abs() < 0.5, "the column is the nav's width");
     let board = cx.debug_bounds("board").expect("the board");
