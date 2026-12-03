@@ -1961,7 +1961,7 @@ fn a_hover_on_a_menu_row_rebuilds_no_pane(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_kit_toast_coming_in_rebuilds_no_pane(cx: &mut TestAppContext) {
     // Ferrite's times hold still, so a minute turning while the toast
-    // comes in redraws no transcript; the kit's slide keeps the real clock.
+    // comes in redraws no transcript.
     let _clock = hold_wall_clock();
     let (_view, _fake, threads, cx) = solo_board("kit-toast", cx);
     cockpit_renders_over(cx, 2_500);
@@ -1973,10 +1973,9 @@ fn a_kit_toast_coming_in_rebuilds_no_pane(cx: &mut TestAppContext) {
             cx,
         )
     });
-    // The kit's card slides on the wall clock: let real time pass with the
-    // frames, so it moves through its fractional offsets.
+    // Each frame moves the clock the kit's card slides on, so it passes
+    // through its fractional offsets.
     for _ in 0..30 {
-        std::thread::sleep(Duration::from_millis(16));
         cx.executor().advance_clock(Duration::from_millis(16));
         cx.run_until_parked();
         display_frames(cx);
@@ -2003,26 +2002,21 @@ fn a_kit_toast_slides_its_own_height_on_the_toast_tokens(cx: &mut TestAppContext
             cx,
         )
     });
-    // The card slides on the wall clock, from the frame that first draws
-    // it. Frames are drawn back to back, so a loaded machine still lands
-    // some inside the slide. Each is stamped before it is drawn and the
-    // slide's start taken as late as it can be (the end of the frame that
-    // first drew the card): a frame stamped `TOAST_IN` after that was drawn
-    // at least that far into the slide, however slow the machine.
+    // The card slides on the executor's clock from the frame that first
+    // draws it; each frame moves that clock 16ms on.
     let landed = Duration::from_millis(ferrite_ui::theme::MOTION_TOAST.ms);
     let mut started = None;
     let mut tops = Vec::new();
     let mut height = px(0.);
-    for _ in 0..300 {
-        let before = std::time::Instant::now();
+    for _ in 0..60 {
         cx.executor().advance_clock(Duration::from_millis(16));
         cx.run_until_parked();
         display_frames(cx);
         let Some(card) = cx.debug_bounds("notification-card") else {
             continue;
         };
-        let started = *started.get_or_insert_with(std::time::Instant::now);
-        let at = before.saturating_duration_since(started);
+        let now = cx.executor().now();
+        let at = now - *started.get_or_insert(now);
         tops.push((at, card.top()));
         height = card.size.height;
         if at >= landed * 2 {
