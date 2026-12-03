@@ -219,6 +219,15 @@ impl Operator {
         self.server.update(&mut self.cx, |server, _| server.take_label_reads())
     }
 
+    /// The Server's watcher says `fact` of `thread`'s PR watches (ADR
+    /// 0046), as it saves them: the Thread's digest carries it to the
+    /// window.
+    pub(super) fn hear_watch(&mut self, thread: ThreadKey, fact: ferrite_core::pull_request::WatchFact) {
+        self.server
+            .update(&mut self.cx, |server, _| server.fixture_pr_watch(thread, fact));
+        self.settle();
+    }
+
     /// Let the window's beat come round and what it started finish.
     pub(super) fn settle(&mut self) {
         tick(&mut self.cx);
