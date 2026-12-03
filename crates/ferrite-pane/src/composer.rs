@@ -2785,6 +2785,26 @@ mod tests {
         composer.read_with(cx, |composer, _| assert_eq!(composer.text(), "fix the tests"));
     }
 
+    /// A file added to the draft grows into the tray (`CHIP_IN`); the files
+    /// a draft is put back with stand where they are.
+    #[gpui::test]
+    fn an_added_attachment_grows_in_and_a_restored_one_stands(cx: &mut TestAppContext) {
+        let (host, cx) = host(cx);
+        let composer = composer(&host, cx);
+        let added = PathBuf::from("/tmp/notes.md");
+        composer.update(cx, |composer, cx| composer.add_files(std::slice::from_ref(&added), cx));
+        let growing = |cx: &mut VisualTestContext| composer.read_with(cx, |composer, cx| composer.files_growing(cx));
+        assert!(growing(cx).contains(&added), "it grows in");
+        let text = composer.read_with(cx, |composer, _| composer.editable());
+        composer.update(cx, |composer, cx| composer.take(cx));
+        composer.update(cx, |composer, cx| composer.set(text, cx));
+        assert!(growing(cx).is_empty(), "a draft put back stands");
+        composer.update(cx, |composer, cx| composer.take(cx));
+        composer.update(cx, |composer, cx| composer.add_files(std::slice::from_ref(&added), cx));
+        cx.executor().advance_clock(ferrite_ui::motion::CHIP_IN.duration());
+        assert!(growing(cx).is_empty(), "and stands once it has grown");
+    }
+
     #[gpui::test]
     fn browser_annotations_collect_remove_send_and_restore(cx: &mut TestAppContext) {
         use ferrite_core::browser::{Document, TabId};
