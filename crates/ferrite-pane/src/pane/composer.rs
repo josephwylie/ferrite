@@ -458,11 +458,13 @@ pub(super) fn composer_card(view: &PaneView, transcript: Option<&Transcript>, st
             .child(line),
     );
     // The foot: the model's words give way first in a narrow card; the
-    // permission in force, which matters for safety, never does, though a
-    // long one cuts at its own `TOOLBAR_LEAD_MAX_W`.
+    // permission in force, which matters for safety, cuts only once they
+    // have gone (it shrinks a hundredth as readily), and a long one cuts
+    // at its own `TOOLBAR_LEAD_MAX_W`. Send never gives way.
     let held = |chip: AnyElement| {
         div()
-            .flex_shrink_0()
+            .min_w_0()
+            .flex_shrink(0.01)
             .max_w(px(theme::TOOLBAR_LEAD_MAX_W))
             .overflow_hidden()
             .child(chip)

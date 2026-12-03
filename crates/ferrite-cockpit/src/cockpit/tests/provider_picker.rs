@@ -352,7 +352,7 @@ fn model(value: &str, display: &str, efforts: &[&str]) -> ferrite_core::ModelInf
     }
 }
 
-/// #25 AC: the keyboard-only path. `/` lists the local provider row on
+/// #25 AC: the keyboard-only path. `/model` lists the local provider row on
 /// top; ↵ opens the picker on the Thread's Provider, the ✓ on its
 /// default, every row a model under the name people say; Codex's tab
 /// lists its catalogue and ↵ picks its first: Ferrite's own act, the
@@ -367,7 +367,7 @@ fn the_slash_provider_row_opens_the_picker_and_picks_codex(cx: &mut TestAppConte
     tick(cx);
     let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
 
-    cx.simulate_input("/");
+    cx.simulate_input("/model");
     cx.run_until_parked();
     cx.simulate_keystrokes("enter");
     tick(cx);
@@ -571,7 +571,7 @@ fn the_first_prompt_fixes_the_provider_but_the_model_picker_stays_open(cx: &mut 
     cx.run_until_parked();
 
     // The `/model` row stays live and opens the same picker.
-    cx.simulate_input("/");
+    cx.simulate_input("/model");
     cx.run_until_parked();
     view.read_with(cx, |view, cx| {
         let row = &view.popover(cx).expect("open").rows[0];
@@ -597,7 +597,7 @@ fn escape_in_an_open_picker_never_interrupts_the_agent(cx: &mut TestAppContext) 
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1000.), px(700.)));
     tick(cx);
-    cx.simulate_input("/");
+    cx.simulate_input("/model");
     cx.run_until_parked();
     cx.simulate_keystrokes("enter");
     tick(cx);
