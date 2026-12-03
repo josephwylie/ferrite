@@ -1,4 +1,5 @@
-//! WP-D's cockpit-level tests (append-only; see plans/20 §2).
+//! Solo's layout: the view head names the Thread, the transcript keeps
+//! its column, and the Composer's box stands inside the card.
 #[allow(unused_imports)]
 use super::*;
 

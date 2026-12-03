@@ -1,5 +1,5 @@
-//! Stabilization tests: behaviour and state gaps closed after the work
-//! packages merged.
+//! Regressions: one test for each behaviour that once broke, named for
+//! what it holds.
 #[allow(unused_imports)]
 use super::*;
 

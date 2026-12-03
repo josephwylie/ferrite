@@ -1,4 +1,5 @@
-//! WP-C's cockpit-level tests (append-only; see plans/20 §2).
+//! A nav row's line: its title against a long branch, and a failed
+//! Thread's mark until the failure is seen.
 #[allow(unused_imports)]
 use super::*;
 

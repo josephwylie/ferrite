@@ -1,6 +1,5 @@
-//! Terminal-native parity, core-transcript package: the reading grid, the
-//! call rows and their groups, elbows and folds, the turn's stamp, the
-//! prompt's inline chips, the hover card's placement and the Markdown knobs.
+//! How a turn reads: its end's time and tokens, test runs, the prompt's
+//! inline files and code, links and images in an answer, and folded edits.
 use super::*;
 use ferrite_core::transcript::{ToolBlock, ToolOutput, ToolState, TurnEnd};
 

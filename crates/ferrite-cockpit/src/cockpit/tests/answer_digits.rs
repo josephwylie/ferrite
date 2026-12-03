@@ -1,4 +1,5 @@
-//! WP-F's cockpit-level tests (append-only; see plans/20 §2).
+//! Digits answer a Decision: an approval's three options, a question's
+//! picks, and its own answer line.
 #[allow(unused_imports)]
 use super::*;
 

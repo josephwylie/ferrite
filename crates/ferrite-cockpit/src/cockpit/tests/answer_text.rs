@@ -1,4 +1,5 @@
-//! WP-A's cockpit-level tests (append-only; see plans/20 §2).
+//! An answer's text: a copy sweep across disclosed output, and a heading
+//! that opens an answer.
 #[allow(unused_imports)]
 use super::*;
 

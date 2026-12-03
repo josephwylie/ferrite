@@ -1,4 +1,4 @@
-//! WP-E's cockpit-level tests (append-only; see plans/20 §2).
+//! When a request or a finish toasts, and where its toast stands.
 #[allow(unused_imports)]
 use super::*;
 
