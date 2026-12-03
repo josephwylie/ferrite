@@ -105,27 +105,33 @@ impl DirectionView {
         }
     }
 
-    /// The Task's answer box: its label over its Composer. A press on it
-    /// gives it the keyboard.
+    /// The Task's answer box, the request card's row to type an answer in
+    /// (`choice::words_row`), its hint inside while it is empty. A press on
+    /// it gives it the keyboard.
     fn answer_input(&self, task: &str, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let composer = self.answers.get(task)?.clone();
         let focused = composer.read(cx).focus_handle(cx).is_focused(window);
+        let empty = composer.read(cx).text().is_empty();
         let key = "task-answer";
         Some(
             div()
                 .id(key)
                 .debug_selector(move || key.to_string())
+                .w_full()
+                .cursor_text()
                 .capture_any_mouse_down(cx.listener(|direction, _: &MouseDownEvent, _, cx| {
                     direction.answering = true;
                     cx.emit(DirectionEvent::Answering);
                 }))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(ferrite_ui::field::text_field(
-                    "Your answer".into(),
-                    composer,
-                    focused,
-                    "factory-field-focused",
-                ))
+                .child(
+                    ferrite_ui::choice::words_row()
+                        .text_color(rgb(ferrite_ui::theme::TEXT))
+                        .child(
+                            ferrite_ui::field::hinted(composer, "Type your answer\u{2026}", empty)
+                                .when(focused, |line| line.debug_selector(|| "factory-field-focused".into())),
+                        ),
+                )
                 .into_any_element(),
         )
     }
@@ -160,8 +166,10 @@ impl DirectionView {
 
         if task.status == Status::NeedsHuman {
             if let Some(question) = &task.oversight.question {
-                let send = ferrite_ui::form::primary_button(
+                use ferrite_pane::decision;
+                let send = ferrite_ui::components::text_button(
                     "task-answer-send",
+                    ferrite_ui::components::ButtonKind::Primary,
                     "Send answer",
                     false,
                     cx,
@@ -171,28 +179,41 @@ impl DirectionView {
                     cx.stop_propagation();
                     cx.emit(DirectionEvent::SendAnswer)
                 }));
-                out.push(
-                    section("task-question", "Needs you")
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(S2))
-                                .text_color(rgb(WARN))
-                                .font_weight(W_LABEL)
-                                .child(SharedString::from(format!("{} asks", question.asker))),
-                        )
-                        .child(
-                            div()
-                                .debug_selector(|| "task-question-text".into())
-                                .child(SharedString::from(question.text.clone())),
-                        )
-                        .children(self.answer_input(&task.id, window, cx))
-                        .child(meta(format!(
+                // The shared request card, as a Thread's question stands in
+                // its transcript: who asks, the question, the answer row,
+                // then Send answer.
+                let serial = {
+                    use std::hash::{Hash, Hasher};
+                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                    (&task.id, question.id).hash(&mut hasher);
+                    hasher.finish()
+                };
+                let card = decision::card(
+                    serial,
+                    [
+                        decision::eyebrow(format!("{} asks", question.asker)).into_any_element(),
+                        div()
+                            .debug_selector(|| "task-question-text".into())
+                            .child(decision::title(question.text.clone()))
+                            .into_any_element(),
+                    ]
+                    .into_iter()
+                    .chain(self.answer_input(&task.id, window, cx))
+                    .chain([
+                        decision::note(format!(
                             "{} resumes with the question and your answer.",
                             question.asker
-                        )))
-                        .child(div().flex().child(send))
+                        ))
+                        .into_any_element(),
+                        decision::section(decision::footer([send.into_any_element()], false))
+                            .into_any_element(),
+                    ]),
+                );
+                out.push(
+                    div()
+                        .debug_selector(|| "task-question".into())
+                        .pt(px(S4))
+                        .child(card)
                         .into_any_element(),
                 );
             } else if let Some(permission) = &task.oversight.permission {
