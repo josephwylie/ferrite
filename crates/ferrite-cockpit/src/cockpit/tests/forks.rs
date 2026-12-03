@@ -1,6 +1,5 @@
 //! Forks and rewinds from the window, and a message's menu (Claude's): the
-//! Thread menu's Fork and the palette's Rewind and Fork, each fork a new
-//! Thread that opens focused; an answer's `⋯` and a right-click on a
+//! palette's Rewind and Fork, each fork a new Thread that opens focused; an answer's `⋯` and a right-click on a
 //! message.
 #[allow(unused_imports)]
 use super::*;
@@ -86,21 +85,14 @@ fn an_answers_menu_copies_and_replies(cx: &mut TestAppContext) {
     });
 }
 
-/// The Thread menu's Fork (`F`) and the palette's `Fork thread` fork the
-/// whole conversation, focused; the palette's `Rewind to last message`
-/// opens the latest prompt's own Rewind menu.
+/// The palette's `Fork thread` forks the whole conversation, focused (the
+/// Thread menu offers no Fork, as the look's title menu draws it); the
+/// palette's `Rewind to last message` opens the latest prompt's own
+/// Rewind menu.
 #[gpui::test]
-fn the_menu_and_the_palette_fork_and_rewind(cx: &mut TestAppContext) {
+fn the_palette_forks_and_rewinds(cx: &mut TestAppContext) {
     let (view, fake, cx) = answered("menu-fork", cx);
     let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
-    let fork = view.read_with(cx, |view, cx| {
-        view.context_rows(MenuTarget::Thread(thread), cx)
-            .into_iter()
-            .flatten()
-            .find(|(_, verb)| *verb == MenuVerb::Fork)
-            .map(|(item, _)| (item.label.to_string(), item.shortcut, item.disabled))
-    });
-    assert_eq!(fork, Some(("Fork".into(), Some("F".into()), false)));
     let names = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
         cx.update(|window, cx| {
             view.update(cx, |view, cx| {
@@ -114,7 +106,7 @@ fn the_menu_and_the_palette_fork_and_rewind(cx: &mut TestAppContext) {
     let offered = names(cx);
     assert!(offered.contains(&"Fork thread".to_string()), "{offered:?}");
     view.update_in(cx, |view, window, cx| {
-        view.run_menu_verb(MenuTarget::Thread(thread), MenuVerb::Fork, window, cx)
+        view.run_command(crate::palette::Command::Fork, window, cx)
     });
     landed_on_fork(&view, &fake, cx);
 

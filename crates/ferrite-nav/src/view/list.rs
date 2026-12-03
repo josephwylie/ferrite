@@ -9,10 +9,10 @@
 use std::time::Instant;
 
 use ferrite_core::ThreadKey;
-use ferrite_ui::motion::{fold_body, Reveal, FOLD};
+use ferrite_ui::motion::{self, fold_body, Reveal, FOLD};
 use gpui::prelude::*;
 use gpui::{
-    div, px, AnyElement, ClickEvent, Context, Div, MouseButton, MouseDownEvent, SharedString,
+    div, px, AnyElement, App, ClickEvent, Context, Div, MouseButton, MouseDownEvent, SharedString,
     Stateful, Window,
 };
 
@@ -40,15 +40,24 @@ pub struct NavFace {
 /// The list's motion, shared with its elements.
 pub type NavMotion = flip::Motion<NavKey, NavFace>;
 
+/// Whose hover card stands this frame, and whose is leaving and since when.
+#[derive(Default)]
+pub(super) struct CardStage {
+    shown: Option<ThreadKey>,
+    leaving: Option<(ThreadKey, Instant)>,
+}
+
 impl NavView {
     pub(super) fn content(&self, inputs: &NavInputs, window: &Window, cx: &mut Context<Self>) -> Div {
         #[cfg(any(test, feature = "test-support"))]
         crate::testing::built_nav();
+        let card = self.stage_card(inputs, window, cx);
         self.drawn.borrow_mut().clear();
+        self.hoverable.borrow_mut().clear();
         let list = if self.searching(cx) {
             self.search_results(&inputs.state, cx)
         } else {
-            self.list(inputs, window, cx)
+            self.list(inputs, &card, window, cx)
         };
         let list = self.sweep_release(list, cx);
         crate::content(inputs.width)
@@ -119,10 +128,36 @@ impl NavView {
         }
     }
 
+    /// Whose hover card stands this frame: the row last drawn that the
+    /// pointer has come to rest on. A drag or a Snooze menu sends it at
+    /// once; otherwise one that went leaves over `POPOVER_OUT`.
+    fn stage_card(&self, inputs: &NavInputs, window: &Window, cx: &App) -> CardStage {
+        let mut card = self.card.borrow_mut();
+        if matches!(inputs.menu, Some(NavMenu::Snooze(_))) || cx.has_active_drag() {
+            card.dismiss();
+            return CardStage::default();
+        }
+        let shown = self
+            .hoverable
+            .borrow()
+            .iter()
+            .filter_map(|thread| inputs.state.row(*thread))
+            .find(|row| motion::hover_t(&crate::row_key(row.tag())) >= 1.0)
+            .map(|row| row.key);
+        let now = cx.background_executor().now();
+        let reduced = motion::reduced_motion(cx);
+        let leaving = card.stage(shown.as_ref(), PartialEq::eq, motion::POPOVER_OUT, now, reduced);
+        if leaving.is_some() {
+            motion::request_frame(window);
+        }
+        CardStage { shown, leaving }
+    }
+
     /// The list (ADR 0040), scrolling, holding its keys (`nav_keys`).
     fn list(
         &self,
         inputs: &NavInputs,
+        card: &CardStage,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -149,19 +184,19 @@ impl NavView {
                 .into_any_element()
         }));
         for row in &state.pinned {
-            rows.push(self.listed(inputs, row, None, &mut faces, cx));
+            rows.push(self.listed(inputs, row, None, card, &mut faces, cx));
         }
         // The Inbox's order: a request's row opens at its request.
         for notice in &inputs.inbox {
             if let Some(row) = state.active.iter().find(|row| row.key == notice.thread) {
-                rows.push(self.listed(inputs, row, Some(notice.open_verb()), &mut faces, cx));
+                rows.push(self.listed(inputs, row, Some(notice.open_verb()), card, &mut faces, cx));
             }
         }
         if state.pinned.is_empty() && state.active.is_empty() {
             rows.push(self.empty(inputs, cx));
         }
         let now = cx.background_executor().now();
-        let reduced = ferrite_ui::motion::reduced_motion(cx);
+        let reduced = motion::reduced_motion(cx);
         let mut folding = false;
         let mut anchored = false;
         for shelf in SHELVES {
@@ -192,8 +227,8 @@ impl NavView {
             };
             for row in self.rows_of(state, shelf, shown > 0.0) {
                 let face = match shelf {
-                    Shelf::Working => self.listed(inputs, row, None, &mut faces, cx),
-                    Shelf::Snoozed | Shelf::Parked => self.shelved(inputs, row, shelf, &mut faces, cx),
+                    Shelf::Working => self.listed(inputs, row, None, card, &mut faces, cx),
+                    Shelf::Snoozed | Shelf::Parked => self.shelved(inputs, row, shelf, card, &mut faces, cx),
                 };
                 if row.selected {
                     clip(&mut body, &mut rows);
@@ -236,7 +271,7 @@ impl NavView {
                 .child(face)
         });
         if folding || self.motion.borrow().running(now) {
-            ferrite_ui::motion::request_frame(window);
+            motion::request_frame(window);
         }
         let body = list::body().children(rows).children(ghosts);
         self.keys(crate::list_scroll(&self.scroll), cx)
@@ -291,6 +326,7 @@ impl NavView {
         inputs: &NavInputs,
         row: &crate::ThreadRow,
         open: Option<Verb>,
+        card: &CardStage,
         faces: &mut Vec<(NavKey, NavFace)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -310,7 +346,7 @@ impl NavView {
         )
         .children(self.cursor_reveal(NavItem::Thread(thread)))
         .children(self.shown_reveal(row))
-        .children(self.hover_card(inputs, row, cx));
+        .children(self.hover_card(inputs, row, card, cx));
         let face = self.pickable_row(face, thread, cx)
             .on_click(cx.listener(move |nav, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
@@ -378,14 +414,14 @@ impl NavView {
         }
     }
 
-    /// A Thread's title cell: the rename field while it edits (a row has
-    /// no room for its keys' hint), else its title, whose second click
+    /// A Thread's title cell: the rename field while it edits, its well
+    /// hung into the row's `S4` gap, else its title, whose second click
     /// renames it.
     fn thread_title(&self, inputs: &NavInputs, row: &crate::ThreadRow, cx: &mut Context<Self>) -> AnyElement {
         let thread = row.key;
         if let Some((editing, editor)) = &inputs.rename {
             if *editing == thread {
-                return ferrite_ui::components::rename_field(editor.clone(), false)
+                return ferrite_ui::field::in_place(editor.clone(), ferrite_ui::theme::S4)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
@@ -409,16 +445,21 @@ impl NavView {
             .into_any_element()
     }
 
-    /// A row's hover card, while the pointer rests on it — never during a
-    /// drag or with its Snooze menu open.
-    fn hover_card(&self, inputs: &NavInputs, row: &crate::ThreadRow, cx: &gpui::App) -> Option<AnyElement> {
-        let snoozing = matches!(inputs.menu, Some(NavMenu::Snooze(_)));
-        if snoozing
-            || cx.has_active_drag()
-            || ferrite_ui::motion::hover_t(&crate::row_key(row.tag())) < 1.0
-        {
-            return None;
-        }
+    /// A row's hover card while the pointer rests on it, coming in and
+    /// going as a popover does (`motion::POPOVER`), hung beside the row.
+    fn hover_card(
+        &self,
+        inputs: &NavInputs,
+        row: &crate::ThreadRow,
+        card: &CardStage,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        self.hoverable.borrow_mut().push(row.key);
+        let left = match card.leaving {
+            _ if card.shown == Some(row.key) => None,
+            Some((thread, left)) if thread == row.key => Some(left),
+            _ => return None,
+        };
         let mut lines = Vec::new();
         if row.pinned {
             lines.push((ferrite_ui::icons::PIN, "Pinned".into()));
@@ -432,14 +473,13 @@ impl NavView {
             lines.push((ferrite_ui::icons::BRANCH, branch.clone()));
         }
         if let Some(worktree) = &row.worktree {
-            lines.push((ferrite_ui::icons::FOLDER, worktree.clone()));
+            lines.push((ferrite_ui::icons::FOLDER_GIT, worktree.clone()));
         }
         let provider = row.provider.map(|provider| (provider, self.row_model(row, provider, cx)));
-        Some(crate::chrome::hover_card(
-            row,
-            crate::chrome::HoverLines { lines, provider },
-            inputs.width,
-        ))
+        let face = crate::chrome::hover_card(row, crate::chrome::HoverLines { lines, provider });
+        let id = row.tag().id("nav-hover-card");
+        let face = motion::float_at(motion::POPOVER, left, id, face, motion::Opens::Down);
+        Some(crate::chrome::beside_row(face, inputs.width))
     }
 
     /// A Snoozed or Parked shelf's row, wired: a press opens (a parked one
@@ -450,6 +490,7 @@ impl NavView {
         inputs: &NavInputs,
         row: &crate::ThreadRow,
         shelf: Shelf,
+        card: &CardStage,
         faces: &mut Vec<(NavKey, NavFace)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -495,7 +536,7 @@ impl NavView {
         )
         .children(self.cursor_reveal(NavItem::Thread(thread)))
         .children(self.shown_reveal(row))
-        .children(self.hover_card(inputs, row, cx))
+        .children(self.hover_card(inputs, row, card, cx))
         .on_click(cx.listener(move |nav, _: &ClickEvent, window, cx| {
             cx.stop_propagation();
             nav.close_snooze(cx);

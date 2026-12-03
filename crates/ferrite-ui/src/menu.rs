@@ -43,12 +43,6 @@ pub fn float() -> Div {
     components::floating_surface().p(px(0.))
 }
 
-/// The nav's glass card (its hover card and PR popover): the menu glass,
-/// `components::glass(Glass::Menu)`.
-pub fn glass() -> Div {
-    components::glass(components::Glass::Menu)
-}
-
 /// A float's head row: its title in `TEXT` at `W_LABEL`, and at the
 /// right whatever the caller adds (its command, a verb), in `TEXT_2`.
 pub fn head(title: impl Into<SharedString>) -> Div {
@@ -1306,8 +1300,9 @@ impl ChoiceContent {
     }
 }
 
-/// A submenu row's right end: the choice in force, then its `›`.
-fn chevron_cell(value: &SharedString, lit: bool) -> Div {
+/// A submenu row's right end: the choice in force (none for a bare
+/// parent row), then its `›` (the prototype's `right` at `sm`).
+pub fn chevron_cell(value: &SharedString, lit: bool) -> Div {
     div()
         .flex()
         .flex_shrink_0()

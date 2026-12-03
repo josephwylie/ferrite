@@ -425,39 +425,6 @@ impl MenuDoor {
     }
 }
 
-/// A rename editor with its keys beside it while it edits: `↵ save · esc
-/// cancel` in mono `TEXT_2`, the `·` in structure ink. The keys live
-/// here, where they act, rather than on the menu row that opened it.
-pub fn rename_field(editor: impl IntoElement, hint: bool) -> Div {
-    let text = "↵ save · esc cancel";
-    let at = text.find(" · ").unwrap_or(0);
-    let hint_text = text_meta()
-        .debug_selector(|| "rename-hint".into())
-        .flex_shrink_0()
-        .font_family(theme::FONT_CODE)
-        .child(gpui::StyledText::new(text).with_highlights(vec![(
-            at..at + " · ".len(),
-            gpui::HighlightStyle {
-                color: Some(gpui::rgb(theme::TEXT_3).into()),
-                ..Default::default()
-            },
-        )]));
-    div()
-        .flex()
-        .items_center()
-        .gap(px(theme::S4))
-        .min_w_0()
-        .flex_1()
-        .child(
-            div()
-                .debug_selector(|| "rename-field".into())
-                .min_w_0()
-                .flex_1()
-                .child(editor),
-        )
-        .children(hint.then_some(hint_text))
-}
-
 /// A Surface's own row of tools under the Panel's head: `SURFACE_BAR_H`
 /// tall, a hairline under it.
 pub fn surface_bar() -> Div {

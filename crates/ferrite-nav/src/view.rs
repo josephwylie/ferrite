@@ -28,7 +28,7 @@ use ferrite_core::transcript::RateLimits;
 use ferrite_core::{MachineId, ProjectKey, ThreadKey};
 use ferrite_pane::composer::Composer;
 use ferrite_ui::components::{MenuButton, MenuDoor};
-use ferrite_ui::motion::Reveal;
+use ferrite_ui::motion::{Exits, Reveal};
 use ferrite_ui::source::Source;
 use gpui::prelude::*;
 use gpui::{
@@ -143,6 +143,10 @@ pub struct NavView {
     /// The Thread rows in the order the list last drew them: what a
     /// ⇧-click and a sweep span.
     drawn: RefCell<Vec<ThreadKey>>,
+    /// The rows the list last drew that show a hover card under the
+    /// pointer, and the card standing or leaving (`list::stage_card`).
+    hoverable: RefCell<Vec<ThreadKey>>,
+    card: RefCell<Exits<ThreadKey>>,
     /// The pointer is over the nav's column: its scrollbar shows.
     hovered: bool,
     /// A Thread's Custom… snooze field, over the list (`snooze`).
@@ -290,6 +294,8 @@ impl NavView {
             picked: Vec::new(),
             park_sweep: None,
             drawn: Default::default(),
+            hoverable: Default::default(),
+            card: Default::default(),
             hovered: false,
             snooze: None,
             inputs: None,

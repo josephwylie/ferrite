@@ -36,6 +36,9 @@ impl Rename {
         let editor = cx.new(Composer::new);
         editor.update(cx, |editor, cx| {
             editor.set_role(ferrite_pane::composer::Role::Field(Some("NavRename")), cx);
+            // One line, as the title it stands in for: the field's box is
+            // `CTL` high around it.
+            editor.set_visible_row_limit(1, cx);
             editor.set(title, cx)
         });
         self.open = Some((target, editor));
