@@ -4,6 +4,7 @@
 //! stopped short. Each is a setting card.
 
 use super::*;
+use ferrite_ui::form;
 use ferrite_ui::frame::settings::{ProjectAction, ProjectRow};
 
 pub(super) fn row(title: SharedString, project: ProjectRow, cx: &App) -> Div {
@@ -15,10 +16,9 @@ pub(super) fn row(title: SharedString, project: ProjectRow, cx: &App) -> Div {
         action,
         refusal,
     } = project;
-    let actions = div().flex().items_center().gap(px(S3));
     let actions = match action {
-        ProjectAction::Remove { enabled, ask } => actions.child(
-            removal(("project-remove", index), "Remove".into(), !enabled, cx)
+        ProjectAction::Remove { enabled, ask } => buttons().child(
+            form::destructive_button(("project-remove", index), "Remove", !enabled, cx)
                 .debug_selector(move || format!("project-remove-{index}"))
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
@@ -31,9 +31,9 @@ pub(super) fn row(title: SharedString, project: ProjectRow, cx: &App) -> Div {
             label,
             cancel,
             confirm,
-        } => actions
+        } => buttons()
             .child(
-                quiet_button(("project-cancel", index), "Cancel".into(), cx)
+                components::ghost_button(("project-cancel", index), "Cancel", cx)
                     .debug_selector(move || format!("project-cancel-{index}"))
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
@@ -41,7 +41,7 @@ pub(super) fn row(title: SharedString, project: ProjectRow, cx: &App) -> Div {
                     }),
             )
             .child(
-                removal(("project-confirm", index), label, false, cx)
+                form::destructive_button(("project-confirm", index), label, false, cx)
                     .debug_selector(move || format!("project-confirm-{index}"))
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
@@ -49,33 +49,23 @@ pub(super) fn row(title: SharedString, project: ProjectRow, cx: &App) -> Div {
                     }),
             ),
     };
-    let identity = div()
-        .flex()
-        .flex_col()
-        .gap(px(INSET_XS))
-        .flex_1()
-        .min_w_0()
-        .child(
-            components::text_ui()
-                .truncate()
-                .line_height(px(LH_MD))
-                .font_weight(W_LABEL)
-                .child(title),
-        )
+    let identity = named(
+        title,
         // One line, cut from its start: a path's end names it.
-        .child(
-            sub_line(path)
-                .font_family(FONT_CODE)
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis_start(),
-        )
+        [sub_line(path)
+            .font_family(FONT_CODE)
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis_start()]
+        .into_iter()
         // Under the path: what the row's line says stays where it was.
-        .children(refusal.map(|refusal| {
+        .chain(refusal.map(|refusal| {
             sub_line(refusal)
                 .debug_selector(move || format!("project-refusal-{index}"))
                 .text_color(rgb(DANGER))
-        }));
+        })),
+    )
+    .flex_1();
     set_card()
         .child(set_icon(icons::FOLDER, None))
         .child(identity)
@@ -92,14 +82,4 @@ pub(super) fn row(title: SharedString, project: ProjectRow, cx: &App) -> Div {
                 ))
                 .child(actions),
         )
-}
-
-/// The Project card's destructive face.
-fn removal(
-    id: impl Into<gpui::ElementId>,
-    label: SharedString,
-    disabled: bool,
-    cx: &App,
-) -> Button {
-    ferrite_ui::form::destructive_button(id, label, disabled, cx)
 }

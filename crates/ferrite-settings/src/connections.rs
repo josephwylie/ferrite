@@ -13,6 +13,8 @@ use std::rc::Rc;
 
 use ferrite_core::machine::{self, auth, remote, setup, Machine};
 use ferrite_ui::frame::settings::{self, ConnectionMode};
+use ferrite_ui::status_mark::Mark;
+use ferrite_ui::theme;
 use ferrite_ui::source::Source;
 use gpui::component::input::{InputEvent, InputState};
 use gpui::prelude::*;
@@ -1166,7 +1168,7 @@ impl ConnectionsView {
             } else {
                 "Turned off. This client only uses remote environments. Running agents are unaffected."
             }.into(),
-            connected: local_enabled,
+            mark: local_enabled.then_some(Mark::Dot(theme::OK)),
             enabled: local_enabled,
             detail: None,
             actions: vec![settings::ConnectionAction {
@@ -1299,18 +1301,15 @@ impl ConnectionsView {
                 });
                 (confirm, cancel)
             });
-            let connected = reached == Reached::Online;
-            let (status, detail) = match reached {
-                Reached::Off => ("Disconnected", None),
-                Reached::Online => ("Connected", None),
-                Reached::Detached { reason, attention } => (
-                    if attention.is_some() {
-                        "Needs attention"
-                    } else {
-                        "Connecting…"
-                    },
-                    Some(reason.into()),
-                ),
+            let (status, mark, detail) = match reached {
+                Reached::Off => ("Disconnected", None, None),
+                Reached::Online => ("Connected", Some(Mark::Dot(theme::OK)), None),
+                Reached::Detached { reason, attention: Some(_) } => {
+                    ("Needs attention", Some(Mark::Dot(theme::DANGER)), Some(reason.into()))
+                }
+                Reached::Detached { reason, attention: None } => {
+                    ("Connecting…", Some(Mark::Working), Some(reason.into()))
+                }
             };
             let sync = sync.map(|status| {
                 let toggled = target.clone();
@@ -1357,7 +1356,7 @@ impl ConnectionsView {
                 name: machine.name.into(),
                 target: display_target.into(),
                 status: status.into(),
-                connected,
+                mark,
                 enabled: machine.enabled,
                 detail,
                 actions,
@@ -1853,26 +1852,28 @@ mod tests {
         assert!(error(cx).contains("not saved"), "{}", error(cx));
     }
 
-    /// Each row says how its environment is reached, and offers what can
-    /// be done about it: Retry while it connects, Sign in to a session
-    /// the machine refused, Set up where Ferrite is not installed; Open
-    /// asks the window, until Settings is about it already.
+    /// Each row says how its environment is reached, marks it (a green
+    /// dot online, the working ring while it connects, a red dot when it
+    /// needs attention), and offers what can be done about it: Retry
+    /// while it connects, Sign in to a session the machine refused, Set
+    /// up where Ferrite is not installed; Open asks the window, until
+    /// Settings is about it already.
     #[gpui::test]
     fn each_row_says_how_its_environment_is_reached(cx: &mut TestAppContext) {
         let detached = |attention| Reached::Detached { reason: "no route".into(), attention };
         let cases = [
-            (Reached::Online, "Connected", None),
-            (detached(None), "Connecting…", Some("Retry")),
-            (detached(Some(machine::Failure::Revoked)), "Needs attention", Some("Sign in")),
-            (detached(Some(machine::Failure::NotInstalled)), "Needs attention", Some("Set up")),
+            (Reached::Online, "Connected", Mark::Dot(theme::OK), None),
+            (detached(None), "Connecting…", Mark::Working, Some("Retry")),
+            (detached(Some(machine::Failure::Revoked)), "Needs attention", Mark::Dot(theme::DANGER), Some("Sign in")),
+            (detached(Some(machine::Failure::NotInstalled)), "Needs attention", Mark::Dot(theme::DANGER), Some("Set up")),
         ];
-        for (reached, status, retry) in cases {
+        for (reached, status, mark, retry) in cases {
             let connected = reached == Reached::Online;
             let (page, _kept, cx) = open(with(vec![listed(reached.clone())]), cx);
             let row = rows(&page, cx).pop().expect("box's row");
             assert_eq!(row.status.as_ref(), status);
             assert_eq!(row.detail.is_some(), !connected, "{status}: the reason is said");
-            assert_eq!(row.connected, connected);
+            assert_eq!(row.mark, Some(mark), "{status}");
             let label = row.actions.iter().find(|action| action.id.as_ref() == "connection-retry-1").map(|action| action.label.to_string());
             assert_eq!(label.as_deref(), retry, "{status}");
         }
@@ -1880,6 +1881,7 @@ mod tests {
         let heard = record(cx, &page, ConnectionsEvent::clone);
         let row = rows(&page, cx).pop().unwrap();
         assert_eq!(row.status.as_ref(), "Disconnected");
+        assert_eq!(row.mark, None, "an environment turned off is unmarked");
         assert!(verb(&page, "connection-open-1", cx).enabled);
         press_verb(&page, "connection-open-1", cx);
         assert_eq!(heard.take(), [ConnectionsEvent::Open(1)]);

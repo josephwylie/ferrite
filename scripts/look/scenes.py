@@ -26,7 +26,8 @@ Seeding, with no model and no network:
   A turn can hold mid-step until scenes.py touches a signal file. A stand-in
   `codex` (fixtures/bin/codex) only answers --version: it outranks the
   installed Codex, so the model picker shows Ferrite's own Codex list. Both
-  are linked from /tmp/ferrite-look/bin-<run>, the path Settings › About shows.
+  are linked from /tmp/ferrite-look/bin-<run> (on Windows, batch files in
+  ~/ferrite-look/bin-<run>), the path Settings › About shows.
 - The forge is the host's `gh` with a config of the run's own, which sends
   every request to a Unix socket scenes.py answers (forge.py): the
   prototype's pull requests, and no PR for any branch. The run's repo has a
@@ -71,6 +72,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -79,11 +81,17 @@ import forge
 
 HERE = Path(__file__).resolve().parent
 CHECKOUT = HERE.parent.parent
-FV = CHECKOUT / "skills" / "verify-ferrite" / "scripts" / "fv"
-BINARY = CHECKOUT / "target" / "debug" / "ferrite"  # the CLI fv runs
+WINDOWS = sys.platform == "win32"
+# fv on Windows is fv_windows.py: the run under %TEMP%, the CLI ferrite.exe
+# and the keymap's ctrl where macOS has cmd (skills/verify-ferrite, "Windows").
+FV = CHECKOUT / "skills" / "verify-ferrite" / "scripts" / ("fv_windows.py" if WINDOWS else "fv")
+BINARY = CHECKOUT / "target" / "debug" / ("ferrite.exe" if WINDOWS else "ferrite")  # the CLI fv runs
+TEMP = Path(tempfile.gettempdir()).resolve() if WINDOWS else Path("/tmp")
+# The scratch a run keeps beside its fv run: signals, the fake CLIs, logs.
+SCRATCH = Path.home() / "ferrite-look" if WINDOWS else Path("/tmp/ferrite-look")
 FIXTURES = HERE / "fixtures"
 SHOTS = CHECKOUT / "docs" / "design" / "look" / "shots"
-PROTO_STATES = Path("/tmp/ferrite-look/proto/states.json")
+PROTO_STATES = SCRATCH / "proto" / "states.json"
 
 MAIN_TITLE = "One token set for every surface"
 # The titles a main variant is parked under.
@@ -116,23 +124,24 @@ class Refused(Exception):
 class Run:
     def __init__(self, run_id, extra_env=None):
         self.id = run_id
-        self.root = Path(f"/tmp/fv-{run_id}")
+        self.root = TEMP / f"fv-{run_id}"
         self.repo = self.root / "repo"
-        self.signals = Path(f"/tmp/ferrite-look/signals-{run_id}")
+        self.signals = SCRATCH / f"signals-{run_id}"
         # Links to the fake CLIs, so Settings › About names this path and
         # not the checkout's.
-        self.bin = Path(f"/tmp/ferrite-look/bin-{run_id}")
-        self.forge = forge.Forge(f"/tmp/ferrite-look/gh-{run_id}")
+        self.bin = SCRATCH / f"bin-{run_id}"
+        self.forge = forge.Forge(SCRATCH / f"gh-{run_id}")
         self.evidence = CHECKOUT / "target" / "verify-ferrite" / run_id
         env = dict(os.environ)
         for name in ("FERRITE_SOCKET", "FERRITE_THREAD_ID", "FERRITE_BIN"):
             env.pop(name, None)
         env["PATH"] = f"{self.bin}{os.pathsep}{env.get('PATH', '')}"
         env["LOOK_SIGNALS"] = str(self.signals)
-        env["FERRITE_LOOK_LOG"] = str(Path(f"/tmp/ferrite-look/logs/{run_id}-fake.log"))
+        env["FERRITE_LOOK_LOG"] = str(SCRATCH / "logs" / f"{run_id}-fake.log")
         env["FV_RUN"] = run_id
-        env["SHELL"] = "/bin/zsh"
-        env["ZDOTDIR"] = str(FIXTURES / "zsh")  # the Terminal tab's prompt and test run
+        if not WINDOWS:
+            env["SHELL"] = "/bin/zsh"
+            env["ZDOTDIR"] = str(FIXTURES / "zsh")  # the Terminal tab's prompt and test run
         env.update(forge.env(self.forge.folder))
         env.update(extra_env or {})
         self.env = env
@@ -160,7 +169,12 @@ class Run:
         shutil.rmtree(self.bin, ignore_errors=True)
         self.bin.mkdir(parents=True)
         for cli in (FIXTURES / "bin").iterdir():
-            (self.bin / cli.name).symlink_to(cli)
+            if WINDOWS:
+                # Windows runs a CLI by its extension: the fake claude through
+                # this Python, the fake codex's one answer as a batch file.
+                (self.bin / f"{cli.name}.cmd").write_text(windows_cli(cli))
+            else:
+                (self.bin / cli.name).symlink_to(cli)
         self.forge.start()
         started = time.monotonic()
         self.fv("launch", self.id)
@@ -187,6 +201,8 @@ class Run:
     # window
 
     def key(self, *keys):
+        if WINDOWS:
+            keys = tuple("-".join("ctrl" if part == "cmd" else part for part in key.split("-")) for key in keys)
         return self.cli("window", "key", "--", *keys)
 
     def type(self, text):
@@ -394,6 +410,13 @@ class Look:
         self.once("sidebar", lambda: seed_sidebar(self))
 
 
+def windows_cli(cli):
+    """A fake CLI as a batch file Windows can run."""
+    if cli.name == "codex":
+        return '@if "%~1"=="--version" (echo codex-cli 0.999.0& exit /b 0)\n@exit /b 1\n'
+    return f'@"{sys.executable}" "{cli}" %*\n'
+
+
 def git(repo, *args):
     subprocess.run(["git", "-C", str(repo), "-c", "user.name=Look", "-c", "user.email=look@localhost", *args],
                    check=True, capture_output=True)
@@ -481,6 +504,12 @@ def seed_attachments(look):
     for name, source, crop in (("sidebar-before.png", "thread.jpg", (1800, 480, 0, 0)),
                                ("panel-after.png", "thread.jpg", (1800, 640, 0, 2240))):
         h, w, y, x = crop
+        if WINDOWS:  # no sips: Pillow, as sheet.py needs
+            from PIL import Image
+            image = Image.open(SHOTS / source).crop((x, y, x + w, y + h))
+            image.thumbnail((900, 900))
+            image.save(folder / name, "PNG")
+            continue
         subprocess.run(["sips", "-s", "format", "png", "--cropToHeightWidth", str(h), str(w), "--cropOffset",
                         str(y), str(x), str(SHOTS / source), "--out", str(folder / name)],
                        check=True, capture_output=True)
@@ -1252,6 +1281,58 @@ for _page in ("new-threads", "permissions", "behaviour", "notifications", "serve
             time.sleep(0.4)
         return driver
     state(f"settings-{_page}", f"Settings › {_page}.", panel=False)(_page_driver(_page))
+
+
+def connections_add(look, mode="remote"):
+    """Settings › Connections with its pairing dialog up, reaching by `mode`."""
+    look.main("")
+    look.run.key("cmd-,")
+    look.run.wait("settings-card")
+    look.run.click("settings-page-connections")
+    look.run.click("connection-add")
+    look.run.wait("connection-dialog")
+    look.run.click(f"connection-mode-{mode}")
+    # The pointer off the card it chose, onto the dialog's title.
+    dialog = look.run.find("connection-dialog")
+    look.run.click(x=dialog["x"] + 40, y=dialog["y"] + 20)
+    time.sleep(0.4)
+
+
+@state("settings-connection-add", "Settings › Connections › Add, by remote link.", panel=False)
+def s_settings_connection_add(look):
+    connections_add(look)
+
+
+@state("settings-connection-add-ssh", "Settings › Connections › Add, by SSH.", panel=False)
+def s_settings_connection_add_ssh(look):
+    connections_add(look, "ssh")
+
+
+@state("settings-project-remove", "Settings › Projects asking before it removes a Project.", panel=False)
+def s_settings_project_remove(look):
+    look.main("")
+    look.run.key("cmd-,")
+    look.run.wait("settings-card")
+    look.run.click("settings-page-projects")
+    look.run.click("project-remove-1")
+    look.run.wait("project-confirm-1")
+    time.sleep(0.4)
+
+
+@state("project-editor", "The Project card editing a Project (palette: Edit project Ferrite).", panel=False)
+def s_project_editor(look):
+    look.main("")
+    palette(look, "Edit project Ferrite")
+    look.run.wait("project-editor-card")
+    time.sleep(0.4)
+
+
+@state("settings-connection-error", "The pairing dialog refusing an empty host.", panel=False)
+def s_settings_connection_error(look):
+    connections_add(look)
+    look.run.click("connection-submit")
+    look.run.wait("connection-error")
+    time.sleep(0.4)
 
 
 @state("toast", "A done toast: another Thread finished while this one is shown (sidebar folded).", panel=False)
