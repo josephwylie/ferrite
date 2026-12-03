@@ -338,7 +338,7 @@ fn the_toolbar_chips_open_their_pickers_with_and_without_a_session(cx: &mut Test
             tick(cx);
         }
         let toolbar = cx
-            .debug_bounds("composer-footer")
+            .debug_bounds("composer-toolbar")
             .expect("the Solo box draws its footer");
         let chip = |name: &str, cx: &mut gpui::VisualTestContext| {
             let chip = debug_bounds(cx, format!("{name}-{}", thread.thread().get()))
@@ -384,10 +384,10 @@ fn the_toolbar_chips_open_their_pickers_with_and_without_a_session(cx: &mut Test
     }
 }
 
-/// SPEC §5.5: however narrow the box, send (once there is text, Claude's:
-/// an empty box shows none) stands whole inside it, its row's padding from
-/// the box's end, and under the box the model word never runs under the
-/// mode's.
+/// SPEC §5.5: however narrow the card, Send (there in an empty card too,
+/// as the prototype's always is) stands whole inside it, its foot's
+/// padding from the card's end, and the mode's word at the foot's left
+/// never runs under the model's at its right.
 #[gpui::test]
 fn the_send_circle_stays_inside_a_narrow_box(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("toolbar-narrow", 1);
@@ -401,8 +401,8 @@ fn the_send_circle_stays_inside_a_narrow_box(cx: &mut TestAppContext) {
         .unwrap();
     tick(cx);
     assert!(
-        cx.debug_bounds("composer-send").is_none(),
-        "no send in an empty box"
+        cx.debug_bounds("composer-send").is_some(),
+        "Send stands in an empty card"
     );
     view.update(cx, |view, cx| {
         view.panes[0]
@@ -422,8 +422,8 @@ fn the_send_circle_stays_inside_a_narrow_box(cx: &mut TestAppContext) {
         let mode = debug_bounds(cx, format!("mode-picker-{}", thread.thread().get())).expect("mode");
         let model = debug_bounds(cx, format!("model-picker-{}", thread.thread().get())).expect("model");
         assert!(
-            model.right() <= mode.left(),
-            "at {width}px the model never runs under the mode: {mode:?} / {model:?}"
+            mode.right() <= model.left(),
+            "at {width}px the mode never runs under the model: {mode:?} / {model:?}"
         );
     }
 }
@@ -452,9 +452,9 @@ fn the_model_gives_way_before_the_permission_mode(cx: &mut TestAppContext) {
     tick(cx);
     let roomy = debug_bounds(cx, format!("mode-picker-{}", thread.thread().get())).expect("mode");
     let roomy_model = debug_bounds(cx, format!("model-picker-{}", thread.thread().get())).expect("model");
-    // Narrow until the model has had to give some of its label. Its env
-    // words now stand over the box (`env_strip`), so the footer is roomy
-    // and the model starts to cut only in a narrow window.
+    // Narrow until the model has had to give some of its label. The env
+    // words stand in the card's head (`composer_head`), so the foot is
+    // roomy and the model starts to cut only in a narrow window.
     let mut width = 1600.;
     loop {
         width -= 20.;
@@ -544,10 +544,10 @@ fn the_queued_row_drops_and_the_send_circle_sends_or_stops(cx: &mut TestAppConte
     });
 }
 
-/// Claude's queue strip: a card of its own over the box (44 high, 8 above
-/// it), whose edit takes the latest back into the Composer as ↑ does and
-/// whose send now stops the running turn so the queue goes out, as Escape
-/// does.
+/// The queue, the prototype's `.queued` rows inside the card over the
+/// input (`ROW` a message), whose edit takes the latest back into the
+/// Composer as ↑ does and whose send now stops the running turn so the
+/// queue goes out, as Escape does.
 #[gpui::test]
 fn the_queue_strip_edits_and_sends_now(cx: &mut TestAppContext) {
     let (mut core, fake) = cockpit("queue-strip-acts", 1);
@@ -568,11 +568,11 @@ fn the_queue_strip_edits_and_sends_now(cx: &mut TestAppContext) {
         .debug_bounds(format!("composer-queue-{namespace}").leak())
         .expect("the strip");
     let block = cx.debug_bounds("composer-block").expect("the box");
-    assert_eq!(strip.size.height, px(ferrite_ui::theme::HEAD));
-    assert_eq!(
-        block.top() - strip.bottom(),
-        px(ferrite_ui::theme::S4),
-        "its own card, over the box"
+    assert_eq!(strip.size.height, px(ferrite_ui::theme::ROW));
+    let input = cx.debug_bounds("composer-row").expect("the input");
+    assert!(
+        block.top() < strip.top() && strip.bottom() <= input.top(),
+        "inside the card, over the input: {strip:?} / {block:?}"
     );
     assert_eq!(
         (strip.left(), strip.size.width),
@@ -612,36 +612,29 @@ fn a_sent_prompt_shows_stop_before_its_first_event(cx: &mut TestAppContext) {
     );
 }
 
-/// The primary actions: while a turn runs with something typed, stop
-/// stands beside send, each a `CTL` square, so the operator can steer or
-/// interrupt from the same row. Each does its own act.
+/// The one primary button (the prototype's `.send`): while a turn runs
+/// with something typed, Steer stands where Stop stood, the same `CTL`
+/// square, and Stop is gone; Esc still stops the turn (the queue test).
 #[gpui::test]
-fn a_running_turn_with_text_shows_stop_beside_send(cx: &mut TestAppContext) {
-    let (mut core, fake) = cockpit("stop-beside-send", 1);
+fn a_running_turn_with_text_steers_where_stop_stood(cx: &mut TestAppContext) {
+    let (mut core, _fake) = cockpit("steer-for-stop", 1);
     let thread = core.threads()[0];
     let _ = core.send(thread, "Go".into());
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1200.), px(800.)));
     tick(cx);
-    assert!(cx.debug_bounds("composer-stop").is_some(), "stop alone");
+    let stop = cx.debug_bounds("composer-stop").expect("stop alone");
     assert!(cx.debug_bounds("composer-send").is_none(), "no send when empty");
+    assert_eq!(stop.size.width, px(ferrite_ui::theme::CTL));
     view.update(cx, |view, cx| {
         view.panes[0]
             .composer(cx)
             .update(cx, |composer, cx| composer.set("Also this".into(), cx));
     });
     tick(cx);
-    let stop = cx.debug_bounds("composer-stop").expect("stop stays");
-    let send = cx.debug_bounds("composer-send").expect("send joins it");
-    assert!(stop.right() <= send.left(), "stop before send: {stop:?} / {send:?}");
-    assert_eq!(stop.size.width, px(ferrite_ui::theme::CTL));
-    assert_eq!(send.size.width, px(ferrite_ui::theme::CTL));
-    cx.simulate_click(stop.center(), gpui::Modifiers::none());
-    tick(cx);
-    assert_eq!(*fake.interrupts.borrow(), 1, "stop interrupts");
-    view.read_with(cx, |view, cx| {
-        assert_eq!(view.panes[0].read(cx).composer.read(cx).text(), "Also this", "and keeps the text");
-    });
+    let steer = cx.debug_bounds("composer-send").expect("steer");
+    assert!(cx.debug_bounds("composer-stop").is_none(), "one button");
+    assert_eq!(steer, stop, "steer stands where stop stood");
 }
 
 /// T3's model trigger: the provider's mark leads the chip, then the model,

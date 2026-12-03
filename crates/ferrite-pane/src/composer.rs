@@ -197,8 +197,6 @@ pub struct Composer {
     replies: Vec<Reply>,
     /// What the tray shows of them: which is open, its comment field.
     citations: citations::Citations,
-    /// The tray is shut to its count (`attachments`).
-    tray_shut: bool,
     /// Review comments gathered from the Review beside this Pane (ADR
     /// 0021): one attachment on the shelf, sent after the line's text.
     review: CommentStore,
@@ -286,7 +284,6 @@ impl Composer {
             leaving: Vec::new(),
             replies: Vec::new(),
             citations: citations::Citations::default(),
-            tray_shut: false,
             review: CommentStore::new(),
             browser_annotations: Vec::new(),
             chips: Vec::new(),
@@ -481,9 +478,9 @@ impl Composer {
     }
 
     /// The tray over the line: the draft's files, annotations and review
-    /// comments, then its replies as chips (`citations`). Two or more shut
-    /// to their count; open, they never outgrow `ATTACH_TRAY_MAX_H`, so the
-    /// line and Send stay on screen however narrow the Pane is.
+    /// comments, then its replies as chips (`citations`). They never outgrow
+    /// `ATTACH_TRAY_MAX_H`, so the line and Send stay on screen however
+    /// narrow the Pane is.
     pub fn attachments(
         entity: &Entity<Self>,
         preview: &crate::preview::Preview,
@@ -519,7 +516,6 @@ impl Composer {
         let annotations = composer.browser_annotations.clone();
         let has_shelf = !files.is_empty() || !annotations.is_empty() || comments > 0;
         let focus = composer.files_focus.clone();
-        let shut = composer.tray_shut && count > 1;
         let remove_file = entity.downgrade();
         let retry_file = entity.downgrade();
         let drop_review = entity.downgrade();
@@ -559,62 +555,22 @@ impl Composer {
                     });
                 })
         });
-        let toggle = entity.downgrade();
-        let header = (count > 1).then(|| {
-            ferrite_ui::components::button("tray-toggle")
-                .debug_selector(|| "tray-toggle".into())
-                .tab_stop(true)
-                .key_context("PromptAttachment")
-                .p_0()
-                .px(px(ferrite_ui::theme::S2))
-                .h(px(ferrite_ui::theme::ATTACH_CHIP_H))
-                .flex()
-                .self_start()
-                .justify_start()
-                .items_center()
-                .gap(px(ferrite_ui::theme::CH))
-                .text_size(px(ferrite_ui::theme::T_SM))
-                .text_color(gpui::rgb(ferrite_ui::theme::TEXT_2))
-                .accessibility_label(format!("{count} attachments"))
-                .child(ferrite_ui::icons::icon(
-                    if shut {
-                        ferrite_ui::icons::CHEVRON_RIGHT
-                    } else {
-                        ferrite_ui::icons::CHEVRON_DOWN
-                    },
-                    ferrite_ui::theme::ICON_SM,
-                    ferrite_ui::theme::TEXT_2,
-                ))
-                .child(SharedString::from(format!("{count} attachments")))
-                .on_click(move |_, _, cx| {
-                    let _ = toggle.update(cx, |composer, cx| {
-                        composer.tray_shut = !composer.tray_shut;
-                        cx.notify();
-                    });
-                })
-        });
-        let body = (!shut).then(|| {
-            div()
-                .id("pending-attachment-body")
-                .debug_selector(|| "pending-attachment-body".into())
-                .flex()
-                .flex_col()
-                .gap(px(ferrite_ui::theme::CH))
-                .min_w_0()
-                .max_h(px(ferrite_ui::theme::ATTACH_TRAY_MAX_H))
-                .overflow_y_scroll()
-                .children(shelf)
-                .children(citations::tray(entity, now, cx))
-        });
+        let body = div()
+            .id("pending-attachment-body")
+            .debug_selector(|| "pending-attachment-body".into())
+            .flex()
+            .flex_col()
+            .gap(px(ferrite_ui::theme::S2))
+            .min_w_0()
+            .max_h(px(ferrite_ui::theme::ATTACH_TRAY_MAX_H))
+            .overflow_y_scroll()
+            .children(shelf)
+            .children(citations::tray(entity, now, cx));
         let tray = div()
                 .id("pending-attachment-tray")
                 .debug_selector(|| "pending-attachment-tray".into())
                 .when(emptied.is_none(), |tray| tray.track_focus(&focus).tab_stop(true))
-                .flex()
-                .flex_col()
-                .gap(px(ferrite_ui::theme::CH))
-                .children(header)
-                .children(body)
+                .child(body)
                 .into_any_element();
         Some(match emptied {
             Some(left) => ferrite_ui::motion::slip_shut(
@@ -1654,7 +1610,7 @@ fn runs_for(
         {
             run.underline = Some(UnderlineStyle {
                 color: Some(rgb(ferrite_ui::theme::TEXT_2).into()),
-                thickness: px(1.),
+                thickness: px(ferrite_ui::theme::HAIRLINE_W),
                 wavy: false,
             });
         }

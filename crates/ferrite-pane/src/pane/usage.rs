@@ -47,9 +47,9 @@ pub fn plan_usage_ring(
     ))
     // The card is its own surface; the kit's would frame it again.
     .appearance(false)
-    .anchor(gpui::Anchor::BottomRight)
-    // Its foot `S4` above the box's top (the kit leaves 4).
-    .bottom(px(theme::S4))
+    // Up from the box's left edge, its foot `S3` over the box's top.
+    .anchor(gpui::Anchor::BottomLeft)
+    .bottom(px(theme::S3))
     .trigger(trigger)
     .content(move |_, _, _| plan_usage_card(limits, plan.clone(), now));
     Some(if held { popover.open(true) } else { popover })
@@ -121,8 +121,8 @@ fn percent(fraction: f32) -> String {
 /// (`menu::section`) naming the plan where the provider did, then each
 /// reported window (`.urow`) — its name and the share used in `TEXT_3`,
 /// its meter (`components::meter`) in `usage_bar_ink`, and when it resets
-/// (`Resets Tue 3:30 pm`) in 11px `TEXT_3`. No `See all`: nothing in
-/// Ferrite stands behind it.
+/// (`Resets Tue 3:30 pm`) in 11px `TEXT_3`, all inside the float's
+/// `USAGE_POP_W` column. No `See all`: nothing in Ferrite stands behind it.
 fn plan_usage_card(limits: RateLimits, plan: Option<SharedString>, now: SystemTime) -> Div {
     let window = |(name, limit, span): (&'static str, RateLimitWindow, Duration)| {
         let used = limit.used_fraction.clamp(0., 1.);
@@ -159,25 +159,33 @@ fn plan_usage_card(limits: RateLimits, plan: Option<SharedString>, now: SystemTi
     };
     components::floating_surface()
         .debug_selector(|| "plan-usage-card".into())
-        .w(px(theme::USAGE_POP_W))
         .text_size(px(theme::T_SM))
-        .line_height(px(theme::LH_LG))
+        .line_height(px(theme::LH_SM))
         .whitespace_nowrap()
-        .child(ferrite_ui::menu::section(
-            match plan {
-                Some(plan) => SharedString::from(format!("Plan usage limits \u{b7} {plan}")),
-                None => "Plan usage limits".into(),
-            },
-            None,
-            None,
-        ))
-        .children(plan_windows(limits).map(window))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .w(px(theme::USAGE_POP_W))
+                .pt(px(theme::S2))
+                .px(px(theme::S2))
+                .pb(px(theme::S3))
+                .child(ferrite_ui::menu::section(
+                    match plan {
+                        Some(plan) => SharedString::from(format!("Plan usage limits \u{b7} {plan}")),
+                        None => "Plan usage limits".into(),
+                    },
+                    None,
+                    None,
+                ))
+                .children(plan_windows(limits).map(window)),
+        )
 }
 
-/// A usage ring (Claude's, measured on claude/answer-done.png): a
-/// `CONTEXT_RING` circle, its track `SEL`, `fraction` drawn
-/// round it from the top in the popover bar's ink (`usage_bar_ink`: accent
-/// blue, `WARN` once the window runs tight). `fraction` is clamped.
+/// A usage ring, the prototype's `ring` icon in a `CONTEXT_RING` box
+/// (`components::progress_ring`): `fraction` drawn round it from the top
+/// in an icon button's ink (`TEXT_3`), `WARN` once the window runs tight
+/// (`usage_bar_ink`). `fraction` is clamped.
 /// A new reading sweeps the arc there over `motion::USAGE_ARC` and moves
 /// the ink over `motion::USAGE_INK`, as Claude's `UsageRing` does; the
 /// first draw lands (`motion::settle`).
@@ -197,11 +205,7 @@ impl RenderOnce for UsageRing {
         let fraction = motion::settle(at("arc"), target, motion::USAGE_ARC, window, cx);
         let tight = (usage_bar_ink(target) == WARN) as u8 as f32;
         let tight = motion::settle(at("ink"), tight, motion::USAGE_INK, window, cx);
-        let ink = motion::mix(
-            rgb(theme::TEXT_2).into(),
-            rgb(WARN).into(),
-            tight,
-        );
+        let ink = motion::mix(rgb(theme::TEXT_3).into(), rgb(WARN).into(), tight);
         ferrite_ui::components::progress_ring(theme::CONTEXT_RING, fraction, ink)
     }
 }
@@ -269,7 +273,7 @@ pub(super) fn context_window(
 }
 
 /// The Overview's Context, the prototype's: `27% used · 109.9k / 400k` in
-/// 12 `TEXT_3`, then a `meter` `METER_GAP` under it, its fill in
+/// 12 `TEXT_3`, then a `meter` `METER_TOP` under it, its fill in
 /// `context_ink`. A window the provider does not size reads its count
 /// alone (`64k tokens`), over no meter. Counts are reported values, never
 /// estimates.
@@ -306,7 +310,7 @@ pub fn context_reading(usage: ferrite_core::transcript::Usage, details: Option<&
             let share = percent(fraction);
             components::meter(fraction, context_ink(fraction))
                 .debug_selector(move || format!("context-usage-context-{}", share.trim_end_matches('%')))
-                .mt(px(theme::METER_GAP))
+                .mt(px(theme::METER_TOP))
         }))
 }
 

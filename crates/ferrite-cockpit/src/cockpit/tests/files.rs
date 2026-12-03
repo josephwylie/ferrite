@@ -73,7 +73,7 @@ fn an_image_from_the_tree_opens_the_lightbox_and_a_pdf_names_its_kind(cx: &mut T
     assert!(view.read_with(cx, |view, cx| view.panes[0].read(cx).preview.lightbox().is_some()));
     assert!(tab_names(&view, thread, cx).is_empty(), "no tab for an image");
     view.update(cx, |view, cx| {
-        view.panes[0].read(cx).preview.close_lightbox();
+        view.panes[0].read(cx).preview.close_lightbox(cx.background_executor().now());
         cx.notify();
     });
     tick(cx);
@@ -313,7 +313,7 @@ fn a_file_the_preview_opens_opens_here_instead(cx: &mut TestAppContext) {
     let (view, thread, checkout, cx) = files_window("files-redirect", cx);
     let file = checkout.join("src/lib.rs");
     view.update_in(cx, |view, window, cx| {
-        view.panes[0].preview(cx).open(file.clone(), Some(1), &[], window, cx)
+        view.panes[0].preview(cx).open(file.clone(), Some(1), &[], None, window, cx)
     });
     tick(cx);
     assert!(view.read_with(cx, |view, cx| !view.panes[0].read(cx).preview.is_open()));

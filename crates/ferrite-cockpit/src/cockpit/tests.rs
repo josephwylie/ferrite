@@ -619,7 +619,7 @@ fn hide_panel(view: &gpui::Entity<CockpitView>, cx: &mut gpui::VisualTestContext
 
 /// One answered turn on `stream`, the Thread then idle: no longer empty, so
 /// its Composer is the conversation's one-row box, not the hero's two-row
-/// one (`pane::composer::box_composer`).
+/// one (`pane::composer::composer_card`).
 fn spoken(fake: &Fake, stream: usize) {
     let streams = fake.streams.borrow();
     streams[stream]

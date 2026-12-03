@@ -545,7 +545,11 @@ fn cite_size(too_long: bool, window: &mut Window) -> Size<Pixels> {
 }
 
 /// The Cite pill (`pill::Pill::Cite`).
-fn cite_pill(namespace: &str, glyph: Option<&'static str>, label: &'static str) -> gpui::Stateful<gpui::Div> {
+fn cite_pill(
+    namespace: &str,
+    glyph: Option<&'static str>,
+    label: &'static str,
+) -> gpui::Stateful<ferrite_ui::glass::GlassSurface> {
     ferrite_ui::pill::glass_pill(
         SharedString::from(format!("selection-reply-quote-{namespace}")),
         ferrite_ui::pill::Pill::Cite,

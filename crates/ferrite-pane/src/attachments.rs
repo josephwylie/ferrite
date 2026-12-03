@@ -1,8 +1,8 @@
-//! The files a draft carries, over the Composer (SPEC §5.5): an image as a
-//! thumbnail card (Claude's), any other file as a shelf chip —
-//! `SHELF_CHIP_H` high at `R_CTL` on `SEL`, Geist `T_SM`,
-//! the file mark and the name in `TEXT`. The card is the sent image's
-//! too (`thumbnail`). This module owns presentation and
+//! The files a draft carries, over the Composer (SPEC §5.5): every file the
+//! prototype's `.chip.file` — `CTL_SM` high at `R_CTL`, Geist `T_SM`, its
+//! mark (an image's own picture, `.chip.img`) and the name in `TEXT`; a
+//! sent prompt's files are the same chips in its `.tray` (`sent`), and an
+//! image the agent read is a card (`thumbnail`). This module owns presentation and
 //! opening (in the Pane's preview, the Panel's Preview tab: `Preview::open`); callers
 //! only supply paths and, for a draft, a removal callback. The prompt codec owns persistence. A draft's review comments
 //! (ADR 0021) ride the same shelf as one more chip. A draft's replies (a
@@ -39,6 +39,7 @@ pub struct Attachments {
     review: usize,
     on_drop_review: Option<DropReview>,
     island: bool,
+    sent: bool,
     annotations: Vec<Annotation>,
     on_remove_annotation: Option<RemoveAnnotation>,
     added: HashSet<PathBuf>,
@@ -59,6 +60,7 @@ impl Attachments {
             review: 0,
             on_drop_review: None,
             island: false,
+            sent: false,
             annotations: Vec::new(),
             on_remove_annotation: None,
             added: HashSet::new(),
@@ -124,6 +126,13 @@ impl Attachments {
         self
     }
 
+    /// A sent prompt's files, the prototype's `.tray` of `.chip.file.sent`:
+    /// right-aligned over its bubble, `S3` apart.
+    pub fn sent(mut self) -> Self {
+        self.sent = true;
+        self
+    }
+
     pub fn on_remove(
         mut self,
         callback: impl Fn(&PathBuf, &mut Window, &mut App) + 'static,
@@ -145,14 +154,6 @@ impl Attachments {
     }
 }
 
-/// The draft's files: each image as a thumbnail card (`image_card`) in a
-/// wrapping row, then the other files as shelf chips, wrapping
-/// (`SHELF_CHIP_H` on `SEL`) — the `FILE` mark, the name in
-/// `TEXT` cut at `ATTACH_CHIP_MAX_W` (a file name is machine text),
-/// and, on a draft, a quiet `×` that removes it (a button). The buttons
-/// sit in the `PromptAttachment` key context, so their Enter never sends.
-/// A click on a card or a chip opens the image in the lightbox, among the
-/// tray's images, or the file in the Pane's preview.
 /// A file `added` to a draft's tray while it was drawn grows in
 /// (`motion::chip_in`), keyed on its path.
 fn grown(added: &HashSet<PathBuf>, path: &Path, element: impl IntoElement) -> gpui::AnyElement {
@@ -173,34 +174,15 @@ fn slipping(path: &Path, left: Instant, gap: f32, ghost: impl IntoElement) -> gp
         .into_any_element()
 }
 
-/// An image card with no controls, for the moment it closes.
-fn ghost_card(index: usize, path: &Path, preview: &Preview, local: bool) -> gpui::Div {
-    use ferrite_ui::theme;
-    gpui::div()
-        .flex_shrink_0()
-        .size(px(theme::THUMB))
-        .rounded(px(theme::R_CARD))
-        .overflow_hidden()
-        .child(if local || !preview.remote_files() {
-            thumbnail(
-                ("tray-image", index),
-                path,
-                (theme::THUMB, theme::THUMB),
-            )
-        } else {
-            remote_thumbnail(
-                ("tray-image", index),
-                path,
-                preview,
-                (theme::THUMB, theme::THUMB),
-            )
-        })
-}
-
+/// The draft's files, the prototype's `.cites.tray`: every file the same
+/// chip (`file_chip`), in the draft's order, wrapping `S2` apart (a sent
+/// prompt's `S3` apart at its right, `sent`), then the
+/// review comments' chip; a Browser annotation's card stands over them.
+/// The buttons sit in the `PromptAttachment` key context, so their Enter
+/// never sends.
 fn chips(attachments: Attachments) -> gpui::AnyElement {
-    use ferrite_ui::pointer::Pointer as _;
     use ferrite_ui::theme;
-    use gpui::{div, rgb, SharedString};
+    use gpui::div;
     let Attachments {
         id,
         files,
@@ -209,6 +191,7 @@ fn chips(attachments: Attachments) -> gpui::AnyElement {
         review,
         on_drop_review,
         island,
+        sent,
         annotations,
         on_remove_annotation,
         added,
@@ -218,176 +201,56 @@ fn chips(attachments: Attachments) -> gpui::AnyElement {
         local,
         uploaded,
     } = attachments;
-    let (images, others): (Vec<_>, Vec<_>) = files
+    let images = || {
+        files
+            .iter()
+            .filter(|path| crate::image_viewer::is_image(path))
+    };
+    let gallery: Arc<[PathBuf]> = images()
+        .map(|path| uploaded.get(path).unwrap_or(path).clone())
+        .collect();
+    let local_gallery: Arc<[PathBuf]> = images()
+        .filter(|path| {
+            !preview.remote_files() || (local.contains(*path) && !uploaded.contains_key(*path))
+        })
+        .cloned()
+        .collect();
+    let cards: Vec<_> = annotations
         .into_iter()
         .enumerate()
-        .partition(|(_, path)| crate::image_viewer::is_image(path));
-    let gallery: Arc<[PathBuf]> = images
-        .iter()
-        .map(|(_, path)| uploaded.get(path).unwrap_or(path).clone())
-        .collect();
-    let local_gallery: Arc<[PathBuf]> = images
-        .iter()
-        .filter(|(_, path)| {
-            !preview.remote_files() || (local.contains(path) && !uploaded.contains_key(path))
+        .map(|(index, annotation)| {
+            annotation_card(index, annotation, &preview, on_remove_annotation.clone())
         })
-        .map(|(_, path)| path.clone())
         .collect();
-    let mut cards: Vec<_> = images
+    let row: Vec<_> = files
         .iter()
+        .enumerate()
         .map(|(index, path)| {
-            if let Some(left) = closing.get(path) {
-                return slipping(
-                    path,
-                    *left,
-                    ferrite_ui::theme::S4,
-                    ghost_card(*index, path, &preview, local.contains(path)),
-                );
-            }
-            grown(
-                &added,
+            let left = closing.get(path).copied();
+            let open_local = local.contains(path) && !uploaded.contains_key(path);
+            let file = TrayFile {
+                index,
+                sent,
                 path,
-                image_card(
-                    *index,
-                    path,
-                    if local.contains(path) && !uploaded.contains_key(path) {
-                        &local_gallery
-                    } else {
-                        &gallery
-                    },
-                    &preview,
-                    on_remove.clone(),
-                    readiness.get(path),
-                    on_retry.clone(),
-                    local.contains(path),
-                    uploaded.get(path),
-                ),
-            )
+                gallery: crate::image_viewer::is_image(path).then_some(if open_local {
+                    &local_gallery
+                } else {
+                    &gallery
+                }),
+                readiness: readiness.get(path),
+                local: local.contains(path),
+                uploaded: uploaded.get(path),
+                live: left.is_none(),
+            };
+            let chip = file_chip(file, &preview, on_remove.clone(), on_retry.clone());
+            match left {
+                Some(left) => slipping(path, left, theme::S2, chip),
+                None => grown(&added, path, chip),
+            }
         })
         .collect();
-    cards.extend(
-        annotations
-            .into_iter()
-            .enumerate()
-            .map(|(index, annotation)| {
-                annotation_card(index, annotation, &preview, on_remove_annotation.clone())
-            }),
-    );
-    let others_empty = others.is_empty();
-    let chips = others.into_iter().map(|(index, path)| {
-        let left = closing.get(&path).copied();
-        let live = left.is_none();
-        let name = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_string();
-        let host = preview.clone();
-        let open = uploaded.get(&path).unwrap_or(&path).clone();
-        let open_local = local.contains(&path) && !uploaded.contains_key(&path);
-        let explanation = readiness.get(&path).and_then(Readiness::explanation);
-        let chip = ferrite_ui::components::chip()
-            .id(("attachment", index))
-            .debug_selector(move || format!("tray-file-{index}"))
-            .when_some(explanation.filter(|_| live), |chip, why| {
-                chip.tooltip(ferrite_ui::menu::tooltip(why))
-            })
-            .max_w(px(theme::ATTACH_CHIP_MAX_W))
-            .when(on_remove.is_none(), |chip| chip.pr(px(theme::S4)))
-            .when(live, |chip| {
-                chip.cursor_pointer()
-                    .hover_carried(format!("attachment-{index}-{}", open.display()))
-            })
-            .child(ferrite_ui::icons::icon(
-                ferrite_ui::icons::FILE,
-                theme::ICON_SM,
-                theme::TEXT_2,
-            ))
-            // A file's name is the `.chip.file .lk`: `TEXT`.
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(rgb(theme::TEXT))
-                    .child(SharedString::from(name.clone())),
-            )
-            .children(
-                readiness
-                    .get(&path)
-                    .and_then(|state| status_label(("attachment-status", index), state)),
-            )
-            .when_some(
-                retry_of(readiness.get(&path), on_retry.clone()),
-                |chip, retry| {
-                    let retried = path.clone();
-                    let button = retry_button(("retry-attachment", index))
-                        .debug_selector(move || format!("tray-file-{index}-retry"))
-                        .tab_stop(live)
-                        .accessibility_label(format!("Retry {name}"));
-                    chip.child(if live {
-                        button.on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            retry(&retried, window, cx);
-                        })
-                    } else {
-                        button
-                    })
-                },
-            )
-            .when_some(on_remove.clone(), |chip, remove| {
-                let removed = path.clone();
-                let button = remove_button(("remove-attachment", index))
-                    .tab_stop(live)
-                    .accessibility_label(format!("Remove {name}"));
-                chip.child(if live {
-                    button
-                        .debug_selector(move || format!("tray-file-{index}-remove"))
-                        .tooltip_builder(ferrite_ui::menu::tooltip(format!(
-                            "Remove {}",
-                            path.display()
-                        )))
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            remove(&removed, window, cx);
-                        })
-                } else {
-                    button
-                })
-            })
-            .when(live, |chip| {
-                chip.on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    if open_local {
-                        host.open_local(open.clone(), None, &[], window, cx);
-                    } else {
-                        host.open(open.clone(), None, &[], window, cx);
-                    }
-                })
-            });
-        match left {
-            Some(left) => slipping(&path, left, theme::CH, chip),
-            None => grown(&added, &path, chip),
-        }
-    });
     let review = (review > 0).then(|| review_chip(review, on_drop_review));
-    let has_chips = !others_empty || review.is_some();
-    let chips = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(theme::CH))
-        .min_w_0()
-        .max_w_full()
-        .children(chips)
-        .children(review);
-    let has_cards = !cards.is_empty();
-    let cards = div()
-        .flex()
-        .flex_wrap()
-        .gap(px(theme::S4))
-        .min_w_0()
-        .max_w_full()
-        .children(cards);
+    let has_row = !row.is_empty() || review.is_some();
     div()
         .id(id)
         .when(island, |shelf| {
@@ -395,12 +258,210 @@ fn chips(attachments: Attachments) -> gpui::AnyElement {
         })
         .flex()
         .flex_col()
-        .gap(px(theme::CH))
+        .when(sent, |shelf| shelf.items_end())
+        .gap(px(theme::S2))
         .min_w_0()
         .max_w_full()
-        .when(has_cards, |shelf| shelf.child(cards))
-        .when(has_chips, |shelf| shelf.child(chips))
+        .when(!cards.is_empty(), |shelf| {
+            shelf.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(theme::S4))
+                    .min_w_0()
+                    .max_w_full()
+                    .children(cards),
+            )
+        })
+        .when(has_row, |shelf| {
+            shelf.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .when(sent, |row| row.justify_end())
+                    .gap(px(if sent { theme::S3 } else { theme::S2 }))
+                    .min_w_0()
+                    .max_w_full()
+                    .children(row)
+                    .children(review),
+            )
+        })
         .into_any_element()
+}
+
+/// One file of the tray, as `file_chip` draws it.
+struct TrayFile<'a> {
+    index: usize,
+    /// In a sent prompt's tray (`sent-image-0`), not a draft's
+    /// (`tray-image-0`).
+    sent: bool,
+    path: &'a Path,
+    /// The images a click steps among, for an image; None for any other
+    /// file.
+    gallery: Option<&'a Arc<[PathBuf]>>,
+    readiness: Option<&'a Readiness>,
+    local: bool,
+    uploaded: Option<&'a PathBuf>,
+    /// False while it closes its place: no controls.
+    live: bool,
+}
+
+/// A file in the tray, the prototype's `.chip.file` (`components::chip`):
+/// its mark — an image's own picture (`.chip.img`'s `.mini`,
+/// `image_mini`), any other file's `FILE` — then the name in `TEXT` cut at
+/// `ATTACH_CHIP_MAX_W` (a file name is machine text), its state, a retry
+/// where a look again may help, and on a draft its remove. A click opens an
+/// image in the lightbox among the tray's images, flying out of the chip
+/// (a failed one is looked at again instead), any other file in the Pane's
+/// preview.
+fn file_chip(
+    file: TrayFile,
+    preview: &Preview,
+    on_remove: Option<Remove>,
+    on_retry: Option<Retry>,
+) -> gpui::Stateful<gpui::Div> {
+    use ferrite_ui::theme;
+    use gpui::{div, rgb};
+    let TrayFile {
+        index,
+        sent,
+        path,
+        gallery,
+        readiness,
+        local,
+        uploaded,
+        live,
+    } = file;
+    let kind = match (sent, gallery.is_some()) {
+        (false, true) => "tray-image",
+        (false, false) => "tray-file",
+        (true, true) => "sent-image",
+        (true, false) => "sent-file",
+    };
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
+    let open = uploaded.cloned().unwrap_or_else(|| path.to_path_buf());
+    let open_local = local && uploaded.is_none();
+    let retry = retry_of(readiness, on_retry);
+    let repair = gallery.is_some()
+        && matches!(
+            readiness,
+            Some(Readiness::Failed(Failure::Missing | Failure::Gone | Failure::Unreadable(_)))
+        );
+    let mark = match gallery {
+        Some(_) => image_mini(path, preview, local).into_any_element(),
+        None => ferrite_ui::icons::icon(ferrite_ui::icons::FILE, theme::ICON_SM, theme::TEXT_2)
+            .into_any_element(),
+    };
+    let host = preview.clone();
+    let gallery = gallery.cloned();
+    let repaired = path.to_path_buf();
+    let repair = repair.then(|| retry.clone()).flatten();
+    // Where the chip stands, for the lightbox to fly out of.
+    let rect = Rc::new(std::cell::Cell::new(None));
+    let measured = rect.clone();
+    let chip = ferrite_ui::components::chip()
+        .id(("attachment", index))
+        .debug_selector(move || format!("{kind}-{index}"))
+        .when(gallery.is_some(), |chip| {
+            chip.pl(px((theme::CTL_SM - theme::ATTACH_MINI) / 2.))
+        })
+        .when_some(
+            readiness.and_then(Readiness::explanation).filter(|_| live),
+            |chip, why| chip.tooltip(ferrite_ui::menu::tooltip(why)),
+        )
+        .max_w(px(theme::ATTACH_CHIP_MAX_W))
+        .when(on_remove.is_none(), |chip| chip.pr(px(theme::S4)))
+        .when(live, |chip| chip.cursor_pointer())
+        .child(mark)
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(rgb(theme::TEXT))
+                .child(SharedString::from(name.clone())),
+        )
+        .children(readiness.and_then(|state| status_label(("attachment-status", index), state)))
+        .when_some(retry, |chip, retry| {
+            let retried = path.to_path_buf();
+            let button = retry_button(("retry-attachment", index))
+                .debug_selector(move || format!("{kind}-{index}-retry"))
+                .tab_stop(live)
+                .accessibility_label(format!("Retry {name}"));
+            chip.child(if live {
+                button.on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    retry(&retried, window, cx);
+                })
+            } else {
+                button
+            })
+        })
+        .when_some(on_remove, |chip, remove| {
+            let removed = path.to_path_buf();
+            let button = remove_button(("remove-attachment", index))
+                .tab_stop(live)
+                .accessibility_label(format!("Remove {name}"));
+            chip.child(if live {
+                button
+                    .debug_selector(move || format!("{kind}-{index}-remove"))
+                    .tooltip_builder(ferrite_ui::menu::tooltip(format!(
+                        "Remove {}",
+                        removed.display()
+                    )))
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        remove(&removed, window, cx);
+                    })
+            } else {
+                button
+            })
+        })
+        .when(live, |chip| {
+            chip.on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                let gallery = gallery.as_deref().unwrap_or(&[]);
+                if let Some(repair) = &repair {
+                    repair(&repaired, window, cx);
+                } else if open_local {
+                    host.open_local(open.clone(), None, gallery, rect.get(), window, cx);
+                } else {
+                    host.open(open.clone(), None, gallery, rect.get(), window, cx);
+                }
+            })
+        });
+    ferrite_ui::components::on_bounds(chip, move |bounds, _, _| measured.set(Some(bounds)))
+}
+
+/// An image's own picture in its chip, the prototype's `.mini`: covering an
+/// `ATTACH_MINI` square at `R_CAP`, `CHIP_PREVIEW` until there is one to
+/// draw (a remote file not yet fetched, a file that cannot be read).
+fn image_mini(path: &Path, preview: &Preview, local: bool) -> gpui::Div {
+    use ferrite_ui::theme;
+    let source = if local || !preview.remote_files() {
+        Some(path.to_path_buf())
+    } else {
+        preview.attachment_local(path)
+    };
+    gpui::div()
+        .flex_shrink_0()
+        .size(px(theme::ATTACH_MINI))
+        .rounded(px(theme::R_CAP))
+        .overflow_hidden()
+        .bg(theme::CHIP_PREVIEW)
+        .children(
+            source
+                .filter(|source| crate::pane::prompt::image_facts(source).is_some())
+                .map(|source| {
+                    gpui::img(source)
+                        .size_full()
+                        .object_fit(gpui::ObjectFit::Cover)
+                }),
+        )
 }
 
 /// A Browser annotation stays distinct from an ordinary file or source Review.
@@ -483,120 +544,6 @@ fn annotation_card(
                     }),
             )
         })
-        .into_any_element()
-}
-
-/// An image waiting in the tray as Claude shows one: the picture covering
-/// a `THUMB` card (`thumbnail`), a button — a tab stop,
-/// Enter/Space — that opens it in the lightbox among the tray's images;
-/// on a draft, its `×` in the corner — shown under the pointer or on
-/// keyboard focus — removes it.
-fn image_card(
-    index: usize,
-    path: &Path,
-    gallery: &Arc<[PathBuf]>,
-    preview: &Preview,
-    on_remove: Option<Remove>,
-    readiness: Option<&Readiness>,
-    on_retry: Option<Retry>,
-    local: bool,
-    uploaded: Option<&PathBuf>,
-) -> gpui::AnyElement {
-    use ferrite_ui::theme;
-    use gpui::div;
-    let name = path
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_string();
-    let group = SharedString::from(format!("tray-image-{index}"));
-    let host = preview.clone();
-    let open = uploaded.map_or_else(|| path.to_path_buf(), Clone::clone);
-    let open_local = local && uploaded.is_none();
-    let gallery = gallery.clone();
-    let retry = retry_of(readiness, on_retry);
-    let repair_on_open = matches!(
-        readiness,
-        Some(Readiness::Failed(Failure::Missing | Failure::Gone | Failure::Unreadable(_)))
-    );
-    let repair = retry.clone();
-    let repair_path = path.to_path_buf();
-    let image = if open_local || !preview.remote_files() {
-        thumbnail(
-            ("tray-image", index),
-            &open,
-            (theme::THUMB, theme::THUMB),
-        )
-    } else {
-        remote_thumbnail(
-            ("tray-image", index),
-            &open,
-            preview,
-            (theme::THUMB, theme::THUMB),
-        )
-    };
-    let card = ferrite_ui::components::button(("preview-attachment", index))
-        .tab_stop(true)
-        .p_0()
-        .size(px(theme::THUMB))
-        .rounded(px(theme::R_CARD))
-        .key_context("PromptAttachment")
-        .accessibility_label(if repair_on_open {
-            format!("Retry {name}")
-        } else {
-            format!("Preview {name}")
-        })
-        .when_some(readiness.and_then(Readiness::explanation), |card, why| {
-            card.tooltip_builder(ferrite_ui::menu::tooltip(why))
-        })
-        .child(image)
-        .on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            if repair_on_open {
-                if let Some(repair) = &repair {
-                    repair(&repair_path, window, cx);
-                }
-            } else if open_local {
-                host.open_local(open.clone(), None, &gallery, window, cx);
-            } else {
-                host.open(open.clone(), None, &gallery, window, cx);
-            }
-        });
-    let remove = on_remove.map(|remove| {
-        let removed = path.to_path_buf();
-        tile_remove(
-            format!("tray-image-{index}-remove"),
-            ("remove-attachment", index),
-            group.clone(),
-            format!("Remove {name}"),
-            format!("Remove {}", path.display()),
-            move |window, cx| remove(&removed, window, cx),
-        )
-    });
-    div()
-        .id(("tray-image-card", index))
-        .debug_selector(move || format!("tray-image-{index}"))
-        .group(group)
-        .relative()
-        .flex_shrink_0()
-        .flex()
-        .flex_col()
-        .gap(px(theme::S2))
-        .child(card)
-        .children(readiness.and_then(|state| status_label(("attachment-status", index), state)))
-        .when_some(retry, |card, retry| {
-            let retried = path.to_path_buf();
-            card.child(
-                retry_button(("retry-attachment", index))
-                    .debug_selector(move || format!("tray-image-{index}-retry"))
-                    .accessibility_label(format!("Retry {name}"))
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        retry(&retried, window, cx);
-                    }),
-            )
-        })
-        .children(remove)
         .into_any_element()
 }
 
@@ -790,50 +737,6 @@ fn quote_source(index: usize, source: QuoteSource) -> gpui::Div {
     )
 }
 
-/// A tile's `×` in its top corner (an image card's, a reply's): clear until
-/// the pointer is over the tile (`group`) or the keyboard reaches it — a
-/// tab stop either way, in the `PromptAttachment` context.
-fn tile_remove(
-    selector: String,
-    id: (&'static str, usize),
-    group: SharedString,
-    label: String,
-    tooltip: String,
-    on_click: impl Fn(&mut Window, &mut App) + 'static,
-) -> gpui::Div {
-    use ferrite_ui::theme;
-    gpui::div()
-        .debug_selector(move || selector.clone())
-        .absolute()
-        .top(px(theme::S2))
-        .right(px(theme::S2))
-        .child(
-            ferrite_ui::components::button(id)
-                .opacity(0.)
-                .group_hover(group, |style| style.opacity(1.))
-                .focus_visible(|style| ferrite_ui::components::control_focus(style).opacity(1.))
-                .tab_stop(true)
-                .p_0()
-                .size(px(theme::CTL_XS))
-                .rounded_full()
-                .bg(gpui::rgb(theme::FLOAT))
-                .border_1()
-                .border_color(theme::LINE)
-                .key_context("PromptAttachment")
-                .accessibility_label(label)
-                .tooltip_builder(ferrite_ui::menu::tooltip(tooltip))
-                .child(ferrite_ui::icons::icon(
-                    ferrite_ui::icons::CLOSE,
-                    theme::ICON_SM,
-                    theme::TEXT,
-                ))
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    on_click(window, cx);
-                }),
-        )
-}
-
 /// The draft's review comments as one `.att` chip: the pencil, `N review
 /// comments` in `TEXT`, and a quiet `×` that drops them all.
 fn review_chip(comments: usize, on_drop: Option<DropReview>) -> gpui::Div {
@@ -897,23 +800,17 @@ fn status_label(id: impl Into<ElementId>, state: &Readiness) -> Option<gpui::Sta
         ),
         _ => state.label()?.to_string(),
     };
-    let uploading = matches!(state, Readiness::Pending | Readiness::Uploading { .. });
-    let ink = if matches!(state, Readiness::Failed(_)) {
-        theme::DANGER
-    } else {
-        theme::TEXT_2
+    let failed = matches!(state, Readiness::Failed(_));
+    let selector = match state {
+        Readiness::Pending | Readiness::Uploading { .. } => "attachment-upload-progress",
+        Readiness::Failed(_) => "attachment-failed",
+        _ => "attachment-status",
     };
+    let ink = if failed { theme::DANGER } else { theme::TEXT_2 };
     Some(
         gpui::div()
             .id(id)
-            .debug_selector(move || {
-                if uploading {
-                    "attachment-upload-progress"
-                } else {
-                    "attachment-status"
-                }
-                .into()
-            })
+            .debug_selector(move || selector.into())
             .flex_shrink_0()
             .text_color(gpui::rgb(ink))
             .child(SharedString::from(label)),
@@ -1016,7 +913,7 @@ pub fn inline_file(
         gpui::base::TextSelection::end(window, cx);
         cx.stop_propagation();
         if let Some(host) = host.as_ref().filter(|host| host.remote_files()) {
-            host.open(file.path.clone(), file.line(), &[], window, cx);
+            host.open(file.path.clone(), file.line(), &[], None, window, cx);
             return;
         }
         if event.modifiers().secondary() {
@@ -1029,7 +926,7 @@ pub fn inline_file(
                     .location
                     .as_deref()
                     .and_then(crate::file_links::location_line);
-                host.open(file.path.clone(), line, &[], window, cx);
+                host.open(file.path.clone(), line, &[], None, window, cx);
             }
             _ => file.open(window, cx),
         }

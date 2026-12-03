@@ -3,6 +3,7 @@
 
 use super::*;
 use ferrite_core::prompt_queue::{Delivery, QueueItem};
+use ferrite_ui::glass::{self, Glass};
 
 /// The name a model shows under, from any spelling the wire uses:
 /// `claude-sonnet-4-5` → `Sonnet 4.5`, `gpt-5.4-mini` → `GPT-5.4 Mini`.
@@ -17,8 +18,8 @@ pub fn model_label(model: &str) -> SharedString {
 /// The model chip's face (T3's model trigger, Claude's `Opus 5.5 Medium`):
 /// what serves the Thread and how hard it thinks.
 pub struct ModelChip {
-    /// The provider's logomark and brand ink (`provider::mark`).
-    pub mark: (&'static str, u32),
+    /// Whose model it is: its badge leads (`provider::badge`).
+    pub provider: ferrite_core::provider::Provider,
     pub model: SharedString,
     /// The effort in force; `None` for a model that takes none.
     pub effort: Option<SharedString>,
@@ -29,11 +30,11 @@ pub struct ModelChip {
 }
 
 /// The model picker's words, the prototype's model `.pick`: the
-/// provider's mark at `ICON`, the model in the picker's ink, cut first in
-/// a narrow Pane, then the effort in `TEXT_3`, never cut.
+/// provider's badge, the model in the picker's ink, cut first in a narrow
+/// Pane, then the effort in `TEXT_3`, never cut.
 pub fn model_effort_chip(chip: ModelChip) -> Div {
     let ModelChip {
-        mark: (path, ink),
+        provider,
         model,
         effort,
         loading,
@@ -50,10 +51,7 @@ pub fn model_effort_chip(chip: ModelChip) -> Div {
         .items_center()
         .gap(px(theme::S3))
         .child(
-            div()
-                .debug_selector(|| "model-chip-mark".into())
-                .flex_shrink_0()
-                .child(icons::icon(path, theme::ICON, ink)),
+            ferrite_ui::provider::badge(provider).debug_selector(|| "model-chip-mark".into()),
         )
         .child(div().min_w_0().truncate().child(model))
         .children(effort.map(|effort| {
@@ -64,22 +62,14 @@ pub fn model_effort_chip(chip: ModelChip) -> Div {
         }))
 }
 
-/// The permission mode's word: the picker's ink, or `WARN` for `Manual`
-/// (`theme::mode_is_manual`): the one place it is amber, its menu row
-/// neutral (Claude's).
-pub fn mode_chip(label: SharedString, mode: &str) -> Div {
-    div()
-        .min_w_0()
-        .truncate()
-        .when(theme::mode_is_manual(mode), |word| {
-            word.text_color(rgb(theme::WARN))
-        })
-        .child(label)
+/// The permission mode's word, in the picker's ink, cut at its end.
+pub fn mode_chip(label: SharedString) -> Div {
+    div().min_w_0().truncate().child(label)
 }
 
 /// A Composer picker (`components::picker`, the prototype's `.pick`):
 /// `face` and a chevron, lit while its menu is `open`. It may narrow past
-/// its words, which then cut (`composer_footer`). The cockpit gives it its
+/// its words, which then cut (`composer_card`). The cockpit gives it its
 /// menu.
 pub fn toolbar_chip(
     id: impl Into<gpui::ElementId>,
@@ -105,26 +95,42 @@ pub fn attach_button(open: bool, cx: &gpui::App) -> gpui::component::button::But
     .tip_unless_open(open, "Attach files")
 }
 
-/// Which of the Composer's primary actions stand (T3's): Solo's stop while
-/// a turn runs, its send once something is typed, both while a turn runs
-/// with text (stop first).
+/// The Composer's one primary button, the prototype's `.send` (Send,
+/// steer, Stop: one button): Send at rest, as the prototype's card always
+/// shows it; Stop while a turn runs, Esc's act; Steer while it runs with
+/// text on the line, Enter's act, Esc still stopping it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PrimaryActions {
-    pub stop: bool,
-    pub send: bool,
+pub enum Primary {
+    Send,
+    Steer,
+    Stop,
 }
 
-pub fn primary_actions(running: bool, empty: bool) -> PrimaryActions {
-    PrimaryActions {
-        stop: running,
-        send: !empty,
+impl Primary {
+    pub fn of(running: bool, empty: bool) -> Self {
+        match (running, empty) {
+            (false, _) => Self::Send,
+            (true, false) => Self::Steer,
+            (true, true) => Self::Stop,
+        }
     }
 }
 
-/// Send (`components::send_button`): its arrow, morphing into the steer
-/// glyph while a turn runs (`send_glyph`). The tooltip names the key.
-pub fn send_button(steer: bool, cx: &gpui::App) -> gpui::component::button::Button {
-    let verb = if steer { "Steer" } else { "Send" };
+/// The primary button as `primary` stands (`components::send_button`):
+/// Send's arrow, morphing into the steer glyph (`send_glyph`), or Stop's
+/// square on the interrupt fill. The tooltip names the key.
+pub fn primary_button(primary: Primary, cx: &gpui::App) -> gpui::component::button::Button {
+    if primary == Primary::Stop {
+        return components::send_button(
+            "composer-stop",
+            icon(icons::STOP, theme::ICON, components::send_ink(true)),
+            true,
+            cx,
+        )
+        .debug_selector(|| "composer-stop".into())
+        .tip_with_key("Interrupt", components::bound_chord("cockpit::Interrupt"));
+    }
+    let steer = primary == Primary::Steer;
     components::send_button(
         "composer-send",
         send_glyph(steer, theme::ICON, components::send_ink(false)),
@@ -132,20 +138,7 @@ pub fn send_button(steer: bool, cx: &gpui::App) -> gpui::component::button::Butt
         cx,
     )
     .debug_selector(|| "composer-send".into())
-    .tip_with_key(verb, Some(components::spell_chord("enter")))
-}
-
-/// Stop: the send square interrupting (`components::send_button`), its
-/// `stop` glyph; the tooltip says `Interrupt` and names the key.
-pub fn stop_button(cx: &gpui::App) -> gpui::component::button::Button {
-    components::send_button(
-        "composer-stop",
-        icon(icons::STOP, theme::ICON, components::send_ink(true)),
-        true,
-        cx,
-    )
-    .debug_selector(|| "composer-stop".into())
-    .tip_with_key("Interrupt", components::bound_chord("cockpit::Interrupt"))
+    .tip_with_key(if steer { "Steer" } else { "Send" }, Some(components::spell_chord("enter")))
 }
 
 /// The send circle's glyph, morphing between `arrow-up` and the steer
@@ -186,41 +179,43 @@ fn send_glyph(steer: bool, extent: f32, ink: u32) -> impl IntoElement {
     )
 }
 
-/// The Composer's controls, wired in the cockpit: Solo's `+` and send
-/// circle on the box's row, its footer under the box and, on an empty
-/// Thread or a draft, where the work runs on a strip over it (`env`,
-/// `env_strip`); a board Pane's send circle alone. Either's queue strip
-/// carries `queue`, each queued message's action buttons
+/// The Composer's controls, wired in the cockpit, each where the card lays
+/// it (`composer_card`): in its foot the `+`, the permission picker, then at
+/// the right the plan-usage ring, the model picker and the primary button; on an
+/// empty Thread or a draft, where the work runs in its head row (`head`).
+/// The queue rows carry `queue`, each queued message's action buttons
 /// (`queued_send_now`, `queued_edit`, `queued_close`), in the queue's
 /// listing order.
+#[derive(Default)]
 pub struct ComposerControls {
     pub attach: Option<AnyElement>,
-    /// Stop, while a turn runs (`primary_actions`), before send.
-    pub stop: Option<AnyElement>,
-    /// The send circle; none while the box has nothing to send.
-    pub send: Option<AnyElement>,
-    pub footer: Option<AnyElement>,
-    pub env: Option<AnyElement>,
+    /// The permission picker, or a draft's mode word.
+    pub mode: Option<AnyElement>,
+    pub ring: Option<AnyElement>,
+    /// The model picker: in a narrow card its words cut first.
+    pub model: Option<AnyElement>,
+    /// Send, Steer or Stop (`Primary`).
+    pub primary: Option<AnyElement>,
+    /// Where the work runs: a draft's pickers, an empty Thread's words.
+    pub head: Vec<AnyElement>,
     pub queue: Vec<Vec<AnyElement>>,
 }
 
-/// Where an empty Thread's or a draft's work runs, Codex's strip over the
-/// box: `BAR_LG` of `SEL`, `S5` in from the
-/// box's sides, its top corners `R_PANE`, standing on the box's top edge;
-/// its chips (a draft's pickers, `band_chip`; an empty Thread's words,
-/// `env_word`) from its left.
-pub fn env_strip(chips: Vec<AnyElement>) -> Div {
+/// The card's head row, the prototype's draft `.queued`: `ROW` high over a
+/// `LINE`, `S3` in, its pickers `S1` apart from its left, each cut at
+/// `TOOLBAR_LEAD_MAX_W` before it would crowd the next.
+fn composer_head(chips: Vec<AnyElement>) -> Div {
     div()
         .debug_selector(|| "composer-env".into())
         .flex()
+        .flex_shrink_0()
         .items_center()
-        .gap(px(theme::S5))
+        .gap(px(theme::S1))
         .min_w_0()
-        .h(px(theme::BAR_LG))
-        .mx(px(theme::S5))
-        .px(px(theme::S4))
-        .rounded_t(px(theme::R_PANE))
-        .bg(theme::SEL)
+        .h(px(theme::ROW))
+        .px(px(theme::S3))
+        .border_b_1()
+        .border_color(theme::LINE)
         .overflow_hidden()
         .children(chips.into_iter().map(|chip| {
             div()
@@ -232,24 +227,24 @@ pub fn env_strip(chips: Vec<AnyElement>) -> Div {
         }))
 }
 
-/// An env strip chip's face: its mark at `ICON_SM` in `TEXT_2`, then its
+/// A head picker's face: its mark at `ICON_SM` when it has one, then its
 /// words in the picker's ink, cut at their end.
-pub(crate) fn env_face(mark: ChipMark, label: SharedString) -> Div {
-    let mark = match mark {
+pub(crate) fn head_face(mark: Option<ChipMark>, label: SharedString) -> Div {
+    let mark = mark.map(|mark| match mark {
         ChipMark::Icon(name) => icon(name, theme::ICON_SM, TEXT_2).into_any_element(),
         ChipMark::Ring(fraction) => {
             ferrite_ui::components::progress_ring(theme::ICON_SM, fraction, rgb(TEXT_2).into())
                 .debug_selector(|| "band-chip-ring".into())
                 .into_any_element()
         }
-    };
+    });
     div()
         .flex()
         .flex_shrink(1.)
         .min_w_0()
         .items_center()
         .gap(px(theme::S3))
-        .child(div().flex().flex_shrink_0().child(mark))
+        .children(mark.map(|mark| div().flex().flex_shrink_0().child(mark)))
         .child(div().min_w_0().truncate().child(label))
 }
 
@@ -262,10 +257,10 @@ pub enum ChipMark {
     Ring(f32),
 }
 
-/// An env strip word that is not a control (an empty Thread's Project and
-/// branch): a picker at rest with no chevron, so it lines up with a
-/// draft's pickers.
-pub fn env_word(mark: &'static str, label: SharedString) -> Div {
+/// A head word that is not a control (an empty Thread's Project and
+/// branch, the one machine a draft can run on): a picker at rest with no
+/// chevron, so it lines up with a draft's pickers.
+pub fn head_word(mark: Option<&'static str>, label: SharedString) -> Div {
     div()
         .flex()
         .items_center()
@@ -275,71 +270,29 @@ pub fn env_word(mark: &'static str, label: SharedString) -> Div {
         .text_size(px(theme::T_SM))
         .font_weight(theme::W_LABEL)
         .text_color(rgb(TEXT_2))
-        .child(env_face(ChipMark::Icon(mark), label))
+        .child(head_face(mark.map(ChipMark::Icon), label))
 }
 
-/// The machine a draft will run on when it is the only environment on and
-/// not this computer, first in the strip: a word, since there is nothing
-/// else to choose, whole in its tooltip. With more than one, the
-/// environment chip stands there instead.
-pub fn env_machine(name: SharedString) -> Stateful<Div> {
-    env_word(ferrite_ui::icons::SERVER, name.clone())
+/// The machine a draft will run on when there is nothing else to choose:
+/// a word, whole in its tooltip. With more than one, the environment chip
+/// stands there instead.
+pub fn head_machine(mark: &'static str, name: SharedString) -> Stateful<Div> {
+    head_word(Some(mark), name.clone())
         .id("band-machine")
         .debug_selector(|| "band-machine".into())
         .flex_shrink(1.)
         .tooltip(ferrite_ui::menu::tooltip(name))
 }
 
-/// The Solo box's footer (`BAR_LG`, under the box, Claude's):
-/// at the right the model and effort, then the permission mode as plain
-/// words, then the plan-usage ring (where the work runs stands over the
-/// box, `env_strip`). In a narrow box what matters least gives way: the
-/// model's word cuts first (the picker says it whole). The rest never give
-/// way to it, the mode — the permission in force, which matters for
-/// safety — least of all; a long one cuts at its own `TOOLBAR_LEAD_MAX_W`.
-/// Narrower still, the words clip at the row's start.
-pub fn composer_footer(
-    model: Option<AnyElement>,
-    hold: Vec<AnyElement>,
-    ring: Option<AnyElement>,
-) -> Div {
-    let give = |chip: AnyElement| {
-        div()
-            .min_w_0()
-            .flex_shrink(1.)
-            .overflow_hidden()
-            .child(chip)
-    };
-    let held = |chip: AnyElement| {
-        div()
-            .flex_shrink_0()
-            .max_w(px(theme::TOOLBAR_LEAD_MAX_W))
-            .overflow_hidden()
-            .child(chip)
-    };
-    div()
-        .flex()
-        .flex_1()
-        .min_w_0()
-        .overflow_hidden()
-        .items_center()
-        .gap(px(theme::S3))
-        .child(div().flex_1().min_w_0())
-        .children(model.map(give))
-        .children(hold.into_iter().map(held))
-        .children(ring.map(|ring| div().flex().flex_shrink_0().items_center().child(ring)))
-}
-
 // --------------------------------------------------------------- Composer
 
-/// The Composer stack's slice of `PaneState`, bundled so `composer_region`
-/// stays readable as the states grow.
+/// The Composer's slice of `PaneState`, bundled so `composer_card` stays
+/// readable as the states grow.
 pub(super) struct ComposerStack<'a> {
     pub(super) decision: Option<&'a Decision>,
     /// Prompts not yet picked up, newest first (`ThreadView::queue`): the
     /// strip shows the latest and counts the rest.
     pub(super) queued: &'a [QueueItem],
-    pub(super) empty: bool,
     pub(super) attachments: Option<AnyElement>,
     pub(super) menu: Option<AnyElement>,
     /// A draft's Composer: nothing exists to steer yet.
@@ -361,33 +314,23 @@ pub(super) struct ComposerStack<'a> {
     pub(super) offer: Option<AnyElement>,
 }
 
-/// The Composer stack (theme WP-D): the box (`box_composer`, SPEC §5.5),
-/// its pending files riding inside it, over the text. Running background work has no shelf: it is the
-/// transcript's last line (`background_work_line`) and in the rail and the
-/// Background tasks pane. The Pane lays the stack out `flex_shrink_0`
-/// below the body, so the transcript gives way. The Decision row is **not**
-/// here: it is the transcript's tail. While a Decision pends the input
-/// carries the `Decision` key context, so its keys answer with the
-/// keyboard in the Composer (#23).
-pub(super) fn composer_region(
-    view: &PaneView,
-    transcript: Option<&Transcript>,
-    stack: ComposerStack,
-) -> Div {
-    box_composer(view, transcript, stack)
-}
-
-/// The Composer (SPEC §5.5): a box `S6` past the reading
-/// column at each side — `FLOAT` at `R_CARD`, its `LINE_2`
-/// laid outside it — holding the pending files, the input (no `❯`) and the
-/// toolbar the cockpit wires; the queue strip stands over it as its own
-/// card, the footer under it. Files dragged over it light its edge and say
-/// `Drop files to attach` over its contents.
-fn box_composer(view: &PaneView, transcript: Option<&Transcript>, stack: ComposerStack) -> Div {
+/// The Composer, the prototype's `.composer`: a card at most `COMPOSER_W`
+/// wide, `FLOAT` at `R_CARD` in a 1px `LINE_2` laid outside it (glass over
+/// a draft's art), `S5` above the Pane's foot. Top to bottom it holds where
+/// the work runs (`composer_head`), the pending files, the queued
+/// messages, the input (`T_LG` on `COMPOSER_ROW_H`, `S5 S5 S2` in) and
+/// its foot (`BAR_LG`, `S2 S4 S4` in, its controls `S1` apart): the `+`
+/// and the permission picker at the left, the plan-usage ring, the model
+/// picker and Send at the right. Files dragged over it light its edge and
+/// say `Drop files to attach` over its contents. The Pane lays it out
+/// `flex_shrink_0` below the body, so the transcript gives way. The
+/// Decision row is not here: it is the transcript's tail. While a Decision
+/// pends the input carries the `Decision` key context, so its keys answer
+/// with the keyboard in the Composer (#23).
+pub(super) fn composer_card(view: &PaneView, transcript: Option<&Transcript>, stack: ComposerStack) -> Div {
     let ComposerStack {
         decision,
         queued,
-        empty,
         attachments,
         menu,
         draft,
@@ -420,7 +363,12 @@ fn box_composer(view: &PaneView, transcript: Option<&Transcript>, stack: Compose
         .flex_shrink_0()
         .min_w_0()
         .rounded(px(theme::R_CARD))
-        .bg(rgb(theme::FLOAT))
+        // A draft's floats over the art, as glass.
+        .map(|field| match draft {
+            true => field.child(glass::backdrop(Glass::Composer)),
+            false => field.bg(rgb(theme::FLOAT)),
+        })
+        .child(ring(theme::LINE_2))
         .font_family(theme::FONT_UI)
         .text_size(px(theme::T_MD))
         .line_height(px(theme::LH_LG))
@@ -430,34 +378,16 @@ fn box_composer(view: &PaneView, transcript: Option<&Transcript>, stack: Compose
             field.on_action(move |_: &crate::composer::SendNextStep, _, cx| {
                 transcript.update(cx, |transcript, cx| transcript.press_first_step(cx));
             })
-        })
-        .child(ring(theme::LINE_2));
+        });
     let mut field = components::on_bounds(field, move |bounds, _, _| {
         geometry.set(PaneGeometry {
             composer: Some(bounds),
             ..geometry.get()
         })
     });
-    // Files hovering the Pane: the box's edge in `PRIMARY_RING`, and (last,
-    // so it paints over the contents) one line that says what letting go
-    // does.
-    let drop_hint = drop_target.then(|| {
-        div()
-            .debug_selector(|| "composer-drop-hint".into())
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(theme::S4))
-            .rounded(px(theme::R_CARD))
-            .bg(rgb(theme::FLOAT))
-            .text_color(rgb(TEXT))
-            .child(icon(icons::PLUS, theme::ICON_LG, TEXT))
-            .child("Drop files to attach")
-    });
-    if drop_target {
-        field = field.child(ring(theme::PRIMARY_RING));
+    let controls = toolbar.unwrap_or_default();
+    if !controls.head.is_empty() {
+        field = field.child(composer_head(controls.head));
     }
     if let Some(error) = draft_error {
         field = field.child(ferrite_ui::motion::fade_in(
@@ -474,9 +404,8 @@ fn box_composer(view: &PaneView, transcript: Option<&Transcript>, stack: Compose
             1.0,
         ));
     }
-    // The pending files ride inside the box, over the text they go with
-    // (as Claude's and Codex's do), the text `S4` under them.
-    let attached = attachments.is_some();
+    // The pending files ride inside the card, over the text they go with,
+    // the prototype's `.tray`: `S4` in at its top and sides.
     if let Some(attachments) = attachments {
         field = field.child(
             div()
@@ -485,16 +414,17 @@ fn box_composer(view: &PaneView, transcript: Option<&Transcript>, stack: Compose
                 .flex_shrink_0()
                 .w_full()
                 .min_w_0()
-                .pt(px(theme::S5))
-                .px(px(theme::S5))
+                .pt(px(theme::S4))
+                .px(px(theme::S4))
                 // A row's slot, as the shelf gives them: the chips take the
                 // width and cut their names only when it runs out.
                 .child(div().flex_1().min_w_0().child(attachments)),
         );
     }
+    field = field.children(queue_rows(queued, &namespace, controls.queue));
     // The one line that grows: `COMPOSER_ROW_H` per visual row. The
     // placeholder overlays its first row while the line is empty.
-    let mut line = div()
+    let line = div()
         .debug_selector(move || {
             if focused {
                 "focused-prompt-editor"
@@ -506,103 +436,91 @@ fn box_composer(view: &PaneView, transcript: Option<&Transcript>, stack: Compose
         .relative()
         .flex_1()
         .min_w_0()
+        .min_h(px(theme::COMPOSER_ROW_H))
         .font_family(theme::FONT_UI)
         .font_weight(theme::W_BODY)
         .text_size(px(theme::T_LG))
         .line_height(px(theme::COMPOSER_ROW_H))
         .text_color(rgb(TEXT))
-        .child(view.composer.clone());
-    let ghost = placeholder(decision.is_some(), draft, transcript, suggestion);
-    line = line.child(LineGhost {
-        composer: view.composer.clone(),
-        ghost,
-        empty,
-    });
-    // One row, as Claude's: the `+`, the line that grows, the send circle,
-    // the buttons standing at the row's foot as the line grows over them.
-    let (attach, primary, footer, env, actions) = match toolbar {
-        Some(controls) => (
-            controls.attach,
-            primary_slot(controls.stop, controls.send),
-            controls.footer,
-            controls.env,
-            controls.queue,
-        ),
-        None => (None, None, None, None, Vec::new()),
-    };
-    let queue = queue_card(queued, &namespace, actions);
-    let slot = |control: AnyElement| {
+        .child(view.composer.clone())
+        .child(LineGhost {
+            composer: view.composer.clone(),
+            ghost: placeholder(decision.is_some(), draft, transcript, suggestion),
+        });
+    field = field.child(
         div()
+            .debug_selector(|| "composer-row".into())
+            .flex()
+            .min_w_0()
+            .pt(px(theme::S5))
+            .px(px(theme::S5))
+            .pb(px(theme::S2))
+            .child(line),
+    );
+    // The foot: the model's words give way first in a narrow card; the
+    // permission in force, which matters for safety, cuts only once they
+    // have gone (it shrinks a hundredth as readily), and a long one cuts
+    // at its own `TOOLBAR_LEAD_MAX_W`. Send never gives way.
+    let held = |chip: AnyElement| {
+        div()
+            .min_w_0()
+            .flex_shrink(0.01)
+            .max_w(px(theme::TOOLBAR_LEAD_MAX_W))
+            .overflow_hidden()
+            .child(chip)
+    };
+    let model = controls.model.map(|model| {
+        div()
+            .min_w_0()
+            .flex_shrink(1.)
+            .overflow_hidden()
+            .child(model)
+    });
+    let primary = controls
+        .primary
+        .map(|primary| div().flex().flex_shrink_0().ml(px(theme::S2)).child(primary));
+    field = field.child(
+        div()
+            .debug_selector(|| "composer-toolbar".into())
             .flex()
             .flex_shrink_0()
             .items_center()
-            .h(px(theme::CTL))
-            .child(control)
-    };
-    let live_key = namespace.clone();
-    let live = div()
-        .debug_selector(move || format!("composer-live-{live_key}"))
-        .flex()
-        .items_start()
-        .flex_1()
-        .min_h(px(theme::COMPOSER_ROW_H))
-        .min_w_0()
-        .child(line);
-    // The hero's box (a draft's, an empty Thread's: the ones that say where
-    // their work runs) is Codex's home composer: the line on its own,
-    // `COMPOSER_HERO_INPUT_H` at least, over a toolbar row holding the `+`
-    // at its left and the send circle at its right. Every other box is
-    // Claude's one row.
-    if env.is_some() {
-        field = field
-            .child(
-                div()
-                    .debug_selector(|| "composer-row".into())
-                    .flex()
-                    .min_w_0()
-                    .min_h(px(theme::COMPOSER_HERO_INPUT_H))
-                    .px(px(theme::S5))
-                    .pt(px(if attached {
-                        theme::S4
-                    } else {
-                        theme::S5
-                    }))
-                    .pb(px(theme::S4))
-                    // The line fills the room, its text at the top, so
-                    // typing grows the box upward from its fixed foot.
-                    .child(live.items_stretch()),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "composer-toolbar".into())
-                    .flex()
-                    .items_center()
-                    .h(px(theme::BAR_LG))
-                    .px(px(theme::S4))
-                    .children(attach.map(slot))
-                    .child(div().flex_1())
-                    .children(primary.map(slot)),
-            );
-    } else {
-        field = field.child(
+            .gap(px(theme::S1))
+            .min_w_0()
+            .h(px(theme::BAR_LG))
+            .pt(px(theme::S2))
+            .px(px(theme::S4))
+            .pb(px(theme::S4))
+            .children(controls.attach)
+            .children(controls.mode.map(held))
+            .child(div().flex_1().min_w_0())
+            .children(controls.ring)
+            .children(model)
+            .children(primary),
+    );
+    // Files hovering the Pane: the card's edge in `PRIMARY_RING`, and (last,
+    // so it paints over the contents) one line that says what letting go
+    // does.
+    if drop_target {
+        field = field.child(ring(theme::PRIMARY_RING)).child(
             div()
-                .debug_selector(|| "composer-row".into())
+                .debug_selector(|| "composer-drop-hint".into())
+                .absolute()
+                .inset_0()
                 .flex()
-                .items_end()
-                .gap(px(theme::S3))
-                .min_w_0()
-                .p(px(theme::S3))
-                .when(attached, |row| row.pt(px(theme::S4)))
-                .children(attach.map(slot))
-                .child(live.py(px(theme::COMPOSER_TEXT_PAD_Y)))
-                .children(primary.map(slot)),
+                .items_center()
+                .justify_center()
+                .gap(px(theme::S4))
+                .rounded(px(theme::R_CARD))
+                .bg(rgb(theme::FLOAT))
+                .text_color(rgb(TEXT))
+                .child(icon(icons::PLUS, theme::ICON_LG, TEXT))
+                .child("Drop files to attach"),
         );
     }
-    field = field.children(drop_hint);
-    // The `/`, `@` or `$` menu is a drawer standing on the box's top edge
-    // (T3's `ComposerBanner`), as wide as the box — deferred, so it
-    // escapes the Pane's clip and draws over the transcript (#24) and any
-    // toast.
+    // The `/`, `@` or `$` menu stands `S3` over the card, as wide as it,
+    // deferred so it escapes the Pane's clip and draws over the transcript
+    // (#24) and any toast.
     if let Some(menu) = menu {
         field = field.child(
             deferred(
@@ -612,85 +530,36 @@ fn box_composer(view: &PaneView, transcript: Option<&Transcript>, stack: Compose
                     .bottom(relative(1.))
                     .left_0()
                     .right_0()
+                    .pb(px(theme::S3))
                     .child(menu),
             )
             .with_priority(ferrite_ui::layer::MENU),
         );
     }
     let recorded = view.geometry.clone();
-    components::on_bounds(composer_stack(None), move |bounds, _, _| {
-        recorded.set(PaneGeometry {
-            stack: Some(bounds),
-            ..recorded.get()
-        })
-    })
-    .children(offer.map(in_column))
-    .children(queue.map(|queue| {
-        in_column(queue).pb(px(theme::S4))
-    }))
-    // Where the work runs, on the box's top edge (Codex's).
-    .children(env.map(in_column))
-    .child(in_column(field))
-    // The model, effort and mode under the box, as plain words, the
-    // last one's ink ending where the column's text does.
-    .child(in_column(
-        div()
-            .debug_selector(|| "composer-footer".into())
-            .flex()
-            .items_center()
-            .min_w_0()
-            .h(px(theme::BAR_LG))
-            .px(px(theme::S6 - theme::S3))
-            .children(footer),
-    ))
-}
-
-/// Stop then send, `S4` apart (T3's `gap-2`), or none.
-fn primary_slot(stop: Option<AnyElement>, send: Option<AnyElement>) -> Option<AnyElement> {
-    if stop.is_none() && send.is_none() {
-        return None;
-    }
-    Some(
-        div()
-            .flex()
-            .items_center()
-            .gap(px(theme::S4))
-            .children(stop)
-            .children(send)
-            .into_any_element(),
+    components::on_bounds(
+        div().flex().flex_col().flex_shrink_0().min_w_0().pb(px(theme::S5)),
+        move |bounds, _, _| {
+            recorded.set(PaneGeometry {
+                stack: Some(bounds),
+                ..recorded.get()
+            })
+        },
     )
+    .children(offer.map(|offer| in_column(offer).pb(px(theme::S4))))
+    .child(in_column(field))
 }
 
-/// What stands over the Composer: `S2` over the box, the shelf of
-/// pending files, kept to the box's inset. The working line is the transcript's last row
-/// (`working_tail`), not the stack's.
-pub(super) fn composer_stack(attachments: Option<AnyElement>) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .flex_shrink_0()
-        .min_w_0()
-        .when_some(attachments, |stack, attachments| {
-            let shelf = div()
-                .debug_selector(|| "composer-shelf".into())
-                .flex()
-                .items_end()
-                .min_w_0()
-                .child(div().flex_1().min_w_0().child(attachments));
-            stack.child(in_column(shelf).pb(px(theme::S2)))
-        })
-}
-
-/// One row of the Composer stack, `S5` in from the card's
-/// sides and at most `COMPOSER_W`, the reading column and
-/// `S6` either side, centred as the transcript is, so the box,
-/// the queue and the shelf frame the messages they follow (Claude's).
-pub(super) fn in_column(row: impl IntoElement) -> Div {
+/// One row of the Composer stack, the prototype's `.composer-wrap`: at
+/// most `COMPOSER_W`, `S6` in from the card's sides, centred as the
+/// transcript is, so the card frames the messages it follows. The empty
+/// board's recent Threads stand in it too.
+pub fn in_column(row: impl IntoElement) -> Div {
     div()
         .flex()
         .justify_center()
         .min_w_0()
-        .px(px(theme::S5))
+        .px(px(theme::S6))
         .child(
             div()
                 .flex_1()
@@ -700,102 +569,93 @@ pub(super) fn in_column(row: impl IntoElement) -> Div {
         )
 }
 
-/// The queue strip (Claude's): its own card over the box at `R_CARD` on
-/// `SEL`, a `HEAD` row for each queued message in the
-/// order they go — `queued` lists the latest first, so the strip reads
-/// it upwards — `N messages queued` leading the first. Each row is its
-/// message on one cut line in `TEXT_2` (`Steering` after one Codex is
-/// already folding into the running turn) and its own `actions` (send
-/// now, edit, remove), the cockpit's, aimed at it by its id: `actions[i]`
-/// are `queued[i]`'s. Past `QUEUE_ROWS_SHOWN` rows the card scrolls. None
-/// with nothing queued. Snaps in and out (motion-measured: Claude's strip
-/// leaves in one frame).
-pub(super) fn queue_card(
+/// The queued messages, the prototype's busy `.queued` rows, at the card's
+/// top: `N messages queued`, then a row per message in the order they go —
+/// `queued` lists the latest first, so they read upwards — each `ROW` high
+/// over a `LINE`, `S5` in, `T_SM`: its message in `TEXT` on one cut line,
+/// `Steering` in `TEXT_2` once Codex is folding it into the running turn,
+/// then its own `actions` (send now, edit, remove), the cockpit's, aimed at
+/// it by its id: `actions[i]` are `queued[i]`'s. Past `QUEUE_ROWS_SHOWN`
+/// rows they scroll. None with nothing queued. They snap in and out
+/// (motion-measured: Claude's strip leaves in one frame).
+pub(super) fn queue_rows(
     queued: &[QueueItem],
     namespace: &str,
     actions: Vec<Vec<AnyElement>>,
-) -> Option<gpui::Stateful<Div>> {
+) -> Option<Div> {
     if queued.is_empty() {
         return None;
     }
     let count = queued.len();
+    let row = || {
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(theme::S4))
+            .h(px(theme::ROW))
+            .min_w_0()
+            .px(px(theme::S5))
+            .border_b_1()
+            .border_color(theme::LINE)
+    };
     let mut actions = actions.into_iter();
     let rows: Vec<_> = queued
         .iter()
         .enumerate()
         .map(|(index, item)| (index, item, actions.next().unwrap_or_default()))
         .collect();
-    let rows = rows
-        .into_iter()
-        .rev()
-        .enumerate()
-        .map(|(shown, (index, item, acts))| {
-            let steering = matches!(item.delivery, Delivery::Steering | Delivery::Folding).then(|| {
-                div()
-                    .debug_selector(move || format!("queued-steering-{index}"))
-                    .flex_shrink_0()
-                    .text_color(rgb(TEXT_2))
-                    .child("Steering")
-            });
-            let count_label = (shown == 0).then(|| {
-                components::tabular(
-                    div()
-                        .debug_selector(move || format!("queued-count-{count}"))
-                        .flex_shrink_0()
-                        .font_weight(theme::W_LABEL)
-                        .text_color(rgb(TEXT))
-                        .child(queued_count(count)),
-                )
-            });
+    let rows = rows.into_iter().rev().map(|(index, item, acts)| {
+        let steering = matches!(item.delivery, Delivery::Steering | Delivery::Folding).then(|| {
             div()
-                .flex()
+                .debug_selector(move || format!("queued-steering-{index}"))
                 .flex_shrink_0()
-                .items_center()
-                .gap(px(theme::S3))
-                .h(px(theme::HEAD))
-                .min_w_0()
-                .pl(px(theme::S6))
-                .pr(px(
-                    theme::S6 - (theme::CTL_XS - theme::ICON_SM) / 2.
-                ))
-                .children(count_label)
-                .child(
-                    div()
-                        .debug_selector(move || format!("queued-{index}"))
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(rgb(TEXT_2))
-                        .child(SharedString::from(queued_preview(&item.text))),
-                )
-                .children(steering)
-                .child(
-                    div()
-                        .flex()
-                        .flex_shrink_0()
-                        .items_center()
-                        .gap(px(theme::S4))
-                        .children(acts),
-                )
+                .child("Steering")
         });
+        row()
+            .child(
+                div()
+                    .debug_selector(move || format!("queued-{index}"))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(TEXT))
+                    .child(SharedString::from(queued_preview(&item.text))),
+            )
+            .children(steering)
+            .children(acts)
+    });
     let selector = format!("composer-queue-{namespace}");
     Some(
         div()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector.clone())
             .flex()
             .flex_col()
             .flex_shrink_0()
             .min_w_0()
-            .max_h(px(queue_rows_shown(count) as f32 * theme::HEAD))
-            .overflow_y_scroll()
-            .rounded(px(theme::R_CARD))
-            .bg(theme::SEL)
             .font_family(theme::FONT_UI)
-            .text_size(px(theme::T_MD))
-            .line_height(px(theme::LH_LG))
+            .text_size(px(theme::T_SM))
+            .line_height(px(theme::LH_SM))
+            .text_color(rgb(TEXT_2))
             .whitespace_nowrap()
-            .children(rows),
+            .child(row().child(components::tabular(
+                div()
+                    .debug_selector(move || format!("queued-count-{count}"))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(queued_count(count)),
+            )))
+            .child(
+                div()
+                    .id(SharedString::from(selector.clone()))
+                    .debug_selector(move || selector.clone())
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .max_h(px(queue_rows_shown(count) as f32 * theme::ROW))
+                    .overflow_y_scroll()
+                    .children(rows),
+            ),
     )
 }
 
@@ -831,17 +691,11 @@ pub fn queued_count(count: usize) -> String {
     )
 }
 
-/// A row's send now (`corner-down-left`): its message goes next
+/// A row's send now (Send's `arrow-up`): its message goes next
 /// (`Cockpit::send_queued_now`). `index` is its place in the queue's
-/// listing, as `queue_card`'s `actions` are.
+/// listing, as `queue_rows`' `actions` are.
 pub fn queued_send_now(index: usize, cx: &gpui::App) -> gpui::component::button::Button {
-    queued_action(
-        "queued-send-now",
-        index,
-        icons::CORNER_DOWN_LEFT,
-        "Send now",
-        cx,
-    )
+    queued_action("queued-send-now", index, icons::ARROW_UP, "Send now", cx)
 }
 
 /// A row's edit (`pencil`): its message back into the Composer, ahead of
@@ -920,11 +774,11 @@ const IDLE_PLACEHOLDER: &str = "Ask anything. @ files, $ skills, / commands";
 /// the hint names the one thing a key does.
 const RUNNING_PLACEHOLDER: &str = "\u{21b5} to steer this turn";
 
-/// The placeholder for this line: while a turn runs, that ↵ steers it;
-/// else the triggers, a draft's and an empty Thread's alike.
-/// A landed prediction shows verbatim instead. A Decision or a dead
-/// Session changes nothing here: the line still takes typing, and sending
-/// revives.
+/// The placeholder for this line: while a turn runs, that ↵ steers it,
+/// a Decision it stopped on included (what is sent waits in the queue
+/// for it); else the triggers, a draft's and an empty Thread's alike.
+/// A landed prediction shows verbatim instead. A dead Session changes
+/// nothing here: the line still takes typing, and sending revives.
 pub(super) fn placeholder(
     pending: bool,
     draft: bool,
@@ -934,61 +788,42 @@ pub(super) fn placeholder(
     if draft || transcript.is_some_and(|transcript| transcript.blocks().is_empty()) {
         return Ghost::says(IDLE_PLACEHOLDER);
     }
-    let busy = transcript.is_some_and(|transcript| transcript.status() == Status::Streaming);
+    let busy = transcript.is_some_and(|transcript| transcript.turn_started().is_some());
     match followup::suggest(pending, transcript, suggestion) {
         Followup::Suggested(text) => Ghost {
             head: SharedString::from(text),
             accept: true,
         },
-        Followup::Steer if busy => Ghost::says(RUNNING_PLACEHOLDER),
+        Followup::Steer | Followup::Decision if busy => Ghost::says(RUNNING_PLACEHOLDER),
         Followup::Steer | Followup::Decision | Followup::Revive => Ghost::says(IDLE_PLACEHOLDER),
     }
 }
 
-/// What the line says in grey over its text: the placeholder while it is
-/// empty, and Claude's `Type to filter` after a lone `/` (the slash picker
-/// is open on it), clear of the typed slash.
+/// What the line says in grey over its text: the placeholder while it
+/// holds no text (files waiting or not).
 #[derive(IntoElement)]
 struct LineGhost {
     composer: Entity<crate::composer::Composer>,
     ghost: Ghost,
-    empty: bool,
 }
 
-/// The words after a lone `/`.
-pub(super) const FILTER_HINT: &str = "Type to filter";
-
 impl RenderOnce for LineGhost {
-    fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
-        if self.composer.read(cx).text() == "/" {
-            let size = px(theme::T_LG);
-            let mut face = window.text_style();
-            face.font_family = theme::FONT_UI.into();
-            face.font_weight = theme::W_BODY;
-            let slash = window
-                .text_system()
-                .shape_line("/".into(), size, &[face.to_run(1)], None)
-                .width;
-            return ghost_row(Ghost::says(FILTER_HINT), f32::from(slash) + theme::S3)
-                .into_any_element();
+    fn render(self, _: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+        match self.composer.read(cx).text().is_empty() {
+            true => ghost_row(self.ghost).into_any_element(),
+            false => gpui::Empty.into_any_element(),
         }
-        if self.empty {
-            // Clear of the caret's bar, so it never touches `↵ to send`.
-            return ghost_row(self.ghost, theme::S3).into_any_element();
-        }
-        gpui::Empty.into_any_element()
     }
 }
 
-/// The placeholder drawn on a clipped row one line high, `left` in (Solo's
-/// box: `S3` past the caret; a board's band: two cells, after the caret's
-/// cell and a space). A prediction lets its own words
-/// truncate before the accept hint, which never goes.
-pub(super) fn ghost_row(ghost: Ghost, left: f32) -> Div {
+/// The placeholder drawn on a clipped row one line high, where the text
+/// starts. A prediction lets its own words truncate before the accept
+/// hint, which never goes.
+pub(super) fn ghost_row(ghost: Ghost) -> Div {
     div()
         .debug_selector(|| "prompt-placeholder".into())
         .absolute()
-        .left(px(left))
+        .left_0()
         .right_0()
         .top_0()
         .h(px(theme::COMPOSER_ROW_H))
@@ -1046,22 +881,22 @@ pub fn permission_mode_label(
     theme::mode_word(mode).map_or_else(|| "Default".into(), |word| sentence_case(&word).into())
 }
 
-/// The queue's share of the editor's pane-height budget: Solo's strip —
-/// the rows it shows — and its gap whenever anything is queued.
-pub(crate) fn composer_queue_height(_height: f32, count: usize) -> f32 {
+/// The queue's share of the editor's pane-height budget: its count row
+/// and the rows it shows, whenever anything is queued.
+pub(crate) fn composer_queue_height(count: usize) -> f32 {
     if count == 0 {
         0.
     } else {
-        queue_rows_shown(count) as f32 * theme::HEAD + theme::S4
+        (1 + queue_rows_shown(count)) as f32 * theme::ROW
     }
 }
 
 /// The Composer's height less its editor rows and queue, the same at every
-/// level, focused or not: the row's padding around the line (its ring
-/// lies outside it), then the footer and the air under it. The working
-/// line stands above and is not part of it.
+/// level, focused or not: the input's padding round the line, the foot and
+/// the air under the card (its ring lies outside it). The working line
+/// stands above and is not part of it.
 pub(super) fn composer_fixed_height() -> f32 {
-    2.0 * (theme::S3 + theme::COMPOSER_TEXT_PAD_Y) + theme::BAR_LG
+    theme::S5 + theme::S2 + theme::BAR_LG + theme::S5
 }
 
 /// Leave the majority of a Pane available for its Thread context. Only the
@@ -1069,7 +904,7 @@ pub(super) fn composer_fixed_height() -> f32 {
 /// caret, then reveals more rows again when the Pane grows.
 pub fn composer_row_limit(height: f32, queued: usize) -> usize {
     let fixed = composer_fixed_height();
-    let queue = composer_queue_height(height, queued);
+    let queue = composer_queue_height(queued);
     ((height * theme::COMPOSER_MAX_PANE_FRACTION - fixed - queue) / theme::COMPOSER_ROW_H)
         .floor()
         .max(1.)

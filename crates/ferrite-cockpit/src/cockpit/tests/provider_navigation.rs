@@ -104,7 +104,6 @@ fn contract_native_files_keep_provider_order_and_ignore_old_queries(cx: &mut Tes
                 .collect::<Vec<_>>(),
             ["zé.rs", "a.rs"]
         );
-        assert_eq!(menu.rows[0].matched, [1..3]);
     });
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();

@@ -1,9 +1,7 @@
 //! The permission menu, the prototype's mode float: the `Permissions`
 //! heading and its ⇧⇥, a row per Session permission mode (the one in force
-//! selected and checked), the mode under the pointer named and explained
-//! under a rule. The footer's mode chip opens it over
-//! itself as a popup; the model picker's footer opens it inside the picker
-//! (`ModelPicker::mode`), over its permissions button.
+//! selected and checked), what each does its tooltip. The footer's mode
+//! chip opens it over itself as a popup.
 //! A pick sends the native `SetPermissionMode` (`request_mode`) and shuts
 //! it; ⇧⇥ still cycles the modes without it. It gets no view (ADR 0041,
 //! What does not get a view): the slot holds all it keeps (`Popup::Mode`),
@@ -13,12 +11,10 @@
 use super::*;
 use ferrite_ui::theme::*;
 
-/// The open menu: the Session it is on and which mode it previews.
+/// The open menu: the Session it is on.
 pub(super) struct ModeMenu {
     pub(super) thread: ThreadKey,
     pub(super) generation: u64,
-    /// The mode under the pointer; else the menu names the mode in force.
-    pub(super) preview: Option<String>,
 }
 
 impl CockpitView {
@@ -30,14 +26,7 @@ impl CockpitView {
         {
             self.close_popup(cx);
         } else {
-            self.show_popup(
-                Popup::Mode(ModeMenu {
-                    thread,
-                    generation,
-                    preview: None,
-                }),
-                cx,
-            );
+            self.show_popup(Popup::Mode(ModeMenu { thread, generation }), cx);
         }
     }
 
@@ -61,37 +50,6 @@ impl CockpitView {
         )
     }
 
-    /// The menu the model picker's footer opened, over its permissions
-    /// button from that button's right (T3's `align="end"`). A press
-    /// outside it shuts it alone; one on it is the picker's own.
-    pub(super) fn picker_mode_element(
-        &self,
-        menu: &ModeMenu,
-        face: popups::Face,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let trigger = self.hang_from(model_picker::PICKER_PERMISSIONS, window)?;
-        let surface = self.mode_menu_surface(menu, cx)?;
-        Some(
-            anchored()
-                .anchor(gpui::Anchor::BottomRight)
-                .position(gpui::point(trigger.right(), trigger.top() - px(S3)))
-                .snap_to_window_with_margin(px(WINDOW_PAD))
-                .child(ferrite_ui::components::on_bounds(
-                    div().child(self.popup_face(
-                        face,
-                        popups::PICKER_MODE,
-                        surface,
-                        ferrite_ui::motion::Opens::Up,
-                        cx,
-                    )),
-                    self.record_trigger(popups::PICKER_MODE.into()),
-                ))
-                .into_any_element(),
-        )
-    }
-
     /// The menu for `menu`'s Session, none once another one runs.
     fn mode_menu_surface(&self, menu: &ModeMenu, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         Some(ModeSegments::of(menu, &self.cockpit.read(cx).thread(menu.thread)?)?.render(cx))
@@ -99,14 +57,12 @@ impl CockpitView {
 }
 
 /// The menu as it reads: the Session's modes in Claude's order (`Auto`
-/// first), the mode in force and the mode it names, the one under the
-/// pointer or else the one in force.
+/// first) and the mode in force.
 struct ModeSegments {
     thread: ThreadKey,
     generation: u64,
     modes: Vec<ferrite_core::PermissionModeChoice>,
     current: String,
-    shown: String,
 }
 
 impl ModeSegments {
@@ -116,13 +72,11 @@ impl ModeSegments {
         }
         let mut modes = open.permission_modes();
         modes.sort_by_key(|choice| choice.value != "auto");
-        let current = open.permission_mode().unwrap_or("default").to_string();
         Some(Self {
             thread: menu.thread,
             generation: menu.generation,
-            shown: menu.preview.clone().unwrap_or_else(|| current.clone()),
+            current: open.permission_mode().unwrap_or("default").to_string(),
             modes,
-            current,
         })
     }
 
@@ -132,77 +86,39 @@ impl ModeSegments {
             generation,
             modes,
             current,
-            shown,
         } = self;
         let mut menu = ferrite_ui::components::floating_surface()
             .id("mode-menu")
             .debug_selector(|| "mode-menu".into())
-            .w(px(MODE_MENU_W))
+            .w(px(CHIP_MENU_W))
             .child(
                 ferrite_ui::menu::section("Permissions", None, None)
                     .child(ferrite_ui::menu::key_label(&ferrite_ui::components::spell_chord("shift-tab")).flex_shrink_0()),
             );
-        // The prototype's mode float: a row per mode, the one in force
-        // selected and checked.
         for (at, choice) in modes.iter().enumerate() {
             let value = choice.value.clone();
-            let hovered = value.clone();
             let checked = value == current;
             let selector = format!("mode-segment-{at}");
-            let item = ferrite_ui::components::MenuItem::new(pane::permission_mode_label(
-                &choice.value,
-                &modes,
-            ))
-            .checked(checked);
-            // Its hover is the row's own style: the listener below is the
-            // preview's.
+            let item = ferrite_ui::components::MenuItem::new(pane::permission_mode_label(&value, &modes))
+                .checked(checked);
             menu = menu.child(
-                ferrite_ui::menu::row_face(&item, checked, false)
-                    .id(SharedString::from(selector.clone()))
+                ferrite_ui::menu::item_row(SharedString::from(selector.clone()), &item, checked, false)
                     .debug_selector(move || selector.clone())
-                    .cursor_pointer()
-                    .hover(|row| row.bg(HOVER))
-                    .on_hover(cx.listener(move |view, over: &bool, _, cx| {
-                        let Some(preview) = view.mode_preview_mut() else {
-                            return;
-                        };
-                        if *over || preview.as_deref() == Some(hovered.as_str()) {
-                            *preview = over.then(|| hovered.clone());
-                            cx.notify();
-                        }
-                    }))
+                    .when_some(ferrite_ui::theme::mode_note(&value), |row, note| {
+                        row.tooltip(ferrite_ui::menu::tooltip(note))
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |view, _: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
-                            view.dismiss_popup(cx);
+                            view.close_popup(cx);
                             view.request_mode(thread, generation, value.clone(), window, cx);
                             cx.notify();
                         }),
                     ),
             );
         }
-        // What the mode under the pointer (else the one in force) does,
-        // under a rule.
-        let preview = div()
-            .debug_selector(|| "mode-preview".into())
-            .flex()
-            .flex_col()
-            .gap(px(S1))
-            .px(px(FLOAT_PAD_X))
-            .py(px(S2))
-            .text_size(px(T_SM))
-            .line_height(px(LH_SM))
-            .whitespace_normal()
-            .child(
-                div()
-                    .text_color(rgb(if shown == current { TEXT } else { TEXT_2 }))
-                    .child(pane::permission_mode_label(&shown, &modes)),
-            )
-            .children(ferrite_ui::theme::mode_note(&shown).map(|note| {
-                div().text_color(rgb(TEXT_3)).child(note)
-            }));
-        menu.child(ferrite_ui::menu::rule()).child(preview)
+        menu
     }
 }
 

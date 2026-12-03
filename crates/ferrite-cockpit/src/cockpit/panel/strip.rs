@@ -142,8 +142,9 @@ impl CockpitView {
         }
     }
 
-    /// The `+` menu's rows: every opener, its letter at the row's end, an
-    /// unavailable one disabled with its reason.
+    /// The `+` menu's rows (the prototype's `add` float): every opener by
+    /// its name alone, its letter at the row's end, an unavailable one
+    /// disabled with its reason.
     pub(in crate::cockpit) fn surface_menu_rows(
         &self,
         thread: ThreadKey,

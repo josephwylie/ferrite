@@ -1,6 +1,7 @@
 //! The context menu (theme WP-E, `menu`): what a right-click, a row's `⋯`
 //! or a title's ▾ offers for a Thread, a Pane, a Project, the
-//! Parked view, a Review line, a prompt's Rewind or a page — the rows each
+//! Parked view, a Review line, a prompt's Rewind, a page or the lightbox's
+//! picture — the rows each
 //! target offers (`context_rows`), their one-letter keys, a destructive
 //! row's arming, a parent row's submenu beside it (`Submenu`), and the
 //! verbs the rows run (`run_menu_verb`).
@@ -64,6 +65,8 @@ pub(super) enum MenuTarget {
     /// A right-click on the Thread's web page.
     BrowserPage(ThreadKey),
     Details(ThreadKey),
+    /// A right-click on the lightbox's picture (`lightbox_rows`).
+    Lightbox,
 }
 
 impl MenuTarget {
@@ -173,6 +176,12 @@ pub(super) enum MenuVerb {
     Factory(usize),
     DetailsItem(ferrite_core::settings::ContextCardItem),
     DetailsReset,
+    /// The lightbox's rows: a copy of its image where the operator
+    /// chooses, the image in its own app, a zoom level in percent (`None`
+    /// the fit).
+    SaveCopy,
+    OpenOriginal,
+    Zoom(Option<u16>),
 }
 
 /// A Files menu's rows as the window's: its verbs and submenus, and
@@ -524,6 +533,7 @@ impl CockpitView {
             }
             MenuTarget::BrowserPage(thread) => rows = self.browser_page_rows(thread, cx),
             MenuTarget::Details(_) => rows = self.details_menu_rows(),
+            MenuTarget::Lightbox => rows = self.lightbox_rows(cx),
             MenuTarget::Terminal(_) => {
                 use ferrite_tools::terminal::Row;
                 rows = self
@@ -1027,6 +1037,7 @@ impl CockpitView {
                 }
             }
             (MenuTarget::Page(owner), verb) => self.run_page_verb(owner, verb, cx),
+            (MenuTarget::Lightbox, verb) => self.run_lightbox_verb(verb, window, cx),
             (MenuTarget::SurfaceMenu(thread), MenuVerb::OpenSurface(opener)) => {
                 self.run_opener(thread, opener, cx)
             }
@@ -1131,6 +1142,7 @@ impl CockpitView {
                     | MenuTarget::Factory
                     | MenuTarget::BrowserPage(_)
                     | MenuTarget::Details(_)
+                    | MenuTarget::Lightbox
                     | MenuTarget::Page(_) => None,
                 };
                 self.open_draft(DraftTarget::Main, cx);
@@ -1205,7 +1217,7 @@ impl CockpitView {
         let mut shell = menu::shell()
             .shadow(Vec::new())
             .when_some(open.target.rows_w(), |shell, rows| {
-                shell.w(px(rows + 2. * ferrite_ui::theme::S2))
+                shell.w(px(menu::rows_float_w(rows)))
             });
         // Where the open submenu's parent row stands: the submenu's top.
         let mut parent_top = px(ferrite_ui::theme::S2);

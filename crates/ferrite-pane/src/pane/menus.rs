@@ -1,20 +1,17 @@
-//! The Composer menus' rows: the `/` and `@` popover and the band pickers.
+//! The Composer menus' rows: the `/`, `@` and `$` menu and the band pickers.
 
 use super::*;
 
-/// One row of the `/` or `@` popover, ready to draw: what a pick inserts,
-/// what the row shows, and where the fuzzy filter matched. Prepared by the
-/// cockpit when the menu changes — never per frame.
+/// One row of the `/`, `@` or `$` menu, ready to draw: what a pick
+/// inserts and what the row shows. Prepared by the cockpit when the menu
+/// changes — never per frame.
 pub struct MenuRow {
     /// What lands in the line on ↵ — a command name, or a file's relative
     /// path.
     pub insert: SharedString,
-    /// The row's leading text: a command's bare name (Claude's: no `/`),
-    /// or the file's name.
+    /// The row's name: a command's or a skill's bare name, which the menu
+    /// draws after its `/` or `$`, or the file's name.
     pub name: SharedString,
-    /// Matched byte ranges inside `name`, painted `TEXT` at `W_LABEL`
-    /// (`components::match_highlights`; one face, so nothing reflows).
-    pub matched: Vec<std::ops::Range<usize>>,
     /// The dimmer text after it: a command's description, or the file's
     /// directory. Empty draws nothing.
     pub detail: SharedString,
@@ -22,68 +19,72 @@ pub struct MenuRow {
     /// machine text such as a path (cut at its head so the useful tail
     /// survives).
     pub prose_detail: bool,
-    /// A row kept visible but dead (#25's locked provider door): muted ink,
-    /// no match highlights, and its pick does nothing but dismiss.
+    /// A row kept visible but dead: muted ink, and its pick does nothing
+    /// but dismiss.
     pub inert: bool,
-    /// Where a `/` command comes from (`Skill`, `Plugin`, `Built-in`): an
-    /// outlined tag at the row's right end, as Claude's picker shows it.
-    pub tag: Option<SharedString>,
 }
 
-/// The Composer menus' popover: the floating surface, its rows in its
-/// `S2`, as wide as its slot, capped at `max_h` (its row list scrolls past
-/// that): the `/`, `@` and `$` drawer's `SLASH_MENU_MAX_H`, a band
-/// picker's `MENU_MAX_H`.
-pub fn menu_popover(max_h: f32) -> Div {
-    ferrite_ui::components::floating_surface()
+/// The Composer menus' popover, the prototype's `.cmenu`: the floating
+/// surface as the menu glass over its faint wash, its rows in its `S2`, as
+/// wide as its slot, capped at `MENU_MAX_H` (its row list scrolls past
+/// that).
+pub fn menu_popover() -> ferrite_ui::glass::GlassSurface {
+    ferrite_ui::glass::float(ferrite_ui::glass::Glass::Menu)
         .w_full()
-        .max_h(px(max_h))
+        .max_h(px(theme::MENU_MAX_H))
+        .child(ferrite_ui::art::wash(ferrite_ui::theme::ART.menu))
 }
 
-/// A `/` or `@` row in the float grammar: the cursor row's fill, the name with
-/// its matches in `TEXT`, the detail muted in its own column
-/// (`label_w` aligns the slash commands' descriptions). No `↵`: the
-/// cursor row's fill says what enter picks (Claude's).
+/// A `/`, `@` or `$` row, the prototype's `.cmenu .mi` in the shared
+/// `row_frame`: a file's `mark` in the row's ink, the name typed after its
+/// `sigil` in `FONT_CODE` `T_SM` `TEXT` (the `.cn`), the detail cut in
+/// `TEXT_3`, and `⏎` on the cursor row's cap. A description or a path cut
+/// at the menu's width keeps its whole text one hover away.
 pub fn menu_row(
     id: impl Into<gpui::ElementId>,
     row: &MenuRow,
     cursor: bool,
-    label_w: Option<f32>,
+    sigil: &'static str,
+    mark: Option<&'static str>,
 ) -> Stateful<Div> {
-    // A description or a path cut at the popover's width keeps its whole
-    // text one hover away.
-    let detail = (!row.detail.is_empty()).then(|| row.detail.clone());
-    ferrite_ui::menu::item_row(id, &menu_item(row, label_w), cursor, false)
-        .when_some(detail, |row, detail| {
-            row.tooltip(ferrite_ui::menu::tooltip(detail))
-        })
-}
-
-/// A `MenuRow` as the shared menu row's content.
-pub fn menu_item(row: &MenuRow, label_w: Option<f32>) -> components::MenuItem {
-    let mut item = components::MenuItem::new(row.name.clone())
-        .matched(row.matched.clone())
-        .disabled(row.inert);
-    if let Some(width) = label_w {
-        item = item.label_w(width);
-    }
-    if !row.detail.is_empty() {
-        let detail = if row.prose_detail {
-            row.detail.clone()
-        } else {
-            head_truncated(&row.detail, theme::MENU_PATH_TAIL)
-        };
-        item = item.detail(detail);
-    }
-    if let Some(tag) = &row.tag {
-        item = item.tag(tag.clone());
-    }
-    item
+    let live = !row.inert;
+    let (ink, name) = match (live, cursor) {
+        (false, _) => (theme::TEXT_3, theme::TEXT_3),
+        (true, true) => (theme::TEXT, theme::TEXT),
+        (true, false) => (theme::TEXT_2, theme::TEXT),
+    };
+    let detail = match row.prose_detail {
+        true => row.detail.clone(),
+        false => head_truncated(&row.detail, theme::MENU_PATH_TAIL),
+    };
+    let face = ferrite_ui::menu::row_frame(cursor && live)
+        .text_color(rgb(ink))
+        .children(mark.map(|path| icon(path, theme::ICON_SM, ink).flex_shrink_0()))
+        .child(
+            div()
+                .flex_shrink_0()
+                .font_family(theme::FONT_CODE)
+                .text_size(px(theme::T_SM))
+                .text_color(rgb(name))
+                .child(format!("{sigil}{}", row.name)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(rgb(theme::TEXT_3))
+                .child(detail),
+        )
+        .when(cursor && live, |face| face.child(components::key_cap("\u{23ce}")));
+    let tip = (!row.detail.is_empty()).then(|| row.detail.clone());
+    ferrite_ui::menu::with_role(id, face, cursor, live)
+        .when_some(tip, |row, tip| row.tooltip(ferrite_ui::menu::tooltip(tip)))
 }
 
 /// A path cut at its head to about its last `tail` characters, behind
 /// `…/`: gpui truncates only at the end, where a path keeps what matters.
-fn head_truncated(path: &SharedString, tail: usize) -> SharedString {
+pub(super) fn head_truncated(path: &SharedString, tail: usize) -> SharedString {
     let count = path.chars().count();
     if count <= tail {
         return path.clone();

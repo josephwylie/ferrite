@@ -860,44 +860,32 @@ impl Inline {
         )
     }
 
-    /// Ferrite: the veil over this inline's slice of its source run (`root`,
-    /// `offset` into it) still fading in (`TextFresh`).
-    fn paint_fresh(
+    /// Ferrite: the lines of this inline's slice of its source run (`root`,
+    /// `offset` into it) still arriving (`TextFresh`).
+    fn arriving(
         &self,
         text_layout: &TextLayout,
         root: &Weak<Mutex<InlineState>>,
         offset: usize,
-        window: &mut Window,
         cx: &App,
-    ) {
-        let Some(view) = GlobalState::global(cx).text_view_state() else {
-            return;
-        };
-        let view = view.read(cx);
-        if view.fresh.is_none() {
-            return;
-        }
+    ) -> Option<super::fresh::Arriving> {
+        let view = GlobalState::global(cx).text_view_state()?.read(cx);
+        view.fresh.as_ref()?;
         let root_len = if std::ptr::eq(root.as_ptr(), Arc::as_ptr(&self.state)) {
             self.text.len()
         } else {
-            let Some(len) = root
-                .upgrade()
-                .and_then(|root| root.try_lock().ok().map(|root| root.text.len()))
-            else {
-                return;
-            };
-            len
+            root.upgrade()
+                .and_then(|root| root.try_lock().ok().map(|root| root.text.len()))?
         };
         let line_height = text_layout.line_height();
-        super::fresh::paint_veil(
+        super::fresh::arriving(
             view,
             root.as_ptr() as usize,
             root_len,
             offset..offset + self.text.len(),
             |range| code_line_bounds(&self.text, text_layout, range, line_height),
             cx.background_executor().now(),
-            window,
-        );
+        )
     }
 
     /// Ferrite: each underline, one stroke per wrapped line, from its first
@@ -1176,8 +1164,19 @@ impl Element for Inline {
         // Ferrite: a find bar's occurrences, under the text, and the active
         // one's glyphs drawn again in its ink over its mark.
         let current = self.paint_find(&text_layout, &source_root, source_offset, window, cx);
-        self.styled_text
-            .paint(global_id, None, bounds, &mut (), &mut (), window, cx);
+        // Ferrite: streamed words still arriving are the view's `TextFresh`
+        // to paint, over the rest.
+        let arriving = self.arriving(&text_layout, &source_root, source_offset, cx);
+        let styled_text = &mut self.styled_text;
+        let mut paint_text =
+            |window: &mut Window| styled_text.paint(global_id, None, bounds, &mut (), &mut (), window, cx);
+        let arrived = match &arriving {
+            Some(arriving) => window.divert_glyphs(arriving.regions(), paint_text).1,
+            None => {
+                paint_text(window);
+                Vec::new()
+            }
+        };
         if let Some(ink) = GlobalState::global(cx)
             .text_view_state()
             .and_then(|view| view.read(cx).find.as_ref().map(|find| find.active_ink))
@@ -1192,8 +1191,9 @@ impl Element for Inline {
             .text_view_state()
             .is_some_and(|state| state.read(cx).text_view_style.link_underline_on_hover());
         self.paint_underlines(&text_layout, hover_only, window);
-        // Ferrite: streamed words still fading in, veiled over the text.
-        self.paint_fresh(&text_layout, &source_root, source_offset, window, cx);
+        if let Some(arriving) = arriving {
+            arriving.paint(&arrived, window);
+        }
 
         let (document_range, ordinal, source_offset) = GlobalState::global(cx)
             .text_view_state()

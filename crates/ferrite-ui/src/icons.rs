@@ -177,7 +177,6 @@ icons![
     "corner-left-up",
     "star",
     "chevron-up",
-    "quote",
     "folder-git",
     // The Panel's Surfaces: a side chat's delete, the Changes toolbar's
     // view tools.
@@ -189,7 +188,9 @@ icons![
     "flask-conical-off",
     // The prototype's own glyphs (`docs/design/look/prototype.html`'s
     // `IC`): the sidebar's foot, its search row and a row's actions, and
-    // its 12px caret.
+    // its 12px caret; and its `QUOTE`, the Cite pill's and a cited reply's
+    // mark.
+    "quote",
     "sliders",
     "pen-line",
     "park",
@@ -205,6 +206,8 @@ icons![
     "ferrite-lower",
     "ferrite-mono",
     "spin-ring",
+    "tick",
+    "layers",
     "window-minimize",
     "window-maximize",
     "window-restore",
@@ -222,6 +225,10 @@ pub const FOLDER: &str = "icons/folder.svg";
 pub const WARNING: &str = "icons/warning.svg";
 pub const PENCIL: &str = "icons/pencil.svg";
 pub const CHECK: &str = "icons/check.svg";
+/// The model picker's chosen model (the prototype's `tick`).
+pub const TICK: &str = "icons/tick.svg";
+/// The prototype's `layers`: a past session to bring back.
+pub const LAYERS: &str = "icons/layers.svg";
 pub const BRANCH: &str = "icons/branch.svg";
 pub const CODEX: &str = "icons/codex.svg";
 pub const CLAUDE: &str = "icons/claude.svg";
@@ -437,7 +444,8 @@ pub const TEXT_WRAP: &str = "icons/text-wrap.svg";
 pub const PILCROW: &str = "icons/pilcrow.svg";
 pub const FLASK_OFF: &str = "icons/flask-conical-off.svg";
 /// The prototype's glyphs: Settings' sliders, New thread's pen, Park's
-/// box, Snooze's clock, and the caret a shelf points with (the
+/// box, the clock of Snooze and of a recent Thread's row (the empty board,
+/// the palette), and the caret a shelf points with (the
 /// prototype's `right`, drawn as `CHEVRON_RIGHT` is).
 pub const SLIDERS: &str = "icons/sliders.svg";
 pub const PEN_LINE: &str = "icons/pen-line.svg";

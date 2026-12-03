@@ -609,16 +609,21 @@ impl CockpitView {
     /// a row, `R_PANE`, clipping what it holds. Its `LINE` ring hangs a
     /// hairline outside its box, as the prototype's box-shadow does: the
     /// ring is the border of a box a hairline larger all round, which the
-    /// clip leaves to the ring.
+    /// clip leaves to the ring. `over_art` lays the magnet under the whole
+    /// pane column, its head too (the prototype's `.pane` behind New thread
+    /// and the empty board).
     pub(super) fn content_card(
         &self,
         head: AnyElement,
         board: Div,
         review: Option<AnyElement>,
         panel: Option<AnyElement>,
+        over_art: bool,
     ) -> Div {
         use ferrite_ui::theme::{HAIRLINE_W, LINE, R_PANE};
         let pane_column = div()
+            .relative()
+            .when(over_art, |column| column.child(ferrite_ui::art::magnet()))
             .flex()
             .flex_col()
             .flex_1()

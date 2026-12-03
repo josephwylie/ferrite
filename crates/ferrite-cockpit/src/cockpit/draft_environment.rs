@@ -739,20 +739,6 @@ impl CockpitView {
 /// line per edit.
 pub(super) struct Band {
     pub(super) chip: pane::BandChip,
-    /// Opened from the start hero's project word (`draft_hero`): it drops
-    /// below the word rather than standing over the strip's chip.
-    pub(super) from_hero: bool,
-}
-
-impl Band {
-    /// The key the control this menu hangs from records its bounds under.
-    pub(super) fn trigger(&self) -> SharedString {
-        if self.from_hero {
-            HERO_TRIGGER.into()
-        } else {
-            band_trigger(self.chip)
-        }
-    }
 }
 
 impl CockpitView {
@@ -815,18 +801,12 @@ impl CockpitView {
     }
 
     /// Open one chip's menu on the focused draft — the shared tail of a
-    /// chip click, the hero's project word (`from_hero`) and ↵ on a
-    /// tab-focused chip. Toggles shut when the same chip's menu is already
+    /// chip click and ↵ on a tab-focused chip. Toggles shut when the same chip's menu is already
     /// up. Rows are registry reads, discovered at open — never per frame,
     /// never a filesystem scan. Git is asked, off the UI thread, what the
     /// checkout is on now and — for the workspace chip — what the repo
     /// holds; the rows take each answer as it lands.
-    pub(super) fn open_band_menu(
-        &mut self,
-        chip: pane::BandChip,
-        from_hero: bool,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn open_band_menu(&mut self, chip: pane::BandChip, cx: &mut Context<Self>) {
         let Some(pane) = self.panes.get(self.focused(cx)) else {
             return;
         };
@@ -864,7 +844,7 @@ impl CockpitView {
             scroll: ScrollHandle::new(),
             revealed: Default::default(),
             pane: identity,
-            kind: Band { chip, from_hero },
+            kind: Band { chip },
             rows,
             selected,
         };
@@ -1159,10 +1139,9 @@ impl CockpitView {
         cx.notify();
     }
 
-    /// A draft's Project or Workspace menu, hung off its chip on the strip
-    /// over the box (ADR 0014): its left edge at the chip's, its foot
-    /// `S3` over the chip — or, opened from the hero's project
-    /// word, `S3` under it — kept inside the window's margin. The chip has been
+    /// A draft's Project, Workspace or environment menu, dropping from its
+    /// chip in the card's head (ADR 0014): its left edge at the chip's, its
+    /// top `S3` under it, kept inside the window's margin. The chip has been
     /// drawn before it can be pressed, so its bounds are always recorded.
     pub(super) fn band_menu_element(
         &self,
@@ -1172,23 +1151,13 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         use ferrite_ui::theme::{S3, WINDOW_PAD, S6, SLASH_MENU_W, WORKSPACE_MENU_W};
-        let Band { chip, from_hero: hero } = open.kind;
-        let trigger = self.trigger(&open.kind.trigger())?;
-        // Above its chip on the strip over the box; or below the hero's
-        // project word, as Codex's switcher drops.
-        let (anchor, at, opens) = if hero {
-            (
-                gpui::Anchor::TopLeft,
-                gpui::point(trigger.left(), trigger.bottom() + px(S3)),
-                ferrite_ui::motion::Opens::Down,
-            )
-        } else {
-            (
-                gpui::Anchor::BottomLeft,
-                gpui::point(trigger.left(), trigger.top() - px(S3)),
-                ferrite_ui::motion::Opens::Up,
-            )
-        };
+        let chip = open.kind.chip;
+        let trigger = self.trigger(&band_trigger(chip))?;
+        let (anchor, at, opens) = (
+            gpui::Anchor::TopLeft,
+            gpui::point(trigger.left(), trigger.bottom() + px(S3)),
+            ferrite_ui::motion::Opens::Down,
+        );
         // T3 widens the Workspace menu to 336 once it offers a previous
         // worktree, whose branch rides in the row's name.
         let previous = chip == pane::BandChip::Workspace

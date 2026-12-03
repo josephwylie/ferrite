@@ -37,26 +37,6 @@ impl Floats {
     }
 }
 
-/// A Thread's state as the palette's context word reads it: its state's
-/// word (a waiting Thread's what it waits for), a parked Thread's age,
-/// nothing at rest.
-fn state_word(status: nav::ThreadState, age: SharedString) -> SharedString {
-    match status {
-        nav::ThreadState::Parked => age,
-        status => status.word().map(SharedString::from).unwrap_or_default(),
-    }
-}
-
-/// `scope · word`, either part left out when empty.
-fn context_words(scope: Option<SharedString>, word: SharedString) -> SharedString {
-    match (scope, word.is_empty()) {
-        (Some(scope), false) => format!("{scope} \u{b7} {word}").into(),
-        (Some(scope), true) => scope,
-        (None, false) => word,
-        (None, true) => SharedString::default(),
-    }
-}
-
 /// One importable session as the picker lists it: its title (or first
 /// prompt) as a Title would read it, then its project, provider and age.
 fn session_row(
@@ -181,7 +161,8 @@ impl CockpitView {
     ) {
         let rows = self.palette_inputs(scope, window, cx);
         self.clear_for_float(cx);
-        let palette = cx.new(|cx| Palette::new(scope, rows, query, cx));
+        let here = self.focused_thread(cx);
+        let palette = cx.new(|cx| Palette::new(scope, rows, here, query, cx));
         cx.subscribe_in(&palette, window, Self::on_palette_event).detach();
         let focus = palette.read(cx).input.focus_handle(cx);
         self.floats.palette = Some(palette);
@@ -349,7 +330,7 @@ impl CockpitView {
 
     // ------------------------------------------------------ session import
 
-    /// The import picker (`import a session`, `/import`): the palette over
+    /// The import picker (`import a past session`, `/import`): the palette over
     /// the CLI sessions there are to resume on the machine of `into`, the
     /// blank Pane a pick takes the place of, if any, else of a new Thread.
     /// Newest first and searched like any palette row — title, project,
@@ -461,7 +442,6 @@ impl CockpitView {
     /// order (Threads no Project claims last), each Project's open Threads
     /// in creation order, then its parked Threads. Each Thread once.
     pub(super) fn palette_thread_rows(&self, cx: &gpui::App) -> Vec<PaletteRow> {
-        let order = self.thread_order(cx);
         let project_of = |thread: ThreadKey| self.facts.get(thread).and_then(|facts| facts.project);
         let open_threads: Vec<ThreadKey> = {
             let mut open = self.cockpit.read(cx).threads();
@@ -496,7 +476,6 @@ impl CockpitView {
         projects.push(None);
         let mut seen: std::collections::HashSet<ThreadKey> = std::collections::HashSet::new();
         let mut rows: Vec<PaletteRow> = Vec::new();
-        let now = ferrite_core::clock::system_time();
         for project in projects {
             let mut ordered: Vec<ThreadKey> = open_threads
                 .iter()
@@ -514,17 +493,11 @@ impl CockpitView {
                     continue;
                 }
                 let row = self.thread_row(thread, cx);
-                let age = self
-                    .facts
-                    .last_used(thread)
-                    .map(|at| ferrite_ui::age::since_label(at, now))
-                    .unwrap_or_default();
-                let word = state_word(row.status, age);
-                let ordinal = order.iter().position(|listed| *listed == thread);
-                let scope = self
+                let project = self
                     .facts
                     .get(thread)
-                    .and_then(|facts| facts.project_label.clone());
+                    .and_then(|facts| facts.project_label.clone())
+                    .unwrap_or_default();
                 // Another machine's Thread is named after its machine, as
                 // in the Inbox.
                 let title = self.row_title(thread, cx);
@@ -533,19 +506,15 @@ impl CockpitView {
                 } else {
                     title
                 };
-                let keys = ordinal
-                    .filter(|at| *at < 9)
-                    .and_then(|at| focus_thread_action(at + 1))
-                    .and_then(ferrite_ui::components::bound_chord);
                 rows.push(PaletteRow {
                     section: PaletteSection::Threads,
                     name,
-                    context: context_words(scope, word),
+                    context: project,
                     status: Some(row.status),
                     detail: self
                         .thread_path(thread, cx)
                         .map(|path| SharedString::from(home_relative(&path))),
-                    keys,
+                    keys: None,
                     used: self.facts.last_used(thread),
                     act: Act::Thread(thread),
                 });
@@ -756,8 +725,8 @@ impl CockpitView {
         );
         add(
             true,
-            "Import a session".into(),
-            "/import",
+            "Import a past session".into(),
+            "",
             None,
             Command::ImportSession,
         );
@@ -1159,11 +1128,7 @@ impl CockpitView {
             Command::PermissionMode => {
                 if let (Some(thread), Some(generation)) = (thread, generation) {
                     self.show_popup(
-                        Popup::Mode(super::mode_menu::ModeMenu {
-                            thread,
-                            generation,
-                            preview: None,
-                        }),
+                        Popup::Mode(super::mode_menu::ModeMenu { thread, generation }),
                         cx,
                     );
                 }
@@ -1350,10 +1315,10 @@ impl CockpitView {
 
     // ------------------------------------------------------------ drawing
 
-    /// The palette's veil (the board only: the sidebar, the titlebar and
-    /// the bottom bar stay as they are) and the palette or the shortcuts
-    /// sheet over it, at the palette's geometry: `PALETTE_W` wide, centred on the
-    /// board, 56px under its top. A press on the veil closes the float and
+    /// The palette's veil over the whole window (the prototype's `.veil`)
+    /// and the palette or the shortcuts sheet over it: `PALETTE_W` wide,
+    /// centred on the window, its head `PALETTE_TOP_SHARE` of the window's
+    /// height down (`14vh`). A press on the veil closes the float and
     /// nothing else. Closed, the float shrinks away toward its top over
     /// `PALETTE_OUT` as a face no pointer finds, its veil
     /// lifting over `PALETTE_VEIL`.
@@ -1375,23 +1340,13 @@ impl CockpitView {
             cx.background_executor().now(),
             ferrite_ui::motion::reduced_motion(cx),
         );
-        let board = self.board_bounds(window, cx);
-        let anchor = gpui::Bounds::new(
-            gpui::point(px(board.x), px(board.y)),
-            gpui::size(px(board.w), px(board.h)),
-        );
+        let viewport = window.viewport_size();
+        let anchor = gpui::Bounds::new(gpui::Point::default(), viewport);
         let place = FloatPlace::BoardTop {
-            top: ferrite_ui::theme::PALETTE_TOP,
+            top: f32::from(viewport.height) * ferrite_ui::theme::PALETTE_TOP_SHARE,
             width: ferrite_ui::theme::PALETTE_W,
         };
-        let veil_box = || {
-            div()
-                .absolute()
-                .left(px(board.x))
-                .top(px(board.y))
-                .w(px(board.w))
-                .h(px(board.h))
-        };
+        let veil_box = || div().absolute().left_0().top_0().w(viewport.width).h(viewport.height);
         let Some(view) = view else {
             return leaving
                 .map(|(gone, left)| {
@@ -1425,6 +1380,7 @@ impl CockpitView {
             veil_box()
                 .debug_selector(|| "palette-veil".into())
                 .bg(ferrite_ui::theme::VEIL)
+                .child(ferrite_ui::art::wash(ferrite_ui::theme::ART.veil))
                 .occlude()
                 .on_mouse_down(
                     MouseButton::Left,

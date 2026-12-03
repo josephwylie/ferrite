@@ -59,8 +59,8 @@ fn a_fresh_thread_lists_the_local_import_entry_atop_the_slash_menu(cx: &mut Test
     cx.simulate_resize(gpui::size(px(1000.), px(700.)));
     tick(cx);
 
-    // No provider menu yet: the local entries are the whole list —
-    // #25's model door on top, then the import door.
+    // No provider menu yet: the local entries are the whole list, in the
+    // prototype's order — the import door, effort, then #25's model door.
     cx.simulate_input("/");
     cx.run_until_parked();
     view.read_with(cx, |view, cx| {
@@ -68,14 +68,14 @@ fn a_fresh_thread_lists_the_local_import_entry_atop_the_slash_menu(cx: &mut Test
             .popover(cx)
             .expect("/ offers import on a fresh Thread");
         let names: Vec<&str> = menu.rows.iter().map(|row| row.name.as_ref()).collect();
-        assert_eq!(names, ["model", "effort", "import"]);
+        assert_eq!(names, ["import", "effort", "model"]);
         assert_eq!(
             menu.rows[0].detail.as_ref(),
-            "Switch model or hand over to the other provider"
+            "Resume a Claude or Codex session"
         );
         assert_eq!(
             menu.rows[2].detail.as_ref(),
-            "Resume a Claude or Codex session"
+            "Switch model or hand over to the other provider"
         );
     });
 
@@ -102,9 +102,9 @@ fn a_fresh_thread_lists_the_local_import_entry_atop_the_slash_menu(cx: &mut Test
         assert_eq!(
             names,
             [
-                "model",
-                "effort",
                 "import",
+                "effort",
+                "model",
                 "code-review",
                 "commit",
                 "compact",
@@ -129,10 +129,10 @@ fn a_fresh_thread_lists_the_local_import_entry_atop_the_slash_menu(cx: &mut Test
             menu.rows.iter().any(|row| row.name.as_ref() == "import"),
             "a Thread with history still offers import, alongside"
         );
-        assert_eq!(menu.rows[0].name.as_ref(), "model");
-        assert!(!menu.rows[0].inert, "the model door stays open");
+        assert_eq!(menu.rows[2].name.as_ref(), "model");
+        assert!(!menu.rows[2].inert, "the model door stays open");
         assert_eq!(
-            menu.rows[0].detail.as_ref(),
+            menu.rows[2].detail.as_ref(),
             "Switch model or hand over to the other provider"
         );
         assert_eq!(menu.rows[1].name.as_ref(), "effort");
@@ -274,7 +274,7 @@ fn the_import_picker_fills_when_the_listing_answers(cx: &mut TestAppContext) {
 
     cx.simulate_keystrokes("cmd-k");
     tick(cx);
-    cx.simulate_input("import a session");
+    cx.simulate_input("import a past session");
     tick(cx);
     cx.simulate_keystrokes("enter");
     tick(cx);
@@ -381,7 +381,7 @@ fn palette_import_over_a_conversation_opens_alongside(cx: &mut TestAppContext) {
 
     cx.simulate_keystrokes("cmd-k");
     tick(cx);
-    cx.simulate_input("import a session");
+    cx.simulate_input("import a past session");
     tick(cx);
     cx.simulate_keystrokes("enter");
     tick(cx);
@@ -528,7 +528,7 @@ fn a_late_listing_is_dropped_by_a_palette_reopened_elsewhere(cx: &mut TestAppCon
 
     cx.simulate_keystrokes("cmd-k");
     tick(cx);
-    cx.simulate_input("import a session");
+    cx.simulate_input("import a past session");
     tick(cx);
     cx.simulate_keystrokes("enter");
     tick(cx);
@@ -576,7 +576,7 @@ fn palette_import_from_the_empty_board_shows_the_import(cx: &mut TestAppContext)
 
     cx.simulate_keystrokes("cmd-k");
     tick(cx);
-    cx.simulate_input("import a session");
+    cx.simulate_input("import a past session");
     tick(cx);
     cx.simulate_keystrokes("enter");
     tick(cx);
@@ -634,7 +634,7 @@ fn a_refused_import_with_no_pane_toasts(cx: &mut TestAppContext) {
 
     cx.simulate_keystrokes("cmd-k");
     tick(cx);
-    cx.simulate_input("import a session");
+    cx.simulate_input("import a past session");
     tick(cx);
     cx.simulate_keystrokes("enter");
     tick(cx);

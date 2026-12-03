@@ -110,24 +110,6 @@ use ferrite_core::sound::Sound;
 use ferrite_pane::page::PageSource;
 use ferrite_pane::transcript::Page;
 
-/// The action ⌘`ordinal` is bound to: the sidebar's `ordinal`th open Thread
-/// (`CockpitView::thread_order`).
-pub(crate) fn focus_thread_action(ordinal: usize) -> Option<&'static str> {
-    [
-        "cockpit::FocusThread1",
-        "cockpit::FocusThread2",
-        "cockpit::FocusThread3",
-        "cockpit::FocusThread4",
-        "cockpit::FocusThread5",
-        "cockpit::FocusThread6",
-        "cockpit::FocusThread7",
-        "cockpit::FocusThread8",
-        "cockpit::FocusThread9",
-    ]
-    .get(ordinal.checked_sub(1)?)
-    .copied()
-}
-
 pub(crate) use ferrite_core::Attention;
 
 use ferrite_core::checkout::RepoListing;
@@ -152,7 +134,7 @@ use ferrite_pane::decision;
 use ferrite_pane::cell::footer::{effort_chip_label, effort_in_force, tuning_hold, turn_running};
 #[cfg(test)]
 use ferrite_pane::cell::footer::{plugins, TUNING_BUSY_HINT, TUNING_PENDING_HINT};
-use ferrite_pane::cell::{band_trigger, HERO_TRIGGER};
+use ferrite_pane::cell::band_trigger;
 use ferrite_pane::pane::{self, PaneView};
 use ferrite_ui::menu;
 use ferrite_pane::select::TranscriptText;
@@ -445,8 +427,6 @@ pub struct CockpitView {
     prs: Entity<ferrite_prs::prs::PrsView>,
     /// The Tasks whose needs-you toast stands, and the state it announced.
     task_toasts: std::collections::HashMap<(MachineId, String), ferrite_core::factory_board::Status>,
-    /// The empty board: its selected row and the list's own focus.
-    empty_board: Entity<ferrite_nav::empty_board::EmptyBoardView>,
     /// The Review's column as the operator sized it (`beside.rs`).
     review_column: beside::ReviewColumn,
     columns: columns::Columns,
@@ -737,7 +717,6 @@ impl CockpitView {
             .detach();
         let sheets = cx.new(|_| sheets::Sheets::default());
         cx.subscribe(&sheets, Self::on_sheets_event).detach();
-        let empty_board = Self::new_empty_board(cx);
         let files = Self::new_files(cx);
         let terminals = Self::new_terminals(cx);
         let changes = Self::new_changes(cx);
@@ -838,7 +817,6 @@ impl CockpitView {
             destination: None,
             prs,
             task_toasts: Default::default(),
-            empty_board,
             review_column: Default::default(),
             machines,
         };
@@ -1441,7 +1419,6 @@ impl CockpitView {
             cx.subscribe_in(&self.browsers.chrome, window, Self::on_browser_chrome_event),
             cx.subscribe_in(&self.browsers.dialog, window, Self::on_browser_dialog_event),
             cx.subscribe_in(&self.browsers.review, window, Self::on_browser_review_event),
-            cx.subscribe_in(&self.empty_board, window, Self::on_empty_board_event),
             cx.subscribe_in(&self.composer_menu, window, Self::on_composer_menu_event),
         ]);
     }
@@ -1787,16 +1764,12 @@ impl CockpitView {
                 })
             })
             .unwrap_or_else(|| self.focus.clone());
-        // The empty board's list holds the keyboard while it shows (F-13):
-        // its rows answer ↑ ↓ ⏎ under the `EmptyBoard` context.
         let wanted = if lost {
             self.focus.clone()
         } else if let Some(focus) = self.factory_focus(window, cx) {
             focus
         } else if !self.rename.is_open() && self.prs_shown() {
             self.prs.read(cx).focus().clone()
-        } else if !self.rename.is_open() && self.empty_board_shown(cx) {
-            self.empty_board.read(cx).focus().clone()
         } else {
             wanted
         };
@@ -1883,31 +1856,22 @@ impl CockpitView {
 
         let frame = || div().flex_1().min_w_0().min_h_0();
         let visible = self.visible_indices(cx);
-        // The empty board names the provider CLIs it found: ask once.
-        if self.cockpit.read(cx).environment_available()
-            && self.empty_board_shown(cx)
-            && !cfg!(test)
-            && self.environment.board_asks()
-        {
-            self.probe_cli_versions(cx);
-        }
-        let grid = if !self.cockpit.read(cx).environment_available() {
-            frame().flex().child(self.no_environment(cx))
+        // New thread and the empty board stand over the magnet (`over_art`).
+        let (grid, over_art) = if !self.cockpit.read(cx).environment_available() {
+            (frame().flex().child(self.no_environment(cx)), false)
         } else if self.factory().is_some() {
             // A Project's Factory board stands in the board's place.
-            frame().flex().child(self.factory_board(window, cx))
+            (frame().flex().child(self.factory_board(window, cx)), false)
         } else if self.prs_shown() {
-            frame().flex().child(self.prs.clone())
+            (frame().flex().child(self.prs.clone()), false)
         } else if visible.is_empty() {
             // Nothing open: the board says how to start instead of lying
             // blank.
-            frame().flex().child(self.empty_board.clone())
+            (frame().flex().child(self.empty_board(cx)), true)
         } else {
             // The shown Pane, the whole board.
-            frame()
-                .flex()
-                .flex_col()
-                .child(self.pane_slot(visible[0], window, cx))
+            let draft = self.panes[visible[0]].read(cx).draft().is_some();
+            (frame().flex().flex_col().child(self.pane_slot(visible[0], window, cx)), draft)
         };
 
         // The window over its titlebar's drag strip: the sidebar and the
@@ -1915,13 +1879,12 @@ impl CockpitView {
         // inherits `FONT_UI` with tabular figures.
         let panel = self.panel_element(window, cx);
         let review = self.review_column(cx);
-        let card = self.content_card(self.view_head(cx), grid, review, panel);
+        let card = self.content_card(self.view_head(cx), grid, review, panel, over_art);
         div()
             .flex()
             .flex_col()
             .relative()
             .size_full()
-            .bg(rgb(ferrite_ui::theme::GROUND))
             .font_family(ferrite_ui::theme::FONT_UI)
             .map(ferrite_ui::components::tabular)
             .track_focus(&self.focus)
@@ -2137,7 +2100,7 @@ impl CockpitView {
             // arrows run its rows before any field under it reads them.
             .capture_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
-                if key.key == "escape" && !key.modifiers.modified() && view.dismiss_popup(cx) {
+                if key.key == "escape" && !key.modifiers.modified() && view.close_popup(cx) {
                     cx.stop_propagation();
                 } else if let Some(index) = view.menu_mnemonic(key) {
                     cx.stop_propagation();
@@ -2160,7 +2123,7 @@ impl CockpitView {
             .child(self.sheets.clone())
             .child(self.toast_float())
             .children(self.sheet_floats(window, cx))
-            .children(self.lightbox_element(cx))
+            .children(self.lightbox_element(window, cx))
             .children(gpui::component::Root::render_dialog_layer(window, cx))
             .children(self.kit_toasts(window, cx))
     }

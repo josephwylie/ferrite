@@ -288,13 +288,14 @@ impl Find {
     /// narrower than the bar narrows the query, never the count. It opens
     /// like every float (`float_in`).
     pub fn bar(&self, cx: &App) -> Div {
-        use ferrite_ui::components::{self, icon_button, Glass, IconSize};
+        use ferrite_ui::components::{self, icon_button, IconSize};
+        use ferrite_ui::glass::{glass, Glass};
         use ferrite_ui::icons;
         let press = |id: &'static str, glyph, label: &'static str, action: Box<dyn gpui::Action>| {
             icon_button(id, glyph, IconSize::Bar, label, cx)
                 .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
         };
-        let bar = components::glass(Glass::Menu)
+        let bar = glass(Glass::Menu)
             .debug_selector(|| "find-bar".into())
             .occlude()
             .cursor_default()

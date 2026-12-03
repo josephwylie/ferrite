@@ -3,7 +3,6 @@
 
 use super::*;
 use super::block::{content_row, RowCx, ToolCx};
-use super::prompt::image_card;
 use super::turn_end::separators;
 
 /// Tool rows with something to disclose — output, a structured result, an
@@ -308,7 +307,7 @@ pub(crate) fn render_tool(
         // or shut (Claude's), the prototype's `.thumb.big` card; a click
         // opens it in the lightbox.
         let gallery: std::sync::Arc<[std::path::PathBuf]> = [path.clone()].into();
-        let picture = image_card(block, 0, &path, &gallery, row_cx.preview, theme::READ_SHOT);
+        let picture = read_image(block, &path, &gallery, row_cx.preview);
         card = card.child(step_body().flex().child(picture));
     }
     if expanded {
@@ -516,6 +515,40 @@ fn group_list(
         .into_any_element()
 }
 
+/// An image the agent read, under its step: the prototype's `.thumb.big`
+/// card (`attachments::thumbnail`), `READ_SHOT` large, the picture
+/// covering it. A click opens it in the lightbox, flying out of the card.
+fn read_image(
+    block: BlockId,
+    path: &std::path::Path,
+    gallery: &std::sync::Arc<[std::path::PathBuf]>,
+    preview: &crate::preview::Preview,
+) -> AnyElement {
+    let size = theme::READ_SHOT;
+    let host = preview.clone();
+    let gallery = gallery.clone();
+    let open = path.to_path_buf();
+    let rect = std::rc::Rc::new(std::cell::Cell::new(None));
+    let measured = rect.clone();
+    let card = crate::attachments::remote_thumbnail(
+        SharedString::from(format!("read-image-card-{block:?}")),
+        path,
+        preview,
+        size,
+    );
+    let card = ferrite_ui::components::on_bounds(card, move |bounds, _, _| measured.set(Some(bounds)));
+    ferrite_ui::components::button(SharedString::from(format!("read-image-{block:?}")))
+        .debug_selector(|| "read-image".into())
+        .p_0()
+        .w(px(size.0))
+        .h(px(size.1))
+        .child(card)
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            host.open(open.clone(), None, &gallery, rect.get(), window, cx);
+        })
+        .into_any_element()
+}
 #[cfg(test)]
 mod tests {
     use super::*;

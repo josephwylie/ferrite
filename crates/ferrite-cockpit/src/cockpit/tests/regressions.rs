@@ -36,8 +36,8 @@ fn the_working_mark_rests_under_reduced_motion(cx: &mut TestAppContext) {
     assert!(!moving(cx));
 }
 
-/// The command key is drawn, never typed: the empty board's keycaps and the
-/// context menu's shortcuts both place the one `⌘` glyph on macOS.
+/// The command key is drawn, never typed: the context menu's shortcuts
+/// place the one `⌘` glyph on macOS.
 #[gpui::test]
 fn keycaps_and_menu_shortcuts_draw_the_command_glyph(cx: &mut TestAppContext) {
     if ferrite_ui::keymap::PLATFORM != ferrite_ui::keymap::Platform::Mac {
@@ -45,7 +45,6 @@ fn keycaps_and_menu_shortcuts_draw_the_command_glyph(cx: &mut TestAppContext) {
     }
     let (core, _fake) = cockpit("command-glyph", 1);
     let thread = core.threads()[0];
-    cx.update(|cx| cx.bind_keys([KeyBinding::new("cmd-w", CloseThread, None)]));
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1000.), px(700.)));
     tick(cx);
@@ -66,14 +65,7 @@ fn keycaps_and_menu_shortcuts_draw_the_command_glyph(cx: &mut TestAppContext) {
     );
     cx.simulate_keystrokes("escape");
     tick(cx);
-
-    cx.simulate_keystrokes("cmd-w");
-    tick(cx);
-    assert!(cx.debug_bounds("empty-board").is_some());
-    assert!(
-        cx.debug_bounds("command-key").is_some(),
-        "the empty board's keycaps draw the glyph"
-    );
+    assert!(cx.debug_bounds("command-key").is_none(), "gone with the menu");
 }
 
 /// A long popover list scrolls with the keyboard: the draft's Project
@@ -93,7 +85,7 @@ fn the_popover_keeps_its_keyboard_cursor_in_view(cx: &mut TestAppContext) {
     cx.simulate_resize(gpui::size(px(1000.), px(900.)));
     view.update(cx, |view, cx| {
         view.open_draft(DraftTarget::Main, cx);
-        view.open_band_menu(pane::BandChip::Project, false, cx);
+        view.open_band_menu(pane::BandChip::Project, cx);
     });
     tick(cx);
     let rows = view.read_with(cx, |view, _| view.band_menu().unwrap().rows.len());
@@ -236,9 +228,9 @@ fn the_solo_agent_strip_fits_its_tabs_with_room(cx: &mut TestAppContext) {
 }
 
 /// A draft in a narrow Pane keeps its controls inside the Composer: the
-/// Project and branch chips on the strip over the box (Codex's) truncate
-/// without leaving it, and the model chip (its effort beside the model)
-/// stays in the block.
+/// Project and branch chips in the card's head truncate without leaving
+/// it, and the model chip (its effort beside the model) stays in the
+/// block.
 #[gpui::test]
 fn a_narrow_draft_keeps_its_controls_inside_the_composer(cx: &mut TestAppContext) {
     let (mut core, _fake) = cockpit("narrow-draft-controls", 1);
@@ -259,18 +251,18 @@ fn a_narrow_draft_keeps_its_controls_inside_the_composer(cx: &mut TestAppContext
         model.right() <= block.right() + px(0.5),
         "the model chip {model:?} stays inside the box {block:?}"
     );
-    let strip = cx.debug_bounds("composer-env").expect("the env strip");
+    let head = cx.debug_bounds("composer-env").expect("the card's head");
     assert!(
-        (strip.bottom() - block.top()).abs() <= px(1.5)
-            && strip.left() >= block.left()
-            && strip.right() <= block.right(),
-        "the strip stands on the box, inside its sides: {strip:?} / {block:?}"
+        (head.top() - block.top()).abs() <= px(1.5)
+            && head.left() >= block.left()
+            && head.right() <= block.right(),
+        "the head is the card's top row, inside its sides: {head:?} / {block:?}"
     );
     for chip in ["band-chip-0", "band-chip-1"] {
         let chip = cx.debug_bounds(chip).expect("a setup chip");
         assert!(
-            strip.contains(&chip.center()) && chip.right() <= strip.right(),
-            "the setup chips ride the strip: {chip:?} / {strip:?}"
+            head.contains(&chip.center()) && chip.right() <= head.right(),
+            "the setup chips ride the head: {chip:?} / {head:?}"
         );
     }
     for chip in ["band-chip-0", "band-chip-1"] {
@@ -316,10 +308,11 @@ fn the_own_answer_is_one_bare_line_in_an_options_row(cx: &mut TestAppContext) {
     );
 }
 
-/// A draft's body holds the start hero (Codex's `What should we build in
-/// <project>?`, its project word the Project switcher), and neither it nor
-/// an empty Thread centres a second copy of the guidance: the Composer's
-/// placeholder says how to start, once (rule 2.11.4).
+/// A draft's body holds the start hero (`What should we build in
+/// <project>?`) over the Composer, whose head's Project picker switches
+/// the Project, and neither it nor an empty Thread centres a second copy
+/// of the guidance: the Composer's placeholder says how to start, once
+/// (rule 2.11.4).
 #[gpui::test]
 fn a_draft_body_says_how_to_start(cx: &mut TestAppContext) {
     let (core, _fake) = cockpit("draft-empty", 1);
@@ -333,11 +326,12 @@ fn a_draft_body_says_how_to_start(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| view.open_draft(DraftTarget::Main, cx));
     tick(cx);
     // Where the hero stands in the draft's body is the cell's own
-    // (`ferrite_pane::cell`'s tests); here, what its word opens.
+    // (`ferrite_pane::cell`'s tests); here, what the Project picker opens.
     let block = cx.debug_bounds("composer-block").unwrap();
+    assert!(cx.debug_bounds("start-hero").is_some(), "the hero");
     let word = cx
-        .debug_bounds("start-hero-project")
-        .expect("the hero's project word");
+        .debug_bounds("band-chip-0")
+        .expect("the head's Project picker");
     cx.simulate_mouse_down(word.center(), MouseButton::Left, gpui::Modifiers::none());
     cx.simulate_mouse_up(word.center(), MouseButton::Left, gpui::Modifiers::none());
     tick(cx);
@@ -345,7 +339,7 @@ fn a_draft_body_says_how_to_start(cx: &mut TestAppContext) {
         assert!(
             view.band_menu()
                 .is_some_and(|open| open.kind.chip == pane::BandChip::Project),
-            "the project word switches the Project"
+            "the Project picker switches the Project"
         );
     });
     let rows = cx
@@ -353,7 +347,7 @@ fn a_draft_body_says_how_to_start(cx: &mut TestAppContext) {
         .expect("the Project menu is drawn");
     assert!(
         rows.top() >= word.bottom(),
-        "it drops under the word: {rows:?} / {word:?}"
+        "it drops under the picker: {rows:?} / {word:?}"
     );
     view.update(cx, |view, cx| {
         view.close_popup(cx);
@@ -371,8 +365,8 @@ fn a_draft_body_says_how_to_start(cx: &mut TestAppContext) {
     );
 }
 
-/// The hero's project word is a medium-weight switcher, and under 448 of
-/// window height the lead words give way and leave it standing alone.
+/// Under `HERO_SHORT_WINDOW` of window height the hero's lead words give
+/// way and the Project's name stands alone.
 #[gpui::test]
 fn the_hero_drops_its_lead_words_in_a_short_window(cx: &mut TestAppContext) {
     let (core, _fake) = cockpit("hero-short", 1);
@@ -381,20 +375,13 @@ fn the_hero_drops_its_lead_words_in_a_short_window(cx: &mut TestAppContext) {
     tick(cx);
     view.update(cx, |view, cx| view.open_draft(DraftTarget::Main, cx));
     tick(cx);
-    let tall = cx.debug_bounds("start-hero").expect("the start hero");
-    let word = cx
-        .debug_bounds("start-hero-project")
-        .expect("the project word");
+    let tall = cx.debug_bounds("start-hero-words").expect("the start hero");
     cx.simulate_resize(gpui::size(px(1200.), px(ferrite_ui::theme::HERO_SHORT_WINDOW - 8.)));
     tick(cx);
-    let short = cx.debug_bounds("start-hero").expect("the hero stays");
+    let short = cx.debug_bounds("start-hero-words").expect("the hero stays");
     assert!(
         short.size.width < tall.size.width,
         "the lead words are gone: {tall:?} -> {short:?}"
-    );
-    assert!(
-        cx.debug_bounds("start-hero-project").is_some(),
-        "the project word stays ({word:?})"
     );
 }
 
@@ -754,9 +741,9 @@ fn the_ui_and_code_faces_follow_what_the_text_is(cx: &mut TestAppContext) {
     }
 }
 
-/// SPEC §5.5 (Claude's): at rest the Solo Composer is a box of one row —
-/// `+`, the line, send — with no key hint; the bar carries no status line.
-/// Enter sends and Esc interrupts.
+/// SPEC §5.5: at rest the Composer is the prototype's card, its one input
+/// row over its foot (`+`, the pickers, send), with no key hint and no
+/// status line. Enter sends and Esc interrupts.
 #[gpui::test]
 fn the_composer_is_one_row_over_its_toolbar(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("composer-one-row", 1);
@@ -768,10 +755,11 @@ fn the_composer_is_one_row_over_its_toolbar(cx: &mut TestAppContext) {
     spoken(&fake, 0);
     tick(cx);
     let block = cx.debug_bounds("composer-block").unwrap();
+    use ferrite_ui::theme::{BAR_LG, COMPOSER_ROW_H, S2, S5};
     assert_eq!(
         block.size.height,
-        px(2. * ferrite_ui::theme::S3 + ferrite_ui::theme::CTL),
-        "one row: the buttons' height in the row's padding"
+        px(S5 + COMPOSER_ROW_H + S2 + BAR_LG),
+        "one input row over the foot"
     );
     assert!(cx.debug_bounds("composer-meta").is_none(), "no status line");
     assert!(

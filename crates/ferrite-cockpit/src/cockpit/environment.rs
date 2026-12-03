@@ -41,39 +41,18 @@ pub(crate) struct Environment {
     /// The CLIs the machine last said are not signed in.
     signed_out: Vec<Provider>,
     /// The CLIs' versions as the machine last said (`--version`), for
-    /// Settings › About and the empty board: (claude, codex).
+    /// Settings › About: (claude, codex).
     pub(super) cli_versions: Option<(SharedString, SharedString)>,
-    /// Whether the empty board has asked for the versions: it asks once a
-    /// window, whichever machine Settings edits.
-    board_asked: bool,
 }
 
 impl Environment {
     /// Settings edits `machine` from now: what was asked of the one before
-    /// and heard from it is forgotten. The empty board's one ask stays
-    /// asked.
+    /// and heard from it is forgotten.
     fn edit(&mut self, machine: MachineId) {
         *self = Self {
             machine: Some(machine),
-            board_asked: self.board_asked,
             ..Self::default()
         };
-    }
-
-    /// Whether the empty board asks for the CLIs' versions now: once, while
-    /// none are known.
-    pub(super) fn board_asks(&mut self) -> bool {
-        if self.cli_versions.is_some() || self.board_asked {
-            return false;
-        }
-        self.board_asked = true;
-        true
-    }
-
-    /// The empty board never asks: a scene's versions are its own.
-    #[cfg(feature = "visual-reference")]
-    pub(super) fn hold_board_ask(&mut self) {
-        self.board_asked = true;
     }
 }
 

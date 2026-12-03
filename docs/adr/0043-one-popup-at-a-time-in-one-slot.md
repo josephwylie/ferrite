@@ -46,8 +46,8 @@ the plan card came back on a Thread focused again later.
   outside, in the capture phase, so no handler under the press can keep it
   up. A press on the control that toggles a popup (the mode chip, the
   model chip, a band chip, a context menu's own button) is left to the
-  control, which shuts it, and a press on a context menu's submenu or the
-  picker's nested mode menu is the popup's. The attach menu is the kit's choice menu and takes its own
+  control, which shuts it, and a press on a context menu's submenu is the
+  popup's. The attach menu is the kit's choice menu and takes its own
   outside press.
 - **One rule for a popup with nothing to draw.** The root's render closes
   a popup that no longer stands: a Thread's popup whose Thread is not
@@ -74,11 +74,10 @@ the plan card came back on a Thread focused again later.
 
 The model picker, a draft's band menus and the attach (`+`) menu joined
 the slot as `Popup::ModelPicker`, `Popup::Band` and `Popup::Attach`. The
-permission mode menu opened from the picker's footer is no longer a
-popup of its own: it nests inside the picker, so the first Escape closes
-it and the second the picker, and it cannot outlive what it hangs from.
-The picker's own state is a view the slot holds (`ModelPickerView`, ADR
-0041); the slot keeps its Pane and the nested mode menu.
+permission mode menu opens from the mode chip alone: the prototype's
+picker has no footer, so nothing nests inside it. The picker's own state
+is a view the slot holds (`ModelPickerView`, ADR 0041); the slot keeps
+its Pane.
 The Composer's `popover` field keeps only the text menus, and the bounds
 of the controls popups hang from moved into the slot. Five faults the
 old shape hid are pinned in `cockpit/tests/popups.rs`: a sheet opening

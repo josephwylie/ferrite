@@ -9,7 +9,6 @@
 //! cell builds and tests without it.
 
 pub mod footer;
-mod hero;
 #[cfg(test)]
 mod tests;
 
@@ -53,9 +52,8 @@ pub enum PaneAsk {
     FilesDropped,
     /// The resume offer's Start a fresh conversation.
     StartFresh,
-    /// A draft's band chip, or its hero's Project word (`from_hero`): its
-    /// menu.
-    BandMenu { chip: pane::BandChip, from_hero: bool },
+    /// A draft's band chip: its menu.
+    BandMenu { chip: pane::BandChip },
     /// A queued prompt's act, the prompt named by its id.
     Queued { id: String, act: QueuedAct },
     /// The send circle: Enter's act.
@@ -165,8 +163,6 @@ pub struct ControlsInputs {
 pub struct Doors {
     /// A draft's band chips': Project, Workspace, where it runs.
     pub bands: Vec<(pane::BandChip, MenuDoor)>,
-    /// An empty draft's hero word's: its Project menu.
-    pub hero: Option<MenuDoor>,
     /// A Main Composer's model chip's: the model picker.
     pub model: Option<MenuDoor>,
     /// A Thread's mode chip's: the permission menu.
@@ -195,8 +191,9 @@ pub struct DraftInputs {
     /// The environment chip, while there is more than one environment to
     /// choose or a copy to wait on.
     pub environment: Option<(pane::ChipMark, SharedString)>,
-    /// Where it runs as a word, while no chip says: a machine's name.
-    pub machine: Option<String>,
+    /// Where it runs as a word, while no chip says: the machine's mark
+    /// and name (`Local` for this computer).
+    pub machine: Option<(&'static str, SharedString)>,
     /// The copy it waits on: whether that still runs.
     pub copy_live: Option<bool>,
     /// The mode a new Thread starts in (Settings).
@@ -210,10 +207,6 @@ pub struct ThreadInputs {
     /// The details card's menu is up, choosing what the card shows.
     pub details_menu_up: bool,
 }
-
-/// The key the start hero's project word records its bounds under, as a
-/// float trigger (`draft_hero`).
-pub const HERO_TRIGGER: &str = "start-hero-project";
 
 /// The key a draft's band chip records its bounds under, for the menu it
 /// opens.
@@ -471,15 +464,10 @@ fn content(
         // A draft Pane (#29): the Composer and its menu instead of a
         // transcript — nothing in core exists to read yet.
         KindInputs::Draft(draft) => {
-            // A Pane under the sheets shows no hero: the veil dims what is
-            // under it, and the hero's words, as wide as the board and
-            // centred on it, would read past the edge of any card narrower
-            // than them.
-            let start = doors
-                .hero
-                .take()
-                .and_then(|door| hero::draft_hero(&draft.project, pane, door, asks, cx))
-                .filter(|_| !sheet_up);
+            // Under the sheets the hero goes, its words as wide as the
+            // board reading past a narrower card, and the Composer docks
+            // so the card has the room over its band.
+            let start = (!sheet_up).then(|| pane::Hero::Project(draft.project.clone()));
             let toolbar = controls.as_ref().map(|controls| {
                 footer::toolbar(
                     index,
@@ -502,7 +490,6 @@ fn content(
                     start,
                     attachments: Composer::attachments(&view.composer, &view.preview, cx),
                     menu,
-                    composer_empty: view.composer.read(cx).is_empty(),
                     focused,
                     error: draft.error.as_ref(),
                     drop_target,
@@ -563,7 +550,6 @@ fn content(
         return cell;
     };
     let facts = pane::PaneFacts {
-        composer_empty: pane.read(cx).composer.read(cx).is_empty(),
         focused,
         drop_target,
         thread: open,
@@ -575,13 +561,17 @@ fn content(
         details: details_card,
         toolbar,
         resume_offer,
-        // An empty Thread wears the draft's start card until its first
-        // prompt.
-        start: if pane.read(cx).is_main() && open.transcript().blocks().is_empty() {
-            hero::thread_hero(inputs.facts.as_ref()).filter(|_| !sheet_up)
-        } else {
-            None
-        },
+        // An empty Thread wears the draft's hero until its first prompt:
+        // its Project's, or the scratch words for a Thread with none. None
+        // while its facts are unknown.
+        start: inputs
+            .facts
+            .as_ref()
+            .filter(|_| !sheet_up && pane.read(cx).is_main() && open.transcript().blocks().is_empty())
+            .map(|(project, _)| match project.clone() {
+                Some(project) => pane::Hero::Project(project),
+                None => pane::Hero::Scratch,
+            }),
     };
     cell.child(pane::render_pane(pane.read(cx), facts, wiring))
 }

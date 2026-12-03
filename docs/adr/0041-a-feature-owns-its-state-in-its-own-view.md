@@ -379,20 +379,14 @@ that happened to touch it, and nothing in the code said whose a field was.
   the view's state but a ready question's answers, and answer the Server,
   ⌘⏎ from across the room too. The open Decision is core's, and its reply
   error the Pane's. A gone Thread's rules go with it.
-- **The empty board is the twenty-first.** `EmptyBoardView`
-  (`ferrite_nav::empty_board` since the 2026-11-25 amendment; the root's
-  side is `cockpit/empty_board.rs`) owns the home's selected row and its list's
-  focus; its keys (↑ ↓ ⏎ under `EmptyBoard`) answer on its own element,
-  as the PRs' do. The root holds it for the window's life, so the row
-  stays where it was left at the next visit. It reads the CLIs' versions,
-  the ways to start that would do something now and the Threads used last
-  (each as its nav row names it) through `empty_board_inputs`. It emits `EmptyBoardEvent`: a way to
-  start's action, which the root dispatches, or a recent Thread, which the
-  root focuses when a Pane shows it and brings back when none does.
-  Whether it shows (no Pane on the board), the probe of the CLIs' versions,
-  which Settings reads too, and the focus pump that hands it the keyboard
-  stay the root's. It keeps nothing by Thread or Pane, so a gone Thread or
-  a dropped Pane leaves it nothing to free.
+- **The empty board was the twenty-first, and is no view now.** It owned
+  the home's selected row and its list's focus while the home listed ways
+  to start with ↑ ↓ ⏎ under `EmptyBoard`. The prototype's home asks its
+  question over the Threads used last and nothing more (⌘N, ⌘⇧N and ⌘K
+  start work from anywhere), so it has no state to own:
+  `ferrite_nav::empty_board::empty_board` draws the recent Threads the
+  root hands it, and a press calls back into the root, which focuses the
+  Thread when a Pane shows it and brings it back when none does.
 - **The Archive is the twenty-second, and the Factory's first slice.**
   `ArchiveView` (`ferrite_factory::archive` since the 2026-11-25
   amendment; the root's side is `cockpit/archive.rs`) owns a Factory's
@@ -612,8 +606,8 @@ that happened to touch it, and nothing in the code said whose a field was.
   view.** `ModelPickerView` (`cockpit/model_picker.rs`) owns what the
   provider, model and effort picker keeps while it is up: every Provider's
   model rows, each carrying its pick, and which of them the tab or the
-  search lists, the Reasoning column's rungs, the tab and the rail pill's
-  slide, the column the arrows act in and each column's cursor, the list's
+  search lists, the Reasoning column's rungs, the tab, the column the
+  arrows act in and each column's cursor, the list's
   scroll, the search line, and the favourites it ranks by. The popup slot
   holds it (`Popup::ModelPicker`), made as the picker opens, so it goes
   as the popup does, as the floats hold the palette. What it lists the
@@ -632,10 +626,8 @@ that happened to touch it, and nothing in the code said whose a field was.
   the window's settings and hands back. A pick from a picker fading out
   is dropped. The slot keeps what is the slot's (ADR 0043): the Pane the
   picker hangs over, opening it, closing it on esc or a press outside,
-  where the keyboard goes back, and the permission mode menu nested in
-  it, which only the root opens and closes. The footer stays the root's
-  drawing, since the permission mode is the Session's: the root hangs the
-  view and the footer in one surface over the Composer (`model_picker_element`).
+  and where the keyboard goes back. The root hangs the view in its
+  surface over the Composer (`model_picker_element`).
   It keeps nothing by Thread, so a gone Thread leaves it nothing to free.
 
 ## What does not get a view
@@ -670,13 +662,14 @@ slot (ADR 0043).
 
 The image lightbox is the second. What it keeps is each Pane's preview's
 `Lightbox` (`ferrite-pane`, `preview.rs`): the image viewer, the gallery
-and the image shown in it, where it grew from and whether its zoom menu
-is open, which only the preview's own methods write (`open`,
-`step_image`, `set_zoom_menu`, `close_lightbox`); the viewer is an entity
-of its own, which keeps the zoom and the pan. The root draws it over the
-window in `lightbox_element` (`cockpit/lightbox.rs`) for the focused Pane,
-and what stays on the root is the root's: handing the keyboard back to
-the Pane as it closes, and ⌘W closing it before anything else.
+and the image shown in it, and the thumbnail it flew out of, which only
+the preview's own methods write (`open`, `step_image`, `close_lightbox`);
+the viewer is an entity of its own, which keeps the zoom and the pan. The
+root draws it over the window in `lightbox_element`
+(`cockpit/lightbox.rs`) for the focused Pane, and what stays on the root
+is the root's: handing the keyboard back to the Pane as it closes, ⌘W
+closing it before anything else, and its right-click menu, a context
+menu in the popup slot (ADR 0043) like the details card's.
 
 A page's right-click menu is the third. What it keeps on the root's
 `Browser` is the right-click the page reported (`context`), which only
@@ -1482,9 +1475,9 @@ Cockpit, and each of its tests opened a Cockpit window.
   0.6-0.8 s in its own window on average, against 2.0-11.9 s in a
   Cockpit window.
 
-- **The nav's crate.** `ferrite-nav` holds the empty board
-  (`Source<EmptyBoardInputs>`; a recent Thread comes as the fields of its
-  nav row it draws, its mark, name and Project). A one-line edit to it,
+- **The nav's crate.** `ferrite-nav` holds the empty board (a recent
+  Thread comes as the fields of its nav row it draws, its name and
+  Project). A one-line edit to it,
   to its tests green and a typecheck, took 15-18 s through the Cockpit
   and takes 4-5 s in `ferrite-nav` (6-8 s with the Cockpit's typecheck
   after it); one of its tests takes 0.02-0.14 s in its own window, against

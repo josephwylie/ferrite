@@ -646,6 +646,7 @@ impl CockpitView {
             | MenuTarget::Review { .. }
             | MenuTarget::Prompt { .. }
             | MenuTarget::Factory
+            | MenuTarget::Lightbox
             | MenuTarget::Page(_) => None,
         }
     }

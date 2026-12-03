@@ -4,9 +4,9 @@
 //! sheet beneath the Composer that will receive them.
 
 use crate::composer::Composer;
-use ferrite_ui::theme;
+use ferrite_ui::components;
 use gpui::prelude::*;
-use gpui::{div, px, rgb, App, Div, Entity, ExternalPaths, Focusable, Window};
+use gpui::{App, Div, Entity, ExternalPaths, Focusable, Window};
 
 pub fn target(
     content: Div,
@@ -46,28 +46,10 @@ pub fn target(
         })
 }
 
-/// The sheet a Pane wears while files hover it: the whole Pane, raised, with
-/// `TEXT`'s non-focus edge like a Pane drop's wash, saying what a
-/// release does. The Pane lays it just before its Composer, so the Composer
-/// paints above the sheet, edged in the same strong: that is where the
-/// files land.
+/// The sheet a Pane wears while files hover it: the veil, its faint wash
+/// too, with no hit area, so the drag still finds the Pane. The Pane lays
+/// it just before its Composer, which paints over it, its edge lit and
+/// saying what a release does: that is where the files land.
 pub fn sheet() -> Div {
-    div()
-        .debug_selector(|| "prompt-drop-sheet".into())
-        .absolute()
-        .inset_0()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .rounded(px(theme::R_PANE))
-        .bg(rgb(theme::FLOAT))
-        .border_1()
-        .border_color(theme::PRIMARY_RING)
-        .opacity(0.96)
-        .font_family(theme::FONT_UI)
-        .text_size(px(theme::T_MD))
-        .line_height(px(theme::LH_LG))
-        .text_color(rgb(theme::TEXT))
-        .child("Drop files to add to prompt")
+    components::veil_ground().debug_selector(|| "prompt-drop-sheet".into())
 }

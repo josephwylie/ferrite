@@ -3,7 +3,7 @@
 
     scenes.py list
     scenes.py shoot  --out DIR [--only id,id] [--keep]
-    scenes.py bounds --out FILE.json [--only id,id] [--keep]
+    scenes.py bounds --out FILE.json [--only id,id] [--also sel,sel] [--keep]
     scenes.py record --out DIR --motion NAME [--scale 20] [--frames 40]
 
 `shoot` starts one fv run of this checkout (skills/verify-ferrite/scripts/fv),
@@ -134,7 +134,7 @@ class Run:
         # Links to the fake CLIs, so Settings › About names this path and
         # not the checkout's.
         self.bin = SCRATCH / f"bin-{run_id}"
-        self.forge = forge.Forge(SCRATCH / f"gh-{run_id}")
+        self.forge = None if WINDOWS else forge.Forge(SCRATCH / f"gh-{run_id}")
         self.evidence = CHECKOUT / "target" / "verify-ferrite" / run_id
         env = dict(os.environ)
         for name in ("FERRITE_SOCKET", "FERRITE_THREAD_ID", "FERRITE_BIN"):
@@ -146,7 +146,11 @@ class Run:
         if not WINDOWS:
             env["SHELL"] = "/bin/zsh"
             env["ZDOTDIR"] = str(FIXTURES / "zsh")  # the Terminal tab's prompt and test run
-        env.update(forge.env(self.forge.folder))
+        # The glyph art held where the prototype's shots catch it: New thread
+        # and the board at t = 0.001s (a state on its own run may hold another).
+        env["FERRITE_ART_TIME"] = "0.001"
+        if self.forge:
+            env.update(forge.env(self.forge.folder))
         env.update(extra_env or {})
         self.env = env
         self.launched = False
@@ -179,7 +183,8 @@ class Run:
                 (self.bin / f"{cli.name}.cmd").write_text(windows_cli(cli))
             else:
                 (self.bin / cli.name).symlink_to(cli)
-        self.forge.start()
+        if self.forge:
+            self.forge.start()
         started = time.monotonic()
         self.fv("launch", self.id)
         self.launched = True
@@ -191,7 +196,8 @@ class Run:
             self.launched = False
         shutil.rmtree(self.signals, ignore_errors=True)
         shutil.rmtree(self.bin, ignore_errors=True)
-        self.forge.stop()
+        if self.forge:
+            self.forge.stop()
 
     def cli(self, *args, check=True):
         done = self.fv("cli", "--", *args, check=check)
@@ -411,7 +417,11 @@ class Look:
         draws a thread, unless the state says otherwise. The panel's tab is
         the state's: `prepare` puts it back on Overview."""
         if (self.run.find("panel") is not None) != panel:
-            self.run.key("alt-cmd-b")
+            # Windows reads ctrl-alt as AltGr, so the chord never lands there.
+            if WINDOWS:
+                self.run.click("panel-toggle")
+            else:
+                self.run.key("alt-cmd-b")
             self.run.wait_motion(0.8)  # opening the panel closes the details card as it goes
         if (self.run.find("details-card") is not None) != details:
             self.run.key("cmd-shift-b")
@@ -657,11 +667,16 @@ def seed_sidebar(look):
 # --- states
 
 STATES = {}
+# The states shown only as the app opens: each runs on an app of its own,
+# launched with these variables.
+OWN_RUN = {}
 
 
-def state(sid, note="", panel=True):
+def state(sid, note="", panel=True, env=None):
     def register(fn):
         STATES[sid] = (fn, note, panel)
+        if env is not None:
+            OWN_RUN[sid] = env
         return fn
     return register
 
@@ -679,9 +694,11 @@ def s_board(look):
     run.wait("empty-board", seconds=3)
 
 
-@state("launch", "The prototype's launch screen; Ferrite has none.", panel=False)
+@state("launch", "The launch screen the app opens on, its art held at the prototype's shot (4s in).",
+       panel=False, env={"FERRITE_HEADLESS_LAUNCH": "1", "FERRITE_ART_TIME": "4"})
 def s_launch(look):
-    raise Skip("Ferrite has no launch screen yet; docs/design/look/README.md says it gets built")
+    look.run.wait("launch-enter", seconds=10)
+    time.sleep(2.0)  # Enter fades in 1.2s after the screen shows, over 0.6s
 
 
 @state("tokens", "The prototype's token sheet.", panel=False)
@@ -761,11 +778,10 @@ def s_attach(look):
         time.sleep(0.5)
 
 
-@state("lightbox", "The sent image opened in the lightbox.")
+@state("lightbox", "The Composer's staged image opened in the lightbox.")
 def s_lightbox(look):
-    look.main("attach")
-    transcript_key(look, "home")  # the sent image stands at the transcript's top
-    look.run.click("sent-image")
+    s_attach(look)
+    look.run.click("tray-image-0")
     look.run.wait("lightbox")
     time.sleep(0.6)
 
@@ -1067,7 +1083,7 @@ def s_settings(look):
     time.sleep(0.4)
 
 
-@state("palette", "The command palette.", panel=False)
+@state("palette", "The command palette.")
 def s_palette(look):
     look.main("")
     look.run.key("cmd-k")
@@ -1715,6 +1731,16 @@ def each_state(args, act):
             started = time.monotonic()
             try:
                 fn, note, panel = STATES[sid]
+                if sid in OWN_RUN:
+                    alone = Run(f"{run.id}-{sid}", OWN_RUN[sid])
+                    try:
+                        alone.launch()
+                        fn(Look(alone))
+                        act(Look(alone), sid)
+                    finally:
+                        alone.stop()
+                    report["states"][sid] = {"ok": True, "note": note}
+                    continue
                 prepare(look, sid, panel)
                 fn(look)
                 time.sleep(0.4)
@@ -1735,7 +1761,8 @@ def each_state(args, act):
                 print(f"{sid:20} {'ok' if state['ok'] else 'NOT REACHED'} {state.get('why', '')[:140]}",
                       file=sys.stderr)
                 try:
-                    settle(look, sid)
+                    if sid not in OWN_RUN:
+                        settle(look, sid)
                 except (Refused, KeyError) as why:
                     print(f"{sid:20} settle: {why}", file=sys.stderr)
     finally:
@@ -1837,7 +1864,7 @@ def cmd_shoot(args):
 
     def act(look, sid):
         fn, note, panel = STATES[sid]
-        if sid not in ("board",):
+        if sid not in ("board",) and sid not in OWN_RUN:
             look.chrome(panel=panel, details=(sid == "details"))
             reopen(look, sid)
         look.run.shot(out / f"{sid}.png")
@@ -1865,9 +1892,10 @@ def cmd_bounds(args):
 
     def act(look, sid):
         fn, note, panel = STATES[sid]
-        look.chrome(panel=panel, details=(sid == "details"))
-        reopen(look, sid)
-        names = LANDMARKS + [f"nav-thread-{tid}" for tid in look.threads.values()]
+        if sid not in OWN_RUN:
+            look.chrome(panel=panel, details=(sid == "details"))
+            reopen(look, sid)
+        names = LANDMARKS + [f"nav-thread-{tid}" for tid in look.threads.values()] + args.also
         with ThreadPoolExecutor(8) as pool:  # each find is a CLI process; they only read
             boxes = dict(zip(names, pool.map(look.run.find, names)))
         result[sid] = {name: {k: box[k] for k in ("x", "y", "width", "height")}
@@ -1959,6 +1987,14 @@ def m_hover(look):
                                 "--to-selector", "composer-attach")
 
 
+@motion("slash", "The / menu rising in.")
+def m_slash(look):
+    tid = look.start("Slash", focus=True, prompt="Make find mark native text.")
+    look.focus(tid)
+    look.run.click("composer-block")
+    return lambda: look.run.type("/")
+
+
 @motion("rowhover", "The pointer coming to rest on a sidebar row (a row's hover blend).")
 def m_rowhover(look):
     other = look.start("Hover target", prompt="Make find mark native text.")
@@ -1978,6 +2014,16 @@ def m_popover(look):
     return lambda: look.run.click(f"model-picker-{tid}")
 
 
+@motion("popover-close", "The model picker closing on esc.")
+def m_popover_close(look):
+    tid = look.start("Popover", focus=True, prompt="Make find mark native text.")
+    look.focus(tid)
+    look.run.click(f"model-picker-{tid}")
+    look.run.wait("model-picker")
+    time.sleep(10)  # its entrance, slowed by the scale, has played out
+    return lambda: look.run.key("escape")
+
+
 @motion("dialog", "The Settings sheet opening.")
 def m_dialog(look):
     tid = look.start("Dialog", focus=True, prompt="Make find mark native text.")
@@ -1994,10 +2040,28 @@ def m_chips(look):
     return lambda: look.run.cli("window", "attach", folder / "panel-after.png", folder / "radius-notes.md")
 
 
-@motion("lightbox", "The lightbox growing from its thumbnail.")
+def staged_image(look, title):
+    """A Thread with panel-after.png staged in its Composer, as the prototype's lightbox opens from."""
+    tid = look.start(title, focus=True, prompt="Make find mark native text.")
+    look.focus(tid)
+    look.run.click("composer-block")
+    look.run.cli("window", "attach", look.run.root / "attach" / "panel-after.png")
+    look.run.wait("tray-image-0")
+
+
+@motion("lightbox", "The lightbox flying out of its thumbnail.")
 def m_lightbox(look):
-    look.main("attach")
-    return lambda: look.run.click("sent-image")
+    staged_image(look, "Lightbox")
+    return lambda: look.run.click("tray-image-0")
+
+
+@motion("lightbox-close", "The lightbox flying back into its thumbnail.")
+def m_lightbox_close(look):
+    staged_image(look, "Lightbox")
+    look.run.click("tray-image-0")
+    look.run.wait("lightbox")
+    time.sleep(20)  # its flight out, slowed by the scale, has played out
+    return lambda: look.run.key("escape")
 
 
 @motion("tab", "A side panel tab switch, Overview to Changes.")
@@ -2099,6 +2163,9 @@ def main(argv):
         p.add_argument("--only")
         p.add_argument("--keep", action="store_true", help="leave the fv run up")
         p.add_argument("--run", help="the fv run id (default look<time>)")
+        if name == "bounds":
+            p.add_argument("--also", type=lambda names: names.split(","), default=[],
+                           help="more selectors to measure: a surface's rows, say")
     p = sub.add_parser("record")
     p.add_argument("--out", required=True)
     p.add_argument("--motion", required=True, choices=sorted(MOTIONS))

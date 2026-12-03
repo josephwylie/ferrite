@@ -3,10 +3,9 @@
 #[allow(unused_imports)]
 use super::*;
 
-/// SPEC §5.5: Solo's Composer is a box framing the reading column (at
-/// most `COMPOSER_W`, the column and 16 either side, centred,
-/// `S5` from the card's sides at least), its line after the
-/// `+`, the 41 footer under it; the bar carries no status line.
+/// SPEC §5.5: the Composer is the prototype's card (`.composer-wrap`): at
+/// most `COMPOSER_W`, centred, `S6` from the Pane's sides at least and
+/// `S5` over its foot, its line `S5` in; no status line.
 #[gpui::test]
 fn the_composer_box_stands_inside_the_card(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("composer-reading-column", 1);
@@ -22,26 +21,19 @@ fn the_composer_box_stands_inside_the_card(cx: &mut TestAppContext) {
             .or_else(|| cx.debug_bounds("prompt-editor"))
             .unwrap();
         let pane = cx.update(|window, cx| view.read(cx).pane_rects(window, cx)[0].1);
-        // The reading column and its outset: at most `COMPOSER_W`,
-        // centred in the card, never nearer its sides than `S5`.
-        let inset = ferrite_ui::theme::S5;
+        let inset = ferrite_ui::theme::S6;
         let w = (pane.w - 2. * inset).min(ferrite_ui::theme::COMPOSER_W);
         let left = pane.x + (pane.w - w) / 2.;
         assert!(
             (block.left() - px(left)).abs() <= px(1.) && (block.size.width - px(w)).abs() <= px(1.),
             "{block:?} / {pane:?}"
         );
-        // The footer (model and effort, mode) stands under the box, all
-        // there is between it and the card's foot.
-        let foot = ferrite_ui::theme::BAR_LG;
+        let foot = ferrite_ui::theme::S5;
         assert!(
             (block.bottom() - px(pane.y + pane.h - foot)).abs() <= px(1.),
             "{block:?} / {pane:?}"
         );
-        // The line starts after the `+`.
-        let lead = ferrite_ui::theme::S3
-            + ferrite_ui::theme::CTL
-            + ferrite_ui::theme::S3;
+        let lead = ferrite_ui::theme::S5;
         assert!(
             (editor.left() - block.left() - px(lead)).abs() <= px(0.5),
             "{editor:?} / {block:?}"

@@ -106,9 +106,10 @@ pub const TEXT_3: u32 = 0x6a6a6a;
 /// A sidebar row's title at rest.
 pub const TEXT_ROW: u32 = 0xc7c7c7;
 
-/// The provider badges' grounds.
+/// The provider badges' grounds and their white letter.
 pub const PROVIDER_CLAUDE: u32 = 0xd97757;
 pub const PROVIDER_CODEX: u32 = 0x10a37f;
+pub const PROVIDER_INK: u32 = 0xffffff;
 
 /// The terminal's ANSI black, blue and cyan: content colours the prototype
 /// gives no role. Every other ANSI slot is a hue above.
@@ -150,6 +151,8 @@ pub const PRIMARY_RING_HOVER: Paint = mix(INK, 0.44);
 pub const CODE_FILL: Paint = mix(INK, 0.03);
 /// A find match.
 pub const FIND_MARK: Paint = mix(INK, 0.22);
+/// An attachment chip's preview.
+pub const CHIP_PREVIEW: Paint = mix(INK, 0.10);
 /// A diff line added or removed.
 pub const DIFF_ADD: Paint = mix(OK, 0.13);
 pub const DIFF_DEL: Paint = mix(DANGER, 0.13);
@@ -329,14 +332,13 @@ pub const FIND_W: f32 = 300.0;
 pub const TOAST_W: f32 = 240.0;
 /// An image the agent read, as a thumbnail.
 pub const THUMB: f32 = 56.0;
-/// A picture a call read, under its row: the prototype's `.thumb.big`.
+/// A picture a call read, under its row: the prototype's `.thumb.big`. A
+/// sent prompt's images are chips in its tray instead (`Attachments::sent`).
 pub const READ_SHOT: (f32, f32) = (132.0, 84.0);
 /// Between the window's edge and its cards.
 pub const WINDOW_PAD: f32 = 8.0;
 /// A row's age, right-aligned in its column.
 pub const AGE_W: f32 = 28.0;
-/// A meter under its reading (`.meter`'s top margin).
-pub const METER_GAP: f32 = 7.0;
 /// A choice's radio (`.radio`): its side, and its ring at rest and picked.
 pub const RADIO: f32 = 14.0;
 pub const RADIO_RING: f32 = 1.5;
@@ -344,6 +346,11 @@ pub const RADIO_RING_ON: f32 = 4.0;
 /// A request card's menu of answers: its rows' width (the prototype's
 /// allow pop).
 pub const ALLOW_MENU_W: f32 = 300.0;
+/// The logomark on a provider's badge (`provider::badge`, the `.prov`'s 9px).
+pub const PROVIDER_BADGE_GLYPH: f32 = 9.0;
+/// How far a glass surface blurs what is behind it (`backdrop-filter:
+/// blur()`); the launch screen's Enter blurs less (`LAUNCH.enter_blur`).
+pub const GLASS_BLUR: f32 = 14.0;
 /// A list row of two lines (the prototype's `.prrow`).
 pub const ROW_TALL: f32 = 44.0;
 /// A board's lane (the prototype's `.col6`), and its head.
@@ -400,6 +407,8 @@ pub const MOTION_PRESS: Timing = Timing { ms: 120, ease: EASE };
 pub const MOTION_CONTROL_PRESS: f32 = 0.96;
 pub const MOTION_MENU_IN: Timing = Timing { ms: 100, ease: EASE };
 pub const MOTION_MENU_OUT: Timing = Timing { ms: 80, ease: EASE };
+/// The Composer's `/`, `@` and `$` menu rising in over its card.
+pub const MOTION_COMPOSER_MENU: Timing = Timing { ms: 180, ease: EASE_OUT };
 pub const MOTION_POPOVER_IN: Timing = Timing { ms: 120, ease: EASE };
 pub const MOTION_POPOVER_OUT: Timing = Timing { ms: 100, ease: EASE };
 pub const MOTION_DIALOG: Timing = Timing { ms: 200, ease: EASE };
@@ -409,6 +418,123 @@ pub const MOTION_CHIP_FROM: f32 = 0.95;
 pub const MOTION_LIGHTBOX: Timing = Timing { ms: 260, ease: EASE_OUT };
 /// One turn of the working ring, linear (`.d-working`'s `spin`).
 pub const MOTION_SPIN_MS: u64 = 1_200;
+
+// ---------------------------------------------------------------- effects
+
+/// One canvas of the glyph art: its glyph size (`data-s`) and its CSS
+/// opacity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArtCanvas {
+    pub glyph: f32,
+    pub opacity: f32,
+}
+
+/// The glyph art (`flair()`): the magnet behind New thread and the empty
+/// board and on the launch screen, and the still washes behind the
+/// sidebar and the floats, faintest behind text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArtLook {
+    pub magnet: ArtCanvas,
+    pub launch: ArtCanvas,
+    pub nav: ArtCanvas,
+    /// Popovers and pickers.
+    pub pop: ArtCanvas,
+    pub palette: ArtCanvas,
+    /// The Composer's menus and the details card.
+    pub menu: ArtCanvas,
+    /// The dimmed veil behind Settings and the palette.
+    pub veil: ArtCanvas,
+    /// Each ink by tone: the rest, `ferrite`, `build.commit.`.
+    pub inks: [u32; 3],
+    /// CoreText lays about 16% more ink on a glyph than Chromium does: the
+    /// art's opacity is scaled by this to keep the prototype's tone.
+    pub ink_weight: f32,
+    /// An animated canvas paints at most this often.
+    pub paint_ms: u64,
+}
+
+pub const ART: ArtLook = ArtLook {
+    magnet: ArtCanvas { glyph: 10.0, opacity: 0.8 },
+    launch: ArtCanvas { glyph: 10.0, opacity: 1.0 },
+    nav: ArtCanvas { glyph: 9.0, opacity: 0.09 },
+    pop: ArtCanvas { glyph: 8.0, opacity: 0.07 },
+    palette: ArtCanvas { glyph: 9.0, opacity: 0.07 },
+    menu: ArtCanvas { glyph: 8.0, opacity: 0.05 },
+    veil: ArtCanvas { glyph: 10.0, opacity: 0.10 },
+    inks: [STEEL, OXIDE, OXIDE],
+    ink_weight: 0.86,
+    paint_ms: 70,
+};
+
+/// The launch screen: the wordmark over Enter, and how it leaves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LaunchLook {
+    /// The wordmark, in `W_STRONG`: its size, line height and tracking
+    /// (em).
+    pub wordmark: f32,
+    pub wordmark_line: f32,
+    pub wordmark_tracking: f32,
+    /// Between the wordmark and Enter.
+    pub gap: f32,
+    /// Enter's padding left and right, the gap before its key cap, its
+    /// label's tracking (em), how far its glass blurs, and under the
+    /// pointer its fill and ring.
+    pub enter_left: f32,
+    pub enter_right: f32,
+    pub enter_gap: f32,
+    pub enter_tracking: f32,
+    pub enter_blur: f32,
+    pub enter_hover: Paint,
+    pub enter_ring_hover: Paint,
+    /// Enter fades in this long after the screen shows.
+    pub enter_in_after_ms: u64,
+    pub enter_in: Timing,
+    /// Leaving: the art pulls to `pull_to` and out, the wordmark grows to
+    /// `word_out_to` and out as its tracking opens to Enter's, Enter fades,
+    /// and `arrive_after_ms` in the app arrives from `arrive_from`.
+    pub pull: Timing,
+    pub pull_to: f32,
+    pub word_out: Timing,
+    pub word_out_to: f32,
+    pub enter_out: Timing,
+    pub arrive_after_ms: u64,
+    pub arrive: Timing,
+    pub arrive_from: f32,
+}
+
+pub const LAUNCH: LaunchLook = LaunchLook {
+    wordmark: 88.0,
+    wordmark_line: 79.2,
+    wordmark_tracking: -0.055,
+    gap: 26.0,
+    enter_left: 14.0,
+    enter_right: 10.0,
+    enter_gap: 10.0,
+    enter_tracking: 0.02,
+    enter_blur: 6.0,
+    enter_hover: mix(INK, 0.11),
+    enter_ring_hover: mix(INK, 0.32),
+    enter_in_after_ms: 1200,
+    enter_in: Timing { ms: 600, ease: EASE },
+    pull: Timing { ms: 750, ease: [0.7, 0.0, 0.84, 0.0] },
+    pull_to: 3.4,
+    word_out: Timing { ms: 500, ease: [0.5, 0.0, 0.75, 0.0] },
+    word_out_to: 1.12,
+    enter_out: Timing { ms: 150, ease: EASE },
+    arrive_after_ms: 720,
+    arrive: Timing { ms: 500, ease: EASE_OUT },
+    arrive_from: 1.015,
+};
+
+/// A streamed word arriving (`word-in`, over `MOTION_STREAM`): it sharpens
+/// from a blur of `blur` and settles `rise` up as it fades in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WordIn {
+    pub blur: f32,
+    pub rise: f32,
+}
+
+pub const WORD_IN: WordIn = WordIn { blur: 4.0, rise: 2.0 };
 
 // ============================================================= end of base
 
@@ -679,7 +805,8 @@ pub const FLOAT_PAD_X: f32 = MENU_ROW_PAD_X;
 /// before it scrolls.
 pub const MENU_W: f32 = 10.0 * S6;
 /// The rows' width of a menu the prototype draws at its own width (its
-/// `.pop`'s content): the snooze menu's and an answer's, the title's.
+/// `.pop`'s content): the snooze menu's and an answer's, the title's, the
+/// panel's `+`.
 pub const MENU_ROWS_W: f32 = 230.0;
 pub const TITLE_MENU_ROWS_W: f32 = 210.0;
 /// The Panel's `+` menu: its openers' rows.
@@ -884,14 +1011,6 @@ pub const PROMPT_CLAMP_LINES: usize = 8;
 pub const PROMPT_CLAMP_H: f32 = 11.0 * S6;
 pub const PROMPT_CLAMP_FADE: f32 = CTL;
 
-/// **A sent image's thumbnail** (Claude's, over its bubble): the picture
-/// at its own proportions, no larger than `THUMB_MAX_W` × `THUMB_MAX_H`
-/// (nor its own size), at `R_CARD` in a 1px `LINE` ring,
-/// `S4` above the bubble. claude/plus-menu.png: a 16:10
-/// screenshot at 480 × 269, 10 above its bubble, right edges level.
-pub const THUMB_MAX_W: f32 = 30.0 * S6;
-pub const THUMB_MAX_H: f32 = 20.0 * S6;
-
 /// The gap between a diff line's number and its sign: the mockups'
 /// `padding-right: 1.5ch`, inside the number's `DIFF_NUMBER_CELLS`.
 pub const DIFF_NUMBER_PAD_CELLS: f32 = 1.5;
@@ -933,19 +1052,14 @@ pub const COPIED_HOLD_MS: u64 = 1_500;
 /// (`components::edge_fade`).
 pub const EDGE_FADE: f32 = S7;
 pub const EDGE_FADE_KNEE: f32 = 0.85;
-/// **The lightbox** (Claude's): an image over the whole window on
-/// `VEIL_LIGHTBOX`, darkening in over `FADE_QUICK`. A bar
-/// `LIGHTBOX_BAR_H` tall along its top holds the file's name at the left
-/// and its doors at the right — zoom, save, open in its app, × —
-/// `CTL` squares in `TEXT`. With more than one image, ← →
-/// stand `LIGHTBOX_ARROW` round in `LIGHTBOX_SIDE` gutters, and `1 of N`
-/// in `TEXT_2` meta type in a `LIGHTBOX_FOOT_H` foot. The stage is
-/// what the bar, the gutters and the foot leave; a press on the dim
-/// around it closes the lightbox.
-pub const LIGHTBOX_BAR_H: f32 = S7 * 2.;
-pub const LIGHTBOX_SIDE: f32 = S7 * 2. + S6;
-pub const LIGHTBOX_FOOT_H: f32 = S7 + S6;
-pub const LIGHTBOX_ARROW: f32 = S7 + S5;
+/// **The lightbox**, the prototype's `.lb-img`: an image over the whole
+/// window on `VEIL_LIGHTBOX`, its picture at its own proportions
+/// (`LIGHTBOX_ASPECT` when its header cannot be read), never past its own
+/// size, at most `LIGHTBOX_MAX_W` wide and `LIGHTBOX_MARGIN` clear of the
+/// window's edges, centred; its name the caption `S5` under it.
+pub const LIGHTBOX_MAX_W: f32 = 880.0;
+pub const LIGHTBOX_MARGIN: f32 = 80.0;
+pub const LIGHTBOX_ASPECT: f32 = 0.62;
 pub const SELECTION_CITE_EDGE: f32 = S4;
 pub const SELECTION_CITE_NEAR: f32 = S4;
 pub const SELECTION_CITE_BELOW: f32 = S2;
@@ -1085,27 +1199,12 @@ pub const READER_NUMBER_GAP: f32 = 2.0 * T_SM * CODE_ADVANCE;
 /// column's 1.
 pub const READER_SHARE: f32 = 1.1 / 2.1;
 
-/// **The home**: what an empty board shows — the steel mark `HOME_MARK_H`
-/// tall, then `S6` lower the greeting (`components::greeting`)
-/// in `T_2XL` on its own line height, centred.
-pub const HOME_MARK_H: f32 = 2.0 * LH_LG;
+/// The heading's line height, the prototype's `.ask-h`: `T_2XL` at 1.2.
 pub const LH_HOME_TITLE: f32 = T_2XL * 1.2;
-/// The empty board: one column, the reading column's `TX_W`
-/// wide as the Composer is (narrower in a narrow board, `EMPTY_PAD` clear
-/// of its edges), centred and lifted `EMPTY_LIFT` over the middle (the
-/// optical centre is above the measured one). Under the
-/// greeting, `S3` down, the CLIs found in `T_SM`; then,
-/// `EMPTY_SECTION_GAP` apart, the start actions and the recent Threads.
-pub const EMPTY_PAD: f32 = S7;
-pub const EMPTY_LIFT: f32 = 4.0 * S6;
-pub const EMPTY_SECTION_GAP: f32 = S7 + S4;
-/// A home row (an action or a recent Thread): `EMPTY_ROW_H`, radius
-/// `R_CTL`, `S5` in; an `EMPTY_ICON_W` column for its
-/// icon or state mark, `S5` before the label; the key or the
-/// project and age at the right in `T_SM` `TEXT_2`. The selected
-/// action is `SEL`, the rest the row hover.
-pub const EMPTY_ROW_H: f32 = LH_LG + S5;
-pub const EMPTY_ICON_W: f32 = ICON_LG;
+/// The empty board and a draft's centre (`pane::start_block`) stand over a
+/// foot `EMPTY_LIFT` of the window's height (the prototype's `8vh`: the
+/// optical centre is above the measured one).
+pub const EMPTY_LIFT: f32 = 0.08;
 /// How many recent Threads the empty board lists (R13).
 pub const EMPTY_RECENT_MAX: usize = 4;
 
@@ -1115,51 +1214,31 @@ pub const EMPTY_RECENT_MAX: usize = 4;
 /// Under this window height the hero's lead words give way and the project
 /// word stands alone (T3's `max-height: 28rem`).
 pub const HERO_SHORT_WINDOW: f32 = 28.0 * S6;
-/// The Project switcher's word and rule as alphas of `TEXT_2` (T3's
-/// muted at 60% over a rule at 35%; 80% and 60% under the pointer).
-pub const HERO_SWITCHER_INK: u32 = 0x99;
-pub const HERO_SWITCHER_INK_HOVER: u32 = 0xcc;
-pub const HERO_SWITCHER_RULE: u32 = 0x59;
-pub const HERO_SWITCHER_RULE_HOVER: u32 = 0x99;
 // --------------------------------------------- composer, pickers and usage
 
-/// **The Composer is a box in the card** (SPEC §5.5). In Solo it stands
-/// under the reading column: at most `TX_W` wide, centred as
-/// the transcript is, and never nearer the card's sides and foot than
-/// `S5` (the shelf keeps the same column):
-/// `FLOAT` at `R_CARD`, a 1px `LINE_2` laid outside it (it takes
-/// no layout).
+/// **The Composer is a card**, the prototype's `.composer` (SPEC §5.5): at
+/// most `COMPOSER_W` wide, centred under the reading column, `S5` above
+/// the Pane's foot, `FLOAT` at `R_CARD` in a 1px `LINE_2` laid outside it
+/// (`FLOAT_GLASS` over a draft's art). Top to bottom (`pane::composer_card`):
 ///
-/// - **The working line** is not the stack's: it is the transcript's last
-///   row while a turn runs (`pane::working_tail`), spaced as the work is.
-/// - **The shelf** stands `S2` above the box its files are for:
-///   pending files at left, background tasks at right, chips
-///   `SHELF_CHIP_H` high at `R_CTL` on `SEL`, `T_SM`.
-/// - **The queue strip** (Claude's, when anything is queued): its own card
-///   at `R_CARD` on `SEL`, as wide as the box and
-///   `S4` over it, a `HEAD` row per message in the
-///   order they go. `N messages queued` at `W_LABEL` leads the first;
-///   each message in `TEXT_2` on one cut line, then its own
-///   `CTL_XS` icon buttons: send now, edit, remove. ↑ and ⌫ act
-///   on the latest.
-/// - **The input** is SF Pro `T_LG` on `COMPOSER_ROW_H`, padded
-///   `S5` / `S5` / `S4`,
-///   growing to `composer::MAX_ROWS` rows. No `❯`: the box says "type
-///   here". The placeholder (`TEXT_3`) overlays its first row.
-/// - **The caret is a bar** `CARET_W` wide and a row high at the cursor's
-///   shaped x, in `TEXT`, blinking softly (`MOTION_CARET_BLINK_MS`,
-///   `components::caret_blink`) in Solo and the focused board Pane whoever
-///   holds the keyboard; an unfocused board Pane draws none (SPEC §5.9).
-///   Typing restarts the blink solid.
-/// - **The toolbar** (`BAR_LG`, `S4`): the `+` attach button (`CTL`), a
-///   draft's Project and Workspace chips, the permission mode chip, a
-///   spacer, the model chip, the effort chip, and the send circle
-///   (`BAR`, `ACCENT`, `COMPOSER_SEND_GAP` after the chips).
-///   A chip is `T_MD`, `SEL` under the pointer; its menu
-///   rests above it.
+/// - **The head** (a draft's, an empty Thread's): a `ROW` over a `LINE`
+///   holding where the work runs, its pickers `S1` apart.
+/// - **The pending files**, `S4` in, as chips.
+/// - **The queue** (when anything is queued): `N messages queued`, then a
+///   `ROW` per message over a `LINE`, `T_SM`, each with its `CTL_XS`
+///   icon buttons: send now, edit, remove. ↑ and ⌫ act on the latest.
+/// - **The input**: Inter `T_LG` on `COMPOSER_ROW_H`, padded `S5` / `S5` /
+///   `S2`, growing to `composer::MAX_ROWS` rows. The placeholder
+///   (`TEXT_3`) overlays its first row.
+/// - **The foot**: `BAR_LG`, padded `S2` / `S4` / `S4`, its controls `S1`
+///   apart: the `+` and the permission picker, then at the right the
+///   plan-usage ring, the model picker and Send, `S2` after it.
 ///
-/// A Group Pane's Composer is the compact box (`COMPACT_COMPOSER_*`, SPEC
-/// §5.9).
+/// **The caret is a bar** `CARET_W` wide and a row high at the cursor's
+/// shaped x, in `TEXT`, blinking softly (`MOTION_CARET_BLINK_MS`,
+/// `components::caret_blink`) in Solo and the focused board Pane whoever
+/// holds the keyboard; an unfocused board Pane draws none (SPEC §5.9).
+/// Typing restarts the blink solid.
 ///
 /// Any pad or line change here must update `pane::composer_fixed_height` in
 /// the same commit.
@@ -1188,10 +1267,6 @@ pub const USAGE_TIGHT: f32 = 0.80;
 /// its state and two quiet actions (`needs sign-in`, `Sign in`,
 /// `Reconnect`).
 pub const SESSION_CARD_W: f32 = 26.0 * S6;
-/// 28px — the air a fitted image keeps from its preview card's edges (the
-/// image viewer): a Solo transcript's text inset. Zoomed past the card,
-/// the picture pans right to them.
-pub const IMAGE_INSET: f32 = S6;
 /// The scales ⌘= and ⌘- step an image through (1 is actual size: an image
 /// pixel to a point). Below the fit there is no stop: ⌘- lands on the fit.
 pub const IMAGE_ZOOM_STOPS: [f32; 11] = [
@@ -1212,35 +1287,39 @@ pub const IMAGE_ZOOM_MAX: f32 = IMAGE_ZOOM_STOPS[IMAGE_ZOOM_STOPS.len() - 1];
 /// 3px — how far a press on an image travels before it is a pan rather
 /// than a click.
 pub const IMAGE_DRAG_SLOP: f32 = 3.0;
-/// A pending file (`components::chip`; in Solo inside the box, over the
-/// input): the file mark and the name in `TEXT`, cut at 32 cells, then its
-/// remove (`components::chip_remove`).
+/// A pending file (`components::chip`, inside the card over the input):
+/// its mark and the name in `TEXT`, cut at 32 cells, then its remove
+/// (`components::chip_remove`). An image's mark is its own picture,
+/// `ATTACH_MINI` square at `R_CAP`, as far in from the chip's left as from
+/// its top (the prototype's `.chip.img .mini`).
 pub const ATTACH_CHIP_H: f32 = SHELF_CHIP_H;
 pub const ATTACH_CHIP_MAX_W: f32 = 32.0 * CH;
+/// A cited reply's chip on the same shelf: its quote in `TEXT_2`, cut at
+/// this (the prototype's `.chip .q`), the chip as wide as its parts.
+pub const CITE_QUOTE_MAX_W: f32 = 340.0;
+pub const ATTACH_MINI: f32 = CTL_SM - S3;
 /// The pending tray never grows past this: a narrow Pane wraps its chips
 /// into more rows, and the rows scroll here so the field and Send stay on
-/// screen. A shut tray is one `ATTACH_CHIP_H` row, its count.
+/// screen.
 pub const ATTACH_TRAY_MAX_H: f32 = 7.0 * S7;
 /// A shelf chip: 24 high.
 pub const SHELF_CHIP_H: f32 = S7;
 pub const QUEUE_ROWS_SHOWN: usize = 3;
-/// The hero box's line (a draft's, an empty Thread's: Codex's home
-/// composer, codex/home.png y932–986): at least 54 high over its toolbar
-/// row, so the box stands two rows tall, 96 in all (Codex's 98).
-pub const COMPOSER_HERO_INPUT_H: f32 = 7.0 * S4;
 /// The widest a lead chip (the permission mode, a draft's Project and
 /// Workspace) stands in the Solo toolbar. Lead chips never give way to the
 /// model chip, whose label cuts instead, so the permission in force stays
 /// readable; a longer label (a provider's native mode) cuts here
 /// (`pane::composer_toolbar`).
 pub const TOOLBAR_LEAD_MAX_W: f32 = 11.0 * S6;
-pub const COMPOSER_TEXT_PAD_Y: f32 = (CTL - COMPOSER_ROW_H) / 2.0;
 /// The plan-usage popover a click on the ring opens (the prototype's usage
-/// float): `USAGE_POP_W` wide. Its foot rests `S4` above the ring's box,
-/// its right edge on the box's.
+/// float): a `USAGE_POP_W` column in the float. Its foot rests `S3` above
+/// the ring's box, its left edge on the box's.
 pub const USAGE_POP_W: f32 = 260.0;
 pub const CONTEXT_RING: f32 = ICON;
-pub const CONTEXT_RING_STROKE: f32 = 2.0;
+/// The prototype's `ring` icon (`components::progress_ring`): its circle's
+/// radius as a share of its box (7.5 on 24), its track's opacity.
+pub const RING_R: f32 = 7.5 / 24.0;
+pub const RING_TRACK: f32 = 0.3;
 // ----------------------------------------- menus, sheets and notifications
 
 pub const FLOAT_FOOT_H: f32 = ROW + 1.0;
@@ -1254,29 +1333,16 @@ pub const SLASH_MENU_W: f32 = 30.0 * S6;
 /// `S6` inside each window edge (T3's
 /// `min(21rem, 100vw - 2rem)`).
 pub const WORKSPACE_MENU_W: f32 = 21.0 * S6;
-/// The `/`, `@` and `$` drawer's cap (T3's `max-h-72`); its rows scroll.
-pub const SLASH_MENU_MAX_H: f32 = 18.0 * S6;
-/// The Composer's menus: an effort ladder at Claude's width, then the
-/// permission menu and the `+` menu at the prototype's (its mode and attach
-/// floats). A submenu opens `S1` beside its menu.
-pub const EFFORT_MENU_W: f32 = 20.0 * S6;
-pub const MODE_MENU_W: f32 = 220.0;
-pub const ATTACH_MENU_W: f32 = 228.0;
-/// The model picker (T3's docked `ProviderModelPicker`): one popover over
-/// the Composer with no padding of its own, its columns a provider rail
-/// (`w-11`, `p-1 gap-1`), the searchable list (rail and list together
-/// `max-w-90`) and the Reasoning column (`w-48`), then a footer. The
-/// columns stand `MODEL_PICKER_H` tall whatever they show (`h-86.5`), so a
-/// tab, a search or a model with more rungs never resizes it.
-pub const MODEL_PICKER_H: f32 = 22.0 * S6;
-pub const MODEL_PICKER_LIST_W: f32 = 22.0 * S6;
-pub const MODEL_PICKER_RAIL_W: f32 = 11.0 * S2;
-/// A rail button's provider mark (`size-5` in its `size-6` box).
-pub const MODEL_PICKER_RAIL_ICON: f32 = ICON_LG + S2;
-/// The rail's selected pill: `right-1 h-5 w-0.75 rounded-full`, sliding
-/// between buttons (`RAIL_SLIDE`).
-pub const MODEL_PICKER_PILL_W: f32 = S2;
-pub const REASONING_W: f32 = 12.0 * S6;
+/// The Composer's menus at the prototype's: the permission float across
+/// (220 inside its `S2`), and the `+` float's rows (228, so 236 across)
+/// and its submenus'. A submenu opens `S1` beside its menu.
+pub const CHIP_MENU_W: f32 = 228.0;
+/// The model picker, the prototype's model float: 440 inside its `S2`,
+/// the provider rail and the Reasoning column at the prototype's widths
+/// either side of the model list.
+pub const MODEL_PICKER_W: f32 = 448.0;
+pub const MODEL_PICKER_RAIL_W: f32 = 104.0;
+pub const REASONING_W: f32 = 130.0;
 pub const TOOLTIP_MAX_W: f32 = 20.0 * S6;
 /// **A Thread's toast** (the prototype's `.toast`) stands `TOAST_GAP` in
 /// from the top right corner of the board's pane, over its head, short of
@@ -1295,22 +1361,14 @@ pub const TOAST_GAP: f32 = S4;
 /// board's right edge, clear of where a draft's Composer and band would
 /// be.
 pub const TOAST_BOX_RIGHT: f32 = S6;
-pub const TOAST_FOOT: f32 =
-    BAR_LG + COMPOSER_HERO_INPUT_H + BAR_LG + BAR_LG + TOAST_GAP;
+pub const TOAST_FOOT: f32 = 4.0 * HEAD + TOAST_GAP;
 /// A kit toast at its tallest: its title, a bar or two lines, and the
 /// caption row its buttons end.
 pub const TOAST_KIT_H: f32 = 7.0 * S6;
-pub const PALETTE_TOP: f32 = 7.0 * S4;
-/// 24 — Claude's query, tabs, row marks and footer all start here.
-pub const PALETTE_PAD_X: f32 = S7;
-/// 14 — a row's inset: with `S4` its mark lands
-/// `PALETTE_PAD_X` in, under the input's icon.
-pub const PALETTE_ROW_PAD_X: f32 = PALETTE_PAD_X - S4;
-/// The note a list with nothing to show stands in (`No matches`), centred
-/// in two rows' height, so an empty result does not collapse the dialog.
-pub const PALETTE_EMPTY_H: f32 = 2.0 * ROW;
-/// The key column: wide enough for a four-glyph chord (`⌃⌥⌘K`) at 12px.
-pub const PALETTE_KEYS_W: f32 = S7 + S6;
+/// The palette's head stands this share of the window's height down (the
+/// prototype's `14vh`), centred across the window, its list scrolling past
+/// `PALETTE_MAX_H`.
+pub const PALETTE_TOP_SHARE: f32 = 0.14;
 pub const PALETTE_MAX_H: f32 = 12.0 * ROW;
 /// **Floats are opaque** (FL-15). gpui blurs no element, and a float as a
 /// blurred window of its own is a titled window that takes the keyboard
@@ -1459,8 +1517,6 @@ pub const MOTION_PALETTE_OUT: Timing = Timing { ms: 120, ease: EASE_OUT };
 pub const MOTION_PALETTE_VEIL: Timing = Timing { ms: 50, ease: EASE_OUT };
 /// The scale a sheet, a menu or a tooltip grows from and shrinks to.
 pub const MOTION_FLOAT_FROM_SCALE: f32 = 0.98;
-/// A lightbox's picture starts this small, about the spot it was opened at.
-pub const MOTION_LIGHTBOX_FROM_SCALE: f32 = 0.3;
 /// A tooltip, after gpui's 300ms delay; the nav's, T3's.
 pub const MOTION_TOOLTIP_IN: Timing = Timing { ms: 120, ease: EASE_SNAP };
 pub const MOTION_NAV_TOOLTIP_IN: Timing = Timing { ms: 150, ease: EASE_STANDARD };
@@ -1475,8 +1531,7 @@ pub const MOTION_FOLD: Timing = Timing { ms: 150, ease: EASE_OUT_CSS };
 /// The nav list's FLIP: a row that moves, enters or leaves travels
 /// `MOTION_NAV_LIST_TRAVEL` at most.
 pub const MOTION_NAV_LIST: Timing = Timing { ms: 150, ease: EASE_OUT_CSS };
-/// The sidebar, the Review, the panel and the model picker's rail pill
-/// sliding.
+/// The sidebar, the Review and the panel sliding.
 pub const MOTION_SLIDE: Timing = Timing { ms: 200, ease: EASE_OUT_CSS };
 /// The Panel's tab strip easing to where a chevron sent it.
 pub const MOTION_TAB_SCROLL: Timing = Timing { ms: 200, ease: EASE_STANDARD };
@@ -1729,12 +1784,13 @@ mod tests {
             ("Buttons", ms(&[MOTION_BUTTON_HOVER]), vec![]),
             ("Icon buttons, rows, tabs, Send", ms(&[MOTION_CONTROL_HOVER]), vec![]),
             ("Menus", ms(&[MOTION_MENU_IN, MOTION_MENU_OUT]), vec![]),
+            ("Composer menus", ms(&[MOTION_COMPOSER_MENU]), vec![MOTION_COMPOSER_MENU.ease]),
             ("Popovers", ms(&[MOTION_POPOVER_IN, MOTION_POPOVER_OUT]), vec![]),
             ("Dialog", ms(&[MOTION_DIALOG]), vec![]),
             ("Chips", ms(&[MOTION_CHIP_IN, MOTION_CHIP_OUT]), vec![MOTION_CHIP_IN.ease]),
             ("Lightbox", ms(&[MOTION_LIGHTBOX]), vec![MOTION_LIGHTBOX.ease]),
         ];
-        let not_drawn = ["Composer menus", "Launch"];
+        let not_drawn = ["Launch"];
         let drawn: Vec<_> = rows.iter().filter(|(what, _)| !not_drawn.contains(what)).collect();
         assert_eq!(drawn.len(), specs.len(), "a spec for every row: {rows:?}");
         for ((what, timing), (name, want_ms, want_curves)) in drawn.iter().zip(specs) {

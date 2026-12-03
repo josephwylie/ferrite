@@ -384,11 +384,12 @@ impl ThreadRow {
 // ------------------------------------------------------------- the column
 
 /// The sidebar (the prototype's `.nav`): `WIDTH` wide on the bare ground,
-/// the window's height inside its pad, `S4` in from either side; its head,
-/// then the nav's own column (`content`).
+/// the window's height inside its pad, `S4` in from either side, under its
+/// still glyph wash; its head, then the nav's own column (`content`).
 pub fn column(head: impl IntoElement, body: impl IntoElement) -> Div {
     div()
         .debug_selector(|| "nav-column".into())
+        .relative()
         .flex()
         .flex_col()
         .flex_shrink_0()
@@ -399,6 +400,7 @@ pub fn column(head: impl IntoElement, body: impl IntoElement) -> Div {
         .text_size(px(T_MD))
         .line_height(px(LH_MD))
         .text_color(rgb(TEXT))
+        .child(ferrite_ui::art::wash(ART.nav))
         .child(head)
         .child(body)
 }

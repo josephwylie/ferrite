@@ -293,11 +293,9 @@ impl ComposerMenuView {
                     row: pane::MenuRow {
                         insert: SharedString::default(),
                         name: "Searching workspace files...".into(),
-                        matched: Vec::new(),
                         detail: SharedString::default(),
                         prose_detail: true,
                         inert: true,
-                        tag: None,
                     },
                     active: false,
                     consequence: Consequence::Inert,
@@ -587,7 +585,7 @@ fn command_menu(pane: PaneIdentity, filter: &str, standalone: bool, listed: List
         rows,
         selected: 0,
     };
-    let import = || local_row(filter, "import", "Resume a Claude or Codex session", false);
+    let import = || local_row(filter, "import", "Resume a Claude or Codex session");
     match listed {
         Listed::Unbound => {
             // Import remains available when a workspace was removed.
@@ -615,7 +613,7 @@ fn command_menu(pane: PaneIdentity, filter: &str, standalone: bool, listed: List
                 })
                 .collect();
             if let Some(row) = standalone.then(import).flatten() {
-                rows.retain(|existing| existing.row.name != row.name);
+                rows.retain(|existing| existing.row.insert != row.insert);
                 rows.insert(
                     0,
                     Row {
@@ -636,10 +634,8 @@ fn command_menu(pane: PaneIdentity, filter: &str, standalone: bool, listed: List
                         insert: "".into(),
                         name: name.into(),
                         detail: detail.to_string().into(),
-                        matched: Vec::new(),
                         prose_detail: true,
                         inert: true,
-                        tag: None,
                     },
                     active: false,
                     consequence: Consequence::Inert,
@@ -659,64 +655,44 @@ fn command_menu(pane: PaneIdentity, filter: &str, standalone: bool, listed: List
                     active: false,
                 })
                 .collect();
-            // Ferrite's local rows ride on top, through the same fuzzy
-            // filter and under the same cap as every row. #11: `import`
-            // always — in the Thread's place while it is blank, else
-            // alongside. #25: `provider` always — live before the first
-            // prompt, and kept visible but inert after it, so the door's
-            // absence never reads as a bug.
+            // Ferrite's local rows ride on top in the prototype's order
+            // (import, effort, model), through the same fuzzy filter and
+            // under the same cap as every row. #11: `import` always — in
+            // the Thread's place while it is blank, else alongside. #25:
+            // `model` always — live before the first prompt, and kept
+            // visible but inert after it, so the door's absence never
+            // reads as a bug. The model can change at any time, and so can
+            // the provider: after the first prompt the other one starts a
+            // fresh conversation with the earlier one handed over as
+            // context, which the picker itself explains.
             // A local row replaces a provider command of the same name
             // (Claude lists its own `effort`): Ferrite's opens the picker,
             // and the typed form (`/effort max`) still works — `submit`
             // reads it.
-            let push_local = |rows: &mut Vec<Row>, row: Row| {
-                rows.retain(|existing| existing.row.name != row.row.name);
-                rows.insert(0, row);
-                rows.truncate(MENU_ROWS_MAX);
-            };
-            if standalone {
-                if let Some(row) = import() {
-                    push_local(
-                        &mut rows,
-                        Row {
-                            row,
-                            active: false,
-                            consequence: Consequence::OpenImportPicker,
-                        },
-                    );
-                }
-            }
-            // The model can change at any time, and so can the provider:
-            // after the first prompt the other one starts a fresh
-            // conversation with the earlier one handed over as context,
-            // which the picker itself explains.
-            let detail = "Switch model or hand over to the other provider";
-            if let Some(row) = standalone
-                .then(|| local_row(filter, "effort", "Switch reasoning effort", false))
-                .flatten()
-            {
-                push_local(
-                    &mut rows,
-                    Row {
-                        row,
-                        active: false,
-                        consequence: Consequence::OpenEffortPicker,
-                    },
-                );
-            }
-            if let Some(row) = standalone
-                .then(|| local_row(filter, "model", detail, false))
-                .flatten()
-            {
-                push_local(
-                    &mut rows,
-                    Row {
-                        row,
-                        active: false,
-                        consequence: Consequence::OpenProviderPicker,
-                    },
-                );
-            }
+            let locals: Vec<Row> = [
+                (import(), Consequence::OpenImportPicker),
+                (
+                    local_row(filter, "effort", "Switch reasoning effort"),
+                    Consequence::OpenEffortPicker,
+                ),
+                (
+                    local_row(filter, "model", "Switch model or hand over to the other provider"),
+                    Consequence::OpenProviderPicker,
+                ),
+            ]
+            .into_iter()
+            .filter(|_| standalone)
+            .filter_map(|(row, consequence)| {
+                Some(Row {
+                    row: row?,
+                    active: false,
+                    consequence,
+                })
+            })
+            .collect();
+            rows.retain(|existing| locals.iter().all(|local| local.row.insert != existing.row.insert));
+            rows.splice(0..0, locals);
+            rows.truncate(MENU_ROWS_MAX);
             // A command line with no match says so; a `/word` in prose
             // that names nothing is prose, and opens nothing.
             if rows.is_empty() {

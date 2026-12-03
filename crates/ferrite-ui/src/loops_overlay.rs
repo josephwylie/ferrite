@@ -78,7 +78,7 @@ thread_local! {
 }
 
 /// The priorities of the `deferred` draws whose loops the overlay draws:
-/// every one the app's floats use (`layer::LIGHTBOX` is the highest).
+/// every one the app's floats use (`layer::MENU` is the highest).
 const LAYERS: std::ops::RangeInclusive<usize> = 0..=8;
 
 fn with_marks<R>(window: WindowId, f: impl FnOnce(&mut WindowMarks) -> R) -> R {
@@ -98,8 +98,10 @@ fn with_overlay_marks(window: &Window, f: impl FnOnce(&mut WindowMarks)) {
 }
 
 /// `owner` (the Cockpit, a cached part of it, a Composer) starts rendering:
-/// its loops go to the overlay, laid out afresh, so forget its last ones.
+/// its loops go to the overlay, and its art to the art layer, laid out
+/// afresh, so forget its last ones.
 pub fn begin(window: &Window, owner: EntityId) {
+    crate::art::begin(window, owner);
     with_overlay_marks(window, |marks| {
         marks.owners.insert(owner, Vec::new());
     });

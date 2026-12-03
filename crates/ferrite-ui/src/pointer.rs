@@ -12,7 +12,7 @@
 //! select.rs.
 //!
 //! **Rows snap, controls blend** (Claude's split). A row picked whole —
-//! `hover_row`, `hover_float`, `hover_palette`, `hover_carried` — takes its
+//! `hover_row`, `hover_float`, `hover_carried` — takes its
 //! hover on the frame the pointer arrives (`motion::hover_row`); a control
 //! — `hover_control`, `hover_raised` — blends its ground
 //! through `motion::hover_blend` over `MOTION_BUTTON_HOVER`. Either
@@ -35,8 +35,7 @@
 //! A float has its own ground (`FLOAT`), so its rows wear the float's own
 //! inks (`hover_float`, `float_cursor`, `press_float`), the prototype's
 //! `.mi`: the cursor row and the row under the pointer `HOVER`, a press
-//! `SEL`. The palette (`hover_palette`, `palette_cursor`) wears the same
-//! float inks under its own names.
+//! `SEL`. The palette's rows are a float's.
 
 use gpui::component::button::ButtonCustomVariant;
 use gpui::prelude::*;
@@ -116,23 +115,6 @@ pub trait Pointer: Styled + InteractiveElement + Sized {
     /// A float's cursor row (the arrows' `❯`): `HOVER`, held under the
     /// pointer — hover never moves the row the keys act on.
     fn float_cursor(self) -> Self {
-        self.cursor_pointer().bg(HOVER)
-    }
-
-    /// A row on the palette, whose ground is the frame's grey: nothing at
-    /// rest, `HOVER` under the pointer, pointer cursor.
-    fn hover_palette(self, key: impl Into<SharedString>) -> Self {
-        blended(
-            self.cursor_pointer(),
-            key.into(),
-            TRANSPARENT.into(),
-            HOVER.into(),
-            Hover::Snap,
-        )
-    }
-
-    /// The palette's cursor row: `HOVER`, held under the pointer.
-    fn palette_cursor(self) -> Self {
         self.cursor_pointer().bg(HOVER)
     }
 
@@ -304,13 +286,6 @@ mod tests {
         assert_eq!(background(cursor.style()), Some(&Fill::from(HOVER)));
         let mut float_row = div().id("float-row").hover_float("pointer-test-float");
         assert_eq!(background(float_row.style()), None);
-        // The palette's rows step over its frame-grey ground instead.
-        let mut cursor = div().id("palette-cursor").palette_cursor();
-        assert_eq!(background(cursor.style()), Some(&Fill::from(HOVER)));
-        let mut palette_row = div()
-            .id("palette-row")
-            .hover_palette("pointer-test-palette");
-        assert_eq!(background(palette_row.style()), None);
         assert_eq!(
             float_row.style().mouse_cursor,
             Some(CursorStyle::PointingHand)

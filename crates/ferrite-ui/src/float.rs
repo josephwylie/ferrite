@@ -16,7 +16,7 @@ pub enum FloatPlace {
     /// Under the anchor, its left edge on the anchor's, its head `gap`
     /// below: a toast under the window's head.
     Below { gap: f32 },
-    /// Centred on the anchor (the board), `width` wide, its head `top`
+    /// Centred on the anchor (the window), `width` wide, its head `top`
     /// below the anchor's top: the palette and the shortcuts sheet. As the
     /// prototype centres its palette — `left: 50%`, then `translateX(-50%)`
     /// — it hangs from the board's middle, rounded to the pixel, and is

@@ -52,10 +52,11 @@ fn copy_is(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext, is: imp
 }
 
 /// A menu the operator opens is drawn over the kit's toasts
-/// (`ferrite_ui::layer`): with the environment chip's menu open where a
-/// toast stands, a press where the two overlap is the menu's.
+/// (`ferrite_ui::layer`): with a draft's model picker open where a toast
+/// stands, over its Composer, a press where the two overlap is the
+/// picker's.
 #[gpui::test]
-fn an_open_environment_menu_is_drawn_over_a_toast(cx: &mut TestAppContext) {
+fn an_open_menu_is_drawn_over_a_toast(cx: &mut TestAppContext) {
     use gpui::component::notification::Notification;
     use gpui::component::WindowExt as _;
     toasts_rest(cx);
@@ -78,10 +79,10 @@ fn an_open_environment_menu_is_drawn_over_a_toast(cx: &mut TestAppContext) {
         window.push_notification(toast, cx);
     });
     settles(cx);
-    press(cx, ENVIRONMENT);
-    until(cx, |cx| view.read_with(cx, |view, _| view.band_menu().is_some()));
+    press(cx, "draft-model-picker");
+    until(cx, |cx| view.read_with(cx, |view, _| view.model_picker().is_some()));
     settles(cx);
-    let menu = debug_bounds(cx, "composer-menu".into()).expect("the menu");
+    let menu = debug_bounds(cx, "model-picker".into()).expect("the picker");
     let toast = debug_bounds(cx, "notification-card".into()).expect("the toast");
     let both = menu.intersect(&toast);
     assert!(
@@ -90,7 +91,7 @@ fn an_open_environment_menu_is_drawn_over_a_toast(cx: &mut TestAppContext) {
     );
     cx.simulate_click(both.center(), gpui::Modifiers::none());
     tick(cx);
-    assert_eq!(pressed.get(), 0, "the press was the menu's, not the toast's");
+    assert_eq!(pressed.get(), 0, "the press was the picker's, not the toast's");
 }
 
 /// The environment chip's menu, open while a copy moves, reads the copy

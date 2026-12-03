@@ -300,21 +300,17 @@ pub struct Markdown {
     quiet: bool,
     /// One line, never wrapped (`activity`).
     single_line: bool,
-    /// `ferrite-chip:` links draw as a prompt's inline file chips, opening
-    /// in this Pane's preview among the prompt's images (`pane::prompt_chip`).
-    chips: Option<(
-        crate::preview::Preview,
-        std::sync::Arc<[std::path::PathBuf]>,
-    )>,
+    /// A sent prompt's words (`prompt`).
+    prompt: bool,
     /// The skills `ferrite-skill:` links name (`skills`).
     skills: std::sync::Arc<[ferrite_core::SessionCommand]>,
     document: Option<gpui::base::TextSelectionDocument>,
     /// A find's occurrences to mark (`crate::find`).
     find: Option<gpui::base::text::TextFind>,
-    /// The answer is streaming: each run of words that arrives fades in
+    /// The answer is streaming: each run of words that arrives sharpens in
     /// (`motion::STREAM_FADE`, `TextView::fresh`).
     streaming: bool,
-    /// The stream ended at this instant: what still fades lands within
+    /// The stream ended at this instant: what still arrives lands within
     /// `motion::STREAM_LAND`.
     landing: Option<std::time::Instant>,
     /// Its paragraphs and list items wrap pretty (`pretty`).
@@ -335,14 +331,14 @@ impl Markdown {
         self
     }
 
-    /// Fade each run of words that streams in (`streaming`), from the
-    /// transcript's ground; off, any fade still running lands at once.
+    /// Bring each run of words that streams in (`streaming`) in out of a
+    /// blur; off, any still arriving lands at once.
     pub fn streaming(mut self, streaming: bool) -> Self {
         self.streaming = streaming;
         self
     }
 
-    /// The stream ended at `ended`: the runs still fading speed up to land
+    /// The stream ended at `ended`: the runs still arriving speed up to land
     /// within `motion::STREAM_LAND` (Claude's fast finish at turn end),
     /// rather than at once.
     pub fn landing(mut self, ended: Option<std::time::Instant>) -> Self {
@@ -386,15 +382,10 @@ impl Markdown {
         self.quiet()
     }
 
-    /// Draw `ferrite-chip:` links as a prompt's inline chips (a prompt's
-    /// bubble: its words, then its files), opening in `preview` — an image
-    /// among the prompt's `images`; its code in the prompt's own chip.
-    pub fn chips(
-        mut self,
-        preview: crate::preview::Preview,
-        images: std::sync::Arc<[std::path::PathBuf]>,
-    ) -> Self {
-        self.chips = Some((preview, images));
+    /// A sent prompt's words: its code in the prompt's own chip, and no
+    /// prose measure (the bubble is the measure).
+    pub fn prompt(mut self) -> Self {
+        self.prompt = true;
         self
     }
 
@@ -418,7 +409,7 @@ impl Markdown {
             ink: None,
             quiet: false,
             single_line: false,
-            chips: None,
+            prompt: false,
             skills: Default::default(),
             document: None,
             find: None,
@@ -499,7 +490,7 @@ impl gpui::RenderOnce for Markdown {
         };
         // A sent prompt's code is Claude's: `TEXT` on a
         // `SEL`, a step over the bubble.
-        let text_style = if self.chips.is_some() {
+        let text_style = if self.prompt {
             text_style
                 .with_inline_code(gpui::HighlightStyle {
                     color: Some(rgb(theme::TEXT).into()),
@@ -510,7 +501,7 @@ impl gpui::RenderOnce for Markdown {
         } else {
             text_style
         };
-        let text_style = if self.single_line || self.chips.is_some() {
+        let text_style = if self.single_line || self.prompt {
             text_style.with_prose_max_width(None)
         } else {
             text_style
@@ -531,7 +522,6 @@ impl gpui::RenderOnce for Markdown {
         let actions_namespace = self.id.clone();
         let (cwd, preview) = self.cache.1.borrow().clone();
         let scope = self.cache.path_scope();
-        let chips = self.chips.clone();
         let skills = self.skills.clone();
         let link_cwd = cwd.clone();
         let link_preview = preview.clone();
@@ -544,21 +534,10 @@ impl gpui::RenderOnce for Markdown {
             .then_some(self.source);
         let view = TextView::new(&state)
             .link_renderer(move |url, label, window, cx| {
-                // A prompt's file, as its bubble's chip.
+                // A prompt's skill, as its token.
                 if let Some(name) = url.strip_prefix(SKILL_SCHEME) {
                     let skill = skills.iter().find(|skill| skill.name == name)?;
                     return Some(crate::pane::prompt::skill_token(label, skill, window));
-                }
-                if let Some(path) = url.strip_prefix(CHIP_SCHEME) {
-                    let (preview, images) = chips.as_ref()?;
-                    return Some(crate::pane::prompt::prompt_chip(
-                        std::path::PathBuf::from(path),
-                        label,
-                        preview,
-                        images,
-                        window,
-                        cx,
-                    ));
                 }
                 if let Some(id) = url.strip_prefix(THREAD_SCHEME) {
                     let thread = ferrite_core::ThreadId::new(id.parse().ok()?);
@@ -846,21 +825,19 @@ fn code_action(id: &'static str, cx: &App) -> gpui::component::button::Button {
     .tab_stop(true)
 }
 
-/// How a streamed run is painted as its words arrive: the one seam where
-/// the renderer's word-arrival effect plugs in. Today each new run fades up
-/// out of the ground over `STREAM_FADE`, and what still fades when the turn
-/// ends (`landing`) lands over `STREAM_LAND`.
+/// How a streamed run is painted as its words arrive: each new run
+/// sharpens out of a blur and settles into place over `STREAM_FADE`
+/// (`ferrite_ui::arrival`), and what still arrives when the turn ends
+/// (`landing`) lands over `STREAM_LAND`.
 fn streamed_paint(landing: Option<std::time::Instant>) -> gpui::base::text::TextFresh {
     gpui::base::text::TextFresh {
         fade: ferrite_ui::motion::STREAM_FADE.duration(),
         ease: Rc::new(|t| ferrite_ui::motion::STREAM_FADE.progress(t)),
-        ground: rgb(theme::GROUND).into(),
+        paint: Rc::new(ferrite_ui::arrival::paint_glyph),
         land: landing.map(|ended| (ended, ferrite_ui::motion::STREAM_LAND)),
     }
 }
 
-/// The scheme of a prompt's inline file chip link (`pane::prompt_text`).
-pub(crate) const CHIP_SCHEME: &str = "ferrite-chip:";
 /// A prompt's skill: `[/name](<ferrite-skill:name>)`, drawn in `MERGED`.
 pub(crate) const SKILL_SCHEME: &str = "ferrite-skill:";
 /// A Thread linked in prose: `[title](ferrite-thread:12)`, drawn as

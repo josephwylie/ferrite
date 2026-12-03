@@ -1562,7 +1562,7 @@ mod tests {
             reason: "claude CLI exited: exit status: 1".into(),
         }));
         let strip = RowShape {
-            tail: Some(1),
+            tail: Some(decision(1)),
             ..shape()
         };
         let struck = kinds(&transcript, &strip);

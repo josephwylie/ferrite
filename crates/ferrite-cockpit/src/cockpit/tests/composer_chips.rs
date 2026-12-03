@@ -5,11 +5,11 @@ use super::*;
 /// The panel's Context section reads the Session's reported context
 /// window, following live readings and never inventing a window. Account
 /// windows are not the panel's: the Composer's ring reads them, and a
-/// click opens Claude's `Plan usage limits` popover over it — its foot
-/// `S4` above the ring's box, their right edges level.
+/// click opens the prototype's `Plan usage limits` float over it — its
+/// foot `S3` above the ring's box, their left edges level.
 #[gpui::test]
 fn the_context_section_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppContext) {
-    use ferrite_ui::theme::S4;
+    use ferrite_ui::theme::{S2, S3};
     let (core, fake) = cockpit("context-tab", 1);
     bind_production_keys(cx);
     let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
@@ -75,8 +75,9 @@ fn the_context_section_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppCo
         .expect("a press opens it");
     assert!(cx.debug_bounds("plan-usage-52").is_some());
     assert!(cx.debug_bounds("plan-usage-8").is_some());
-    assert_eq!(card.bottom(), ring.top() - px(S4));
-    assert_eq!(card.right(), ring.right());
+    assert_eq!(card.bottom(), ring.top() - px(S3));
+    assert_eq!(card.left(), ring.left());
+    assert_eq!(card.size.width, px(ferrite_ui::theme::USAGE_POP_W + 2. * S2));
     fake.streams.borrow()[0].send(usage(31_000, None)).unwrap();
     tick(cx);
     assert!(
@@ -89,12 +90,11 @@ fn the_context_section_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppCo
     );
 }
 
-/// The model picker hangs over the Composer (T3's docked picker, `side=
-/// "top" align="start"`): its foot `S3` over the box, its
-/// left edge at its chip's, inside the window, a model row one
-/// `ROW` high.
+/// The model picker hangs from the Composer's foot as the prototype's
+/// does: its right edge the send button and `S4` in from the box's, its
+/// foot `S2` into the foot's top, over the model chip.
 #[gpui::test]
-fn the_model_picker_hangs_over_the_box_from_its_chip(cx: &mut TestAppContext) {
+fn the_model_picker_hangs_from_the_composer_foot(cx: &mut TestAppContext) {
     let (core, _fake) = cockpit("model-picker-place", 1);
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
@@ -111,22 +111,20 @@ fn the_model_picker_hangs_over_the_box_from_its_chip(cx: &mut TestAppContext) {
     let chip = debug_bounds(cx, format!("model-picker-{}", thread.thread().get()))
         .expect("the model chip rides the toolbar");
     let composer = cx.debug_bounds("composer-block").unwrap();
+    use ferrite_ui::theme::{BAR_LG, CTL, S2, S4};
     assert!(
-        (menu.bottom() - (composer.top() - px(ferrite_ui::theme::S3))).abs()
-            <= px(1.5),
-        "its foot over the box: {menu:?} / {composer:?}"
+        (menu.bottom() - (composer.bottom() - px(BAR_LG - S2))).abs() <= px(1.5),
+        "its foot into the box's foot: {menu:?} / {composer:?}"
     );
     assert!(
-        (menu.left() - chip.left()).abs() <= px(1.5),
-        "from its chip's left: {menu:?} / {chip:?}"
+        (menu.right() - (composer.right() - px(S4 + CTL + S4))).abs() <= px(1.5),
+        "the send button and S4 in from the box's right: {menu:?} / {composer:?}"
     );
-    assert!(menu.right() <= px(1600.));
-    let row = cx.debug_bounds("model-picker-row-0").expect("a model row");
-    assert_eq!(row.size.height, px(ferrite_ui::theme::ROW));
+    assert!(menu.bottom() <= chip.top(), "over its chip: {menu:?} / {chip:?}");
 }
 
-/// A tray image that cannot be read is a red-ringed `Failed` tile; one that
-/// can is its picture.
+/// A tray image that cannot be read says so in its chip, in `DANGER`; one
+/// that can shows its picture.
 #[gpui::test]
 fn an_unreadable_tray_image_says_failed(cx: &mut TestAppContext) {
     const PNG: [u8; 70] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0, 0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0x89, 0x99, 0x3d, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82];
@@ -149,10 +147,10 @@ fn an_unreadable_tray_image_says_failed(cx: &mut TestAppContext) {
     assert!(gone.contains(&failed.center()) && !picture.contains(&failed.center()));
 }
 
-/// A draft's Project menu hangs off its chip in the Composer's toolbar
-/// (SPEC §5.5): its left edge at the chip's, resting above it.
+/// A draft's Project menu hangs off its chip in the card's head: its left
+/// edge at the chip's, dropping under it.
 #[gpui::test]
-fn a_draft_band_menu_hangs_off_its_chip_in_the_bar(cx: &mut TestAppContext) {
+fn a_draft_band_menu_hangs_off_its_chip_in_the_head(cx: &mut TestAppContext) {
     let (core, _fake) = cockpit("band-menu-place", 1);
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
@@ -178,8 +176,8 @@ fn a_draft_band_menu_hangs_off_its_chip_in_the_bar(cx: &mut TestAppContext) {
         "the menu stands on its chip: {menu:?} / {chip:?}"
     );
     assert!(
-        menu.bottom() <= chip.top() - px(ferrite_ui::theme::S3),
-        "it rests above its chip: {menu:?} / {chip:?}"
+        menu.top() >= chip.bottom() + px(ferrite_ui::theme::S3),
+        "it drops under its chip: {menu:?} / {chip:?}"
     );
 }
 
@@ -230,7 +228,8 @@ fn plugins_are_read_off_their_commands_sources() {
     );
 }
 
-/// The `+` menu hangs from the `+`'s left edge, and its `Connectors ›`
+/// The `+` menu hangs from the `+`'s left edge, its foot `S3` over the
+/// `+`'s top (the prototype's Composer pops), and its `Connectors ›`
 /// lists the Session's MCP servers: a pick signs in to one waiting on it;
 /// `Manage connectors` opens the panel.
 #[gpui::test]
@@ -265,12 +264,11 @@ fn the_plus_menu_reaches_the_connectors(cx: &mut TestAppContext) {
     };
     open(&view, cx);
     let plus = cx.debug_bounds("composer-attach").expect("the +");
-    let first = cx
-        .debug_bounds("choice-row-0")
-        .expect("Add files or photos");
-    assert!(
-        first.left() >= plus.left() && first.left() < plus.right(),
-        "the menu hangs from the +, over the box, not the sidebar: {first:?} / {plus:?}"
+    let menu = cx.debug_bounds("choice-menu").expect("the + menu");
+    assert_eq!(
+        (menu.left(), menu.bottom()),
+        (plus.left(), plus.top() - px(ferrite_ui::theme::S3)),
+        "the menu hangs from the +, over the box, not the sidebar: {menu:?} / {plus:?}"
     );
     let server = cx.debug_bounds("choice-sub-0").expect("the server's row");
     cx.simulate_click(server.center(), gpui::Modifiers::none());
@@ -355,11 +353,12 @@ fn the_plus_menu_opens_each_plugins_commands(cx: &mut TestAppContext) {
     });
 }
 
-/// An image in the tray is its picture, a `THUMB` card (Claude's),
-/// not a chip: a click opens it in the lightbox among the tray's images,
-/// and its corner `×` removes it alone. Any other file keeps its chip.
+/// An image in the tray is a chip like any other file (the prototype's
+/// `.chip.img`), led by its own picture, in the draft's order: a click
+/// opens it in the lightbox among the tray's images, and its `×` removes
+/// it alone.
 #[gpui::test]
-fn a_tray_image_is_a_thumbnail_card(cx: &mut TestAppContext) {
+fn a_tray_image_is_a_chip_with_its_picture(cx: &mut TestAppContext) {
     let (core, _fake) = cockpit("tray-thumbnail", 1);
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
@@ -375,25 +374,19 @@ fn a_tray_image_is_a_thumbnail_card(cx: &mut TestAppContext) {
             .update(cx, |composer, cx| composer.add_files(&files, cx));
     });
     tick(cx);
-    let card = cx
+    let chip = cx
         .debug_bounds("tray-image-0")
-        .expect("the first image's card");
-    let thumb = px(ferrite_ui::theme::THUMB);
-    assert_eq!((card.size.width, card.size.height), (thumb, thumb));
-    assert!(cx.debug_bounds("tray-image-2").is_some(), "the second's");
+        .expect("the first image's chip");
+    let note = cx.debug_bounds("tray-file-1").expect("the file's chip");
+    let last = cx.debug_bounds("tray-image-2").expect("the second image's");
+    assert_eq!(chip.size.height, px(ferrite_ui::theme::CTL_SM));
     assert!(
-        cx.debug_bounds("tray-image-1").is_none(),
-        "a file is no card"
+        chip.top() == note.top() && note.top() == last.top(),
+        "one row: {chip:?} {note:?} {last:?}"
     );
-    let tray = cx
-        .debug_bounds("pending-attachment-tray")
-        .expect("the tray");
-    assert!(
-        tray.size.height > thumb,
-        "the file's chip rides under the cards"
-    );
+    assert!(chip.right() < note.left() && note.right() < last.left(), "in order");
 
-    cx.simulate_click(card.center(), gpui::Modifiers::none());
+    cx.simulate_click(chip.center(), gpui::Modifiers::none());
     tick(cx);
     assert!(
         cx.debug_bounds("image-viewer").is_some(),
@@ -402,15 +395,10 @@ fn a_tray_image_is_a_thumbnail_card(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     tick(cx);
 
-    cx.simulate_mouse_move(card.center(), None, gpui::Modifiers::none());
-    tick(cx);
     let remove = cx
         .debug_bounds("tray-image-0-remove")
-        .expect("the card's ×, under the pointer");
-    assert!(
-        remove.right() <= card.right() && remove.top() >= card.top(),
-        "in the corner: {remove:?} / {card:?}"
-    );
+        .expect("the chip's ×");
+    assert!(chip.contains(&remove.center()), "in the chip: {remove:?} / {chip:?}");
     cx.simulate_click(remove.center(), gpui::Modifiers::none());
     tick(cx);
     view.read_with(cx, |view, cx| {

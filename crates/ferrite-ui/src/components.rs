@@ -617,64 +617,14 @@ pub fn lift() -> Vec<BoxShadow> {
     vec![drop_shadow(), layer(theme::LINE_2, 0., 0., theme::HAIRLINE_W)]
 }
 
-/// A glass float's edge, the prototype's `var(--lift), 0 0 0 1px
-/// var(--line-2)`: the lift with a second `LINE_2` ring over its own, so
-/// the pills, the cite popover, the details card and the find bar read a
-/// brighter edge than a menu.
-pub fn glass_lift() -> Vec<BoxShadow> {
-    let mut shadow = lift();
-    shadow.push(layer(theme::LINE_2, 0., 0., theme::HAIRLINE_W));
-    shadow
-}
-
 /// The lift's drop alone, for a surface that draws its edge as a border of
-/// its own (the transcript's pills, until they are glass).
+/// its own.
 pub fn float_shadow() -> Vec<BoxShadow> {
     vec![drop_shadow()]
 }
 
 fn drop_shadow() -> BoxShadow {
     layer(theme::LIFT, theme::LIFT_Y, theme::LIFT_BLUR / 2.0, theme::LIFT_SPREAD)
-}
-
-/// How much of `FLOAT` a glass surface keeps (the prototype's
-/// `color-mix(var(--float) N%, transparent)`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Glass {
-    /// 72%: the Composer on New thread and the empty board.
-    Composer,
-    /// 82%: the Cite and Scroll-to-end pills and the cite popover.
-    Pill,
-    /// 88%: the Composer's `/`, `@` and `$` menus, the details card and the
-    /// find bar.
-    Menu,
-}
-
-impl Glass {
-    pub fn fill(self) -> theme::Paint {
-        match self {
-            Glass::Composer => theme::FLOAT_GLASS,
-            Glass::Pill => theme::FLOAT_PILL,
-            Glass::Menu => theme::FLOAT_MENU,
-        }
-    }
-
-    /// Its edge: the Composer's the `lift`, a float's the `glass_lift`.
-    pub fn edge(self) -> Vec<BoxShadow> {
-        match self {
-            Glass::Composer => lift(),
-            Glass::Pill | Glass::Menu => glass_lift(),
-        }
-    }
-}
-
-/// A glass surface (README: "controls are glass"): `FLOAT` at `tint` and
-/// its edge (`Glass::edge`), at `R_CARD`. The prototype frosts what lies
-/// behind it (`backdrop-filter: blur(14px)`); that blur is the one thing
-/// not drawn yet, and this is the one place it goes. The caller sizes,
-/// pads and places it.
-pub fn glass(tint: Glass) -> Div {
-    div().rounded(px(theme::R_CARD)).bg(tint.fill()).shadow(tint.edge())
 }
 
 /// **The outer ring**: a 1px ring in `ink` just outside its parent's box of
@@ -717,9 +667,18 @@ pub fn float_ground() -> Div {
         .shadow(lift())
 }
 
-/// The modal veil: covers its parent, takes every press, centres its child.
+/// The modal veil: covers its parent under its faint wash, takes every
+/// press, centres its child.
 pub fn veil() -> Div {
-    veil_frame().occlude().bg(theme::VEIL)
+    veil_ground().occlude()
+}
+
+/// The veil's look, answering no pointer: what a Pane wears while files
+/// hover it (`prompt_drop::sheet`), the drag still finding the Pane.
+pub fn veil_ground() -> Div {
+    veil_frame()
+        .bg(theme::VEIL)
+        .child(crate::art::wash(theme::ART.veil))
 }
 
 /// The veil's box alone — covering its parent, centring its child — with no
@@ -1337,20 +1296,6 @@ pub fn row_button(
 /// The words the home greets with: the empty board's heading.
 pub const GREETING: &str = "What should we work on?";
 
-/// The home's heading (theme `HOME_*`): the steel mark over the greeting,
-/// centred, on the empty board.
-pub fn greeting() -> Div {
-    div()
-        .debug_selector(|| "greeting".into())
-        .flex()
-        .flex_col()
-        .items_center()
-        .flex_shrink_0()
-        .gap(px(theme::S6))
-        .child(steel_mark(theme::HOME_MARK_H))
-        .child(ask_heading().whitespace_nowrap().child(GREETING))
-}
-
 /// An empty surface's question (the prototype's `.ask-h`), its words the
 /// caller's: the home's display size in `W_LABEL` `TEXT`, centred, over
 /// what answers it.
@@ -1363,151 +1308,6 @@ pub fn ask_heading() -> Div {
         .text_color(rgb(theme::TEXT))
         .text_center()
 }
-
-/// Ferrite's steel mark, `height` tall, cropped to the shards themselves —
-/// the prototype's `viewBox="280 30 700 1130"` (the two paths of the
-/// 1254-unit mark, the `#C7D5E8 → #9FB3D0 → #748EBA` gradient, a 26-unit
-/// stroke with round joins) — so what follows it starts the gap after the
-/// mark, not after its box. The empty board's banner draws it `HOME_MARK_H`
-/// tall.
-///
-/// The browser draws an inline `<svg>` at its own size from its box's
-/// rounded corner; an image at the mark's own 700 × 1130 would be shrunk by
-/// the GPU without filtering and lose its antialiasing. So the mark is
-/// rasterized at its device size, once per size (`SteelMark`).
-pub fn steel_mark(height: f32) -> Div {
-    // The shards span x 280..980 and y 30..1160 of the mark's 1254 box; the
-    // image is cropped to them and paints their steel gradient.
-    let width = height * 700.0 / 1130.0;
-    div()
-        .flex_shrink_0()
-        .w(px(width))
-        .h(px(height))
-        .child(SteelMark {
-            width,
-            height,
-            child: None,
-        })
-}
-
-/// The steel mark at `width` × `height` from its box's rounded corner.
-struct SteelMark {
-    width: f32,
-    height: f32,
-    child: Option<AnyElement>,
-}
-
-impl IntoElement for SteelMark {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
-impl gpui::Element for SteelMark {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _: Option<&gpui::GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (gpui::LayoutId, ()) {
-        let mut style = gpui::Style::default();
-        style.size.width = gpui::relative(1.).into();
-        style.size.height = gpui::relative(1.).into();
-        (window.request_layout(style, None, cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&gpui::GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
-        bounds: gpui::Bounds<gpui::Pixels>,
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        // On a canvas of whole pixels (its box then rounds to itself), the
-        // drawing at its own scale, the canvas's spare width blank.
-        let scale = window.scale_factor();
-        let canvas = gpui::size(px(self.width.ceil()), px(self.height.ceil()));
-        let image = steel_image(
-            (f32::from(canvas.width) * scale).round().max(1.) as u32,
-            (f32::from(canvas.height) * scale).round().max(1.) as u32,
-            f32::from(canvas.width) / self.width,
-            f32::from(canvas.height) / self.height,
-        );
-        let mut child = gpui::img(gpui::ImageSource::Image(image))
-            .w(canvas.width)
-            .h(canvas.height)
-            .into_any_element();
-        child.layout_as_root(canvas.into(), window, cx);
-        child.prepaint_at(bounds.origin, window, cx);
-        self.child = Some(child);
-    }
-
-    fn paint(
-        &mut self,
-        _: Option<&gpui::GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
-        _: gpui::Bounds<gpui::Pixels>,
-        _: &mut (),
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        if let Some(child) = self.child.as_mut() {
-            child.paint(window, cx);
-        }
-    }
-}
-
-/// The steel mark's drawing on a `width` × `height` device-pixel canvas
-/// `spare` times the drawing's own width and height (the rest blank, right
-/// and below); one image per size.
-fn steel_image(width: u32, height: u32, spare_w: f32, spare_h: f32) -> std::sync::Arc<gpui::Image> {
-    type Key = (u32, u32, u32, u32);
-    thread_local! {
-        static STEEL: std::cell::RefCell<std::collections::HashMap<Key, std::sync::Arc<gpui::Image>>> =
-            std::cell::RefCell::new(std::collections::HashMap::new());
-    }
-    const DRAWING: &str = include_str!("../assets/icons/ferrite-steel.svg");
-    let key = (width, height, spare_w.to_bits(), spare_h.to_bits());
-    STEEL.with(|cache| {
-        cache
-            .borrow_mut()
-            .entry(key)
-            .or_insert_with(|| {
-                let svg = DRAWING.replacen(
-                    r#"viewBox="280 30 700 1130" width="700" height="1130""#,
-                    &format!(
-                        r#"viewBox="280 30 {} {}" width="{width}" height="{height}""#,
-                        700.0 * spare_w,
-                        1130.0 * spare_h
-                    ),
-                    1,
-                );
-                std::sync::Arc::new(gpui::Image::from_bytes(
-                    gpui::ImageFormat::Svg,
-                    svg.into_bytes(),
-                ))
-            })
-            .clone()
-    })
-}
-
 // --------------------------------------------------------------- controls
 
 /// The chord an action is bound to with no key context, or in the
@@ -1868,17 +1668,18 @@ pub fn progress_bar(id: impl Into<ElementId>, done: Option<f32>) -> gpui::compon
         .loading(done.is_none())
 }
 
-/// `fraction` of a turn round a ring `size` across, in `ink` on its
-/// track: the plan-usage ring, and a draft's environment chip while its
-/// Project is copied.
+/// `fraction` of a turn round a ring in a box `size` across, drawn as the
+/// prototype's `ring` icon: a circle `RING_R` of the box, stroked as every
+/// icon is (`ICON_STROKE`), its track `ink` at `RING_TRACK`. The plan-usage
+/// ring, and a draft's environment chip while its Project is copied.
 pub fn progress_ring(size: f32, fraction: f32, ink: Hsla) -> Div {
-    let track: Hsla = theme::SEL.into();
+    let track = ink.opacity(theme::RING_TRACK);
     div().flex_shrink_0().size(px(size)).child(
         gpui::canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
-                let stroke = px(theme::CONTEXT_RING_STROKE);
-                let r = (bounds.size.width.min(bounds.size.height) - stroke) / 2.;
+                let stroke = px(theme::ICON_STROKE);
+                let r = bounds.size.width.min(bounds.size.height) * theme::RING_R;
                 let c = bounds.center();
                 let at = |turn: f32| {
                     let a = std::f32::consts::TAU * turn - std::f32::consts::FRAC_PI_2;
@@ -1914,15 +1715,10 @@ pub fn progress_ring(size: f32, fraction: f32, ink: Hsla) -> Div {
 #[derive(Clone, Debug, Default)]
 pub struct MenuItem {
     pub label: SharedString,
-    /// Fuzzy-match runs in `label`, drawn in `TEXT` at `W_LABEL`.
-    pub matched: Vec<Range<usize>>,
-    /// An aligned name column's width, when the rows share one.
-    pub label_w: Option<f32>,
     /// A 12px leading mark and its ink.
     pub leading: Option<(&'static str, u32)>,
-    /// A trailing detail: Ferrite's description of the row, or an `@`
-    /// row's directory (`TEXT_2` in every state), in the row's UI face
-    /// as Claude's pickers draw both.
+    /// A trailing detail in the row's ink and UI face: what a choice
+    /// means, or where it is.
     pub detail: Option<SharedString>,
     /// The key that does the same thing, faint at the right edge.
     pub shortcut: Option<SharedString>,
@@ -1933,8 +1729,7 @@ pub struct MenuItem {
     /// A small outlined tag after the label (`Recommended`, `Default`).
     pub badge: Option<SharedString>,
     /// The same outlined tag at the row's right edge, after its detail:
-    /// where a `/` command comes from (`Skill`, `Plugin`), so an aligned
-    /// description column stays aligned.
+    /// the Project's main folder among its folders (`main`).
     pub tag: Option<SharedString>,
     pub checked: bool,
     /// Arms before it runs: at rest it reads like any row; armed, its label
@@ -1959,14 +1754,6 @@ impl MenuItem {
             label: label.into(),
             ..Default::default()
         }
-    }
-    pub fn matched(mut self, ranges: Vec<Range<usize>>) -> Self {
-        self.matched = ranges;
-        self
-    }
-    pub fn label_w(mut self, width: f32) -> Self {
-        self.label_w = Some(width);
-        self
     }
     pub fn leading(mut self, path: &'static str, ink: u32) -> Self {
         self.leading = Some((path, ink));
@@ -2056,10 +1843,9 @@ pub fn row_inks(item: &MenuItem, cursor: bool, armed: bool) -> RowInks {
     }
 }
 
-/// Fuzzy-match runs as highlights (the prototype's `.m`): `TEXT` at
-/// `W_LABEL`, in every float that filters — the palette, the `/` and `@`
-/// menus. One face, so the heavier run never moves a column. A disabled
-/// row paints none.
+/// Fuzzy-match runs as highlights: `TEXT` at `W_LABEL`, in the floats that
+/// filter by name (the palette, the shortcuts). One face, so the heavier run
+/// never moves a column. A disabled row paints none.
 pub fn match_highlights(
     ranges: &[Range<usize>],
     disabled: bool,
@@ -2401,7 +2187,7 @@ impl CheckMark {
             CheckMark::Running => working_mark(theme::ICON, theme::TEXT),
             CheckMark::Queued => ring().into_any_element(),
             CheckMark::Skipped => ring()
-                .child(div().w(px(theme::CHECK_SKIP_DASH)).h(px(1.)).bg(rgb(ink)))
+                .child(div().w(px(theme::CHECK_SKIP_DASH)).h(px(theme::HAIRLINE_W)).bg(rgb(ink)))
                 .into_any_element(),
         };
         div()
@@ -2592,25 +2378,6 @@ mod tests {
         assert_eq!(style.padding.top, Some(px(4.).into()));
         assert_eq!(style.box_shadow, Some(lift()));
         assert_eq!(style.text.font_family, Some(theme::FONT_UI.into()));
-    }
-
-    /// Glass is `FLOAT` kept at 72, 82 or 88%; the Composer in the `lift`,
-    /// a float in the lift with a second `LINE_2` ring.
-    #[test]
-    fn glass_keeps_the_float_at_its_tint() {
-        for (tint, amount, rings) in [
-            (Glass::Composer, 0.72, 1),
-            (Glass::Pill, 0.82, 2),
-            (Glass::Menu, 0.88, 2),
-        ] {
-            let mut surface = glass(tint);
-            let style = surface.style();
-            assert_eq!(style.background, Some(Fill::from(theme::mix(theme::FLOAT, amount))));
-            let shadow = style.box_shadow.clone().expect("an edge");
-            assert_eq!(shadow[..2], lift()[..]);
-            let ring = Hsla::from(theme::LINE_2);
-            assert_eq!(shadow.iter().filter(|layer| layer.color == ring).count(), rings);
-        }
     }
 
     /// The text buttons' fills and hairlines, measured on the prototype

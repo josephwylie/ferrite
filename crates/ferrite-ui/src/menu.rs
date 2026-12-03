@@ -53,6 +53,12 @@ pub fn float() -> Div {
     components::floating_surface().p(px(0.))
 }
 
+/// A menu of rows' whole width, its rows `rows` across: the floating
+/// surface's `S2` stands round them.
+pub fn rows_float_w(rows: f32) -> f32 {
+    rows + 2. * S2
+}
+
 /// A float's head row: its title in `TEXT` at `W_LABEL`, and at the
 /// right whatever the caller adds (its command, a verb), in `TEXT_2`.
 pub fn head(title: impl Into<SharedString>) -> Div {
@@ -131,16 +137,30 @@ pub fn key_label(keys: &str) -> Div {
     key.text_size(px(T_XS)).line_height(px(T_XS)).font_weight(W_LABEL)
 }
 
-/// A row's face with no id and no pointer role, the prototype's `.mi`:
-/// `ROW` high, `MENU_ROW_PAD_X` either side, its parts `S4` apart, radius
-/// `R_CTL`; a leading mark, the label (strong on its fuzzy matches), the
-/// description after it, the 12px ringed check (the prototype's `check`)
-/// on the standing choice in the row's ink, and the key hard right
-/// (`.kbd`). A note takes the row's width under its label, `T_XS` on
-/// `LH_XS` and wrapping, the label on `LH_MD`, and the row stands
+/// The prototype's `.mi` frame every menu row is drawn in: `ROW` high,
+/// `MENU_ROW_PAD_X` either side, its parts `S4` apart, radius `R_CTL`, on
+/// the `HOVER` ground while `filled` (the cursor's row, or an armed one).
+pub fn row_frame(filled: bool) -> Div {
+    components::text_ui()
+        .flex()
+        .items_center()
+        .gap(px(S4))
+        .min_w_0()
+        .h(px(ROW))
+        .px(px(MENU_ROW_PAD_X))
+        .rounded(px(R_CTL))
+        .whitespace_nowrap()
+        .when(filled, |row| row.bg(HOVER))
+}
+
+/// A row's face with no id and no pointer role, in its `row_frame`: a
+/// leading mark, the label (strong on its fuzzy matches), the description
+/// after it, the 12px ringed check (the prototype's `check`) on the
+/// standing choice in the row's ink, and the key hard right (`.kbd`). A
+/// note takes the row's width under its label, `T_XS` on `LH_XS` and
+/// wrapping, the label on `LH_MD`, and the row stands
 /// `FLOAT_ROW_NOTE_PAD_Y` in above and below (the prototype's `.mi.tall`).
-/// The cursor (or an armed) row is `HOVER`; its inks are
-/// `components::row_inks`.
+/// Its inks are `components::row_inks`.
 pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
     let inks = components::row_inks(item, cursor, armed);
     let (ink, dim) = (inks.label, inks.detail);
@@ -153,19 +173,11 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
         };
         (text.into(), vec![(at..at + ARMED_SEAM.len(), seam)])
     } else {
-        (
-            item.label.clone(),
-            components::match_highlights(&item.matched, item.disabled),
-        )
+        (item.label.clone(), Vec::new())
     };
     let label = div()
         .min_w_0()
         .truncate()
-        // An aligned column (the `/` picker's names) is the row's own UI
-        // face, as Claude's: the cockpit measures it in that face.
-        .when_some(item.label_w, |cell, width| {
-            cell.w(px(width)).flex_shrink_0()
-        })
         .child(gpui::StyledText::new(label).with_highlights(highlights));
     // A badge rides the label's line; a note takes the lines under it, and
     // the row grows to hold both.
@@ -197,22 +209,9 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
             }))
             .into_any_element(),
     };
-    components::text_ui()
-        .flex()
-        .items_center()
-        .gap(px(S4))
-        .min_w_0()
-        .map(|row| match item.note {
-            Some(_) => row.py(px(FLOAT_ROW_NOTE_PAD_Y)),
-            None => row.h(px(ROW)),
-        })
-        .px(px(MENU_ROW_PAD_X))
-        .rounded(px(R_CTL))
-        .whitespace_nowrap()
+    row_frame(armed || (cursor && !item.disabled))
+        .when(item.note.is_some(), |row| row.h_auto().py(px(FLOAT_ROW_NOTE_PAD_Y)))
         .when(item.hint, |row| row.text_size(px(T_SM)))
-        .when(armed || (cursor && !item.disabled), |row| {
-            row.bg(HOVER)
-        })
         .text_color(rgb(ink))
         .when_some(item.leading, |row, (path, mark)| {
             row.child(
@@ -278,25 +277,29 @@ fn badge_face(text: SharedString) -> Div {
         .child(text)
 }
 
-/// A row with its pointer role: under the pointer `HOVER` and its label
-/// `TEXT`, as the cursor row's, and the press face; the cursor row keeps
-/// its fill under the pointer (hover never moves the cursor); an armed or
-/// disabled row takes none, a disabled one saying why in its tooltip.
+/// A row face with its pointer role, keyed by `id`: `HOVER` under the
+/// pointer and the press face; the cursor row keeps its fill under the
+/// pointer (hover never moves the cursor). A row that is not `live` (armed
+/// or disabled) takes none.
+pub fn with_role(id: impl Into<ElementId>, face: Div, cursor: bool, live: bool) -> Stateful<Div> {
+    let id = id.into();
+    let key = crate::pointer::hover_key(&id);
+    let row = face.id(id);
+    match (live, cursor) {
+        (false, _) => row,
+        (true, true) => row.float_cursor().press_float(),
+        (true, false) => row.hover_float(key).press_float(),
+    }
+}
+
+/// A row with its pointer role (`with_role`), its label `TEXT` under the
+/// pointer as the cursor row's, a disabled one saying why in its tooltip.
 /// Callers add selectors and handlers only.
 pub fn item_row(id: impl Into<ElementId>, item: &Item, cursor: bool, armed: bool) -> Stateful<Div> {
     let id = id.into();
-    let key = crate::pointer::hover_key(&id);
-    let lit = cursor || crate::motion::hover_t(&key) > 0.0;
-    let row = row_face(item, lit, armed)
-        .id(id)
-        .when_some(item.why.clone(), |row, why| row.tooltip(tooltip(why)));
-    if item.disabled || armed {
-        row
-    } else if cursor {
-        row.float_cursor().press_float()
-    } else {
-        row.hover_float(key).press_float()
-    }
+    let lit = cursor || crate::motion::hover_t(&crate::pointer::hover_key(&id)) > 0.0;
+    with_role(id, row_face(item, lit, armed), cursor, !(item.disabled || armed))
+        .when_some(item.why.clone(), |row, why| row.tooltip(tooltip(why)))
 }
 
 /// An inert line in a float (loading, empty, a refusal): one row in
@@ -359,11 +362,14 @@ pub fn footer_shell() -> Div {
 // --------------------------------------------------------- context menu
 
 /// The context menu's shell (the prototype's `.pop`): the floating
-/// surface, its rows in its `S2`, at least `MENU_W`, as wide as its longest
-/// verb beside its shortcut so no verb is cut. The caller positions it
-/// (`anchored`, which keeps it inside the window).
+/// surface over the popovers' faint wash, its rows in its `S2`, at least
+/// `MENU_W`, as wide as its longest verb beside its shortcut so no verb is
+/// cut. The caller positions it (`anchored`, which keeps it inside the
+/// window).
 pub fn shell() -> Div {
-    components::floating_surface().min_w(px(MENU_W))
+    components::floating_surface()
+        .min_w(px(MENU_W))
+        .child(crate::art::wash(ART.pop))
 }
 
 /// The rule between two groups of a menu's rows, the prototype's `.sep`:
@@ -631,20 +637,18 @@ pub struct ChoiceMenu {
     pub on_open: OpenChanged,
     pub on_pick: Picked,
     /// Where the menu rests. Given one, the menu opens up from its trigger
-    /// (a Composer toolbar chip, below the room it opens into) on its first
-    /// frame: its foot `S3` above the floor, its right edge at
-    /// the trigger's (Claude's model and mode menus), kept inside the limit.
+    /// (the Composer's `+`, below the room it opens into) on its first
+    /// frame, as the prototype's Composer pops do: by its left edge at the
+    /// trigger's, its foot `S3` over the trigger's top, kept inside the
+    /// limit. Until the trigger has been laid out it rests on the floor.
     /// Without one it drops below its trigger (the Subagents strip, across
     /// the card's top), where the kit hangs it.
     pub place: Option<components::FloatPlace>,
-    /// A fixed width — a placed menu states one, so it lands whole on its
-    /// first frame; else it hugs its rows between `CHOICE_MENU_MIN_W` and
-    /// `SLASH_MENU_W`.
+    /// A fixed width of its rows, the float's `S2` round them
+    /// (`rows_float_w`) — a placed menu states one, so it lands whole on
+    /// its first frame; else it hugs its rows between `CHOICE_MENU_MIN_W`
+    /// and `SLASH_MENU_W`.
     pub width: Option<f32>,
-    /// A placed menu hangs by its left edge at the trigger's left instead,
-    /// its foot `S1` over the floor (Claude's `+` menu, which
-    /// opens just over the box, never over the sidebar).
-    pub hang_left: bool,
 }
 
 /// A picker's trigger that never wears the kit's selected face while its
@@ -760,7 +764,6 @@ struct ChoiceContent {
     on_open: OpenChanged,
     return_focus: gpui::FocusHandle,
     place: Option<components::FloatPlace>,
-    hang_left: bool,
     state: gpui::Entity<ChoiceState>,
     focus: gpui::FocusHandle,
     /// The view that draws the menu, redrawn when the menu's own state
@@ -946,12 +949,12 @@ impl ChoiceContent {
         };
         // The rows the keyboard's cursors fill: none at rest.
         let lit = cursor.filter(|_| moved);
-        let mut surface = float()
+        let mut surface = components::floating_surface()
             .debug_selector(|| "choice-menu".into())
             .key_context("PopupMenu")
             .track_focus(&self.focus)
             .map(|surface| match self.width {
-                Some(width) => surface.w(px(width)),
+                Some(rows) => surface.w(px(rows_float_w(rows))),
                 None => surface.min_w(px(CHOICE_MENU_MIN_W)).max_w(px(SLASH_MENU_W)),
             })
             .on_action({
@@ -1104,6 +1107,15 @@ impl ChoiceContent {
                 menu.focus.focus(window, cx);
             }
         });
+        // It comes in as every menu does (`motion::MENU`), in place, its
+        // lift under its own rounded edge: a placed menu measures its own
+        // box.
+        let surface = crate::motion::float_in(
+            crate::motion::MENU,
+            ("choice-menu-in", self.state.entity_id().as_u64() as usize),
+            surface,
+            crate::motion::Opens::InPlace,
+        );
         // The menu and its open submenu beside it, feet level; a press on
         // either is a press inside.
         let menus = div()
@@ -1117,39 +1129,18 @@ impl ChoiceContent {
             .child(surface)
             .children(side)
             .children(further);
-        // It comes in as every menu does (`motion::MENU`), in place: a
-        // placed menu measures its own box.
-        let menus = crate::motion::float_in(
-            crate::motion::MENU,
-            ("choice-menu-in", self.state.entity_id().as_u64() as usize),
-            menus,
-            crate::motion::Opens::InPlace,
-        );
         let Some(place) = self.place else {
             return menus.into_any_element();
         };
         // Placed from the trigger the last frame laid out — a trigger is
         // drawn before it can open its menu — so the menu stands in place
         // on its first frame.
-        let width = self.width.unwrap_or(CHOICE_MENU_MIN_W);
-        let right = trigger
-            .map_or(place.limit_right, |trigger| f32::from(trigger.right()))
-            .min(place.limit_right);
-        let left = match trigger {
-            // Hung from the trigger's left edge, as far as the limit lets.
-            Some(trigger) if self.hang_left => {
-                f32::from(trigger.left()).min(place.limit_right - width)
-            }
-            _ => right - width,
-        };
-        // The `+` menu rests just over the box (Claude's 3-4pt); a chip's
-        // menu stands off its chip.
-        let floor = place.floor
-            - if self.hang_left {
-                S1
-            } else {
-                S3
-            };
+        let width = self.width.map_or(CHOICE_MENU_MIN_W, rows_float_w);
+        let (left, top) = trigger.map_or((place.limit_right, place.floor), |trigger| {
+            (f32::from(trigger.left()), f32::from(trigger.top()))
+        });
+        let left = left.min(place.limit_right - width);
+        let floor = top - S3;
         gpui::anchored()
             .anchor(gpui::Anchor::BottomLeft)
             .position(gpui::point(px(left), px(floor)))
@@ -1203,10 +1194,10 @@ impl ChoiceContent {
         )
     }
 
-    /// The open submenu: its own float, `submenu.width` wide, a `✓` on the
-    /// choice in force, `sub` the cursor row the keyboard fills; then its
-    /// own submenu rows, each with its `›`, the one at `open` open beside
-    /// it. Resting on one opens it; resting on a choice shuts it.
+    /// The open submenu: its own float, its rows `submenu.width` wide, a
+    /// `✓` on the choice in force, `sub` the cursor row the keyboard fills;
+    /// then its own submenu rows, each with its `›`, the one at `open` open
+    /// beside it. Resting on one opens it; resting on a choice shuts it.
     fn sub_surface(
         self: &Rc<Self>,
         submenu: &Submenu,
@@ -1268,14 +1259,14 @@ impl ChoiceContent {
                 }),
             );
         }
-        float()
+        components::floating_surface()
             .debug_selector(|| "choice-submenu".into())
-            .w(px(submenu.width))
+            .w(px(rows_float_w(submenu.width)))
             .child(rows)
     }
 
     /// The list open furthest out (a plugin's commands): its own float,
-    /// `deep.width` wide, `at` the cursor row the keyboard fills.
+    /// its rows `deep.width` wide, `at` the cursor row the keyboard fills.
     fn deep_surface(self: &Rc<Self>, deep: &Submenu, at: Option<usize>) -> Div {
         let mut rows = div()
             .id("choice-deep-rows")
@@ -1300,9 +1291,9 @@ impl ChoiceContent {
                 }),
             );
         }
-        float()
+        components::floating_surface()
             .debug_selector(|| "choice-deep-menu".into())
-            .w(px(deep.width))
+            .w(px(rows_float_w(deep.width)))
             .child(rows)
     }
 }
@@ -1361,7 +1352,6 @@ impl RenderOnce for ChoiceMenu {
                 on_open: self.on_open,
                 return_focus: self.return_focus,
                 place: self.place,
-                hang_left: self.hang_left,
                 state,
                 focus: focus.clone(),
                 owner: window.current_view(),
@@ -1466,10 +1456,8 @@ mod tests {
         }
     }
 
-    /// The `/` and `@` pickers' rows are UI text at the UI size, as
-    /// Claude's are: their aligned name column and their details take the
-    /// row's own face, never the code face (the owner's: skill names drawn
-    /// mono, and cut, since the column is measured in the UI face).
+    /// A menu row is UI text at the UI size, its details in the row's own
+    /// face, never the code face.
     #[test]
     fn a_picker_row_is_ui_text_through_and_through() {
         let source = include_str!("menu.rs");
@@ -1477,7 +1465,6 @@ mod tests {
         let face = &face[..face.find("\n}\n").unwrap()];
         assert!(!face.contains("FONT_CODE"), "a menu row names no code face");
         let item = Item::new("better-interface")
-            .label_w(120.)
             .detail("User-invoked, cross-discipline interface work");
         let mut drawn = row_face(&item, false, false);
         assert_eq!(drawn.style().text.font_family.as_deref(), Some(FONT_UI));

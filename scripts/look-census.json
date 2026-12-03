@@ -9,9 +9,9 @@
   "ferrite-cockpit": {
     "radius": 0,
     "duration": 14,
-    "colour": 3,
+    "colour": 0,
     "face": 0,
-    "size": 16
+    "size": 11
   },
   "ferrite-factory": {
     "radius": 0,
@@ -44,9 +44,9 @@
   "ferrite-pane": {
     "radius": 0,
     "duration": 24,
-    "colour": 9,
+    "colour": 8,
     "face": 0,
-    "size": 42
+    "size": 41
   },
   "ferrite-prs": {
     "radius": 0,
@@ -95,9 +95,9 @@
     "duration": 2,
     "colour": 2,
     "face": 1,
-    "size": 11
+    "size": 10
   },
   "theme tokens": {
-    "named": 429
+    "named": 413
   }
 }

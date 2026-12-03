@@ -1,9 +1,10 @@
 //! The glass pill that floats over the transcript: Cite over a selection,
 //! Scroll to end over the foot (the prototype's `.citepill` and `.toend`).
 
-use gpui::{div, prelude::*, px, rgb, Div, ElementId, SharedString, Stateful};
+use gpui::{prelude::*, px, rgb, ElementId, SharedString, Stateful};
 
-use crate::{components, icons, theme};
+use crate::glass::{glass, Glass, GlassSurface};
+use crate::{icons, theme};
 
 /// How a pill's glyph and words sit: Cite leads its quote mark `S3` before
 /// medium `TEXT` words, padded `S4` either side; Scroll to end leads its
@@ -14,25 +15,22 @@ pub enum Pill {
     ToEnd,
 }
 
-/// A glass pill: `CTL_SM` tall at `R_CTL` on `FLOAT_PILL` in the glass
-/// edge (`glass_lift`; the blur behind the glass is the renderer's),
-/// `T_SM` words after an `ICON_SM` glyph in `TEXT_2`. The caller adds the
-/// press and the entrance.
+/// A glass pill: `CTL_SM` tall at `R_CTL`, the pill glass, `T_SM` words
+/// after an `ICON_SM` glyph in `TEXT_2`. The caller adds the press and the
+/// entrance.
 pub fn glass_pill(
     id: impl Into<ElementId>,
     kind: Pill,
     glyph: Option<&'static str>,
     label: impl Into<SharedString>,
-) -> Stateful<Div> {
-    let pill = div()
+) -> Stateful<GlassSurface> {
+    let pill = glass(Glass::Pill)
         .id(id)
         .flex()
         .flex_none()
         .items_center()
         .h(px(theme::CTL_SM))
         .rounded(px(theme::R_CTL))
-        .bg(theme::FLOAT_PILL)
-        .shadow(components::glass_lift())
         .font_family(theme::FONT_UI)
         .text_size(px(theme::T_SM))
         .line_height(px(theme::LH_SM))

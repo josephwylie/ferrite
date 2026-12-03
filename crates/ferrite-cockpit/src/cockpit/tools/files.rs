@@ -192,7 +192,7 @@ impl CockpitView {
                         if !self.uses_remote_files(*thread, cx)
                             && ferrite_pane::image_viewer::is_image(path) =>
                     {
-                        self.panes[index].preview(cx).open(path.clone(), None, &[], window, cx);
+                        self.panes[index].preview(cx).open(path.clone(), None, &[], None, window, cx);
                         cx.notify();
                     }
                     _ => self.open_in_files(*thread, path.clone(), None, *keep, cx),

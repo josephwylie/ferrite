@@ -1704,6 +1704,11 @@ impl PlatformWindow for MacWindow {
         false
     }
 
+    /// The Metal renderer runs application shaders (Ferrite's patch).
+    fn draws_custom_shaders(&self) -> bool {
+        true
+    }
+
     fn set_edited(&mut self, edited: bool) {
         unsafe {
             let window = self.0.lock().native_window;

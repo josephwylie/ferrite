@@ -1325,10 +1325,10 @@ fn the_pick_describes_this_computer() {
     assert_eq!(this_computer_row(None), ("This computer".into(), String::new()));
 }
 
-/// A draft on box, the one environment on, names box first in the strip
-/// over its Composer, a word with nothing to choose; beside this computer
-/// the environment chip stands there instead, naming box, then this
-/// computer's draft `Local`.
+/// A draft on box, the one environment on, names box in its Composer's
+/// head after its Project, a word with nothing to choose; beside this
+/// computer the environment chip stands there instead, naming box, then
+/// this computer's draft `Local`.
 #[gpui::test]
 fn a_draft_on_a_machine_names_it(cx: &mut TestAppContext) {
     let (mut core, _fake, machines, _agents) = two_machines("draft-machine", 1);
@@ -1346,7 +1346,7 @@ fn a_draft_on_a_machine_names_it(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("band-machine").is_none(), "the chip stands there");
     let chip = cx.debug_bounds("band-chip-2").expect("the environment chip");
     let project = cx.debug_bounds("band-chip-0").expect("its Project's chip");
-    assert!(chip.right() <= project.left(), "first: {chip:?} {project:?}");
+    assert!(chip.left() >= project.right(), "after its Project: {chip:?} {project:?}");
     let said = |cx: &mut gpui::VisualTestContext| {
         cx.update(|window, _| window.debug_text("band-chip-2"))
             .map(|lines| lines.join(" "))
@@ -2575,7 +2575,7 @@ fn a_draft_on_a_machine_starts_a_thread_in_a_directory_typed_there(cx: &mut Test
             !view.checkouts.asking_any(),
             "no git here was asked what the machine's checkout is on"
         );
-        view.open_band_menu(pane::BandChip::Workspace, false, cx);
+        view.open_band_menu(pane::BandChip::Workspace, cx);
     });
     let rows = |cx: &mut gpui::VisualTestContext| {
         view.read_with(cx, |view, _| {
