@@ -115,7 +115,7 @@ impl CockpitView {
         index: usize,
         cx: &App,
     ) -> Option<ferrite_pane::transcript::TranscriptTail> {
-        let cards = self.decision_cards(index, false, false, cx)?;
+        let cards = self.decision_cards(index, cx)?;
         let kept_in = Some(self.panes[index].read(cx).geometry.clone());
         Some(card_tail(Cards { kept_in, ..cards }))
     }

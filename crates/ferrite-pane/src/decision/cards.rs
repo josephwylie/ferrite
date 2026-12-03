@@ -1,9 +1,9 @@
-//! The Decision cards a Pane draws: on its plane over the transcript's
-//! foot, or as the transcript's last rows. They draw from `Cards`, a
-//! snapshot the window takes (the requests, their owner's provider and
-//! context, the Pane's forms), and say each press to `DecisionsView` as a
-//! `DecisionEvent` the window hears, so the cell and the transcript draw
-//! them as values, never through a draw the window hands them.
+//! The Decision cards a Pane draws as the transcript's last rows. They
+//! draw from `Cards`, a snapshot the window takes (the requests, their
+//! owner's provider and context, the Pane's forms), and say each press to
+//! `DecisionsView` as a `DecisionEvent` the window hears, so the
+//! transcript draws them as values, never through a draw the window hands
+//! them.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -64,12 +64,10 @@ fn native_keys<E: gpui::InteractiveElement>(element: E) -> E {
         })
 }
 
-/// Every request card's frame. In the transcript the card is the row
-/// itself, on the transcript's own column; in the requests overlay it lies
-/// on the plane, inset on the transcript's axes, so the rows it docks over
-/// do not show through. `narrow` is the compact inspector's column
+/// Every request card's frame: the card is the row itself, on the
+/// transcript's own column. `narrow` is the compact inspector's column
 /// (`Cards::narrow`).
-fn request_frame(card: impl IntoElement, overlay: bool, narrow: bool, inset: f32) -> Div {
+fn request_frame(card: impl IntoElement, narrow: bool) -> Div {
     native_keys(
         div()
             .w_full()
@@ -81,21 +79,11 @@ fn request_frame(card: impl IntoElement, overlay: bool, narrow: bool, inset: f32
             .overflow_hidden()
             // The card's ring hangs `S2` past the transcript
             // column, as every transcript card's does (one left edge).
-            .when(overlay, |frame| {
-                frame
-                    .bg(rgb(theme::GROUND))
-                    // The transcript column's inset (`Cards::inset`).
-                    .pl(px(inset - theme::S2))
-                    .pr(px(inset))
-                    .py(px(theme::DECISION_PAD_Y))
-            })
-            .when(!overlay, |frame| frame.ml(px(-theme::S2)))
+            .ml(px(-theme::S2))
             // Every card waits on the operator: Claude's pill says so over
             // it, on the column, the one place its state takes a hue. In the
             // compact inspector the room is the card's.
-            .when(!narrow && !overlay, |frame| {
-                frame.child(decision::needs_input().ml(px(theme::S2)))
-            })
+            .when(!narrow, |frame| frame.child(decision::needs_input().ml(px(theme::S2))))
             .child(card),
     )
 }
@@ -124,17 +112,9 @@ pub struct Cards {
     pub rich: crate::rich::TextCache,
     pub forms: RequestForms,
     pub request_error: Option<(DecisionHandle, String)>,
-    /// The overlay's Pane is short: a question body keeps two rows.
-    pub short: bool,
-    /// Drawn in the requests overlay, on the plane, rather than in the
-    /// transcript.
-    pub overlay: bool,
     /// Drawn in the compact inspector's narrow column: the approval's
     /// actions stack, and no pill names the wait.
     pub narrow: bool,
-    /// The overlay's inset on the transcript's axes: the column's side
-    /// padding (`S6`).
-    pub inset: f32,
     /// The requests shown, each with whether its agent works on meanwhile.
     pub requests: Vec<(PendingDecision, bool)>,
     /// The Pane whose transcript's foot the cards stand at: they keep
@@ -209,8 +189,8 @@ impl Cards {
 
     /// A request's card in its frame (`request_frame`). At a transcript's
     /// foot the card keeps where it is drawn (`kept_in`).
-    fn frame(&self, card: AnyElement, overlay: bool) -> Div {
-        let frame = request_frame(card, overlay, self.narrow, self.inset);
+    fn frame(&self, card: AnyElement) -> Div {
+        let frame = request_frame(card, self.narrow);
         let Some(geometry) = self.kept_in.clone() else {
             return frame;
         };
@@ -234,30 +214,21 @@ impl Cards {
         move |_, _, cx| ask(&owner, event(), cx)
     }
 
-    /// The cards, stacked: in the transcript a blank row apart, in the
-    /// overlay flush and scrolling together when there are several.
+    /// The cards, stacked a blank row apart.
     pub fn render(&self, window: &mut Window, cx: &mut gpui::App) -> Option<AnyElement> {
         if self.requests.is_empty() {
             return None;
         }
         let mut stack = div()
-            .id((
-                if self.overlay {
-                    "subject-requests"
-                } else {
-                    "decision-tail"
-                },
-                self.thread.thread().get(),
-            ))
+            .id(("decision-tail", self.thread.thread().get()))
             .w_full()
             .min_w_0()
             .flex()
             .flex_col()
-            .min_h_0()
-            .when(self.overlay, |stack| stack.max_h_full());
+            .min_h_0();
         for (at, (request, working)) in self.requests.iter().enumerate() {
             let card = self.request_card(request.clone(), *working, window, cx);
-            stack = stack.child(if at > 0 && !self.overlay {
+            stack = stack.child(if at > 0 {
                 div()
                     .w_full()
                     .min_w_0()
@@ -268,14 +239,7 @@ impl Cards {
                 card
             });
         }
-        Some(if self.overlay && self.requests.len() > 1 {
-            native_keys(stack.overflow_y_scrollbar()).into_any_element()
-        } else {
-            // A single request owns its own bounded content viewport. Giving
-            // its surrounding stack another scroll container makes that
-            // stack consume the transcript's flex space instead of docking.
-            native_keys(stack).into_any_element()
-        })
+        Some(native_keys(stack).into_any_element())
     }
 
     fn request_card(

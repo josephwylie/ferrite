@@ -75,9 +75,6 @@ pub(crate) struct Columns {
     /// Measuring with the nav at its full width: what the auto-fold judges
     /// the board by.
     nav_measure_full: Cell<bool>,
-    /// Measuring at every reader's slide's destination, so a threshold
-    /// never flaps mid-slide.
-    nav_measure_rest: Cell<bool>,
 }
 
 impl Columns {
@@ -95,7 +92,6 @@ impl Columns {
             nav_auto_fold: Cell::new(false),
             nav_forced_open: false,
             nav_measure_full: Cell::new(false),
-            nav_measure_rest: Cell::new(false),
         }
     }
 
@@ -164,17 +160,10 @@ impl Columns {
         measured
     }
 
-    /// `measure` where every slide ends.
-    pub(super) fn measured_at_rest<T>(&self, measure: impl FnOnce() -> T) -> T {
-        let previous = self.nav_measure_rest.replace(true);
-        let measured = measure();
-        self.nav_measure_rest.set(previous);
-        measured
-    }
-
-    /// Whether the board is being measured where the columns' slides end.
+    /// Whether the board is being measured where the columns' slides end:
+    /// with the nav at its full width (`measured_with_full_nav`).
     pub(super) fn measuring_rest(&self) -> bool {
-        self.nav_measure_rest.get() || self.nav_measure_full.get()
+        self.nav_measure_full.get()
     }
 
     /// Whether the nav's slide ends folded away: never while it is measured

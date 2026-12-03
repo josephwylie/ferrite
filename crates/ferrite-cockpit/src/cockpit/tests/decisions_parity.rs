@@ -591,7 +591,7 @@ fn the_split_offers_the_providers_auto_mode(cx: &mut TestAppContext) {
         .unwrap();
     tick(cx);
     let switch = view.read_with(cx, |view, cx| {
-        view.decision_cards(0, false, false, cx)
+        view.decision_cards(0, cx)
             .and_then(|cards| cards.switch)
             .map(|(mode, label, _)| (mode, label.to_string()))
     });

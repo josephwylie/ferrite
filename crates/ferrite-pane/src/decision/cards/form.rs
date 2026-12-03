@@ -262,7 +262,7 @@ impl Cards {
             ]))
             .into_any_element(),
         );
-        self.frame(decision::card(handle.serial, children), self.overlay)
+        self.frame(decision::card(handle.serial, children))
             .into_any_element()
     }
 
@@ -334,7 +334,7 @@ impl Cards {
             decision::section(decision::error_line("could not send", error)).into_any_element()
         }));
         children.push(decision::section(decision::footer(actions)).into_any_element());
-        self.frame(decision::card(handle.serial, children), self.overlay)
+        self.frame(decision::card(handle.serial, children))
             .into_any_element()
     }
 }
