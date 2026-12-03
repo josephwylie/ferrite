@@ -656,10 +656,10 @@ def s_agents(look):
     if look.run.find("agent-open-toolu_look_audit") is None:
         look.run.click("agent-step-title")
         look.run.wait("agent-open-toolu_look_audit")
-        # The pointer rests left of the column, so the card is not drawn
+        # The pointer rests left of the column, so the row is not drawn
         # hovered.
-        card = look.run.find("agent-card-title")
-        look.run.click(x=card["x"] - 60, y=card["y"] + card["height"] / 2)
+        row = look.run.find("agent-step-title")
+        look.run.click(x=row["x"] - 60, y=row["y"] + row["height"] / 2)
         time.sleep(0.4)
 
 
