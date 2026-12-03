@@ -1430,7 +1430,7 @@ pub mod testing {
         let font_size = style.font_size.to_pixels(window.rem_size());
         let measure = (theme::MEASURE_CH * theme::tx_cell(f32::from(font_size))).round();
         let wrap = bounds.size.width.min(px(measure));
-        let line_height = window.pixel_snap(style.line_height_in_pixels(window.rem_size()));
+        let line_height = style.line_height_in_pixels(window.rem_size());
         let run = gpui::TextRun {
             len: text.len(),
             font: style.font(),
@@ -2433,20 +2433,15 @@ mod spacing_tests {
         fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             window.set_rem_size(px(theme::T_MD));
             // The prose's own size and line, as every host sets them: the
-            // window's default line (1.618em) is fractional at 14px. The
-            // samples stand side by side, each from a whole top: a box's
-            // edges land on the logical pixel, so one stacked under another
-            // that ends on a half would measure half a pixel off.
+            // window's default line (1.618em) is fractional at 14px.
             div()
-                .flex()
-                .items_start()
+                .w(px(360.))
                 .text_size(px(theme::T_MD))
                 .line_height(px(theme::LH_TX))
                 .children(self.samples.iter().enumerate().map(|(ix, source)| {
                     div()
                         .debug_selector(move || format!("spacing-{ix}"))
-                        .flex_shrink_0()
-                        .w(px(360.))
+                        .w_full()
                         .child(
                             TextView::markdown(format!("spacing-{ix}"), source.clone())
                                 .max_lines(usize::MAX)
@@ -2497,13 +2492,10 @@ mod spacing_tests {
                 let mut height = |ix| cx.debug_bounds(SELECTORS[ix]).unwrap().size.height;
                 let gap = height(2) - height(0) - height(1);
                 // Every boundary, a heading's included, is the one
-                // paragraph gap. A block on the transcript's 19.5 line
-                // measures its bottom rounded to the pixel, half up, so
-                // two measured alone stand up to a pixel taller than the
-                // pair laid out together.
+                // paragraph gap.
                 let want = theme::S5;
                 assert!(
-                    (gap - px(want)).abs() <= px(1.),
+                    (gap - px(want)).abs() < px(0.5),
                     "{combined:?}: gap {gap:?}, want {want}"
                 );
             }

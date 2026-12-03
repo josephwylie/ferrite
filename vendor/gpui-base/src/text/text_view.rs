@@ -695,9 +695,7 @@ impl Element for TextView {
         let max_lines_cap = max_lines.map(|max_lines| {
             let mut text_style = window.text_style();
             text_style.refine(&self.style.text);
-            // Ferrite's patch: the line height on the device pixel, as the
-            // lines are laid out (`inline_flow`).
-            window.pixel_snap(text_style.line_height_in_pixels(window.rem_size())) * max_lines as f32
+            text_style.line_height_in_pixels(window.rem_size()) * max_lines as f32
         });
 
         let mut el = div()

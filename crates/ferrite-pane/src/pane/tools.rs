@@ -157,7 +157,7 @@ impl gpui::Element for EdgeCut {
         }
         let style = window.text_style();
         let size = style.font_size.to_pixels(window.rem_size());
-        let line_height = window.line_height();
+        let line_height = style.line_height_in_pixels(window.rem_size());
         let ellipsis = "\u{2026}";
         let run = gpui::TextRun {
             len: ellipsis.len(),
