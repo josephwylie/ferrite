@@ -3072,9 +3072,10 @@ impl Window {
         }
     }
 
-    /// The line height associated with the current text style.
+    /// The line height associated with the current text style, on the
+    /// device pixel (Ferrite's patch; upstream rounds to the logical pixel).
     pub fn line_height(&self) -> Pixels {
-        self.text_style().line_height_in_pixels(self.rem_size())
+        self.pixel_snap(self.text_style().line_height_in_pixels(self.rem_size()))
     }
 
     /// Rounds a logical value to the nearest device pixel.

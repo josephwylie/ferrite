@@ -274,9 +274,11 @@ fn the_prompt_echo_reads_at_the_answer_size_at_every_reading_size(cx: &mut TestA
         tick(cx);
         let prompt = cx.debug_bounds("transcript-prompt").unwrap();
         let line = ferrite_ui::theme::prose_line_height(ferrite_ui::theme::answer_text_size(size));
+        // The bubble's edges land on the logical pixel, half up: 19.5 + 16
+        // stands 36 tall from its whole top.
         assert_eq!(
             prompt.size.height,
-            px(line + 2. * ferrite_ui::theme::S4),
+            px((line + 2. * ferrite_ui::theme::S4).round()),
             "{size:?}: the echo sits on the answer's line in its bubble"
         );
         let echo = view.read_with(cx, |view, cx| {

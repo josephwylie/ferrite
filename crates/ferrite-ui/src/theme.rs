@@ -185,13 +185,13 @@ pub const T_LG: f32 = 14.0;
 pub const T_XL: f32 = 16.0;
 pub const T_2XL: f32 = 20.0;
 
-/// Line heights, whole: gpui sets every line on a whole logical pixel, so
-/// the prototype's `T_SM` and `T_MD` at 1.2 (14.4, 15.6), the transcript's
-/// `T_MD` at `TX_LINE_RATIO` (19.5) and code's `T_SM` at 1.6 (19.2) draw
-/// at these.
+/// Line heights. gpui sets a line on the device pixel, as a browser does,
+/// so the transcript's `T_MD` at `TX_LINE_RATIO` draws 19.5 apart at 2x.
+/// The rows' `T_SM` and `T_MD` at 1.2 (14.4, 15.6) and code's `T_SM` at
+/// 1.6 (19.2) stand whole, as every row's height was measured on them.
 pub const LH_SM: f32 = 14.0;
 pub const LH_MD: f32 = 16.0;
-pub const LH_TX: f32 = 20.0;
+pub const LH_TX: f32 = T_MD * TX_LINE_RATIO;
 pub const TX_LINE_RATIO: f32 = 1.5;
 /// The Composer's input: `T_LG` on 20.
 pub const LH_LG: f32 = 20.0;
@@ -556,9 +556,10 @@ pub fn heading_scale(_level: u8) -> f32 {
     1.
 }
 
-/// A transcript size's line height, whole (`LH_TX` at `T_MD`).
+/// A transcript size's line height (`LH_TX` at `T_MD`), unrounded: gpui
+/// sets it on the device pixel.
 pub fn prose_line_height(size: f32) -> f32 {
-    (size * TX_LINE_RATIO).round()
+    size * TX_LINE_RATIO
 }
 
 /// Code's line: the prototype's 1.6.
@@ -572,9 +573,11 @@ pub fn code_line_height(size: f32) -> f32 {
 /// A Review diff's line: the prototype's 1.7 (`.diff`).
 const DIFF_LINE_RATIO: f32 = 1.7;
 
-/// A Review diff size's line height, whole (20 at `T_SM`).
+/// A Review diff size's line height (20.4 at `T_SM`), unrounded: each row's
+/// edges land on the pixel, so the rows step 20.4 apart on average, as the
+/// prototype's do.
 pub fn diff_line_height(size: f32) -> f32 {
-    (size * DIFF_LINE_RATIO).round()
+    size * DIFF_LINE_RATIO
 }
 
 /// 0.6em, Geist Mono's advance width (600/1000 em): every glyph's cell.
