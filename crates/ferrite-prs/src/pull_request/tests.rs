@@ -246,6 +246,8 @@ fn nothing_of_the_head_is_cut_at_the_panels_width(cx: &mut TestAppContext) {
         assert_eq!(narrow.size.width, wide.size.width, "{part} is as wide as in a wide window");
         assert!(narrow.right() <= panel, "{part} ends inside the Panel: {narrow:?}");
     }
+    let [_, files, deletions, ..] = drawn(cx);
+    assert_eq!(files.top(), deletions.top(), "the counts wrap as one");
 }
 
 /// Another view fades in once; the same view again, or an update that

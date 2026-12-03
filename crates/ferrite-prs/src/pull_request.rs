@@ -1719,19 +1719,27 @@ fn pr_identity(pr: &WirePr) -> Div {
                             "Copy branch name",
                         )),
                 )
-                .children(files)
-                .children(pr.additions.map(|count| {
-                    tabular(div())
-                        .debug_selector(|| "pr-additions".into())
-                        .text_color(rgb(OK))
-                        .child(SharedString::from(format!("+{count}")))
-                }))
-                .children(pr.deletions.map(|count| {
-                    tabular(div())
-                        .debug_selector(|| "pr-deletions".into())
-                        .text_color(rgb(DANGER))
-                        .child(SharedString::from(format!("−{count}")))
-                })),
+                // The counts wrap as one.
+                .child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(S4))
+                        .children(files)
+                        .children(pr.additions.map(|count| {
+                            tabular(div())
+                                .debug_selector(|| "pr-additions".into())
+                                .text_color(rgb(OK))
+                                .child(SharedString::from(format!("+{count}")))
+                        }))
+                        .children(pr.deletions.map(|count| {
+                            tabular(div())
+                                .debug_selector(|| "pr-deletions".into())
+                                .text_color(rgb(DANGER))
+                                .child(SharedString::from(format!("−{count}")))
+                        })),
+                ),
         )
         .child(
             div()
