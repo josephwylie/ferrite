@@ -1,11 +1,8 @@
-//! The empty board's side in the window: whether it shows, what it draws
-//! (`empty_board_inputs`: the CLIs found, the ways to start and the Threads
-//! used last) and what its rows ask. The view itself, its selection and
-//! its list's focus, is `ferrite_nav::empty_board`'s (ADR 0041). With it,
-//! an empty Pane's hero and the board with no environment.
+//! The empty board's side in the window: whether it shows, the Threads
+//! used last it lists and what a press on one does. Its drawing is
+//! `ferrite_nav::empty_board`'s. With it, the board with no environment.
 
-use ferrite_nav::empty_board::{EmptyBoardEvent, EmptyBoardInputs, EmptyBoardView, RecentRow, StartRow};
-use ferrite_ui::source::Source;
+use ferrite_nav::empty_board::RecentRow;
 
 use super::*;
 
@@ -25,50 +22,14 @@ pub(super) fn board_frame(over_art: bool) -> Div {
 }
 
 impl CockpitView {
-    /// The empty board, reading what it draws through `empty_board_inputs`.
-    pub(super) fn new_empty_board(cx: &mut Context<Self>) -> Entity<EmptyBoardView> {
-        let inputs = Source::of(&cx.entity(), |root: &Self, _: &(), cx| Some(root.empty_board_inputs(cx)));
-        cx.new(|cx| EmptyBoardView::new(inputs, cx))
-    }
-
     /// Whether the empty board is what the board draws this frame.
     pub(super) fn empty_board_shown(&self, cx: &gpui::App) -> bool {
         self.visible_indices(cx).is_empty()
     }
 
-    /// What the empty board draws: the CLIs found, the ways to start that
-    /// would do something now, and the Threads used last.
-    pub(super) fn empty_board_inputs(&self, cx: &gpui::App) -> EmptyBoardInputs {
-        use ferrite_ui::icons;
-        let mut rows = vec![
-            StartRow::new(
-                "cockpit::NewThread",
-                icons::PLUS,
-                "New thread",
-                Box::new(NewThread),
-            ),
-            StartRow::new(
-                "cockpit::NewWorktreeThread",
-                icons::BRANCH,
-                "New worktree thread",
-                Box::new(NewWorktreeThread),
-            ),
-        ];
-        if !self.parked_threads_all().is_empty() {
-            rows.push(StartRow::new(
-                "cockpit::ReopenThread",
-                icons::REFRESH,
-                "Reopen last",
-                Box::new(ReopenThread),
-            ));
-        }
-        rows.push(StartRow::new(
-            "palette::Toggle",
-            icons::SEARCH,
-            "Search threads and commands",
-            Box::new(crate::palette::Toggle),
-        ));
-
+    /// The empty board over the `EMPTY_RECENT_MAX` Threads used last, open
+    /// or parked, newest first (R13).
+    pub(super) fn empty_board(&self, cx: &mut Context<Self>) -> Div {
         let now = ferrite_core::clock::system_time();
         let mut recent: Vec<ThreadKey> = self.cockpit.read(cx).threads();
         let side_chat = self.panel.side_chat.read(cx);
@@ -83,47 +44,29 @@ impl CockpitView {
         let recent = recent
             .into_iter()
             .map(|thread| {
-                let nav::ThreadRow {
-                    name,
-                    status,
-                    project,
-                    ..
-                } = self.thread_row(thread, cx);
+                let nav::ThreadRow { name, project, .. } = self.thread_row(thread, cx);
                 RecentRow {
                     thread,
-                    status,
                     name,
                     project,
                     age: self
                         .facts
                         .last_used(thread)
                         .map(|at| ferrite_ui::age::since_label(at, now)),
-                    open: self.pane_for(thread).is_some(),
                 }
             })
             .collect();
-        EmptyBoardInputs {
-            cli_versions: self.environment.cli_versions.clone(),
-            rows,
-            recent,
-        }
+        let open = cx.listener(|view, thread: &ThreadKey, _, cx| view.open_recent(*thread, cx));
+        ferrite_nav::empty_board::empty_board(recent, open, cx)
     }
 
-    /// An empty board's row: the way to start it runs, or the recent
-    /// Thread it opens.
-    pub(super) fn on_empty_board_event(
-        &mut self,
-        _: &Entity<EmptyBoardView>,
-        event: &EmptyBoardEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match event {
-            EmptyBoardEvent::Run(action) => window.dispatch_action(action.boxed_clone(), cx),
-            EmptyBoardEvent::Focus(thread) => self.focus_thread(*thread, cx),
-            EmptyBoardEvent::Revive(thread) => {
-                self.revive_thread(*thread, cx);
-            }
+    /// A recent Thread pressed on the empty board: focused where a Pane
+    /// shows it, brought back where none does.
+    fn open_recent(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
+        if self.pane_for(thread).is_some() {
+            self.focus_thread(thread, cx);
+        } else {
+            self.revive_thread(thread, cx);
         }
     }
 

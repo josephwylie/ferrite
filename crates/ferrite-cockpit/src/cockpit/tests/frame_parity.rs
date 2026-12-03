@@ -27,49 +27,13 @@ fn solo_on(
     (view, fake, cx)
 }
 
-/// F-13, through the window: the empty board offers only what would do
-/// something (no parked Thread to reopen here, no Thread used last), the
-/// window hands its list the keys, and ⏎ runs the way the cursor is on.
-/// The list's own walk is `ferrite_nav::empty_board`'s tests'.
-#[gpui::test]
-fn the_empty_board_offers_only_what_would_do_something(cx: &mut TestAppContext) {
-    let (core, _fake) = cockpit("frame-empty-board", 0);
-    bind_production_keys(cx);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
-    tick(cx);
-    cx.simulate_keystrokes("cmd-w");
-    tick(cx);
-    assert!(cx.debug_bounds("empty-board").is_some());
-    for at in 0..3 {
-        assert!(debug_bounds(cx, format!("empty-board-command-{at}")).is_some());
-    }
-    assert!(
-        debug_bounds(cx, "empty-board-command-3".to_string()).is_none(),
-        "no `Reopen last` with nothing to reopen"
-    );
-    assert!(cx.debug_bounds("empty-board-recent").is_none(), "no Thread used last");
-    let cursor = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |view, cx| view.empty_board.read(cx).cursor());
-    cx.simulate_keystrokes("down");
-    tick(cx);
-    assert_eq!(cursor(cx), 1, "the window handed the list the keys");
-    cx.simulate_keystrokes("up");
-    tick(cx);
-    assert_eq!(cursor(cx), 0);
-    // Its first row, a new Thread, leaves the empty board.
-    cx.simulate_keystrokes("enter");
-    tick(cx);
-    assert!(cx.debug_bounds("empty-board").is_none());
-}
-
 /// F-13, through the window: closing the last Pane leaves the empty board,
-/// which offers `Reopen last` and the Thread under Recent once a Thread is
-/// parked. A press answers as the keys do: the recent Thread's row brings
-/// it back on the board, and a way to start does what its row says, a new
-/// Thread taking the empty board's place.
+/// the prototype's: its question over the Threads used last, and no ways
+/// to start of its own (⌘N starts one from anywhere). A press on a recent
+/// Thread brings it back on the board.
 #[gpui::test]
-fn the_empty_board_answers_a_press(cx: &mut TestAppContext) {
-    let (core, _fake) = cockpit("frame-empty-board-press", 1);
+fn the_empty_board_lists_the_threads_used_last(cx: &mut TestAppContext) {
+    let (core, _fake) = cockpit("frame-empty-board", 1);
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1440.), px(900.)));
@@ -80,10 +44,7 @@ fn the_empty_board_answers_a_press(cx: &mut TestAppContext) {
     tick(cx);
     view.read_with(cx, |view, _| assert!(view.panes.is_empty()));
     assert!(cx.debug_bounds("empty-board").is_some());
-    assert!(
-        debug_bounds(cx, "empty-board-command-3".to_string()).is_some(),
-        "`Reopen last`, with a Thread parked"
-    );
+    assert!(cx.debug_bounds("start-hero").is_some());
     let recent = bounds(cx, format!("empty-board-recent-{}", thread.thread().get()));
     cx.simulate_click(recent.center(), gpui::Modifiers::none());
     tick(cx);
@@ -92,11 +53,9 @@ fn the_empty_board_answers_a_press(cx: &mut TestAppContext) {
 
     cx.simulate_keystrokes("cmd-w");
     tick(cx);
-    let start = bounds(cx, "empty-board-command-0".to_string());
-    cx.simulate_click(start.center(), gpui::Modifiers::none());
+    cx.simulate_keystrokes("cmd-n");
     tick(cx);
-    assert!(cx.debug_bounds("empty-board").is_none(), "New thread left the empty board");
-    assert!(view.read_with(cx, |view, _| view.pane_for(thread).is_none()));
+    assert!(cx.debug_bounds("empty-board").is_none(), "⌘N left the empty board");
 }
 
 /// The nav's foot is Claude's account row alone: no view switcher over it

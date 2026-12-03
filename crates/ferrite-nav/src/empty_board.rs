@@ -1,424 +1,83 @@
-//! The board with nothing on it (F-13): the home. One calm column, centred
-//! a touch above the middle: the greeting (`components::greeting`), the
-//! provider CLIs Ferrite found, the ways to start as rows with their keys,
-//! and the four Threads used last.
+//! The board with nothing on it (F-13): the home, the prototype's empty
+//! board. Its `.empty` centre (`pane::start_block`) asks `What should we
+//! work on?` over the Threads used last (R13), a row each that opens it.
+//! ⌘N, ⌘⇧N and ⌘K start work from anywhere, so the home lists no ways to
+//! start of its own.
 //!
-//! In the chrome's grammar (theme `EMPTY_*`, SPEC §2, §5.8): sentence-case
-//! labels, an icon column, keys read from the key table in `TEXT_2`, the
-//! selection a rounded `SEL` row and the rest the row hover.
-//!
-//! The rows are a list with its own focus and key context (`EmptyBoard`):
-//! `empty_board::Next` / `Previous` move the selection, `Run` does what the
-//! row says (the floats package binds ↑ ↓ ⏎). A press does the same.
-//!
-//! Its state lives in a view of its own (ADR 0041), `EmptyBoardView`: the
-//! row selected and the list's focus, which its own keys and presses
-//! write. The window holds it for its life, so the selection is where it
-//! was left at the next visit. What it draws of the window it reads
-//! through a `Source<EmptyBoardInputs>` the window makes over itself; what
-//! a row asks it says as an `EmptyBoardEvent`. Whether it shows, the ways
-//! to start, the Threads used last and the CLI probe whose versions it
-//! names stay the window's.
+//! It holds no state: the window says which Threads were used last and
+//! what a press on one does.
 
 use ferrite_core::ThreadKey;
-use ferrite_pane::mark::{mark, RowStatus};
-use ferrite_ui::pointer::{Pointer, PointerPressed};
-use ferrite_ui::source::Source;
+use ferrite_pane::pane::{in_column, start_block, Hero};
+use ferrite_ui::components;
+use ferrite_ui::icons;
+use ferrite_ui::theme::*;
 use gpui::prelude::*;
-use gpui::{
-    actions, div, px, rgb, AnyElement, ClickEvent, Context, Div, EventEmitter, FocusHandle,
-    SharedString, Stateful, Window,
-};
+use gpui::{div, px, rgb, App, Div, SharedString, Window};
 
-actions!(empty_board, [Next, Previous, Run]);
-
-/// The key context the list holds focus under.
-pub const KEY_CONTEXT: &str = "EmptyBoard";
-
-/// One way to start: the action's name in the key table (its chord), its
-/// icon, what the row says (the palette's words for the same command), and
-/// what it dispatches.
-pub struct StartRow {
-    action: &'static str,
-    icon: &'static str,
-    verb: &'static str,
-    run: Box<dyn gpui::Action>,
-}
-
-impl StartRow {
-    pub fn new(
-        action: &'static str,
-        icon: &'static str,
-        verb: &'static str,
-        run: Box<dyn gpui::Action>,
-    ) -> Self {
-        Self {
-            action,
-            icon,
-            verb,
-            run,
-        }
-    }
-}
-
-/// A Thread used lately, as its nav row says it (its mark, name and
-/// Project), how long since, and whether a Pane shows it.
+/// A Thread used lately: its name, its Project and how long since.
 pub struct RecentRow {
     pub thread: ThreadKey,
-    pub status: RowStatus,
     pub name: SharedString,
     pub project: Option<SharedString>,
     pub age: Option<SharedString>,
-    pub open: bool,
 }
 
-/// What the empty board draws from the window.
-pub struct EmptyBoardInputs {
-    /// The CLIs' versions, once probed: (claude, codex).
-    pub cli_versions: Option<(SharedString, SharedString)>,
-    /// The ways to start, in order: only those that would do something
-    /// now (a parked Thread to reopen), as the palette offers them.
-    pub rows: Vec<StartRow>,
-    /// R13: the four Threads used last, open or parked.
-    pub recent: Vec<RecentRow>,
-}
-
-/// What the empty board's rows ask of the window.
-pub enum EmptyBoardEvent {
-    /// A way to start: the action its row dispatches.
-    Run(Box<dyn gpui::Action>),
-    /// A recent Thread a Pane shows: focus it.
-    Focus(ThreadKey),
-    /// A recent Thread no Pane shows: bring it back.
-    Revive(ThreadKey),
-}
-
-/// The empty board: its selected row and its list's focus.
-pub struct EmptyBoardView {
-    inputs: Source<EmptyBoardInputs>,
-    /// The way to start that ⏎ runs.
-    cursor: usize,
-    /// The list's own focus, which the root's focus pump hands the
-    /// keyboard while the empty board shows.
-    focus: FocusHandle,
-}
-
-impl EventEmitter<EmptyBoardEvent> for EmptyBoardView {}
-
-/// A home row's frame: `EMPTY_ROW_H`, the icon column, the label filling
-/// the row, `trail` at the right.
-fn home_row(
-    id: impl Into<gpui::ElementId>,
-    mark: AnyElement,
-    label: Div,
-    trail: Div,
-) -> Stateful<Div> {
-    use ferrite_ui::theme::*;
+/// The empty board over `recent`, newest first; a press on a row asks
+/// `open` for its Thread.
+pub fn empty_board(
+    recent: Vec<RecentRow>,
+    open: impl Fn(&ThreadKey, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    let open = std::rc::Rc::new(open);
+    let rows = div().flex().flex_col().gap(px(HAIRLINE_W)).children(
+        recent.into_iter().map(|row| {
+            let open = open.clone();
+            let thread = row.thread;
+            recent_row(row, cx).on_click(move |_, window, cx| open(&thread, window, cx))
+        }),
+    );
     div()
-        .id(id)
+        .debug_selector(|| "empty-board".into())
+        .flex_1()
         .flex()
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(S5))
-        .w_full()
+        .flex_col()
         .min_w_0()
-        .h(px(EMPTY_ROW_H))
-        .px(px(S5))
-        .rounded(px(R_CTL))
-        .whitespace_nowrap()
-        .child(
-            div()
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .justify_center()
-                .w(px(EMPTY_ICON_W))
-                .child(mark),
-        )
-        .child(label.flex_1().min_w_0().truncate())
-        .child(
-            trail
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .gap(px(S5))
-                .text_size(px(T_SM))
-                .text_color(rgb(TEXT_2)),
-        )
+        // The rows stand in the Composer's column, over its `S5` foot.
+        .child(start_block(Hero::Scratch, Some(in_column(rows).pb(px(S5)).into_any_element())).under_head())
 }
 
-/// `claude 2.1.316 · codex 0.166.0`: the provider CLIs found, each led
-/// by its logomark, one dim `T_SM` line. Nothing until the probe
-/// lands, and the plain fact when it found neither.
-fn cli_facts(cli_versions: Option<&(SharedString, SharedString)>) -> Option<Div> {
-    use ferrite_ui::theme::*;
-    let (claude, codex) = cli_versions?;
-    let version = |found: &SharedString| -> Option<SharedString> {
-        (!found.starts_with("not found"))
-            .then(|| {
-                found
-                    .split(" \u{b7} ")
-                    .next()
-                    .unwrap_or_default()
-                    .to_string()
-            })
-            .filter(|version| !version.is_empty())
-            .map(SharedString::from)
-    };
-    let found: Vec<(&'static str, u32, &'static str, SharedString)> = [
-        (
-            ferrite_ui::icons::CLAUDE,
-            PROVIDER_CLAUDE,
-            "claude",
-            version(claude),
-        ),
-        (
-            ferrite_ui::icons::CODEX,
-            PROVIDER_CODEX,
-            "codex",
-            version(codex),
-        ),
-    ]
-    .into_iter()
-    .filter_map(|(glyph, ink, name, version)| version.map(|v| (glyph, ink, name, v)))
-    .collect();
-    let line = div()
-        .debug_selector(|| "empty-board-facts".into())
+/// A recent Thread's row, the prototype's `.nrow` (`components::row_button`):
+/// the clock, its name in `TEXT`, then its Project and its age, `AGE_W`
+/// wide at the right, in `TEXT_3`.
+fn recent_row(row: RecentRow, cx: &App) -> gpui::component::button::Button {
+    let RecentRow {
+        thread,
+        name,
+        project,
+        age,
+    } = row;
+    let selector = format!("empty-board-recent-{}", thread.thread().get());
+    let content = div()
         .flex()
+        .flex_1()
+        .min_w_0()
         .items_center()
         .gap(px(S4))
-        .whitespace_nowrap()
-        .text_size(px(T_SM))
-        .line_height(px(LH_SM))
-        .text_color(rgb(TEXT_2));
-    if found.is_empty() {
-        return Some(line.child("No provider CLI found"));
-    }
-    Some(
-        found
-            .into_iter()
-            .enumerate()
-            .fold(line, |line, (at, (glyph, ink, name, version))| {
-                line.when(at > 0, |line| line.child("\u{b7}")).child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(S2))
-                        .child(
-                            ferrite_ui::icons::icon(glyph, ICON_SM, ink)
-                                .mt(px(-HAIRLINE_W)),
-                        )
-                        .child(SharedString::from(format!("{name} {version}"))),
-                )
-            }),
-    )
-}
-
-/// A bound action's first keystroke as a shortcut spells it, from this
-/// platform's key table: `cmd-shift-n` → `cmd-shift-N`, which
-/// `components::key_combo` draws tight with glyph modifiers, `⌘⇧N`.
-pub fn key_label(action: &str) -> Option<SharedString> {
-    ferrite_ui::components::bound_chord(action).map(SharedString::from)
-}
-
-impl EmptyBoardView {
-    pub fn new(inputs: Source<EmptyBoardInputs>, cx: &mut Context<Self>) -> Self {
-        Self {
-            inputs,
-            cursor: 0,
-            focus: cx.focus_handle(),
-        }
-    }
-
-    /// The way to start that ⏎ runs.
-    pub fn cursor(&self) -> usize {
-        self.cursor
-    }
-
-    /// The list's own focus, which the window hands the keyboard while the
-    /// empty board shows.
-    pub fn focus(&self) -> &FocusHandle {
-        &self.focus
-    }
-
-    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let Some(inputs) = self.inputs.read(&(), cx) else {
-            return;
-        };
-        let count = inputs.rows.len() as isize;
-        let at = (self.cursor as isize).min(count - 1);
-        let next = (at + delta).rem_euclid(count) as usize;
-        if next != self.cursor {
-            self.cursor = next;
-            cx.notify();
-        }
-    }
-
-    fn run(&mut self, at: usize, cx: &mut Context<Self>) {
-        let Some(inputs) = self.inputs.read(&(), cx) else {
-            return;
-        };
-        let rows = inputs.rows;
-        let at = at.min(rows.len() - 1);
-        let Some(row) = rows.into_iter().nth(at) else {
-            return;
-        };
-        self.cursor = at;
-        cx.emit(EmptyBoardEvent::Run(row.run));
-        cx.notify();
-    }
-}
-
-impl Render for EmptyBoardView {
-    /// The board with no Pane on it (see the module doc).
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        use ferrite_ui::theme::*;
-        let Some(EmptyBoardInputs {
-            cli_versions,
-            rows,
-            recent,
-        }) = self.inputs.read(&(), cx)
-        else {
-            return div();
-        };
-        let head = div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(S3))
-            .child(ferrite_ui::components::greeting())
-            .children(cli_facts(cli_versions.as_ref()));
-
-        let mut actions = div()
-            .debug_selector(|| "empty-board-commands".into())
-            .track_focus(&self.focus)
-            .key_context(KEY_CONTEXT)
-            .on_action(cx.listener(|board, _: &Next, _, cx| board.step(1, cx)))
-            .on_action(cx.listener(|board, _: &Previous, _, cx| board.step(-1, cx)))
-            .on_action(cx.listener(|board, _: &Run, _, cx| board.run(board.cursor, cx)))
-            .flex()
-            .flex_col()
-            .w_full();
-        // The rows offered can shrink under the cursor (the last parked
-        // Thread reopened): it holds on the last.
-        let cursor = self.cursor.min(rows.len() - 1);
-        for (at, row) in rows.into_iter().enumerate() {
-            let StartRow {
-                action,
-                icon: glyph,
-                verb,
-                ..
-            } = row;
-            let selected = at == cursor;
-            let keys = key_label(action);
-            let row = home_row(
-                ("empty-board-command", at),
-                ferrite_ui::icons::icon(glyph, ICON_LG, TEXT).into_any_element(),
-                div().text_color(rgb(TEXT)).child(verb),
-                div().children(keys.map(|keys| {
-                    ferrite_ui::components::key_combo(&keys, TEXT_2)
-                        .font_family(FONT_UI)
-                        .text_size(px(T_SM))
-                })),
-            )
-            .debug_selector(move || format!("empty-board-command-{at}"));
-            let row = if selected {
-                row.bg(SEL).cursor_pointer()
-            } else {
-                row.hover_row(format!("empty-board-command-{at}"))
-                    .press_row()
-            };
-            actions = actions.child(row.on_click(
-                cx.listener(move |board, _: &ClickEvent, _, cx| board.run(at, cx)),
-            ));
-        }
-
-        let any_recent = !recent.is_empty();
-        let recent_rows = recent.into_iter().map(
-            |RecentRow {
-                 thread,
-                 status,
-                 name,
-                 project,
-                 age,
-                 open,
-             }| {
-                home_row(
-                    ("empty-board-recent", thread.thread().get() as usize),
-                    mark(status, false),
-                    div().text_color(rgb(TEXT)).child(name),
-                    div()
-                        .children(project)
-                        .children(age.filter(|age| !age.is_empty())),
-                )
-                .debug_selector(move || format!("empty-board-recent-{}", thread.thread().get()))
-                .hover_row(format!("empty-board-recent-{}", thread.thread().get()))
-                .press_row()
-                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                    cx.emit(if open {
-                        EmptyBoardEvent::Focus(thread)
-                    } else {
-                        EmptyBoardEvent::Revive(thread)
-                    });
-                }))
-            },
-        );
-        let recent_list = any_recent.then(|| {
+        .child(icons::icon(icons::CLOCK_FACE, ICON_SM, TEXT_2))
+        .child(div().flex_1().min_w_0().truncate().text_color(rgb(TEXT)).child(name))
+        .children(project.map(|project| div().flex_shrink_0().text_color(rgb(TEXT_3)).child(project)))
+        .child(
             div()
-                .debug_selector(|| "empty-board-recent".into())
-                .flex()
-                .flex_col()
-                .w_full()
-                // A section heading, as the nav's and the palette's, on the
-                // labels' edge.
-                .child(
-                    div()
-                        .pl(px(S5 + EMPTY_ICON_W + S5))
-                        .pb(px(S3))
-                        .text_size(px(T_SM))
-                        .line_height(px(LH_SM))
-                        .font_weight(W_LABEL)
-                        .text_color(rgb(TEXT_2))
-                        .child("Recent"),
-                )
-                .children(recent_rows)
-        });
-
-        let column = div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .flex_shrink_0()
-            .w_full()
-            .max_w(px(TX_W))
-            .gap(px(EMPTY_SECTION_GAP))
-            .child(head)
-            .child(actions)
-            .children(recent_list);
-        div()
-            .debug_selector(|| "empty-board".into())
-            .flex_1()
-            .flex()
-            .flex_col()
-            .items_center()
-            .min_w_0()
-            .overflow_hidden()
-            .p(px(EMPTY_PAD))
-            .font_family(FONT_UI)
-            .text_size(px(T_MD))
-            .line_height(px(LH_LG))
-            .text_color(rgb(TEXT))
-            // Centred, a touch above the middle (`EMPTY_LIFT`), and pinned
-            // to the top once it no longer fits.
-            .child(div().flex_1().min_h_0())
-            .child(column)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .pb(window.viewport_size().height * EMPTY_LIFT),
-            )
-    }
+                .flex_shrink_0()
+                .w(px(AGE_W))
+                .text_right()
+                .text_color(rgb(TEXT_3))
+                .children(age),
+        );
+    components::row_button(SharedString::from(selector.clone()), content, false, cx)
+        .debug_selector(move || selector.clone())
 }
 
 #[cfg(test)]

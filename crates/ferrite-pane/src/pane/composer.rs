@@ -547,10 +547,11 @@ pub(super) fn composer_card(view: &PaneView, transcript: Option<&Transcript>, st
     .child(in_column(field))
 }
 
-/// One row of the Composer stack: at most `COMPOSER_W`, `S6` in from the
-/// card's sides, centred as the transcript is, so the card frames the
-/// messages it follows.
-pub(super) fn in_column(row: impl IntoElement) -> Div {
+/// One row of the Composer stack, the prototype's `.composer-wrap`: at
+/// most `COMPOSER_W`, `S6` in from the card's sides, centred as the
+/// transcript is, so the card frames the messages it follows. The empty
+/// board's recent Threads stand in it too.
+pub fn in_column(row: impl IntoElement) -> Div {
     div()
         .flex()
         .justify_center()

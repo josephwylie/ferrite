@@ -454,8 +454,6 @@ pub struct CockpitView {
     prs: Entity<ferrite_prs::prs::PrsView>,
     /// The Tasks whose needs-you toast stands, and the state it announced.
     task_toasts: std::collections::HashMap<(MachineId, String), ferrite_core::factory_board::Status>,
-    /// The empty board: its selected row and the list's own focus.
-    empty_board: Entity<ferrite_nav::empty_board::EmptyBoardView>,
     /// Each Thread's reader slot (its Review) sliding open or shut
     /// (`beside.rs`).
     reader_slides: beside::ReaderSlides,
@@ -753,7 +751,6 @@ impl CockpitView {
             .detach();
         let sheets = cx.new(|_| sheets::Sheets::default());
         cx.subscribe(&sheets, Self::on_sheets_event).detach();
-        let empty_board = Self::new_empty_board(cx);
         let files = Self::new_files(cx);
         let terminals = Self::new_terminals(cx);
         let changes = Self::new_changes(cx);
@@ -856,7 +853,6 @@ impl CockpitView {
             destination: None,
             prs,
             task_toasts: Default::default(),
-            empty_board,
             reader_slides: Default::default(),
             machines,
         };
@@ -1459,7 +1455,6 @@ impl CockpitView {
             cx.subscribe_in(&self.browsers.chrome, window, Self::on_browser_chrome_event),
             cx.subscribe_in(&self.browsers.dialog, window, Self::on_browser_dialog_event),
             cx.subscribe_in(&self.browsers.review, window, Self::on_browser_review_event),
-            cx.subscribe_in(&self.empty_board, window, Self::on_empty_board_event),
             cx.subscribe_in(&self.composer_menu, window, Self::on_composer_menu_event),
         ]);
     }
@@ -1806,16 +1801,12 @@ impl CockpitView {
                 })
             })
             .unwrap_or_else(|| self.focus.clone());
-        // The empty board's list holds the keyboard while it shows (F-13):
-        // its rows answer ↑ ↓ ⏎ under the `EmptyBoard` context.
         let wanted = if lost {
             self.focus.clone()
         } else if let Some(focus) = self.factory_focus(window, cx) {
             focus
         } else if !self.rename.is_open() && self.prs_shown() {
             self.prs.read(cx).focus().clone()
-        } else if !self.rename.is_open() && self.empty_board_shown(cx) {
-            self.empty_board.read(cx).focus().clone()
         } else {
             wanted
         };
@@ -1905,14 +1896,6 @@ impl CockpitView {
         let panel_w = self.panel_column_w(cx);
         let frame = empty_board::board_frame;
         let visible = self.visible_indices(cx);
-        // The empty board names the provider CLIs it found: ask once.
-        if self.cockpit.read(cx).environment_available()
-            && self.empty_board_shown(cx)
-            && !cfg!(test)
-            && self.environment.board_asks()
-        {
-            self.probe_cli_versions(cx);
-        }
         let grid = if !self.cockpit.read(cx).environment_available() {
             frame(false).flex().child(self.no_environment(cx))
         } else if self.factory().is_some() {
@@ -1933,7 +1916,7 @@ impl CockpitView {
         } else if visible.is_empty() {
             // Nothing open: the board says how to start instead of lying
             // blank.
-            frame(true).flex().child(self.empty_board.clone())
+            frame(true).flex().child(self.empty_board(cx))
         } else {
             // The shown Pane, the whole board. No tree lays out slots
             // here, so none of its sizes stands.

@@ -1212,28 +1212,12 @@ pub const DRAG_SOURCE_OPACITY: f32 = 0.5;
 /// enough that the board under it still reads.
 pub const DRAG_GHOST_OPACITY: f32 = 0.86;
 
-/// **The home**: what an empty board shows — the steel mark `HOME_MARK_H`
-/// tall, then `S6` lower the greeting (`components::greeting`)
-/// in `T_2XL` on its own line height, centred.
-pub const HOME_MARK_H: f32 = 2.0 * LH_LG;
+/// The heading's line height, the prototype's `.ask-h`: `T_2XL` at 1.2.
 pub const LH_HOME_TITLE: f32 = T_2XL * 1.2;
-/// The empty board: one column, the reading column's `TX_W`
-/// wide as the Composer is (narrower in a narrow board, `EMPTY_PAD` clear
-/// of its edges), centred over a foot `EMPTY_LIFT` of the window's height
-/// (the prototype's `8vh`: the optical centre is above the measured one).
-/// Under the
-/// greeting, `S3` down, the CLIs found in `T_SM`; then,
-/// `EMPTY_SECTION_GAP` apart, the start actions and the recent Threads.
-pub const EMPTY_PAD: f32 = S7;
+/// The empty board and a draft's centre (`pane::start_block`) stand over a
+/// foot `EMPTY_LIFT` of the window's height (the prototype's `8vh`: the
+/// optical centre is above the measured one).
 pub const EMPTY_LIFT: f32 = 0.08;
-pub const EMPTY_SECTION_GAP: f32 = S7 + S4;
-/// A home row (an action or a recent Thread): `EMPTY_ROW_H`, radius
-/// `R_CTL`, `S5` in; an `EMPTY_ICON_W` column for its
-/// icon or state mark, `S5` before the label; the key or the
-/// project and age at the right in `T_SM` `TEXT_2`. The selected
-/// action is `SEL`, the rest the row hover.
-pub const EMPTY_ROW_H: f32 = LH_LG + S5;
-pub const EMPTY_ICON_W: f32 = ICON_LG;
 /// How many recent Threads the empty board lists (R13).
 pub const EMPTY_RECENT_MAX: usize = 4;
 

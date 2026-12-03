@@ -39,6 +39,7 @@ pub use composer::{
     toolbar_chip, ComposerControls, PrimaryActions,
 };
 use composer::{composer_card, head_face, ComposerStack};
+pub use composer::in_column;
 pub use menus::{menu_popover, menu_row, picker_row, MenuRow};
 use output::{call_body, render_diff, running_tests, step_diff, step_diff_lines};
 pub use output::{diff_number_cells, test_elbow, trail_diff_stat, DiffKind, DiffPaint, TestElbow};
@@ -1033,29 +1034,30 @@ pub enum Hero {
     Scratch,
 }
 
-/// A draft's or an empty Thread's centre, the prototype's `.empty`: the
-/// hero, `S6` over a draft's Composer, centred less `EMPTY_LIFT` of the
-/// window's height at its foot (the optical centre is above the measured
-/// one).
-fn start_block(hero: Hero, composer: Option<AnyElement>) -> StartBlock {
+/// A draft's, an empty Thread's or the empty board's centre, the
+/// prototype's `.empty`: the hero, `S6` over its `body` (a draft's
+/// Composer, the empty board's recent Threads), centred less `EMPTY_LIFT`
+/// of the window's height at its foot (the optical centre is above the
+/// measured one).
+pub fn start_block(hero: Hero, body: Option<AnyElement>) -> StartBlock {
     StartBlock {
         hero,
-        composer,
+        body,
         under_head: false,
     }
 }
 
 #[derive(IntoElement)]
-struct StartBlock {
+pub struct StartBlock {
     hero: Hero,
-    composer: Option<AnyElement>,
+    body: Option<AnyElement>,
     under_head: bool,
 }
 
 impl StartBlock {
     /// Centred in the whole card, the view head's room too: a draft's
-    /// head names nothing, and the prototype's draft has none.
-    fn under_head(mut self) -> Self {
+    /// head names nothing, and the prototype's draft and board have none.
+    pub fn under_head(mut self) -> Self {
         self.under_head = true;
         self
     }
@@ -1075,9 +1077,9 @@ impl RenderOnce for StartBlock {
             .pb(px(height * theme::EMPTY_LIFT))
             .child(
                 start_hero(self.hero, height)
-                    .when(self.composer.is_some(), |hero| hero.mb(px(theme::S6))),
+                    .when(self.body.is_some(), |hero| hero.mb(px(theme::S6))),
             )
-            .children(self.composer)
+            .children(self.body)
     }
 }
 

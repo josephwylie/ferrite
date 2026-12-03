@@ -446,11 +446,6 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
             "decision::Amend",
             Some("Decision > ComposerEmpty"),
         ),
-        // The empty board's key list (`new thread ⌘N`, …): ↑↓ walk it, ⏎
-        // runs the selected row.
-        ("up".into(), "empty_board::Previous", Some("EmptyBoard")),
-        ("down".into(), "empty_board::Next", Some("EmptyBoard")),
-        ("enter".into(), "empty_board::Run", Some("EmptyBoard")),
         // The PRs destination: ↑↓ walk its list, ⏎ opens the marked PR, esc
         // goes back to the list, then closes the view.
         ("up".into(), "pull_requests::Previous", Some("PullRequests")),
@@ -1202,7 +1197,7 @@ mod tests {
     /// Every float's keys sit in its own context; `?` opens the shortcuts sheet only where no text is
     /// being typed; ⌘⌫ parks from an empty line or with no text field.
     #[test]
-    fn the_floats_and_the_empty_board_have_their_keys() {
+    fn the_floats_have_their_keys() {
         for platform in [Platform::Mac, Platform::Windows] {
             let table = bindings(platform);
             for (key, action, context) in [
@@ -1225,9 +1220,6 @@ mod tests {
                 ("down", "shortcuts::ScrollDown", "Shortcuts"),
                 ("escape", "shortcuts::Dismiss", "Shortcuts"),
                 ("enter", NO_ACTION, "Shortcuts"),
-                ("up", "empty_board::Previous", "EmptyBoard"),
-                ("down", "empty_board::Next", "EmptyBoard"),
-                ("enter", "empty_board::Run", "EmptyBoard"),
                 ("?", "shortcuts::Toggle", "ComposerEmpty"),
             ] {
                 assert!(

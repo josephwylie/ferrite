@@ -172,7 +172,6 @@ fn prepare(
         "2.1.289 \u{b7} /usr/local/bin/claude".into(),
         "0.160.0 \u{b7} /usr/local/bin/codex".into(),
     ));
-    view.environment.hold_board_ask();
     // The nav foot's `Ferrite 0.5`.
     view.facts.set_branches(
         branches
