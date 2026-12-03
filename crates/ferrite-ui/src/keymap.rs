@@ -465,11 +465,6 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         ("enter".into(), "palette::Confirm", Some("Palette")),
         ("tab".into(), "palette::SelectNext", Some("Palette")),
         ("escape".into(), "palette::Dismiss", Some("Palette")),
-        // ← → change ⌘K's type tab on an empty line; with text they move
-        // the caret (`Palette::step_tab` hands them on). After the
-        // Composer's own arrows, so they win on the palette's line.
-        ("left".into(), "palette::PreviousType", Some("Palette")),
-        ("right".into(), "palette::NextType", Some("Palette")),
         // The model picker's own keys on its search line, after the
         // Composer's so they win there: ↑↓ walk the list or the Reasoning
         // column, ⏎ picks in it, ← → cross between them, ⌘1–⌘9 pick the
@@ -1216,8 +1211,6 @@ mod tests {
                 ("enter", "palette::Confirm", "Palette"),
                 ("tab", "palette::SelectNext", "Palette"),
                 ("escape", "palette::Dismiss", "Palette"),
-                ("left", "palette::PreviousType", "Palette"),
-                ("right", "palette::NextType", "Palette"),
                 ("home", "nav::SelectFirst", "NavTree"),
                 ("end", "nav::SelectLast", "NavTree"),
                 ("menu", "nav::OpenMenu", "NavTree"),

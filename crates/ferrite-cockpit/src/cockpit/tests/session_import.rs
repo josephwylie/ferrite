@@ -274,7 +274,7 @@ fn the_import_picker_fills_when_the_listing_answers(cx: &mut TestAppContext) {
 
     cx.simulate_keystrokes("cmd-k");
     tick(cx);
-    cx.simulate_input("import a session");
+    cx.simulate_input("import a past session");
     tick(cx);
     cx.simulate_keystrokes("enter");
     tick(cx);
@@ -381,7 +381,7 @@ fn palette_import_over_a_conversation_opens_alongside(cx: &mut TestAppContext) {
 
     cx.simulate_keystrokes("cmd-k");
     tick(cx);
-    cx.simulate_input("import a session");
+    cx.simulate_input("import a past session");
     tick(cx);
     cx.simulate_keystrokes("enter");
     tick(cx);
@@ -528,7 +528,7 @@ fn a_late_listing_is_dropped_by_a_palette_reopened_elsewhere(cx: &mut TestAppCon
 
     cx.simulate_keystrokes("cmd-k");
     tick(cx);
-    cx.simulate_input("import a session");
+    cx.simulate_input("import a past session");
     tick(cx);
     cx.simulate_keystrokes("enter");
     tick(cx);
@@ -576,7 +576,7 @@ fn palette_import_from_the_empty_board_shows_the_import(cx: &mut TestAppContext)
 
     cx.simulate_keystrokes("cmd-k");
     tick(cx);
-    cx.simulate_input("import a session");
+    cx.simulate_input("import a past session");
     tick(cx);
     cx.simulate_keystrokes("enter");
     tick(cx);
@@ -634,7 +634,7 @@ fn a_refused_import_with_no_pane_toasts(cx: &mut TestAppContext) {
 
     cx.simulate_keystrokes("cmd-k");
     tick(cx);
-    cx.simulate_input("import a session");
+    cx.simulate_input("import a past session");
     tick(cx);
     cx.simulate_keystrokes("enter");
     tick(cx);

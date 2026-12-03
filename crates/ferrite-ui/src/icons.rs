@@ -202,6 +202,7 @@ icons![
     "caret-down",
     "spin-ring",
     "tick",
+    "layers",
 ];
 
 pub const SIDEBAR: &str = "icons/sidebar.svg";
@@ -217,6 +218,8 @@ pub const PENCIL: &str = "icons/pencil.svg";
 pub const CHECK: &str = "icons/check.svg";
 /// The model picker's chosen model (the prototype's `tick`).
 pub const TICK: &str = "icons/tick.svg";
+/// The prototype's `layers`: a past session to bring back.
+pub const LAYERS: &str = "icons/layers.svg";
 pub const BRANCH: &str = "icons/branch.svg";
 pub const CODEX: &str = "icons/codex.svg";
 pub const CLAUDE: &str = "icons/claude.svg";

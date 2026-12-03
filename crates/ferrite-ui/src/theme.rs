@@ -1248,7 +1248,7 @@ pub const HERO_SHORT_WINDOW: f32 = 28.0 * S6;
 /// **The Composer is a card**, the prototype's `.composer` (SPEC §5.5): at
 /// most `COMPOSER_W` wide, centred under the reading column, `S5` above
 /// the Pane's foot, `FLOAT` at `R_CARD` in a 1px `LINE_2` laid outside it
-/// (`FLOAT_GLASS` over a draft's art). Top to bottom (`pane::box_composer`):
+/// (`FLOAT_GLASS` over a draft's art). Top to bottom (`pane::composer_card`):
 ///
 /// - **The head** (a draft's, an empty Thread's): a `ROW` over a `LINE`
 ///   holding where the work runs, its pickers `S1` apart.
@@ -1419,17 +1419,10 @@ pub const TOAST_FOOT: f32 = 4.0 * HEAD + TOAST_TOP;
 /// A kit toast at its tallest: its title, a bar or two lines, and the
 /// caption row its buttons end.
 pub const TOAST_KIT_H: f32 = 7.0 * S6;
-pub const PALETTE_TOP: f32 = 7.0 * S4;
-/// 24 — Claude's query, tabs, row marks and footer all start here.
-pub const PALETTE_PAD_X: f32 = S7;
-/// 14 — a row's inset: with `S4` its mark lands
-/// `PALETTE_PAD_X` in, under the input's icon.
-pub const PALETTE_ROW_PAD_X: f32 = PALETTE_PAD_X - S4;
-/// The note a list with nothing to show stands in (`No matches`), centred
-/// in two rows' height, so an empty result does not collapse the dialog.
-pub const PALETTE_EMPTY_H: f32 = 2.0 * ROW;
-/// The key column: wide enough for a four-glyph chord (`⌃⌥⌘K`) at 12px.
-pub const PALETTE_KEYS_W: f32 = S7 + S6;
+/// The palette's head stands this share of the window's height down (the
+/// prototype's `14vh`), centred across the window, its list scrolling past
+/// `PALETTE_MAX_H`.
+pub const PALETTE_TOP_SHARE: f32 = 0.14;
 pub const PALETTE_MAX_H: f32 = 12.0 * ROW;
 /// **Floats are opaque** (FL-15). gpui blurs no element, and a float as a
 /// blurred window of its own is a titled window that takes the keyboard

@@ -22,7 +22,7 @@
   "crates/ferrite-cockpit/src/cockpit/popups.rs": 1,
   "crates/ferrite-cockpit/src/cockpit/sheets.rs": 1,
   "crates/ferrite-cockpit/src/cockpit/view_head.rs": 5,
-  "crates/ferrite-cockpit/src/palette.rs": 3,
+  "crates/ferrite-cockpit/src/palette.rs": 2,
   "crates/ferrite-cockpit/src/shortcuts.rs": 1,
   "crates/ferrite-factory/src/archive.rs": 1,
   "crates/ferrite-factory/src/board.rs": 3,

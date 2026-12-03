@@ -1,19 +1,16 @@
-//! The command palette (⌘K, the prototype's `#palette`): every Thread, the
+//! The command palette (⌘K, the prototype's `.palette`): every Thread, the
 //! Projects to jump to, then every command, filtered as the operator types
 //! (FL-1…FL-5). Scoped, it is also the session import picker.
 //!
-//! The view holds what it shows — the rows, the type tab, the filter's
-//! survivors and the cursor — and draws it as the Claude app's search
-//! (theme's `PALETTE_*`): the input row (the `search` icon, the query or
-//! its `Search` placeholder, the status filter's name at the right while
-//! one is on), ⌘K's type tabs (`All`, then each type it holds; ← → on an
-//! empty line), section headings, rows (a state mark or the command's
-//! icon, the name with its matches lit, the context and the chord at the
-//! right, the cursor row `HOVER`), and the footer — the keys' hints
-//! (`Close esc`, `Change type ← →`) and the cursor row's
-//! working directory or the result count. At rest — `All`, nothing typed
-//! — it lists `Recents` (the Threads used last) and a few `Actions` that
-//! start work; a query or a tab reaches every row. Its keys are
+//! The view holds what it shows — the rows, the filter's survivors and the
+//! cursor — and draws it as the prototype does: the field (`.q`: the
+//! `search` icon, the query or its `Search` placeholder, the status
+//! filter's name at the right while one is on), then the shared menu rows
+//! (`.mi`: the row's icon, the name with its matches lit, its key or its
+//! context at the right as a `.kbd`, the cursor row `HOVER`). At rest —
+//! nothing typed — it lists the Threads used last and the few commands that
+//! start work; a query reaches every row, under the menus' headings. Its
+//! keys are
 //! `palette::*` actions bound in its `Palette` context, which it answers
 //! on its own element (ADR 0041). The cockpit builds the rows as it opens
 //! (`cockpit::palette`, `palette_inputs`) and runs the one chosen: the
@@ -42,7 +39,6 @@ use crate::cockpit::Attention;
 use ferrite_nav::RowStatus;
 use ferrite_pane::composer::{Composer, Edited, Role};
 use ferrite_ui::components;
-use ferrite_ui::pointer::{Pointer, PointerPressed};
 use ferrite_ui::theme::*;
 
 gpui::actions!(
@@ -58,14 +54,11 @@ gpui::actions!(
         SelectPrevious,
         Confirm,
         Dismiss,
-        // ← / → on an empty line: the next or previous type tab.
-        NextType,
-        PreviousType,
     ]
 );
 
 /// What the palette lists: everything (⌘K), the CLI sessions there are
-/// to import (`import a session`, `/import`), or the machines a new
+/// to import (`import a past session`, `/import`), or the machines a new
 /// Project can be made on (`add_project`, T3 Code's `choose-environment`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PaletteScope {
@@ -99,32 +92,9 @@ impl Section {
     }
 }
 
-/// The ⌘K palette's type tabs: `All`, or one section alone. A tab shows
-/// only where the palette holds rows of its section.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Tab {
-    All,
-    Only(Section),
-}
-
-impl Tab {
-    fn title(self) -> &'static str {
-        match self {
-            Tab::All => "All",
-            Tab::Only(section) => section.title(),
-        }
-    }
-
-    fn keeps(self, section: Section) -> bool {
-        match self {
-            Tab::All => true,
-            Tab::Only(only) => only == section,
-        }
-    }
-}
-
-/// How many Threads `All` lists as `Recents` before a query.
-pub(crate) const RECENTS_MAX: usize = 8;
+/// How many Threads ⌘K lists before a query: the ones used last, as the
+/// prototype's two.
+pub(crate) const RECENTS_MAX: usize = 2;
 
 /// The status filter's name, at the input row's right while it is on.
 fn filter_word(filter: Attention) -> &'static str {
@@ -202,9 +172,8 @@ pub(crate) enum Command {
 }
 
 impl Command {
-    /// The few acts `All` offers as `Actions` before a query (the Claude
-    /// app's `New session`): starting work. The rest wait for a query or
-    /// the `Actions` tab.
+    /// The few acts ⌘K offers before a query (the prototype's): starting
+    /// work. The rest wait for a query.
     fn primary(&self) -> bool {
         matches!(
             self,
@@ -212,15 +181,15 @@ impl Command {
         )
     }
 
-    /// The icon in the row's mark column, where the icon family has one
-    /// that says the act (`command-search.png`: `plus`, `branch`, `board`);
-    /// the rest hold the column empty.
+    /// The row's icon, where the icon family has one that says the act
+    /// (the prototype's `edit`, `branch` and `layers`); the rest hold its
+    /// place empty.
     fn icon(&self) -> Option<&'static str> {
         use ferrite_ui::icons::*;
         Some(match self {
-            Command::NewThread
-            | Command::NewThreadIn(_)
-            | Command::NewProject => PLUS,
+            Command::NewThread | Command::NewThreadIn(_) => PEN_LINE,
+            Command::NewProject => FOLDER_PLUS,
+            Command::ImportSession => LAYERS,
             Command::NewWorktreeThread | Command::ReviewBranch => BRANCH,
             Command::ParkThread | Command::ShowParked => ARCHIVE,
             Command::Settings => GEAR,
@@ -274,19 +243,19 @@ pub(crate) enum Act {
 pub(crate) struct Row {
     pub section: Section,
     pub name: SharedString,
-    /// The muted words after the name: a Thread's `perf sweep · working`,
-    /// a command's description. Part of what the query matches.
+    /// The words at the row's right, where it has no key: a Thread's
+    /// Project, a Project's count, a command's description. Part of what
+    /// the query matches.
     pub context: SharedString,
-    /// A Thread's state, or a Project's roll-up: its still mark
-    /// (`RowStatus::face`) and what the status filters read. `None` holds
-    /// the 2-cell column empty and passes every filter.
+    /// A Thread's state, or a Project's roll-up: what the status filters
+    /// read. `None` passes every filter.
     pub status: Option<RowStatus>,
-    /// The footer's line while the cursor is on the row: a Thread's working
-    /// directory.
+    /// The row's tooltip: a Thread's working directory.
     pub detail: Option<SharedString>,
-    /// The key that does the same, as the key table spells it (`cmd-1`).
+    /// The key that does the same, as the key table spells it (`cmd-n`),
+    /// at the row's right in place of its context.
     pub keys: Option<String>,
-    /// When the operator last used it (a Thread): `All`'s `Recents` order.
+    /// When the operator last used it (a Thread): the resting order.
     pub used: Option<std::time::SystemTime>,
     pub act: Act,
 }
@@ -343,9 +312,10 @@ pub(crate) type Listed = (
 /// over them, and the input line.
 pub(crate) struct Palette {
     pub scope: PaletteScope,
-    /// The type tab (⌘K only; the other scopes are one type already).
-    pub tab: Tab,
     rows: Vec<Row>,
+    /// The Thread on screen, which ⌘K at rest leaves out of its recents:
+    /// the operator is already there.
+    here: Option<ThreadKey>,
     shown: Vec<Shown>,
     cursor: usize,
     /// What the list says while it holds no rows at all — a list the query
@@ -364,10 +334,11 @@ impl EventEmitter<PaletteEvent> for Palette {}
 
 impl Palette {
     /// A palette over `rows` (already in the order it draws them), its line
-    /// seeded with `query`.
+    /// seeded with `query`, opened over the Thread `here`.
     pub(crate) fn new(
         scope: PaletteScope,
         rows: Vec<Row>,
+        here: Option<ThreadKey>,
         query: &str,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -386,8 +357,8 @@ impl Palette {
         });
         let mut palette = Self {
             scope,
-            tab: Tab::All,
             rows,
+            here,
             shown: Vec::new(),
             cursor: 0,
             empty: NO_MATCHES.into(),
@@ -453,52 +424,10 @@ impl Palette {
     /// cursor returns to the first.
     pub(crate) fn refilter(&mut self, cx: &mut Context<Self>) {
         let query = self.query(cx);
-        self.shown = filter(&self.rows, &query, self.scope, self.tab);
+        self.shown = filter(&self.rows, &query, self.scope, self.here);
         self.cursor = 0;
         self.scroll.scroll_to_item(0);
         cx.notify();
-    }
-
-    /// The type tabs offered: `All`, then each section the rows hold, in
-    /// draw order. None outside ⌘K.
-    pub(crate) fn tabs(&self) -> Vec<Tab> {
-        if self.scope != PaletteScope::All {
-            return Vec::new();
-        }
-        let mut tabs = vec![Tab::All];
-        for row in &self.rows {
-            let tab = Tab::Only(row.section);
-            if !tabs.contains(&tab) {
-                tabs.push(tab);
-            }
-        }
-        tabs
-    }
-
-    /// Show `tab`'s rows; the query stands and filters them.
-    pub(crate) fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        if tab != self.tab {
-            self.tab = tab;
-            self.refilter(cx);
-        }
-    }
-
-    /// ← / →: the next or previous tab, wrapping. With text on the line
-    /// the arrows move the caret instead, as a field's do.
-    fn step_tab(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let tabs = self.tabs();
-        if tabs.is_empty() || !self.query(cx).is_empty() {
-            let caret: Box<dyn gpui::Action> = if delta < 0 {
-                Box::new(ferrite_pane::composer::Left)
-            } else {
-                Box::new(ferrite_pane::composer::Right)
-            };
-            window.dispatch_action(caret, cx);
-            return;
-        }
-        let at = tabs.iter().position(|tab| *tab == self.tab).unwrap_or(0) as isize;
-        let next = tabs[(at + delta).rem_euclid(tabs.len() as isize) as usize];
-        self.set_tab(next, cx);
     }
 
     /// ↑ / ↓: the cursor steps over the survivors, wrapping.
@@ -508,7 +437,8 @@ impl Palette {
         }
         let count = self.shown.len() as isize;
         self.cursor = (self.cursor as isize + delta).rem_euclid(count) as usize;
-        self.scroll.scroll_to_item(self.element_index(self.cursor));
+        let headed = self.headed(&self.query(cx));
+        self.scroll.scroll_to_item(self.element_index(self.cursor, headed));
         cx.notify();
     }
 
@@ -555,16 +485,23 @@ impl Palette {
         self.shown.get(at).map(|shown| shown.lit.as_slice())
     }
 
-    /// Where survivor `at` stands among the list's children: each section
-    /// row counts too.
-    fn element_index(&self, at: usize) -> usize {
+    /// Whether the list heads its sections: ⌘K with a query, whose rows
+    /// mix Threads, Projects and commands. At rest, and in a scoped
+    /// palette, the rows say what they are.
+    fn headed(&self, query: &str) -> bool {
+        self.scope == PaletteScope::All && !query.is_empty()
+    }
+
+    /// Where survivor `at` stands among the list's children: each heading
+    /// counts too.
+    fn element_index(&self, at: usize, headed: bool) -> usize {
         let mut index = 0;
         let mut section = None;
         for (position, shown) in self.shown.iter().enumerate() {
             let row_section = self.rows[shown.row].section;
-            if section != Some(row_section) {
+            if headed && section != Some(row_section) {
                 section = Some(row_section);
-                index += 1;
+                index += usize::from(!row_section.title().is_empty());
             }
             if position == at {
                 return index;
@@ -592,25 +529,19 @@ fn status_filter(scope: PaletteScope, query: &str) -> Option<Option<Attention>> 
     }
 }
 
-/// Whether the palette shows its resting `All` view: ⌘K, the `All` tab,
-/// nothing typed — `Recents` and a few `Actions`, as the Claude app's
-/// search opens.
-fn resting(scope: PaletteScope, tab: Tab, query: &str) -> bool {
-    scope == PaletteScope::All && tab == Tab::All && query.is_empty()
-}
-
-/// The rows the line keeps — the tab's, then a status filter's or the
-/// search's — with their names' lit ranges. At rest `All` keeps the
-/// `RECENTS_MAX` Threads used last, newest first, then the primary
+/// The rows the line keeps — a status filter's or the search's — with
+/// their names' lit ranges. At rest ⌘K keeps the `RECENTS_MAX` Threads
+/// used last other than the one `here`, newest first, then the primary
 /// commands.
-fn filter(rows: &[Row], query: &str, scope: PaletteScope, tab: Tab) -> Vec<Shown> {
+fn filter(rows: &[Row], query: &str, scope: PaletteScope, here: Option<ThreadKey>) -> Vec<Shown> {
     let whole = |index: usize| Shown {
         row: index,
         lit: Vec::new(),
     };
-    if resting(scope, tab, query) {
+    if scope == PaletteScope::All && query.is_empty() {
         let mut recents: Vec<usize> = (0..rows.len())
             .filter(|index| rows[*index].section == Section::Threads)
+            .filter(|index| !matches!(rows[*index].act, Act::Thread(thread) if Some(thread) == here))
             .collect();
         // Stable: Threads never used keep their tree order, last.
         recents.sort_by_key(|index| std::cmp::Reverse(rows[*index].used));
@@ -626,7 +557,6 @@ fn filter(rows: &[Row], query: &str, scope: PaletteScope, tab: Tab) -> Vec<Shown
     };
     rows.iter()
         .enumerate()
-        .filter(|(_, row)| tab.keeps(row.section))
         .filter(|(_, row)| row.passes(status))
         .filter_map(|(index, row)| {
             ferrite_ui::fuzzy::palette_match(query, &row.name, &row.context)
@@ -637,44 +567,24 @@ fn filter(rows: &[Row], query: &str, scope: PaletteScope, tab: Tab) -> Vec<Shown
 
 pub(crate) const NO_MATCHES: &str = "No matches";
 
-/// The footer's right: how many rows survive.
-fn results_word(count: usize) -> String {
-    match count {
-        1 => "1 result".to_string(),
-        count => format!("{count} results"),
-    }
-}
-
 impl Render for Palette {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.query(cx);
-        let rest = resting(self.scope, self.tab, &query);
-        let tabs = self.tabs();
-        // The tabs carry the list's hairline when there are any.
+        let headed = self.headed(&query);
         let picking_machine = self.scope == PaletteScope::Machines;
         let lead = if picking_machine {
             components::button("palette-back")
                 .debug_selector(|| "palette-back".into())
                 .p_0()
-                .child(ferrite_ui::icons::icon(
-                    ferrite_ui::icons::ARROW_LEFT,
-                    ICON_LG,
-                    TEXT_2,
-                ))
+                .child(ferrite_ui::icons::icon(ferrite_ui::icons::ARROW_LEFT, ICON, TEXT))
                 .on_click(cx.listener(|_, _: &gpui::ClickEvent, _, cx| cx.emit(PaletteEvent::Back)))
                 .into_any_element()
         } else {
             search_icon().into_any_element()
         };
-        let mut input = input_row_after(
-            lead,
-            "palette-input",
-            self.input.clone(),
-            query.is_empty().then_some("Search"),
-            tabs.is_empty(),
-        );
+        let mut field = input_row(lead, "palette-input", self.input.clone(), query.is_empty().then_some("Search"));
         if let Some(filter) = status_filter(self.scope, &query).flatten() {
-            input = input.child(
+            field = field.child(
                 div()
                     .debug_selector(|| "palette-filter".into())
                     .flex_shrink_0()
@@ -684,49 +594,16 @@ impl Render for Palette {
                     .child(filter_word(filter)),
             );
         }
-        let tab_row = (!tabs.is_empty()).then(|| {
-            tabs.iter().enumerate().fold(
-                div()
-                    .debug_selector(|| "palette-tabs".into())
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(px(S2))
-                    .h(px(BAR_LG + 1.0))
-                    .px(px(PALETTE_PAD_X))
-                    // The pills hang at the row's top, the air under them.
-                    .pb(px(BAR_LG - CTL_SM))
-                    .border_b_1()
-                    .border_color(LINE_2),
-                |row, (at, tab)| {
-                    let tab = *tab;
-                    row.child(self.tab_element(at, tab, cx))
-                },
-            )
-        });
-        let mut list = div()
-            .id("palette-rows")
-            .flex()
-            .flex_col()
-            .min_h_0()
-            .max_h(px(PALETTE_MAX_H))
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .p(px(S4));
+        let mut list = list("palette-rows", &self.scroll);
         let mut section = None;
         for (at, shown) in self.shown.iter().enumerate() {
             let row = &self.rows[shown.row];
-            if section != Some(row.section) {
-                let first = section.is_none();
+            if headed && section != Some(row.section) {
                 section = Some(row.section);
-                // At rest the Threads are the ones used last.
-                let title = match row.section {
-                    Section::Threads if rest => "Recents",
-                    section => section.title(),
-                };
+                let title = row.section.title();
                 if !title.is_empty() {
                     list = list.child(
-                        section_heading(title, first)
+                        ferrite_ui::menu::section(title, None, None)
                             .debug_selector(move || format!("palette-section-{at}")),
                     );
                 }
@@ -747,22 +624,8 @@ impl Render for Palette {
             } else {
                 NO_MATCHES.into()
             };
-            list = list.child(empty_note(note));
+            list = list.child(ferrite_ui::menu::note(note).debug_selector(|| "palette-empty".into()));
         }
-        // The footer's hints: what each key does here, as the Claude
-        // app's search says them; the cursor row's directory at the right.
-        let mut hints: Vec<(&'static str, &'static str)> =
-            vec![("Close", "esc")];
-        if !tabs.is_empty() {
-            hints.push(("Change type", "\u{2190} \u{2192}"));
-        }
-        if self.scope == PaletteScope::Sessions {
-            hints.push(("Import", "\u{23ce}"));
-        }
-        let detail = self
-            .selected()
-            .and_then(|row| row.detail.clone())
-            .unwrap_or_else(|| SharedString::from(results_word(self.shown.len())));
         // It comes in as every sheet does (`dialog-in`), growing from its
         // top over its veil darkening in; it leaves as `cockpit::palette`
         // draws it (`float_out`).
@@ -773,14 +636,6 @@ impl Render for Palette {
                 .child(ferrite_ui::art::wash(ferrite_ui::theme::ART.palette))
                 // A press inside never reaches the veil or the board under it.
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_action(
-                    cx.listener(|palette, _: &NextType, window, cx| {
-                        palette.step_tab(1, window, cx)
-                    }),
-                )
-                .on_action(cx.listener(|palette, _: &PreviousType, window, cx| {
-                    palette.step_tab(-1, window, cx)
-                }))
                 .on_action(cx.listener(|palette, _: &SelectNext, _, cx| palette.step(1, cx)))
                 .on_action(cx.listener(|palette, _: &SelectPrevious, _, cx| palette.step(-1, cx)))
                 .on_action(cx.listener(|palette, _: &Confirm, _, cx| palette.confirm(cx)))
@@ -795,88 +650,12 @@ impl Render for Palette {
                         },
                     ))
                 })
-                .child(input)
-                .children(tab_row)
-                .child(list)
-                .child(footer_row(hint_line(&hints), detail)),
+                .child(field)
+                .child(list),
             components::lift,
             ferrite_ui::motion::FROM_TOP,
         )
     }
-}
-
-impl Palette {
-    /// One type tab: its word on a `CTL_SM` pill, the chosen one
-    /// `SEL`; a press picks it.
-    fn tab_element(
-        &self,
-        at: usize,
-        tab: Tab,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let chosen = tab == self.tab;
-        let id = gpui::ElementId::from(("palette-tab", at));
-        let key = ferrite_ui::pointer::hover_key(&id);
-        let pill = div()
-            .id(id)
-            .debug_selector(move || format!("palette-tab-{at}"))
-            .flex()
-            .items_center()
-            .h(px(CTL_SM))
-            .px(px(S4))
-            .rounded(px(R_CTL))
-            .whitespace_nowrap()
-            .text_color(rgb(if chosen { TEXT } else { TEXT_2 }))
-            .when(chosen, |pill| pill.font_weight(W_LABEL))
-            .child(tab.title())
-            .on_click(cx.listener(move |palette, _: &gpui::ClickEvent, _, cx| {
-                cx.stop_propagation();
-                palette.set_tab(tab, cx);
-            }));
-        if chosen {
-            pill.bg(SEL)
-        } else {
-            pill.hover_palette(key).press_float()
-        }
-    }
-}
-
-/// The footer's hints: each word in `TEXT_2`, its key after it on a
-/// cap (`components::key_cap`, `TEXT` edged `LINE_2`, Claude's),
-/// `S7` apart.
-fn hint_line(hints: &[(&'static str, &'static str)]) -> gpui::Div {
-    hints.iter().fold(
-        div()
-            .debug_selector(|| "palette-hints".into())
-            .flex()
-            .items_center()
-            .gap(px(S7)),
-        |line, (word, key)| {
-            line.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(S3))
-                    .child(*word)
-                    .child(components::key_cap(*key)),
-            )
-        },
-    )
-}
-
-/// What a dialog's list says when it has nothing to show (the palette's,
-/// the shortcuts sheet's): its note, `TEXT_2`, centred in
-/// `PALETTE_EMPTY_H`.
-pub(crate) fn empty_note(note: impl Into<SharedString>) -> gpui::Div {
-    div()
-        .debug_selector(|| "palette-empty".into())
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .h(px(PALETTE_EMPTY_H))
-        .text_color(rgb(TEXT_2))
-        .child(note.into())
 }
 
 /// The status filter's word in its state's ink: hue for the two states
@@ -890,9 +669,9 @@ fn filter_ink(filter: Attention) -> u32 {
     }
 }
 
-/// The dialog's shell, the prototype's `.palette`: `PALETTE_W` on `FLOAT`,
-/// radius `R_PANE`, clipped to it, the `lift` drawn outside the box (so it
-/// keeps its full `PALETTE_W` inside). The shortcuts sheet wears it too.
+/// The dialog, the prototype's `.palette`: `PALETTE_W` on `FLOAT`, radius
+/// `R_PANE`, clipped to it, the `lift` drawn outside the box, `S2` of air
+/// under its rows. The shortcuts sheet wears it too.
 pub(crate) fn dialog() -> gpui::Div {
     components::text_ui()
         .cursor_default()
@@ -900,38 +679,22 @@ pub(crate) fn dialog() -> gpui::Div {
         .flex()
         .flex_col()
         .w(px(PALETTE_W))
+        .pb(px(S2))
         .overflow_hidden()
         .rounded(px(R_PANE))
         .bg(rgb(FLOAT))
         .shadow(components::lift())
 }
 
-/// The dialog's input row (the palette's, the shortcuts sheet's filter):
-/// `BAR_LG`, the `search` icon in `TEXT_2`, then the line in
-/// `T_MD` `TEXT`, its `placeholder` in `TEXT_3` while it is
-/// empty; over a `LINE_2` rule when `rule` (⌘K's tabs carry it instead). The
-/// caller adds what stands at its right.
+/// The dialog's field, the prototype's `.q`: `BAR_LG` over a `LINE` rule,
+/// `lead` (the search icon, or the machine pick's back arrow) then the line
+/// in `T_LG`, its `placeholder` in `TEXT_3` while it is empty. The caller
+/// adds what stands at its right.
 pub(crate) fn input_row(
-    selector: &'static str,
-    input: Entity<Composer>,
-    placeholder: Option<&'static str>,
-    rule: bool,
-) -> gpui::Div {
-    input_row_after(search_icon(), selector, input, placeholder, rule)
-}
-
-fn search_icon() -> impl IntoElement {
-    ferrite_ui::icons::icon(ferrite_ui::icons::SEARCH, ICON_LG, TEXT_2)
-}
-
-/// `input_row` with `lead` where its search glass stands (T3's start
-/// addon: a pushed view's back arrow).
-fn input_row_after(
     lead: impl IntoElement,
     selector: &'static str,
     input: Entity<Composer>,
     placeholder: Option<&'static str>,
-    rule: bool,
 ) -> gpui::Div {
     div()
         .debug_selector(move || selector.into())
@@ -939,27 +702,17 @@ fn input_row_after(
         .flex_shrink_0()
         .items_center()
         .gap(px(S4))
-        .px(px(PALETTE_PAD_X))
-        // The row, then its hairline under it (gpui's border sits inside
-        // the box).
-        .map(|row| {
-            if rule {
-                row.h(px(BAR_LG + 1.0))
-                    .border_b_1()
-                    .border_color(LINE_2)
-            } else {
-                row.h(px(BAR_LG))
-            }
-        })
+        .h(px(BAR_LG))
+        .px(px(S5))
+        .border_b_1()
+        .border_color(LINE)
         .child(lead)
         .child(
             div()
                 .relative()
                 .flex_1()
                 .min_w_0()
-                .font_family(FONT_UI)
-                .text_size(px(T_MD))
-                .line_height(px(LH_LG))
+                .text_size(px(T_LG))
                 .text_color(rgb(TEXT))
                 // Behind the line, so the caret stands at its start.
                 .children(placeholder.map(|words| {
@@ -974,147 +727,81 @@ fn input_row_after(
         )
 }
 
-/// A section heading: its word in 12/500 `TEXT_2`, set on the heading's
-/// foot; a heading after the first stands `S1` taller.
-pub(crate) fn section_heading(title: &'static str, first: bool) -> gpui::Div {
-    div()
-        .flex()
-        .flex_shrink_0()
-        .items_end()
-        .h(px(BAR_LG))
-        .when(!first, |heading| heading.mt(px(S1)))
-        .px(px(PALETTE_ROW_PAD_X))
-        .pb(px(S4))
-        .text_size(px(T_SM))
-        .font_weight(W_LABEL)
-        .text_color(rgb(TEXT_2))
-        .whitespace_nowrap()
-        .child(title)
+pub(crate) fn search_icon() -> impl IntoElement {
+    ferrite_ui::icons::icon(ferrite_ui::icons::SEARCH, ICON, TEXT)
 }
 
-/// The footer: `BAR_LG` under a `LINE_2` rule, the key hints at the
-/// left, and at the right the cursor row's directory or the result count,
-/// cut from its start where it runs long; all 12 `TEXT_2`.
-pub(crate) fn footer_row(left: impl IntoElement, right: SharedString) -> gpui::Div {
+/// The dialog's list under its field: the menus' rows `S2` in from its
+/// sides and top, scrolling past `PALETTE_MAX_H`.
+pub(crate) fn list(id: &'static str, scroll: &ScrollHandle) -> gpui::Stateful<gpui::Div> {
     div()
+        .id(id)
         .flex()
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(S6))
-        // Its hairline over it, then the row.
-        .h(px(BAR_LG + 1.0))
-        .px(px(PALETTE_PAD_X))
-        .border_t_1()
-        .border_color(LINE_2)
-        .text_size(px(T_SM))
-        .text_color(rgb(TEXT_2))
-        .whitespace_nowrap()
-        .child(div().flex_shrink_0().child(left))
-        .child(
-            div()
-                .debug_selector(|| "palette-results".into())
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .text_ellipsis_start()
-                .text_right()
-                .child(right),
-        )
+        .flex_col()
+        .min_h_0()
+        .max_h(px(PALETTE_MAX_H))
+        .overflow_y_scroll()
+        .track_scroll(scroll)
+        .pt(px(S2))
+        .px(px(S2))
 }
 
-/// A row's mark: a Thread's (or a Project's roll-up) state
-/// mark, else the command's icon, else nothing.
-fn mark(row: &Row) -> Option<gpui::AnyElement> {
-    match (row.status, &row.act) {
-        (Some(status), _) => Some(ferrite_nav::mark(status, false)),
-        (None, Act::Command(command)) => command.icon().map(|icon| {
-            ferrite_ui::icons::icon(icon, ICON_LG, TEXT).into_any_element()
-        }),
-        (None, Act::NewProjectOn { here, .. }) => Some(
-            ferrite_ui::icons::icon(
-                ferrite_ui::icons::machine(*here),
-                ICON_LG,
-                TEXT,
-            )
-            .into_any_element(),
-        ),
-        (None, Act::ConnectMachine) => Some(
-            ferrite_ui::icons::icon(ferrite_ui::icons::GEAR, ICON_LG, TEXT)
-                .into_any_element(),
-        ),
-        _ => None,
+/// A row's icon: a Thread is a recent one (the prototype's `clock`), a
+/// Project its folder, a session one to bring back (`layers`), a command
+/// its own where it has one.
+fn icon(row: &Row) -> Option<&'static str> {
+    use ferrite_ui::icons::*;
+    match &row.act {
+        Act::Thread(_) => Some(CLOCK_FACE),
+        Act::Project(_) => Some(FOLDER),
+        Act::Factory(_) => Some(FACTORY),
+        Act::Command(command) => command.icon(),
+        Act::Adopt { .. } => Some(LAYERS),
+        Act::NewProjectOn { here, .. } => Some(machine(*here)),
+        Act::ConnectMachine => Some(GEAR),
     }
 }
 
-/// One palette row (SPEC §5.8): `ROW`, radius `R_CTL`, its
-/// parts `S4` apart — the mark column, the name (`TEXT`, its
-/// matches 600), the context at the right in 12 `TEXT_2`,
-/// then the key column, `PALETTE_KEYS_W` on every row so the contexts end
-/// on one edge: the chord as plain 12 `TEXT_2` text, or, on a chordless
-/// cursor row (`HOVER`, its name all `TEXT`), `corner-down-left`.
+/// One palette row, the menus' `.mi`: the icon in its `ICON_SM` place (held
+/// empty where there is none, so the names start on one edge), the name
+/// with its matches lit, and at the right its key or else its context as a
+/// `.kbd`; the cursor row `HOVER`, its words `TEXT`. A Thread's working
+/// directory is its tooltip.
 fn row_element(
     at: usize,
     row: &Row,
     lit: &[Range<usize>],
     cursor: bool,
 ) -> gpui::Stateful<gpui::Div> {
-    let id = gpui::ElementId::from(("palette-row", at));
-    let key = ferrite_ui::pointer::hover_key(&id);
+    let ink = if cursor { TEXT } else { TEXT_2 };
     let name =
         StyledText::new(row.name.clone()).with_highlights(components::match_highlights(lit, false));
-    let meta = || div().text_size(px(T_SM)).text_color(rgb(TEXT_2));
-    let element = div()
-        .id(id)
-        .debug_selector(move || format!("palette-row-{at}"))
-        .flex()
+    let trail = row
+        .keys
+        .clone()
+        .or_else(|| (!row.context.is_empty()).then(|| row.context.to_string()));
+    let face = ferrite_ui::menu::row_frame(cursor)
         .flex_shrink_0()
-        .items_center()
-        .gap(px(S4))
-        .min_w_0()
-        .h(px(ROW))
-        .px(px(PALETTE_ROW_PAD_X))
-        .rounded(px(R_CTL))
-        .whitespace_nowrap()
-        .text_color(rgb(TEXT))
+        .debug_selector(move || format!("palette-row-{at}"))
+        .text_color(rgb(ink))
         .child(
             div()
                 .flex()
                 .flex_shrink_0()
-                .items_center()
-                .justify_center()
-                .w(px(ICON_LG))
-                .children(mark(row)),
+                .size(px(ICON_SM))
+                .children(icon(row).map(|path| ferrite_ui::icons::icon(path, ICON_SM, ink))),
         )
         .child(div().flex_1().min_w_0().truncate().child(name))
-        .when(!row.context.is_empty(), |element| {
-            element.child(meta().min_w_0().truncate().child(row.context.clone()))
-        })
-        .child(
-            meta()
-                .flex()
+        .children(trail.map(|words| {
+            div()
                 .flex_shrink_0()
-                .items_center()
-                .justify_end()
-                .min_w(px(PALETTE_KEYS_W))
-                .map(|cell| match row.keys.clone() {
-                    Some(keys) => cell.child(
-                        components::key_combo(&keys, TEXT_2)
-                            .font_family(FONT_UI)
-                            .text_size(px(T_SM)),
-                    ),
-                    None if cursor => cell.child(ferrite_ui::icons::icon(
-                        ferrite_ui::icons::CORNER_DOWN_LEFT,
-                        ICON_SM,
-                        TEXT_2,
-                    )),
-                    None => cell,
-                }),
-        );
-    if cursor {
-        element.palette_cursor().press_float()
-    } else {
-        element.hover_palette(key).press_float()
-    }
+                .max_w(px(PALETTE_W / 2.))
+                .ml(px(S2))
+                .truncate()
+                .child(ferrite_ui::menu::key_label(&words))
+        }));
+    ferrite_ui::menu::with_role(("palette-row", at), face, cursor, true)
+        .when_some(row.detail.clone(), |row, detail| row.tooltip(ferrite_ui::menu::tooltip(detail)))
 }
 
 #[cfg(test)]
@@ -1191,7 +878,7 @@ mod tests {
                 Command::ReviewBranch,
             ),
         ];
-        let shown = filter(&rows, "par", PaletteScope::All, Tab::All);
+        let shown = filter(&rows, "par", PaletteScope::All, None);
         assert_eq!(
             names(&rows, &shown),
             [
@@ -1202,20 +889,12 @@ mod tests {
                 "show parked",
             ]
         );
-        // Under a tab the same query keeps that type alone.
-        let commands = filter(
-            &rows,
-            "par",
-            PaletteScope::All,
-            Tab::Only(Section::Commands),
-        );
-        assert_eq!(names(&rows, &commands), ["park thread", "show parked"]);
     }
 
-    /// At rest (`All`, nothing typed) the palette opens as the Claude app's
-    /// search does: the Threads used last as `Recents`, newest first and at
-    /// most `RECENTS_MAX`, then the few commands that start work. Every
-    /// other row waits for a query or its tab.
+    /// At rest (nothing typed) ⌘K opens as the prototype's does: the
+    /// Threads used last, newest first and at most `RECENTS_MAX`, then the
+    /// few commands that start work. Every other row waits for a query, and
+    /// the Thread on screen is not a recent.
     #[test]
     fn at_rest_all_lists_recents_then_actions() {
         let used = |thread: &mut Row, ago: u64| {
@@ -1228,12 +907,15 @@ mod tests {
         used(&mut rows[0], 5);
         rows.push(command("park thread", "", Command::ParkThread));
         rows.push(command("new thread", "", Command::NewThread));
-        let shown = names(&rows, &filter(&rows, "", PaletteScope::All, Tab::All));
+        let shown = names(&rows, &filter(&rows, "", PaletteScope::All, None));
         assert_eq!(shown.len(), RECENTS_MAX + 1);
         assert_eq!(&shown[..2], ["thread 10", "thread 1"], "newest first");
         assert_eq!(shown.last(), Some(&"new thread"), "only what starts work");
-        let threads = filter(&rows, "", PaletteScope::All, Tab::Only(Section::Threads));
-        assert_eq!(threads.len(), 10, "a tab lists its type whole");
+        let here = Some(ThreadKey::fixture(0, 10));
+        let shown = names(&rows, &filter(&rows, "", PaletteScope::All, here));
+        assert_eq!(&shown[..2], ["thread 1", "thread 2"], "not the one on screen");
+        let threads = filter(&rows, "thread", PaletteScope::All, None);
+        assert_eq!(threads.len(), 12, "a query reaches every row");
     }
 
     /// A one-letter line keeps the rows in its one of the four states —
@@ -1251,7 +933,7 @@ mod tests {
             state_thread("shelved", "", 7, RowStatus::Parked),
             command("settings", "", Command::Settings),
         ];
-        let kept = |query| names(&rows, &filter(&rows, query, PaletteScope::All, Tab::All));
+        let kept = |query| names(&rows, &filter(&rows, query, PaletteScope::All, None));
         assert_eq!(kept("b"), ["waits", "settings"]);
         assert_eq!(kept("w"), ["runs", "behind", "settings"]);
         assert_eq!(kept("d"), ["finished", "settings"]);
@@ -1267,7 +949,7 @@ mod tests {
             state_thread("debug crash", "", 1, RowStatus::Idle),
             state_thread("wire up", "", 2, RowStatus::Done),
         ];
-        let kept = |query| names(&rows, &filter(&rows, query, PaletteScope::All, Tab::All));
+        let kept = |query| names(&rows, &filter(&rows, query, PaletteScope::All, None));
         assert_eq!(kept("d"), ["wire up"]);
         assert_eq!(kept("de"), ["debug crash"]);
         assert_eq!(kept("wi"), ["wire up"]);
@@ -1281,29 +963,22 @@ mod tests {
             session("deploy script", "ferrite"),
             session("fix the nav", "zeron"),
         ];
-        let shown = filter(&rows, "d", PaletteScope::Sessions, Tab::All);
+        let shown = filter(&rows, "d", PaletteScope::Sessions, None);
         assert_eq!(names(&rows, &shown), ["deploy script"]);
     }
 
-    /// The footer counts what survives, in the singular for one.
+    /// The headings are sentence case, commands are `Actions`, and the
+    /// prototype's rows lead with its icons: a Thread its `clock`, the
+    /// commands that start work `edit`, `branch` and `layers`.
     #[test]
-    fn the_footer_counts_the_results() {
-        assert_eq!(results_word(0), "0 results");
-        assert_eq!(results_word(1), "1 result");
-        assert_eq!(results_word(5), "5 results");
-    }
-
-    /// The headings are sentence case, commands are `Actions` (the Claude
-    /// app's word), and the mockup's commands lead with its icons.
-    #[test]
-    fn headings_and_command_icons_follow_the_mockup() {
+    fn headings_and_icons_follow_the_prototype() {
+        use ferrite_ui::icons::{BRANCH, CLOCK_FACE, LAYERS, PEN_LINE};
         assert_eq!(Section::Threads.title(), "Threads");
         assert_eq!(Section::Commands.title(), "Actions");
-        assert_eq!(Command::NewThread.icon(), Some(ferrite_ui::icons::PLUS));
-        assert_eq!(
-            Command::NewWorktreeThread.icon(),
-            Some(ferrite_ui::icons::BRANCH)
-        );
+        assert_eq!(icon(&thread("a thread", "", 1)), Some(CLOCK_FACE));
+        assert_eq!(Command::NewThread.icon(), Some(PEN_LINE));
+        assert_eq!(Command::NewWorktreeThread.icon(), Some(BRANCH));
+        assert_eq!(Command::ImportSession.icon(), Some(LAYERS));
         assert_eq!(Command::FilterAll.icon(), None);
     }
 }

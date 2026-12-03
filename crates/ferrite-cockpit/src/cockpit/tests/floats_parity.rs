@@ -40,13 +40,14 @@ fn palette_open(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) ->
     view.read_with(cx, |view, _| view.floats.palette.is_some())
 }
 
-/// FL-1: ⌘K opens the palette, 670 wide, centred on the board, its head
-/// 56px under the board's top, over a veil that covers the board and
-/// nothing else, its input row 54, its tabs 40 over a hairline, its rows 36,
-/// the footer 40 under a hairline counting the results (SPEC §5.8); esc closes
-/// it without interrupting the running turn, and ⌘K toggles it.
+/// FL-1: ⌘K opens the palette as the prototype's: 560 wide, centred on
+/// the window, its head 14% of the window's height down, over a veil that
+/// covers the whole window; its field `BAR_LG`, its rows `ROW` high `S2`
+/// in from its sides; esc closes it without interrupting the running turn,
+/// and ⌘K toggles it.
 #[gpui::test]
-fn cmd_k_opens_the_palette_centred_over_the_board(cx: &mut TestAppContext) {
+fn cmd_k_opens_the_palette_centred_over_the_window(cx: &mut TestAppContext) {
+    use ferrite_ui::theme::{BAR_LG, PALETTE_TOP_SHARE, PALETTE_W, ROW, S2};
     let (mut core, fake) = cockpit("palette-open", 1);
     let thread = core.threads()[0];
     let _ = core.send(thread, "keep working".into());
@@ -58,61 +59,30 @@ fn cmd_k_opens_the_palette_centred_over_the_board(cx: &mut TestAppContext) {
     tick(cx);
     assert!(palette_open(&view, cx));
     let palette = cx.debug_bounds("palette").expect("the palette is up");
-    let board = cx.update(|window, cx| view.read(cx).board_bounds(window, cx));
+    assert!((palette.size.width - px(PALETTE_W)).abs() <= px(1.), "560 wide: {palette:?}");
+    assert!((palette.center().x - px(720.)).abs() <= px(1.), "centred on the window: {palette:?}");
     assert!(
-        (palette.size.width - px(ferrite_ui::theme::PALETTE_W)).abs() <= px(1.),
-        "670 wide (Claude's): {palette:?}"
-    );
-    assert!(
-        (palette.center().x - px(board.x + board.w / 2.)).abs() <= px(1.),
-        "centred on the board: {palette:?} / {board:?}"
-    );
-    assert!(
-        (palette.top() - px(board.y + ferrite_ui::theme::PALETTE_TOP)).abs() <= px(1.),
-        "56px under the board's top: {palette:?}"
+        (palette.top() - px(900. * PALETTE_TOP_SHARE)).abs() <= px(1.),
+        "14vh down: {palette:?}"
     );
     let veil = cx.debug_bounds("palette-veil").expect("the veil");
     assert!(
-        (veil.left() - px(board.x)).abs() <= px(1.)
-            && (veil.top() - px(board.y)).abs() <= px(1.)
-            && (veil.size.width - px(board.w)).abs() <= px(1.)
-            && (veil.size.height - px(board.h)).abs() <= px(1.),
-        "the veil covers the board only: {veil:?} / {board:?}"
+        veil.left() <= px(0.5)
+            && veil.top() <= px(0.5)
+            && (veil.size.width - px(1440.)).abs() <= px(1.)
+            && (veil.size.height - px(900.)).abs() <= px(1.),
+        "the veil covers the window: {veil:?}"
     );
-    let input = cx.debug_bounds("palette-input").expect("the input row");
-    assert!(
-        (input.size.height - px(ferrite_ui::theme::BAR_LG)).abs() < px(0.5),
-        "54, its hairline under the tabs: {input:?}"
-    );
-    let tabs = cx.debug_bounds("palette-tabs").expect("the type tabs");
-    assert!(
-        (tabs.top() - input.bottom()).abs() < px(0.5)
-            && (tabs.size.height - px(ferrite_ui::theme::BAR_LG + 1.)).abs() < px(0.5),
-        "the tabs under the input, with the list's hairline: {tabs:?}"
-    );
+    let input = cx.debug_bounds("palette-input").expect("the field");
+    assert!((input.size.height - px(BAR_LG)).abs() < px(0.5), "{input:?}");
     let row = cx.debug_bounds("palette-row-0").expect("a row");
+    assert!((row.size.height - px(ROW)).abs() < px(0.5), "{row:?}");
     assert!(
-        (row.size.height - px(ferrite_ui::theme::ROW)).abs() < px(0.5),
-        "rows are 36: {row:?}"
+        (row.left() - (palette.left() + px(S2))).abs() < px(0.5)
+            && (row.top() - (input.bottom() + px(S2))).abs() < px(0.5),
+        "S2 in from the dialog, under the field: {row:?} / {palette:?}"
     );
-    assert!(
-        (row.left() - (palette.left() + px(ferrite_ui::theme::S4))).abs() < px(0.5),
-        "10 in from the dialog: {row:?} / {palette:?}"
-    );
-    let section = cx.debug_bounds("palette-section-0").expect("a heading");
-    assert!(
-        (section.top() - (tabs.bottom() + px(ferrite_ui::theme::S4))).abs() < px(0.5)
-            && (section.size.height - px(ferrite_ui::theme::BAR_LG)).abs() < px(0.5),
-        "the first heading 38 high, 10 under the tabs: {section:?}"
-    );
-    let results = cx
-        .debug_bounds("palette-results")
-        .expect("the result count");
-    assert!(
-        (palette.bottom() - results.center().y - px(ferrite_ui::theme::BAR_LG / 2.)).abs()
-            <= px(1.),
-        "the count centred in the 40px footer: {results:?} / {palette:?}"
-    );
+    assert!(cx.debug_bounds("palette-section-0").is_none(), "no headings at rest");
     cx.simulate_keystrokes("escape");
     tick(cx);
     assert!(!palette_open(&view, cx), "esc closes the palette");
@@ -658,10 +628,10 @@ fn a_one_letter_palette_line_filters_by_status(cx: &mut TestAppContext) {
     let (view, _project, threads, cx) = palette_states("palette-filters", cx);
     cx.simulate_keystrokes("cmd-k");
     tick(cx);
-    // At rest every Thread is a recent one, in the order last used.
-    let mut recents = palette_threads(&view, cx);
-    recents.sort();
-    assert_eq!(recents, threads);
+    // At rest ⌘K lists only the Threads used last.
+    let recents = palette_threads(&view, cx);
+    assert_eq!(recents.len(), crate::palette::RECENTS_MAX);
+    assert!(recents.iter().all(|thread| threads.contains(thread)));
     for (key, kept) in [
         ("b", vec![threads[2]]),
         ("d", vec![threads[1]]),
@@ -700,23 +670,28 @@ fn a_one_letter_palette_line_filters_by_status(cx: &mut TestAppContext) {
 }
 
 /// ⌘K jumps to a Project — its Thread that most needs the operator — and
-/// the cursor's Thread names its working directory in the footer.
+/// the cursor's Thread names its working directory in its tooltip.
 #[gpui::test]
 fn the_palette_jumps_to_a_project_and_names_a_threads_directory(cx: &mut TestAppContext) {
     let (view, project, threads, cx) = palette_states("palette-jumps", cx);
     cx.simulate_keystrokes("cmd-k");
     tick(cx);
-    // At rest the cursor is on a recent Thread: the footer names its cwd.
+    // At rest the cursor is on a recent Thread: its tooltip names its cwd.
     let detail = view.read_with(cx, |view, cx| {
         let palette = view.floats.palette.as_ref().unwrap().read(cx);
         palette.selected().and_then(|row| row.detail.clone())
     });
-    // Projects wait under their tab until a query (`All` rests on Recents).
+    // Projects wait for a query (⌘K rests on the recent Threads).
     view.update(cx, |view, cx| {
+        let title = view
+            .every_project(cx)
+            .into_iter()
+            .find(|(key, _, _)| *key == project)
+            .map(|(_, _, title)| title)
+            .expect("the Project");
         let palette = view.floats.palette.clone().expect("open");
-        palette.update(cx, |palette, cx| {
-            palette.set_tab(crate::palette::Tab::Only(Section::Projects), cx)
-        });
+        let line = palette.read(cx).input.clone();
+        line.update(cx, |line, cx| line.set(title, cx));
     });
     tick(cx);
     let row = view.read_with(cx, |view, cx| {
