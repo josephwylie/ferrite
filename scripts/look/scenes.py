@@ -1067,12 +1067,25 @@ def s_ctx_pane(look):
     look.run.wait("context-menu")
 
 
+# The two rows the multi-select states pick.
+PICKED = (SIDEBAR[-1][0], SIDEBAR[-2][0])
+
+
 @state("nav-multiselect", "Two sidebar rows picked with ⌘-press.", panel=False)
 def s_nav_multiselect(look):
     look.main("")
-    for title in (SIDEBAR[-1][0], SIDEBAR[-2][0]):
+    for title in PICKED:
         look.run.click(f"nav-thread-{look.threads[title]}", command=True)
     pointer_off_nav(look)  # or the row's hover card covers the pick
+
+
+@state("ctx-multiselect", "The context menu on two picked sidebar rows: Park (2).", panel=False)
+def s_ctx_multiselect(look):
+    look.main("")
+    for title in PICKED:
+        look.run.click(f"nav-thread-{look.threads[title]}", command=True)
+    look.run.click(f"nav-thread-{look.threads[PICKED[-1]]}", right=True)
+    look.run.wait("context-menu")
 
 
 def pointer_off_nav(look):
@@ -1501,8 +1514,10 @@ def settle(look, sid):
         look.run.key("cmd-b")  # the sidebar back, folded for the toast
     if sid.startswith("tab-") and look.run.find("panel-tab-Overview"):  # the next tab opens beside Overview alone
         close_other_tabs(look, sid)
-    if sid == "nav-multiselect":  # each row pressed again leaves the pick
-        for title in (SIDEBAR[-1][0], SIDEBAR[-2][0]):
+    if sid == "ctx-multiselect":
+        look.run.key("escape")
+    if sid in ("nav-multiselect", "ctx-multiselect"):  # each row pressed again leaves the pick
+        for title in PICKED:
             look.run.click(f"nav-thread-{look.threads[title]}", command=True, check=False)
     if sid == "parked-undo":  # the row that slid under the pointer shows its hover card
         pointer_off_nav(look)

@@ -375,11 +375,11 @@ fn picks_span_the_drawing_order_and_a_menu_takes_them(cx: &mut TestAppContext) {
         cx.simulate_click(at, modifiers);
         cx.run_until_parked();
     };
-    press(cx, 1, Modifiers::command());
+    press(cx, 1, Modifiers::secondary_key());
     press(cx, 3, Modifiers::shift());
     assert_eq!(picked(cx), [1, 2, 3]);
     assert!(heard.take().is_empty(), "a pick opens nothing");
-    press(cx, 2, Modifiers::command());
+    press(cx, 2, Modifiers::secondary_key());
     assert_eq!(picked(cx), [1, 3], "it takes it back out");
     assert_eq!(view.read_with(cx, |nav, _| nav.menu_threads(thread(3))), [thread(1), thread(3)]);
     assert_eq!(view.read_with(cx, |nav, _| nav.menu_threads(thread(4))), [thread(4)]);
@@ -388,7 +388,7 @@ fn picks_span_the_drawing_order_and_a_menu_takes_them(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(picked(cx).is_empty(), "a menu off the pick lets it go");
     heard.take();
-    press(cx, 1, Modifiers::command());
+    press(cx, 1, Modifiers::secondary_key());
     press(cx, 2, Modifiers::none());
     assert!(picked(cx).is_empty());
     assert_eq!(heard.take(), ["press 2"]);
