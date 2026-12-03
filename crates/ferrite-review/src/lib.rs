@@ -1108,6 +1108,14 @@ impl ReviewView {
         editor.update(cx, |editor, cx| {
             editor.set_role(Role::Field(Some("ReviewComment")), cx)
         });
+        // Its hint shows while it is empty: draw again as that turns.
+        let empty = std::cell::Cell::new(true);
+        cx.subscribe(&editor, move |_, editor, _: &Edited, cx| {
+            if empty.replace(editor.read(cx).text().is_empty()) != empty.get() {
+                cx.notify();
+            }
+        })
+        .detach();
         window.focus(&editor.focus_handle(cx), cx);
         self.editor = Some(editor);
         cx.notify();
@@ -1739,7 +1747,7 @@ impl ReviewView {
     fn editor_card(&self, editor: Entity<Composer>, cx: &mut Context<Self>) -> AnyElement {
         comment_shell()
             .debug_selector(|| "review-comment-field".into())
-            .child(div().flex_1().min_w_0().child(editor))
+            .child(ferrite_ui::field::hinted(editor.clone(), "Add a comment", editor.read(cx).text().is_empty()))
             .child(hung(
                 card_door(
                     self.control_id("comment-save".into(), cx),
@@ -2004,7 +2012,7 @@ impl ReviewView {
                 if rows.is_empty() {
                     note("Nothing found").into_any_element()
                 } else {
-                    list("review-found", &self.scroll)
+                    panel_list("review-found", &self.scroll)
                         .children(rows.into_iter().enumerate().map(|(index, found)| {
                             let state = match index == search.pick {
                                 true => FileRowState::Picked,
@@ -2051,12 +2059,12 @@ impl ReviewView {
                                         .into_any_element(),
                                 );
                             }
-                            file_row(
+                            panel_row(file_row(
                                 self.control_id(format!("found-{index}"), cx),
                                 state,
                                 parts,
                                 cx,
-                            )
+                            ))
                             .debug_selector(move || format!("review-found-{index}"))
                             .on_click(cx.listener(
                                 move |view, _: &ClickEvent, window, cx| {
@@ -2073,6 +2081,7 @@ impl ReviewView {
                 "Search the checkout",
                 search.field.clone(),
                 "review-search-field",
+                cx,
             ))
             .child(results)
             .into_any_element()
@@ -2166,7 +2175,7 @@ impl ReviewView {
                     }
                     .into_any_element()
                 } else {
-                    list("review-bases", &self.scroll)
+                    panel_list("review-bases", &self.scroll)
                         .children(visible.into_iter().enumerate().map(|(index, row)| {
                             let base = &bases.rows[row];
                             let facts = [
@@ -2196,12 +2205,12 @@ impl ReviewView {
                                     .child(SharedString::from(facts))
                                     .into_any_element(),
                             ];
-                            file_row(
+                            panel_row(file_row(
                                 self.control_id(format!("base-{index}"), cx),
                                 state,
                                 parts,
                                 cx,
-                            )
+                            ))
                             .debug_selector(move || format!("review-base-{index}"))
                             .on_click(cx.listener(
                                 move |view, _: &ClickEvent, window, cx| {
@@ -2221,6 +2230,7 @@ impl ReviewView {
                 "Base for the branch",
                 panel_state.field.clone(),
                 "review-base-field",
+                cx,
             ))
             .child(bases_list)
             .into_any_element()
@@ -2337,19 +2347,27 @@ fn panel(selector: &'static str) -> Div {
         .min_h_0()
 }
 
-/// A panel's field, the shared text field, on the rows' edges.
-fn field_row(label: &'static str, field: Entity<Composer>, selector: &'static str) -> Div {
+/// A panel's field (the shared search field, its `hint` inside it), `S6`
+/// in, so its box and the rows under it share their edges.
+fn field_row(hint: &'static str, field: Entity<Composer>, selector: &'static str, cx: &gpui::App) -> Div {
+    let empty = field.read(cx).text().is_empty();
     div()
         .flex_shrink_0()
         .px(px(S6))
         .pt(px(S4))
         .pb(px(S4))
-        .child(ferrite_ui::field::text_field(
-            label.into(),
-            field,
-            true,
-            selector,
-        ))
+        .child(ferrite_ui::field::search_field(hint, field, empty, true, selector))
+}
+
+/// A panel's list (the search's results, the bases): its rows inset to
+/// the field's edges, each `S4` in at `R_CTL`, as a menu's rows are.
+fn panel_list(selector: &'static str, scroll: &ScrollHandle) -> gpui::Stateful<Div> {
+    list(selector, scroll).px(px(S6))
+}
+
+/// A panel's row: a file row at the field's inset and corner.
+fn panel_row(row: gpui::component::button::Button) -> gpui::component::button::Button {
+    row.rounded(px(R_CTL)).px(px(S4))
 }
 
 /// An inert line in the list's place (reading, empty, why a read failed),
