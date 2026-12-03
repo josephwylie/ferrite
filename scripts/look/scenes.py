@@ -95,7 +95,9 @@ LANDMARKS = [
     "panel", "panel-head", "panel-tabs", "panel-body", "panel-context", "details-card",
     "question-island", "approval-prompt", "decision-actions", "find-bar", "palette", "settings-card",
     "context-menu", "mode-menu", "model-picker", "plan-usage-card", "choice-menu", "answer-menu",
-    "decision-allow-menu", "composer-menu-drawer", "lightbox", "review", "prs-board", "factory-board",
+    "decision-allow-menu", "composer-menu-drawer", "panel-tab-Overview", "panel-plus", "panel-maximize",
+    "panel-environment", "decision-head", "approval-well",
+    "question-choice-0-0", "question-choice-0-1", "decision-eyebrow", "lightbox", "review", "prs-board", "factory-board",
     "nav-undo-notice", "nav-hover-card", "empty-board", "start-hero", "draft-empty",
 ]
 
@@ -739,10 +741,11 @@ def s_pop_allow(look):
     raise Refused("no request-more-<thread>-<serial> drawn")
 
 
-@state("question", "An AskUserQuestion Decision, a prompt queued behind it.")
+@state("question", "An AskUserQuestion Decision, a prompt queued behind it, its first option picked.")
 def s_question(look):
     look.main("question")
     queue_message(look)
+    look.run.click("question-choice-0-0")
 
 
 def queue_message(look):
@@ -1076,6 +1079,15 @@ for _tab, _key, _note in (("tab-changes", "cmd-shift-d", "Changes"), ("tab-files
             look.main("")
             look.run.key(key)
             time.sleep(1.2)
+            if key == "cmd-shift-f":  # the prototype's Files shows one file open beside the tree
+                look.run.click("files-row-0")
+                time.sleep(0.6)
+                look.run.click("files-row-1")
+                time.sleep(0.6)
+                look.run.click("files-row-2")
+                time.sleep(0.6)
+                look.run.click("files-row-3")
+                time.sleep(1.0)
         return driver
     state(_tab, f"The side panel's {_note} tab.")(_make(_key))
 
@@ -1099,9 +1111,15 @@ def s_tab_side(look):
     surface(look, "Side chat", scene="side")
 
 
-@state("tab-background", "The side panel's Background tab.")
+@state("tab-background", "The side panel's Background tab: a dev server running.")
 def s_tab_background(look):
-    surface(look, "Background")
+    side_thread(look, "Dev server", "Start the dev server.", until=None)
+    look.run.wait("background-details", seconds=20)
+    look.chrome(panel=True)
+    look.run.click("panel-plus")
+    look.run.wait("context-menu")
+    pick_row(look, "context-menu", "Background")
+    time.sleep(1.0)
 
 
 @state("tab-browser", "The side panel's Browser tab (CEF is off headless).")
@@ -1634,6 +1652,38 @@ def m_chips(look):
 def m_lightbox(look):
     look.main("attach")
     return lambda: look.run.click("sent-image")
+
+
+@motion("tab", "A side panel tab switch, Overview to Changes.")
+def m_tab(look):
+    look.main("")
+    look.chrome(panel=True)
+    look.run.key("cmd-shift-d")
+    look.run.wait("panel-tab-Changes")
+    look.run.click("panel-tab-Overview")
+    time.sleep(0.6)
+    return lambda: look.run.click("panel-tab-Changes")
+
+
+@motion("panel-close", "The side panel closing (alt-cmd-b).")
+def m_panel_close(look):
+    look.main("")
+    look.chrome(panel=True)
+    return lambda: look.run.key("alt-cmd-b")
+
+
+@motion("panel-open", "The side panel opening (alt-cmd-b).")
+def m_panel_open(look):
+    look.main("")
+    look.chrome(panel=False)
+    return lambda: look.run.key("alt-cmd-b")
+
+
+@motion("pick", "A question's first option picked.")
+def m_pick(look):
+    look.main("question")
+    look.run.wait("question-choice-0-0")
+    return lambda: look.run.click("question-choice-0-0")
 
 
 def cmd_record(args):
