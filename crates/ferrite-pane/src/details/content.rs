@@ -1,13 +1,11 @@
 use ferrite_core::provider::Provider;
 use ferrite_core::settings::ContextCardItem;
-use ferrite_core::ThreadKey;
 use ferrite_ui::icons::{self, icon};
 use ferrite_ui::theme::*;
 use gpui::prelude::*;
 use gpui::{div, px, rgb, AnyElement, ClickEvent, Div, MouseButton, MouseDownEvent, SharedString};
 
 use super::lineage::Lineage;
-use super::Density;
 use crate::cell::{DetailsOpen, PaneAsk, PaneAsks};
 
 /// Where a pull request stands, in one word: the Overview's PR row and
@@ -61,23 +59,12 @@ impl Row {
             tooltip: None,
         }
     }
-
-    fn shown_at(&self, density: Density) -> bool {
-        shown_at(self.item, density)
-            && (self.item != ContextCardItem::GitActions || density == Density::Full)
-    }
-
-    /// The row's height: a pull request block with its quiet line counts
-    /// its title at two lines.
-    fn height(&self) -> f32 {
-        match &self.pr {
-            Some(block) if block.quiet_line() => {
-                PR_TITLE_TOP + PR_TITLE_LH * 2. + PR_TITLE_BOTTOM + PR_META_H + PR_GAP_BELOW
-            }
-            _ => 32.,
-        }
-    }
 }
+
+/// The card's rows: `ROW_H` tall, their parts `ROW_GAP` apart and that
+/// far in from the card's sides.
+pub(super) const ROW_H: f32 = 32.;
+pub(super) const ROW_GAP: f32 = 10.;
 
 /// The pull request block's measures (T3's `leading-4.5`, `h-5`, `pb-1.5`).
 const PR_TITLE_TOP: f32 = 7.;
@@ -100,15 +87,6 @@ pub struct Content {
     pub previous_pages: usize,
 }
 
-pub(super) fn shown_at(item: ContextCardItem, density: Density) -> bool {
-    use ContextCardItem::*;
-    match item {
-        Environment | Servers | Automations | Lineage | SideChats => density == Density::Full,
-        OpenIn => density != Density::Essential,
-        Scripts | Branch | GitActions | Changes | Usage | Context => true,
-    }
-}
-
 fn section(item: ContextCardItem) -> u8 {
     use ContextCardItem::*;
     match item {
@@ -124,75 +102,24 @@ fn section(item: ContextCardItem) -> u8 {
 }
 
 impl Content {
-    fn lineage_shown(&self, density: Density) -> bool {
-        shown_at(ContextCardItem::Lineage, density) && !self.lineage.is_empty()
-    }
-
-    pub(super) fn scrolling_height(&self, density: Density) -> f32 {
-        let lineage = if self.lineage_shown(density) {
-            self.lineage.rows(self.previous_open, self.previous_pages)
-        } else {
-            0
-        };
-        self.rows
-            .iter()
-            .filter(|row| {
-                row.shown_at(density)
-                    && (row.item == ContextCardItem::SideChats
-                        || matches!(
-                            row.action,
-                            Some(Action::Surface(DetailsOpen::PullRequest(_)))
-                        ))
-            })
-            .map(Row::height)
-            .sum::<f32>()
-            + lineage as f32 * 32.
-    }
-
-    pub(super) fn key(&self, thread: ThreadKey, width: f32, density: Density) -> String {
-        format!(
-            "{}:{width}:{:?}:{:?}",
-            thread.thread().get(),
-            self.lineage_shown(density)
-                .then_some((&self.lineage, self.previous_open, self.previous_pages)),
-            self.rows
-                .iter()
-                .filter(|row| row.shown_at(density))
-                .collect::<Vec<_>>()
-        )
-    }
-
-    pub(super) fn render(
-        &self,
-        density: Density,
-        asks: &PaneAsks,
-        cx: &gpui::App,
-    ) -> Div {
-        let rows: Vec<_> = self
-            .rows
-            .iter()
-            .filter(|row| row.shown_at(density))
-            .collect();
-        let mut content = div()
-            .flex()
-            .flex_col()
-            .text_size(px(13.))
-            .font_weight(W_LABEL);
-        let lineage = self.lineage_shown(density);
+    pub(super) fn render(&self, asks: &PaneAsks, cx: &gpui::App) -> Div {
+        let rows = &self.rows;
+        let mut content = div().flex().flex_col();
+        let lineage = !self.lineage.is_empty();
         if rows.is_empty() && !lineage {
-            return content.p(px(8.)).child(
+            return content.p(px(S4)).child(
                 div()
                     .id("details-choose-items")
                     .debug_selector(|| "details-choose-items".into())
                     .flex()
                     .items_center()
-                    .gap(px(10.))
-                    .h(px(32.))
-                    .px(px(10.))
-                    .rounded(px(8.))
+                    .gap(px(ROW_GAP))
+                    .h(px(ROW_H))
+                    .px(px(ROW_GAP))
+                    .rounded(px(R_CARD))
                     .cursor_pointer()
                     .hover(|style| style.bg(HOVER))
-                    .child(icon(icons::GEAR, 16., TEXT_2))
+                    .child(icon(icons::GEAR, ICON_LG, TEXT_2))
                     .child("Choose what to show")
                     .on_mouse_down(
                         MouseButton::Left,
@@ -204,27 +131,25 @@ impl Content {
             );
         }
         for group in 0..8 {
-            let group_rows: Vec<_> = rows
+            let group_rows: Vec<&Row> = rows
                 .iter()
-                .copied()
                 .filter(|row| section(row.item) == group)
                 .collect();
             let group_lineage = group == 4 && lineage;
             if group_rows.is_empty() && !group_lineage {
                 continue;
             }
-            let divided = group > 1 || (group == 1 && density == Density::Full);
             let mut block = div()
                 .flex()
                 .flex_col()
-                .px(px(8.))
-                .pt(px(8.))
-                .pb(px(10.))
+                .px(px(S4))
+                .pt(px(S4))
+                .pb(px(ROW_GAP))
                 .when(
-                    divided
+                    group > 0
                         && (rows.iter().any(|row| section(row.item) < group)
                             || (lineage && group > 4)),
-                    |block| block.border_t(px(1.)).border_color(LINE),
+                    |block| block.border_t(px(HAIRLINE_W)).border_color(LINE),
                 );
             if group_lineage {
                 content = content.child(self.lineage.render(
@@ -242,9 +167,9 @@ impl Content {
                     div()
                         .flex()
                         .items_center()
-                        .h(px(32.))
-                        .px(px(10.))
-                        .text_size(px(11.))
+                        .h(px(ROW_H))
+                        .px(px(ROW_GAP))
+                        .text_size(px(T_XS))
                         .text_color(rgb(TEXT_2))
                         .child("Side chats"),
                 );
@@ -257,8 +182,8 @@ impl Content {
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
                     .min_w_0()
-                    .px(px(10.))
-                    .rounded(px(8.))
+                    .px(px(ROW_GAP))
+                    .rounded(px(R_CARD))
                     .text_color(rgb(TEXT_ROW));
                 let mut control = match &row.pr {
                     Some(block) => {
@@ -271,10 +196,10 @@ impl Content {
                     None => control
                         .flex()
                         .items_center()
-                        .gap(px(10.))
-                        .h(px(if usage { 24. } else { 32. }))
+                        .gap(px(ROW_GAP))
+                        .h(px(if usage { CTL_SM } else { ROW_H }))
                         .when(!usage, |control| {
-                            control.child(icon(row.glyph, 16., TEXT_2))
+                            control.child(icon(row.glyph, ICON_LG, TEXT_2))
                         })
                         .child(
                             div()
@@ -283,7 +208,7 @@ impl Content {
                                 .when(row.changes.is_some(), |label| label.flex_shrink_0())
                                 .truncate()
                                 .when(usage, |label| {
-                                    label.text_color(rgb(TEXT_2)).text_size(px(12.))
+                                    label.text_color(rgb(TEXT_2)).text_size(px(T_SM))
                                 })
                                 .child(row.label.clone()),
                         )
@@ -298,7 +223,7 @@ impl Content {
                             .flex_1()
                             .min_w(px(24.))
                             .h(px(3.))
-                            .rounded(px(2.))
+                            .rounded(px(R_TIGHT))
                             .bg(LINE_2)
                             .child(
                                 div()
@@ -307,7 +232,7 @@ impl Content {
                                     .top_0()
                                     .h_full()
                                     .w(gpui::relative(fill.clamp(0., 1.)))
-                                    .rounded(px(2.))
+                                    .rounded(px(R_TIGHT))
                                     .bg(rgb(TEXT_2)),
                             ),
                     );
@@ -316,7 +241,7 @@ impl Content {
                     control = control.child(
                         div()
                             .flex_shrink_0()
-                            .text_size(px(12.))
+                            .text_size(px(T_SM))
                             .text_color(rgb(TEXT_2))
                             .child(meta.clone()),
                     );
@@ -397,13 +322,13 @@ fn changes_view(tally: &ChangesTally) -> Div {
         .flex_1()
         .min_w_0()
         .items_center()
-        .gap(px(8.))
+        .gap(px(S4))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(12.))
+                .text_size(px(T_SM))
                 .text_color(rgb(TEXT_2))
                 .child(tally.against.clone()),
         )
@@ -411,9 +336,9 @@ fn changes_view(tally: &ChangesTally) -> Div {
             div()
                 .flex()
                 .flex_shrink_0()
-                .gap(px(8.))
+                .gap(px(S4))
                 .font_family(FONT_CODE)
-                .text_size(px(12.))
+                .text_size(px(T_SM))
                 .child(count(&tally.added))
                 .child(count(&tally.removed)),
         )
@@ -454,7 +379,7 @@ pub(super) const WATCHING_TIP: &str = "Watching: the agent wakes when checks fin
 fn watch_eye(number: u64, url: String, asks: &PaneAsks) -> AnyElement {
     let group = SharedString::from("details-pr-watch");
     let glyph = |path, shown: bool| {
-        let layer = div().absolute().inset_0().child(icon(path, 14., TEXT_2));
+        let layer = div().absolute().inset_0().child(icon(path, ICON, TEXT_2));
         match shown {
             true => layer.group_hover(group.clone(), |style| style.invisible()),
             false => layer.invisible().group_hover(group.clone(), |style| style.visible()),
@@ -476,7 +401,7 @@ fn watch_eye(number: u64, url: String, asks: &PaneAsks) -> AnyElement {
                 .child(
                     div()
                         .relative()
-                        .size(px(14.))
+                        .size(px(ICON))
                         .child(glyph(icons::EYE, true))
                         .child(glyph(icons::EYE_OFF, false)),
                 )
@@ -493,13 +418,13 @@ fn pr_view(
     block: &PrBlock,
     eye: Option<AnyElement>,
 ) -> gpui::Stateful<Div> {
-    let glyph = icon(block.glyph, 16., block.ink);
+    let glyph = icon(block.glyph, ICON_LG, block.ink);
     if !block.quiet_line() {
         return control
             .flex()
             .items_center()
-            .gap(px(10.))
-            .h(px(32.))
+            .gap(px(ROW_GAP))
+            .h(px(ROW_H))
             .child(glyph)
             .child(
                 div()
@@ -528,7 +453,7 @@ fn pr_view(
             div()
                 .flex()
                 .items_start()
-                .gap(px(10.))
+                .gap(px(ROW_GAP))
                 .pt(px(PR_TITLE_TOP))
                 .pb(px(PR_TITLE_BOTTOM))
                 .child(div().flex().items_center().h(px(PR_TITLE_LH)).child(glyph))
@@ -546,18 +471,18 @@ fn pr_view(
             div()
                 .flex()
                 .items_center()
-                .gap(px(4.))
+                .gap(px(S2))
                 .h(px(PR_META_H))
-                .pl(px(26.))
-                .text_size(px(12.))
+                .pl(px(ICON_LG + ROW_GAP))
+                .text_size(px(T_SM))
                 .text_color(rgb(TEXT_2))
                 .child(
                     div()
                         .flex_shrink_0()
-                        .mr(px(4.))
+                        .mr(px(S2))
                         .child(format!("#{}", block.number)),
                 )
-                .children(mark.and_then(|mark| Some(icon(mark.glyph?, 14., mark.ink))))
+                .children(mark.and_then(|mark| Some(icon(mark.glyph?, ICON, mark.ink))))
                 .children(words)
                 .children(eye),
         )
@@ -760,26 +685,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn density_keeps_workspace_actions_and_usage_at_the_source_levels() {
-        use ContextCardItem::*;
-        let visible = |density| {
-            ContextCardItem::ALL
-                .into_iter()
-                .filter(|item| shown_at(*item, density))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(visible(Density::Full), ContextCardItem::ALL);
-        assert_eq!(
-            visible(Density::Compact),
-            [OpenIn, Scripts, Branch, GitActions, Changes, Usage, Context]
-        );
-        assert_eq!(
-            visible(Density::Essential),
-            [Scripts, Branch, GitActions, Changes, Usage, Context]
-        );
-    }
-
     /// The card draws the Thread's pull request as T3 Code does: one
     /// block, the title over a quiet line of `#N` and the checks' ring and
     /// count (`5/6 checks` while any run, `N failed` once they settle,
@@ -968,31 +873,5 @@ mod tests {
         let unwatched = pr_block(&pr(PrState::Open, false), None);
         assert_eq!(unwatched.watched, None);
         assert!(!unwatched.quiet_line(), "one row, `#7: Keep rows tall`");
-    }
-
-    #[test]
-    fn actual_rendered_values_and_width_invalidate_density_measurements() {
-        let thread = ThreadKey::fixture(0, 7);
-        let mut content = Content {
-            rows: vec![
-                Row::new(ContextCardItem::Environment, "Local", icons::LAPTOP),
-                Row::new(ContextCardItem::Context, "Context", icons::DETAILS),
-            ],
-            lineage: Lineage::default(),
-            provider: Provider::Claude,
-            previous_open: false,
-            previous_pages: 0,
-        };
-        let full = content.key(thread, 280., Density::Full);
-        let compact = content.key(thread, 280., Density::Compact);
-        content.rows[0].label = "Remote build server".into();
-        assert_ne!(full, content.key(thread, 280., Density::Full));
-        assert_eq!(compact, content.key(thread, 280., Density::Compact));
-        content.rows[1].meta = Some("128k / 200k".into());
-        assert_ne!(compact, content.key(thread, 280., Density::Compact));
-        assert_ne!(
-            content.key(thread, 280., Density::Full),
-            content.key(thread, 220., Density::Full)
-        );
     }
 }

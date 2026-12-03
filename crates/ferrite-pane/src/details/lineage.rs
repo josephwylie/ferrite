@@ -16,6 +16,7 @@ use ferrite_ui::theme::*;
 use gpui::prelude::*;
 use gpui::{div, px, rgb, AnyElement, Div, SharedString};
 
+use super::content::{ROW_GAP, ROW_H};
 use crate::cell::{PaneAsk, PaneAsks};
 
 /// One Lineage row: what the card leads to.
@@ -131,19 +132,6 @@ impl Lineage {
             && self.previous.is_empty()
     }
 
-    /// How many rows it draws under its heading.
-    pub(super) fn rows(&self, previous_open: bool, pages: usize) -> usize {
-        let (shown, more) = self.previous_page(pages);
-        usize::from(self.delegated_from.is_some())
-            + usize::from(self.parent.is_some())
-            + self.running.len()
-            + match self.previous.len() {
-                0 => 0,
-                _ if previous_open => 1 + shown.len() + usize::from(more > 0),
-                _ => 1,
-            }
-    }
-
     /// The section inside `block`: `Lineage · N running` (the heading,
     /// left out when only `Previous agents` is there to name itself), the
     /// Thread that delegated it, the parent, the running agents and
@@ -167,9 +155,9 @@ impl Lineage {
                     })
                     .flex()
                     .items_center()
-                    .h(px(32.))
-                    .px(px(10.))
-                    .text_size(px(11.))
+                    .h(px(ROW_H))
+                    .px(px(ROW_GAP))
+                    .text_size(px(T_XS))
                     .text_color(rgb(TEXT_2))
                     .child(if running > 0 {
                         format!("Lineage \u{b7} {running} running")
@@ -219,7 +207,7 @@ impl Lineage {
             .filter(|agent| agent.state == Dot::Failed)
             .count();
         let previous = div()
-            .child(icon(icons::BOT, 16., TEXT_2))
+            .child(icon(icons::BOT, ICON_LG, TEXT_2))
                 .child(
                     // By width alone, as a row's title: `truncate`'s clip
                     // would take the descenders.
@@ -234,7 +222,7 @@ impl Lineage {
                     row.child(
                         div()
                             .flex_shrink_0()
-                            .text_size(px(12.))
+                            .text_size(px(T_SM))
                             .text_color(rgb(DANGER))
                             .child(format!("{failed} failed")),
                     )
@@ -246,7 +234,7 @@ impl Lineage {
                                 format!("details-lineage-previous-count-{count}")
                             })
                             .flex_shrink_0()
-                            .text_size(px(12.))
+                            .text_size(px(T_SM))
                             .text_color(rgb(TEXT_2))
                             .child(count.to_string()),
                     )
@@ -271,7 +259,7 @@ impl Lineage {
         if more > 0 {
             let show_more = div()
                 .text_color(rgb(TEXT_2))
-                .child(icon(icons::PLUS, 16., TEXT_2))
+                .child(icon(icons::PLUS, ICON_LG, TEXT_2))
                 .child(format!("Show {more} more"));
             block = block.child(
                 press(format!("details-lineage-show-more-{more}"), show_more, cx)
@@ -341,8 +329,8 @@ fn relative(
                 .debug_selector(move || selector.clone())
                 .when_some(tooltip, |row, tip| row.tooltip(ferrite_ui::menu::tooltip(tip)))
                 .w_full()
-                .h(px(32.))
-                .px(px(10.))
+                .h(px(ROW_H))
+                .px(px(ROW_GAP))
                 .child(lineage_body(body))
                 .into_any_element()
         }
@@ -358,8 +346,8 @@ fn relative(
         .child(
             div()
                 .absolute()
-                .right(px(4.))
-                .top(px(6.))
+                .right(px(S2))
+                .top(px(S3))
                 .id(SharedString::from(format!("{stop}-tip")))
                 .invisible()
                 .group_hover(group, |style| style.visible())
@@ -371,8 +359,8 @@ fn relative(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .size(px(20.))
-                        .child(icon(icons::STOP, 12., DANGER))
+                        .size(px(CTL_XS))
+                        .child(icon(icons::STOP, ICON_SM, DANGER))
                         .on_click(asks.press(PaneAsk::CancelDelegate(delegate))),
                 ),
         )
@@ -392,13 +380,11 @@ fn press(selector: String, body: Div, cx: &gpui::App) -> gpui::component::button
     )
     .debug_selector(move || selector.clone())
     .w_full()
-    .h(px(32.))
-    .px(px(10.))
-    .rounded(px(8.))
+    .h(px(ROW_H))
+    .px(px(ROW_GAP))
+    .rounded(px(R_CARD))
     .child(lineage_body(body))
 }
-
-const ROW_LH: f32 = 16.;
 
 /// A row's body as a row lays it out. It sets T3's line height, since a kit
 /// button's is the font size alone.
@@ -408,9 +394,9 @@ fn lineage_body(body: Div) -> Div {
         .w_full()
         .h_full()
         .min_w_0()
-        .gap(px(10.))
-        .text_size(px(13.))
-        .line_height(px(ROW_LH))
+        .gap(px(ROW_GAP))
+        .text_size(px(T_MD))
+        .line_height(px(LH_MD))
         .font_weight(W_LABEL)
 }
 
@@ -424,8 +410,8 @@ fn row(relative: &Relative, glyph: &'static str, ink: u32, stop_group: Option<Sh
             div()
                 .relative()
                 .flex_shrink_0()
-                .size(px(16.))
-                .child(icon(glyph, 16., ink))
+                .size(px(ICON_LG))
+                .child(icon(glyph, ICON_LG, ink))
                 // T3's `size-2 border-2 border-card` at `-right-1 -bottom-1`,
                 // as two discs: a GPUI border leaves the fill's edge showing
                 // round its outside.

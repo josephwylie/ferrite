@@ -756,8 +756,7 @@ pub fn render_pane(
             .pending_decisions()
             .iter()
             .any(|request| request.subject.as_ref() == Some(&view.selected));
-    let details_canvas = view.details.canvas.clone();
-    pane = pane.child(components::on_bounds(
+    pane = pane.child(
         div()
             .debug_selector(move || format!("pane-body-{key}"))
             .relative()
@@ -788,14 +787,7 @@ pub fn render_pane(
                     .child(start_hero(project))
             }))
             .children(details),
-        // The card is placed on the bounds the frame before measured:
-        // a change redraws this Pane, and no other part.
-        move |bounds, window, cx| {
-            if details_canvas.replace(Some(bounds)) != Some(bounds) {
-                components::redraw_drawn_view(window, cx);
-            }
-        },
-    ));
+    );
     // The drop sheet covers the Pane beneath the Composer, which
     // paints after it and so stays in view, edged in `TEXT`.
     pane = pane.children(drop_target.then(crate::prompt_drop::sheet));

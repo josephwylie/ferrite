@@ -113,17 +113,14 @@ impl CockpitView {
     }
 
     /// How much further in from the board's right edge a toast stands to
-    /// clear the Details cards open on the board.
+    /// clear the Details cards drawn on the board.
     pub(super) fn details_toast_inset(&self, window: &Window, cx: &gpui::App) -> f32 {
         let cards = self
             .pane_rects(window, cx)
             .into_iter()
             .filter(|(index, _)| self.details_standing(*index, cx))
-            .map(|(_, pane)| {
-                let right = pane.x + pane.w - S5;
-                let width = (pane.w - 2. * S5).clamp(0., DETAILS_W);
-                (right - width, right)
-            })
+            .filter_map(|(index, _)| self.panes[index].read(cx).details.drawn.get())
+            .map(|card| (f32::from(card.left()), f32::from(card.right())))
             .collect();
         let board = self.board_bounds(window, cx);
         toast_inset(cards, board.x + board.w)

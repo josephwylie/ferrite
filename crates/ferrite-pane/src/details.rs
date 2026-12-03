@@ -27,68 +27,15 @@ pub enum Standing {
     Leaving(Instant),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Density {
-    Full,
-    Compact,
-    Essential,
-}
-
-#[derive(Default)]
-struct Measurement {
-    key: String,
-    height: Option<f32>,
-}
-
-#[derive(Default)]
-pub struct Measurements {
-    full: Measurement,
-    compact: Measurement,
-}
-
-impl Measurements {
-    pub fn prepare(&mut self, full: String, compact: String) {
-        for (cached, key) in [(&mut self.full, full), (&mut self.compact, compact)] {
-            if cached.key != key {
-                *cached = Measurement { key, height: None };
-            }
-        }
-    }
-
-    pub fn density(&self, available: f32) -> Density {
-        if self.full.height.is_none_or(|height| height <= available) {
-            Density::Full
-        } else if self.compact.height.is_none_or(|height| height <= available) {
-            Density::Compact
-        } else {
-            Density::Essential
-        }
-    }
-
-    pub fn record(&mut self, density: Density, key: &str, height: f32) -> bool {
-        let cached = match density {
-            Density::Full => &mut self.full,
-            Density::Compact => &mut self.compact,
-            Density::Essential => return false,
-        };
-        if cached.key != key || cached.height == Some(height) {
-            return false;
-        }
-        cached.height = Some(height);
-        true
-    }
-}
-
 pub struct DetailsCard {
     open: Cell<bool>,
     exit: RefCell<Exits<()>>,
     /// The card's keys (Escape closes it) while the keyboard is in it.
     pub focus: FocusHandle,
     pub scroll: ScrollHandle,
-    pub measurements: Rc<RefCell<Measurements>>,
-    pub canvas: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Where the card was last drawn, `None` while it is not: the cards
-    /// that hang from the Pane's head hang under it.
+    /// that hang from the Pane's head hang under it, and a toast stands
+    /// clear of it.
     pub drawn: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Where the opening control was last laid out: a press on it is the
     /// toggle's, not a press outside the card.
@@ -105,8 +52,6 @@ impl DetailsCard {
             exit: RefCell::default(),
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
-            measurements: Rc::default(),
-            canvas: Rc::default(),
             drawn: Rc::default(),
             opener: Rc::default(),
             previous_pages: Cell::new(0),
@@ -166,9 +111,10 @@ impl DetailsCard {
 const DETAILS_ORIGIN: motion::ScaleFrom = (1.0, 0.0);
 
 /// The thread's details card, the prototype's `.dcard`: laid over the
-/// body's top right while open, hung from the head's foot `S4` in from the
-/// edge (below the find bar while it is open), at the density the body's
-/// height allows; `choosing` while its menu is up.
+/// body's top right while open, `DETAILS_W` wide `S4` in from the edge, hung
+/// from the head's foot (below the find bar while it is open) and never
+/// past `S5` above the body's foot, its sections scrolling in it past that;
+/// `choosing` while its menu is up.
 pub(crate) fn card(
     thread: ThreadKey,
     pane: &Entity<PaneView>,
@@ -177,7 +123,6 @@ pub(crate) fn card(
     asks: &PaneAsks,
     cx: &mut gpui::App,
 ) -> Option<AnyElement> {
-    let canvas = pane.read(cx).details.canvas.get()?;
     let find_open = pane
         .read(cx).transcript()
         .is_some_and(|transcript| transcript.read(cx).find_open());
@@ -190,42 +135,11 @@ pub(crate) fn card(
         pane.read(cx).details.drawn.set(None);
         return None;
     }
-    let top = if find_open { 2.0 * S3 + ROW } else { 0. };
-    let available = (f32::from(canvas.size.height) - top - S5).max(0.);
+    let top = if find_open { crate::find::BAR_FOOT + S3 } else { 0. };
     let content = {
         let view = pane.read(cx);
         details(thread, &view.selected, view.details.previous_pages(), cx)?
     };
-    let width = (f32::from(canvas.size.width) - 2. * S4).clamp(0., DETAILS_W);
-    let measured = pane.read(cx).details.measurements.clone();
-    measured.borrow_mut().prepare(
-        content.key(thread, width, Density::Full),
-        content.key(thread, width, Density::Compact),
-    );
-    let density = measured.borrow().density(available);
-    let key = content.key(thread, width, density);
-    let scrolling_height = content.scrolling_height(density);
-    let sections = ferrite_ui::components::on_bounds(
-        div()
-            .relative()
-            .debug_selector(move || {
-                format!(
-                    "details-density-{}",
-                    match density {
-                        Density::Full => "full",
-                        Density::Compact => "compact",
-                        Density::Essential => "essential",
-                    }
-                )
-            })
-            .child(content.render(density, asks, cx)),
-        move |bounds, _, cx| {
-            let height = (f32::from(bounds.size.height) - scrolling_height + 2.).max(0.);
-            if measured.borrow_mut().record(density, &key, height) {
-                cx.refresh_windows();
-            }
-        },
-    );
     let scroll = pane.read(cx).details.scroll.clone();
     let body = div()
         .relative()
@@ -243,9 +157,9 @@ pub(crate) fn card(
                 .min_h_0()
                 .overflow_y_scroll()
                 .track_scroll(&scroll)
-                .text_size(px(13.))
+                .text_size(px(T_MD))
                 .font_weight(W_LABEL)
-                .child(sections),
+                .child(content.render(asks, cx)),
         )
         .child(ferrite_ui::components::scrollbar_layer().child(
             ferrite_ui::components::scrollbar_bar("details-scrollbar", &scroll),
@@ -301,6 +215,8 @@ pub(crate) fn card(
         )
         .into_any_element(),
     };
+    // The room the card may take: it stands at its top right and grows to
+    // its foot at most.
     Some(
         div()
             .absolute()
@@ -314,44 +230,4 @@ pub(crate) fn card(
             .child(card)
             .into_any_element(),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn density_falls_back_after_each_content_measurement() {
-        let mut measured = Measurements::default();
-        measured.prepare("full".into(), "compact".into());
-        assert_eq!(measured.density(160.), Density::Full);
-        assert!(measured.record(Density::Full, "full", 220.));
-        assert_eq!(measured.density(160.), Density::Compact);
-        assert!(measured.record(Density::Compact, "compact", 180.));
-        assert_eq!(measured.density(160.), Density::Essential);
-        assert_eq!(measured.density(180.), Density::Compact);
-        assert_eq!(measured.density(220.), Density::Full);
-    }
-
-    #[test]
-    fn changed_content_invalidates_each_density_independently() {
-        let mut measured = Measurements::default();
-        measured.prepare("full".into(), "compact".into());
-        measured.record(Density::Full, "full", 220.);
-        measured.record(Density::Compact, "compact", 180.);
-        measured.prepare("new full".into(), "compact".into());
-        assert_eq!(measured.density(160.), Density::Full);
-        assert!(
-            !measured.record(Density::Full, "full", 100.),
-            "stale layout cannot restore an old measurement"
-        );
-        measured.record(Density::Full, "new full", 230.);
-        assert_eq!(
-            measured.density(160.),
-            Density::Essential,
-            "unchanged compact content keeps its measurement"
-        );
-        measured.prepare("new full".into(), "new compact".into());
-        assert_eq!(measured.density(160.), Density::Compact);
-    }
 }
