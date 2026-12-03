@@ -107,7 +107,7 @@ def main(argv: list[str] | None = None, stdin: TextIO = sys.stdin, out: TextIO =
         return 1
     if args.write:
         counts = {file: len(lines) for file, lines in found.items()}
-        args.baseline.write_text(json.dumps(counts, indent=2) + "\n")
+        args.baseline.write_text(json.dumps(counts, indent=2) + "\n", newline="\n")
         print(f"Wrote {counted(sum(counts.values()))} in {len(counts)} files to {args.baseline}.", file=out)
         return 0
     baseline = json.loads(args.baseline.read_text())

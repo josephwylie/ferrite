@@ -60,11 +60,11 @@
   "crates/ferrite-pane/src/transcript/render_row.rs": 5,
   "crates/ferrite-pane/src/transcript/reply.rs": 1,
   "crates/ferrite-pane/src/visual/card.rs": 1,
-  "crates/ferrite-prs/src/pull_request.rs": 9,
+  "crates/ferrite-prs/src/pull_request.rs": 7,
   "crates/ferrite-review/src/lib.rs": 2,
   "crates/ferrite-settings/src/project_editor.rs": 1,
   "crates/ferrite-terminal/src/view.rs": 1,
   "crates/ferrite-tools/src/changes.rs": 2,
-  "crates/ferrite-tools/src/files.rs": 6,
+  "crates/ferrite-tools/src/files.rs": 5,
   "crates/ferrite-tools/src/files/editor.rs": 3
 }

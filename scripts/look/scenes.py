@@ -267,6 +267,7 @@ class Look:
         self.threads = {}  # title -> id
         self.mains = {}  # scene -> id
         self.shown = None  # the main variant on screen
+        self.strips = set()  # Threads whose panel strip opens as the prototype's
         self.parked = 0  # main variants parked since
         self.projects = {}
 
@@ -362,7 +363,26 @@ class Look:
         if self.run.find(f"view-thread-{tid}") is None:
             self.focus(tid)
         self.nav_top()
+        self.strip(tid)
         return tid
+
+    def strip(self, tid):
+        """The shown Thread's panel strip as the prototype opens it
+        (`open:['overview','changes']`): Changes beside Overview, Overview
+        shown. Once per Thread, before a state acts; the panel is left as
+        it was and the pointer off the tab it pressed."""
+        if tid in self.strips:
+            return
+        self.strips.add(tid)
+        if self.run.find("panel-tab-Changes") is None:
+            was_open = self.run.find("panel") is not None
+            self.run.key("cmd-shift-d")
+            self.run.wait("panel-tab-Changes")
+            self.run.click("panel-tab-Overview")
+            if not was_open:
+                self.run.key("alt-cmd-b")
+                time.sleep(0.8)
+        pointer_off_nav(self)
 
     # chrome
 
@@ -773,7 +793,7 @@ def s_approval(look):
     queue_message(look)
 
 
-@state("pop-allow", "The menu beside Allow once.", panel=False)
+@state("pop-allow", "The menu beside Allow once.")
 def s_pop_allow(look):
     tid = look.main("approval")
     queue_message(look)
@@ -1183,7 +1203,7 @@ def s_tab_side(look):
     surface(look, "Side chat", scene="side")
 
 
-@state("tab-background", "The side panel's Background tab: a dev server running.")
+@state("tab-background", "The side panel's Background tab: two commands running, two finished.")
 def s_tab_background(look):
     side_thread(look, "Dev server", "Start the dev server.", until=None)
     look.run.wait("background-details", seconds=20)
@@ -1191,7 +1211,8 @@ def s_tab_background(look):
     look.run.click("panel-plus")
     look.run.wait("context-menu")
     pick_row(look, "context-menu", "Background")
-    time.sleep(1.0)
+    # The pick leaves the pointer over a Finished row.
+    pointer_off_nav(look)
 
 
 @state("tab-browser", "The side panel's Browser tab (CEF is off headless).")
@@ -1250,6 +1271,7 @@ def side_thread(look, title, prompt, until="done", project="Ferrite"):
     tid = look.threads.get(title) or look.start(title, project, focus=True, prompt=prompt, until=until)
     look.focus(tid)
     look.nav_top()
+    look.strip(tid)
     return tid
 
 
@@ -1558,8 +1580,9 @@ def settle(look, sid):
         look.run.click("panel-restore")
     if sid.startswith("toast") and look.run.find("nav-column") is None:
         look.run.key("cmd-b")  # the sidebar back, folded for the toast
-    if sid.startswith("tab-") and look.run.find("panel-tab-Overview"):  # the next tab opens beside Overview alone
+    if sid.startswith("tab-") and look.run.find("panel-tab-Overview"):  # the next tab opens beside Overview and Changes
         close_other_tabs(look, sid)
+        look.strips.discard(look.mains.get(look.shown))  # Changes went with the others
     if sid == "nav-multiselect":  # each row pressed again leaves the pick
         for title in (SIDEBAR[-1][0], SIDEBAR[-2][0]):
             look.run.click(f"nav-thread-{look.threads[title]}", command=True, check=False)
@@ -1777,6 +1800,21 @@ def m_panel_open(look):
     look.main("")
     look.chrome(panel=False)
     return lambda: look.run.key("alt-cmd-b")
+
+
+@motion("maximize", "The side panel maximised from its button.")
+def m_maximize(look):
+    look.main("")
+    look.chrome(panel=True)
+    look.run.wait("panel-maximize")
+    return lambda: look.run.click("panel-maximize")
+
+
+@motion("card-in", "A permission request card arriving at the transcript's foot.")
+def m_card_in(look):
+    tid = look.start(MAIN_TITLE, scene="approval", focus=True)
+    look.focus(tid)
+    return lambda: look.prompt(tid, MAIN_PROMPT, None)
 
 
 @motion("pick", "A question's first option picked.")
