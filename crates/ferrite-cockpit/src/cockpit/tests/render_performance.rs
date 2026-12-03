@@ -967,16 +967,14 @@ fn answer_gutter_and_padding_survive_wrapping_resize(cx: &mut TestAppContext) {
             );
             ferrite_pane::rich::testing::bounds(&id, 0, cx).unwrap()
         });
-        let size = theme::answer_text_size(Default::default());
         for delta in [
             // Prose starts on the row's left edge.
             text.left() - answer.left(),
             // The row owns no padding: the list's gap table spaces rows.
             text.top() - answer.top(),
             answer.bottom() - text.bottom(),
-            // The text runs one cell past the row: a trailing space hangs
-            // there (`rich::Markdown`).
-            answer.right() + px(theme::tx_cell(size)) - text.right(),
+            // The text runs to the row's right edge.
+            answer.right() - text.right(),
         ] {
             assert!(
                 delta.abs() <= px(1.),

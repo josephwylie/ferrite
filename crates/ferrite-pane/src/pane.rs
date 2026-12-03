@@ -70,7 +70,7 @@ use ferrite_core::progress::Phase;
 use ferrite_core::pull_request::{Check, CheckState, PullRequest};
 use ferrite_core::roster::{DraftId, PaneIdentity};
 use ferrite_core::transcript::{
-    Block, BlockId, Body, Diff, Span, Status, Style, Token, ToolBlock, ToolState, Transcript,
+    Block, BlockId, Body, Diff, Status, Token, ToolBlock, ToolState, Transcript,
 };
 use ferrite_core::{Decision, ThreadId, ThreadKey};
 use gpui::prelude::*;

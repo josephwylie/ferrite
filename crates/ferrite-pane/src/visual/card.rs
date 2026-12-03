@@ -165,7 +165,7 @@ pub(crate) fn render(
         .flex_col()
         .w_full()
         .min_w_0()
-        .child(pane::tools::activity_line(grid, None, words));
+        .child(pane::tools::activity_line(grid, words));
     if let Some(caption) = caption(visual) {
         row = row.child(
             pane::tools::activity_note(grid).child(

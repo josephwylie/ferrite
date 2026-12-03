@@ -1,15 +1,14 @@
-//! A block's row body: the reading grid, prose, code and the row each
-//! kind of block draws.
+//! A block's row body: the reading size it is set at, and the row each
+//! kind of block that is not prose draws (prose is the Markdown view's).
 
 use super::*;
 use super::prompt::{prompt_row, wake_row, PromptFace};
 use super::tools::{activity_note, disclosure_parts, edge_cut, render_tool, thought_label, Disclosure, DISCLOSURE_ROW};
 use super::turn_end::{notice_line, separators, turn_end};
 
-/// The grid a transcript row is set on (the WP-A grammar in `theme.rs`):
-/// the reading size, its 1.5x line and its cell. The transcript list sets
-/// the size and the line once; rows read the numbers for their gutters,
-/// elbows and folds.
+/// What a transcript row is set at: the reading size and its line. The
+/// transcript sets them once; a row reads them for its words, and code
+/// inside it (a diff, a command's output) for its mono cell.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Grid {
     pub size: f32,
@@ -50,32 +49,16 @@ impl Grid {
         }
     }
 
-    /// One cell of the grid.
+    /// One mono cell at this size: a unit only inside code (a diff's
+    /// columns, a command's output).
     pub fn cell(self) -> f32 {
         theme::tx_cell(self.size)
-    }
-
-    /// The 2-cell glyph gutter.
-    pub(crate) fn gutter(self) -> f32 {
-        theme::tx_gutter(self.size)
     }
 
     /// Half a line, whole pixels.
     pub fn half(self) -> f32 {
         (self.line / 2.0).floor()
     }
-}
-
-/// A row's leading mark (`❯ ✻`, typed; `∴`, drawn): centred on the row's
-/// first line, its words a small gap after it.
-pub(crate) fn mark_gutter(grid: Grid, mark: impl IntoElement) -> Div {
-    div()
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .h(px(grid.line))
-        .mr(px(theme::S4))
-        .child(mark)
 }
 
 /// Something literal laid out on the grid's cells (a call's failure, its
@@ -85,7 +68,7 @@ pub(crate) fn on_cells(row: Div) -> Div {
 }
 
 /// A row on the column's edge, as every row's words are.
-pub(super) fn content_row(_grid: Grid) -> Div {
+pub(super) fn content_row() -> Div {
     div().flex().items_start().w_full().min_w_0()
 }
 
@@ -117,9 +100,9 @@ pub(crate) struct ToolCx {
     pub at: Option<String>,
 }
 
-/// One Block as a transcript row, in the terminal grammar of `theme.rs`'s
-/// WP-A section: a mark in the 2-cell gutter, the content after it. Rows own
-/// no spacing; the list gives each row its gap from the gap table.
+/// One Block that is not prose as a transcript row: a step, a notice, a
+/// note, a turn's end. Rows own no spacing; the list gives each row its gap
+/// from the gap table.
 ///
 /// Every text run routes through the selection overlay (#27) — that is what
 /// makes it selectable and copyable; the marks, elbows, trails, the `$` and
@@ -137,67 +120,28 @@ pub(crate) fn render_block(
     let row = div().w_full().min_w_0().flex_shrink_0();
     match &block.body {
         // A visual's row owns a live page, so the transcript's `Shelf`
-        // draws it, and a wrap-up's steps are presses the transcript wires
-        // (`TranscriptView::render_row`): none reaches here.
-        Body::Visual(_) | Body::WrapUp(_) => row.into_any_element(),
+        // draws it; a wrap-up's steps are presses the transcript wires
+        // (`TranscriptView::render_row`); prose and code always carry their
+        // Markdown, which the Markdown view draws (`rows::project`): none
+        // reaches here.
+        Body::Visual(_)
+        | Body::WrapUp(_)
+        | Body::Paragraph { .. }
+        | Body::Heading { .. }
+        | Body::Bullet { .. }
+        | Body::Code { .. } => row.into_any_element(),
         Body::Prompt(text) => match &block.wake {
             Some(wake) => wake_row(block, wake, text, row_cx, expanded, disclosure),
             None => prompt_row(block, text, row_cx, PromptFace::default(), None),
         },
-        // Fallback prose (a block with no Markdown source) reads as the
-        // answer does, on the content column.
-        Body::Paragraph { spans } => row
-            .child(
-                content_row(grid).text_color(rgb(TEXT)).child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(prose(block.id, spans, selection)),
-                ),
-            )
-            .into_any_element(),
-        Body::Heading { spans, .. } => row
-            .child(
-                content_row(grid)
-                    .font_weight(theme::W_STRONG)
-                    .text_color(rgb(TEXT))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(prose(block.id, spans, selection)),
-                    ),
-            )
-            .into_any_element(),
-        // A fallback list item: a dim `•` hanging in two cells, its text
-        // after it.
-        Body::Bullet { spans } => row
-            .child(
-                content_row(grid)
-                    .text_color(rgb(TEXT))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .w(px(2.0 * grid.cell()))
-                            .text_color(rgb(TEXT_2))
-                            .child("\u{2022}"),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(prose(block.id, spans, selection)),
-                    ),
-            )
-            .into_any_element(),
-        // A blank thought from an older log (redacted thinking, before the
-        // fold learned to drop it) draws nothing — not even its margin.
-        Body::Thinking(thought) if thought.trim().is_empty() => div().into_any_element(),
         // A thought (T3's): the brain, the thought flattened to one line
         // and cut, always with its chevron. Open, the row reads `Thinking`
         // while it is `live`, then `Thought` (`thought_label`), and the
         // whole thought stands under its label (`tools::step_body`) in
         // `T_SM` `TEXT_3` (the prototype's `.tht`).
+        // A blank thought from an older log (redacted thinking, before the
+        // fold learned to drop it) draws nothing — not even its margin.
+        Body::Thinking(thought) if thought.trim().is_empty() => div().into_any_element(),
         Body::Thinking(thought) => {
             let (overlay, _, targeted) = disclosure_parts(disclosure);
             let label = thought_label(thought, expanded, live);
@@ -280,35 +224,6 @@ pub(crate) fn render_block(
             .into_any_element(),
         Body::Compaction(compaction) => crate::transcript::divider::compaction_divider(compaction)
             .into_any_element(),
-        // Code keeps literal indentation and highlighting on a 1px rule,
-        // with no ground.
-        Body::Code {
-            language: _,
-            source,
-            tokens,
-        } => row
-            .child(
-                content_row(grid).child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .pl(px(2.0 * grid.cell()))
-                        .border_l_1()
-                        .border_color(theme::LINE)
-                        .font_family(theme::FONT_CODE)
-                        .text_color(rgb(TEXT))
-                        .children(code_lines(
-                            block.id,
-                            source,
-                            code(source, tokens.as_deref()),
-                            selection,
-                        )),
-                ),
-            )
-            .into_any_element(),
         Body::Tool(tool) => render_tool(
             block.id,
             tool,
@@ -321,68 +236,6 @@ pub(crate) fn render_block(
             },
         ),
     }
-}
-
-/// Markdown spans flattened to one wrapping run — its text and highlight
-/// runs, for the selection overlay to wash and register (#27) — so inline
-/// code keeps its place in the sentence instead of becoming its own box.
-/// Bold and links carry their own styles (#22 C13); links stay inert —
-/// paths render, nothing opens.
-pub(super) fn inline(spans: &[Span]) -> (String, Vec<(std::ops::Range<usize>, HighlightStyle)>) {
-    let mut text = String::new();
-    let mut highlights = Vec::new();
-    for span in spans {
-        let start = text.len();
-        text.push_str(&span.text);
-        if let Some(style) = span_style(span.style) {
-            highlights.push((start..text.len(), style));
-        }
-    }
-    (text, highlights)
-}
-
-/// One span's highlight, or none where the run wears the block's own ink.
-fn span_style(style: Style) -> Option<HighlightStyle> {
-    match style {
-        Style::Plain => None,
-        // Inline code's ink (its chip is the Markdown path's).
-        Style::Code => Some(HighlightStyle {
-            color: Some(rgb(TEXT).into()),
-            ..Default::default()
-        }),
-        // `strong`: weight 600 in `TEXT`.
-        Style::Bold => Some(HighlightStyle {
-            color: Some(rgb(TEXT).into()),
-            font_weight: Some(W_STRONG),
-            ..Default::default()
-        }),
-        // A link or a path reads `TEXT`, with no underline at rest.
-        // Inert — paths render, nothing opens.
-        Style::Link => Some(HighlightStyle {
-            color: Some(rgb(theme::TEXT).into()),
-            ..Default::default()
-        }),
-    }
-}
-
-/// A prose Block's text: one wrapping run, so a sentence breaks where the
-/// terminal's does. Narration (`quiet`) takes its row's ink: its bold and
-/// links keep their weight, its code a step brighter.
-fn prose(block: BlockId, spans: &[Span], selection: &TextRuns) -> AnyElement {
-    let (text, highlights) = inline(spans);
-    selection.line(block, text, highlights).into_any_element()
-}
-
-/// A fenced block's rows: the whole block as one literal run, so a copy
-/// takes it back exactly and the indentation is the text's own.
-fn code_lines(
-    block: BlockId,
-    source: &str,
-    highlights: Vec<(std::ops::Range<usize>, HighlightStyle)>,
-    selection: &TextRuns,
-) -> Vec<Div> {
-    // Native text views expose their own bounds to the test harness.
-    vec![div().child(selection.line(block, source.to_string(), highlights))]
 }
 
 /// Syntax highlight runs for a code Block, or none while the highlighter is
@@ -507,18 +360,5 @@ mod tests {
             "a highlighter that disagrees with the source is ignored"
         );
         assert!(code(source, None).is_empty());
-    }
-
-    #[test]
-    fn inline_code_and_links_carry_their_own_ink() {
-        let code = span_style(Style::Code).unwrap();
-        assert_eq!(code.color, Some(rgb(TEXT).into()));
-        assert_eq!(code.background_color, None, "inline code has no chip");
-        // Terminal-native: a link reads cyan like every path, with no
-        // underline at rest.
-        let link = span_style(Style::Link).unwrap();
-        assert_eq!(link.color, Some(rgb(theme::TEXT).into()));
-        assert_eq!(link.underline, None);
-        assert!(span_style(Style::Plain).is_none());
     }
 }

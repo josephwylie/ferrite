@@ -3,7 +3,6 @@
 //! Keep disclosure/order rules aligned with the row renderer. The native
 //! rendering tests compare both projections, including hidden tool details.
 use super::*;
-use super::block::inline;
 use super::tools::argument_is_path;
 use ferrite_core::transcript::tools::{self, ToolKind};
 
@@ -831,10 +830,6 @@ pub(crate) fn collect_block_text(
                 collect();
             }
         }
-        Body::Paragraph { spans } | Body::Heading { spans, .. } | Body::Bullet { spans } => {
-            let (text, _) = inline(spans);
-            let _ = selection.line(block.id, text, Vec::new());
-        }
         // A thought's one-line preview is its label, not text; open, its
         // whole body is.
         Body::Thinking(thought) => {
@@ -855,11 +850,14 @@ pub(crate) fn collect_block_text(
                 let _ = selection.line(block.id, stamp, Vec::new());
             }
         }
-        // A divider, not the conversation: a sweep reads across it.
-        Body::Compaction(_) | Body::WrapUp(_) => {}
-        Body::Code { source, .. } => {
-            let _ = selection.line(block.id, source.clone(), Vec::new());
-        }
+        // A divider, not the conversation: a sweep reads across it. Prose
+        // and code are their Markdown row's (`collect_row_text`).
+        Body::Compaction(_)
+        | Body::WrapUp(_)
+        | Body::Paragraph { .. }
+        | Body::Heading { .. }
+        | Body::Bullet { .. }
+        | Body::Code { .. } => {}
         Body::Tool(tool) => collect_tool_text(block.id, tool, expanded, agents, selection),
     }
 }

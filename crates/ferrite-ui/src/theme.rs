@@ -836,19 +836,14 @@ pub const OUTPUT_INLINE_BYTES: usize = 8 * 1024;
 /// be the transcript rather than a note in it.
 pub const HUNK_MAX_ROWS: usize = 24;
 
-/// 20px — an invisible hit area, not a drawn thing: a disclosure's gutter
-/// target (the whole row toggles too) and a prompt action's button.
+/// 20px — an invisible hit area, not a drawn thing: a step's disclosure
+/// target over its icon (the whole row toggles too) and a prompt action's
+/// button.
 pub const TOOL_DISCLOSURE_HIT: f32 = ICON_SM + S4;
-/// One cell of the transcript grid at reading size `size`: Geist Mono's
-/// advance (`CODE_ADVANCE`), 7.8px at Standard.
+/// One mono cell at reading size `size`: Geist Mono's advance
+/// (`CODE_ADVANCE`), 7.8px at Standard; a unit only inside code.
 pub fn tx_cell(size: f32) -> f32 {
     size * CODE_ADVANCE
-}
-
-/// The transcript's 2-cell glyph gutter at reading size `size`: the row's
-/// mark in its first cell, the content column after its second.
-pub fn tx_gutter(size: f32) -> f32 {
-    2.0 * tx_cell(size)
 }
 
 /// The pressable pill's height: its line, padding and hairline border, set

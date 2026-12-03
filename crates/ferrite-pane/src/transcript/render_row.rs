@@ -650,7 +650,6 @@ impl TranscriptView {
             expanded,
             targeted,
             &self.input.presentation.disclosure_focus,
-            self.grid().gutter(),
         )
         // The disclosure overlay fills the rendered header. Keep the handler
         // on it so the chevron, label, and trailing row text share one target.

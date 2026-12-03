@@ -102,8 +102,6 @@ pub(crate) enum RowKind {
     /// A Delegate's `Delegate of …` divider (`RowShape::parent`), spaced as
     /// a date divider is.
     Parent,
-    /// A fallback prose or code block.
-    Other,
 }
 
 impl RowKind {
@@ -118,11 +116,12 @@ impl RowKind {
             Body::Meta(_) => Self::Meta,
             Body::TurnEnd(_) => Self::TurnEnd,
             Body::Compaction(_) => Self::Compaction,
-            // Fallback prose (no Markdown source) is agent prose too.
-            Body::Paragraph { .. } | Body::Heading { .. } | Body::Bullet { .. } => {
-                Self::Answer { narration: false }
-            }
-            Body::Code { .. } => Self::Other,
+            // Prose and code always carry their Markdown, which `project`
+            // gives an answer row of its own.
+            Body::Paragraph { .. }
+            | Body::Heading { .. }
+            | Body::Bullet { .. }
+            | Body::Code { .. } => Self::Answer { narration: false },
         }
     }
 }
