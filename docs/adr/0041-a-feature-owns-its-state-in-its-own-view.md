@@ -627,10 +627,8 @@ that happened to touch it, and nothing in the code said whose a field was.
   the window's settings and hands back. A pick from a picker fading out
   is dropped. The slot keeps what is the slot's (ADR 0043): the Pane the
   picker hangs over, opening it, closing it on esc or a press outside,
-  where the keyboard goes back, and the permission mode menu nested in
-  it, which only the root opens and closes. The footer stays the root's
-  drawing, since the permission mode is the Session's: the root hangs the
-  view and the footer in one surface over the Composer (`model_picker_element`).
+  and where the keyboard goes back. The root hangs the view in its
+  surface over the Composer (`model_picker_element`).
   It keeps nothing by Thread, so a gone Thread leaves it nothing to free.
 
 ## What does not get a view
@@ -1511,8 +1509,8 @@ Cockpit, and each of its tests opened a Cockpit window.
   factory, not a door in the inputs, since a row's Snooze button comes
   and goes with the row. The machine notices (`MachineNotice`) and their
   reconnect grace are the view's; the rename field's look is
-  `ferrite_ui::components::rename_field`, which the board's title
-  rename shares. The root keeps what the rest of the window decides: the list
+  `ferrite_ui::field::in_place`, which the board's title rename
+  shares. The root keeps what the rest of the window decides: the list
   and its order (`listed_threads`, `thread_order`), the notice, the
   shelves' folds, the Filter and Snooze rows, a Park's undo
   (`nav_undo.rs`) and the keys that move focus to the list

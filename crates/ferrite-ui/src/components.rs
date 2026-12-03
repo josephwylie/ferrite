@@ -425,39 +425,6 @@ impl MenuDoor {
     }
 }
 
-/// A rename editor with its keys beside it while it edits: `↵ save · esc
-/// cancel` in mono `TEXT_2`, the `·` in structure ink. The keys live
-/// here, where they act, rather than on the menu row that opened it.
-pub fn rename_field(editor: impl IntoElement, hint: bool) -> Div {
-    let text = "↵ save · esc cancel";
-    let at = text.find(" · ").unwrap_or(0);
-    let hint_text = text_meta()
-        .debug_selector(|| "rename-hint".into())
-        .flex_shrink_0()
-        .font_family(theme::FONT_CODE)
-        .child(gpui::StyledText::new(text).with_highlights(vec![(
-            at..at + " · ".len(),
-            gpui::HighlightStyle {
-                color: Some(gpui::rgb(theme::TEXT_3).into()),
-                ..Default::default()
-            },
-        )]));
-    div()
-        .flex()
-        .items_center()
-        .gap(px(theme::S4))
-        .min_w_0()
-        .flex_1()
-        .child(
-            div()
-                .debug_selector(|| "rename-field".into())
-                .min_w_0()
-                .flex_1()
-                .child(editor),
-        )
-        .children(hint.then_some(hint_text))
-}
-
 /// A Surface's own row of tools under the Panel's head: `SURFACE_BAR_H`
 /// tall, a hairline under it.
 pub fn surface_bar() -> Div {
@@ -1737,6 +1704,9 @@ pub struct MenuItem {
     pub note: Option<SharedString>,
     /// A small outlined tag after the label (`Recommended`, `Default`).
     pub badge: Option<SharedString>,
+    /// The same outlined tag at the row's right edge, after its detail:
+    /// the Project's main folder among its folders (`main`).
+    pub tag: Option<SharedString>,
     pub checked: bool,
     /// Arms before it runs: at rest it reads like any row; armed, its label
     /// turns `DANGER` and asks for the second press.
@@ -1785,6 +1755,10 @@ impl MenuItem {
     }
     pub fn badge(mut self, text: impl Into<SharedString>) -> Self {
         self.badge = Some(text.into());
+        self
+    }
+    pub fn tag(mut self, text: impl Into<SharedString>) -> Self {
+        self.tag = Some(text.into());
         self
     }
     pub fn destructive(mut self) -> Self {

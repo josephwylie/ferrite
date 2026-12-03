@@ -1,7 +1,7 @@
 //! The Settings sheet (ADR 0041), made when it opens and dropped once it
 //! has gone (ADR 0042). It owns what only the sheet reads: the page shown,
-//! the path last copied, its focus, and the Connections and Projects pages'
-//! own views. What it shows of the window it reads through a
+//! whether the diagnostics were copied, its focus, and the Connections and
+//! Projects pages' own views. What it shows of the window it reads through a
 //! `Source` (`SettingsInputs`), asked for each frame, so the window's own
 //! notify still redraws it; what the operator asks of the window it says
 //! as a `SettingsEvent`, which the window answers once the sheet's own
@@ -30,9 +30,9 @@ pub struct SettingsView {
     inputs: Source<SettingsInputs, ()>,
     /// The page the sidebar has selected; each opening starts on the first.
     page: PageKey,
-    /// The About path copied last, shown with a check until the sheet
-    /// closes.
-    copied: Option<&'static str>,
+    /// The diagnostics are on the clipboard: About says so until the
+    /// sheet closes.
+    copied: bool,
     focus: FocusHandle,
     connections: Entity<ConnectionsView>,
     projects: Entity<ProjectsView>,
@@ -133,7 +133,7 @@ impl SettingsView {
         Self {
             inputs,
             page: PageKey::default(),
-            copied: None,
+            copied: false,
             focus: cx.focus_handle(),
             connections,
             projects,
@@ -146,8 +146,8 @@ impl SettingsView {
         self.page
     }
 
-    /// The About path copied last, until the sheet closes.
-    pub fn copied(&self) -> Option<&'static str> {
+    /// The diagnostics are on the clipboard, until the sheet closes.
+    pub fn copied(&self) -> bool {
         self.copied
     }
 
@@ -169,7 +169,7 @@ impl SettingsView {
     /// The diagnostics are on the clipboard: About says so until the sheet
     /// closes.
     pub fn diagnostics_copied(&mut self, cx: &mut Context<Self>) {
-        self.copied = Some("Diagnostics");
+        self.copied = true;
         cx.notify();
     }
 
@@ -465,15 +465,6 @@ impl SettingsView {
         let (claude, codex) =
             cli_versions.unwrap_or_else(|| ("checking…".into(), "checking…".into()));
         let copied = self.copied;
-        let copy = |key: &'static str, cx: &Context<Self>| {
-            let view = cx.entity().downgrade();
-            move |cx: &mut App| {
-                let _ = view.update(cx, |view, cx| {
-                    view.copied = Some(key);
-                    cx.notify();
-                });
-            }
-        };
         let mut clis: Vec<settings::Row> = providers
             .into_iter()
             .flat_map(|ProviderInputs { provider, update, signed_out, .. }| {
@@ -516,18 +507,8 @@ impl SettingsView {
         ));
         let mut about = vec![
             settings::fact("Version", version),
-            settings::path_fact(
-                "Threads",
-                dir.join("threads").display().to_string(),
-                copied == Some("Threads"),
-                copy("Threads", cx),
-            ),
-            settings::path_fact(
-                "Settings file",
-                dir.join(Settings::FILE).display().to_string(),
-                copied == Some("Settings file"),
-                copy("Settings file", cx),
-            ),
+            settings::path_fact("Threads", dir.join("threads").display().to_string()),
+            settings::path_fact("Settings file", dir.join(Settings::FILE).display().to_string()),
             settings::action(
                 "settings-copy-diagnostics",
                 "Diagnostics",
@@ -537,7 +518,7 @@ impl SettingsView {
                     .to_string()
                     .into(),
                 Some(
-                    if copied == Some("Diagnostics") {
+                    if copied {
                         "Copied"
                     } else {
                         "Copy"
@@ -711,17 +692,17 @@ impl SettingsView {
         place: SharedString,
         cx: &Context<Self>,
     ) -> settings::Group {
-        let applies = settings::fact("Applies to", place);
-        let group = settings::Group::new(Some("Machine defaults"));
+        let group = settings::Group::new(Some("Machine defaults")).scope(format!("Applies to {place}"));
         let defaults = match defaults {
             Ok(defaults) => defaults,
-            Err(unread) => return group.rows([applies, unread.clone()]),
+            Err(unread) => return group.rows([unread.clone()]),
         };
         let at_once = defaults.factory_tasks_at_once;
         let tell = Self::teller(cx);
         group.rows(
-            std::iter::once(applies)
-                .chain(unsaved.clone())
+            unsaved
+                .clone()
+                .into_iter()
                 .chain([
                     settings::toggle(
                         "settings-auto-title",
@@ -1043,22 +1024,21 @@ mod tests {
         assert_eq!(page(&sheet, cx), PageKey::NewThreads, "held at the head");
     }
 
-    /// A path in About copies whole on a press, and shows its check until
-    /// another is copied.
+    /// A path in About copies whole from its copy button.
     #[gpui::test]
-    fn an_about_path_copies_whole_and_shows_its_check(cx: &mut TestAppContext) {
-        let (sheet, _kept, cx) = open(inputs(), cx);
+    fn an_about_path_copies_whole(cx: &mut TestAppContext) {
+        let (_sheet, _kept, cx) = open(inputs(), cx);
         click(cx, "settings-page-about");
-        click(cx, "settings-fact-Threads");
-        assert_eq!(sheet.read_with(cx, |sheet, _| sheet.copied()), Some("Threads"));
+        click(cx, "settings-copy-Threads");
         let threads = PathBuf::from("/ferrite").join("threads").display().to_string();
         assert_eq!(
             cx.read_from_clipboard().and_then(|item| item.text()),
             Some(threads),
             "the whole path, never the ~ form"
         );
-        click(cx, "settings-fact-Settings file");
-        assert_eq!(sheet.read_with(cx, |sheet, _| sheet.copied()), Some("Settings file"));
+        click(cx, "settings-copy-Settings file");
+        let file = PathBuf::from("/ferrite").join(Settings::FILE).display().to_string();
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()), Some(file));
     }
 
     /// Each of the window's own settings is said as an edit, which the
@@ -1276,6 +1256,7 @@ mod tests {
         kept(&kept_by, cx, |inputs| {
             inputs.cli_versions = Some(("2.3.1 (Claude Code)".into(), "codex-cli 0.61.0".into()))
         });
+        reach_setting(cx, "settings-label-Codex CLI");
         let said = says(cx);
         assert!(said.contains("codex-cli 0.61.0") && said.contains("Codex is up to date"), "{said}");
         assert!(!said.contains("checking…"));
@@ -1300,6 +1281,7 @@ mod tests {
         click(cx, "settings-page-about");
         assert!(!shows(cx, "settings-sign-in-claude") && !shows(cx, "settings-sign-in-codex"));
         kept(&kept_by, cx, |inputs| inputs.providers[1].signed_out = true);
+        reach_setting(cx, "settings-sign-in-codex");
         assert!(says(cx).contains("Sign in to Codex on box"), "{}", says(cx));
         assert!(!shows(cx, "settings-sign-in-claude"));
         click(cx, "settings-sign-in-codex");
@@ -1353,7 +1335,7 @@ mod tests {
         sheet.update(cx, |sheet, cx| sheet.diagnostics_copied(cx));
         cx.run_until_parked();
         assert!(says(cx).contains("Copied"), "{}", says(cx));
-        assert_eq!(sheet.read_with(cx, |sheet, _| sheet.copied()), Some("Diagnostics"));
+        assert!(sheet.read_with(cx, |sheet, _| sheet.copied()));
     }
 
     /// The sheet has no close control of its own: it says nothing of

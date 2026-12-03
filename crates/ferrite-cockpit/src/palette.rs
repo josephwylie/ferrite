@@ -671,21 +671,13 @@ fn filter_ink(filter: Attention) -> u32 {
     }
 }
 
-/// The dialog, the prototype's `.palette`: `PALETTE_W` on `FLOAT`, radius
-/// `R_PANE`, clipped to it, the `lift` drawn outside the box, `S2` of air
+/// The palette's dialog (`sheet::dialog`) at `PALETTE_W`, `S2` of air
 /// under its rows. The shortcuts sheet wears it too.
 pub(crate) fn dialog() -> gpui::Div {
-    components::text_ui()
+    ferrite_ui::sheet::dialog(PALETTE_W)
         .cursor_default()
         .occlude()
-        .flex()
-        .flex_col()
-        .w(px(PALETTE_W))
         .pb(px(S2))
-        .overflow_hidden()
-        .rounded(px(R_PANE))
-        .bg(rgb(FLOAT))
-        .shadow(components::lift())
 }
 
 /// The dialog's field, the prototype's `.q`: `BAR_LG` over a `LINE` rule,

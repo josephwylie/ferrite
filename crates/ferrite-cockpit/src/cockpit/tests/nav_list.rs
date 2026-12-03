@@ -137,7 +137,7 @@ fn cmd_and_shift_click_pick_cards_and_park_takes_the_pick(cx: &mut TestAppContex
     tick(cx);
     let cards = cards_top_down(cx, &threads);
     let shown = view.read_with(cx, |view, cx| view.focused_thread(cx));
-    cx.simulate_click(cards[0].1.center(), gpui::Modifiers::command());
+    cx.simulate_click(cards[0].1.center(), gpui::Modifiers::secondary_key());
     tick(cx);
     assert_eq!(
         view.read_with(cx, |view, cx| view.focused_thread(cx)),

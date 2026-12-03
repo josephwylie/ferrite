@@ -1103,6 +1103,37 @@ def s_ctx_thread(look):
     look.run.wait("context-menu")
 
 
+@state("ctx-thread-sub", "A sidebar row's context menu, Open in's submenu beside it.", panel=False)
+def s_ctx_thread_sub(look):
+    look.main("")
+    look.run.click(f"nav-thread-{look.threads[HOVERED]}", right=True)
+    look.run.wait("context-menu")
+    look.run.key("down")  # the cursor on Open in, the first row
+    look.run.key("right")
+    look.run.wait("context-submenu")
+
+
+@state("ctx-parked", "The Parked shelf header's context menu (right press).", panel=False)
+def s_ctx_parked(look):
+    look.main("")
+    look.run.click("nav-shelf-parked", right=True)
+    look.run.wait("context-menu")
+
+
+@state("ctx-filter", "The sidebar's Filter menu.", panel=False)
+def s_ctx_filter(look):
+    look.main("")
+    look.run.click("nav-filter")
+    look.run.wait("context-menu")
+
+
+@state("ctx-factory", "The sidebar's Factory menu.", panel=False)
+def s_ctx_factory(look):
+    look.main("")
+    look.run.click("nav-factory")
+    look.run.wait("context-menu")
+
+
 @state("ctx-pane", "The transcript's context menu.", panel=False)
 def s_ctx_pane(look):
     look.main("")
@@ -1110,12 +1141,25 @@ def s_ctx_pane(look):
     look.run.wait("context-menu")
 
 
+# The two rows the multi-select states pick.
+PICKED = (SIDEBAR[-1][0], SIDEBAR[-2][0])
+
+
 @state("nav-multiselect", "Two sidebar rows picked with ⌘-press.", panel=False)
 def s_nav_multiselect(look):
     look.main("")
-    for title in (SIDEBAR[-1][0], SIDEBAR[-2][0]):
+    for title in PICKED:
         look.run.click(f"nav-thread-{look.threads[title]}", command=True)
     pointer_off_nav(look)  # or the row's hover card covers the pick
+
+
+@state("ctx-multiselect", "The context menu on two picked sidebar rows: Park (2).", panel=False)
+def s_ctx_multiselect(look):
+    look.main("")
+    for title in PICKED:
+        look.run.click(f"nav-thread-{look.threads[title]}", command=True)
+    look.run.click(f"nav-thread-{look.threads[PICKED[-1]]}", right=True)
+    look.run.wait("context-menu")
 
 
 def pointer_off_nav(look):
@@ -1131,6 +1175,15 @@ def pointer_off_nav(look):
 def s_rename(look):
     look.main("")
     look.run.click("view-title", double=True)
+    look.run.wait("rename-field")
+
+
+@state("rename-row", "Renaming a sidebar row's title in place, from its menu.", panel=False)
+def s_rename_row(look):
+    look.main("")
+    look.run.click(f"nav-thread-{look.mains[look.shown]}", right=True)
+    look.run.wait("context-menu")
+    look.run.key("r")
     look.run.wait("rename-field")
 
 
@@ -1298,6 +1351,58 @@ for _page in ("new-threads", "permissions", "behaviour", "notifications", "serve
             time.sleep(0.4)
         return driver
     state(f"settings-{_page}", f"Settings › {_page}.", panel=False)(_page_driver(_page))
+
+
+def connections_add(look, mode="remote"):
+    """Settings › Connections with its pairing dialog up, reaching by `mode`."""
+    look.main("")
+    look.run.key("cmd-,")
+    look.run.wait("settings-card")
+    look.run.click("settings-page-connections")
+    look.run.click("connection-add")
+    look.run.wait("connection-dialog")
+    look.run.click(f"connection-mode-{mode}")
+    # The pointer off the card it chose, onto the dialog's title.
+    dialog = look.run.find("connection-dialog")
+    look.run.click(x=dialog["x"] + 40, y=dialog["y"] + 20)
+    time.sleep(0.4)
+
+
+@state("settings-connection-add", "Settings › Connections › Add, by remote link.", panel=False)
+def s_settings_connection_add(look):
+    connections_add(look)
+
+
+@state("settings-connection-add-ssh", "Settings › Connections › Add, by SSH.", panel=False)
+def s_settings_connection_add_ssh(look):
+    connections_add(look, "ssh")
+
+
+@state("settings-project-remove", "Settings › Projects asking before it removes a Project.", panel=False)
+def s_settings_project_remove(look):
+    look.main("")
+    look.run.key("cmd-,")
+    look.run.wait("settings-card")
+    look.run.click("settings-page-projects")
+    look.run.click("project-remove-1")
+    look.run.wait("project-confirm-1")
+    time.sleep(0.4)
+
+
+@state("project-editor", "The Project card editing a Project (palette: Edit project Ferrite).", panel=False)
+def s_project_editor(look):
+    look.main("")
+    palette(look, "Edit project Ferrite")
+    look.run.wait("project-editor-card")
+    time.sleep(0.4)
+
+
+@state("settings-connection-error", "The pairing dialog refusing an empty host.", panel=False)
+def s_settings_connection_error(look):
+    connections_add(look)
+    look.run.click("connection-submit")
+    look.run.wait("connection-error")
+    time.sleep(0.4)
 
 
 @state("toast", "A done toast: another Thread finished while this one is shown (sidebar folded).", panel=False)
@@ -1569,8 +1674,10 @@ def settle(look, sid):
         look.run.key("cmd-b")  # the sidebar back, folded for the toast
     if sid.startswith("tab-") and look.run.find("panel-tab-Overview"):  # the next tab opens beside Overview alone
         close_other_tabs(look, sid)
-    if sid == "nav-multiselect":  # each row pressed again leaves the pick
-        for title in (SIDEBAR[-1][0], SIDEBAR[-2][0]):
+    if sid == "ctx-multiselect":
+        look.run.key("escape")
+    if sid in ("nav-multiselect", "ctx-multiselect"):  # each row pressed again leaves the pick
+        for title in PICKED:
             look.run.click(f"nav-thread-{look.threads[title]}", command=True, check=False)
     if sid == "parked-undo":  # the row that slid under the pointer shows its hover card
         pointer_off_nav(look)

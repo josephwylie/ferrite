@@ -13,10 +13,12 @@ use gpui::{
 use ferrite_core::provider::Provider;
 use ferrite_ui::components::{self, icon_button, IconSize};
 use ferrite_ui::icons::{self, icon};
+use ferrite_ui::menu;
 use ferrite_ui::project_badge::project_badge;
+use ferrite_ui::status_mark::status_mark;
 use ferrite_ui::theme::*;
 
-use super::{row, NavTooltip, ThreadRow};
+use super::{NavTooltip, ThreadRow};
 
 // --------------------------------------------------------- the search row
 
@@ -242,8 +244,8 @@ pub fn free_disk(words: String, ink: u32) -> Div {
 
 // ------------------------------------------------------------ the hover card
 
-/// What a row's hover card says beyond the row: lines of a glyph and
-/// words.
+/// What a row's hover card says beyond its row: a fact per line, its
+/// glyph and its words.
 pub struct HoverLines {
     pub lines: Vec<(&'static str, SharedString)>,
     /// The Provider and the model serving the Thread: the last fact, under
@@ -251,30 +253,14 @@ pub struct HoverLines {
     pub provider: Option<(Provider, SharedString)>,
 }
 
-/// A fact's line on the hover card: its mark, then its words, cut to fit.
-/// Every mark is `ICON_SM` wide, so the words share an edge.
-fn hover_fact(selector: &'static str, mark: impl IntoElement, words: SharedString) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(S3))
-        .text_color(rgb(TEXT_ROW))
-        .child(mark)
-        .child(
-            div()
-                .debug_selector(move || selector.into())
-                .min_w_0()
-                .truncate()
-                .child(words),
-        )
-}
-
-/// A row's hover card: placed to the right of the row, aligned to its
-/// top, `S2` away, at most `TOOLTIP_MAX_W` wide, in the glass face
-/// (`menu::glass`). The title, the Project, a line per fact (pinned, the
-/// machine, the branch, the worktree, the model), then the pull request
-/// under a rule.
-pub fn hover_card(row: &ThreadRow, lines: HoverLines, width: f32) -> AnyElement {
+/// A row's hover card, a popover of the prototype's (its `.pop`): the menu
+/// shell, as wide as its longest line up to `DETAILS_W`. Its head is the
+/// whole title, the row's status mark at its right (`menu::head`); under
+/// it each fact is a menu row's face (`menu::row_face`, its glyph in the
+/// row's `TEXT_2`, as the prototype's `.mi` strokes): the Project, pinned, the machine, the branch, the worktree,
+/// the model under its Provider's mark, and past a rule the pull request
+/// in its state's ink.
+pub fn hover_card(row: &ThreadRow, lines: HoverLines) -> Div {
     #[cfg(any(test, feature = "test-support"))]
     super::testing::DRAWN_HOVER_CARD.with(|drawn| {
         *drawn.borrow_mut() = lines
@@ -285,61 +271,48 @@ pub fn hover_card(row: &ThreadRow, lines: HoverLines, width: f32) -> AnyElement 
             .map(ToString::to_string)
             .collect();
     });
-    let body = ferrite_ui::glass::glass(ferrite_ui::glass::Glass::Menu)
+    let fact = |selector: &'static str, glyph: &'static str, ink: u32, words: SharedString| {
+        let item = menu::Item::new(words).leading(glyph, ink);
+        menu::row_face(&item, false, false).debug_selector(move || selector.into())
+    };
+    let pr = row.pr.as_ref().map(|pr| {
+        let item = menu::Item::new(format!("#{}", pr.number))
+            .leading(pr.state.glyph(), pr.state.tint());
+        let item = match &pr.title {
+            Some(title) => item.detail(title.clone()),
+            None => item,
+        };
+        menu::row_face(&item, false, false).debug_selector(|| "nav-hover-card-prs".into())
+    });
+    menu::shell()
         .debug_selector(|| "nav-hover-card".into())
-        .flex()
-        .flex_col()
-        .gap(px(S4))
-        .max_w(px(TOOLTIP_MAX_W))
-        .px(px(S4))
-        .py(px(S3))
-        .font_family(FONT_UI)
-        .text_size(px(T_SM))
-        .line_height(px(LH_SM))
+        .max_w(px(DETAILS_W))
         .child(
-            div()
-                .truncate()
-                .font_weight(W_LABEL)
-                .text_color(rgb(TEXT))
-                .child(row.name.clone()),
+            menu::head(row.name.clone())
+                .children(row.status.mark().map(|mark| status_mark(Some(mark)))),
         )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(S3))
-                .children(row.project.as_deref().map(|project| {
-                    hover_fact(
-                        "nav-hover-project",
-                        div()
-                            .flex_shrink_0()
-                            .w(px(ICON_SM))
-                            .font_family(FONT_CODE)
-                            .text_size(px(T_2XS))
-                            .font_weight(W_LABEL)
-                            .text_color(rgb(TEXT_3))
-                            .child(row::tag_text(project)),
-                        SharedString::from(project.to_string()),
-                    )
-                }))
-                .children(lines.lines.into_iter().map(|(glyph, words)| {
-                    hover_fact("nav-hover-fact", icon(glyph, ICON_SM, TEXT_3), words)
-                }))
-                .children(lines.provider.map(|(provider, model)| {
-                    let (glyph, ink) = ferrite_ui::provider::mark(provider);
-                    hover_fact("nav-hover-provider", icon(glyph, ICON_SM, ink), model)
-                })),
+        .children(
+            row.project
+                .clone()
+                .map(|project| fact("nav-hover-project", icons::FOLDER, TEXT_2, project)),
         )
-        .children(row.pr.as_ref().map(|pr| {
-            div()
-                .debug_selector(|| "nav-hover-card-prs".into())
-                .flex()
-                .pt(px(S3))
-                .border_t_1()
-                .border_color(LINE)
-                .child(row::pr_line(pr))
-        }));
-    // Absolute, so its origin is the row's corner and not inside its pad.
+        .children(
+            lines
+                .lines
+                .into_iter()
+                .map(|(glyph, words)| fact("nav-hover-fact", glyph, TEXT_2, words)),
+        )
+        .children(lines.provider.map(|(provider, model)| {
+            let (glyph, ink) = ferrite_ui::provider::mark(provider);
+            fact("nav-hover-provider", glyph, ink, model)
+        }))
+        .children(pr.map(|pr| div().flex().flex_col().child(menu::rule()).child(pr)))
+}
+
+/// `card` hung beside its row, `width` the nav's: `S2` past the row's
+/// right edge, its head on the row's line (the shell's `S2` above it).
+/// The row's corner is its origin, not a place inside its padding.
+pub fn beside_row(card: AnyElement, width: f32) -> AnyElement {
     div()
         .absolute()
         .top_0()
@@ -348,8 +321,8 @@ pub fn hover_card(row: &ThreadRow, lines: HoverLines, width: f32) -> AnyElement 
             deferred(
                 anchored()
                     .position_mode(gpui::AnchoredPositionMode::Local)
-                    .position(point(px(width - 2.0 * S4 + S2), px(0.)))
-                    .child(body),
+                    .position(point(px(width - 2.0 * S4 + S2), px(-S2)))
+                    .child(card),
             )
             .with_priority(1),
         )

@@ -331,7 +331,9 @@ impl SignInView {
         (body, left, right)
     }
 
-    /// The card, for the sheet host.
+    /// The card, for the sheet host: the prototype's dialog
+    /// (`sheet::dialog`) at the compact form's width, on the form's head,
+    /// body and footer.
     pub fn card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<ferrite_ui::sheet::Drawn> {
         let close = ferrite_ui::sheet::sheet_close("sign-in-x", "Close", cx).on_click(cx.listener(
             |_, _: &ClickEvent, _, cx| {
@@ -340,19 +342,17 @@ impl SignInView {
             },
         ));
         let (body, left, right) = self.face(window, cx);
-        let card = ferrite_ui::sheet::sheet_fit(
-            ferrite_ui::form::COMPACT_WIDTH,
-            f32::from(window.viewport_size().height),
-        )
-        .id("sign-in-card")
-        .debug_selector(|| "sign-in-card".into())
-        .key_context(KEY_CONTEXT)
-        .on_action(cx.listener(|view, _: &Submit, _, cx| view.submit(cx)))
-        .track_focus(&self.focus)
-        .occlude()
-        .child(ferrite_ui::form::head(self.title(), close))
-        .child(ferrite_ui::form::body().child(body))
-        .child(ferrite_ui::form::footer(left, right));
+        let card = ferrite_ui::sheet::dialog(ferrite_ui::form::COMPACT_WIDTH)
+            .max_h(gpui::relative(MODAL_VIEWPORT_FRACTION))
+            .id("sign-in-card")
+            .debug_selector(|| "sign-in-card".into())
+            .key_context(KEY_CONTEXT)
+            .on_action(cx.listener(|view, _: &Submit, _, cx| view.submit(cx)))
+            .track_focus(&self.focus)
+            .occlude()
+            .child(ferrite_ui::form::head(self.title(), close))
+            .child(ferrite_ui::form::body().child(body))
+            .child(ferrite_ui::form::footer(left, right));
         Some(ferrite_ui::sheet::Drawn { card, above: None })
     }
 }

@@ -678,8 +678,8 @@ Windows window.
   for it. A change here that leaves the table's bytes as they were never
   reaches the Machine.
 - **Settings › Connections**: each Machine's row has "Sync my setup" (on
-  by default, `sync_setup` on `Machine`), lined up with the environment's
-  own switch, and a line: "In sync", "In sync except …", "Syncing n
+  by default, `sync_setup` on `Machine`), the one switch on its card (the
+  environment's own Disconnect and Reconnect are its menu's), and a line: "In sync", "In sync except …", "Syncing n
   files", what stopped it, why it is off, or the last error. The line names
   the environment ("gone from wsl", "on wsl"), and an error says the path
   from `~/`, the side by name and the reason in plain words. A Machine

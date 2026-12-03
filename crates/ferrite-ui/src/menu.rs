@@ -229,6 +229,7 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
             ),
             None => row.child(div().flex_1()),
         })
+        .when_some(item.tag.clone(), |row, tag| row.child(badge_face(tag)))
         .when(item.checked, |row| {
             row.child(
                 div()
@@ -1286,8 +1287,9 @@ impl ChoiceContent {
     }
 }
 
-/// A submenu row's right end: the choice in force, then its `›`.
-fn chevron_cell(value: &SharedString, lit: bool) -> Div {
+/// A submenu row's right end: the choice in force (none for a bare
+/// parent row), then its `›` (the prototype's `right` at `sm`).
+pub fn chevron_cell(value: &SharedString, lit: bool) -> Div {
     div()
         .flex()
         .flex_shrink_0()

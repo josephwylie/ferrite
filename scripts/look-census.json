@@ -30,9 +30,9 @@
   "ferrite-frame": {
     "radius": 0,
     "duration": 0,
-    "colour": 2,
+    "colour": 0,
     "face": 0,
-    "size": 3
+    "size": 0
   },
   "ferrite-nav": {
     "radius": 0,
@@ -74,7 +74,7 @@
     "duration": 0,
     "colour": 0,
     "face": 0,
-    "size": 2
+    "size": 0
   },
   "ferrite-terminal": {
     "radius": 0,
@@ -98,6 +98,6 @@
     "size": 11
   },
   "theme tokens": {
-    "named": 453
+    "named": 449
   }
 }

@@ -66,8 +66,8 @@ mod row;
 pub mod toasts;
 pub mod view;
 pub use row::{
-    ghost_row, park_button, pr_line, revive_button, row_age, row_key, snooze_button,
-    tag_text, thread_row, wake_button, NavPr, NavPrState, RowDoors, RowKind,
+    ghost_row, park_button, revive_button, row_age, row_key, snooze_button, thread_row,
+    wake_button, NavPr, NavPrState, RowDoors, RowKind,
 };
 
 pub use ferrite_ui::theme::SIDEBAR_W as WIDTH;
@@ -184,6 +184,11 @@ impl NavState {
             Shelf::Snoozed => &self.snoozed,
             Shelf::Parked => &self.parked,
         }
+    }
+
+    /// `thread`'s row, in whichever section it is.
+    pub fn row(&self, thread: ThreadKey) -> Option<&ThreadRow> {
+        self.open_rows().chain(&self.parked).find(|row| row.key == thread)
     }
 
     /// Every open Thread's row, every machine's.

@@ -91,12 +91,17 @@ pub struct ConnectionAction {
     pub act: WindowAct,
 }
 
+/// An environment on Settings › Connections. The Local environment has no
+/// `target`: it is this computer, and its one action is its switch; a
+/// remote's actions are its menu's.
 #[derive(Clone)]
 pub struct ConnectionRow {
     pub name: SharedString,
     pub target: SharedString,
     pub status: SharedString,
-    pub connected: bool,
+    /// Where it stands, on its mark's corner: reached, on its way, or
+    /// needing the operator; nothing while it is off.
+    pub mark: Option<crate::status_mark::Mark>,
     pub enabled: bool,
     pub detail: Option<SharedString>,
     pub actions: Vec<ConnectionAction>,
@@ -266,39 +271,21 @@ pub enum Control {
         value: SharedString,
         acts: Vec<(&'static str, Act)>,
     },
-    /// A token per act, the `nth` of its kind.
-    Named {
-        id: &'static str,
-        nth: usize,
-        acts: Vec<(SharedString, Act)>,
-    },
-    /// A field and the token that takes what is typed in it.
-    Entry {
-        id: &'static str,
-        field: Entity<InputState>,
-        label: &'static str,
-        act: Rc<dyn Fn(&mut Window, &mut App)>,
-    },
     /// A read-only value.
     Fact {
         value: SharedString,
     },
     /// The one button that does something about the row, or its value as a
     /// fact reads when there is nothing to do. Its act has the window it was
-    /// pressed in, as `Entry`'s does, never reaching for it by a handle.
+    /// pressed in, never reaching for it by a handle.
     Action {
         id: &'static str,
         value: SharedString,
         button: Option<SharedString>,
         act: Rc<dyn Fn(&mut Window, &mut App)>,
     },
-    /// A path shown from `~`, copied whole on a click.
-    PathFact {
-        path: String,
-        shown: SharedString,
-        copied: bool,
-        on_copy: Act,
-    },
+    /// A path shown from `~`, with the copy button that copies it whole.
+    PathFact { path: String, shown: SharedString },
 }
 
 /// One setting: its label, an optional one-line hint, and its control.
@@ -312,18 +299,6 @@ pub struct Row {
     pub control: Control,
     /// A dependent setting, drawn indented under the row before it.
     pub nested: bool,
-}
-
-/// Which side of a row gives way when the two do not fit on one line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GivesWay {
-    /// The label and its hint wrap. The control holds its width.
-    Label,
-    /// A fact's value wraps beside a key column of one width.
-    FactValue,
-    /// An action with nothing to do reads as its value, cut to one line
-    /// beside a label that holds its width.
-    ActionValue,
 }
 
 impl Row {
@@ -354,12 +329,15 @@ impl Row {
         self
     }
 
-    pub fn gives_way(&self) -> GivesWay {
-        match self.control {
-            Control::Fact { .. } | Control::PathFact { .. } => GivesWay::FactValue,
-            Control::Action { button: None, .. } => GivesWay::ActionValue,
-            _ => GivesWay::Label,
-        }
+    /// Whether the row's value gives way when the two sides do not fit on
+    /// one line: a fact's, or an action's with nothing to do, wraps or is
+    /// cut beside a label that holds its width. Every other row's label
+    /// and line wrap, and its control holds its width.
+    pub fn value_gives_way(&self) -> bool {
+        matches!(
+            self.control,
+            Control::Fact { .. } | Control::PathFact { .. } | Control::Action { button: None, .. }
+        )
     }
 }
 
@@ -369,6 +347,9 @@ impl Row {
 pub struct Group {
     pub title: Option<&'static str>,
     pub mark: Option<(&'static str, u32)>,
+    /// The machine the group alone applies to, said under its label
+    /// (`Applies to box`).
+    pub scope: Option<SharedString>,
     pub rows: Vec<Row>,
     /// What the group says under its rows when the list it holds is empty.
     pub note: Option<SharedString>,
@@ -379,9 +360,16 @@ impl Group {
         Self {
             title,
             mark: None,
+            scope: None,
             rows: Vec::new(),
             note: None,
         }
+    }
+
+    /// Say under the label which machine the group alone applies to.
+    pub fn scope(mut self, scope: impl Into<SharedString>) -> Self {
+        self.scope = Some(scope.into());
+        self
     }
 
     /// The sentence an empty list says (`No machines yet`).
@@ -406,8 +394,8 @@ pub struct Page {
     pub groups: Vec<Group>,
     /// The other machine the page's settings apply to, said atop it in
     /// `TEXT_3` (`Applying settings on box`); about this computer, nothing.
-    /// A group that alone applies to a machine says it in its own
-    /// `Applies to` row.
+    /// A group that alone applies to a machine says so under its label
+    /// (`Group::scope`).
     pub scope: Option<SharedString>,
 }
 
@@ -569,39 +557,6 @@ pub fn file_choice(
     Row::new(title, detail, Control::FileChoice { id, value, acts })
 }
 
-/// A row whose title and hint are the operator's own words (a machine's
-/// name and ssh target), offering a token per act.
-pub fn named(
-    id: &'static str,
-    nth: usize,
-    title: SharedString,
-    detail: SharedString,
-    acts: Vec<(SharedString, Act)>,
-) -> Row {
-    Row::new(title, detail, Control::Named { id, nth, acts })
-}
-
-/// A field, and the token that takes what is typed in it.
-pub fn entry(
-    id: &'static str,
-    title: &'static str,
-    detail: impl Into<SharedString>,
-    field: Entity<InputState>,
-    label: &'static str,
-    act: impl Fn(&mut Window, &mut App) + 'static,
-) -> Row {
-    Row::new(
-        title,
-        detail,
-        Control::Entry {
-            id,
-            field,
-            label,
-            act: Rc::new(act),
-        },
-    )
-}
-
 /// A read-only fact (About): its key at the left, its value at the right.
 pub fn fact(title: &'static str, value: SharedString) -> Row {
     Row::new(title, "", Control::Fact { value })
@@ -632,23 +587,9 @@ pub fn action(
 
 /// A path fact: shown from `~` when it lies under the home directory, and
 /// copied whole on a click; `copied` once it has been.
-pub fn path_fact(
-    title: &'static str,
-    path: String,
-    copied: bool,
-    on_copy: impl Fn(&mut App) + 'static,
-) -> Row {
+pub fn path_fact(title: &'static str, path: String) -> Row {
     let shown: SharedString = home_relative(&path, std::env::var("HOME").ok().as_deref()).into();
-    Row::new(
-        title,
-        "",
-        Control::PathFact {
-            path,
-            shown,
-            copied,
-            on_copy: Rc::new(on_copy),
-        },
-    )
+    Row::new(title, "", Control::PathFact { path, shown })
 }
 
 /// `path` from `~` when it lies under `home`.

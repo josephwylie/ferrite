@@ -72,7 +72,6 @@ mod side_chat_view;
 mod slot_drag;
 mod rename;
 mod returns;
-use ferrite_ui::components::rename_field;
 use rename::RenameTarget;
 pub(crate) mod starts;
 mod surfaces;

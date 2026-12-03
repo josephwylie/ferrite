@@ -69,12 +69,13 @@ pub(super) enum MenuTarget {
 
 impl MenuTarget {
     /// The width of its rows where the prototype draws the menu at its own
-    /// (its `.pop`'s content): the snooze menu's, the title's, the panel's
-    /// `+`.
+    /// (its `.pop`'s content): the snooze menu's; the title's, which a nav
+    /// row's menu (the same Thread's) shares; the transcript's; the
+    /// panel's `+`.
     fn rows_w(&self) -> Option<f32> {
         match self {
             MenuTarget::Snooze(_) => Some(ferrite_ui::theme::MENU_ROWS_W),
-            MenuTarget::Pane(_) => Some(ferrite_ui::theme::TITLE_MENU_ROWS_W),
+            MenuTarget::Thread(_) | MenuTarget::Pane(_) => Some(ferrite_ui::theme::TITLE_MENU_ROWS_W),
             MenuTarget::SurfaceMenu(_) => Some(ferrite_ui::theme::SURFACE_MENU_ROWS_W),
             _ => None,
         }
@@ -128,8 +129,6 @@ pub(super) enum MenuVerb {
     OpenTerminal,
     /// Claude's `Mark as unread` (`Notifications::mark_unread`).
     MarkUnread,
-    /// A new Thread holding the whole conversation, opened focused.
-    Fork,
     /// A Files verb (`tools::FilesVerb`).
     Files(tools::FilesVerb),
     /// A Changes verb (`ferrite_tools::changes::Verb`).
@@ -371,7 +370,16 @@ impl CockpitView {
             // The nav row: where a Thread lives in the roster — open it,
             // park it, delete it.
             MenuTarget::Thread(key) => self.thread_rows(key, &mut rows, cx),
-            MenuTarget::Snooze(_) => rows.extend(self.snooze_rows().into_iter().map(Some)),
+            // A row's Snooze: the presets, then past a rule a time of its
+            // own, as the prototype's snooze menu sets its field apart.
+            MenuTarget::Snooze(_) => {
+                for (item, verb) in self.snooze_rows() {
+                    if verb == MenuVerb::SnoozeCustom {
+                        rows.push(None);
+                    }
+                    rows.push(Some((item, verb)));
+                }
+            }
             // The transcript: what is on screen — copy it, name it, size
             // it, and the Pane's own park/close. Deleting a Thread is the
             // nav's act; the transcript never offers it.
@@ -640,14 +648,6 @@ impl CockpitView {
             rows.push(Some((key("Mark as unread", "U"), MenuVerb::MarkUnread)));
         }
         rows.push(Some((key("Rename", "R"), MenuVerb::Rename)));
-        if let Some(allowed) = open.as_ref().and_then(super::transcript_glue::rewind_gate) {
-            let fork = key("Fork", "F");
-            let fork = match allowed {
-                Ok(()) => fork,
-                Err(why) => fork.disabled_because(why),
-            };
-            rows.push(Some((fork, MenuVerb::Fork)));
-        }
         if self.cockpit.read(cx).roster().focused_thread() != Some(thread) {
             rows.push(Some((
                 key(if open.is_some() { "Open" } else { "Resume" }, "O"),
@@ -1126,7 +1126,6 @@ impl CockpitView {
                 }
             }
             (MenuTarget::Thread(key), MenuVerb::MarkUnread) => self.cockpit.update(cx, |cockpit, _| cockpit.mark_unread(key)),
-            (MenuTarget::Thread(key), MenuVerb::Fork) => self.fork_thread(key, cx),
             (MenuTarget::Thread(key), MenuVerb::CopyLink) => {
                 let machine = self.machine_label(key.machine(), cx);
                 cx.write_to_clipboard(ClipboardItem::new_string(thread_link(
@@ -1218,13 +1217,7 @@ impl CockpitView {
                     let face = menu::row(index, item, cursor, open.armed == Some(index))
                         .debug_selector(move || format!("context-menu-row-{index}"))
                         .when(lit, |row| row.bg(ferrite_ui::theme::HOVER))
-                        .when(parent, |row| {
-                            row.child(ferrite_ui::icons::icon(
-                                ferrite_ui::icons::CHEVRON_RIGHT,
-                                ferrite_ui::theme::ICON,
-                                ferrite_ui::theme::TEXT_2,
-                            ))
-                        })
+                        .when(parent, |row| row.child(menu::chevron_cell(&SharedString::default(), lit)))
                         // Resting on a parent opens its submenu; on any
                         // other row, closes it. (The row's own hover is
                         // its fill's.)
