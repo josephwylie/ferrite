@@ -1,17 +1,19 @@
-//! Stabilization tests: behaviour and state gaps closed after the work
-//! packages merged.
+//! Regressions: one test for each behaviour that once broke, named for
+//! what it holds.
 #[allow(unused_imports)]
 use super::*;
 
 /// Reduced motion holds the working line's mark still; otherwise it moves.
 #[gpui::test]
 fn the_working_mark_rests_under_reduced_motion(cx: &mut TestAppContext) {
+    ferrite_ui::motion::testing::drive();
     let (mut core, fake) = cockpit("working-mark-motion", 1);
     let thread = core.threads()[0];
     let _ = core.send(thread, "Inspect progress".into());
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     super::hold_nav_open(&view, cx);
     cx.simulate_resize(gpui::size(px(1000.), px(700.)));
+    cx.update(|window, _| window.activate_window());
     fake.streams.borrow()[0]
         .send(SessionEvent::ReasoningSummaryDelta {
             text: "**Checking marks**".into(),
@@ -19,13 +21,19 @@ fn the_working_mark_rests_under_reduced_motion(cx: &mut TestAppContext) {
         })
         .unwrap();
     tick(cx);
-    assert!(cx.debug_bounds("progress-mark-live").is_some());
-    assert!(cx.debug_bounds("progress-mark-still").is_none());
+    settles(cx);
+    // A moving loop is drawn by the loops overlay; a still one in place.
+    let moving = |cx: &mut gpui::VisualTestContext| {
+        let mark = cx.debug_bounds("progress-mark").expect("the working mark");
+        cx.update(|window, _| ferrite_ui::loops_overlay::testing::hosted(window))
+            .iter()
+            .any(|(hosted, _)| mark.contains(&hosted.center()))
+    };
+    assert!(moving(cx));
 
     cx.update(|_, cx| cx.set_reduce_motion(true));
-    tick(cx);
-    assert!(cx.debug_bounds("progress-mark-still").is_some());
-    assert!(cx.debug_bounds("progress-mark-live").is_none());
+    settles(cx);
+    assert!(!moving(cx));
 }
 
 /// The command key is drawn, never typed: the empty board's keycaps and the

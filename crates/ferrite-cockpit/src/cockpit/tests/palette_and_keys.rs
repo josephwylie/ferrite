@@ -1,7 +1,6 @@
-//! The floats package's cockpit-level tests (FL-1…FL-19): the palette, its
-//! keys and commands, ⌘G, the shortcuts sheet, ⇧⇥, ⌘⌫, ⌘1…⌘9, the
-//! notifications list, the Inbox's badge, the toasts and the key contexts
-//! an empty Composer line adds.
+//! The palette, its keys and commands, the shortcuts sheet, ⇧⇥, ⌘⌫, ⌘I,
+//! a toast's quick answers, the effort ladder and the keys an empty
+//! Composer line adds.
 #[allow(unused_imports)]
 use super::*;
 use crate::palette::{Act, Section};

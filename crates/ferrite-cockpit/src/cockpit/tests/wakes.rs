@@ -26,7 +26,7 @@ fn counts(panes: &[ferrite_core::roster::PaneIdentity]) -> Counts {
         lists: drawn::lists(),
         nav: drawn::nav_renders(),
         toasts: drawn::toast_renders(),
-        root: crate::cockpit::RENDERS.with(std::cell::Cell::get),
+        root: crate::cockpit::drawn::cockpit_renders(),
         head: drawn::head_renders(),
         heard: drawn::hearings(),
         panes: [pane(0), pane(1)],
@@ -557,13 +557,13 @@ fn the_toasts_tend_on_the_windows_notify_and_on_arrived_alone(cx: &mut TestAppCo
     assert!(drawn::hearings() > at_rest, "the window's notify alone tends");
 
     let notified = drawn::hearings();
-    let root = crate::cockpit::RENDERS.with(std::cell::Cell::get);
+    let root = crate::cockpit::drawn::cockpit_renders();
     view.update(cx, |view, cx| {
         view.cockpit.update(cx, |_, cx| cx.emit(crate::cockpit::Arrived))
     });
     cx.run_until_parked();
     assert_eq!(
-        crate::cockpit::RENDERS.with(std::cell::Cell::get),
+        crate::cockpit::drawn::cockpit_renders(),
         root,
         "the window did not notify"
     );

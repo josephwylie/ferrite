@@ -50,7 +50,7 @@ pub(super) struct CardStage {
 impl NavView {
     pub(super) fn content(&self, inputs: &NavInputs, window: &Window, cx: &mut Context<Self>) -> Div {
         #[cfg(any(test, feature = "test-support"))]
-        crate::testing::built_nav();
+        ferrite_ui::testing::built("nav");
         let card = self.stage_card(inputs, window, cx);
         self.drawn.borrow_mut().clear();
         self.hoverable.borrow_mut().clear();

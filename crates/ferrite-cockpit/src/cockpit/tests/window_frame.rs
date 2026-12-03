@@ -1,6 +1,5 @@
-//! The frame package's parity tests (F-1 … F-18): the Solo card, the
-//! empty board, the foot, a file in the panel, retry and the transcript's
-//! top.
+//! The window's frame around the board: the Solo card, the empty board,
+//! the nav's foot, a file in the Panel, retry and the transcript's top.
 #[allow(unused_imports)]
 use super::*;
 

@@ -4,7 +4,7 @@ use std::time::Duration;
 use ferrite_core::activity::DecisionHandle;
 use ferrite_core::notifications::RequestKind;
 use ferrite_core::ThreadId;
-use ferrite_ui::testing::{click, mount, record, shows, Heard};
+use ferrite_ui::testing::{builds, click, mount, record, shows, Heard};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
 use super::*;
@@ -493,20 +493,20 @@ fn a_toast_shows_only_folded_and_worded(cx: &mut TestAppContext) {
 #[gpui::test]
 fn it_draws_only_as_what_it_shows_moves(cx: &mut TestAppContext) {
     let (_view, kept, _heard, cx) = open(kept(), cx);
-    let idle = crate::testing::toast_renders();
+    let idle = builds("toasts");
     for _ in 0..3 {
         change(&kept, cx, |_| {});
     }
-    assert_eq!(crate::testing::toast_renders(), idle, "nothing to show");
+    assert_eq!(builds("toasts"), idle, "nothing to show");
     ask(&kept, here(2), 1, cx);
-    let asked = crate::testing::toast_renders();
+    let asked = builds("toasts");
     wait(cx, ALERT_DELAY);
-    assert!(crate::testing::toast_renders() > asked, "it drew its toast");
-    let up = crate::testing::toast_renders();
+    assert!(builds("toasts") > asked, "it drew its toast");
+    let up = builds("toasts");
     for _ in 0..3 {
         change(&kept, cx, |_| {});
     }
-    assert_eq!(crate::testing::toast_renders(), up, "the toast stands as it was");
+    assert_eq!(builds("toasts"), up, "the toast stands as it was");
 }
 
 /// The window let a machine go: its toasts go and what was heard of it,

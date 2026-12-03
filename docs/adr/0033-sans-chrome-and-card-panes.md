@@ -6,9 +6,8 @@ date: 2026-10-21
 # Sans chrome, one ground, and colour only for state
 
 The look prototype (`docs/design/look/prototype.html`, measured in
-`docs/design/look/measured.md`) is Ferrite's visual source of truth, on
-the operator's decision of 2026-12-03. This ADR holds the rules it sets
-for the window as a whole.
+`docs/design/look/measured.md`) is Ferrite's visual source of truth (ADR
+0052). This ADR holds the rules it sets for the window as a whole.
 
 ## Context
 

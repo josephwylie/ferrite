@@ -31,7 +31,6 @@ fn under_the_pointer_the_status_gives_way_to_snooze_and_park(cx: &mut TestAppCon
         cx.debug_bounds(key("nav-row-time")).is_none(),
         "in place of the age"
     );
-    assert!(nav::testing::drawn_row(thread).is_some_and(|row| row.actions));
 
     cx.simulate_click(snooze.center(), gpui::Modifiers::none());
     tick(cx);
@@ -177,6 +176,7 @@ fn cmd_and_shift_click_pick_cards_and_park_takes_the_pick(cx: &mut TestAppContex
 #[gpui::test]
 fn a_working_row_wears_the_working_ring(cx: &mut TestAppContext) {
     use ferrite_ui::status_mark::Mark;
+    use ferrite_ui::testing::{fill, status_mark_in};
     ferrite_ui::motion::testing::drive();
     let (mut core, _) = cockpit("nav-row-working", 2);
     let threads = sorted_threads(&core);
@@ -192,11 +192,20 @@ fn a_working_row_wears_the_working_ring(cx: &mut TestAppContext) {
         cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
     }
-    let working = nav::testing::drawn_row(threads[0]).expect("drawn");
-    assert_eq!(working.mark, Some(Mark::Working));
-    assert_eq!(working.opacity, 1.0, "it does not recede");
-    let shown = nav::testing::drawn_row(threads[1]).expect("drawn");
-    assert_eq!(shown.mark, None, "at rest: no mark");
+    let row = |thread: ThreadKey| -> &'static str { format!("nav-thread-{}", thread.thread().get()).leak() };
+    assert_eq!(status_mark_in(cx, row(threads[0])), Some(Mark::Working));
+    assert_eq!(status_mark_in(cx, row(threads[1])), None, "at rest: no mark");
+    // Under the pointer its wash is the hover's own: it does not recede.
+    let working = cx.debug_bounds(row(threads[0])).expect("the working row");
+    cx.simulate_mouse_move(working.center(), None, gpui::Modifiers::none());
+    for _ in 0..12 {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+    let wash = fill(cx, row(threads[0])).expect("its wash");
+    assert!((wash.a - ferrite_ui::theme::HOVER.hsla().a).abs() < 0.005, "{wash:?}");
 }
 
 /// C8 and ADR 0040: while Threads wait, their own cards say so — what

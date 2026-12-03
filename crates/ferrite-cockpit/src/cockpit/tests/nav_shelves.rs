@@ -519,7 +519,8 @@ fn a_parked_rows_age_gives_way_to_revive(cx: &mut TestAppContext) {
     let parked = threads[0];
     let row = cx.debug_bounds(card(parked)).expect("its row");
     assert_eq!(row.size.height, px(ferrite_ui::theme::ROW));
-    assert!(nav::testing::drawn_row(parked).is_some_and(|row| !row.actions), "its age at rest");
+    let age: &'static str = format!("nav-row-time-{}", parked.thread().get()).leak();
+    assert!(cx.debug_bounds(age).is_some(), "its age at rest");
     let revive: &'static str = format!("nav-revive-{}", parked.thread().get()).leak();
     assert!(cx.debug_bounds(revive).is_none(), "no Revive at rest");
 
@@ -527,7 +528,7 @@ fn a_parked_rows_age_gives_way_to_revive(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_millis(200));
     cx.update(|window, cx| window.simulate_next_frame(cx));
     cx.run_until_parked();
-    assert!(nav::testing::drawn_row(parked).is_some_and(|row| row.actions));
+    assert!(cx.debug_bounds(age).is_none());
     assert!(cx.debug_bounds(revive).is_some(), "Revive in the age's place");
 }
 

@@ -1,4 +1,5 @@
-//! WP-F's cockpit-level tests (append-only; see plans/20 §2).
+//! Digits answer a Decision: an approval's three options, a question's
+//! picks, and its own answer line.
 #[allow(unused_imports)]
 use super::*;
 
@@ -162,4 +163,42 @@ fn a_subagent_approval_answers_its_keycaps(cx: &mut TestAppContext) {
             ),
         }
     }
+}
+
+/// Rule 2.8.6: the digit one past a question's options arms its one answer
+/// line — typing lands there, not in the Composer — and Send carries it.
+#[gpui::test]
+fn the_next_digit_arms_the_own_answer_line(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("own-answer-digit", 1);
+    bind_production_keys(cx);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(1280.), px(900.)));
+    fake.streams.borrow()[0].send(question("armed")).unwrap();
+    tick(cx);
+    view.update_in(cx, |view, window, cx| {
+        let focus = view.panes[0].read(cx).composer.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    });
+    tick(cx);
+    cx.simulate_keystrokes("3");
+    tick(cx);
+    cx.simulate_input("mine");
+    tick(cx);
+    assert_eq!(composer_text(&view, cx), "", "the Composer keeps its line");
+    let (thread, serial) = view.read_with(cx, |view, cx| {
+        let thread = view.panes[0].thread().unwrap();
+        let serial = view.cockpit.read(cx).thread(thread).unwrap().pending_decisions()[0]
+            .handle
+            .serial;
+        (thread, serial)
+    });
+    let send = bounds(cx, format!("request-submit-{}-{serial}", thread.thread().get()));
+    cx.simulate_click(send.center(), gpui::Modifiers::none());
+    tick(cx);
+    let answered = fake.answered.borrow();
+    let Some((_, DecisionAnswer::Questions { answers })) = answered.last() else {
+        panic!("the question was answered: {answered:?}")
+    };
+    assert!(answers[0].picks.is_empty());
+    assert_eq!(answers[0].other.as_deref(), Some("mine"));
 }

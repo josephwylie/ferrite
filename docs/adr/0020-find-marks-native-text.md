@@ -48,11 +48,9 @@ plain text is also exactly what copy reads.
 3. **The active occurrence reports where it painted** (`FindReport`).
    Bringing a hit into view scrolls its row in (the list measures it), then,
    once its text has painted, places the occurrence itself a third of the
-   way down — so a hit deep inside a tall answer lands on screen too.
-   (Amended 2026-12-03: the pinned prompt band this once cleared is
-   removed, on the operator's decision, for the look in
-   [`docs/design/look/`](../design/look/README.md).) The paint also reports the first occurrence at or
-   below the top of the view (`ahead`). While the query is unchanged, the
+   way down — so a hit deep inside a tall answer lands on screen too. The
+   paint also reports the first occurrence at or below the top of the
+   view (`ahead`). While the query is unchanged, the
    bar keeps its occurrence by its text's key, so rows trimmed or added
    ahead of it do not move it to another.
 4. **Smart case, one bar.** A capital letter makes the query match case.
@@ -63,7 +61,7 @@ plain text is also exactly what copy reads.
    as ever and the bar stays open until ⌘F returns to it. Fullscreen moves
    from ⌘F to ⌘⇧⏎ (iTerm's maximize-pane). The washes are orange
    (`FIND_WASH`, `FIND_ACTIVE_WASH`): a hue no state wears, so a mark
-   never reads as yellow's "needs you" or the accent's selection.
+   never reads as a state's dot or the accent's selection.
 5. **The reader.** ⌘F goes to the reader when it took the last press (a
    press hands the keyboard back to the Pane, so focus cannot say so) or
    holds the keyboard. A file's lines wash per line and scroll by line,
@@ -92,3 +90,6 @@ plain text is also exactly what copy reads.
   occurrence, it falls back to the hit now at its index.
 - An occurrence inside a diagram is counted but never washed; stepping
   onto it brings the diagram into view.
+
+Superseded: placing a hit clear of the pinned prompt band; the look
+removed the band (`docs/design/look/README.md`).

@@ -23,7 +23,7 @@ use ferrite_ui::components::{FloatPlace, MenuDoor};
 use ferrite_ui::source::Source;
 use gpui::prelude::*;
 use gpui::{
-    div, AnyElement, AnyView, App, Context, Div, Entity, FocusHandle, Focusable, MouseButton,
+    div, AnyElement, AnyView, App, Context, Div, Entity, FocusHandle, MouseButton,
     MouseDownEvent, Pixels, Point, SharedString, WeakEntity, Window,
 };
 
@@ -292,7 +292,7 @@ impl Render for CellView {
             .size_full()
             .flex()
             .flex_col()
-            .child(cell(inputs, &self.model, &details, &asks, window, cx))
+            .child(cell(inputs, &self.model, &details, &asks, cx))
             .into_any_element()
     }
 }
@@ -391,12 +391,11 @@ fn cell(
     model: &Entity<Cockpit>,
     details: &DetailsRead,
     asks: &PaneAsks,
-    window: &mut Window,
     cx: &mut App,
 ) -> Div {
     let lost = inputs.lost;
     let pane = inputs.view.clone();
-    let cell = live_cell(inputs, &pane, model, details, asks, window, cx);
+    let cell = live_cell(inputs, &pane, model, details, asks, cx);
     match lost {
         Some(machine) => held(cell, format!("machine-lost-{}", machine.get())),
         None => cell,
@@ -409,13 +408,12 @@ fn live_cell(
     model: &Entity<Cockpit>,
     details: &DetailsRead,
     asks: &PaneAsks,
-    window: &mut Window,
     cx: &mut App,
 ) -> Div {
     #[cfg(any(test, feature = "test-support"))]
-    testing::built_pane(inputs.identity);
+    ferrite_ui::testing::built(format!("pane {:?}", inputs.identity));
     let sheet_up = inputs.sheet_up;
-    let content = content(inputs, pane, model, details, asks, window, cx);
+    let content = content(inputs, pane, model, details, asks, cx);
     if sheet_up {
         return content;
     }
@@ -438,7 +436,6 @@ fn content(
     model: &Entity<Cockpit>,
     details: &DetailsRead,
     asks: &PaneAsks,
-    window: &mut Window,
     cx: &mut App,
 ) -> Div {
     let CellInputs {
@@ -576,29 +573,9 @@ fn content(
     let facts = pane::PaneFacts {
         composer_empty: pane.read(cx).composer.read(cx).is_empty(),
         focused,
-        unread: model
-            .read(cx)
-            .notifications(thread.machine())
-            .attention(thread.thread()),
-        reduce_motion: cx.reduce_motion(),
-        editing: focused
-            && window.is_window_active()
-            && pane.read(cx).composer.read(cx).focus_handle(cx).is_focused(window),
         drop_target,
         thread: open,
     };
-    #[cfg(any(test, feature = "test-support"))]
-    testing::record_pane(
-        identity,
-        testing::Drawn {
-            focused,
-            unread: facts.unread,
-            drop_target: facts.drop_target,
-            editing: facts.editing,
-            reduce_motion: facts.reduce_motion,
-            clock: open.turn().elapsed().map(ferrite_core::progress::live_seconds),
-        },
-    );
     let wiring = pane::PaneWiring {
         transcript: retained_transcript,
         attachments,
@@ -661,50 +638,4 @@ fn held(element: Div, id: impl Into<SharedString>) -> Div {
                 .inset_0()
                 .occlude(),
         )
-}
-
-/// What each Pane's cell last drew and how often each was built: the
-/// window's stale-chrome tests read what is on screen, not the model, and
-/// its frame budgets count the work each cell did.
-#[cfg(any(test, feature = "test-support"))]
-pub mod testing {
-    use std::cell::RefCell;
-    use std::collections::HashMap;
-
-    use ferrite_core::roster::PaneIdentity;
-
-    /// What a Pane's cell drew of itself.
-    #[derive(Clone, Debug, Default, PartialEq)]
-    pub struct Drawn {
-        pub focused: bool,
-        pub unread: bool,
-        pub drop_target: bool,
-        pub editing: bool,
-        pub reduce_motion: bool,
-        /// The working clock its lines read (`12s`).
-        pub clock: Option<String>,
-    }
-
-    thread_local! {
-        static PANES: RefCell<HashMap<PaneIdentity, Drawn>> = RefCell::new(HashMap::new());
-        static PANE_RENDERS: RefCell<HashMap<PaneIdentity, usize>> = RefCell::new(HashMap::new());
-    }
-
-    pub(crate) fn built_pane(identity: PaneIdentity) {
-        PANE_RENDERS.with(|renders| *renders.borrow_mut().entry(identity).or_default() += 1);
-    }
-
-    pub(crate) fn record_pane(identity: PaneIdentity, drawn: Drawn) {
-        PANES.with(|panes| panes.borrow_mut().insert(identity, drawn));
-    }
-
-    /// Pane `identity`'s cell as last drawn, once it has been.
-    pub fn drawn(identity: PaneIdentity) -> Option<Drawn> {
-        PANES.with(|panes| panes.borrow().get(&identity).cloned())
-    }
-
-    /// How many times this Pane's cell has been built on this thread.
-    pub fn pane_renders(identity: PaneIdentity) -> usize {
-        PANE_RENDERS.with(|renders| renders.borrow().get(&identity).copied().unwrap_or(0))
-    }
 }

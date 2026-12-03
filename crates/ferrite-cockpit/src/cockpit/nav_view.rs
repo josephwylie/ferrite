@@ -419,7 +419,7 @@ pub(super) fn listed_threads(
 ) -> Vec<(ThreadKey, nav::Section, Option<std::time::SystemTime>)> {
     use nav::Section;
     #[cfg(test)]
-    drawn::listed();
+    ferrite_ui::testing::built("lists");
     let mut threads: Vec<ThreadKey> = view
         .panes
         .iter()
@@ -806,18 +806,6 @@ impl CockpitView {
             picked: false,
             elsewhere: self.elsewhere_row(key, cx),
         };
-        #[cfg(test)]
-        drawn::record_row(
-            key,
-            format!(
-                "{:?} branch={:?} pr={:?} provider={:?} {}",
-                row.status,
-                row.branch,
-                row.pr.as_ref().map(|pr| (pr.number, pr.state)),
-                row.provider,
-                row.name,
-            ),
-        );
         row
     }
 

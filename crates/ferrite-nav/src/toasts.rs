@@ -389,7 +389,7 @@ impl Render for ToastsView {
     /// fades away (`notifications::ToastStage`).
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(any(test, feature = "test-support"))]
-        crate::testing::built_toasts();
+        ferrite_ui::testing::built("toasts");
         let Place {
             folded,
             nav_w,

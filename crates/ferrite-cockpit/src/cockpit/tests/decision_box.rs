@@ -1,6 +1,6 @@
-//! WP-F terminal-native parity (decisions): the Decision as one transcript
-//! row with three options, its keys, the amend note, Ferrite's thread
-//! rules and the one answer path every surface shares (D-1 … D-8).
+//! The Decision box: one transcript row with three options, its keys, the
+//! amend note, Ferrite's thread rules and the one answer path every
+//! surface shares.
 #[allow(unused_imports)]
 use super::*;
 

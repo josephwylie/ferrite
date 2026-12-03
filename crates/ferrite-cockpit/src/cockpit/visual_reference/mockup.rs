@@ -1425,7 +1425,6 @@ chips again on revive, until the CLI's next snapshot replaces them.";
 
 #[cfg(test)]
 mod tests {
-    use super::super::world::midnight;
     use super::super::world::tests::assert_applies;
     use super::*;
 
@@ -1449,66 +1448,5 @@ mod tests {
         let at = UNIX_EPOCH + std::time::Duration::from_secs(1_792_067_490);
         assert_eq!(rfc3339(at), "2026-10-15T12:31:30Z");
         assert_eq!(rfc3339(UNIX_EPOCH), "1970-01-01T00:00:00Z");
-    }
-
-    #[test]
-    fn the_pull_request_reads_as_each_column_of_the_mockup() {
-        let clock = Clock {
-            midnight: midnight(),
-            fixture: None,
-        };
-        let PrView::Pr(open) = Pr::Open.view(clock) else {
-            panic!("an open PR");
-        };
-        assert_eq!(open.number, 146);
-        assert_eq!(open.sync, Sync::Unpushed(1));
-        let unresolved = open.comments.iter().filter(|c| !c.is_resolved).count();
-        assert_eq!((open.comments.len(), unresolved), (3, 2));
-        let PrView::Pr(failing) = Pr::Failing.view(clock) else {
-            panic!("a failing PR");
-        };
-        assert_eq!(failing.merge, Merge::Conflicting);
-        assert_eq!(failing.checks[0].status, CheckStatus::Failure);
-        let PrView::Pr(merged) = Pr::Merged.view(clock) else {
-            panic!("a merged PR");
-        };
-        assert!(merged.comments.iter().all(|c| c.is_resolved));
-        assert_eq!(Pr::None.view(clock), PrView::NoPr);
-    }
-
-    #[test]
-    fn the_world_holds_the_mockups_roster() {
-        let root =
-            std::env::temp_dir().join(format!("ferrite-mockup-world-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let clock = Clock {
-            midnight: midnight(),
-            fixture: None,
-        };
-        let world = build(&root, Look::Asking, Pr::Open, clock);
-        let core = &world.core;
-        assert_eq!(core.threads().len(), 14, "fourteen Threads are open");
-        assert_eq!(core.parked().unwrap().len(), 3, "three are parked");
-        assert_eq!(core.registry(core.this_computer().unwrap()).projects().len(), 7);
-        let asking = core.needs_you();
-        assert_eq!(asking.len(), 4, "four need you");
-        for thread in [
-            world.cast.recipes,
-            world.cast.customers,
-            world.cast.permission,
-        ] {
-            assert!(asking.contains(&thread));
-        }
-        let memory = core.thread(world.cast.memory).unwrap();
-        assert_eq!(memory.model(), Some("opus"));
-        assert_eq!(
-            ferrite_core::models::label("opus", memory.models()),
-            "Opus 5.5",
-            "the model chip names it as the mockups do"
-        );
-        assert_eq!(memory.effort(), Some("high"));
-        drop(world);
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

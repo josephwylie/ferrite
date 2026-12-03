@@ -550,12 +550,6 @@ fn version_label(version: &str, dev: bool) -> String {
 #[cfg(test)]
 const TAIL_SLACK: Pixels = px(2.);
 
-#[cfg(test)]
-thread_local! {
-    /// Root Cockpit renders on this (test) thread: the unit the idle frame
-    /// budget is measured in.
-    pub(crate) static RENDERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
 
 
 /// The panes24 instrument, kept behind an env var: frames actually painted,
@@ -1040,7 +1034,7 @@ impl CockpitView {
     /// True when it brought something (what `Arrived` is emitted for).
     fn pump(&mut self, cx: &mut Context<Self>) -> bool {
         #[cfg(test)]
-        drawn::pumped();
+        ferrite_ui::testing::built("pumps");
         // What a stream can move beyond its own Pane and nav row, before it
         // moves: a frame that changes none of it redraws only those.
         let shared = self.parts.borrow().on.then(|| self.shared_chrome(cx));
@@ -1603,7 +1597,7 @@ impl CockpitView {
         self.prune_parts();
         self.measure();
         #[cfg(test)]
-        RENDERS.with(|renders| renders.set(renders.get() + 1));
+        ferrite_ui::testing::built("cockpit");
         // A checkout's file goes to Files before the Panel tends its tabs,
         // so it never stands as a File tab of its own.
         self.redirect_previews_to_files(cx);

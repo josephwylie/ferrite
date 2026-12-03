@@ -261,16 +261,6 @@ pub struct HoverLines {
 /// the model under its Provider's mark, and past a rule the pull request
 /// in its state's ink.
 pub fn hover_card(row: &ThreadRow, lines: HoverLines) -> Div {
-    #[cfg(any(test, feature = "test-support"))]
-    super::testing::DRAWN_HOVER_CARD.with(|drawn| {
-        *drawn.borrow_mut() = lines
-            .lines
-            .iter()
-            .map(|(_, words)| words)
-            .chain(lines.provider.iter().map(|(_, model)| model))
-            .map(ToString::to_string)
-            .collect();
-    });
     let fact = |selector: &'static str, glyph: &'static str, ink: u32, words: SharedString| {
         let item = menu::Item::new(words).leading(glyph, ink);
         menu::row_face(&item, false, false).debug_selector(move || selector.into())

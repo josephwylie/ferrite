@@ -356,7 +356,7 @@ fn a_side_chat_answer_is_drawn_in_the_frame_that_brings_it(cx: &mut TestAppConte
             text: "Alpha is the first letter.\n\n".into(),
         })
         .unwrap();
-    let renders = || crate::cockpit::RENDERS.with(std::cell::Cell::get);
+    let renders = || crate::cockpit::drawn::cockpit_renders();
     let before = renders();
     cx.executor().advance_clock(Duration::from_millis(PUMP_MS));
     cx.run_until_parked();

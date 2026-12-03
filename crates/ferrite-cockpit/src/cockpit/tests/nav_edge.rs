@@ -1,5 +1,5 @@
-//! The nav's parity behaviour: the selection following the board (N-5),
-//! the scrollbar beside the rows, the one seam (N-8) and the rail.
+//! The nav's edge: the scrollbar beside its rows, the content card at its
+//! edge, the edge tab that folds it, and its resize.
 
 use super::*;
 

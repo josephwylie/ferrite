@@ -628,13 +628,6 @@ pub struct PaneFacts<'a> {
     /// placeholder, read where the cockpit has a `cx` to read it with.
     pub composer_empty: bool,
     pub focused: bool,
-    /// This Thread finished and the operator has not seen it since (an
-    /// unread Notice): its head's mark is the done check until they do.
-    pub unread: bool,
-    /// The operator asked the system for reduced motion (`cx.reduce_motion()`).
-    pub reduce_motion: bool,
-    /// The Composer's own focus handle holds focus in the active window.
-    pub editing: bool,
     /// Native files are dragged over this Pane: the drop sheet covers it
     /// and the Composer, drawn above the sheet, wears the strong edge.
     pub drop_target: bool,
@@ -708,7 +701,6 @@ pub fn render_pane(
         composer_empty,
         focused,
         drop_target,
-        ..
     } = facts;
     let PaneWiring {
         transcript: retained_transcript,

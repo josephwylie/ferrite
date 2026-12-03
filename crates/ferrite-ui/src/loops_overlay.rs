@@ -369,7 +369,7 @@ pub struct LoopsOverlay;
 impl Render for LoopsOverlay {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(any(test, feature = "test-support"))]
-        testing::OVERLAY_RENDERS.with(|renders| renders.set(renders.get() + 1));
+        crate::testing::built("overlay");
         // Under reduced motion it hosts nothing (`hosting`): the blink it
         // declared before must not keep the clock armed.
         if crate::motion::reduced_motion(cx) {
@@ -550,17 +550,6 @@ impl Element for Layer {
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing {
-    use std::cell::Cell;
-
-    thread_local! {
-        pub(super) static OVERLAY_RENDERS: Cell<usize> = const { Cell::new(0) };
-    }
-
-    /// How many times this thread's overlays have drawn.
-    pub fn overlay_renders() -> usize {
-        OVERLAY_RENDERS.with(Cell::get)
-    }
-
     /// Each loop the overlay draws in `window` now: its box, and the
     /// bounds of the content mask it is drawn under (what clips it).
     pub fn hosted(

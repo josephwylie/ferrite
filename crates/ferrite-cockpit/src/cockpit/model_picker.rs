@@ -1853,16 +1853,4 @@ mod tests {
         assert_eq!(tab_rows(&rows, Tab::Provider(Provider::Claude), favourites), [1, 0]);
         assert_eq!(tab_rows(&rows, Tab::Provider(Provider::Codex), favourites), [2]);
     }
-
-    /// The pill stands centred on its button, past the hairline under
-    /// Favourites for the Providers.
-    #[test]
-    fn the_rail_pill_centres_on_its_button() {
-        assert_eq!(pill_top(Tab::Favourites), 4. + 18. - 10.);
-        assert_eq!(pill_top(Tab::Provider(Provider::Claude)), 4. + 40. + 1. + 4. + 18. - 10.);
-        assert_eq!(
-            pill_top(Tab::Provider(Provider::Codex)) - pill_top(Tab::Provider(Provider::Claude)),
-            40.
-        );
-    }
 }

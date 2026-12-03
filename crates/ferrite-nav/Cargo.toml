@@ -9,9 +9,9 @@ description = "Ferrite's nav (ADR 0040) and what stands beside it: the empty boa
 doctest = false
 
 [features]
-# What the Cockpit's own tests read of what the nav last drew
-# (`testing`).
-test-support = []
+# What the Cockpit's own tests build and read of the nav: rows from bare
+# facts, the list's motion, and its builds counted (`ferrite_ui::testing`).
+test-support = ["ferrite-ui/test-support"]
 
 [dependencies]
 ferrite-core = { path = "../ferrite-core" }

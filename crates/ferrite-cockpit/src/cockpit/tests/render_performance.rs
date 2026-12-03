@@ -1073,7 +1073,7 @@ fn a_focused_idle_window_does_not_render_the_cockpit_at_the_pulse_rate(cx: &mut 
     };
     // First paint settles: measurement passes, springs arriving at rest.
     frames(cx, 1_000);
-    let renders = || crate::cockpit::RENDERS.with(std::cell::Cell::get);
+    let renders = || crate::cockpit::drawn::cockpit_renders();
     let (before, ticks) = (renders(), ferrite_ui::motion::testing::pulse_ticks());
     frames(cx, 5_000);
     let (rendered, ticked) = (
@@ -1107,7 +1107,7 @@ fn a_working_thread_asks_for_frames_and_stops_when_it_ends(cx: &mut TestAppConte
         })
         .unwrap();
     tick(cx);
-    assert!(cx.debug_bounds("progress-mark-live").is_some());
+    assert!(cx.debug_bounds("progress-mark").is_some());
     assert!(loops_leased(cx), "the working marks ask for the next frame");
     settle(cx);
     cx.executor().advance_clock(Duration::from_millis(100));
@@ -1122,7 +1122,7 @@ fn a_working_thread_asks_for_frames_and_stops_when_it_ends(cx: &mut TestAppConte
         })
         .unwrap();
     tick(cx);
-    assert!(cx.debug_bounds("progress-mark-live").is_none());
+    assert!(cx.debug_bounds("progress-mark").is_none());
     cx.executor().advance_clock(Duration::from_millis(
         ferrite_ui::theme::MOTION_WORKING_MARK_MS + 2 * ferrite_ui::theme::MOTION_PULSE_TICK_MS,
     ));
@@ -1149,7 +1149,7 @@ fn a_loop_frame_leaves_the_cached_transcript_untouched(cx: &mut TestAppContext) 
     tick(cx);
     tick(cx);
     settle(cx);
-    assert!(cx.debug_bounds("progress-mark-live").is_some());
+    assert!(cx.debug_bounds("progress-mark").is_some());
     let prefix = view.read_with(cx, |view, cx| {
         format!("markdown-{}-", view.panes[0].read(cx).text_namespace())
     });
@@ -1312,7 +1312,7 @@ fn working_and_unread_panes_cost_at_most_one_pulse_tick_rate(cx: &mut TestAppCon
     ring(cx);
     settle(cx);
     assert!(
-        cx.debug_bounds("progress-mark-live").is_some(),
+        cx.debug_bounds("progress-mark").is_some(),
         "the premise: a working mark is on screen"
     );
     // The nav pulses no dot: unread is ink. The loop it
@@ -1537,7 +1537,7 @@ fn a_nav_row_hover_blends_and_then_asks_for_no_frames(cx: &mut TestAppContext) {
 /// a display frame at a time, and each frame the window asked for is
 /// delivered.
 fn cockpit_renders_over(cx: &mut gpui::VisualTestContext, ms: u64) -> usize {
-    let renders = || crate::cockpit::RENDERS.with(std::cell::Cell::get);
+    let renders = || crate::cockpit::drawn::cockpit_renders();
     let before = renders();
     for _ in 0..ms / 16 {
         cx.executor().advance_clock(Duration::from_millis(16));
@@ -1735,8 +1735,8 @@ fn reduced_motion_still_advances_a_working_clock(cx: &mut TestAppContext) {
         .unwrap();
     tick(cx);
     assert!(
-        cx.debug_bounds("progress-mark-still").is_some(),
-        "the premise: reduced motion holds the working mark still"
+        cx.debug_bounds("progress-mark").is_some(),
+        "the premise: a working mark under reduced motion"
     );
     cockpit_renders_over(cx, 1_000);
     let rendered = cockpit_renders_over(cx, 5_000);
@@ -1861,7 +1861,7 @@ fn an_open_palette_does_not_rebuild_the_cockpit(cx: &mut TestAppContext) {
         view.open_palette(crate::palette::PaletteScope::All, "", window, cx)
     });
     cockpit_renders_over(cx, 1_000);
-    let renders = || crate::cockpit::RENDERS.with(std::cell::Cell::get);
+    let renders = || crate::cockpit::drawn::cockpit_renders();
     let (cockpit, panes) = (renders(), pane_builds(&threads));
     cockpit_renders_over(cx, 5_000);
     let built: Vec<usize> = pane_builds(&threads)

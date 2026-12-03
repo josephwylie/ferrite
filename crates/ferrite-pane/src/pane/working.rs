@@ -102,8 +102,6 @@ struct Header {
 struct Live {
     /// Motion is on: the words shine, in any Pane (T3's).
     shimmer: bool,
-    /// Motion is on: the running glyph in the row's gutter turns.
-    spinning: bool,
     /// A phase that is not the model's own work (`Retrying · Server
     /// busy`, `Waiting`), which the row says in place of `Thinking`.
     phase: Option<String>,
@@ -140,7 +138,6 @@ pub fn working_tail(facts: WorkingFacts) -> Option<WorkingTail> {
             },
             live: Live {
                 shimmer: !facts.reduce_motion,
-                spinning: !facts.reduce_motion,
                 phase,
             },
         }
@@ -398,7 +395,7 @@ fn live_row(live: &Live, work: &[Block], disclosure: Option<LineDisclosure>) -> 
         .h(px(theme::CTL_SM))
         .gap(px(theme::S4))
         .text_size(px(theme::T_MD))
-        .child(working_mark(live.spinning))
+        .child(working_mark())
         .child(face);
     if let Some(disclosure) = disclosure {
         let toggle = disclosure.toggle;
@@ -442,17 +439,10 @@ fn live_row(live: &Live, work: &[Block], disclosure: Option<LineDisclosure>) -> 
 
 /// The live row's mark: the app's one running glyph
 /// (`components::working_mark`) `LIVE_MARK` wide, its orbs `TEXT`, where
-/// a step row's icon stands; under reduced motion it holds still. Its
-/// selector says which.
-fn working_mark(live: bool) -> AnyElement {
+/// a step row's icon stands; under reduced motion it holds still.
+fn working_mark() -> AnyElement {
     div()
-        .debug_selector(move || {
-            if live {
-                "progress-mark-live".into()
-            } else {
-                "progress-mark-still".into()
-            }
-        })
+        .debug_selector(|| "progress-mark".into())
         .flex()
         .flex_shrink_0()
         .items_center()
