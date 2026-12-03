@@ -499,9 +499,14 @@ fn a_foreign_pr_with_the_same_number_keeps_its_repository(cx: &mut TestAppContex
             format!("https://github.com/other/repository/pull/{number}"),
             cx,
         );
+    });
+    tick(cx);
+    assert!(shows(cx, "browser-preview"), "another repository's PR opens in the browser");
+    world.view.read_with(cx, |view, _| {
         assert_ne!(
             view.active_surface(thread),
-            Some(super::super::surfaces::SurfaceId::PullRequest(number))
+            Some(super::super::surfaces::SurfaceId::PullRequest(48)),
+            "never as this Thread's own PR"
         );
     });
 }

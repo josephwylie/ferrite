@@ -43,14 +43,17 @@ fn copied(cx: &mut gpui::VisualTestContext) -> Option<String> {
         .filter(|text| !text.is_empty())
 }
 
-fn browser_opened(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) {
+/// The link opened in the Pane's own browser, drawn beside the transcript.
+fn browser_opened(cx: &mut gpui::VisualTestContext) {
+    tick(cx);
     assert_eq!(cx.opened_url(), None, "ordinary web links stay in Ferrite");
-    assert!(view.read_with(cx, |view, cx| view.panes[0].read(cx).preview.document().is_some_and(|document| matches!(document.body, ferrite_pane::preview::Body::Browser))));
+    assert!(cx.debug_bounds("browser-preview").is_some(), "the browser is drawn");
 }
 
-fn browser_closed(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) {
+fn browser_closed(cx: &mut gpui::VisualTestContext) {
+    tick(cx);
     assert_eq!(cx.opened_url(), None);
-    assert!(view.read_with(cx, |view, cx| !view.panes[0].read(cx).preview.is_open()), "selection and context menus do not open a browser");
+    assert!(cx.debug_bounds("browser-preview").is_none(), "selection and context menus do not open a browser");
 }
 
 #[gpui::test]
@@ -58,7 +61,7 @@ fn a_plain_click_on_a_link_opens_it(cx: &mut TestAppContext) {
     let (view, cx) = linked_answer("link-click-plain", cx);
     let at = on_link(&view, cx);
     cx.simulate_click(at, gpui::Modifiers::none());
-    browser_opened(&view, cx);
+    browser_opened(cx);
 }
 
 #[gpui::test]
@@ -66,7 +69,7 @@ fn a_click_that_wobbles_a_pixel_still_opens_the_link(cx: &mut TestAppContext) {
     let (view, cx) = linked_answer("link-click-wobble", cx);
     let at = on_link(&view, cx);
     drag(cx, at, at + gpui::point(px(1.), px(0.)));
-    browser_opened(&view, cx);
+    browser_opened(cx);
 }
 
 #[gpui::test]
@@ -75,11 +78,11 @@ fn a_click_on_a_link_opens_it_while_other_text_is_highlighted(cx: &mut TestAppCo
     let (from, to) = (caret(&view, cx, 0, 0), caret(&view, cx, 0, 11));
     drag(cx, from, to);
     assert_eq!(copied(cx).as_deref(), Some("Plain words"));
-    browser_closed(&view, cx);
+    browser_closed(cx);
 
     let at = on_link(&view, cx);
     cx.simulate_click(at, gpui::Modifiers::none());
-    browser_opened(&view, cx);
+    browser_opened(cx);
     assert_eq!(copied(cx), None, "the click let go of the old highlight");
 }
 
@@ -89,11 +92,11 @@ fn a_click_on_a_highlighted_link_opens_it(cx: &mut TestAppContext) {
     let (from, to) = (caret(&view, cx, 0, 0), caret(&view, cx, 1, 20));
     drag(cx, from, to);
     assert!(copied(cx).is_some_and(|text| text.contains("example")));
-    browser_closed(&view, cx);
+    browser_closed(cx);
 
     let at = on_link(&view, cx);
     cx.simulate_click(at, gpui::Modifiers::none());
-    browser_opened(&view, cx);
+    browser_opened(cx);
 }
 
 #[gpui::test]
@@ -101,7 +104,7 @@ fn a_drag_that_starts_on_a_link_selects_rather_than_opens(cx: &mut TestAppContex
     let (view, cx) = linked_answer("link-drag-from", cx);
     let (from, to) = (on_link(&view, cx), caret(&view, cx, 1, 20));
     drag(cx, from, to);
-    browser_closed(&view, cx);
+    browser_closed(cx);
     assert!(copied(cx).is_some(), "the drag selected text");
 }
 
@@ -110,7 +113,7 @@ fn a_drag_that_ends_on_a_link_selects_rather_than_opens(cx: &mut TestAppContext)
     let (view, cx) = linked_answer("link-drag-to", cx);
     let (from, to) = (caret(&view, cx, 0, 0), on_link(&view, cx));
     drag(cx, from, to);
-    browser_closed(&view, cx);
+    browser_closed(cx);
     assert!(copied(cx).is_some(), "the drag selected text");
 }
 
@@ -146,7 +149,7 @@ fn a_tap_on_a_link_opens_it(cx: &mut TestAppContext) {
     let (view, cx) = linked_answer("link-tap-plain", cx);
     let at = on_link(&view, cx);
     tap(cx, at);
-    browser_opened(&view, cx);
+    browser_opened(cx);
 }
 
 #[gpui::test]
@@ -158,7 +161,7 @@ fn a_tap_on_a_link_opens_it_while_other_text_is_highlighted(cx: &mut TestAppCont
 
     let at = on_link(&view, cx);
     tap(cx, at);
-    browser_opened(&view, cx);
+    browser_opened(cx);
     assert_eq!(copied(cx), None, "the tap let go of the old highlight");
 }
 
@@ -185,7 +188,7 @@ fn a_click_on_a_link_opens_it_while_the_answer_streams(cx: &mut TestAppContext) 
     tick(cx);
     assert_eq!(on_link(&view, cx), at, "the link stays under the pointer");
     cx.simulate_mouse_up(at, MouseButton::Left, gpui::Modifiers::none());
-    browser_opened(&view, cx);
+    browser_opened(cx);
 }
 
 /// A double-click on a link takes its word, as on any text: the first click
@@ -197,7 +200,7 @@ fn a_double_click_on_a_link_selects_its_word(cx: &mut TestAppContext) {
     let (view, cx) = linked_answer("link-double-click", cx);
     let at = on_link(&view, cx);
     cx.simulate_click(at, gpui::Modifiers::none());
-    browser_opened(&view, cx);
+    browser_opened(cx);
     cx.simulate_event(MouseDownEvent {
         button: MouseButton::Left,
         position: at,
@@ -229,7 +232,7 @@ fn a_click_on_a_bare_url_opens_it(cx: &mut TestAppContext) {
     tick(cx);
     let at = caret(&view, cx, 0, 8);
     cx.simulate_click(at, gpui::Modifiers::none());
-    browser_opened(&view, cx);
+    browser_opened(cx);
 }
 
 /// A file link's card opens its reader on a tap, while other text is
@@ -289,7 +292,7 @@ fn a_right_click_on_a_link_offers_the_links_actions(cx: &mut TestAppContext) {
         cx.debug_bounds("answer-menu-row-3").is_none(),
         "a web link has two browsers and Copy"
     );
-    browser_closed(&view, cx);
+    browser_closed(cx);
     menu_row(2, cx);
     assert_eq!(
         cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
@@ -317,7 +320,7 @@ fn the_links_menu_chooses_the_browser(cx: &mut TestAppContext) {
     let at = on_link(&view, cx);
     right_click(at, cx);
     menu_row(0, cx);
-    browser_opened(&view, cx);
+    browser_opened(cx);
 
     let at = on_link(&view, cx);
     right_click(at, cx);
@@ -405,7 +408,7 @@ fn a_pr_number_opens_its_native_detail_and_copies_its_forge_address(cx: &mut Tes
     let at = caret(&view, cx, 0, 11);
     cx.simulate_click(at, gpui::Modifiers::none());
     assert_eq!(shown_pr(&view, cx), Some(212));
-    browser_closed(&view, cx);
+    browser_closed(cx);
     close_panel(&view, cx);
 
     let at = caret(&view, cx, 0, 11);
@@ -446,7 +449,7 @@ fn a_pr_address_of_this_repository_opens_its_native_detail(cx: &mut TestAppConte
 
     let at = caret(&view, cx, 1, 8);
     cx.simulate_click(at, gpui::Modifiers::none());
-    browser_opened(&view, cx);
+    browser_opened(cx);
 }
 
 /// No origin, no address: the press and the rows say why, and nothing is
@@ -565,6 +568,6 @@ fn a_press_on_a_link_leaves_no_stop_focused(cx: &mut TestAppContext) {
     let (view, cx) = linked_answer("link-click-unfocused", cx);
     let at = on_link(&view, cx);
     cx.simulate_click(at, gpui::Modifiers::none());
-    browser_opened(&view, cx);
+    browser_opened(cx);
     assert!(!cx.update(|window, _| ferrite_pane::rich::controls_focused(window)));
 }
