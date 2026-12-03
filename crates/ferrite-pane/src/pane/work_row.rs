@@ -86,6 +86,24 @@ pub(crate) struct StepControl {
     pub targeted: Option<FocusHandle>,
 }
 
+/// What stands where a step row's icon would: `mark` centred in a slot
+/// `width` wide (`ICON_SM`, the icon's own; `ICON` for an agent's).
+pub(crate) fn mark_slot(width: f32, mark: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .w(px(width))
+        .child(mark)
+}
+
+/// A working step's mark: the app's one running glyph
+/// (`components::working_mark`), its orbs `LIVE_MARK` wide in `TEXT`.
+pub(crate) fn working_orbs() -> AnyElement {
+    components::working_mark(theme::LIVE_MARK, TEXT)
+}
+
 /// The selector the face of the row the keyboard's walk is on carries.
 pub(crate) const KEYBOARD_TARGET: &str = "tool-disclosure-keyboard-target";
 

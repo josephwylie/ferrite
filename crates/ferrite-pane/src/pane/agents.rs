@@ -204,7 +204,7 @@ pub(crate) fn is_agent(tool: &ToolBlock, started: impl Fn(&str) -> bool) -> bool
 /// settled, else its status word).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AgentRow {
-    pub standing: Standing,
+    pub run: AgentRun,
     pub title: String,
     /// `on pc`: the machine a Delegate runs on.
     pub on: Option<String>,
@@ -214,24 +214,24 @@ pub(crate) struct AgentRow {
 /// The row of the agent `tool` started, as `face` says it stands; with no
 /// face (no agent answers for the call), as the call reads.
 pub(crate) fn agent_row(tool: &ToolBlock, face: Option<&AgentFace>) -> AgentRow {
-    let standing = face.map_or_else(|| Standing::of(tool), |face| Standing::from(face.run));
+    let run = face.map_or_else(|| AgentRun::of(tool), |face| face.run);
     let (progress, result) = match face {
         Some(face) => (face.summary.as_deref(), face.result.as_deref()),
-        None if standing.settled() => (None, tool.result_line.as_deref()),
+        None if run.settled() => (None, tool.result_line.as_deref()),
         None => (tool.result_line.as_deref(), None),
     };
     let progress = progress.and_then(flat);
     let result = result.and_then(flat);
-    let detail = if standing.settled() {
+    let detail = if run.settled() {
         result.or(progress)
     } else {
         progress.or(result)
     };
     AgentRow {
-        standing,
+        run,
         title: text::agent_title(tool),
         on: face.and_then(|face| face.on.as_ref()).map(|on| format!("on {}", on.machine)),
-        detail: detail.unwrap_or_else(|| standing.word().to_owned()),
+        detail: detail.unwrap_or_else(|| run.word().to_owned()),
     }
 }
 
@@ -294,7 +294,7 @@ pub(crate) fn render_agent(
     let AgentRowCx { face, control } = face;
     let selection = row_cx.selection;
     let AgentRow {
-        standing,
+        run,
         title,
         on,
         detail,
@@ -304,7 +304,7 @@ pub(crate) fn render_agent(
         .flex_shrink_0()
         .max_w(gpui::relative(theme::AGENT_TITLE_MAX))
         .truncate()
-        .text_color(rgb(if standing == Standing::Running { TEXT } else { TEXT_2 }))
+        .text_color(rgb(if run == AgentRun::Running { TEXT } else { TEXT_2 }))
         .group_hover(work_row::WORK_ROW, |style| style.text_color(rgb(TEXT)))
         .child(selection.line(block, title, Vec::new()));
     let words = div()
@@ -335,7 +335,7 @@ pub(crate) fn render_agent(
     work_row::work_row(work_row::WorkRow {
         key: SharedString::from(format!("agent-row-{}", tool.call)),
         icon: ferrite_core::transcript::tools::ToolIcon::Bot,
-        mark: Some(standing_mark(standing)),
+        mark: Some(run_mark(run)),
         failed: false,
         error: false,
         label: words.into_any_element(),
@@ -349,24 +349,20 @@ pub(crate) fn render_agent(
     }, cx)
 }
 
-/// An agent's mark in its row's `ICON`-wide slot.
-fn standing_mark(standing: Standing) -> AnyElement {
-    let mark = match standing {
-        Standing::Running | Standing::Waiting => div()
-            .debug_selector(|| "agent-running".into())
-            .child(ferrite_ui::components::working_mark(theme::LIVE_MARK, TEXT))
-            .into_any_element(),
-        Standing::Done => icons::icon(icons::CHECK_CIRCLE, theme::ICON_SM, TEXT_3).into_any_element(),
-        Standing::Failed => icons::icon(icons::CLOSE, theme::ICON_SM, theme::DANGER).into_any_element(),
-        Standing::Stopped => icons::icon(icons::CLOSE, theme::ICON_SM, TEXT_3).into_any_element(),
+/// How an agent stands, in its row's `ICON`-wide mark slot: the working
+/// orbs while it works or waits, a check in `TEXT_3` once done, an x in
+/// `DANGER` failed or `TEXT_3` stopped.
+fn run_mark(run: AgentRun) -> AnyElement {
+    let working = matches!(run, AgentRun::Running | AgentRun::Waiting);
+    let icon = |glyph, ink| icons::icon(glyph, theme::ICON_SM, ink).into_any_element();
+    let mark = match run {
+        AgentRun::Running | AgentRun::Waiting => work_row::working_orbs(),
+        AgentRun::Done => icon(icons::CHECK_CIRCLE, TEXT_3),
+        AgentRun::Failed => icon(icons::CLOSE, theme::DANGER),
+        AgentRun::Stopped => icon(icons::CLOSE, TEXT_3),
     };
-    div()
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .w(px(theme::ICON))
-        .child(mark)
+    work_row::mark_slot(theme::ICON, mark)
+        .when(working, |slot| slot.debug_selector(|| "agent-running".into()))
         .into_any_element()
 }
 
@@ -463,34 +459,14 @@ pub(crate) struct AgentStepsCx {
     pub rows: Vec<AnyElement>,
 }
 
-/// An agent's standing as its row and the steps' row count it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Standing {
-    Running,
-    Waiting,
-    Done,
-    Failed,
-    Stopped,
-}
-
-impl From<AgentRun> for Standing {
-    fn from(run: AgentRun) -> Self {
-        match run {
-            AgentRun::Running => Self::Running,
-            AgentRun::Waiting => Self::Waiting,
-            AgentRun::Done => Self::Done,
-            AgentRun::Failed => Self::Failed,
-            AgentRun::Stopped => Self::Stopped,
-        }
-    }
-}
-
-impl Standing {
+impl AgentRun {
     /// Ended: its result, not its progress, is what it says.
     fn settled(self) -> bool {
         matches!(self, Self::Done | Self::Failed | Self::Stopped)
     }
 
+    /// How the agent of a call no agent answers for stands, as the call
+    /// reads.
     pub(crate) fn of(tool: &ToolBlock) -> Self {
         match tool.state {
             ToolState::Running => Self::Running,
@@ -684,8 +660,8 @@ mod tests {
         let blocks = agents(&[("a", "Agent")]);
         let call = tool(&blocks[0]);
         let row = |run, summary, result| agent_row(call, Some(&face(run, summary, result)));
-        let read = |row: AgentRow| (row.standing, row.detail);
-        use Standing::*;
+        let read = |row: AgentRow| (row.run, row.detail);
+        use AgentRun::*;
         assert_eq!(row(AgentRun::Running, None, None).title, "Count files");
         assert_eq!(
             read(row(AgentRun::Running, Some("Reading nav.rs"), None)),
@@ -793,8 +769,8 @@ mod tests {
         call.result_line = Some("All 12 files read".into());
         let row = agent_row(&call, None);
         assert_eq!(
-            (row.standing, row.detail),
-            (Standing::Done, "All 12 files read".into())
+            (row.run, row.detail),
+            (AgentRun::Done, "All 12 files read".into())
         );
     }
 }

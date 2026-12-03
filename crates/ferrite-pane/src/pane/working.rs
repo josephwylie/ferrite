@@ -414,12 +414,10 @@ fn live_row(
         .into_any_element()
 }
 
-/// The live row's mark: the app's one running glyph
-/// (`components::working_mark`) `LIVE_MARK` wide, its orbs `TEXT`, where
-/// a step row's icon stands; under reduced motion it holds still. Its
-/// selector says which.
+/// The live row's mark: the working orbs where a step row's icon stands;
+/// under reduced motion they hold still. Its selector says which.
 fn working_mark(live: bool) -> AnyElement {
-    div()
+    work_row::mark_slot(theme::ICON_SM, work_row::working_orbs())
         .debug_selector(move || {
             if live {
                 "progress-mark-live".into()
@@ -427,12 +425,6 @@ fn working_mark(live: bool) -> AnyElement {
                 "progress-mark-still".into()
             }
         })
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .size(px(theme::ICON_SM))
-        .child(components::working_mark(theme::LIVE_MARK, TEXT))
         .into_any_element()
 }
 
@@ -443,15 +435,11 @@ fn working_mark(live: bool) -> AnyElement {
 /// never shifts when the turn's live step replaces it.
 pub(super) fn starting_line(still: bool) -> Div {
     let mark = if still {
-        div()
+        work_row::mark_slot(theme::ICON_SM, icons::ferrite_icon(theme::ICON_SM))
             .debug_selector(|| "starting-mark-still".into())
-            .child(icons::ferrite_icon(theme::ICON_SM))
-            .into_any_element()
     } else {
-        div()
+        work_row::mark_slot(theme::ICON_SM, work_row::working_orbs())
             .debug_selector(|| "starting-mark-live".into())
-            .child(components::working_mark(theme::LIVE_MARK, TEXT))
-            .into_any_element()
     };
     row_words()
         .debug_selector(|| "transcript-starting".into())
@@ -459,15 +447,7 @@ pub(super) fn starting_line(still: bool) -> Div {
         .h(px(theme::CTL_SM))
         .gap(px(theme::S4))
         .text_size(px(theme::T_MD))
-        .child(
-            div()
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .justify_center()
-                .size(px(theme::ICON_SM))
-                .child(mark),
-        )
+        .child(mark)
         .child(div().min_w_0().truncate().child("Starting"))
 }
 
