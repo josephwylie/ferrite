@@ -29,14 +29,15 @@ impl CockpitView {
         let recent = recent
             .into_iter()
             .map(|thread| {
-                let nav::ThreadRow { name, project, .. } = self.thread_row(thread, cx);
+                // Its age is the one its sidebar row reads: its last
+                // activity, a parked Thread's too.
+                let nav::ThreadRow { name, project, activity_at, .. } = self.thread_row(thread, cx);
                 RecentRow {
                     thread,
                     name,
                     project,
-                    age: self
-                        .facts
-                        .last_used(thread)
+                    age: activity_at
+                        .or_else(|| self.facts.last_used(thread))
                         .map(|at| ferrite_ui::age::since_label(at, now)),
                 }
             })
