@@ -587,26 +587,6 @@ fn holds(view: &CockpitView, thread: ThreadKey, text: &str, cx: &gpui::App) -> b
     })
 }
 
-/// Thread 3 here and Thread 3 on a machine are two Threads: one's side
-/// chat, its tabs and its fork are none of the other's.
-#[gpui::test]
-fn a_side_chat_keeps_two_machines_threads_apart(cx: &mut TestAppContext) {
-    let (view, _fake, cx) = answered("side-chat-two-machines", cx);
-    let owner = owner(&view, cx);
-    open_chat(&view, cx);
-    view.read_with(cx, |view, cx| {
-        let fork = shown_fork(view, owner, cx).expect("the tab took the fork");
-        let elsewhere = |thread: ThreadKey| ThreadKey::fixture(u32::MAX, thread.thread().get());
-        let chat = view.panel.side_chat.read(cx);
-        assert_eq!(titles(view, owner, cx).0.len(), 1);
-        assert_eq!(chat.titles(elsewhere(owner)), (Vec::new(), 0));
-        assert_eq!(chat.shown_fork(elsewhere(owner)), None);
-        assert!(owns(view, fork, cx));
-        assert!(!chat.owns(elsewhere(fork)));
-        assert_eq!(chat.owner_of(elsewhere(fork)), None);
-    });
-}
-
 /// A tab closed before its fork lands takes that fork with it: the window
 /// stays on the Thread, one Pane, and the fork is retired.
 #[gpui::test]

@@ -230,6 +230,28 @@ fn enter_asks_the_window_once_the_forks_history_is_held(cx: &mut TestAppContext)
     assert_eq!(chat.read_with(cx, |chat, cx| chat.draft(owner(), cx)).as_deref(), Some("what is alpha?"));
 }
 
+/// Thread 1 here and Thread 1 on another machine are two Threads: one's
+/// side chat, its tabs and its fork are none of the other's.
+#[gpui::test]
+fn a_side_chat_keeps_two_machines_threads_apart(cx: &mut TestAppContext) {
+    let (host, chat, cx) = window(cx);
+    open(&host, &chat, None, cx);
+    let fork = Fork {
+        thread: fork_thread(),
+        inherited: Some(3),
+    };
+    chat.update(cx, |chat, cx| chat.bind(owner(), fork, cx));
+    let elsewhere = |thread: ThreadKey| ThreadKey::fixture(u32::MAX, thread.thread().get());
+    chat.read_with(cx, |chat, _| {
+        assert_eq!(chat.titles(owner()).0.len(), 1);
+        assert_eq!(chat.titles(elsewhere(owner())), (Vec::new(), 0));
+        assert_eq!(chat.shown_fork(elsewhere(owner())), None);
+        assert!(chat.owns(fork_thread()));
+        assert!(!chat.owns(elsewhere(fork_thread())));
+        assert_eq!(chat.owner_of(elsewhere(fork_thread())), None);
+    });
+}
+
 /// Bring back asks the window for the shown tab's fork, with where its
 /// own run starts; a tab with no fork yet asks nothing.
 #[gpui::test]
