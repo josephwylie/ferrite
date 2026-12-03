@@ -149,6 +149,7 @@ pub fn hunks_element(index: usize, shown: &Shown, layout: Layout) -> Div {
         .flex()
         .flex_col()
         .font_family(FONT_CODE)
+        .font_weight(W_CODE)
         .text_size(px(T_SM))
         .line_height(px(LH_DIFF))
         .when(!wrap, |area| area.whitespace_nowrap());

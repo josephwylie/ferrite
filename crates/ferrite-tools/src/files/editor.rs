@@ -906,6 +906,7 @@ impl Render for Editor {
             .flex_col()
             .size_full()
             .font_family(theme::FONT_CODE)
+            .font_weight(theme::W_CODE)
             .text_size(px(theme::T_SM))
             .line_height(px(theme::LH_DIFF))
             .text_color(rgb(theme::SYN_PLAIN))

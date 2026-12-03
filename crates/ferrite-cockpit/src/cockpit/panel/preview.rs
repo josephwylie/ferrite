@@ -1040,9 +1040,9 @@ impl CockpitView {
     }
 }
 
-/// A file's lines, numbered (F-14), in the code face on the grid's cells
-/// (`CH`) — monospaced, so the numbers stand in tabular columns: a
-/// `READER_NUMBER_W` column of numbers, right-aligned and dim,
+/// A file's lines, numbered (F-14), in the code face — monospaced, so
+/// the numbers stand in tabular columns: a
+/// `READER_NUMBER_W` gutter of numbers, right-aligned and dim,
 /// `READER_NUMBER_GAP` before the code, the code in its syntax colours
 /// (`highlight_tokens` for the path's language). The target line lies on
 /// `SEL` with its number in `TEXT`. A line wider than
@@ -1133,6 +1133,7 @@ fn numbered_lines(
     .w_full()
     .py(px(S4))
     .font_family(FONT_CODE)
+    .font_weight(W_CODE)
     .text_size(px(T_SM))
     .line_height(px(LH_LG))
 }

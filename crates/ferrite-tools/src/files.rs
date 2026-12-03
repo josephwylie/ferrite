@@ -44,6 +44,7 @@ use ferrite_core::ThreadKey;
 use ferrite_pane::composer::{Composer, Role};
 use ferrite_pane::preview::{open_original, reading_markup, settle_markdown_found, PreviewFind};
 use ferrite_ui::components::{icon_button, IconSize, Tip as _};
+use ferrite_ui::file_row::{file_row, FileRowState};
 use ferrite_ui::icons::{self, icon};
 use ferrite_ui::menu;
 use ferrite_ui::pointer::Pointer as _;
@@ -51,11 +52,12 @@ use ferrite_ui::source::Source;
 use ferrite_ui::stop::{focusable, Semantics};
 use ferrite_ui::tab_scroll::{self, Side, TabScroll};
 use ferrite_ui::theme;
+use gpui::component::button::Button;
 use gpui::prelude::*;
 use gpui::{
     div, px, rgb, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable as _,
     MouseButton,
-    MouseDownEvent, Pixels, ScrollHandle, SharedString, Stateful, Window,
+    MouseDownEvent, Pixels, ScrollHandle, SharedString, Window,
 };
 
 use crate::changes::ChangesView;
@@ -1526,37 +1528,34 @@ impl FilesView {
         row: TreeRow,
         active: Option<&Path>,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Button {
         use theme::*;
         let path = row.entry.path.clone();
-        let selected = active == Some(path.as_path());
+        let state = if active == Some(path.as_path()) {
+            FileRowState::Picked
+        } else {
+            FileRowState::Rest
+        };
+        // A changed file's name is inked as git sees it.
         let ink = match row.status {
             Some(Status::Added) => OK,
             Some(Status::Modified) => WARN,
             Some(Status::Deleted) => DANGER,
-            None if selected => TEXT,
-            None => TEXT_2,
+            None => state.ink(),
         };
         let id = SharedString::from(format!("files-row-{at}"));
         let dir = row.entry.dir;
         let (press, menu_path) = (path.clone(), path);
-        div()
-            .id(id.clone())
-            .debug_selector(move || id.to_string())
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .h(px(ROW))
-            .pl(px(S5 + S1 + row.depth as f32 * S5))
-            .pr(px(S6))
-            .font_family(FONT_CODE)
-            .text_size(px(T_SM))
+        let name = div()
+            .min_w_0()
+            .truncate()
             .text_color(rgb(ink))
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .when(selected, |row| row.bg(SEL))
-            .when(!selected, |row| row.hover(|row| row.bg(HOVER)))
-            .child(div().min_w_0().truncate().child(SharedString::from(row.entry.name)))
+            .child(SharedString::from(row.entry.name))
+            .into_any_element();
+        file_row(id.clone(), state, [name], cx)
+            .debug_selector(move || id.to_string())
+            .flex_shrink_0()
+            .pl(px(S5 + S1 + row.depth as f32 * S5))
             .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
                 let Some(files) = view.files_of(thread) else {
                     return;

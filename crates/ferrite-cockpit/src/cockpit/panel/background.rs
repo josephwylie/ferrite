@@ -242,6 +242,7 @@ pub(in crate::cockpit) fn output_block(call: &ToolBlock, settled: bool, command:
         .flex_col()
         .min_w_0()
         .font_family(FONT_CODE)
+        .font_weight(W_CODE)
         .text_size(px(T_SM))
         .text_color(rgb(TEXT_2))
         .children(

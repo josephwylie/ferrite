@@ -1097,11 +1097,11 @@ pub const CHECKS_CARD_MAX_W: f32 = 26.0 * S6;
 pub const CHECKS_HEAD_H: f32 = ROW;
 pub const CHECKS_ROW_H: f32 = ROW;
 
-/// A file's numbered lines in the Panel's preview (`cockpit/panel/
-/// preview.rs`): line numbers in a 6-cell column, right-aligned, two cells
-/// before the code.
-pub const READER_NUMBER_W: f32 = 6.0 * CH;
-pub const READER_NUMBER_GAP: f32 = 2.0 * CH;
+/// A file's numbered lines in the Panel (the Files editor, the preview),
+/// the prototype's `.diff` row ` 1  code`: `S6` in, the number
+/// right-aligned in two cells of the `T_SM` code, two more before the code.
+pub const READER_NUMBER_W: f32 = S6 + 4.0 * T_SM * CODE_ADVANCE;
+pub const READER_NUMBER_GAP: f32 = 2.0 * T_SM * CODE_ADVANCE;
 /// The share of a Pane's slot a Review opening beside it takes, and how
 /// far a drag can take the seam between them (the board's 22–78%).
 pub const READER_SHARE: f32 = 0.5;
