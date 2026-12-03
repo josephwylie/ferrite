@@ -3243,9 +3243,10 @@ mod tests {
     }
 
     /// Claude's three placeholders: the first prompt (a draft's, an empty
-    /// Thread's), a running turn's keys, and else the way to the commands —
-    /// a Decision and a closed Session included, since the line still
-    /// takes typing. Once a prediction lands, it shows verbatim as the
+    /// Thread's), a running turn's keys — a Decision it stopped on
+    /// included — and else the way to the commands, a Decision between
+    /// turns and a closed Session included, since the line still takes
+    /// typing. Once a prediction lands, it shows verbatim as the
     /// operator's own next line. None ends in an ellipsis.
     #[test]
     fn the_placeholder_says_what_the_pane_is_waiting_on() {
@@ -3277,6 +3278,11 @@ mod tests {
         assert_eq!(
             placeholder(false, false, Some(&running), None).text(),
             "\u{21b5} to steer this turn"
+        );
+        assert_eq!(
+            placeholder(true, false, Some(&running), None).text(),
+            "\u{21b5} to steer this turn",
+            "a Decision mid-turn leaves the turn to steer"
         );
 
         let mut closed = Transcript::default();

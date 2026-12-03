@@ -772,11 +772,11 @@ const IDLE_PLACEHOLDER: &str = "Ask anything. @ files, $ skills, / commands";
 /// the hint names the one thing a key does.
 const RUNNING_PLACEHOLDER: &str = "\u{21b5} to steer this turn";
 
-/// The placeholder for this line: while a turn runs, that ↵ steers it;
-/// else the triggers, a draft's and an empty Thread's alike.
-/// A landed prediction shows verbatim instead. A Decision or a dead
-/// Session changes nothing here: the line still takes typing, and sending
-/// revives.
+/// The placeholder for this line: while a turn runs, that ↵ steers it,
+/// a Decision it stopped on included (what is sent waits in the queue
+/// for it); else the triggers, a draft's and an empty Thread's alike.
+/// A landed prediction shows verbatim instead. A dead Session changes
+/// nothing here: the line still takes typing, and sending revives.
 pub(super) fn placeholder(
     pending: bool,
     draft: bool,
@@ -786,13 +786,13 @@ pub(super) fn placeholder(
     if draft || transcript.is_some_and(|transcript| transcript.blocks().is_empty()) {
         return Ghost::says(IDLE_PLACEHOLDER);
     }
-    let busy = transcript.is_some_and(|transcript| transcript.status() == Status::Streaming);
+    let busy = transcript.is_some_and(|transcript| transcript.turn_started().is_some());
     match followup::suggest(pending, transcript, suggestion) {
         Followup::Suggested(text) => Ghost {
             head: SharedString::from(text),
             accept: true,
         },
-        Followup::Steer if busy => Ghost::says(RUNNING_PLACEHOLDER),
+        Followup::Steer | Followup::Decision if busy => Ghost::says(RUNNING_PLACEHOLDER),
         Followup::Steer | Followup::Decision | Followup::Revive => Ghost::says(IDLE_PLACEHOLDER),
     }
 }
