@@ -181,16 +181,23 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            FilesEvent::Open { thread, path, keep } => match self.pane_for(*thread) {
-                Some(index)
-                    if !self.uses_remote_files(*thread, cx)
-                        && ferrite_pane::image_viewer::is_image(path) =>
-                {
-                    self.panes[index].preview(cx).open(path.clone(), None, &[], window, cx);
-                    cx.notify();
+            FilesEvent::Open { thread, path, keep } => {
+                // The tree's rows are buttons, which take no focus: the
+                // press still leaves the keyboard with Files.
+                if !self.panel.keys.contains_focused(window, cx) {
+                    window.focus(&self.panel.keys, cx);
                 }
-                _ => self.open_in_files(*thread, path.clone(), None, *keep, cx),
-            },
+                match self.pane_for(*thread) {
+                    Some(index)
+                        if !self.uses_remote_files(*thread, cx)
+                            && ferrite_pane::image_viewer::is_image(path) =>
+                    {
+                        self.panes[index].preview(cx).open(path.clone(), None, &[], window, cx);
+                        cx.notify();
+                    }
+                    _ => self.open_in_files(*thread, path.clone(), None, *keep, cx),
+                }
+            }
             FilesEvent::ShowChanges { thread, path } => self.show_changes_of(*thread, path, cx),
             FilesEvent::Attach { thread, path, remote } => {
                 if let Some(index) = self.pane_for(*thread) {
