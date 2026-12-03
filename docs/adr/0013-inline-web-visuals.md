@@ -51,8 +51,9 @@ cockpit its feel. It can:
 
 ## Decision
 
-1. **One engine seam, app-side.** `crates/ferrite-pane/src/visual/web` keeps the
-   spike's `Engine`/`View` seam (GPUI-free), with two real adapters: Chromium
+1. **One engine seam, app-side.** The embedded browser is its own crate,
+   `ferrite-web`, which the Pane and the Cockpit build on. Its `web` module
+   keeps the spike's `Engine`/`View` seam (GPUI-free), with two real adapters: Chromium
    (macOS and Windows: one adapter, its OS differences — where CEF lives,
    how it loads, the sandbox, `NSApp` — behind a per-OS module) and a fake that draws synthetic frames (tests, and every build
    without Chromium). `View::set_html` was added so a page builds up while
@@ -84,7 +85,7 @@ cockpit its feel. It can:
    runs `ferrite --visual-smoke`, the engine headless on a GPU-less runner
    checking a page's pixels, content height and hover, after merges to
    main, every night, and on a PR that changes the Browser.
-4. **Chromium starts lazily.** `visual::boot()` is the first line of `main`:
+4. **Chromium starts lazily.** `ferrite_web::boot()` is the first line of `main`:
    a CEF helper process (the same binary, started with `--type=`) runs and
    exits there, before any shell, store or window; the app only loads the
    framework and retrofits CEF's `NSApp` protocol onto GPUI's application

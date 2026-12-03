@@ -49,7 +49,7 @@ crate. The plan calls it `ferrited`; that is the process, not an artifact.
   LaunchAgent points at the bundle's own executable, and `cargo run -p
   ferrite` always has a Server to start.
 - The entry point is `ferrite_core::server::run`. `ferrite/src/main.rs`
-  dispatches `server` before `visual::boot`, the self-update and anything
+  dispatches `server` before `ferrite_web::boot`, the self-update and anything
   else that touches GPUI, so the Server process never initialises a
   window, Chromium or the self-update. Remote hosts (#6) will need a
   binary without GPUI's shared libraries: that becomes a second `[[bin]]`

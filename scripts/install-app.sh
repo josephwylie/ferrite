@@ -15,12 +15,12 @@
 # Visuals (ADR 0013): the app is built with `--features cef`, and the bundle
 # carries Chromium Embedded Framework plus the five helper apps CEF starts its
 # processes from (`Contents/Frameworks/ferrite Helper*.app`). The binary is its
-# own helper (`visual::boot` spots `--type=`), so each helper holds a hard link
-# to it (ad-hoc builds) or a signed copy of it (Developer ID builds: codesign
-# rewrites the file, which breaks the link). Building CEF's C++ wrapper needs
-# cmake and ninja (`brew install cmake ninja`); CEF itself (~130 MB download,
-# ~320 MB unpacked) is fetched once into $CEF_PATH (default
-# ~/.local/share/cef). FERRITE_NO_CEF=1 builds without visuals.
+# own helper (`ferrite_web::boot` spots `--type=`), so each helper holds a hard
+# link to it (ad-hoc builds) or a signed copy of it (Developer ID builds:
+# codesign rewrites the file, which breaks the link). Building CEF's C++
+# wrapper needs cmake and ninja (`brew install cmake ninja`); CEF itself
+# (~130 MB download, ~320 MB unpacked) is fetched once into $CEF_PATH
+# (default ~/.local/share/cef). FERRITE_NO_CEF=1 builds without visuals.
 #
 # FERRITE_BUILD_FEATURES=browser-smoke opts into the packaged window acceptance
 # driver; ordinary packages continue to build only cef.
