@@ -864,49 +864,6 @@ fn a_thread_without_a_binding_opens_no_file_menu(cx: &mut TestAppContext) {
     assert_eq!(composer_text(&view, cx), "@", "typing was not eaten");
 }
 
-fn local_render_probe(id: u64, cx: &mut TestAppContext) {
-    let fake = Fake::default();
-    let store = Store::open("/tmp/ferrite-perf.7xYdTK").unwrap();
-    let mut core = Cockpit::new(store, Box::new(fake.clone()));
-    let revive = std::time::Instant::now();
-    core.revive(core.key(ThreadId::new(id))).now().unwrap();
-    let revive = revive.elapsed();
-    bind_production_keys(cx);
-    let render = std::time::Instant::now();
-    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    cx.simulate_resize(gpui::size(px(1000.), px(700.)));
-    tick(cx);
-    let render = render.elapsed();
-    fake.streams.borrow()[0]
-        .send(SessionEvent::TextDelta { text: "x".into() })
-        .unwrap();
-    let pump = std::time::Instant::now();
-    _view.update(cx, |view, cx| view.pump(cx));
-    let pump = pump.elapsed();
-    let repaint = std::time::Instant::now();
-    cx.run_until_parked();
-    let repaint = repaint.elapsed();
-    eprintln!(
-        "PERF_UI thread={id} revive_ms={:.3} initial_ms={:.3} pump_ms={:.3} repaint_ms={:.3}",
-        revive.as_secs_f64() * 1000.0,
-        render.as_secs_f64() * 1000.0,
-        pump.as_secs_f64() * 1000.0,
-        repaint.as_secs_f64() * 1000.0,
-    );
-}
-
-#[gpui::test]
-#[ignore = "local performance probe"]
-fn local_render_probe_small(cx: &mut TestAppContext) {
-    local_render_probe(1, cx);
-}
-
-#[gpui::test]
-#[ignore = "local performance probe"]
-fn local_render_probe_slow(cx: &mut TestAppContext) {
-    local_render_probe(5, cx);
-}
-
 /// #24's dismissal law holds for the menus: a press the popover did not
 /// swallow closes it, and it stays shut until the text moves.
 #[gpui::test]

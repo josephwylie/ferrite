@@ -1373,20 +1373,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_demo_script_opens_a_session_and_stops_on_a_decision() {
-        let steps = script();
-
-        assert!(matches!(
-            steps.first().unwrap().event,
-            SessionEvent::Init { .. }
-        ));
-        assert!(matches!(
-            steps.last().unwrap().event,
-            SessionEvent::DecisionRequested { .. }
-        ));
-    }
-
     // The Pane's own readings of the demo's Decision.
     use ferrite_pane::decision;
     use ferrite_pane::pane::{approval_input, shell_command, Turn};

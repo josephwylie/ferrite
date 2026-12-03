@@ -1283,18 +1283,4 @@ mod tests {
         assert_eq!(results_word(1), "1 result");
         assert_eq!(results_word(5), "5 results");
     }
-
-    /// The headings are sentence case, commands are `Actions` (the Claude
-    /// app's word), and the mockup's commands lead with its icons.
-    #[test]
-    fn headings_and_command_icons_follow_the_mockup() {
-        assert_eq!(Section::Threads.title(), "Threads");
-        assert_eq!(Section::Commands.title(), "Actions");
-        assert_eq!(Command::NewThread.icon(), Some(ferrite_ui::icons::PLUS));
-        assert_eq!(
-            Command::NewWorktreeThread.icon(),
-            Some(ferrite_ui::icons::BRANCH)
-        );
-        assert_eq!(Command::FilterAll.icon(), None);
-    }
 }

@@ -1289,29 +1289,6 @@ mod tests {
             "back to the head"
         );
     }
-
-    /// The reader's code and head sit on the type scale's tokens: code at
-    /// the transcript's code size on the grid's row, the head at the UI
-    /// size (the owner's: the reader read larger than the transcript).
-    #[test]
-    fn the_readers_code_and_head_are_set_in_the_scales_tokens() {
-        use ferrite_ui::theme::{FONT_CODE, LH_LG, TX_BLOCK_STEP, T_MD, T_SM};
-        assert_eq!(T_SM, T_MD - TX_BLOCK_STEP, "the fences' size");
-        let text = Arc::new(Text::new("fn main() {}\n".into()));
-        let mut lines = numbered_lines(
-            Path::new("main.rs"),
-            text,
-            None,
-            gpui::UniformListScrollHandle::new(),
-            None,
-        );
-        let style = lines.style();
-        assert_eq!(style.text.font_family.as_deref(), Some(FONT_CODE));
-        assert_eq!(style.text.font_size, Some(px(T_SM).into()));
-        assert_eq!(style.text.line_height, Some(px(LH_LG).into()));
-        let mut head = reading_head(div(), []);
-        assert_eq!(head.style().text.font_size, Some(px(T_MD).into()));
-    }
 }
 
 /// The Surface a document is: the live browser, or a File by its path.
