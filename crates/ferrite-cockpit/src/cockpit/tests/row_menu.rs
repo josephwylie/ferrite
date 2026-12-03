@@ -55,7 +55,8 @@ fn the_row_menu_reads_in_claudes_order(cx: &mut TestAppContext) {
     });
 }
 
-/// A row's menu is the title menu's width; its `Open in ›` opens its
+/// A row's menu is at least the title menu's width, wider for its longest
+/// row; its `Open in ›` opens its
 /// submenu beside the menu, `S1` off its right edge and level with its
 /// row: the file manager and Terminal. Resting on another row closes it.
 #[gpui::test]
@@ -77,10 +78,9 @@ fn open_in_opens_its_submenu_beside_the_menu(cx: &mut TestAppContext) {
     cx.simulate_mouse_move(parent.center(), None, gpui::Modifiers::none());
     tick(cx);
     let menu = cx.debug_bounds("context-menu").expect("the menu");
-    assert_eq!(
-        menu.size.width,
-        px(ferrite_ui::theme::TITLE_MENU_ROWS_W + 2. * ferrite_ui::theme::S2),
-        "the title menu's width"
+    assert!(
+        menu.size.width > px(ferrite_ui::theme::TITLE_MENU_ROWS_W + 2. * ferrite_ui::theme::S2),
+        "wider than the title menu, so `New thread in this project` reads whole: {menu:?}"
     );
     let side = cx
         .debug_bounds("context-submenu")

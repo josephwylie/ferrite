@@ -70,9 +70,10 @@ pub(super) enum MenuTarget {
 }
 
 impl MenuTarget {
-    /// The width of its rows where the prototype draws the menu at its own
-    /// (its `.pop`'s content): the snooze menu's; the title's, which a nav
-    /// row's menu (the same Thread's) shares; the `+`'s.
+    /// The least width of its rows where the prototype draws the menu at
+    /// its own (its `.pop`'s content): the snooze menu's; the title's, which
+    /// a nav row's menu (the same Thread's) shares; the `+`'s. A row longer
+    /// than that widens the menu rather than cutting.
     fn rows_w(&self) -> Option<f32> {
         match self {
             MenuTarget::Snooze(_) => Some(ferrite_ui::theme::MENU_ROWS_W),
@@ -1217,7 +1218,7 @@ impl CockpitView {
         let mut shell = menu::shell()
             .shadow(Vec::new())
             .when_some(open.target.rows_w(), |shell, rows| {
-                shell.w(px(menu::rows_float_w(rows)))
+                shell.min_w(px(menu::rows_float_w(rows)))
             });
         // Where the open submenu's parent row stands: the submenu's top.
         let mut parent_top = px(ferrite_ui::theme::S2);
