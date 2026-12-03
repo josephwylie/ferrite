@@ -521,22 +521,17 @@ fn clock_parts(whole: u64) -> String {
         .join(" ")
 }
 
-/// A settled span as T3 prints a turn's (`formatDuration`,
-/// orchestrationTiming.ts): `340ms` under a second (never `0ms` for a real
-/// one), tenths under ten seconds (`4.1s`, `2s`), then whole seconds —
-/// rounded before the unit is chosen, so 59.5s reads `1m`, never `60s` —
-/// as `24m 55s`, `5m`, `1h 2m`. Nonsense (negative, not finite) reads
-/// `0ms`.
+/// A settled turn's span, as the look's fold prints it (`Worked for 6m
+/// 42s`, `You stopped after 3s`): `340ms` under a second (never `0ms` for
+/// a real one), then whole seconds — rounded before the unit is chosen, so
+/// 59.5s reads `1m`, never `60s` — as `4s`, `24m 55s`, `5m`, `1h 2m`.
+/// Nonsense (negative, not finite) reads `0ms`.
 pub fn format_duration(ms: f64) -> String {
     if !ms.is_finite() || ms < 0. {
         return "0ms".into();
     }
     if ms < 1_000. {
         return format!("{}ms", ms.round().max(1.));
-    }
-    if ms < 10_000. {
-        let tenths = (ms / 100.).round() / 10.;
-        return format!("{tenths}s");
     }
     clock_parts((ms / 1_000.).round() as u64)
 }
@@ -788,18 +783,18 @@ mod duration_tests {
         assert_eq!(live_seconds(Duration::from_secs(11_476)), "3h 11m 16s");
     }
 
-    /// T3's `formatDuration` (orchestrationTiming.ts): ms under a second,
-    /// tenths under ten, then whole seconds rounded before the unit is
+    /// ms under a second, then whole seconds rounded before the unit is
     /// chosen, zero parts dropped.
     #[test]
-    fn a_settled_turn_reads_as_t3_formats_it() {
+    fn a_settled_turn_reads_in_whole_seconds() {
         for (ms, label) in [
             (-5., "0ms"),
             (f64::NAN, "0ms"),
             (0.2, "1ms"),
             (340., "340ms"),
             (2_000., "2s"),
-            (4_100., "4.1s"),
+            (4_100., "4s"),
+            (1_900., "2s"),
             (9_960., "10s"),
             (59_000., "59s"),
             (59_500., "1m"),

@@ -1265,10 +1265,10 @@ mod tests {
         );
     }
 
-    /// Any turn folds, however quick (no floor), timed as T3 prints it.
+    /// Any turn folds, however quick (no floor), in whole seconds.
     #[test]
     fn a_quick_turn_folds_too() {
-        for (ms, label) in [(2_000, "Worked for 2s"), (4_100, "Worked for 4.1s"), (1_495_000, "Worked for 24m 55s")] {
+        for (ms, label) in [(2_000, "Worked for 2s"), (4_100, "Worked for 4s"), (1_495_000, "Worked for 24m 55s")] {
             let mut transcript = Transcript::default();
             prompt(&mut transcript, "go");
             bash(&mut transcript, "a");
@@ -1421,10 +1421,10 @@ mod tests {
         );
     }
 
-    /// The latest turn the operator stopped says so on its fold; an
-    /// earlier one reads as worked.
+    /// A turn the operator stopped says so on its fold, an earlier one
+    /// too, as the prototype's does.
     #[test]
-    fn the_latest_stopped_turn_says_you_stopped() {
+    fn a_stopped_turn_says_you_stopped() {
         let mut transcript = Transcript::default();
         let stop = |transcript: &mut Transcript, ms: u64| {
             transcript.apply(Input::Event(SessionEvent::TurnEnded {
@@ -1441,13 +1441,13 @@ mod tests {
         prompt(&mut transcript, "go");
         bash(&mut transcript, "a");
         stop(&mut transcript, 4_100);
-        assert_eq!(folds(&transcript, &shape()), ["You stopped after 4.1s"]);
+        assert_eq!(folds(&transcript, &shape()), ["You stopped after 4s"]);
         prompt(&mut transcript, "again");
         bash(&mut transcript, "b");
         stop(&mut transcript, 3_000);
         assert_eq!(
             folds(&transcript, &shape()),
-            ["Worked for 4.1s", "You stopped after 3s"]
+            ["You stopped after 4s", "You stopped after 3s"]
         );
     }
 
