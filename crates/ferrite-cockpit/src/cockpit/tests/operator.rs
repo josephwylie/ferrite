@@ -149,6 +149,19 @@ impl Operator {
         self.settle();
     }
 
+    /// The middle of what `id` names, for a click that comes back to the
+    /// same spot (`click_at`) whatever is drawn there by then.
+    #[track_caller]
+    pub(super) fn middle(&mut self, id: &str) -> gpui::Point<Pixels> {
+        self.bounds(id).center()
+    }
+
+    /// Click at `at`.
+    pub(super) fn click_at(&mut self, at: gpui::Point<Pixels>) {
+        self.cx.simulate_click(at, gpui::Modifiers::none());
+        self.settle();
+    }
+
     /// Right-click the middle of what `id` names.
     #[track_caller]
     pub(super) fn right_click(&mut self, id: &str) {
