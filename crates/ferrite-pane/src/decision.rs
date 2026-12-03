@@ -664,12 +664,11 @@ pub fn step_cursor(enabled: &[bool], at: usize, step: isize) -> usize {
 // ------------------------------------------------------------------- card
 
 /// The request card, the prototype's `.ask`: `FLOAT` at `R_CARD` in a 1px
-/// `LINE_2` ring, `S5` in, its parts `S4` apart, across the transcript
-/// column in Inter 13 `TEXT`: an `eyebrow` where it has something to say
-/// first, its `title`, then what it asks and its answers. It settles in
-/// once as it mounts (`motion::promote_in`, Claude's
-/// `code-approval-promote`: 220ms ease-out cubic from 0.75, 6px above and
-/// 0.97 about its top; painted only, so its row's height never moves).
+/// `LINE_2` ring just outside it, `S5` in, its parts `S4` apart, across the
+/// transcript column in Inter 13 `TEXT` on the transcript's line: an
+/// `eyebrow` where it has something to say first, its `title`, then what it
+/// asks and its answers. It rises in once as it mounts, as a step row does
+/// (`motion::rise_in`).
 /// Every kind answers to `question-island`.
 pub fn card(serial: u64, children: impl IntoIterator<Item = AnyElement>) -> AnyElement {
     let card = div()
@@ -682,21 +681,18 @@ pub fn card(serial: u64, children: impl IntoIterator<Item = AnyElement>) -> AnyE
         .gap(px(theme::S4))
         .w_full()
         .min_w_0()
-        // The ring is drawn inside the box: its pixel is the padding's
-        // first.
-        .p(px(theme::S5 - theme::HAIRLINE_W))
-        .border_1()
-        .border_color(theme::LINE_2)
+        .p(px(theme::S5))
         .rounded(px(theme::R_CARD))
         .bg(rgb(theme::FLOAT))
         .cursor_default()
         .font_family(theme::FONT_UI)
         .font_weight(theme::W_BODY)
         .text_size(px(theme::T_MD))
-        .line_height(px(theme::LH_LG))
+        .line_height(px(theme::LH_TX))
         .text_color(rgb(theme::TEXT))
+        .child(components::outer_ring(theme::R_CARD, theme::LINE_2))
         .children(children);
-    ferrite_ui::motion::promote_in(("decision-in", serial as usize), card).into_any_element()
+    ferrite_ui::motion::rise_in(("decision-in", serial as usize), card).into_any_element()
 }
 
 /// A card's words where a toast frames them (the allowance warning): its
@@ -795,6 +791,7 @@ pub fn well(prompt: bool, child: impl IntoElement) -> Div {
         .rounded(px(theme::R_CTL))
         .bg(theme::HOVER)
         .font_family(theme::FONT_CODE)
+        .font_weight(theme::W_CODE)
         .text_size(px(theme::T_SM))
         .line_height(px(theme::LH_PRE))
         .text_color(rgb(theme::TEXT))
@@ -938,12 +935,12 @@ pub fn allow_button(
         )
 }
 
-/// The card's menu of answers (the prototype's allow pop): a float
-/// `ALLOW_MENU_W` wide of `rows` (`allow_menu_row`), `S2` in.
+/// The card's menu of answers (the prototype's allow pop): a float of
+/// `rows` (`allow_menu_row`) `ALLOW_MENU_W` wide, `S2` in.
 pub fn allow_menu(rows: Vec<AnyElement>) -> Div {
     ferrite_ui::menu::float()
         .debug_selector(|| "decision-allow-menu".into())
-        .w(px(theme::ALLOW_MENU_W))
+        .w(px(theme::ALLOW_MENU_W + 2. * theme::S2))
         .p(px(theme::S2))
         .children(rows)
 }

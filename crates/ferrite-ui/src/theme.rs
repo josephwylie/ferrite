@@ -186,9 +186,10 @@ pub const T_XL: f32 = 16.0;
 pub const T_2XL: f32 = 20.0;
 
 /// Line heights, whole: gpui sets every line on a whole logical pixel, so
-/// the prototype's `T_SM` and `T_MD` at 1.2 (14.4, 15.6), the transcript's
-/// `T_MD` at `TX_LINE_RATIO` (19.5) and code's `T_SM` at 1.6 (19.2) draw
-/// at these.
+/// the prototype's `T_XS`, `T_SM` and `T_MD` at 1.2 (13.2, 14.4, 15.6), the
+/// transcript's `T_MD` at `TX_LINE_RATIO` (19.5) and code's `T_SM` at 1.6
+/// (19.2) draw at these.
+pub const LH_XS: f32 = 13.0;
 pub const LH_SM: f32 = 14.0;
 pub const LH_MD: f32 = 16.0;
 pub const LH_TX: f32 = 20.0;
@@ -207,6 +208,8 @@ pub const W_BODY: FontWeight = FontWeight(450.0);
 pub const W_LABEL: FontWeight = FontWeight::MEDIUM;
 /// The brand, `**strong**`, headings.
 pub const W_STRONG: FontWeight = FontWeight::SEMIBOLD;
+/// Code in Geist Mono: a diff, a file's row and lines, a command.
+pub const W_CODE: FontWeight = FontWeight::NORMAL;
 
 // ------------------------------------------------------------------ space
 
@@ -315,7 +318,8 @@ pub const METER_GAP: f32 = 7.0;
 pub const RADIO: f32 = 14.0;
 pub const RADIO_RING: f32 = 1.5;
 pub const RADIO_RING_ON: f32 = 4.0;
-/// A request card's menu of answers (the prototype's allow pop).
+/// A request card's menu of answers: its rows' width (the prototype's
+/// allow pop).
 pub const ALLOW_MENU_W: f32 = 300.0;
 /// A list row of two lines (the prototype's `.prrow`).
 pub const ROW_TALL: f32 = 44.0;
@@ -655,8 +659,12 @@ pub fn body_pad_b(solo: bool) -> f32 {
 
 /// A disabled icon button's glyph, faded to this of its rest ink.
 pub const ICON_DISABLED_OPACITY: f32 = 0.35;
-/// A row with a one-line note under its label (a mode's description).
-pub const FLOAT_ROW_NOTE_H: f32 = LH_LG + LH_SM + 2.0 * S2;
+/// A menu row with a note under its label (the prototype's `.mi.tall`)
+/// stands this far in above and below.
+pub const FLOAT_ROW_NOTE_PAD_Y: f32 = 5.0;
+/// Such a row with a one-line note: its label on `LH_MD`, the note on
+/// `LH_XS`.
+pub const FLOAT_ROW_NOTE_H: f32 = LH_MD + LH_XS + 2.0 * FLOAT_ROW_NOTE_PAD_Y;
 /// A menu row's inline padding; a float's text sits there inside the
 /// float's own `S2`.
 pub const MENU_ROW_PAD_X: f32 = S4;
@@ -1463,8 +1471,6 @@ pub const EASE_EXPO: [f32; 4] = [0.16, 1.0, 0.3, 1.0];
 pub const EASE_SNAP: [f32; 4] = [0.32, 0.72, 0.0, 1.0];
 /// The working line's label roll.
 pub const EASE_MORPH: [f32; 4] = [0.2, 0.0, 0.0, 1.0];
-/// The approval card settling.
-pub const EASE_OUT_CUBIC: [f32; 4] = [0.215, 0.61, 0.355, 1.0];
 
 /// The Composer's box easing to its new height as its text gains or loses
 /// a row.
@@ -1474,13 +1480,6 @@ pub const MOTION_ROW_IN: Timing = Timing { ms: 180, ease: EASE_EXPO };
 /// When a turn ends, a streamed run with more than this left is sped up
 /// to land within it.
 pub const MOTION_STREAM_LAND_MS: u64 = 120;
-/// The approval card settles in from `MOTION_PROMOTE_FROM_OPACITY`,
-/// `MOTION_PROMOTE_DROP` above its place and `MOTION_PROMOTE_FROM_SCALE`
-/// from its top.
-pub const MOTION_PROMOTE: Timing = Timing { ms: 220, ease: EASE_OUT_CUBIC };
-pub const MOTION_PROMOTE_FROM_OPACITY: f32 = 0.75;
-pub const MOTION_PROMOTE_DROP: f32 = S3;
-pub const MOTION_PROMOTE_FROM_SCALE: f32 = 0.97;
 /// The working line's label rolls when its words change: the old face
 /// leaves `MOTION_MORPH_SHIFT` up as the new one comes in from as far
 /// below.

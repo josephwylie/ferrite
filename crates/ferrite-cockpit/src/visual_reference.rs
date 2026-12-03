@@ -2923,7 +2923,7 @@ fn loops_frames(
 /// Ferrite draws them, each through the kit's own motion (`motion::*`), on
 /// the executor's clock at 60fps, the pointer driven through the window's
 /// real event path: the sent bubble's pop, a tooltip after its delay, the
-/// approval card's settle, the palette in and out, a nav fold, a button's
+/// approval card's rise, the palette in and out, a nav fold, a button's
 /// press and release.
 pub fn motion_preview(output: String) {
     use ferrite_ui::{components, motion, theme};
@@ -3025,11 +3025,11 @@ pub fn motion_preview(output: String) {
                         .child("Allow Bash to run cargo test?")
                         .child(div().flex().child(allow));
                     let body = match self.at {
-                        Some(_) => motion::promote_in("preview-card", card).into_any_element(),
+                        Some(_) => motion::rise_in("preview-card", card).into_any_element(),
                         None => div().into_any_element(),
                     };
                     (
-                        "Approval card: 220ms from 0.75, 6px above, 0.97 from its top",
+                        "Approval card: rises 5px in over 350ms, as a step row",
                         body,
                     )
                 }

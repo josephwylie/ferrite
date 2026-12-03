@@ -1918,9 +1918,9 @@ pub struct MenuItem {
     pub detail: Option<SharedString>,
     /// The key that does the same thing, faint at the right edge.
     pub shortcut: Option<SharedString>,
-    /// A one-line description under the label (`TEXT_2`, the meta size):
-    /// the row grows to `FLOAT_ROW_NOTE_H` (a mode's "Always ask before
-    /// making changes").
+    /// A description under the label in the detail ink, wrapping: the row
+    /// grows to hold it (`FLOAT_ROW_NOTE_H` with one line; `Always allow`'s
+    /// "Matching calls run without asking for the rest of this thread.").
     pub note: Option<SharedString>,
     /// A small outlined tag after the label (`Recommended`, `Default`).
     pub badge: Option<SharedString>,

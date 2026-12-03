@@ -74,7 +74,6 @@ fn request_frame(card: impl IntoElement) -> Div {
             .min_h_0()
             .flex()
             .flex_col()
-            .overflow_hidden()
             .child(card),
     )
 }
@@ -203,7 +202,7 @@ impl Cards {
         move |_, _, cx| ask(&owner, event(), cx)
     }
 
-    /// The cards, stacked a blank row apart.
+    /// The cards, stacked as the transcript's rows are, `S7` apart.
     pub fn render(&self, window: &mut Window, cx: &mut gpui::App) -> Option<AnyElement> {
         if self.requests.is_empty() {
             return None;
@@ -214,19 +213,10 @@ impl Cards {
             .min_w_0()
             .flex()
             .flex_col()
+            .gap(px(theme::S7))
             .min_h_0();
-        for (at, (request, working)) in self.requests.iter().enumerate() {
-            let card = self.request_card(request.clone(), *working, window, cx);
-            stack = stack.child(if at > 0 {
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .mt(px(theme::LH_LG))
-                    .child(card)
-                    .into_any_element()
-            } else {
-                card
-            });
+        for (request, working) in &self.requests {
+            stack = stack.child(self.request_card(request.clone(), *working, window, cx));
         }
         Some(native_keys(stack).into_any_element())
     }

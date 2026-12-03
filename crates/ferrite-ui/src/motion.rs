@@ -47,7 +47,7 @@
 //! | bubble pop | [`BUBBLE_IN`] 450ms overshoot | the operator's prompt bubble appended at the tail, a new Thread's first included: opacity, scale 0.92 → 1 from its right edge, a 6px rise ([`bubble_face`]) |
 //! | step rise | [`RISE_IN`] 350ms ease-out | a step row (a call, a group, a thought, a note) appended to a running turn fades in rising 5px ([`rise_face`]), the prototype's `.srow` |
 //! | turn end | [`RISE_FIN`] 450ms ease-out, [`FOLD_AWAY`] 380ms standard | the turn's `Worked for` and its wrap-up rise in as its steps fold away under it: each step row on screen shuts with [`fold_body`], its gap with it, and only then do the rows go (the prototype's `.fin` and `.work.folding`) |
-//! | approval promote | [`PROMOTE_IN`] 220ms ease-out cubic | the approval card: from 0.75, 6px above, scale 0.97 from its top ([`promote_in`]) |
+//! | request card | [`RISE_IN`] 350ms ease-out | a request card (an approval, a question, a form, a link) arriving at the transcript's foot rises in as a step row does ([`rise_in`]); answered, it goes at once |
 //! | label roll | [`MORPH`] 180ms | the working line's words when they change ([`morph`]) |
 //! | message actions | [`HOVER_REVEAL`] 150ms standard, in and out | a message's actions under the pointer ([`hover_listener_with`]), the prototype's `.hact` |
 //! | send scroll | `MOTION_SCROLL_MAX_MS` 200ms at most, [`EASE_STANDARD`] | a send's prompt eases up to the top of the transcript (`S6` below it) for Chromium's smooth-scroll length, `min(√Δpx, 12) / 60` s, re-measured each frame so rows growing under it are absorbed; any scroll by the operator stops it where it stands; the bubble's pop starts when it lands (`transcript/scroll.rs`) |
@@ -55,7 +55,7 @@
 //! | chip in | [`CHIP_IN`] 300ms `cubic-bezier(.2,.9,.3,1)`, 0.95 → 1 about its centre | an attachment added to a draft's tray ([`chip_in`]); never what the tray held when it was first drawn, nor a sent prompt's |
 //! | chip out | [`CHIP_OUT`] 160ms `ease`, its width to 0 as it fades, the row closing over it | an attachment or a citation taken off a draft's tray ([`slip_out`]): a ghost with no controls, under a cover that takes every press; none under reduced motion |
 //! | find bar | [`FADE_QUICK`] 150ms, opacity only | the transcript's find bar fades in ([`fade_in`]); it goes at once |
-//! | notices | [`FADE_QUICK`] 150ms, opacity only | a notice over or in the Composer (a draft's failed start) fades in ([`fade_in`]); it goes at once. The approval card keeps [`PROMOTE_IN`], the queue strip none |
+//! | notices | [`FADE_QUICK`] 150ms, opacity only | a notice over or in the Composer (a draft's failed start) fades in ([`fade_in`]); it goes at once. A request card rises ([`rise_in`]), the queue strip has none |
 //! | usage ring | [`USAGE_ARC`] 300ms / [`USAGE_INK`] 200ms, ease-out | the footer's plan-usage ring moving to a new reading ([`settle`]); first paint lands |
 //! | row-in | [`ROW_IN`] 180ms, opacity only | a preview opening in the Panel, or another document replacing it ([`swap_in`]), and every other Panel tab's body when the operator picks the tab ([`swap_since`]), from 0.3; the outgoing body goes at once and hears nothing |
 //! | scrollbar | `MOTION_SCROLLBAR_LINGER_MS` 1.4s + [`SCROLLBAR_FADE`] 100ms | a thumb appears on the first scroll frame, holds 1.4s, then fades, and widens 4 → 6px under the pointer (`scrollbar::step_widen`); idle, nothing is drawn |
@@ -344,8 +344,6 @@ pub const HOVER_REVEAL: MotionSpec = timed(theme::MOTION_HOVER_REVEAL);
 pub const UNDO_NOTICE: MotionSpec = timed(theme::MOTION_UNDO_NOTICE);
 /// The background-work line arriving at the transcript's foot.
 pub const LINE_IN: MotionSpec = timed(theme::MOTION_LINE_IN);
-/// The approval card settling into place (`promote_in`).
-pub const PROMOTE_IN: MotionSpec = timed(theme::MOTION_PROMOTE);
 /// The working line's label roll (`morph`).
 pub const MORPH: MotionSpec = timed(theme::MOTION_MORPH);
 /// The image viewer's zoom, tweened on the scale's logarithm so every
@@ -769,23 +767,13 @@ where
     })
 }
 
-/// `code-approval-promote` for the approval card: from
-/// `MOTION_PROMOTE_FROM_OPACITY`, `MOTION_PROMOTE_DROP` above its place
-/// and `MOTION_PROMOTE_FROM_SCALE` about its top, it settles over
-/// `PROMOTE_IN`.
-pub fn promote_in<E>(id: impl Into<ElementId>, element: E) -> impl IntoElement
+/// The prototype's `rise-in` for something that mounts on its own (a
+/// request card at the transcript's foot): [`rise_face`] over [`RISE_IN`].
+pub fn rise_in<E>(id: impl Into<ElementId>, element: E) -> impl IntoElement
 where
     E: Styled + IntoElement + 'static,
 {
-    entrance(id, PROMOTE_IN, element, |el, t| {
-        scaled(
-            el.opacity(lerp(theme::MOTION_PROMOTE_FROM_OPACITY, 1.0, t)),
-            lerp(theme::MOTION_PROMOTE_FROM_SCALE, 1.0, t),
-            FROM_TOP,
-        )
-        .relative()
-        .top(px(-theme::MOTION_PROMOTE_DROP * (1.0 - t)))
-    })
+    entrance(id, RISE_IN, element, rise_face)
 }
 
 /// `code-user-bubble-enter`: the sent bubble `t` along `BUBBLE_IN` (an
