@@ -54,7 +54,21 @@ pub fn sheet_fit(width: f32, max_height: f32) -> Div {
     sheet_frame(width).max_h(px(max_height))
 }
 
+/// A dialog, the prototype's `.palette`: `width` on `FLOAT` (a sheet is
+/// on `SURFACE`), otherwise the sheet's frame. It holds what it holds;
+/// the caller caps its height.
+pub fn dialog(width: f32) -> Div {
+    frame(width, FLOAT)
+}
+
 fn sheet_frame(width: f32) -> Div {
+    frame(width, SURFACE)
+}
+
+/// `width` at most `MODAL_VIEWPORT_FRACTION` of the window on `ground`,
+/// radius `R_PANE`, clipped to it, the `lift` (its `LINE_2` ring and drop)
+/// outside the box.
+fn frame(width: f32, ground: u32) -> Div {
     components::text_ui()
         .flex()
         .flex_col()
@@ -62,7 +76,7 @@ fn sheet_frame(width: f32) -> Div {
         .max_w(gpui::relative(MODAL_VIEWPORT_FRACTION))
         .overflow_hidden()
         .rounded(px(R_PANE))
-        .bg(rgb(SURFACE))
+        .bg(rgb(ground))
         .shadow(components::lift())
 }
 

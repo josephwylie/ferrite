@@ -29,7 +29,7 @@ their openers. Two of the five had no Escape.
 - **The host draws the veil, takes the press outside the card and runs
   the entrance and the exit, once.** A sheet hands the host only its card,
   and Settings also hands the connection form, which the host draws above
-  the veil and the card. The host asks for the card in its own render
+  the veil and the card; that dialog grows in on a veil of its own. The host asks for the card in its own render
   rather than drawing the sheet as a child view, because the entrance and
   the exit style the card itself.
 - **One close path, on the root.** `hide_sheet` closes whatever is up and

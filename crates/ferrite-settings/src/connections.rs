@@ -13,6 +13,8 @@ use std::rc::Rc;
 
 use ferrite_core::machine::{self, auth, remote, setup, Machine};
 use ferrite_ui::frame::settings::{self, ConnectionMode};
+use ferrite_ui::status_mark::Mark;
+use ferrite_ui::theme;
 use ferrite_ui::source::Source;
 use gpui::component::input::{InputEvent, InputState};
 use gpui::prelude::*;
@@ -1166,7 +1168,7 @@ impl ConnectionsView {
             } else {
                 "Turned off. This client only uses remote environments. Running agents are unaffected."
             }.into(),
-            connected: local_enabled,
+            mark: local_enabled.then_some(Mark::Dot(theme::OK)),
             enabled: local_enabled,
             detail: None,
             actions: vec![settings::ConnectionAction {
@@ -1299,18 +1301,15 @@ impl ConnectionsView {
                 });
                 (confirm, cancel)
             });
-            let connected = reached == Reached::Online;
-            let (status, detail) = match reached {
-                Reached::Off => ("Disconnected", None),
-                Reached::Online => ("Connected", None),
-                Reached::Detached { reason, attention } => (
-                    if attention.is_some() {
-                        "Needs attention"
-                    } else {
-                        "Connecting…"
-                    },
-                    Some(reason.into()),
-                ),
+            let (status, mark, detail) = match reached {
+                Reached::Off => ("Disconnected", None, None),
+                Reached::Online => ("Connected", Some(Mark::Dot(theme::OK)), None),
+                Reached::Detached { reason, attention: Some(_) } => {
+                    ("Needs attention", Some(Mark::Dot(theme::DANGER)), Some(reason.into()))
+                }
+                Reached::Detached { reason, attention: None } => {
+                    ("Connecting…", Some(Mark::Working), Some(reason.into()))
+                }
             };
             let sync = sync.map(|status| {
                 let toggled = target.clone();
@@ -1357,7 +1356,7 @@ impl ConnectionsView {
                 name: machine.name.into(),
                 target: display_target.into(),
                 status: status.into(),
-                connected,
+                mark,
                 enabled: machine.enabled,
                 detail,
                 actions,

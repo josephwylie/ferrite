@@ -18,6 +18,7 @@ use ferrite_ui::frame::SettingsSheet;
 use ferrite_ui::icons::{self, icon};
 use ferrite_ui::pointer::Pointer;
 use ferrite_ui::sheet::{sheet, Drawn};
+use ferrite_ui::status_mark::{self, Mark};
 use ferrite_ui::theme::*;
 
 mod connections;
@@ -196,7 +197,7 @@ fn group_rows(group: &Group, after: bool, window: &mut Window, cx: &mut App) -> 
             Control::ConnectionForm(_) | Control::ConnectionRow(_)
         )
     }) {
-        return list.child(connections::group(group, cx));
+        return list.child(connections::group(group, window, cx));
     }
     list.children(
         group
@@ -224,35 +225,46 @@ fn set_card() -> Div {
 }
 
 /// A setting card's mark, the prototype's `.set .ico`: `glyph` in
-/// `TEXT_2` on a `SET_ICON` `HOVER` square at `R_CTL` with a `LINE` hairline, and a
-/// status dot in `dot` at its foot's corner, ringed with the sheet's ground.
-fn set_icon(glyph: &'static str, dot: Option<u32>) -> Div {
+/// `TEXT_2` on a `SET_ICON` `HOVER` square at `R_CTL` with a `LINE`
+/// hairline. The prototype's status slot (`.mk`, `ICON` × `MARK`) stands
+/// under the glyph in its flow, both sharing the square's spare height,
+/// which lifts the glyph above centre; the state itself (`status_mark`)
+/// hangs on the square's foot corner `INSET_XS` out, ringed `S1` in the
+/// sheet's ground.
+fn set_icon(glyph: &'static str, mark: Option<Mark>) -> Div {
+    let slot = || div().flex().flex_grow(1.).items_center().justify_center().w(px(ICON));
     div()
         .relative()
         .flex()
+        .flex_col()
         .flex_shrink_0()
         .items_center()
-        .justify_center()
         .size(px(SET_ICON))
         .rounded(px(R_CTL))
         .bg(HOVER)
         .shadow(components::inset_ring(LINE))
-        .child(icon(glyph, ICON, TEXT_2))
-        .children(dot.map(|ink| {
-            div()
-                .absolute()
-                .right(px(-INSET_XS))
-                .bottom(px(-INSET_XS))
-                .size(px(DOT))
-                .rounded_full()
-                .bg(rgb(ink))
-                .shadow(vec![gpui::BoxShadow {
-                    inset: false,
-                    color: rgb(SURFACE).into(),
-                    offset: gpui::point(px(0.), px(0.)),
-                    blur_radius: px(0.),
-                    spread_radius: px(S1),
-                }])
+        .child(slot().h(px(ICON)).child(icon(glyph, ICON, TEXT_2)))
+        .child(slot().h(px(MARK)))
+        .children(mark.map(|mark| {
+            let ringed = |side: f32| {
+                div()
+                    .absolute()
+                    .right(px(-INSET_XS))
+                    .bottom(px(-INSET_XS))
+                    .size(px(side))
+                    .rounded_full()
+                    .shadow(vec![gpui::BoxShadow {
+                        inset: false,
+                        color: rgb(SURFACE).into(),
+                        offset: gpui::point(px(0.), px(0.)),
+                        blur_radius: px(0.),
+                        spread_radius: px(S1),
+                    }])
+            };
+            match mark {
+                Mark::Dot(hue) => ringed(DOT).child(status_mark::dot(hue)),
+                Mark::Working => ringed(DOT + S1).child(status_mark::working_ring()),
+            }
         }))
 }
 
@@ -286,7 +298,7 @@ fn setting_row(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
     match &row.control {
         Control::ConnectionForm(form) => return connections::form(form.clone(), window, cx),
         Control::ConnectionRow(connection) => {
-            return connections::row(connection.clone(), cx).into_any_element()
+            return connections::row(connection.clone(), window, cx).into_any_element()
         }
         Control::Project(project) => {
             return projects::row(row.title.clone(), project.clone(), cx).into_any_element()
@@ -346,7 +358,9 @@ fn control(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
     let title = row.title.clone();
     match row.control.clone() {
         Control::ConnectionForm(form) => connections::form(form, window, cx).into_any_element(),
-        Control::ConnectionRow(connection) => connections::row(connection, cx).into_any_element(),
+        Control::ConnectionRow(connection) => {
+            connections::row(connection, window, cx).into_any_element()
+        }
         Control::Project(project) => projects::row(title, project, cx).into_any_element(),
         // A short choice: a segmented control, the chosen segment lit.
         Control::Tokens { id, options, pick } => controls::segments(false)
@@ -677,8 +691,11 @@ mod tests {
         assert_eq!(cancelled.get(), 1);
     }
 
+    /// The pairing dialog is the form's width on a full window; on a small
+    /// one its head, mode cards, fields, error and submit all stay inside
+    /// it, the body scrolling between the pinned head and footer.
     #[gpui::test]
-    fn compact_connection_form_keeps_fields_errors_and_submit_visible(
+    fn a_small_window_keeps_the_pairing_dialog_whole(
         cx: &mut gpui::TestAppContext,
     ) {
         use ferrite_ui::frame::settings::{ConnectionFields, ConnectionForm, ConnectionMode};
@@ -742,7 +759,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             cx.debug_bounds("connection-dialog").unwrap().size.width,
-            px(768.)
+            px(ferrite_ui::form::WIDTH)
         );
         assert_eq!(
             cx.debug_bounds("connection-mode-ssh").unwrap().size.height,
@@ -761,7 +778,7 @@ mod tests {
                 assert!(submit.top() >= dialog.top() && submit.bottom() < dialog.bottom());
                 assert_eq!(
                     cx.debug_bounds("connection-mode-ssh").unwrap().size.height,
-                    px(44.)
+                    px(SET_H)
                 );
                 let fields = match selected {
                     ConnectionMode::Ssh => {
@@ -928,15 +945,16 @@ mod tests {
         assert!(value.right() <= px(ROW_W), "the value ends inside the row");
     }
 
-    /// "Sync my setup"'s switch stands on the card's line before the
-    /// environment's own, as the prototype's card draws it, with its
-    /// presses before it.
+    /// A remote environment's card draws one switch, "Sync my setup"'s, as
+    /// the prototype's card does: the sync's presses before it, the
+    /// environment's menu after it, its own verbs (Disconnect among them)
+    /// the menu's.
     #[gpui::test]
-    fn the_sync_switch_stands_before_the_environments(cx: &mut gpui::TestAppContext) {
+    fn a_remote_card_draws_its_sync_switch_then_its_menu(cx: &mut gpui::TestAppContext) {
         use ferrite_ui::frame::settings::{ConnectionAction, ConnectionRow, ConnectionSync};
         struct Host;
         impl Render for Host {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let press = |id: &str, label: &str| ConnectionAction {
                     id: id.to_string().into(),
                     label: label.to_string().into(),
@@ -947,10 +965,10 @@ mod tests {
                     name: "box".into(),
                     target: "me@box".into(),
                     status: "Connected".into(),
-                    connected: true,
+                    mark: Some(Mark::Dot(OK)),
                     enabled: true,
                     detail: None,
-                    actions: vec![press("connection-toggle-0", "Enable"), press("connection-edit-0", "Edit")],
+                    actions: vec![press("connection-open-0", "Open"), press("connection-toggle-0", "Disconnect")],
                     removal: None,
                     sync: Some(ConnectionSync {
                         on: true,
@@ -961,7 +979,7 @@ mod tests {
                     }),
                     projects: None,
                 };
-                div().w(px(560.)).child(connections::row(row, cx))
+                div().w(px(560.)).child(connections::row(row, window, cx))
             }
         }
         cx.update(ferrite_pane::pane::init_components);
@@ -970,11 +988,11 @@ mod tests {
         let bounds = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
             cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is drawn"))
         };
-        let environment = bounds(cx, "connection-toggle-0");
+        assert!(cx.debug_bounds("connection-toggle-0").is_none(), "Disconnect is the menu's");
+        let menu = bounds(cx, "connection-menu-0");
         let sync = bounds(cx, "connection-sync-0");
-        assert!(sync.right() <= environment.left(), "{sync:?} before {environment:?}");
-        assert_eq!(sync.center().y, environment.center().y, "on one line");
-        assert_eq!(sync.size, environment.size);
+        assert!(sync.right() <= menu.left(), "{sync:?} before {menu:?}");
+        assert_eq!(sync.center().y, menu.center().y, "on one line");
         let anyway = bounds(cx, "connection-sync-anyway-0");
         assert!(anyway.right() <= sync.left(), "its presses before it");
     }

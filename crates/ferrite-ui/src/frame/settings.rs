@@ -91,12 +91,17 @@ pub struct ConnectionAction {
     pub act: WindowAct,
 }
 
+/// An environment on Settings › Connections. The Local environment has no
+/// `target`: it is this computer, and its one action is its switch; a
+/// remote's actions are its menu's.
 #[derive(Clone)]
 pub struct ConnectionRow {
     pub name: SharedString,
     pub target: SharedString,
     pub status: SharedString,
-    pub connected: bool,
+    /// Where it stands, on its mark's corner: reached, on its way, or
+    /// needing the operator; nothing while it is off.
+    pub mark: Option<crate::status_mark::Mark>,
     pub enabled: bool,
     pub detail: Option<SharedString>,
     pub actions: Vec<ConnectionAction>,

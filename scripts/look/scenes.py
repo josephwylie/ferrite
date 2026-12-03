@@ -1257,6 +1257,39 @@ for _page in ("new-threads", "permissions", "behaviour", "notifications", "serve
     state(f"settings-{_page}", f"Settings › {_page}.", panel=False)(_page_driver(_page))
 
 
+def connections_add(look, mode="remote"):
+    """Settings › Connections with its pairing dialog up, reaching by `mode`."""
+    look.main("")
+    look.run.key("cmd-,")
+    look.run.wait("settings-card")
+    look.run.click("settings-page-connections")
+    look.run.click("connection-add")
+    look.run.wait("connection-dialog")
+    look.run.click(f"connection-mode-{mode}")
+    # The pointer off the card it chose, onto the dialog's title.
+    dialog = look.run.find("connection-dialog")
+    look.run.click(x=dialog["x"] + 40, y=dialog["y"] + 20)
+    time.sleep(0.4)
+
+
+@state("settings-connection-add", "Settings › Connections › Add, by remote link.", panel=False)
+def s_settings_connection_add(look):
+    connections_add(look)
+
+
+@state("settings-connection-add-ssh", "Settings › Connections › Add, by SSH.", panel=False)
+def s_settings_connection_add_ssh(look):
+    connections_add(look, "ssh")
+
+
+@state("settings-connection-error", "The pairing dialog refusing an empty host.", panel=False)
+def s_settings_connection_error(look):
+    connections_add(look)
+    look.run.click("connection-submit")
+    look.run.wait("connection-error")
+    time.sleep(0.4)
+
+
 @state("toast", "A done toast: another Thread finished while this one is shown (sidebar folded).", panel=False)
 def s_toast(look):
     look.main("")

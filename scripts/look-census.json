@@ -30,9 +30,9 @@
   "ferrite-frame": {
     "radius": 0,
     "duration": 0,
-    "colour": 1,
+    "colour": 0,
     "face": 0,
-    "size": 3
+    "size": 0
   },
   "ferrite-nav": {
     "radius": 0,
