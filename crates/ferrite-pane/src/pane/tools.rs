@@ -3,7 +3,7 @@
 
 use super::*;
 use super::block::{content_row, RowCx, ToolCx};
-use super::prompt::inline_image;
+use super::prompt::image_card;
 use super::turn_end::separators;
 
 /// Tool rows with something to disclose — output, a structured result, an
@@ -305,10 +305,11 @@ pub(crate) fn render_tool(
     }
     if let Some(path) = shown_image(tool) {
         // The picture the call read, under its row whether the row is open
-        // or shut (Claude's); a click opens it in the lightbox.
+        // or shut (Claude's), the prototype's `.thumb.big` card; a click
+        // opens it in the lightbox.
         let gallery: std::sync::Arc<[std::path::PathBuf]> = [path.clone()].into();
-        let picture = inline_image(block, 0, &path, &gallery, row_cx.preview);
-        card = card.child(step_body().child(picture));
+        let picture = image_card(block, 0, &path, &gallery, row_cx.preview, theme::READ_SHOT);
+        card = card.child(step_body().flex().child(picture));
     }
     if expanded {
         if let Some(body) = call_body(block, tool, grid, selection) {

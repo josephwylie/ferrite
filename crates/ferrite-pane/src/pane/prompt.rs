@@ -603,7 +603,7 @@ pub(crate) fn prompt_chip(
 /// than `THUMB_MAX_W` × `THUMB_MAX_H` nor its own size (covering that box
 /// when its header cannot be read). A click opens it in the lightbox,
 /// among its prompt's `gallery`.
-pub(super) fn inline_image(
+fn inline_image(
     block: BlockId,
     index: usize,
     path: &std::path::Path,
@@ -624,6 +624,19 @@ pub(super) fn inline_image(
         }
         _ => (theme::THUMB_MAX_W, theme::THUMB_MAX_H),
     };
+    image_card(block, index, path, gallery, preview, size)
+}
+
+/// An image's card `size` large (`attachments::remote_thumbnail`), named
+/// `sent-image`: a click opens it in the lightbox, among `gallery`.
+pub(super) fn image_card(
+    block: BlockId,
+    index: usize,
+    path: &std::path::Path,
+    gallery: &std::sync::Arc<[std::path::PathBuf]>,
+    preview: &crate::preview::Preview,
+    size: (f32, f32),
+) -> AnyElement {
     let host = preview.clone();
     let gallery = gallery.clone();
     let open = path.to_path_buf();

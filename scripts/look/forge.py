@@ -6,7 +6,8 @@ own (GH_CONFIG_DIR) whose `http_unix_socket` sends every request, unencrypted,
 to the socket served here, and a token of its own (GH_TOKEN), so the
 operator's login is never read and nothing leaves the machine. The list
 answers with the prototype's pull requests, and #566 reads whole as the
-prototype's open pull request; anything else finds none.
+prototype's open pull request, the one on the run repo's
+feat/one-token-set; anything else finds none.
 
 Python on Windows serves no Unix socket, so there the forge is not served
 (`Forge.served`) and the run's repo never gets the GitHub origin that would
@@ -58,7 +59,18 @@ def ago(minutes):
 # The prototype's open pull request (prototype.html, the panel's `pr`
 # tab): its checks all pass, one review comment.
 OPEN_PR = 566
+# The commit each head branch stands on in the run's repo (scenes.py's
+# seed_repo): a pull request on it reads as pushed and in step.
+HEAD_OIDS = {}
 CHECKS = ("build", "nextest", "clippy", "fmt", "census", "tangle", "look")
+
+
+def rollup():
+    """#566's head commit's checks, every one passed."""
+    checks = [{"__typename": "CheckRun", "name": name, "status": "COMPLETED", "conclusion": "SUCCESS",
+               "detailsUrl": f"{REPOSITORY}/actions/runs/{n}"} for n, name in enumerate(CHECKS)]
+    return {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {
+        "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": checks}}}}]}
 
 
 def detail(number):
@@ -67,8 +79,6 @@ def detail(number):
     if row is None or number != OPEN_PR:
         return None
     _, title, head, minutes, _ = row
-    checks = [{"__typename": "CheckRun", "name": name, "status": "COMPLETED", "conclusion": "SUCCESS",
-               "detailsUrl": f"{REPOSITORY}/actions/runs/{n}"} for n, name in enumerate(CHECKS)]
     thread = {"id": "t1", "isResolved": False, "isOutdated": False, "path": "crates/ferrite-pane/src/tabs.rs",
               "startLine": None, "line": 3, "originalStartLine": None, "originalLine": 3, "diffSide": "RIGHT",
               "comments": {"pageInfo": {"hasNextPage": False, "endCursor": None},
@@ -78,20 +88,50 @@ def detail(number):
     return {"number": number, "title": title, "url": f"{REPOSITORY}/pull/{number}",
             "body": "Nav, panel, transcript and composer read from one token set.", "isDraft": False,
             "state": "OPEN", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "baseRefName": "main",
-            "headRefName": head, "headRefOid": "8a3f2c1d9e0b4a6f7c5d3e2b1a0f9e8d7c6b5a4f", "isCrossRepository": False,
+            "headRefName": head, "headRefOid": HEAD_OIDS.get(head, ""), "isCrossRepository": False,
             "author": {"login": LOGIN, "avatarUrl": None}, "updatedAt": ago(minutes), "changedFiles": 9,
             "additions": 212, "deletions": 340,
-            "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {
-                "pageInfo": {"hasNextPage": False}, "nodes": checks}}}}]},
-            "reviews": {"pageInfo": {"hasPreviousPage": False}, "nodes": []},
+            "commits": rollup(), "reviews": {"pageInfo": {"hasPreviousPage": False}, "nodes": []},
             "comments": {"pageInfo": {"hasPreviousPage": False}, "nodes": []},
             "reviewThreads": {"pageInfo": {"hasPreviousPage": False}, "nodes": [thread]}}
+
+
+def branches(query, variables):
+    """Each branch's pull requests (an alias per branch and lifecycle,
+    `pullRequests(headRefName:$bN, states:[...])`): the open #566 for its
+    head, nothing finished, nothing for another branch."""
+    found = {}
+    for alias, name, states in re.findall(r"(\w+):pullRequests\(headRefName:\$(\w+), states:\[([A-Z,]+)\]", query):
+        found[alias] = {"nodes": [
+            {"number": number, "state": "OPEN", "headRefOid": HEAD_OIDS.get(head, ""), "headRefName": head,
+             "createdAt": ago(minutes), "closedAt": None, "isCrossRepository": False,
+             "headRepository": {"nameWithOwner": REPOSITORY.removeprefix("https://github.com/")}}
+            for number, _, head, minutes, _ in PULL_REQUESTS
+            if number == OPEN_PR and head == variables.get(name) and states == "OPEN"]}
+    return {"data": {"repository": found}}
+
+
+def branch(head):
+    """`gh pr view`'s question (`PullRequestForBranch`): the open #566 on
+    its head, nothing on another branch."""
+    nodes = [{"id": f"PR_{number}", "number": number, "title": title, "url": f"{REPOSITORY}/pull/{number}",
+              "state": "OPEN", "isDraft": False, "mergeable": "MERGEABLE", "baseRefName": "main",
+              "headRefName": head, "isCrossRepository": False, "statusCheckRollup": rollup(),
+              "headRepositoryOwner": {"id": "U_look", "login": "look"}}
+             for number, title, pr_head, _, _ in PULL_REQUESTS if number == OPEN_PR and pr_head == head]
+    return {"data": {"repository": {"pullRequests": {"nodes": nodes}, "defaultBranchRef": {"name": "main"}}}}
 
 
 def answer(method, path, body):
     if method == "GET":
         return {"login": LOGIN} if path.rstrip("/").endswith("/user") else {}
-    query = json.loads(body or b"{}").get("query", "")
+    asked = json.loads(body or b"{}")
+    query = asked.get("query", "")
+    variables = asked.get("variables") or {}
+    if "query PullRequestForBranch(" in query:
+        return branch(variables.get("headRefName"))
+    if "pullRequests(headRefName:" in query:
+        return branches(query, variables)
     if "pullRequests(first:" in query:
         nodes = [node(*row) for row in PULL_REQUESTS] if "states:[OPEN]" in query else []
         return {"data": {"repository": {"pullRequests": {"pageInfo": {"hasNextPage": False}, "nodes": nodes}}}}

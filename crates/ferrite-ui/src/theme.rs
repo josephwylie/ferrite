@@ -329,6 +329,8 @@ pub const FIND_W: f32 = 300.0;
 pub const TOAST_W: f32 = 240.0;
 /// An image the agent read, as a thumbnail.
 pub const THUMB: f32 = 56.0;
+/// A picture a call read, under its row: the prototype's `.thumb.big`.
+pub const READ_SHOT: (f32, f32) = (132.0, 84.0);
 /// Between the window's edge and its cards.
 pub const WINDOW_PAD: f32 = 8.0;
 /// A row's age, right-aligned in its column.
@@ -479,9 +481,6 @@ pub mod words {
     pub const IDLE: &str = "idle";
     /// Waiting on the operator: the status filter's name for it.
     pub const BLOCKED: &str = "blocked";
-    /// The nav card's words where T3's differ: a question waits on the
-    /// operator's input.
-    pub const INPUT: &str = "input";
 }
 
 /// A machine whose Server went (ADR 0026): what it last showed stays, at
