@@ -530,14 +530,10 @@ def recoveries(output, state, window, wait, size):
         window("shot", str(output / f"{name}-{size}.png"), remote=True)
 
     def choose(name, before_open=None):
-        while window("find", "files-tab-close-0", remote=True, check=False).returncode == 0:
-            click("files-tab-close-0")
         if window("find", "files-tree-column", remote=True, check=False).returncode:
-            click("files-tree-toggle")
-        wait("files-tree", remote=True)
-        bounds = json.loads(window("find", "files-tree", remote=True).stdout)["result"]
-        window("click", "--x", str(int(bounds["x"] + 60)),
-               "--y", str(int(bounds["y"] - 18)), remote=True)
+            window("key", "cmd-shift-y", remote=True)
+        window("key", "cmd-p", remote=True)
+        wait("files-filter", remote=True)
         window("key", "cmd-a", remote=True)
         window("type", name, remote=True)
         wait("files-row-0", remote=True)
@@ -699,12 +695,10 @@ def main():
             if args.mode == "recovery":
                 recoveries(output, state, window, wait, args.size)
                 return
-            while window("find", "files-tab-close-0", remote=True, check=False).returncode == 0:
-                window("click", "--selector", "files-tab-close-0", remote=True)
             wait("files-empty", remote=True)
             if window("find", "files-row-0", remote=True, check=False).returncode:
                 window("shot", str(output / f"09c-empty-editor-{args.size}.png"), remote=True)
-                window("click", "--selector", "files-tree-toggle", remote=True)
+                window("key", "cmd-shift-y", remote=True)
             wait("files-row-0", remote=True)
             for name, selector in (("09c-remote-files-tree", None), ("09d-remote-file-read", "files-row-0")):
                 if selector:

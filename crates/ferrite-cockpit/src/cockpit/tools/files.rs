@@ -21,11 +21,9 @@ use ferrite_pane::preview::Body as DocBody;
 use ferrite_tools::files::{FilesEvent, FilesInputs, FilesView};
 use ferrite_tools::remote_files::RemoteFiles;
 use ferrite_ui::source::Source;
-use ferrite_ui::theme;
 use gpui::{AppContext as _, Context, Entity, Window};
 
 use crate::cockpit::context_menu::MenuTarget;
-use crate::cockpit::menu_button::{Door, Edge};
 use crate::cockpit::panel::PanelControl;
 use crate::cockpit::surfaces::SurfaceId;
 use crate::cockpit::CockpitView;
@@ -51,9 +49,8 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) {
         self.upsert_surface(thread, SurfaceId::Files, cx);
-        let beside = self.files_tree_beside(cx);
         self.tools.files
-            .update(cx, |files, cx| files.open(thread, path, line, keep, beside, cx));
+            .update(cx, |files, cx| files.open(thread, path, line, keep, cx));
     }
 
     /// The Files state for `thread`, made the first time it is asked for:
@@ -213,20 +210,11 @@ impl CockpitView {
             FilesEvent::Menu { thread, at } => {
                 self.open_context_menu(MenuTarget::File(*thread), *at, cx)
             }
-            FilesEvent::GoToFile { thread } => self.go_to_file(*thread, window, cx),
-            FilesEvent::More { thread } => {
-                self.toggle_door(Door::new(MenuTarget::FilesMore(*thread), Edge::Right), cx)
+            FilesEvent::More { thread, at } => {
+                self.open_context_menu(MenuTarget::FilesMore(*thread), *at, cx)
             }
             FilesEvent::Closed { thread, path, at } => self.file_tab_closed(*thread, path, *at, window, cx),
         }
-    }
-
-    /// Whether the Panel is wide enough for the tree beside a readable
-    /// editor. Narrower, the tree is a page over the editor, and a file
-    /// picked from it shows the editor again.
-    fn files_tree_beside(&self, cx: &gpui::App) -> bool {
-        self.panel_pane(cx)
-            .is_some_and(|index| self.panel_rest_w(index) >= theme::SIDEBAR_W + theme::FILES_EDITOR_MIN_W)
     }
 
     /// Everything Files draws from: the Thread whose Panel shows it.
@@ -234,8 +222,6 @@ impl CockpitView {
         let thread = self.panes[self.panel_drawn_pane(cx)?].thread()?;
         (self.active_surface(thread) == Some(SurfaceId::Files)).then(|| FilesInputs {
             thread,
-            beside: self.files_tree_beside(cx),
-            more: self.doors().door(MenuTarget::FilesMore(thread)),
             stops: self.panel.focus.handles(|control| match control {
                 PanelControl::FileTab(path) => Some(path.clone()),
                 _ => None,

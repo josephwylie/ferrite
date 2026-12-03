@@ -729,10 +729,13 @@ impl CockpitView {
         self.register_prs_stops(cx);
         let (index, owner) = (index?, owner?);
         let sliding_out = self.panel_pane(cx).is_none();
+        // Inside the card's hairlines (`card_seams`), as the prototype's
+        // `.panel` holds its body inside its border.
         let column = div()
             .size_full()
             .flex()
             .flex_col()
+            .px(px(HAIRLINE_W))
             .font_family(FONT_UI)
             .text_size(px(T_MD))
             .line_height(px(LH_LG))

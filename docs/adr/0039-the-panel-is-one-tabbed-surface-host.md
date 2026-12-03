@@ -81,9 +81,11 @@ The Panel is the look prototype's (`docs/design/look/prototype.html`).
   menu, a file's stage, reviewed and open doors show under the pointer,
   and its files are no longer filtered by name. The Terminal's settings
   join its right-click menu. The side chat's Bring back and Delete stand
-  in a foot over its Composer. Files' row of open files and the Browser's
-  toolbar are not yet the prototype's (a tree beside one file; an address
-  and Annotate).
+  in a foot over its Composer. Files is its tree at the left beside the
+  one file shown: its tabs show only once two files are open, Go to file
+  (⌘P) shows the tree's filter, and its menu (Refresh, Collapse all, the
+  settings) opens on a right-click in the tree. The Browser's toolbar is
+  not yet the prototype's (an address and Annotate).
 - **The Overview says less.** Changes is one line, `+N −M` over the first
   names, opening the Changes tab, then Review changes and Create PR; the
   per-file blocks and their hunks are the Changes tab's alone. Context is

@@ -3,7 +3,7 @@
 use super::*;
 use crate::cockpit::panel::least_w;
 use crate::cockpit::surfaces::SurfaceId;
-use ferrite_ui::theme::{CAPTION_ALLOWANCE, DOCK_THREAD_MIN_W, FILES_EDITOR_MIN_W};
+use ferrite_ui::theme::{CAPTION_ALLOWANCE, DOCK_THREAD_MIN_W, FILES_TREE_W};
 use std::time::Duration;
 
 fn window<'a>(
@@ -114,11 +114,10 @@ fn every_tool_leaves_the_chosen_width_alone_at_any_window_width(cx: &mut TestApp
             show(&view, thread, id.clone(), cx);
             assert_eq!(drawn(cx), rest, "{id:?} at the chosen width at {window_w}");
             if id == SurfaceId::Files {
+                let tree = f32::from(cx.debug_bounds("files-tree-column").expect("the tree").size.width);
                 let editor = f32::from(cx.debug_bounds("files-editor").expect("the editor").size.width);
-                assert!(
-                    editor >= FILES_EDITOR_MIN_W,
-                    "the editor stays readable at {window_w}: {editor}"
-                );
+                assert_eq!(tree, FILES_TREE_W, "the tree keeps its width at {window_w}");
+                assert!(editor > 0., "the editor takes the rest at {window_w}: {editor}");
             }
             let card = cx.update(|window, cx| view.read(cx).pane_rects(window, cx))[0].1;
             assert!(

@@ -169,11 +169,10 @@ that happened to touch it, and nothing in the code said whose a field was.
   Panel draws it as the Files Surface's body. The file tabs are stops of
   the Panel's row that the view declares (`tab_stops`) and the root
   enters as it draws the body, handing each tab its handle back. It reads
-  the Thread, whether the tree fits beside the editor, the `⋯` Menu
-  button, the tabs' handles and the diffs read (for `Show changes`)
+  the Thread, the tabs' handles and the diffs read (for `Show changes`)
   through a `Source` the root makes over `files_inputs`. It emits
-  `FilesEvent`: a file
-  opened from the tree, `Show changes`, Attach, ⌘P, a menu, the `⋯`.
+  `FilesEvent`: a file opened from the tree, `Show changes`, Attach, a
+  row's menu, the Files menu.
   A file opened from the tree goes through the root's `open_in_files`,
   the one way into a tab, since opening shows the Surface; a local image
   goes to the Pane's lightbox instead. The root makes a Thread's Files

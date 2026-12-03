@@ -30,8 +30,6 @@ futures = "0.3"
 # Files' saved tabs (files.json) and the editor's settings in them.
 serde = { workspace = true }
 serde_json = { workspace = true }
-# A local file opened in its own app (`Open`).
-url = "2"
 
 [dev-dependencies]
 # `ThreadKey::fixture`: a Thread with no Cockpit behind it.

@@ -3,8 +3,6 @@
 //! disk. The window's part (making a Thread's Files, the Panel's row, the
 //! menus, an image's lightbox) is the Cockpit's to test.
 
-use std::cell::Cell;
-use std::rc::Rc;
 use std::time::Duration;
 
 use ferrite_ui::testing::{click, mount, record, shows};
@@ -17,14 +15,9 @@ use super::*;
 use crate::changes::Diff;
 
 /// What the window keeps of Files, as a test keeps it: the Thread its
-/// Panel shows, whether the tree fits beside the editor, the `⋯` menu's
-/// standing and where its button was laid out, and the handles the Panel's
-/// row gave the file tabs.
+/// Panel shows and the handles the Panel's row gave the file tabs.
 struct Kept {
     shown: Option<ThreadKey>,
-    beside: bool,
-    up: bool,
-    recorded: Rc<Cell<Option<Bounds<Pixels>>>>,
     stops: HashMap<PathBuf, FocusHandle>,
     changes: Entity<ChangesView>,
 }
@@ -90,19 +83,13 @@ fn files_window<'a>(
         let origin = Source::of(&answers, |_: &(), _: &Diff, _| None);
         Kept {
             shown: Some(thread()),
-            beside: true,
-            up: false,
-            recorded: Rc::default(),
             stops: HashMap::new(),
             changes: cx.new(|_| ChangesView::new(origin)),
         }
     });
     let inputs = Source::of(&kept, |kept: &Kept, _: &(), _| {
-        let recorded = kept.recorded.clone();
         Some(FilesInputs {
             thread: kept.shown?,
-            beside: kept.beside,
-            more: MenuDoor::new(kept.up, move |bounds, _, _| recorded.set(Some(bounds))),
             stops: kept.stops.clone(),
             changes: kept.changes.clone(),
         })
@@ -122,7 +109,13 @@ fn tick(cx: &mut VisualTestContext) {
 
 fn open(view: &Entity<FilesView>, path: &Path, keep: bool, cx: &mut VisualTestContext) {
     let path = path.to_path_buf();
-    view.update(cx, |view, cx| view.open(thread(), path, None, keep, true, cx));
+    view.update(cx, |view, cx| view.open(thread(), path, None, keep, cx));
+    tick(cx);
+}
+
+/// Closes the tab at `at`, as its close button or ⌘W on its stop does.
+fn close(view: &Entity<FilesView>, at: usize, cx: &mut VisualTestContext) {
+    view.update(cx, |view, cx| view.close_tab(thread(), at, cx));
     tick(cx);
 }
 
@@ -201,9 +194,11 @@ fn a_press_previews_and_the_next_replaces_it_until_kept(cx: &mut TestAppContext)
         [("lib.rs".to_string(), false), ("c.rs".to_string(), true)],
         "the preview tab is replaced, the kept one stays"
     );
-    assert!(shows(cx, "files-breadcrumb"));
+    assert!(shows(cx, "files-tabs"), "two files open, a strip");
     click(cx, "files-tab-close-1");
     assert_eq!(tab_names(&view, cx), [("lib.rs".to_string(), false)], "closed");
+    assert!(!shows(cx, "files-tabs"), "one file needs no strip: the tree shows it picked");
+    assert!(view.read_with(cx, |view, _| view.tab_stops(thread())).is_empty(), "nor a stop");
 }
 
 /// Each file tab is a stop of the Panel's row, as Files declares it: its
@@ -331,7 +326,7 @@ fn a_files_view_keeps_two_machines_threads_apart(cx: &mut TestAppContext) {
     assert_ne!(thread(), there);
     view.update(cx, |view, cx| {
         view.make(there, root.clone(), None, None, cx);
-        view.open(there, root.join("README.md"), None, true, true, cx);
+        view.open(there, root.join("README.md"), None, true, cx);
     });
     tick(cx);
     let names = |at: ThreadKey, view: &Entity<FilesView>, cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.tab_names(at));
@@ -441,57 +436,64 @@ fn the_tree_asks_the_window_to_open_a_file_and_for_a_rows_menu(cx: &mut TestAppC
     );
 }
 
-/// The filter lists the matches only; ⌘P puts the keyboard in it, and its
-/// ⏎ asks to open the first.
+/// The tree draws no filter until ⌘P, which shows it with the keyboard in
+/// it until a file opens. It lists the matches only, and its ⏎ asks to
+/// open the first. A typed filter stays drawn while it filters.
 #[gpui::test]
-fn the_filter_lists_matches_and_its_enter_opens_the_first(cx: &mut TestAppContext) {
+fn go_to_file_shows_the_filter_and_its_enter_opens_the_first_match(cx: &mut TestAppContext) {
     let (view, _kept, root, cx) = files_window("filter", 1200., cx);
     let heard = record(cx, &view, |event: &FilesEvent| match event {
         FilesEvent::Open { path, keep, .. } => Some((path.clone(), *keep)),
         _ => None,
     });
+    assert!(!shows(cx, "files-filter"), "no field until Go to file");
+    view.update_in(cx, |view, window, cx| view.go_to_file(thread(), window, cx));
+    tick(cx);
+    assert!(shows(cx, "files-filter"));
+    let readme = root.join("README.md");
+    open(&view, &readme, false, cx);
+    assert!(!shows(cx, "files-filter"), "a file opened: the field goes");
+
+    view.update_in(cx, |view, window, cx| view.go_to_file(thread(), window, cx));
     view.update(cx, |view, cx| view.set_filter_for_test(thread(), "lib", cx));
     tick(cx);
     assert_eq!(view.read_with(cx, |view, _| view.row_names(thread())), ["lib.rs"], "only lib.rs matches");
-    view.update_in(cx, |view, window, cx| view.go_to_file(thread(), window, cx));
-    tick(cx);
     cx.simulate_keystrokes("enter");
     tick(cx);
-    assert_eq!(heard.take(), [Some((root.join("src").join("lib.rs"), false))]);
+    let lib = root.join("src").join("lib.rs");
+    assert_eq!(heard.take(), [Some((lib.clone(), false))]);
+    open(&view, &lib, false, cx);
+    assert!(shows(cx, "files-filter"), "a typed filter stays while it filters");
+    view.update(cx, |view, cx| view.set_filter_for_test(thread(), "", cx));
+    tick(cx);
+    assert!(!shows(cx, "files-filter"));
 }
 
-/// The bar's doors: `Go to file` asks for ⌘P, the tree's door hides the
-/// tree and shows it again, and `⋯` asks for its menu from where it was
-/// laid out, up while the window says it is.
+/// A right-click in the tree off its rows asks for the Files menu where
+/// it fell; one on a row asks for the row's.
 #[gpui::test]
-fn the_bars_doors_act_and_ask_by_the_pointer(cx: &mut TestAppContext) {
-    let (view, kept, _root, cx) = files_window("doors", 1200., cx);
+fn a_right_click_off_the_trees_rows_asks_for_the_files_menu(cx: &mut TestAppContext) {
+    let (view, _kept, _root, cx) = files_window("files-menu", 1200., cx);
     let heard = record(cx, &view, |event: &FilesEvent| match event {
-        FilesEvent::GoToFile { thread } => Some(("go", *thread)),
-        FilesEvent::More { thread } => Some(("more", *thread)),
+        FilesEvent::More { thread, at } => Some(("files", *thread, *at)),
+        FilesEvent::Menu { thread, at } => Some(("row", *thread, *at)),
         _ => None,
     });
-    click(cx, "files-go");
-    assert_eq!(heard.take(), [Some(("go", thread()))]);
-    for shown in [false, true] {
-        click(cx, "files-tree-toggle");
-        assert_eq!(shows(cx, "files-tree-column"), shown);
-    }
-    assert!(heard.take().is_empty(), "the tree's door asks nothing");
-    let drawn = bounds(cx, "files-more").expect("the bar's more door");
-    let recorded = kept.read_with(cx, |kept, _| kept.recorded.get()).expect("its bounds, recorded");
-    assert!(
-        recorded.size == drawn.size && drawn.contains(&recorded.center()),
-        "{recorded:?} is where it was drawn, {drawn:?}"
-    );
-    click(cx, "files-more");
-    assert_eq!(heard.take(), [Some(("more", thread()))]);
+    let tree = bounds(cx, "files-tree-column").expect("the tree");
+    let below = gpui::point(tree.center().x, tree.bottom() - px(20.));
+    cx.simulate_mouse_down(below, gpui::MouseButton::Right, Modifiers::none());
+    tick(cx);
+    assert_eq!(heard.take(), [Some(("files", thread(), below))]);
+    let row = bounds(cx, "files-row-0").unwrap().center();
+    cx.simulate_mouse_down(row, gpui::MouseButton::Right, Modifiers::none());
+    tick(cx);
+    assert_eq!(heard.take(), [Some(("row", thread(), row))]);
 }
 
-/// The `⋯` menu holds its five settings, checked as they stand, and each
-/// takes effect.
+/// The Files menu holds the tree's two verbs and its five settings,
+/// checked as they stand, and each takes effect.
 #[gpui::test]
-fn the_more_menu_holds_only_its_five_settings_and_they_take_effect(cx: &mut TestAppContext) {
+fn the_files_menu_holds_the_trees_verbs_and_its_settings_and_they_take_effect(cx: &mut TestAppContext) {
     let (view, _kept, _root, cx) = files_window("more", 1200., cx);
     let rows = |view: &Entity<FilesView>, cx: &mut VisualTestContext| {
         view.read_with(cx, |view, _| {
@@ -505,6 +507,8 @@ fn the_more_menu_holds_only_its_five_settings_and_they_take_effect(cx: &mut Test
     assert_eq!(
         rows(&view, cx),
         [
+            ("Refresh file tree".into(), false, Row::Verb(Verb::Refresh)),
+            ("Collapse all folders".into(), false, Row::Verb(Verb::CollapseAll)),
             ("Show file tree".into(), true, Row::Verb(Verb::ToggleTree)),
             ("Preview tabs".into(), true, Row::Verb(Verb::TogglePreviewTabs)),
             ("Auto save".into(), true, Row::Verb(Verb::ToggleAutoSave)),
@@ -561,13 +565,14 @@ fn rows_drawn(cx: &mut VisualTestContext) -> usize {
 }
 
 #[gpui::test]
-fn the_refresh_door_shows_a_file_made_after_the_tree_was_read(cx: &mut TestAppContext) {
-    let (_view, _kept, root, cx) = files_window("refresh", 1200., cx);
+fn refresh_shows_a_file_made_after_the_tree_was_read(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("refresh", 1200., cx);
     let before = rows_drawn(cx);
     std::fs::write(root.join("made-later.rs"), "x\n").unwrap();
     tick(cx);
     assert_eq!(rows_drawn(cx), before, "nothing reads the disk by itself");
-    click(cx, "files-refresh");
+    view.update(cx, |view, cx| view.run_verb(thread(), Verb::Refresh, cx));
+    tick(cx);
     assert_eq!(rows_drawn(cx), before + 1, "the new file's row");
 }
 
@@ -611,7 +616,7 @@ fn a_line_for_a_markdown_file_opens_its_source_there(cx: &mut TestAppContext) {
     std::fs::write(&file, text).unwrap();
     open(&view, &file, false, cx);
     assert!(shows(cx, "files-prose"));
-    view.update(cx, |view, cx| view.open(thread(), file.clone(), Some(80), false, true, cx));
+    view.update(cx, |view, cx| view.open(thread(), file.clone(), Some(80), false, cx));
     tick(cx);
     assert!(!shows(cx, "files-prose"), "the source shows the line");
     let editor = view.read_with(cx, |view, _| view.shown_editor(thread()).expect("source"));
@@ -661,7 +666,7 @@ fn a_refused_write_keeps_the_buffer_and_retry_writes_it(cx: &mut TestAppContext)
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "l\n");
     assert!(shows(cx, "editor-status"), "the failure shows");
 
-    click(cx, "files-tab-close-0");
+    close(&view, 0, cx);
     pause_and_settle(cx);
     assert_eq!(tab_names(&view, cx).len(), 1, "closing keeps the unsaved tab");
     assert!(editor.read_with(cx, |e, _| e.text().contains("// hi")));
@@ -679,7 +684,7 @@ fn discarding_a_failed_buffer_closes_the_tab(cx: &mut TestAppContext) {
     let (view, _kept, file, editor, cx) = open_editor("discard", cx);
     editor.update(cx, |editor, _| editor.refuse_writes());
     type_into("// hi\n", cx);
-    click(cx, "files-tab-close-0");
+    close(&view, 0, cx);
     pause_and_settle(cx);
     assert_eq!(tab_names(&view, cx).len(), 1);
     click(cx, "editor-discard");
@@ -697,8 +702,7 @@ fn closing_a_dirty_tab_writes_it_then_closes(cx: &mut TestAppContext) {
         _ => None,
     });
     type_into("// hi\n", cx);
-    click(cx, "files-tab-close-0");
-    tick(cx);
+    close(&view, 0, cx);
     assert!(tab_names(&view, cx).is_empty());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "// hi\nl\n");
     assert_eq!(heard.take(), [Some((thread(), file, 0))]);
@@ -813,7 +817,7 @@ fn a_gone_threads_edit_is_kept_until_the_disk_has_it(cx: &mut TestAppContext) {
     let other = checkout("gone-refused");
     view.update(cx, |view, cx| {
         view.make(thread(), other.clone(), None, None, cx);
-        view.open(thread(), other.join("src/lib.rs"), None, true, true, cx);
+        view.open(thread(), other.join("src/lib.rs"), None, true, cx);
     });
     tick(cx);
     let refused = view.read_with(cx, |view, _| view.shown_editor(thread()).unwrap());
