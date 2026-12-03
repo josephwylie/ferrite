@@ -3,7 +3,7 @@
 
     scenes.py list
     scenes.py shoot  --out DIR [--only id,id] [--keep]
-    scenes.py bounds --out FILE.json [--only id,id] [--keep]
+    scenes.py bounds --out FILE.json [--only id,id] [--also sel,sel] [--keep]
     scenes.py record --out DIR --motion NAME [--scale 20] [--frames 40]
 
 `shoot` starts one fv run of this checkout (skills/verify-ferrite/scripts/fv),
@@ -95,8 +95,7 @@ LANDMARKS = [
     "panel", "panel-head", "panel-tabs", "panel-body", "panel-context", "details-card",
     "question-island", "approval-prompt", "decision-actions", "find-bar", "palette", "settings-card",
     "context-menu", "mode-menu", "model-picker", "plan-usage-card", "choice-menu", "answer-menu",
-    "decision-allow-menu", "composer-menu-drawer", "lightbox", "lightbox-stage", "lightbox-caption", "review",
-    "prs-board", "factory-board",
+    "decision-allow-menu", "composer-menu-drawer", "lightbox", "review", "prs-board", "factory-board",
     "nav-undo-notice", "nav-hover-card", "empty-board", "start-hero", "draft-empty",
 ]
 
@@ -1479,7 +1478,7 @@ def cmd_bounds(args):
         if sid not in OWN_RUN:
             look.chrome(panel=panel, details=(sid == "details"))
             reopen(look, sid)
-        names = LANDMARKS + [f"nav-thread-{tid}" for tid in look.threads.values()]
+        names = LANDMARKS + [f"nav-thread-{tid}" for tid in look.threads.values()] + args.also
         with ThreadPoolExecutor(8) as pool:  # each find is a CLI process; they only read
             boxes = dict(zip(names, pool.map(look.run.find, names)))
         result[sid] = {name: {k: box[k] for k in ("x", "y", "width", "height")}
@@ -1678,6 +1677,9 @@ def main(argv):
         p.add_argument("--only")
         p.add_argument("--keep", action="store_true", help="leave the fv run up")
         p.add_argument("--run", help="the fv run id (default look<time>)")
+        if name == "bounds":
+            p.add_argument("--also", type=lambda names: names.split(","), default=[],
+                           help="more selectors to measure: a surface's rows, say")
     p = sub.add_parser("record")
     p.add_argument("--out", required=True)
     p.add_argument("--motion", required=True, choices=sorted(MOTIONS))
