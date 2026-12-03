@@ -452,7 +452,7 @@ impl gpui::RenderOnce for Markdown {
                 |style, level| {
                     style.with_heading(
                         level,
-                        heading(level, base).text_color(rgb(theme::TEXT_2)),
+                        heading(base).text_color(rgb(theme::TEXT_2)),
                     )
                 },
             )
@@ -866,8 +866,8 @@ pub fn style(rem_size: gpui::Pixels) -> TextViewStyle {
     style_at(rem_size, px(theme::T_MD))
 }
 
-/// Markdown's look for prose set at `base`: headings are ratios of it
-/// (`theme::heading_scale`), each on its own pixel line height.
+/// Markdown's look for prose set at `base`: headings are its size
+/// (`heading_size`), each on its own pixel line height.
 pub fn style_at(rem_size: gpui::Pixels, base: gpui::Pixels) -> TextViewStyle {
     let rem = |value: f32| rems(value / f32::from(rem_size));
     let size = f32::from(base);
@@ -1013,9 +1013,9 @@ pub fn style_at(rem_size: gpui::Pixels, base: gpui::Pixels) -> TextViewStyle {
         .with_list_item_gap(px(theme::S1))
         .with_heading_spacing(rem(0.), None)
         .with_heading_base_font_size(base)
-        .with_heading_font_size(|level, base| px(heading_size(level, f32::from(base))));
+        .with_heading_font_size(|_, base| px(heading_size(f32::from(base))));
     for level in 1..=6 {
-        style = style.with_heading(level, heading(level, base));
+        style = style.with_heading(level, heading(base));
     }
     style
 }
@@ -1055,17 +1055,15 @@ fn prompt_code_wash() -> gpui::base::text::InlineCodeWash {
     }
 }
 
-/// A heading's size at prose size `base`: the type table's ratio, rounded
-/// to a whole pixel (18 · 16 · 14 at Standard, 21 · 18 · 16 at Comfortable,
-/// 23 · 21 · 18 at Large), so no heading lands on a half pixel.
-fn heading_size(level: u8, base: f32) -> f32 {
-    (base * theme::heading_scale(level)).round()
+/// A heading's size at prose size `base`: the body's, on a whole pixel.
+/// Every level stands apart by weight and ink alone (`heading`).
+fn heading_size(base: f32) -> f32 {
+    base.round()
 }
 
 /// A heading's weight, ink and pixel line height at prose size `base`.
-/// H4–H6 are set apart by weight alone: 600 is only for H1–H3.
-fn heading(level: u8, base: gpui::Pixels) -> gpui::StyleRefinement {
-    let size = heading_size(level, f32::from(base));
+fn heading(base: gpui::Pixels) -> gpui::StyleRefinement {
+    let size = heading_size(f32::from(base));
     gpui::StyleRefinement::default()
         .font_weight(theme::W_STRONG)
         .text_color(rgb(theme::TEXT))
@@ -1405,7 +1403,7 @@ pub mod testing {
         let (state, style) = cx.global::<Views>().0.get(id)?;
         let mut bounds = state.read(cx).bounds();
         let size = style.font_size.to_pixels(window.rem_size());
-        let gap = px(theme::reading_step(theme::S5, f32::from(size)));
+        let gap = px(theme::tx_scaled(theme::S5, f32::from(size)));
         let stride = (bounds.size.height + gap) / paragraphs.max(1) as f32;
         let line_height = stride - gap;
         bounds.origin.y += stride * item as f32;
@@ -2983,7 +2981,7 @@ mod style_tests {
     /// A heading is the body size, set apart by weight and
     /// ink, on the reading size's own line.
     #[test]
-    fn headings_follow_the_type_table_at_every_reading_size() {
+    fn a_heading_is_the_body_size_at_every_reading_size() {
         for base in [theme::T_MD, 18.] {
             let h1_line = theme::prose_line_height(base);
             let style = style_at(px(theme::T_MD), px(base));

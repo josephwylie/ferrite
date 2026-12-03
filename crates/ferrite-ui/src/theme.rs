@@ -554,12 +554,6 @@ pub fn answer_line_height(size: ferrite_core::settings::ReadingSize) -> f32 {
 /// around it: `T_SM` at Standard.
 pub const TX_BLOCK_STEP: f32 = 1.0;
 
-/// Headings are the body size: they stand apart by weight and ink. Kept as
-/// a function so the Markdown path has one place to ask.
-pub fn heading_scale(_level: u8) -> f32 {
-    1.
-}
-
 /// A transcript size's line height, whole (`LH_TX` at `T_MD`).
 pub fn prose_line_height(size: f32) -> f32 {
     (size * TX_LINE_RATIO).round()
@@ -826,13 +820,6 @@ pub fn init_components(cx: &mut gpui::App) {
 
 // -------------------------------------------------------------- transcript
 
-/// A prose-relative vertical step at answer size `size`: em-proportional to
-/// the Standard prose size, whole pixels. `GAP_TURN`, `GAP_BLOCK` and the
-/// Markdown gaps go through it; UI-row steps do not.
-#[cfg(any(test, feature = "test-support"))] // the previous grammar, now read only by tests
-pub fn reading_step(step: f32, size: f32) -> f32 {
-    (step * size / T_MD).round()
-}
 
 /// A disclosed call echoes its input under `⎿` only when the call line could
 /// not show it whole: a command (always, exactly), a titled call, a
