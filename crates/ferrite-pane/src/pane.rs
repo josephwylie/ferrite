@@ -2863,6 +2863,13 @@ mod tests {
                     argument: "f01.txt".into(),
                 }
             );
+            // A picture read in the checkout keeps its whole path: its row
+            // draws the file.
+            let whole = real.join("shot.png").to_string_lossy().into_owned();
+            let mut picture = tool("Read", &whole, ToolState::Ok);
+            picture.image = true;
+            crate::transcript::relative_call(&mut picture, &link);
+            assert_eq!(picture.summary, whole);
         }
         // The provider's description is the working line's, not the row's.
         let described = ToolBlock {

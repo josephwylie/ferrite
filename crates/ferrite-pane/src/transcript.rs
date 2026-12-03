@@ -156,9 +156,10 @@ fn relative_paths(input: &mut TranscriptInput) {
 
 /// One call's path argument, relative inside `root`. The diffs keep their
 /// whole paths: a hunk's section is read off the file on disk
-/// (`pane::file_section`).
+/// (`pane::file_section`); so does a picture's, which its row draws from
+/// the file (`pane::tools::shown_image`).
 pub(crate) fn relative_call(tool: &mut ferrite_core::transcript::ToolBlock, root: &std::path::Path) {
-    if !pane::tools::argument_is_path(tool) {
+    if !pane::tools::argument_is_path(tool) || tool.image {
         return;
     }
     if let Some(inside) =
