@@ -108,11 +108,18 @@ impl TranscriptView {
         }
     }
 
-    /// A prompt's and an answer's foot: the `S7` between it and the next
-    /// block (`rows::gap_before`), at the reading size, where its actions
-    /// hang under the pointer.
+    /// A prompt's foot: the `S7` between it and the next block
+    /// (`rows::gap_before`), at the reading size, where its actions hang
+    /// under the pointer.
     fn foot(&self) -> f32 {
         theme::tx_scaled(theme::S7, self.grid().size)
+    }
+
+    /// An answer's foot: its actions row standing `S3` under its prose (the
+    /// prototype's `.hact.left`, `S5` in less `S3`), then the `S7` to the
+    /// next block.
+    fn answer_foot(&self) -> f32 {
+        theme::S3 + theme::ACTIONS_H_ANSWER + self.foot()
     }
 
     /// The live row's press, when the running turn has trailing work: it
@@ -231,22 +238,25 @@ impl TranscriptView {
             let streaming = self.input.presentation.working.is_some() && newest;
             let landing = self.answer_landing(cx).filter(|_| newest);
             let id = self.answer_id(first);
-            let shown = self.actions_shown(&id);
+            let last = blocks.last().map_or(first, |block| block.id);
+            // Its menu up, its actions stay, as the prototype's `.hact.show`.
+            let menu_open = self.message_menu.as_ref().is_some_and(|menu| {
+                menu.target == message_menu::Target::Answer { last }
+            });
+            let shown = if menu_open { 1. } else { self.actions_shown(&id) };
             let time = blocks
                 .iter()
                 .find_map(|block| self.answer_times.get(&block.id))
                 .map(|at| {
                     message_time(SharedString::from(format!("{id}-time")), "answer-time", at)
                 });
-            let last = blocks.last().map_or(first, |block| block.id);
             // Its finish time, `⋯` (the message menu) and, pinned, its
-            // chapter mark, hung in its foot under the pointer on the
-            // prose's left edge.
+            // chapter mark, in its foot on the prose's left edge.
             let actions = (!narration && !streaming).then(|| {
                 message_actions(shown, theme::ACTIONS_H_ANSWER)
                     .debug_selector(|| "answer-actions".into())
                     .absolute()
-                    .top_0()
+                    .top(px(theme::S3))
                     .left_0()
                     .children(time)
                     .children(view.as_ref().map(|view| {
@@ -260,6 +270,7 @@ impl TranscriptView {
                                 message_menu::MORE_LABEL,
                             ),
                             &Ok(()),
+                            menu_open,
                             view.clone(),
                             move |view, at, cx| {
                                 let menu = view.answer_menu(&row_id, last, text.clone(), at);
@@ -281,7 +292,7 @@ impl TranscriptView {
                 div()
                     .relative()
                     .w_full()
-                    .h(px(self.foot()))
+                    .h(px(self.answer_foot()))
                     .children(actions)
             });
             let prose = selection
@@ -368,6 +379,7 @@ impl TranscriptView {
                         row.id(),
                         ("message-edit", ferrite_ui::icons::PENCIL, "Edit"),
                         allowed,
+                        false,
                         view.clone(),
                         move |_, _, cx| cx.emit(TranscriptEvent::Edit(prompt)),
                         cx,

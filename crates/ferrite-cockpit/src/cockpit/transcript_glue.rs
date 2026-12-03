@@ -235,11 +235,12 @@ impl CockpitView {
     }
 
     /// The failure strip (SPEC §5.9 item 4) under Main's transcript when the
-    /// Thread's last turn failed: why (`failure_words`), and `Retry`, which
-    /// re-sends the failed turn's prompt (`retry_failed_turn`) — none for a
-    /// closed Session, which has nothing to send to. A turn that failed for
-    /// its CLI not being signed in on another Machine offers that sign-in
-    /// beside it (`sign_in_cli`).
+    /// Thread's last turn failed: why (`failure_words`; a Session that
+    /// closed mid-turn tips its words with the reason it closed), and
+    /// `Retry`, which re-sends the failed turn's prompt
+    /// (`retry_failed_turn`), a closed Session starting again as any send
+    /// starts it. A turn that failed for its CLI not being signed in on
+    /// another Machine offers that sign-in beside it (`sign_in_cli`).
     fn failure_tail(&self, index: usize, owner: gpui::WeakEntity<Self>, cx: &App) -> Option<TranscriptTail> {
         use ferrite_core::transcript::Status;
         let pane = self.panes.get(index)?;
@@ -255,14 +256,19 @@ impl CockpitView {
         if turn.status == Status::Streaming {
             return None;
         }
-        let closed = turn.status == Status::Closed;
         let words = failure_words(message);
-        let when = open
-            .transcript()
-            .blocks()
+        let blocks = open.transcript().blocks();
+        let end = blocks
             .iter()
-            .rev()
-            .find(|block| matches!(block.body, ferrite_core::transcript::Body::TurnEnd(_)))
+            .rposition(|block| matches!(block.body, ferrite_core::transcript::Body::TurnEnd(_)));
+        let why = end
+            .filter(|_| message == ferrite_core::transcript::TurnEnd::UNFINISHED)
+            .and_then(|end| match &blocks.get(end + 1)?.body {
+                ferrite_core::transcript::Body::Notice(reason) => Some(SharedString::from(reason.clone())),
+                _ => None,
+            });
+        let when = end
+            .map(|end| &blocks[end])
             .and_then(|block| block.at.as_deref())
             .and_then(ferrite_core::clock::parse_local)
             .map(|at| ferrite_core::clock::day_aware_label(at, ferrite_core::clock::now()));
@@ -273,7 +279,7 @@ impl CockpitView {
         let key = {
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            ("failure", thread, words.as_ref(), closed, sign_in.as_deref()).hash(&mut hasher);
+            ("failure", thread, words.as_ref(), why.as_deref(), sign_in.as_deref()).hash(&mut hasher);
             hasher.finish()
         };
         let geometry = pane.read(cx).geometry.clone();
@@ -288,20 +294,20 @@ impl CockpitView {
                         let _ = owner.update(cx, |view, cx| view.sign_in_cli(machine, provider, cx));
                     })
                 });
-                let retry = (!closed).then(|| {
+                let retry = {
                     let owner = owner.clone();
                     ferrite_pane::pane::strip_button("failure-retry", strip, "Retry", cx).on_click(move |_, _, cx| {
                         let _ = owner.update(cx, |view, cx| view.retry_failed_turn(thread, cx));
                     })
-                });
-                let presses = (sign_in.is_some() || retry.is_some()).then(|| {
+                };
+                let presses = {
                     let geometry = geometry.clone();
                     let presses = gpui::div()
                         .flex()
                         .flex_shrink_0()
                         .gap(gpui::px(ferrite_ui::theme::S4))
                         .children(sign_in)
-                        .children(retry);
+                        .child(retry);
                     // The presses are what the operator answers here.
                     ferrite_ui::components::on_bounds(presses, move |at, _, _| {
                         let kept = geometry.get();
@@ -309,8 +315,8 @@ impl CockpitView {
                         geometry.set(ferrite_pane::pane::PaneGeometry { answers, ..kept })
                     })
                     .into_any_element()
-                });
-                ferrite_pane::pane::failure_strip(strip, words.clone(), when.clone(), presses)
+                };
+                ferrite_pane::pane::failure_strip(strip, words.clone(), why.clone(), when.clone(), presses)
                     .into_any_element()
             }),
         })

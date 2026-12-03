@@ -50,6 +50,7 @@ impl TranscriptView {
         row: &RowId,
         (selector, glyph, label): (&'static str, &'static str, &'static str),
         allowed: &Result<(), SharedString>,
+        open: bool,
         view: Entity<Self>,
         press: impl Fn(&mut Self, gpui::Point<gpui::Pixels>, &mut Context<Self>) + 'static,
         cx: &App,
@@ -69,6 +70,7 @@ impl TranscriptView {
         }
         let state = match allowed {
             Err(why) => IconState::Disabled(Some(why.clone())),
+            Ok(()) if open => IconState::Open,
             Ok(()) => IconState::Plain,
         };
         let door = icon_button_as(id, glyph, IconSize::Inline, label, state, cx)

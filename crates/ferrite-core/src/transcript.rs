@@ -2443,11 +2443,19 @@ impl Transcript {
                 ..Update::default()
             },
             // Folded into the running turn (a steer, HD5/QS4): the turn goes
-            // on, its clock, count, plan and diff still its own.
+            // on, its clock, count, plan and diff still its own. A turn that
+            // ran before any prompt (a subagent, working before its brief
+            // lands) takes the first as its own prompt, not a steer.
             Input::Prompt(line) if self.status == Status::Streaming => {
+                let steer = self
+                    .blocks
+                    .iter()
+                    .rev()
+                    .take_while(|block| !matches!(block.body, Body::TurnEnd(_)))
+                    .any(|block| matches!(block.body, Body::Prompt(_)));
                 let id = self.push(Body::Prompt(line));
                 if let Some(block) = self.blocks.last_mut() {
-                    block.steer = true;
+                    block.steer = steer;
                 }
                 Update {
                     dirty: vec![id],
@@ -4472,6 +4480,24 @@ mod tests {
         assert_eq!(body_text(echo), "run the tests");
         // The turn is under way from here, not from the first delta.
         assert_eq!(transcript.status(), Status::Streaming);
+    }
+
+    #[test]
+    fn a_turn_working_before_any_prompt_takes_the_first_as_its_own() {
+        let mut transcript = Transcript::default();
+        transcript.apply(Input::Event(SessionEvent::Progress {
+            event: ProgressEvent::Phase {
+                phase: Phase::Working,
+                detail: String::new(),
+            },
+        }));
+        assert_eq!(transcript.status(), Status::Streaming);
+
+        transcript.apply(Input::Prompt("audit the nav".into()));
+        transcript.apply(Input::Prompt("and the panel".into()));
+
+        let steers: Vec<bool> = transcript.blocks().iter().map(|block| block.steer).collect();
+        assert_eq!(steers, [false, true], "the brief opens the turn; the next steers it");
     }
 
     #[test]

@@ -10,15 +10,17 @@ use super::tools::activity_line;
 /// `R_CARD` on `FAIL_STRIP` inside a 1px `FAIL_STRIP_RING`, padded
 /// `WELL_PAD_X` before and `S3` around, its parts `S4` apart: an
 /// `x-circle` in `DANGER`, why it failed (`API Error: 529 overloaded`) in
-/// `TEXT`, cut to one line, `failed · 8:14 pm` in tabular `T_SM` `TEXT_3`
+/// `TEXT`, cut to one line and tipped with `why` (the reason a Session
+/// closed mid-turn), `failed · 8:14 pm` in tabular `T_SM` `TEXT_3`
 /// (`when` the turn ended, if known), and at the right its wired presses
-/// (`strip_button`): `Retry`, which a closed Session goes without, and the
-/// sign-in of a CLI that is not signed in on another Machine.
+/// (`strip_button`): `Retry`, and the sign-in of a CLI that is not signed
+/// in on another Machine.
 pub fn failure_strip(
     key: u64,
     words: SharedString,
+    why: Option<SharedString>,
     when: Option<String>,
-    presses: Option<AnyElement>,
+    presses: AnyElement,
 ) -> Div {
     let stamp = match when {
         Some(when) => format!("failed \u{b7} {when}"),
@@ -47,10 +49,12 @@ pub fn failure_strip(
         .child(icon(icons::X_CIRCLE, theme::ICON_SM, DANGER))
         .child(
             div()
+                .id(("failure-words", key as usize))
                 .flex_1()
                 .min_w_0()
                 .truncate()
                 .text_color(rgb(TEXT))
+                .when_some(why, |words, why| words.tooltip(ferrite_ui::menu::tooltip(why)))
                 .child(words),
         )
         .child(components::tabular(
@@ -61,7 +65,7 @@ pub fn failure_strip(
                 .text_color(rgb(TEXT_3))
                 .child(stamp),
         ))
-        .children(presses)
+        .child(presses)
 }
 
 /// A press on the strip, `Retry` among them: the shared plain text button.

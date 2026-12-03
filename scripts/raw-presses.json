@@ -5,7 +5,7 @@
   "crates/ferrite-cockpit/src/cockpit/beside.rs": 2,
   "crates/ferrite-cockpit/src/cockpit/browser/chrome.rs": 1,
   "crates/ferrite-cockpit/src/cockpit/browser/dialog.rs": 1,
-  "crates/ferrite-cockpit/src/cockpit/columns.rs": 3,
+  "crates/ferrite-cockpit/src/cockpit/columns.rs": 2,
   "crates/ferrite-cockpit/src/cockpit/context_menu.rs": 2,
   "crates/ferrite-cockpit/src/cockpit/head_cards.rs": 1,
   "crates/ferrite-cockpit/src/cockpit/lightbox.rs": 6,

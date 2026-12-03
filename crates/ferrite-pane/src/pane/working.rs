@@ -346,8 +346,9 @@ pub(crate) fn turn_fold(
 
 /// The live row at a running turn's tail (T3's `work-live` and `Thinking`
 /// rows): the newest step of its trailing `work` — `Running sed`, the
-/// program alone (`text::live_words`), or once it finished `Ran sed` — or,
-/// with no call there, `Thinking` (a phase that is not the model's own
+/// program alone (`text::live_words`), or once it finished `Ran sed`; a
+/// working subagent by its task — or, with no call there, `Thinking` (a
+/// phase that is not the model's own
 /// work, by name). Its width hugs its words, which shimmer on the Pane
 /// holding the keyboard. A thought in that work stands over it, as its
 /// leading heading or first sentence (`text::live_thought_line`), four
@@ -365,6 +366,9 @@ fn live_row(live: &Live, work: &[Block], disclosure: Option<LineDisclosure>) -> 
         .min_by_key(|tool| tool.state != ToolState::Running);
     let (selector, words) = match (&live.phase, tool) {
         (Some(phase), _) => ("live-phase", phase.clone()),
+        (None, Some(tool)) if crate::pane::is_agent(tool, |_| true) => {
+            ("live-call", text::agent_title(tool))
+        }
         (None, Some(tool)) => ("live-call", text::live_words(tool)),
         (None, None) => ("live-thinking", "Thinking".to_owned()),
     };

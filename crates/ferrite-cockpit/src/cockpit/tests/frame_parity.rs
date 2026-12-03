@@ -286,9 +286,10 @@ fn retry_re_sends_the_failed_turns_prompt(cx: &mut TestAppContext) {
 }
 
 /// A Session that closes mid-turn failed that turn: the strip says so,
-/// and offers no `Retry`, there being no Session to send to.
+/// and offers `Retry`, as the prototype's `.fail` does; the send starts
+/// the Session again.
 #[gpui::test]
-fn a_session_closed_mid_turn_leaves_the_strip_without_retry(cx: &mut TestAppContext) {
+fn a_session_closed_mid_turn_still_offers_retry(cx: &mut TestAppContext) {
     let (view, fake, cx) = solo_of("frame-closed-mid-turn", cx);
     let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
     view.update(cx, |view, cx| {
@@ -313,8 +314,8 @@ fn a_session_closed_mid_turn_leaves_the_strip_without_retry(cx: &mut TestAppCont
         "the strip stands under the unfinished turn"
     );
     assert!(
-        debug_bounds(cx, format!("failure-retry-{key}")).is_none(),
-        "a closed Session has nothing to retry on"
+        debug_bounds(cx, format!("failure-retry-{key}")).is_some(),
+        "a send starts the closed Session again"
     );
 }
 

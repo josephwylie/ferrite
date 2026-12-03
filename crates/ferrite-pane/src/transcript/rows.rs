@@ -137,11 +137,13 @@ impl RowKind {
 /// the prototype's at Standard and scaling with the reading size. Blocks
 /// stand `S7` apart (`.tx`). A prompt and a turn's answer carry that `S7`
 /// at their own foot (`TranscriptView::foot`), where their actions hang
-/// under the pointer, so the row after them stands flush. Inside a turn's
-/// work (`.work`) its steps touch, and its narration, visuals, agents
-/// started together and steps stand `S5` apart. A row that answers the one above it (a decision
-/// record, an interrupted or failed turn's end) sits flush under it.
-pub(crate) fn gap_before(previous: Option<RowKind>, kind: RowKind, reading: f32) -> f32 {
+/// under the pointer, so the row after them stands flush. Steps touch.
+/// Inside an opened fold (`.work`, `folded`) a turn's narration, visuals,
+/// agents started together and steps stand `S5` apart; in the running
+/// turn they are blocks of the column, `S7` apart. A row that answers the
+/// one above it (a decision record, an interrupted or failed turn's end)
+/// sits flush under it.
+pub(crate) fn gap_before(previous: Option<RowKind>, kind: RowKind, folded: bool, reading: f32) -> f32 {
     use ferrite_ui::theme;
     use RowKind::*;
     let pad = |step| theme::tx_scaled(step, reading);
@@ -153,7 +155,7 @@ pub(crate) fn gap_before(previous: Option<RowKind>, kind: RowKind, reading: f32)
     match (previous, kind) {
         (_, TurnEnd | Meta) | (Prompt | Answer { narration: false }, _) => 0.,
         (previous, kind) if step(previous) && step(kind) => 0.,
-        (previous, kind) if work(previous) && work(kind) => pad(theme::S5),
+        (previous, kind) if folded && work(previous) && work(kind) => pad(theme::S5),
         _ => pad(theme::S7),
     }
 }
@@ -452,10 +454,12 @@ impl Projection<'_> {
 }
 
 /// Where the live row's work starts, while a turn runs (`None` when none
-/// does): the last run (`run_at`) of the turn's trailing work
-/// (`turns::trailing_work`), the one still going. The runs that ended
-/// before it keep their rows over the live row, as the prototype's `Read 3
-/// files` stands over `Editing theme.rs`.
+/// does): the newest step of the turn's trailing work
+/// (`turns::trailing_work`) and the steps of its run (`run_at`) still going
+/// beside it. The runs that ended before it keep their rows over the live
+/// row, as the prototype's `Read 3 files` stands over `Editing theme.rs`,
+/// and so do the calls of its own run that settled, as its `Ran 2 commands
+/// and changed 1 file` stands over `Editing shelf.rs`.
 fn live_start(blocks: &[Block], shape: &RowShape) -> Option<usize> {
     shape.working?;
     let from = turns::open_turn(blocks).map_or(0, |prompt| prompt + 1);
@@ -464,15 +468,31 @@ fn live_start(blocks: &[Block], shape: &RowShape) -> Option<usize> {
     let Some(last) = (start..blocks.len()).rev().find(|at| draws(&blocks[*at])) else {
         return Some(start);
     };
+    let settled =
+        |block: &Block| matches!(&block.body, Body::Tool(tool) if tool.state != ToolState::Running);
     let run = run_at(&blocks[last], shape);
     let mut first = last;
     for at in (start..last).rev().filter(|at| draws(&blocks[*at])) {
-        if run.is_none() || run_at(&blocks[at], shape) != run {
+        if run.is_none() || run_at(&blocks[at], shape) != run || settled(&blocks[at]) {
             break;
         }
         first = at;
     }
     Some(first)
+}
+
+/// With no work trailing the running turn, the agent call still working in
+/// it, which the live row names as the prototype's live row names its
+/// working subagent; else nothing.
+fn running_agent<'a>(blocks: &'a [Block], shape: &RowShape) -> &'a [Block] {
+    let from = turns::open_turn(blocks).map_or(0, |prompt| prompt + 1);
+    (from..blocks.len())
+        .rev()
+        .find(|at| {
+            matches!(&blocks[*at].body, Body::Tool(tool)
+                if tool.state == ToolState::Running && run_of(tool, shape) == Some(Run::Agents))
+        })
+        .map_or(&[], |at| &blocks[at..=at])
 }
 
 /// What the live row opens, keying the running turn's trailing work: its
@@ -553,18 +573,24 @@ fn is_gated(tool: &ToolBlock, shape: &RowShape) -> bool {
 
 /// The failed turn end the failure strip speaks for: the last turn's,
 /// when it failed and the strip stands at the tail, so the failure shows
-/// once (`CockpitView::failure_tail`). An earlier failed turn keeps its
-/// stamp.
-fn struck_failure(blocks: &[Block], shape: &RowShape) -> Option<usize> {
+/// once (`CockpitView::failure_tail`), and with it the notice of why its
+/// Session closed when the turn ended unfinished, which the strip carries
+/// as its words' tip. An earlier failed turn keeps its stamp.
+fn struck_failure(blocks: &[Block], shape: &RowShape) -> Option<Range<usize>> {
+    use ferrite_core::{transcript::TurnEnd, TurnOutcome};
     shape.tail?;
     let at = blocks
         .iter()
         .rposition(|block| matches!(block.body, Body::TurnEnd(_) | Body::Prompt(_)))?;
-    matches!(
-        &blocks[at].body,
-        Body::TurnEnd(end) if matches!(end.outcome, ferrite_core::TurnOutcome::Error(_))
-    )
-    .then_some(at)
+    let Body::TurnEnd(end) = &blocks[at].body else {
+        return None;
+    };
+    let TurnOutcome::Error(message) = &end.outcome else {
+        return None;
+    };
+    let closing = message == TurnEnd::UNFINISHED
+        && matches!(blocks.get(at + 1).map(|block| &block.body), Some(Body::Notice(_)));
+    Some(at..at + 1 + usize::from(closing))
 }
 
 /// The day a prompt was sent, when its stamp says (`clock::parse_local`).
@@ -778,7 +804,7 @@ fn project(blocks: &[Block], shape: &RowShape, reading: f32) -> Vec<Rc<Transcrip
             // Bash`), whose call's own row is its account, as the approved
             // transcript draws it; where the Thread works, which the head
             // and the Panel say; and a completed turn's end.
-            _ if projection.skips(block) || struck == Some(index - 1) => {}
+            _ if projection.skips(block) || struck.as_ref().is_some_and(|struck| struck.contains(&(index - 1))) => {}
             _ => rows.push(row(
                 RowId::Block(block.id),
                 std::slice::from_ref(block),
@@ -788,7 +814,10 @@ fn project(blocks: &[Block], shape: &RowShape, reading: f32) -> Vec<Rc<Transcrip
         }
     }
     if let Some(key) = shape.live {
-        let work = live.map_or(&[][..], |live| &blocks[live..]);
+        let work = match live.map_or(&[][..], |live| &blocks[live..]) {
+            [] => running_agent(blocks, shape),
+            work => work,
+        };
         let mut tail = row(RowId::LiveTail, work, None, RowKind::LiveTail);
         tail.tail_key = Some(key);
         rows.push(tail);
@@ -814,9 +843,15 @@ fn project(blocks: &[Block], shape: &RowShape, reading: f32) -> Vec<Rc<Transcrip
             _ => {}
         }
     }
+    let opened: std::collections::HashSet<BlockId> = folds
+        .values()
+        .filter(|fold| shape.open_folds.contains(&fold.prompt))
+        .flat_map(|fold| fold.hidden.iter().copied())
+        .collect();
     let mut previous = None;
     for row in rows.iter_mut() {
-        row.gap = gap_before(previous, row.kind, reading)
+        let folded = row.blocks.first().is_some_and(|block| opened.contains(&block.id));
+        row.gap = gap_before(previous, row.kind, folded, reading)
             + if previous.is_none() {
                 shape.top_pad
             } else {
@@ -1019,11 +1054,11 @@ mod tests {
         }
     }
 
-    /// While a turn runs, its header stands under its prompt and its
-    /// trailing work is one live row at its tail (the running call is no
-    /// longer hidden: the live row is it). Opened, the work shows above the
-    /// live row; prose ends the trailing work, and an agent keeps its own
-    /// row.
+    /// While a turn runs, its header stands under its prompt and the call
+    /// in flight is one live row at its tail (the running call is no longer
+    /// hidden: the live row is it), its settled run-mates over it. Opened,
+    /// the work shows above the live row; prose ends the trailing work, and
+    /// an agent keeps its own row.
     #[test]
     fn a_running_turn_heads_with_its_header_and_ends_on_its_live_row() {
         use RowKind::*;
@@ -1035,16 +1070,19 @@ mod tests {
         let rows = TranscriptRows::new(transcript.blocks(), &running(), READING);
         let ids: Vec<_> = rows.rows().iter().map(|row| row.id().clone()).collect();
         assert_eq!(ids[1], RowId::Working);
-        assert_eq!(ids[2], RowId::LiveTail);
-        assert_eq!(kinds(&transcript, &running()), [Prompt, Working, LiveTail]);
+        assert_eq!(ids[3], RowId::LiveTail);
+        assert_eq!(kinds(&transcript, &running()), [Prompt, Working, Activity, LiveTail]);
         assert_eq!(
-            calls(&rows)[2],
-            (LiveTail, vec!["first".to_string(), "run".into()]),
-            "the live row stands for the trailing work"
+            calls(&rows)[2..],
+            [
+                (Activity, vec!["first".to_string()]),
+                (LiveTail, vec!["run".to_string()]),
+            ],
+            "the live row stands for the call in flight"
         );
         assert_eq!(
             live_anchor(transcript.blocks(), &running()),
-            Some(DisclosureId::Group("first".into()))
+            Some(DisclosureId::Group("run".into()))
         );
         let open = RowShape {
             live_open: true,
@@ -1069,8 +1107,9 @@ mod tests {
                 (Group, vec!["first".to_string(), "run".into()]),
                 (Answer { narration: true }, vec![]),
                 (Activity, vec!["agent".to_string()]),
-                (LiveTail, vec![]),
-            ]
+                (LiveTail, vec!["agent".to_string()]),
+            ],
+            "with no work after it, the live row names the agent still working"
         );
     }
 
@@ -1483,6 +1522,27 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    /// A Session that closed mid-turn: the strip speaks for the unfinished
+    /// turn and for the notice of why it closed, as the prototype's `.fail`
+    /// stands alone under the turn's steps.
+    #[test]
+    fn a_session_closed_mid_turn_leaves_its_reason_to_the_strip() {
+        let mut transcript = Transcript::default();
+        prompt(&mut transcript, "one");
+        text(&mut transcript, "Trying.");
+        transcript.apply(Input::Event(SessionEvent::Closed {
+            reason: "claude CLI exited: exit status: 1".into(),
+        }));
+        let strip = RowShape {
+            tail: Some(1),
+            ..shape()
+        };
+        let struck = kinds(&transcript, &strip);
+        assert!(!struck.contains(&RowKind::TurnEnd) && !struck.contains(&RowKind::Notice));
+        let kept = kinds(&transcript, &shape());
+        assert!(kept.contains(&RowKind::TurnEnd) && kept.contains(&RowKind::Notice));
     }
 
     /// A turn sent on another day than the one before it opens under its
@@ -2010,9 +2070,10 @@ mod tests {
 
     /// The prototype's rhythm (at Standard): blocks stand `S7` apart, a
     /// prompt and an answer carrying it at their foot (so the row after
-    /// them stands flush); a turn's steps touch, its narration, visuals,
-    /// agents started together and steps stand `S5` apart; a row that answers the one above it
-    /// hangs flush; the first row stands on the body's top padding alone.
+    /// them stands flush); a turn's steps touch, and inside an opened fold
+    /// its narration, visuals, agents started together and steps stand
+    /// `S5` apart; a row that answers the one above it hangs flush; the
+    /// first row stands on the body's top padding alone.
     #[test]
     fn the_gap_table_lists_the_work_and_spaces_the_blocks() {
         use ferrite_ui::theme::{S5, S7};
@@ -2050,8 +2111,16 @@ mod tests {
             (Some(Meta), Tail, S7),
         ] {
             assert_eq!(
-                gap_before(previous, kind, READING),
+                gap_before(previous, kind, true, READING),
                 gap,
+                "{previous:?} -> {kind:?}"
+            );
+        }
+        // The running turn's work, in no fold: blocks of the column.
+        for (previous, kind) in [(narration, Activity), (Activity, narration), (Group, Agents)] {
+            assert_eq!(
+                gap_before(Some(previous), kind, false, READING),
+                S7,
                 "{previous:?} -> {kind:?}"
             );
         }
@@ -2092,16 +2161,16 @@ mod tests {
             // The type table's line for the size (`TX_LINE_RATIO`).
             let line = ferrite_ui::theme::prose_line_height(reading);
             assert_eq!(
-                gap_before(Some(call), Prompt, reading),
+                gap_before(Some(call), Prompt, false, reading),
                 tx_scaled(S7, reading),
                 "{size:?}"
             );
             assert_eq!(
-                gap_before(Some(narration), call, reading),
+                gap_before(Some(narration), call, true, reading),
                 tx_scaled(S5, reading),
                 "{size:?}"
             );
-            assert_eq!(gap_before(Some(call), call, reading), 0.);
+            assert_eq!(gap_before(Some(call), call, false, reading), 0.);
             assert_eq!(
                 line,
                 ferrite_ui::theme::answer_line_height(size),
