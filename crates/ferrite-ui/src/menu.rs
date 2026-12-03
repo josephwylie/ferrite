@@ -43,6 +43,12 @@ pub fn float() -> Div {
     components::floating_surface().p(px(0.))
 }
 
+/// A menu of rows' whole width, its rows `rows` across: the floating
+/// surface's `S2` stands round them.
+pub fn rows_float_w(rows: f32) -> f32 {
+    rows + 2. * S2
+}
+
 /// A float's head row: its title in `TEXT` at `W_LABEL`, and at the
 /// right whatever the caller adds (its command, a verb), in `TEXT_2`.
 pub fn head(title: impl Into<SharedString>) -> Div {
@@ -617,9 +623,10 @@ pub struct ChoiceMenu {
     /// Without one it drops below its trigger (the Subagents strip, across
     /// the card's top), where the kit hangs it.
     pub place: Option<components::FloatPlace>,
-    /// A fixed width — a placed menu states one, so it lands whole on its
-    /// first frame; else it hugs its rows between `CHOICE_MENU_MIN_W` and
-    /// `SLASH_MENU_W`.
+    /// A fixed width of its rows, the float's `S2` round them
+    /// (`rows_float_w`) — a placed menu states one, so it lands whole on
+    /// its first frame; else it hugs its rows between `CHOICE_MENU_MIN_W`
+    /// and `SLASH_MENU_W`.
     pub width: Option<f32>,
 }
 
@@ -930,12 +937,12 @@ impl ChoiceContent {
                 lit,
             })
         });
-        let mut surface = float()
+        let mut surface = components::floating_surface()
             .debug_selector(|| "choice-menu".into())
             .key_context("PopupMenu")
             .track_focus(&self.focus)
             .map(|surface| match self.width {
-                Some(width) => surface.w(px(width)),
+                Some(rows) => surface.w(px(rows_float_w(rows))),
                 None => surface.min_w(px(CHOICE_MENU_MIN_W)).max_w(px(SLASH_MENU_W)),
             })
             .on_action({
@@ -1116,7 +1123,7 @@ impl ChoiceContent {
         // Placed from the trigger the last frame laid out — a trigger is
         // drawn before it can open its menu — so the menu stands in place
         // on its first frame.
-        let width = self.width.unwrap_or(CHOICE_MENU_MIN_W);
+        let width = self.width.map_or(CHOICE_MENU_MIN_W, rows_float_w);
         let (left, top) = trigger.map_or((place.limit_right, place.floor), |trigger| {
             (f32::from(trigger.left()), f32::from(trigger.top()))
         });
@@ -1175,10 +1182,10 @@ impl ChoiceContent {
         )
     }
 
-    /// The open submenu: its own float, `submenu.width` wide, a `✓` on the
-    /// choice in force, `sub` the cursor row the keyboard fills; then its
-    /// own submenu rows, each with its `›`, the one at `open` open beside
-    /// it. Resting on one opens it; resting on a choice shuts it.
+    /// The open submenu: its own float, its rows `submenu.width` wide, a
+    /// `✓` on the choice in force, `sub` the cursor row the keyboard fills;
+    /// then its own submenu rows, each with its `›`, the one at `open` open
+    /// beside it. Resting on one opens it; resting on a choice shuts it.
     fn sub_surface(
         self: &Rc<Self>,
         submenu: &Submenu,
@@ -1240,14 +1247,14 @@ impl ChoiceContent {
                 }),
             );
         }
-        float()
+        components::floating_surface()
             .debug_selector(|| "choice-submenu".into())
-            .w(px(submenu.width))
+            .w(px(rows_float_w(submenu.width)))
             .child(rows)
     }
 
     /// The list open furthest out (a plugin's commands): its own float,
-    /// `deep.width` wide, `at` the cursor row the keyboard fills.
+    /// its rows `deep.width` wide, `at` the cursor row the keyboard fills.
     fn deep_surface(self: &Rc<Self>, deep: &Submenu, at: Option<usize>) -> Div {
         let mut rows = div()
             .id("choice-deep-rows")
@@ -1272,9 +1279,9 @@ impl ChoiceContent {
                 }),
             );
         }
-        float()
+        components::floating_surface()
             .debug_selector(|| "choice-deep-menu".into())
-            .w(px(deep.width))
+            .w(px(rows_float_w(deep.width)))
             .child(rows)
     }
 }

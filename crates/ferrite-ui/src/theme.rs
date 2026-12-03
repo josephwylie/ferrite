@@ -1392,9 +1392,9 @@ pub const SLASH_MENU_W: f32 = 30.0 * S6;
 /// `S6` inside each window edge (T3's
 /// `min(21rem, 100vw - 2rem)`).
 pub const WORKSPACE_MENU_W: f32 = 21.0 * S6;
-/// The Composer's menus: the menus its chips open, the permission menu
-/// and the `+` menu, at the prototype's (its mode and attach floats: 220
-/// inside their `S2`). A submenu opens `S1` beside its menu.
+/// The Composer's menus at the prototype's: the permission float across
+/// (220 inside its `S2`), and the `+` float's rows (228, so 236 across)
+/// and its submenus'. A submenu opens `S1` beside its menu.
 pub const CHIP_MENU_W: f32 = 228.0;
 /// The model picker, the prototype's model float: 440 inside its `S2`,
 /// the provider rail and the Reasoning column at the prototype's widths

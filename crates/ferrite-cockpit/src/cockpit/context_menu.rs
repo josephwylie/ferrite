@@ -1188,7 +1188,7 @@ impl CockpitView {
         let mut shell = menu::shell()
             .shadow(Vec::new())
             .when_some(open.target.rows_w(), |shell, rows| {
-                shell.w(px(rows + 2. * ferrite_ui::theme::S2))
+                shell.w(px(menu::rows_float_w(rows)))
             });
         // Where the open submenu's parent row stands: the submenu's top.
         let mut parent_top = px(ferrite_ui::theme::S2);
