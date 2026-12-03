@@ -140,6 +140,17 @@ impl Operator {
         self.settle();
     }
 
+    /// Rest the pointer on the middle of what `id` names, still for a
+    /// second: what waits on a resting pointer (a tooltip) has come.
+    #[track_caller]
+    pub(super) fn rest_on(&mut self, id: &str) {
+        let at = self.bounds(id).center();
+        self.cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        self.cx.simulate_mouse_move(at + gpui::point(px(1.), px(0.)), None, gpui::Modifiers::none());
+        self.cx.executor().advance_clock(Duration::from_secs(1));
+        self.cx.run_until_parked();
+    }
+
     /// The provider says `event` on the first Session's stream.
     pub(super) fn hear(&mut self, event: SessionEvent) {
         self.hear_on(0, event);
@@ -259,6 +270,20 @@ impl Operator {
     #[track_caller]
     pub(super) fn below(&mut self, lower: &str, upper: &str) -> bool {
         self.bounds(lower).top() >= self.bounds(upper).bottom()
+    }
+
+    /// How far under `upper`'s bottom edge `lower`'s top is drawn, in
+    /// pixels: negative where they overlap.
+    #[track_caller]
+    pub(super) fn gap_below(&mut self, lower: &str, upper: &str) -> f32 {
+        f32::from(self.bounds(lower).top() - self.bounds(upper).bottom())
+    }
+
+    /// How far `a`'s left and right edges are drawn from `b`'s, in pixels.
+    #[track_caller]
+    pub(super) fn edge_offsets(&mut self, a: &str, b: &str) -> (f32, f32) {
+        let (a, b) = (self.bounds(a), self.bounds(b));
+        (f32::from(a.left() - b.left()), f32::from(a.right() - b.right()))
     }
 
     #[track_caller]
