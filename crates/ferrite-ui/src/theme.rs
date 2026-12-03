@@ -1577,8 +1577,8 @@ pub const MOTION_SLOT_CLOSE: Timing = Timing { ms: 200, ease: EASE_SNAP };
 /// The image viewer's zoom between fit and actual size.
 pub const MOTION_IMAGE_ZOOM: Timing = Timing { ms: 240, ease: EASE_EXPO };
 /// What a row shows under the pointer: a turn fold's words brightening, a
-/// receded nav card coming up to full, a slim row's time giving way to its
-/// action.
+/// message's actions fading in, a receded nav card coming up to full, a
+/// slim row's time giving way to its action.
 pub const MOTION_HOVER_REVEAL: Timing = Timing { ms: 150, ease: EASE_STANDARD };
 /// A nav fold (a Project, a Group, a shelf) opening and shutting.
 pub const MOTION_FOLD: Timing = Timing { ms: 150, ease: EASE_OUT_CSS };
@@ -1595,8 +1595,6 @@ pub const MOTION_SCROLL_MAX_MS: u64 = 200;
 /// Scroll to end shows this long after it is first wanted, so it never
 /// flashes through a thread switch; it hides at once.
 pub const SCROLL_END_SHOW_DELAY_MS: u64 = 150;
-/// A message's actions under the pointer, in and out.
-pub const MOTION_ACTIONS: Timing = Timing { ms: 200, ease: EASE_STANDARD };
 /// A toast comes in sliding its own height out from under its edge, and
 /// leaves shrinking to `MOTION_TOAST_OUT_SCALE` as it fades.
 pub const MOTION_TOAST: Timing = Timing { ms: 200, ease: EASE_OUT };

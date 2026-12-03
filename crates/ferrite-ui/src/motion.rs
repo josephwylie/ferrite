@@ -49,7 +49,7 @@
 //! | turn end | [`RISE_FIN`] 450ms ease-out, [`FOLD_AWAY`] 380ms standard | the turn's `Worked for` and its wrap-up rise in as its steps fold away under it: each step row on screen shuts with [`fold_body`], its gap with it, and only then do the rows go (the prototype's `.fin` and `.work.folding`) |
 //! | approval promote | [`PROMOTE_IN`] 220ms ease-out cubic | the approval card: from 0.75, 6px above, scale 0.97 from its top ([`promote_in`]) |
 //! | label roll | [`MORPH`] 180ms | the working line's words when they change ([`morph`]) |
-//! | message actions | [`ACTIONS`] 200ms standard, in and out | a message's actions under the pointer ([`hover_listener_with`]) |
+//! | message actions | [`HOVER_REVEAL`] 150ms standard, in and out | a message's actions under the pointer ([`hover_listener_with`]), the prototype's `.hact` |
 //! | send scroll | `MOTION_SCROLL_MAX_MS` 200ms at most, [`EASE_STANDARD`] | a send's prompt eases up to the top of the transcript (`S6` below it) for Chromium's smooth-scroll length, `min(√Δpx, 12) / 60` s, re-measured each frame so rows growing under it are absorbed; any scroll by the operator stops it where it stands; the bubble's pop starts when it lands (`transcript/scroll.rs`) |
 //! | scroll to end | shows `SCROLL_END_SHOW_DELAY_MS` 150ms after it is wanted, hides at once; its click rides the send scroll's ease to the tail | the transcript's Scroll to end pill: no fade either way, its ring blending over [`HOVER_FADE`] |
 //! | chip in | [`CHIP_IN`] 300ms `cubic-bezier(.2,.9,.3,1)`, 0.95 → 1 about its centre | an attachment added to a draft's tray ([`chip_in`]); never what the tray held when it was first drawn, nor a sent prompt's |
@@ -357,8 +357,6 @@ pub const HOVER_FADE: MotionSpec = timed(theme::MOTION_BUTTON_HOVER);
 pub const HOVER_ROW: MotionSpec = timed(theme::MOTION_CONTROL_HOVER);
 /// A control's press and release (`pressable`).
 pub const PRESS: MotionSpec = timed(theme::MOTION_PRESS);
-/// A message's actions under the pointer, in and out, with no wait.
-pub const ACTIONS: MotionSpec = timed(theme::MOTION_ACTIONS);
 /// Every disclosure chevron's quarter turn.
 pub const CHEVRON: MotionSpec = timed(theme::MOTION_CHEVRON);
 /// A nav fold opening and shutting (`fold_body`).
@@ -2085,8 +2083,8 @@ pub fn hover_row_in(
     hover_listener_in(key, HOVER_ROW, HOVER_ROW, view)
 }
 
-/// [`hover_listener`] blending in over `enter` and out over `leave` (a
-/// message's actions: in after a beat, out at once).
+/// [`hover_listener`] blending in over `enter` and out over `leave`: what
+/// a row reveals under the pointer, slower than a control's own hover.
 pub fn hover_listener_with(
     key: SharedString,
     enter: MotionSpec,
@@ -2470,7 +2468,6 @@ mod tests {
         let mid = delayed.progress_at(ms(160));
         assert!(mid > 0.0 && mid < 1.0, "moving {mid}");
         assert_eq!(delayed.progress_at(ms(220)), 1.0);
-        assert_eq!(ACTIONS.duration(), ms(200), "a message's actions do not wait");
     }
 
     /// What stood leaves as it goes, for its exit and no longer; the same

@@ -121,13 +121,13 @@ pub(super) fn actions_key(message: &SharedString) -> SharedString {
     format!("actions:{message}").into()
 }
 
-/// The pointer on a message: its actions fade in and out over 200ms with
-/// no wait (`motion::ACTIONS`, T3's).
+/// The pointer on a message: its actions fade in and out with no wait
+/// (`motion::HOVER_REVEAL`, the prototype's `.hact`).
 pub(super) fn actions_listener(message: &SharedString) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
     ferrite_ui::motion::hover_listener_with(
         actions_key(message),
-        ferrite_ui::motion::ACTIONS,
-        ferrite_ui::motion::ACTIONS,
+        ferrite_ui::motion::HOVER_REVEAL,
+        ferrite_ui::motion::HOVER_REVEAL,
     )
 }
 
