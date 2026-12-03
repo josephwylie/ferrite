@@ -414,14 +414,14 @@ impl NavView {
         }
     }
 
-    /// A Thread's title cell: the rename field while it edits (a row has
-    /// no room for its keys' hint), else its title, whose second click
+    /// A Thread's title cell: the rename field while it edits, its well
+    /// hung into the row's `S4` gap, else its title, whose second click
     /// renames it.
     fn thread_title(&self, inputs: &NavInputs, row: &crate::ThreadRow, cx: &mut Context<Self>) -> AnyElement {
         let thread = row.key;
         if let Some((editing, editor)) = &inputs.rename {
             if *editing == thread {
-                return ferrite_ui::components::rename_field(editor.clone(), false)
+                return ferrite_ui::field::in_place(editor.clone(), ferrite_ui::theme::S4)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),

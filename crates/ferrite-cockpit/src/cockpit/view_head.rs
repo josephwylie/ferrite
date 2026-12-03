@@ -312,7 +312,7 @@ impl CockpitView {
     fn view_title(&self, thread: ThreadKey, cx: &mut Context<Self>) -> AnyElement {
         if let Some((RenameTarget::ViewTitle(editing), editor)) = self.rename.shown() {
             if editing == thread {
-                return rename_field(editor.clone(), true)
+                return ferrite_ui::field::in_place(editor.clone(), theme::S2)
                     .occlude()
                     .font_weight(theme::W_LABEL)
                     .text_color(rgb(theme::TEXT))

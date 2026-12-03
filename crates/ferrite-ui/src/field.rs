@@ -1,6 +1,7 @@
 //! A field on a sheet, the prototype's text field (`.citepop input`): its
 //! label over a `CTL` box at `R_CTL` on a `HOVER` fill, `S4` in, that holds
-//! a live editor in 12px words, one row high or three for prose.
+//! a live editor in 12px words, one row high or three for prose; and the
+//! same box in a title's place while it is renamed (`in_place`).
 
 use gpui::prelude::*;
 use gpui::{div, px, rgb, Div, SharedString};
@@ -62,6 +63,27 @@ pub fn shown_path(prefix: SharedString, name: SharedString, action: impl IntoEle
                 .child(components::text_ui().flex_shrink_0().child(name)),
         )
         .child(div().flex_shrink_0().child(action))
+}
+
+/// A field in a title's place, renaming it: the field's box with no
+/// label, `CTL` high at `R_CTL` on `HOVER`, its well hung `hang` (the gap
+/// the title keeps before it) out past the title's left edge and padded
+/// back by as much, so the words being edited sit exactly where the
+/// title's did, in the title's own face. The caret alone says the
+/// keyboard is in it.
+pub fn in_place(editor: impl IntoElement, hang: f32) -> Div {
+    div()
+        .debug_selector(|| "rename-field".into())
+        .flex()
+        .items_center()
+        .flex_1()
+        .min_w_0()
+        .h(px(CTL))
+        .ml(px(-hang))
+        .px(px(hang))
+        .rounded(px(R_CTL))
+        .bg(HOVER)
+        .child(div().flex_1().min_w_0().child(editor))
 }
 
 /// A one-line field: its label over the field's box, `CTL` high, the

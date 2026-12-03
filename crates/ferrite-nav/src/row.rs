@@ -208,13 +208,14 @@ fn draw(
         None
     };
     // The title takes what the row leaves it and cuts with an ellipsis; a
-    // rename field in its place takes it whole.
+    // rename field in its place takes it whole, its well hung into the gap
+    // before it.
     let title = tagged(div(), live, "nav-title", id)
         .flex()
         .flex_col()
         .flex_1()
         .min_w_0()
-        .truncate()
+        .when(!editing, |title| title.truncate())
         .text_size(px(T_MD))
         .line_height(px(LH_LG))
         .text_color(ink)

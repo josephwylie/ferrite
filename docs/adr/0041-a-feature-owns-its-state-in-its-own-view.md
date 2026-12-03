@@ -1516,8 +1516,8 @@ Cockpit, and each of its tests opened a Cockpit window.
   factory, not a door in the inputs, since a row's Snooze button comes
   and goes with the row. The machine notices (`MachineNotice`) and their
   reconnect grace are the view's; the rename field's look is
-  `ferrite_ui::components::rename_field`, which the board's title
-  rename shares. The root keeps what the rest of the window decides: the list
+  `ferrite_ui::field::in_place`, which the board's title rename
+  shares. The root keeps what the rest of the window decides: the list
   and its order (`listed_threads`, `thread_order`), the notice, the
   shelves' folds, the Filter and Snooze rows, a Park's undo
   (`nav_undo.rs`) and the keys that move focus to the list

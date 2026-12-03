@@ -1104,6 +1104,15 @@ def s_rename(look):
     look.run.wait("rename-field")
 
 
+@state("rename-row", "Renaming a sidebar row's title in place, from its menu.", panel=False)
+def s_rename_row(look):
+    look.main("")
+    look.run.click(f"nav-thread-{look.mains[look.shown]}", right=True)
+    look.run.wait("context-menu")
+    look.run.key("r")
+    look.run.wait("rename-field")
+
+
 @state("panel-tab-menu", "A side panel tab's menu (right press).")
 def s_panel_tab_menu(look):
     look.main("")
