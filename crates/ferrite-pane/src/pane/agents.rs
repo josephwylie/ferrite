@@ -352,7 +352,7 @@ pub(crate) fn render_agent(
 /// How an agent stands, in its row's `ICON`-wide mark slot: the working
 /// orbs while it works or waits, a check in `TEXT_3` once done, an x in
 /// `DANGER` failed or `TEXT_3` stopped.
-fn run_mark(run: AgentRun) -> AnyElement {
+fn run_mark(run: AgentRun) -> work_row::StepMark {
     let working = matches!(run, AgentRun::Running | AgentRun::Waiting);
     let icon = |glyph, ink| icons::icon(glyph, theme::ICON_SM, ink).into_any_element();
     let mark = match run {
@@ -361,9 +361,12 @@ fn run_mark(run: AgentRun) -> AnyElement {
         AgentRun::Failed => icon(icons::CLOSE, theme::DANGER),
         AgentRun::Stopped => icon(icons::CLOSE, TEXT_3),
     };
-    work_row::mark_slot(theme::ICON, mark)
-        .when(working, |slot| slot.debug_selector(|| "agent-running".into()))
-        .into_any_element()
+    let mark = work_row::StepMark::new(theme::ICON, mark);
+    if working {
+        mark.named("agent-running")
+    } else {
+        mark
+    }
 }
 
 /// What an agent row draws besides its call: how its agent stands (none

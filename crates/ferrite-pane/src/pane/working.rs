@@ -337,7 +337,7 @@ pub(crate) fn turn_fold(face: FoldFace, control: work_row::StepControl, cx: &gpu
         ))
         .child(words)
         .children(time);
-    work_row::step_row(face.key, "turn-fold".into(), control, row, cx)
+    work_row::step_row(face.key, "turn-fold".into(), control, None, row, cx)
 }
 
 /// The live row at a running turn's tail (T3's `work-live` and `Thinking`
@@ -392,9 +392,7 @@ fn live_row(
     };
     let row = row_words()
         .h(px(theme::CTL_SM))
-        .gap(px(theme::S4))
         .text_size(px(theme::T_MD))
-        .child(working_mark(live.spinning))
         .child(face);
     let control = work_row::StepControl {
         press: disclosure.map(|disclosure| {
@@ -403,7 +401,8 @@ fn live_row(
         }),
         targeted: None,
     };
-    let row = work_row::step_row("live-row".into(), selector.into(), control, row, cx);
+    let mark = Some(working_mark(live.spinning));
+    let row = work_row::step_row("live-row".into(), selector.into(), control, mark, row, cx);
     div()
         .flex()
         .flex_col()
@@ -438,16 +437,12 @@ fn live_row(
 
 /// The live row's mark: the working orbs where a step row's icon stands;
 /// under reduced motion they hold still. Its selector says which.
-fn working_mark(live: bool) -> AnyElement {
-    work_row::mark_slot(theme::ICON_SM, work_row::working_orbs())
-        .debug_selector(move || {
-            if live {
-                "progress-mark-live".into()
-            } else {
-                "progress-mark-still".into()
-            }
-        })
-        .into_any_element()
+fn working_mark(live: bool) -> work_row::StepMark {
+    work_row::StepMark::new(theme::ICON_SM, work_row::working_orbs()).named(if live {
+        "progress-mark-live"
+    } else {
+        "progress-mark-still"
+    })
 }
 
 /// The tail's shape while a Session starts: nothing the provider says yet,
