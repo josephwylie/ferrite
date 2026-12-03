@@ -327,10 +327,13 @@ impl CockpitView {
         self.apply_surface(thread, SurfaceAction::Reveal { id, seen })
     }
 
-    /// A tab pressed: its Surface shows.
+    /// A tab pressed: its Surface shows, Files and the Overview read afresh
+    /// as when they open.
     pub(super) fn activate_surface(&mut self, thread: ThreadKey, id: &SurfaceId, cx: &mut Context<Self>) {
-        if *id == SurfaceId::Files {
-            self.tools.files.update(cx, |files, cx| files.refresh(thread, cx));
+        match id {
+            SurfaceId::Files => self.tools.files.update(cx, |files, cx| files.refresh(thread, cx)),
+            SurfaceId::Overview => self.refresh_context(thread, cx),
+            _ => {}
         }
         self.apply_surface(thread, SurfaceAction::Activate(id.clone()));
         cx.notify();
