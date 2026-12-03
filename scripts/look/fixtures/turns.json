@@ -542,8 +542,7 @@
          "description": "controls, cards, panes"
         },
         {
-         "label": "4, 8 and 12",
-         "description": "chips, cards, panes"
+         "label": "4, 8 and 12"
         }
        ]
       }
@@ -1051,6 +1050,17 @@
     },
     {
      "say": "Five-hour use is at 86%."
+    }
+   ]
+  },
+  {
+   "id": "side-ask",
+   "match": [
+    "Why three corners and not two?"
+   ],
+   "actions": [
+    {
+     "say": "Controls, cards and panes nest inside each other, so each needs its own size."
     }
    ]
   },

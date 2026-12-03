@@ -1259,11 +1259,25 @@ def s_tab_terminal(look):
     time.sleep(1.0)
 
 
-@state("tab-side", "The side panel's Side chat tab.")
+# The prototype's side chat: one quick question, answered.
+SIDE_QUESTION = "Why three corners and not two?"
+SIDE_ANSWER = "Controls, cards and panes nest inside each other, so each needs its own size."
+
+
+@state("tab-side", "The side panel's Side chat tab, a quick question answered.")
 def s_tab_side(look):
     # A scene of its own: the fork leaves a "forked into a new Thread" row
     # in the main transcript, which later states must not show.
     surface(look, "Side chat", scene="side")
+    look.run.click("side-chat-composer")
+    look.run.type(SIDE_QUESTION)
+    look.run.key("enter")
+    deadline = time.monotonic() + 30
+    while SIDE_ANSWER not in " ".join(look.run.text("side-chat") or []):
+        if time.monotonic() > deadline:
+            raise Refused("the side chat's answer never came")
+        time.sleep(0.3)
+    pointer_off_nav(look)
 
 
 @state("tab-background", "The side panel's Background tab: two commands running, two finished.")
