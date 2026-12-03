@@ -249,8 +249,8 @@ impl CockpitView {
     }
 
     /// A tab's title (T3's `surfaceTitle`): the singletons' names, a file's
-    /// name (a command's own), the shell's `Terminal N`, the side chat's
-    /// title.
+    /// name (a command's own), the first shell's `Terminal` and the later
+    /// ones' `Terminal N`, the side chat's title.
     fn surface_title(&self, thread: ThreadKey, id: &SurfaceId, cx: &gpui::App) -> SharedString {
         match id {
             SurfaceId::Overview => "Overview".into(),
@@ -259,6 +259,7 @@ impl CockpitView {
             SurfaceId::Background => "Background".into(),
             SurfaceId::Browser => "Browser".into(),
             SurfaceId::File(path) => self.file_surface_title(thread, path, cx),
+            SurfaceId::Terminal(1) => "Terminal".into(),
             SurfaceId::Terminal(number) => format!("Terminal {number}").into(),
             SurfaceId::SideChat(tab) => self.panel.side_chat.read(cx).title(thread, *tab),
             SurfaceId::PullRequest(number) => format!("#{number}").into(),
