@@ -777,6 +777,7 @@ impl ChangesView {
             Verb::Refresh => {
                 changes.stage_failure = None;
                 cx.emit(ChangesEvent::Read { diff, keep_shown: false });
+                cx.notify();
                 return;
             }
         }
@@ -954,18 +955,21 @@ impl ChangesView {
         use theme::*;
         let ChangesInputs { head, default_branch, scope } = inputs;
         let press = cx.listener(move |_, _: &(), _, cx| cx.emit(ChangesEvent::Scope { diff }));
-        let open = scope.up();
-        let picker = scope.button(
-            ferrite_ui::components::picker(
-                "changes-scope",
-                SharedString::from(changes.scope.label()),
-                open,
-                cx,
+        // A published PR cannot switch to a local checkout scope.
+        let picker = matches!(diff, Diff::Changes(_)).then(|| {
+            let open = scope.up();
+            scope.button(
+                ferrite_ui::components::picker(
+                    "changes-scope",
+                    SharedString::from(changes.scope.label()),
+                    open,
+                    cx,
+                )
+                .debug_selector(|| "changes-scope".into()),
+                "Scope and view",
+                move |window, cx| press(&(), window, cx),
             )
-            .debug_selector(|| "changes-scope".into()),
-            "Scope and view",
-            move |window, cx| press(&(), window, cx),
-        );
+        });
         let total = match &changes.load {
             Load::Read(files) if !files.is_empty() => {
                 let added: u32 = files.iter().map(|file| file.added).sum();
@@ -1044,7 +1048,7 @@ impl ChangesView {
                     .pb(px(S4))
                     .pl(px(S2))
                     .pr(px(S5))
-                    .child(picker)
+                    .children(picker)
                     .child(div().flex_1())
                     .children(total),
             )
