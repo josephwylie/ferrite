@@ -90,8 +90,6 @@ pub struct DetailsCard {
     /// Where the card was last drawn, `None` while it is not: the cards
     /// that hang from the Pane's head hang under it.
     pub drawn: Rc<Cell<Option<Bounds<Pixels>>>>,
-    pub top_inset: Cell<f32>,
-    pub fit_width: Cell<Option<f32>>,
     /// Where the opening control was last laid out: a press on it is the
     /// toggle's, not a press outside the card.
     opener: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -110,8 +108,6 @@ impl DetailsCard {
             measurements: Rc::default(),
             canvas: Rc::default(),
             drawn: Rc::default(),
-            top_inset: Cell::new(0.),
-            fit_width: Cell::new(None),
             opener: Rc::default(),
             previous_pages: Cell::new(0),
         }
@@ -169,37 +165,14 @@ impl DetailsCard {
 /// The corner the card hangs from, which it grows and shrinks about.
 const DETAILS_ORIGIN: motion::ScaleFrom = (1.0, 0.0);
 
-/// Whether the card stands inline beside the transcript: a readable
-/// conversation lane and 160px of usable height.
-pub fn inline(details: &DetailsCard) -> bool {
-    details.canvas.get().is_some_and(|card| {
-        let current = f32::from(card.size.width);
-        let fit = details.fit_width.get().unwrap_or(current);
-        fit >= 280. + 12. + 32. + 48. + 640. && card.size.height >= px(160. + 24. + details.top_inset.get())
-    })
-}
-
-/// The lane the card keeps beside the transcript, while it stands inline
-/// and open there (`inline_open`).
-pub(crate) fn lane_width(details: &DetailsCard, inline_open: bool) -> f32 {
-    if inline(details) && inline_open {
-        let width = details.canvas.get().map_or(0., |card| f32::from(card.size.width));
-        let lane_right = width - DETAILS_W - S5 - 32.;
-        let chat_width = TX_W.min(lane_right - 48.);
-        let left = ((width - chat_width) / 2.).min(lane_right - chat_width).max(48.);
-        (width - 2. * left - chat_width).max(0.)
-    } else {
-        0.
-    }
-}
-
-/// Draw the thread's context using the canvas placement and available
-/// density: `inline_open` as the window holds it, and `choosing` while
-/// its menu is up.
+/// The thread's details card, the prototype's `.dcard`: laid over the
+/// body's top right while open, hung from the head's foot `S4` in from the
+/// edge (below the find bar while it is open), at the density the body's
+/// height allows; `choosing` while its menu is up.
 pub(crate) fn card(
     thread: ThreadKey,
     pane: &Entity<PaneView>,
-    (inline_open, choosing): (bool, bool),
+    choosing: bool,
     details: &DetailsRead,
     asks: &PaneAsks,
     cx: &mut gpui::App,
@@ -208,43 +181,22 @@ pub(crate) fn card(
     let find_open = pane
         .read(cx).transcript()
         .is_some_and(|transcript| transcript.read(cx).find_open());
-    pane.read(cx).details.top_inset.set(if find_open {
-        2.0 * S3 + ROW - S5
-    } else {
-        0.
-    });
-    let inline = inline(&pane.read(cx).details);
-    if inline {
-        pane.read(cx).details.set_open(false);
-    }
-    let standing = if inline {
-        if inline_open {
-            Standing::Open
-        } else {
-            Standing::Hidden
-        }
-    } else {
-        pane.read(cx).details.standing(
-            motion::DIALOG,
-            cx.background_executor().now(),
-            motion::reduced_motion(cx),
-        )
-    };
+    let standing = pane.read(cx).details.standing(
+        motion::DIALOG,
+        cx.background_executor().now(),
+        motion::reduced_motion(cx),
+    );
     if standing == Standing::Hidden {
         pane.read(cx).details.drawn.set(None);
         return None;
     }
-    let top = if find_open {
-        2.0 * S3 + ROW
-    } else {
-        S5
-    };
+    let top = if find_open { 2.0 * S3 + ROW } else { 0. };
     let available = (f32::from(canvas.size.height) - top - S5).max(0.);
     let content = {
         let view = pane.read(cx);
         details(thread, &view.selected, view.details.previous_pages(), cx)?
     };
-    let width = (f32::from(canvas.size.width) - 2. * S5).clamp(0., DETAILS_W);
+    let width = (f32::from(canvas.size.width) - 2. * S4).clamp(0., DETAILS_W);
     let measured = pane.read(cx).details.measurements.clone();
     measured.borrow_mut().prepare(
         content.key(thread, width, Density::Full),
@@ -331,7 +283,7 @@ pub(crate) fn card(
                 let on_toggle = opener
                     .upgrade()
                     .is_some_and(|pane| pane.read(cx).details.on_opener(event.position));
-                (!inline && !on_toggle && !choosing).then_some(PaneAsk::CloseDetails)
+                (!on_toggle && !choosing).then_some(PaneAsk::CloseDetails)
             })
         })
         .child(body);
@@ -341,7 +293,6 @@ pub(crate) fn card(
         Standing::Leaving(left) => {
             motion::float_out(left, motion::DIALOG, card, DETAILS_ORIGIN).into_any_element()
         }
-        _ if inline => card.into_any_element(),
         _ => motion::dialog_in_casting(
             ("details-card-in", thread.thread().get() as usize),
             card,
@@ -355,8 +306,8 @@ pub(crate) fn card(
             .absolute()
             .top(px(top))
             .bottom(px(S5))
-            .left(px(S5))
-            .right(px(S5))
+            .left(px(S4))
+            .right(px(S4))
             .flex()
             .justify_end()
             .items_start()

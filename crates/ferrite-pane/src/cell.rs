@@ -226,9 +226,6 @@ pub struct ThreadInputs {
     pub facts: Option<(Option<SharedString>, Option<SharedString>)>,
     /// The Decision cards on its plane, which the cell draws.
     pub decisions: Option<crate::decision::Cards>,
-    /// Its details card stands beside the transcript when there is room
-    /// (`ThreadSurfaces::details_inline_open`).
-    pub details_inline_open: bool,
     /// The details card's menu is up, choosing what the card shows.
     pub details_menu_up: bool,
 }
@@ -574,7 +571,7 @@ fn content(
     let details_card = crate::details::card(
         thread,
         pane,
-        (inputs.details_inline_open, inputs.details_menu_up),
+        inputs.details_menu_up,
         details,
         asks,
         cx,
@@ -629,7 +626,6 @@ fn content(
         menu,
         activity_decisions,
         details: details_card,
-        details_lane_width: crate::details::lane_width(&pane.read(cx).details, inputs.details_inline_open),
         toolbar,
         resume_offer,
         // An empty Thread wears the draft's start card until its first

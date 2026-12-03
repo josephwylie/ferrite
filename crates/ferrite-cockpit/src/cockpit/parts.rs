@@ -549,7 +549,6 @@ impl CockpitView {
                 .get(thread)
                 .map(|facts| (facts.project_label.clone(), facts.branch.clone())),
             decisions,
-            details_inline_open: self.details_inline_open(index),
             details_menu_up: self
                 .context_menu()
                 .is_some_and(|menu| menu.target == super::MenuTarget::Details(thread)),

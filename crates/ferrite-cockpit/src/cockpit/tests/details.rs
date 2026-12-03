@@ -205,56 +205,6 @@ fn a_narrow_pane_keeps_the_panels_files_and_floats_the_card(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn inline_details_persist_beside_the_conversation(cx: &mut TestAppContext) {
-    let (_view, _, cx) = solo("details-inline", 2400., cx);
-    assert!(
-        cx.debug_bounds("details-card").is_some(),
-        "inline starts visible"
-    );
-    let card = cx.debug_bounds("details-card").unwrap();
-    assert_eq!(card.size.width, px(ferrite_ui::theme::DETAILS_W));
-    cx.simulate_keystrokes("escape");
-    tick(cx);
-    assert!(
-        cx.debug_bounds("details-card").is_some(),
-        "Escape keeps inline context"
-    );
-    let toggle = cx.debug_bounds("details-toggle").unwrap();
-    cx.simulate_click(toggle.center(), gpui::Modifiers::none());
-    tick(cx);
-    assert!(cx.debug_bounds("details-card").is_none());
-    cx.simulate_click(toggle.center(), gpui::Modifiers::none());
-    tick(cx);
-    assert!(cx.debug_bounds("details-card").is_some());
-    cx.simulate_resize(gpui::size(px(1000.), px(900.)));
-    tick(cx);
-    assert!(
-        cx.debug_bounds("details-card").is_none(),
-        "narrow popover starts closed"
-    );
-    cx.simulate_keystrokes("cmd-shift-b");
-    tick(cx);
-    assert!(
-        cx.debug_bounds("details-card").is_some(),
-        "narrow context is available on demand"
-    );
-    cx.simulate_keystrokes("escape");
-    tick(cx);
-    cx.simulate_resize(gpui::size(px(2400.), px(900.)));
-    tick(cx);
-    assert!(
-        cx.debug_bounds("details-card").is_some(),
-        "inline context returns without toggling"
-    );
-    cx.simulate_resize(gpui::size(px(2400.), px(200.)));
-    tick(cx);
-    assert!(
-        cx.debug_bounds("details-card").is_none(),
-        "short canvases cannot reserve an inline card"
-    );
-}
-
-#[gpui::test]
 fn the_page_keys_leave_the_transcript_alone_while_the_card_has_them(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("details-page-keys", 1);
     bind_production_keys(cx);
@@ -367,46 +317,11 @@ fn the_card_leaves_with_its_exit_and_snaps_when_motion_is_reduced(cx: &mut TestA
 }
 
 #[gpui::test]
-fn inline_visibility_outlives_pane_recreation(cx: &mut TestAppContext) {
-    let (view, thread, cx) = solo("details-durable-inline", 2400., cx);
-    cx.simulate_keystrokes("cmd-shift-b");
-    tick(cx);
-    assert!(cx.debug_bounds("details-card").is_none());
-    view.update(cx, |view, cx| {
-        view.flush_panel_persistence(cx);
-        let value = ferrite_pane::details::DetailsCard::new(cx);
-        view.panes[0].update(cx, |pane, _| pane.details = value);
-        assert!(!view.panel.surfaces.get(thread).unwrap().details_inline_open);
-        let restored = crate::cockpit::surfaces::Surfaces::saved_in(&view.prefs.dir, thread.thread()).unwrap();
-        assert!(!restored.details_inline_open);
-        cx.notify();
-    });
-    tick(cx);
-    assert!(
-        cx.debug_bounds("details-card").is_none(),
-        "rebuilding the pane keeps the thread's choice"
-    );
-    cx.simulate_resize(gpui::size(px(1000.), px(900.)));
-    tick(cx);
-    cx.simulate_keystrokes("cmd-shift-b");
-    tick(cx);
-    assert!(open(&view, cx));
-    cx.simulate_resize(gpui::size(px(2400.), px(900.)));
-    tick(cx);
-    assert!(
-        !open(&view, cx),
-        "inline mode clears transient popover visibility"
-    );
-    assert!(
-        cx.debug_bounds("details-card").is_none(),
-        "popover does not change the inline choice"
-    );
-}
-
-#[gpui::test]
 fn details_preferences_can_empty_and_restore_the_card(cx: &mut TestAppContext) {
     use ferrite_core::settings::{ContextCardItem, Settings};
     let (view, thread, cx) = solo("details-item-preferences", 2400., cx);
+    cx.simulate_keystrokes("cmd-shift-b");
+    tick(cx);
     view.update(cx, |view, cx| {
         view.change_settings(
             |settings| {
@@ -465,6 +380,8 @@ fn lineage_lists_running_agents_and_folds_the_previous_ones(cx: &mut TestAppCont
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     hold_nav_open(&view, cx);
     cx.simulate_resize(gpui::size(px(2400.), px(900.)));
+    tick(cx);
+    cx.simulate_keystrokes("cmd-shift-b");
     let emit = |event| {
         fake.streams.borrow()[0]
             .send(SessionEvent::Activity(event))
@@ -564,6 +481,8 @@ fn previous_agents_show_six_then_twelve_more_a_press(cx: &mut TestAppContext) {
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     hold_nav_open(&view, cx);
     cx.simulate_resize(gpui::size(px(2400.), px(1400.)));
+    tick(cx);
+    cx.simulate_keystrokes("cmd-shift-b");
     let emit = |event| {
         fake.streams.borrow()[0]
             .send(SessionEvent::Activity(event))
@@ -631,6 +550,8 @@ fn a_lineage_row_opens_its_agent_in_the_pane(cx: &mut TestAppContext) {
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     hold_nav_open(&view, cx);
     cx.simulate_resize(gpui::size(px(2400.), px(900.)));
+    tick(cx);
+    cx.simulate_keystrokes("cmd-shift-b");
     let key = AgentKey::new(Provider::Claude, "ui-fixture", "toolu_a");
     let mut info = AgentInfo::new(key.clone());
     info.name = Some("Atlas".into());

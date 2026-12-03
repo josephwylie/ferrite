@@ -659,7 +659,6 @@ pub struct PaneWiring {
     pub start: Option<Hero>,
     /// The Thread details card, laid over the body's top right.
     pub details: Option<AnyElement>,
-    pub details_lane_width: f32,
     /// What the Thread offers when its provider lost the conversation it
     /// saved (`resume_offer`), the first row of the Composer's stack.
     pub resume_offer: Option<AnyElement>,
@@ -765,7 +764,6 @@ pub fn render_pane(
         toolbar,
         start,
         details,
-        details_lane_width,
         resume_offer,
     } = wiring;
     let has_activity_decisions = activity_decisions.is_some();
@@ -832,7 +830,6 @@ pub fn render_pane(
             })
             .child(
                 div().flex().flex_col().flex_1().min_h_0().min_w_0()
-                    .pr(px(details_lane_width))
                     .child(retained_transcript.expect("the transcript entity is wired by CockpitView")),
             )
             .children(start.map(|project| {
