@@ -49,3 +49,87 @@ fn the_composer_box_stands_inside_the_card(cx: &mut TestAppContext) {
         assert!(cx.debug_bounds("composer-meta").is_none(), "no status line");
     }
 }
+
+/// Solo has no Pane head: the view head in the head row names the Thread
+/// (SPEC §5.2), as the nav's row does. A plan draws no meter in the
+/// chrome (its plan card carries it); the PR/CI chip is not chrome (F-11).
+#[gpui::test]
+fn the_solo_thread_is_named_by_the_view_head_and_meters_no_plan(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("head-one-row", 1);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    hide_panel(&view, cx);
+    cx.simulate_resize(gpui::size(px(1000.), px(700.)));
+    let thread = view.read_with(cx, |view, cx| view.cockpit.read(cx).threads()[0]);
+    view.update(cx, |view, cx| {
+        view.facts.pr_answered(thread, Some(pr_with_checks()));
+        cx.notify();
+    });
+    for (id, status) in [
+        ("1", ferrite_core::progress::StepStatus::Completed),
+        ("2", ferrite_core::progress::StepStatus::Pending),
+    ] {
+        fake.streams.borrow()[0]
+            .send(SessionEvent::Progress {
+                event: ferrite_core::progress::ProgressEvent::Task {
+                    id: id.into(),
+                    subject: format!("step {id}"),
+                    status: Some(status),
+                    deleted: false,
+                },
+            })
+            .unwrap();
+    }
+    tick(cx);
+    assert!(cx.debug_bounds("pane-head-1").is_none(), "Solo has no head");
+    assert!(cx.debug_bounds("titlebar-location").is_none());
+    let row: &'static str = format!("nav-thread-{}", thread.thread().get()).leak();
+    assert!(cx.debug_bounds(row).is_some(), "the nav's row names it");
+    let head = cx
+        .debug_bounds("view-title")
+        .expect("the view head names it");
+    assert!(
+        head.bottom() <= px(ferrite_ui::theme::HEAD),
+        "in the head row"
+    );
+    // The plan reads in its plan card alone, and Main wears no strip.
+    assert!(cx.debug_bounds("tasks-meter-1").is_none(), "no plan meter");
+    assert!(cx.debug_bounds("pane-subagent-1").is_none(), "no strip");
+    assert!(
+        cx.debug_bounds("ci-mark-1").is_none(),
+        "no PR/CI chip in the chrome"
+    );
+}
+
+/// The transcript's text column is the Pane's width less `S6` either side,
+/// at most `TX_TEXT_W`, centred: the answer's row starting on its left
+/// edge, the prompt's bubble ending on its right.
+#[gpui::test]
+fn the_prompt_bubble_keeps_the_transcript_column(cx: &mut TestAppContext) {
+    let (mut core, fake) = cockpit("board-mark-axis", 1);
+    let thread = core.threads()[0];
+    let _ = core.send(thread, "Line the marks up".into());
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    super::hold_nav_open(&view, cx);
+    cx.simulate_resize(gpui::size(px(1000.), px(700.)));
+    fake.streams.borrow()[0]
+        .send(SessionEvent::TextDelta {
+            text: "They line up.".into(),
+        })
+        .unwrap();
+    tick(cx);
+    let rect = cx.update(|window, cx| view.read(cx).pane_rects(window, cx)[0].1);
+    use ferrite_ui::theme::{S6, TX_TEXT_W};
+    let text = (rect.w - 2. * S6).min(TX_TEXT_W);
+    let column = px(rect.x + (rect.w - text) / 2.);
+    let column_end = px(rect.x + (rect.w + text) / 2.);
+    let bubble = cx.debug_bounds("transcript-prompt").unwrap();
+    assert!(
+        (bubble.right() - column_end).abs() <= px(1.),
+        "the bubble {bubble:?} ends on the column {column_end:?}"
+    );
+    let answer = cx.debug_bounds("transcript-answer").unwrap();
+    assert!(
+        (answer.left() - column).abs() <= px(1.),
+        "the answer {answer:?} starts on the column {column:?}"
+    );
+}
