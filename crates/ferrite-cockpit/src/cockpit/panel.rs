@@ -729,13 +729,14 @@ impl CockpitView {
         self.register_prs_stops(cx);
         let (index, owner) = (index?, owner?);
         let sliding_out = self.panel_pane(cx).is_none();
-        // Inside the card's hairlines (`card_seams`), as the prototype's
-        // `.panel` holds its body inside its border.
+        // Inside the card's left hairline (`card_seams`), which lies on the
+        // column's first pixel, as the prototype's `.panel` holds its body
+        // inside its border.
         let column = div()
             .size_full()
             .flex()
             .flex_col()
-            .px(px(HAIRLINE_W))
+            .pl(px(HAIRLINE_W))
             .font_family(FONT_UI)
             .text_size(px(T_MD))
             .line_height(px(LH_LG))
@@ -869,7 +870,9 @@ impl CockpitView {
                     .unwrap_or_else(div);
                 panel_body(body.into_any_element(), &scroll).into_any_element()
             }
-            Some(SurfaceId::File(_) | SurfaceId::Browser) => padded(self.panel_preview(owner, cx)),
+            Some(SurfaceId::File(_)) => padded(self.panel_preview(owner, cx)),
+            // The Browser's address row and page bring their own insets.
+            Some(SurfaceId::Browser) => filled(self.panel_preview(owner, cx)),
             Some(SurfaceId::Files) => {
                 self.register_files_stops(thread, cx);
                 self.tools.files.clone().into_any_element()

@@ -2861,9 +2861,7 @@ fn conversation_browser_shares_the_live_preview_and_new_tab_opens_separately(cx:
     }));
     assert_eq!(engine.live_views(), 1, "navigation retains the page displayed by the preview");
     assert!(engine.journal().contains(&Call::BrowserNavigate("http://localhost:5173/final".into())));
-    let new_tab = cx.debug_bounds("browser-new-tab").unwrap();
-    cx.simulate_click(new_tab.center(), gpui::Modifiers::none());
-    tick(cx);
+    super::browser_chrome::press_page_menu(&view, thread, "New tab", cx);
     cx.simulate_input("http://localhost:5173/second");
     cx.simulate_keystrokes("enter");
     until(cx, |cx| view.update(cx, |view, cx| view.cockpit.update(cx, |cockpit, _| served(cockpit, thread).tabs.len()) == 2));
@@ -2932,7 +2930,7 @@ fn conversation_browser_shares_the_live_preview_and_new_tab_opens_separately(cx:
     wait_protection(cx, false, "typing burst settles");
     cx.simulate_mouse_down(page_point, gpui::MouseButton::Left, gpui::Modifiers::none());
     wait_protection(cx, true, "second gesture begins");
-    let add_tab = cx.debug_bounds("browser-new-tab").unwrap().center();
+    let add_tab = super::browser_chrome::page_menu_row(&view, thread, "New tab", cx);
     cx.simulate_click(add_tab, gpui::Modifiers::none());
     wait_protection(cx, false, "focus loss settles");
 }
@@ -3055,8 +3053,8 @@ fn browser_live_annotation_keeps_focus_and_protection_until_guest_cleanup(cx: &m
     assert!(matches!(&annotations[0].capture().selection, Selection::Live { feedback } if feedback.regions[0].id == "region-1" && matches!(feedback.screenshot, LiveScreenshot::Unavailable { .. })));
 
     begin_live(cx);
-    let new_tab = cx.debug_bounds("browser-new-tab").unwrap();
-    cx.simulate_click(new_tab.center(), gpui::Modifiers::none());
+    let new_tab = super::browser_chrome::page_menu_row(&view, thread, "New tab", cx);
+    cx.simulate_click(new_tab, gpui::Modifiers::none());
     wait(cx, "New Tab requests guest cleanup", &mut |_| finished() == 3);
     assert!(protected(cx), "hiding the page still waits for restoration");
     engine.annotation_event(Event::Closed);

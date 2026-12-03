@@ -84,8 +84,10 @@ The Panel is the look prototype's (`docs/design/look/prototype.html`).
   in a foot over its Composer. Files is its tree at the left beside the
   one file shown: its tabs show only once two files are open, Go to file
   (⌘P) shows the tree's filter, and its menu (Refresh, Collapse all, the
-  settings) opens on a right-click in the tree. The Browser's toolbar is
-  not yet the prototype's (an address and Annotate).
+  settings) opens on a right-click in the tree. The Browser is its
+  address and Annotate over the page; Back, Forward, Reload, New tab,
+  Close tab and Open in system browser are the page's right-click menu,
+  and ⏎ in the address is Go.
 - **The Overview says less.** Changes is one line, `+N −M` over the first
   names, opening the Changes tab, then Review changes and Create PR; the
   per-file blocks and their hunks are the Changes tab's alone. Context is

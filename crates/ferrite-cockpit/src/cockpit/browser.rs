@@ -1486,12 +1486,19 @@ impl CockpitView {
             .children(chrome.strip)
             .child(chrome.toolbar)
             .child(
+                // The prototype's `.page`: a sunken card `S4` in.
                 div()
+                    .debug_selector(|| "browser-page".into())
                     .relative()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_h_0()
+                    .mx(px(S4))
+                    .mb(px(S4))
+                    .rounded(px(R_CARD))
+                    .bg(rgb(SUNKEN))
+                    .overflow_hidden()
                     .capture_any_mouse_down(move |event, _, _| {
                         if event.button == gpui::MouseButton::Right {
                             pointer.set(event.position);
@@ -1511,7 +1518,8 @@ impl CockpitView {
                             .items_center()
                             .justify_center()
                             .p(px(S6))
-                            .bg(rgb(GROUND))
+                            .rounded(px(R_CARD))
+                            .bg(rgb(SUNKEN))
                             .text_color(rgb(TEXT_2))
                             .child(div().max_w_full().text_center().child(notice))
                             .children(retry.map(|document| {

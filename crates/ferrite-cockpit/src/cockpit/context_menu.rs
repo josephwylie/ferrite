@@ -1018,7 +1018,7 @@ impl CockpitView {
                 .tools.changes
                 .update(cx, |changes, cx| changes.run_verb(diff, verb, cx)),
             (MenuTarget::BrowserPage(thread), MenuVerb::Browser(verb)) => {
-                self.run_browser_page_verb(thread, verb, cx)
+                self.run_browser_page_verb(thread, verb, window, cx)
             }
             (
                 MenuTarget::Terminal(thread),

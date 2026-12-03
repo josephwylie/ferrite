@@ -279,13 +279,14 @@ that happened to touch it, and nothing in the code said whose a field was.
   address it last took from the Server, which tells an edit from it, and
   whether a new tab is being entered, while no page's controls apply. One
   view for the window, by Thread, with no render of its own: the root has
-  it draw the tab strip and the toolbar above the page (`browser_body`),
-  reading the Thread's tabs, the active one, whether a live page stands for
-  it and whether an annotation is open through `browser_chrome_inputs`. Go,
-  escape in the field, New tab and Cancel new tab are its own. It emits
-  `BrowserChromeEvent`: an action on the pages (a tab, Back, Forward,
-  Reload, Go, a tab's close), the annotate button, and New tab, which stops
-  a capture under way. An action is a Server call, so the root's
+  it draw the tab strip and the address row above the page
+  (`browser_body`), reading the Thread's tabs, the active one, whether a
+  live page stands for it and whether an annotation is open through
+  `browser_chrome_inputs`. Go, escape in the field, New tab (which the
+  page's menu asks of it) and Cancel new tab are its own. It emits
+  `BrowserChromeEvent`: an action on the pages (a tab, Go, a tab's
+  close), the annotate button, and New tab, which stops a capture under
+  way. An action is a Server call, so the root's
   `browser_action` sends it and tells the view it landed, and the root's
   pump has the field follow the active page's address. The page's dialog,
   its menu and an annotation read the new tab through the view. A gone

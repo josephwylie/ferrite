@@ -415,9 +415,10 @@ impl FileSurfaceView {
             }
             None => body.into_any_element(),
         };
-        // The browser's page strip is its own head, under the panel's
-        // Browser tab.
-        let head = (!matches!(document.body, Body::Browser)).then(|| {
+        // The browser's address row is its own head, under the panel's
+        // Browser tab, and its page its own card.
+        let browser = matches!(document.body, Body::Browser);
+        let head = (!browser).then(|| {
             let page = document.page().map(|page| page.source().clone());
             let title = match &page {
                 Some(page) => page.title(),
@@ -486,7 +487,7 @@ impl FileSurfaceView {
             .line_height(px(LH_LG))
             .children(head)
             .child(body)
-            .child(pane::card_ring(LINE))
+            .when(!browser, |card| card.child(pane::card_ring(LINE)))
             .on_action(cx.listener(move |_, _: &Close, _, cx| {
                 cx.emit(FileSurfaceEvent::Close(owner));
             }))
