@@ -1224,7 +1224,7 @@ impl CellCut {
 fn inline_content_box(window: &gpui::Window) -> (f32, f32) {
     let style = window.text_style();
     let size = style.font_size.to_pixels(window.rem_size());
-    let line_height = f32::from(window.line_height());
+    let line_height = f32::from(style.line_height_in_pixels(window.rem_size()));
     let text_system = window.text_system();
     let font = text_system.resolve_font(&style.font());
     let ascent = f32::from(text_system.ascent(font, size)).abs();
@@ -1335,7 +1335,7 @@ impl gpui::Element for CellCut {
         });
         let style = window.text_style();
         let size = style.font_size.to_pixels(window.rem_size());
-        let line_height = window.line_height();
+        let line_height = style.line_height_in_pixels(window.rem_size());
         let ellipsis = "\u{2026}";
         let run = gpui::TextRun {
             len: ellipsis.len(),
