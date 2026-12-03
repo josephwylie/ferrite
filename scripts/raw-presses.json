@@ -67,7 +67,6 @@
   "crates/ferrite-pane/src/transcript/render_row.rs": 5,
   "crates/ferrite-pane/src/transcript/reply.rs": 1,
   "crates/ferrite-pane/src/visual/card.rs": 1,
-  "crates/ferrite-prs/src/prs.rs": 5,
   "crates/ferrite-prs/src/pull_request.rs": 9,
   "crates/ferrite-prs/src/side_chat.rs": 1,
   "crates/ferrite-review/src/lib.rs": 12,

@@ -27,6 +27,10 @@ Seeding, with no model and no network:
   `codex` (fixtures/bin/codex) only answers --version: it outranks the
   installed Codex, so the model picker shows Ferrite's own Codex list. Both
   are linked from /tmp/ferrite-look/bin-<run>, the path Settings › About shows.
+- The forge is the host's `gh` with a config of the run's own, which sends
+  every request to a Unix socket scenes.py answers (forge.py): the
+  prototype's pull requests, and no PR for any branch. The run's repo has a
+  GitHub origin only while the Pull requests state shows it.
 - The run's repo (Project 1, renamed Ferrite) gets a small Rust tree with a
   branch `feat/one-token-set` three commits ahead of main plus uncommitted
   edits, so Changes, Review and the @ menu have real content. Storefront,
@@ -70,6 +74,8 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+import forge
 
 HERE = Path(__file__).resolve().parent
 CHECKOUT = HERE.parent.parent
@@ -116,6 +122,7 @@ class Run:
         # Links to the fake CLIs, so Settings › About names this path and
         # not the checkout's.
         self.bin = Path(f"/tmp/ferrite-look/bin-{run_id}")
+        self.forge = forge.Forge(f"/tmp/ferrite-look/gh-{run_id}")
         self.evidence = CHECKOUT / "target" / "verify-ferrite" / run_id
         env = dict(os.environ)
         for name in ("FERRITE_SOCKET", "FERRITE_THREAD_ID", "FERRITE_BIN"):
@@ -126,6 +133,7 @@ class Run:
         env["FV_RUN"] = run_id
         env["SHELL"] = "/bin/zsh"
         env["ZDOTDIR"] = str(FIXTURES / "zsh")  # the Terminal tab's prompt and test run
+        env.update(forge.env(self.forge.folder))
         env.update(extra_env or {})
         self.env = env
         self.launched = False
@@ -153,6 +161,7 @@ class Run:
         self.bin.mkdir(parents=True)
         for cli in (FIXTURES / "bin").iterdir():
             (self.bin / cli.name).symlink_to(cli)
+        self.forge.start()
         started = time.monotonic()
         self.fv("launch", self.id)
         self.launched = True
@@ -164,6 +173,7 @@ class Run:
             self.launched = False
         shutil.rmtree(self.signals, ignore_errors=True)
         shutil.rmtree(self.bin, ignore_errors=True)
+        self.forge.stop()
 
     def cli(self, *args, check=True):
         done = self.fv("cli", "--", *args, check=check)
@@ -936,9 +946,11 @@ for _sid, _press, _landmark, _note in (
 @state("prs", "The Pull requests board.", panel=False)
 def s_prs(look):
     look.main("")
+    git(look.run.repo, "remote", "add", "origin", f"{forge.REPOSITORY}.git")
     look.run.click("nav-pull-requests")
     look.run.wait("prs-board")
-    time.sleep(1.0)
+    look.run.wait(f"prs-row-{forge.PULL_REQUESTS[-1][0]}")
+    time.sleep(0.4)
 
 
 @state("settings", "Settings › Connections.", panel=False)
@@ -1464,6 +1476,8 @@ def settle(look, sid):
         pointer_off_nav(look)
     if sid == "ghost-text":
         toggle_suggestions(look)
+    if sid == "prs":  # the repo off the forge again
+        git(look.run.repo, "remote", "remove", "origin")
     if sid == "shelf-parked":  # the shelf folded on its last row, the list back at its top
         for key in ("cmd-shift-e", "end", "left", "home", "escape"):
             look.run.key(key)

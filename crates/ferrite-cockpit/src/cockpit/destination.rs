@@ -61,6 +61,15 @@ impl CockpitView {
         self.destination.is_some()
     }
 
+    /// What the destination shown puts at the view head's end: the PRs'
+    /// filters. The Factory still draws its own head.
+    pub(super) fn destination_tools(&self, cx: &mut gpui::App) -> Option<gpui::Div> {
+        match &self.destination.as_ref()?.shows {
+            Shows::Factory(..) => None,
+            Shows::Prs => self.prs.clone().update(cx, |prs, cx| prs.head_tools(cx)),
+        }
+    }
+
     /// Whatever stands in the board's place gives it back.
     pub(super) fn leave_destination(&mut self) {
         self.destination = None;

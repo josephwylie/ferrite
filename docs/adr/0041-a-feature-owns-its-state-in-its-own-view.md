@@ -79,8 +79,8 @@ that happened to touch it, and nothing in the code said whose a field was.
   2026-11-26 amendment; the root's side is `cockpit/prs_view.rs`) owns the
   PRs destination's scope and filter, the lists it has read and the reads still
   out, the marked row and whether its detail shows, the PR view chosen, its
-  scroll and its focus; its keys answer on its own element. It reads the
-  Projects and an open PR through `prs_inputs`. The root holds it for the
+  scroll and its focus; its keys answer on its own element. It reads its
+  stops' handles and an open PR through `prs_inputs`. The root holds it for the
   window's life, so the list is as it was left at the next visit. It emits
   `PrsEvent`: the root asks the forge for a list and hands the answer to the
   view to wait on, reads an opened PR, gives the board back, or opens the
@@ -1528,8 +1528,8 @@ Cockpit, and each of its tests opened a Cockpit window.
   render now. The reader reads `Source<PrInputs>` (what is shown, its
   read, the `⋯`'s `MenuDoor` and the handles of its stops) and asks
   `Source<bool, PrTarget>` whether an answer is still wanted, so one
-  for a closed tab is let go. The PRs read `Source<PrsInputs>` (the
-  Projects) and hold the window's reader as a child; Code's body for
+  for a closed tab is let go. The PRs read `Source<PrsInputs>` (their
+  stops' handles) and hold the window's reader as a child; Code's body for
   both is a `ferrite_tools::changes::ChangesPane` the root makes, handed
   in as an `AnyView`, since a feature crate does not reach another. The
   reader's stops are handles the root enters in the Panel's row as it

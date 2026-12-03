@@ -254,6 +254,8 @@ pub(crate) enum Act {
     Project(ProjectKey),
     /// Open the Project's Factory.
     Factory(ProjectKey),
+    /// Open the Project's pull requests.
+    PullRequests(ProjectKey),
     Command(Command),
     /// Import the session file and resume it: in place of `into` (a blank
     /// Pane the picker was opened for), else alongside.

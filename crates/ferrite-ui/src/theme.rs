@@ -297,6 +297,8 @@ pub const THUMB: f32 = 56.0;
 pub const WINDOW_PAD: f32 = 8.0;
 /// A row's age, right-aligned in its column.
 pub const AGE_W: f32 = 28.0;
+/// A list row of two lines (the prototype's `.prrow`).
+pub const ROW_TALL: f32 = 44.0;
 
 // ----------------------------------------------------------------- motion
 

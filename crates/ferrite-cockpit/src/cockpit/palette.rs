@@ -198,9 +198,9 @@ impl CockpitView {
     }
 
     /// What the palette lists as it opens, in the order it draws them:
-    /// every Thread, the Projects and their Factories, then every command
-    /// (`All`). The import picker opens empty and fills when its listing
-    /// answers (`open_import_palette`).
+    /// every Thread, the Projects, their Factories and pull requests, then
+    /// every command (`All`). The import picker opens empty and fills when
+    /// its listing answers (`open_import_palette`).
     fn palette_inputs(
         &self,
         scope: PaletteScope,
@@ -212,6 +212,7 @@ impl CockpitView {
                 let mut rows = self.palette_thread_rows(cx);
                 rows.extend(self.palette_project_rows(cx));
                 rows.extend(self.palette_factory_rows(cx));
+                rows.extend(self.palette_prs_rows(cx));
                 rows.extend(self.palette_command_rows(window, cx));
                 rows
             }
@@ -338,6 +339,7 @@ impl CockpitView {
                 }
             }
             Act::Factory(project) => self.open_factory(project, cx),
+            Act::PullRequests(project) => self.open_prs(Some(project), cx),
             Act::Command(command) => self.run_command(command, window, cx),
             Act::Adopt { path, into } => self.adopt_file(into, &path, window, cx),
             Act::NewProjectOn { machine, .. } => self.open_project_creator_on(machine, cx),
@@ -600,6 +602,24 @@ impl CockpitView {
                     used: None,
                     act: Act::Factory(key),
                 }
+            })
+            .collect()
+    }
+
+    /// Every Project's pull requests (`Act::PullRequests`),
+    /// `Pull requests: <Project>`: the PRs' one way to another Project.
+    fn palette_prs_rows(&self, cx: &gpui::App) -> Vec<PaletteRow> {
+        self.every_project(cx)
+            .into_iter()
+            .map(|(key, _, title)| PaletteRow {
+                section: PaletteSection::Projects,
+                name: format!("Pull requests: {title}").into(),
+                context: SharedString::default(),
+                status: None,
+                detail: None,
+                keys: None,
+                used: None,
+                act: Act::PullRequests(key),
             })
             .collect()
     }
