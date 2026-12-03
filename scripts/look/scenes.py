@@ -324,6 +324,17 @@ class Look:
             time.sleep(0.2)
         time.sleep(0.5)
 
+    def pin(self, tid):
+        """Pin `tid` from its title's menu, as the operator does: the
+        prototype draws the main Thread as the sidebar's first row, over the
+        rows whose Decisions wait, and only a pin stands over those
+        (`nav_state`). Its title menu then says Unpin, the app's word."""
+        self.focus(tid)
+        self.run.click("view-title")
+        self.run.wait("context-menu")
+        self.run.click("context-menu-row-1")  # Pin
+        time.sleep(0.4)
+
     def focus(self, tid):
         self.run.cli("thread", "focus", str(tid))
         self.run.wait(f"view-thread-{tid}")
@@ -349,6 +360,7 @@ class Look:
                     "ends": None}
             tid = self.start(MAIN_TITLE, scene=scene, focus=True)
             self.mains[scene] = tid
+            self.pin(tid)
             if scene == "attach":
                 self.focus(tid)
                 self.run.click("composer-block")
