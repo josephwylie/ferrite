@@ -2697,6 +2697,14 @@ impl Window {
         self.rendered_frame.debug_bounds.get(selector).copied()
     }
 
+    /// Ferrite's patch: every `debug_selector` the last drawn frame
+    /// recorded, in no order: what a headless driver finds when the name
+    /// carries an id it cannot know ahead (a row's, a request's).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn debug_selectors(&self) -> impl Iterator<Item = &str> {
+        self.rendered_frame.debug_bounds.keys().map(String::as_str)
+    }
+
     /// Ferrite's patch: the part of [`Self::debug_bounds`] the last drawn
     /// frame showed, clipped by the content masks around it (a scrolled
     /// row's edge), where a headless driver's click lands on the element

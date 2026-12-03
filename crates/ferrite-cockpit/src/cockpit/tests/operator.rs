@@ -1,0 +1,252 @@
+//! The operator at a Cockpit window: what a test does to it is what a
+//! person does (keys, typing, clicks on what is drawn, a restart) and what
+//! it checks is what a person sees, or what reached the provider and the
+//! disk. It holds the window's view and never hands it out, so a test on
+//! it survives any change to the window's insides that keeps its face.
+//!
+//! It lives here, not in `ferrite_ui::testing`, because it drives the
+//! whole window: the scripted provider (`Fake`), the window's saved state
+//! and its key table are the Cockpit's. The reads it shares with a single
+//! feature view's test (`shows`, `click`) are `ferrite_ui::testing`'s.
+
+use super::*;
+use gpui::{Bounds, MouseButton, VisualTestContext};
+use std::path::{Path, PathBuf};
+
+/// The shown Pane's Composer line: one Pane is drawn at a time, and it is
+/// the focused one.
+pub(super) const COMPOSER: &str = "focused-prompt-editor";
+
+pub(super) struct Operator {
+    cx: VisualTestContext,
+    view: Entity<CockpitView>,
+    provider: Fake,
+    /// Where the window keeps what outlives it: drafts, settings, tabs.
+    saved: PathBuf,
+}
+
+impl Operator {
+    /// A launch on `core` with nothing saved, the window focused at
+    /// 1000 × 700 under the production key table.
+    pub(super) fn open(cx: &mut TestAppContext, core: Cockpit, provider: &Fake) -> Self {
+        let saved = Preferences::ephemeral().dir;
+        Self::open_saved(cx, core, provider, &saved)
+    }
+
+    /// A launch on `core` that finds what an earlier run left in `saved`.
+    pub(super) fn open_saved(
+        cx: &mut TestAppContext,
+        core: Cockpit,
+        provider: &Fake,
+        saved: &Path,
+    ) -> Self {
+        bind_production_keys(cx);
+        let (view, window) = Self::window(cx, core, saved);
+        let mut operator = Self {
+            cx: window,
+            view,
+            provider: provider.clone(),
+            saved: saved.to_path_buf(),
+        };
+        operator.resize(1000., 700.);
+        operator
+    }
+
+    fn window(
+        cx: &mut TestAppContext,
+        core: Cockpit,
+        saved: &Path,
+    ) -> (Entity<CockpitView>, VisualTestContext) {
+        std::fs::create_dir_all(saved).unwrap();
+        let prefs = Preferences {
+            dir: saved.to_path_buf(),
+            ..Preferences::ephemeral()
+        };
+        let (view, cx) = add_cockpit_window(cx, |_, cx| {
+            CockpitView::new_with_settings(core, Provider::Claude, prefs, cx)
+        });
+        (view, VisualTestContext::from_window(cx.window_handle(), cx))
+    }
+
+    /// Quit and launch again on `core`: the window waits out its save, as
+    /// the operator stops typing before they quit, and the next one opens
+    /// on what this one left.
+    pub(super) fn restart(&mut self, core: Cockpit, provider: &Fake) {
+        self.pause();
+        self.cx.update(|window, _| window.remove_window());
+        self.cx.run_until_parked();
+        let mut app = self.cx.cx.clone();
+        let (view, window) = Self::window(&mut app, core, &self.saved);
+        (self.view, self.cx, self.provider) = (view, window, provider.clone());
+        self.resize(1000., 700.);
+    }
+
+    // What the operator does.
+
+    pub(super) fn resize(&mut self, width: f32, height: f32) {
+        self.cx.simulate_resize(gpui::size(px(width), px(height)));
+        self.settle();
+    }
+
+    /// Type `text` where the keyboard is.
+    pub(super) fn type_text(&mut self, text: &str) {
+        self.cx.simulate_input(text);
+        self.settle();
+    }
+
+    /// Press `keys`, chords in the mac spelling, space between presses
+    /// made in a row (`"cmd-enter cmd-enter"`).
+    pub(super) fn press(&mut self, keys: &str) {
+        self.cx.simulate_keystrokes(keys);
+        self.settle();
+    }
+
+    /// Click the middle of what `id` names.
+    #[track_caller]
+    pub(super) fn click(&mut self, id: &str) {
+        let at = self.bounds(id).center();
+        self.cx.simulate_click(at, gpui::Modifiers::none());
+        self.settle();
+    }
+
+    /// Right-click the middle of what `id` names.
+    #[track_caller]
+    pub(super) fn right_click(&mut self, id: &str) {
+        let at = self.bounds(id).center();
+        self.cx.simulate_mouse_down(at, MouseButton::Right, gpui::Modifiers::none());
+        self.cx.simulate_mouse_up(at, MouseButton::Right, gpui::Modifiers::none());
+        self.settle();
+    }
+
+    /// The provider says `event` on the first Session's stream.
+    pub(super) fn hear(&mut self, event: SessionEvent) {
+        self.hear_on(0, event);
+    }
+
+    /// The provider says `event` on the `stream`th Session started.
+    pub(super) fn hear_on(&mut self, stream: usize, event: SessionEvent) {
+        self.provider.streams.borrow()[stream].send(event).unwrap();
+        self.settle();
+    }
+
+    /// Let the window's beat come round and what it started finish.
+    pub(super) fn settle(&mut self) {
+        tick(&mut self.cx);
+    }
+
+    /// The operator stops for a couple of seconds: what waits on a pause
+    /// in the typing (the drafts' save) is done.
+    pub(super) fn pause(&mut self) {
+        self.cx.executor().advance_clock(Duration::from_secs(2));
+        self.cx.run_until_parked();
+    }
+
+    /// Wait until `done`, for work off the window's thread to land.
+    #[track_caller]
+    pub(super) fn until(&mut self, mut done: impl FnMut(&mut Self) -> bool) {
+        ferrite_core::doorbell::until("never happened", || {
+            leap(&mut self.cx, super::super::user_commands::ENDED_POLL);
+            done(self)
+        });
+    }
+
+    // What the operator sees, and what reached the provider and the disk.
+
+    /// Whether the last frame drew what `id` names.
+    pub(super) fn shows(&mut self, id: &str) -> bool {
+        ferrite_ui::testing::shows(&mut self.cx, id)
+    }
+
+    /// The lines of text drawn in what `id` names, one per drawn line.
+    pub(super) fn text(&mut self, id: &str) -> Vec<String> {
+        self.cx
+            .update(|window, _| window.debug_text(id))
+            .unwrap_or_else(|| panic!("nothing drawn as {id}"))
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    /// Every drawn id that starts `prefix`, sorted: rows and requests whose
+    /// ids carry what a test cannot know ahead.
+    pub(super) fn all(&mut self, prefix: &str) -> Vec<String> {
+        let mut found: Vec<String> = self.cx.update(|window, _| {
+            window
+                .debug_selectors()
+                .filter(|id| id.starts_with(prefix))
+                .map(str::to_string)
+                .collect()
+        });
+        found.sort();
+        found
+    }
+
+    /// How many rows of a kind are drawn: ids `{prefix}0`, `{prefix}1`, …
+    pub(super) fn count(&mut self, prefix: &str) -> usize {
+        self.all(prefix)
+            .iter()
+            .filter(|id| id[prefix.len()..].bytes().all(|byte| byte.is_ascii_digit()))
+            .count()
+    }
+
+    /// What the shown Composer holds as typed, its drawn lines joined by
+    /// newlines; empty when its placeholder shows.
+    pub(super) fn draft(&mut self) -> String {
+        let ghost = self
+            .cx
+            .update(|window, _| window.debug_text("prompt-placeholder"))
+            .unwrap_or_default();
+        self.text(COMPOSER)
+            .into_iter()
+            .filter(|line| !ghost.iter().any(|said| said.as_ref() == line.as_str()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The id of the innermost drawn thing that holds the keyboard.
+    pub(super) fn focused(&mut self) -> Option<String> {
+        self.cx.update(|window, _| window.focused_debug_selector())
+    }
+
+    /// Every prompt the provider was sent, in order.
+    pub(super) fn sent(&self) -> Vec<String> {
+        self.provider.sent.borrow().clone()
+    }
+
+    /// Every Decision answer the provider was sent, with its Decision's id.
+    pub(super) fn answered(&self) -> Vec<(String, DecisionAnswer)> {
+        self.provider.answered.borrow().clone()
+    }
+
+    /// Where the window keeps what outlives it.
+    pub(super) fn saved(&self) -> &Path {
+        &self.saved
+    }
+
+    /// Whether `inner` is drawn wholly within `outer`.
+    #[track_caller]
+    pub(super) fn inside(&mut self, inner: &str, outer: &str) -> bool {
+        let (inner, outer) = (self.bounds(inner), self.bounds(outer));
+        inner.left() >= outer.left()
+            && inner.top() >= outer.top()
+            && inner.right() <= outer.right()
+            && inner.bottom() <= outer.bottom()
+    }
+
+    /// Whether `lower` is drawn wholly under `upper`.
+    #[track_caller]
+    pub(super) fn below(&mut self, lower: &str, upper: &str) -> bool {
+        self.bounds(lower).top() >= self.bounds(upper).bottom()
+    }
+
+    #[track_caller]
+    fn bounds(&mut self, id: &str) -> Bounds<Pixels> {
+        match self.cx.update(|window, _| window.debug_bounds(id)) {
+            Some(bounds) => bounds,
+            None => {
+                let kin = id.rsplit_once('-').map_or(id, |(kind, _)| kind).to_string();
+                panic!("nothing drawn as {id}; drawn like it: {:?}", self.all(&kin))
+            }
+        }
+    }
+}

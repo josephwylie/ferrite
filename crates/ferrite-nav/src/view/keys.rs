@@ -276,7 +276,8 @@ impl NavView {
         let drawn = self.cursor_bounds.clone();
         let scroll = self.scroll.clone();
         (self.cursor.as_ref().map(|cursor| cursor.item) == Some(item)).then(move || {
-            gpui::canvas(
+            // Named for a driver to read which row the cursor is on.
+            gpui::div().debug_selector(|| "nav-cursor".into()).absolute().inset_0().child(gpui::canvas(
                 move |row: Bounds<Pixels>, window, cx| {
                     drawn.set(Some(row));
                     if reveal.replace(false) {
@@ -286,7 +287,7 @@ impl NavView {
                 |_, _, _, _| {},
             )
             .absolute()
-            .inset_0()
+            .inset_0())
         })
     }
 

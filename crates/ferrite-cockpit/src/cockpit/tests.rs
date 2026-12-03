@@ -51,6 +51,7 @@ mod nav_order;
 mod nav_edge;
 mod nav_outcomes;
 mod nav_shelves;
+mod operator;
 mod navigation;
 mod owned_threads;
 mod panel;

@@ -1202,6 +1202,16 @@ impl CockpitView {
                     let cursor = open.cursor == MenuCursor::Row(index);
                     let face = menu::row(index, item, cursor, open.armed == Some(index))
                         .debug_selector(move || format!("context-menu-row-{index}"))
+                        // Where the keyboard's cursor is, for a driver to
+                        // read: the row's own name is its place.
+                        .when(cursor, |row| {
+                            row.relative().child(
+                                div()
+                                    .debug_selector(|| "context-menu-cursor".into())
+                                    .absolute()
+                                    .inset_0(),
+                            )
+                        })
                         .when(lit, |row| row.bg(ferrite_ui::theme::HOVER))
                         .when(parent, |row| row.child(menu::chevron_cell(&SharedString::default(), lit)))
                         // Resting on a parent opens its submenu; on any

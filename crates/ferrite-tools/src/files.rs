@@ -1520,6 +1520,7 @@ impl FilesView {
             .child(icon(icons::SEARCH, ICON, TEXT_2))
             .child(
                 div()
+                    .debug_selector(|| "files-filter".into())
                     .relative()
                     .flex_1()
                     .min_w_0()
