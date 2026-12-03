@@ -1004,6 +1004,8 @@ for _sid, _press, _landmark, _note in (
 
 @state("prs", "The Pull requests board.", panel=False)
 def s_prs(look):
+    if not look.run.forge.served:
+        raise Refused("no forge to list pull requests from (forge.py)")
     look.main("")
     git(look.run.repo, "remote", "add", "origin", f"{forge.REPOSITORY}.git")
     look.run.click("nav-pull-requests")
