@@ -54,7 +54,6 @@ impl From<ferrite_pane::cell::DetailsOpen> for SurfaceId {
         match open {
             DetailsOpen::PullRequest(number) => Self::PullRequest(number),
             DetailsOpen::Changes => Self::Changes,
-            DetailsOpen::SideChat(tab) => Self::SideChat(tab),
         }
     }
 }
@@ -118,9 +117,6 @@ impl SurfaceId {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ThreadSurfaces {
     pub(crate) open: bool,
-    /// Whether the details card's `Previous agents` shows the finished
-    /// agents or only their count; folded at first, as T3's is.
-    pub(crate) previous_agents_open: bool,
     pub(crate) active: Option<SurfaceId>,
     pub(crate) tabs: Vec<SurfaceId>,
     pub(crate) maximized: bool,
@@ -141,7 +137,6 @@ impl ThreadSurfaces {
     pub(crate) fn new(open: bool) -> Self {
         Self {
             open,
-            previous_agents_open: false,
             active: Some(SurfaceId::Overview),
             tabs: vec![SurfaceId::Overview],
             maximized: false,
@@ -341,7 +336,6 @@ pub(crate) enum SurfaceAction {
     ToggleMaximized,
     Resize(f32),
     Move { id: SurfaceId, index: usize },
-    TogglePreviousAgents,
     SelectPrTab { number: u64, tab: PrTab },
 }
 
@@ -474,7 +468,6 @@ impl Surfaces {
                 state.width = width;
             }
             SurfaceAction::Move { id, index } => state.move_to(&id, index),
-            SurfaceAction::TogglePreviousAgents => state.previous_agents_open = !state.previous_agents_open,
             SurfaceAction::SelectPrTab { number, tab } => {
                 state.pr_tabs.insert(number, tab);
             }
@@ -517,8 +510,6 @@ struct PersistedThread {
     #[serde(deserialize_with = "saved_or_bare")]
     thread: SavedThread,
     open: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    previous_agents_open: bool,
     tabs: Vec<StoredTab>,
     active: Option<StoredTab>,
     maximized: bool,
@@ -560,7 +551,6 @@ impl PersistedThread {
         Self {
             thread,
             open: surfaces.open,
-            previous_agents_open: surfaces.previous_agents_open,
             tabs: surfaces.tabs.iter().cloned().map(StoredTab::Known).collect(),
             active: surfaces.active.clone().map(StoredTab::Known),
             maximized: surfaces.maximized,
@@ -659,7 +649,6 @@ fn restored(stored: PersistedThread, resolves: impl Fn(&SurfaceId) -> bool) -> T
     pr_tabs.retain(|number, _| tabs.contains(&SurfaceId::PullRequest(*number)));
     ThreadSurfaces {
         open: stored.open,
-        previous_agents_open: stored.previous_agents_open,
         active,
         tabs,
         maximized: stored.maximized,
@@ -881,7 +870,6 @@ mod tests {
         panel.activate(&file("a.rs"));
         panel.maximized = true;
         panel.width = 512.;
-        panel.previous_agents_open = true;
         surfaces.save(&dir).unwrap();
 
         let loaded = held(&dir);
@@ -900,7 +888,6 @@ mod tests {
         assert_eq!(panel.active, Some(file("a.rs")));
         assert!(panel.maximized && panel.open);
         assert_eq!(panel.width, 512.);
-        assert!(panel.previous_agents_open, "opened Previous agents stay open");
     }
 
     #[test]

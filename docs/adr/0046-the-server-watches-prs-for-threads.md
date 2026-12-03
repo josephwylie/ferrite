@@ -85,8 +85,8 @@ from T3 and why.
   the Thread working (T3's `awaited`: `until: merged`, or checks still
   running on the head), and whether a wake waits. The Server sends a new
   digest when any of it changes, for a held Thread. The pump copies it
-  into the window's Facts, the one copy the card's eye, the palette, the
-  PR menu and the background line read. A digest received during one of
+  into the window's Facts, the one copy the palette, the PR menu and the
+  background line read. A digest received during one of
   the window's own acts still waits for the pump: a watch that holds
   nothing has no later message to bring it.
 - **`pr.watch` and `pr.unwatch`** start and stop a watch over the API
@@ -134,7 +134,8 @@ from T3 and why.
   of ADR 0027 does.
 - **The operator stops a watch, and starts one where a Server runs.**
   T3's details card stops a watch from its eye, and its PR menu starts and
-  stops one (`Watch for changes`, `Stop watching`). Ferrite's do the same,
-  and the palette has `Watch PR for changes` and `Stop watching PR`. They
+  stops one (`Watch for changes`, `Stop watching`). Ferrite's details card
+  follows the design's and has no eye: its PR menu does the same, and the
+  palette has `Watch PR for changes` and `Stop watching PR`. They
   ask through `Op::WatchPr` for the window's Thread. A start needs the
   Server's watcher, so a window with no Server shows only the stop.

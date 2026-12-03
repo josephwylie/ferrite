@@ -88,7 +88,7 @@ pub fn group_head(name: impl Into<SharedString>, count: impl Into<SharedString>)
 pub fn group_row(
     id: impl Into<ElementId>,
     mark: Option<Mark>,
-    line: impl Into<SharedString>,
+    line: impl IntoElement,
     meta: impl Into<SharedString>,
     cx: &App,
 ) -> Button {
@@ -100,7 +100,7 @@ pub fn group_row(
         .min_w_0()
         .flex()
         .flex_col()
-        .child(div().truncate().line_height(px(LH_MD)).child(line.into()))
+        .child(div().truncate().line_height(px(LH_MD)).child(line))
         .child(
             div()
                 .mt(px(S1))

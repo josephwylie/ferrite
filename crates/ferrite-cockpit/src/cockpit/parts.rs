@@ -33,7 +33,6 @@ use gpui::{
 };
 
 use super::popups::Popup;
-use super::surfaces::SurfaceAction;
 use super::{CockpitView, MenuTarget, Submit};
 use ferrite_pane::cell::{
     band_trigger, CellAsk, CellInputs, CellSlot, CellView, ControlsInputs, DetailsAsk, Doors, DraftInputs, KindInputs,
@@ -322,12 +321,6 @@ impl CockpitView {
             }
             PaneAsk::CloseDetails => self.close_details(thread, window, cx),
             PaneAsk::Surface(open) => self.upsert_surface(thread, open.into(), cx),
-            PaneAsk::CreatePr => self.create_pr(thread, cx),
-            PaneAsk::StopWatching { url } => self.watch_pr(thread, url, false, cx),
-            PaneAsk::PreviousAgents => {
-                self.apply_surface(thread, SurfaceAction::TogglePreviousAgents);
-                cx.notify();
-            }
             PaneAsk::MorePreviousAgents => {
                 self.panes[index].read(cx).details.show_more();
                 cx.notify();

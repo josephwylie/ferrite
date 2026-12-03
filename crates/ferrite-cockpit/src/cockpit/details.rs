@@ -5,6 +5,7 @@ pub(super) mod content;
 mod lineage;
 
 use super::*;
+use ferrite_core::settings::ContextCardItem;
 use ferrite_ui::theme::*;
 
 /// How far left of the board's right edge (`board`) a toast moves so it is
@@ -159,9 +160,11 @@ impl CockpitView {
         ferrite_ui::components::on_bounds(door, move |bounds, _, _| opener.set(Some(bounds)))
     }
 
+    /// The card's menu: a row for each of its groups, checked while shown,
+    /// then `Reset to default`.
     pub(super) fn details_menu_rows(&self) -> Vec<Option<(menu::Item, MenuVerb)>> {
         let prefs = &self.prefs.settings.context_card_preferences;
-        let mut rows: Vec<_> = ferrite_core::settings::ContextCardItem::ALL
+        let mut rows: Vec<_> = ContextCardItem::ALL
             .into_iter()
             .map(|item| {
                 Some((
@@ -178,7 +181,6 @@ impl CockpitView {
         rows
     }
 }
-
 
 #[cfg(test)]
 mod tests {

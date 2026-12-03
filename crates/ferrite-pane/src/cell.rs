@@ -85,13 +85,7 @@ pub enum PaneAsk {
     CloseDetails,
     /// A details row: what it opens in the Panel.
     Surface(DetailsOpen),
-    /// The details card's Create PR.
-    CreatePr,
-    /// The watched PR's eye: stop watching `url`.
-    StopWatching { url: String },
-    /// Lineage's `Previous agents` fold.
-    PreviousAgents,
-    /// Lineage's `Show more` previous agents.
+    /// Lineage's `Show more` finished agents.
     MorePreviousAgents,
     /// A Lineage row for a Subject in this Pane: its parent's selects it
     /// (`parent`), an agent's opens it.
@@ -107,13 +101,11 @@ pub enum PaneAsk {
     CancelDelegate(DelegateId),
 }
 
-/// What a details row opens in the Panel: the pull request, the Changes,
-/// or a side chat by its tab's id.
+/// What a details row opens in the Panel: the pull request or the Changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DetailsOpen {
     PullRequest(u64),
     Changes,
-    SideChat(u64),
 }
 
 /// A queued prompt's three acts.

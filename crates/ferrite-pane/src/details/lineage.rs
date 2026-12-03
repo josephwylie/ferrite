@@ -1,17 +1,18 @@
-//! The details card's Lineage, as T3's Thread details draw it: for the
-//! Subject a Pane shows, the parent it came from, the agents it has
-//! running, and the ones that finished, folded under one counted
-//! `Previous agents` row. Main's also has T3's rows for a Thread on another
-//! machine (ADR 0047): the Thread there that delegated it, first, and
-//! each Delegate it started, after its own agents in the order it started
-//! them (T3 lists a projection's subagents as they were recorded).
+//! The details card's Lineage, the prototype's `.lrow`s under their head:
+//! for the Subject a Pane shows, the parent it came from, the agents it
+//! has running, then the ones that finished, a page at a time. Main's
+//! also has T3's rows for a Thread on another machine (ADR 0047): the
+//! Thread there that delegated it, first, and each Delegate it started,
+//! after its own agents in the order it started them (T3 lists a
+//! projection's subagents as they were recorded).
 
 use ferrite_core::activity::{AgentStatus, Subject};
 use ferrite_core::delegate::DelegateId;
-use ferrite_core::provider::Provider;
 use ferrite_core::server::ServerId;
 use ferrite_core::ThreadId;
+use ferrite_ui::components;
 use ferrite_ui::icons::{self, icon};
+use ferrite_ui::list_row::group_head;
 use ferrite_ui::theme::*;
 use gpui::prelude::*;
 use gpui::{div, px, rgb, AnyElement, Div, SharedString};
@@ -23,14 +24,9 @@ use crate::cell::{PaneAsk, PaneAsks};
 pub struct Relative {
     pub leads: Leads,
     pub title: String,
-    /// At the right: how long it has run or ran, else its state word.
+    /// At the right: how long a running one has run, else its state word.
     pub meta: String,
-    /// Whether `meta` is a clock, which T3 sets in tabular figures at the
-    /// regular weight.
-    pub timed: bool,
-    pub state: Dot,
-    /// The provider it runs on when not the Thread's: a Delegate's, there.
-    pub provider: Option<Provider>,
+    pub state: State,
     /// What the pointer on it reads (T3's `LineageTooltipContent`): a row
     /// for a Thread on another machine says where it opens, and what holds
     /// it up.
@@ -62,17 +58,18 @@ pub enum Leads {
     },
 }
 
-/// The dot on a row's icon, T3's `ThreadRelationshipIcon`: blue while it
-/// runs or waits, red failed, green done, muted for anything else (stopped).
+/// How a row's agent stands, which its mark says: working (the working
+/// orbs), failed (a cross in `DANGER`), done (a check), or anything else
+/// (a cross in `TEXT_3`: stopped, or no longer known after a restart).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Dot {
+pub enum State {
     Running,
     Failed,
     Done,
     Idle,
 }
 
-impl Dot {
+impl State {
     pub fn of(status: AgentStatus, fresh: bool) -> Self {
         match status {
             // How it ended outlives the Session that saw it end.
@@ -85,12 +82,13 @@ impl Dot {
         }
     }
 
-    fn ink(self) -> u32 {
+    /// The mark at a row's left, as the transcript's agent rows draw it.
+    fn mark(self) -> AnyElement {
         match self {
-            Self::Running => STEEL,
-            Self::Failed => DANGER,
-            Self::Done => OK,
-            Self::Idle => ferrite_ui::theme::TEXT_3,
+            Self::Running => components::working_mark(LIVE_MARK, TEXT),
+            Self::Failed => icon(icons::CLOSE, ICON_SM, DANGER).into_any_element(),
+            Self::Done => icon(icons::CHECK_CIRCLE, ICON_SM, TEXT_3).into_any_element(),
+            Self::Idle => icon(icons::CLOSE, ICON_SM, TEXT_3).into_any_element(),
         }
     }
 }
@@ -104,12 +102,12 @@ pub struct Lineage {
     pub parent: Option<Relative>,
     pub running: Vec<Relative>,
     pub previous: Vec<Relative>,
-    /// The heading's count (T3's `runningCount`): the running agents, and
-    /// the Delegates whose status is Running.
+    /// The head's count (T3's `runningCount`): the running agents, and the
+    /// Delegates whose status is Running.
     pub running_count: usize,
 }
 
-/// `Previous agents` opens on its first six; each `Show more` adds twelve.
+/// The finished agents show their first six; each `Show more` adds twelve.
 const FIRST_PAGE: usize = 6;
 const PAGE: usize = 12;
 
@@ -131,154 +129,52 @@ impl Lineage {
             && self.previous.is_empty()
     }
 
-    /// How many rows it draws under its heading.
-    pub(super) fn rows(&self, previous_open: bool, pages: usize) -> usize {
-        let (shown, more) = self.previous_page(pages);
-        usize::from(self.delegated_from.is_some())
-            + usize::from(self.parent.is_some())
-            + self.running.len()
-            + match self.previous.len() {
-                0 => 0,
-                _ if previous_open => 1 + shown.len() + usize::from(more > 0),
-                _ => 1,
-            }
-    }
-
-    /// The section inside `block`: `Lineage · N running` (the heading,
-    /// left out when only `Previous agents` is there to name itself), the
-    /// Thread that delegated it, the parent, the running agents and
-    /// Delegates, then `Previous agents`, which folds the finished ones a
-    /// page at a time.
+    /// The group: its head, `Lineage · N running` (`Lineage` with none
+    /// running), over a row each for the Thread that delegated it, the
+    /// parent, the running agents and Delegates, then the finished ones a
+    /// page at a time after `pages` presses of `Show more`, the next press
+    /// last while any are left.
     pub(super) fn render(
         &self,
-        mut block: Div,
-        provider: Provider,
-        previous_open: bool,
         pages: usize,
         asks: &PaneAsks,
         cx: &gpui::App,
-    ) -> Div {
-        if self.delegated_from.is_some() || self.parent.is_some() || !self.running.is_empty() {
-            let running = self.running_count;
-            block = block.child(
-                div()
-                    .when(running > 0, |heading| {
-                        heading.debug_selector(move || format!("details-lineage-running-{running}"))
-                    })
-                    .flex()
-                    .items_center()
-                    .h(px(32.))
-                    .px(px(10.))
-                    .text_size(px(11.))
-                    .text_color(rgb(TEXT_2))
-                    .child(if running > 0 {
-                        format!("Lineage \u{b7} {running} running")
-                    } else {
-                        "Lineage".to_owned()
-                    }),
-            );
-        }
+    ) -> (Div, Vec<AnyElement>) {
+        let running = self.running_count;
+        let head = match running {
+            0 => group_head("Lineage", ""),
+            _ => group_head(format!("Lineage \u{b7} {running} running"), "")
+                .debug_selector(move || format!("details-lineage-running-{running}")),
+        };
+        let back = || icon(icons::CORNER_LEFT_UP, ICON_SM, TEXT_2).into_any_element();
+        let mut rows = Vec::new();
         if let Some(from) = &self.delegated_from {
-            block = block.child(relative(
-                "details-lineage-delegated-from".into(),
-                from,
-                (icons::CORNER_LEFT_UP, TEXT_2),
-                asks,
-                cx,
-            ));
+            rows.push(relative("details-lineage-delegated-from".into(), from, back(), asks, cx));
         }
         if let Some(parent) = &self.parent {
-            block = block.child(relative(
-                "details-lineage-parent".into(),
-                parent,
-                (icons::CORNER_LEFT_UP, TEXT_2),
-                asks,
-                cx,
-            ));
+            rows.push(relative("details-lineage-parent".into(), parent, back(), asks, cx));
         }
-        let agent = |agent: &Relative, cx: &gpui::App| {
+        let agent = |agent: &Relative| {
             let selector = match &agent.leads {
                 Leads::Elsewhere { .. } | Leads::Delegator { .. } => {
                     format!("details-lineage-delegate-{}", agent.title)
                 }
                 Leads::Subject(_) => format!("details-lineage-agent-{}", agent.title),
             };
-            let mark = ferrite_ui::provider::mark(agent.provider.unwrap_or(provider));
-            relative(selector, agent, mark, asks, cx)
+            relative(selector, agent, agent.state.mark(), asks, cx)
         };
-        for running in &self.running {
-            block = block.child(agent(running, cx));
-        }
-        if self.previous.is_empty() {
-            return block;
-        }
-        let count = self.previous.len();
-        let failed = self
-            .previous
-            .iter()
-            .filter(|agent| agent.state == Dot::Failed)
-            .count();
-        let previous = div()
-            .child(icon(icons::BOT, 16., TEXT_2))
-                .child(
-                    // By width alone, as a row's title: `truncate`'s clip
-                    // would take the descenders.
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child("Previous agents"),
-                )
-                .when(failed > 0, |row| {
-                    row.child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(12.))
-                            .text_color(rgb(DANGER))
-                            .child(format!("{failed} failed")),
-                    )
-                })
-                .when(!previous_open, |row| {
-                    row.child(
-                        div()
-                            .debug_selector(move || {
-                                format!("details-lineage-previous-count-{count}")
-                            })
-                            .flex_shrink_0()
-                            .text_size(px(12.))
-                            .text_color(rgb(TEXT_2))
-                            .child(count.to_string()),
-                    )
-                })
-                .child(ferrite_ui::components::fold_chevron(
-                    "details-lineage-previous-chevron",
-                    previous_open,
-                    ICON_SM,
-                    TEXT_2,
-                ));
-        block = block.child(
-            press("details-lineage-previous".into(), previous, cx)
-                .on_click(asks.press(PaneAsk::PreviousAgents)),
-        );
-        if !previous_open {
-            return block;
-        }
         let (shown, more) = self.previous_page(pages);
-        for previous in shown {
-            block = block.child(agent(previous, cx));
-        }
+        rows.extend(self.running.iter().chain(shown).map(agent));
         if more > 0 {
-            let show_more = div()
-                .text_color(rgb(TEXT_2))
-                .child(icon(icons::PLUS, 16., TEXT_2))
-                .child(format!("Show {more} more"));
-            block = block.child(
-                press(format!("details-lineage-show-more-{more}"), show_more, cx)
-                    .on_click(asks.press(PaneAsk::MorePreviousAgents)),
+            let plus = icon(icons::PLUS, ICON_SM, TEXT_2).into_any_element();
+            let face = face(plus, format!("Show {more} more"), None, None);
+            rows.push(
+                press(format!("details-lineage-show-more-{more}"), face, cx)
+                    .on_click(asks.press(PaneAsk::MorePreviousAgents))
+                    .into_any_element(),
             );
         }
-        block
+        (head, rows)
     }
 }
 
@@ -286,14 +182,15 @@ impl Lineage {
 /// delegated task.
 const STOP_TIP: &str = "Stop delegated task";
 
-/// One row, pressed where it leads: a Subject in this Pane, or a Thread on
-/// a machine this window reaches. A Thread on a machine it does not reach
-/// is drawn alone, as T3 draws its row disabled. An open Delegate's row
-/// has T3's stop at its right while the pointer is on it, over its meta.
+/// One row, the prototype's `.lrow`, pressed where it leads: a Subject in
+/// this Pane, or a Thread on a machine this window reaches. A Thread on a
+/// machine it does not reach is drawn alone, as T3 draws its row disabled.
+/// An open Delegate's row has T3's stop at its right while the pointer is
+/// on it, over its meta.
 fn relative(
     selector: String,
     relative: &Relative,
-    (glyph, ink): (&'static str, u32),
+    mark: AnyElement,
     asks: &PaneAsks,
     cx: &gpui::App,
 ) -> AnyElement {
@@ -303,7 +200,12 @@ fn relative(
         Leads::Subject(_) | Leads::Delegator { .. } => None,
     };
     let delegator = matches!(relative.leads, Leads::Delegator { .. });
-    let body = row(relative, glyph, ink, cancel.map(|_| group.clone()));
+    let body = face(
+        mark,
+        relative.title.clone(),
+        Some(relative.meta.clone()),
+        cancel.map(|_| group.clone()),
+    );
     let tooltip = relative.tooltip.clone();
     let row: AnyElement = match relative.leads.clone() {
         Leads::Subject(subject) => {
@@ -322,17 +224,13 @@ fn relative(
             server,
             thread: there,
             reached: true,
-        } => div()
-            .id(SharedString::from(format!("{selector}-tip")))
-            .w_full()
-            .when_some(tooltip, |row, tip| row.tooltip(ferrite_ui::menu::tooltip(tip)))
-            .child(
-                press(selector.clone(), body, cx).on_click(asks.press(PaneAsk::Elsewhere {
-                    server,
-                    thread: there,
-                    delegator,
-                })),
-            )
+        } => press(selector.clone(), body, cx)
+            .when_some(tooltip, |row, tip| row.tooltip_builder(ferrite_ui::menu::tooltip(tip)))
+            .on_click(asks.press(PaneAsk::Elsewhere {
+                server,
+                thread: there,
+                delegator,
+            }))
             .into_any_element(),
         Leads::Elsewhere { reached: false, .. } | Leads::Delegator { reached: false, .. } => {
             let selector = selector.clone();
@@ -340,10 +238,13 @@ fn relative(
                 .id(SharedString::from(selector.clone()))
                 .debug_selector(move || selector.clone())
                 .when_some(tooltip, |row, tip| row.tooltip(ferrite_ui::menu::tooltip(tip)))
+                .flex()
+                .items_center()
                 .w_full()
-                .h(px(32.))
-                .px(px(10.))
-                .child(lineage_body(body))
+                .h(px(ROW))
+                .px(px(S4))
+                .text_color(rgb(TEXT_2))
+                .child(body)
                 .into_any_element()
         }
     };
@@ -358,121 +259,74 @@ fn relative(
         .child(
             div()
                 .absolute()
-                .right(px(4.))
-                .top(px(6.))
+                .right(px(S2))
+                .top(px((ROW - CTL_XS) / 2.))
                 .id(SharedString::from(format!("{stop}-tip")))
                 .invisible()
                 .group_hover(group, |style| style.visible())
                 .tooltip(ferrite_ui::menu::tooltip(STOP_TIP))
                 .child(
-                    ferrite_ui::components::button(SharedString::from(stop.clone()))
+                    components::button(SharedString::from(stop.clone()))
                         .debug_selector(move || stop.clone())
                         .accessibility_label(STOP_TIP)
                         .flex()
                         .items_center()
                         .justify_center()
-                        .size(px(20.))
-                        .child(icon(icons::STOP, 12., DANGER))
+                        .size(px(CTL_XS))
+                        .child(icon(icons::STOP, ICON_SM, DANGER))
                         .on_click(asks.press(PaneAsk::CancelDelegate(delegate))),
                 ),
         )
         .into_any_element()
 }
 
-/// A Lineage row's press: the shared faded button, clear at rest and the
-/// card's hover ground under the pointer, with `body` laid out in it.
-fn press(selector: String, body: Div, cx: &gpui::App) -> gpui::component::button::Button {
-    ferrite_ui::components::faded_button(
-        SharedString::from(selector.clone()),
-        TRANSPARENT.into(),
-        HOVER.into(),
-        SEL.into(),
-        rgb(TEXT_ROW).into(),
-        cx,
-    )
-    .debug_selector(move || selector.clone())
-    .w_full()
-    .h(px(32.))
-    .px(px(10.))
-    .rounded(px(8.))
-    .child(lineage_body(body))
+/// A row's press: the list row (`components::row_button`, the `.mi`),
+/// `TEXT_2` at rest and `TEXT` on `HOVER` under the pointer.
+fn press(selector: String, face: Div, cx: &gpui::App) -> gpui::component::button::Button {
+    components::row_button(SharedString::from(selector.clone()), face, false, cx)
+        .debug_selector(move || selector.clone())
 }
 
-const ROW_LH: f32 = 16.;
-
-/// A row's body as a row lays it out. It sets T3's line height, since a kit
-/// button's is the font size alone.
-fn lineage_body(body: Div) -> Div {
-    body.flex()
-        .items_center()
-        .w_full()
-        .h_full()
-        .min_w_0()
-        .gap(px(10.))
-        .text_size(px(13.))
-        .line_height(px(ROW_LH))
-        .font_weight(W_LABEL)
-}
-
-/// A row's body: `glyph` with its state dot, the title cut to fit, the
-/// meta, in T3's destructive ink for a failure. Its meta gives way to a
-/// stop under the pointer on `stop_group`.
-fn row(relative: &Relative, glyph: &'static str, ink: u32, stop_group: Option<SharedString>) -> Div {
+/// A row's face in `T_SM`, `S4` apart: `mark`, the title cut to fit, and
+/// the meta in `TEXT_3` tabular figures, which gives way to a stop under
+/// the pointer on `stop_group`.
+fn face(
+    mark: AnyElement,
+    title: String,
+    meta: Option<String>,
+    stop_group: Option<SharedString>,
+) -> Div {
     div()
-        .text_color(rgb(TEXT_ROW))
-        .child(
-            div()
-                .relative()
-                .flex_shrink_0()
-                .size(px(16.))
-                .child(icon(glyph, 16., ink))
-                // T3's `size-2 border-2 border-card` at `-right-1 -bottom-1`,
-                // as two discs: a GPUI border leaves the fill's edge showing
-                // round its outside.
-                .child(
-                    div()
-                        .absolute()
-                        .right(px(-4.))
-                        .bottom(px(-4.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(8.))
-                        .rounded_full()
-                        // The card's own ground, so the dot cuts into its icon.
-                        .bg(rgb(FLOAT))
-                        .child(div().size(px(4.)).rounded_full().bg(rgb(relative.state.ink()))),
-                ),
-        )
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap(px(S4))
+        .text_size(px(T_SM))
+        .line_height(px(LH_SM))
+        .child(mark)
         .child(
             div()
                 .debug_selector({
-                    let title = relative.title.clone();
+                    let title = title.clone();
                     move || format!("details-lineage-title-{title}")
                 })
                 .flex_1()
                 .min_w_0()
-                // Cut to fit by its width alone: `truncate`'s clip would take
-                // the descenders, which reach below a 14px face's 16px line.
+                // Cut to fit by its width alone: `truncate`'s clip would
+                // take the descenders, which reach below a 12px face's
+                // 14px line.
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(px(T_LG))
-                .child(relative.title.clone()),
+                .child(title),
         )
-        .child(
-            div()
+        .children(meta.map(|meta| {
+            components::tabular(div())
                 .flex_shrink_0()
-                .text_size(px(T_XS))
-                .text_color(rgb(match relative.state {
-                    Dot::Failed => DANGER,
-                    _ => TEXT_2,
-                }))
-                .when(relative.timed, |meta| {
-                    ferrite_ui::components::tabular(meta.font_weight(W_BODY))
-                })
+                .text_color(rgb(TEXT_3))
                 .when_some(stop_group, |meta, group| {
                     meta.group_hover(group, |style| style.invisible())
                 })
-                .child(relative.meta.clone()),
-        )
+                .child(meta)
+        }))
 }

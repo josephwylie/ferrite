@@ -66,7 +66,8 @@ fn start(view: &Entity<CockpitView>, thread: ThreadKey, cx: &mut gpui::VisualTes
 /// While a Delegate is open its parent is on the Working shelf, the line
 /// under its transcript names it as T3's transcript row does, and the
 /// Lineage draws T3's remote row; once it ends and its wake is told, the
-/// row moves under `Previous agents` and nothing holds the Thread.
+/// row stays among the finished, with no stop, and nothing holds the
+/// Thread.
 #[gpui::test]
 fn an_open_delegate_holds_its_parent_working_and_draws_in_the_lineage(cx: &mut TestAppContext) {
     let (view, thread, cx) = window("delegates-working", cx);
@@ -98,11 +99,11 @@ fn an_open_delegate_holds_its_parent_working_and_draws_in_the_lineage(cx: &mut T
     assert!(seen(cx).0, "its wake is owed: the Thread waits for it");
     amend(&view, thread, |delegates| delegates.tell(&[id]), cx);
     assert_eq!(seen(cx), (false, None), "told: nothing holds it");
-    assert!(cx.debug_bounds(ROW).is_none(), "an ended one is under Previous agents, folded");
-    let previous = cx.debug_bounds("details-lineage-previous").unwrap();
-    cx.simulate_click(previous.center(), gpui::Modifiers::none());
-    until(cx, |cx| cx.debug_bounds(ROW).is_some());
-    let row = cx.debug_bounds(ROW).unwrap();
+    assert!(
+        cx.debug_bounds("details-lineage-running-1").is_none(),
+        "an ended one no longer counts as running"
+    );
+    let row = cx.debug_bounds(ROW).expect("an ended one stays among the finished");
     cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
     tick(cx);
     assert!(cx.debug_bounds(STOP).is_none(), "an ended one has no stop");

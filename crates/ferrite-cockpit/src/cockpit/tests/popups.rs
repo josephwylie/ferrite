@@ -585,7 +585,8 @@ fn a_control_whose_popup_is_up_shows_no_tooltip(cx: &mut TestAppContext) {
 /// The second of two Panes asks for itself from its cell (`PaneEvent`):
 /// a right press opens its own Thread's menu, files over its box are its
 /// own, its `+` opens its own menu and `/` lands in its own box, its
-/// details card's right press and PR row are its own Thread's, and a
+/// details card's right press and Branch row (its PR) are its own
+/// Thread's, and a
 /// new draft's hero word drops that draft's Project menu: none of it the
 /// first Pane's.
 #[gpui::test]
@@ -662,6 +663,14 @@ fn the_second_panes_cell_asks_for_itself(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     tick(cx);
 
+    view.update(cx, |view, cx| {
+        let on = ferrite_core::checkout::BranchStatus {
+            branch: Some("feat/details".into()),
+            ..Default::default()
+        };
+        view.facts.set_branches(vec![(thread, Some(on))]);
+        cx.notify();
+    });
     cx.simulate_keystrokes("cmd-shift-b");
     tick(cx);
     let card = cx.debug_bounds("details-card").expect("its details card");
@@ -673,10 +682,7 @@ fn the_second_panes_cell_asks_for_itself(cx: &mut TestAppContext) {
     );
     cx.simulate_keystrokes("escape");
     tick(cx);
-    let pr = (0..4)
-        .filter_map(|at| debug_bounds(cx, format!("details-item-branch-{at}")))
-        .last()
-        .expect("its PR's row");
+    let pr = debug_bounds(cx, "details-branch".into()).expect("its Branch row, its PR's");
     cx.simulate_click(pr.center(), gpui::Modifiers::none());
     tick(cx);
     view.read_with(cx, |view, _| {
