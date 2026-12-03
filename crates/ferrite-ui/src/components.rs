@@ -1353,16 +1353,20 @@ pub fn greeting() -> Div {
         .flex_shrink_0()
         .gap(px(theme::S6))
         .child(steel_mark(theme::HOME_MARK_H))
-        .child(
-            div()
-                .font_family(theme::FONT_UI)
-                .text_size(px(theme::T_2XL))
-                .line_height(px(theme::LH_HOME_TITLE))
-                .font_weight(theme::W_LABEL)
-                .text_color(rgb(theme::TEXT))
-                .whitespace_nowrap()
-                .child(GREETING),
-        )
+        .child(ask_heading().whitespace_nowrap().child(GREETING))
+}
+
+/// An empty surface's question (the prototype's `.ask-h`), its words the
+/// caller's: the home's display size in `W_LABEL` `TEXT`, centred, over
+/// what answers it.
+pub fn ask_heading() -> Div {
+    div()
+        .font_family(theme::FONT_UI)
+        .text_size(px(theme::T_2XL))
+        .line_height(px(theme::LH_HOME_TITLE))
+        .font_weight(theme::W_LABEL)
+        .text_color(rgb(theme::TEXT))
+        .text_center()
 }
 
 /// Ferrite's steel mark, `height` tall, cropped to the shards themselves —
