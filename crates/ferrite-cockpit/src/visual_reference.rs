@@ -1097,7 +1097,7 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
                 if let Some(shot) = images.first() {
                     view.panes[0]
                         .preview(cx)
-                        .open(shot.clone(), None, &images, window, cx);
+                        .open(shot.clone(), None, &images, None, window, cx);
                 }
             });
             (scene, setup)

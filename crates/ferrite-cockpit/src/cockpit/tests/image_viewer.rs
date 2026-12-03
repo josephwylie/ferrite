@@ -57,7 +57,7 @@ fn step_to(
     view.update_in(cx, |view, window, cx| {
         view.panes[0]
             .preview(cx)
-            .open(path.to_path_buf(), None, gallery, window, cx)
+            .open(path.to_path_buf(), None, gallery, None, window, cx)
     });
 }
 
@@ -107,7 +107,7 @@ fn a_sent_image_opens_in_the_lightbox(cx: &mut TestAppContext) {
     cx.simulate_resize(gpui::size(px(1440.), px(900.)));
     tick(cx);
     let panel = view.read_with(cx, |view, cx| view.board_right(cx));
-    let sent = cx.debug_bounds("sent-image").expect("a sent image");
+    let sent = cx.debug_bounds("sent-image-0").expect("a sent image");
     cx.simulate_click(sent.center(), gpui::Modifiers::none());
     tick(cx);
     let (path, viewer) = shown(&view, cx).expect("an image opened");
@@ -509,7 +509,7 @@ fn a_read_picture_draws_under_its_row_and_opens(cx: &mut TestAppContext) {
     tick(cx);
     open_live(cx);
     let row = cx.debug_bounds("tool-row-read-icon").expect("the Read row");
-    let picture = cx.debug_bounds("sent-image").expect("its picture");
+    let picture = cx.debug_bounds("read-image").expect("its picture");
     assert!(picture.top() >= row.bottom(), "under the row, not beside it");
     cx.simulate_click(picture.center(), gpui::Modifiers::none());
     tick(cx);
@@ -517,10 +517,11 @@ fn a_read_picture_draws_under_its_row_and_opens(cx: &mut TestAppContext) {
     assert_eq!(path, file);
 }
 
-/// The lightbox grows from where the picture was pressed: its origin is
-/// that spot, as fractions of the window.
+/// The lightbox flies out of the chip pressed, its `from` that chip's
+/// rect, and closed, it stays drawn while it flies back into it
+/// (`MOTION_LIGHTBOX`), then is gone.
 #[gpui::test]
-fn the_lightbox_grows_from_the_pressed_picture(cx: &mut TestAppContext) {
+fn the_lightbox_flies_out_of_the_pressed_chip_and_back(cx: &mut TestAppContext) {
     let dir = scratch("viewer-origin-files");
     let image = dir.join("one.png");
     png(&image, 400, 300);
@@ -535,13 +536,24 @@ fn the_lightbox_grows_from_the_pressed_picture(cx: &mut TestAppContext) {
     hold_nav_open(&view, cx);
     cx.simulate_resize(gpui::size(px(1440.), px(900.)));
     tick(cx);
-    let sent = cx.debug_bounds("sent-image").expect("a sent image");
+    let sent = cx.debug_bounds("sent-image-0").expect("a sent image");
     cx.simulate_click(sent.center(), gpui::Modifiers::none());
     tick(cx);
     let from = view.read_with(cx, |view, cx| view.panes[0].read(cx).preview.lightbox().unwrap().from);
-    let window = cx.update(|window, _| window.viewport_size());
-    let want = (f32::from(sent.center().x / window.width), f32::from(sent.center().y / window.height));
-    assert!((from.0 - want.0).abs() < 0.01 && (from.1 - want.1).abs() < 0.01, "{from:?} vs {want:?}");
+    assert!(
+        (from.origin.x - sent.origin.x).abs() < px(0.5)
+            && (from.origin.y - sent.origin.y).abs() < px(0.5)
+            && (from.size.width - sent.size.width).abs() < px(0.5)
+            && (from.size.height - sent.size.height).abs() < px(0.5),
+        "{from:?} vs {sent:?}"
+    );
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("lightbox").is_none(), "closed");
+    assert!(cx.debug_bounds("lightbox-leaving").is_some(), "flying back");
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    tick(cx);
+    assert!(cx.debug_bounds("lightbox-leaving").is_none(), "then gone");
 }
 
 /// The bar's zoom door opens a menu of levels, Zoom to fit ticked; a level

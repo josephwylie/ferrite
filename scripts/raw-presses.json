@@ -54,7 +54,7 @@
   "crates/ferrite-pane/src/find.rs": 1,
   "crates/ferrite-pane/src/image_viewer.rs": 2,
   "crates/ferrite-pane/src/link_chip.rs": 1,
-  "crates/ferrite-pane/src/pane/prompt.rs": 3,
+  "crates/ferrite-pane/src/pane/prompt.rs": 1,
   "crates/ferrite-pane/src/pane/usage.rs": 1,
   "crates/ferrite-pane/src/pane/working.rs": 2,
   "crates/ferrite-pane/src/transcript.rs": 1,

@@ -5,8 +5,10 @@
 //! and its image viewer is the stage: fit and actual size, zoom, pinch and
 //! pan (`image_viewer.rs`).
 //!
-//! The picture grows in from the spot it was pressed (`Lightbox::from`,
-//! `motion::grow_from`). Its bar reads the file's name, with zoom (a menu:
+//! The picture flies out of the thumbnail it was pressed on
+//! (`Lightbox::from`, `motion::fly_in`) over `MOTION_LIGHTBOX`, and closed,
+//! flies back into it (`fly_back`) as the dim lifts, a face no press
+//! finds. Its bar reads the file's name, with zoom (a menu:
 //! Zoom to fit, 25–200%), save a copy (a save panel,
 //! then the file copied there), open in its app and × at the right. With
 //! more than one image (a prompt's), ← → doors stand at its sides and the
@@ -38,7 +40,9 @@ impl CockpitView {
     /// Close Pane `index`'s lightbox: the keyboard is the Pane's again.
     pub(super) fn close_lightbox(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(pane) = self.panes.get(index) {
-            pane.read(cx).preview.close_lightbox();
+            pane.read(cx)
+                .preview
+                .close_lightbox(cx.background_executor().now());
             self.focus_pane(index, cx);
             cx.notify();
         }
@@ -56,9 +60,16 @@ impl CockpitView {
         }
     }
 
-    /// The lightbox over the window, while one is open.
-    pub(super) fn lightbox_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (index, lightbox) = self.lightbox(cx)?;
+    /// The lightbox over the window, while one is open or flies back into
+    /// its thumbnail.
+    pub(super) fn lightbox_element(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let Some((index, lightbox)) = self.lightbox(cx) else {
+            return self.leaving_lightbox(window, cx);
+        };
         let count = lightbox.gallery.len();
         let path = lightbox.path().to_path_buf();
         let name = path.file_name().map_or_else(
@@ -167,8 +178,6 @@ impl CockpitView {
             }
         };
         let many = count > 1;
-        let sides = if many { theme::LIGHTBOX_SIDE } else { 0. };
-        let foot = if many { theme::LIGHTBOX_FOOT_H } else { 0. };
         let zoom_menu = zoom_open.then(|| {
             let level = |at: usize, label: String, to: Option<f32>| {
                 let checked = match (stops, to) {
@@ -204,20 +213,19 @@ impl CockpitView {
                     level(at + 1, format!("{}%", (scale * 100.0) as u32), Some(scale))
                 }))
         });
-        let from = lightbox.from;
         let stage = div()
             .debug_selector(|| "lightbox-stage".into())
-            .absolute()
-            .top(px(theme::LIGHTBOX_BAR_H))
-            .bottom(px(foot))
-            .left(px(sides))
-            .right(px(sides))
             .flex()
             // A press on the picture is the viewer's (zoom, pan): only the
             // dim around it closes.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(lightbox.viewer.clone());
-        let stage = ferrite_ui::motion::grow_from("lightbox-grow", stage, from);
+        let stage = ferrite_ui::motion::fly_in(
+            "lightbox-fly",
+            stage,
+            lightbox.from,
+            stage_box(window, many),
+        );
         let lightbox_root = div()
             .id("lightbox")
             .debug_selector(|| "lightbox".into())
@@ -287,6 +295,49 @@ impl CockpitView {
             .into_any_element(),
         )
     }
+}
+
+impl CockpitView {
+    /// The focused Pane's lightbox closed a moment ago, flying back into
+    /// its thumbnail as the dim lifts: no bar, and no press lands on it.
+    /// Reduced motion closes it at once.
+    fn leaving_lightbox(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if ferrite_ui::motion::reduced_motion(cx) {
+            return None;
+        }
+        let pane = self.panes.get(self.focused(cx))?;
+        let now = cx.background_executor().now();
+        let (gone, left) = pane.read(cx).preview.leaving_lightbox(now)?;
+        let stage = div()
+            .debug_selector(|| "lightbox-leaving".into())
+            .flex()
+            .child(gone.viewer.clone());
+        let to = stage_box(window, gone.gallery.len() > 1);
+        let root = div()
+            .absolute()
+            .inset_0()
+            .child(ferrite_ui::motion::fly_back(left, stage, gone.from, to));
+        Some(
+            deferred(ferrite_ui::motion::dim_out(left, root, theme::VEIL_LIGHTBOX))
+                .with_priority(LIGHTBOX_PRIORITY)
+                .into_any_element(),
+        )
+    }
+}
+
+/// Where the picture stands in the window: under the bar, between the
+/// side doors and over the count when it is one of `many`.
+fn stage_box(window: &Window, many: bool) -> gpui::Bounds<gpui::Pixels> {
+    let sides = if many { theme::LIGHTBOX_SIDE } else { 0. };
+    let foot = if many { theme::LIGHTBOX_FOOT_H } else { 0. };
+    let viewport = window.viewport_size();
+    gpui::Bounds::new(
+        gpui::point(px(sides), px(theme::LIGHTBOX_BAR_H)),
+        gpui::size(
+            viewport.width - px(2. * sides),
+            viewport.height - px(theme::LIGHTBOX_BAR_H + foot),
+        ),
+    )
 }
 
 /// Where the lightbox is among its images: `2 of 5`.

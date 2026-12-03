@@ -1144,7 +1144,7 @@ fn lightbox() -> (Scene, Setup) {
     let setup: Setup = Box::new(move |view, window, cx| {
         view.panes[0]
             .preview(cx)
-            .open(gallery[1].clone(), None, &gallery, window, cx);
+            .open(gallery[1].clone(), None, &gallery, None, window, cx);
     });
     (scene, setup)
 }

@@ -23,7 +23,7 @@ fn an_image_opens_its_canonical_original_without_sending_or_closing(cx: &mut Tes
     view.update_in(cx, |view, window, cx| {
         view.panes[0]
             .preview(cx)
-            .open(unresolved, None, &[], window, cx);
+            .open(unresolved, None, &[], None, window, cx);
     });
     tick(cx);
     let open = cx

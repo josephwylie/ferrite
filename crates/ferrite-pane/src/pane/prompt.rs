@@ -1,4 +1,4 @@
-//! The operator's prompt row: its words, skills, chips and images, and
+//! The operator's prompt row: its files' tray, its words and skills, and
 //! a wake's notice row.
 
 use super::*;
@@ -6,53 +6,39 @@ use super::block::RowCx;
 use super::tools::{disclosure_parts, Disclosure, DISCLOSURE_ROW};
 
 /// What a prompt's text is: its words as one literal run, or — with
-/// attachments that chip, or `code` quoted in backticks — Markdown whose
-/// links are the inline chips, so a chip flows right after the words and
-/// wraps only when it does not fit, and whose code spans are code chips.
+/// `code` quoted in backticks or a skill named — Markdown whose code spans
+/// are code chips and whose skills are their tokens.
 pub enum PromptText {
     Literal(String),
     Markdown(String),
 }
 
 /// A prompt line as its bubble draws (and copies) it, and the files it
-/// carries: an image is its thumbnail, so only its other files chip. The
-/// quotes leading it are not its words: they draw as Quote rows over it.
+/// carries, which stand in its tray over the bubble. The quotes leading it
+/// are not its words: they draw as Quote rows over it.
 pub fn prompt_text(
     line: &str,
     skills: &[ferrite_core::SessionCommand],
 ) -> (PromptText, Vec<std::path::PathBuf>) {
     let words = ferrite_core::replies::split(line).1;
     let (text, files, _) = ferrite_core::browser_annotations::split(String::from(words));
-    let chipped: Vec<_> = files
-        .iter()
-        .filter(|path| !crate::image_viewer::is_image(path))
-        .cloned()
-        .collect();
     let quotes_code = text
         .split('\n')
         .any(|line| code_spans(line).iter().any(|(code, _)| *code));
     let names_skill = text
         .split_whitespace()
         .any(|word| skill_named(word, skills).is_some());
-    if chipped.is_empty() && !quotes_code && !names_skill {
+    if !quotes_code && !names_skill {
         return (PromptText::Literal(text), files);
     }
-    (
-        PromptText::Markdown(prompt_markdown(&text, &chipped, skills)),
-        files,
-    )
+    (PromptText::Markdown(prompt_markdown(&text, skills)), files)
 }
 
 /// The prompt's words with every Markdown character escaped (they are the
 /// operator's own, never markup) but for their code spans, which stay code
-/// (Claude draws them as chips); hard breaks where they broke the line,
-/// then one `ferrite-chip:` link per file, which the band renders as its
-/// chip (`prompt_chip`).
-fn prompt_markdown(
-    text: &str,
-    files: &[std::path::PathBuf],
-    skills: &[ferrite_core::SessionCommand],
-) -> String {
+/// (Claude draws them as chips), and hard breaks where they broke the
+/// line.
+fn prompt_markdown(text: &str, skills: &[ferrite_core::SessionCommand]) -> String {
     let mut out = String::with_capacity(text.len() + 64);
     for (index, line) in text.split('\n').enumerate() {
         if index > 0 {
@@ -78,26 +64,6 @@ fn prompt_markdown(
                 }
             }
         }
-    }
-    for path in files {
-        let name = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_string();
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push('[');
-        for ch in name.chars() {
-            if ch.is_ascii_punctuation() {
-                out.push('\\');
-            }
-            out.push(ch);
-        }
-        out.push_str("](<ferrite-chip:");
-        out.push_str(&path.display().to_string());
-        out.push_str(">)");
     }
     out
 }
@@ -248,14 +214,9 @@ fn code_spans(line: &str) -> Vec<(bool, &str)> {
     spans
 }
 
-/// A prompt's words in the selection: its literal run or its Markdown with
-/// its chips, in `TEXT`. `None` for a prompt of attachments alone.
-fn prompt_words(
-    block: &Block,
-    text: PromptText,
-    gallery: &std::sync::Arc<[std::path::PathBuf]>,
-    row_cx: &RowCx,
-) -> Option<AnyElement> {
+/// A prompt's words in the selection: its literal run or its Markdown, in
+/// `TEXT`. `None` for a prompt of attachments alone.
+fn prompt_words(block: &Block, text: PromptText, row_cx: &RowCx) -> Option<AnyElement> {
     Some(match text {
         PromptText::Literal(words) if words.is_empty() => return None,
         PromptText::Literal(words) => div()
@@ -267,19 +228,9 @@ fn prompt_words(
             .markdown(block.id, source)
             .ink(TEXT)
             .skills(row_cx.skills.into())
-            .chips(row_cx.preview.clone(), gallery.clone())
+            .prompt()
             .into_any_element(),
     })
-}
-
-/// A prompt's images, in its order: what a chip or a thumbnail opens
-/// among (← → step through them).
-fn prompt_gallery(files: &[std::path::PathBuf]) -> std::sync::Arc<[std::path::PathBuf]> {
-    files
-        .iter()
-        .filter(|path| crate::image_viewer::is_image(path))
-        .cloned()
-        .collect()
 }
 
 /// How a prompt's bubble sits: its foot (the `S7` under it at the reading
@@ -373,11 +324,11 @@ pub(super) fn wake_row(
         .into_any_element()
 }
 
-/// The prompt echo (the prototype's `.turn`): right-aligned, the
-/// operator's words in a `HOVER` bubble at `R_CARD` that shrinks to them
-/// (never wider than `PROMPT_BUBBLE_MAX_W` of the column), `FONT_UI`
-/// `TEXT` at body weight with its non-image files' chips flowing inline
-/// after them; its images as thumbnails over it, `S3` apart. `actions`
+/// The prompt echo (the prototype's `.turn`): right-aligned, its files'
+/// tray (`.tray`, `Attachments::sent`: one chip each, an image's opening
+/// the lightbox) over the operator's words in a `HOVER` bubble at `R_CARD`
+/// that shrinks to them (never wider than `PROMPT_BUBBLE_MAX_W` of the
+/// column), `FONT_UI` `TEXT` at body weight, `S3` apart. `actions`
 /// (the transcript's: its send time and Edit) hang in its foot on its right
 /// edge. The passages it quoted stand over the bubble as their Quote rows.
 pub(crate) fn prompt_row(
@@ -391,7 +342,6 @@ pub(crate) fn prompt_row(
         ferrite_core::browser_annotations::split(line.to_owned());
     let visible = ferrite_core::prompt_files::compose(&words, &other_files);
     let (text, files) = prompt_text(&visible, row_cx.skills);
-    let gallery = prompt_gallery(&files);
     // The passages it replied to, as their Quote rows (Claude's).
     let mut sources = face.sources.into_iter();
     let quotes: Vec<_> = ferrite_core::replies::split(line)
@@ -407,7 +357,7 @@ pub(crate) fn prompt_row(
         })
         .collect();
     let clamped = face.clamp.as_ref().is_some_and(|clamp| !clamp.open);
-    let bubble = prompt_words(block, text, &gallery, row_cx).map(|words| {
+    let bubble = prompt_words(block, text, row_cx).map(|words| {
         prompt_bubble()
             .debug_selector(|| "transcript-prompt".into())
             .when(clamped, |bubble| bubble.relative())
@@ -454,12 +404,15 @@ pub(crate) fn prompt_row(
         ),
         None => bubble.map(IntoElement::into_any_element),
     };
-    let images: Vec<_> = gallery
-        .iter()
-        .enumerate()
-        .map(|(index, path)| inline_image(block.id, index, path, &gallery, row_cx.preview))
-        .collect();
-    // The images stand over the bubble, right edges level (`.turn`).
+    let tray = (!files.is_empty() || !annotations.is_empty()).then(|| {
+        crate::attachments::Attachments::new(
+            SharedString::from(format!("sent-files-{:?}", block.id)),
+            files,
+            row_cx.preview,
+        )
+        .annotations(annotations)
+        .sent()
+    });
     let message = div()
         .flex()
         .flex_col()
@@ -467,27 +420,7 @@ pub(crate) fn prompt_row(
         .gap(px(theme::S3))
         .w_full()
         .min_w_0()
-        .when(!images.is_empty(), |row| {
-            row.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .justify_end()
-                    .gap(px(theme::S3))
-                    .max_w_full()
-                    .children(images),
-            )
-        })
-        .when(!annotations.is_empty(), |message| {
-            message.child(
-                crate::attachments::Attachments::new(
-                    "sent-browser-annotations",
-                    vec![],
-                    row_cx.preview,
-                )
-                .annotations(annotations),
-            )
-        })
+        .children(tray)
         .children(quotes)
         .children(bubble);
     // Its actions hang from the bubble's foot on its right edge (`.hact`),
@@ -522,126 +455,6 @@ fn prompt_bubble() -> Div {
         .font_family(theme::FONT_UI)
         .font_weight(theme::W_BODY)
         .text_color(rgb(TEXT))
-}
-
-/// Open a sent file in the Pane's preview (the Panel's Preview tab), an
-/// image stepping among its prompt's `gallery`.
-fn open_file(
-    path: &std::path::Path,
-    gallery: &[std::path::PathBuf],
-    preview: &crate::preview::Preview,
-    window: &mut gpui::Window,
-    cx: &mut gpui::App,
-) {
-    preview.open(path.to_path_buf(), None, gallery, window, cx);
-}
-
-/// A prompt's file as its band's inline chip (SPEC §5.4): the 12px image
-/// mark (or the file mark), a cell, the name, all `TEXT`, on
-/// `SEL` at `R_CTL` with a cell of padding each side. A click opens it (an
-/// image in the Pane's preview, in the Panel, among its prompt's `gallery`).
-/// Sized for the Markdown flow that places it: monospace cells at the size
-/// it is drawn in, its name set in `FONT_CODE` so it fills them.
-pub(crate) fn prompt_chip(
-    path: std::path::PathBuf,
-    label: &str,
-    preview: &crate::preview::Preview,
-    gallery: &std::sync::Arc<[std::path::PathBuf]>,
-    window: &mut gpui::Window,
-    _cx: &mut gpui::App,
-) -> (gpui::Size<gpui::Pixels>, AnyElement) {
-    let size = f32::from(window.text_style().font_size.to_pixels(window.rem_size()));
-    let cell = theme::tx_cell(size);
-    let line = window.line_height();
-    let width = 3.0 * cell + theme::ICON_SM + label.chars().count() as f32 * cell;
-    let image = crate::image_viewer::is_image(&path);
-    let host = preview.clone();
-    let gallery = gallery.clone();
-    let open = path.clone();
-    let element = div()
-        .id(SharedString::from(format!(
-            "prompt-chip-{}",
-            path.display()
-        )))
-        .debug_selector({
-            let name = label.to_string();
-            move || format!("prompt-chip-{name}")
-        })
-        .flex()
-        .items_center()
-        .gap(px(cell))
-        .w(px(width))
-        .h(line)
-        .px(px(cell))
-        .bg(theme::SEL)
-        .rounded(px(theme::R_CTL))
-        .cursor_pointer()
-        .whitespace_nowrap()
-        .font_family(theme::FONT_CODE)
-        .font_weight(theme::W_BODY)
-        .text_color(rgb(TEXT))
-        .child(icon(
-            if image { icons::IMAGE } else { icons::FILE },
-            theme::ICON_SM,
-            TEXT,
-        ))
-        // The chip is sized in whole cells; the label never cuts (a
-        // measured run rounds up past its cells by a fraction of a pixel).
-        .child(
-            div()
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .child(SharedString::from(label.to_string())),
-        )
-        .on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            open_file(&open, &gallery, &host, window, cx);
-        });
-    (gpui::size(px(width), line), element.into_any_element())
-}
-
-/// A sent image over its prompt's bubble (Claude's): its card
-/// (`attachments::thumbnail`) at the picture's own proportions, no larger
-/// than `THUMB_MAX_W` × `THUMB_MAX_H` nor its own size (covering that box
-/// when its header cannot be read). A click opens it in the lightbox,
-/// among its prompt's `gallery`.
-pub(super) fn inline_image(
-    block: BlockId,
-    index: usize,
-    path: &std::path::Path,
-    gallery: &std::sync::Arc<[std::path::PathBuf]>,
-    preview: &crate::preview::Preview,
-) -> AnyElement {
-    // Whole pixels, so the ring sits on the pixel grid.
-    let local = preview.attachment_local(path);
-    let size = match local.as_deref().and_then(image_facts).and_then(|facts| facts.size) {
-        Some((w, h)) if w > 0 && h > 0 => {
-            let scale = (theme::THUMB_MAX_W / w as f32)
-                .min(theme::THUMB_MAX_H / h as f32)
-                .min(1.0);
-            (
-                (w as f32 * scale).round().max(1.0),
-                (h as f32 * scale).round().max(1.0),
-            )
-        }
-        _ => (theme::THUMB_MAX_W, theme::THUMB_MAX_H),
-    };
-    let host = preview.clone();
-    let gallery = gallery.clone();
-    let open = path.to_path_buf();
-    crate::attachments::remote_thumbnail(
-        SharedString::from(format!("sent-image-{block:?}-{index}")),
-        path,
-        preview,
-        size,
-    )
-    .debug_selector(|| "sent-image".into())
-    .cursor_pointer()
-    .on_click(move |_, window, cx| {
-        cx.stop_propagation();
-        open_file(&open, &gallery, &host, window, cx);
-    })
-    .into_any_element()
 }
 
 /// An image's caption: `nav-jitter.png · 580×320 · 41 KB` (its name alone

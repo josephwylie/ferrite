@@ -25,10 +25,12 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::Instant,
 };
 
 use gpui::{
-    div, prelude::*, px, rgb, App, Div, Entity, FocusHandle, Focusable as _, SharedString, Window,
+    div, prelude::*, px, rgb, App, Bounds, Div, Entity, FocusHandle, Focusable as _, Pixels,
+    SharedString, Window,
 };
 
 use crate::image_viewer::ImageViewer;
@@ -73,9 +75,10 @@ pub struct Lightbox {
     pub viewer: Entity<ImageViewer>,
     pub gallery: Arc<[PathBuf]>,
     pub at: usize,
-    /// Where in the window the picture was opened from, as fractions of it:
-    /// the lightbox grows from that spot (the pointer's at the open).
-    pub from: (f32, f32),
+    /// The thumbnail it was opened from, in the window (the pointer, no
+    /// size, for an opener with none): the picture flies out of it and back
+    /// into it (`motion::fly_in`, `fly_back`).
+    pub from: Bounds<Pixels>,
     /// The zoom menu under the bar's zoom door is open.
     pub zoom_menu: bool,
 }
@@ -170,11 +173,14 @@ struct State {
     file_requests: Vec<FileOpen>,
     attachments: HashMap<PathBuf, AttachmentPreview>,
     next_attachment_request: u64,
-    attachment_open: Option<(FileOpen, Vec<PathBuf>)>,
+    attachment_open: Option<(FileOpen, Vec<PathBuf>, Option<Bounds<Pixels>>)>,
     document: Option<Document>,
     /// Counts every open, so the cockpit tells a new one from the last.
     opened: u64,
     lightbox: Option<Lightbox>,
+    /// The lightbox closed last and when, flying back into its thumbnail
+    /// (`leaving_lightbox`).
+    leaving: Option<(Lightbox, Instant)>,
     browser_urls: Vec<String>,
     annotation_requests: Vec<ferrite_core::browser_annotations::Annotation>,
     annotation_edits: Vec<ferrite_core::browser_annotations::Annotation>,
@@ -295,7 +301,7 @@ impl Preview {
     pub fn settle_attachment_open(&self, window: &mut Window, cx: &mut App) {
         let ready = {
             let mut state = self.state.lock().unwrap();
-            let Some((request, gallery)) = state.attachment_open.as_ref() else {
+            let Some((request, gallery, _)) = state.attachment_open.as_ref() else {
                 return;
             };
             let result = match state.attachments.get(&request.path) {
@@ -310,17 +316,14 @@ impl Preview {
                     _ => None,
                 })
                 .collect::<Vec<_>>();
-            (
-                state.attachment_open.take().unwrap().0,
-                local_gallery,
-                result,
-            )
+            let (request, _, from) = state.attachment_open.take().unwrap();
+            (request, local_gallery, from, result)
         };
         match ready {
-            (request, gallery, Ok(local)) => {
-                self.open_local(local, request.line, &gallery, window, cx)
+            (request, gallery, from, Ok(local)) => {
+                self.open_local(local, request.line, &gallery, from, window, cx)
             }
-            (request, _, Err(reason)) => {
+            (request, _, _, Err(reason)) => {
                 self.set(Document {
                     path: request.path,
                     name: None,
@@ -417,12 +420,14 @@ impl Preview {
     /// any other file as text, at `line` when there is one — marked, and
     /// scrolled into view — or, when it is no text or cannot be read, as a
     /// note saying so with its original a click away, the document open
-    /// before giving way.
+    /// before giving way. An image flies out of `from`, the thumbnail
+    /// pressed, where there is one.
     pub fn open(
         &self,
         path: PathBuf,
         line: Option<u32>,
         gallery: &[PathBuf],
+        from: Option<Bounds<Pixels>>,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -438,7 +443,8 @@ impl Preview {
                             .attachments
                             .insert(path.clone(), AttachmentPreview::Queued);
                     }
-                    state.attachment_open = Some((FileOpen { path, line }, gallery.to_vec()));
+                    state.attachment_open =
+                        Some((FileOpen { path, line }, gallery.to_vec(), from));
                     window.refresh();
                     return;
                 }
@@ -448,7 +454,7 @@ impl Preview {
                 return;
             }
         }
-        self.open_local(path, line, gallery, window, cx);
+        self.open_local(path, line, gallery, from, window, cx);
     }
 
     pub fn open_local(
@@ -456,12 +462,13 @@ impl Preview {
         path: PathBuf,
         line: Option<u32>,
         gallery: &[PathBuf],
+        from: Option<Bounds<Pixels>>,
         window: &mut Window,
         cx: &mut App,
     ) {
         self.state.lock().unwrap().attachment_open = None;
         if crate::image_viewer::is_image(&path) {
-            self.open_image(path, gallery, window, cx);
+            self.open_image(path, gallery, from, window, cx);
         } else {
             let body = match std::fs::read(&path) {
                 Ok(bytes) => match String::from_utf8(bytes) {
@@ -544,7 +551,14 @@ impl Preview {
 
     /// An image, in the lightbox: one already open there swaps in place, in
     /// the same viewer, which takes the keyboard, so esc closes it again.
-    fn open_image(&self, path: PathBuf, gallery: &[PathBuf], window: &mut Window, cx: &mut App) {
+    fn open_image(
+        &self,
+        path: PathBuf,
+        gallery: &[PathBuf],
+        from: Option<Bounds<Pixels>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let gallery: Arc<[PathBuf]> = if gallery.contains(&path) {
             gallery.into()
         } else {
@@ -552,16 +566,11 @@ impl Preview {
         };
         let at = gallery.iter().position(|image| *image == path).unwrap_or(0);
         let open = self.lightbox();
-        let from = open.as_ref().map_or_else(
-            || {
-                let (at, size) = (window.mouse_position(), window.viewport_size());
-                (
-                    (f32::from(at.x) / f32::from(size.width)).clamp(0., 1.),
-                    (f32::from(at.y) / f32::from(size.height)).clamp(0., 1.),
-                )
-            },
-            |lightbox| lightbox.from,
-        );
+        let from = open
+            .as_ref()
+            .map(|lightbox| lightbox.from)
+            .or(from)
+            .unwrap_or_else(|| Bounds::new(window.mouse_position(), Default::default()));
         let viewer = match open.map(|lightbox| lightbox.viewer) {
             Some(viewer) => viewer,
             None => cx.new(|cx| ImageViewer::new(path, cx)),
@@ -596,12 +605,14 @@ impl Preview {
         viewer: Entity<ImageViewer>,
         gallery: Arc<[PathBuf]>,
         at: usize,
-        from: (f32, f32),
+        from: Bounds<Pixels>,
         cx: &mut App,
     ) {
         let path = gallery[at].clone();
         viewer.update(cx, |viewer, cx| viewer.show(path, cx));
-        self.state.lock().unwrap().lightbox = Some(Lightbox {
+        let mut state = self.state.lock().unwrap();
+        state.leaving = None;
+        state.lightbox = Some(Lightbox {
             viewer,
             gallery,
             at,
@@ -622,9 +633,25 @@ impl Preview {
         self.state.lock().unwrap().lightbox.clone()
     }
 
-    /// Close the lightbox (esc, its ×, a press on the dim around it).
-    pub fn close_lightbox(&self) {
-        self.state.lock().unwrap().lightbox = None;
+    /// Close the lightbox (esc, its ×, a press on the dim around it) at
+    /// `now`: it flies back into its thumbnail (`leaving_lightbox`).
+    pub fn close_lightbox(&self, now: Instant) {
+        let mut state = self.state.lock().unwrap();
+        state.leaving = state.lightbox.take().map(|lightbox| (lightbox, now));
+    }
+
+    /// The lightbox closed last and when, while it flies back into its
+    /// thumbnail at `now` (`MOTION_LIGHTBOX`).
+    pub fn leaving_lightbox(&self, now: Instant) -> Option<(Lightbox, Instant)> {
+        let mut state = self.state.lock().unwrap();
+        let flying = |left: Instant| {
+            now.saturating_duration_since(left)
+                < ferrite_ui::motion::LIGHTBOX_GROW.duration()
+        };
+        if !state.leaving.as_ref().is_some_and(|(_, left)| flying(*left)) {
+            state.leaving = None;
+        }
+        state.leaving.clone()
     }
 
     /// Show `document` again as it was last read (its Panel tab brought

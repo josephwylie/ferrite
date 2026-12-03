@@ -300,12 +300,8 @@ pub struct Markdown {
     quiet: bool,
     /// One line, never wrapped (`activity`).
     single_line: bool,
-    /// `ferrite-chip:` links draw as a prompt's inline file chips, opening
-    /// in this Pane's preview among the prompt's images (`pane::prompt_chip`).
-    chips: Option<(
-        crate::preview::Preview,
-        std::sync::Arc<[std::path::PathBuf]>,
-    )>,
+    /// A sent prompt's words (`prompt`).
+    prompt: bool,
     /// The skills `ferrite-skill:` links name (`skills`).
     skills: std::sync::Arc<[ferrite_core::SessionCommand]>,
     document: Option<gpui::base::TextSelectionDocument>,
@@ -376,15 +372,10 @@ impl Markdown {
         self.quiet()
     }
 
-    /// Draw `ferrite-chip:` links as a prompt's inline chips (a prompt's
-    /// band: its words, then its files), opening in `preview` — an image
-    /// among the prompt's `images`; its code in the prompt's own chip.
-    pub fn chips(
-        mut self,
-        preview: crate::preview::Preview,
-        images: std::sync::Arc<[std::path::PathBuf]>,
-    ) -> Self {
-        self.chips = Some((preview, images));
+    /// A sent prompt's words: its code in the prompt's own chip, and no
+    /// prose measure (the bubble is the measure).
+    pub fn prompt(mut self) -> Self {
+        self.prompt = true;
         self
     }
 
@@ -408,7 +399,7 @@ impl Markdown {
             ink: None,
             quiet: false,
             single_line: false,
-            chips: None,
+            prompt: false,
             skills: Default::default(),
             document: None,
             find: None,
@@ -495,7 +486,7 @@ impl gpui::RenderOnce for Markdown {
         };
         // A sent prompt's code is Claude's: `TEXT` on a
         // `SEL`, a step over the bubble.
-        let text_style = if self.chips.is_some() {
+        let text_style = if self.prompt {
             text_style
                 .with_inline_code(gpui::HighlightStyle {
                     color: Some(rgb(theme::TEXT).into()),
@@ -506,7 +497,7 @@ impl gpui::RenderOnce for Markdown {
         } else {
             text_style
         };
-        let text_style = if self.single_line || self.chips.is_some() {
+        let text_style = if self.single_line || self.prompt {
             text_style.with_prose_max_width(None)
         } else {
             text_style
@@ -525,7 +516,6 @@ impl gpui::RenderOnce for Markdown {
         let actions_namespace = self.id.clone();
         let (cwd, preview) = self.cache.1.borrow().clone();
         let scope = self.cache.path_scope();
-        let chips = self.chips.clone();
         let skills = self.skills.clone();
         let link_cwd = cwd.clone();
         let link_preview = preview.clone();
@@ -539,21 +529,10 @@ impl gpui::RenderOnce for Markdown {
             .then_some(self.source);
         let view = TextView::new(&state)
             .link_renderer(move |url, label, window, cx| {
-                // A prompt's file, as its band's chip.
+                // A prompt's skill, as its token.
                 if let Some(name) = url.strip_prefix(SKILL_SCHEME) {
                     let skill = skills.iter().find(|skill| skill.name == name)?;
                     return Some(crate::pane::prompt::skill_token(label, skill, window));
-                }
-                if let Some(path) = url.strip_prefix(CHIP_SCHEME) {
-                    let (preview, images) = chips.as_ref()?;
-                    return Some(crate::pane::prompt::prompt_chip(
-                        std::path::PathBuf::from(path),
-                        label,
-                        preview,
-                        images,
-                        window,
-                        cx,
-                    ));
                 }
                 if let Some(id) = url.strip_prefix(THREAD_SCHEME) {
                     let thread = ferrite_core::ThreadId::new(id.parse().ok()?);
@@ -862,8 +841,6 @@ fn streamed_paint(landing: Option<std::time::Instant>) -> gpui::base::text::Text
     }
 }
 
-/// The scheme of a prompt's inline file chip link (`pane::prompt_text`).
-pub(crate) const CHIP_SCHEME: &str = "ferrite-chip:";
 /// A prompt's skill: `[/name](<ferrite-skill:name>)`, drawn in `MERGED`.
 pub(crate) const SKILL_SCHEME: &str = "ferrite-skill:";
 /// A Thread linked in prose: `[title](ferrite-thread:12)`, drawn as

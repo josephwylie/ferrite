@@ -635,7 +635,7 @@ def s_attach(look):
 def s_lightbox(look):
     look.main("attach")
     transcript_key(look, "home")  # the pinned prompt band covers the image at the tail
-    look.run.click("sent-image")
+    look.run.click("sent-image-0")
     look.run.wait("lightbox")
     time.sleep(0.6)
 
@@ -1584,10 +1584,19 @@ def m_chips(look):
     return lambda: look.run.cli("window", "attach", folder / "panel-after.png", folder / "radius-notes.md")
 
 
-@motion("lightbox", "The lightbox growing from its thumbnail.")
+@motion("lightbox", "The lightbox flying out of its thumbnail.")
 def m_lightbox(look):
     look.main("attach")
-    return lambda: look.run.click("sent-image")
+    return lambda: look.run.click("sent-image-0")
+
+
+@motion("lightbox-close", "The lightbox flying back into its thumbnail.")
+def m_lightbox_close(look):
+    look.main("attach")
+    look.run.click("sent-image-0")
+    look.run.wait("lightbox")
+    time.sleep(0.6)
+    return lambda: look.run.key("escape")
 
 
 def cmd_record(args):

@@ -852,20 +852,54 @@ where
     entrance(id, spec, element, |el, t| el.bg(veil_at(t)))
 }
 
-/// A lightbox's picture growing from the spot it was opened at (`from`, as
-/// fractions of the box), fading up as it grows: the lightbox's own entrance
-/// over the dim's (Codex's, from the thumbnail).
-pub fn grow_from<E>(id: impl Into<ElementId>, element: E, from: ScaleFrom) -> impl IntoElement
+/// A lightbox's picture flying out of the thumbnail it was opened from,
+/// the prototype's `.lb-img`: its box, absolute in its parent, goes from
+/// `from` to `to` over `LIGHTBOX_GROW`.
+pub fn fly_in<E>(
+    id: impl Into<ElementId>,
+    element: E,
+    from: gpui::Bounds<gpui::Pixels>,
+    to: gpui::Bounds<gpui::Pixels>,
+) -> impl IntoElement
 where
     E: Styled + IntoElement + 'static,
 {
-    entrance(id, LIGHTBOX_GROW, element, move |el, t| {
-        scaled(
-            el.opacity(t),
-            lerp(theme::MOTION_LIGHTBOX_FROM_SCALE, 1.0, t),
-            from,
-        )
-    })
+    entrance(id, LIGHTBOX_GROW, element, move |el, t| boxed(el, from, to, t))
+}
+
+/// A lightbox closed at `left` flying back into its thumbnail: its box
+/// goes from `to` back to `from` over `LIGHTBOX_GROW`. The caller stops
+/// drawing it once that has passed ([`Exits`]).
+pub fn fly_back<E>(
+    left: Instant,
+    element: E,
+    from: gpui::Bounds<gpui::Pixels>,
+    to: gpui::Bounds<gpui::Pixels>,
+) -> impl IntoElement
+where
+    E: Styled + IntoElement + 'static,
+{
+    Played {
+        origin: Origin::At(left),
+        spec: LIGHTBOX_GROW,
+        element,
+        face: move |el: E, t: f32| boxed(el, from, to, 1.0 - t),
+    }
+}
+
+/// `el` laid absolute at `t` of the way from `from` to `to`.
+fn boxed<E: Styled>(
+    el: E,
+    from: gpui::Bounds<gpui::Pixels>,
+    to: gpui::Bounds<gpui::Pixels>,
+    t: f32,
+) -> E {
+    let at = |a: gpui::Pixels, b: gpui::Pixels| gpui::px(lerp(f32::from(a), f32::from(b), t));
+    el.absolute()
+        .left(at(from.origin.x, to.origin.x))
+        .top(at(from.origin.y, to.origin.y))
+        .w(at(from.size.width, to.size.width))
+        .h(at(from.size.height, to.size.height))
 }
 
 /// `veil_in` to a dim of the caller's (`theme::VEIL_LIGHTBOX`), over `DIALOG`.
@@ -876,6 +910,19 @@ where
     entrance(id, DIALOG, element, move |el, t| {
         el.bg(mix(gpui::transparent_black(), dim.into(), t))
     })
+}
+
+/// `dim_in` played back from `left`: the dim lifts over `DIALOG`.
+pub fn dim_out<E>(left: Instant, element: E, dim: theme::Paint) -> impl IntoElement
+where
+    E: Styled + IntoElement + 'static,
+{
+    Played {
+        origin: Origin::At(left),
+        spec: DIALOG,
+        element,
+        face: move |el: E, t: f32| el.bg(mix(gpui::transparent_black(), dim.into(), 1.0 - t)),
+    }
 }
 
 /// The veil of a sheet that went at `left`, lifting over `spec`: a ground

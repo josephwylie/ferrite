@@ -3,7 +3,6 @@
 
 use super::*;
 use super::block::{content_row, mark_gutter, RowCx, ToolCx};
-use super::prompt::inline_image;
 use super::turn_end::separators;
 
 /// Tool rows with something to disclose — output, a structured result, an
@@ -301,7 +300,7 @@ pub(crate) fn render_tool(
         // The picture the call read, under its row whether the row is open
         // or shut (Claude's); a click opens it in the lightbox.
         let gallery: std::sync::Arc<[std::path::PathBuf]> = [path.clone()].into();
-        let picture = inline_image(block, 0, &path, &gallery, row_cx.preview);
+        let picture = read_image(block, &path, &gallery, row_cx.preview);
         card = card.child(step_body().child(picture));
     }
     if expanded {
@@ -654,6 +653,56 @@ pub fn disclosure_chevron(
                 .group_hover(DISCLOSURE_ROW, |style| style.visible())
         })
         .child(mark)
+        .into_any_element()
+}
+
+/// An image the agent read, under its step (Claude's): its card
+/// (`attachments::thumbnail`) at the picture's own proportions, no larger
+/// than `THUMB_MAX_W` × `THUMB_MAX_H` nor its own size (covering that box
+/// when its header cannot be read). A click opens it in the lightbox,
+/// flying out of the card.
+fn read_image(
+    block: BlockId,
+    path: &std::path::Path,
+    gallery: &std::sync::Arc<[std::path::PathBuf]>,
+    preview: &crate::preview::Preview,
+) -> AnyElement {
+    // Whole pixels, so the ring sits on the pixel grid.
+    let local = preview.attachment_local(path);
+    let size = match local.as_deref().and_then(super::prompt::image_facts).and_then(|facts| facts.size) {
+        Some((w, h)) if w > 0 && h > 0 => {
+            let scale = (theme::THUMB_MAX_W / w as f32)
+                .min(theme::THUMB_MAX_H / h as f32)
+                .min(1.0);
+            (
+                (w as f32 * scale).round().max(1.0),
+                (h as f32 * scale).round().max(1.0),
+            )
+        }
+        _ => (theme::THUMB_MAX_W, theme::THUMB_MAX_H),
+    };
+    let host = preview.clone();
+    let gallery = gallery.clone();
+    let open = path.to_path_buf();
+    let rect = std::rc::Rc::new(std::cell::Cell::new(None));
+    let measured = rect.clone();
+    let card = crate::attachments::remote_thumbnail(
+        SharedString::from(format!("read-image-card-{block:?}")),
+        path,
+        preview,
+        size,
+    );
+    let card = ferrite_ui::components::on_bounds(card, move |bounds, _, _| measured.set(Some(bounds)));
+    ferrite_ui::components::button(SharedString::from(format!("read-image-{block:?}")))
+        .debug_selector(|| "read-image".into())
+        .p_0()
+        .w(px(size.0))
+        .h(px(size.1))
+        .child(card)
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            host.open(open.clone(), None, &gallery, rect.get(), window, cx);
+        })
         .into_any_element()
 }
 

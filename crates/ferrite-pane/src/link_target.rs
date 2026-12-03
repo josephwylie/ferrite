@@ -14,7 +14,7 @@ use gpui::{App, SharedString, Window};
 
 use crate::file_links::{issue_url, origin_base, FileLink};
 use crate::preview::Preview;
-use crate::rich::{CHIP_SCHEME, ISSUE_SCHEME, PATH_SCHEME, SKILL_SCHEME, THREAD_SCHEME};
+use crate::rich::{ISSUE_SCHEME, PATH_SCHEME, SKILL_SCHEME, THREAD_SCHEME};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum LinkTarget {
@@ -94,7 +94,7 @@ impl LinkTarget {
                 Err(_) => Self::unavailable("This Thread link names no Thread"),
             };
         }
-        if raw.starts_with(CHIP_SCHEME) || raw.starts_with(SKILL_SCHEME) {
+        if raw.starts_with(SKILL_SCHEME) {
             return Self::unavailable("This is a part of the prompt, not an address");
         }
         if raw.starts_with('#') {
@@ -152,7 +152,7 @@ impl LinkTarget {
             }
             Self::File(file) => {
                 match preview.filter(|preview| preview.remote_files()) {
-                    Some(preview) => preview.open(file.path.clone(), file.line(), &[], window, cx),
+                    Some(preview) => preview.open(file.path.clone(), file.line(), &[], None, window, cx),
                     None => file.open(window, cx),
                 }
                 true
@@ -228,7 +228,6 @@ mod tests {
     fn the_renderers_schemes_never_become_an_address_for_the_os() {
         for raw in [
             "issue:212",
-            "ferrite-chip:/a",
             "ferrite-skill:x",
             "ferrite-thread:x",
         ] {

@@ -619,7 +619,7 @@ impl FileSurfaceView {
     fn retry(&mut self, owner: PaneIdentity, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.get_mut(&owner) {
             tab.documents.remove(path);
-            tab.preview.open(path.to_path_buf(), None, &[], window, cx);
+            tab.preview.open(path.to_path_buf(), None, &[], None, window, cx);
         }
         cx.notify();
     }
@@ -726,7 +726,7 @@ impl CockpitView {
             return;
         }
         if let Some(pane) = self.panes.get(self.focused(cx)) {
-            pane.preview(cx).open(path, line, &[], window, cx);
+            pane.preview(cx).open(path, line, &[], None, window, cx);
         }
         cx.notify();
     }
@@ -901,7 +901,7 @@ impl CockpitView {
                             unfillable.push((thread, SurfaceId::File(wanted)));
                         }
                     }
-                    None => pane.preview(cx).open(wanted, None, &[], window, cx),
+                    None => pane.preview(cx).open(wanted, None, &[], None, window, cx),
                 },
             }
         }

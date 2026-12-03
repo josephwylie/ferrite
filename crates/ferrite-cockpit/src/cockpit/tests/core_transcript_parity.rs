@@ -113,11 +113,10 @@ fn a_test_run_reads_its_verdict_on_its_elbow() {
     assert_eq!(elbow.line(), "failed \u{b7} 341 passed; 1 failed");
 }
 
-/// A prompt's files flow after its words as inline chips: its words
-/// escaped (they are never markup), then one chip link per file; an image
-/// is its thumbnail, never a chip.
+/// A prompt's files are not its words: they stand in its tray (the
+/// prototype's `.tray`), so its words stay one literal run.
 #[test]
-fn a_prompts_files_flow_inline_after_its_words() {
+fn a_prompts_files_leave_its_words_alone() {
     let line = ferrite_core::prompt_files::compose(
         "Fix the [nav] jitter",
         &[
@@ -127,19 +126,8 @@ fn a_prompts_files_flow_inline_after_its_words() {
     );
     let (text, files) = pane::prompt_text(&line, &[]);
     assert_eq!(files.len(), 2);
-    let pane::PromptText::Markdown(source) = text else {
-        panic!("a prompt with files is Markdown");
-    };
-    assert_eq!(
-        source,
-        "Fix the \\[nav\\] jitter [nav\\-notes\\.md](<ferrite-chip:/tmp/nav-notes.md>)"
-    );
-    let line = ferrite_core::prompt_files::compose(
-        "Look",
-        &[std::path::PathBuf::from("/tmp/nav-jitter.png")],
-    );
     assert!(
-        matches!(pane::prompt_text(&line, &[]).0, pane::PromptText::Literal(words) if words == "Look")
+        matches!(text, pane::PromptText::Literal(words) if words == "Fix the [nav] jitter")
     );
     let (plain, files) = pane::prompt_text("Just words", &[]);
     assert!(files.is_empty());

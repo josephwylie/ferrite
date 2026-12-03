@@ -989,11 +989,10 @@ pub const PROMPT_CLAMP_LINES: usize = 8;
 pub const PROMPT_CLAMP_H: f32 = 11.0 * S6;
 pub const PROMPT_CLAMP_FADE: f32 = CTL;
 
-/// **A sent image's thumbnail** (Claude's, over its bubble): the picture
+/// **An image the agent read**, under its step (Claude's): the picture
 /// at its own proportions, no larger than `THUMB_MAX_W` × `THUMB_MAX_H`
-/// (nor its own size), at `R_CARD` in a 1px `LINE` ring,
-/// `S4` above the bubble. claude/plus-menu.png: a 16:10
-/// screenshot at 480 × 269, 10 above its bubble, right edges level.
+/// (nor its own size), at `R_CARD` in a 1px `LINE` ring. A sent prompt's
+/// images are chips in its tray instead (`Attachments::sent`).
 pub const THUMB_MAX_W: f32 = 30.0 * S6;
 pub const THUMB_MAX_H: f32 = 20.0 * S6;
 
@@ -1616,8 +1615,6 @@ pub const MOTION_PALETTE_OUT: Timing = Timing { ms: 120, ease: EASE_OUT };
 pub const MOTION_PALETTE_VEIL: Timing = Timing { ms: 50, ease: EASE_OUT };
 /// The scale a sheet, a menu or a tooltip grows from and shrinks to.
 pub const MOTION_FLOAT_FROM_SCALE: f32 = 0.98;
-/// A lightbox's picture starts this small, about the spot it was opened at.
-pub const MOTION_LIGHTBOX_FROM_SCALE: f32 = 0.3;
 /// A tooltip, after gpui's 300ms delay; the nav's, T3's.
 pub const MOTION_TOOLTIP_IN: Timing = Timing { ms: 120, ease: EASE_SNAP };
 pub const MOTION_NAV_TOOLTIP_IN: Timing = Timing { ms: 150, ease: EASE_STANDARD };

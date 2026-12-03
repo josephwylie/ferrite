@@ -1,7 +1,8 @@
 //! The files a draft carries, over the Composer (SPEC §5.5): every file the
 //! prototype's `.chip.file` — `CTL_SM` high at `R_CTL`, Geist `T_SM`, its
-//! mark (an image's own picture, `.chip.img`) and the name in `TEXT`. A
-//! sent image is a card (`thumbnail`). This module owns presentation and
+//! mark (an image's own picture, `.chip.img`) and the name in `TEXT`; a
+//! sent prompt's files are the same chips in its `.tray` (`sent`), and an
+//! image the agent read is a card (`thumbnail`). This module owns presentation and
 //! opening (in the Pane's preview, the Panel's Preview tab: `Preview::open`); callers
 //! only supply paths and, for a draft, a removal callback. The prompt codec owns persistence. A draft's review comments
 //! (ADR 0021) ride the same shelf as one more chip. A draft's replies (a
@@ -38,6 +39,7 @@ pub struct Attachments {
     review: usize,
     on_drop_review: Option<DropReview>,
     island: bool,
+    sent: bool,
     annotations: Vec<Annotation>,
     on_remove_annotation: Option<RemoveAnnotation>,
     added: HashSet<PathBuf>,
@@ -58,6 +60,7 @@ impl Attachments {
             review: 0,
             on_drop_review: None,
             island: false,
+            sent: false,
             annotations: Vec::new(),
             on_remove_annotation: None,
             added: HashSet::new(),
@@ -123,6 +126,13 @@ impl Attachments {
         self
     }
 
+    /// A sent prompt's files, the prototype's `.tray` of `.chip.file.sent`:
+    /// right-aligned over its bubble, `S3` apart.
+    pub fn sent(mut self) -> Self {
+        self.sent = true;
+        self
+    }
+
     pub fn on_remove(
         mut self,
         callback: impl Fn(&PathBuf, &mut Window, &mut App) + 'static,
@@ -165,7 +175,8 @@ fn slipping(path: &Path, left: Instant, gap: f32, ghost: impl IntoElement) -> gp
 }
 
 /// The draft's files, the prototype's `.cites.tray`: every file the same
-/// chip (`file_chip`), in the draft's order, wrapping `S2` apart, then the
+/// chip (`file_chip`), in the draft's order, wrapping `S2` apart (a sent
+/// prompt's `S3` apart at its right, `sent`), then the
 /// review comments' chip; a Browser annotation's card stands over them.
 /// The buttons sit in the `PromptAttachment` key context, so their Enter
 /// never sends.
@@ -180,6 +191,7 @@ fn chips(attachments: Attachments) -> gpui::AnyElement {
         review,
         on_drop_review,
         island,
+        sent,
         annotations,
         on_remove_annotation,
         added,
@@ -218,6 +230,7 @@ fn chips(attachments: Attachments) -> gpui::AnyElement {
             let open_local = local.contains(path) && !uploaded.contains_key(path);
             let file = TrayFile {
                 index,
+                sent,
                 path,
                 gallery: crate::image_viewer::is_image(path).then_some(if open_local {
                     &local_gallery
@@ -245,6 +258,7 @@ fn chips(attachments: Attachments) -> gpui::AnyElement {
         })
         .flex()
         .flex_col()
+        .when(sent, |shelf| shelf.items_end())
         .gap(px(theme::S2))
         .min_w_0()
         .max_w_full()
@@ -265,7 +279,8 @@ fn chips(attachments: Attachments) -> gpui::AnyElement {
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(theme::S2))
+                    .when(sent, |row| row.justify_end())
+                    .gap(px(if sent { theme::S3 } else { theme::S2 }))
                     .min_w_0()
                     .max_w_full()
                     .children(row)
@@ -278,6 +293,9 @@ fn chips(attachments: Attachments) -> gpui::AnyElement {
 /// One file of the tray, as `file_chip` draws it.
 struct TrayFile<'a> {
     index: usize,
+    /// In a sent prompt's tray (`sent-image-0`), not a draft's
+    /// (`tray-image-0`).
+    sent: bool,
     path: &'a Path,
     /// The images a click steps among, for an image; None for any other
     /// file.
@@ -294,8 +312,9 @@ struct TrayFile<'a> {
 /// `image_mini`), any other file's `FILE` — then the name in `TEXT` cut at
 /// `ATTACH_CHIP_MAX_W` (a file name is machine text), its state, a retry
 /// where a look again may help, and on a draft its remove. A click opens an
-/// image in the lightbox among the tray's images (a failed one is looked
-/// at again instead), any other file in the Pane's preview.
+/// image in the lightbox among the tray's images, flying out of the chip
+/// (a failed one is looked at again instead), any other file in the Pane's
+/// preview.
 fn file_chip(
     file: TrayFile,
     preview: &Preview,
@@ -306,6 +325,7 @@ fn file_chip(
     use gpui::{div, rgb};
     let TrayFile {
         index,
+        sent,
         path,
         gallery,
         readiness,
@@ -313,10 +333,11 @@ fn file_chip(
         uploaded,
         live,
     } = file;
-    let kind = if gallery.is_some() {
-        "tray-image"
-    } else {
-        "tray-file"
+    let kind = match (sent, gallery.is_some()) {
+        (false, true) => "tray-image",
+        (false, false) => "tray-file",
+        (true, true) => "sent-image",
+        (true, false) => "sent-file",
     };
     let name = path
         .file_name()
@@ -340,7 +361,10 @@ fn file_chip(
     let gallery = gallery.cloned();
     let repaired = path.to_path_buf();
     let repair = repair.then(|| retry.clone()).flatten();
-    ferrite_ui::components::chip()
+    // Where the chip stands, for the lightbox to fly out of.
+    let rect = Rc::new(std::cell::Cell::new(None));
+    let measured = rect.clone();
+    let chip = ferrite_ui::components::chip()
         .id(("attachment", index))
         .debug_selector(move || format!("{kind}-{index}"))
         .when(gallery.is_some(), |chip| {
@@ -404,12 +428,13 @@ fn file_chip(
                 if let Some(repair) = &repair {
                     repair(&repaired, window, cx);
                 } else if open_local {
-                    host.open_local(open.clone(), None, gallery, window, cx);
+                    host.open_local(open.clone(), None, gallery, rect.get(), window, cx);
                 } else {
-                    host.open(open.clone(), None, gallery, window, cx);
+                    host.open(open.clone(), None, gallery, rect.get(), window, cx);
                 }
             })
-        })
+        });
+    ferrite_ui::components::on_bounds(chip, move |bounds, _, _| measured.set(Some(bounds)))
 }
 
 /// An image's own picture in its chip, the prototype's `.mini`: covering an
@@ -889,7 +914,7 @@ pub fn inline_file(
         gpui::base::TextSelection::end(window, cx);
         cx.stop_propagation();
         if let Some(host) = host.as_ref().filter(|host| host.remote_files()) {
-            host.open(file.path.clone(), file.line(), &[], window, cx);
+            host.open(file.path.clone(), file.line(), &[], None, window, cx);
             return;
         }
         if event.modifiers().secondary() {
@@ -902,7 +927,7 @@ pub fn inline_file(
                     .location
                     .as_deref()
                     .and_then(crate::file_links::location_line);
-                host.open(file.path.clone(), line, &[], window, cx);
+                host.open(file.path.clone(), line, &[], None, window, cx);
             }
             _ => file.open(window, cx),
         }

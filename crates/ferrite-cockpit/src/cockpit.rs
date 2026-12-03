@@ -112,24 +112,6 @@ use ferrite_core::sound::Sound;
 use ferrite_pane::page::PageSource;
 use ferrite_pane::transcript::Page;
 
-/// The action ⌘`ordinal` is bound to: the sidebar's `ordinal`th open Thread
-/// (`CockpitView::thread_order`).
-pub(crate) fn focus_thread_action(ordinal: usize) -> Option<&'static str> {
-    [
-        "cockpit::FocusThread1",
-        "cockpit::FocusThread2",
-        "cockpit::FocusThread3",
-        "cockpit::FocusThread4",
-        "cockpit::FocusThread5",
-        "cockpit::FocusThread6",
-        "cockpit::FocusThread7",
-        "cockpit::FocusThread8",
-        "cockpit::FocusThread9",
-    ]
-    .get(ordinal.checked_sub(1)?)
-    .copied()
-}
-
 pub(crate) use ferrite_core::Attention;
 
 use ferrite_core::checkout::RepoListing;
@@ -2218,7 +2200,7 @@ impl CockpitView {
             .child(self.sheets.clone())
             .child(self.toast_float())
             .children(self.sheet_floats(window, cx))
-            .children(self.lightbox_element(cx))
+            .children(self.lightbox_element(window, cx))
             .children(gpui::component::Root::render_dialog_layer(window, cx))
             .children(self.kit_toasts(window, cx))
     }
