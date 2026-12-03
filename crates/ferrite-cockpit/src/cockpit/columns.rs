@@ -171,13 +171,12 @@ impl Columns {
     }
 }
 
-/// The board's least width beside the nav: a wider nav gives way to it, down
-/// to the nav's own minimum.
-const BOARD_MIN_W: f32 = 640.0;
-
+/// The nav at `preferred`, in a window `viewport` wide: a wider nav gives
+/// way to the board, which keeps the reading column's width
+/// (`TX_TEXT_W`), down to the nav's own minimum.
 fn clamp_nav_width(preferred: f32, viewport: f32) -> f32 {
-    use ferrite_ui::theme::NAV_MIN_W;
-    let maximum = NAV_MIN_W.max(viewport.floor() - BOARD_MIN_W);
+    use ferrite_ui::theme::{NAV_MIN_W, TX_TEXT_W};
+    let maximum = NAV_MIN_W.max(viewport.floor() - TX_TEXT_W);
     let preferred = if preferred.is_finite() {
         preferred
     } else {
@@ -252,15 +251,18 @@ impl CockpitView {
         }
     }
 
-    pub(super) fn nav_resize_rail(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// The sidebar's resize rail, straddling the content card's left edge
+    /// (`card_edge`): `S4` either side of it.
+    fn nav_resize_rail(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        use ferrite_ui::theme::S4;
         div()
             .id("nav-resize-rail")
             .debug_selector(|| "nav-resize-rail".into())
             .absolute()
             .top_0()
             .bottom_0()
-            .left(px(self.nav_width() - ferrite_ui::theme::S4))
-            .w(px(2.0 * ferrite_ui::theme::S4))
+            .left(px(-S4))
+            .w(px(2.0 * S4))
             .occlude()
             .cursor(gpui::CursorStyle::ResizeLeftRight)
             .on_mouse_down(
@@ -482,7 +484,40 @@ impl CockpitView {
             .pr(px(WINDOW_PAD))
             .pb(px(WINDOW_PAD))
             .child(self.nav_slot(cx))
+            .child(self.card_edge(card, cx))
+    }
+
+    /// The content card with what stands on its left edge, over it: the
+    /// sidebar's resize rail while the sidebar is open, and the edge tab,
+    /// its open side over the card's ring, halfway down the board under
+    /// the head.
+    fn card_edge(&self, card: Div, cx: &mut Context<Self>) -> Div {
+        use ferrite_ui::theme::{HAIRLINE_W, HEAD};
+        let open = !self.columns.nav_folded();
+        let tab = nav::edge_tab(open).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|view, _: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                view.toggle_nav_now(cx);
+            }),
+        );
+        div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w_0()
             .child(card)
+            .when(open, |edge| edge.child(self.nav_resize_rail(cx)))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(HEAD))
+                    .bottom_0()
+                    .left(px(-HAIRLINE_W))
+                    .flex()
+                    .items_center()
+                    .child(tab),
+            )
     }
 
     /// The content card (the prototype's `.content`): the pane column (the
@@ -545,29 +580,6 @@ impl CockpitView {
             .right_0();
         slot.child(face)
             .when(self.columns.nav_folded(), |column| column.child(columns::veil()))
-    }
-
-    /// The sidebar's edge tab, a float over the resize rail on the content
-    /// card's left edge: its open side over the card's ring, halfway down
-    /// the board.
-    pub(super) fn nav_edge_tab(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let open = !self.columns.nav_folded();
-        let board = self.board_bounds(window, cx);
-        div()
-            .absolute()
-            .top(px(board.y))
-            .h(px(board.h))
-            .left(px(board.x - ferrite_ui::theme::HAIRLINE_W))
-            .flex()
-            .items_center()
-            .child(nav::edge_tab(open).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|view, _: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    view.toggle_nav_now(cx);
-                }),
-            ))
-            .into_any_element()
     }
 }
 
