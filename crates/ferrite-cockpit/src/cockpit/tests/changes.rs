@@ -50,15 +50,20 @@ fn opened(view: &Entity<CockpitView>, thread: ThreadKey, cx: &mut gpui::VisualTe
     wait_for_changes(view, thread, cx, |changes, diff| changes.files_read(diff).is_some());
 }
 
+/// What the agent changes on disk reaches the list drawn on the window's
+/// next sweep, with no Refresh pressed.
 #[gpui::test]
 fn changes_follow_the_agents_edits_without_a_refresh(cx: &mut TestAppContext) {
     let (view, fake, repo, thread, cx) = window_with_agent("changes-follow", cx);
     opened(&view, thread, cx);
-    assert_eq!(view.read_with(cx, |view, cx| view.tools.changes.read(cx).files_read(Diff::Changes(thread))), Some(2));
+    let row = |at: usize, cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, _| window.debug_text(&format!("changes-file-{at}"))).map(|said| said.join(" "))
+    };
+    assert!(row(1, cx).is_some_and(|said| said.contains("b.rs")), "{:?}", row(1, cx));
     std::fs::remove_file(repo.join("b.rs")).unwrap();
     agent_worked(&view, &fake, 0, cx);
-    wait_for_changes(&view, thread, cx, |changes, diff| changes.files_read(diff) == Some(1));
-    assert_eq!(view.read_with(cx, |view, cx| view.tools.changes.read(cx).files_read(Diff::Changes(thread))), Some(1));
+    until(cx, |cx| row(1, cx).is_none());
+    assert!(row(0, cx).is_some_and(|said| said.contains("a.rs")), "{:?}", row(0, cx));
 }
 
 /// The window's side of the Changes' menus: `⋯` and the scope dropdown
