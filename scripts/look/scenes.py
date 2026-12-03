@@ -408,6 +408,9 @@ class Look:
     def sidebar(self):
         self.seed()
         self.once("sidebar", lambda: seed_sidebar(self))
+        # The prototype's Factory has Tasks that need you from its first
+        # Thread on: the dot on the sidebar's board icon.
+        self.once("factory-shown", lambda: factory_seeded(self))
 
 
 def windows_cli(cli):
@@ -732,7 +735,7 @@ def s_attach(look):
         time.sleep(0.5)
 
 
-@state("lightbox", "The sent image opened in the lightbox.", panel=False)
+@state("lightbox", "The sent image opened in the lightbox.")
 def s_lightbox(look):
     look.main("attach")
     transcript_key(look, "home")  # the sent image stands at the transcript's top
@@ -752,7 +755,7 @@ def s_approval(look):
     queue_message(look)
 
 
-@state("pop-allow", "The menu beside Allow once.", panel=False)
+@state("pop-allow", "The menu beside Allow once.")
 def s_pop_allow(look):
     tid = look.main("approval")
     queue_message(look)
@@ -869,7 +872,7 @@ def s_cite_pop(look):
     look.run.wait("cite-comment-field")
 
 
-@state("menu-slash", "The / menu.", panel=False)
+@state("menu-slash", "The / menu.")
 def s_menu_slash(look):
     look.main("")
     look.run.click("composer-block")
@@ -877,7 +880,7 @@ def s_menu_slash(look):
     look.run.wait("composer-menu-drawer")
 
 
-@state("menu-at", "The @ menu filtered by 'the'.", panel=False)
+@state("menu-at", "The @ menu filtered by 'the'.")
 def s_menu_at(look):
     look.main("")
     look.run.click("composer-block")
@@ -886,7 +889,7 @@ def s_menu_at(look):
     time.sleep(0.8)
 
 
-@state("menu-skill", "The $ menu.", panel=False)
+@state("menu-skill", "The $ menu.")
 def s_menu_skill(look):
     look.main("")
     look.run.click("composer-block")
@@ -894,9 +897,20 @@ def s_menu_skill(look):
     look.run.wait("composer-menu-drawer")
 
 
-@state("details", "The Thread details card.")
+@state("details", "The Thread details card, its Context group shown as the prototype's is.")
 def s_details(look):
     look.main("")
+    if look.run.find("details-card") is None:
+        look.run.key("cmd-shift-b")
+        look.run.wait("details-card")
+    if look.run.find("details-context") is None:
+        look.run.click("details-choose")
+        look.run.wait("context-menu")
+        pick_row(look, "context-menu", "Context window")
+        time.sleep(0.3)
+    if look.run.find("context-menu") is not None:
+        look.run.key("escape")  # shuts the menu, not the card
+        time.sleep(0.3)
 
 
 @state("find", "Find in the transcript: 'token'.")
@@ -905,11 +919,14 @@ def s_find(look):
     look.run.key("cmd-f")
     look.run.wait("find-bar")
     look.run.type("token")
+    look.run.key("enter")  # the prototype's find is on its second match, the answer's
     time.sleep(0.4)
 
 
 def review_open(look):
-    look.main("")
+    # A Thread of its own: the comment the review states leave stays on
+    # its Composer, away from the main Thread's.
+    look.main("review")
     palette(look, "Review branch")
     look.run.wait("review-lines")
     time.sleep(0.8)
@@ -960,9 +977,6 @@ def factory_board(look):
     look.main("")
     palette(look, "Factory: Storefront")
     look.run.wait("factory-board")
-    # Started with the board shown, a Task that needs you toasts only in
-    # passing, so no toast is left over every later state.
-    seed_factory(look)
     if look.run.find("factory-tab-board"):
         look.run.click("factory-tab-board")
         time.sleep(0.4)
@@ -1023,42 +1037,42 @@ def s_palette(look):
     look.run.wait("palette")
 
 
-@state("pop-attach", "The + menu.", panel=False)
+@state("pop-attach", "The + menu.")
 def s_pop_attach(look):
     look.main("")
     look.run.click("composer-attach")
     look.run.wait("choice-menu")
 
 
-@state("pop-mode", "The permission mode menu.", panel=False)
+@state("pop-mode", "The permission mode menu.")
 def s_pop_mode(look):
     tid = look.main("")
     look.run.click(f"mode-picker-{tid}")
     look.run.wait("mode-menu")
 
 
-@state("pop-model", "The model picker.", panel=False)
+@state("pop-model", "The model picker.")
 def s_pop_model(look):
     tid = look.main("")
     look.run.click(f"model-picker-{tid}")
     look.run.wait("model-picker")
 
 
-@state("pop-usage", "The usage ring's card.", panel=False)
+@state("pop-usage", "The usage ring's card.")
 def s_pop_usage(look):
     look.main("")
     look.run.click("plan-usage-ring")
     look.run.wait("plan-usage-card")
 
 
-@state("pop-title", "The Thread's menu under its title.", panel=False)
+@state("pop-title", "The Thread's menu under its title.")
 def s_pop_title(look):
     look.main("")
     look.run.click("view-title")
     look.run.wait("context-menu")
 
 
-@state("pop-snooze", "Snooze on a hovered sidebar row.", panel=False)
+@state("pop-snooze", "Snooze on a hovered sidebar row.")
 def s_pop_snooze(look):
     look.main("")
     tid = look.hover_row(HOVERED)
@@ -1440,7 +1454,7 @@ def s_background_dialog(look):
     look.run.wait("background-dialog")
 
 
-@state("shelf-parked", "The sidebar's Parked shelf opened.", panel=False)
+@state("shelf-parked", "The sidebar's Parked shelf opened.")
 def s_shelf_parked(look):
     look.main("")
     # The shelf sits below the fold of a full sidebar: reach it with the
@@ -1464,7 +1478,7 @@ def s_update_notice(look):
                "a debug-only env var that puts ferrite_update's state at Ready { version }")
 
 
-@state("parked-undo", "Park on a hovered row, the Undo notice up.", panel=False)
+@state("parked-undo", "Park on a hovered row, the Undo notice up.")
 def s_parked_undo(look):
     look.main("")
     tid = look.hover_row(HOVERED)
@@ -1541,6 +1555,15 @@ def factory_until(run, pid, done, what, seconds=150):
         if time.time() > deadline:
             raise Refused(f"the Factory never reached {what}: {board}")
         time.sleep(1.0)
+
+
+def factory_seeded(look):
+    """The Factory's Tasks, started with its board shown: a Task that needs
+    you toasts only in passing, so no toast is left over every later
+    state."""
+    palette(look, "Factory: Storefront")
+    look.run.wait("factory-board")
+    seed_factory(look)
 
 
 def seed_factory(look):
@@ -1760,6 +1783,7 @@ def reopen(look, sid):
     """Opening the panel or details card can close a popup the state opened:
     run the state again when its landmark is gone."""
     landmark = {"pop-attach": "choice-menu", "pop-mode": "mode-menu", "pop-model": "model-picker",
+                "pop-allow": "decision-allow-menu", "pop-snooze": "context-menu", "lightbox": "lightbox",
                 "pop-usage": "plan-usage-card", "pop-title": "context-menu", "pop-message": "answer-menu",
                 "menu-slash": "composer-menu-drawer", "menu-at": "composer-menu-drawer",
                 "menu-skill": "composer-menu-drawer", "palette": "palette", "find": "find-bar",

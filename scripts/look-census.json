@@ -42,11 +42,11 @@
     "size": 0
   },
   "ferrite-pane": {
-    "radius": 5,
+    "radius": 0,
     "duration": 24,
     "colour": 9,
     "face": 0,
-    "size": 97
+    "size": 42
   },
   "ferrite-prs": {
     "radius": 0,
@@ -98,6 +98,6 @@
     "size": 11
   },
   "theme tokens": {
-    "named": 455
+    "named": 457
   }
 }

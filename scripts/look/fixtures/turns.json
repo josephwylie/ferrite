@@ -8,13 +8,13 @@
   ],
   "thoughts": [
    {
-    "think": "The greys differ by one or two steps of lightness; four surfaces cover every use."
+    "think": "**Nine greys is too many**\n\nNine surface greys, but only four distinct values. Most are the same grey under a different name, so this is a rename more than a redesign."
    },
    {
-    "think": "Corner sizes: controls take 6, cards 8, panes 12."
+    "think": "**Corners follow the same pattern**\n\nFive corner sizes, three in real use. 2 and 16 each appear once."
    },
    {
-    "think": "card.rs and composer.rs reach for literals; they move onto the tokens."
+    "think": "**Tests first, then screenshots**\n\nRun the nav tests before touching the panel so a failure points at one crate."
    }
   ],
   "reads": [
