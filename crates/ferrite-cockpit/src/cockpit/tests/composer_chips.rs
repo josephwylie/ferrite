@@ -5,11 +5,11 @@ use super::*;
 /// The panel's Context section reads the Session's reported context
 /// window, following live readings and never inventing a window. Account
 /// windows are not the panel's: the Composer's ring reads them, and a
-/// click opens Claude's `Plan usage limits` popover over it — its foot
-/// `S4` above the ring's box, their right edges level.
+/// click opens the prototype's `Plan usage limits` float over it — its
+/// foot `S3` above the ring's box, their left edges level.
 #[gpui::test]
 fn the_context_section_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppContext) {
-    use ferrite_ui::theme::S4;
+    use ferrite_ui::theme::{S2, S3};
     let (core, fake) = cockpit("context-tab", 1);
     bind_production_keys(cx);
     let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
@@ -75,8 +75,9 @@ fn the_context_section_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppCo
         .expect("a press opens it");
     assert!(cx.debug_bounds("plan-usage-52").is_some());
     assert!(cx.debug_bounds("plan-usage-8").is_some());
-    assert_eq!(card.bottom(), ring.top() - px(S4));
-    assert_eq!(card.right(), ring.right());
+    assert_eq!(card.bottom(), ring.top() - px(S3));
+    assert_eq!(card.left(), ring.left());
+    assert_eq!(card.size.width, px(ferrite_ui::theme::USAGE_POP_W + 2. * S2));
     fake.streams.borrow()[0].send(usage(31_000, None)).unwrap();
     tick(cx);
     assert!(
@@ -227,7 +228,8 @@ fn plugins_are_read_off_their_commands_sources() {
     );
 }
 
-/// The `+` menu hangs from the `+`'s left edge, and its `Connectors ›`
+/// The `+` menu hangs from the `+`'s left edge, its foot `S3` over the
+/// `+`'s top (the prototype's Composer pops), and its `Connectors ›`
 /// lists the Session's MCP servers: a pick signs in to one waiting on it;
 /// `Manage connectors` opens the panel.
 #[gpui::test]
@@ -262,12 +264,11 @@ fn the_plus_menu_reaches_the_connectors(cx: &mut TestAppContext) {
     };
     open(&view, cx);
     let plus = cx.debug_bounds("composer-attach").expect("the +");
-    let first = cx
-        .debug_bounds("choice-row-0")
-        .expect("Add files or photos");
-    assert!(
-        first.left() >= plus.left() && first.left() < plus.right(),
-        "the menu hangs from the +, over the box, not the sidebar: {first:?} / {plus:?}"
+    let menu = cx.debug_bounds("choice-menu").expect("the + menu");
+    assert_eq!(
+        (menu.left(), menu.bottom()),
+        (plus.left(), plus.top() - px(ferrite_ui::theme::S3)),
+        "the menu hangs from the +, over the box, not the sidebar: {menu:?} / {plus:?}"
     );
     let server = cx.debug_bounds("choice-sub-0").expect("the server's row");
     cx.simulate_click(server.center(), gpui::Modifiers::none());

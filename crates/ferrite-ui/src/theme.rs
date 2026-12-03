@@ -1369,8 +1369,8 @@ pub const QUEUE_ROWS_SHOWN: usize = 3;
 /// (`pane::composer_toolbar`).
 pub const TOOLBAR_LEAD_MAX_W: f32 = 11.0 * S6;
 /// The plan-usage popover a click on the ring opens (the prototype's usage
-/// float): `USAGE_POP_W` wide. Its foot rests `S4` above the ring's box,
-/// its right edge on the box's.
+/// float): a `USAGE_POP_W` column in the float. Its foot rests `S3` above
+/// the ring's box, its left edge on the box's.
 pub const USAGE_POP_W: f32 = 260.0;
 pub const CONTEXT_RING: f32 = ICON;
 /// The prototype's `ring` icon (`components::progress_ring`): its circle's

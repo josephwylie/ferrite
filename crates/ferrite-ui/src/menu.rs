@@ -610,9 +610,10 @@ pub struct ChoiceMenu {
     pub on_open: OpenChanged,
     pub on_pick: Picked,
     /// Where the menu rests. Given one, the menu opens up from its trigger
-    /// (a Composer toolbar chip, below the room it opens into) on its first
-    /// frame: its foot `S3` above the floor, its right edge at
-    /// the trigger's (Claude's model and mode menus), kept inside the limit.
+    /// (the Composer's `+`, below the room it opens into) on its first
+    /// frame, as the prototype's Composer pops do: by its left edge at the
+    /// trigger's, its foot `S3` over the trigger's top, kept inside the
+    /// limit. Until the trigger has been laid out it rests on the floor.
     /// Without one it drops below its trigger (the Subagents strip, across
     /// the card's top), where the kit hangs it.
     pub place: Option<components::FloatPlace>,
@@ -620,10 +621,6 @@ pub struct ChoiceMenu {
     /// first frame; else it hugs its rows between `CHOICE_MENU_MIN_W` and
     /// `SLASH_MENU_W`.
     pub width: Option<f32>,
-    /// A placed menu hangs by its left edge at the trigger's left instead,
-    /// its foot `S1` over the floor (Claude's `+` menu, which
-    /// opens just over the box, never over the sidebar).
-    pub hang_left: bool,
 }
 
 /// A picker's trigger that never wears the kit's selected face while its
@@ -739,7 +736,6 @@ struct ChoiceContent {
     on_open: OpenChanged,
     return_focus: gpui::FocusHandle,
     place: Option<components::FloatPlace>,
-    hang_left: bool,
     state: gpui::Entity<ChoiceState>,
     focus: gpui::FocusHandle,
     /// The view that draws the menu, redrawn when the menu's own state
@@ -1120,24 +1116,11 @@ impl ChoiceContent {
         // drawn before it can open its menu — so the menu stands in place
         // on its first frame.
         let width = self.width.unwrap_or(CHOICE_MENU_MIN_W);
-        let right = trigger
-            .map_or(place.limit_right, |trigger| f32::from(trigger.right()))
-            .min(place.limit_right);
-        let left = match trigger {
-            // Hung from the trigger's left edge, as far as the limit lets.
-            Some(trigger) if self.hang_left => {
-                f32::from(trigger.left()).min(place.limit_right - width)
-            }
-            _ => right - width,
-        };
-        // The `+` menu rests just over the box (Claude's 3-4pt); a chip's
-        // menu stands off its chip.
-        let floor = place.floor
-            - if self.hang_left {
-                S1
-            } else {
-                S3
-            };
+        let (left, top) = trigger.map_or((place.limit_right, place.floor), |trigger| {
+            (f32::from(trigger.left()), f32::from(trigger.top()))
+        });
+        let left = left.min(place.limit_right - width);
+        let floor = top - S3;
         gpui::anchored()
             .anchor(gpui::Anchor::BottomLeft)
             .position(gpui::point(px(left), px(floor)))
@@ -1348,7 +1331,6 @@ impl RenderOnce for ChoiceMenu {
                 on_open: self.on_open,
                 return_focus: self.return_focus,
                 place: self.place,
-                hang_left: self.hang_left,
                 state,
                 focus: focus.clone(),
                 owner: window.current_view(),

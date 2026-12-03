@@ -593,16 +593,9 @@ impl AttachMenu {
             ("Slash commands", ferrite_ui::icons::TERMINAL),
         ]
         .into_iter()
-        .enumerate()
-        .map(|(at, (label, mark))| ferrite_ui::components::Choice {
+        .map(|(label, mark)| ferrite_ui::components::Choice {
             label: label.into(),
             icon: Some((mark, ferrite_ui::theme::TEXT_2)),
-            // The key that does it from anywhere (the menu's digits are
-            // the modes'; this one is a chord).
-            shortcut: (at == 0)
-                .then(|| ferrite_ui::components::bound_chord("cockpit::AttachFiles"))
-                .flatten()
-                .map(SharedString::from),
             ..Default::default()
         })
         .collect();
@@ -610,7 +603,6 @@ impl AttachMenu {
         ferrite_ui::menu::ChoiceMenu {
             submenus: submenus(connectors, plugins, asks),
             width: Some(ferrite_ui::theme::CHIP_MENU_W),
-            hang_left: true,
             id: SharedString::from(format!("attach-menu-{index}")),
             trigger: pane::attach_button(open.is_some(), cx),
             choices,
@@ -619,8 +611,8 @@ impl AttachMenu {
             on_open: std::rc::Rc::new(move |open, _, cx| opens.ask(PaneAsk::AttachMenu(open), cx)),
             // The kit closes the menu after every pick.
             on_pick: std::rc::Rc::new(move |at, _, cx| picks.ask(PaneAsk::AttachPick(at), cx)),
-            // Over the box, as the `/` menu stands, hanging from the `+`'s
-            // left edge (Claude's), never out over the nav.
+            // Up from the `+`, hanging from its left edge, never out over
+            // the nav.
             place: Some(place),
         }
         .into_any_element()
