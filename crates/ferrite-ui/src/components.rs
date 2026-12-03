@@ -703,8 +703,13 @@ pub fn float_ground() -> Div {
 /// The modal veil: covers its parent under its faint wash, takes every
 /// press, centres its child.
 pub fn veil() -> Div {
+    veil_ground().occlude()
+}
+
+/// The veil's look, answering no pointer: what a Pane wears while files
+/// hover it (`prompt_drop::sheet`), the drag still finding the Pane.
+pub fn veil_ground() -> Div {
     veil_frame()
-        .occlude()
         .bg(theme::VEIL)
         .child(crate::art::wash(theme::ART.veil))
 }
