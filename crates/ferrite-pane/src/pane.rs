@@ -748,8 +748,7 @@ pub fn render_pane(
             .pending_decisions()
             .iter()
             .any(|request| request.subject.as_ref() == Some(&view.selected));
-    let details_canvas = view.details.canvas.clone();
-    pane = pane.child(components::on_bounds(
+    pane = pane.child(
         div()
             .debug_selector(move || format!("pane-body-{key}"))
             .relative()
@@ -758,7 +757,9 @@ pub fn render_pane(
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .overflow_hidden()
+            // Unclipped: a float hung at its top (the find bar, the details
+            // card) wears its ring on the head's last row, as the
+            // prototype's do. The transcript's list clips itself.
             .when(child_request, |body| {
                 body.key_context("Decision SubagentDecision")
             })
@@ -780,14 +781,7 @@ pub fn render_pane(
                     .child(start_hero(project))
             }))
             .children(details),
-        // The card is placed on the bounds the frame before measured:
-        // a change redraws this Pane, and no other part.
-        move |bounds, window, cx| {
-            if details_canvas.replace(Some(bounds)) != Some(bounds) {
-                components::redraw_drawn_view(window, cx);
-            }
-        },
-    ));
+    );
     // The drop sheet covers the Pane beneath the Composer, which
     // paints after it and so stays in view, edged in `TEXT`.
     pane = pane.children(drop_target.then(crate::prompt_drop::sheet));
@@ -1506,23 +1500,10 @@ pub fn sentence_case(name: &str) -> String {
     words.join(" ")
 }
 
-/// `theme::init_components`, with the transcript's code highlighting and
-/// keys: what every window and test window of the app calls.
+/// `theme::init_components`, with the transcript's keys: what every window
+/// and test window of the app calls. A transcript's code fences draw in
+/// one ink, as the prototype's `.code pre`: no highlighter is installed.
 pub fn init_components(cx: &mut gpui::App) {
-    let defaults = gpui::base::text::TextViewDefaults::global(cx);
-    if !defaults.has_code_block_highlighter() {
-        // GPUI caches highlighting by callback identity. Install it once so
-        // unrelated pane renders do not highlight completed code again.
-        defaults
-            .with_code_block_highlighter(|block| {
-                let source = block.code();
-                let language = block.lang();
-                let tokens =
-                    ferrite_core::transcript::highlight_tokens(language.as_deref(), &source);
-                code(&source, Some(&tokens))
-            })
-            .install(cx);
-    }
     let first = !cx.has_global::<gpui::component::Theme>();
     ferrite_ui::theme::init_components(cx);
     if first {

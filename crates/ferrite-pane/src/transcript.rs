@@ -287,10 +287,13 @@ impl TranscriptInput {
                 .working
                 .as_ref()
                 .and_then(|working| working.header_key()),
+            // A pending Decision stands for the turn while it waits, as
+            // the prototype's ask card stands under its steps alone.
             live: self
                 .presentation
                 .working
                 .as_ref()
+                .filter(|_| self.presentation.pending_call.is_none())
                 .map(|working| working.key),
             live_open: false,
             open_folds: self

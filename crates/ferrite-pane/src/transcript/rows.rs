@@ -453,8 +453,8 @@ impl Projection<'_> {
     }
 }
 
-/// Where the live row's work starts, while a turn runs (`None` when none
-/// does): the newest step of the turn's trailing work
+/// Where the live row's work starts, while a turn runs and its live row
+/// stands (`None` else): the newest step of the turn's trailing work
 /// (`turns::trailing_work`) and the steps of its run (`run_at`) still going
 /// beside it. The runs that ended before it keep their rows over the live
 /// row, as the prototype's `Read 3 files` stands over `Editing theme.rs`,
@@ -462,6 +462,7 @@ impl Projection<'_> {
 /// and changed 1 file` stands over `Editing shelf.rs`.
 fn live_start(blocks: &[Block], shape: &RowShape) -> Option<usize> {
     shape.working?;
+    shape.live?;
     let from = turns::open_turn(blocks).map_or(0, |prompt| prompt + 1);
     let draws = |block: &Block| !draws_nothing(block, shape);
     let start = turns::trailing_work(blocks, from, draws);

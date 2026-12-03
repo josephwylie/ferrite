@@ -3,7 +3,7 @@
 
 use super::*;
 use super::prompt::{prompt_row, wake_row, PromptFace};
-use super::tools::{activity_note, disclosure_parts, edge_cut, render_tool, thought_label, Disclosure, DISCLOSURE_ROW};
+use super::tools::{activity_note, disclosure_parts, edge_cut, render_tool, thought_label, thought_parts, Disclosure, DISCLOSURE_ROW};
 use super::turn_end::{notice_line, separators, turn_end};
 
 /// What a transcript row is set at: the reading size and its line. The
@@ -134,11 +134,10 @@ pub(crate) fn render_block(
             Some(wake) => wake_row(block, wake, text, row_cx, expanded, disclosure),
             None => prompt_row(block, text, row_cx, PromptFace::default(), None),
         },
-        // A thought (T3's): the brain, the thought flattened to one line
-        // and cut, always with its chevron. Open, the row reads `Thinking`
-        // while it is `live`, then `Thought` (`thought_label`), and the
-        // whole thought stands under its label (`tools::step_body`) in
-        // `T_SM` `TEXT_3` (the prototype's `.tht`).
+        // A thought (T3's): the brain, its title or the thought flattened
+        // to one line and cut, always with its chevron (`thought_label`).
+        // Open, its body (`thought_parts`) stands under its label
+        // (`tools::step_body`) in `T_SM` `TEXT_3` (the prototype's `.tht`).
         Body::Thinking(thought) => {
             let (overlay, _, targeted) = disclosure_parts(disclosure);
             let label = thought_label(thought, expanded, live);
@@ -166,7 +165,11 @@ pub(crate) fn render_block(
                     .debug_selector(|| "reasoning-body".into())
                     .text_size(px(theme::T_SM))
                     .text_color(rgb(TEXT_3))
-                    .child(selection.markdown(block.id, thought.trim().to_owned()))
+                    .child(
+                        selection
+                            .markdown(block.id, thought_parts(thought).1.to_owned())
+                            .pretty(),
+                    )
             });
             row.child(header).children(body).into_any_element()
         }

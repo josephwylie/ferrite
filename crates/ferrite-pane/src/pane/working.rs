@@ -438,8 +438,10 @@ fn live_row(live: &Live, work: &[Block], disclosure: Option<LineDisclosure>) -> 
 }
 
 /// The live row's mark: the app's one running glyph
-/// (`components::working_mark`) `LIVE_MARK` wide, its orbs `TEXT`, where
-/// a step row's icon stands; under reduced motion it holds still.
+/// (`components::working_mark`) in a `LIVE_MARK` slot, its orbs `TEXT`,
+/// where a step row's icon starts (so its words stand the prototype's
+/// `.orbs` nearer than a step's label); under reduced motion it holds
+/// still.
 fn working_mark() -> AnyElement {
     div()
         .debug_selector(|| "progress-mark".into())
@@ -447,7 +449,7 @@ fn working_mark() -> AnyElement {
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .size(px(theme::ICON_SM))
+        .size(px(theme::LIVE_MARK))
         .child(components::working_mark(theme::LIVE_MARK, TEXT))
         .into_any_element()
 }

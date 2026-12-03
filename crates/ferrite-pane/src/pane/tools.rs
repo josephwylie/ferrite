@@ -192,13 +192,28 @@ impl gpui::Element for EdgeCut {
     }
 }
 
-/// A thought's row label: shut, the thought on one line; open, `Thinking`
-/// while it is still being thought (`live`), else `Thought` (T3's).
+/// A thought's title, and what opens under it. Summarized thinking opens
+/// with its title in bold on a line of its own (`**Nine greys is too
+/// many**`), as the prototype's thoughts are titled: that titles the row,
+/// the rest is its body. A thought without one is all body.
+pub(super) fn thought_parts(thought: &str) -> (Option<&str>, &str) {
+    let thought = thought.trim();
+    let (first, rest) = thought.split_once('\n').unwrap_or((thought, ""));
+    match first.trim().strip_prefix("**").and_then(|title| title.strip_suffix("**")) {
+        Some(title) if !title.is_empty() && !title.contains("**") => (Some(title), rest.trim()),
+        _ => (None, thought),
+    }
+}
+
+/// A thought's row label: its title, shut or open; untitled, the thought
+/// on one line shut and, open, `Thinking` while it is still being thought
+/// (`live`), else `Thought` (T3's).
 pub(super) fn thought_label(thought: &str, expanded: bool, live: bool) -> SharedString {
-    match (expanded, live) {
-        (false, _) => ferrite_core::progress::one_line(thought, usize::MAX).into(),
-        (true, true) => "Thinking".into(),
-        (true, false) => "Thought".into(),
+    match (thought_parts(thought).0, expanded, live) {
+        (Some(title), _, _) => title.to_owned().into(),
+        (None, false, _) => ferrite_core::progress::one_line(thought, usize::MAX).into(),
+        (None, true, true) => "Thinking".into(),
+        (None, true, false) => "Thought".into(),
     }
 }
 
@@ -701,6 +716,18 @@ mod tests {
         assert_eq!(thought_label("weighing it up", false, true).as_ref(), "weighing it up");
         assert_eq!(thought_label("weighing it up", true, true).as_ref(), "Thinking");
         assert_eq!(thought_label("weighing it up", true, false).as_ref(), "Thought");
+    }
+
+    /// A thought opening with a bold title line is titled by it, open or
+    /// shut, and opens to the rest; bold inside a line titles nothing.
+    #[test]
+    fn a_titled_thought_reads_its_title_and_opens_to_the_rest() {
+        let thought = "**Nine greys is too many**\n\nNine surface greys, four distinct values.";
+        assert_eq!(thought_parts(thought), (Some("Nine greys is too many"), "Nine surface greys, four distinct values."));
+        assert_eq!(thought_label(thought, false, false).as_ref(), "Nine greys is too many");
+        assert_eq!(thought_label(thought, true, true).as_ref(), "Nine greys is too many");
+        let inline = "**Nine** greys is too many";
+        assert_eq!(thought_parts(inline), (None, inline));
     }
 
     /// A label that fits draws whole: the box `edge_cut` clips to is as
