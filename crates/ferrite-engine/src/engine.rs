@@ -4871,8 +4871,7 @@ impl Engine {
 
     /// What a window shows of each provider.
     fn provider_states(&self) -> Vec<protocol::ProviderState> {
-        [Provider::Claude, Provider::Codex]
-            .into_iter()
+        Provider::ALL.into_iter()
             .map(|provider| protocol::ProviderState {
                 provider,
                 live_sessions: self.live_sessions(provider),

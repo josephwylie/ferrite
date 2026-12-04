@@ -508,6 +508,7 @@ fn the_notifications_page_sets_every_alert_setting(cx: &mut TestAppContext) {
     });
     tick(cx);
     let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        ferrite_ui::testing::reach_setting(cx, selector);
         let at = cx.debug_bounds(selector).expect(selector).center();
         cx.simulate_click(at, gpui::Modifiers::none());
         tick(cx);

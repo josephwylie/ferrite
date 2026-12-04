@@ -1681,6 +1681,7 @@ impl Installer for Tools {
                 self.calls.lock().unwrap().push(format!("codex {}", words.join(" ")));
                 self.codex(words)
             }
+            crate::provider::Provider::Grok | crate::provider::Provider::Gemini => Err(io::Error::other("installs no plugins")),
         }
     }
 }

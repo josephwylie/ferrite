@@ -506,7 +506,12 @@ fn the_settings_sheet_reads_and_answers_the_window(cx: &mut TestAppContext) {
         view.prefs.settings.reading_size = ReadingSize::nearest(18);
         view.prefs.settings.factory_tasks_at_once = 5;
         view.prefs.ferrite_updates = true;
-        view.environment.cli_versions = Some(("2.3.1 (Claude Code)".into(), "codex-cli 0.61.0".into()));
+        view.environment.cli_versions = Some([
+            "2.3.1 (Claude Code)".into(),
+            "codex-cli 0.61.0".into(),
+            "grok 1.0.100".into(),
+            "1.5.23".into(),
+        ]);
         view.show_settings(cx);
     });
     tick(cx);
@@ -645,7 +650,7 @@ fn settings_open_on_cmd_comma_and_every_change_saves(cx: &mut TestAppContext) {
         assert!(view.settings_open(cx), "cmd-, opens the panel")
     });
     assert!(
-        cx.debug_bounds("settings-provider-0").is_some(),
+        cx.debug_bounds("settings-provider").is_some(),
         "Settings opens on its first page"
     );
     let card = cx.debug_bounds("settings-card").unwrap();
@@ -688,7 +693,10 @@ fn settings_open_on_cmd_comma_and_every_change_saves(cx: &mut TestAppContext) {
     let first = cx.debug_bounds("settings-page-new-threads").unwrap();
     cx.simulate_click(first.center(), gpui::Modifiers::none());
     tick(cx);
-    let codex = cx.debug_bounds("settings-provider-1").unwrap().center();
+    let chooser = cx.debug_bounds("settings-provider").unwrap().center();
+    cx.simulate_click(chooser, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let codex = cx.debug_bounds("settings-provider-option-1").unwrap().center();
     cx.simulate_click(codex, gpui::Modifiers::none());
     cx.run_until_parked();
     view.read_with(cx, |view, _| {

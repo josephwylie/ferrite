@@ -22,6 +22,9 @@ fn list_with_timeout(
     cwd: &Path,
     timeout: Duration,
 ) -> io::Result<Vec<SessionCommand>> {
+    if matches!(provider, Provider::Grok | Provider::Gemini) {
+        return Ok(Vec::new());
+    }
     probe(program, provider, cwd, timeout, query)
 }
 
@@ -63,6 +66,12 @@ fn probe<T: Send + 'static>(
                 "stream-json",
                 "--verbose",
             ]);
+        }
+        Provider::Grok | Provider::Gemini => {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "an ACP CLI names its commands in its session",
+            ));
         }
     }
     let mut child = command

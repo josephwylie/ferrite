@@ -47,8 +47,8 @@ pub struct SettingsInputs {
     pub settings: Settings,
     /// In `Provider::ALL` order.
     pub providers: Vec<ProviderInputs>,
-    /// The CLIs' versions, once probed: (claude, codex).
-    pub cli_versions: Option<(SharedString, SharedString)>,
+    /// The CLIs' versions, once probed, in `Provider::ALL` order.
+    pub cli_versions: Option<[SharedString; Provider::ALL.len()]>,
     /// The machine Settings' defaults and CLIs are about, as it names it.
     pub place: SharedString,
     /// What the pages about that machine say atop them.
@@ -333,10 +333,11 @@ impl SettingsView {
             let provider = *provider;
             let chosen = settings.model_for(provider).map(str::to_string);
             let model = settings::chooser(
-                if provider == Provider::Claude {
-                    "settings-claude-model"
-                } else {
-                    "settings-codex-model"
+                match provider {
+                    Provider::Claude => "settings-claude-model",
+                    Provider::Codex => "settings-codex-model",
+                    Provider::Grok => "settings-grok-model",
+                    Provider::Gemini => "settings-gemini-model",
                 },
                 // The group names the provider: `Claude › Model`.
                 "Model",
@@ -362,11 +363,13 @@ impl SettingsView {
                     ladder.push(effort.clone());
                 }
             }
+            let takes_effort = !ladder.is_empty();
             let effort = settings::choices(
-                if provider == Provider::Claude {
-                    "settings-claude-effort"
-                } else {
-                    "settings-codex-effort"
+                match provider {
+                    Provider::Claude => "settings-claude-effort",
+                    Provider::Codex => "settings-codex-effort",
+                    Provider::Grok => "settings-grok-effort",
+                    Provider::Gemini => "settings-gemini-effort",
                 },
                 "Effort",
                 // Said once, in the first group: it holds for both.
@@ -389,7 +392,8 @@ impl SettingsView {
                     settings.set_effort_for(provider, value)
                 }),
             );
-            new_thread_groups.push(provider_group(provider).rows([model, effort]));
+            let rows = if takes_effort { vec![model, effort] } else { vec![model] };
+            new_thread_groups.push(provider_group(provider).rows(rows));
         }
         let behaviour = vec![
             settings::toggle(
@@ -445,6 +449,8 @@ impl SettingsView {
             let (id, title) = match provider {
                 Provider::Claude => ("settings-claude-sounds", "Sounds for Claude threads"),
                 Provider::Codex => ("settings-codex-sounds", "Sounds for Codex threads"),
+                Provider::Grok => ("settings-grok-sounds", "Sounds for Grok threads"),
+                Provider::Gemini => ("settings-gemini-sounds", "Sounds for Gemini threads"),
             };
             settings::toggle(
                 id,
@@ -462,15 +468,17 @@ impl SettingsView {
             settings.system_notifications,
             Self::change(cx, |s, v| s.system_notifications = v),
         )];
-        let (claude, codex) =
-            cli_versions.unwrap_or_else(|| ("checking…".into(), "checking…".into()));
+        let versions = cli_versions.unwrap_or_else(|| Provider::ALL.map(|_| "checking…".into()));
         let copied = self.copied;
         let mut clis: Vec<settings::Row> = providers
             .into_iter()
-            .flat_map(|ProviderInputs { provider, update, signed_out, .. }| {
-                let (id, sign_in, version) = match provider {
-                    Provider::Claude => ("settings-update-claude", "settings-sign-in-claude", claude.clone()),
-                    Provider::Codex => ("settings-update-codex", "settings-sign-in-codex", codex.clone()),
+            .zip(versions)
+            .flat_map(|(ProviderInputs { provider, update, signed_out, .. }, version)| {
+                let (id, sign_in) = match provider {
+                    Provider::Claude => ("settings-update-claude", "settings-sign-in-claude"),
+                    Provider::Codex => ("settings-update-codex", "settings-sign-in-codex"),
+                    Provider::Grok => ("settings-update-grok", "settings-sign-in-grok"),
+                    Provider::Gemini => ("settings-update-gemini", "settings-sign-in-gemini"),
                 };
                 let (detail, button) = update;
                 let updater = tell.clone();
@@ -898,6 +906,8 @@ mod tests {
         let update = |provider| match provider {
             Provider::Claude => ("Claude Code 2.4.0 is out".into(), Some("Update".into())),
             Provider::Codex => ("Codex is up to date".into(), Some("Check".into())),
+            Provider::Grok => ("Grok is up to date".into(), Some("Check".into())),
+            Provider::Gemini => ("Gemini is up to date".into(), Some("Check".into())),
         };
         SettingsInputs {
             settings: Settings::default(),
@@ -911,7 +921,12 @@ mod tests {
                     signed_out: false,
                 })
                 .collect(),
-            cli_versions: Some(("2.3.1 (Claude Code)".into(), "codex-cli 0.61.0".into())),
+            cli_versions: Some([
+                "2.3.1 (Claude Code)".into(),
+                "codex-cli 0.61.0".into(),
+                "grok 1.0.100".into(),
+                "1.5.23".into(),
+            ]),
             place: "box".into(),
             scope: Some("On box".into()),
             dir: PathBuf::from("/ferrite"),
@@ -1005,7 +1020,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(page(&sheet, cx), PageKey::Permissions);
         assert!(shows(cx, "settings-codex-sandbox"));
-        assert!(!shows(cx, "settings-provider-0"));
+        assert!(!shows(cx, "settings-provider"));
         cx.simulate_keystrokes("down down down down down down down");
         cx.run_until_parked();
         assert_eq!(page(&sheet, cx), PageKey::About, "held at the foot");
@@ -1051,7 +1066,9 @@ mod tests {
         let settings = given.settings.clone();
         let (sheet, _kept, cx) = open(given, cx);
         let heard = heard(&sheet, cx);
-        assert_eq!(edited(cx, &heard, "settings-provider-1", &settings).default_provider, Provider::Codex);
+        // Four providers are a menu of them.
+        click(cx, "settings-provider");
+        assert_eq!(edited(cx, &heard, "settings-provider-option-1", &settings).default_provider, Provider::Codex);
         reach_setting(cx, "settings-claude-effort");
         // A long ladder is a menu of its values.
         click(cx, "settings-claude-effort");
@@ -1068,6 +1085,8 @@ mod tests {
             let id = match provider {
                 Provider::Claude => "settings-claude-sounds",
                 Provider::Codex => "settings-codex-sounds",
+                Provider::Grok => "settings-grok-sounds",
+                Provider::Gemini => "settings-gemini-sounds",
             };
             reach_setting(cx, id);
             let after = edited(cx, &heard, id, &settings);
@@ -1254,7 +1273,12 @@ mod tests {
         click(cx, "settings-page-about");
         assert!(says(cx).contains("checking…"), "{}", says(cx));
         kept(&kept_by, cx, |inputs| {
-            inputs.cli_versions = Some(("2.3.1 (Claude Code)".into(), "codex-cli 0.61.0".into()))
+            inputs.cli_versions = Some([
+                "2.3.1 (Claude Code)".into(),
+                "codex-cli 0.61.0".into(),
+                "grok 1.0.100".into(),
+                "1.5.23".into(),
+            ])
         });
         reach_setting(cx, "settings-label-Codex CLI");
         let said = says(cx);

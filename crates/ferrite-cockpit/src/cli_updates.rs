@@ -74,6 +74,8 @@ pub enum Badge {
 pub struct CliUpdates {
     claude: State,
     codex: State,
+    grok: State,
+    gemini: State,
     checked: Option<Instant>,
     /// Releases already offered, so each is offered once per launch.
     /// (`Provider` is not hashable, and the list stays tiny.)
@@ -86,6 +88,8 @@ impl CliUpdates {
         match provider {
             Provider::Claude => &self.claude,
             Provider::Codex => &self.codex,
+            Provider::Grok => &self.grok,
+            Provider::Gemini => &self.gemini,
         }
     }
 
@@ -93,6 +97,8 @@ impl CliUpdates {
         match provider {
             Provider::Claude => &mut self.claude,
             Provider::Codex => &mut self.codex,
+            Provider::Grok => &mut self.grok,
+            Provider::Gemini => &mut self.gemini,
         }
     }
 
@@ -112,8 +118,9 @@ impl CliUpdates {
             return false;
         }
         self.checked = Some(now);
-        self.claude = State::Checking;
-        self.codex = State::Checking;
+        for provider in Provider::ALL {
+            *self.state_mut(provider) = State::Checking;
+        }
         true
     }
 
@@ -321,8 +328,9 @@ mod tests {
         let start = Instant::now();
         assert!(updates.begin_check(start));
         assert!(!updates.begin_check(start), "a check is already out");
-        updates.checked(Provider::Claude, Ok(Status::Missing), true);
-        updates.checked(Provider::Codex, Ok(Status::Missing), true);
+        for provider in Provider::ALL {
+            updates.checked(provider, Ok(Status::Missing), true);
+        }
         assert!(!updates.begin_check(start + Duration::from_secs(60)));
         assert!(updates.begin_check(start + CHECK_EVERY));
     }

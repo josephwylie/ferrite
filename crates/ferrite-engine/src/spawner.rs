@@ -13,9 +13,11 @@ use crate::engine::{Preparation, RssSampler, SpawnRequest, Spawner};
 use ferrite_core::memory::rss_bytes;
 use ferrite_core::provider::Provider;
 use crate::providers::{
-    ClaudeConfig, ClaudeSession, CodexConfig, CodexSession, ResumeRefused, Session,
+    AcpConfig, AcpSession, ClaudeConfig, ClaudeSession, CodexConfig, CodexSession, ResumeRefused,
+    Session,
 };
 use crate::session::SessionLifecycle;
+use ferrite_core::runtime_mode::RuntimeMode;
 use ferrite_core::settings::SessionDefaults;
 use ferrite_core::ThreadId;
 
@@ -83,6 +85,7 @@ impl Spawner for Spawn {
                             let program = crate::providers::discover::program(provider);
                             crate::providers::codex_sessions(&program, cap)
                         }
+                        Provider::Grok | Provider::Gemini => Ok(Vec::new()),
                     };
                     match discovered {
                         Ok(found) => rows.extend(found),
@@ -163,6 +166,7 @@ impl Spawner for Spawn {
                 }
             })
             .ok()?;
+        let acp = tx.clone();
         std::thread::Builder::new()
             .name("ferrite-model-discovery".into())
             .spawn(move || {
@@ -172,6 +176,20 @@ impl Spawner for Spawn {
                         let _ = tx.send((Provider::Codex, models));
                     }
                     Err(error) => ferrite_core::log!("could not discover Codex models: {error}"),
+                }
+            })
+            .ok()?;
+        std::thread::Builder::new()
+            .name("ferrite-acp-model-discovery".into())
+            .spawn(move || {
+                for provider in [Provider::Grok, Provider::Gemini] {
+                    let program = crate::providers::discover::program(provider);
+                    match crate::providers::acp::list_models(provider, &program) {
+                        Ok(models) => {
+                            let _ = acp.send((provider, models));
+                        }
+                        Err(error) => ferrite_core::log!("could not discover {provider} models: {error}"),
+                    }
                 }
             })
             .ok()?;
@@ -213,6 +231,7 @@ impl Spawner for Spawn {
 enum SessionConfig {
     Claude(ClaudeConfig),
     Codex(CodexConfig),
+    Acp(AcpConfig),
 }
 
 impl SessionConfig {
@@ -230,6 +249,12 @@ impl SessionConfig {
             SessionConfig::Codex(config) => {
                 let resuming = config.resume.is_some();
                 let session = CodexSession::spawn(config)
+                    .map_err(|e| ResumeRefused::error(resuming, e.to_string()))?;
+                Ok(Box::new(session))
+            }
+            SessionConfig::Acp(config) => {
+                let resuming = config.resume.is_some();
+                let session = AcpSession::spawn(config)
                     .map_err(|e| ResumeRefused::error(resuming, e.to_string()))?;
                 Ok(Box::new(session))
             }
@@ -287,6 +312,7 @@ impl Spawn {
             _ => None,
         };
         let told: Vec<String> = briefing
+            .clone()
             .into_iter()
             .chain(api_tools.as_ref().map(crate::api::tools::ThreadTools::instructions))
             .collect();
@@ -360,6 +386,34 @@ impl Spawn {
                     launcher,
                     args: launch.args,
                     ..CodexConfig::default()
+                })
+            }
+            Provider::Grok | Provider::Gemini => {
+                let provider = request.provider;
+                let (default_mode, hold): (_, fn(_, _) -> _) = if provider == Provider::Grok {
+                    (defaults.grok_permission_mode.clone(), RuntimeMode::hold_grok)
+                } else {
+                    (defaults.gemini_permission_mode.clone(), RuntimeMode::hold_gemini)
+                };
+                let mode = request.permission_mode.map(str::to_string).or(default_mode);
+                let permission_mode = match request.cap {
+                    Some(cap) => Some(hold(cap, mode)),
+                    None => mode,
+                };
+                SessionConfig::Acp(AcpConfig {
+                    program: program.clone(),
+                    cwd,
+                    model,
+                    effort: own_effort.or_else(default_effort),
+                    permission_mode,
+                    resume,
+                    additional_directories,
+                    // ACP has no channel for Ferrite's API tools.
+                    instructions: briefing,
+                    env,
+                    launcher,
+                    args,
+                    ..AcpConfig::new(provider)
                 })
             }
         }
@@ -652,11 +706,11 @@ mod tests {
             cap,
         )) {
             SessionConfig::Claude(config) => config.permission_mode,
-            SessionConfig::Codex(_) => unreachable!(),
+            SessionConfig::Codex(_) | SessionConfig::Acp(_) => unreachable!(),
         };
         let codex = |cap| match spawn.config(request(Provider::Codex, None, cap)) {
             SessionConfig::Codex(config) => (config.approval_policy, config.sandbox),
-            SessionConfig::Claude(_) => unreachable!(),
+            SessionConfig::Claude(_) | SessionConfig::Acp(_) => unreachable!(),
         };
         let approval = Some(RuntimeMode::ApprovalRequired);
         assert_eq!(claude(None, approval).as_deref(), Some("default"));

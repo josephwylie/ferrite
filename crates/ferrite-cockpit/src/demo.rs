@@ -1123,11 +1123,7 @@ pub fn seed_panes(core: &mut Cockpit, panes: usize, first: Provider) {
         return;
     };
     while open < panes {
-        let provider = match (open % 2 == 0, first) {
-            (true, first) => first,
-            (false, Provider::Claude) => Provider::Codex,
-            (false, Provider::Codex) => Provider::Claude,
-        };
+        let provider = deal(first, open);
         let choice = WorkspaceChoice::Main {
             checkout: checkout.clone(),
         };
@@ -1196,10 +1192,12 @@ pub fn threads_for(cockpit: &mut Cockpit, wanted: usize, provider: Provider) -> 
 /// other, then `first` again. Every seeding loop deals from this so the nav
 /// tree carries both logomarks instead of one.
 fn deal(first: Provider, nth: usize) -> Provider {
-    match (nth % 2 == 0, first) {
-        (true, first) => first,
-        (false, Provider::Claude) => Provider::Codex,
-        (false, Provider::Codex) => Provider::Claude,
+    if nth % 2 == 0 {
+        return first;
+    }
+    match first {
+        Provider::Claude => Provider::Codex,
+        Provider::Codex | Provider::Grok | Provider::Gemini => Provider::Claude,
     }
 }
 

@@ -1,0 +1,542 @@
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use ferrite_core::provider::Provider;
+use ferrite_core::{DecisionAnswer, SessionEvent, ToolResult, TurnOutcome};
+use serde_json::{json, Value};
+
+use super::update::{notification_events, permission_decision, permission_result, response_outcome};
+use super::*;
+
+fn events_of(line: &str) -> Vec<SessionEvent> {
+    notification_events(&serde_json::from_str(line).unwrap())
+}
+
+fn drain(session: &AcpSession, wait: Duration, mut until: impl FnMut(&SessionEvent) -> bool) -> Vec<SessionEvent> {
+    let deadline = Instant::now() + wait;
+    let mut seen = Vec::new();
+    while Instant::now() < deadline {
+        if let Ok(event) = session.events().recv_timeout(Duration::from_millis(50)) {
+            let done = until(&event);
+            seen.push(event);
+            if done {
+                break;
+            }
+        }
+    }
+    seen
+}
+
+#[test]
+fn text_and_thought_chunks_are_text_and_thinking() {
+    let chunk = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"pong"}}}}"#;
+    assert!(matches!(&events_of(chunk)[..], [SessionEvent::TextDelta { text }] if text == "pong"));
+    let thought = r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"looking"}}}}"#;
+    assert!(matches!(&events_of(thought)[..], [SessionEvent::ThinkingDelta { text }] if text == "looking"));
+    let unknown = r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"session_info_update","title":"hi"}}}"#;
+    assert!(events_of(unknown).is_empty());
+}
+
+#[test]
+fn a_tool_call_is_named_and_keyed_as_the_transcript_draws_it() {
+    let started = |update: Value| match &notification_events(&json!({
+        "jsonrpc": "2.0", "method": "session/update", "params": {"update": update},
+    }))[..]
+    {
+        [SessionEvent::ToolStarted { name, input, .. }, ..] => (name.clone(), input.clone()),
+        other => panic!("{other:?}"),
+    };
+    let (name, input) = started(json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "kind": "execute", "title": "ls -la", "status": "pending"}));
+    assert_eq!((name.as_str(), &input["command"]), ("Bash", &json!("ls -la")));
+    let (name, input) = started(json!({"sessionUpdate": "tool_call", "toolCallId": "c2", "kind": "read", "title": "main.rs", "locations": [{"path": "/w/main.rs"}]}));
+    assert_eq!((name.as_str(), &input["file_path"]), ("Read", &json!("/w/main.rs")));
+    let (name, input) = started(json!({"sessionUpdate": "tool_call", "toolCallId": "c3", "kind": "edit", "title": "Edit", "content": [{"type": "diff", "path": "/w/a.rs", "oldText": "old", "newText": "new"}]}));
+    assert_eq!(name, "Edit");
+    assert_eq!((&input["file_path"], &input["old_string"], &input["new_string"]), (&json!("/w/a.rs"), &json!("old"), &json!("new")));
+    let (name, input) = started(json!({"sessionUpdate": "tool_call", "toolCallId": "c4", "kind": "edit", "title": "Write", "content": [{"type": "diff", "path": "/w/b.rs", "oldText": null, "newText": "fresh"}]}));
+    assert_eq!((name.as_str(), &input["content"]), ("Write", &json!("fresh")));
+    let (name, _) = started(json!({"sessionUpdate": "tool_call", "toolCallId": "c5", "kind": "other", "title": "Browse", "name": "browser_subagent"}));
+    assert_eq!(name, "browser_subagent");
+}
+
+#[test]
+fn raw_input_keys_are_kept() {
+    let line = r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"c","title":"Run","kind":"execute","rawInput":{"command":"cargo test","timeout":5}}}}"#;
+    match &events_of(line)[0] {
+        SessionEvent::ToolStarted { name, input, .. } => {
+            assert_eq!(name, "Bash");
+            assert_eq!(input["command"], "cargo test");
+            assert_eq!(input["timeout"], 5);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_diff_update_is_a_file_edit() {
+    let line = r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call_2","status":"completed","content":[{"type":"diff","path":"src/main.rs","oldText":"fn old() {}","newText":"fn new() {}"}]}}}"#;
+    let events = events_of(line);
+    assert!(matches!(&events[0], SessionEvent::FileChanges { id, edits } if id == "call_2" && edits[0].path == "src/main.rs"));
+    match &events[1] {
+        SessionEvent::ToolCompleted { result: ToolResult::FileEdits { edits }, is_error: false, .. } => {
+            assert!(edits[0].hunks[0].lines.iter().any(|line| line == "-fn old() {}"));
+            assert!(edits[0].hunks[0].lines.iter().any(|line| line == "+fn new() {}"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_command_result_keeps_stdout_and_the_exit_code() {
+    let line = r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call_3","status":"completed","rawOutput":{"stdout":"ok\n","stderr":"","exitCode":0}}}}"#;
+    match &events_of(line)[..] {
+        [SessionEvent::ToolCompleted { result: ToolResult::Command { stdout, exit_code, .. }, .. }] => {
+            assert_eq!(stdout, "ok\n");
+            assert_eq!(*exit_code, Some(0));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn an_unfinished_update_ends_nothing() {
+    let line = r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"c","status":"in_progress"}}}"#;
+    assert!(events_of(line).is_empty());
+}
+
+#[test]
+fn a_plan_and_usage_are_progress_and_context() {
+    let plan = r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"plan","entries":[{"content":"Read","status":"completed","priority":"high"},{"content":"Fix","status":"in_progress","priority":"high"}]}}}"#;
+    match &events_of(plan)[..] {
+        [SessionEvent::Progress { event: ferrite_core::progress::ProgressEvent::Plan { steps, .. } }] => {
+            assert_eq!(steps.len(), 2);
+            assert_eq!(steps[1].text, "Fix");
+        }
+        other => panic!("{other:?}"),
+    }
+    let usage = r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"usage_update","used":1200,"size":1000000}}}"#;
+    assert!(matches!(
+        &events_of(usage)[..],
+        [SessionEvent::ContextUsage { total_tokens: 1200, context_window: Some(1_000_000) }]
+    ));
+}
+
+/// The error `grok 1.0.100` returned for `session/prompt` with a bad API key.
+#[test]
+fn a_prompt_error_ends_the_turn_with_the_api_message() {
+    let line = r#"{"jsonrpc":"2.0","id":4,"error":{"code":-32603,"message":"Internal error","data":{"message":"API error (status 400 Bad Request): invalid-argument: Incorrect API key provided.","http_status":400}}}"#;
+    let TurnOutcome::Error(message) = response_outcome(&serde_json::from_str(line).unwrap()) else {
+        panic!("not an error");
+    };
+    assert!(message.contains("Incorrect API key"), "{message}");
+}
+
+#[test]
+fn a_prompt_result_names_its_stop_reason() {
+    let outcome = |line: &str| response_outcome(&serde_json::from_str(line).unwrap());
+    assert_eq!(outcome(r#"{"id":4,"result":{"stopReason":"end_turn"}}"#), TurnOutcome::Completed);
+    assert_eq!(outcome(r#"{"id":4,"result":{"stopReason":"cancelled"}}"#), TurnOutcome::Interrupted);
+    assert_eq!(outcome(r#"{"id":4,"result":{"stopReason":"refusal"}}"#), TurnOutcome::Error("refusal".into()));
+}
+
+#[test]
+fn a_permission_request_is_a_decision_on_the_named_tool() {
+    let params = json!({
+        "sessionId": "s",
+        "toolCall": {"toolCallId": "c9", "kind": "execute", "title": "rm -rf build"},
+        "options": [
+            {"optionId": "proceed_once", "kind": "allow_once", "name": "Allow"},
+            {"optionId": "proceed_always", "kind": "allow_always", "name": "Always allow"},
+            {"optionId": "cancel", "kind": "reject_once", "name": "Reject"},
+        ],
+    });
+    let decision = permission_decision("7", &params);
+    assert_eq!(decision.tool_name, "Bash");
+    assert_eq!(decision.input["command"], "rm -rf build");
+    assert_eq!(decision.tool_use_id, "c9");
+    assert_eq!(decision.suggestions.len(), 3);
+    let options = params["options"].as_array().unwrap();
+    let chosen = |answer| permission_result(options, &answer)["outcome"].clone();
+    assert_eq!(chosen(DecisionAnswer::Allow { input: Value::Null })["optionId"], "proceed_once");
+    assert_eq!(chosen(DecisionAnswer::AllowAlways { input: Value::Null, suggestion: Value::Null })["optionId"], "proceed_always");
+    assert_eq!(chosen(DecisionAnswer::Deny { message: "no".into() })["optionId"], "cancel");
+    assert_eq!(chosen(DecisionAnswer::Cancel)["outcome"], "cancelled");
+}
+
+#[test]
+fn version_lines_from_each_cli_and_the_registry_parse() {
+    assert_eq!(parse_version("grok 1.0.100 (a43f92cc35ed)\n"), Some(("1.0.100".into(), [1, 0, 100])));
+    assert_eq!(parse_version("1.5.23\n"), Some(("1.5.23".into(), [1, 5, 23])));
+    assert_eq!(parse_version("grok"), None);
+}
+
+#[test]
+fn a_missing_cli_is_a_named_error() {
+    let error = match AcpSession::spawn(AcpConfig {
+        program: "/no/such/acp-cli-ferrite".into(),
+        ..AcpConfig::new(Provider::Grok)
+    }) {
+        Err(error) => error,
+        Ok(_) => panic!("a missing CLI spawned"),
+    };
+    assert!(matches!(error, AcpSpawnError::CliNotFound { .. }), "{error}");
+    assert!(error.to_string().contains("/no/such/acp-cli-ferrite"));
+}
+
+/// A stub ACP agent: answers the handshake, replays `history` as updates on
+/// `session/load`, and answers each `session/prompt` with `pong`. It writes
+/// every request it was sent to `requests.jsonl` beside itself.
+#[cfg(unix)]
+fn stub(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).unwrap();
+    let program = dir.join("agent");
+    std::fs::write(
+        &program,
+        r#"#!/usr/bin/env python3
+import json, os, sys
+if "--version" in sys.argv[1:]:
+    print("stub 1.2.3", flush=True)
+    raise SystemExit(0)
+log = open(os.path.join(os.path.dirname(sys.argv[0]), "requests.jsonl"), "a")
+def send(message):
+    print(json.dumps(message), flush=True)
+def update(update):
+    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess-kept", "update": update}})
+for line in sys.stdin:
+    message = json.loads(line)
+    log.write(line); log.flush()
+    method, rpc_id = message.get("method"), message.get("id")
+    reply = lambda result: send({"jsonrpc": "2.0", "id": rpc_id, "result": result})
+    if method == "initialize":
+        reply({"protocolVersion": 1, "_meta": {"modelState": {"currentModelId": "m1", "availableModels": [{"modelId": "m1", "name": "M1"}]}}})
+    elif method == "session/new":
+        reply({
+            "sessionId": "sess-kept",
+            "models": {"currentModelId": "neon-high", "availableModels": [
+                {"modelId": "neon-high", "name": "Neon (High)"},
+                {"modelId": "neon-low", "name": "Neon (Low)"},
+                {"modelId": "orchestrator", "name": "Orchestrator"},
+            ]},
+            "modes": {"currentModeId": "default", "availableModes": [{"id": "default"}, {"id": "auto"}, {"id": "plan"}]},
+            "configOptions": [{"id": "model", "currentValue": "neon"}],
+        })
+    elif method == "session/load":
+        update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "history"}})
+        reply({})
+    elif method == "session/prompt":
+        update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "pong"}})
+        reply({"stopReason": "end_turn"})
+    elif method == "session/set_mode" and message["params"]["modeId"] == "plan":
+        send({"jsonrpc": "2.0", "id": rpc_id, "error": {"code": -32602, "message": "Plan mode is off in this folder."}})
+    elif method in ("session/set_mode", "session/set_model", "session/set_config_option"):
+        reply({})
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    program
+}
+
+#[cfg(unix)]
+fn requests(dir: &Path) -> Vec<Value> {
+    std::fs::read_to_string(dir.join("requests.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// One process answers two prompts. A second process would not see the
+/// second `session/prompt` on the same stdin.
+#[cfg(unix)]
+#[test]
+fn one_process_answers_two_prompts() {
+    let dir = std::env::temp_dir().join(format!("ferrite-acp-two-{}", std::process::id()));
+    let mut session = AcpSession::spawn(AcpConfig {
+        program: stub(&dir).display().to_string(),
+        cwd: Some(dir.clone()),
+        instructions: Some("be brief".into()),
+        ..AcpConfig::new(Provider::Grok)
+    })
+    .unwrap();
+    let pid = session.pid();
+    let opened = drain(&session, Duration::from_secs(3), |event| matches!(event, SessionEvent::PermissionMode { .. }));
+    assert!(opened.iter().any(|event| matches!(event, SessionEvent::Init { session_id, model } if session_id == "sess-kept" && model == "neon")));
+    session.send("one").unwrap();
+    session.send("two").unwrap();
+    let mut ends = 0;
+    let turns = drain(&session, Duration::from_secs(3), |event| {
+        if matches!(event, SessionEvent::TurnEnded { .. }) {
+            ends += 1;
+        }
+        ends == 2
+    });
+    let texts = turns.iter().filter(|event| matches!(event, SessionEvent::TextDelta { text } if text == "pong")).count();
+    assert_eq!(texts, 2, "{turns:?}");
+    assert!(turns.iter().all(|event| !matches!(event, SessionEvent::TurnEnded { outcome, .. } if *outcome != TurnOutcome::Completed)));
+    assert_eq!(session.pid(), pid);
+    let sent = requests(&dir);
+    let new = sent.iter().find(|request| request["method"] == "session/new").unwrap();
+    assert_eq!(new["params"]["_meta"]["rules"], "be brief", "Grok takes instructions on session/new");
+    let prompts: Vec<_> = sent.iter().filter(|request| request["method"] == "session/prompt").collect();
+    assert_eq!(prompts[0]["params"]["prompt"], json!([{"type": "text", "text": "one"}]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `session/load` replays the conversation as updates; the Thread already
+/// holds it, so none of it is shown again.
+#[cfg(unix)]
+#[test]
+fn a_resumed_session_shows_no_replayed_history() {
+    let dir = std::env::temp_dir().join(format!("ferrite-acp-load-{}", std::process::id()));
+    let mut session = AcpSession::spawn(AcpConfig {
+        program: stub(&dir).display().to_string(),
+        cwd: Some(dir.clone()),
+        resume: Some("sess-kept".into()),
+        ..AcpConfig::new(Provider::Grok)
+    })
+    .unwrap();
+    session.send("again").unwrap();
+    let seen = drain(&session, Duration::from_secs(3), |event| matches!(event, SessionEvent::TurnEnded { .. }));
+    let texts: Vec<_> = seen
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::TextDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, ["pong"]);
+    assert_eq!(requests(&dir).iter().filter(|request| request["method"] == "session/load").count(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn grok_keeps_the_mode_it_started_in() {
+    let dir = std::env::temp_dir().join(format!("ferrite-acp-mode-{}", std::process::id()));
+    let mut session = AcpSession::spawn(AcpConfig {
+        program: stub(&dir).display().to_string(),
+        ..AcpConfig::new(Provider::Grok)
+    })
+    .unwrap();
+    assert!(!session.supports_control(ferrite_core::ControlKind::SetPermissionMode));
+    assert!(session
+        .control(ferrite_core::SessionControl::SetPermissionMode { mode: "plan".into() })
+        .is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// agy takes Ferrite's instructions on `session/new`, and its model,
+/// effort and mode by calls on the new session.
+#[cfg(unix)]
+#[test]
+fn agy_is_tuned_on_its_new_session_and_changes_mode_live() {
+    let dir = std::env::temp_dir().join(format!("ferrite-acp-agy-{}", std::process::id()));
+    let mut session = AcpSession::spawn(AcpConfig {
+        program: stub(&dir).display().to_string(),
+        model: Some("neon".into()),
+        effort: Some("low".into()),
+        permission_mode: Some("auto".into()),
+        instructions: Some("be brief".into()),
+        ..AcpConfig::new(Provider::Gemini)
+    })
+    .unwrap();
+    let opened = drain(&session, Duration::from_secs(3), |event| matches!(event, SessionEvent::PermissionMode { .. }));
+    assert!(opened.iter().any(|event| matches!(event, SessionEvent::Init { model, .. } if model == "neon")));
+    assert!(opened.iter().any(|event| matches!(
+        event,
+        SessionEvent::Models { models } if models.iter().map(|model| model.value.as_str()).eq(["neon", "orchestrator"])
+            && models[0].efforts == ["low", "high"]
+    )));
+    assert!(matches!(opened.last(), Some(SessionEvent::PermissionMode { mode }) if mode == "auto"));
+    session.send("one").unwrap();
+    assert!(session.supports_control(ferrite_core::ControlKind::SetPermissionMode));
+    session
+        .control(ferrite_core::SessionControl::SetPermissionMode { mode: "default".into() })
+        .unwrap();
+    let seen = drain(&session, Duration::from_secs(3), |event| {
+        matches!(event, SessionEvent::PermissionMode { mode } if mode == "default")
+    });
+    assert!(seen.iter().any(|event| matches!(event, SessionEvent::PermissionMode { mode } if mode == "default")));
+    session
+        .control(ferrite_core::SessionControl::SetPermissionMode { mode: "plan".into() })
+        .unwrap();
+    let refused = drain(&session, Duration::from_secs(3), |event| matches!(event, SessionEvent::ControlRefused { .. }));
+    assert!(
+        refused.iter().all(|event| !matches!(event, SessionEvent::PermissionMode { .. })),
+        "a refused mode is not announced"
+    );
+    assert!(matches!(refused.last(), Some(SessionEvent::ControlRefused { message, .. }) if message.contains("Plan mode is off")));
+    session
+        .control(ferrite_core::SessionControl::SetPermissionMode { mode: "dangerously-skip-permissions".into() })
+        .unwrap();
+    let refused = drain(&session, Duration::from_secs(3), |event| matches!(event, SessionEvent::ControlRefused { .. }));
+    assert!(matches!(refused.last(), Some(SessionEvent::ControlRefused { message, .. }) if message.contains("only when a session starts")));
+    session.set_effort(Some("high")).unwrap().recv().unwrap().unwrap();
+    drop(session);
+    let sent = requests(&dir);
+    let calls: Vec<(&str, &Value)> = sent
+        .iter()
+        .map(|request| (request["method"].as_str().unwrap_or(""), &request["params"]))
+        .collect();
+    let new = calls.iter().find(|(method, _)| *method == "session/new").unwrap().1;
+    assert_eq!(new["_meta"], json!({"antigravity": {"systemPrompt": {"append": "be brief"}}}));
+    let tuned: Vec<(&str, Value)> = calls
+        .iter()
+        .filter(|(method, _)| method.starts_with("session/set_"))
+        .map(|(method, params)| {
+            let value = ["modelId", "value", "modeId"].iter().find_map(|key| params.get(*key)).cloned();
+            (*method, value.unwrap_or_default())
+        })
+        .collect();
+    assert_eq!(
+        tuned,
+        [
+            ("session/set_model", json!("neon")),
+            ("session/set_config_option", json!("low")),
+            ("session/set_mode", json!("auto")),
+            ("session/set_mode", json!("default")),
+            ("session/set_mode", json!("plan")),
+            ("session/set_config_option", json!("high")),
+        ]
+    );
+    let prompt = calls.iter().find(|(method, _)| *method == "session/prompt").unwrap().1;
+    assert_eq!(prompt["prompt"], json!([{"type": "text", "text": "one"}]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn agy_skips_an_effort_its_model_lacks_and_keeps_a_flag_mode() {
+    let dir = std::env::temp_dir().join(format!("ferrite-acp-agy-flag-{}", std::process::id()));
+    let mut session = AcpSession::spawn(AcpConfig {
+        program: stub(&dir).display().to_string(),
+        model: Some("orchestrator".into()),
+        effort: Some("high".into()),
+        permission_mode: Some("dangerously-skip-permissions".into()),
+        ..AcpConfig::new(Provider::Gemini)
+    })
+    .unwrap();
+    let opened = drain(&session, Duration::from_secs(3), |event| matches!(event, SessionEvent::PermissionMode { .. }));
+    assert!(matches!(opened.last(), Some(SessionEvent::PermissionMode { mode }) if mode == "dangerously-skip-permissions"));
+    session
+        .control(ferrite_core::SessionControl::SetPermissionMode { mode: "default".into() })
+        .unwrap();
+    let refused = drain(&session, Duration::from_secs(3), |event| matches!(event, SessionEvent::ControlRefused { .. }));
+    assert!(matches!(refused.last(), Some(SessionEvent::ControlRefused { .. })));
+    drop(session);
+    let methods: Vec<String> = requests(&dir)
+        .iter()
+        .filter_map(|request| request["method"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(methods, ["initialize", "session/new", "session/set_model"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A captured turn replayed through a Session: what the thread draws from
+/// it, and what Ferrite answers its permission requests with.
+#[cfg(unix)]
+fn replayed_turn(fixture: &str) -> (Vec<SessionEvent>, Vec<Value>) {
+    use std::os::unix::fs::PermissionsExt;
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let dir = std::env::temp_dir().join(format!("ferrite-acp-replay-{}-{fixture}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("agy");
+    std::fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 1.5.23; exit 0; }}\nexec python3 {} {} {}\n",
+            fixtures.join("replay_acp.py").display(),
+            fixtures.join(fixture).display(),
+            dir.join("requests.jsonl").display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut session = AcpSession::spawn(AcpConfig {
+        program: program.display().to_string(),
+        ..AcpConfig::new(Provider::Gemini)
+    })
+    .unwrap();
+    session.send("read notes.txt, run ls -1, then make it say hello world").unwrap();
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        let Ok(event) = session.events().recv_timeout(Duration::from_millis(50)) else {
+            continue;
+        };
+        if let SessionEvent::DecisionRequested { decision } = &event {
+            session.respond_to_decision(&decision.id, DecisionAnswer::Allow { input: Value::Null }).unwrap();
+        }
+        let ended = matches!(event, SessionEvent::TurnEnded { .. });
+        seen.push(event);
+        if ended {
+            break;
+        }
+    }
+    drop(session);
+    let sent = requests(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    (seen, sent)
+}
+
+/// `agy acp` 1.5.23, captured signed in (`capture_acp.py`): a read, a
+/// command and an edit, the last two asked for and allowed.
+#[cfg(unix)]
+#[test]
+fn an_agy_turn_draws_its_thinking_tools_permissions_and_edit() {
+    let (seen, sent) = replayed_turn("agy-turn-1.5.23.jsonl");
+    assert!(seen.iter().any(|event| matches!(event, SessionEvent::Init { model, .. } if model == "gemini-4-neon")));
+    assert!(seen.iter().any(|event| matches!(
+        event,
+        SessionEvent::Models { models } if models[0].value == "gemini-4-neon"
+            && models[0].efforts == ["low", "medium", "high", "xhigh"]
+            && models[0].default_effort.as_deref() == Some("high")
+    )));
+    assert!(seen.iter().any(|event| matches!(event, SessionEvent::PermissionMode { mode } if mode == "default")));
+    assert!(seen.iter().any(|event| matches!(event, SessionEvent::ThinkingDelta { text } if text.starts_with("Requested operations"))));
+    let started: Vec<(&str, &Value)> = seen
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::ToolStarted { name, input, .. } => Some((name.as_str(), input)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(started.iter().map(|(name, _)| *name).collect::<Vec<_>>(), ["Read", "Bash", "Edit"]);
+    assert_eq!(started[0].1["file_path"], "/workspace/notes.txt");
+    assert_eq!(started[1].1["command"], "ls -1");
+    assert_eq!(started[2].1["file_path"], "/workspace/notes.txt");
+    let decisions: Vec<(&str, &Value)> = seen
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::DecisionRequested { decision } => Some((decision.tool_name.as_str(), &decision.input)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(decisions.iter().map(|(name, _)| *name).collect::<Vec<_>>(), ["Bash", "Edit"]);
+    assert_eq!(
+        (&decisions[1].1["old_string"], &decisions[1].1["new_string"]),
+        (&json!("hello"), &json!("hello world"))
+    );
+    assert!(seen.iter().any(|event| matches!(
+        event,
+        SessionEvent::ToolCompleted { result: ToolResult::Command { stdout, exit_code: Some(0), .. }, .. }
+            if stdout.ends_with("Command output:\nnotes.txt\r\n")
+    )));
+    assert!(seen.iter().any(|event| matches!(
+        event,
+        SessionEvent::FileChanges { id, edits }
+            if id == "call_2203903479156872752" && edits[0].path == "/workspace/notes.txt"
+    )));
+    assert!(seen.iter().any(|event| matches!(event, SessionEvent::ContextUsage { total_tokens: 13116, .. })));
+    assert!(matches!(seen.last(), Some(SessionEvent::TurnEnded { outcome: TurnOutcome::Completed, .. })));
+    let answers: Vec<(&Value, &Value)> = sent
+        .iter()
+        .filter(|sent| sent.get("method").is_none())
+        .map(|sent| (&sent["id"], &sent["result"]["outcome"]["optionId"]))
+        .collect();
+    assert_eq!(answers, [(&json!("1"), &json!("allow")), (&json!("2"), &json!("allow"))]);
+}

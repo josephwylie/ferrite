@@ -1,7 +1,8 @@
 //! A Provider's CLI signed in on the machine that runs it (ADR 0051), by
-//! the CLI's own sign-in: `claude auth login` shows a page and reads back
-//! the code that page gives, and `codex login --device-auth` shows a page
-//! and a code to enter there, then waits for the operator's approval.
+//! the CLI's own sign-in: `claude auth login` and `agy acp --login` show a
+//! page and read back the code that page gives, and `codex login
+//! --device-auth` shows a page and a code to enter there, then waits for
+//! the operator's approval.
 //! Nothing comes from another computer: the machine gets a sign-in of its
 //! own.
 //!
@@ -58,13 +59,17 @@ fn login_args(provider: Provider) -> &'static [&'static str] {
         // Plain `codex login` waits on a callback to localhost, which only
         // a browser on the machine itself could reach.
         Provider::Codex => &["login", "--device-auth"],
+        Provider::Grok => &["login", "--device-code"],
+        Provider::Gemini => &["acp", "--login"],
     }
 }
 
+/// Grok and agy have no status command: listing models needs a sign-in.
 fn status_args(provider: Provider) -> &'static [&'static str] {
     match provider {
         Provider::Claude => &["auth", "status", "--json"],
         Provider::Codex => &["login", "status"],
+        Provider::Grok | Provider::Gemini => &["models"],
     }
 }
 
@@ -82,6 +87,20 @@ pub fn status(provider: Provider, program: &Path) -> Option<bool> {
     match provider {
         Provider::Claude => serde_json::from_slice::<serde_json::Value>(&output.stdout).ok()?["loggedIn"].as_bool(),
         Provider::Codex => Some(output.status.success()),
+        Provider::Grok | Provider::Gemini => {
+            let said = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            if ferrite_core::sign_in::signed_out(provider, &said) {
+                Some(false)
+            } else if output.status.success() {
+                Some(true)
+            } else {
+                None
+            }
+        }
     }
 }
 
@@ -94,12 +113,12 @@ pub fn page(provider: Provider, said: &str) -> Option<Page> {
     let mut lines = whole.lines().map(str::trim);
     let url = lines.find(|line| line.starts_with("https://"))?.to_string();
     match provider {
-        Provider::Claude => Some(Page {
+        Provider::Claude | Provider::Gemini => Some(Page {
             url,
             user_code: None,
             paste: true,
         }),
-        Provider::Codex => lines.find(|line| user_code(line)).map(|code| Page {
+        Provider::Codex | Provider::Grok => lines.find(|line| user_code(line)).map(|code| Page {
             url,
             user_code: Some(Withheld::new(code)),
             paste: false,
@@ -495,6 +514,9 @@ mod tests {
 
     const CODEX: &str = "\nWelcome to Codex [v0.171.0]\n\n1. Open this link in your browser and sign in to your account\n   \x1b[94mhttps://auth.openai.com/codex/device\x1b[0m\n\n2. Enter this one-time code \x1b[90m(expires in 15 minutes)\x1b[0m\n   \x1b[94mWXYZ-12345\x1b[0m\n\n";
 
+    /// `grok login --device-code` on 1.0.100, its code made up.
+    const GROK: &str = "\nTo sign in, open this URL in your browser:\n\n  https://accounts.x.ai/oauth2/device?user_code=ABCD-EFGH\n\nConfirm this code in your browser:\n\n  ABCD-EFGH\n\n\x1b[90mOnly continue with a code you requested. Don't share it with anyone.\x1b[0m\n";
+
     #[test]
     fn claudes_page_is_its_first_address_and_its_code_is_pasted_back() {
         assert_eq!(
@@ -517,6 +539,35 @@ mod tests {
                 paste: false,
             })
         );
+    }
+
+    #[test]
+    fn groks_page_carries_the_device_code_under_its_address() {
+        assert_eq!(
+            page(Provider::Grok, GROK),
+            Some(Page {
+                url: "https://accounts.x.ai/oauth2/device?user_code=ABCD-EFGH".into(),
+                user_code: Some(Withheld::new("ABCD-EFGH")),
+                paste: false,
+            })
+        );
+        assert_eq!(login_args(Provider::Grok), ["login", "--device-code"]);
+    }
+
+    /// `agy acp --login` on 1.5.23, its query cut short.
+    const AGY: &str = "Open this link in a browser to log in with Google:\n\n  https://accounts.google.com/o/oauth2/auth?access_type=offline&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=s3nt\n\nThen paste the authorization code, or the full URL of the page you land on, and press Enter:\n";
+
+    #[test]
+    fn agys_page_is_googles_and_its_code_is_pasted_back() {
+        assert_eq!(
+            page(Provider::Gemini, AGY),
+            Some(Page {
+                url: "https://accounts.google.com/o/oauth2/auth?access_type=offline&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=s3nt".into(),
+                user_code: None,
+                paste: true,
+            })
+        );
+        assert_eq!(login_args(Provider::Gemini), ["acp", "--login"]);
     }
 
     #[test]

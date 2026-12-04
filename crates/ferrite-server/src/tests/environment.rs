@@ -115,7 +115,7 @@ fn the_cli_commands_name_the_servers_machine_and_binary() {
     let Done::Clis { clis } = answered(&mut window, |w| w.cli(w.first_machine(), CliAction::Versions)).unwrap() else {
         panic!("a probe answers with the copies");
     };
-    assert_eq!(clis.len(), 2);
+    assert_eq!(clis.len(), Provider::ALL.len());
     assert_eq!(clis[0].binary, Some(copy(clis[0].provider, "2.0.0")));
     assert!(
         clis[0].status.is_none(),

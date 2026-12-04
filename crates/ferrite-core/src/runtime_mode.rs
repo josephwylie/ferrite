@@ -48,6 +48,18 @@ impl RuntimeMode {
                     .as_deref()
                     .unwrap_or(CLAUDE_DEFAULT),
             ),
+            Provider::Grok => Self::of_claude(
+                defaults
+                    .grok_permission_mode
+                    .as_deref()
+                    .unwrap_or(CLAUDE_DEFAULT),
+            ),
+            Provider::Gemini => Self::of_gemini(
+                defaults
+                    .gemini_permission_mode
+                    .as_deref()
+                    .unwrap_or(GEMINI_DEFAULT),
+            ),
             Provider::Codex => Self::of_codex(
                 defaults
                     .codex_approval_policy
@@ -71,7 +83,8 @@ impl RuntimeMode {
     ) -> Self {
         let mode = match (provider, announced) {
             (_, None) => Self::of_defaults(provider, defaults),
-            (Provider::Claude, Some(mode)) => Self::of_claude(mode),
+            (Provider::Claude | Provider::Grok, Some(mode)) => Self::of_claude(mode),
+            (Provider::Gemini, Some(mode)) => Self::of_gemini(mode),
             (Provider::Codex, Some(policy)) => {
                 Self::of_codex(policy, sandbox.or(defaults.codex_sandbox.as_deref()))
             }
@@ -85,6 +98,18 @@ impl RuntimeMode {
         match mode {
             "default" | "manual" | "plan" | "dontAsk" => Self::ApprovalRequired,
             "acceptEdits" => Self::AutoAcceptEdits,
+            "auto" => Self::Auto,
+            _ => Self::FullAccess,
+        }
+    }
+
+    /// agy's mode, by its ACP id, or `dangerously-skip-permissions` for
+    /// its flag. A word this scale does not know counts as full access, so
+    /// a cap still narrows it.
+    fn of_gemini(mode: &str) -> Self {
+        match mode {
+            "default" | "plan" => Self::ApprovalRequired,
+            "accept-edits" => Self::AutoAcceptEdits,
             "auto" => Self::Auto,
             _ => Self::FullAccess,
         }
@@ -107,6 +132,10 @@ impl RuntimeMode {
     /// (Claude's default when `None`) when it is no broader than this
     /// cap, else this cap's own. Always a word, so Claude's settings
     /// files cannot pick a broader one.
+    pub fn hold_grok(self, mode: Option<String>) -> String {
+        self.hold_claude(mode)
+    }
+
     pub fn hold_claude(self, mode: Option<String>) -> String {
         let mode = mode.unwrap_or_else(|| CLAUDE_DEFAULT.into());
         if Self::of_claude(&mode) <= self {
@@ -117,6 +146,20 @@ impl RuntimeMode {
             Self::AutoAcceptEdits => "acceptEdits",
             Self::Auto => "auto",
             Self::FullAccess => "bypassPermissions",
+        }
+        .into()
+    }
+
+    pub fn hold_gemini(self, mode: Option<String>) -> String {
+        let mode = mode.unwrap_or_else(|| GEMINI_DEFAULT.into());
+        if Self::of_gemini(&mode) <= self {
+            return mode;
+        }
+        match self {
+            Self::ApprovalRequired => "default",
+            Self::AutoAcceptEdits => "accept-edits",
+            Self::Auto => "auto",
+            Self::FullAccess => "dangerously-skip-permissions",
         }
         .into()
     }
@@ -140,6 +183,7 @@ impl RuntimeMode {
 
 /// Claude's permission mode when nothing names one.
 const CLAUDE_DEFAULT: &str = "default";
+const GEMINI_DEFAULT: &str = "default";
 /// Codex's approval policy when nothing names one (`spawner`).
 const CODEX_DEFAULT: &str = "on-request";
 
@@ -214,6 +258,32 @@ const CODEX: &[(&str, &str)] = &[
     ("--add-dir", "opens more directories to it"),
 ];
 
+const GROK: &[(&str, &str)] = &[
+    ("--always-approve", "auto-approves every tool"),
+    ("--yolo", "auto-approves every tool"),
+    ("--dangerously-skip-permissions", "bypasses every check"),
+    ("--permission-mode", "sets the permission mode"),
+    ("--allow", "runs tools without asking"),
+    ("--allowedTools", "runs tools without asking"),
+    ("--allowed-tools", "runs tools without asking"),
+    ("--sandbox", "sets the sandbox"),
+    ("--add-dir", "opens more directories to it"),
+];
+
+/// agy's arguments that set or widen how far it goes without asking
+/// (`agy acp --help`, 1.5.23).
+const GEMINI: &[(&str, &str)] = &[
+    ("--dangerously-skip-permissions", "auto-approves every tool"),
+    ("--add-dir", "opens more directories to it"),
+    ("--agent", "runs another agent, with its own tools and rules"),
+    ("--app-data-dir", "reads other settings, which allow tools"),
+    ("--app_data_dir", "reads other settings, which allow tools"),
+    ("--gemini-dir", "reads other settings, which allow tools"),
+    ("--gemini_dir", "reads other settings, which allow tools"),
+    ("--ide-mcp-port", "adds an IDE's MCP tools"),
+    ("--ide_mcp_port", "adds an IDE's MCP tools"),
+];
+
 /// The `-c` / `--config` keys, by their first part, that set or widen it.
 const CODEX_CONFIG: &[&str] = &[
     "approval_policy",
@@ -254,6 +324,8 @@ pub fn widening(
     let flags = match provider {
         Provider::Claude => CLAUDE,
         Provider::Codex => CODEX,
+        Provider::Grok => GROK,
+        Provider::Gemini => GEMINI,
     };
     for arg in args {
         if let Some((flag, how)) = flags.iter().find(|(flag, _)| names(arg, flag)) {
@@ -382,6 +454,23 @@ mod tests {
             codex(RuntimeMode::FullAccess, "untrusted", Some("read-only")),
             words("untrusted", "read-only")
         );
+    }
+
+    #[test]
+    fn a_cap_holds_agy_to_its_own_mode() {
+        let gemini = |cap: RuntimeMode, mode: Option<&str>| cap.hold_gemini(mode.map(Into::into));
+        let skip = Some("dangerously-skip-permissions");
+        assert_eq!(gemini(RuntimeMode::ApprovalRequired, skip), "default");
+        assert_eq!(gemini(RuntimeMode::AutoAcceptEdits, Some("auto")), "accept-edits");
+        assert_eq!(gemini(RuntimeMode::Auto, skip), "auto");
+        assert_eq!(gemini(RuntimeMode::FullAccess, Some("plan")), "plan");
+        assert_eq!(gemini(RuntimeMode::FullAccess, None), "default");
+        let defaults = SessionDefaults::default();
+        let announced = |mode| RuntimeMode::of_thread(Provider::Gemini, Some(mode), None, &defaults, None);
+        assert_eq!(announced("accept-edits"), RuntimeMode::AutoAcceptEdits);
+        assert_eq!(announced("auto"), RuntimeMode::Auto);
+        assert_eq!(announced("dangerously-skip-permissions"), RuntimeMode::FullAccess);
+        assert_eq!(announced("plan"), RuntimeMode::ApprovalRequired);
     }
 
     #[test]

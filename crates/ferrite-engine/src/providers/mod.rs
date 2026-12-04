@@ -9,9 +9,12 @@ use ferrite_core::activity::AgentKey;
 use ferrite_core::prompt_files::FileSuggestion;
 use ferrite_core::{ControlKind, DecisionAnswer, PermissionModeChoice, SessionControl, SessionEvent};
 
+pub(crate) mod acp;
+mod antigravity;
 mod claude;
 pub mod clis;
 mod codex;
+mod grok;
 pub mod commands;
 pub mod discover;
 mod elicitation;
@@ -437,6 +440,39 @@ impl Session for CodexSession {
         CodexSession::pid(self)
     }
 }
+
+impl Session for AcpSession {
+    fn supports_control(&self, kind: ControlKind) -> bool {
+        AcpSession::supports_control(self, kind)
+    }
+    fn control(&mut self, action: SessionControl) -> io::Result<()> {
+        AcpSession::control(self, action)
+    }
+    fn set_effort(&mut self, effort: Option<&str>) -> io::Result<SettingAck> {
+        AcpSession::set_effort(self, effort)
+    }
+    fn set_model(&mut self, model: Option<&str>) -> io::Result<SettingAck> {
+        AcpSession::set_model(self, model)
+    }
+    fn permission_modes(&self) -> Vec<PermissionModeChoice> {
+        AcpSession::permission_modes(self)
+    }
+    fn events(&self) -> &Receiver<SessionEvent> {
+        AcpSession::events(self)
+    }
+    fn send(&mut self, text: &str) -> io::Result<()> {
+        AcpSession::send(self, text)
+    }
+    fn interrupt(&mut self) -> io::Result<()> {
+        AcpSession::interrupt(self)
+    }
+    fn respond_to_decision(&mut self, id: &str, answer: DecisionAnswer) -> io::Result<()> {
+        AcpSession::respond_to_decision(self, id, answer)
+    }
+    fn pid(&self) -> Option<u32> {
+        AcpSession::pid(self)
+    }
+}
 pub use claude::discovery::list as claude_sessions;
 /// What installs the plugins a setup sync turns on (ADR 0050).
 pub use plugins::installs as plugin_installs;
@@ -457,6 +493,9 @@ pub use codex::{
     CodexCapabilities, CodexConfig, CodexSession, CodexSpawnError, CODEX_CLI_MIN_VERSION,
     CODEX_CLI_TESTED_BELOW,
 };
+pub use acp::{AcpConfig, AcpSession, AcpSpawnError};
+pub use antigravity::title as antigravity_title;
+pub use grok::title as grok_title;
 
 #[cfg(test)]
 mod tests {

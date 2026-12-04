@@ -126,7 +126,7 @@ impl Runs {
     pub fn args(&self) -> Vec<String> {
         let mut args = Vec::new();
         match self.provider {
-            Provider::Claude => {
+            Provider::Claude | Provider::Grok | Provider::Gemini => {
                 if let Some(model) = &self.model {
                     args.extend(["--model".into(), model.clone()]);
                 }

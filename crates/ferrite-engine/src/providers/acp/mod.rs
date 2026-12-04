@@ -1,0 +1,670 @@
+//! A Session on an Agent Client Protocol CLI: `grok agent stdio` or
+//! `agy acp`. One process runs the whole Session: `initialize`, then
+//! `session/new` (or `session/load` to resume), then one `session/prompt`
+//! per turn on the same stdin, JSON-RPC lines both ways. A reader thread
+//! turns what the CLI writes into session events ([`update`]). Dropping
+//! the Session stops the process.
+//!
+//! What differs between the CLIs is one [`Dialect`] row each, in `grok`
+//! and `antigravity`.
+
+pub mod update;
+
+use std::collections::{HashMap, VecDeque};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
+use std::time::Duration;
+
+use ferrite_core::provider::Provider;
+use ferrite_core::spawn::{AgentEnvironment, NoConsoleWindow};
+use ferrite_core::{
+    ControlKind, DecisionAnswer, ModelInfo, PermissionModeChoice, RunState, SessionControl, SessionEvent,
+};
+use serde_json::{json, Value};
+
+use super::process_tree::ProcessTree;
+use super::{antigravity, grok, SettingAck};
+
+/// How many events a stalled frame may hold before the CLI blocks on its stdout.
+const EVENT_CHANNEL_CAPACITY: usize = 1024;
+/// A cold `session/new` loads the CLI's MCP servers and plugins first.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How one CLI speaks ACP, where CLIs differ.
+pub(crate) struct Dialect {
+    pub args: fn(&AcpConfig) -> Vec<String>,
+    /// `(value, label)`: the CLI's own mode names, offered in the picker.
+    pub permission_modes: &'static [(&'static str, &'static str)],
+    /// Whether `session/set_mode` changes the mode of a running session.
+    pub set_mode: bool,
+    /// The `session/set_config_option` id that sets reasoning effort.
+    pub effort_config: Option<&'static str>,
+    /// `session/new`'s `_meta` carrying Ferrite's instructions, beside the
+    /// CLI's own system prompt.
+    pub instructions: fn(&str) -> Value,
+    pub model_rows: fn(&[Value]) -> Vec<ModelInfo>,
+    /// Blocks on the CLI: call off the UI thread.
+    pub list_models: fn(&str) -> io::Result<Vec<ModelInfo>>,
+    /// Whether the model, effort and mode are set on the new session, not
+    /// by `args`.
+    pub tunes_session: bool,
+}
+
+pub(crate) fn dialect(provider: Provider) -> &'static Dialect {
+    match provider {
+        Provider::Grok => &grok::DIALECT,
+        Provider::Gemini => &antigravity::DIALECT,
+        Provider::Claude | Provider::Codex => {
+            unreachable!("{} has its own Session, not ACP", provider.cli_name())
+        }
+    }
+}
+
+pub fn list_models(provider: Provider, program: &str) -> io::Result<Vec<ModelInfo>> {
+    (dialect(provider).list_models)(program)
+}
+
+#[derive(Debug, Clone)]
+pub struct AcpConfig {
+    pub provider: Provider,
+    pub program: String,
+    /// Working directory, and `session/new`'s `cwd`.
+    pub cwd: Option<PathBuf>,
+    pub additional_directories: Vec<PathBuf>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// The CLI's own word for it, not a runtime mode.
+    pub permission_mode: Option<String>,
+    /// `session/load` this id. `None` starts a new session.
+    pub resume: Option<String>,
+    pub instructions: Option<String>,
+    pub env: Vec<(String, std::ffi::OsString)>,
+    /// The program the CLI is run through (`thread.start --launcher`).
+    pub launcher: Vec<String>,
+    /// Extra arguments after Ferrite's own.
+    pub args: Vec<String>,
+}
+
+impl AcpConfig {
+    pub fn new(provider: Provider) -> Self {
+        Self {
+            provider,
+            program: super::discover::bare_name(provider).into(),
+            cwd: None,
+            additional_directories: Vec::new(),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            resume: None,
+            instructions: None,
+            env: Vec::new(),
+            launcher: Vec::new(),
+            args: Vec::new(),
+        }
+    }
+
+    fn args(&self) -> Vec<String> {
+        (dialect(self.provider).args)(self)
+    }
+}
+
+#[derive(Debug)]
+pub enum AcpSpawnError {
+    CliNotFound { provider: Provider, program: String },
+    VersionCheckFailed { provider: Provider, detail: String },
+    Handshake { provider: Provider, detail: String },
+    Io(io::Error),
+}
+
+impl std::fmt::Display for AcpSpawnError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::CliNotFound { provider, program } => write!(
+                f,
+                "{} CLI not found: `{program}` is not installed or not on PATH",
+                provider.cli_name()
+            ),
+            Self::VersionCheckFailed { provider, detail } => {
+                write!(f, "{} CLI version check failed: {detail}", provider.cli_name())
+            }
+            Self::Handshake { provider, detail } => {
+                if ferrite_core::sign_in::signed_out(*provider, detail) {
+                    write!(f, "{} is not signed in on this machine: {detail}", provider.cli_name())
+                } else {
+                    write!(f, "{} did not start a session: {detail}", provider.cli_name())
+                }
+            }
+            Self::Io(error) => write!(f, "io error spawning the CLI: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for AcpSpawnError {}
+
+struct Wire {
+    stdin: std::process::ChildStdin,
+    next_id: u64,
+    pending: HashMap<u64, SyncSender<Result<Value, String>>>,
+    /// `session/prompt` ids still waiting for their result, oldest first.
+    prompts: VecDeque<u64>,
+    /// A `session/request_permission`'s JSON-RPC id, a number or a string,
+    /// and its options.
+    permissions: HashMap<String, (Value, Vec<Value>)>,
+    session_id: String,
+    /// The `session/load` still open. Until it answers, `session/update`s
+    /// replay the conversation the Thread already holds.
+    loading: Option<u64>,
+}
+
+pub struct AcpSession {
+    provider: Provider,
+    dialect: &'static Dialect,
+    wire: Arc<Mutex<Wire>>,
+    tree: Mutex<Option<ProcessTree>>,
+    events_tx: SyncSender<SessionEvent>,
+    events: Receiver<SessionEvent>,
+    /// The modes `session/set_mode` takes, as the session listed them.
+    live_modes: Vec<String>,
+    /// The mode the session started in when only a flag sets it.
+    fixed_mode: Option<String>,
+}
+
+impl AcpSession {
+    pub fn spawn(config: AcpConfig) -> Result<Self, AcpSpawnError> {
+        let provider = config.provider;
+        let program = ferrite_core::spawn::spawnable_program(&config.program);
+        let version = check_version(provider, &program)?;
+        let mut command = super::launched(&config.launcher, &program);
+        command.args(config.args());
+        command.envs(config.env.iter().cloned());
+        if let Some(cwd) = &config.cwd {
+            command.current_dir(cwd);
+        }
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut tree =
+            ProcessTree::spawn(command).map_err(|error| spawn_error(provider, &program, error))?;
+        let (stdin, stdout, stderr) = tree.pipes();
+        let (Some(stdin), Some(stdout), Some(stderr)) = (stdin, stdout, stderr) else {
+            return Err(AcpSpawnError::Io(io::Error::other("the CLI's pipes were not opened")));
+        };
+        let wire = Arc::new(Mutex::new(Wire {
+            stdin,
+            next_id: 1,
+            pending: HashMap::new(),
+            prompts: VecDeque::new(),
+            permissions: HashMap::new(),
+            session_id: String::new(),
+            loading: None,
+        }));
+        let (events_tx, events) = sync_channel(EVENT_CHANNEL_CAPACITY);
+        let reader_wire = Arc::clone(&wire);
+        let reader_tx = events_tx.clone();
+        thread::Builder::new()
+            .name("ferrite-acp".into())
+            .spawn(move || read_stdout(stdout, reader_wire, reader_tx))
+            .map_err(AcpSpawnError::Io)?;
+        thread::Builder::new()
+            .name("ferrite-acp-err".into())
+            .spawn(move || {
+                let mut reader = BufReader::new(stderr);
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    line.clear();
+                }
+            })
+            .map_err(AcpSpawnError::Io)?;
+        let live_modes = handshake(&wire, &config, &version, &events_tx)?;
+        let fixed_mode = config.permission_mode.filter(|mode| !live_modes.contains(mode));
+        Ok(Self {
+            provider,
+            dialect: dialect(provider),
+            wire,
+            tree: Mutex::new(Some(tree)),
+            events_tx,
+            events,
+            live_modes,
+            fixed_mode,
+        })
+    }
+
+    pub fn events(&self) -> &Receiver<SessionEvent> {
+        &self.events
+    }
+
+    pub fn permission_modes(&self) -> Vec<PermissionModeChoice> {
+        self.dialect
+            .permission_modes
+            .iter()
+            .map(|(value, label)| PermissionModeChoice {
+                value: (*value).into(),
+                label: (*label).into(),
+            })
+            .collect()
+    }
+
+    pub fn set_model(&mut self, model: Option<&str>) -> io::Result<SettingAck> {
+        let Some(model) = model else {
+            return Ok(super::applied());
+        };
+        let session_id = lock(&self.wire).session_id.clone();
+        self.ack("session/set_model", json!({"sessionId": session_id, "modelId": model}))
+    }
+
+    pub fn set_effort(&mut self, effort: Option<&str>) -> io::Result<SettingAck> {
+        let Some(effort) = effort else {
+            return Ok(super::applied());
+        };
+        let Some(config_id) = self.dialect.effort_config else {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("{} has no reasoning effort to set", self.provider.cli_name()),
+            ));
+        };
+        let session_id = lock(&self.wire).session_id.clone();
+        self.ack(
+            "session/set_config_option",
+            json!({"sessionId": session_id, "configId": config_id, "value": effort}),
+        )
+    }
+
+    pub fn supports_control(&self, kind: ControlKind) -> bool {
+        kind == ControlKind::SetPermissionMode && self.dialect.set_mode
+    }
+
+    pub fn control(&mut self, action: SessionControl) -> io::Result<()> {
+        match action {
+            SessionControl::SetPermissionMode { mode } if self.dialect.set_mode => {
+                let live = self.live_modes.contains(&mode);
+                if let Some(fixed) = self.fixed_mode.as_ref().or((!live).then_some(&mode)).cloned() {
+                    let _ = self.events_tx.send(SessionEvent::ControlRefused {
+                        control: SessionControl::SetPermissionMode { mode },
+                        message: format!("{} takes `{fixed}` only when a session starts", self.provider.cli_name()),
+                    });
+                    return Ok(());
+                }
+                let session_id = lock(&self.wire).session_id.clone();
+                let answer = self.call("session/set_mode", json!({"sessionId": session_id, "modeId": mode}))?;
+                let events = self.events_tx.clone();
+                thread::Builder::new().name("ferrite-acp-mode".into()).spawn(move || {
+                    let _ = events.send(match answer.recv() {
+                        Ok(Ok(_)) => SessionEvent::PermissionMode { mode },
+                        Ok(Err(message)) => SessionEvent::ControlRefused {
+                            control: SessionControl::SetPermissionMode { mode },
+                            message,
+                        },
+                        Err(_) => return,
+                    });
+                })?;
+                Ok(())
+            }
+            _ => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("{} takes no such control", self.provider.cli_name()),
+            )),
+        }
+    }
+
+    pub fn send(&mut self, text: &str) -> io::Result<()> {
+        let prompt = json!([{"type": "text", "text": text}]);
+        let (id, message) = {
+            let mut wire = lock(&self.wire);
+            let id = wire.next_id;
+            wire.next_id += 1;
+            wire.prompts.push_back(id);
+            let session_id = wire.session_id.clone();
+            (
+                id,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "session/prompt",
+                    "params": {"sessionId": session_id, "prompt": prompt},
+                }),
+            )
+        };
+        if let Err(error) = write_msg(&self.wire, &message) {
+            lock(&self.wire).prompts.retain(|prompt| *prompt != id);
+            return Err(error);
+        }
+        let _ = self.events_tx.send(SessionEvent::RunState {
+            state: RunState::Running,
+        });
+        Ok(())
+    }
+
+    pub fn interrupt(&mut self) -> io::Result<()> {
+        let session_id = lock(&self.wire).session_id.clone();
+        write_msg(
+            &self.wire,
+            &json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session_id}}),
+        )
+    }
+
+    pub fn respond_to_decision(&mut self, id: &str, answer: DecisionAnswer) -> io::Result<()> {
+        let (rpc_id, options) = lock(&self.wire)
+            .permissions
+            .remove(id)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "that permission request is gone"))?;
+        write_msg(
+            &self.wire,
+            &json!({"jsonrpc": "2.0", "id": rpc_id, "result": update::permission_result(&options, &answer)}),
+        )
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        lock(&self.tree).as_ref().map(ProcessTree::pid)
+    }
+
+    fn call(&self, method: &str, params: Value) -> io::Result<Receiver<Result<Value, String>>> {
+        call(&self.wire, method, params)
+    }
+
+    fn ack(&self, method: &str, params: Value) -> io::Result<SettingAck> {
+        let rx = self.call(method, params)?;
+        let (tx, ack) = sync_channel(1);
+        thread::Builder::new()
+            .name("ferrite-acp-ack".into())
+            .spawn(move || {
+                let _ = tx.send(match rx.recv() {
+                    Ok(Ok(_)) => Ok(()),
+                    Ok(Err(detail)) => Err(io::Error::other(detail)),
+                    Err(_) => Err(io::Error::other("the CLI closed")),
+                });
+            })?;
+        Ok(ack)
+    }
+}
+
+impl Drop for AcpSession {
+    fn drop(&mut self) {
+        lock(&self.tree).take();
+    }
+}
+
+/// Returns the modes `session/set_mode` takes.
+fn handshake(
+    wire: &Arc<Mutex<Wire>>,
+    config: &AcpConfig,
+    version: &str,
+    events: &SyncSender<SessionEvent>,
+) -> Result<Vec<String>, AcpSpawnError> {
+    let provider = config.provider;
+    let dialect = dialect(provider);
+    let wait = |method: &str, params: Value| {
+        call(wire, method, params)
+            .map_err(AcpSpawnError::Io)?
+            .recv_timeout(HANDSHAKE_TIMEOUT)
+            .unwrap_or_else(|_| Err(format!("{method} timed out")))
+            .map_err(|detail| AcpSpawnError::Handshake { provider, detail })
+    };
+    let init = wait("initialize", json!({"protocolVersion": 1, "clientCapabilities": {}}))?;
+    let cwd = config
+        .cwd
+        .clone()
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let mut params = json!({"cwd": cwd.display().to_string(), "mcpServers": []});
+    if let Some(rules) = config.instructions.as_deref().filter(|rules| !rules.is_empty()) {
+        params["_meta"] = (dialect.instructions)(rules);
+    }
+    let method = match &config.resume {
+        Some(session_id) => {
+            params["sessionId"] = json!(session_id);
+            "session/load"
+        }
+        None => "session/new",
+    };
+    let created = wait(method, params)?;
+    let session_id = created
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .or(config.resume.as_deref())
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| AcpSpawnError::Handshake {
+            provider,
+            detail: "the session response named no session id".into(),
+        })?
+        .to_string();
+    lock(wire).session_id = session_id.clone();
+    let rows = |result: &Value| {
+        let rows = result
+            .pointer("/models/availableModels")
+            .or_else(|| result.pointer("/_meta/modelState/availableModels"))
+            .and_then(Value::as_array);
+        (dialect.model_rows)(rows.map(Vec::as_slice).unwrap_or_default())
+    };
+    let models = match rows(&created) {
+        models if models.is_empty() => rows(&init),
+        models => models,
+    };
+    let live_modes: Vec<String> = created
+        .pointer("/modes/availableModes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|mode| mode.get("id")?.as_str().map(str::to_string))
+        .collect();
+    let reported_mode = created.pointer("/modes/currentModeId").and_then(Value::as_str);
+    let model = config
+        .model
+        .clone()
+        .or_else(|| {
+            config_option(&created, "model")
+                .or_else(|| created.pointer("/models/currentModelId"))
+                .or_else(|| init.pointer("/_meta/modelState/currentModelId"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| ferrite_core::models::cli_default_model(provider).into());
+    let mode = if dialect.tunes_session {
+        if let Some(wanted) = &config.model {
+            wait("session/set_model", json!({"sessionId": session_id, "modelId": wanted}))?;
+        }
+        let ladder = models.iter().find(|row| row.is(&model)).map(|row| &row.efforts);
+        if let (Some(effort), Some(config_id)) = (&config.effort, dialect.effort_config) {
+            if ladder.is_some_and(|ladder| ladder.contains(effort)) {
+                wait(
+                    "session/set_config_option",
+                    json!({"sessionId": session_id, "configId": config_id, "value": effort}),
+                )?;
+            }
+        }
+        let wanted = config.permission_mode.as_deref();
+        if let Some(wanted) = wanted.filter(|wanted| live_modes.iter().any(|mode| mode == wanted)) {
+            if reported_mode != Some(wanted) {
+                wait("session/set_mode", json!({"sessionId": session_id, "modeId": wanted}))?;
+            }
+        }
+        wanted.or(reported_mode)
+    } else {
+        reported_mode.or(config.permission_mode.as_deref())
+    };
+    let _ = events.send(SessionEvent::Init { session_id, model });
+    let _ = events.send(SessionEvent::Handshake {
+        version: version.into(),
+        tools: Vec::new(),
+    });
+    if !models.is_empty() {
+        let _ = events.send(SessionEvent::Models { models });
+    }
+    let commands = update::commands(init.pointer("/_meta/availableCommands"));
+    if !commands.is_empty() {
+        let _ = events.send(SessionEvent::Commands { commands });
+    }
+    if let Some(mode) = mode {
+        let _ = events.send(SessionEvent::PermissionMode { mode: mode.into() });
+    }
+    Ok(live_modes)
+}
+
+fn config_option<'a>(created: &'a Value, id: &str) -> Option<&'a Value> {
+    created
+        .get("configOptions")?
+        .as_array()?
+        .iter()
+        .find(|option| option.get("id").and_then(Value::as_str) == Some(id))?
+        .get("currentValue")
+}
+
+fn call(wire: &Mutex<Wire>, method: &str, params: Value) -> io::Result<Receiver<Result<Value, String>>> {
+    let (tx, rx) = sync_channel(1);
+    let id = {
+        let mut wire = lock(wire);
+        let id = wire.next_id;
+        wire.next_id += 1;
+        wire.pending.insert(id, tx);
+        if method == "session/load" {
+            wire.loading = Some(id);
+        }
+        id
+    };
+    if let Err(error) = write_msg(
+        wire,
+        &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
+    ) {
+        lock(wire).pending.remove(&id);
+        return Err(error);
+    }
+    Ok(rx)
+}
+
+fn read_stdout(stdout: impl Read, wire: Arc<Mutex<Wire>>, events: SyncSender<SessionEvent>) {
+    let mut reader = BufReader::new(stdout);
+    let mut line = Vec::new();
+    while let Ok(1..) = super::read_line(&mut reader, &mut line) {
+        if let Ok(value) = serde_json::from_slice::<Value>(&line) {
+            dispatch(&value, &wire, &events);
+        }
+    }
+}
+
+fn dispatch(value: &Value, wire: &Mutex<Wire>, events: &SyncSender<SessionEvent>) {
+    let method = value.get("method").and_then(Value::as_str);
+    // agy 1.5.23 numbers its own requests with strings ("1").
+    let id = value.get("id").filter(|id| id.is_u64() || id.is_string());
+    match (method, id) {
+        (Some("session/request_permission"), Some(rpc_id)) => {
+            let key = rpc_id.as_str().map_or_else(|| rpc_id.to_string(), str::to_string);
+            let params = value.get("params").unwrap_or(&Value::Null);
+            let options = params.get("options").and_then(Value::as_array).cloned().unwrap_or_default();
+            lock(wire).permissions.insert(key.clone(), (rpc_id.clone(), options));
+            let _ = events.send(SessionEvent::DecisionRequested {
+                decision: update::permission_decision(&key, params),
+            });
+        }
+        (Some(method), Some(id)) => {
+            let _ = write_msg(
+                wire,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {"code": -32601, "message": format!("Ferrite does not implement {method}")},
+                }),
+            );
+        }
+        (Some(_), None) => {
+            if lock(wire).loading.is_some() {
+                return;
+            }
+            for event in update::notification_events(value) {
+                if matches!(event, SessionEvent::TurnEnded { .. }) && lock(wire).prompts.pop_front().is_none() {
+                    continue;
+                }
+                let _ = events.send(event);
+            }
+        }
+        (None, Some(id)) => {
+            let Some(id) = id.as_u64() else {
+                return;
+            };
+            let prompt = {
+                let mut wire = lock(wire);
+                if wire.loading == Some(id) {
+                    wire.loading = None;
+                }
+                let at = wire.prompts.iter().position(|prompt| *prompt == id);
+                at.map(|at| wire.prompts.remove(at)).is_some()
+            };
+            if prompt {
+                let _ = events.send(SessionEvent::TurnEnded {
+                    outcome: update::response_outcome(value),
+                    cost_usd: None,
+                });
+            }
+            if let Some(waiter) = lock(wire).pending.remove(&id) {
+                let _ = waiter.send(match value.get("error") {
+                    Some(error) => Err(update::rpc_error_message(error)),
+                    None => Ok(value.get("result").cloned().unwrap_or(Value::Null)),
+                });
+            }
+        }
+        (None, None) => {}
+    }
+}
+
+fn write_msg(wire: &Mutex<Wire>, value: &Value) -> io::Result<()> {
+    let mut line = serde_json::to_vec(value).map_err(io::Error::other)?;
+    line.push(b'\n');
+    let mut wire = lock(wire);
+    wire.stdin.write_all(&line)?;
+    wire.stdin.flush()
+}
+
+fn check_version(provider: Provider, program: &str) -> Result<String, AcpSpawnError> {
+    let output = Command::new(program)
+        .arg("--version")
+        .no_console_window()
+        .agent_environment()
+        .output()
+        .map_err(|error| spawn_error(provider, program, error))?;
+    if !output.status.success() {
+        return Err(AcpSpawnError::VersionCheckFailed {
+            provider,
+            detail: format!("`{program} --version` {}", output.status),
+        });
+    }
+    let reported = String::from_utf8_lossy(&output.stdout);
+    super::discover::parser(provider)(&reported)
+        .map(|(found, _)| found)
+        .ok_or_else(|| AcpSpawnError::VersionCheckFailed {
+            provider,
+            detail: format!("unrecognised `{program} --version` output: {:?}", reported.trim()),
+        })
+}
+
+fn spawn_error(provider: Provider, program: &str, error: io::Error) -> AcpSpawnError {
+    if error.kind() == io::ErrorKind::NotFound {
+        AcpSpawnError::CliNotFound {
+            provider,
+            program: program.into(),
+        }
+    } else {
+        AcpSpawnError::Io(error)
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// `grok 1.0.100 (a43f92cc35ed)`, `0.72.0`, or a bare registry version:
+/// the first word that starts with a digit.
+pub(crate) fn parse_version(reported: &str) -> Option<(String, [u64; 3])> {
+    let token = reported
+        .split_whitespace()
+        .find(|token| token.starts_with(|char: char| char.is_ascii_digit()))?;
+    let mut parts = token.split('.');
+    let mut version = [0u64; 3];
+    for part in &mut version {
+        let digits: String = parts.next()?.chars().take_while(char::is_ascii_digit).collect();
+        *part = digits.parse().ok()?;
+    }
+    Some((token.into(), version))
+}
+
+#[cfg(test)]
+mod tests;
