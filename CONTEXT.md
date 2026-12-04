@@ -52,9 +52,11 @@ Thread of its own there.
 _Avoid_: Thread, Session, worker Pane.
 
 **Provider**
-An agent backend a Session runs on: Claude, Codex, Grok and Gemini. Grok and
-Gemini run on one ACP session (ADR 0053).
-_Avoid_: model (a provider selects models; it is not one).
+An agent backend a Session runs on: Claude, Codex, Grok and Gemini. Gemini's
+CLI is Antigravity CLI (`agy`), not Gemini CLI. Grok and Gemini run on one ACP
+session (ADR 0053).
+_Avoid_: model (a provider selects models; it is not one); Gemini CLI (it no
+longer serves Gemini).
 
 **Pane**
 The board's one plane, showing one Thread: its transcript and its Composer,
