@@ -2391,3 +2391,164 @@ fn a_link_whose_target_changed_on_one_side_is_made_anew_on_the_other() {
     );
     assert_eq!(sync(&job, &far), Synced::default());
 }
+
+#[test]
+fn gemini_authored_files_plugins_and_chosen_keys_sync_while_credentials_and_derived_stay_local() {
+    let world = World::new("gemini");
+    let (mine, far) = (world.home("here"), world.home("machine"));
+
+    put(&mine, ".gemini/config/plugins/pstack/plugin.json", "{\"name\": \"pstack\"}\n");
+    put(&mine, ".gemini/config/plugins/pstack/docs/harness/neon.md", "# Neon adapter\n");
+    put(&mine, ".gemini/config/plugins/pstack/node_modules/pkg/index.js", "module.exports = 1;\n");
+    put(&mine, ".gemini/config/plugins/pstack/.venv/bin/python", "binary\n");
+    put(&mine, ".gemini/config/plugins/pstack/__pycache__/mod.cpython.pyc", "bytecode\n");
+    put(&mine, ".gemini/config/skills/triage/SKILL.md", "# Triage\n");
+    put(&mine, ".gemini/config/rules/style.md", "Keep it concise.\n");
+    put(&mine, ".gemini/config/AGENTS.md", "Gemini agents.\n");
+    put(&mine, ".gemini/config/GEMINI.md", "Gemini instructions.\n");
+    put(
+        &mine,
+        ".gemini/config/config.json",
+        r#"{"theme": "here-dark", "plugins": {"pstack": {"enabled": true}}}"#,
+    );
+    put(
+        &mine,
+        ".gemini/config/mcp_config.json",
+        r#"{"mcpServers": {"github": {"command": "github-mcp"}, "local": {"command": "/opt/local/mcp"}}}"#,
+    );
+    put(&mine, ".gemini/oauth_creds.json", &format!(r#"{{"access_token": "{SECRET}-here"}}"#));
+    put(&mine, ".gemini/google_accounts.json", r#"{"active": "here@example.com"}"#);
+    put(&mine, ".gemini/antigravity-cli/updater/state.json", "{\"checked\": 1}\n");
+    put(&mine, ".gemini/config/projects/repo/history.jsonl", "{}\n");
+
+    put(
+        &far,
+        ".gemini/config/config.json",
+        r#"{"theme": "far-light", "plugins": {"swarm": {"enabled": true}}}"#,
+    );
+    put(&far, ".gemini/config/mcp_config.json", "");
+    put(&far, ".gemini/oauth_creds.json", &format!(r#"{{"access_token": "{SECRET}-there"}}"#));
+    put(&far, ".gemini/google_accounts.json", r#"{"active": "there@example.com"}"#);
+    put(&far, ".gemini/config/projects/other/history.jsonl", "far\n");
+
+    let job = world.job(&mine, "far");
+    let synced = sync(&job, &far);
+    assert_eq!(synced.problems, [], "{synced:?}");
+
+    for path in [
+        ".gemini/config/plugins/pstack/plugin.json",
+        ".gemini/config/plugins/pstack/docs/harness/neon.md",
+        ".gemini/config/skills/triage/SKILL.md",
+        ".gemini/config/rules/style.md",
+        ".gemini/config/AGENTS.md",
+        ".gemini/config/GEMINI.md",
+    ] {
+        assert_eq!(read(&far, path), read(&mine, path), "{path}");
+    }
+
+    for excluded in [
+        ".gemini/config/plugins/pstack/node_modules/pkg/index.js",
+        ".gemini/config/plugins/pstack/.venv/bin/python",
+        ".gemini/config/plugins/pstack/__pycache__/mod.cpython.pyc",
+        ".gemini/antigravity-cli/updater/state.json",
+        ".gemini/config/projects/repo/history.jsonl",
+    ] {
+        assert_eq!(read(&far, excluded), None, "{excluded} must not sync");
+    }
+    assert_eq!(read(&mine, ".gemini/config/projects/other/history.jsonl"), None);
+    assert_eq!(read(&far, ".gemini/config/projects/other/history.jsonl").as_deref(), Some("far\n"));
+    assert_eq!(
+        read(&mine, ".gemini/oauth_creds.json").as_deref(),
+        Some(format!(r#"{{"access_token": "{SECRET}-here"}}"#).as_str())
+    );
+    assert_eq!(
+        read(&far, ".gemini/oauth_creds.json").as_deref(),
+        Some(format!(r#"{{"access_token": "{SECRET}-there"}}"#).as_str())
+    );
+    assert_eq!(read(&mine, ".gemini/google_accounts.json").as_deref(), Some(r#"{"active": "here@example.com"}"#));
+    assert_eq!(read(&far, ".gemini/google_accounts.json").as_deref(), Some(r#"{"active": "there@example.com"}"#));
+
+    let config = |home: &Home| serde_json::from_str::<serde_json::Value>(&read(home, ".gemini/config/config.json").unwrap()).unwrap();
+    let here_cfg = config(&mine);
+    let far_cfg = config(&far);
+    assert_eq!(here_cfg["theme"], "here-dark", "non-allowlisted keys stay local");
+    assert_eq!(far_cfg["theme"], "far-light", "non-allowlisted keys stay local");
+    assert_eq!(here_cfg["plugins"], serde_json::json!({"pstack": {"enabled": true}, "swarm": {"enabled": true}}));
+    assert_eq!(far_cfg["plugins"], serde_json::json!({"pstack": {"enabled": true}, "swarm": {"enabled": true}}));
+
+    let far_mcp: serde_json::Value = serde_json::from_str(&read(&far, ".gemini/config/mcp_config.json").unwrap()).unwrap();
+    assert_eq!(far_mcp["mcpServers"]["github"]["command"], "github-mcp");
+    assert!(far_mcp["mcpServers"].get("local").is_none(), "local-path MCP server stays unsynced: {far_mcp}");
+
+    assert_eq!(sync(&job, &far), Synced::default(), "converged");
+}
+
+#[test]
+fn grok_authored_files_linked_skills_chosen_keys_and_grok_home_sync() {
+    let world = World::new("grok");
+    let (mine, far) = (world.home("here"), world.home("machine"));
+
+    put(&mine, ".agents/skills/reui/SKILL.md", "# ReUI\n");
+    let grok_link = at(&mine, ".grok/skills/reui");
+    #[cfg(unix)]
+    {
+        fs::create_dir_all(grok_link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("../../.agents/skills/reui", &grok_link).unwrap();
+    }
+    #[cfg(windows)]
+    link_dir(&at(&mine, ".agents/skills/reui"), &grok_link);
+
+    put(&mine, ".grok/skills/own/SKILL.md", "# Own\n");
+    put(&mine, ".grok/plugins/helper/index.js", "export default {};\n");
+    put(&mine, ".grok/AGENTS.md", "Grok rules.\n");
+    put(
+        &mine,
+        ".grok/config.toml",
+        "model = \"grok-4\"\n\n[cli]\ntheme = \"here\"\n\n[marketplace]\nurl = \"https://here.example\"\n\n[mcp_servers.linear]\ncommand = \"linear-mcp\"\n",
+    );
+    put(&mine, ".grok/installed-plugins/registry.lock", "lock-here\n");
+    put(&mine, ".grok/sessions/one.jsonl", "{}\n");
+
+    put(
+        &far,
+        ".grok/config.toml",
+        "[cli]\ntheme = \"far\"\n\n[marketplace]\nurl = \"https://far.example\"\n",
+    );
+    put(&far, ".grok/installed-plugins/registry.lock", "lock-far\n");
+    put(&far, ".grok/sessions/two.jsonl", "far\n");
+
+    let job = world.job(&mine, "far");
+    let synced = sync(&job, &far);
+    assert_eq!(synced.problems, [], "{synced:?}");
+
+    assert!(is_link(&at(&far, ".grok/skills/reui")), "symlink into .agents/skills is preserved as a link");
+    #[cfg(unix)]
+    assert_eq!(fs::read_link(at(&far, ".grok/skills/reui")).unwrap(), Path::new("../../.agents/skills/reui"));
+    assert_eq!(read(&far, ".grok/skills/reui/SKILL.md").as_deref(), Some("# ReUI\n"));
+    assert_eq!(read(&far, ".grok/skills/own/SKILL.md").as_deref(), Some("# Own\n"));
+    assert_eq!(read(&far, ".grok/plugins/helper/index.js").as_deref(), Some("export default {};\n"));
+    assert_eq!(read(&far, ".grok/AGENTS.md").as_deref(), Some("Grok rules.\n"));
+
+    let far_toml = read(&far, ".grok/config.toml").unwrap();
+    assert!(far_toml.contains("model = \"grok-4\""), "{far_toml}");
+    assert!(far_toml.contains("[mcp_servers.linear]") && far_toml.contains("command = \"linear-mcp\""), "{far_toml}");
+    assert!(far_toml.contains("theme = \"far\""), "[cli] preserved: {far_toml}");
+    assert!(far_toml.contains("url = \"https://far.example\""), "[marketplace] preserved: {far_toml}");
+    assert!(!far_toml.contains("theme = \"here\"") && !far_toml.contains("https://here.example"), "{far_toml}");
+
+    assert_eq!(read(&far, ".grok/installed-plugins/registry.lock").as_deref(), Some("lock-far\n"));
+    assert_eq!(read(&mine, ".grok/installed-plugins/registry.lock").as_deref(), Some("lock-here\n"));
+    assert_eq!(read(&far, ".grok/sessions/one.jsonl"), None);
+    assert_eq!(read(&mine, ".grok/sessions/two.jsonl"), None);
+    assert_eq!(sync(&job, &far), Synced::default(), "converged");
+
+    let custom_base = world.home("custom-grok-machine");
+    let custom_grok = custom_base.root().join("work-grok");
+    let moved = custom_base.clone().with_grok(custom_grok.clone());
+    sync(&world.job(&mine, "custom-grok"), &moved);
+    assert_eq!(fs::read_to_string(custom_grok.join("AGENTS.md")).unwrap(), "Grok rules.\n");
+    assert_eq!(fs::read_to_string(custom_grok.join("plugins/helper/index.js")).unwrap(), "export default {};\n");
+    assert!(fs::read_to_string(custom_grok.join("config.toml")).unwrap().contains("model = \"grok-4\""));
+    assert!(is_link(&custom_grok.join("skills/reui")));
+    assert!(!custom_base.root().join(".grok").exists());
+}

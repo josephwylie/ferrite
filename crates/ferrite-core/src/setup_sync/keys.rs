@@ -34,6 +34,9 @@ pub(super) struct Listed {
 
 /// Each key of `raw`, a file of `format`, that `keys` names.
 pub(super) fn list(format: Format, keys: &[Key], raw: &[u8], home: &Spelling) -> io::Result<Vec<Listed>> {
+    if raw.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Vec::new());
+    }
     let document = read(format, keys, raw)?;
     let mut listed = Vec::new();
     for (name, value) in &document {
@@ -64,6 +67,7 @@ pub(super) fn list(format: Format, keys: &[Key], raw: &[u8], home: &Spelling) ->
                             server.own |= runs_outside(&server.carried);
                             server
                         }
+                        Entries::Plain => carried(key, value, home),
                     });
                 }
             }
@@ -84,6 +88,7 @@ pub(super) fn names(keys: &[Key], key: &str) -> bool {
 /// side has them.
 pub(super) fn set(format: Format, keys: &[Key], raw: Option<&[u8]>, key: &str, carried: &[u8], home: &Spelling) -> io::Result<Vec<u8>> {
     let at = parse(keys, key)?;
+    let raw = raw.filter(|bytes| !bytes.iter().all(u8::is_ascii_whitespace));
     let mut value: Value = serde_json::from_slice(&portable::expand(carried, home)).map_err(not_json)?;
     let shape = named(keys, &at.name).map(|key| key.shape);
     if let (Some(raw), Some(Shape::Each(Entries::Markets { carried: Some(fields) })), Some(entry)) = (raw, shape, &at.entry) {
@@ -107,6 +112,9 @@ pub(super) fn set(format: Format, keys: &[Key], raw: Option<&[u8]>, key: &str, c
 /// `raw` without `key`; `None` when it has no such key.
 pub(super) fn remove(format: Format, keys: &[Key], raw: &[u8], key: &str) -> io::Result<Option<Vec<u8>>> {
     let at = parse(keys, key)?;
+    if raw.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
     match format {
         Format::Json => {
             json::once(raw, keys)?;
@@ -821,5 +829,51 @@ mod tests {
         let (_, keys) = keys_of(".claude.json");
         assert!(names(keys, "mcpServers/github%2Fcopilot"));
         assert!(!names(keys, "mcpServers") && !names(keys, "projects/x") && !names(keys, "numStartups"));
+    }
+
+    #[test]
+    fn plain_each_entries_travel_unless_they_name_a_path_outside_the_home() {
+        let (format, keys) = keys_of(".gemini/config/config.json");
+        let raw = br#"{
+            "plugins": {
+                "pstack": {"enabled": true},
+                "home-tool": {"path": "/home/me/.gemini/config/plugins/home-tool"},
+                "local-only": {"path": "/opt/local/plugin"}
+            },
+            "theme": "dark"
+        }"#;
+        let listed = list(format, keys, raw, &linux()).unwrap();
+        let summary: Vec<(&str, bool)> = listed.iter().map(|entry| (entry.key.as_str(), entry.own)).collect();
+        assert_eq!(
+            summary,
+            [
+                ("plugins/pstack", false),
+                ("plugins/home-tool", false),
+                ("plugins/local-only", true),
+            ],
+            "theme is never read, and an entry rooted outside home stays local"
+        );
+        assert_eq!(value(&listed, "plugins/pstack"), Some(serde_json::json!({"enabled": true})));
+        assert_eq!(value(&listed, "plugins/home-tool"), Some(serde_json::json!({"path": "<home>/.gemini/config/plugins/home-tool"})));
+    }
+
+    #[test]
+    fn empty_or_whitespace_chosen_json_files_list_set_and_remove_cleanly() {
+        let (format, keys) = keys_of(".gemini/config/mcp_config.json");
+        for empty in [b"".as_slice(), b"   \n\t  ".as_slice()] {
+            assert!(list(format, keys, empty, &linux()).unwrap().is_empty());
+            assert_eq!(super::remove(format, keys, empty, "mcpServers/github").unwrap(), None);
+            let written = super::set(
+                format,
+                keys,
+                Some(empty),
+                "mcpServers/github",
+                br#"{"command": "github-mcp"}"#,
+                &linux(),
+            )
+            .unwrap();
+            let parsed: Value = serde_json::from_slice(&written).unwrap();
+            assert_eq!(parsed, serde_json::json!({"mcpServers": {"github": {"command": "github-mcp"}}}));
+        }
     }
 }

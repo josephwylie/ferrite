@@ -42,6 +42,7 @@ fn a_setup_sync_lands_in_the_machines_home_and_comes_back_from_it() {
     std::env::set_var("HOME", &far);
     std::env::set_var("USERPROFILE", &far);
     std::env::remove_var("CODEX_HOME");
+    std::env::remove_var("GROK_HOME");
     let sent = Arc::default();
     let mut cockpit = machine(&harness, &sent);
 
@@ -56,15 +57,22 @@ fn a_setup_sync_lands_in_the_machines_home_and_comes_back_from_it() {
     write(&mine.join(".claude/.credentials.json"), r#"{"claudeAiOauth": {}}"#);
     write(&mine.join(".claude/history.jsonl"), "not the setup\n");
     write(&mine.join(".claude/plugins/installed_plugins.json"), r#"{"plugins": {}}"#);
+    write(&mine.join(".gemini/config/plugins/pstack/plugin.json"), "{\"name\": \"pstack\"}\n");
+    write(&mine.join(".gemini/oauth_creds.json"), r#"{"access_token": "secret"}"#);
     let job = Job::for_machine(Home::at(mine.clone(), None), &harness.dir.join("settings"), "box");
 
     let mut exchange = cockpit.tree(cockpit.first_machine()).unwrap()().unwrap();
     let first = sync(&job, &mut *exchange);
-    assert_eq!((first.pushed, first.pulled), (3, 0), "{first:?}");
+    assert_eq!((first.pushed, first.pulled), (5, 0), "{first:?}");
     assert_eq!(std::fs::read_to_string(far.join(".claude/skills/deploy/SKILL.md")).unwrap(), "# Deploy\n");
+    assert_eq!(
+        std::fs::read_to_string(far.join(".gemini/config/plugins/pstack/plugin.json")).unwrap(),
+        "{\"name\": \"pstack\"}\n"
+    );
     assert!(!far.join(".claude/history.jsonl").exists());
     assert!(!far.join(".claude/plugins").exists(), "Claude's own record of its plugins is each side's");
     assert!(!far.join(".claude/.credentials.json").exists(), "a sign-in is each computer's own");
+    assert!(!far.join(".gemini/oauth_creds.json").exists(), "Gemini's sign-in is each computer's own");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -128,6 +136,7 @@ fn a_hub_that_vanishes_mid_sync_leaves_the_machines_home_free() {
     std::env::set_var("HOME", &far);
     std::env::set_var("USERPROFILE", &far);
     std::env::remove_var("CODEX_HOME");
+    std::env::remove_var("GROK_HOME");
     let lock = ferrite_core::server::settings_dir().join("setup-sync.lock");
     assert!(lock.starts_with(&far), "{lock:?}");
     let sent = Arc::default();

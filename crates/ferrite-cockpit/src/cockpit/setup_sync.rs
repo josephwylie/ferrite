@@ -295,7 +295,15 @@ impl Why {
 /// name is its path from the home folder.
 fn named(path: &str) -> String {
     if let Some((item, key)) = setup_sync::chosen(path) {
-        let tool = if item.path.starts_with(".codex/") { "Codex's" } else { "Claude's" };
+        let tool = if item.path.starts_with(".codex/") {
+            "Codex's"
+        } else if item.path.starts_with(".gemini/") {
+            "Gemini's"
+        } else if item.path.starts_with(".grok/") {
+            "Grok's"
+        } else {
+            "Claude's"
+        };
         let (kind, name) = key.split_once('/').unwrap_or(("", key));
         let what = match kind {
             "enabledPlugins" | "plugins" => format!("plugin {}", name.rsplit_once('@').map_or(name, |(plugin, _)| plugin)),
@@ -321,6 +329,10 @@ fn named(path: &str) -> String {
         (".claude/skills/", "the skill"),
         (".agents/skills/", "the skill"),
         (".codex/skills/", "the Codex skill"),
+        (".gemini/config/skills/", "the Gemini skill"),
+        (".gemini/config/plugins/", "the Gemini plugin"),
+        (".grok/skills/", "the Grok skill"),
+        (".grok/plugins/", "the Grok plugin"),
     ]
     .iter()
     .find_map(|(under, kind)| Some(format!("{kind} {}", skill(under)?)))
@@ -332,6 +344,7 @@ fn named(path: &str) -> String {
             (".claude/output-styles/", "the output style"),
             (".codex/prompts/", "the Codex prompt"),
             (".codex/rules/", "the Codex rule"),
+            (".gemini/config/rules/", "the Gemini rule"),
         ]
         .iter()
         .find_map(|(under, kind)| Some(format!("{kind} {}", file(under, ".md")?)))
@@ -339,6 +352,9 @@ fn named(path: &str) -> String {
     named.unwrap_or_else(|| match path {
         ".claude/CLAUDE.md" => "CLAUDE.md".to_string(),
         ".codex/AGENTS.md" => "Codex's AGENTS.md".to_string(),
+        ".gemini/config/AGENTS.md" => "Gemini's AGENTS.md".to_string(),
+        ".gemini/config/GEMINI.md" => "Gemini's GEMINI.md".to_string(),
+        ".grok/AGENTS.md" => "Grok's AGENTS.md".to_string(),
         ".claude/keybindings.json" => "Claude's keybindings".to_string(),
         ".claude/statusline.sh" => "Claude's status line script".to_string(),
         _ => format!("~/{path}"),
@@ -1224,6 +1240,18 @@ mod tests {
             (".claude.json#mcpServers/docs", "Claude's MCP server docs"),
             (".codex/config.toml#marketplaces/cursor-plugins", "Codex's marketplace cursor-plugins"),
             (".claude/hooks/check.sh", "~/.claude/hooks/check.sh"),
+            (".gemini/config/config.json#plugins/swarm", "Gemini's plugin swarm"),
+            (".gemini/config/mcp_config.json#mcpServers/github", "Gemini's MCP server github"),
+            (".gemini/config/skills/triage/SKILL.md", "the Gemini skill triage"),
+            (".gemini/config/plugins/pstack/plugin.json", "the Gemini plugin pstack"),
+            (".gemini/config/rules/style.md", "the Gemini rule style"),
+            (".gemini/config/AGENTS.md", "Gemini's AGENTS.md"),
+            (".gemini/config/GEMINI.md", "Gemini's GEMINI.md"),
+            (".grok/config.toml#model", "Grok's model"),
+            (".grok/config.toml#mcp_servers/linear", "Grok's MCP server linear"),
+            (".grok/skills/reui/SKILL.md", "the Grok skill reui"),
+            (".grok/plugins/helper/index.js", "the Grok plugin helper"),
+            (".grok/AGENTS.md", "Grok's AGENTS.md"),
         ] {
             assert_eq!(named(path), name);
         }
