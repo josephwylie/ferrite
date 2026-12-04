@@ -83,15 +83,10 @@ fn decision_line(decision: &ferrite_core::protocol::WireDecision) -> String {
 /// and Effort.
 pub(super) fn default_agent(settings: &Settings) -> Agent {
     let provider = settings.default_provider;
-    let (model, effort) = match provider {
-        ferrite_core::provider::Provider::Claude => (&settings.claude_model, &settings.claude_effort),
-        ferrite_core::provider::Provider::Codex => (&settings.codex_model, &settings.codex_effort),
-        ferrite_core::provider::Provider::Grok => (&settings.grok_model, &settings.grok_effort),
-    };
     Agent {
         provider,
-        model: model.clone(),
-        effort: effort.clone(),
+        model: settings.model_for(provider).map(str::to_string),
+        effort: settings.effort_for(provider).map(str::to_string),
     }
 }
 

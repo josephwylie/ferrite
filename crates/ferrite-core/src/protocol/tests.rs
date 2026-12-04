@@ -314,6 +314,7 @@ fn server_defaults() -> crate::settings::ServerDefaults {
     crate::settings::ServerDefaults {
         claude_permission_mode: Some("plan".into()),
         grok_permission_mode: None,
+        gemini_permission_mode: None,
         codex_approval_policy: "on-request".into(),
         codex_sandbox: Some("workspace-write".into()),
         placeholder_suggestions: true,

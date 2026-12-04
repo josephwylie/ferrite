@@ -63,6 +63,7 @@ pub fn installing(path: &str) -> Option<String> {
         Provider::Claude => name.to_string(),
         Provider::Codex => format!("{name} for Codex"),
         Provider::Grok => format!("{name} for Grok"),
+        Provider::Gemini => format!("{name} for Gemini"),
     })
 }
 

@@ -13,6 +13,7 @@ pub(crate) mod acp;
 mod claude;
 pub mod clis;
 mod codex;
+mod gemini;
 mod grok;
 pub mod commands;
 pub mod discover;
@@ -493,8 +494,8 @@ pub use codex::{
     CODEX_CLI_TESTED_BELOW,
 };
 pub use acp::{AcpConfig, AcpSession, AcpSpawnError};
+pub use gemini::title as gemini_title;
 pub use grok::title as grok_title;
-pub(crate) use grok::list_models as grok_models;
 
 #[cfg(test)]
 mod tests {

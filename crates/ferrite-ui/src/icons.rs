@@ -203,6 +203,7 @@ icons![
     "codex",
     "claude",
     "grok",
+    "gemini",
     "ferrite-upper",
     "ferrite-lower",
     "ferrite-mono",
@@ -234,6 +235,7 @@ pub const BRANCH: &str = "icons/branch.svg";
 pub const CODEX: &str = "icons/codex.svg";
 pub const CLAUDE: &str = "icons/claude.svg";
 pub const GROK: &str = "icons/grok.svg";
+pub const GEMINI: &str = "icons/gemini.svg";
 const FERRITE_UPPER: &str = "icons/ferrite-upper.svg";
 const FERRITE_LOWER: &str = "icons/ferrite-lower.svg";
 /// The settings gear.
@@ -648,7 +650,7 @@ mod tests {
         for (key, file) in MARKS {
             assert_eq!(&*Assets.load(key).unwrap().unwrap(), *file, "{key}");
         }
-        for key in [CODEX, CLAUDE, GROK] {
+        for key in [CODEX, CLAUDE, GROK, GEMINI] {
             let bytes = Assets.load(key).unwrap().unwrap();
             let svg = std::str::from_utf8(&bytes).unwrap();
             assert!(svg.contains(r#"fill="currentColor""#), "{key} fills");

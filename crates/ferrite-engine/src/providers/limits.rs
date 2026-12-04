@@ -98,6 +98,7 @@ pub(crate) struct LimitCache {
     claude: Option<Snapshot>,
     codex: Option<Snapshot>,
     grok: Option<Snapshot>,
+    gemini: Option<Snapshot>,
 }
 
 impl LimitCache {
@@ -109,6 +110,7 @@ impl LimitCache {
             claude: read(&dir.join("claude.json")),
             codex: read(&dir.join("codex.json")),
             grok: read(&dir.join("grok.json")),
+            gemini: read(&dir.join("gemini.json")),
             dir,
         }
     }
@@ -138,6 +140,7 @@ impl LimitCache {
             Provider::Claude => (&mut self.claude, "claude.json"),
             Provider::Codex => (&mut self.codex, "codex.json"),
             Provider::Grok => (&mut self.grok, "grok.json"),
+            Provider::Gemini => (&mut self.gemini, "gemini.json"),
         };
         let now = now();
         // A repeat of a reading still served is that reading, first
@@ -176,6 +179,7 @@ impl LimitCache {
             Provider::Claude => self.claude,
             Provider::Codex => self.codex,
             Provider::Grok => self.grok,
+            Provider::Gemini => self.gemini,
         }
     }
 }

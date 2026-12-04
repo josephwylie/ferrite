@@ -130,15 +130,10 @@ impl CockpitView {
         chosen.unwrap_or_else(|| {
             let settings = &self.prefs.settings;
             let provider = settings.default_provider;
-            let (model, effort) = match provider {
-                Provider::Claude => (&settings.claude_model, &settings.claude_effort),
-                Provider::Codex => (&settings.codex_model, &settings.codex_effort),
-                Provider::Grok => (&settings.grok_model, &settings.grok_effort),
-            };
             Agent {
                 provider,
-                model: model.clone(),
-                effort: effort.clone(),
+                model: settings.model_for(provider).map(str::to_string),
+                effort: settings.effort_for(provider).map(str::to_string),
             }
         })
     }

@@ -50,11 +50,12 @@ pub(super) fn build(state: &str) -> (Scene, Setup) {
     let state = state.to_string();
     let setup: Setup = Box::new(move |view, window, cx| {
         // Seeded, so opening never probes the operator's CLIs.
-        view.environment.cli_versions = Some((
+        view.environment.cli_versions = Some([
             "2.3.1 (Claude Code)".into(),
             "codex-cli 0.61.0".into(),
             "grok 1.0.100".into(),
-        ));
+            "0.72.0".into(),
+        ]);
         view.toggle_settings(cx);
         let Some(settings) = view.settings_sheet(cx) else {
             return;

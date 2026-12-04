@@ -355,8 +355,13 @@ pub fn models(result: &Value) -> Vec<ModelInfo> {
         .pointer("/models/availableModels")
         .or_else(|| result.pointer("/_meta/modelState/availableModels"))
         .and_then(Value::as_array);
-    rows.into_iter()
-        .flatten()
+    model_rows(rows.map(Vec::as_slice).unwrap_or_default())
+}
+
+/// ACP's model rows: `modelId`, `name`, `description`, and Grok's
+/// `_meta.reasoningEfforts`.
+pub fn model_rows(rows: &[Value]) -> Vec<ModelInfo> {
+    rows.iter()
         .filter_map(|row| {
             let value = row.get("modelId")?.as_str()?.to_string();
             let efforts = row

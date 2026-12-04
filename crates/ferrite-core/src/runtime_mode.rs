@@ -54,6 +54,12 @@ impl RuntimeMode {
                     .as_deref()
                     .unwrap_or(CLAUDE_DEFAULT),
             ),
+            Provider::Gemini => Self::of_gemini(
+                defaults
+                    .gemini_permission_mode
+                    .as_deref()
+                    .unwrap_or(GEMINI_DEFAULT),
+            ),
             Provider::Codex => Self::of_codex(
                 defaults
                     .codex_approval_policy
@@ -78,6 +84,7 @@ impl RuntimeMode {
         let mode = match (provider, announced) {
             (_, None) => Self::of_defaults(provider, defaults),
             (Provider::Claude | Provider::Grok, Some(mode)) => Self::of_claude(mode),
+            (Provider::Gemini, Some(mode)) => Self::of_gemini(mode),
             (Provider::Codex, Some(policy)) => {
                 Self::of_codex(policy, sandbox.or(defaults.codex_sandbox.as_deref()))
             }
@@ -92,6 +99,16 @@ impl RuntimeMode {
             "default" | "manual" | "plan" | "dontAsk" => Self::ApprovalRequired,
             "acceptEdits" => Self::AutoAcceptEdits,
             "auto" => Self::Auto,
+            _ => Self::FullAccess,
+        }
+    }
+
+    /// Gemini's approval mode, by its ACP id. A word this scale does not
+    /// know counts as full access, so a cap still narrows it.
+    fn of_gemini(mode: &str) -> Self {
+        match mode {
+            "default" | "plan" => Self::ApprovalRequired,
+            "autoEdit" => Self::AutoAcceptEdits,
             _ => Self::FullAccess,
         }
     }
@@ -131,6 +148,22 @@ impl RuntimeMode {
         .into()
     }
 
+    /// The approval mode a capped Gemini Session starts in: `mode` when it
+    /// is no broader than this cap, else the broadest one under it. Gemini
+    /// has nothing between auto-accepting edits and approving everything.
+    pub fn hold_gemini(self, mode: Option<String>) -> String {
+        let mode = mode.unwrap_or_else(|| GEMINI_DEFAULT.into());
+        if Self::of_gemini(&mode) <= self {
+            return mode;
+        }
+        match self {
+            Self::ApprovalRequired => "default",
+            Self::AutoAcceptEdits | Self::Auto => "autoEdit",
+            Self::FullAccess => "yolo",
+        }
+        .into()
+    }
+
     /// The approval policy and sandbox a capped Codex Session starts
     /// with: these when they are no broader than this cap, else this
     /// cap's own.
@@ -150,6 +183,7 @@ impl RuntimeMode {
 
 /// Claude's permission mode when nothing names one.
 const CLAUDE_DEFAULT: &str = "default";
+const GEMINI_DEFAULT: &str = "default";
 /// Codex's approval policy when nothing names one (`spawner`).
 const CODEX_DEFAULT: &str = "on-request";
 
@@ -236,6 +270,22 @@ const GROK: &[(&str, &str)] = &[
     ("--add-dir", "opens more directories to it"),
 ];
 
+/// Gemini's arguments that set or widen how far it goes without asking
+/// (`gemini --help`, 0.72.0).
+const GEMINI: &[(&str, &str)] = &[
+    ("--yolo", "auto-approves every tool"),
+    ("-y", "auto-approves every tool"),
+    ("--approval-mode", "sets the approval mode"),
+    ("--allowed-tools", "runs tools without asking"),
+    ("--allowed-mcp-server-names", "starts the MCP servers it names"),
+    ("--policy", "loads policy files, which allow tools"),
+    ("--admin-policy", "loads policy files, which allow tools"),
+    ("--skip-trust", "trusts the folder, which allows broader modes"),
+    ("--include-directories", "opens more directories to it"),
+    ("-e", "loads extensions, with their tools and MCP servers"),
+    ("--extensions", "loads extensions, with their tools and MCP servers"),
+];
+
 /// The `-c` / `--config` keys, by their first part, that set or widen it.
 const CODEX_CONFIG: &[&str] = &[
     "approval_policy",
@@ -277,6 +327,7 @@ pub fn widening(
         Provider::Claude => CLAUDE,
         Provider::Codex => CODEX,
         Provider::Grok => GROK,
+        Provider::Gemini => GEMINI,
     };
     for arg in args {
         if let Some((flag, how)) = flags.iter().find(|(flag, _)| names(arg, flag)) {
@@ -405,6 +456,20 @@ mod tests {
             codex(RuntimeMode::FullAccess, "untrusted", Some("read-only")),
             words("untrusted", "read-only")
         );
+    }
+
+    #[test]
+    fn a_cap_holds_gemini_to_the_broadest_approval_mode_under_it() {
+        let gemini = |cap: RuntimeMode, mode: Option<&str>| cap.hold_gemini(mode.map(Into::into));
+        assert_eq!(gemini(RuntimeMode::ApprovalRequired, Some("yolo")), "default");
+        assert_eq!(gemini(RuntimeMode::Auto, Some("yolo")), "autoEdit");
+        assert_eq!(gemini(RuntimeMode::FullAccess, Some("plan")), "plan");
+        assert_eq!(gemini(RuntimeMode::FullAccess, None), "default");
+        let defaults = SessionDefaults::default();
+        let announced = |mode| RuntimeMode::of_thread(Provider::Gemini, Some(mode), None, &defaults, None);
+        assert_eq!(announced("autoEdit"), RuntimeMode::AutoAcceptEdits);
+        assert_eq!(announced("yolo"), RuntimeMode::FullAccess);
+        assert_eq!(announced("plan"), RuntimeMode::ApprovalRequired);
     }
 
     #[test]

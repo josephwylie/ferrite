@@ -123,6 +123,12 @@ impl Session for FixtureSession {
                 ("auto", "Auto"),
                 ("bypassPermissions", "Bypass permissions"),
             ],
+            Provider::Gemini => &[
+                ("default", "Ask"),
+                ("autoEdit", "Auto edit"),
+                ("yolo", "YOLO"),
+                ("plan", "Plan"),
+            ],
         };
         modes
             .iter()
@@ -165,6 +171,7 @@ impl Feed {
             Provider::Claude => "claude-opus-5-5[1m]",
             Provider::Codex => "gpt-6-sol",
             Provider::Grok => "grok-4.6",
+            Provider::Gemini => "gemini-2.5-pro",
         };
         self.ev(SessionEvent::Init {
             session_id: format!("fixture-{tokens}"),
@@ -916,11 +923,12 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
             };
             let setup: Setup = Box::new(move |view, _, cx| {
                 // Seeded, so opening never probes the operator's CLIs.
-                view.environment.cli_versions = Some((
+                view.environment.cli_versions = Some([
                     "2.3.1 (Claude Code)".into(),
                     "codex-cli 0.61.0".into(),
                     "grok 1.0.100".into(),
-                ));
+                    "0.72.0".into(),
+                ]);
                 view.toggle_settings(cx);
                 if let Some(settings) = view.settings_sheet(cx) {
                     settings.update(cx, |settings, cx| settings.show(page, cx));

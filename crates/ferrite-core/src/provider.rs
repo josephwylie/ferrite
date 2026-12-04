@@ -11,11 +11,12 @@ pub enum Provider {
     Claude,
     Codex,
     Grok,
+    Gemini,
 }
 
 impl Provider {
     /// Every provider, in the order surfaces list them.
-    pub const ALL: [Provider; 3] = [Provider::Claude, Provider::Codex, Provider::Grok];
+    pub const ALL: [Provider; 4] = [Provider::Claude, Provider::Codex, Provider::Grok, Provider::Gemini];
 
     /// Its CLI's own name, as an installer or a sign-in on its machine
     /// says it.
@@ -24,6 +25,7 @@ impl Provider {
             Provider::Claude => "Claude Code",
             Provider::Codex => "Codex",
             Provider::Grok => "Grok",
+            Provider::Gemini => "Gemini",
         }
     }
 }
@@ -35,6 +37,7 @@ impl std::fmt::Display for Provider {
             Provider::Claude => "Claude",
             Provider::Codex => "Codex",
             Provider::Grok => "Grok",
+            Provider::Gemini => "Gemini",
         })
     }
 }

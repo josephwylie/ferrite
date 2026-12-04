@@ -47,7 +47,7 @@ pub(crate) fn predict(provider: Provider, system: &str, context: &str) -> Option
 fn predict_using(provider: Provider, program: &str, system: &str, context: &str) -> Option<String> {
     let form = match provider {
         Provider::Codex => codex::followup::fill(program, system),
-        Provider::Claude | Provider::Grok => return None,
+        Provider::Claude | Provider::Grok | Provider::Gemini => return None,
     };
     let output = run(&form, Some(context), TIMEOUT)?;
     Some(output.trim().to_string())

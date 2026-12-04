@@ -22,12 +22,12 @@ use std::time::Duration;
 use ferrite_core::provider::Provider;
 use ferrite_core::spawn::{AgentEnvironment, NoConsoleWindow};
 use ferrite_core::{
-    ControlKind, DecisionAnswer, PermissionModeChoice, RunState, SessionControl, SessionEvent,
+    ControlKind, DecisionAnswer, ModelInfo, PermissionModeChoice, RunState, SessionControl, SessionEvent,
 };
 use serde_json::{json, Value};
 
 use super::process_tree::ProcessTree;
-use super::{grok, SettingAck};
+use super::{gemini, grok, SettingAck};
 
 /// How many events a stalled frame may hold before the CLI blocks on its stdout.
 const EVENT_CHANNEL_CAPACITY: usize = 1024;
@@ -45,6 +45,8 @@ pub(crate) struct Dialect {
     /// The `session/set_config_option` id that sets reasoning effort.
     pub effort_config: Option<&'static str>,
     pub instructions: Instructions,
+    /// The models the CLI offers, without a session. Call off the UI thread.
+    pub list_models: fn(&str) -> io::Result<Vec<ModelInfo>>,
 }
 
 /// Where a CLI takes Ferrite's instructions.
@@ -60,10 +62,16 @@ pub(crate) enum Instructions {
 pub(crate) fn dialect(provider: Provider) -> &'static Dialect {
     match provider {
         Provider::Grok => &grok::DIALECT,
+        Provider::Gemini => &gemini::DIALECT,
         Provider::Claude | Provider::Codex => {
             unreachable!("{} has its own Session, not ACP", provider.cli_name())
         }
     }
+}
+
+/// The models `provider`'s CLI at `program` offers.
+pub fn list_models(provider: Provider, program: &str) -> io::Result<Vec<ModelInfo>> {
+    (dialect(provider).list_models)(program)
 }
 
 /// How to start an ACP Session.
@@ -292,8 +300,18 @@ impl AcpSession {
         match action {
             SessionControl::SetPermissionMode { mode } if self.dialect.set_mode => {
                 let session_id = lock(&self.wire).session_id.clone();
-                self.call("session/set_mode", json!({"sessionId": session_id, "modeId": mode}))?;
-                let _ = self.events_tx.send(SessionEvent::PermissionMode { mode });
+                let answer = self.call("session/set_mode", json!({"sessionId": session_id, "modeId": mode}))?;
+                let events = self.events_tx.clone();
+                thread::Builder::new().name("ferrite-acp-mode".into()).spawn(move || {
+                    let _ = events.send(match answer.recv() {
+                        Ok(Ok(_)) => SessionEvent::PermissionMode { mode },
+                        Ok(Err(message)) => SessionEvent::ControlRefused {
+                            control: SessionControl::SetPermissionMode { mode },
+                            message,
+                        },
+                        Err(_) => return,
+                    });
+                })?;
                 Ok(())
             }
             _ => Err(io::Error::new(

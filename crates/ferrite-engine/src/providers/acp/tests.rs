@@ -221,6 +221,10 @@ for line in sys.stdin:
     elif method == "session/prompt":
         update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "pong"}})
         reply({"stopReason": "end_turn"})
+    elif method == "session/set_mode" and message["params"]["modeId"] == "yolo":
+        send({"jsonrpc": "2.0", "id": rpc_id, "error": {"code": -32603, "message": "Cannot enable privileged approval modes in an untrusted folder."}})
+    elif method == "session/set_mode":
+        reply({})
 "#,
     )
     .unwrap();
@@ -315,4 +319,147 @@ fn grok_keeps_the_mode_it_started_in() {
         .control(ferrite_core::SessionControl::SetPermissionMode { mode: "plan".into() })
         .is_err());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn gemini_takes_instructions_ahead_of_its_first_prompt_and_changes_mode_live() {
+    let dir = std::env::temp_dir().join(format!("ferrite-acp-gemini-{}", std::process::id()));
+    let mut session = AcpSession::spawn(AcpConfig {
+        program: stub(&dir).display().to_string(),
+        instructions: Some("be brief".into()),
+        ..AcpConfig::new(Provider::Gemini)
+    })
+    .unwrap();
+    session.send("one").unwrap();
+    session.send("two").unwrap();
+    assert!(session.supports_control(ferrite_core::ControlKind::SetPermissionMode));
+    session
+        .control(ferrite_core::SessionControl::SetPermissionMode { mode: "autoEdit".into() })
+        .unwrap();
+    let seen = drain(&session, Duration::from_secs(3), |event| {
+        matches!(event, SessionEvent::PermissionMode { mode } if mode == "autoEdit")
+    });
+    assert!(seen.iter().any(|event| matches!(event, SessionEvent::PermissionMode { mode } if mode == "autoEdit")));
+    session
+        .control(ferrite_core::SessionControl::SetPermissionMode { mode: "yolo".into() })
+        .unwrap();
+    let refused = drain(&session, Duration::from_secs(3), |event| matches!(event, SessionEvent::ControlRefused { .. }));
+    assert!(
+        refused.iter().all(|event| !matches!(event, SessionEvent::PermissionMode { .. })),
+        "a refused mode is not announced"
+    );
+    assert!(matches!(refused.last(), Some(SessionEvent::ControlRefused { message, .. }) if message.contains("untrusted")));
+    assert_eq!(
+        session.set_effort(Some("high")).err().map(|error| error.kind()),
+        Some(std::io::ErrorKind::Unsupported)
+    );
+    drop(session);
+    let sent = requests(&dir);
+    let new = sent.iter().find(|request| request["method"] == "session/new").unwrap();
+    assert!(new["params"].get("_meta").is_none());
+    let prompts: Vec<_> = sent.iter().filter(|request| request["method"] == "session/prompt").collect();
+    assert_eq!(
+        prompts[0]["params"]["prompt"],
+        json!([{"type": "text", "text": "be brief"}, {"type": "text", "text": "one"}])
+    );
+    assert_eq!(prompts[1]["params"]["prompt"], json!([{"type": "text", "text": "two"}]));
+    let mode = sent.iter().find(|request| request["method"] == "session/set_mode").unwrap();
+    assert_eq!(mode["params"]["modeId"], "autoEdit");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A Gemini turn replayed through a Session: what the thread draws from
+/// it, and what Ferrite answers its permission requests with.
+#[cfg(unix)]
+fn replayed_turn(fixture: &str) -> (Vec<SessionEvent>, Vec<Value>) {
+    use std::os::unix::fs::PermissionsExt;
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let dir = std::env::temp_dir().join(format!("ferrite-acp-replay-{}-{fixture}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("gemini");
+    std::fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 0.72.0; exit 0; }}\nexec python3 {} {} {}\n",
+            fixtures.join("replay_acp.py").display(),
+            fixtures.join(fixture).display(),
+            dir.join("requests.jsonl").display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut session = AcpSession::spawn(AcpConfig {
+        program: program.display().to_string(),
+        ..AcpConfig::new(Provider::Gemini)
+    })
+    .unwrap();
+    session.send("read notes.txt, list the folder, then make it say hello world").unwrap();
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        let Ok(event) = session.events().recv_timeout(Duration::from_millis(50)) else {
+            continue;
+        };
+        if let SessionEvent::DecisionRequested { decision } = &event {
+            session.respond_to_decision(&decision.id, DecisionAnswer::Allow { input: Value::Null }).unwrap();
+        }
+        let ended = matches!(event, SessionEvent::TurnEnded { .. });
+        seen.push(event);
+        if ended {
+            break;
+        }
+    }
+    drop(session);
+    let sent = requests(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    (seen, sent)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_gemini_turn_draws_its_thinking_tools_and_edit() {
+    let (seen, sent) = replayed_turn("gemini-turn-0.72.0.from-source.jsonl");
+    assert!(seen.iter().any(|event| matches!(event, SessionEvent::Init { model, .. } if model == "auto")));
+    assert!(seen.iter().any(|event| matches!(event, SessionEvent::PermissionMode { mode } if mode == "default")));
+    assert!(seen.iter().any(|event| matches!(event, SessionEvent::ThinkingDelta { text } if text.contains("Reading the notes"))));
+    let started: Vec<(&str, &Value)> = seen
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::ToolStarted { name, input, .. } => Some((name.as_str(), input)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(started.iter().map(|(name, _)| *name).collect::<Vec<_>>(), ["Read", "Bash", "Edit"]);
+    assert_eq!(started[0].1["file_path"], "/workspace/notes.txt");
+    assert_eq!(started[1].1["command"], "ls -1");
+    assert_eq!(
+        (&started[2].1["file_path"], &started[2].1["old_string"], &started[2].1["new_string"]),
+        (&json!("/workspace/notes.txt"), &json!("hello\n"), &json!("hello world\n"))
+    );
+    let decisions: Vec<&str> = seen
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::DecisionRequested { decision } => Some(decision.tool_name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(decisions, ["Bash", "Edit"]);
+    assert!(seen.iter().any(|event| matches!(
+        event,
+        SessionEvent::ToolCompleted { result: ToolResult::Command { stdout, .. }, .. } if stdout == "notes.txt"
+    )));
+    assert!(seen.iter().any(|event| matches!(
+        event,
+        SessionEvent::FileChanges { id, edits } if id == "replace-3" && edits[0].path == "/workspace/notes.txt"
+    )));
+    assert!(seen.iter().any(|event| matches!(event, SessionEvent::ContextUsage { total_tokens: 9410, .. })));
+    assert!(matches!(seen.last(), Some(SessionEvent::TurnEnded { outcome: TurnOutcome::Completed, .. })));
+    let answers: Vec<&Value> = sent
+        .iter()
+        .filter(|sent| sent.get("method").is_none())
+        .map(|sent| &sent["result"]["outcome"]["optionId"])
+        .collect();
+    assert_eq!(answers, [&json!("proceed_once"), &json!("proceed_once")]);
 }

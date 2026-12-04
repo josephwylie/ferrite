@@ -22,7 +22,7 @@ fn list_with_timeout(
     cwd: &Path,
     timeout: Duration,
 ) -> io::Result<Vec<SessionCommand>> {
-    if provider == Provider::Grok {
+    if matches!(provider, Provider::Grok | Provider::Gemini) {
         return Ok(Vec::new());
     }
     probe(program, provider, cwd, timeout, query)
@@ -67,10 +67,10 @@ fn probe<T: Send + 'static>(
                 "--verbose",
             ]);
         }
-        Provider::Grok => {
+        Provider::Grok | Provider::Gemini => {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "grok has no stdio command probe",
+                "an ACP CLI names its commands in its session",
             ));
         }
     }

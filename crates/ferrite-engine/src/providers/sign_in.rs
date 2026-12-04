@@ -52,21 +52,19 @@ pub struct Page {
     pub paste: bool,
 }
 
-fn login_args(provider: Provider) -> &'static [&'static str] {
+fn login_args(provider: Provider) -> Result<&'static [&'static str], String> {
     match provider {
-        Provider::Claude => &["auth", "login"],
+        Provider::Claude => Ok(&["auth", "login"]),
         // Plain `codex login` waits on a callback to localhost, which only
         // a browser on the machine itself could reach.
-        Provider::Codex => &["login", "--device-auth"],
-        Provider::Grok => &["login", "--device-code"],
-    }
-}
-
-fn status_args(provider: Provider) -> &'static [&'static str] {
-    match provider {
-        Provider::Claude => &["auth", "status", "--json"],
-        Provider::Codex => &["login", "status"],
-        Provider::Grok => &["models"],
+        Provider::Codex => Ok(&["login", "--device-auth"]),
+        Provider::Grok => Ok(&["login", "--device-code"]),
+        // 0.72.0 has no login command. Its Google sign-in calls back to
+        // localhost, and its code-pasting sign-in needs a terminal.
+        Provider::Gemini => Err(
+            "Gemini signs in only on the machine itself: run `gemini` there and choose Log in with Google"
+                .into(),
+        ),
     }
 }
 
@@ -80,11 +78,17 @@ fn cli(program: &Path, args: &[&str]) -> Command {
 /// Whether `provider`'s CLI at `program` is signed in: none when it cannot
 /// be run or does not answer in its time.
 pub fn status(provider: Provider, program: &Path) -> Option<bool> {
-    let output = within(cli(program, status_args(provider)), STATUS).ok()?;
+    let run = |args: &[&str]| within(cli(program, args), STATUS).ok();
     match provider {
-        Provider::Claude => serde_json::from_slice::<serde_json::Value>(&output.stdout).ok()?["loggedIn"].as_bool(),
-        Provider::Codex => Some(output.status.success()),
+        Provider::Claude => {
+            serde_json::from_slice::<serde_json::Value>(&run(&["auth", "status", "--json"])?.stdout).ok()?["loggedIn"]
+                .as_bool()
+        }
+        Provider::Codex => Some(run(&["login", "status"])?.status.success()),
+        // 0.72.0 has no status command.
+        Provider::Gemini => super::gemini::signed_in(&super::gemini::home()?),
         Provider::Grok => {
+            let output = run(&["models"])?;
             let said = format!(
                 "{}\n{}",
                 String::from_utf8_lossy(&output.stdout),
@@ -120,6 +124,7 @@ pub fn page(provider: Provider, said: &str) -> Option<Page> {
             user_code: Some(Withheld::new(code)),
             paste: false,
         }),
+        Provider::Gemini => None,
     }
 }
 
@@ -335,7 +340,7 @@ impl Run {
     /// Start the CLI's sign-in, its streams read into the thread's channel,
     /// unless the handle went while the CLI was being found.
     fn spawn(&mut self, program: &Path, tell: Sender<Heard>) -> Result<(), String> {
-        let mut command = cli(program, login_args(self.provider));
+        let mut command = cli(program, login_args(self.provider)?);
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut tree = ProcessTree::spawn(command).map_err(|error| match error.kind() {
             io::ErrorKind::NotFound => self.missing(),
@@ -511,7 +516,8 @@ mod tests {
 
     const CODEX: &str = "\nWelcome to Codex [v0.171.0]\n\n1. Open this link in your browser and sign in to your account\n   \x1b[94mhttps://auth.openai.com/codex/device\x1b[0m\n\n2. Enter this one-time code \x1b[90m(expires in 15 minutes)\x1b[0m\n   \x1b[94mWXYZ-12345\x1b[0m\n\n";
 
-    const GROK: &str = "\nOpen this link and sign in:\nhttps://accounts.x.ai/oauth2/device\n\nEnter this code:\nABCD-EFGH\n";
+    /// `grok login --device-code` on 1.0.100, its code made up.
+    const GROK: &str = "\nTo sign in, open this URL in your browser:\n\n  https://accounts.x.ai/oauth2/device?user_code=ABCD-EFGH\n\nConfirm this code in your browser:\n\n  ABCD-EFGH\n\n\x1b[90mOnly continue with a code you requested. Don't share it with anyone.\x1b[0m\n";
 
     #[test]
     fn claudes_page_is_its_first_address_and_its_code_is_pasted_back() {
@@ -542,12 +548,12 @@ mod tests {
         assert_eq!(
             page(Provider::Grok, GROK),
             Some(Page {
-                url: "https://accounts.x.ai/oauth2/device".into(),
+                url: "https://accounts.x.ai/oauth2/device?user_code=ABCD-EFGH".into(),
                 user_code: Some(Withheld::new("ABCD-EFGH")),
                 paste: false,
             })
         );
-        assert_eq!(login_args(Provider::Grok), &["login", "--device-code"]);
+        assert_eq!(login_args(Provider::Grok), Ok(&["login", "--device-code"][..]));
     }
 
     #[test]

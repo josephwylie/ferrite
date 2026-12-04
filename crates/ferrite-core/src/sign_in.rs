@@ -20,6 +20,12 @@ fn phrases(provider: Provider) -> &'static [&'static str] {
             "log in again",
         ],
         Provider::Grok => &["not signed in", "not authenticated", "authentication required"],
+        // With no sign-in chosen, 0.72.0 falls back to an API key it lacks.
+        Provider::Gemini => &[
+            "api key is missing",
+            "authentication required",
+            "manual authorization is required",
+        ],
     }
 }
 
@@ -60,6 +66,8 @@ mod tests {
             Provider::Grok,
             "Authentication required: no auth method id provided"
         ));
+        // `gemini --acp` 0.72.0's `session/new` error with no sign-in.
+        assert!(signed_out(Provider::Gemini, "Gemini API key is missing or not configured."));
     }
 
     #[test]
@@ -67,6 +75,7 @@ mod tests {
         assert!(!signed_out(Provider::Claude, "API Error: 529 overloaded"));
         assert!(!signed_out(Provider::Codex, "stream disconnected before completion"));
         assert!(!signed_out(Provider::Grok, "API error (status 400 Bad Request): invalid-argument"));
+        assert!(!signed_out(Provider::Gemini, "Quota exceeded for quota metric 'Gemini 2.5 Pro Requests'"));
         assert!(
             !signed_out(Provider::Claude, "unexpected status 401 Unauthorized"),
             "a Codex phrase is not Claude's"

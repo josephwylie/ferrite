@@ -227,8 +227,9 @@ pub fn launch() {
         Some("claude") => Provider::Claude,
         Some("codex") => Provider::Codex,
         Some("grok") => Provider::Grok,
+        Some("gemini") => Provider::Gemini,
         Some(other) => {
-            eprintln!("ferrite: unknown provider `{other}` (claude, codex, grok)");
+            eprintln!("ferrite: unknown provider `{other}` (claude, codex, grok, gemini)");
             std::process::exit(2);
         }
     };

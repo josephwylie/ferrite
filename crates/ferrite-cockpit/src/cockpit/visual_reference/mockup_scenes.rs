@@ -165,11 +165,12 @@ fn prepare(
     cx: &mut Context<CockpitView>,
 ) {
     // Seeded, so no scene probes the operator's own CLIs.
-    view.environment.cli_versions = Some((
+    view.environment.cli_versions = Some([
         "2.1.289 \u{b7} /usr/local/bin/claude".into(),
         "0.160.0 \u{b7} /usr/local/bin/codex".into(),
         "1.0.100 \u{b7} /usr/local/bin/grok".into(),
-    ));
+        "0.72.0 \u{b7} /usr/local/bin/gemini".into(),
+    ]);
     // The nav foot's `Ferrite 0.5`.
     view.facts.set_branches(
         branches

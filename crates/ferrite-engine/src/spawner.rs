@@ -17,6 +17,7 @@ use crate::providers::{
     Session,
 };
 use crate::session::SessionLifecycle;
+use ferrite_core::runtime_mode::RuntimeMode;
 use ferrite_core::settings::SessionDefaults;
 use ferrite_core::ThreadId;
 
@@ -84,7 +85,7 @@ impl Spawner for Spawn {
                             let program = crate::providers::discover::program(provider);
                             crate::providers::codex_sessions(&program, cap)
                         }
-                        Provider::Grok => Ok(Vec::new()),
+                        Provider::Grok | Provider::Gemini => Ok(Vec::new()),
                     };
                     match discovered {
                         Ok(found) => rows.extend(found),
@@ -165,7 +166,7 @@ impl Spawner for Spawn {
                 }
             })
             .ok()?;
-        let grok = tx.clone();
+        let acp = tx.clone();
         std::thread::Builder::new()
             .name("ferrite-model-discovery".into())
             .spawn(move || {
@@ -179,14 +180,16 @@ impl Spawner for Spawn {
             })
             .ok()?;
         std::thread::Builder::new()
-            .name("ferrite-grok-model-discovery".into())
+            .name("ferrite-acp-model-discovery".into())
             .spawn(move || {
-                let program = crate::providers::discover::program(Provider::Grok);
-                match crate::providers::grok_models(&program) {
-                    Ok(models) => {
-                        let _ = grok.send((Provider::Grok, models));
+                for provider in [Provider::Grok, Provider::Gemini] {
+                    let program = crate::providers::discover::program(provider);
+                    match crate::providers::acp::list_models(provider, &program) {
+                        Ok(models) => {
+                            let _ = acp.send((provider, models));
+                        }
+                        Err(error) => ferrite_core::log!("could not discover {provider} models: {error}"),
                     }
-                    Err(error) => ferrite_core::log!("could not discover Grok models: {error}"),
                 }
             })
             .ok()?;
@@ -309,6 +312,7 @@ impl Spawn {
             _ => None,
         };
         let told: Vec<String> = briefing
+            .clone()
             .into_iter()
             .chain(api_tools.as_ref().map(crate::api::tools::ThreadTools::instructions))
             .collect();
@@ -384,13 +388,16 @@ impl Spawn {
                     ..CodexConfig::default()
                 })
             }
-            Provider::Grok => {
-                let mode = request
-                    .permission_mode
-                    .map(str::to_string)
-                    .or(defaults.grok_permission_mode.clone());
+            Provider::Grok | Provider::Gemini => {
+                let provider = request.provider;
+                let (default_mode, hold): (_, fn(_, _) -> _) = if provider == Provider::Grok {
+                    (defaults.grok_permission_mode.clone(), RuntimeMode::hold_grok)
+                } else {
+                    (defaults.gemini_permission_mode.clone(), RuntimeMode::hold_gemini)
+                };
+                let mode = request.permission_mode.map(str::to_string).or(default_mode);
                 let permission_mode = match request.cap {
-                    Some(cap) => Some(cap.hold_grok(mode)),
+                    Some(cap) => Some(hold(cap, mode)),
                     None => mode,
                 };
                 SessionConfig::Acp(AcpConfig {
@@ -401,11 +408,14 @@ impl Spawn {
                     permission_mode,
                     resume,
                     additional_directories,
-                    instructions,
+                    // Ferrite's API tools reach Claude and Codex through
+                    // their own tool channels; an ACP CLI has none, so it is
+                    // not told of them.
+                    instructions: briefing,
                     env,
                     launcher,
                     args,
-                    ..AcpConfig::new(Provider::Grok)
+                    ..AcpConfig::new(provider)
                 })
             }
         }

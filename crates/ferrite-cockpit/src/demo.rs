@@ -1197,7 +1197,7 @@ fn deal(first: Provider, nth: usize) -> Provider {
     }
     match first {
         Provider::Claude => Provider::Codex,
-        Provider::Codex | Provider::Grok => Provider::Claude,
+        Provider::Codex | Provider::Grok | Provider::Gemini => Provider::Claude,
     }
 }
 

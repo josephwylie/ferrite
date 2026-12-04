@@ -127,6 +127,20 @@ pub fn fallback(provider: Provider) -> Vec<ModelInfo> {
                 Some("high"),
             ),
         ],
+        // `gemini models` on 0.72.0. Gemini CLI takes no reasoning effort.
+        Provider::Gemini => &[
+            (
+                "auto",
+                None,
+                "Auto",
+                "gemini cli picks gemini-2.5-pro or gemini-3.5-flash per task",
+                &[],
+                None,
+            ),
+            ("gemini-2.5-pro", None, "Gemini 2.5 Pro", "", &[], None),
+            ("gemini-3.5-flash", None, "Gemini 3.5 Flash", "", &[], None),
+            ("gemini-3.1-flash-lite", None, "Gemini 3.1 Flash Lite", "", &[], None),
+        ],
     };
     rows.iter()
         .map(
@@ -260,6 +274,7 @@ pub fn cli_default_effort(provider: Provider, model: Option<&str>) -> Option<&'s
         // The Codex CLI's `model_reasoning_effort` default.
         Provider::Codex => "medium",
         Provider::Grok => "high",
+        Provider::Gemini => return None,
     };
     ladder.iter().any(|step| step == level).then_some(level)
 }
@@ -329,6 +344,7 @@ pub fn cli_default_model(provider: Provider) -> &'static str {
         Provider::Claude => "opus[1m]",
         Provider::Codex => "gpt-6-astra",
         Provider::Grok => "grok-4.6",
+        Provider::Gemini => "auto",
     }
 }
 

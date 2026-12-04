@@ -150,12 +150,12 @@ impl CockpitView {
     /// clipboard (`ferrite_core::diagnostics::report`). The report reads
     /// up to the whole log, so it is gathered in the background.
     pub(super) fn copy_diagnostics(&mut self, cx: &mut Context<Self>) {
-        let (claude, codex, grok) = self
+        let versions = self
             .environment
             .cli_versions
             .clone()
-            .unwrap_or_else(|| ("unknown".into(), "unknown".into(), "unknown".into()));
-        let facts = [
+            .unwrap_or_else(|| Provider::ALL.map(|_| "unknown".into()));
+        let facts: Vec<(&str, String)> = [
             (
                 "Version",
                 version_label(env!("CARGO_PKG_VERSION"), crate::DEV),
@@ -164,11 +164,16 @@ impl CockpitView {
                 "Platform",
                 format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
             ),
-            ("Claude CLI", claude.to_string()),
-            ("Codex CLI", codex.to_string()),
-            ("Grok CLI", grok.to_string()),
-            ("Open Threads", self.cockpit.read(cx).threads().len().to_string()),
-        ];
+        ]
+        .into_iter()
+        .chain(
+            Provider::ALL
+                .into_iter()
+                .zip(versions)
+                .map(|(provider, version)| (ferrite_ui::provider::cli(provider), version.to_string())),
+        )
+        .chain([("Open Threads", self.cockpit.read(cx).threads().len().to_string())])
+        .collect();
         let dir = self.prefs.dir.clone();
         cx.spawn(async move |this, cx| {
             let report = cx

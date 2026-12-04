@@ -12,6 +12,7 @@ pub fn title(provider: Provider) -> &'static str {
         Provider::Claude => "Claude",
         Provider::Codex => "Codex",
         Provider::Grok => "Grok",
+        Provider::Gemini => "Gemini",
     }
 }
 
@@ -22,6 +23,7 @@ pub fn word(provider: Provider) -> &'static str {
         Provider::Claude => "claude",
         Provider::Codex => "codex",
         Provider::Grok => "grok",
+        Provider::Gemini => "gemini",
     }
 }
 
@@ -31,6 +33,7 @@ pub fn cli(provider: Provider) -> &'static str {
         Provider::Claude => "Claude CLI",
         Provider::Codex => "Codex CLI",
         Provider::Grok => "Grok CLI",
+        Provider::Gemini => "Gemini CLI",
     }
 }
 
@@ -55,6 +58,7 @@ pub fn mark(provider: Provider) -> (&'static str, u32) {
         Provider::Claude => (icons::CLAUDE, theme::PROVIDER_CLAUDE),
         Provider::Codex => (icons::CODEX, theme::PROVIDER_CODEX),
         Provider::Grok => (icons::GROK, theme::PROVIDER_GROK),
+        Provider::Gemini => (icons::GEMINI, theme::PROVIDER_GEMINI),
     }
 }
 

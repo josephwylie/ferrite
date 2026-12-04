@@ -134,7 +134,7 @@ pub(crate) fn parser(provider: Provider) -> fn(&str) -> Option<(String, [u64; 3]
     match provider {
         Provider::Claude => super::claude::parse_version,
         Provider::Codex => super::codex::parse_version,
-        Provider::Grok => super::acp::parse_version,
+        Provider::Grok | Provider::Gemini => super::acp::parse_version,
     }
 }
 
@@ -143,6 +143,7 @@ pub(crate) fn bare_name(provider: Provider) -> &'static str {
         Provider::Claude => "claude",
         Provider::Codex => "codex",
         Provider::Grok => "grok",
+        Provider::Gemini => "gemini",
     }
 }
 
@@ -155,6 +156,7 @@ struct Cache {
     claude: Option<Option<Located>>,
     codex: Option<Option<Located>>,
     grok: Option<Option<Located>>,
+    gemini: Option<Option<Located>>,
 }
 
 impl Cache {
@@ -163,6 +165,7 @@ impl Cache {
             Provider::Claude => &mut self.claude,
             Provider::Codex => &mut self.codex,
             Provider::Grok => &mut self.grok,
+            Provider::Gemini => &mut self.gemini,
         }
     }
 }

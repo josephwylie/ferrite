@@ -41,8 +41,8 @@ pub(crate) struct Environment {
     /// The CLIs the machine last said are not signed in.
     signed_out: Vec<Provider>,
     /// The CLIs' versions as the machine last said (`--version`), for
-    /// Settings › About: (claude, codex).
-    pub(super) cli_versions: Option<(SharedString, SharedString, SharedString)>,
+    /// Settings › About, in `Provider::ALL` order.
+    pub(super) cli_versions: Option<[SharedString; Provider::ALL.len()]>,
 }
 
 impl Environment {
@@ -412,17 +412,13 @@ impl CockpitView {
                                 .and_then(|cli| cli.binary.as_ref()),
                         )
                     };
-                    (
-                        line(Provider::Claude),
-                        line(Provider::Codex),
-                        line(Provider::Grok),
-                    )
+                    Provider::ALL.map(line)
                 }
                 Err(error) => {
                     let said = self.said(&error, cx);
-                    (said.clone(), said.clone(), said)
+                    Provider::ALL.map(|_| said.clone())
                 }
-                _ => ("unavailable".into(), "unavailable".into(), "unavailable".into()),
+                _ => Provider::ALL.map(|_| "unavailable".into()),
             });
         }
         if let Some(answer) = take_answer(&mut self.environment.check) {

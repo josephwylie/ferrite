@@ -150,6 +150,12 @@ impl Runs {
                     args.extend(["--effort".into(), effort.clone()]);
                 }
             }
+            // Gemini CLI takes no reasoning effort.
+            Provider::Gemini => {
+                if let Some(model) = &self.model {
+                    args.extend(["-m".into(), model.clone()]);
+                }
+            }
         }
         args
     }

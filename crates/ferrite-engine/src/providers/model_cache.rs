@@ -21,6 +21,7 @@ pub(crate) struct ModelCache {
     claude: Vec<ModelInfo>,
     codex: Vec<ModelInfo>,
     grok: Vec<ModelInfo>,
+    gemini: Vec<ModelInfo>,
 }
 
 impl ModelCache {
@@ -32,6 +33,7 @@ impl ModelCache {
             claude: read(&dir.join("claude.json")),
             codex: read(&dir.join("codex.json")),
             grok: read(&dir.join("grok.json")),
+            gemini: read(&dir.join("gemini.json")),
             dir,
         }
     }
@@ -41,6 +43,7 @@ impl ModelCache {
             Provider::Claude => &self.claude,
             Provider::Codex => &self.codex,
             Provider::Grok => &self.grok,
+            Provider::Gemini => &self.gemini,
         }
     }
 
@@ -55,6 +58,7 @@ impl ModelCache {
             Provider::Claude => (&mut self.claude, "claude.json"),
             Provider::Codex => (&mut self.codex, "codex.json"),
             Provider::Grok => (&mut self.grok, "grok.json"),
+            Provider::Gemini => (&mut self.gemini, "gemini.json"),
         };
         if *known == models {
             return false;

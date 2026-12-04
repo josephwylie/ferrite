@@ -75,6 +75,7 @@ pub struct CliUpdates {
     claude: State,
     codex: State,
     grok: State,
+    gemini: State,
     checked: Option<Instant>,
     /// Releases already offered, so each is offered once per launch.
     /// (`Provider` is not hashable, and the list stays tiny.)
@@ -88,6 +89,7 @@ impl CliUpdates {
             Provider::Claude => &self.claude,
             Provider::Codex => &self.codex,
             Provider::Grok => &self.grok,
+            Provider::Gemini => &self.gemini,
         }
     }
 
@@ -96,6 +98,7 @@ impl CliUpdates {
             Provider::Claude => &mut self.claude,
             Provider::Codex => &mut self.codex,
             Provider::Grok => &mut self.grok,
+            Provider::Gemini => &mut self.gemini,
         }
     }
 

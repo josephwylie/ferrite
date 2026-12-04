@@ -47,8 +47,8 @@ pub struct SettingsInputs {
     pub settings: Settings,
     /// In `Provider::ALL` order.
     pub providers: Vec<ProviderInputs>,
-    /// The CLIs' versions, once probed: (claude, codex).
-    pub cli_versions: Option<(SharedString, SharedString, SharedString)>,
+    /// The CLIs' versions, once probed, in `Provider::ALL` order.
+    pub cli_versions: Option<[SharedString; Provider::ALL.len()]>,
     /// The machine Settings' defaults and CLIs are about, as it names it.
     pub place: SharedString,
     /// What the pages about that machine say atop them.
@@ -337,6 +337,7 @@ impl SettingsView {
                     Provider::Claude => "settings-claude-model",
                     Provider::Codex => "settings-codex-model",
                     Provider::Grok => "settings-grok-model",
+                    Provider::Gemini => "settings-gemini-model",
                 },
                 // The group names the provider: `Claude › Model`.
                 "Model",
@@ -362,11 +363,13 @@ impl SettingsView {
                     ladder.push(effort.clone());
                 }
             }
+            let takes_effort = !ladder.is_empty();
             let effort = settings::choices(
                 match provider {
                     Provider::Claude => "settings-claude-effort",
                     Provider::Codex => "settings-codex-effort",
                     Provider::Grok => "settings-grok-effort",
+                    Provider::Gemini => "settings-gemini-effort",
                 },
                 "Effort",
                 // Said once, in the first group: it holds for both.
@@ -389,7 +392,9 @@ impl SettingsView {
                     settings.set_effort_for(provider, value)
                 }),
             );
-            new_thread_groups.push(provider_group(provider).rows([model, effort]));
+            // Gemini CLI takes no effort.
+            let rows = if takes_effort { vec![model, effort] } else { vec![model] };
+            new_thread_groups.push(provider_group(provider).rows(rows));
         }
         let behaviour = vec![
             settings::toggle(
@@ -446,6 +451,7 @@ impl SettingsView {
                 Provider::Claude => ("settings-claude-sounds", "Sounds for Claude threads"),
                 Provider::Codex => ("settings-codex-sounds", "Sounds for Codex threads"),
                 Provider::Grok => ("settings-grok-sounds", "Sounds for Grok threads"),
+                Provider::Gemini => ("settings-gemini-sounds", "Sounds for Gemini threads"),
             };
             settings::toggle(
                 id,
@@ -463,19 +469,17 @@ impl SettingsView {
             settings.system_notifications,
             Self::change(cx, |s, v| s.system_notifications = v),
         )];
-        let (claude, codex, grok) = cli_versions.unwrap_or_else(|| {
-            ("checking…".into(), "checking…".into(), "checking…".into())
-        });
+        let versions = cli_versions.unwrap_or_else(|| Provider::ALL.map(|_| "checking…".into()));
         let copied = self.copied;
         let mut clis: Vec<settings::Row> = providers
             .into_iter()
-            .flat_map(|ProviderInputs { provider, update, signed_out, .. }| {
-                let (id, sign_in, version) = match provider {
-                    Provider::Claude => {
-                        ("settings-update-claude", "settings-sign-in-claude", claude.clone())
-                    }
-                    Provider::Codex => ("settings-update-codex", "settings-sign-in-codex", codex.clone()),
-                    Provider::Grok => ("settings-update-grok", "settings-sign-in-grok", grok.clone()),
+            .zip(versions)
+            .flat_map(|(ProviderInputs { provider, update, signed_out, .. }, version)| {
+                let (id, sign_in) = match provider {
+                    Provider::Claude => ("settings-update-claude", "settings-sign-in-claude"),
+                    Provider::Codex => ("settings-update-codex", "settings-sign-in-codex"),
+                    Provider::Grok => ("settings-update-grok", "settings-sign-in-grok"),
+                    Provider::Gemini => ("settings-update-gemini", "settings-sign-in-gemini"),
                 };
                 let (detail, button) = update;
                 let updater = tell.clone();
@@ -904,6 +908,7 @@ mod tests {
             Provider::Claude => ("Claude Code 2.4.0 is out".into(), Some("Update".into())),
             Provider::Codex => ("Codex is up to date".into(), Some("Check".into())),
             Provider::Grok => ("Grok is up to date".into(), Some("Check".into())),
+            Provider::Gemini => ("Gemini is up to date".into(), Some("Check".into())),
         };
         SettingsInputs {
             settings: Settings::default(),
@@ -917,11 +922,12 @@ mod tests {
                     signed_out: false,
                 })
                 .collect(),
-            cli_versions: Some((
+            cli_versions: Some([
                 "2.3.1 (Claude Code)".into(),
                 "codex-cli 0.61.0".into(),
                 "grok 1.0.100".into(),
-            )),
+                "0.72.0".into(),
+            ]),
             place: "box".into(),
             scope: Some("On box".into()),
             dir: PathBuf::from("/ferrite"),
@@ -1079,6 +1085,7 @@ mod tests {
                 Provider::Claude => "settings-claude-sounds",
                 Provider::Codex => "settings-codex-sounds",
                 Provider::Grok => "settings-grok-sounds",
+                Provider::Gemini => "settings-gemini-sounds",
             };
             reach_setting(cx, id);
             let after = edited(cx, &heard, id, &settings);
@@ -1265,11 +1272,12 @@ mod tests {
         click(cx, "settings-page-about");
         assert!(says(cx).contains("checking…"), "{}", says(cx));
         kept(&kept_by, cx, |inputs| {
-            inputs.cli_versions = Some((
+            inputs.cli_versions = Some([
                 "2.3.1 (Claude Code)".into(),
                 "codex-cli 0.61.0".into(),
                 "grok 1.0.100".into(),
-            ))
+                "0.72.0".into(),
+            ])
         });
         reach_setting(cx, "settings-label-Codex CLI");
         let said = says(cx);

@@ -25,6 +25,7 @@ pub(crate) const DIALECT: Dialect = Dialect {
     set_mode: false,
     effort_config: Some("reasoning_effort"),
     instructions: Instructions::SessionMeta,
+    list_models,
 };
 
 /// `grok … agent … stdio`, every flag in the order `grok 1.0.100 --help`
@@ -102,7 +103,7 @@ pub fn parse_models(text: &str) -> Vec<ModelInfo> {
 }
 
 /// Ask `program` which models it offers. Call off the UI thread.
-pub fn list_models(program: &str) -> io::Result<Vec<ModelInfo>> {
+fn list_models(program: &str) -> io::Result<Vec<ModelInfo>> {
     let program = ferrite_core::spawn::spawnable_program(program);
     let output = Command::new(&program)
         .arg("models")
