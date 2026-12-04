@@ -148,7 +148,9 @@ pub fn tool_identity(call: &Value) -> (String, Value) {
         }
         _ => {
             set("description", Some(title));
+            // Grok's `toolName`, agy 1.5.23's `name`.
             call.get("toolName")
+                .or_else(|| call.get("name"))
                 .and_then(Value::as_str)
                 .filter(|name| !name.is_empty())
                 .unwrap_or(if title.is_empty() { "tool" } else { title })
@@ -239,18 +241,21 @@ fn tool_call_update(update: &Value) -> Vec<SessionEvent> {
     let output = match raw {
         Some(Value::String(raw)) => raw.clone(),
         Some(Value::Null) | None => text.clone(),
+        Some(Value::Object(raw)) if raw.is_empty() => text.clone(),
         Some(raw) => raw.to_string(),
     };
+    // Grok's `stdout`/`exitCode`, agy 1.5.23's `output`/`exit_code`.
+    let raw_field = |keys: [&str; 2]| raw.and_then(|raw| keys.iter().find_map(|key| raw.get(*key)));
     let result = if !edits.is_empty() {
         ToolResult::FileEdits {
             edits: edits.clone(),
         }
-    } else if let Some(stdout) = raw.and_then(|raw| raw.get("stdout")).and_then(Value::as_str) {
+    } else if let Some(stdout) = raw_field(["stdout", "output"]).and_then(Value::as_str) {
         let raw = raw.unwrap_or(&Value::Null);
         ToolResult::Command {
             stdout: stdout.into(),
             stderr: raw.get("stderr").and_then(Value::as_str).unwrap_or("").into(),
-            exit_code: raw.get("exitCode").and_then(Value::as_i64),
+            exit_code: raw_field(["exitCode", "exit_code"]).and_then(Value::as_i64),
             duration_ms: raw.get("durationMs").and_then(Value::as_u64),
         }
     } else if update.get("kind").and_then(Value::as_str) == Some("execute") {

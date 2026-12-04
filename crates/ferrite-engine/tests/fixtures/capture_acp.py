@@ -1,14 +1,15 @@
-"""Drive one ACP agent (`gemini --acp`, `grok agent stdio`) through one turn
+"""Drive one ACP agent (`agy acp`, `grok agent stdio`) through one turn
 and record both directions.
 
-  CAPTURE_BIN=gemini CAPTURE_ARGS=--acp CAPTURE_CWD=/tmp/gemini-cap \
-  CAPTURE_OUT=gemini-turn-0.72.0 python3 capture_acp.py "the prompt"
+  CAPTURE_BIN=agy CAPTURE_ARGS=acp CAPTURE_CWD=/tmp/agy-cap \
+  CAPTURE_OUT=agy-turn-1.5.23 python3 capture_acp.py "the prompt"
 
 writes CAPTURE_OUT.jsonl (what the agent wrote) and CAPTURE_OUT.host.jsonl
 (what was sent to it). Every `session/request_permission` is answered with
 its `allow_once` option. The request ids are the ones AcpSession uses: 1 for
 initialize, 2 for session/new, 3 for the prompt. CAPTURE_CWD and HOME are
-written as /workspace and /home/operator.
+written as /workspace and /home/operator, and agy's account tier as
+"redacted".
 """
 
 import json
@@ -24,6 +25,12 @@ HOME = os.path.expanduser("~")
 
 
 def redact(line):
+    message = json.loads(line)
+    if isinstance(message.get("result"), dict):
+        tier = message["result"].get("_meta", {}).get("antigravity", {})
+        if isinstance(tier.get("tier"), dict):
+            tier["tier"] = {"name": "redacted"}
+            line = json.dumps(message) + "\n"
     return line.replace(CWD, "/workspace").replace(HOME, "/home/operator")
 
 

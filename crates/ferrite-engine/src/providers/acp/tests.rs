@@ -55,6 +55,8 @@ fn a_tool_call_is_named_and_keyed_as_the_transcript_draws_it() {
     assert_eq!((&input["file_path"], &input["old_string"], &input["new_string"]), (&json!("/w/a.rs"), &json!("old"), &json!("new")));
     let (name, input) = started(json!({"sessionUpdate": "tool_call", "toolCallId": "c4", "kind": "edit", "title": "Write", "content": [{"type": "diff", "path": "/w/b.rs", "oldText": null, "newText": "fresh"}]}));
     assert_eq!((name.as_str(), &input["content"]), ("Write", &json!("fresh")));
+    let (name, _) = started(json!({"sessionUpdate": "tool_call", "toolCallId": "c5", "kind": "other", "title": "Browse", "name": "browser_subagent"}));
+    assert_eq!(name, "browser_subagent");
 }
 
 #[test]
@@ -433,4 +435,110 @@ fn agy_skips_an_effort_its_model_lacks_and_keeps_a_flag_mode() {
         .collect();
     assert_eq!(methods, ["initialize", "session/new", "session/set_model"]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A captured turn replayed through a Session: what the thread draws from
+/// it, and what Ferrite answers its permission requests with.
+#[cfg(unix)]
+fn replayed_turn(fixture: &str) -> (Vec<SessionEvent>, Vec<Value>) {
+    use std::os::unix::fs::PermissionsExt;
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let dir = std::env::temp_dir().join(format!("ferrite-acp-replay-{}-{fixture}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("agy");
+    std::fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 1.5.23; exit 0; }}\nexec python3 {} {} {}\n",
+            fixtures.join("replay_acp.py").display(),
+            fixtures.join(fixture).display(),
+            dir.join("requests.jsonl").display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut session = AcpSession::spawn(AcpConfig {
+        program: program.display().to_string(),
+        ..AcpConfig::new(Provider::Gemini)
+    })
+    .unwrap();
+    session.send("read notes.txt, run ls -1, then make it say hello world").unwrap();
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        let Ok(event) = session.events().recv_timeout(Duration::from_millis(50)) else {
+            continue;
+        };
+        if let SessionEvent::DecisionRequested { decision } = &event {
+            session.respond_to_decision(&decision.id, DecisionAnswer::Allow { input: Value::Null }).unwrap();
+        }
+        let ended = matches!(event, SessionEvent::TurnEnded { .. });
+        seen.push(event);
+        if ended {
+            break;
+        }
+    }
+    drop(session);
+    let sent = requests(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    (seen, sent)
+}
+
+/// `agy acp` 1.5.23, captured signed in (`capture_acp.py`): a read, a
+/// command and an edit, the last two asked for and allowed.
+#[cfg(unix)]
+#[test]
+fn an_agy_turn_draws_its_thinking_tools_permissions_and_edit() {
+    let (seen, sent) = replayed_turn("agy-turn-1.5.23.jsonl");
+    assert!(seen.iter().any(|event| matches!(event, SessionEvent::Init { model, .. } if model == "gemini-4-neon")));
+    assert!(seen.iter().any(|event| matches!(
+        event,
+        SessionEvent::Models { models } if models[0].value == "gemini-4-neon"
+            && models[0].efforts == ["low", "medium", "high", "xhigh"]
+            && models[0].default_effort.as_deref() == Some("high")
+    )));
+    assert!(seen.iter().any(|event| matches!(event, SessionEvent::PermissionMode { mode } if mode == "default")));
+    assert!(seen.iter().any(|event| matches!(event, SessionEvent::ThinkingDelta { text } if text.starts_with("Requested operations"))));
+    let started: Vec<(&str, &Value)> = seen
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::ToolStarted { name, input, .. } => Some((name.as_str(), input)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(started.iter().map(|(name, _)| *name).collect::<Vec<_>>(), ["Read", "Bash", "Edit"]);
+    assert_eq!(started[0].1["file_path"], "/workspace/notes.txt");
+    assert_eq!(started[1].1["command"], "ls -1");
+    assert_eq!(started[2].1["file_path"], "/workspace/notes.txt");
+    let decisions: Vec<(&str, &Value)> = seen
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::DecisionRequested { decision } => Some((decision.tool_name.as_str(), &decision.input)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(decisions.iter().map(|(name, _)| *name).collect::<Vec<_>>(), ["Bash", "Edit"]);
+    assert_eq!(
+        (&decisions[1].1["old_string"], &decisions[1].1["new_string"]),
+        (&json!("hello"), &json!("hello world"))
+    );
+    assert!(seen.iter().any(|event| matches!(
+        event,
+        SessionEvent::ToolCompleted { result: ToolResult::Command { stdout, exit_code: Some(0), .. }, .. }
+            if stdout.ends_with("Command output:\nnotes.txt\r\n")
+    )));
+    assert!(seen.iter().any(|event| matches!(
+        event,
+        SessionEvent::FileChanges { id, edits }
+            if id == "call_2203903479156872752" && edits[0].path == "/workspace/notes.txt"
+    )));
+    assert!(seen.iter().any(|event| matches!(event, SessionEvent::ContextUsage { total_tokens: 13116, .. })));
+    assert!(matches!(seen.last(), Some(SessionEvent::TurnEnded { outcome: TurnOutcome::Completed, .. })));
+    let answers: Vec<(&Value, &Value)> = sent
+        .iter()
+        .filter(|sent| sent.get("method").is_none())
+        .map(|sent| (&sent["id"], &sent["result"]["outcome"]["optionId"]))
+        .collect();
+    assert_eq!(answers, [(&json!("1"), &json!("allow")), (&json!("2"), &json!("allow"))]);
 }

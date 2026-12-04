@@ -152,8 +152,9 @@ struct Wire {
     pending: HashMap<u64, SyncSender<Result<Value, String>>>,
     /// `session/prompt` ids still waiting for their result, oldest first.
     prompts: VecDeque<u64>,
-    /// Options from a `session/request_permission`, by its JSON-RPC id.
-    permissions: HashMap<String, Vec<Value>>,
+    /// A `session/request_permission`'s JSON-RPC id, which may be a number
+    /// or a string, and its options, by that id as text.
+    permissions: HashMap<String, (Value, Vec<Value>)>,
     session_id: String,
     /// The `session/load` still open. Until it answers, `session/update`s
     /// replay the conversation the Thread already holds.
@@ -345,13 +346,10 @@ impl AcpSession {
     }
 
     pub fn respond_to_decision(&mut self, id: &str, answer: DecisionAnswer) -> io::Result<()> {
-        let options = lock(&self.wire)
+        let (rpc_id, options) = lock(&self.wire)
             .permissions
             .remove(id)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "that permission request is gone"))?;
-        let rpc_id: u64 = id
-            .parse()
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "permission request id is not numeric"))?;
         write_msg(
             &self.wire,
             &json!({"jsonrpc": "2.0", "id": rpc_id, "result": update::permission_result(&options, &answer)}),
@@ -549,14 +547,16 @@ fn read_stdout(stdout: impl Read, wire: Arc<Mutex<Wire>>, events: SyncSender<Ses
 
 fn dispatch(value: &Value, wire: &Mutex<Wire>, events: &SyncSender<SessionEvent>) {
     let method = value.get("method").and_then(Value::as_str);
-    let id = value.get("id").and_then(Value::as_u64);
+    // agy 1.5.23 numbers its own requests with strings ("1").
+    let id = value.get("id").filter(|id| id.is_u64() || id.is_string());
     match (method, id) {
-        (Some("session/request_permission"), Some(id)) => {
+        (Some("session/request_permission"), Some(rpc_id)) => {
+            let key = rpc_id.as_str().map_or_else(|| rpc_id.to_string(), str::to_string);
             let params = value.get("params").unwrap_or(&Value::Null);
             let options = params.get("options").and_then(Value::as_array).cloned().unwrap_or_default();
-            lock(wire).permissions.insert(id.to_string(), options);
+            lock(wire).permissions.insert(key.clone(), (rpc_id.clone(), options));
             let _ = events.send(SessionEvent::DecisionRequested {
-                decision: update::permission_decision(&id.to_string(), params),
+                decision: update::permission_decision(&key, params),
             });
         }
         (Some(method), Some(id)) => {
@@ -581,6 +581,9 @@ fn dispatch(value: &Value, wire: &Mutex<Wire>, events: &SyncSender<SessionEvent>
             }
         }
         (None, Some(id)) => {
+            let Some(id) = id.as_u64() else {
+                return;
+            };
             let prompt = {
                 let mut wire = lock(wire);
                 if wire.loading == Some(id) {
