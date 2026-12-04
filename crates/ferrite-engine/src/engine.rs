@@ -100,6 +100,9 @@ pub struct Launch {
     /// The most its agent may do without asking (`thread.start`'s
     /// `mode`), kept for its life: every Session starts within it.
     pub cap: Option<ferrite_core::runtime_mode::RuntimeMode>,
+    /// The permission mode the Session starts in (a draft's picker);
+    /// `None` follows the machine's defaults.
+    pub permission_mode: Option<String>,
 }
 
 /// Everything one spawn needs, in one struct: every path that starts a
@@ -1596,6 +1599,7 @@ impl Engine {
             delegated_from,
             request,
             cap,
+            permission_mode,
             ..
         } = launch;
         let root =
@@ -1731,7 +1735,7 @@ impl Engine {
             effort: effort.as_deref(),
             resume: resume.as_deref(),
             resume_at: None,
-            permission_mode: None,
+            permission_mode: permission_mode.as_deref(),
             cwd: checkout::effective_cwd(None, Some(&binding)),
             name: None,
             additional_directories: project_additional_directories(
@@ -1825,7 +1829,7 @@ impl Engine {
         prompt: &str,
         effort: Option<String>,
     ) -> io::Result<ThreadId> {
-        self.begin_bootstrap(choice, workspace, prompt, effort)
+        self.begin_bootstrap(choice, workspace, prompt, effort, None)
     }
 
     fn begin_bootstrap(
@@ -1834,12 +1838,16 @@ impl Engine {
         workspace: WorkspaceChoice,
         prompt: &str,
         effort: Option<String>,
+        permission_mode: Option<String>,
     ) -> io::Result<ThreadId> {
         let id = self.open_choice(
             choice,
             workspace,
             effort,
-            Launch::default(),
+            Launch {
+                permission_mode,
+                ..Launch::default()
+            },
             MakeCheckout::InFirstStart,
         )?;
         let pending = PendingBootstrap {
@@ -5427,8 +5435,9 @@ impl Engine {
         workspace: WorkspaceChoice,
         prompt: &str,
         effort: Option<String>,
+        permission_mode: Option<String>,
     ) -> io::Result<Option<ThreadId>> {
-        let thread = self.begin_bootstrap(choice, workspace, prompt, effort)?;
+        let thread = self.begin_bootstrap(choice, workspace, prompt, effort, permission_mode)?;
         match self.bootstraps.get_mut(&thread) {
             Some(pending) => {
                 pending.draft = Some(draft);

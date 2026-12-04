@@ -947,21 +947,62 @@ fn ferrites_effort_row_replaces_the_providers_and_a_typed_level_is_honoured(
 }
 
 /// A new thread's foot says its permission mode where a live Thread's
-/// picker stands, at the foot's left, the model at its right: the mode a
-/// new Thread starts in, with no menu yet.
+/// picker stands, at the foot's left, the model at its right; clicking it
+/// opens the Permissions menu for the draft's provider and the first send
+/// starts the Session with the chosen mode.
 #[gpui::test]
 fn a_draft_says_its_permission_mode(cx: &mut TestAppContext) {
-    let (core, _fake) = cockpit("draft-mode", 0);
+    let (core, fake) = cockpit("draft-mode", 0);
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1400.), px(800.)));
+    let dir = scratch("draft-mode-repo");
+    std::fs::create_dir_all(&dir).unwrap();
+    view.update(cx, |view, cx| {
+        view.aim_launch(&dir, cx);
+        let index = view.focused(cx);
+        let _ = view.panes[index].update_draft(cx, |draft| {
+            draft.binding.choose_provider(
+                ProviderChoice {
+                    provider: Provider::Gemini,
+                    model: Some("gemini-4-neon".into()),
+                },
+                &[],
+            );
+        });
+    });
     tick(cx);
+
     let index = view.read_with(cx, |view, cx| view.focused(cx));
     let mode = cx
         .debug_bounds(Box::leak(format!("draft-mode-{index}").into_boxed_str()))
-        .expect("the draft's permission word");
+        .expect("the draft's permission chip");
     let model = cx.debug_bounds("draft-model-picker").expect("the model chip");
     assert!(mode.right() < model.left(), "it leads the model: {mode:?} {model:?}");
+
+    cx.simulate_click(mode.center(), gpui::Modifiers::none());
+    tick(cx);
+    assert!(cx.debug_bounds("mode-menu").is_some(), "mode menu opens on a draft");
+
+    // Auto is sorted first (`mode-segment-0`).
+    let auto = cx.debug_bounds("mode-segment-0").expect("Auto row");
+    cx.simulate_click(auto.center(), gpui::Modifiers::none());
+    tick(cx);
+    assert!(cx.debug_bounds("mode-menu").is_none(), "picking shuts the menu");
+    view.read_with(cx, |view, cx| {
+        let draft = view.panes[index].read(cx).draft().expect("still a draft");
+        assert_eq!(draft.binding.permission_mode(), Some("auto"));
+    });
+
+    cx.simulate_input("hello neon");
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    assert_eq!(fake.spawned.borrow().last().map(|c| c.provider), Some(Provider::Gemini));
+    assert_eq!(
+        fake.spawned_modes.borrow().last().and_then(|m| m.as_deref()),
+        Some("auto"),
+        "the chosen draft permission mode reaches SpawnRequest"
+    );
 }
 
 

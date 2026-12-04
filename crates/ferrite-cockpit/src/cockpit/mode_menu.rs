@@ -11,22 +11,60 @@
 use super::*;
 use ferrite_ui::theme::*;
 
-/// The open menu: the Session it is on.
+/// Whose permission menu is open: a live Thread's Session or a draft before
+/// its first send.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ModeTarget {
+    Thread { thread: ThreadKey, generation: u64 },
+    Draft(ferrite_core::roster::DraftId),
+}
+
+/// The open menu: the Session or draft it is on.
 pub(super) struct ModeMenu {
-    pub(super) thread: ThreadKey,
-    pub(super) generation: u64,
+    pub(super) target: ModeTarget,
+}
+
+impl ModeMenu {
+    pub(super) fn thread(thread: ThreadKey, generation: u64) -> Self {
+        Self {
+            target: ModeTarget::Thread { thread, generation },
+        }
+    }
+
+    pub(super) fn draft(draft: ferrite_core::roster::DraftId) -> Self {
+        Self {
+            target: ModeTarget::Draft(draft),
+        }
+    }
+
+    pub(super) fn pane(&self) -> PaneIdentity {
+        match self.target {
+            ModeTarget::Thread { thread, .. } => PaneIdentity::Thread(thread),
+            ModeTarget::Draft(id) => PaneIdentity::Draft(id),
+        }
+    }
 }
 
 impl CockpitView {
     /// Open the permission menu on `thread`'s Session, or shut it.
     pub(super) fn toggle_mode_menu(&mut self, thread: ThreadKey, generation: u64, cx: &mut Context<Self>) {
-        if self
-            .mode_menu()
-            .is_some_and(|open| (open.thread, open.generation) == (thread, generation))
-        {
+        self.toggle_mode_target(ModeTarget::Thread { thread, generation }, cx);
+    }
+
+    /// Open the permission menu on draft `draft`, or shut it.
+    pub(super) fn toggle_draft_mode_menu(
+        &mut self,
+        draft: ferrite_core::roster::DraftId,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_mode_target(ModeTarget::Draft(draft), cx);
+    }
+
+    fn toggle_mode_target(&mut self, target: ModeTarget, cx: &mut Context<Self>) {
+        if self.mode_menu().is_some_and(|open| open.target == target) {
             self.close_popup(cx);
         } else {
-            self.show_popup(Popup::Mode(ModeMenu { thread, generation }), cx);
+            self.show_popup(Popup::Mode(ModeMenu { target }), cx);
         }
     }
 
@@ -38,7 +76,7 @@ impl CockpitView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let trigger = self.hang_from(&ferrite_pane::cell::mode_chip_trigger(menu.thread), window)?;
+        let trigger = self.hang_from(&ferrite_pane::cell::mode_chip_trigger(menu.pane()), window)?;
         let surface = self.mode_menu_surface(menu, cx)?;
         Some(
             anchored()
@@ -50,40 +88,67 @@ impl CockpitView {
         )
     }
 
-    /// The menu for `menu`'s Session, none once another one runs.
+    /// The menu for `menu`'s Session or draft, none once it has gone.
     fn mode_menu_surface(&self, menu: &ModeMenu, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        Some(ModeSegments::of(menu, &self.cockpit.read(cx).thread(menu.thread)?)?.render(cx))
+        let segments = match menu.target {
+            ModeTarget::Thread { thread, generation } => {
+                ModeSegments::of_thread(thread, generation, &self.cockpit.read(cx).thread(thread)?)?
+            }
+            ModeTarget::Draft(id) => {
+                let index = self.index_of(PaneIdentity::Draft(id))?;
+                let draft = self.panes[index].read(cx).draft()?;
+                let provider = draft.binding.provider().provider;
+                let current = draft
+                    .binding
+                    .permission_mode()
+                    .unwrap_or_else(|| self.prefs.settings.permission_mode_for(provider))
+                    .to_string();
+                ModeSegments::of_draft(id, provider, current)
+            }
+        };
+        Some(segments.render(cx))
     }
 }
 
-/// The menu as it reads: the Session's modes in Claude's order (`Auto`
-/// first) and the mode in force.
+/// The menu as it reads: the Session's or provider's modes in Claude's order
+/// (`Auto` first) and the mode in force.
 struct ModeSegments {
-    thread: ThreadKey,
-    generation: u64,
+    target: ModeTarget,
     modes: Vec<ferrite_core::PermissionModeChoice>,
     current: String,
 }
 
 impl ModeSegments {
-    fn of(menu: &ModeMenu, open: &ThreadView) -> Option<Self> {
-        if open.generation() != menu.generation {
+    fn of_thread(thread: ThreadKey, generation: u64, open: &ThreadView) -> Option<Self> {
+        if open.generation() != generation {
             return None;
         }
         let mut modes = open.permission_modes();
         modes.sort_by_key(|choice| choice.value != "auto");
         Some(Self {
-            thread: menu.thread,
-            generation: menu.generation,
+            target: ModeTarget::Thread { thread, generation },
             current: open.permission_mode().unwrap_or("default").to_string(),
             modes,
         })
     }
 
+    fn of_draft(
+        draft: ferrite_core::roster::DraftId,
+        provider: Provider,
+        current: String,
+    ) -> Self {
+        let mut modes = ferrite_core::runtime_mode::permission_modes(provider);
+        modes.sort_by_key(|choice| choice.value != "auto");
+        Self {
+            target: ModeTarget::Draft(draft),
+            current,
+            modes,
+        }
+    }
+
     fn render(self, cx: &mut Context<CockpitView>) -> Stateful<Div> {
         let Self {
-            thread,
-            generation,
+            target,
             modes,
             current,
         } = self;
@@ -112,7 +177,14 @@ impl ModeSegments {
                         cx.listener(move |view, _: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
                             view.close_popup(cx);
-                            view.request_mode(thread, generation, value.clone(), window, cx);
+                            match target {
+                                ModeTarget::Thread { thread, generation } => {
+                                    view.request_mode(thread, generation, value.clone(), window, cx);
+                                }
+                                ModeTarget::Draft(draft) => {
+                                    view.request_draft_mode(draft, value.clone(), window, cx);
+                                }
+                            }
                             cx.notify();
                         }),
                     ),
@@ -123,6 +195,64 @@ impl ModeSegments {
 }
 
 impl CockpitView {
+    /// A pick of permission mode `mode` on a draft before its first send.
+    /// Modes that stop asking (`theme::mode_stops_asking`) are confirmed
+    /// first, as on a live Thread.
+    pub(super) fn request_draft_mode(
+        &mut self,
+        draft: ferrite_core::roster::DraftId,
+        mode: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let standing = self
+            .index_of(PaneIdentity::Draft(draft))
+            .and_then(|index| self.panes[index].read(cx).draft())
+            .is_some_and(|binding| {
+                let provider = binding.binding.provider().provider;
+                let current = binding
+                    .binding
+                    .permission_mode()
+                    .unwrap_or_else(|| self.prefs.settings.permission_mode_for(provider));
+                current == mode
+            });
+        if standing || !ferrite_ui::theme::mode_stops_asking(&mode) {
+            self.apply_draft_mode(draft, mode, cx);
+            return;
+        }
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            "Stop asking before changes?",
+            Some("The agent will run commands and edit files without asking you first. Only do this in a folder you trust."),
+            &["Turn on", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |view, cx| {
+            if answer.await == Ok(0) {
+                let _ = view.update(cx, |view, cx| {
+                    view.apply_draft_mode(draft, mode, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn apply_draft_mode(
+        &mut self,
+        draft: ferrite_core::roster::DraftId,
+        mode: String,
+        cx: &mut Context<Self>,
+    ) {
+        let identity = PaneIdentity::Draft(draft);
+        let Some(index) = self.index_of(identity) else {
+            return;
+        };
+        let _ = self.panes[index]
+            .update_draft(cx, |binding| binding.binding.choose_permission_mode(Some(mode)));
+        self.keep_draft(identity, cx);
+        self.notify_part(parts::Part::Pane(identity), cx);
+    }
+
     /// A pick of permission mode `mode`. A mode that stops asking
     /// (`theme::mode_stops_asking`) is confirmed first, as Codex confirms
     /// Full access; any other goes at once.

@@ -2702,6 +2702,7 @@ impl Cockpit {
         workspace: WorkspaceChoice,
         prompt: &str,
         effort: Option<String>,
+        permission_mode: Option<String>,
     ) -> io::Result<Option<Bootstrapped>> {
         if self.draft_starting(draft) {
             return Ok(None);
@@ -2713,6 +2714,7 @@ impl Cockpit {
             provider: choice.provider,
             model: choice.model,
             effort,
+            permission_mode,
             workspace: (&workspace).into(),
             prompt: prompt.to_string(),
             group: None,

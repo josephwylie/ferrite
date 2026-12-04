@@ -319,6 +319,7 @@ pub fn commands(value: Option<&Value>) -> Vec<SessionCommand> {
         .into_iter()
         .flatten()
         .filter_map(|command| {
+            let builtin = command.get("builtin").and_then(Value::as_bool) == Some(true);
             Some(SessionCommand {
                 name: command.get("name")?.as_str()?.into(),
                 description: command
@@ -327,7 +328,11 @@ pub fn commands(value: Option<&Value>) -> Vec<SessionCommand> {
                     .unwrap_or("")
                     .into(),
                 path: None,
-                source: None,
+                source: Some(if builtin {
+                    ferrite_core::CommandSource::BuiltIn
+                } else {
+                    ferrite_core::CommandSource::Skill
+                }),
             })
         })
         .collect()

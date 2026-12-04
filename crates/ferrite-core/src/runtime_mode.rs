@@ -181,6 +181,48 @@ impl RuntimeMode {
     }
 }
 
+/// The permission modes `provider` accepts when starting a Session, in its
+/// own words and labels (used by the draft picker before a Session runs).
+pub fn permission_modes(provider: Provider) -> Vec<crate::PermissionModeChoice> {
+    let choices: &[(&str, &str)] = match provider {
+        Provider::Claude => &[
+            ("default", "Default"),
+            ("acceptEdits", "Accept edits"),
+            ("plan", "Plan"),
+            ("dontAsk", "Don't ask"),
+            ("bypassPermissions", "Bypass permissions"),
+            ("auto", "Auto"),
+        ],
+        Provider::Codex => &[
+            ("untrusted", "Ask for untrusted commands"),
+            ("on-request", "Ask as needed"),
+            ("never", "Never ask"),
+        ],
+        Provider::Grok => &[
+            ("default", "Ask"),
+            ("acceptEdits", "Accept edits"),
+            ("plan", "Plan"),
+            ("dontAsk", "Don't ask"),
+            ("auto", "Auto"),
+            ("bypassPermissions", "Bypass permissions"),
+        ],
+        Provider::Gemini => &[
+            ("default", "Default"),
+            ("accept-edits", "Accept edits"),
+            ("auto", "Auto"),
+            ("plan", "Plan"),
+            ("dangerously-skip-permissions", "Skip permissions"),
+        ],
+    };
+    choices
+        .iter()
+        .map(|(value, label)| crate::PermissionModeChoice {
+            value: (*value).into(),
+            label: (*label).into(),
+        })
+        .collect()
+}
+
 /// Claude's permission mode when nothing names one.
 const CLAUDE_DEFAULT: &str = "default";
 const GEMINI_DEFAULT: &str = "default";

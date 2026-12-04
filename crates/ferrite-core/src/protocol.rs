@@ -238,6 +238,8 @@ pub enum Op {
         model: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        permission_mode: Option<String>,
         workspace: WireChoice,
         prompt: String,
         /// Retired with Groups: never sent, and ignored.

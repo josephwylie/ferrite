@@ -14,6 +14,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -22,7 +23,8 @@ use std::time::Duration;
 use ferrite_core::provider::Provider;
 use ferrite_core::spawn::{AgentEnvironment, NoConsoleWindow};
 use ferrite_core::{
-    ControlKind, DecisionAnswer, ModelInfo, PermissionModeChoice, RunState, SessionControl, SessionEvent,
+    ControlKind, DecisionAnswer, ModelInfo, PermissionModeChoice, QueueEvent, QueuedPrompt,
+    RateLimitWindow, RunState, SessionControl, SessionEvent, TurnOutcome,
 };
 use serde_json::{json, Value};
 
@@ -52,6 +54,9 @@ pub(crate) struct Dialect {
     /// Whether the model, effort and mode are set on the new session, not
     /// by `args`.
     pub tunes_session: bool,
+    /// Optional out-of-band account quota reader (`<cli> usage --json`),
+    /// run off the UI thread.
+    pub fetch_limits: Option<fn(&str) -> Option<(Option<RateLimitWindow>, Option<RateLimitWindow>)>>,
 }
 
 pub(crate) fn dialect(provider: Provider) -> &'static Dialect {
@@ -151,6 +156,8 @@ struct Wire {
     pending: HashMap<u64, SyncSender<Result<Value, String>>>,
     /// `session/prompt` ids still waiting for their result, oldest first.
     prompts: VecDeque<u64>,
+    /// Prompts queued while a turn is running, oldest first.
+    queued: VecDeque<QueuedPrompt>,
     /// A `session/request_permission`'s JSON-RPC id, a number or a string,
     /// and its options.
     permissions: HashMap<String, (Value, Vec<Value>)>,
@@ -196,16 +203,24 @@ impl AcpSession {
             next_id: 1,
             pending: HashMap::new(),
             prompts: VecDeque::new(),
+            queued: VecDeque::new(),
             permissions: HashMap::new(),
             session_id: String::new(),
             loading: None,
         }));
         let (events_tx, events) = sync_channel(EVENT_CHANNEL_CAPACITY);
+        let dialect = dialect(provider);
+        let limits = dialect.fetch_limits.map(|fetch| LimitsPoll {
+            program: config.program.clone(),
+            fetch,
+            in_flight: Arc::new(AtomicBool::new(false)),
+        });
         let reader_wire = Arc::clone(&wire);
         let reader_tx = events_tx.clone();
+        let reader_limits = limits.clone();
         thread::Builder::new()
             .name("ferrite-acp".into())
-            .spawn(move || read_stdout(stdout, reader_wire, reader_tx))
+            .spawn(move || read_stdout(stdout, reader_wire, reader_tx, reader_limits))
             .map_err(AcpSpawnError::Io)?;
         thread::Builder::new()
             .name("ferrite-acp-err".into())
@@ -218,10 +233,13 @@ impl AcpSession {
             })
             .map_err(AcpSpawnError::Io)?;
         let live_modes = handshake(&wire, &config, &version, &events_tx)?;
+        if let Some(limits) = limits {
+            limits.spawn(events_tx.clone());
+        }
         let fixed_mode = config.permission_mode.filter(|mode| !live_modes.contains(mode));
         Ok(Self {
             provider,
-            dialect: dialect(provider),
+            dialect,
             wire,
             tree: Mutex::new(Some(tree)),
             events_tx,
@@ -236,9 +254,29 @@ impl AcpSession {
     }
 
     pub fn permission_modes(&self) -> Vec<PermissionModeChoice> {
+        // A mode only a start flag sets (`--dangerously-skip-permissions`)
+        // cannot be entered or left live (just as Claude hides bypass unless
+        // launched in it): offer only the modes `session/set_mode` accepts.
+        if let Some(fixed) = &self.fixed_mode {
+            let label = self
+                .dialect
+                .permission_modes
+                .iter()
+                .find(|(value, _)| *value == fixed)
+                .map_or(fixed.as_str(), |(_, label)| *label);
+            return vec![PermissionModeChoice {
+                value: fixed.clone(),
+                label: label.into(),
+            }];
+        }
         self.dialect
             .permission_modes
             .iter()
+            .filter(|(value, _)| {
+                !self.dialect.set_mode
+                    || self.live_modes.is_empty()
+                    || self.live_modes.iter().any(|live| live == value)
+            })
             .map(|(value, label)| PermissionModeChoice {
                 value: (*value).into(),
                 label: (*label).into(),
@@ -272,7 +310,9 @@ impl AcpSession {
     }
 
     pub fn supports_control(&self, kind: ControlKind) -> bool {
-        kind == ControlKind::SetPermissionMode && self.dialect.set_mode
+        kind == ControlKind::SetPermissionMode
+            && self.dialect.set_mode
+            && self.fixed_mode.is_none()
     }
 
     pub fn control(&mut self, action: SessionControl) -> io::Result<()> {
@@ -309,30 +349,49 @@ impl AcpSession {
     }
 
     pub fn send(&mut self, text: &str) -> io::Result<()> {
-        let prompt = json!([{"type": "text", "text": text}]);
-        let (id, message) = {
+        send_prompt(&self.wire, &self.events_tx, text, None)
+    }
+
+    pub fn enqueue(&mut self, client_id: &str, text: &str) -> io::Result<()> {
+        let queued = {
             let mut wire = lock(&self.wire);
-            let id = wire.next_id;
-            wire.next_id += 1;
-            wire.prompts.push_back(id);
-            let session_id = wire.session_id.clone();
-            (
-                id,
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "method": "session/prompt",
-                    "params": {"sessionId": session_id, "prompt": prompt},
-                }),
-            )
+            if wire.prompts.is_empty() {
+                None
+            } else {
+                let item = QueuedPrompt {
+                    id: client_id.into(),
+                    client_id: client_id.into(),
+                    text: text.into(),
+                };
+                wire.queued.push_back(item.clone());
+                Some(item)
+            }
         };
-        if let Err(error) = write_msg(&self.wire, &message) {
-            lock(&self.wire).prompts.retain(|prompt| *prompt != id);
-            return Err(error);
+        if let Some(item) = queued {
+            let _ = self
+                .events_tx
+                .send(SessionEvent::Queue(QueueEvent::Accepted(item)));
+            return Ok(());
         }
-        let _ = self.events_tx.send(SessionEvent::RunState {
-            state: RunState::Running,
-        });
+        send_prompt(&self.wire, &self.events_tx, text, Some(client_id))
+    }
+
+    pub fn cancel_queued(&mut self, id: &str) -> io::Result<()> {
+        let cancelled = {
+            let mut wire = lock(&self.wire);
+            wire.queued
+                .iter()
+                .position(|item| item.id == id)
+                .map(|at| wire.queued.remove(at))
+                .is_some()
+        };
+        let _ = self
+            .events_tx
+            .send(SessionEvent::Queue(QueueEvent::Cancelled {
+                id: id.into(),
+                cancelled,
+                error: None,
+            }));
         Ok(())
     }
 
@@ -532,17 +591,120 @@ fn call(wire: &Mutex<Wire>, method: &str, params: Value) -> io::Result<Receiver<
     Ok(rx)
 }
 
-fn read_stdout(stdout: impl Read, wire: Arc<Mutex<Wire>>, events: SyncSender<SessionEvent>) {
+#[derive(Clone)]
+struct LimitsPoll {
+    program: String,
+    fetch: fn(&str) -> Option<(Option<RateLimitWindow>, Option<RateLimitWindow>)>,
+    in_flight: Arc<AtomicBool>,
+}
+
+impl LimitsPoll {
+    fn spawn(&self, events: SyncSender<SessionEvent>) {
+        if self
+            .in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let program = self.program.clone();
+        let fetch = self.fetch;
+        let in_flight = Arc::clone(&self.in_flight);
+        let _ = thread::Builder::new()
+            .name("ferrite-acp-limits".into())
+            .spawn(move || {
+                let result = fetch(&program);
+                in_flight.store(false, Ordering::Release);
+                if let Some((five_hour, weekly)) = result {
+                    let _ = events.send(SessionEvent::RateLimits { five_hour, weekly });
+                }
+            });
+    }
+}
+
+fn send_prompt(
+    wire: &Mutex<Wire>,
+    events: &SyncSender<SessionEvent>,
+    text: &str,
+    queued_client_id: Option<&str>,
+) -> io::Result<()> {
+    let prompt = json!([{"type": "text", "text": text}]);
+    let (id, message) = {
+        let mut wire = lock(wire);
+        let id = wire.next_id;
+        wire.next_id += 1;
+        wire.prompts.push_back(id);
+        let session_id = wire.session_id.clone();
+        (
+            id,
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "session/prompt",
+                "params": {"sessionId": session_id, "prompt": prompt},
+            }),
+        )
+    };
+    if let Err(error) = write_msg(wire, &message) {
+        lock(wire).prompts.retain(|prompt| *prompt != id);
+        return Err(error);
+    }
+    if let Some(client_id) = queued_client_id {
+        let _ = events.send(SessionEvent::Queue(QueueEvent::Started {
+            client_id: client_id.into(),
+            text: Some(text.into()),
+            historical: false,
+        }));
+    }
+    let _ = events.send(SessionEvent::RunState {
+        state: RunState::Running,
+    });
+    Ok(())
+}
+
+fn drain_queued(wire: &Mutex<Wire>, events: &SyncSender<SessionEvent>, outcome: &TurnOutcome) {
+    if !matches!(outcome, TurnOutcome::Completed | TurnOutcome::Interrupted) {
+        return;
+    }
+    let next = {
+        let mut wire = lock(wire);
+        if !wire.prompts.is_empty() {
+            return;
+        }
+        wire.queued.pop_front()
+    };
+    let Some(next) = next else {
+        return;
+    };
+    if let Err(error) = send_prompt(wire, events, &next.text, Some(&next.client_id)) {
+        let _ = events.send(SessionEvent::Queue(QueueEvent::Failed {
+            client_id: next.client_id,
+            error: error.to_string(),
+        }));
+    }
+}
+
+fn read_stdout(
+    stdout: impl Read,
+    wire: Arc<Mutex<Wire>>,
+    events: SyncSender<SessionEvent>,
+    limits: Option<LimitsPoll>,
+) {
     let mut reader = BufReader::new(stdout);
     let mut line = Vec::new();
     while let Ok(1..) = super::read_line(&mut reader, &mut line) {
         if let Ok(value) = serde_json::from_slice::<Value>(&line) {
-            dispatch(&value, &wire, &events);
+            dispatch(&value, &wire, &events, limits.as_ref());
         }
     }
 }
 
-fn dispatch(value: &Value, wire: &Mutex<Wire>, events: &SyncSender<SessionEvent>) {
+fn dispatch(
+    value: &Value,
+    wire: &Mutex<Wire>,
+    events: &SyncSender<SessionEvent>,
+    limits: Option<&LimitsPoll>,
+) {
     let method = value.get("method").and_then(Value::as_str);
     // agy 1.5.23 numbers its own requests with strings ("1").
     let id = value.get("id").filter(|id| id.is_u64() || id.is_string());
@@ -567,14 +729,27 @@ fn dispatch(value: &Value, wire: &Mutex<Wire>, events: &SyncSender<SessionEvent>
             );
         }
         (Some(_), None) => {
-            if lock(wire).loading.is_some() {
-                return;
-            }
+            let loading = lock(wire).loading.is_some();
             for event in update::notification_events(value) {
-                if matches!(event, SessionEvent::TurnEnded { .. }) && lock(wire).prompts.pop_front().is_none() {
+                if loading && !matches!(event, SessionEvent::Commands { .. }) {
                     continue;
                 }
+                let ended = match &event {
+                    SessionEvent::TurnEnded { outcome, .. } => {
+                        if lock(wire).prompts.pop_front().is_none() {
+                            continue;
+                        }
+                        Some(outcome.clone())
+                    }
+                    _ => None,
+                };
                 let _ = events.send(event);
+                if let Some(outcome) = ended {
+                    if let Some(limits) = limits {
+                        limits.spawn(events.clone());
+                    }
+                    drain_queued(wire, events, &outcome);
+                }
             }
         }
         (None, Some(id)) => {
@@ -590,10 +765,15 @@ fn dispatch(value: &Value, wire: &Mutex<Wire>, events: &SyncSender<SessionEvent>
                 at.map(|at| wire.prompts.remove(at)).is_some()
             };
             if prompt {
+                let outcome = update::response_outcome(value);
                 let _ = events.send(SessionEvent::TurnEnded {
-                    outcome: update::response_outcome(value),
+                    outcome: outcome.clone(),
                     cost_usd: None,
                 });
+                if let Some(limits) = limits {
+                    limits.spawn(events.clone());
+                }
+                drain_queued(wire, events, &outcome);
             }
             if let Some(waiter) = lock(wire).pending.remove(&id) {
                 let _ = waiter.send(match value.get("error") {

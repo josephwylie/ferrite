@@ -926,9 +926,14 @@ impl CockpitView {
             Command::Model,
         );
         add(ladder, "Effort".into(), "/effort", None, Command::Effort);
+        let focused_draft = self
+            .panes
+            .get(self.focused(cx))
+            .and_then(|pane| pane.identity.draft());
         add(
-            supports(ferrite_core::ControlKind::SetPermissionMode)
-                && open.is_some_and(|open| !open.permission_modes().is_empty()),
+            (supports(ferrite_core::ControlKind::SetPermissionMode)
+                && open.is_some_and(|open| !open.permission_modes().is_empty()))
+                || focused_draft.is_some(),
             "Permission mode".into(),
             "",
             bound_chord("status::CycleMode"),
@@ -1128,9 +1133,15 @@ impl CockpitView {
             Command::PermissionMode => {
                 if let (Some(thread), Some(generation)) = (thread, generation) {
                     self.show_popup(
-                        Popup::Mode(super::mode_menu::ModeMenu { thread, generation }),
+                        Popup::Mode(super::mode_menu::ModeMenu::thread(thread, generation)),
                         cx,
                     );
+                } else if let Some(draft) = self
+                    .panes
+                    .get(self.focused(cx))
+                    .and_then(|pane| pane.identity.draft())
+                {
+                    self.show_popup(Popup::Mode(super::mode_menu::ModeMenu::draft(draft)), cx);
                 }
             }
             Command::RefreshMcp => {
@@ -1285,6 +1296,28 @@ impl CockpitView {
     /// Session that offers no modes keeps ⇧⇥'s old step: back through the
     /// Pane's files, tool calls and code actions.
     pub(super) fn cycle_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((draft, next)) = self.panes.get(self.focused(cx)).and_then(|pane| {
+            let id = pane.identity.draft()?;
+            let draft = pane.read(cx).draft()?;
+            let provider = draft.binding.provider().provider;
+            let current = draft
+                .binding
+                .permission_mode()
+                .unwrap_or_else(|| self.prefs.settings.permission_mode_for(provider));
+            let modes: Vec<String> = ferrite_core::runtime_mode::permission_modes(provider)
+                .into_iter()
+                .map(|choice| choice.value)
+                .filter(|mode| {
+                    crate::status::cycles(mode) && !ferrite_ui::theme::mode_stops_asking(mode)
+                })
+                .collect();
+            let next = crate::status::next_mode(Some(current), &modes)?.to_string();
+            Some((id, next))
+        }) {
+            self.request_draft_mode(draft, next, window, cx);
+            cx.notify();
+            return;
+        }
         let step = self.focused_thread(cx).and_then(|thread| {
             let open = self.cockpit.read(cx).thread(thread)?;
             if !open.supports_control(ferrite_core::ControlKind::SetPermissionMode) {

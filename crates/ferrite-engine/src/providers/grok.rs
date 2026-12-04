@@ -27,6 +27,7 @@ pub(crate) const DIALECT: Dialect = Dialect {
     model_rows: update::model_rows,
     list_models,
     tunes_session: false,
+    fetch_limits: None,
 };
 
 /// `grok … agent … stdio`, every flag in the order `grok 1.0.100 --help`

@@ -2352,13 +2352,25 @@ impl Transcript {
                 self.hooks.insert(id, (name, outcome));
                 Update::default()
             }
-            Input::Event(SessionEvent::ControlRefused { control, message }) => {
-                if let crate::SessionControl::StopTask { id } = control {
+            Input::Event(SessionEvent::ControlRefused { control, message }) => match control {
+                crate::SessionControl::StopTask { id } => {
                     let refusals = self.stop_refusals.entry(id).or_default();
                     *refusals = (refusals.0 + 1, message);
+                    Update::default()
                 }
-                Update::default()
-            }
+                crate::SessionControl::SetPermissionMode { .. } => {
+                    if matches!(self.blocks.last(), Some(Block { body: Body::Notice(last), .. }) if *last == message)
+                    {
+                        Update::default()
+                    } else {
+                        Update {
+                            dirty: vec![self.push(Body::Notice(message))],
+                            ..Update::default()
+                        }
+                    }
+                }
+                _ => Update::default(),
+            },
             Input::Event(SessionEvent::Handshake { version, tools }) => {
                 self.cli_version = Some(version);
                 self.cli_tools = tools;
@@ -4945,6 +4957,28 @@ mod tests {
         transcript.apply(Input::Notice("send failed: broken pipe".into()));
         transcript.apply(failed());
         assert_eq!(notices(&transcript), 3, "a notice after another says something new");
+    }
+
+    #[test]
+    fn a_refused_permission_mode_change_becomes_a_notice() {
+        let mut transcript = Transcript::default();
+        let refusal = || {
+            Input::Event(SessionEvent::ControlRefused {
+                control: crate::SessionControl::SetPermissionMode {
+                    mode: "plan".into(),
+                },
+                message: "Plan mode is off in this folder.".into(),
+            })
+        };
+
+        let first = transcript.apply(refusal());
+        assert_eq!(first.dirty.len(), 1);
+        let last = transcript.blocks().last().unwrap();
+        assert!(matches!(last.body, Body::Notice(_)));
+        assert_eq!(body_text(last), "Plan mode is off in this folder.");
+
+        let repeat = transcript.apply(refusal());
+        assert!(repeat.dirty.is_empty(), "back-to-back identical refusals dedupe");
     }
 
     fn reasoning(text: &str, summary_index: u64) -> Input {

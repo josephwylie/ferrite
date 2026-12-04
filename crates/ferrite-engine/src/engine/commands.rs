@@ -326,6 +326,7 @@ impl Engine {
             provider,
             model,
             effort,
+            permission_mode,
             workspace,
             prompt,
             ..
@@ -338,7 +339,7 @@ impl Engine {
             provider: *provider,
             model: model.clone(),
         };
-        self.bootstrap_draft(tag, choice, workspace, prompt, effort.clone())
+        self.bootstrap_draft(tag, choice, workspace, prompt, effort.clone(), permission_mode.clone())
             .map_err(failed)
     }
 

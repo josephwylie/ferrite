@@ -2,7 +2,7 @@ use std::io;
 use std::process::Command;
 
 use ferrite_core::spawn::{AgentEnvironment, NoConsoleWindow};
-use ferrite_core::ModelInfo;
+use ferrite_core::{ModelInfo, RateLimitWindow};
 use serde_json::{json, Value};
 
 use super::acp::{AcpConfig, Dialect};
@@ -23,6 +23,7 @@ pub(crate) const DIALECT: Dialect = Dialect {
     model_rows,
     list_models,
     tunes_session: true,
+    fetch_limits: Some(fetch_limits),
 };
 
 const SKIP_PERMISSIONS: &str = "dangerously-skip-permissions";
@@ -111,6 +112,62 @@ fn list_models(program: &str) -> io::Result<Vec<ModelInfo>> {
         return Err(io::Error::other(format!("agy models listed nothing: {}", said.trim())));
     }
     Ok(models)
+}
+
+/// `agy usage --json` on 1.5.23: quota groups with `5h` and `weekly` buckets
+/// reporting `remaining_fraction` and RFC3339 `reset_time`.
+fn parse_usage(text: &str) -> Option<(Option<RateLimitWindow>, Option<RateLimitWindow>)> {
+    let value: Value = serde_json::from_str(text).ok()?;
+    let groups = value.pointer("/command/data/groups")?.as_array()?;
+    let group = groups
+        .iter()
+        .find(|group| {
+            group
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| name.to_ascii_lowercase().contains("gemini"))
+        })
+        .or_else(|| groups.first())?;
+    let buckets = group.get("buckets")?.as_array()?;
+    let mut five_hour = None;
+    let mut weekly = None;
+    for bucket in buckets {
+        let Some(remaining) = bucket.get("remaining_fraction").and_then(Value::as_f64) else {
+            continue;
+        };
+        let used_fraction = (1.0 - remaining as f32).clamp(0.0, 1.0);
+        let resets_at = bucket
+            .get("reset_time")
+            .and_then(Value::as_str)
+            .and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok())
+            .map(|dt| dt.timestamp())
+            .filter(|ts| *ts > 0)
+            .map(|ts| ts as u64);
+        let window = RateLimitWindow {
+            used_fraction,
+            resets_at,
+        };
+        match bucket.get("window").and_then(Value::as_str) {
+            Some("5h") => five_hour = Some(window),
+            Some("weekly") => weekly = Some(window),
+            _ => {}
+        }
+    }
+    (five_hour.is_some() || weekly.is_some()).then_some((five_hour, weekly))
+}
+
+fn fetch_limits(program: &str) -> Option<(Option<RateLimitWindow>, Option<RateLimitWindow>)> {
+    let output = Command::new(ferrite_core::spawn::spawnable_program(program))
+        .args(["usage", "--json"])
+        .current_dir(std::env::temp_dir())
+        .no_console_window()
+        .agent_environment()
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_usage(&String::from_utf8_lossy(&output.stdout))
 }
 
 /// A title turn is one throwaway `agy -p`, not the Session. Flags checked
@@ -207,5 +264,19 @@ mod tests {
     fn a_signed_out_list_names_no_model() {
         let said = "Fetching available models...\n\x1b[KError: Please sign in to view available models. Launch the CLI without arguments to sign in.\n";
         assert!(parse_models(said).is_empty());
+    }
+
+    /// `agy usage --json` on 1.5.23, signed in.
+    #[test]
+    fn usage_json_reads_gemini_5h_and_weekly_quota_windows() {
+        let text = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.937677,"reset_time":"2026-12-11T03:10:35Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0.750708,"reset_time":"2026-12-04T08:10:35Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}"#;
+        let (five_hour, weekly) = parse_usage(text).expect("usage windows");
+        let five_hour = five_hour.expect("5h window");
+        let weekly = weekly.expect("weekly window");
+        assert!((five_hour.used_fraction - 0.249292).abs() < 0.001);
+        assert!(five_hour.resets_at.is_some());
+        assert!((weekly.used_fraction - 0.062323).abs() < 0.001);
+        assert!(weekly.resets_at.is_some());
+        assert!(parse_usage("").is_none());
     }
 }

@@ -208,6 +208,7 @@ fn a_first_send_the_connection_took_with_it_is_settled() {
                 provider: Provider::Codex,
                 model: None,
                 effort: None,
+                permission_mode: None,
                 workspace: WireChoice::Main {
                     checkout: store.clone(),
                 },
