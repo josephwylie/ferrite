@@ -9,6 +9,7 @@ use ferrite_core::activity::AgentKey;
 use ferrite_core::prompt_files::FileSuggestion;
 use ferrite_core::{ControlKind, DecisionAnswer, PermissionModeChoice, SessionControl, SessionEvent};
 
+pub(crate) mod acp;
 mod claude;
 pub mod clis;
 mod codex;
@@ -439,36 +440,36 @@ impl Session for CodexSession {
     }
 }
 
-impl Session for GrokSession {
+impl Session for AcpSession {
     fn supports_control(&self, kind: ControlKind) -> bool {
-        GrokSession::supports_control(self, kind)
+        AcpSession::supports_control(self, kind)
     }
     fn control(&mut self, action: SessionControl) -> io::Result<()> {
-        GrokSession::control(self, action)
+        AcpSession::control(self, action)
     }
     fn set_effort(&mut self, effort: Option<&str>) -> io::Result<SettingAck> {
-        GrokSession::set_effort(self, effort)
+        AcpSession::set_effort(self, effort)
     }
     fn set_model(&mut self, model: Option<&str>) -> io::Result<SettingAck> {
-        GrokSession::set_model(self, model)
+        AcpSession::set_model(self, model)
     }
     fn permission_modes(&self) -> Vec<PermissionModeChoice> {
-        GrokSession::permission_modes(self)
+        AcpSession::permission_modes(self)
     }
     fn events(&self) -> &Receiver<SessionEvent> {
-        GrokSession::events(self)
+        AcpSession::events(self)
     }
     fn send(&mut self, text: &str) -> io::Result<()> {
-        GrokSession::send(self, text)
+        AcpSession::send(self, text)
     }
     fn interrupt(&mut self) -> io::Result<()> {
-        GrokSession::interrupt(self)
+        AcpSession::interrupt(self)
     }
     fn respond_to_decision(&mut self, id: &str, answer: DecisionAnswer) -> io::Result<()> {
-        GrokSession::respond_to_decision(self, id, answer)
+        AcpSession::respond_to_decision(self, id, answer)
     }
     fn pid(&self) -> Option<u32> {
-        GrokSession::pid(self)
+        AcpSession::pid(self)
     }
 }
 pub use claude::discovery::list as claude_sessions;
@@ -491,9 +492,9 @@ pub use codex::{
     CodexCapabilities, CodexConfig, CodexSession, CodexSpawnError, CODEX_CLI_MIN_VERSION,
     CODEX_CLI_TESTED_BELOW,
 };
+pub use acp::{AcpConfig, AcpSession, AcpSpawnError};
 pub use grok::title as grok_title;
 pub(crate) use grok::list_models as grok_models;
-pub use grok::{signed_out_text as grok_signed_out, GrokConfig, GrokSession, GrokSpawnError};
 
 #[cfg(test)]
 mod tests {

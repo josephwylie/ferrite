@@ -90,7 +90,7 @@ pub fn status(provider: Provider, program: &Path) -> Option<bool> {
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
-            if crate::providers::grok_signed_out(&said) {
+            if ferrite_core::sign_in::signed_out(provider, &said) {
                 Some(false)
             } else if output.status.success() {
                 Some(true)

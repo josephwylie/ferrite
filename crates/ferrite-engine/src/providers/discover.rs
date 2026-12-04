@@ -134,7 +134,7 @@ pub(crate) fn parser(provider: Provider) -> fn(&str) -> Option<(String, [u64; 3]
     match provider {
         Provider::Claude => super::claude::parse_version,
         Provider::Codex => super::codex::parse_version,
-        Provider::Grok => super::grok::parse_version,
+        Provider::Grok => super::acp::parse_version,
     }
 }
 

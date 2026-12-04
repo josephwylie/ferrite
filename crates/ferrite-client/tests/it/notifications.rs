@@ -638,12 +638,10 @@ impl Spawner for Replay {
                 .map_err(io::Error::other)?,
             ),
             Provider::Grok => Box::new(
-                ferrite_engine::providers::GrokSession::spawn(
-                    ferrite_engine::providers::GrokConfig {
-                        program,
-                        ..Default::default()
-                    },
-                )
+                ferrite_engine::providers::AcpSession::spawn(ferrite_engine::providers::AcpConfig {
+                    program,
+                    ..ferrite_engine::providers::AcpConfig::new(self.provider)
+                })
                 .map_err(io::Error::other)?,
             ),
         };
