@@ -1,5 +1,5 @@
 //! `ferrite --machine <name> setup sync [--allow-removals]` (ADR 0048): sync
-//! this computer's Claude and Codex setup with a Machine's, both ways, as
+//! this computer's agent setup with a Machine's, both ways, as
 //! the window does on its own. It moves over the window's protocol, like
 //! a tree, through the Machine's bridge.
 
@@ -14,7 +14,7 @@ use ferrite_core::machine::Machine;
 use ferrite_core::setup_sync::{self, Home, Job, Outcome};
 
 pub(super) const USAGE: &str = "  ferrite --machine <name> setup sync [--allow-removals]\n      \
-    Sync this computer's Claude and Codex setup with the Machine's, both ways.\n      \
+    Sync this computer's agent setup with the Machine's, both ways.\n      \
     --allow-removals goes on when it would remove more than half of an item, or all of one the other side lost.\n";
 
 pub(super) fn run(machine: Option<Machine>, words: &[&str], store: &Path, settings_dir: &Path) -> i32 {

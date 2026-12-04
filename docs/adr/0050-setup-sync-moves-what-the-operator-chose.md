@@ -57,25 +57,38 @@ means each entry of the object or table it holds is one. `PortableJson`,
 | `.codex/{prompts,rules}` | tree |
 | `.codex/AGENTS.md` | file |
 | `.codex/config.toml` | keys: `model`, `model_reasoning_effort`, `model_reasoning_summary`, `model_verbosity` and `plan_mode_reasoning_effort` whole; `plugins`, `marketplaces` (its `source_type`, `source`, `ref` and `sparse_paths` alone) and `mcp_servers` each |
+| `.gemini/config/{skills,rules,plugins}` | tree |
+| `.gemini/config/{AGENTS.md,GEMINI.md}` | file |
+| `.gemini/config/config.json` | keys: `plugins` each (plain) |
+| `.gemini/config/mcp_config.json` | keys: `mcpServers` each |
+| `.grok/{skills,plugins}` | tree |
+| `.grok/AGENTS.md` | file |
+| `.grok/config.toml` | keys: `model` whole; `mcp_servers` each |
 
-Both chosen files are allowlists, and a key the table does not name is
-never read. In `settings.json` that leaves out each key that holds a
+Every chosen file is an allowlist, and a key the table does not name is
+never read. In Claude's `settings.json` that leaves out each key that holds a
 command a computer runs (`hooks`, `statusLine`, `apiKeyHelper`,
 `awsAuthRefresh`, `otelHeadersHelper`), its `env`, and how this computer
 shows Claude (`tui`, `teammateMode`, `preferredNotifChannel`, `theme`). In
-`config.toml` it leaves out `projects`, `notify`, `skills.config` and the
-rest, which name this computer's own places or state. All of
-`.claude/plugins`, `.codex/plugins`, `.agents/.skill-lock.json` and every
+Codex's `config.toml` it leaves out `projects`, `notify`, `skills.config` and
+the rest, which name this computer's own places or state. In Gemini's
+`config.json` it leaves out everything outside `plugins`, and in Grok's
+`config.toml` it leaves out `[cli]`, `[marketplace]` and the rest. All of
+`.claude/plugins`, `.codex/plugins`, `.agents/.skill-lock.json`,
+`.gemini/antigravity-cli`, `.gemini/config/projects`, `.gemini/config/.migrated`,
+`.grok/installed-plugins`, `.grok/sessions`, `.grok/agent_id` and every
 cache, lock, log, session and database are derived. Inside a tree,
-`.git`, `.DS_Store`, `Thumbs.db` and `desktop.ini` are never synced, in any
-case, at any depth.
+`.git`, `node_modules`, `.venv`, `__pycache__`, `.DS_Store`, `Thumbs.db` and
+`desktop.ini` are never synced, in any case, at any depth.
 
 ## Sign-ins
 
 A sign-in is each computer's own: no sync reads, writes or removes one.
 Claude's (`.claude/.credentials.json`, on macOS the Keychain item
-`Claude Code-credentials`) and Codex's (`.codex/auth.json`) are OAuth
-sign-ins that renew themselves, and a renewal retires every other copy.
+`Claude Code-credentials`), Codex's (`.codex/auth.json`), Gemini's
+(`.gemini/oauth_creds.json`, `.gemini/google_accounts.json`) and any other
+agent's sign-in are OAuth credentials that renew themselves, and a renewal
+retires every other copy.
 Table 3 carried them as ADR 0048 had it. Asked whose to keep, the operator
 kept the Mac's, and each of the two Machines it went to failed at once:
 "OAuth session expired and could not be refreshed". OpenAI's Codex docs
@@ -283,14 +296,16 @@ over": what it asks was planned from a scan the home may no longer match.
 
 ## The table's version
 
-`setup_sync::TABLE` is 4, and the Setup root carries it:
-`{"kind":"setup_table","table":4}`. Table 2 was this ADR's first cut,
+`setup_sync::TABLE` is 5, and the Setup root carries it:
+`{"kind":"setup_table","table":5}`. Table 2 was this ADR's first cut,
 never released: it carried every key of `settings.json` and removed on a
 Machine with no trash, so a Server by it must not take this hub's writes.
 Table 3 carried each side's sign-in: a hub by it pushes its own to a
-Machine that has none, and a Machine by it lists its own for a hub by this
-table to pull, or to remove where a base names it, so the two must not
-sync. A Server refuses any other table. One by a
+Machine that has none, and a Machine by it lists its own for a hub by a
+later table to pull, or to remove where a base names it, so the two must
+not sync. Table 4 dropped sign-ins. Table 5 adds Gemini and Grok, and
+Table 4 stays refused cleanly so two Ferrites whose tables differ move
+nothing. A Server refuses any other table. One by a
 newer table is refused as `unsupported`, which the hub's row reads as
 "Update Ferrite on <name> to sync your setup". One by an older table, or
 ADR 0048's `{"kind":"setup"}`, is refused with "Update Ferrite on this
@@ -317,7 +332,7 @@ differ.
 
 ## Old bases
 
-A base is stamped with the table that wrote it: `{"table": 4, "agreed":
+A base is stamped with the table that wrote it: `{"table": 5, "agreed":
 <manifest>}`. A base with another table's number, or none, as every base
 before this one, is not read at all, and the sync is a first sync: the
 union of both sides, which removes nothing and, by the text hash, moves no

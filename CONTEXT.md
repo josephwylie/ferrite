@@ -425,7 +425,7 @@ kept; a key goes to this computer's at the first sync and to the newer
 after, and the toast says what it was. Text that differs only in line ends
 is the same. A folder on one side where the other has a link stays as each
 has it unless it holds only what the link leads to. A sign-in never moves:
-each computer keeps its own Claude and Codex sign-in. A sync that would
+each computer keeps its own agent sign-ins. A sync that would
 remove most of an item, or all of one, waits for "Sync anyway". What a sync
 removes or writes over on either side is kept in that side's trash for 14
 days. One sync of a home runs at a time, whichever computer drives it: a
