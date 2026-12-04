@@ -36,7 +36,6 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How one CLI speaks ACP, where CLIs differ.
 pub(crate) struct Dialect {
-    /// Everything after the program.
     pub args: fn(&AcpConfig) -> Vec<String>,
     /// `(value, label)`: the CLI's own mode names, offered in the picker.
     pub permission_modes: &'static [(&'static str, &'static str)],
@@ -45,11 +44,10 @@ pub(crate) struct Dialect {
     /// The `session/set_config_option` id that sets reasoning effort.
     pub effort_config: Option<&'static str>,
     pub instructions: Instructions,
-    /// The models the CLI offers, without a session. Call off the UI thread.
+    /// Blocks on the CLI: call off the UI thread.
     pub list_models: fn(&str) -> io::Result<Vec<ModelInfo>>,
 }
 
-/// Where a CLI takes Ferrite's instructions.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Instructions {
     /// `session/new`'s `_meta.rules`, beside its own system prompt.
@@ -58,7 +56,6 @@ pub(crate) enum Instructions {
     FirstPrompt,
 }
 
-/// The dialect of an ACP provider. Claude and Codex have their own Sessions.
 pub(crate) fn dialect(provider: Provider) -> &'static Dialect {
     match provider {
         Provider::Grok => &grok::DIALECT,
@@ -69,33 +66,24 @@ pub(crate) fn dialect(provider: Provider) -> &'static Dialect {
     }
 }
 
-/// The models `provider`'s CLI at `program` offers.
 pub fn list_models(provider: Provider, program: &str) -> io::Result<Vec<ModelInfo>> {
     (dialect(provider).list_models)(program)
 }
 
-/// How to start an ACP Session.
 #[derive(Debug, Clone)]
 pub struct AcpConfig {
-    /// Grok or Gemini.
     pub provider: Provider,
-    /// Program to exec. Tests point this at a stub.
     pub program: String,
     /// Working directory, and `session/new`'s `cwd`.
     pub cwd: Option<PathBuf>,
-    /// Other roots the agent may work in.
     pub additional_directories: Vec<PathBuf>,
-    /// `None` leaves the CLI's own default.
     pub model: Option<String>,
-    /// `None` leaves the CLI's own default.
     pub effort: Option<String>,
-    /// The CLI's own word for it. `None` leaves the CLI's own mode.
+    /// The CLI's own word for it, not a runtime mode.
     pub permission_mode: Option<String>,
     /// `session/load` this id. `None` starts a new session.
     pub resume: Option<String>,
-    /// Ferrite's instructions for the agent, beside its own system prompt.
     pub instructions: Option<String>,
-    /// Environment set over the CLI's own.
     pub env: Vec<(String, std::ffi::OsString)>,
     /// The program the CLI is run through (`thread.start --launcher`).
     pub launcher: Vec<String>,
@@ -126,13 +114,10 @@ impl AcpConfig {
     }
 }
 
-/// Spawn failed before a Session existed.
 #[derive(Debug)]
 pub enum AcpSpawnError {
     CliNotFound { provider: Provider, program: String },
-    /// `--version` ran but said nothing parseable.
     VersionCheckFailed { provider: Provider, detail: String },
-    /// The process started, and the session did not.
     Handshake { provider: Provider, detail: String },
     Io(io::Error),
 }
@@ -176,7 +161,6 @@ struct Wire {
     loading: Option<u64>,
 }
 
-/// A live ACP Session: one CLI process.
 pub struct AcpSession {
     provider: Provider,
     dialect: &'static Dialect,
@@ -184,14 +168,10 @@ pub struct AcpSession {
     tree: Mutex<Option<ProcessTree>>,
     events_tx: SyncSender<SessionEvent>,
     events: Receiver<SessionEvent>,
-    /// Instructions the first prompt carries, for a CLI with no other way
-    /// to take them.
     preamble: Option<String>,
 }
 
 impl AcpSession {
-    /// Check the CLI's version, start it, and finish the handshake before
-    /// the Session is handed back.
     pub fn spawn(config: AcpConfig) -> Result<Self, AcpSpawnError> {
         let provider = config.provider;
         let program = ferrite_core::spawn::spawnable_program(&config.program);
@@ -434,9 +414,6 @@ fn handshake(
     let method = match &config.resume {
         Some(session_id) => {
             params["sessionId"] = json!(session_id);
-            // Nothing else sends a request before the handshake ends.
-            let mut wire = lock(wire);
-            wire.loading = Some(wire.next_id);
             "session/load"
         }
         None => "session/new",
@@ -491,7 +468,6 @@ fn handshake(
     Ok(())
 }
 
-/// Send a request; its answer arrives on the receiver.
 fn call(wire: &Mutex<Wire>, method: &str, params: Value) -> io::Result<Receiver<Result<Value, String>>> {
     let (tx, rx) = sync_channel(1);
     let id = {
@@ -499,6 +475,9 @@ fn call(wire: &Mutex<Wire>, method: &str, params: Value) -> io::Result<Receiver<
         let id = wire.next_id;
         wire.next_id += 1;
         wire.pending.insert(id, tx);
+        if method == "session/load" {
+            wire.loading = Some(id);
+        }
         id
     };
     if let Err(error) = write_msg(

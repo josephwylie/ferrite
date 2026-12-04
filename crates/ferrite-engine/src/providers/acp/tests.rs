@@ -12,7 +12,6 @@ fn events_of(line: &str) -> Vec<SessionEvent> {
     notification_events(&serde_json::from_str(line).unwrap())
 }
 
-/// Every event the Session sends within `wait`, or until `until` holds for one.
 fn drain(session: &AcpSession, wait: Duration, mut until: impl FnMut(&SessionEvent) -> bool) -> Vec<SessionEvent> {
     let deadline = Instant::now() + wait;
     let mut seen = Vec::new();
@@ -60,7 +59,6 @@ fn a_tool_call_is_named_and_keyed_as_the_transcript_draws_it() {
     assert_eq!(name, "mcp__docs__search");
 }
 
-/// The raw input an agent sends wins over what is read off the call.
 #[test]
 fn raw_input_keys_are_kept() {
     let line = r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"c","title":"Run","kind":"execute","rawInput":{"command":"cargo test","timeout":5}}}}"#;

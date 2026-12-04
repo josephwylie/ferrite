@@ -42,8 +42,6 @@ pub fn parse_file_change(change: &Value) -> Vec<Hunk> {
     }
 }
 
-/// The hunks that turn `old` into `new`, three lines around each change:
-/// what an ACP `diff` block (whole file before, whole file after) draws.
 /// No `old` is a new file.
 pub fn text_change_hunks(old: Option<&str>, new: &str) -> Vec<Hunk> {
     match old {

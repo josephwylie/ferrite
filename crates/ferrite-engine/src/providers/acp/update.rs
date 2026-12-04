@@ -68,7 +68,6 @@ pub fn notification_events(value: &Value) -> Vec<SessionEvent> {
     }
 }
 
-/// How a `session/prompt` response ended its turn.
 pub fn response_outcome(value: &Value) -> TurnOutcome {
     if let Some(error) = value.get("error") {
         return TurnOutcome::Error(rpc_error_message(error));
@@ -98,9 +97,6 @@ fn text(update: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-/// A tool call as the transcript draws one: Claude's name for its kind and
-/// the input keys that name draws by, over whatever `rawInput` the agent
-/// sent.
 pub fn tool_identity(call: &Value) -> (String, Value) {
     let title = call.get("title").and_then(Value::as_str).unwrap_or("");
     let path = first_path(call);
@@ -217,7 +213,6 @@ fn file_edits(call: &Value) -> Vec<FileEdit> {
         .collect()
 }
 
-/// The text of a call's `content` blocks, one after another.
 fn content_text(call: &Value) -> String {
     call.get("content")
         .and_then(Value::as_array)
@@ -242,8 +237,6 @@ fn tool_call(update: &Value) -> Vec<SessionEvent> {
     events
 }
 
-/// A call's update, once its status is final: its result, and the files a
-/// diff in it changed.
 fn tool_call_update(update: &Value) -> Vec<SessionEvent> {
     let status = update.get("status").and_then(Value::as_str).unwrap_or("");
     if !matches!(status, "completed" | "failed") {
@@ -387,8 +380,6 @@ pub fn model_rows(rows: &[Value]) -> Vec<ModelInfo> {
         .collect()
 }
 
-/// A `session/request_permission` as a Decision: its options are its
-/// choices, and the call it asks about is named as its tool row is.
 pub fn permission_decision(id: &str, params: &Value) -> Decision {
     let call = params.get("toolCall").unwrap_or(&Value::Null);
     let (tool_name, input) = tool_identity(call);
@@ -424,8 +415,6 @@ pub fn permission_decision(id: &str, params: &Value) -> Decision {
     }
 }
 
-/// The answer to a `session/request_permission`: the option `answer`
-/// picks by its ACP kind, or a cancel.
 pub fn permission_result(options: &[Value], answer: &DecisionAnswer) -> Value {
     let kind = |kind: &str| {
         options.iter().find_map(|option| {
@@ -447,7 +436,6 @@ pub fn permission_result(options: &[Value], answer: &DecisionAnswer) -> Value {
     }
 }
 
-/// A JSON-RPC error's message, with its `data` when that says more.
 pub fn rpc_error_message(error: &Value) -> String {
     let message = error.get("message").and_then(Value::as_str).unwrap_or("the CLI failed");
     let detail = error.get("data").and_then(|data| {

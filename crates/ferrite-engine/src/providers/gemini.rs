@@ -1,7 +1,3 @@
-//! Gemini CLI's facts for an ACP Session ([`super::acp`]): how `gemini
-//! --acp` is started, its approval modes, its model list, its one-shot
-//! form, and whether it is signed in.
-
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;

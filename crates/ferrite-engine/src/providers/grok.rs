@@ -1,6 +1,3 @@
-//! Grok's facts for an ACP Session ([`super::acp`]): how `grok agent stdio`
-//! is started, its permission modes, its model list, and its one-shot form.
-
 use std::io;
 use std::process::Command;
 
@@ -102,7 +99,6 @@ pub fn parse_models(text: &str) -> Vec<ModelInfo> {
         .collect()
 }
 
-/// Ask `program` which models it offers. Call off the UI thread.
 fn list_models(program: &str) -> io::Result<Vec<ModelInfo>> {
     let program = ferrite_core::spawn::spawnable_program(program);
     let output = Command::new(&program)

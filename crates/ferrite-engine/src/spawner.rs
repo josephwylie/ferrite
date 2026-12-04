@@ -408,9 +408,7 @@ impl Spawn {
                     permission_mode,
                     resume,
                     additional_directories,
-                    // Ferrite's API tools reach Claude and Codex through
-                    // their own tool channels; an ACP CLI has none, so it is
-                    // not told of them.
+                    // ACP has no channel for Ferrite's API tools.
                     instructions: briefing,
                     env,
                     launcher,

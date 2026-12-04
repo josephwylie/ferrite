@@ -392,7 +392,6 @@ impl SettingsView {
                     settings.set_effort_for(provider, value)
                 }),
             );
-            // Gemini CLI takes no effort.
             let rows = if takes_effort { vec![model, effort] } else { vec![model] };
             new_thread_groups.push(provider_group(provider).rows(rows));
         }
