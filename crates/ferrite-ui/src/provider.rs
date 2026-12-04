@@ -57,8 +57,8 @@ pub fn mark(provider: Provider) -> (&'static str, u32) {
     match provider {
         Provider::Claude => (icons::CLAUDE, theme::PROVIDER_CLAUDE),
         Provider::Codex => (icons::CODEX, theme::PROVIDER_CODEX),
-        Provider::Grok => (icons::GROK, theme::PROVIDER_GROK),
-        Provider::Gemini => (icons::GEMINI, theme::PROVIDER_GEMINI),
+        Provider::Grok => (icons::GROK, theme::FLOAT),
+        Provider::Gemini => (icons::GEMINI, theme::ANSI_BLUE),
     }
 }
 
