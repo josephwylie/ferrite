@@ -328,8 +328,9 @@ mod tests {
         let start = Instant::now();
         assert!(updates.begin_check(start));
         assert!(!updates.begin_check(start), "a check is already out");
-        updates.checked(Provider::Claude, Ok(Status::Missing), true);
-        updates.checked(Provider::Codex, Ok(Status::Missing), true);
+        for provider in Provider::ALL {
+            updates.checked(provider, Ok(Status::Missing), true);
+        }
         assert!(!updates.begin_check(start + Duration::from_secs(60)));
         assert!(updates.begin_check(start + CHECK_EVERY));
     }

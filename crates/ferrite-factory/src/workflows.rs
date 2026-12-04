@@ -821,7 +821,7 @@ mod tests {
         assert_eq!(
             heard.take(),
             [
-                "picks *Claude Provider(\"s-1\", Claude), Codex Provider(\"s-1\", Codex)",
+                "picks *Claude Provider(\"s-1\", Claude), Codex Provider(\"s-1\", Codex), Grok Provider(\"s-1\", Grok), Gemini Provider(\"s-1\", Gemini)",
                 "picks Default Model(\"s-1\", \"\"), Opus 4 Model(\"s-1\", \"claude-opus-4\")",
                 "picks *Default Effort(\"s-1\", \"\"), high Effort(\"s-1\", \"high\"), \
                  max Effort(\"s-1\", \"max\")",

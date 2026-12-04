@@ -1020,7 +1020,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(page(&sheet, cx), PageKey::Permissions);
         assert!(shows(cx, "settings-codex-sandbox"));
-        assert!(!shows(cx, "settings-provider-0"));
+        assert!(!shows(cx, "settings-provider"));
         cx.simulate_keystrokes("down down down down down down down");
         cx.run_until_parked();
         assert_eq!(page(&sheet, cx), PageKey::About, "held at the foot");
@@ -1066,7 +1066,9 @@ mod tests {
         let settings = given.settings.clone();
         let (sheet, _kept, cx) = open(given, cx);
         let heard = heard(&sheet, cx);
-        assert_eq!(edited(cx, &heard, "settings-provider-1", &settings).default_provider, Provider::Codex);
+        // Four providers are a menu of them.
+        click(cx, "settings-provider");
+        assert_eq!(edited(cx, &heard, "settings-provider-option-1", &settings).default_provider, Provider::Codex);
         reach_setting(cx, "settings-claude-effort");
         // A long ladder is a menu of its values.
         click(cx, "settings-claude-effort");
