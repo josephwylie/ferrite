@@ -580,6 +580,7 @@ impl Server {
             delegated_from: params.delegated_from,
             request: params.request,
             cap: params.mode,
+            permission_mode: None,
         };
         let thread = self
             .engine

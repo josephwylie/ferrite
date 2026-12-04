@@ -34,6 +34,7 @@ pub enum DraftTarget {
 pub struct DraftBinding {
     provider: ProviderChoice,
     effort: Option<String>,
+    permission_mode: Option<String>,
     project: ProjectKey,
     target: DraftTarget,
 }
@@ -45,6 +46,8 @@ pub struct DraftBinding {
 pub struct SavedBinding {
     provider: ProviderChoice,
     effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    permission_mode: Option<String>,
     #[serde(default)]
     machine: MachineKey,
     project: ProjectId,
@@ -67,6 +70,7 @@ impl SavedBinding {
         DraftBinding {
             provider: self.provider,
             effort: self.effort,
+            permission_mode: self.permission_mode,
             project,
             target: self.target,
         }
@@ -78,6 +82,7 @@ impl DraftBinding {
         Self {
             provider,
             effort: None,
+            permission_mode: None,
             project,
             target,
         }
@@ -92,6 +97,11 @@ impl DraftBinding {
         self.effort.as_deref()
     }
 
+    /// None follows Settings (the machine's defaults) at first send.
+    pub fn permission_mode(&self) -> Option<&str> {
+        self.permission_mode.as_deref()
+    }
+
     pub fn project(&self) -> ProjectKey {
         self.project
     }
@@ -102,6 +112,7 @@ impl DraftBinding {
         SavedBinding {
             provider: self.provider.clone(),
             effort: self.effort.clone(),
+            permission_mode: self.permission_mode.clone(),
             machine,
             project: self.project.project(),
             target: self.target.clone(),
@@ -123,11 +134,18 @@ impl DraftBinding {
         {
             self.effort = None;
         }
+        if self.provider.provider != provider.provider {
+            self.permission_mode = None;
+        }
         self.provider = provider;
     }
 
     pub fn choose_effort(&mut self, effort: Option<String>) {
         self.effort = effort;
+    }
+
+    pub fn choose_permission_mode(&mut self, mode: Option<String>) {
+        self.permission_mode = mode;
     }
 
     /// A different Project starts on its main checkout; re-picking the

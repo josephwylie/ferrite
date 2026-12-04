@@ -681,6 +681,41 @@ impl SettingsView {
                 Self::default_change(cx, |d, v| d.codex_sandbox = v),
             ),
         ];
+        let grok = vec![settings::choices(
+            "settings-grok-mode",
+            "Permissions",
+            "When Grok asks before acting",
+            modes(
+                &[
+                    (settings::CLI_DEFAULT, None),
+                    ("Ask", Some("default")),
+                    ("Accept edits", Some("acceptEdits")),
+                    ("Auto", Some("auto")),
+                    ("Plan", Some("plan")),
+                    ("Don't ask", Some("dontAsk")),
+                    ("Bypass permissions", Some("bypassPermissions")),
+                ],
+                defaults.grok_permission_mode.as_deref(),
+            ),
+            Self::default_change(cx, |d, v| d.grok_permission_mode = v),
+        )];
+        let gemini = vec![settings::choices(
+            "settings-gemini-mode",
+            "Permissions",
+            "When Gemini asks before acting",
+            modes(
+                &[
+                    (settings::CLI_DEFAULT, None),
+                    ("Ask", Some("default")),
+                    ("Accept edits", Some("accept-edits")),
+                    ("Auto", Some("auto")),
+                    ("Plan", Some("plan")),
+                    ("Skip permissions", Some("dangerously-skip-permissions")),
+                ],
+                defaults.gemini_permission_mode.as_deref(),
+            ),
+            Self::default_change(cx, |d, v| d.gemini_permission_mode = v),
+        )];
         unsaved
             .clone()
             .map(|unsaved| settings::Group::new(None).rows([unsaved]))
@@ -688,6 +723,8 @@ impl SettingsView {
             .chain([
                 provider_group(Provider::Claude).rows(claude),
                 provider_group(Provider::Codex).rows(codex),
+                provider_group(Provider::Grok).rows(grok),
+                provider_group(Provider::Gemini).rows(gemini),
             ])
             .collect()
     }
@@ -1129,6 +1166,18 @@ mod tests {
         assert_eq!(
             defaults_edited(cx, &heard, "settings-codex-sandbox-option-1").codex_sandbox.as_deref(),
             Some("read-only")
+        );
+        reach_setting(cx, "settings-grok-mode");
+        click(cx, "settings-grok-mode");
+        assert_eq!(
+            defaults_edited(cx, &heard, "settings-grok-mode-option-3").grok_permission_mode.as_deref(),
+            Some("auto")
+        );
+        reach_setting(cx, "settings-gemini-mode");
+        click(cx, "settings-gemini-mode");
+        assert_eq!(
+            defaults_edited(cx, &heard, "settings-gemini-mode-option-5").gemini_permission_mode.as_deref(),
+            Some("dangerously-skip-permissions")
         );
         reach_setting(cx, "settings-auto-title");
         assert_eq!(defaults_edited(cx, &heard, "settings-auto-title").auto_title, !before.auto_title);

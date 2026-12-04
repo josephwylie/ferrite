@@ -72,8 +72,9 @@ pub enum PaneAsk {
     },
     /// A plugin's command, started on the line as a chip.
     PluginCommand(String),
-    /// The permission mode chip, on the Session of `generation`.
-    ModeMenu { generation: u64 },
+    /// The permission mode chip: `Some(generation)` on a Thread's Session,
+    /// `None` on a draft.
+    ModeMenu { generation: Option<u64> },
     /// The model chip: the picker opens, or shuts.
     ModelPicker,
     /// The details card's context menu, at `at`.
@@ -165,7 +166,7 @@ pub struct Doors {
     pub bands: Vec<(pane::BandChip, MenuDoor)>,
     /// A Main Composer's model chip's: the model picker.
     pub model: Option<MenuDoor>,
-    /// A Thread's mode chip's: the permission menu.
+    /// A Main Composer's mode chip's: the permission menu.
     pub mode: Option<MenuDoor>,
 }
 
@@ -219,9 +220,9 @@ pub fn model_chip_trigger(pane: PaneIdentity) -> SharedString {
     format!("model-chip-{pane:?}").into()
 }
 
-/// The key a Thread's mode chip records its bounds under.
-pub fn mode_chip_trigger(thread: ThreadKey) -> SharedString {
-    format!("mode-chip-{}", thread.thread().get()).into()
+/// The key a Pane's mode chip records its bounds under.
+pub fn mode_chip_trigger(pane: PaneIdentity) -> SharedString {
+    format!("mode-chip-{pane:?}").into()
 }
 
 /// What the details card asks of the window: its sections for the Thread,

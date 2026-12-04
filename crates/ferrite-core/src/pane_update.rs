@@ -93,6 +93,10 @@ pub fn event_changes_content(event: &SessionEvent) -> bool {
             | ActivityEvent::MainContent { event, .. },
         ) => !matches!(event, ExecutionEvent::TokenUsage { .. }),
         SessionEvent::Activity(ActivityEvent::Status { .. }) => true,
+        SessionEvent::ControlRefused {
+            control: crate::SessionControl::SetPermissionMode { .. },
+            ..
+        } => true,
         SessionEvent::Activity(_)
         | SessionEvent::TokenUsage { .. }
         | SessionEvent::Commands { .. }

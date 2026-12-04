@@ -557,20 +557,22 @@ pub fn mode_is_manual(mode: &str) -> bool {
 /// Whether a mode runs without asking the operator: picking it is
 /// confirmed first.
 pub fn mode_stops_asking(mode: &str) -> bool {
-    matches!(mode, "bypassPermissions" | "never")
+    matches!(
+        mode,
+        "bypassPermissions" | "never" | "dangerously-skip-permissions"
+    )
 }
 
-/// A permission mode's one-line description in the mode menu, by its id
-/// (Claude's and Codex's), as Claude's own menu words them; `None` for a
-/// mode Ferrite does not know.
+/// A permission mode's one-line description in the mode menu, by its id,
+/// as Claude's own menu words them; `None` for a mode Ferrite does not know.
 pub fn mode_note(mode: &str) -> Option<&'static str> {
     Some(match mode {
         "default" => "Always ask before making changes",
-        "acceptEdits" => "Automatically accept all file edits",
+        "acceptEdits" | "accept-edits" => "Automatically accept all file edits",
         "plan" => "Create a plan before making changes",
-        "bypassPermissions" => "Accepts all permissions",
+        "bypassPermissions" | "dangerously-skip-permissions" => "Accepts all permissions",
         "dontAsk" => "Deny anything not already allowed",
-        "auto" => "Claude handles permission decisions",
+        "auto" => "Agent handles permission decisions",
         "untrusted" => "Ask before running untrusted commands",
         "on-request" => "Ask when a command needs approval",
         "never" => "Never ask; failures go back to the model",
@@ -630,8 +632,9 @@ pub fn word_ink(word: &str) -> u32 {
 /// `bypass permissions`, `plan`), in lowercase like every value word.
 pub fn known_mode(id: &str) -> Option<&'static str> {
     match id {
-        "acceptEdits" => Some("accept edits"),
+        "acceptEdits" | "accept-edits" => Some("accept edits"),
         "bypassPermissions" => Some("bypass permissions"),
+        "dangerously-skip-permissions" => Some("skip permissions"),
         "plan" => Some("plan"),
         _ => None,
     }

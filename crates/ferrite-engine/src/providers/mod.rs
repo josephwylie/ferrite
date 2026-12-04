@@ -463,6 +463,12 @@ impl Session for AcpSession {
     fn send(&mut self, text: &str) -> io::Result<()> {
         AcpSession::send(self, text)
     }
+    fn enqueue(&mut self, client_id: &str, text: &str) -> io::Result<()> {
+        AcpSession::enqueue(self, client_id, text)
+    }
+    fn cancel_queued(&mut self, id: &str) -> io::Result<()> {
+        AcpSession::cancel_queued(self, id)
+    }
     fn interrupt(&mut self) -> io::Result<()> {
         AcpSession::interrupt(self)
     }

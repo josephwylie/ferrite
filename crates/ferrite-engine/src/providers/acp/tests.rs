@@ -199,6 +199,9 @@ import json, os, sys
 if "--version" in sys.argv[1:]:
     print("stub 1.2.3", flush=True)
     raise SystemExit(0)
+if sys.argv[1:3] == ["usage", "--json"]:
+    print(json.dumps({"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [{"name": "Gemini Models", "buckets": [{"window": "5h", "remaining_fraction": 0.75, "reset_time": "2026-12-04T08:10:35Z"}, {"window": "weekly", "remaining_fraction": 0.94, "reset_time": "2026-12-11T03:10:35Z"}]}]}}}), flush=True)
+    raise SystemExit(0)
 log = open(os.path.join(os.path.dirname(sys.argv[0]), "requests.jsonl"), "a")
 def send(message):
     print(json.dumps(message), flush=True)
@@ -224,6 +227,7 @@ for line in sys.stdin:
         })
     elif method == "session/load":
         update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "history"}})
+        update({"sessionUpdate": "available_commands_update", "availableCommands": [{"name": "tdd", "description": "Test first"}]})
         reply({})
     elif method == "session/prompt":
         update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "pong"}})
@@ -308,6 +312,10 @@ fn a_resumed_session_shows_no_replayed_history() {
         })
         .collect();
     assert_eq!(texts, ["pong"]);
+    assert!(
+        seen.iter().any(|event| matches!(event, SessionEvent::Commands { commands } if commands.iter().any(|c| c.name == "tdd" && c.is_skill()))),
+        "available_commands_update during session/load is kept"
+    );
     assert_eq!(requests(&dir).iter().filter(|request| request["method"] == "session/load").count(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -353,6 +361,12 @@ fn agy_is_tuned_on_its_new_session_and_changes_mode_live() {
     assert!(matches!(opened.last(), Some(SessionEvent::PermissionMode { mode }) if mode == "auto"));
     session.send("one").unwrap();
     assert!(session.supports_control(ferrite_core::ControlKind::SetPermissionMode));
+    let offered: Vec<String> = session.permission_modes().into_iter().map(|m| m.value).collect();
+    assert_eq!(
+        offered,
+        ["default", "auto", "plan"],
+        "a session started without --dangerously-skip-permissions never offers it live"
+    );
     session
         .control(ferrite_core::SessionControl::SetPermissionMode { mode: "default".into() })
         .unwrap();
@@ -421,6 +435,14 @@ fn agy_skips_an_effort_its_model_lacks_and_keeps_a_flag_mode() {
     .unwrap();
     let opened = drain(&session, Duration::from_secs(3), |event| matches!(event, SessionEvent::PermissionMode { .. }));
     assert!(matches!(opened.last(), Some(SessionEvent::PermissionMode { mode }) if mode == "dangerously-skip-permissions"));
+    assert!(
+        !session.supports_control(ferrite_core::ControlKind::SetPermissionMode),
+        "a session started in a flag-only mode cannot switch modes live"
+    );
+    assert_eq!(
+        session.permission_modes().into_iter().map(|m| m.value).collect::<Vec<_>>(),
+        ["dangerously-skip-permissions"]
+    );
     session
         .control(ferrite_core::SessionControl::SetPermissionMode { mode: "default".into() })
         .unwrap();
@@ -539,4 +561,122 @@ fn an_agy_turn_draws_its_thinking_tools_permissions_and_edit() {
         .map(|sent| (&sent["id"], &sent["result"]["outcome"]["optionId"]))
         .collect();
     assert_eq!(answers, [(&json!("1"), &json!("allow")), (&json!("2"), &json!("allow"))]);
+}
+
+#[cfg(unix)]
+#[test]
+fn queued_prompts_drain_in_order_and_can_be_cancelled() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("ferrite-acp-queue-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let gate = dir.join("release");
+    let program = dir.join("agent");
+    std::fs::write(
+        &program,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys, time
+if "--version" in sys.argv[1:]:
+    print("stub 1.2.3", flush=True)
+    raise SystemExit(0)
+if sys.argv[1:3] == ["usage", "--json"]:
+    raise SystemExit(0)
+log = open(os.path.join(os.path.dirname(sys.argv[0]), "requests.jsonl"), "a")
+def send(m):
+    print(json.dumps(m), flush=True)
+for line in sys.stdin:
+    m = json.loads(line)
+    log.write(line); log.flush()
+    method, rpc_id = m.get("method"), m.get("id")
+    if method == "initialize":
+        send({{"jsonrpc": "2.0", "id": rpc_id, "result": {{"protocolVersion": 1}}}})
+    elif method == "session/new":
+        send({{"jsonrpc": "2.0", "id": rpc_id, "result": {{"sessionId": "s1", "modes": {{"currentModeId": "default", "availableModes": [{{"id": "default"}}]}}}}}})
+    elif method == "session/prompt":
+        text = m["params"]["prompt"][0]["text"]
+        if text == "first":
+            while not os.path.exists({:?}):
+                time.sleep(0.01)
+        send({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": "s1", "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "echo:" + text}}}}}}}})
+        send({{"jsonrpc": "2.0", "id": rpc_id, "result": {{"stopReason": "end_turn"}}}})
+"#,
+            gate.display().to_string()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut session = AcpSession::spawn(AcpConfig {
+        program: program.display().to_string(),
+        ..AcpConfig::new(Provider::Gemini)
+    })
+    .unwrap();
+    let _ = drain(&session, Duration::from_secs(3), |event| {
+        matches!(event, SessionEvent::PermissionMode { .. })
+    });
+
+    session.send("first").unwrap();
+    session.enqueue("q-2", "second").unwrap();
+    session.enqueue("q-3", "third").unwrap();
+    session.cancel_queued("q-2").unwrap();
+
+    let pre = drain(&session, Duration::from_secs(3), |event| {
+        matches!(
+            event,
+            SessionEvent::Queue(ferrite_core::QueueEvent::Cancelled { id, cancelled: true, .. })
+                if id == "q-2"
+        )
+    });
+    assert!(pre.iter().any(|event| matches!(
+        event,
+        SessionEvent::Queue(ferrite_core::QueueEvent::Accepted(item)) if item.client_id == "q-3"
+    )));
+
+    std::fs::write(&gate, "go").unwrap();
+    let mut ends = 0;
+    let post = drain(&session, Duration::from_secs(5), |event| {
+        if matches!(event, SessionEvent::TurnEnded { .. }) {
+            ends += 1;
+        }
+        ends == 2
+    });
+    assert!(post.iter().any(|event| matches!(
+        event,
+        SessionEvent::Queue(ferrite_core::QueueEvent::Started { client_id, .. })
+            if client_id == "q-3"
+    )));
+    let replies: Vec<&str> = post
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::TextDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(replies, ["echo:first", "echo:third"]);
+    drop(session);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn agy_session_reports_plan_rate_limits_from_usage_cli() {
+    let dir = std::env::temp_dir().join(format!("ferrite-acp-limits-{}", std::process::id()));
+    let session = AcpSession::spawn(AcpConfig {
+        program: stub(&dir).display().to_string(),
+        ..AcpConfig::new(Provider::Gemini)
+    })
+    .unwrap();
+    let seen = drain(&session, Duration::from_secs(3), |event| {
+        matches!(event, SessionEvent::RateLimits { .. })
+    });
+    assert!(seen.iter().any(|event| matches!(
+        event,
+        SessionEvent::RateLimits {
+            five_hour: Some(five),
+            weekly: Some(week),
+        } if (five.used_fraction - 0.25).abs() < 0.01 && (week.used_fraction - 0.06).abs() < 0.01
+    )));
+    drop(session);
+    let _ = std::fs::remove_dir_all(&dir);
 }

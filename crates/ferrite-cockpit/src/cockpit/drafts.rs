@@ -583,6 +583,7 @@ impl CockpitView {
         }
         let provider = binding.provider().clone();
         let effort = binding.effort().map(str::to_owned);
+        let permission_mode = binding.permission_mode().map(str::to_owned);
         let machine = binding.project().machine();
         self.sync_setup_before_start(machine, cx);
         let resolved = binding
@@ -594,7 +595,15 @@ impl CockpitView {
         let opened = resolved.and_then(|choice| {
             self.cockpit
                 .update(cx, |cockpit, _| {
-                    cockpit.bootstrap_draft(machine, id, provider, choice, &text, effort.clone())
+                    cockpit.bootstrap_draft(
+                        machine,
+                        id,
+                        provider,
+                        choice,
+                        &text,
+                        effort.clone(),
+                        permission_mode.clone(),
+                    )
                 })
                 .map_err(|e| e.to_string())
         });

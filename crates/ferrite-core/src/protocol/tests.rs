@@ -487,6 +487,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                     provider: Provider::Codex,
                     model: Some("gpt-5.6".into()),
                     effort: Some("high".into()),
+                    permission_mode: None,
                     workspace: WireChoice::NewWorktree {
                         repo: "/src/ferrite".into(),
                     },
@@ -504,6 +505,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                     provider: Provider::Claude,
                     model: None,
                     effort: None,
+                    permission_mode: None,
                     workspace: checkout(),
                     prompt: "pair with this".into(),
                     group: None,

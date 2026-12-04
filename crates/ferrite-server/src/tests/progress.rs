@@ -136,6 +136,7 @@ fn first_send(workspace: ferrite_core::checkout::WorkspaceChoice) -> ferrite_cor
         provider: Provider::Claude,
         model: None,
         effort: None,
+        permission_mode: None,
         workspace: (&workspace).into(),
         prompt: "begin".into(),
         group: None,

@@ -170,7 +170,7 @@ fn delayed_draft_success_delivers_once_and_preserves_unrelated_roster_actions() 
     let mut cockpit = cockpit("draft-success", vec![plan]);
     let draft = cockpit.open_draft();
     assert!(cockpit
-        .bootstrap_draft(cockpit.first_machine(), draft, choice(Provider::Claude), workspace(), "first", None)
+        .bootstrap_draft(cockpit.first_machine(), draft, choice(Provider::Claude), workspace(), "first", None, None)
         .unwrap()
         .is_none());
     let provisional = cockpit.threads()[0];
@@ -193,6 +193,7 @@ fn delayed_draft_success_delivers_once_and_preserves_unrelated_roster_actions() 
             choice(Provider::Claude),
             workspace(),
             "duplicate",
+            None,
             None
         )
         .unwrap()
@@ -235,6 +236,7 @@ fn delayed_draft_startup_and_first_send_failures_restore_the_original_draft() {
                 workspace(),
                 "keep my prompt",
                 None,
+                None,
             )
             .unwrap();
         if fail_start {
@@ -267,6 +269,7 @@ fn discard_and_park_before_ready_cannot_deliver_even_without_another_pump() {
                 choice(Provider::Claude),
                 workspace(),
                 "must never run",
+                None,
                 None,
             )
             .unwrap();
@@ -510,7 +513,7 @@ fn halting_sessions_drops_ready_and_starting_sessions_alike() {
         .expect("a ready Session opens");
     let draft = cockpit.open_draft();
     assert!(cockpit
-        .bootstrap_draft(cockpit.first_machine(), draft, choice(Provider::Codex), workspace(), "first", None)
+        .bootstrap_draft(cockpit.first_machine(), draft, choice(Provider::Codex), workspace(), "first", None, None)
         .unwrap()
         .is_none());
     let pending = cockpit

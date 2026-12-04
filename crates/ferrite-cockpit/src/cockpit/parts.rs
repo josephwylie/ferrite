@@ -272,6 +272,18 @@ impl CockpitView {
                     );
                 }
             }
+            PaneAsk::ModeMenu { generation } => {
+                self.focus_pane(index, cx);
+                match (identity, generation) {
+                    (PaneIdentity::Thread(thread), Some(generation)) => {
+                        self.toggle_mode_menu(thread, generation, cx);
+                    }
+                    (PaneIdentity::Draft(draft), None) => {
+                        self.toggle_draft_mode_menu(draft, cx);
+                    }
+                    _ => {}
+                }
+            }
             ask => {
                 if let Some(thread) = identity.thread() {
                     self.on_thread_pane_ask(index, thread, ask, window, cx);
@@ -316,10 +328,6 @@ impl CockpitView {
                 }
                 cx.notify();
             }
-            PaneAsk::ModeMenu { generation } => {
-                self.focus_pane(index, cx);
-                self.toggle_mode_menu(thread, generation, cx);
-            }
             PaneAsk::DetailsMenu { at } => {
                 self.open_context_menu(MenuTarget::Details(thread), at, cx);
             }
@@ -352,6 +360,7 @@ impl CockpitView {
             | PaneAsk::AttachMenu(_)
             | PaneAsk::AttachPick(_)
             | PaneAsk::PluginCommand(_)
+            | PaneAsk::ModeMenu { .. }
             | PaneAsk::ModelPicker => {}
         }
     }
@@ -445,10 +454,10 @@ impl CockpitView {
             model: controls.then(|| {
                 door(self.model_picker_open(identity), ferrite_pane::cell::model_chip_trigger(identity))
             }),
-            mode: identity.thread().filter(|_| thread).map(|thread| {
+            mode: (draft || thread).then(|| {
                 door(
-                    self.mode_menu().is_some_and(|menu| menu.thread == thread),
-                    ferrite_pane::cell::mode_chip_trigger(thread),
+                    self.mode_menu().is_some_and(|menu| menu.pane() == identity),
+                    ferrite_pane::cell::mode_chip_trigger(identity),
                 )
             }),
         }
@@ -484,10 +493,14 @@ impl CockpitView {
                 .then(|| (mark, self.environment_name(machine, cx))),
             environment,
             copy_live: self.waited_on(index, cx).map(|(_, copy)| copy.phase.live()),
-            mode: self
-                .prefs
-                .settings
-                .permission_mode_for(draft.binding.provider().provider)
+            mode: draft
+                .binding
+                .permission_mode()
+                .unwrap_or_else(|| {
+                    self.prefs
+                        .settings
+                        .permission_mode_for(draft.binding.provider().provider)
+                })
                 .to_string(),
         }
     }

@@ -183,13 +183,20 @@ pub(super) fn toolbar(
                     cx,
                 )
             });
+            let provider = pane
+                .read(cx)
+                .draft()
+                .map(|binding| binding.binding.provider().provider);
+            let mode = doors.mode.take().map(|door| {
+                draft_mode_chip(index, &draft.mode, provider, door, asks, cx)
+            });
             (
                 band_chips(draft, doors, pane, asks, cx),
                 doors
                     .model
                     .take()
                     .and_then(|door| draft_model_chip(controls, door, pane, model, asks, cx)),
-                Some(draft_mode_word(index, &draft.mode)),
+                mode,
                 ring.map(IntoElement::into_any_element),
                 draft.copy_live.is_some(),
             )
@@ -758,29 +765,43 @@ impl ModeChip {
         if !self.switches {
             return wrap(trigger.into_any_element());
         }
-        let trigger = trigger.on_mouse_down(MouseButton::Left, asks.press(PaneAsk::ModeMenu { generation }));
+        let trigger = trigger.on_mouse_down(
+            MouseButton::Left,
+            asks.press(PaneAsk::ModeMenu {
+                generation: Some(generation),
+            }),
+        );
         wrap(door.hung(div().flex().child(trigger)).into_any_element())
     }
 }
 
-/// A draft's permission word on Pane `index`, where a Thread's mode chip
-/// stands: `mode`, the mode a new Thread starts in (Settings,
-/// `permission_mode_for`), read-only until the Session exists to change it.
-pub(super) fn draft_mode_word(index: usize, mode: &str) -> AnyElement {
-    let label = pane::permission_mode_label(mode, &[]);
-    div()
-        .id(("draft-mode", index))
+/// A draft's permission mode chip on Pane `index`, where a Thread's mode chip
+/// stands: `mode`, the mode the new Thread will start in (either the draft's
+/// own pick or Settings' `permission_mode_for`), opening the permission menu
+/// so it can be changed before the first send.
+pub(super) fn draft_mode_chip(
+    index: usize,
+    mode: &str,
+    provider: Option<ferrite_core::provider::Provider>,
+    door: MenuDoor,
+    asks: &PaneAsks,
+    cx: &App,
+) -> AnyElement {
+    let choices = provider
+        .map(ferrite_core::runtime_mode::permission_modes)
+        .unwrap_or_default();
+    let label = pane::permission_mode_label(mode, &choices);
+    let face = pane::mode_chip(label);
+    let trigger = pane::toolbar_chip(("draft-mode", index), face, door.up(), cx)
         .debug_selector(move || format!("draft-mode-{index}"))
+        .tip_unless_open(door.up(), "Permission mode")
+        .on_mouse_down(
+            MouseButton::Left,
+            asks.press(PaneAsk::ModeMenu { generation: None }),
+        );
+    div()
         .flex_shrink_0()
-        .tooltip(ferrite_ui::menu::tooltip("Permission mode"))
-        .h(px(ferrite_ui::theme::CTL_SM))
-        .flex()
-        .items_center()
-        .px(px(ferrite_ui::theme::S4))
-        .text_size(px(ferrite_ui::theme::T_SM))
-        .font_weight(ferrite_ui::theme::W_LABEL)
-        .text_color(gpui::rgb(ferrite_ui::theme::TEXT_2))
-        .child(pane::mode_chip(label))
+        .child(door.hung(div().flex().child(trigger)))
         .into_any_element()
 }
 

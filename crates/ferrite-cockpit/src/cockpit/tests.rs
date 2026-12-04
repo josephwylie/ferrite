@@ -296,6 +296,8 @@ struct Fake {
     /// Every spawn's choice, in call order — what the provider-picker
     /// tests read back (#25).
     spawned: Rc<RefCell<Vec<ProviderChoice>>>,
+    /// Every spawn's requested permission mode, in call order.
+    spawned_modes: Rc<RefCell<Vec<Option<String>>>>,
     /// While set, spawn refuses — how a test fails a bootstrap (#29).
     fail: Rc<RefCell<bool>>,
     fail_send: Rc<RefCell<bool>>,
@@ -384,6 +386,9 @@ impl Spawner for Fake {
             provider: request.provider,
             model: request.model.map(|model| model.to_string()),
         });
+        self.spawned_modes
+            .borrow_mut()
+            .push(request.permission_mode.map(str::to_string));
         Ok(Box::new(Scripted {
             tx,
             rx,

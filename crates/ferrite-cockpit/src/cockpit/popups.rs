@@ -71,7 +71,7 @@ impl Popup {
     fn owns(&self, at: Point<Pixels>, triggers: &Triggers) -> bool {
         let hit = |key: &str| triggers.hit(key, at);
         match self {
-            Popup::Mode(menu) => hit(&ferrite_pane::cell::mode_chip_trigger(menu.thread)),
+            Popup::Mode(menu) => hit(&ferrite_pane::cell::mode_chip_trigger(menu.pane())),
             Popup::ModelPicker(picker) => match &picker.target {
                 Target::Pane(pane) => hit(&ferrite_pane::cell::model_chip_trigger(*pane)),
                 Target::Coordinator { chip, .. } => chip.bounds().is_some_and(|chip| chip.contains(&at)),
@@ -397,7 +397,18 @@ impl CockpitView {
             None => return,
             Some(_) if dialog_took_focus => false,
             Some(Popup::ContextMenu(_)) => true,
-            Some(Popup::Mode(menu)) => on(menu.thread, Some(menu.generation)),
+            Some(Popup::Mode(menu)) => match menu.target {
+                super::mode_menu::ModeTarget::Thread { thread, generation } => {
+                    on(thread, Some(generation))
+                }
+                super::mode_menu::ModeTarget::Draft(draft) => {
+                    let pane = PaneIdentity::Draft(draft);
+                    self.pane_shown_alone(pane, cx)
+                        && self
+                            .index_of(pane)
+                            .is_some_and(|index| self.panes[index].read(cx).draft().is_some())
+                }
+            },
             Some(Popup::ModelPicker(ModelPicker {
                 target: Target::Coordinator { .. },
                 ..
