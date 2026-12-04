@@ -79,7 +79,9 @@ KINDS: dict[str, tuple[str, ...]] = {
         rf"\bconst\s+\w+\s*:\s*(?:f32|Pixels)\s*=\s*(?:px\(\s*)?{NUMBER}",
     ),
 }
-TOKEN = re.compile(r"^\s*pub const ", re.MULTILINE)
+# A provider's brand colour (`PROVIDER_CLAUDE`) is its own, as its logomark
+# is, not the look's: the badge behind a mark is not counted.
+TOKEN = re.compile(r"^\s*pub const (?!PROVIDER_(?!INK\b)\w+: u32\b)", re.MULTILINE)
 TOKENS = "theme tokens"
 FORMS = {kind: re.compile("|".join(f"(?:{form})" for form in forms)) for kind, forms in KINDS.items()}
 
