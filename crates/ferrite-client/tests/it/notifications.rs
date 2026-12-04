@@ -637,6 +637,15 @@ impl Spawner for Replay {
                 })
                 .map_err(io::Error::other)?,
             ),
+            Provider::Grok => Box::new(
+                ferrite_engine::providers::GrokSession::spawn(
+                    ferrite_engine::providers::GrokConfig {
+                        program,
+                        ..Default::default()
+                    },
+                )
+                .map_err(io::Error::other)?,
+            ),
         };
         let (sender, events) = mpsc::channel();
         Ok(Box::new(ReplaySession {

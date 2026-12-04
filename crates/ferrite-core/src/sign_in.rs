@@ -19,6 +19,7 @@ fn phrases(provider: Provider) -> &'static [&'static str] {
             "sign in again",
             "log in again",
         ],
+        Provider::Grok => &["not signed in", "not authenticated", "authentication required"],
     }
 }
 
@@ -54,12 +55,18 @@ mod tests {
             Provider::Codex,
             "Your access token could not be refreshed. Please log out and sign in again."
         ));
+        assert!(signed_out(Provider::Grok, "You are not authenticated."));
+        assert!(signed_out(
+            Provider::Grok,
+            "Authentication required: no auth method id provided"
+        ));
     }
 
     #[test]
     fn any_other_failure_does_not() {
         assert!(!signed_out(Provider::Claude, "API Error: 529 overloaded"));
         assert!(!signed_out(Provider::Codex, "stream disconnected before completion"));
+        assert!(!signed_out(Provider::Grok, "API error (status 400 Bad Request): invalid-argument"));
         assert!(
             !signed_out(Provider::Claude, "unexpected status 401 Unauthorized"),
             "a Codex phrase is not Claude's"

@@ -22,6 +22,9 @@ fn list_with_timeout(
     cwd: &Path,
     timeout: Duration,
 ) -> io::Result<Vec<SessionCommand>> {
+    if provider == Provider::Grok {
+        return Ok(Vec::new());
+    }
     probe(program, provider, cwd, timeout, query)
 }
 
@@ -63,6 +66,12 @@ fn probe<T: Send + 'static>(
                 "stream-json",
                 "--verbose",
             ]);
+        }
+        Provider::Grok => {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "grok has no stdio command probe",
+            ));
         }
     }
     let mut child = command

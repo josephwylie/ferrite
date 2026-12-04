@@ -109,6 +109,7 @@ pub const TEXT_ROW: u32 = 0xc7c7c7;
 /// The provider badges' grounds and their white letter.
 pub const PROVIDER_CLAUDE: u32 = 0xd97757;
 pub const PROVIDER_CODEX: u32 = 0x10a37f;
+pub const PROVIDER_GROK: u32 = 0x111827;
 pub const PROVIDER_INK: u32 = 0xffffff;
 
 /// The terminal's ANSI black, blue and cyan: content colours the prototype

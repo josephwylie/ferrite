@@ -97,6 +97,7 @@ pub(crate) struct LimitCache {
     dir: PathBuf,
     claude: Option<Snapshot>,
     codex: Option<Snapshot>,
+    grok: Option<Snapshot>,
 }
 
 impl LimitCache {
@@ -107,6 +108,7 @@ impl LimitCache {
         Self {
             claude: read(&dir.join("claude.json")),
             codex: read(&dir.join("codex.json")),
+            grok: read(&dir.join("grok.json")),
             dir,
         }
     }
@@ -135,6 +137,7 @@ impl LimitCache {
         let (known, name) = match provider {
             Provider::Claude => (&mut self.claude, "claude.json"),
             Provider::Codex => (&mut self.codex, "codex.json"),
+            Provider::Grok => (&mut self.grok, "grok.json"),
         };
         let now = now();
         // A repeat of a reading still served is that reading, first
@@ -172,6 +175,7 @@ impl LimitCache {
         match provider {
             Provider::Claude => self.claude,
             Provider::Codex => self.codex,
+            Provider::Grok => self.grok,
         }
     }
 }

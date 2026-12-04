@@ -168,6 +168,7 @@ fn prepare(
     view.environment.cli_versions = Some((
         "2.1.289 \u{b7} /usr/local/bin/claude".into(),
         "0.160.0 \u{b7} /usr/local/bin/codex".into(),
+        "1.0.100 \u{b7} /usr/local/bin/grok".into(),
     ));
     // The nav foot's `Ferrite 0.5`.
     view.facts.set_branches(

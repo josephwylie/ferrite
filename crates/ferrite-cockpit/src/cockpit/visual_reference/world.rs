@@ -251,6 +251,12 @@ impl Session for Scripted {
                 ("on-request", "On request"),
                 ("never", "Never"),
             ],
+            Provider::Grok => &[
+                ("default", "Ask"),
+                ("acceptEdits", "Accept edits"),
+                ("plan", "Plan"),
+                ("bypassPermissions", "Bypass permissions"),
+            ],
         };
         modes
             .iter()

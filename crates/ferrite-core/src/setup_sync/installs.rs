@@ -62,6 +62,7 @@ pub fn installing(path: &str) -> Option<String> {
     Some(match tool {
         Provider::Claude => name.to_string(),
         Provider::Codex => format!("{name} for Codex"),
+        Provider::Grok => format!("{name} for Grok"),
     })
 }
 

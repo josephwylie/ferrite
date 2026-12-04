@@ -133,6 +133,7 @@ impl CockpitView {
             let (model, effort) = match provider {
                 Provider::Claude => (&settings.claude_model, &settings.claude_effort),
                 Provider::Codex => (&settings.codex_model, &settings.codex_effort),
+                Provider::Grok => (&settings.grok_model, &settings.grok_effort),
             };
             Agent {
                 provider,

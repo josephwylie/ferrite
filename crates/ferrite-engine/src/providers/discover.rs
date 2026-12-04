@@ -38,6 +38,7 @@ fn well_known_dirs() -> Vec<PathBuf> {
     if let Some(home) = home {
         dirs.push(home.join(".local/bin"));
         dirs.push(home.join(".claude/local"));
+        dirs.push(home.join(".grok/bin"));
         dirs.push(home.join(".volta/bin"));
         dirs.push(home.join(".bun/bin"));
         dirs.push(home.join(".npm-global/bin"));
@@ -133,6 +134,7 @@ pub(crate) fn parser(provider: Provider) -> fn(&str) -> Option<(String, [u64; 3]
     match provider {
         Provider::Claude => super::claude::parse_version,
         Provider::Codex => super::codex::parse_version,
+        Provider::Grok => super::grok::parse_version,
     }
 }
 
@@ -140,6 +142,7 @@ pub(crate) fn bare_name(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "claude",
         Provider::Codex => "codex",
+        Provider::Grok => "grok",
     }
 }
 
@@ -151,6 +154,7 @@ pub(crate) fn bare_name(provider: Provider) -> &'static str {
 struct Cache {
     claude: Option<Option<Located>>,
     codex: Option<Option<Located>>,
+    grok: Option<Option<Located>>,
 }
 
 impl Cache {
@@ -158,6 +162,7 @@ impl Cache {
         match provider {
             Provider::Claude => &mut self.claude,
             Provider::Codex => &mut self.codex,
+            Provider::Grok => &mut self.grok,
         }
     }
 }

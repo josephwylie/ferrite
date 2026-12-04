@@ -34,6 +34,7 @@ pub struct Settings {
     pub claude_model: Option<String>,
     /// The Codex model to ask for. `None` is the codex config default.
     pub codex_model: Option<String>,
+    pub grok_model: Option<String>,
     /// The reasoning effort a new Claude Thread starts with (`"low"` …
     /// `"max"`). `None` is the CLI's own default.
     pub claude_effort: Option<String>,
@@ -41,9 +42,11 @@ pub struct Settings {
     /// `"ultra"` where the model takes it). `None` is the codex config
     /// default.
     pub codex_effort: Option<String>,
+    pub grok_effort: Option<String>,
     /// Claude's permission mode. `None` is the CLI default; otherwise
     /// "default" | "acceptEdits" | "plan" | "bypassPermissions".
     pub claude_permission_mode: Option<String>,
+    pub grok_permission_mode: Option<String>,
     /// Codex's approval policy: "on-request" (default) | "untrusted" | "never".
     pub codex_approval_policy: String,
     /// Codex's sandbox. `None` is the codex default; otherwise
@@ -127,6 +130,7 @@ pub struct Settings {
     pub claude_sounds: bool,
     /// Whether Codex's Threads play their sounds. Default: true.
     pub codex_sounds: bool,
+    pub grok_sounds: bool,
     /// Whether a Thread that finished or needs you posts a system
     /// notification while Ferrite's window is in the background.
     /// Default: true.
@@ -174,6 +178,8 @@ pub struct Labs {
 #[serde(default)]
 pub struct ServerDefaults {
     pub claude_permission_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grok_permission_mode: Option<String>,
     pub codex_approval_policy: String,
     pub codex_sandbox: Option<String>,
     pub placeholder_suggestions: bool,
@@ -363,9 +369,12 @@ impl Default for Settings {
             default_provider: Provider::Claude,
             claude_model: None,
             codex_model: None,
+            grok_model: None,
             claude_effort: None,
             codex_effort: None,
+            grok_effort: None,
             claude_permission_mode: None,
+            grok_permission_mode: None,
             codex_approval_policy: "on-request".to_string(),
             codex_sandbox: None,
             nav_collapsed: false,
@@ -390,6 +399,7 @@ impl Default for Settings {
             needs_you_sound: None,
             claude_sounds: true,
             codex_sounds: true,
+            grok_sounds: true,
             system_notifications: true,
             allowance_warnings: vec![80, 95],
             machines: Vec::new(),
@@ -452,6 +462,7 @@ impl Settings {
     pub fn server_defaults(&self) -> ServerDefaults {
         ServerDefaults {
             claude_permission_mode: self.claude_permission_mode.clone(),
+            grok_permission_mode: self.grok_permission_mode.clone(),
             codex_approval_policy: self.codex_approval_policy.clone(),
             codex_sandbox: self.codex_sandbox.clone(),
             placeholder_suggestions: self.placeholder_suggestions,
@@ -463,6 +474,7 @@ impl Settings {
 
     pub fn set_server_defaults(&mut self, defaults: ServerDefaults) {
         self.claude_permission_mode = defaults.claude_permission_mode;
+        self.grok_permission_mode = defaults.grok_permission_mode;
         self.codex_approval_policy = defaults.codex_approval_policy;
         self.codex_sandbox = defaults.codex_sandbox;
         self.placeholder_suggestions = defaults.placeholder_suggestions;
@@ -477,6 +489,7 @@ impl Settings {
         match provider {
             Provider::Claude => self.claude_model.as_deref(),
             Provider::Codex => self.codex_model.as_deref(),
+            Provider::Grok => self.grok_model.as_deref(),
         }
     }
 
@@ -484,6 +497,7 @@ impl Settings {
         match provider {
             Provider::Claude => self.claude_model = model,
             Provider::Codex => self.codex_model = model,
+            Provider::Grok => self.grok_model = model,
         }
     }
 
@@ -495,6 +509,7 @@ impl Settings {
         match provider {
             Provider::Claude => self.claude_permission_mode.as_deref().unwrap_or("default"),
             Provider::Codex => &self.codex_approval_policy,
+            Provider::Grok => self.grok_permission_mode.as_deref().unwrap_or("default"),
         }
     }
 
@@ -504,7 +519,7 @@ impl Settings {
     /// to.
     pub fn auto_mode_for(provider: Provider) -> &'static str {
         match provider {
-            Provider::Claude => "auto",
+            Provider::Claude | Provider::Grok => "auto",
             Provider::Codex => "never",
         }
     }
@@ -513,6 +528,7 @@ impl Settings {
         match provider {
             Provider::Claude => self.claude_effort.as_deref(),
             Provider::Codex => self.codex_effort.as_deref(),
+            Provider::Grok => self.grok_effort.as_deref(),
         }
     }
 
@@ -520,6 +536,7 @@ impl Settings {
         match provider {
             Provider::Claude => self.claude_effort = effort,
             Provider::Codex => self.codex_effort = effort,
+            Provider::Grok => self.grok_effort = effort,
         }
     }
 
@@ -554,6 +571,7 @@ impl Settings {
         match provider {
             Provider::Claude => self.claude_sounds,
             Provider::Codex => self.codex_sounds,
+            Provider::Grok => self.grok_sounds,
         }
     }
 
@@ -561,6 +579,7 @@ impl Settings {
         match provider {
             Provider::Claude => self.claude_sounds = on,
             Provider::Codex => self.codex_sounds = on,
+            Provider::Grok => self.grok_sounds = on,
         }
     }
 
@@ -614,6 +633,8 @@ pub struct SessionDefaults {
     pub codex_sandbox: Option<String>,
     pub claude_effort: Option<String>,
     pub codex_effort: Option<String>,
+    pub grok_effort: Option<String>,
+    pub grok_permission_mode: Option<String>,
     pub placeholder_suggestions: bool,
     /// How readily agents are offered `show_visual` (Settings).
     pub visuals: crate::visual::Level,
@@ -631,6 +652,8 @@ impl SessionDefaults {
             codex_sandbox: settings.codex_sandbox.clone(),
             claude_effort: settings.claude_effort.clone(),
             codex_effort: settings.codex_effort.clone(),
+            grok_effort: settings.grok_effort.clone(),
+            grok_permission_mode: settings.grok_permission_mode.clone(),
             placeholder_suggestions: settings.placeholder_suggestions,
             visuals: settings.visuals,
             linked_machines: settings.labs.linked_machines,
@@ -642,6 +665,7 @@ impl SessionDefaults {
         match provider {
             Provider::Claude => self.claude_effort.clone(),
             Provider::Codex => self.codex_effort.clone(),
+            Provider::Grok => self.grok_effort.clone(),
         }
     }
 }
@@ -676,9 +700,12 @@ mod tests {
             default_provider: Provider::Codex,
             claude_model: Some("claude-fable-5-1".to_string()),
             codex_model: Some("gpt-5.4".to_string()),
+            grok_model: Some("grok-4.5".to_string()),
             claude_effort: Some("max".to_string()),
             codex_effort: Some("high".to_string()),
+            grok_effort: Some("low".to_string()),
             claude_permission_mode: Some("acceptEdits".to_string()),
+            grok_permission_mode: Some("acceptEdits".to_string()),
             codex_approval_policy: "never".to_string(),
             codex_sandbox: Some("workspace-write".to_string()),
             nav_collapsed: true,
@@ -716,6 +743,7 @@ mod tests {
             needs_you_sound: Some(PathBuf::from("/sounds/needs-you.aiff")),
             claude_sounds: false,
             codex_sounds: false,
+            grok_sounds: false,
             system_notifications: false,
             allowance_warnings: vec![90],
             local_environment_enabled: false,

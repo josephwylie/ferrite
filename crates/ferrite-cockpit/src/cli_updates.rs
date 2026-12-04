@@ -74,6 +74,7 @@ pub enum Badge {
 pub struct CliUpdates {
     claude: State,
     codex: State,
+    grok: State,
     checked: Option<Instant>,
     /// Releases already offered, so each is offered once per launch.
     /// (`Provider` is not hashable, and the list stays tiny.)
@@ -86,6 +87,7 @@ impl CliUpdates {
         match provider {
             Provider::Claude => &self.claude,
             Provider::Codex => &self.codex,
+            Provider::Grok => &self.grok,
         }
     }
 
@@ -93,6 +95,7 @@ impl CliUpdates {
         match provider {
             Provider::Claude => &mut self.claude,
             Provider::Codex => &mut self.codex,
+            Provider::Grok => &mut self.grok,
         }
     }
 
@@ -112,8 +115,9 @@ impl CliUpdates {
             return false;
         }
         self.checked = Some(now);
-        self.claude = State::Checking;
-        self.codex = State::Checking;
+        for provider in Provider::ALL {
+            *self.state_mut(provider) = State::Checking;
+        }
         true
     }
 

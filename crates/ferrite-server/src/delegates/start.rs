@@ -142,6 +142,14 @@ impl Runs {
                     args.extend(["-c".into(), format!("model_reasoning_effort={effort}")]);
                 }
             }
+            Provider::Grok => {
+                if let Some(model) = &self.model {
+                    args.extend(["--model".into(), model.clone()]);
+                }
+                if let Some(effort) = &self.effort {
+                    args.extend(["--effort".into(), effort.clone()]);
+                }
+            }
         }
         args
     }

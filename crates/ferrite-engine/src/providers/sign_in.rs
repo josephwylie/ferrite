@@ -58,6 +58,7 @@ fn login_args(provider: Provider) -> &'static [&'static str] {
         // Plain `codex login` waits on a callback to localhost, which only
         // a browser on the machine itself could reach.
         Provider::Codex => &["login", "--device-auth"],
+        Provider::Grok => &["login", "--device-code"],
     }
 }
 
@@ -65,6 +66,7 @@ fn status_args(provider: Provider) -> &'static [&'static str] {
     match provider {
         Provider::Claude => &["auth", "status", "--json"],
         Provider::Codex => &["login", "status"],
+        Provider::Grok => &["models"],
     }
 }
 
@@ -82,6 +84,20 @@ pub fn status(provider: Provider, program: &Path) -> Option<bool> {
     match provider {
         Provider::Claude => serde_json::from_slice::<serde_json::Value>(&output.stdout).ok()?["loggedIn"].as_bool(),
         Provider::Codex => Some(output.status.success()),
+        Provider::Grok => {
+            let said = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            if crate::providers::grok_signed_out(&said) {
+                Some(false)
+            } else if output.status.success() {
+                Some(true)
+            } else {
+                None
+            }
+        }
     }
 }
 
@@ -99,7 +115,7 @@ pub fn page(provider: Provider, said: &str) -> Option<Page> {
             user_code: None,
             paste: true,
         }),
-        Provider::Codex => lines.find(|line| user_code(line)).map(|code| Page {
+        Provider::Codex | Provider::Grok => lines.find(|line| user_code(line)).map(|code| Page {
             url,
             user_code: Some(Withheld::new(code)),
             paste: false,
@@ -495,6 +511,8 @@ mod tests {
 
     const CODEX: &str = "\nWelcome to Codex [v0.171.0]\n\n1. Open this link in your browser and sign in to your account\n   \x1b[94mhttps://auth.openai.com/codex/device\x1b[0m\n\n2. Enter this one-time code \x1b[90m(expires in 15 minutes)\x1b[0m\n   \x1b[94mWXYZ-12345\x1b[0m\n\n";
 
+    const GROK: &str = "\nOpen this link and sign in:\nhttps://accounts.x.ai/oauth2/device\n\nEnter this code:\nABCD-EFGH\n";
+
     #[test]
     fn claudes_page_is_its_first_address_and_its_code_is_pasted_back() {
         assert_eq!(
@@ -517,6 +535,19 @@ mod tests {
                 paste: false,
             })
         );
+    }
+
+    #[test]
+    fn groks_page_carries_the_device_code_under_its_address() {
+        assert_eq!(
+            page(Provider::Grok, GROK),
+            Some(Page {
+                url: "https://accounts.x.ai/oauth2/device".into(),
+                user_code: Some(Withheld::new("ABCD-EFGH")),
+                paste: false,
+            })
+        );
+        assert_eq!(login_args(Provider::Grok), &["login", "--device-code"]);
     }
 
     #[test]

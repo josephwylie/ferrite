@@ -1681,6 +1681,10 @@ impl Installer for Tools {
                 self.calls.lock().unwrap().push(format!("codex {}", words.join(" ")));
                 self.codex(words)
             }
+            crate::provider::Provider::Grok => {
+                self.calls.lock().unwrap().push(format!("grok {}", words.join(" ")));
+                Ok(())
+            }
         }
     }
 }

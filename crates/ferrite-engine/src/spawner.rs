@@ -13,7 +13,8 @@ use crate::engine::{Preparation, RssSampler, SpawnRequest, Spawner};
 use ferrite_core::memory::rss_bytes;
 use ferrite_core::provider::Provider;
 use crate::providers::{
-    ClaudeConfig, ClaudeSession, CodexConfig, CodexSession, ResumeRefused, Session,
+    ClaudeConfig, ClaudeSession, CodexConfig, CodexSession, GrokConfig, GrokSession, ResumeRefused,
+    Session,
 };
 use crate::session::SessionLifecycle;
 use ferrite_core::settings::SessionDefaults;
@@ -83,6 +84,7 @@ impl Spawner for Spawn {
                             let program = crate::providers::discover::program(provider);
                             crate::providers::codex_sessions(&program, cap)
                         }
+                        Provider::Grok => Ok(Vec::new()),
                     };
                     match discovered {
                         Ok(found) => rows.extend(found),
@@ -163,6 +165,7 @@ impl Spawner for Spawn {
                 }
             })
             .ok()?;
+        let grok = tx.clone();
         std::thread::Builder::new()
             .name("ferrite-model-discovery".into())
             .spawn(move || {
@@ -172,6 +175,18 @@ impl Spawner for Spawn {
                         let _ = tx.send((Provider::Codex, models));
                     }
                     Err(error) => ferrite_core::log!("could not discover Codex models: {error}"),
+                }
+            })
+            .ok()?;
+        std::thread::Builder::new()
+            .name("ferrite-grok-model-discovery".into())
+            .spawn(move || {
+                let program = crate::providers::discover::program(Provider::Grok);
+                match crate::providers::grok_models(&program) {
+                    Ok(models) => {
+                        let _ = grok.send((Provider::Grok, models));
+                    }
+                    Err(error) => ferrite_core::log!("could not discover Grok models: {error}"),
                 }
             })
             .ok()?;
@@ -213,6 +228,7 @@ impl Spawner for Spawn {
 enum SessionConfig {
     Claude(ClaudeConfig),
     Codex(CodexConfig),
+    Grok(GrokConfig),
 }
 
 impl SessionConfig {
@@ -230,6 +246,12 @@ impl SessionConfig {
             SessionConfig::Codex(config) => {
                 let resuming = config.resume.is_some();
                 let session = CodexSession::spawn(config)
+                    .map_err(|e| ResumeRefused::error(resuming, e.to_string()))?;
+                Ok(Box::new(session))
+            }
+            SessionConfig::Grok(config) => {
+                let resuming = config.resume.is_some();
+                let session = GrokSession::spawn(config)
                     .map_err(|e| ResumeRefused::error(resuming, e.to_string()))?;
                 Ok(Box::new(session))
             }
@@ -360,6 +382,30 @@ impl Spawn {
                     launcher,
                     args: launch.args,
                     ..CodexConfig::default()
+                })
+            }
+            Provider::Grok => {
+                let mode = request
+                    .permission_mode
+                    .map(str::to_string)
+                    .or(defaults.grok_permission_mode.clone());
+                let permission_mode = match request.cap {
+                    Some(cap) => Some(cap.hold_grok(mode)),
+                    None => mode,
+                };
+                SessionConfig::Grok(GrokConfig {
+                    program: program.clone(),
+                    cwd,
+                    model,
+                    effort: own_effort.or_else(default_effort),
+                    permission_mode,
+                    resume,
+                    additional_directories,
+                    instructions,
+                    env,
+                    launcher,
+                    args,
+                    ..GrokConfig::default()
                 })
             }
         }
@@ -652,11 +698,11 @@ mod tests {
             cap,
         )) {
             SessionConfig::Claude(config) => config.permission_mode,
-            SessionConfig::Codex(_) => unreachable!(),
+            SessionConfig::Codex(_) | SessionConfig::Grok(_) => unreachable!(),
         };
         let codex = |cap| match spawn.config(request(Provider::Codex, None, cap)) {
             SessionConfig::Codex(config) => (config.approval_policy, config.sandbox),
-            SessionConfig::Claude(_) => unreachable!(),
+            SessionConfig::Claude(_) | SessionConfig::Grok(_) => unreachable!(),
         };
         let approval = Some(RuntimeMode::ApprovalRequired);
         assert_eq!(claude(None, approval).as_deref(), Some("default"));

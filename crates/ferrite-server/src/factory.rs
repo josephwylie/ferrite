@@ -86,6 +86,7 @@ pub(super) fn default_agent(settings: &Settings) -> Agent {
     let (model, effort) = match provider {
         ferrite_core::provider::Provider::Claude => (&settings.claude_model, &settings.claude_effort),
         ferrite_core::provider::Provider::Codex => (&settings.codex_model, &settings.codex_effort),
+        ferrite_core::provider::Provider::Grok => (&settings.grok_model, &settings.grok_effort),
     };
     Agent {
         provider,

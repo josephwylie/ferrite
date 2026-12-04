@@ -32,6 +32,7 @@ pub fn package(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "@anthropic-ai/claude-code",
         Provider::Codex => "@openai/codex",
+        Provider::Grok => "@xai-official/grok",
     }
 }
 
@@ -41,6 +42,7 @@ fn brew_name(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "claude-code",
         Provider::Codex => "codex",
+        Provider::Grok => "grok",
     }
 }
 
@@ -96,7 +98,7 @@ pub fn channel(provider: Provider, found: &Path, real: &Path) -> Option<Channel>
         return Some(Channel::SelfUpdate);
     }
     match provider {
-        Provider::Claude => Some(Channel::SelfUpdate),
+        Provider::Claude | Provider::Grok => Some(Channel::SelfUpdate),
         Provider::Codex => None,
     }
 }

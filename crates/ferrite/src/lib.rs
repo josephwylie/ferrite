@@ -226,8 +226,9 @@ pub fn launch() {
         None => settings.default_provider,
         Some("claude") => Provider::Claude,
         Some("codex") => Provider::Codex,
+        Some("grok") => Provider::Grok,
         Some(other) => {
-            eprintln!("ferrite: unknown provider `{other}` (claude, codex)");
+            eprintln!("ferrite: unknown provider `{other}` (claude, codex, grok)");
             std::process::exit(2);
         }
     };

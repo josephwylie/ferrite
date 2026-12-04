@@ -150,11 +150,11 @@ impl CockpitView {
     /// clipboard (`ferrite_core::diagnostics::report`). The report reads
     /// up to the whole log, so it is gathered in the background.
     pub(super) fn copy_diagnostics(&mut self, cx: &mut Context<Self>) {
-        let (claude, codex) = self
+        let (claude, codex, grok) = self
             .environment
             .cli_versions
             .clone()
-            .unwrap_or_else(|| ("unknown".into(), "unknown".into()));
+            .unwrap_or_else(|| ("unknown".into(), "unknown".into(), "unknown".into()));
         let facts = [
             (
                 "Version",
@@ -166,6 +166,7 @@ impl CockpitView {
             ),
             ("Claude CLI", claude.to_string()),
             ("Codex CLI", codex.to_string()),
+            ("Grok CLI", grok.to_string()),
             ("Open Threads", self.cockpit.read(cx).threads().len().to_string()),
         ];
         let dir = self.prefs.dir.clone();

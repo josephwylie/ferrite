@@ -113,6 +113,7 @@ pub fn form(provider: Provider, program: &str, req: &TitleRequest) -> TitleForm 
     match provider {
         Provider::Claude => claude::fill(program, &prompt),
         Provider::Codex => codex::fill(program, &prompt),
+        Provider::Grok => crate::providers::grok_title::fill(program, &prompt),
     }
 }
 

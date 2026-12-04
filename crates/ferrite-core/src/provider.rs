@@ -10,11 +10,12 @@ use serde::{Deserialize, Serialize};
 pub enum Provider {
     Claude,
     Codex,
+    Grok,
 }
 
 impl Provider {
     /// Every provider, in the order surfaces list them.
-    pub const ALL: [Provider; 2] = [Provider::Claude, Provider::Codex];
+    pub const ALL: [Provider; 3] = [Provider::Claude, Provider::Codex, Provider::Grok];
 
     /// Its CLI's own name, as an installer or a sign-in on its machine
     /// says it.
@@ -22,6 +23,7 @@ impl Provider {
         match self {
             Provider::Claude => "Claude Code",
             Provider::Codex => "Codex",
+            Provider::Grok => "Grok",
         }
     }
 }
@@ -32,6 +34,7 @@ impl std::fmt::Display for Provider {
         f.write_str(match self {
             Provider::Claude => "Claude",
             Provider::Codex => "Codex",
+            Provider::Grok => "Grok",
         })
     }
 }

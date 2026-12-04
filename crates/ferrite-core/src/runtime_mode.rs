@@ -48,6 +48,12 @@ impl RuntimeMode {
                     .as_deref()
                     .unwrap_or(CLAUDE_DEFAULT),
             ),
+            Provider::Grok => Self::of_claude(
+                defaults
+                    .grok_permission_mode
+                    .as_deref()
+                    .unwrap_or(CLAUDE_DEFAULT),
+            ),
             Provider::Codex => Self::of_codex(
                 defaults
                     .codex_approval_policy
@@ -71,7 +77,7 @@ impl RuntimeMode {
     ) -> Self {
         let mode = match (provider, announced) {
             (_, None) => Self::of_defaults(provider, defaults),
-            (Provider::Claude, Some(mode)) => Self::of_claude(mode),
+            (Provider::Claude | Provider::Grok, Some(mode)) => Self::of_claude(mode),
             (Provider::Codex, Some(policy)) => {
                 Self::of_codex(policy, sandbox.or(defaults.codex_sandbox.as_deref()))
             }
@@ -107,6 +113,10 @@ impl RuntimeMode {
     /// (Claude's default when `None`) when it is no broader than this
     /// cap, else this cap's own. Always a word, so Claude's settings
     /// files cannot pick a broader one.
+    pub fn hold_grok(self, mode: Option<String>) -> String {
+        self.hold_claude(mode)
+    }
+
     pub fn hold_claude(self, mode: Option<String>) -> String {
         let mode = mode.unwrap_or_else(|| CLAUDE_DEFAULT.into());
         if Self::of_claude(&mode) <= self {
@@ -214,6 +224,18 @@ const CODEX: &[(&str, &str)] = &[
     ("--add-dir", "opens more directories to it"),
 ];
 
+const GROK: &[(&str, &str)] = &[
+    ("--always-approve", "auto-approves every tool"),
+    ("--yolo", "auto-approves every tool"),
+    ("--dangerously-skip-permissions", "bypasses every check"),
+    ("--permission-mode", "sets the permission mode"),
+    ("--allow", "runs tools without asking"),
+    ("--allowedTools", "runs tools without asking"),
+    ("--allowed-tools", "runs tools without asking"),
+    ("--sandbox", "sets the sandbox"),
+    ("--add-dir", "opens more directories to it"),
+];
+
 /// The `-c` / `--config` keys, by their first part, that set or widen it.
 const CODEX_CONFIG: &[&str] = &[
     "approval_policy",
@@ -254,6 +276,7 @@ pub fn widening(
     let flags = match provider {
         Provider::Claude => CLAUDE,
         Provider::Codex => CODEX,
+        Provider::Grok => GROK,
     };
     for arg in args {
         if let Some((flag, how)) = flags.iter().find(|(flag, _)| names(arg, flag)) {

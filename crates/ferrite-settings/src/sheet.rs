@@ -48,7 +48,7 @@ pub struct SettingsInputs {
     /// In `Provider::ALL` order.
     pub providers: Vec<ProviderInputs>,
     /// The CLIs' versions, once probed: (claude, codex).
-    pub cli_versions: Option<(SharedString, SharedString)>,
+    pub cli_versions: Option<(SharedString, SharedString, SharedString)>,
     /// The machine Settings' defaults and CLIs are about, as it names it.
     pub place: SharedString,
     /// What the pages about that machine say atop them.
@@ -333,10 +333,10 @@ impl SettingsView {
             let provider = *provider;
             let chosen = settings.model_for(provider).map(str::to_string);
             let model = settings::chooser(
-                if provider == Provider::Claude {
-                    "settings-claude-model"
-                } else {
-                    "settings-codex-model"
+                match provider {
+                    Provider::Claude => "settings-claude-model",
+                    Provider::Codex => "settings-codex-model",
+                    Provider::Grok => "settings-grok-model",
                 },
                 // The group names the provider: `Claude › Model`.
                 "Model",
@@ -363,10 +363,10 @@ impl SettingsView {
                 }
             }
             let effort = settings::choices(
-                if provider == Provider::Claude {
-                    "settings-claude-effort"
-                } else {
-                    "settings-codex-effort"
+                match provider {
+                    Provider::Claude => "settings-claude-effort",
+                    Provider::Codex => "settings-codex-effort",
+                    Provider::Grok => "settings-grok-effort",
                 },
                 "Effort",
                 // Said once, in the first group: it holds for both.
@@ -445,6 +445,7 @@ impl SettingsView {
             let (id, title) = match provider {
                 Provider::Claude => ("settings-claude-sounds", "Sounds for Claude threads"),
                 Provider::Codex => ("settings-codex-sounds", "Sounds for Codex threads"),
+                Provider::Grok => ("settings-grok-sounds", "Sounds for Grok threads"),
             };
             settings::toggle(
                 id,
@@ -462,15 +463,19 @@ impl SettingsView {
             settings.system_notifications,
             Self::change(cx, |s, v| s.system_notifications = v),
         )];
-        let (claude, codex) =
-            cli_versions.unwrap_or_else(|| ("checking…".into(), "checking…".into()));
+        let (claude, codex, grok) = cli_versions.unwrap_or_else(|| {
+            ("checking…".into(), "checking…".into(), "checking…".into())
+        });
         let copied = self.copied;
         let mut clis: Vec<settings::Row> = providers
             .into_iter()
             .flat_map(|ProviderInputs { provider, update, signed_out, .. }| {
                 let (id, sign_in, version) = match provider {
-                    Provider::Claude => ("settings-update-claude", "settings-sign-in-claude", claude.clone()),
+                    Provider::Claude => {
+                        ("settings-update-claude", "settings-sign-in-claude", claude.clone())
+                    }
                     Provider::Codex => ("settings-update-codex", "settings-sign-in-codex", codex.clone()),
+                    Provider::Grok => ("settings-update-grok", "settings-sign-in-grok", grok.clone()),
                 };
                 let (detail, button) = update;
                 let updater = tell.clone();
@@ -898,6 +903,7 @@ mod tests {
         let update = |provider| match provider {
             Provider::Claude => ("Claude Code 2.4.0 is out".into(), Some("Update".into())),
             Provider::Codex => ("Codex is up to date".into(), Some("Check".into())),
+            Provider::Grok => ("Grok is up to date".into(), Some("Check".into())),
         };
         SettingsInputs {
             settings: Settings::default(),
@@ -911,7 +917,11 @@ mod tests {
                     signed_out: false,
                 })
                 .collect(),
-            cli_versions: Some(("2.3.1 (Claude Code)".into(), "codex-cli 0.61.0".into())),
+            cli_versions: Some((
+                "2.3.1 (Claude Code)".into(),
+                "codex-cli 0.61.0".into(),
+                "grok 1.0.100".into(),
+            )),
             place: "box".into(),
             scope: Some("On box".into()),
             dir: PathBuf::from("/ferrite"),
@@ -1068,6 +1078,7 @@ mod tests {
             let id = match provider {
                 Provider::Claude => "settings-claude-sounds",
                 Provider::Codex => "settings-codex-sounds",
+                Provider::Grok => "settings-grok-sounds",
             };
             reach_setting(cx, id);
             let after = edited(cx, &heard, id, &settings);
@@ -1254,7 +1265,11 @@ mod tests {
         click(cx, "settings-page-about");
         assert!(says(cx).contains("checking…"), "{}", says(cx));
         kept(&kept_by, cx, |inputs| {
-            inputs.cli_versions = Some(("2.3.1 (Claude Code)".into(), "codex-cli 0.61.0".into()))
+            inputs.cli_versions = Some((
+                "2.3.1 (Claude Code)".into(),
+                "codex-cli 0.61.0".into(),
+                "grok 1.0.100".into(),
+            ))
         });
         reach_setting(cx, "settings-label-Codex CLI");
         let said = says(cx);

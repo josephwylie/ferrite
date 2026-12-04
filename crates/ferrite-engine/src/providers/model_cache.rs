@@ -20,6 +20,7 @@ pub(crate) struct ModelCache {
     dir: PathBuf,
     claude: Vec<ModelInfo>,
     codex: Vec<ModelInfo>,
+    grok: Vec<ModelInfo>,
 }
 
 impl ModelCache {
@@ -30,6 +31,7 @@ impl ModelCache {
         Self {
             claude: read(&dir.join("claude.json")),
             codex: read(&dir.join("codex.json")),
+            grok: read(&dir.join("grok.json")),
             dir,
         }
     }
@@ -38,6 +40,7 @@ impl ModelCache {
         match provider {
             Provider::Claude => &self.claude,
             Provider::Codex => &self.codex,
+            Provider::Grok => &self.grok,
         }
     }
 
@@ -51,6 +54,7 @@ impl ModelCache {
         let (known, name) = match provider {
             Provider::Claude => (&mut self.claude, "claude.json"),
             Provider::Codex => (&mut self.codex, "codex.json"),
+            Provider::Grok => (&mut self.grok, "grok.json"),
         };
         if *known == models {
             return false;
