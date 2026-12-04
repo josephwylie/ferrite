@@ -947,35 +947,16 @@ fn ferrites_effort_row_replaces_the_providers_and_a_typed_level_is_honoured(
 }
 
 /// A new thread's foot says its permission mode where a live Thread's
-/// picker stands, at the foot's left, the model at its right: the mode a
-/// new Thread starts in, with no menu yet.
+/// picker stands, at the foot's left, the model at its right; clicking it
+/// opens the Permissions menu for the draft's provider and the first send
+/// starts the Session with the chosen mode.
 #[gpui::test]
 fn a_draft_says_its_permission_mode(cx: &mut TestAppContext) {
-    let (core, _fake) = cockpit("draft-mode", 0);
+    let (core, fake) = cockpit("draft-mode", 0);
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1400.), px(800.)));
-    tick(cx);
-    let index = view.read_with(cx, |view, cx| view.focused(cx));
-    let mode = cx
-        .debug_bounds(Box::leak(format!("draft-mode-{index}").into_boxed_str()))
-        .expect("the draft's permission word");
-    let model = cx.debug_bounds("draft-model-picker").expect("the model chip");
-    assert!(mode.right() < model.left(), "it leads the model: {mode:?} {model:?}");
-}
-
-/// Clicking the draft's permission chip opens the Permissions menu for the
-/// draft's provider, picking a mode updates the draft binding, and the first
-/// send spawns the Session with that mode.
-#[gpui::test]
-fn a_draft_permission_chip_opens_the_mode_menu_and_starts_the_thread_in_that_mode(
-    cx: &mut TestAppContext,
-) {
-    let (core, fake) = cockpit("draft-mode-pick", 0);
-    bind_production_keys(cx);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    cx.simulate_resize(gpui::size(px(1400.), px(800.)));
-    let dir = scratch("draft-mode-pick-repo");
+    let dir = scratch("draft-mode-repo");
     std::fs::create_dir_all(&dir).unwrap();
     view.update(cx, |view, cx| {
         view.aim_launch(&dir, cx);
@@ -993,10 +974,13 @@ fn a_draft_permission_chip_opens_the_mode_menu_and_starts_the_thread_in_that_mod
     tick(cx);
 
     let index = view.read_with(cx, |view, cx| view.focused(cx));
-    let chip = cx
+    let mode = cx
         .debug_bounds(Box::leak(format!("draft-mode-{index}").into_boxed_str()))
-        .expect("the draft's mode chip");
-    cx.simulate_click(chip.center(), gpui::Modifiers::none());
+        .expect("the draft's permission chip");
+    let model = cx.debug_bounds("draft-model-picker").expect("the model chip");
+    assert!(mode.right() < model.left(), "it leads the model: {mode:?} {model:?}");
+
+    cx.simulate_click(mode.center(), gpui::Modifiers::none());
     tick(cx);
     assert!(cx.debug_bounds("mode-menu").is_some(), "mode menu opens on a draft");
 

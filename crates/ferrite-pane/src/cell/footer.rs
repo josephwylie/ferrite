@@ -765,13 +765,14 @@ impl ModeChip {
         if !self.switches {
             return wrap(trigger.into_any_element());
         }
-        let trigger = trigger.on_mouse_down(
-            MouseButton::Left,
-            asks.press(PaneAsk::ModeMenu {
+        wrap(mode_chip_door(
+            trigger,
+            door,
+            PaneAsk::ModeMenu {
                 generation: Some(generation),
-            }),
-        );
-        wrap(door.hung(div().flex().child(trigger)).into_any_element())
+            },
+            asks,
+        ))
     }
 }
 
@@ -794,15 +795,26 @@ pub(super) fn draft_mode_chip(
     let face = pane::mode_chip(label);
     let trigger = pane::toolbar_chip(("draft-mode", index), face, door.up(), cx)
         .debug_selector(move || format!("draft-mode-{index}"))
-        .tip_unless_open(door.up(), "Permission mode")
-        .on_mouse_down(
-            MouseButton::Left,
-            asks.press(PaneAsk::ModeMenu { generation: None }),
-        );
+        .tip_unless_open(door.up(), "Permission mode");
     div()
         .flex_shrink_0()
-        .child(door.hung(div().flex().child(trigger)))
+        .child(mode_chip_door(
+            trigger,
+            door,
+            PaneAsk::ModeMenu { generation: None },
+            asks,
+        ))
         .into_any_element()
+}
+
+fn mode_chip_door(
+    trigger: gpui::component::button::Button,
+    door: MenuDoor,
+    ask: PaneAsk,
+    asks: &PaneAsks,
+) -> AnyElement {
+    let trigger = trigger.on_mouse_down(MouseButton::Left, asks.press(ask));
+    door.hung(div().flex().child(trigger)).into_any_element()
 }
 
 /// A model chip as a control: a press asks for its Pane's picker, or its
