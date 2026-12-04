@@ -407,8 +407,6 @@ fn agy_is_tuned_on_its_new_session_and_changes_mode_live() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// An effort the model does not take is not sent, and a mode only a flag
-/// sets stays for the life of the session.
 #[cfg(unix)]
 #[test]
 fn agy_skips_an_effort_its_model_lacks_and_keeps_a_flag_mode() {

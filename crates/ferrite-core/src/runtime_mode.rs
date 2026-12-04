@@ -150,8 +150,6 @@ impl RuntimeMode {
         .into()
     }
 
-    /// The mode a capped agy Session starts in: `mode` when it is no
-    /// broader than this cap, else this cap's own.
     pub fn hold_gemini(self, mode: Option<String>) -> String {
         let mode = mode.unwrap_or_else(|| GEMINI_DEFAULT.into());
         if Self::of_gemini(&mode) <= self {

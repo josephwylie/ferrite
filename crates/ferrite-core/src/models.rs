@@ -131,6 +131,8 @@ pub fn fallback(provider: Provider) -> Vec<ModelInfo> {
             ),
         ],
         // `agy models` on 1.5.23, a family's first row its default level.
+        // Its Claude rows are left to the CLI's list: `label` reads every
+        // fallback, and Claude's own ids would take agy's names.
         Provider::Gemini => &[
             ("gemini-4-neon", None, "Gemini 4 Neon", "", AGY_EFFORTS_XHIGH, Some("high")),
             ("gemini-4-carbon", None, "Gemini 4 Carbon", "", AGY_EFFORTS_HIGH, Some("medium")),
@@ -138,8 +140,6 @@ pub fn fallback(provider: Provider) -> Vec<ModelInfo> {
             ("gemini-pro-orchestrator-neon", None, "Orchestrator (Neon)", "", &[], None),
             ("gemini-pro-orchestrator", None, "Orchestrator (Carbon)", "", &[], None),
             ("gemini-pro-orchestrator-argon", None, "Orchestrator (Argon)", "", &[], None),
-            ("claude-opus-5-5", None, "Claude Opus 5.5", "", AGY_EFFORTS_HIGH, Some("low")),
-            ("claude-sonnet-5-5", None, "Claude Sonnet 5.5", "", AGY_EFFORTS_HIGH, Some("low")),
         ],
     };
     rows.iter()

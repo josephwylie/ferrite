@@ -47,7 +47,7 @@ const LEVELS: [&str; 4] = ["low", "medium", "high", "xhigh"];
 /// agy's `{modelId, name}` rows as one model per family, its levels the
 /// family's effort ladder: `gemini-4-neon-high` "Gemini 4 Neon (High)" is
 /// `gemini-4-neon` at `high`. A family's first row is its default level.
-pub(crate) fn families<'a>(rows: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<ModelInfo> {
+fn families<'a>(rows: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<ModelInfo> {
     let mut models: Vec<ModelInfo> = Vec::new();
     for (id, name) in rows {
         let leveled = LEVELS.iter().find_map(|level| {
@@ -93,7 +93,7 @@ fn model_rows(rows: &[Value]) -> Vec<ModelInfo> {
 
 /// `agy models` on 1.5.23: `id<TAB>name` per line under a "Fetching" line,
 /// or an error asking to sign in.
-pub(crate) fn parse_models(text: &str) -> Vec<ModelInfo> {
+fn parse_models(text: &str) -> Vec<ModelInfo> {
     families(text.lines().filter_map(|line| line.trim().split_once('\t')))
 }
 

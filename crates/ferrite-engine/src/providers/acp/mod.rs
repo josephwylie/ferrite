@@ -46,7 +46,6 @@ pub(crate) struct Dialect {
     /// `session/new`'s `_meta` carrying Ferrite's instructions, beside the
     /// CLI's own system prompt.
     pub instructions: fn(&str) -> Value,
-    /// The CLI's model rows as Ferrite's models.
     pub model_rows: fn(&[Value]) -> Vec<ModelInfo>,
     /// Blocks on the CLI: call off the UI thread.
     pub list_models: fn(&str) -> io::Result<Vec<ModelInfo>>,
@@ -152,8 +151,8 @@ struct Wire {
     pending: HashMap<u64, SyncSender<Result<Value, String>>>,
     /// `session/prompt` ids still waiting for their result, oldest first.
     prompts: VecDeque<u64>,
-    /// A `session/request_permission`'s JSON-RPC id, which may be a number
-    /// or a string, and its options, by that id as text.
+    /// A `session/request_permission`'s JSON-RPC id, a number or a string,
+    /// and its options.
     permissions: HashMap<String, (Value, Vec<Value>)>,
     session_id: String,
     /// The `session/load` still open. Until it answers, `session/update`s
@@ -386,8 +385,7 @@ impl Drop for AcpSession {
     }
 }
 
-/// Open the session and announce it. Returns the modes `session/set_mode`
-/// takes.
+/// Returns the modes `session/set_mode` takes.
 fn handshake(
     wire: &Arc<Mutex<Wire>>,
     config: &AcpConfig,
@@ -503,7 +501,6 @@ fn handshake(
     Ok(live_modes)
 }
 
-/// The current value of a session's `configOptions` row `id`.
 fn config_option<'a>(created: &'a Value, id: &str) -> Option<&'a Value> {
     created
         .get("configOptions")?
