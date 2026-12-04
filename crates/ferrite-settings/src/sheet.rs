@@ -925,7 +925,7 @@ mod tests {
                 "2.3.1 (Claude Code)".into(),
                 "codex-cli 0.61.0".into(),
                 "grok 1.0.100".into(),
-                "0.72.0".into(),
+                "1.5.23".into(),
             ]),
             place: "box".into(),
             scope: Some("On box".into()),
@@ -1277,7 +1277,7 @@ mod tests {
                 "2.3.1 (Claude Code)".into(),
                 "codex-cli 0.61.0".into(),
                 "grok 1.0.100".into(),
-                "0.72.0".into(),
+                "1.5.23".into(),
             ])
         });
         reach_setting(cx, "settings-label-Codex CLI");

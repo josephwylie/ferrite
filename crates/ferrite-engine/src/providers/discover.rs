@@ -143,7 +143,7 @@ pub(crate) fn bare_name(provider: Provider) -> &'static str {
         Provider::Claude => "claude",
         Provider::Codex => "codex",
         Provider::Grok => "grok",
-        Provider::Gemini => "gemini",
+        Provider::Gemini => "agy",
     }
 }
 

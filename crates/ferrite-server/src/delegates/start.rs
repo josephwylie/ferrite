@@ -126,7 +126,7 @@ impl Runs {
     pub fn args(&self) -> Vec<String> {
         let mut args = Vec::new();
         match self.provider {
-            Provider::Claude => {
+            Provider::Claude | Provider::Grok | Provider::Gemini => {
                 if let Some(model) = &self.model {
                     args.extend(["--model".into(), model.clone()]);
                 }
@@ -140,20 +140,6 @@ impl Runs {
                 }
                 if let Some(effort) = &self.effort {
                     args.extend(["-c".into(), format!("model_reasoning_effort={effort}")]);
-                }
-            }
-            Provider::Grok => {
-                if let Some(model) = &self.model {
-                    args.extend(["--model".into(), model.clone()]);
-                }
-                if let Some(effort) = &self.effort {
-                    args.extend(["--effort".into(), effort.clone()]);
-                }
-            }
-            // Gemini CLI takes no reasoning effort.
-            Provider::Gemini => {
-                if let Some(model) = &self.model {
-                    args.extend(["-m".into(), model.clone()]);
                 }
             }
         }

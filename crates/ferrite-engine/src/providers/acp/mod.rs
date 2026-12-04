@@ -1,12 +1,12 @@
 //! A Session on an Agent Client Protocol CLI: `grok agent stdio` or
-//! `gemini --acp`. One process runs the whole Session: `initialize`, then
+//! `agy acp`. One process runs the whole Session: `initialize`, then
 //! `session/new` (or `session/load` to resume), then one `session/prompt`
 //! per turn on the same stdin, JSON-RPC lines both ways. A reader thread
 //! turns what the CLI writes into session events ([`update`]). Dropping
 //! the Session stops the process.
 //!
 //! What differs between the CLIs is one [`Dialect`] row each, in `grok`
-//! and `gemini`.
+//! and `antigravity`.
 
 pub mod update;
 
@@ -27,7 +27,7 @@ use ferrite_core::{
 use serde_json::{json, Value};
 
 use super::process_tree::ProcessTree;
-use super::{gemini, grok, SettingAck};
+use super::{antigravity, grok, SettingAck};
 
 /// How many events a stalled frame may hold before the CLI blocks on its stdout.
 const EVENT_CHANNEL_CAPACITY: usize = 1024;
@@ -43,23 +43,22 @@ pub(crate) struct Dialect {
     pub set_mode: bool,
     /// The `session/set_config_option` id that sets reasoning effort.
     pub effort_config: Option<&'static str>,
-    pub instructions: Instructions,
+    /// `session/new`'s `_meta` carrying Ferrite's instructions, beside the
+    /// CLI's own system prompt.
+    pub instructions: fn(&str) -> Value,
+    /// The CLI's model rows as Ferrite's models.
+    pub model_rows: fn(&[Value]) -> Vec<ModelInfo>,
     /// Blocks on the CLI: call off the UI thread.
     pub list_models: fn(&str) -> io::Result<Vec<ModelInfo>>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Instructions {
-    /// `session/new`'s `_meta.rules`, beside its own system prompt.
-    SessionMeta,
-    /// A text block ahead of the first prompt of a new session.
-    FirstPrompt,
+    /// Whether the model, effort and mode are set on the new session, not
+    /// by `args`.
+    pub tunes_session: bool,
 }
 
 pub(crate) fn dialect(provider: Provider) -> &'static Dialect {
     match provider {
         Provider::Grok => &grok::DIALECT,
-        Provider::Gemini => &gemini::DIALECT,
+        Provider::Gemini => &antigravity::DIALECT,
         Provider::Claude | Provider::Codex => {
             unreachable!("{} has its own Session, not ACP", provider.cli_name())
         }
@@ -168,7 +167,10 @@ pub struct AcpSession {
     tree: Mutex<Option<ProcessTree>>,
     events_tx: SyncSender<SessionEvent>,
     events: Receiver<SessionEvent>,
-    preamble: Option<String>,
+    /// The modes `session/set_mode` takes, as the session listed them.
+    live_modes: Vec<String>,
+    /// The mode the session started in when only a flag sets it.
+    fixed_mode: Option<String>,
 }
 
 impl AcpSession {
@@ -215,20 +217,17 @@ impl AcpSession {
                 }
             })
             .map_err(AcpSpawnError::Io)?;
-        handshake(&wire, &config, &version, &events_tx)?;
-        let dialect = dialect(provider);
-        let preamble = config
-            .instructions
-            .filter(|rules| !rules.is_empty())
-            .filter(|_| dialect.instructions == Instructions::FirstPrompt && config.resume.is_none());
+        let live_modes = handshake(&wire, &config, &version, &events_tx)?;
+        let fixed_mode = config.permission_mode.filter(|mode| !live_modes.contains(mode));
         Ok(Self {
             provider,
-            dialect,
+            dialect: dialect(provider),
             wire,
             tree: Mutex::new(Some(tree)),
             events_tx,
             events,
-            preamble,
+            live_modes,
+            fixed_mode,
         })
     }
 
@@ -279,6 +278,14 @@ impl AcpSession {
     pub fn control(&mut self, action: SessionControl) -> io::Result<()> {
         match action {
             SessionControl::SetPermissionMode { mode } if self.dialect.set_mode => {
+                let live = self.live_modes.contains(&mode);
+                if let Some(fixed) = self.fixed_mode.as_ref().or((!live).then_some(&mode)).cloned() {
+                    let _ = self.events_tx.send(SessionEvent::ControlRefused {
+                        control: SessionControl::SetPermissionMode { mode },
+                        message: format!("{} takes `{fixed}` only when a session starts", self.provider.cli_name()),
+                    });
+                    return Ok(());
+                }
                 let session_id = lock(&self.wire).session_id.clone();
                 let answer = self.call("session/set_mode", json!({"sessionId": session_id, "modeId": mode}))?;
                 let events = self.events_tx.clone();
@@ -302,11 +309,7 @@ impl AcpSession {
     }
 
     pub fn send(&mut self, text: &str) -> io::Result<()> {
-        let mut prompt = Vec::new();
-        if let Some(rules) = self.preamble.take() {
-            prompt.push(json!({"type": "text", "text": rules}));
-        }
-        prompt.push(json!({"type": "text", "text": text}));
+        let prompt = json!([{"type": "text", "text": text}]);
         let (id, message) = {
             let mut wire = lock(&self.wire);
             let id = wire.next_id;
@@ -385,13 +388,16 @@ impl Drop for AcpSession {
     }
 }
 
+/// Open the session and announce it. Returns the modes `session/set_mode`
+/// takes.
 fn handshake(
     wire: &Arc<Mutex<Wire>>,
     config: &AcpConfig,
     version: &str,
     events: &SyncSender<SessionEvent>,
-) -> Result<(), AcpSpawnError> {
+) -> Result<Vec<String>, AcpSpawnError> {
     let provider = config.provider;
+    let dialect = dialect(provider);
     let wait = |method: &str, params: Value| {
         call(wire, method, params)
             .map_err(AcpSpawnError::Io)?
@@ -406,10 +412,8 @@ fn handshake(
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| PathBuf::from("."));
     let mut params = json!({"cwd": cwd.display().to_string(), "mcpServers": []});
-    if dialect(provider).instructions == Instructions::SessionMeta {
-        if let Some(rules) = config.instructions.as_deref().filter(|rules| !rules.is_empty()) {
-            params["_meta"] = json!({"rules": rules});
-        }
+    if let Some(rules) = config.instructions.as_deref().filter(|rules| !rules.is_empty()) {
+        params["_meta"] = (dialect.instructions)(rules);
     }
     let method = match &config.resume {
         Some(session_id) => {
@@ -430,26 +434,64 @@ fn handshake(
         })?
         .to_string();
     lock(wire).session_id = session_id.clone();
+    let rows = |result: &Value| {
+        let rows = result
+            .pointer("/models/availableModels")
+            .or_else(|| result.pointer("/_meta/modelState/availableModels"))
+            .and_then(Value::as_array);
+        (dialect.model_rows)(rows.map(Vec::as_slice).unwrap_or_default())
+    };
+    let models = match rows(&created) {
+        models if models.is_empty() => rows(&init),
+        models => models,
+    };
+    let live_modes: Vec<String> = created
+        .pointer("/modes/availableModes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|mode| mode.get("id")?.as_str().map(str::to_string))
+        .collect();
+    let reported_mode = created.pointer("/modes/currentModeId").and_then(Value::as_str);
     let model = config
         .model
         .clone()
         .or_else(|| {
-            created
-                .pointer("/models/currentModelId")
+            config_option(&created, "model")
+                .or_else(|| created.pointer("/models/currentModelId"))
                 .or_else(|| init.pointer("/_meta/modelState/currentModelId"))
                 .and_then(Value::as_str)
                 .map(str::to_string)
         })
         .unwrap_or_else(|| ferrite_core::models::cli_default_model(provider).into());
+    let mode = if dialect.tunes_session {
+        if let Some(wanted) = &config.model {
+            wait("session/set_model", json!({"sessionId": session_id, "modelId": wanted}))?;
+        }
+        let ladder = models.iter().find(|row| row.is(&model)).map(|row| &row.efforts);
+        if let (Some(effort), Some(config_id)) = (&config.effort, dialect.effort_config) {
+            if ladder.is_some_and(|ladder| ladder.contains(effort)) {
+                wait(
+                    "session/set_config_option",
+                    json!({"sessionId": session_id, "configId": config_id, "value": effort}),
+                )?;
+            }
+        }
+        let wanted = config.permission_mode.as_deref();
+        if let Some(wanted) = wanted.filter(|wanted| live_modes.iter().any(|mode| mode == wanted)) {
+            if reported_mode != Some(wanted) {
+                wait("session/set_mode", json!({"sessionId": session_id, "modeId": wanted}))?;
+            }
+        }
+        wanted.or(reported_mode)
+    } else {
+        reported_mode.or(config.permission_mode.as_deref())
+    };
     let _ = events.send(SessionEvent::Init { session_id, model });
     let _ = events.send(SessionEvent::Handshake {
         version: version.into(),
         tools: Vec::new(),
     });
-    let models = match update::models(&created) {
-        models if models.is_empty() => update::models(&init),
-        models => models,
-    };
     if !models.is_empty() {
         let _ = events.send(SessionEvent::Models { models });
     }
@@ -457,15 +499,20 @@ fn handshake(
     if !commands.is_empty() {
         let _ = events.send(SessionEvent::Commands { commands });
     }
-    let mode = created
-        .pointer("/modes/currentModeId")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .or_else(|| config.permission_mode.clone());
     if let Some(mode) = mode {
-        let _ = events.send(SessionEvent::PermissionMode { mode });
+        let _ = events.send(SessionEvent::PermissionMode { mode: mode.into() });
     }
-    Ok(())
+    Ok(live_modes)
+}
+
+/// The current value of a session's `configOptions` row `id`.
+fn config_option<'a>(created: &'a Value, id: &str) -> Option<&'a Value> {
+    created
+        .get("configOptions")?
+        .as_array()?
+        .iter()
+        .find(|option| option.get("id").and_then(Value::as_str) == Some(id))?
+        .get("currentValue")
 }
 
 fn call(wire: &Mutex<Wire>, method: &str, params: Value) -> io::Result<Receiver<Result<Value, String>>> {

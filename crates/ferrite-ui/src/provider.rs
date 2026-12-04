@@ -33,7 +33,7 @@ pub fn cli(provider: Provider) -> &'static str {
         Provider::Claude => "Claude CLI",
         Provider::Codex => "Codex CLI",
         Provider::Grok => "Grok CLI",
-        Provider::Gemini => "Gemini CLI",
+        Provider::Gemini => "Antigravity CLI",
     }
 }
 

@@ -25,7 +25,7 @@ impl Provider {
             Provider::Claude => "Claude Code",
             Provider::Codex => "Codex",
             Provider::Grok => "Grok",
-            Provider::Gemini => "Gemini",
+            Provider::Gemini => "Antigravity",
         }
     }
 }

@@ -21,6 +21,9 @@ const CODEX_EFFORTS_ULTRA: &[&str] = &["low", "medium", "high", "xhigh", "max", 
 const CODEX_EFFORTS_MAX: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 const GROK_4_6_EFFORTS: &[&str] = &["xhigh", "high", "medium", "low"];
 const GROK_4_5_EFFORTS: &[&str] = &["high", "medium", "low"];
+/// agy's thinking levels per family (`agy models`, 1.5.23).
+const AGY_EFFORTS_XHIGH: &[&str] = &["low", "medium", "high", "xhigh"];
+const AGY_EFFORTS_HIGH: &[&str] = &["low", "medium", "high"];
 
 /// One fallback row: value, resolved id (the full id an Init names, where
 /// an alias has one), display, detail, effort ladder, default effort.
@@ -127,19 +130,16 @@ pub fn fallback(provider: Provider) -> Vec<ModelInfo> {
                 Some("high"),
             ),
         ],
-        // `gemini models` on 0.72.0. Gemini CLI takes no reasoning effort.
+        // `agy models` on 1.5.23, a family's first row its default level.
         Provider::Gemini => &[
-            (
-                "auto",
-                None,
-                "Auto",
-                "gemini cli picks gemini-2.5-pro or gemini-3.5-flash per task",
-                &[],
-                None,
-            ),
-            ("gemini-2.5-pro", None, "Gemini 2.5 Pro", "", &[], None),
-            ("gemini-3.5-flash", None, "Gemini 3.5 Flash", "", &[], None),
-            ("gemini-3.1-flash-lite", None, "Gemini 3.1 Flash Lite", "", &[], None),
+            ("gemini-4-neon", None, "Gemini 4 Neon", "", AGY_EFFORTS_XHIGH, Some("high")),
+            ("gemini-4-carbon", None, "Gemini 4 Carbon", "", AGY_EFFORTS_HIGH, Some("medium")),
+            ("gemini-4-hydrogen", None, "Gemini 4 Hydrogen", "", AGY_EFFORTS_XHIGH, Some("high")),
+            ("gemini-pro-orchestrator-neon", None, "Orchestrator (Neon)", "", &[], None),
+            ("gemini-pro-orchestrator", None, "Orchestrator (Carbon)", "", &[], None),
+            ("gemini-pro-orchestrator-argon", None, "Orchestrator (Argon)", "", &[], None),
+            ("claude-opus-5-5", None, "Claude Opus 5.5", "", AGY_EFFORTS_HIGH, Some("low")),
+            ("claude-sonnet-5-5", None, "Claude Sonnet 5.5", "", AGY_EFFORTS_HIGH, Some("low")),
         ],
     };
     rows.iter()
@@ -273,8 +273,8 @@ pub fn cli_default_effort(provider: Provider, model: Option<&str>) -> Option<&'s
         Provider::Claude => "high",
         // The Codex CLI's `model_reasoning_effort` default.
         Provider::Codex => "medium",
-        Provider::Grok => "high",
-        Provider::Gemini => return None,
+        // A new agy 1.5.23 session runs `gemini-4-neon-high`.
+        Provider::Grok | Provider::Gemini => "high",
     };
     ladder.iter().any(|step| step == level).then_some(level)
 }
@@ -344,7 +344,7 @@ pub fn cli_default_model(provider: Provider) -> &'static str {
         Provider::Claude => "opus[1m]",
         Provider::Codex => "gpt-6-astra",
         Provider::Grok => "grok-4.6",
-        Provider::Gemini => "auto",
+        Provider::Gemini => "gemini-4-neon",
     }
 }
 

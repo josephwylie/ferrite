@@ -103,12 +103,14 @@ impl RuntimeMode {
         }
     }
 
-    /// Gemini's approval mode, by its ACP id. A word this scale does not
-    /// know counts as full access, so a cap still narrows it.
+    /// agy's mode, by its ACP id, or `dangerously-skip-permissions` for
+    /// its flag. A word this scale does not know counts as full access, so
+    /// a cap still narrows it.
     fn of_gemini(mode: &str) -> Self {
         match mode {
             "default" | "plan" => Self::ApprovalRequired,
-            "autoEdit" => Self::AutoAcceptEdits,
+            "accept-edits" => Self::AutoAcceptEdits,
+            "auto" => Self::Auto,
             _ => Self::FullAccess,
         }
     }
@@ -148,9 +150,8 @@ impl RuntimeMode {
         .into()
     }
 
-    /// The approval mode a capped Gemini Session starts in: `mode` when it
-    /// is no broader than this cap, else the broadest one under it. Gemini
-    /// has nothing between auto-accepting edits and approving everything.
+    /// The mode a capped agy Session starts in: `mode` when it is no
+    /// broader than this cap, else this cap's own.
     pub fn hold_gemini(self, mode: Option<String>) -> String {
         let mode = mode.unwrap_or_else(|| GEMINI_DEFAULT.into());
         if Self::of_gemini(&mode) <= self {
@@ -158,8 +159,9 @@ impl RuntimeMode {
         }
         match self {
             Self::ApprovalRequired => "default",
-            Self::AutoAcceptEdits | Self::Auto => "autoEdit",
-            Self::FullAccess => "yolo",
+            Self::AutoAcceptEdits => "accept-edits",
+            Self::Auto => "auto",
+            Self::FullAccess => "dangerously-skip-permissions",
         }
         .into()
     }
@@ -270,20 +272,18 @@ const GROK: &[(&str, &str)] = &[
     ("--add-dir", "opens more directories to it"),
 ];
 
-/// Gemini's arguments that set or widen how far it goes without asking
-/// (`gemini --help`, 0.72.0).
+/// agy's arguments that set or widen how far it goes without asking
+/// (`agy acp --help`, 1.5.23).
 const GEMINI: &[(&str, &str)] = &[
-    ("--yolo", "auto-approves every tool"),
-    ("-y", "auto-approves every tool"),
-    ("--approval-mode", "sets the approval mode"),
-    ("--allowed-tools", "runs tools without asking"),
-    ("--allowed-mcp-server-names", "starts the MCP servers it names"),
-    ("--policy", "loads policy files, which allow tools"),
-    ("--admin-policy", "loads policy files, which allow tools"),
-    ("--skip-trust", "trusts the folder, which allows broader modes"),
-    ("--include-directories", "opens more directories to it"),
-    ("-e", "loads extensions, with their tools and MCP servers"),
-    ("--extensions", "loads extensions, with their tools and MCP servers"),
+    ("--dangerously-skip-permissions", "auto-approves every tool"),
+    ("--add-dir", "opens more directories to it"),
+    ("--agent", "runs another agent, with its own tools and rules"),
+    ("--app-data-dir", "reads other settings, which allow tools"),
+    ("--app_data_dir", "reads other settings, which allow tools"),
+    ("--gemini-dir", "reads other settings, which allow tools"),
+    ("--gemini_dir", "reads other settings, which allow tools"),
+    ("--ide-mcp-port", "adds an IDE's MCP tools"),
+    ("--ide_mcp_port", "adds an IDE's MCP tools"),
 ];
 
 /// The `-c` / `--config` keys, by their first part, that set or widen it.
@@ -459,16 +459,19 @@ mod tests {
     }
 
     #[test]
-    fn a_cap_holds_gemini_to_the_broadest_approval_mode_under_it() {
+    fn a_cap_holds_agy_to_its_own_mode() {
         let gemini = |cap: RuntimeMode, mode: Option<&str>| cap.hold_gemini(mode.map(Into::into));
-        assert_eq!(gemini(RuntimeMode::ApprovalRequired, Some("yolo")), "default");
-        assert_eq!(gemini(RuntimeMode::Auto, Some("yolo")), "autoEdit");
+        let skip = Some("dangerously-skip-permissions");
+        assert_eq!(gemini(RuntimeMode::ApprovalRequired, skip), "default");
+        assert_eq!(gemini(RuntimeMode::AutoAcceptEdits, Some("auto")), "accept-edits");
+        assert_eq!(gemini(RuntimeMode::Auto, skip), "auto");
         assert_eq!(gemini(RuntimeMode::FullAccess, Some("plan")), "plan");
         assert_eq!(gemini(RuntimeMode::FullAccess, None), "default");
         let defaults = SessionDefaults::default();
         let announced = |mode| RuntimeMode::of_thread(Provider::Gemini, Some(mode), None, &defaults, None);
-        assert_eq!(announced("autoEdit"), RuntimeMode::AutoAcceptEdits);
-        assert_eq!(announced("yolo"), RuntimeMode::FullAccess);
+        assert_eq!(announced("accept-edits"), RuntimeMode::AutoAcceptEdits);
+        assert_eq!(announced("auto"), RuntimeMode::Auto);
+        assert_eq!(announced("dangerously-skip-permissions"), RuntimeMode::FullAccess);
         assert_eq!(announced("plan"), RuntimeMode::ApprovalRequired);
     }
 

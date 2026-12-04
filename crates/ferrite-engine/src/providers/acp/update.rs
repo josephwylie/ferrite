@@ -148,13 +148,11 @@ pub fn tool_identity(call: &Value) -> (String, Value) {
         }
         _ => {
             set("description", Some(title));
-            mcp_name(call).unwrap_or_else(|| {
-                call.get("toolName")
-                    .and_then(Value::as_str)
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or(if title.is_empty() { "tool" } else { title })
-                    .to_string()
-            })
+            call.get("toolName")
+                .and_then(Value::as_str)
+                .filter(|name| !name.is_empty())
+                .unwrap_or(if title.is_empty() { "tool" } else { title })
+                .to_string()
         }
     };
     (name, Value::Object(input))
@@ -169,16 +167,6 @@ fn first_path(call: &Value) -> Option<&str> {
         .and_then(Value::as_str)
         .or_else(|| raw_str(call, "path"))
         .or_else(|| raw_str(call, "file_path"))
-}
-
-/// Gemini names an MCP tool's server and tool in `_meta` (0.72.0).
-fn mcp_name(call: &Value) -> Option<String> {
-    let mcp = call.pointer("/_meta/gemini-cli/mcp")?;
-    Some(format!(
-        "mcp__{}__{}",
-        mcp.get("server_name")?.as_str()?,
-        mcp.get("tool_name")?.as_str()?
-    ))
 }
 
 struct Diff<'a> {
@@ -338,17 +326,6 @@ pub fn commands(value: Option<&Value>) -> Vec<SessionCommand> {
             })
         })
         .collect()
-}
-
-/// The models a handshake offers: ACP's `models.availableModels` on a
-/// session, or Grok's `_meta.modelState` on `initialize`, whose rows carry
-/// their reasoning efforts.
-pub fn models(result: &Value) -> Vec<ModelInfo> {
-    let rows = result
-        .pointer("/models/availableModels")
-        .or_else(|| result.pointer("/_meta/modelState/availableModels"))
-        .and_then(Value::as_array);
-    model_rows(rows.map(Vec::as_slice).unwrap_or_default())
 }
 
 /// ACP's model rows: `modelId`, `name`, `description`, and Grok's

@@ -27,13 +27,14 @@ const REGISTRY_TIMEOUT: Duration = Duration::from_secs(10);
 /// Enough installer output to explain a failure.
 const OUTPUT_TAIL_LINES: usize = 12;
 
-/// The npm package each provider publishes its CLI as.
-pub fn package(provider: Provider) -> &'static str {
+/// The npm package each provider publishes its CLI as. agy 1.5.23 is on
+/// no registry and updates itself in the background.
+pub fn package(provider: Provider) -> Option<&'static str> {
     match provider {
-        Provider::Claude => "@anthropic-ai/claude-code",
-        Provider::Codex => "@openai/codex",
-        Provider::Grok => "@xai-official/grok",
-        Provider::Gemini => "@google/gemini-cli",
+        Provider::Claude => Some("@anthropic-ai/claude-code"),
+        Provider::Codex => Some("@openai/codex"),
+        Provider::Grok => Some("@xai-official/grok"),
+        Provider::Gemini => None,
     }
 }
 
@@ -44,7 +45,7 @@ fn brew_name(provider: Provider) -> &'static str {
         Provider::Claude => "claude-code",
         Provider::Codex => "codex",
         Provider::Grok => "grok",
-        Provider::Gemini => "gemini-cli",
+        Provider::Gemini => "antigravity-cli",
     }
 }
 
@@ -72,10 +73,11 @@ pub fn channel(provider: Provider, found: &Path, real: &Path) -> Option<Channel>
     let bin = found.parent().map(Path::to_path_buf).unwrap_or_default();
     // Windows npm shims (`%APPDATA%\npm\codex.cmd`) are not links: the
     // package sits beside them under `node_modules`.
-    let beside_modules = bin
-        .join("node_modules")
-        .join(package(provider).replace('/', std::path::MAIN_SEPARATOR_STR))
-        .is_dir();
+    let beside_modules = package(provider).is_some_and(|package| {
+        bin.join("node_modules")
+            .join(package.replace('/', std::path::MAIN_SEPARATOR_STR))
+            .is_dir()
+    });
     if listed.contains("/.volta/") || resolved.contains("/.volta/") {
         return Some(Channel::Volta);
     }
@@ -100,8 +102,8 @@ pub fn channel(provider: Provider, found: &Path, real: &Path) -> Option<Channel>
         return Some(Channel::SelfUpdate);
     }
     match provider {
-        Provider::Claude | Provider::Grok => Some(Channel::SelfUpdate),
-        Provider::Codex | Provider::Gemini => None,
+        Provider::Claude | Provider::Grok | Provider::Gemini => Some(Channel::SelfUpdate),
+        Provider::Codex => None,
     }
 }
 
@@ -120,7 +122,7 @@ fn tool(program: &str, near: Option<&Path>) -> Option<PathBuf> {
 /// The upgrade for `located` through `channel`, to the newest release.
 /// `None` when the channel's own tool cannot be found.
 pub fn upgrade(provider: Provider, located: &Located, channel: &Channel) -> Option<Upgrade> {
-    let latest = format!("{}@latest", package(provider));
+    let latest = format!("{}@latest", package(provider)?);
     let (program, args, path_prefix) = match channel {
         Channel::Npm { bin } => {
             let npm = tool("npm", Some(bin))?;
@@ -156,7 +158,9 @@ pub fn parse_latest(provider: Provider, body: &str) -> Option<(String, [u64; 3])
 /// The newest published release of `provider`'s CLI. Blocks on the
 /// network; call it off the UI thread.
 pub fn latest(provider: Provider) -> io::Result<(String, [u64; 3])> {
-    let url = format!("https://registry.npmjs.org/{}/latest", package(provider));
+    let package = package(provider)
+        .ok_or_else(|| io::Error::other(format!("{} is on no registry", provider.cli_name())))?;
+    let url = format!("https://registry.npmjs.org/{package}/latest");
     let body = ureq::get(&url)
         .header("Accept", "application/json")
         .config()
@@ -179,6 +183,11 @@ pub fn check(provider: Provider) -> io::Result<Status> {
     let Some(located) = discover::located(provider) else {
         return Ok(Status::Missing);
     };
+    if package(provider).is_none() {
+        return Ok(Status::UpToDate {
+            current: located.version,
+        });
+    }
     let (latest, parsed) = latest(provider)?;
     if parsed <= located.parsed {
         return Ok(Status::UpToDate {

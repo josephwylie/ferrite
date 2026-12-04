@@ -258,10 +258,11 @@ impl Session for Scripted {
                 ("bypassPermissions", "Bypass permissions"),
             ],
             Provider::Gemini => &[
-                ("default", "Ask"),
-                ("autoEdit", "Auto edit"),
-                ("yolo", "YOLO"),
+                ("default", "Default"),
+                ("accept-edits", "Accept edits"),
+                ("auto", "Auto"),
                 ("plan", "Plan"),
+                ("dangerously-skip-permissions", "Skip permissions"),
             ],
         };
         modes

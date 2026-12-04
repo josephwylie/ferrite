@@ -10,10 +10,10 @@ use ferrite_core::prompt_files::FileSuggestion;
 use ferrite_core::{ControlKind, DecisionAnswer, PermissionModeChoice, SessionControl, SessionEvent};
 
 pub(crate) mod acp;
+mod antigravity;
 mod claude;
 pub mod clis;
 mod codex;
-mod gemini;
 mod grok;
 pub mod commands;
 pub mod discover;
@@ -494,7 +494,7 @@ pub use codex::{
     CODEX_CLI_TESTED_BELOW,
 };
 pub use acp::{AcpConfig, AcpSession, AcpSpawnError};
-pub use gemini::title as gemini_title;
+pub use antigravity::title as antigravity_title;
 pub use grok::title as grok_title;
 
 #[cfg(test)]

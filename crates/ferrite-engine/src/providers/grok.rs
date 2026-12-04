@@ -4,7 +4,9 @@ use std::process::Command;
 use ferrite_core::spawn::{AgentEnvironment, NoConsoleWindow};
 use ferrite_core::ModelInfo;
 
-use super::acp::{AcpConfig, Dialect, Instructions};
+use serde_json::json;
+
+use super::acp::{update, AcpConfig, Dialect};
 
 pub(crate) const DIALECT: Dialect = Dialect {
     args: agent_args,
@@ -21,8 +23,10 @@ pub(crate) const DIALECT: Dialect = Dialect {
     // mode it starts with.
     set_mode: false,
     effort_config: Some("reasoning_effort"),
-    instructions: Instructions::SessionMeta,
+    instructions: |rules| json!({"rules": rules}),
+    model_rows: update::model_rows,
     list_models,
+    tunes_session: false,
 };
 
 /// `grok … agent … stdio`, every flag in the order `grok 1.0.100 --help`

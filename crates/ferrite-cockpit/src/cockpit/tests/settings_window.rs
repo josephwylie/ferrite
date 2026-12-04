@@ -510,7 +510,7 @@ fn the_settings_sheet_reads_and_answers_the_window(cx: &mut TestAppContext) {
             "2.3.1 (Claude Code)".into(),
             "codex-cli 0.61.0".into(),
             "grok 1.0.100".into(),
-            "0.72.0".into(),
+            "1.5.23".into(),
         ]);
         view.show_settings(cx);
     });

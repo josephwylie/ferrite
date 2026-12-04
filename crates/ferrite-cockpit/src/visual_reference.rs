@@ -124,10 +124,11 @@ impl Session for FixtureSession {
                 ("bypassPermissions", "Bypass permissions"),
             ],
             Provider::Gemini => &[
-                ("default", "Ask"),
-                ("autoEdit", "Auto edit"),
-                ("yolo", "YOLO"),
+                ("default", "Default"),
+                ("accept-edits", "Accept edits"),
+                ("auto", "Auto"),
                 ("plan", "Plan"),
+                ("dangerously-skip-permissions", "Skip permissions"),
             ],
         };
         modes
@@ -171,7 +172,7 @@ impl Feed {
             Provider::Claude => "claude-opus-5-5[1m]",
             Provider::Codex => "gpt-6-sol",
             Provider::Grok => "grok-4.6",
-            Provider::Gemini => "gemini-2.5-pro",
+            Provider::Gemini => "gemini-4-neon",
         };
         self.ev(SessionEvent::Init {
             session_id: format!("fixture-{tokens}"),
@@ -927,7 +928,7 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
                     "2.3.1 (Claude Code)".into(),
                     "codex-cli 0.61.0".into(),
                     "grok 1.0.100".into(),
-                    "0.72.0".into(),
+                    "1.5.23".into(),
                 ]);
                 view.toggle_settings(cx);
                 if let Some(settings) = view.settings_sheet(cx) {

@@ -169,7 +169,7 @@ fn prepare(
         "2.1.289 \u{b7} /usr/local/bin/claude".into(),
         "0.160.0 \u{b7} /usr/local/bin/codex".into(),
         "1.0.100 \u{b7} /usr/local/bin/grok".into(),
-        "0.72.0 \u{b7} /usr/local/bin/gemini".into(),
+        "1.5.23 \u{b7} /usr/local/bin/agy".into(),
     ]);
     // The nav foot's `Ferrite 0.5`.
     view.facts.set_branches(

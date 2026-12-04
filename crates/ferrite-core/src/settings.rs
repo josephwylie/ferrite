@@ -44,11 +44,13 @@ pub struct Settings {
     /// default.
     pub codex_effort: Option<String>,
     pub grok_effort: Option<String>,
+    pub gemini_effort: Option<String>,
     /// Claude's permission mode. `None` is the CLI default; otherwise
     /// "default" | "acceptEdits" | "plan" | "bypassPermissions".
     pub claude_permission_mode: Option<String>,
     pub grok_permission_mode: Option<String>,
-    /// Gemini's approval mode, by its ACP id: "default" | "autoEdit" | "yolo" | "plan".
+    /// agy's mode: "default" | "accept-edits" | "auto" | "plan" |
+    /// "dangerously-skip-permissions".
     pub gemini_permission_mode: Option<String>,
     /// Codex's approval policy: "on-request" (default) | "untrusted" | "never".
     pub codex_approval_policy: String,
@@ -380,6 +382,7 @@ impl Default for Settings {
             claude_effort: None,
             codex_effort: None,
             grok_effort: None,
+            gemini_effort: None,
             claude_permission_mode: None,
             grok_permission_mode: None,
             gemini_permission_mode: None,
@@ -535,7 +538,7 @@ impl Settings {
         match provider {
             Provider::Claude | Provider::Grok => "auto",
             Provider::Codex => "never",
-            Provider::Gemini => "autoEdit",
+            Provider::Gemini => "auto",
         }
     }
 
@@ -544,7 +547,7 @@ impl Settings {
             Provider::Claude => self.claude_effort.as_deref(),
             Provider::Codex => self.codex_effort.as_deref(),
             Provider::Grok => self.grok_effort.as_deref(),
-            Provider::Gemini => None,
+            Provider::Gemini => self.gemini_effort.as_deref(),
         }
     }
 
@@ -553,7 +556,7 @@ impl Settings {
             Provider::Claude => self.claude_effort = effort,
             Provider::Codex => self.codex_effort = effort,
             Provider::Grok => self.grok_effort = effort,
-            Provider::Gemini => {}
+            Provider::Gemini => self.gemini_effort = effort,
         }
     }
 
@@ -653,6 +656,7 @@ pub struct SessionDefaults {
     pub claude_effort: Option<String>,
     pub codex_effort: Option<String>,
     pub grok_effort: Option<String>,
+    pub gemini_effort: Option<String>,
     pub grok_permission_mode: Option<String>,
     pub gemini_permission_mode: Option<String>,
     pub placeholder_suggestions: bool,
@@ -673,6 +677,7 @@ impl SessionDefaults {
             claude_effort: settings.claude_effort.clone(),
             codex_effort: settings.codex_effort.clone(),
             grok_effort: settings.grok_effort.clone(),
+            gemini_effort: settings.gemini_effort.clone(),
             grok_permission_mode: settings.grok_permission_mode.clone(),
             gemini_permission_mode: settings.gemini_permission_mode.clone(),
             placeholder_suggestions: settings.placeholder_suggestions,
@@ -687,7 +692,7 @@ impl SessionDefaults {
             Provider::Claude => self.claude_effort.clone(),
             Provider::Codex => self.codex_effort.clone(),
             Provider::Grok => self.grok_effort.clone(),
-            Provider::Gemini => None,
+            Provider::Gemini => self.gemini_effort.clone(),
         }
     }
 }
@@ -723,13 +728,14 @@ mod tests {
             claude_model: Some("claude-fable-5-1".to_string()),
             codex_model: Some("gpt-5.4".to_string()),
             grok_model: Some("grok-4.5".to_string()),
-            gemini_model: Some("gemini-2.5-pro".to_string()),
+            gemini_model: Some("gemini-4-carbon".to_string()),
             claude_effort: Some("max".to_string()),
             codex_effort: Some("high".to_string()),
             grok_effort: Some("low".to_string()),
+            gemini_effort: Some("xhigh".to_string()),
             claude_permission_mode: Some("acceptEdits".to_string()),
             grok_permission_mode: Some("acceptEdits".to_string()),
-            gemini_permission_mode: Some("autoEdit".to_string()),
+            gemini_permission_mode: Some("accept-edits".to_string()),
             codex_approval_policy: "never".to_string(),
             codex_sandbox: Some("workspace-write".to_string()),
             nav_collapsed: true,
