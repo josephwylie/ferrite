@@ -52,7 +52,8 @@ Thread of its own there.
 _Avoid_: Thread, Session, worker Pane.
 
 **Provider**
-An agent backend a Session runs on. v1: Claude and Codex.
+An agent backend a Session runs on: Claude, Codex, Grok and Gemini. Grok and
+Gemini run on one ACP session (ADR 0053).
 _Avoid_: model (a provider selects models; it is not one).
 
 **Pane**
