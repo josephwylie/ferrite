@@ -50,6 +50,7 @@ pub struct Home {
     claude_json: PathBuf,
     /// `$CODEX_HOME`, else `.codex` in the home directory.
     codex: PathBuf,
+    grok: PathBuf,
     /// What installs the plugins a sync turns on here.
     installs: Option<Arc<Installs>>,
     /// Where what a sync removes or writes over here goes.
@@ -110,9 +111,9 @@ fn prune(trash: &Path) {
 }
 
 impl Home {
-    /// This process's: the home directory Claude Code and Codex read, with
-    /// `.claude` and `.codex` where `CLAUDE_CONFIG_DIR` and `CODEX_HOME`
-    /// put them, and nothing to install plugins with (`with_installs`). A
+    /// This process's: the home directory its agents read, with `.claude`,
+    /// `.codex` and `.grok` where `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and
+    /// `GROK_HOME` put them, and nothing to install plugins with (`with_installs`). A
     /// Ferrite on a Store of its own (`FERRITE_STORE`, a test or an
     /// isolated run) is refused unless every folder it would sync is in a
     /// home of its own, not the account's real one, so it never syncs the
@@ -128,9 +129,13 @@ impl Home {
         };
         let codex = var("CODEX_HOME").map(under);
         let claude = var("CLAUDE_CONFIG_DIR").map(under);
+        let grok = var("GROK_HOME").map(under);
         let mut home = Self::at(root, codex).with_settings_in(&crate::server::settings_dir());
         if let Some(claude) = claude {
             home = home.with_claude(claude);
+        }
+        if let Some(grok) = grok {
+            home = home.with_grok(grok);
         }
         if var("FERRITE_STORE").is_some() && !home.of_its_own(account.as_deref()) {
             return Err(io::Error::new(
@@ -149,6 +154,7 @@ impl Home {
             claude: root.join(".claude"),
             claude_json: root.join(".claude.json"),
             codex: codex.unwrap_or_else(|| root.join(".codex")),
+            grok: root.join(".grok"),
             trash: Trash::at(settings.join(TRASH)),
             lock: Lock::at(settings.join(LOCK)),
             root,
@@ -195,6 +201,12 @@ impl Home {
         self
     }
 
+    /// Grok's folder at `dir`, as `GROK_HOME` puts it.
+    pub fn with_grok(mut self, dir: PathBuf) -> Self {
+        self.grok = dir;
+        self
+    }
+
     /// Plugins a sync turns on in Claude here installed by `installs`.
     pub fn with_installs(mut self, installs: Arc<Installs>) -> Self {
         self.installs = Some(installs);
@@ -210,7 +222,7 @@ impl Home {
     fn of_its_own(&self, account: Option<&Path>) -> bool {
         let real = account.is_none_or(|account| same_dir(account, &self.root));
         let inside = |at: &PathBuf| tree::within(at, &self.root).unwrap_or(false);
-        !real && [&self.claude, &self.claude_json, &self.codex].into_iter().all(inside)
+        !real && [&self.claude, &self.claude_json, &self.codex, &self.grok].into_iter().all(inside)
     }
 
     /// The folders a change to this side's setup is seen in, each with
@@ -252,6 +264,8 @@ impl Home {
             (&self.codex, rest)
         } else if let Some(rest) = path.strip_prefix(".claude/") {
             (&self.claude, rest)
+        } else if let Some(rest) = path.strip_prefix(".grok/") {
+            (&self.grok, rest)
         } else {
             (&self.root, path)
         };
@@ -1027,7 +1041,7 @@ mod tests {
         let real = account_home().expect("the account's home");
         let own = std::env::temp_dir().join("ferrite-setup-sync-guard");
         fs::create_dir_all(&own).unwrap();
-        for name in ["CODEX_HOME", "CLAUDE_CONFIG_DIR"] {
+        for name in ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME"] {
             std::env::remove_var(name);
         }
         let at = |home: &Path| {
@@ -1044,7 +1058,7 @@ mod tests {
         refused();
         at(&own);
         assert_eq!(Home::from_env().unwrap().root(), own);
-        for (name, folder) in [("CODEX_HOME", ".codex"), ("CLAUDE_CONFIG_DIR", ".claude")] {
+        for (name, folder) in [("CODEX_HOME", ".codex"), ("CLAUDE_CONFIG_DIR", ".claude"), ("GROK_HOME", ".grok")] {
             std::env::set_var(name, real.join(folder));
             refused();
             std::env::set_var(name, format!("~/{folder}-elsewhere"));
@@ -1072,6 +1086,21 @@ mod tests {
             ".agents/skills/x/.git/HEAD",
             ".claude/.credentials.json",
             ".codex/auth.json",
+            ".gemini/oauth_creds.json",
+            ".gemini/google_accounts.json",
+            ".gemini/antigravity-cli/updater/x",
+            ".gemini/config/projects/x",
+            ".gemini/config/.migrated",
+            ".gemini/config/config.json",
+            ".gemini/config/mcp_config.json",
+            ".gemini/config/plugins/p/node_modules/pkg/index.js",
+            ".gemini/config/plugins/p/.venv/bin/python",
+            ".gemini/config/plugins/p/__pycache__/a.pyc",
+            ".grok/installed-plugins/registry.lock",
+            ".grok/sessions/s",
+            ".grok/agent_id",
+            ".grok/config.toml",
+            ".grok/config.toml#cli",
         ] {
             assert!(!in_table(derived), "{derived}");
         }
@@ -1083,6 +1112,16 @@ mod tests {
             ".codex/config.toml#plugins/sentry@m",
             ".agents/skills/x/SKILL.md",
             ".claude/CLAUDE.md",
+            ".gemini/config/plugins/pstack/plugin.json",
+            ".gemini/config/skills/s/SKILL.md",
+            ".gemini/config/config.json#plugins/swarm",
+            ".gemini/config/mcp_config.json#mcpServers/github",
+            ".gemini/config/GEMINI.md",
+            ".grok/skills/s/SKILL.md",
+            ".grok/plugins/p/index.js",
+            ".grok/AGENTS.md",
+            ".grok/config.toml#model",
+            ".grok/config.toml#mcp_servers/linear",
         ] {
             assert!(in_table(chosen), "{chosen}");
         }

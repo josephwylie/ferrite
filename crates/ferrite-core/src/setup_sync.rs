@@ -38,12 +38,13 @@ pub(crate) use store::Place;
 /// whole tool files. The second, never released, carried every key of
 /// Claude's settings and removed on a Machine with no trash. The third
 /// carried each side's Claude and Codex sign-in, which renew themselves
-/// and retire every other copy.
-pub const TABLE: u32 = 4;
+/// and retire every other copy. The fourth dropped sign-ins; the fifth
+/// adds Gemini and Grok.
+pub const TABLE: u32 = 5;
 
 /// One part of the operator's setup, by its path from the home directory;
-/// `.claude/…` is from `$CLAUDE_CONFIG_DIR` and `.codex/…` from
-/// `$CODEX_HOME` when those are set.
+/// `.claude/…` is from `$CLAUDE_CONFIG_DIR`, `.codex/…` from `$CODEX_HOME`,
+/// and `.grok/…` from `$GROK_HOME` when those are set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Item {
     pub path: &'static str,
@@ -102,6 +103,9 @@ pub enum Entries {
     /// An MCP server: it travels unless what it runs names a path outside
     /// what the table syncs, which may not be there on another side.
     Servers,
+    /// An entry with no further travel rule: it travels unless it names
+    /// an absolute path outside the home.
+    Plain,
 }
 
 impl Key {
@@ -186,12 +190,36 @@ pub const ITEMS: &[Item] = &[
             ],
         },
     },
+    Item { path: ".gemini/config/skills", source: tree(&[]) },
+    Item { path: ".gemini/config/rules", source: tree(&[]) },
+    Item { path: ".gemini/config/plugins", source: tree(&[]) },
+    Item { path: ".gemini/config/AGENTS.md", source: FILE },
+    Item { path: ".gemini/config/GEMINI.md", source: FILE },
+    Item {
+        path: ".gemini/config/config.json",
+        source: Source::Keys { format: Format::Json, keys: &[Key::each("plugins", Entries::Plain)] },
+    },
+    Item {
+        path: ".gemini/config/mcp_config.json",
+        source: Source::Keys { format: Format::Json, keys: &[Key::each("mcpServers", Entries::Servers)] },
+    },
+    Item { path: ".grok/skills", source: tree(&[]) },
+    Item { path: ".grok/plugins", source: tree(&[]) },
+    Item { path: ".grok/AGENTS.md", source: FILE },
+    Item {
+        path: ".grok/config.toml",
+        source: Source::Keys {
+            format: Format::Toml,
+            keys: &[Key::whole("model"), Key::each("mcp_servers", Entries::Servers)],
+        },
+    },
 ];
 
 /// Never synced inside a tree, at any depth, in any case: a clone's git
-/// state, which each side keeps itself (its files are synced), and what a
-/// file browser leaves in a folder it showed.
-pub const LEFT_OUT: &[&str] = &[".git", ".DS_Store", "Thumbs.db", "desktop.ini"];
+/// state, which each side keeps itself (its files are synced), dependency
+/// and virtual-environment folders, and what a file browser leaves in a
+/// folder it showed.
+pub const LEFT_OUT: &[&str] = &[".git", "node_modules", ".venv", "__pycache__", ".DS_Store", "Thumbs.db", "desktop.ini"];
 
 /// Whether the name `name` is one of [`LEFT_OUT`].
 pub(crate) fn left_out(name: &str) -> bool {
