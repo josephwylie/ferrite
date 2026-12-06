@@ -499,7 +499,7 @@ pub use codex::{
     CodexCapabilities, CodexConfig, CodexSession, CodexSpawnError, CODEX_CLI_MIN_VERSION,
     CODEX_CLI_TESTED_BELOW,
 };
-pub use acp::{AcpConfig, AcpSession, AcpSpawnError};
+pub use acp::{AcpConfig, AcpMcpServer, AcpSession, AcpSpawnError};
 pub use antigravity::title as antigravity_title;
 pub use grok::title as grok_title;
 

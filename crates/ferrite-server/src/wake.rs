@@ -26,6 +26,8 @@ enum Waiting {
     /// Its Delegates' endings, read from their records when it is sent,
     /// so one that ended meanwhile goes in the same wake (T3's cohort).
     Delegates,
+    /// Completed async managed Subagents owned by this Thread.
+    Subagents,
 }
 
 /// Each Thread's waiting wake.
@@ -49,6 +51,12 @@ impl Wakes {
         debug_assert!(!self.waiting(thread), "one wake per Thread");
         self.0.insert(thread, Waiting::Delegates);
     }
+
+    /// Hold a wake for `thread`'s async managed Subagents that ended untold.
+    pub fn hold_subagents(&mut self, thread: ThreadId) {
+        debug_assert!(!self.waiting(thread), "one wake per Thread");
+        self.0.insert(thread, Waiting::Subagents);
+    }
 }
 
 impl Server {
@@ -59,21 +67,26 @@ impl Server {
     pub(super) fn serve_wakes(&mut self) {
         let threads: Vec<ThreadId> = self.wakes.0.keys().copied().collect();
         for thread in threads {
-            let (wake, told) = match self.wakes.0.get_mut(&thread).expect("listed") {
-                Waiting::Pr(sections) => {
-                    let Some(fact) = self.engine.pr_watch(thread) else {
-                        self.wakes.0.remove(&thread);
-                        continue;
-                    };
-                    sections.retain(|section| fact.owes(&section.stamp));
-                    let wakes = sections.iter().map(|section| section.wake.clone()).collect();
-                    (pr_watch::combine(wakes), Vec::new())
-                }
-                Waiting::Delegates => match self.delegates_wake(thread) {
-                    Some((wake, told)) => (Some(wake), told),
-                    None => (None, Vec::new()),
-                },
-            };
+            let (wake, told_delegates, told_subagents) =
+                match self.wakes.0.get_mut(&thread).expect("listed") {
+                    Waiting::Pr(sections) => {
+                        let Some(fact) = self.engine.pr_watch(thread) else {
+                            self.wakes.0.remove(&thread);
+                            continue;
+                        };
+                        sections.retain(|section| fact.owes(&section.stamp));
+                        let wakes = sections.iter().map(|section| section.wake.clone()).collect();
+                        (pr_watch::combine(wakes), Vec::new(), Vec::new())
+                    }
+                    Waiting::Delegates => match self.delegates_wake(thread) {
+                        Some((wake, told)) => (Some(wake), told, Vec::new()),
+                        None => (None, Vec::new(), Vec::new()),
+                    },
+                    Waiting::Subagents => match self.subagents_wake(thread) {
+                        Some((wake, told)) => (Some(wake), Vec::new(), told),
+                        None => (None, Vec::new(), Vec::new()),
+                    },
+                };
             let Some(wake) = wake else {
                 self.wakes.0.remove(&thread);
                 self.engine.set_wake_waiting(thread, false);
@@ -88,8 +101,12 @@ impl Server {
                 }
             }
             self.wakes.0.remove(&thread);
-            if !told.is_empty() {
-                self.told_delegates(thread, &told);
+            if !told_delegates.is_empty() {
+                self.told_delegates(thread, &told_delegates);
+            }
+            if !told_subagents.is_empty() {
+                self.engine
+                    .mark_managed_subagents_told(thread, &told_subagents);
             }
         }
     }

@@ -272,7 +272,8 @@ pub(super) fn answer_api_tool(
         return false;
     };
     let main = called_by_main(params, main);
-    tools.call(tool, &params["arguments"], main, move |answer| {
+    let call_id = params["callId"].as_str().filter(|id| !id.is_empty());
+    tools.call_with_id(tool, &params["arguments"], main, call_id, move |answer| {
         let _ = super::write_request(
             &stdin,
             &serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {

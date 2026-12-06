@@ -50,6 +50,7 @@ pub enum Source {
     #[default]
     PrWatch,
     Delegates,
+    Subagents,
 }
 
 impl Source {

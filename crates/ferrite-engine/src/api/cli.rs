@@ -65,6 +65,7 @@ pub fn run(args: &[String], store: &Path, settings_dir: &Path) -> Option<i32> {
             print!("{}", usage(None));
             0
         }
+        (None, ["mcp"]) => super::mcp::run(store),
         (_, ["tree", rest @ ..]) => {
             let machine = match machine.map(|name| saved(name, settings_dir)).transpose() {
                 Ok(machine) => machine,

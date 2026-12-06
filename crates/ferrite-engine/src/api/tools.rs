@@ -32,6 +32,7 @@ use crate::connection;
 use ferrite_core::{ThreadId, ThreadOwner};
 
 mod delegation;
+mod spawning;
 
 /// How long a call waits on the Server's answer.
 const ANSWER: Duration = Duration::from_secs(30);
@@ -165,13 +166,22 @@ impl ThreadTools {
         })
     }
 
+    fn can_spawn(&self) -> bool {
+        self.callers != Some(Callers::Coordinator)
+    }
+
     /// What the agent is told of these tools beside them: the PR block,
-    /// and while the Delegate tools are offered, T3's orchestration block.
+    /// the subagent/thread spawning block (except Factory Coordinators), and
+    /// while the Delegate tools are offered, T3's orchestration block.
     pub fn instructions(&self) -> String {
-        match self.delegation {
-            true => format!("{PR_INSTRUCTIONS}\n\n{}", delegation::INSTRUCTIONS),
-            false => PR_INSTRUCTIONS.to_string(),
+        let mut sections = vec![PR_INSTRUCTIONS];
+        if self.can_spawn() {
+            sections.push(spawning::instructions(self.delegation));
         }
+        if self.delegation {
+            sections.push(delegation::INSTRUCTIONS);
+        }
+        sections.join("\n\n")
     }
 
     pub fn definitions(&self) -> Vec<Definition> {
@@ -197,13 +207,23 @@ impl ThreadTools {
                 input_schema: input_schema(operation),
             })
             .chain(pr)
+            .chain(
+                self.can_spawn()
+                    .then(|| spawning::definitions(self.delegation))
+                    .into_iter()
+                    .flatten(),
+            )
             .chain(self.delegation.then(delegation::definitions).into_iter().flatten())
             .collect()
     }
 
     /// Whether `tool` (its name inside Ferrite's server) is one of these.
     pub fn offers(&self, tool: &str) -> bool {
-        self.delegates(tool) || self.operation(tool).is_some()
+        self.spawns(tool) || self.delegates(tool) || self.operation(tool).is_some()
+    }
+
+    fn spawns(&self, tool: &str) -> bool {
+        self.can_spawn() && spawning::NAMES.contains(&tool)
     }
 
     fn delegates(&self, tool: &str) -> bool {
@@ -232,6 +252,38 @@ impl ThreadTools {
         main: bool,
         respond: impl FnOnce(Answer) + Send + 'static,
     ) {
+        self.call_with_id(tool, arguments, main, None, respond);
+    }
+
+    pub fn call_with_id(
+        &self,
+        tool: &str,
+        arguments: &Value,
+        main: bool,
+        call_id: Option<&str>,
+        respond: impl FnOnce(Answer) + Send + 'static,
+    ) {
+        if self.spawns(tool) {
+            let schema = spawning::definitions(self.delegation)
+                .into_iter()
+                .find(|definition| definition.name == tool)
+                .map(|definition| definition.input_schema);
+            let arguments = match checked(tool, &schema.unwrap_or_default(), arguments) {
+                Ok(arguments) => arguments,
+                Err(refusal) => return respond(refused(refusal)),
+            };
+            let (heard, thread, tool, call_id) = (
+                self.heard.clone(),
+                self.thread,
+                tool.to_string(),
+                call_id.map(str::to_string),
+            );
+            std::thread::spawn(move || {
+                let ask = |method| ask(&heard, thread, method);
+                respond(spawning::call(&tool, &arguments, thread, call_id.as_deref(), &ask))
+            });
+            return;
+        }
         if self.delegates(tool) {
             let schema = delegation::definitions()
                 .into_iter()
@@ -560,7 +612,11 @@ mod tests {
                 "report_revision",
                 "report_evidence",
                 "watch_pull_request",
-                "unwatch_pull_request"
+                "unwatch_pull_request",
+                "spawn_subagent",
+                "subagent_status",
+                "subagent_stop",
+                "spawn_thread",
             ]
         );
         let schema = &worker.definitions()[0].input_schema;
@@ -585,15 +641,16 @@ mod tests {
                 "proposal_raise",
                 "proposal_list",
                 "watch_pull_request",
-                "unwatch_pull_request"
+                "unwatch_pull_request",
             ]
         );
         assert!(!coordinator.offers("report_outcome"));
+        assert!(!coordinator.offers("spawn_subagent"));
         assert!(!coordinator.offers("workflow_save"), "reads, not acts");
         let briefing = crate::factory::briefing(serde_json::from_value(json!(3)).unwrap());
-        let factory_tools = names(&coordinator)
-            .into_iter()
-            .filter(|tool| !tool.ends_with("_pull_request"));
+        let factory_tools = names(&coordinator).into_iter().filter(|tool| {
+            !tool.ends_with("_pull_request")
+        });
         for tool in factory_tools {
             assert!(
                 briefing.contains(&format!("`{tool}`")),
@@ -655,7 +712,17 @@ mod tests {
         let tools = Tools::new(heard).for_thread(ThreadId::new(7), None, false);
         let definitions = tools.definitions();
         let names: Vec<&str> = definitions.iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, ["watch_pull_request", "unwatch_pull_request"]);
+        assert_eq!(
+            names,
+            [
+                "watch_pull_request",
+                "unwatch_pull_request",
+                "spawn_subagent",
+                "subagent_status",
+                "subagent_stop",
+                "spawn_thread",
+            ]
+        );
         assert!(definitions[0].description.starts_with(
             "Watch an open PR for this thread, linking it if needed. Ferrite wakes you"
         ));
@@ -725,15 +792,16 @@ mod tests {
         let (heard, _) = mpsc::channel();
         let worker = ThreadOwner::Task("t-1".into());
         let offered = Tools::new(heard).for_thread(ThreadId::new(7), Some(&worker), true).definitions();
-        let (delegates, others): (Vec<_>, Vec<_>) = offered
-            .iter()
-            .partition(|tool| delegation::NAMES.contains(&tool.name.as_str()));
-        assert_eq!(delegates.len(), delegation::NAMES.len());
+        let (closed, others): (Vec<_>, Vec<_>) = offered.iter().partition(|tool| {
+            delegation::NAMES.contains(&tool.name.as_str())
+                || spawning::NAMES.contains(&tool.name.as_str())
+        });
+        assert_eq!(closed.len(), delegation::NAMES.len() + spawning::NAMES.len());
         assert!(others.iter().any(|tool| tool.name == "report_outcome"));
         for tool in others {
             assert!(tool.input_schema.get("additionalProperties").is_none(), "{}", tool.name);
         }
-        for tool in delegates {
+        for tool in closed {
             assert_eq!(tool.input_schema["type"], "object", "{}", tool.name);
             assert_eq!(tool.input_schema["additionalProperties"], false, "{}", tool.name);
             let mut found = Vec::new();

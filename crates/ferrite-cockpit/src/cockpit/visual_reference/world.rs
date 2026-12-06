@@ -204,7 +204,9 @@ impl Spawner for Spawn {
         tx.send(SessionEvent::ScheduledWork { pending: true })
             .expect("the receiver is held below");
         self.feeds.borrow_mut().push(tx.clone());
-        self.sides.borrow_mut().insert(request.thread, tx.clone());
+        if let Some(thread) = request.thread {
+            self.sides.borrow_mut().insert(thread, tx.clone());
+        }
         Ok(Box::new(Scripted {
             rx,
             tx,

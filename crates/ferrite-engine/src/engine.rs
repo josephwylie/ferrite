@@ -57,6 +57,7 @@ mod queue;
 mod reopen;
 mod rewind;
 mod stop;
+mod subagents;
 mod threads;
 mod titles;
 mod windows;
@@ -64,6 +65,7 @@ mod windows;
 use threads::Threads;
 
 pub use reopen::{Reopen, Reopened};
+pub use subagents::{ManagedStatus, ManagedSubagentInfo, ManagedSubagentSpec};
 pub use windows::WindowId;
 
 /// How a Thread's first Session starts, beyond its provider and checkout
@@ -109,9 +111,10 @@ pub struct Launch {
 /// Session (open, revive, send-respawn, sweep) reads the Thread's stored
 /// choice through it, so a new fact travels to all of them at once (#25).
 pub struct SpawnRequest<'a> {
-    /// The Thread it serves: told to the agent (`FERRITE_THREAD_ID`), so it
-    /// can name its own Thread to the API (ADR 0027).
-    pub thread: ThreadId,
+    /// The Thread it serves: told to the agent (`FERRITE_THREAD_ID`) so it can
+    /// name its own Thread to the API (ADR 0027). `None` for ephemeral
+    /// thread-less sessions such as remote hosted subagents.
+    pub thread: Option<ThreadId>,
     pub provider: Provider,
     /// The Thread's chosen model, verbatim as the provider announced it.
     /// `None` is the provider's own default.
@@ -533,6 +536,10 @@ struct Thread {
     /// The Threads it started on other machines (ADR 0047), as its log
     /// holds them.
     delegates: ferrite_core::delegate::Delegates,
+    /// Ferrite-managed subagents owned by this Thread (local cross-provider
+    /// or remote), rendered inside its `Activity` without creating a Thread.
+    managed_subagents: BTreeMap<String, subagents::ManagedSubagent>,
+    next_subagent: u64,
     /// A server wake waits to be sent to it (`Engine::send_wake`).
     wake_waiting: bool,
     /// What waits for the Session to take it.
@@ -687,6 +694,8 @@ impl Thread {
             cap: None,
             pr_watch: Default::default(),
             delegates: Default::default(),
+            managed_subagents: BTreeMap::new(),
+            next_subagent: 0,
             wake_waiting: false,
             awaiting: Awaiting::default(),
             woken: false,
@@ -1055,10 +1064,26 @@ impl Thread {
             && self.replacement.is_none()
             && self.tuning.is_none()
             && !self.busy()
+            && !self.has_active_managed_subagents()
             && !view.main_operator_turn()
             && !view.running_behind()
             && view.decisions().is_empty()
             && !self.native_queue.pending()
+    }
+
+    fn has_active_managed_subagents(&self) -> bool {
+        self.managed_subagents
+            .values()
+            .any(|managed| !managed.status.is_terminal())
+    }
+
+    pub(super) fn ensure_activity_connected(&mut self) {
+        if self.generation == 0 {
+            self.generation = 1;
+            self.activity.apply(ActivityInput::Connect {
+                generation: self.generation,
+            });
+        }
     }
 
     /// Its Activity as its log says it, with no Session running: what the
@@ -1462,7 +1487,7 @@ impl Engine {
                 id,
             ),
             SpawnRequest {
-                thread: id,
+                thread: Some(id),
                 provider: thread.provider,
                 model: thread.model.as_deref(),
                 effort: thread.effort.as_deref(),
@@ -1729,7 +1754,7 @@ impl Engine {
             place()
         });
         let request = SpawnRequest {
-            thread: id,
+            thread: Some(id),
             provider,
             model: model.as_deref(),
             effort: effort.as_deref(),
@@ -2074,7 +2099,7 @@ impl Engine {
                     thread,
                 ),
                 SpawnRequest {
-                    thread,
+                    thread: Some(thread),
                     provider,
                     model: model.as_deref(),
                     effort: effort.as_deref(),
@@ -2331,6 +2356,7 @@ impl Engine {
         self.end_pr_watches(thread)?;
         // And it waits on no Delegate: T3's archive stops them there.
         self.stop_delegates(thread)?;
+        self.stop_all_managed_subagents(thread);
         if let Some(pending) = self.bootstraps.remove(&thread) {
             self.rollback_bootstrap(thread)?;
             self.bootstrap_results.push(BootstrapResult {
@@ -2539,7 +2565,7 @@ impl Engine {
         let session = self.spawner.start_after(
             place,
             SpawnRequest {
-                thread,
+                thread: Some(thread),
                 provider: state.provider,
                 model: state.model.as_deref(),
                 effort: state.effort.as_deref(),
@@ -2636,17 +2662,23 @@ impl Engine {
             return Ok(false);
         }
         let allowed = !matches!(answer, DecisionAnswer::Deny { .. });
-        let Some(session) = state
-            .session
-            .as_mut()
-            .and_then(SessionLifecycle::session_mut)
-        else {
-            return Err(io::Error::new(
-                io::ErrorKind::NotConnected,
-                "Session is not available",
-            ));
+        let delivery = match Self::respond_managed_decision(state, &pending.decision.id, answer.clone()) {
+            Some(result) => result,
+            None => {
+                let Some(session) = state
+                    .session
+                    .as_mut()
+                    .and_then(SessionLifecycle::session_mut)
+                else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotConnected,
+                        "Session is not available",
+                    ));
+                };
+                session.respond_to_decision(&pending.decision.id, answer)
+            }
         };
-        if let Err(error) = session.respond_to_decision(&pending.decision.id, answer) {
+        if let Err(error) = delivery {
             state.apply(Input::Notice(format!("answer failed: {error}")));
             return Err(error);
         }
@@ -2772,6 +2804,9 @@ impl Engine {
     /// Stop one Subagent of `thread`; Main's turn and the others run on.
     /// A failure is said in the transcript, as an interrupt's is.
     pub fn stop_subagent(&mut self, thread: ThreadId, key: &AgentKey) {
+        if self.stop_managed_subagent_by_key(thread, key) {
+            return;
+        }
         let Some(state) = self.threads.get_mut(&thread) else {
             return;
         };
@@ -3456,6 +3491,7 @@ impl Engine {
         // Thread walk so a landing suggestion repaints in the same frame.
         let landed = self.poll_suggestions();
         let mut frame = self.advance_startups();
+        self.pump_managed_subagents(&mut frame);
         // Threads whose Main turn ended this frame, and which therefore owe
         // themselves a fresh prediction. Gathered here and asked after the
         // walk: the walk holds `threads` mutably.

@@ -1,0 +1,1 @@
+{"id":"1","method":"subagent.host_poll","params":{"subagent":"rsub-1","after_seq":0,"timeout_ms":30000}}

@@ -282,6 +282,26 @@ operations! {
         "Cancel a Delegate: it ends here at once, and its Thread there is stopped.";
     DelegateDefaults(ThreadParams) => "delegate.defaults", ["thread"], Anyone,
         "What a Delegate a Thread starts runs on when the start names none: the provider, model and effort that Thread runs on, and the mode it may go to.";
+    SubagentStart(SubagentStartParams) => "subagent.start", ["task"], Operator,
+        "Start a Subagent inside a Thread (same or another provider, locally or on a saved machine) without creating a standalone Thread.";
+    SubagentGet(SubagentParams) => "subagent.get", ["subagent"], Anyone,
+        "Read one managed Subagent of a Thread: its status and final summary once finished.";
+    SubagentList(SubagentListParams) => "subagent.list", [], Anyone,
+        "List managed Subagents of a Thread.";
+    SubagentStop(SubagentParams) => "subagent.stop", ["subagent"], Operator,
+        "Stop one running managed Subagent without interrupting its parent Thread.";
+    SubagentHostStart(SubagentHostStartParams) => "subagent.host_start", ["task"], Operator,
+        "Host an ephemeral remote Subagent Session on this Server without creating a Thread.";
+    SubagentHostPoll(SubagentHostPollParams) => "subagent.host_poll", ["subagent"], Anyone,
+        "Poll events from a hosted remote Subagent Session.";
+    SubagentHostAnswer(SubagentHostAnswerParams) => "subagent.host_answer", ["subagent", "decision"], Operator,
+        "Answer a pending Decision on a hosted remote Subagent Session.";
+    SubagentHostStop(SubagentHostParams) => "subagent.host_stop", ["subagent"], Operator,
+        "Stop a hosted remote Subagent Session.";
+    ToolsList(ToolsListParams) => "tools.list", [], Anyone,
+        "List the Ferrite tools offered to a Thread.";
+    ToolsCall(ToolsCallParams) => "tools.call", ["tool"], Operator,
+        "Invoke one of a Thread's Ferrite tools over the API socket.";
 }
 
 /// Who may call an operation (#224). A call that names no Thread is the
@@ -498,6 +518,10 @@ pub struct ThreadStartParams {
     /// worktree is of the directory holding `cwd`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// A saved machine (Settings › Connections) to start the Thread on; this
+    /// machine when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
     /// Answer only once the agent is up and ready for a prompt (idle or
     /// done); `agent_not_ready` when it is blocked or not up in time. With
     /// `prompt`, once it is up and at work on it (working, blocked on a
@@ -1024,4 +1048,128 @@ pub struct CoordinatorSetParams {
     /// The CLI sends its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<PathBuf>,
+}
+
+/// Start a Ferrite-managed Subagent inside a parent Thread (local or remote,
+/// same or another provider) without creating a standalone Thread.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SubagentStartParams {
+    /// The parent Thread; the calling Thread (`FERRITE_THREAD_ID`) when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<ThreadId>,
+    /// What the subagent should do.
+    pub task: String,
+    /// Target provider (`claude`, `codex`, `gemini`, `grok`); inherits parent's when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<Provider>,
+    /// Target model; inherits parent's on same provider or provider default on another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Target reasoning effort.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Short label shown in the transcript row and Lineage popover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Optional role (`research`, `review`, `implementation`, `design`, `test`, `general`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// Saved remote machine name/id to run the subagent on; local when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// Project id on the remote machine when `machine` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// Explicit checkout/working directory override (local or on remote machine).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout: Option<PathBuf>,
+    /// Runtime permission mode cap (never broader than parent's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<RuntimeMode>,
+    /// Calling tool-use id to alias the parent transcript row to this subagent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
+    /// Wake the parent Thread when the subagent completes asynchronously.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notify: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SubagentParams {
+    /// Parent Thread; the calling Thread when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<ThreadId>,
+    /// Managed subagent id (`sub-1`).
+    pub subagent: String,
+    /// When set on `subagent.get`, enable async wake delivery if still running.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notify: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SubagentListParams {
+    /// Parent Thread; the calling Thread when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<ThreadId>,
+}
+
+/// Start an ephemeral hosted subagent Session on a peer Server (no Thread created).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SubagentHostStartParams {
+    pub task: String,
+    pub cwd: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<Provider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<RuntimeMode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SubagentHostPollParams {
+    pub subagent: String,
+    #[serde(default)]
+    pub after_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SubagentHostAnswerParams {
+    pub subagent: String,
+    pub decision: String,
+    pub answer: WireAnswer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SubagentHostParams {
+    pub subagent: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ToolsListParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<ThreadId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ToolsCallParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<ThreadId>,
+    pub tool: String,
+    #[serde(default)]
+    pub arguments: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
+    #[serde(default = "default_true")]
+    pub main: bool,
+}
+
+fn default_true() -> bool {
+    true
 }

@@ -268,7 +268,7 @@ fn wake_icon(wake: &ferrite_core::wake::WakeNote) -> ferrite_core::transcript::t
     match (wake.outcome, wake.source) {
         (Outcome::Failed, _) => ToolIcon::Alert,
         (_, Source::PrWatch) => ToolIcon::Eye,
-        (_, Source::Delegates) => ToolIcon::Bot,
+        (_, Source::Delegates | Source::Subagents) => ToolIcon::Bot,
     }
 }
 

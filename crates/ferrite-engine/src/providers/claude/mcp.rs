@@ -224,18 +224,25 @@ impl Server {
             if method == "tools/call" {
                 let stdin = Arc::clone(&self.stdin);
                 let request_id = request_id.to_owned();
-                let main = !lock(&self.subagent_calls).remove(call_id(message));
-                tools.call(name, &message["params"]["arguments"], main, move |answer| {
-                    respond_mcp(
-                        &stdin,
-                        &request_id,
-                        id,
-                        Ok(json!({
-                            "content": [{"type": "text", "text": answer.text}],
-                            "isError": answer.is_error,
-                        })),
-                    );
-                });
+                let cid = call_id(message);
+                let main = !lock(&self.subagent_calls).remove(cid);
+                tools.call_with_id(
+                    name,
+                    &message["params"]["arguments"],
+                    main,
+                    (!cid.is_empty()).then_some(cid),
+                    move |answer| {
+                        respond_mcp(
+                            &stdin,
+                            &request_id,
+                            id,
+                            Ok(json!({
+                                "content": [{"type": "text", "text": answer.text}],
+                                "isError": answer.is_error,
+                            })),
+                        );
+                    },
+                );
                 return;
             }
         }

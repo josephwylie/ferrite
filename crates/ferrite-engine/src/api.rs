@@ -35,6 +35,7 @@ use ferrite_core::provider::Provider;
 use ferrite_core::{Attention, ThreadId};
 
 pub mod cli;
+pub mod mcp;
 pub mod schema;
 pub mod tools;
 
@@ -187,6 +188,8 @@ pub enum Code {
     /// The Thread started no Delegate with that id (T3's
     /// `task_not_found`).
     UnknownDelegate,
+    /// The Thread started no managed Subagent with that id.
+    UnknownSubagent,
     /// A `delegate.start` left out what it must name there, its `project`
     /// or `model`; the refusal says which (T3's `target_required`).
     TargetRequired,

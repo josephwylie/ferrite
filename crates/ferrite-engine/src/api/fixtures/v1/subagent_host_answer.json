@@ -1,0 +1,1 @@
+{"id":"1","method":"subagent.host_answer","params":{"subagent":"rsub-1","decision":"perm_1","answer":{"kind":"allow","input":{"command":"cargo test"}}}}

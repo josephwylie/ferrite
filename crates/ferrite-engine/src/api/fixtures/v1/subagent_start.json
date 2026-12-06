@@ -1,0 +1,1 @@
+{"id":"1","method":"subagent.start","params":{"thread":12,"task":"Audit the parser for edge cases.","provider":"codex","model":"gpt-5.5","effort":"high","title":"Parser audit","role":"review","machine":"pc","mode":"auto_accept_edits","call_id":"call_1","notify":true}}
