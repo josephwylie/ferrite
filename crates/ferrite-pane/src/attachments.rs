@@ -357,8 +357,23 @@ fn file_chip(
         );
     let mark = match gallery {
         Some(_) => image_mini(path, preview, local).into_any_element(),
-        None => ferrite_ui::icons::icon(ferrite_ui::icons::FILE, theme::ICON_SM, theme::TEXT_2)
-            .into_any_element(),
+        None => {
+            let glyph = if path.is_dir() {
+                ferrite_ui::icons::FOLDER
+            } else {
+                ferrite_ui::icons::FILE
+            };
+            ferrite_ui::icons::icon(glyph, theme::ICON_SM, theme::TEXT_2).into_any_element()
+        }
+    };
+    let upload_fraction = match readiness {
+        Some(Readiness::Pending) => Some(0.0_f32),
+        Some(Readiness::Uploading { sent, total }) => Some(if *total > 0 {
+            (*sent as f32 / *total as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }),
+        _ => None,
     };
     let host = preview.clone();
     let gallery = gallery.cloned();
@@ -370,6 +385,8 @@ fn file_chip(
     let chip = ferrite_ui::components::chip()
         .id(("attachment", index))
         .debug_selector(move || format!("{kind}-{index}"))
+        .relative()
+        .overflow_hidden()
         .when(gallery.is_some(), |chip| {
             chip.pl(px((theme::CTL_SM - theme::ATTACH_MINI) / 2.))
         })
@@ -424,6 +441,23 @@ fn file_chip(
                 button
             })
         })
+        .when_some(upload_fraction, |chip, fraction| {
+            chip.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(theme::CHIP_UPLOAD_BAR_H))
+                    .bg(theme::CHIP_UPLOAD_TRACK)
+                    .child(
+                        div()
+                            .h_full()
+                            .w(gpui::relative(fraction))
+                            .bg(theme::CHIP_UPLOAD_FILL),
+                    ),
+            )
+        })
         .when(live, |chip| {
             chip.on_click(move |_, window, cx| {
                 cx.stop_propagation();
@@ -454,6 +488,8 @@ fn image_mini(path: &Path, preview: &Preview, local: bool) -> gpui::Div {
         .flex_shrink_0()
         .size(px(theme::ATTACH_MINI))
         .rounded(px(theme::R_CAP))
+        .border_1()
+        .border_color(theme::CHIP_PREVIEW_RING)
         .overflow_hidden()
         .bg(theme::CHIP_PREVIEW)
         .children(
@@ -796,19 +832,34 @@ fn retry_button(id: impl Into<ElementId>) -> gpui::component::button::Button {
 /// send, quiet when it only goes as a path.
 fn status_label(id: impl Into<ElementId>, state: &Readiness) -> Option<gpui::Stateful<gpui::Div>> {
     use ferrite_ui::theme;
-    let label = match state {
-        Readiness::Uploading { sent, total } if *total > 0 => format!(
-            "Uploading {}%",
-            sent.saturating_mul(100)
+    if matches!(state, Readiness::Pending | Readiness::Uploading { .. }) {
+        let pct = match state {
+            Readiness::Uploading { sent, total } if *total > 0 => sent
+                .saturating_mul(100)
                 .checked_div(*total)
                 .unwrap_or(0)
-                .min(100)
-        ),
-        _ => state.label()?.to_string(),
-    };
+                .min(100),
+            _ => 0,
+        };
+        return Some(
+            gpui::div()
+                .id(id)
+                .debug_selector(|| "attachment-upload-progress".into())
+                .flex()
+                .flex_shrink_0()
+                .justify_end()
+                .min_w(px(theme::CHIP_UPLOAD_PCT_MIN_W))
+                .text_size(px(theme::T_XS))
+                .line_height(px(theme::LH_XS))
+                .text_color(gpui::rgb(theme::TEXT_2))
+                .child(ferrite_ui::components::tabular(
+                    gpui::div().child(SharedString::from(format!("{pct}%"))),
+                )),
+        );
+    }
+    let label = state.label()?.to_string();
     let failed = matches!(state, Readiness::Failed(_));
     let selector = match state {
-        Readiness::Pending | Readiness::Uploading { .. } => "attachment-upload-progress",
         Readiness::Failed(_) => "attachment-failed",
         _ => "attachment-status",
     };

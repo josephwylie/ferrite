@@ -1577,15 +1577,26 @@ pub fn send_button(
     id: impl Into<ElementId>,
     glyph: impl IntoElement,
     interrupt: bool,
+    disabled: bool,
     cx: &App,
 ) -> Button {
+    use gpui::component::Disableable;
     let fill: Hsla = if interrupt {
         theme::SEL.into()
     } else {
         rgb(theme::ACCENT).into()
     };
-    control_button(id.into(), fill, fill, rgb(send_ink(interrupt)).into(), cx)
-        .tab_stop(true)
+    let ink: Hsla = rgb(send_ink(interrupt)).into();
+    let button = if disabled {
+        blended(id.into(), fill, fill, ink, cx)
+            .opacity(theme::ICON_DISABLED_OPACITY)
+            .disabled(true)
+            .tab_stop(false)
+            .cursor_default()
+    } else {
+        control_button(id.into(), fill, fill, ink, cx).tab_stop(true)
+    };
+    button
         .flex_shrink_0()
         .size(px(theme::CTL))
         .p_0()

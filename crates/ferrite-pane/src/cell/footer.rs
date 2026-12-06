@@ -242,13 +242,14 @@ pub(super) fn toolbar(
             )
         }
     };
+    let blocked = pane.read(cx).composer.read(cx).has_blocked_attachment();
     pane::ComposerControls {
         attach: Some(attach),
         mode,
         ring,
         model: model_chip,
         // A draft waiting on a copy is sent there once it is in.
-        primary: (!waits).then(|| primary_button(running, line_empty, asks, cx)),
+        primary: (!waits).then(|| primary_button(running, line_empty, blocked, asks, cx)),
         head,
         queue,
     }
@@ -466,15 +467,22 @@ fn queue_acts(
 }
 
 /// The primary button, pressed: Stop is Esc's act, Send and Steer Enter's.
-fn primary_button(running: bool, empty: bool, asks: &PaneAsks, cx: &App) -> AnyElement {
+fn primary_button(
+    running: bool,
+    empty: bool,
+    blocked: bool,
+    asks: &PaneAsks,
+    cx: &App,
+) -> AnyElement {
     let primary = pane::Primary::of(running, empty);
     let ask = if primary == pane::Primary::Stop {
         PaneAsk::Stop
     } else {
         PaneAsk::Send
     };
-    pane::primary_button(primary, cx)
-        .on_click(asks.press(ask))
+    let disabled = primary == pane::Primary::Send && blocked;
+    pane::primary_button(primary, disabled, cx)
+        .when(!disabled, |button| button.on_click(asks.press(ask)))
         .into_any_element()
 }
 

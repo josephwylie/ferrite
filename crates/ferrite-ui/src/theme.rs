@@ -153,8 +153,11 @@ pub const PRIMARY_RING_HOVER: Paint = mix(INK, 0.44);
 pub const CODE_FILL: Paint = mix(INK, 0.03);
 /// A find match.
 pub const FIND_MARK: Paint = mix(INK, 0.22);
-/// An attachment chip's preview.
+/// An attachment chip's preview, its subtle outline, and its upload hairline bar.
 pub const CHIP_PREVIEW: Paint = mix(INK, 0.10);
+pub const CHIP_PREVIEW_RING: Paint = mix(PROVIDER_INK, 0.10);
+pub const CHIP_UPLOAD_TRACK: Paint = GLASS;
+pub const CHIP_UPLOAD_FILL: Paint = mix(INK, 0.34);
 /// A diff line added or removed.
 pub const DIFF_ADD: Paint = mix(OK, 0.13);
 pub const DIFF_DEL: Paint = mix(DANGER, 0.13);
@@ -1299,6 +1302,8 @@ pub const ATTACH_CHIP_MAX_W: f32 = 32.0 * CH;
 /// this (the prototype's `.chip .q`), the chip as wide as its parts.
 pub const CITE_QUOTE_MAX_W: f32 = 340.0;
 pub const ATTACH_MINI: f32 = CTL_SM - S3;
+pub const CHIP_UPLOAD_BAR_H: f32 = 1.5;
+pub const CHIP_UPLOAD_PCT_MIN_W: f32 = 25.0;
 /// The pending tray never grows past this: a narrow Pane wraps its chips
 /// into more rows, and the rows scroll here so the field and Send stay on
 /// screen.
