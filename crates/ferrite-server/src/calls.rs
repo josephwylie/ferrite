@@ -561,6 +561,7 @@ impl Server {
         mut params: ThreadStartParams,
     ) -> Result<ThreadId, ApiError> {
         if let Some(parent) = from {
+            self.open_thread(parent)?;
             let (_, reach) = self.inheritance(parent);
             params.mode = Some(super::delegates::check_mode(params.mode, reach)?);
         }

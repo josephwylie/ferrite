@@ -853,6 +853,9 @@ impl Server {
             return Some(Err(err));
         }
         if let Some(parent) = from {
+            if let Err(err) = self.open_thread(parent) {
+                return Some(Err(err));
+            }
             let (_, reach) = self.inheritance(parent);
             match delegates::check_mode(params.mode, reach) {
                 Ok(cap) => params.mode = Some(cap),

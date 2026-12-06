@@ -514,4 +514,12 @@ fn remote_spawning_requires_linked_machines_and_enforces_parent_mode_cap() {
         parent.told.lock().unwrap().caps.last().copied(),
         Some(Some(ferrite_core::runtime_mode::RuntimeMode::ApprovalRequired))
     );
+
+    let unknown_caller = call_as_agent(
+        &parent,
+        ThreadId::new(9999),
+        "thread.start",
+        serde_json::json!({ "cwd": parent.dir }),
+    );
+    assert_eq!(unknown_caller["error"]["code"], "unknown_thread", "{unknown_caller}");
 }
