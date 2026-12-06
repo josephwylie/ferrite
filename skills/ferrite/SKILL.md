@@ -5,11 +5,22 @@ description: "Drive other Ferrite Threads: start an agent, prompt it, wait for i
 
 # Ferrite
 
-Ferrite runs coding agents (Claude, Codex) as **Threads**: durable
+Ferrite runs coding agents (Claude, Codex, Gemini/Neon, Grok) as **Threads**: durable
 conversations, each served by a live agent Session, owned by a background
-server that keeps running when no window is open. The `ferrite` CLI talks
-to that server. Through it you can start other Threads, prompt them, wait
-for them and read what they said.
+server that keeps running when no window is open.
+
+Every Thread is offered two distinct spawning tools (via Ferrite MCP / dynamic tools,
+and the matching CLI commands below):
+
+- **`spawn_subagent`** (`ferrite subagent start`): spawns a **Subagent** owned by your
+  Thread — same or another provider (`claude`, `codex`, `gemini`, `grok`), locally or on
+  a saved remote machine (`--machine`) — appearing in your Thread's transcript and
+  Lineage popover without creating a standalone Thread in the sidebar.
+- **`spawn_thread`** (`ferrite thread start`): explicitly creates a brand-new standalone
+  **Thread** in Ferrite's sidebar (locally or on a saved remote machine).
+
+Use `spawn_subagent` when delegating work as a subagent. Use `spawn_thread` only when
+a separate persistent Thread in the sidebar is explicitly wanted.
 
 ## Check that you run inside Ferrite
 
@@ -52,6 +63,31 @@ Every answer about a Thread carries its **attention**, one of:
 "$F" thread list
 "$F" thread get 12
 "$F" thread get --current
+```
+
+## Start a Subagent (same or another provider, local or remote)
+
+To spawn a subagent owned by your current Thread without adding a Thread to the
+sidebar, prefer your `spawn_subagent` tool (`subagent_status` and `subagent_stop`
+check or stop it). From the CLI:
+
+```bash
+"$F" subagent start "Review the diff for regressions." --provider codex --title "Codex review"
+"$F" subagent start "Run the Linux build." --provider claude --machine build-box --title "Linux build"
+"$F" subagent list
+"$F" subagent get sub-1
+"$F" subagent stop sub-1
+```
+
+Ferrite's server-to-server remote subagent transport and stdio MCP bridge (`ferrite mcp`) also expose:
+
+```bash
+"$F" subagent host_start "Run tests" --cwd /repo
+"$F" subagent host_poll rsub-1
+"$F" subagent host_answer rsub-1 perm_1 --answer '{"kind":"allow","input":{}}'
+"$F" subagent host_stop rsub-1
+"$F" tools list
+"$F" tools call spawn_subagent --arguments '{"task":"Check tests"}'
 ```
 
 ## Start a Thread and give it work

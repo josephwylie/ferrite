@@ -64,22 +64,33 @@ impl Server {
         let timeout = |ms: Option<u64>| ms.map(Duration::from_millis);
         let result = match method {
             Method::ThreadStart(params) => {
-                // With a prompt, ready is up and at work on it: a first
-                // turn that meets a Decision is an agent that is ready.
-                let ready = params.ready.then(|| {
-                    let within = Some(timeout(params.timeout_ms).unwrap_or(api::READY));
-                    match params.prompt {
-                        Some(_) => Wait::after_prompt_until(Until::Taken, within, now),
-                        None => Wait::until(Until::Ready, within, now),
+                if let Some(machine) = params
+                    .machine
+                    .clone()
+                    .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("local") && m != self.id.as_str())
+                {
+                    match self.api_remote_thread_start(caller_id, &id, from, machine, params) {
+                        Some(result) => result,
+                        None => return,
                     }
-                });
-                match (self.start_thread(params), ready) {
-                    (Ok(thread), Some(wait)) => {
-                        self.api.wait(&self.engine, caller_id, id, thread, wait);
-                        return;
+                } else {
+                    // With a prompt, ready is up and at work on it: a first
+                    // turn that meets a Decision is an agent that is ready.
+                    let ready = params.ready.then(|| {
+                        let within = Some(timeout(params.timeout_ms).unwrap_or(api::READY));
+                        match params.prompt {
+                            Some(_) => Wait::after_prompt_until(Until::Taken, within, now),
+                            None => Wait::until(Until::Ready, within, now),
+                        }
+                    });
+                    match (self.start_thread(params), ready) {
+                        (Ok(thread), Some(wait)) => {
+                            self.api.wait(&self.engine, caller_id, id, thread, wait);
+                            return;
+                        }
+                        (Ok(thread), None) => thread_result(&self.engine, thread),
+                        (Err(error), _) => Err(error),
                     }
-                    (Ok(thread), None) => thread_result(&self.engine, thread),
-                    (Err(error), _) => Err(error),
                 }
             }
             Method::ThreadRevive(params) => {
@@ -433,6 +444,24 @@ impl Server {
             Method::DelegateList(params) => self.api_delegate_list(from, &params),
             Method::DelegateCancel(params) => self.api_delegate_cancel(from, &params),
             Method::DelegateDefaults(params) => self.api_delegate_defaults(&params),
+            Method::SubagentStart(params) => self.api_subagent_start(from, params),
+            Method::SubagentGet(params) => self.api_subagent_get(from, &params),
+            Method::SubagentList(params) => self.api_subagent_list(from, &params),
+            Method::SubagentStop(params) => self.api_subagent_stop(from, &params),
+            Method::SubagentHostStart(params) => self.api_subagent_host_start(params),
+            Method::SubagentHostPoll(params) => {
+                match self.api_subagent_host_poll(caller_id, &id, params) {
+                    Some(result) => result,
+                    None => return,
+                }
+            }
+            Method::SubagentHostAnswer(params) => self.api_subagent_host_answer(params),
+            Method::SubagentHostStop(params) => self.api_subagent_host_stop(params),
+            Method::ToolsList(params) => self.api_tools_list(from, &params),
+            Method::ToolsCall(params) => match self.api_tools_call(caller_id, &id, from, params) {
+                Some(result) => result,
+                None => return,
+            },
             Method::NotificationShow(params) => {
                 self.say(ServerMessage::Notification {
                     title: params.title,

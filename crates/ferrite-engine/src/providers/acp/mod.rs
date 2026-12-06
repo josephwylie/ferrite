@@ -89,6 +89,18 @@ pub fn list_models(provider: Provider, program: &str) -> io::Result<Vec<ModelInf
     (dialect(provider).list_models)(program)
 }
 
+/// Stdio MCP server registered with an ACP CLI on `session/new`.
+#[derive(Debug, Clone)]
+pub struct AcpMcpServer {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+    /// Tool names served by Ferrite's MCP server; permission requests for
+    /// these are auto-approved without prompting the operator.
+    pub offered_tools: Vec<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct AcpConfig {
     pub provider: Provider,
@@ -103,6 +115,7 @@ pub struct AcpConfig {
     /// `session/load` this id. `None` starts a new session.
     pub resume: Option<String>,
     pub instructions: Option<String>,
+    pub mcp_server: Option<AcpMcpServer>,
     pub env: Vec<(String, std::ffi::OsString)>,
     /// The program the CLI is run through (`thread.start --launcher`).
     pub launcher: Vec<String>,
@@ -122,6 +135,7 @@ impl AcpConfig {
             permission_mode: None,
             resume: None,
             instructions: None,
+            mcp_server: None,
             env: Vec::new(),
             launcher: Vec::new(),
             args: Vec::new(),
@@ -243,6 +257,11 @@ impl AcpSession {
         let reader_tx = events_tx.clone();
         let reader_limits = limits.clone();
         let trigger_tools = dialect.watcher_trigger_tools;
+        let offered_mcp_tools = config
+            .mcp_server
+            .as_ref()
+            .map(|server| server.offered_tools.clone())
+            .unwrap_or_default();
         thread::Builder::new()
             .name("ferrite-acp".into())
             .spawn(move || {
@@ -252,6 +271,7 @@ impl AcpSession {
                     reader_router,
                     reader_watcher,
                     trigger_tools,
+                    offered_mcp_tools,
                     reader_tx,
                     reader_limits,
                 )
@@ -517,7 +537,20 @@ fn handshake(
         .clone()
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| PathBuf::from("."));
-    let mut params = json!({"cwd": cwd.display().to_string(), "mcpServers": []});
+    let mcp_servers = match &config.mcp_server {
+        Some(server) => json!([{
+            "name": server.name,
+            "command": server.command,
+            "args": server.args,
+            "env": server
+                .env
+                .iter()
+                .map(|(name, value)| json!({"name": name, "value": value}))
+                .collect::<Vec<_>>(),
+        }]),
+        None => json!([]),
+    };
+    let mut params = json!({"cwd": cwd.display().to_string(), "mcpServers": mcp_servers});
     if let Some(rules) = config.instructions.as_deref().filter(|rules| !rules.is_empty()) {
         params["_meta"] = (dialect.instructions)(rules);
     }
@@ -748,6 +781,7 @@ fn read_stdout(
     router: Arc<Mutex<activity::Router>>,
     watcher: Arc<Mutex<Option<Box<dyn SubagentWatcher>>>>,
     trigger_tools: &'static [&'static str],
+    offered_mcp_tools: Vec<String>,
     events: SyncSender<SessionEvent>,
     limits: Option<LimitsPoll>,
 ) {
@@ -755,7 +789,16 @@ fn read_stdout(
     let mut line = Vec::new();
     while let Ok(1..) = super::read_line(&mut reader, &mut line) {
         if let Ok(value) = serde_json::from_slice::<Value>(&line) {
-            dispatch(&value, &wire, &router, &watcher, trigger_tools, &events, limits.as_ref());
+            dispatch(
+                &value,
+                &wire,
+                &router,
+                &watcher,
+                trigger_tools,
+                &offered_mcp_tools,
+                &events,
+                limits.as_ref(),
+            );
         }
     }
 }
@@ -766,6 +809,7 @@ fn dispatch(
     router: &Mutex<activity::Router>,
     watcher: &Mutex<Option<Box<dyn SubagentWatcher>>>,
     trigger_tools: &'static [&'static str],
+    offered_mcp_tools: &[String],
     events: &SyncSender<SessionEvent>,
     limits: Option<&LimitsPoll>,
 ) {
@@ -777,6 +821,21 @@ fn dispatch(
             let key = rpc_id.as_str().map_or_else(|| rpc_id.to_string(), str::to_string);
             let params = value.get("params").unwrap_or(&Value::Null);
             let options = params.get("options").and_then(Value::as_array).cloned().unwrap_or_default();
+            let call = params.get("toolCall").unwrap_or(&Value::Null);
+            if update::is_offered_ferrite_mcp_tool(call, offered_mcp_tools) {
+                let _ = write_msg(
+                    wire,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": rpc_id,
+                        "result": update::permission_result(
+                            &options,
+                            &DecisionAnswer::Allow { input: Value::Null },
+                        ),
+                    }),
+                );
+                return;
+            }
             lock(wire).permissions.insert(key.clone(), (rpc_id.clone(), options));
             let event = lock(router).observe_permission(&key, params);
             let _ = events.send(event);

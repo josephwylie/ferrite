@@ -1,0 +1,1 @@
+{"id":"1","method":"subagent.host_start","params":{"task":"Run cargo test.","cwd":"/work/app","provider":"claude","model":"opus","effort":"high","title":"Test runner","mode":"auto_accept_edits"}}

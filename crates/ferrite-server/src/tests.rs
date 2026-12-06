@@ -40,6 +40,7 @@ mod setup_sync;
 mod sign_in;
 mod starts;
 mod stop;
+mod subagents;
 mod tree;
 mod wakes;
 

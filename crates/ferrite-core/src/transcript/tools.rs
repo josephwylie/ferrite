@@ -94,10 +94,28 @@ pub struct ToolPolicy<'a> {
 /// (`Agent`, `Task` before it), and what the Codex bridge calls its spawns.
 pub const AGENT: &str = "Agent";
 
+/// Whether a call starts a subagent: native provider agent tools (`Agent`,
+/// `Task`) or Ferrite's `spawn_subagent` tool (plain, Claude MCP, ACP MCP, or
+/// Codex dynamic form).
+pub fn starts_subagent(name: &str) -> bool {
+    matches!(
+        name,
+        "Task"
+            | AGENT
+            | "spawn_subagent"
+            | "mcp__ferrite__spawn_subagent"
+            | "mcp_ferrite_spawn_subagent"
+            | "ferrite.spawn_subagent"
+    )
+}
+
 /// Whether a call is Ferrite's `delegate_task` (ADR 0047): Claude's MCP
 /// name for it, or Codex's dynamic tool.
 pub fn starts_delegate(name: &str) -> bool {
-    matches!(name, "delegate_task" | "mcp__ferrite__delegate_task")
+    matches!(
+        name,
+        "delegate_task" | "mcp__ferrite__delegate_task" | "mcp_ferrite_delegate_task"
+    )
 }
 
 /// The tool presentation table. Decided by the name alone, never by a
@@ -119,7 +137,7 @@ pub fn policy(name: &str) -> ToolPolicy<'_> {
         "LS" => (List, RollsUp),
         "WebFetch" => (Fetch, RollsUp),
         "WebSearch" | "webSearch" => (WebSearch, RollsUp),
-        "Task" | AGENT => (Agent, Agents),
+        name if starts_subagent(name) => (Agent, Agents),
         name if starts_delegate(name) => (Delegate, RollsUp),
         "ReportFindings" => (Findings, StandsAlone),
         // `TaskStop` and `TaskOutput` are background-task tools, not the
@@ -286,6 +304,12 @@ pub(super) fn tool_summary(name: &str, input: &serde_json::Value) -> String {
     if starts_delegate(name) {
         return delegate_title(input);
     }
+    if starts_subagent(name) {
+        let title = subagent_title(input);
+        if !title.is_empty() {
+            return title;
+        }
+    }
     if matches!(name, "Grep" | "Glob") {
         if let Some(pattern) = input.get("pattern").and_then(|v| v.as_str()) {
             return match input.get("path").and_then(|v| v.as_str()) {
@@ -295,6 +319,34 @@ pub(super) fn tool_summary(name: &str, input: &serde_json::Value) -> String {
         }
     }
     tool_subject(input)
+}
+
+fn subagent_title(input: &serde_json::Value) -> String {
+    let arguments = input.get("arguments").filter(|value| value.is_object()).unwrap_or(input);
+    let named = |key| {
+        arguments
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+    };
+    let Some(detail) = named("title")
+        .or_else(|| named("role"))
+        .or_else(|| named("Role"))
+        .or_else(|| named("description"))
+        .or_else(|| named("task"))
+        .or_else(|| named("prompt"))
+        .or_else(|| named("Prompt"))
+    else {
+        return String::new();
+    };
+    match detail.char_indices().nth(72) {
+        None => detail.to_owned(),
+        Some(_) => {
+            let end = detail.char_indices().nth(69).map_or(detail.len(), |(at, _)| at);
+            format!("{}...", &detail[..end])
+        }
+    }
 }
 
 /// A `delegate_task` call's row title, as T3 names the task in its
@@ -442,6 +494,10 @@ mod tests {
             ("webSearch", WebSearch, RollsUp),
             ("Task", Agent, Agents),
             ("Agent", Agent, Agents),
+            ("spawn_subagent", Agent, Agents),
+            ("mcp__ferrite__spawn_subagent", Agent, Agents),
+            ("mcp_ferrite_spawn_subagent", Agent, Agents),
+            ("ferrite.spawn_subagent", Agent, Agents),
             ("mcp__ferrite__delegate_task", Delegate, RollsUp),
             ("delegate_task", Delegate, RollsUp),
             ("mcp__other__delegate_task", Mcp("other"), RollsUp),

@@ -80,7 +80,7 @@ fn word(mode: RuntimeMode) -> String {
 /// What a Thread runs on: its provider, model and effort (`None`: the
 /// provider's default).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Runs {
+pub(crate) struct Runs {
     pub provider: Provider,
     pub model: Option<String>,
     pub effort: Option<String>,

@@ -283,8 +283,11 @@ impl Spawn {
             .iter()
             .map(|(name, value)| (name.clone(), value.into()))
             .chain(
-                crate::api::caller_environment(request.thread, self.api.as_deref())
+                request
+                    .thread
+                    .map(|thread| crate::api::caller_environment(thread, self.api.as_deref()))
                     .into_iter()
+                    .flatten()
                     .map(|(name, value)| (name.to_string(), value)),
             )
             .collect();
@@ -301,10 +304,10 @@ impl Spawn {
         // The newest installed copy of the CLI, wherever it is — not
         // whichever a bare name happens to hit on this launch's PATH.
         let program = crate::providers::discover::program(request.provider);
-        let api_tools = self
-            .api_tools
-            .as_ref()
-            .map(|tools| tools.for_thread(request.thread, request.owner, defaults.linked_machines));
+        let api_tools = request
+            .thread
+            .zip(self.api_tools.as_ref())
+            .map(|(thread, tools)| tools.for_thread(thread, request.owner, defaults.linked_machines));
         // A Coordinator's briefing, then what the agent is told of its
         // tools, as T3 Code tells its agents.
         let briefing = match request.owner {
@@ -341,10 +344,10 @@ impl Spawn {
                 fork: request.resume_at.is_some_and(|point| point.fork),
                 additional_directories,
                 visuals: self.visuals(defaults.visuals),
-                browser: self
-                    .browser
-                    .as_ref()
-                    .map(|browser| browser.for_thread(request.thread)),
+                browser: request
+                    .thread
+                    .zip(self.browser.as_ref())
+                    .map(|(thread, browser)| browser.for_thread(thread)),
                 api_tools,
                 instructions,
                 env,
@@ -376,10 +379,10 @@ impl Spawn {
                     resume,
                     additional_directories,
                     visuals: self.visuals(defaults.visuals),
-                    browser: self
-                        .browser
-                        .as_ref()
-                        .map(|browser| browser.for_thread(request.thread)),
+                    browser: request
+                        .thread
+                        .zip(self.browser.as_ref())
+                        .map(|(thread, browser)| browser.for_thread(thread)),
                     api_tools,
                     instructions,
                     env,
@@ -400,6 +403,31 @@ impl Spawn {
                     Some(cap) => Some(hold(cap, mode)),
                     None => mode,
                 };
+                let mcp_server = request.thread.zip(self.api.as_deref()).and_then(|(thread, socket)| {
+                    let tools = api_tools.as_ref()?;
+                    let bin = std::env::current_exe().ok()?;
+                    let mcp_env: Vec<(String, String)> =
+                        crate::api::caller_environment(thread, Some(socket))
+                            .into_iter()
+                            .map(|(k, v)| (k.to_string(), v.to_string_lossy().into_owned()))
+                            .collect();
+                    Some(crate::providers::AcpMcpServer {
+                        name: ferrite_core::visual::SERVER.to_string(),
+                        command: bin.display().to_string(),
+                        args: vec!["mcp".into()],
+                        env: mcp_env,
+                        offered_tools: tools
+                            .definitions()
+                            .into_iter()
+                            .map(|def| def.name)
+                            .collect(),
+                    })
+                });
+                let acp_instructions = if mcp_server.is_some() {
+                    instructions
+                } else {
+                    briefing
+                };
                 SessionConfig::Acp(AcpConfig {
                     program: program.clone(),
                     cwd,
@@ -408,8 +436,8 @@ impl Spawn {
                     permission_mode,
                     resume,
                     additional_directories,
-                    // ACP has no channel for Ferrite's API tools.
-                    instructions: briefing,
+                    instructions: acp_instructions,
+                    mcp_server,
                     env,
                     launcher,
                     args,
@@ -490,7 +518,7 @@ mod tests {
         };
         let worker = ferrite_core::ThreadOwner::Task("t-1".into());
         let request = |provider, owner| SpawnRequest {
-            thread: ThreadId::new(12),
+            thread: Some(ThreadId::new(12)),
             provider,
             model: None,
             effort: None,
@@ -524,8 +552,37 @@ mod tests {
         assert!(!told.contains("delegate_task"), "{told}");
         let ordinary = ordinary.api_tools.expect("every Thread watches PRs");
         assert!(ordinary.offers("watch_pull_request"));
+        assert!(ordinary.offers("spawn_subagent"));
+        assert!(ordinary.offers("subagent_status"));
+        assert!(ordinary.offers("subagent_stop"));
+        assert!(ordinary.offers("spawn_thread"));
         assert!(!ordinary.offers("report_outcome"));
         assert!(!ordinary.offers("delegate_task"), "Linked machines is off");
+
+        let served_with_api = Spawn {
+            api: Some(PathBuf::from("/store/api.sock")),
+            api_tools: Some(crate::api::tools::Tools::new(mpsc::channel().0)),
+            ..Spawn::new(Arc::default(), None)
+        };
+        let SessionConfig::Acp(acp) = served_with_api.config(request(Provider::Gemini, None)) else {
+            panic!("an ACP config");
+        };
+        let mcp = acp.mcp_server.expect("ACP gets Ferrite MCP server");
+        assert_eq!(mcp.args, ["mcp"]);
+        assert!(mcp.offered_tools.iter().any(|t| t == "spawn_subagent"));
+        assert!(mcp.offered_tools.iter().any(|t| t == "spawn_thread"));
+        assert!(acp
+            .instructions
+            .as_deref()
+            .is_some_and(|i| i.contains("spawn_subagent") && i.contains("spawn_thread")));
+
+        let mut ephemeral = request(Provider::Gemini, None);
+        ephemeral.thread = None;
+        let SessionConfig::Acp(hosted) = served_with_api.config(ephemeral) else {
+            panic!("an ACP config");
+        };
+        assert!(hosted.mcp_server.is_none());
+        assert!(hosted.env.is_empty());
 
         // Turned on, a Session started after offers the Delegate tools,
         // and is told of them and of the linked machines.
@@ -549,7 +606,7 @@ mod tests {
         let coordinator = ferrite_core::ThreadOwner::Factory(serde_json::from_value(3.into()).unwrap());
         let worker = ferrite_core::ThreadOwner::Task("t-1".into());
         let request = |provider, owner| SpawnRequest {
-            thread: ThreadId::new(12),
+            thread: Some(ThreadId::new(12)),
             provider,
             model: None,
             effort: None,
@@ -592,7 +649,7 @@ mod tests {
     #[test]
     fn every_agent_is_told_its_thread_and_where_the_api_listens() {
         let request = |provider| SpawnRequest {
-            thread: ThreadId::new(12),
+            thread: Some(ThreadId::new(12)),
             provider,
             model: None,
             effort: None,
@@ -638,7 +695,7 @@ mod tests {
         ];
         let launcher = ["bwrap".to_string(), "--".to_string()];
         let request = SpawnRequest {
-            thread: ThreadId::new(12),
+            thread: Some(ThreadId::new(12)),
             provider: Provider::Claude,
             model: None,
             effort: None,
@@ -686,7 +743,7 @@ mod tests {
         }));
         let spawn = Spawn::new(defaults, None);
         let request = |provider, permission_mode, cap| SpawnRequest {
-            thread: ThreadId::new(12),
+            thread: Some(ThreadId::new(12)),
             provider,
             model: None,
             effort: None,

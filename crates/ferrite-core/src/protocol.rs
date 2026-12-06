@@ -2705,6 +2705,40 @@ pub enum Outgoing {
     Local,
 }
 
+/// Encode one [`SessionEvent`] onto Ferrite's existing [`WireInput`] wire
+/// format (reused for remote subagent streaming across linked machines).
+pub fn encode_session_event(event: &SessionEvent) -> Option<WireInput> {
+    let at = std::time::Instant::now();
+    let input = match event {
+        SessionEvent::Activity(activity) => ActivityInput::Observe {
+            generation: 0,
+            event: activity.clone(),
+            at,
+        },
+        other => ActivityInput::Main {
+            input: Input::Event(other.clone()),
+            at,
+        },
+    };
+    match outgoing(&input, None) {
+        Outgoing::Input(wire) => Some(wire),
+        Outgoing::Local | Outgoing::ToolDraft { .. } => None,
+    }
+}
+
+/// Decode a [`WireInput`] produced by [`encode_session_event`] back into a
+/// [`SessionEvent`].
+pub fn decode_session_event(wire: &WireInput) -> Option<SessionEvent> {
+    match incoming(wire, 0, std::time::Instant::now())? {
+        ActivityInput::Main {
+            input: Input::Event(event),
+            ..
+        } => Some(event),
+        ActivityInput::Observe { event, .. } => Some(SessionEvent::Activity(event)),
+        _ => None,
+    }
+}
+
 /// Encode one applied input. `duration` is the tool clock the Server
 /// measured, as the log records it.
 pub fn outgoing(input: &ActivityInput, duration: Option<Duration>) -> Outgoing {

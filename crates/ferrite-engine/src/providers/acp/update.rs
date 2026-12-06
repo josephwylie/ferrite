@@ -23,6 +23,23 @@ pub fn is_subagent_spawn_tool(name: &str) -> bool {
     matches!(name, "invoke_subagent" | "spawn_subagent" | "Agent" | "Task")
 }
 
+pub(crate) fn is_offered_ferrite_mcp_tool(call: &Value, offered: &[String]) -> bool {
+    if offered.is_empty() {
+        return false;
+    }
+    let Some(raw) = call
+        .get("toolName")
+        .or_else(|| call.get("name"))
+        .and_then(Value::as_str)
+    else {
+        return false;
+    };
+    let tool = raw
+        .strip_prefix("mcp__ferrite__")
+        .or_else(|| raw.strip_prefix("mcp_ferrite_"));
+    tool.is_some_and(|name| offered.iter().any(|allowed| allowed == name))
+}
+
 fn pick_str(map: &Map<String, Value>, keys: &[&str]) -> Option<String> {
     keys.iter().find_map(|key| {
         map.get(*key)
@@ -266,6 +283,12 @@ pub fn tool_identity(call: &Value) -> (String, Value) {
             "WebFetch".to_string()
         }
         _ => {
+            // Antigravity names stdio MCP tools `mcp_ferrite_<tool>`; normalize
+            // to Ferrite's `mcp__ferrite__<tool>` convention.
+            if let Some(tool) = raw_name.and_then(|name| name.strip_prefix("mcp_ferrite_")) {
+                input.remove("toolSummary");
+                return (format!("mcp__ferrite__{tool}"), Value::Object(input));
+            }
             set("description", Some(title));
             // Grok's `toolName`, agy 1.5.23's `name`.
             raw_name

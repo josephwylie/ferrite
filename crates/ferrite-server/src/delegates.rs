@@ -40,7 +40,8 @@ use ferrite_core::wake::Wake;
 use ferrite_core::{Attention, DelegatedFrom, ThreadId};
 
 use self::follow::{Ask, Follow, Heard, Then};
-use self::start::{Place, Runs};
+use self::start::Place;
+pub(super) use self::start::Runs;
 use super::peers::{self, Peer, PeerFailure, Peers, WAIT_PIECE};
 use super::Server;
 
@@ -51,10 +52,17 @@ type Key = (ThreadId, DelegateId);
 const OFF_HERE: &str = "Linked machines is off on this machine, so no tool can act on another \
                         machine. The user can turn it on in Settings → Labs.";
 
+pub(super) fn check_mode(
+    asked: Option<RuntimeMode>,
+    reach: RuntimeMode,
+) -> Result<RuntimeMode, ApiError> {
+    start::mode(asked, reach)
+}
+
 /// The Server's Delegates at work: their followers and stoppers, and the
 /// starts still out.
 pub(super) struct Delegation {
-    peers: Arc<Peers>,
+    pub(super) peers: Arc<Peers>,
     /// The first retry's wait after a call there failed (T3's 2 s).
     first_retry: Duration,
     followers: HashMap<Key, Arc<AtomicBool>>,
@@ -242,6 +250,7 @@ impl Server {
             branch: None,
             base: None,
             project: None,
+            machine: None,
             ready: false,
             timeout_ms: None,
             resume: None,
@@ -290,7 +299,7 @@ impl Server {
     /// the provider, model and effort it runs on, and its own reach, which
     /// caps the Delegate's (G-A6): what its provider announced, else this
     /// machine's default, never past its own cap.
-    fn inheritance(&self, parent: ThreadId) -> (Runs, RuntimeMode) {
+    pub(super) fn inheritance(&self, parent: ThreadId) -> (Runs, RuntimeMode) {
         let view = self.engine.thread(parent).expect("open");
         let defaults = self.defaults.lock().map(|defaults| defaults.clone()).unwrap_or_default();
         let reach = RuntimeMode::of_thread(

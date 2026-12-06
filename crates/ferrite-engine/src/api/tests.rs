@@ -251,6 +251,16 @@ fn the_operations_are_the_ones_declared_and_never_renamed() {
             "delegate.list",
             "delegate.cancel",
             "delegate.defaults",
+            "subagent.start",
+            "subagent.get",
+            "subagent.list",
+            "subagent.stop",
+            "subagent.host_start",
+            "subagent.host_poll",
+            "subagent.host_answer",
+            "subagent.host_stop",
+            "tools.list",
+            "tools.call",
         ]
     );
 }
@@ -678,6 +688,68 @@ fn samples() -> Vec<Request> {
             reason: Some("not needed".into()),
         })),
         request(Method::DelegateDefaults(ThreadParams { thread: thread() })),
+        request(Method::SubagentStart(SubagentStartParams {
+            thread: Some(thread()),
+            task: "Audit the parser for edge cases.".into(),
+            provider: Some(Provider::Codex),
+            model: Some("gpt-5.5".into()),
+            effort: Some("high".into()),
+            title: Some("Parser audit".into()),
+            role: Some("review".into()),
+            machine: Some("pc".into()),
+            project: None,
+            checkout: None,
+            mode: Some(ferrite_core::runtime_mode::RuntimeMode::AutoAcceptEdits),
+            call_id: Some("call_1".into()),
+            notify: true,
+        })),
+        request(Method::SubagentGet(SubagentParams {
+            thread: Some(thread()),
+            subagent: "sub-1".into(),
+            notify: false,
+        })),
+        request(Method::SubagentList(SubagentListParams {
+            thread: Some(thread()),
+        })),
+        request(Method::SubagentStop(SubagentParams {
+            thread: Some(thread()),
+            subagent: "sub-1".into(),
+            notify: false,
+        })),
+        request(Method::SubagentHostStart(SubagentHostStartParams {
+            task: "Run cargo test.".into(),
+            cwd: PathBuf::from("/work/app"),
+            provider: Some(Provider::Claude),
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            title: Some("Test runner".into()),
+            mode: Some(ferrite_core::runtime_mode::RuntimeMode::AutoAcceptEdits),
+        })),
+        request(Method::SubagentHostPoll(SubagentHostPollParams {
+            subagent: "rsub-1".into(),
+            after_seq: 0,
+            timeout_ms: Some(30_000),
+        })),
+        request(Method::SubagentHostAnswer(SubagentHostAnswerParams {
+            subagent: "rsub-1".into(),
+            decision: "perm_1".into(),
+            answer: WireAnswer::Allow {
+                input: json!({ "command": "cargo test" }),
+            },
+        })),
+        request(Method::SubagentHostStop(SubagentHostParams {
+            subagent: "rsub-1".into(),
+        })),
+        request(Method::ToolsList(ToolsListParams {
+            thread: Some(thread()),
+        })),
+        request(Method::ToolsCall(ToolsCallParams {
+            thread: Some(thread()),
+            tool: "spawn_subagent".into(),
+            arguments: json!({ "task": "Check tests", "provider": "codex" }),
+            call_id: Some("call_2".into()),
+            main: true,
+        })),
     ]
 }
 
@@ -694,6 +766,7 @@ fn thread_start() -> ThreadStartParams {
         branch: None,
         base: None,
         project: None,
+        machine: None,
         ready: false,
         timeout_ms: None,
         resume: None,

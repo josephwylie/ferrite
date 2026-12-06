@@ -59,6 +59,7 @@ pub mod remote;
 mod server_id;
 mod sign_in;
 mod signals;
+mod subagents;
 mod tree;
 mod wake;
 
@@ -122,6 +123,7 @@ pub fn ferrited(args: &[String]) -> i32 {
         Some("remote") => remote::cli(&args[2..], &store_dir(), &executable),
         Some("--remote-terminal") => ferrite_core::machine::remote::terminal_dispatch(args).unwrap_or(2),
         Some("api-bridge") => bridge::api(&store_dir()),
+        Some("mcp") => ferrite_engine::api::mcp::run(&store_dir()),
         Some("bridge") => bridge::run(&store_dir(), &executable),
         #[cfg(target_os = "linux")]
         Some("service") => ferrite_core::server::agent::service(&executable, args.get(2).map(String::as_str)),
@@ -571,6 +573,8 @@ struct Server {
     /// The Delegates this Server follows (ADR 0047), through its client
     /// of the saved machines: the machines' own, or a test's.
     delegation: delegates::Delegation,
+    /// Ephemeral hosted remote subagent Sessions and pending MCP tool calls.
+    subagents: subagents::SubagentRuntime,
     /// How long the pump sleeps when nothing wakes it: [`PACE`], or a
     /// test's.
     pace: Pace,
@@ -647,6 +651,7 @@ impl Server {
             checkouts: Default::default(),
             wakes: Default::default(),
             delegation: delegates::Delegation::new(peers::Peers::new(settings_dir.clone())),
+            subagents: Default::default(),
             settings_dir,
             pace: PACE,
             #[cfg(test)]
@@ -698,6 +703,7 @@ impl Server {
             self.step_factory();
             self.serve_pr_watches();
             self.serve_delegates();
+            self.serve_subagents();
             self.serve_wakes();
             if self.swept.elapsed() >= SWEEP_INTERVAL {
                 self.swept = Instant::now();

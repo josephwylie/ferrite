@@ -908,3 +908,52 @@ fn parallel_and_reused_agy_subagents_correlate_and_resume_cleanly() {
     assert_eq!(alpha.status(), AgentStatus::Working);
     let _ = std::fs::remove_dir_all(&brain_buf);
 }
+
+#[test]
+fn ferrite_mcp_tools_normalize_and_match_auto_approval_in_acp() {
+    use super::update::is_offered_ferrite_mcp_tool;
+
+    let call = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "call_mcp_1",
+        "name": "mcp_ferrite_spawn_subagent",
+        "kind": "other",
+        "title": "Run mcp_ferrite_spawn_subagent",
+        "rawInput": {
+            "provider": "codex",
+            "title": "Rust Auditor",
+            "task": "Review parser.rs",
+            "toolSummary": "Spawn Rust Auditor"
+        }
+    });
+    let events = notification_events(&json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": { "update": call }
+    }));
+    match &events[..] {
+        [SessionEvent::ToolStarted { id, name, input }] => {
+            assert_eq!(id, "call_mcp_1");
+            assert_eq!(name, "mcp__ferrite__spawn_subagent");
+            assert!(ferrite_core::transcript::tools::starts_subagent(name));
+            assert_eq!(input["title"], "Rust Auditor");
+            assert_eq!(input["provider"], "codex");
+        }
+        other => panic!("{other:?}"),
+    }
+
+    let offered = vec!["spawn_subagent".to_string(), "spawn_thread".to_string()];
+    assert!(is_offered_ferrite_mcp_tool(&call, &offered));
+    assert!(is_offered_ferrite_mcp_tool(
+        &json!({ "name": "mcp__ferrite__spawn_thread" }),
+        &offered
+    ));
+    assert!(!is_offered_ferrite_mcp_tool(
+        &json!({ "name": "mcp_ferrite_unknown_tool" }),
+        &offered
+    ));
+    assert!(!is_offered_ferrite_mcp_tool(
+        &json!({ "name": "run_command" }),
+        &offered
+    ));
+}

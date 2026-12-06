@@ -1,0 +1,413 @@
+//! Server integration tests for local and remote `spawn_subagent` / `spawn_thread`.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use super::pr_watch::wakes_in;
+use super::*;
+use crate::delegates::Delegation;
+use crate::peers::Peers;
+use ferrite_core::activity::{AgentStatus, Subject};
+use ferrite_core::machine::Machine;
+use ferrite_core::wake::{Outcome as WakeOutcome, Source as WakeSource};
+use ferrite_core::TurnOutcome;
+
+const RETRY: Duration = Duration::from_millis(20);
+
+struct Link {
+    api: Mutex<PathBuf>,
+    up: AtomicBool,
+    sent: Arc<Mutex<Vec<u8>>>,
+}
+
+impl Link {
+    fn to(peer: &Harness) -> Arc<Self> {
+        Arc::new(Self {
+            api: Mutex::new(peer.api.clone()),
+            up: AtomicBool::new(true),
+            sent: Arc::default(),
+        })
+    }
+}
+
+fn write_settings(dir: &Path, with_pc: bool) {
+    let machines = if with_pc {
+        r#","machines":[{"name":"pc","target":"me@pc"}]"#
+    } else {
+        ""
+    };
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(
+        dir.join("settings.json"),
+        format!(r#"{{"labs":{{"linked_machines":true}}{machines}}}"#),
+    )
+    .unwrap();
+}
+
+fn reaching(link: &Arc<Link>) -> Configure {
+    let link = Arc::clone(link);
+    Box::new(move |server: &mut Server| {
+        let settings = server.settings_dir.clone();
+        let dial = move |_: &Machine| -> ferrite_core::machine::Dial {
+            if link.up.load(Ordering::SeqCst) {
+                fake_ssh(link.api.lock().unwrap().clone(), Arc::clone(&link.sent))
+            } else {
+                Box::new(|| Err(io::Error::other("no route to host")))
+            }
+        };
+        server.delegation =
+            Delegation::with(Peers::with(settings, Box::new(dial), Box::new(Instant::now)), RETRY);
+    })
+}
+
+fn two_servers(name: &str) -> (Harness, Harness, Window, ThreadId, doorbell::Sender<SessionEvent>) {
+    let peer = start(&format!("{name}-peer"));
+    write_settings(&peer.dir, false);
+    let link = Link::to(&peer);
+    let parent_dir = scratch(name);
+    write_settings(&parent_dir, true);
+    let parent = serve_configured(parent_dir, None, Tuning::default(), reaching(&link));
+    let mut window = attach(&parent.address);
+    let (thread, agent) = open(&mut window, &parent);
+    window.watch(thread, None);
+    (parent, peer, window, thread, agent)
+}
+
+fn call_as_agent(
+    harness: &Harness,
+    caller_thread: ThreadId,
+    method: &str,
+    params: serde_json::Value,
+) -> serde_json::Value {
+    let mut caller = call(harness);
+    let request = serde_json::json!({
+        "id": "1",
+        "method": method,
+        "params": params,
+        "caller": caller_thread,
+    });
+    link::send(&mut caller.stream, &request).unwrap();
+    caller.next()
+}
+
+fn thread_count(harness: &Harness) -> usize {
+    let listed = call(harness).answer("1", "thread.list", serde_json::json!({}));
+    listed["result"]["threads"].as_array().unwrap().len()
+}
+
+fn until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + PATIENCE;
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn local_cross_provider_spawn_subagent_stays_inside_parent_thread() {
+    let harness = start("subagents-local");
+    let mut window = attach(&harness.address);
+    let (thread, _parent_agent) = open(&mut window, &harness);
+    window.watch(thread, None);
+    assert_eq!(thread_count(&harness), 1);
+
+    let listed = call_as_agent(&harness, thread, "tools.list", serde_json::json!({}));
+    let tool_names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(tool_names.contains(&"spawn_subagent"), "{tool_names:?}");
+    assert!(tool_names.contains(&"spawn_thread"), "{tool_names:?}");
+
+    let api = harness.api.clone();
+    let call_handle = std::thread::spawn(move || {
+        let mut stream = link::connect(&api).unwrap();
+        let req = serde_json::json!({
+            "id": "1",
+            "method": "tools.call",
+            "caller": thread,
+            "params": {
+                "tool": "spawn_subagent",
+                "call_id": "call_spawn_1",
+                "arguments": {
+                    "provider": "codex",
+                    "title": "Rust Auditor",
+                    "role": "review",
+                    "task": "Audit parser.rs",
+                    "mode": "wait",
+                    "timeoutMs": 10000
+                }
+            }
+        });
+        link::send(&mut stream, &req).unwrap();
+        let mut lines = link::Lines::new(stream);
+        let line = lines.next_line().unwrap().unwrap();
+        serde_json::from_slice::<serde_json::Value>(&line).unwrap()
+    });
+
+    let child_session = harness.sessions.recv_timeout(PATIENCE).unwrap();
+    assert_eq!(
+        harness.launches.lock().unwrap().last().map(|(p, _, _)| *p),
+        Some(Provider::Codex)
+    );
+    assert_eq!(thread_count(&harness), 1, "spawn_subagent must not create a sidebar Thread");
+
+    child_session.send(text("Looks solid.")).unwrap();
+    child_session
+        .send(SessionEvent::TurnEnded {
+            outcome: TurnOutcome::Completed,
+            cost_usd: None,
+        })
+        .unwrap();
+
+    window.until(|w| {
+        w.mirrors.view(thread).is_some_and(|v| {
+            v.activity()
+                .children()
+                .iter()
+                .any(|c| c.info().name.as_deref() == Some("Rust Auditor") && c.status() == AgentStatus::Idle)
+        })
+    });
+    let view = window.mirrors.view(thread).unwrap();
+    assert_eq!(view.activity().children().len(), 1);
+    let invocations: Vec<String> = view.activity().invocations().map(|(id, _)| id).collect();
+    assert!(invocations.contains(&"call_spawn_1".to_string()), "{invocations:?}");
+    let key = view.activity().children()[0].key().clone();
+    let sub_reply = view
+        .activity()
+        .subject(&Subject::Subagent(key))
+        .and_then(|s| s.transcript().turn_result().reply);
+    assert_eq!(sub_reply.as_deref(), Some("Looks solid."));
+
+    let response = call_handle.join().unwrap();
+    assert_eq!(response["result"]["is_error"], false, "{response}");
+    let payload: serde_json::Value =
+        serde_json::from_str(response["result"]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["status"], "completed");
+    assert_eq!(payload["provider"], "codex");
+    assert_eq!(payload["summary"], "Looks solid.");
+    assert_eq!(thread_count(&harness), 1);
+
+    let started = call_as_agent(
+        &harness,
+        thread,
+        "tools.call",
+        serde_json::json!({
+            "tool": "spawn_subagent",
+            "arguments": {
+                "provider": "gemini",
+                "title": "Long Search",
+                "task": "Search everything",
+                "mode": "async"
+            }
+        }),
+    );
+    let started_payload: serde_json::Value =
+        serde_json::from_str(started["result"]["text"].as_str().unwrap()).unwrap();
+    let sub_id = started_payload["subagentId"].as_str().unwrap().to_string();
+    let _second_child = harness.sessions.recv_timeout(PATIENCE).unwrap();
+    assert_eq!(thread_count(&harness), 1);
+
+    let stopped = call_as_agent(
+        &harness,
+        thread,
+        "tools.call",
+        serde_json::json!({
+            "tool": "subagent_stop",
+            "arguments": { "subagentId": sub_id }
+        }),
+    );
+    let stopped_payload: serde_json::Value =
+        serde_json::from_str(stopped["result"]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(stopped_payload["status"], "interrupted");
+    assert_eq!(thread_count(&harness), 1);
+}
+
+#[test]
+fn remote_cross_provider_spawn_subagent_hosts_without_creating_threads() {
+    let (parent, peer, mut window, thread, _parent_agent) = two_servers("subagents-remote");
+    assert_eq!(thread_count(&parent), 1);
+    assert_eq!(thread_count(&peer), 0);
+
+    let started = call_as_agent(
+        &parent,
+        thread,
+        "tools.call",
+        serde_json::json!({
+            "tool": "spawn_subagent",
+            "arguments": {
+                "provider": "codex",
+                "machine": "pc",
+                "checkout": peer.dir,
+                "title": "Remote Reviewer",
+                "task": "Verify remote build",
+                "mode": "async"
+            }
+        }),
+    );
+    assert_eq!(started["result"]["is_error"], false, "{started}");
+    let payload: serde_json::Value =
+        serde_json::from_str(started["result"]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["provider"], "codex");
+    assert_eq!(payload["machine"], "pc");
+
+    let remote_session = peer.sessions.recv_timeout(PATIENCE).unwrap();
+    assert_eq!(
+        peer.launches.lock().unwrap().last().map(|(p, _, _)| *p),
+        Some(Provider::Codex)
+    );
+    until("remote prompt delivered", || {
+        peer.told.lock().unwrap().prompts == ["Verify remote build"]
+    });
+    assert_eq!(thread_count(&peer), 0, "remote subagent must NOT create a Thread on peer");
+    assert_eq!(thread_count(&parent), 1, "remote subagent must NOT create a local Thread");
+
+    remote_session.send(text("Checking remote files. ")).unwrap();
+    remote_session.send(decision()).unwrap();
+
+    window.until(|w| {
+        w.mirrors
+            .view(thread)
+            .is_some_and(|v| !v.activity().decisions().is_empty())
+    });
+    let handle = pending_handle(&mut window, thread, None);
+    let reply = window.command(42, allow(thread, &handle));
+    assert!(matches!(reply, ServerMessage::Reply { error: None, .. }), "{reply:?}");
+
+    until("remote decision answered", || {
+        peer.answers
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(id, _)| id == "perm_01")
+    });
+
+    remote_session.send(text("All remote checks passed.")).unwrap();
+    remote_session
+        .send(SessionEvent::TurnEnded {
+            outcome: TurnOutcome::Completed,
+            cost_usd: None,
+        })
+        .unwrap();
+
+    window.until(|w| !wakes_in(w, thread).is_empty());
+    let (note, said) = wakes_in(&window, thread).remove(0);
+    assert_eq!(note.source, WakeSource::Subagents);
+    assert_eq!(note.outcome, WakeOutcome::Completed);
+    assert!(said.contains("All remote checks passed."), "{said}");
+    assert!(said.contains("on pc"), "{said}");
+
+    assert_eq!(thread_count(&peer), 0);
+    assert_eq!(thread_count(&parent), 1);
+    let view = window.mirrors.view(thread).unwrap();
+    let child = view
+        .activity()
+        .children()
+        .into_iter()
+        .find(|c| c.info().name.as_deref() == Some("Remote Reviewer on pc"))
+        .expect("remote subagent visible in parent Lineage");
+    assert_eq!(child.status(), AgentStatus::Idle);
+
+    let second = call_as_agent(
+        &parent,
+        thread,
+        "tools.call",
+        serde_json::json!({
+            "tool": "spawn_subagent",
+            "arguments": {
+                "provider": "gemini",
+                "machine": "pc",
+                "checkout": peer.dir,
+                "title": "Cancel Me",
+                "task": "Wait forever",
+                "mode": "async"
+            }
+        }),
+    );
+    let second_payload: serde_json::Value =
+        serde_json::from_str(second["result"]["text"].as_str().unwrap()).unwrap();
+    let second_id = second_payload["subagentId"].as_str().unwrap().to_string();
+    let _second_remote = peer.sessions.recv_timeout(PATIENCE).unwrap();
+    let stopped = call_as_agent(
+        &parent,
+        thread,
+        "tools.call",
+        serde_json::json!({
+            "tool": "subagent_stop",
+            "arguments": { "subagentId": second_id }
+        }),
+    );
+    let stopped_payload: serde_json::Value =
+        serde_json::from_str(stopped["result"]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(stopped_payload["status"], "interrupted");
+    assert_eq!(thread_count(&peer), 0);
+}
+
+#[test]
+fn spawn_thread_opens_standalone_threads_locally_and_remotely() {
+    let (parent, peer, _window, thread, _parent_agent) = two_servers("spawn-thread");
+    assert_eq!(thread_count(&parent), 1);
+    assert_eq!(thread_count(&peer), 0);
+
+    let local = call_as_agent(
+        &parent,
+        thread,
+        "tools.call",
+        serde_json::json!({
+            "tool": "spawn_thread",
+            "arguments": {
+                "provider": "gemini",
+                "title": "Separate Local Thread",
+                "prompt": "Investigate local CI"
+            }
+        }),
+    );
+    assert_eq!(local["result"]["is_error"], false, "{local}");
+    let local_payload: serde_json::Value =
+        serde_json::from_str(local["result"]["text"].as_str().unwrap()).unwrap();
+    assert!(local_payload["threadId"].as_u64().is_some(), "{local_payload}");
+    assert_eq!(local_payload["provider"], "gemini");
+    let _local_session = parent.sessions.recv_timeout(PATIENCE).unwrap();
+    assert_eq!(thread_count(&parent), 2);
+    until("local thread prompt delivered", || {
+        parent
+            .told
+            .lock()
+            .unwrap()
+            .prompts
+            .iter()
+            .any(|p| p == "Investigate local CI")
+    });
+
+    let remote = call_as_agent(
+        &parent,
+        thread,
+        "tools.call",
+        serde_json::json!({
+            "tool": "spawn_thread",
+            "arguments": {
+                "machine": "pc",
+                "provider": "codex",
+                "cwd": peer.dir,
+                "title": "Separate Remote Thread",
+                "prompt": "Run remote suite"
+            }
+        }),
+    );
+    assert_eq!(remote["result"]["is_error"], false, "{remote}");
+    let remote_payload: serde_json::Value =
+        serde_json::from_str(remote["result"]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(remote_payload["machine"], "pc");
+    assert_eq!(remote_payload["provider"], "codex");
+    let _remote_session = peer.sessions.recv_timeout(PATIENCE).unwrap();
+    assert_eq!(thread_count(&peer), 1);
+    until("remote thread prompt delivered", || {
+        peer.told
+            .lock()
+            .unwrap()
+            .prompts
+            .iter()
+            .any(|p| p == "Run remote suite")
+    });
+}

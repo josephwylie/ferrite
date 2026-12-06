@@ -1,0 +1,1 @@
+{"id":"1","method":"tools.call","params":{"thread":12,"tool":"spawn_subagent","arguments":{"task":"Check tests","provider":"codex"},"call_id":"call_2","main":true}}

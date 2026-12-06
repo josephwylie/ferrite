@@ -190,7 +190,7 @@ pub(super) fn definitions() -> Vec<Definition> {
                         "properties": {
                             "providerInstanceId": {
                                 "type": "string",
-                                "enum": ["claude", "codex"],
+                                "enum": ["claude", "codex", "gemini", "grok"],
                                 "description": "Provider instance id from `orchestrator_capabilities`.",
                             },
                             "driverKind": {
