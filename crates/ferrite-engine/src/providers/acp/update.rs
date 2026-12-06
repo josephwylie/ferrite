@@ -11,11 +11,109 @@
 
 use ferrite_core::file_change::text_change_hunks;
 use ferrite_core::progress::{PlanStep, ProgressEvent, StepStatus};
+use ferrite_core::transcript::tools::AGENT;
 use ferrite_core::{
     Decision, DecisionAnswer, DecisionChoice, DecisionDelivery, DecisionKind, DecisionPolicy,
     FileEdit, ModelInfo, SessionCommand, SessionEvent, ToolResult, TurnOutcome,
 };
 use serde_json::{json, Map, Value};
+
+/// Native ACP tool names that spawn a provider-owned subagent.
+pub fn is_subagent_spawn_tool(name: &str) -> bool {
+    matches!(name, "invoke_subagent" | "spawn_subagent" | "Agent" | "Task")
+}
+
+fn pick_str(map: &Map<String, Value>, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|key| {
+        map.get(*key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    })
+}
+
+fn insert_missing(map: &mut Map<String, Value>, key: &str, value: Option<String>) {
+    if let Some(value) = value.filter(|value| !value.is_empty()) {
+        map.entry(key).or_insert_with(|| json!(value));
+    }
+}
+
+/// Normalize a raw tool name and input object (from an ACP wire call or a
+/// child transcript) into Ferrite's canonical Claude-style tool name and keys.
+pub fn normalize_tool_call(raw_name: &str, raw_input: &Value) -> (String, Value) {
+    let mut input = match raw_input {
+        Value::Object(map) => map.clone(),
+        _ => Map::new(),
+    };
+    if is_subagent_spawn_tool(raw_name) {
+        let description = pick_str(
+            &input,
+            &[
+                "Role",
+                "role",
+                "title",
+                "description",
+                "subagent_type",
+                "TypeName",
+                "typeName",
+                "Prompt",
+                "prompt",
+                "task",
+            ],
+        );
+        insert_missing(&mut input, "description", description);
+        return (AGENT.to_string(), Value::Object(input));
+    }
+    let name = match raw_name {
+        "read_file" | "view_file" | "Read" => {
+            let path = pick_str(&input, &["file_path", "Path", "path", "AbsolutePath"]);
+            insert_missing(&mut input, "file_path", path);
+            "Read".to_string()
+        }
+        "run_command" | "execute_command" | "bash" | "shell" | "Bash" => {
+            let command = pick_str(&input, &["command", "CommandLine", "cmd"]);
+            insert_missing(&mut input, "command", command);
+            "Bash".to_string()
+        }
+        "edit_file" | "replace_file_content" | "multi_replace_file_content" | "Edit" => {
+            let path = pick_str(&input, &["file_path", "Path", "TargetFile", "path"]);
+            insert_missing(&mut input, "file_path", path);
+            "Edit".to_string()
+        }
+        "write_file" | "write_to_file" | "Write" => {
+            let path = pick_str(&input, &["file_path", "Path", "TargetFile", "path"]);
+            insert_missing(&mut input, "file_path", path);
+            "Write".to_string()
+        }
+        "grep_search" | "search_files" | "Grep" => {
+            let pattern = pick_str(&input, &["pattern", "Query", "query"]);
+            let path = pick_str(&input, &["path", "SearchPath"]);
+            insert_missing(&mut input, "pattern", pattern);
+            insert_missing(&mut input, "path", path);
+            "Grep".to_string()
+        }
+        "find_by_name" | "list_dir" | "Glob" => {
+            let pattern = pick_str(&input, &["pattern", "Pattern"]);
+            let path = pick_str(&input, &["path", "SearchDirectory", "DirectoryPath"]);
+            insert_missing(&mut input, "pattern", pattern);
+            insert_missing(&mut input, "path", path);
+            "Glob".to_string()
+        }
+        "search_web" | "web_search" | "WebSearch" => {
+            let query = pick_str(&input, &["query", "Query"]);
+            insert_missing(&mut input, "query", query);
+            "WebSearch".to_string()
+        }
+        "read_url_content" | "web_fetch" | "WebFetch" => {
+            let url = pick_str(&input, &["url", "Url"]);
+            insert_missing(&mut input, "url", url);
+            "WebFetch".to_string()
+        }
+        other => other.to_string(),
+    };
+    (name, Value::Object(input))
+}
 
 /// The events one `session/update` (or Grok's `_x.ai/session/prompt_complete`)
 /// notification carries. Any other notification carries none.
@@ -37,6 +135,10 @@ pub fn notification_events(value: &Value) -> Vec<SessionEvent> {
     let Some(update) = params.get("update") else {
         return Vec::new();
     };
+    update_events(update)
+}
+
+pub(crate) fn update_events(update: &Value) -> Vec<SessionEvent> {
     match update.get("sessionUpdate").and_then(Value::as_str).unwrap_or("") {
         "agent_message_chunk" => text(update)
             .map(|text| SessionEvent::TextDelta { text })
@@ -101,7 +203,7 @@ pub fn tool_identity(call: &Value) -> (String, Value) {
     let title = call.get("title").and_then(Value::as_str).unwrap_or("");
     let path = first_path(call);
     let diff = diffs(call).next();
-    let mut input = match call.get("rawInput") {
+    let mut input = match call.get("rawInput").or_else(|| call.get("args")) {
         Some(Value::Object(raw)) => raw.clone(),
         _ => Map::new(),
     };
@@ -110,7 +212,24 @@ pub fn tool_identity(call: &Value) -> (String, Value) {
             input.entry(key).or_insert_with(|| json!(value));
         }
     };
-    let name = match call.get("kind").and_then(Value::as_str).unwrap_or("other") {
+    let raw_name = call
+        .get("toolName")
+        .or_else(|| call.get("name"))
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty());
+    let kind = call.get("kind").and_then(Value::as_str).unwrap_or("other");
+    if let Some(raw_name) = raw_name.filter(|name| is_subagent_spawn_tool(name)) {
+        let (name, mut normalized) = normalize_tool_call(raw_name, &Value::Object(input));
+        if let Value::Object(map) = &mut normalized {
+            let generic_title =
+                title.is_empty() || title == format!("Run {raw_name}") || title == raw_name;
+            if !generic_title {
+                map.entry("description").or_insert_with(|| json!(title));
+            }
+        }
+        return (name, normalized);
+    }
+    let name = match kind {
         "execute" => {
             let command = raw_str(call, "command").unwrap_or(title).to_string();
             set("command", Some(&command));
@@ -149,10 +268,7 @@ pub fn tool_identity(call: &Value) -> (String, Value) {
         _ => {
             set("description", Some(title));
             // Grok's `toolName`, agy 1.5.23's `name`.
-            call.get("toolName")
-                .or_else(|| call.get("name"))
-                .and_then(Value::as_str)
-                .filter(|name| !name.is_empty())
+            raw_name
                 .unwrap_or(if title.is_empty() { "tool" } else { title })
                 .to_string()
         }

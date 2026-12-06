@@ -8,6 +8,7 @@
 //! What differs between the CLIs is one [`Dialect`] row each, in `grok`
 //! and `antigravity`.
 
+pub(crate) mod activity;
 pub mod update;
 
 use std::collections::{HashMap, VecDeque};
@@ -36,6 +37,12 @@ const EVENT_CHANNEL_CAPACITY: usize = 1024;
 /// A cold `session/new` loads the CLI's MCP servers and plugins first.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Background observer owned by an [`AcpSession`] for dialects whose subagent
+/// transcripts live out-of-band on disk (such as Antigravity's brain tree).
+pub(crate) trait SubagentWatcher: Send {
+    fn wake(&self);
+}
+
 /// How one CLI speaks ACP, where CLIs differ.
 pub(crate) struct Dialect {
     pub args: fn(&AcpConfig) -> Vec<String>,
@@ -57,6 +64,15 @@ pub(crate) struct Dialect {
     /// Optional out-of-band account quota reader (`<cli> usage --json`),
     /// run off the UI thread.
     pub fetch_limits: Option<fn(&str) -> Option<(Option<RateLimitWindow>, Option<RateLimitWindow>)>>,
+    /// Whether a completed subagent-spawn tool call only launches an async
+    /// child whose completion comes from `start_subagent_watcher`.
+    pub deferred_subagent_watcher: bool,
+    /// Optional out-of-band subagent observer started once `session_id` is known.
+    pub start_subagent_watcher: Option<
+        fn(&AcpConfig, &str, Arc<Mutex<activity::Router>>, SyncSender<SessionEvent>) -> Option<Box<dyn SubagentWatcher>>,
+    >,
+    /// Native tool names that wake `start_subagent_watcher` immediately.
+    pub watcher_trigger_tools: &'static [&'static str],
 }
 
 pub(crate) fn dialect(provider: Provider) -> &'static Dialect {
@@ -172,6 +188,7 @@ pub struct AcpSession {
     dialect: &'static Dialect,
     wire: Arc<Mutex<Wire>>,
     tree: Mutex<Option<ProcessTree>>,
+    watcher: Arc<Mutex<Option<Box<dyn SubagentWatcher>>>>,
     events_tx: SyncSender<SessionEvent>,
     events: Receiver<SessionEvent>,
     /// The modes `session/set_mode` takes, as the session listed them.
@@ -210,17 +227,35 @@ impl AcpSession {
         }));
         let (events_tx, events) = sync_channel(EVENT_CHANNEL_CAPACITY);
         let dialect = dialect(provider);
+        let router = Arc::new(Mutex::new(activity::Router::new(
+            provider,
+            dialect.deferred_subagent_watcher,
+        )));
+        let watcher: Arc<Mutex<Option<Box<dyn SubagentWatcher>>>> = Arc::new(Mutex::new(None));
         let limits = dialect.fetch_limits.map(|fetch| LimitsPoll {
             program: config.program.clone(),
             fetch,
             in_flight: Arc::new(AtomicBool::new(false)),
         });
         let reader_wire = Arc::clone(&wire);
+        let reader_router = Arc::clone(&router);
+        let reader_watcher = Arc::clone(&watcher);
         let reader_tx = events_tx.clone();
         let reader_limits = limits.clone();
+        let trigger_tools = dialect.watcher_trigger_tools;
         thread::Builder::new()
             .name("ferrite-acp".into())
-            .spawn(move || read_stdout(stdout, reader_wire, reader_tx, reader_limits))
+            .spawn(move || {
+                read_stdout(
+                    stdout,
+                    reader_wire,
+                    reader_router,
+                    reader_watcher,
+                    trigger_tools,
+                    reader_tx,
+                    reader_limits,
+                )
+            })
             .map_err(AcpSpawnError::Io)?;
         thread::Builder::new()
             .name("ferrite-acp-err".into())
@@ -232,7 +267,16 @@ impl AcpSession {
                 }
             })
             .map_err(AcpSpawnError::Io)?;
-        let live_modes = handshake(&wire, &config, &version, &events_tx)?;
+        let Handshake {
+            session_id,
+            live_modes,
+        } = handshake(&wire, &router, &config, &version, &events_tx)?;
+        if let Some(start) = dialect.start_subagent_watcher {
+            if let Some(handle) = start(&config, &session_id, Arc::clone(&router), events_tx.clone())
+            {
+                *lock(&watcher) = Some(handle);
+            }
+        }
         if let Some(limits) = limits {
             limits.spawn(events_tx.clone());
         }
@@ -242,6 +286,7 @@ impl AcpSession {
             dialect,
             wire,
             tree: Mutex::new(Some(tree)),
+            watcher,
             events_tx,
             events,
             live_modes,
@@ -440,17 +485,23 @@ impl AcpSession {
 
 impl Drop for AcpSession {
     fn drop(&mut self) {
+        lock(&self.watcher).take();
         lock(&self.tree).take();
     }
 }
 
-/// Returns the modes `session/set_mode` takes.
+struct Handshake {
+    session_id: String,
+    live_modes: Vec<String>,
+}
+
 fn handshake(
     wire: &Arc<Mutex<Wire>>,
+    router: &Arc<Mutex<activity::Router>>,
     config: &AcpConfig,
     version: &str,
     events: &SyncSender<SessionEvent>,
-) -> Result<Vec<String>, AcpSpawnError> {
+) -> Result<Handshake, AcpSpawnError> {
     let provider = config.provider;
     let dialect = dialect(provider);
     let wait = |method: &str, params: Value| {
@@ -489,6 +540,7 @@ fn handshake(
         })?
         .to_string();
     lock(wire).session_id = session_id.clone();
+    lock(router).identify_root(&session_id);
     let rows = |result: &Value| {
         let rows = result
             .pointer("/models/availableModels")
@@ -542,7 +594,10 @@ fn handshake(
     } else {
         reported_mode.or(config.permission_mode.as_deref())
     };
-    let _ = events.send(SessionEvent::Init { session_id, model });
+    let _ = events.send(SessionEvent::Init {
+        session_id: session_id.clone(),
+        model,
+    });
     let _ = events.send(SessionEvent::Handshake {
         version: version.into(),
         tools: Vec::new(),
@@ -557,7 +612,10 @@ fn handshake(
     if let Some(mode) = mode {
         let _ = events.send(SessionEvent::PermissionMode { mode: mode.into() });
     }
-    Ok(live_modes)
+    Ok(Handshake {
+        session_id,
+        live_modes,
+    })
 }
 
 fn config_option<'a>(created: &'a Value, id: &str) -> Option<&'a Value> {
@@ -687,6 +745,9 @@ fn drain_queued(wire: &Mutex<Wire>, events: &SyncSender<SessionEvent>, outcome: 
 fn read_stdout(
     stdout: impl Read,
     wire: Arc<Mutex<Wire>>,
+    router: Arc<Mutex<activity::Router>>,
+    watcher: Arc<Mutex<Option<Box<dyn SubagentWatcher>>>>,
+    trigger_tools: &'static [&'static str],
     events: SyncSender<SessionEvent>,
     limits: Option<LimitsPoll>,
 ) {
@@ -694,7 +755,7 @@ fn read_stdout(
     let mut line = Vec::new();
     while let Ok(1..) = super::read_line(&mut reader, &mut line) {
         if let Ok(value) = serde_json::from_slice::<Value>(&line) {
-            dispatch(&value, &wire, &events, limits.as_ref());
+            dispatch(&value, &wire, &router, &watcher, trigger_tools, &events, limits.as_ref());
         }
     }
 }
@@ -702,6 +763,9 @@ fn read_stdout(
 fn dispatch(
     value: &Value,
     wire: &Mutex<Wire>,
+    router: &Mutex<activity::Router>,
+    watcher: &Mutex<Option<Box<dyn SubagentWatcher>>>,
+    trigger_tools: &'static [&'static str],
     events: &SyncSender<SessionEvent>,
     limits: Option<&LimitsPoll>,
 ) {
@@ -714,9 +778,8 @@ fn dispatch(
             let params = value.get("params").unwrap_or(&Value::Null);
             let options = params.get("options").and_then(Value::as_array).cloned().unwrap_or_default();
             lock(wire).permissions.insert(key.clone(), (rpc_id.clone(), options));
-            let _ = events.send(SessionEvent::DecisionRequested {
-                decision: update::permission_decision(&key, params),
-            });
+            let event = lock(router).observe_permission(&key, params);
+            let _ = events.send(event);
         }
         (Some(method), Some(id)) => {
             let _ = write_msg(
@@ -730,7 +793,17 @@ fn dispatch(
         }
         (Some(_), None) => {
             let loading = lock(wire).loading.is_some();
-            for event in update::notification_events(value) {
+            let decoded = lock(router).observe_notification(value);
+            let wake_watcher = decoded.iter().any(|event| {
+                matches!(
+                    event,
+                    SessionEvent::Activity(_) | SessionEvent::TurnEnded { .. }
+                )
+            }) || value
+                .pointer("/params/update/name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| trigger_tools.contains(&name));
+            for event in decoded {
                 if loading && !matches!(event, SessionEvent::Commands { .. }) {
                     continue;
                 }
@@ -749,6 +822,11 @@ fn dispatch(
                         limits.spawn(events.clone());
                     }
                     drain_queued(wire, events, &outcome);
+                }
+            }
+            if wake_watcher {
+                if let Some(watcher) = lock(watcher).as_ref() {
+                    watcher.wake();
                 }
             }
         }
@@ -770,6 +848,9 @@ fn dispatch(
                     outcome: outcome.clone(),
                     cost_usd: None,
                 });
+                if let Some(watcher) = lock(watcher).as_ref() {
+                    watcher.wake();
+                }
                 if let Some(limits) = limits {
                     limits.spawn(events.clone());
                 }

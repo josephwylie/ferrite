@@ -57,6 +57,26 @@ fn a_tool_call_is_named_and_keyed_as_the_transcript_draws_it() {
     assert_eq!((name.as_str(), &input["content"]), ("Write", &json!("fresh")));
     let (name, _) = started(json!({"sessionUpdate": "tool_call", "toolCallId": "c5", "kind": "other", "title": "Browse", "name": "browser_subagent"}));
     assert_eq!(name, "browser_subagent");
+    let (name, input) = started(json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "c6",
+        "kind": "other",
+        "title": "Run invoke_subagent",
+        "name": "invoke_subagent",
+        "rawInput": {"Role": "File Reader", "TypeName": "research", "Prompt": "Read hello.txt"}
+    }));
+    assert_eq!(name, ferrite_core::transcript::tools::AGENT);
+    assert_eq!(input["description"], "File Reader");
+    let (name, input) = started(json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "c7",
+        "kind": "other",
+        "title": "Run spawn_subagent",
+        "toolName": "spawn_subagent",
+        "rawInput": {"role": "Reviewer", "prompt": "Audit diff"}
+    }));
+    assert_eq!(name, ferrite_core::transcript::tools::AGENT);
+    assert_eq!(input["description"], "Reviewer");
 }
 
 #[test]
@@ -679,4 +699,212 @@ fn agy_session_reports_plan_rate_limits_from_usage_cli() {
     )));
     drop(session);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn real_agy_subagent_fixture_populates_activity_and_invocations() {
+    use crate::providers::antigravity::subagents::BrainScanner;
+    use ferrite_core::activity::{Activity, ActivityInput, AgentStatus};
+
+    let brain = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/subagents/antigravity");
+    let root = "dacaf294-bd60-45f4-9e16-b3dcabe67b43";
+    let child = "55cb13b4-8a35-405b-b2bc-59972eaf752f";
+
+    let mut router = activity::Router::new(Provider::Gemini, true);
+    router.identify_root(root);
+
+    let mut act = Activity::default();
+    let at = Instant::now();
+    act.apply(ActivityInput::Connect { generation: 1 });
+
+    let apply = |act: &mut Activity, events: Vec<SessionEvent>| {
+        for ev in events {
+            match ev {
+                SessionEvent::Activity(ae) => {
+                    act.apply(ActivityInput::Observe {
+                        generation: 1,
+                        event: ae,
+                        at,
+                    });
+                }
+                other => {
+                    act.apply(ActivityInput::Main {
+                        input: ferrite_core::transcript::Input::Event(other),
+                        at,
+                    });
+                }
+            }
+        }
+    };
+
+    apply(
+        &mut act,
+        router.observe_notification(&json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": root,
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "call_5389696304771759584",
+                    "name": "invoke_subagent",
+                    "kind": "other",
+                    "title": "Run invoke_subagent",
+                    "status": "in_progress",
+                    "rawInput": {
+                        "Model": "flash_lite",
+                        "Prompt": "Read hello.txt using read_file and reply with its exact contents.",
+                        "Role": "File Reader",
+                        "TypeName": "research"
+                    }
+                }
+            }
+        })),
+    );
+    apply(
+        &mut act,
+        router.observe_notification(&json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": root,
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "call_5389696304771759584",
+                    "name": "invoke_subagent",
+                    "kind": "other",
+                    "status": "completed"
+                }
+            }
+        })),
+    );
+
+    let mut scanner = BrainScanner::new(brain, root.to_string(), false);
+    for ext in scanner.poll() {
+        apply(&mut act, router.reconcile_external(ext));
+    }
+
+    let view = act.view();
+    assert_eq!(view.children().len(), 1);
+    let agent = &view.children()[0];
+    assert_eq!(agent.info().name.as_deref(), Some("File Reader"));
+    assert_eq!(agent.info().kind.as_deref(), Some("research"));
+    assert_eq!(agent.status(), AgentStatus::Idle);
+    assert_eq!(agent.ran().map(|r| r.took.as_millis()), Some(1000));
+
+    let invocations: Vec<String> = view.invocations().map(|(id, _)| id).collect();
+    assert!(invocations.contains(&"call_5389696304771759584".to_string()));
+    assert!(invocations.contains(&child.to_string()));
+
+    let main_tools: Vec<&str> = view
+        .main()
+        .transcript()
+        .blocks()
+        .iter()
+        .filter_map(|b| match &b.body {
+            ferrite_core::transcript::Body::Tool(t) => Some(t.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(main_tools, ["Agent"]);
+}
+
+#[test]
+fn parallel_and_reused_agy_subagents_correlate_and_resume_cleanly() {
+    use crate::providers::antigravity::subagents::BrainScanner;
+    use ferrite_core::activity::{Activity, ActivityInput, AgentStatus};
+
+    let brain_buf = std::env::temp_dir().join(format!("ferrite-acp-parallel-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&brain_buf);
+    std::fs::create_dir_all(&brain_buf).unwrap();
+    let brain = brain_buf.as_path();
+    let root = "root-parallel";
+
+    let write = |rel: &str, body: &str| {
+        let p = brain.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, body).unwrap();
+    };
+
+    write(
+        "root-parallel/.system_generated/subagents/child-a.json",
+        r#"{"conversationId":"child-a","subagentDescriptor":{"typeName":"research","role":"Alpha"},"state":"SUBAGENT_STATE_ALIVE","spawnStepIndex":2}"#,
+    );
+    write(
+        "root-parallel/.system_generated/subagents/child-b.json",
+        r#"{"conversationId":"child-b","subagentDescriptor":{"typeName":"research","role":"Beta"},"state":"SUBAGENT_STATE_ALIVE","spawnStepIndex":3}"#,
+    );
+    write(
+        "child-a/.system_generated/logs/transcript.jsonl",
+        "{\"step_index\":0,\"type\":\"SYSTEM_MESSAGE\",\"status\":\"DONE\",\"created_at\":\"2026-12-06T03:00:00Z\",\"content\":\"[Message] sender=root-parallel content=Task A\"}\n{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"2026-12-06T03:00:02Z\",\"content\":\"Done A\"}\n",
+    );
+    write(
+        "child-b/.system_generated/logs/transcript.jsonl",
+        "{\"step_index\":0,\"type\":\"SYSTEM_MESSAGE\",\"status\":\"DONE\",\"created_at\":\"2026-12-06T03:00:00Z\",\"content\":\"[Message] sender=root-parallel content=Task B\"}\n{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"status\":\"RUNNING\",\"created_at\":\"2026-12-06T03:00:01Z\",\"thinking\":\"Still working\"}\n",
+    );
+
+    let mut router = activity::Router::new(Provider::Gemini, true);
+    router.identify_root(root);
+    let mut act = Activity::default();
+    let at = Instant::now();
+    act.apply(ActivityInput::Connect { generation: 1 });
+    let apply = |act: &mut Activity, events: Vec<SessionEvent>| {
+        for ev in events {
+            match ev {
+                SessionEvent::Activity(ae) => {
+                    act.apply(ActivityInput::Observe { generation: 1, event: ae, at });
+                }
+                other => {
+                    act.apply(ActivityInput::Main {
+                        input: ferrite_core::transcript::Input::Event(other),
+                        at,
+                    });
+                }
+            }
+        }
+    };
+
+    for (call_id, role) in [("tc-a", "Alpha"), ("tc-b", "Beta")] {
+        apply(
+            &mut act,
+            router.observe_notification(&json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": root,
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": call_id,
+                        "name": "invoke_subagent",
+                        "kind": "other",
+                        "status": "in_progress",
+                        "rawInput": { "Role": role, "TypeName": "research" }
+                    }
+                }
+            })),
+        );
+    }
+
+    let mut scanner = BrainScanner::new(brain.to_path_buf(), root.to_string(), false);
+    for ext in scanner.poll() {
+        apply(&mut act, router.reconcile_external(ext));
+    }
+
+    let view = act.view();
+    assert_eq!(view.children().len(), 2);
+    let alpha = view.children().into_iter().find(|a| a.info().name.as_deref() == Some("Alpha")).unwrap();
+    let beta = view.children().into_iter().find(|a| a.info().name.as_deref() == Some("Beta")).unwrap();
+    assert_eq!(alpha.status(), AgentStatus::Idle);
+    assert_eq!(beta.status(), AgentStatus::Working);
+
+    write(
+        "child-a/.system_generated/logs/transcript.jsonl",
+        "{\"step_index\":0,\"type\":\"SYSTEM_MESSAGE\",\"status\":\"DONE\",\"created_at\":\"2026-12-06T03:00:00Z\",\"content\":\"[Message] sender=root-parallel content=Task A\"}\n{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"2026-12-06T03:00:02Z\",\"content\":\"Done A\"}\n{\"step_index\":2,\"type\":\"SYSTEM_MESSAGE\",\"status\":\"DONE\",\"created_at\":\"2026-12-06T03:00:05Z\",\"content\":\"[Message] sender=root-parallel content=Follow up\"}\n",
+    );
+    for ext in scanner.poll() {
+        apply(&mut act, router.reconcile_external(ext));
+    }
+    let alpha = act.view().children().into_iter().find(|a| a.info().name.as_deref() == Some("Alpha")).unwrap();
+    assert_eq!(alpha.status(), AgentStatus::Working);
+    let _ = std::fs::remove_dir_all(&brain_buf);
 }

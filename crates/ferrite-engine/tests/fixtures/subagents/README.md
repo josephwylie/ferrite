@@ -13,6 +13,7 @@ app-server JSON-RPC connection. No provider runs during fixture replay.
 | `claude-decisions-2.1.261.jsonl` | `claude-opus-5` | Two overlapping child Write approvals, original request/agent/tool IDs, allowed and denied results | 85 |
 | `codex-overlap-reuse-0.153.4.jsonl` | `gpt-6-astra` | Concurrent children, three child turns, same-thread reuse, scoped deltas/usage/tools, names from history | 116 |
 | `codex-nested-0.153.4.jsonl` | `gpt-6-astra` | Immediate nested parentage, grandchild final text, summary turns versus full history | 90 |
+| `antigravity/` (`agy` **1.5.25**) | `gemini-4-carbon-high` + `gemini-3.5-flash-lite` | Real `agy acp` brain tree: parent `.system_generated/subagents/<child>.json` descriptor, child `transcript.jsonl` with double-encoded `read_file` and `send_message` tool calls, parent wake message | 11 |
 
 These are **reduced captures**, not complete byte-identical transcripts.
 Original IDs, relevant event ordering, settled content and text deltas remain.

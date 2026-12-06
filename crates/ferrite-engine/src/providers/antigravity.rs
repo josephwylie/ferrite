@@ -1,11 +1,50 @@
 use std::io;
 use std::process::Command;
+use std::sync::mpsc::SyncSender;
+use std::sync::{Arc, Mutex};
 
 use ferrite_core::spawn::{AgentEnvironment, NoConsoleWindow};
-use ferrite_core::{ModelInfo, RateLimitWindow};
+use ferrite_core::{ModelInfo, RateLimitWindow, SessionEvent};
 use serde_json::{json, Value};
 
-use super::acp::{AcpConfig, Dialect};
+use super::acp::activity::Router;
+use super::acp::{AcpConfig, Dialect, SubagentWatcher};
+
+pub(crate) mod subagents;
+
+impl SubagentWatcher for subagents::WatcherHandle {
+    fn wake(&self) {
+        subagents::WatcherHandle::wake(self);
+    }
+}
+
+fn start_subagent_watcher(
+    config: &AcpConfig,
+    session_id: &str,
+    router: Arc<Mutex<Router>>,
+    events: SyncSender<SessionEvent>,
+) -> Option<Box<dyn SubagentWatcher>> {
+    let brain_dir = subagents::resolve_brain_dir(config)?;
+    let resuming = config.resume.is_some();
+    let handle = subagents::spawn_watcher(brain_dir, session_id.to_string(), resuming, move |ext| {
+        let translated: Vec<SessionEvent> = {
+            let mut router = router.lock().unwrap_or_else(|p| p.into_inner());
+            ext.into_iter()
+                .flat_map(|item| router.reconcile_external(item))
+                .collect()
+        };
+        if translated.is_empty() {
+            return;
+        }
+        for event in translated {
+            if events.send(event).is_err() {
+                return;
+            }
+        }
+        ferrite_core::doorbell::ring();
+    })?;
+    Some(Box::new(handle))
+}
 
 pub(crate) const DIALECT: Dialect = Dialect {
     args: agent_args,
@@ -24,6 +63,9 @@ pub(crate) const DIALECT: Dialect = Dialect {
     list_models,
     tunes_session: true,
     fetch_limits: Some(fetch_limits),
+    deferred_subagent_watcher: true,
+    start_subagent_watcher: Some(start_subagent_watcher),
+    watcher_trigger_tools: &["invoke_subagent", "manage_subagents", "send_message"],
 };
 
 const SKIP_PERMISSIONS: &str = "dangerously-skip-permissions";
