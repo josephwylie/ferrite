@@ -320,6 +320,21 @@ pub fn upload(
     }
 }
 
+pub fn upload_directory(
+    _path: PathBuf,
+    _connect: impl FnOnce() -> io::Result<(PathBuf, Box<dyn crate::tree::Exchange>)> + Send + 'static,
+) -> Upload {
+    let (_progress_send, progress) = crate::doorbell::channel();
+    let (result_send, result) = crate::doorbell::channel();
+    let cancel = Cancellation::default();
+    let _ = result_send.send(Err(invalid("Directory uploads are not supported yet")));
+    Upload {
+        progress,
+        result,
+        cancel,
+    }
+}
+
 pub fn read(
     path: PathBuf,
     mut request: impl FnMut(Request) -> io::Result<Reply>,
@@ -615,5 +630,121 @@ mod tests {
         assert_eq!(retained.size, MAX_SIZE);
         assert_eq!(std::fs::metadata(&retained.path).unwrap().len(), MAX_SIZE);
         std::fs::remove_file(retained.path).unwrap();
+    }
+
+    #[test]
+    fn windows_retained_path_is_accepted_verified_and_read_on_unix() {
+        let store = session("win-receipt").store;
+        let bytes = b"windows-screenshot-bytes".to_vec();
+        let digest = hex(&Sha256::digest(&bytes));
+        let source = store.join("CleanShot 2026-12-06 at 1.37.19 PM.png");
+        std::fs::write(&source, &bytes).unwrap();
+
+        let win_path = PathBuf::from(format!(
+            r"C:\Users\josep\.ferrite\threads\attachments\{digest}\CleanShot 2026-12-06 at 1.37.19 PM.png"
+        ));
+        assert!(is_retained_path(&win_path), "drive-letter Windows path");
+        assert!(
+            is_retained_path(Path::new(&format!(
+                r"\\?\C:\Users\josep\.ferrite\threads\attachments\{digest}\shot.png"
+            ))),
+            "verbatim Windows path"
+        );
+        assert!(
+            is_retained_path(Path::new(&format!(
+                r"\\host\share\attachments\{digest}\shot.png"
+            ))),
+            "UNC Windows path"
+        );
+
+        let receipt_path = win_path.clone();
+        let receipt_digest = digest.clone();
+        let size = bytes.len() as u64;
+        let transfer = upload(source, move || {
+            let receipt_path = receipt_path.clone();
+            let receipt_digest = receipt_digest.clone();
+            Ok(Box::new(move |request: Request| match request {
+                Request::Begin { .. } => Ok(Reply::Begun { upload: 1 }),
+                Request::Chunk { offset, data, .. } => {
+                    let decoded = base64::engine::general_purpose::STANDARD
+                        .decode(data)
+                        .unwrap();
+                    Ok(Reply::Written {
+                        offset: offset + decoded.len() as u64,
+                    })
+                }
+                Request::Finish { .. } => Ok(Reply::Retained(Retained {
+                    path: receipt_path.clone(),
+                    sha256: receipt_digest.clone(),
+                    size,
+                })),
+                Request::Cancel { .. } => Ok(Reply::Cancelled),
+                Request::Read { .. } => unreachable!(),
+            }) as Exchange)
+        });
+        let retained = transfer.result.recv().unwrap().unwrap();
+        assert_eq!(retained.path, win_path);
+        assert_eq!(retained.sha256, digest);
+
+        let read_bytes = read(win_path.clone(), |request| match request {
+            Request::Read { path, offset } => {
+                assert_eq!(path, win_path);
+                let slice = &bytes[offset as usize..];
+                Ok(Reply::Bytes {
+                    data: base64::engine::general_purpose::STANDARD.encode(slice),
+                    size,
+                })
+            }
+            _ => unreachable!(),
+        })
+        .unwrap();
+        assert_eq!(read_bytes, bytes);
+    }
+
+    #[test]
+    fn upload_directory_transfers_nested_and_empty_folders_with_progress() {
+        let store = session("dir-upload").store;
+        let attachments_root = store.join("attachments");
+
+        let nested = store.join("project-notes");
+        std::fs::create_dir_all(nested.join("sub")).unwrap();
+        std::fs::write(nested.join("README.md"), b"hello world").unwrap();
+        std::fs::write(nested.join("sub/data.bin"), vec![42u8; 4096]).unwrap();
+
+        let root_for_nested = attachments_root.clone();
+        let transfer = upload_directory(nested.clone(), move || {
+            Ok((
+                root_for_nested,
+                Box::new(crate::tree::Local::default()) as Box<dyn crate::tree::Exchange>,
+            ))
+        });
+        let retained = transfer.result.recv().unwrap().unwrap();
+        let updates: Vec<Progress> = transfer.progress.try_iter().collect();
+        assert!(!updates.is_empty(), "expected progress updates");
+        assert_eq!(updates.last().unwrap().sent, retained.size);
+        assert!(is_retained_path(&retained.path));
+        assert!(retained.path.is_dir());
+        assert_eq!(
+            std::fs::read(retained.path.join("README.md")).unwrap(),
+            b"hello world"
+        );
+        assert_eq!(
+            std::fs::read(retained.path.join("sub/data.bin")).unwrap(),
+            vec![42u8; 4096]
+        );
+
+        let empty = store.join("empty-folder");
+        std::fs::create_dir_all(&empty).unwrap();
+        let root_for_empty = attachments_root.clone();
+        let empty_transfer = upload_directory(empty, move || {
+            Ok((
+                root_for_empty,
+                Box::new(crate::tree::Local::default()) as Box<dyn crate::tree::Exchange>,
+            ))
+        });
+        let empty_retained = empty_transfer.result.recv().unwrap().unwrap();
+        assert!(is_retained_path(&empty_retained.path));
+        assert!(empty_retained.path.is_dir());
+        assert_eq!(empty_retained.size, 0);
     }
 }

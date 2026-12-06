@@ -239,4 +239,15 @@ mod tests {
             assert!(paths(text, Some(&root)).is_empty(), "{text}");
         }
     }
+
+    #[test]
+    fn windows_remote_attachment_path_round_trips_in_split_and_paths() {
+        let win_path = PathBuf::from(format!(
+            r"C:\Users\josep\.ferrite\threads\attachments\{}\shot.png",
+            "a".repeat(64)
+        ));
+        let prompt = compose("look at this", std::slice::from_ref(&win_path));
+        assert_eq!(paths(&prompt, None), vec![win_path.clone()]);
+        assert_eq!(split(prompt), ("look at this".into(), vec![win_path]));
+    }
 }
