@@ -803,9 +803,7 @@ fn is_prose_path(path: &Path) -> bool {
         Some(extension) => {
             extension.eq_ignore_ascii_case("txt") || extension.eq_ignore_ascii_case("text")
         }
-        None => path
-            .file_name()
-            .and_then(|name| name.to_str())
+        None => ferrite_core::attachment_transfer::file_name_any(path)
             .is_some_and(|name| !name.starts_with('.') && !BUILD_FILES.contains(&name)),
     }
 }

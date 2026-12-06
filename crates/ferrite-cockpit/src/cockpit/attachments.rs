@@ -94,6 +94,10 @@ impl CockpitView {
             {
                 Ok(upload) => upload,
                 Err(error) => {
+                    ferrite_core::log!(
+                        "attachment upload failed to start for {}: {error}",
+                        path.display()
+                    );
                     composer.update(cx, |composer, cx| {
                         composer.finish_upload(&path, attempt, Err(error.to_string()), cx);
                     });
@@ -148,6 +152,13 @@ impl CockpitView {
                         Err(std::sync::mpsc::TryRecvError::Empty) => None,
                     };
                     if let Some(result) = result {
+                        if let Err(error) = &result {
+                            ferrite_core::log!(
+                                "attachment upload failed for {}: {error}",
+                                path.display()
+                            );
+                        }
+                        let is_dir = path.is_dir();
                         let _ =
                             this.update(cx, |view, cx| {
                                 if !view.same_bridge(machine, &bridge, cx) {
@@ -160,7 +171,7 @@ impl CockpitView {
                                     })
                                     .unwrap_or(false);
                                 if accepted {
-                                    if let Some(remote) = remote {
+                                    if let Some(remote) = remote.filter(|_| !is_dir) {
                                         if let Some(pane) = view
                                             .panes
                                             .iter()
@@ -243,7 +254,9 @@ impl CockpitView {
                 &store.join(format!("{owner:?}")),
                 &path.to_string_lossy(),
             );
-            let name = path.file_name().unwrap_or_default().to_owned();
+            let name = std::ffi::OsString::from(
+                ferrite_core::attachment_transfer::file_name_any(&path).unwrap_or_default(),
+            );
             let executor = cx.background_executor().clone();
             let timer = executor.clone();
             let read = executor.spawn(async move {

@@ -339,11 +339,14 @@ fn file_chip(
         (true, true) => "sent-image",
         (true, false) => "sent-file",
     };
-    let name = path
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_string();
+    let name = ferrite_core::attachment_transfer::file_name_any(path)
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            path.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string()
+        });
     let open = uploaded.cloned().unwrap_or_else(|| path.to_path_buf());
     let open_local = local && uploaded.is_none();
     let retry = retry_of(readiness, on_retry);
@@ -592,11 +595,14 @@ pub(crate) fn thumbnail(
     (width, height): (f32, f32),
 ) -> gpui::Stateful<gpui::Div> {
     use ferrite_ui::theme;
-    let name = path
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_string();
+    let name = ferrite_core::attachment_transfer::file_name_any(path)
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            path.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string()
+        });
     let facts = crate::pane::prompt::image_facts(path);
     let caption = crate::pane::prompt::image_caption(&name, facts);
     // A file that cannot be read is Codex's failed tile: a red hairline and
@@ -863,12 +869,15 @@ pub fn inline_file(
     use gpui::component::button::ButtonVariants as _;
     use gpui::rgb;
 
-    let base = file
-        .path
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_string();
+    let base = ferrite_core::attachment_transfer::file_name_any(&file.path)
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            file.path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string()
+        });
     let location = file
         .location
         .as_ref()

@@ -191,25 +191,83 @@ fn private_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+pub fn has_any_root(path: &Path) -> bool {
+    if path.has_root() {
+        return true;
+    }
+    let Some(raw) = path.to_str() else {
+        return false;
+    };
+    if raw.starts_with('/') {
+        return true;
+    }
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+    {
+        return true;
+    }
+    raw.starts_with(r"\\")
+        && raw[2..]
+            .split('\\')
+            .filter(|part| !part.is_empty())
+            .count()
+            >= 2
+}
+
+pub fn file_name_any(path: &Path) -> Option<&str> {
+    let raw = path.to_str()?;
+    let trimmed = raw.trim_end_matches(['/', '\\']);
+    let name = trimmed.rsplit(['/', '\\']).next()?;
+    let bytes = name.as_bytes();
+    let is_drive = bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    if name.is_empty() || matches!(name, "." | "..") || is_drive {
+        return None;
+    }
+    Some(name)
+}
+
+pub fn retained_parts(path: &Path) -> Option<(&str, &str)> {
+    if !has_any_root(path) {
+        return None;
+    }
+    let raw = path.to_str()?;
+    let parts: Vec<&str> = raw
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.contains(&"..") {
+        return None;
+    }
+    let [.., "attachments", hash, name] = parts.as_slice() else {
+        return None;
+    };
+    if !matches!(hash.len(), 24 | 64)
+        || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || validate_name(name).is_err()
+    {
+        return None;
+    }
+    Some((hash, name))
+}
+
+pub fn join_remote(base: &Path, parts: &[&str]) -> PathBuf {
+    let raw = base.to_string_lossy();
+    let sep = if raw.contains('\\') { '\\' } else { '/' };
+    let mut joined = raw.trim_end_matches(['/', '\\']).to_string();
+    for part in parts {
+        if !joined.is_empty() {
+            joined.push(sep);
+        }
+        joined.push_str(part);
+    }
+    PathBuf::from(joined)
+}
+
 pub fn is_retained_path(path: &Path) -> bool {
-    let Some(parent) = path.parent() else {
-        return false;
-    };
-    let Some(hash) = parent.file_name().and_then(|name| name.to_str()) else {
-        return false;
-    };
-    // A Windows desktop checks a Unix Server's receipt, rooted but driveless.
-    path.has_root()
-        && matches!(hash.len(), 24 | 64)
-        && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-        && parent
-            .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|name| name == "attachments")
-        && path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| validate_name(name).is_ok())
+    retained_parts(path).is_some()
 }
 
 fn validate_name(name: &str) -> io::Result<()> {
@@ -294,13 +352,7 @@ pub fn upload(
                 cancelled.check()?;
                 if retained.sha256 != sha256
                     || retained.size != total
-                    || !is_retained_path(&retained.path)
-                    || retained
-                        .path
-                        .parent()
-                        .and_then(Path::file_name)
-                        .and_then(|name| name.to_str())
-                        != Some(sha256.as_str())
+                    || retained_parts(&retained.path).is_none_or(|(hash, _)| hash != sha256)
                 {
                     return Err(invalid("The server returned an invalid attachment receipt"));
                 }
@@ -321,13 +373,107 @@ pub fn upload(
 }
 
 pub fn upload_directory(
-    _path: PathBuf,
-    _connect: impl FnOnce() -> io::Result<(PathBuf, Box<dyn crate::tree::Exchange>)> + Send + 'static,
+    path: PathBuf,
+    connect: impl FnOnce() -> io::Result<(PathBuf, Box<dyn crate::tree::Exchange>)> + Send + 'static,
 ) -> Upload {
-    let (_progress_send, progress) = crate::doorbell::channel();
+    let (progress_send, progress) = crate::doorbell::channel();
     let (result_send, result) = crate::doorbell::channel();
     let cancel = Cancellation::default();
-    let _ = result_send.send(Err(invalid("Directory uploads are not supported yet")));
+    let cancelled = cancel.clone();
+    std::thread::spawn(move || {
+        let result = (|| {
+            cancelled.check()?;
+            let meta = std::fs::metadata(&path)?;
+            if !meta.is_dir() {
+                return Err(invalid("Choose a folder to upload"));
+            }
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| invalid("Invalid attachment name"))?
+                .to_string();
+            validate_name(&name)?;
+            let here = crate::tree::scan(&path, &[])?;
+            cancelled.check()?;
+            if let Some((rel, why)) = here.problems.iter().next() {
+                return Err(io::Error::other(format!("{rel}: {why}")));
+            }
+            let total: u64 = here
+                .entries
+                .values()
+                .try_fold(0u64, |acc, entry| match entry {
+                    crate::tree::Entry::File { size, .. } => acc.checked_add(*size),
+                    _ => Some(acc),
+                })
+                .ok_or_else(|| invalid("Attachments must be 64 MiB or smaller"))?;
+            if total > MAX_SIZE {
+                return Err(invalid("Attachments must be 64 MiB or smaller"));
+            }
+            let digest = manifest_digest(&here);
+            let (attachments_root, mut exchange) = connect()?;
+            cancelled.check()?;
+            let digest_dir = join_remote(&attachments_root, &[&digest]);
+            let dest_path = join_remote(&digest_dir, &[&name]);
+            let _ = progress_send.send(Progress { sent: 0, total });
+            if here.entries.is_empty() {
+                let parent_root = crate::tree::Root::Path { path: digest_dir };
+                match exchange.call(crate::tree::Request::MakeDir {
+                    root: parent_root,
+                    path: name.clone(),
+                })? {
+                    crate::tree::Reply::Done | crate::tree::Reply::Unchanged => {}
+                    crate::tree::Reply::Unmade(why) => {
+                        return Err(io::Error::other(format!(
+                            "The server did not create the attachment folder ({why:?})"
+                        )));
+                    }
+                    _ => return Err(invalid("The server did not create the attachment folder")),
+                }
+            } else {
+                let dest_root = crate::tree::Root::Path {
+                    path: dest_path.clone(),
+                };
+                let there = crate::tree::scan_far(&mut *exchange, &dest_root, &[])?;
+                cancelled.check()?;
+                let steps = crate::tree::plan(&here, &there, &[]);
+                let mut on_progress = |sending: crate::tree::Sending| {
+                    let _ = progress_send.send(sending.progress);
+                };
+                let sent = crate::tree::send(
+                    &path,
+                    &steps,
+                    &dest_root,
+                    &mut *exchange,
+                    &mut on_progress,
+                    &cancelled,
+                )
+                .map_err(io::Error::from)?;
+                if let Some(problem) = sent.problems.first() {
+                    return Err(io::Error::other(format!(
+                        "{}: {}",
+                        problem.path, problem.error
+                    )));
+                }
+                if let Some(unmade) = sent.unmade.first() {
+                    return Err(io::Error::other(format!(
+                        "{}: {:?}",
+                        unmade.path, unmade.why
+                    )));
+                }
+            }
+            cancelled.check()?;
+            let _ = progress_send.send(Progress { sent: total, total });
+            if !is_retained_path(&dest_path) {
+                return Err(invalid("The server returned an invalid attachment receipt"));
+            }
+            Ok(Retained {
+                path: dest_path,
+                sha256: digest,
+                size: total,
+            })
+        })();
+        let _ = result_send.send(result);
+    });
     Upload {
         progress,
         result,
@@ -335,19 +481,39 @@ pub fn upload_directory(
     }
 }
 
+fn manifest_digest(manifest: &crate::tree::Manifest) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"ferrite-dir-v1\0");
+    for (rel, entry) in &manifest.entries {
+        hash.update(rel.as_bytes());
+        hash.update(b"\0");
+        match entry {
+            crate::tree::Entry::Dir => hash.update(b"D\0"),
+            crate::tree::Entry::File { size, sha256, .. } => {
+                hash.update(b"F\0");
+                hash.update(size.to_le_bytes());
+                hash.update(sha256.as_bytes());
+                hash.update(b"\0");
+            }
+            crate::tree::Entry::Symlink { target } => {
+                hash.update(b"L\0");
+                hash.update(target.as_bytes());
+                hash.update(b"\0");
+            }
+            crate::tree::Entry::Unknown => hash.update(b"U\0"),
+        }
+    }
+    hex(&hash.finalize())
+}
+
 pub fn read(
     path: PathBuf,
     mut request: impl FnMut(Request) -> io::Result<Reply>,
 ) -> io::Result<Vec<u8>> {
-    if !is_retained_path(&path) {
+    let Some((hash, _)) = retained_parts(&path) else {
         return Err(invalid("Not a retained attachment"));
-    }
-    let digest = path
-        .parent()
-        .and_then(Path::file_name)
-        .and_then(|name| name.to_str())
-        .unwrap()
-        .to_ascii_lowercase();
+    };
+    let digest = hash.to_ascii_lowercase();
     let mut bytes = Vec::new();
     let mut expected = None;
     loop {
