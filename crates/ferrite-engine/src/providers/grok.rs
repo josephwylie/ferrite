@@ -28,6 +28,9 @@ pub(crate) const DIALECT: Dialect = Dialect {
     list_models,
     tunes_session: false,
     fetch_limits: None,
+    deferred_subagent_watcher: false,
+    start_subagent_watcher: None,
+    watcher_trigger_tools: &[],
 };
 
 /// `grok … agent … stdio`, every flag in the order `grok 1.0.100 --help`
