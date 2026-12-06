@@ -413,6 +413,11 @@ impl Composer {
         self.files.blocked().is_some()
     }
 
+    /// Non-mutating check for whether any attached file currently blocks a send.
+    pub fn has_blocked_attachment(&self) -> bool {
+        self.files.blocked().is_some()
+    }
+
     /// Swap the files of this computer for retained copies of their bytes:
     /// a send's attachments are what its history keeps. False when one could
     /// not be copied, which the tray then says. A file inside `workspace`

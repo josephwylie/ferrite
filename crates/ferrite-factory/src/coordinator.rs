@@ -188,6 +188,7 @@ impl CoordinatorView {
             "coordinator-send",
             ferrite_ui::icons::icon(ferrite_ui::icons::ARROW_UP, ICON, send_ink(false)),
             false,
+            false,
             cx,
         )
         .debug_selector(|| "coordinator-send".into())

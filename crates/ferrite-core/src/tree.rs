@@ -274,6 +274,44 @@ impl Asked {
 /// Opens an [`Exchange`], off the window's thread: it may run ssh.
 pub type Connect = Box<dyn FnOnce() -> io::Result<Box<dyn Exchange>> + Send>;
 
+/// An in-process [`Exchange`] backed by a [`Session`].
+#[derive(Default)]
+pub struct Local {
+    session: Session,
+    replies: VecDeque<(u64, io::Result<Reply>)>,
+    asked: u64,
+}
+
+impl Local {
+    pub fn new(session: Session) -> Self {
+        Self {
+            session,
+            replies: VecDeque::new(),
+            asked: 0,
+        }
+    }
+}
+
+impl Exchange for Local {
+    fn ask(&mut self, request: Request) -> io::Result<Asked> {
+        self.asked += 1;
+        self.replies.push_back((self.asked, self.session.execute(request)));
+        Ok(Asked {
+            id: self.asked,
+            patience: PATIENCE,
+        })
+    }
+
+    fn answer(&mut self, asked: Asked) -> io::Result<Reply> {
+        while let Some((id, reply)) = self.replies.pop_front() {
+            if id == asked.id {
+                return reply;
+            }
+        }
+        Err(io::Error::other("never asked"))
+    }
+}
+
 /// The Exchange over a connection of its own to a Server.
 pub struct Remote {
     client: link::Client,

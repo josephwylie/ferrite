@@ -314,10 +314,21 @@ impl Link for InProcess {
 
     fn upload_attachment(&self, path: PathBuf) -> io::Result<ferrite_core::attachment_transfer::Upload> {
         let store = self.engine.browser_store().dir().to_path_buf();
-        Ok(ferrite_core::attachment_transfer::upload(path, move || {
-            let mut session = ferrite_core::attachment_transfer::Session::new(store);
-            Ok(Box::new(move |request| session.execute(request)))
-        }))
+        if std::fs::metadata(&path).is_ok_and(|meta| meta.is_dir()) {
+            let attachments_root = store.join("attachments");
+            Ok(ferrite_core::attachment_transfer::upload_directory(path, move || {
+                Ok((
+                    attachments_root,
+                    Box::new(ferrite_core::tree::Local::default())
+                        as Box<dyn ferrite_core::tree::Exchange>,
+                ))
+            }))
+        } else {
+            Ok(ferrite_core::attachment_transfer::upload(path, move || {
+                let mut session = ferrite_core::attachment_transfer::Session::new(store);
+                Ok(Box::new(move |request| session.execute(request)))
+            }))
+        }
     }
 
     fn read_attachment(&self, path: PathBuf) -> io::Result<Receiver<io::Result<Vec<u8>>>> {

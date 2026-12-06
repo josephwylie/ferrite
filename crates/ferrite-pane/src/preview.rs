@@ -799,14 +799,14 @@ fn is_markdown_path(path: &Path) -> bool {
 /// Plain text a reader reads as prose: a `.txt`, or a file with no
 /// extension and no build file's name.
 fn is_prose_path(path: &Path) -> bool {
-    match path.extension().and_then(|extension| extension.to_str()) {
+    let Some(name) = ferrite_core::attachment_transfer::file_name_any(path) else {
+        return false;
+    };
+    match Path::new(name).extension().and_then(|extension| extension.to_str()) {
         Some(extension) => {
             extension.eq_ignore_ascii_case("txt") || extension.eq_ignore_ascii_case("text")
         }
-        None => path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| !name.starts_with('.') && !BUILD_FILES.contains(&name)),
+        None => !name.starts_with('.') && !BUILD_FILES.contains(&name),
     }
 }
 

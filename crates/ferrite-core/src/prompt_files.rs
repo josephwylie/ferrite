@@ -80,9 +80,9 @@ pub fn paths(text: &str, cwd: Option<&Path>) -> Vec<PathBuf> {
             continue;
         }
         let path = PathBuf::from(candidate);
-        // `has_root`, not `is_absolute`: a remote Server's `/home/...` is no
-        // drive path, yet it is absolute on the machine that reads it.
-        let path = if path.has_root() {
+        // `has_any_root`, not `is_absolute`: a remote Server's `/home/...`
+        // or `C:\Users\...` is absolute on the machine that reads it.
+        let path = if crate::attachment_transfer::has_any_root(&path) {
             path
         } else if let Some(cwd) = cwd {
             cwd.join(path)
@@ -238,5 +238,16 @@ mod tests {
         ] {
             assert!(paths(text, Some(&root)).is_empty(), "{text}");
         }
+    }
+
+    #[test]
+    fn windows_remote_attachment_path_round_trips_in_split_and_paths() {
+        let win_path = PathBuf::from(format!(
+            r"C:\Users\josep\.ferrite\threads\attachments\{}\shot.png",
+            "a".repeat(64)
+        ));
+        let prompt = compose("look at this", std::slice::from_ref(&win_path));
+        assert_eq!(paths(&prompt, None), vec![win_path.clone()]);
+        assert_eq!(split(prompt), ("look at this".into(), vec![win_path]));
     }
 }

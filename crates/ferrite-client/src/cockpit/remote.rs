@@ -391,6 +391,55 @@ impl Remote {
         })
     }
 
+    fn directory_upload_connection(
+        &self,
+    ) -> io::Result<
+        impl FnOnce() -> io::Result<(PathBuf, Box<dyn ferrite_core::tree::Exchange>)>
+            + Send
+            + 'static,
+    > {
+        let expected_boot = self
+            .attachment
+            .as_ref()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, &*self.detached))?
+            .boot_id
+            .clone();
+        let connect = self.side_connection(Some(ferrite_core::tree::PATIENCE))?;
+        Ok(move || {
+            let (mut attached, endpoint) = connect()?;
+            if attached.snapshot.boot_id != expected_boot {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotConnected,
+                    "The attachment server changed. Reconnect and retry.",
+                ));
+            }
+            let home = match attached.client.ask(
+                0,
+                Op::ListDir {
+                    path: PathBuf::from("~"),
+                },
+                ferrite_core::tree::PATIENCE,
+            )? {
+                Some(Done::Listing { path, .. }) => path,
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "The server did not report its home directory",
+                    ));
+                }
+            };
+            let attachments_root =
+                ferrite_core::attachment_transfer::join_remote(&home, &[".ferrite", "attachments"]);
+            Ok((
+                attachments_root,
+                Box::new(Routed {
+                    exchange: ferrite_core::tree::Remote::new(attached.client),
+                    _route: endpoint,
+                }) as Box<dyn ferrite_core::tree::Exchange>,
+            ))
+        })
+    }
+
     /// A tree's own connection: a Server that takes it and never welcomes
     /// it is given `tree::PATIENCE`, so a copy cancelled meanwhile ends.
     pub(crate) fn tree(&self) -> io::Result<ferrite_core::tree::Connect> {
@@ -1234,7 +1283,17 @@ impl Link for Remote {
     }
 
     fn upload_attachment(&self, path: PathBuf) -> io::Result<ferrite_core::attachment_transfer::Upload> {
-        Ok(ferrite_core::attachment_transfer::upload(path, self.attachment_connection()?))
+        if std::fs::metadata(&path).is_ok_and(|meta| meta.is_dir()) {
+            Ok(ferrite_core::attachment_transfer::upload_directory(
+                path,
+                self.directory_upload_connection()?,
+            ))
+        } else {
+            Ok(ferrite_core::attachment_transfer::upload(
+                path,
+                self.attachment_connection()?,
+            ))
+        }
     }
 
     fn read_attachment(&self, path: PathBuf) -> io::Result<Receiver<io::Result<Vec<u8>>>> {

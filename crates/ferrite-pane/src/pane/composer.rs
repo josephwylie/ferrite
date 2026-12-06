@@ -119,22 +119,29 @@ impl Primary {
 /// The primary button as `primary` stands (`components::send_button`):
 /// Send's arrow, morphing into the steer glyph (`send_glyph`), or Stop's
 /// square on the interrupt fill. The tooltip names the key.
-pub fn primary_button(primary: Primary, cx: &gpui::App) -> gpui::component::button::Button {
+pub fn primary_button(
+    primary: Primary,
+    disabled: bool,
+    cx: &gpui::App,
+) -> gpui::component::button::Button {
     if primary == Primary::Stop {
         return components::send_button(
             "composer-stop",
             icon(icons::STOP, theme::ICON, components::send_ink(true)),
             true,
+            false,
             cx,
         )
         .debug_selector(|| "composer-stop".into())
         .tip_with_key("Interrupt", components::bound_chord("cockpit::Interrupt"));
     }
     let steer = primary == Primary::Steer;
+    let locked = primary == Primary::Send && disabled;
     components::send_button(
         "composer-send",
         send_glyph(steer, theme::ICON, components::send_ink(false)),
         false,
+        locked,
         cx,
     )
     .debug_selector(|| "composer-send".into())
