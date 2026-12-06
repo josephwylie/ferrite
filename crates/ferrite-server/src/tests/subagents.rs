@@ -411,3 +411,107 @@ fn spawn_thread_opens_standalone_threads_locally_and_remotely() {
             .any(|p| p == "Run remote suite")
     });
 }
+
+#[test]
+fn remote_spawning_requires_linked_machines_and_enforces_parent_mode_cap() {
+    let peer = start("subagents-gated-peer");
+    let link = Link::to(&peer);
+    let parent_dir = scratch("subagents-gated-parent");
+    std::fs::create_dir_all(&parent_dir).unwrap();
+    std::fs::write(
+        parent_dir.join("settings.json"),
+        r#"{"labs":{"linked_machines":false},"machines":[{"name":"pc","target":"me@pc"}]}"#,
+    )
+    .unwrap();
+    let parent = serve_configured(parent_dir.clone(), None, Tuning::default(), reaching(&link));
+    let mut window = attach(&parent.address);
+    let (thread, _parent_agent) = open(&mut window, &parent);
+    window.watch(thread, None);
+
+    let sub_tool_refused = call_as_agent(
+        &parent,
+        thread,
+        "tools.call",
+        serde_json::json!({
+            "tool": "spawn_subagent",
+            "arguments": {
+                "provider": "codex",
+                "machine": "pc",
+                "checkout": peer.dir,
+                "task": "Blocked while linked_machines is off"
+            }
+        }),
+    );
+    assert_eq!(sub_tool_refused["result"]["is_error"], true, "{sub_tool_refused}");
+
+    let sub_api_refused = call_as_agent(
+        &parent,
+        thread,
+        "subagent.start",
+        serde_json::json!({
+            "provider": "codex",
+            "machine": "pc",
+            "checkout": peer.dir,
+            "task": "Blocked while linked_machines is off"
+        }),
+    );
+    assert_eq!(sub_api_refused["error"]["code"], "linked_machines_off", "{sub_api_refused}");
+
+    let thread_api_refused = call_as_agent(
+        &parent,
+        thread,
+        "thread.start",
+        serde_json::json!({
+            "provider": "codex",
+            "machine": "pc",
+            "cwd": peer.dir,
+            "prompt": "Blocked while linked_machines is off"
+        }),
+    );
+    assert_eq!(thread_api_refused["error"]["code"], "linked_machines_off", "{thread_api_refused}");
+
+    let host_refused = call(&peer).answer(
+        "1",
+        "subagent.host_start",
+        serde_json::json!({
+            "task": "Blocked on peer while linked_machines is off",
+            "cwd": peer.dir
+        }),
+    );
+    assert_eq!(host_refused["error"]["code"], "linked_machines_off", "{host_refused}");
+
+    let escalated = call_as_agent(
+        &parent,
+        thread,
+        "tools.call",
+        serde_json::json!({
+            "tool": "spawn_thread",
+            "arguments": {
+                "provider": "codex",
+                "runtimeMode": "full-access",
+                "prompt": "Attempt cap escalation"
+            }
+        }),
+    );
+    assert_eq!(escalated["result"]["is_error"], true, "{escalated}");
+    assert_eq!(thread_count(&parent), 1, "escalated spawn_thread must not open a Thread");
+
+    let inherited = call_as_agent(
+        &parent,
+        thread,
+        "tools.call",
+        serde_json::json!({
+            "tool": "spawn_thread",
+            "arguments": {
+                "provider": "codex",
+                "prompt": "Inherits parent cap"
+            }
+        }),
+    );
+    assert_eq!(inherited["result"]["is_error"], false, "{inherited}");
+    let _child_session = parent.sessions.recv_timeout(PATIENCE).unwrap();
+    assert_eq!(
+        parent.told.lock().unwrap().caps.last().copied(),
+        Some(Some(ferrite_core::runtime_mode::RuntimeMode::ApprovalRequired))
+    );
+}

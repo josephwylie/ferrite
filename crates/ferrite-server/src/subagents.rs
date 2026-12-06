@@ -81,16 +81,21 @@ impl SubagentRuntime {
 
 enum RemoteControl {
     Answer { decision: String, answer: WireAnswer },
-    Stop,
+}
+
+#[derive(Default)]
+struct RemoteStopState {
+    stopped: bool,
+    target: Option<(ServerId, String)>,
 }
 
 struct RemoteSubagentSession {
     events: Receiver<SessionEvent>,
+    events_tx: doorbell::SyncSender<SessionEvent>,
     prompt_tx: Mutex<Option<mpsc::Sender<String>>>,
     control_tx: mpsc::Sender<RemoteControl>,
-    stop: Arc<AtomicBool>,
     finished: Arc<AtomicBool>,
-    remote_target: Arc<Mutex<Option<(ServerId, String)>>>,
+    stop_state: Arc<Mutex<RemoteStopState>>,
     peers: Arc<Peers>,
 }
 
@@ -111,14 +116,13 @@ impl RemoteSubagentSession {
         let (events_tx, events_rx) = doorbell::sync_channel(REMOTE_CHANNEL_CAP);
         let (prompt_tx, prompt_rx) = mpsc::channel::<String>();
         let (control_tx, control_rx) = mpsc::channel::<RemoteControl>();
-        let stop = Arc::new(AtomicBool::new(false));
         let finished = Arc::new(AtomicBool::new(false));
-        let remote_target: Arc<Mutex<Option<(ServerId, String)>>> = Arc::new(Mutex::new(None));
+        let stop_state = Arc::new(Mutex::new(RemoteStopState::default()));
 
         let bg_peers = Arc::clone(&peers);
-        let bg_stop = Arc::clone(&stop);
         let bg_finished = Arc::clone(&finished);
-        let bg_target = Arc::clone(&remote_target);
+        let bg_stop_state = Arc::clone(&stop_state);
+        let bg_events_tx = events_tx.clone();
 
         let _ = thread::Builder::new()
             .name("ferrite-remote-subagent".into())
@@ -129,33 +133,37 @@ impl RemoteSubagentSession {
                     spec,
                     prompt_rx,
                     control_rx,
-                    events_tx,
-                    bg_stop,
+                    bg_events_tx,
                     bg_finished,
-                    bg_target,
+                    bg_stop_state,
                 );
             });
 
         Self {
             events: events_rx,
+            events_tx,
             prompt_tx: Mutex::new(Some(prompt_tx)),
             control_tx,
-            stop,
             finished,
-            remote_target,
+            stop_state,
             peers,
         }
     }
 
     fn send_stop_if_started(&self) {
-        if self.stop.swap(true, Ordering::AcqRel) || self.finished.load(Ordering::Acquire) {
+        if self.finished.load(Ordering::Acquire) {
             return;
         }
-        let target = self
-            .remote_target
-            .lock()
-            .ok()
-            .and_then(|guard| guard.clone());
+        let target = {
+            let Ok(mut state) = self.stop_state.lock() else {
+                return;
+            };
+            if state.stopped {
+                return;
+            }
+            state.stopped = true;
+            state.target.clone()
+        };
         if let Some((server, host_id)) = target {
             let peers = Arc::clone(&self.peers);
             let _ = thread::Builder::new()
@@ -167,8 +175,6 @@ impl RemoteSubagentSession {
                         Method::SubagentHostStop(SubagentHostParams { subagent: host_id }),
                     );
                 });
-        } else {
-            let _ = self.control_tx.send(RemoteControl::Stop);
         }
     }
 }
@@ -197,25 +203,39 @@ impl Session for RemoteSubagentSession {
     fn respond_to_decision(&mut self, id: &str, answer: DecisionAnswer) -> io::Result<()> {
         let wire = WireAnswer::from(&answer);
         let target = self
-            .remote_target
+            .stop_state
             .lock()
             .ok()
-            .and_then(|guard| guard.clone());
+            .and_then(|state| state.target.clone());
         if let Some((server, host_id)) = target {
             let peers = Arc::clone(&self.peers);
             let decision = id.to_string();
+            let events_tx = self.events_tx.clone();
             let _ = thread::Builder::new()
                 .name("ferrite-remote-subagent-answer".into())
                 .spawn(move || {
                     ferrite_core::spawn::serve_the_operator();
-                    let _ = peers.call(
+                    if let Err(err) = peers.call(
                         &server,
                         Method::SubagentHostAnswer(SubagentHostAnswerParams {
                             subagent: host_id,
                             decision,
                             answer: wire,
                         }),
-                    );
+                    ) {
+                        let detail = format_peer_failure(server.as_str(), &err);
+                        ferrite_core::log!("remote subagent decision answer failed: {detail}");
+                        let _ = events_tx.send(SessionEvent::Activity(
+                            ferrite_core::activity::ActivityEvent::MainContent {
+                                id: None,
+                                event: ferrite_core::activity::ExecutionEvent::Notice {
+                                    text: format!(
+                                        "Decision answer did not reach remote subagent: {detail}"
+                                    ),
+                                },
+                            },
+                        ));
+                    }
                 });
             return Ok(());
         }
@@ -234,21 +254,24 @@ impl Drop for RemoteSubagentSession {
     }
 }
 
+fn is_stopped(stop_state: &Mutex<RemoteStopState>) -> bool {
+    stop_state.lock().map_or(true, |state| state.stopped)
+}
+
 fn run_remote_subagent(
     peers: Arc<Peers>,
     spec: RemoteLaunchSpec,
     prompt_rx: Receiver<String>,
     control_rx: Receiver<RemoteControl>,
     events_tx: doorbell::SyncSender<SessionEvent>,
-    stop: Arc<AtomicBool>,
     finished: Arc<AtomicBool>,
-    remote_target: Arc<Mutex<Option<(ServerId, String)>>>,
+    stop_state: Arc<Mutex<RemoteStopState>>,
 ) {
     let Ok(prompt) = prompt_rx.recv() else {
         finished.store(true, Ordering::Release);
         return;
     };
-    if stop.load(Ordering::Acquire) {
+    if is_stopped(&stop_state) {
         finished.store(true, Ordering::Release);
         return;
     }
@@ -264,6 +287,10 @@ fn run_remote_subagent(
         Ok(peer) => peer,
         Err(err) => return fail(format_peer_failure(&spec.machine, &err)),
     };
+    if is_stopped(&stop_state) {
+        finished.store(true, Ordering::Release);
+        return;
+    }
     let cwd = match resolve_remote_cwd(
         &peers,
         &peer.server,
@@ -275,6 +302,10 @@ fn run_remote_subagent(
         Ok(cwd) => cwd,
         Err(msg) => return fail(msg),
     };
+    if is_stopped(&stop_state) {
+        finished.store(true, Ordering::Release);
+        return;
+    }
     let started = match peers.call(
         &peer.server,
         Method::SubagentHostStart(SubagentHostStartParams {
@@ -303,35 +334,37 @@ fn run_remote_subagent(
     let Some(host_id) = started["subagent"].as_str().map(str::to_string) else {
         return fail(format!("{} returned no remote subagent id.", spec.machine));
     };
-    if let Ok(mut guard) = remote_target.lock() {
-        *guard = Some((peer.server.clone(), host_id.clone()));
+    let stopped_during_start = match stop_state.lock() {
+        Ok(mut state) => {
+            state.target = Some((peer.server.clone(), host_id.clone()));
+            state.stopped
+        }
+        Err(_) => true,
+    };
+    if stopped_during_start {
+        finished.store(true, Ordering::Release);
+        let _ = peers.call(
+            &peer.server,
+            Method::SubagentHostStop(SubagentHostParams { subagent: host_id }),
+        );
+        return;
     }
 
     let mut after_seq = 0u64;
     let mut consecutive_errors = 0u32;
 
-    while !stop.load(Ordering::Acquire) {
-        while let Ok(ctrl) = control_rx.try_recv() {
-            match ctrl {
-                RemoteControl::Stop => {
-                    let _ = peers.call(
-                        &peer.server,
-                        Method::SubagentHostStop(SubagentHostParams {
-                            subagent: host_id.clone(),
-                        }),
-                    );
-                    return;
-                }
-                RemoteControl::Answer { decision, answer } => {
-                    let _ = peers.call(
-                        &peer.server,
-                        Method::SubagentHostAnswer(SubagentHostAnswerParams {
-                            subagent: host_id.clone(),
-                            decision,
-                            answer,
-                        }),
-                    );
-                }
+    while !is_stopped(&stop_state) {
+        while let Ok(RemoteControl::Answer { decision, answer }) = control_rx.try_recv() {
+            if let Err(err) = peers.call(
+                &peer.server,
+                Method::SubagentHostAnswer(SubagentHostAnswerParams {
+                    subagent: host_id.clone(),
+                    decision,
+                    answer,
+                }),
+            ) {
+                let detail = format_peer_failure(&spec.machine, &err);
+                ferrite_core::log!("remote subagent decision answer failed: {detail}");
             }
         }
 
@@ -493,6 +526,7 @@ impl Server {
 
         let remote_session: Option<Box<dyn Session>> = match &machine {
             Some(remote_machine) => {
+                self.linked(Some(remote_machine))?;
                 let repository = self
                     .engine
                     .thread(parent)
@@ -608,6 +642,12 @@ impl Server {
         &mut self,
         params: SubagentHostStartParams,
     ) -> Result<Value, ApiError> {
+        if !self.takes_delegates()? {
+            return Err(ApiError::new(
+                Code::LinkedMachinesOff,
+                "this machine hosts no remote subagents: turn on Settings › Labs › Linked machines here",
+            ));
+        }
         let provider = params.provider.unwrap_or(self.default_provider);
         let mut lifecycle = self
             .engine
@@ -809,6 +849,25 @@ impl Server {
         machine: String,
         mut params: ThreadStartParams,
     ) -> Option<Result<Value, ApiError>> {
+        if let Err(err) = self.linked(Some(&machine)) {
+            return Some(Err(err));
+        }
+        if let Some(parent) = from {
+            let (_, reach) = self.inheritance(parent);
+            match delegates::check_mode(params.mode, reach) {
+                Ok(cap) => params.mode = Some(cap),
+                Err(err) => return Some(Err(err)),
+            }
+            let provider = params.provider.unwrap_or(self.default_provider);
+            let env: Vec<(String, String)> = params
+                .env
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            if let Err(err) = super::calls::refuse_widening(provider, &params.args, &env, &params.launcher) {
+                return Some(Err(err));
+            }
+        }
         params.machine = None;
         let repository = from
             .and_then(|t| self.engine.thread(t))
@@ -850,11 +909,7 @@ impl Server {
             .engine
             .thread(thread)
             .and_then(|view| view.owner().cloned());
-        let linked = self
-            .defaults
-            .lock()
-            .map(|d| d.linked_machines)
-            .unwrap_or(false);
+        let linked = self.takes_delegates().unwrap_or(false);
         ferrite_engine::api::tools::Tools::new(self.heard.clone()).for_thread(
             thread,
             owner.as_ref(),

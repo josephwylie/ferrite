@@ -30,11 +30,26 @@ pub(super) const NAMES: [&str; 4] = [
     "spawn_thread",
 ];
 
-pub(super) const INSTRUCTIONS: &str = "## Ferrite subagents and threads
+const LOCAL_INSTRUCTIONS: &str = "## Ferrite subagents and threads
 
-- Use `spawn_subagent` when spawning a subagent from another provider (`claude`, `codex`, `gemini`, `grok`) or on a remote saved machine (`machine`). It runs inside this Thread's Lineage and transcript without creating a new sidebar Thread.
+- Use `spawn_subagent` when spawning a subagent from another provider (`claude`, `codex`, `gemini`, `grok`). It runs inside this Thread's Lineage and transcript without creating a new sidebar Thread.
 - Use `spawn_thread` only when a brand-new standalone Thread in Ferrite's sidebar is wanted.
 - Never shell out to `ferrite thread start` when spawning a subagent: call `spawn_subagent`.";
+
+const LINKED_INSTRUCTIONS: &str = "## Ferrite subagents and threads
+
+- Use `spawn_subagent` when spawning a subagent from another provider (`claude`, `codex`, `gemini`, `grok`). It runs inside this Thread's Lineage and transcript without creating a new sidebar Thread.
+- Use `spawn_thread` only when a brand-new standalone Thread in Ferrite's sidebar is wanted.
+- Never shell out to `ferrite thread start` when spawning a subagent: call `spawn_subagent`.
+- Pass `machine` to `spawn_subagent` or `spawn_thread` to run on a saved remote machine.";
+
+pub(super) fn instructions(linked_machines: bool) -> &'static str {
+    if linked_machines {
+        LINKED_INSTRUCTIONS
+    } else {
+        LOCAL_INSTRUCTIONS
+    }
+}
 
 const PROVIDERS: [&str; 4] = ["claude", "codex", "gemini", "grok"];
 const ROLES: [&str; 6] = [
@@ -50,76 +65,230 @@ const DEFAULT_WAIT: Duration = Duration::from_secs(120);
 const MAX_WAIT: Duration = Duration::from_secs(300);
 const POLL_INTERVAL: Duration = Duration::from_millis(300);
 
-pub(super) fn definitions() -> Vec<Definition> {
+pub(super) fn definitions(linked_machines: bool) -> Vec<Definition> {
+    let mut subagent_props = serde_json::Map::from_iter([
+        (
+            "task".into(),
+            json!({
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120_000,
+                "description": "Self-contained instructions for the subagent."
+            }),
+        ),
+        (
+            "provider".into(),
+            json!({
+                "type": "string",
+                "enum": PROVIDERS,
+                "description": "Target provider. Omit to inherit this Thread's provider."
+            }),
+        ),
+        (
+            "model".into(),
+            json!({
+                "type": "string",
+                "minLength": 1,
+                "description": "Optional model id for the chosen provider."
+            }),
+        ),
+        (
+            "effort".into(),
+            json!({
+                "type": "string",
+                "minLength": 1,
+                "description": "Optional reasoning effort."
+            }),
+        ),
+        (
+            "title".into(),
+            json!({
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512,
+                "description": "Short label shown in the transcript step row and Lineage popover."
+            }),
+        ),
+        (
+            "role".into(),
+            json!({
+                "type": "string",
+                "enum": ROLES,
+                "description": "Optional role for the subagent."
+            }),
+        ),
+        (
+            "checkout".into(),
+            json!({
+                "type": "string",
+                "minLength": 1,
+                "description": "Optional working directory path."
+            }),
+        ),
+        (
+            "mode".into(),
+            json!({
+                "type": "string",
+                "enum": ["wait", "async"],
+                "description": "Default 'wait': wait up to `timeoutMs` and return the final summary directly (without cancelling on timeout or pending approval). Use 'async' for parallel background fan-out; completion wakes this Thread."
+            }),
+        ),
+        (
+            "timeoutMs".into(),
+            json!({
+                "type": "number",
+                "description": "With mode 'wait': wait limit in ms (default 120000, max 300000). Timing out does not cancel the subagent."
+            }),
+        ),
+        (
+            "runtimeMode".into(),
+            json!({
+                "type": "string",
+                "enum": ["inherit", "approval-required", "auto-accept-edits", "auto", "full-access"],
+                "description": "Optional permission cap, never broader than this Thread's."
+            }),
+        ),
+    ]);
+    let mut thread_props = serde_json::Map::from_iter([
+        (
+            "prompt".into(),
+            json!({
+                "type": "string",
+                "minLength": 1,
+                "description": "Optional initial prompt to send to the new Thread."
+            }),
+        ),
+        (
+            "title".into(),
+            json!({
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512,
+                "description": "Title for the new Thread in the sidebar."
+            }),
+        ),
+        (
+            "provider".into(),
+            json!({
+                "type": "string",
+                "enum": PROVIDERS,
+                "description": "Target provider for the new Thread."
+            }),
+        ),
+        (
+            "model".into(),
+            json!({
+                "type": "string",
+                "minLength": 1,
+                "description": "Optional model id."
+            }),
+        ),
+        (
+            "effort".into(),
+            json!({
+                "type": "string",
+                "minLength": 1,
+                "description": "Optional reasoning effort."
+            }),
+        ),
+        (
+            "cwd".into(),
+            json!({
+                "type": "string",
+                "minLength": 1,
+                "description": "Working directory. Defaults to this Thread's directory locally."
+            }),
+        ),
+        (
+            "worktree".into(),
+            json!({
+                "type": "boolean",
+                "description": "Start the new Thread in a fresh git worktree."
+            }),
+        ),
+        (
+            "branch".into(),
+            json!({
+                "type": "string",
+                "minLength": 1,
+                "description": "Branch name when `worktree` is true."
+            }),
+        ),
+        (
+            "base".into(),
+            json!({
+                "type": "string",
+                "minLength": 1,
+                "description": "Base git ref when `worktree` is true."
+            }),
+        ),
+        (
+            "project".into(),
+            json!({
+                "type": "string",
+                "minLength": 1,
+                "description": "Project id."
+            }),
+        ),
+        (
+            "focus".into(),
+            json!({
+                "type": "boolean",
+                "description": "Focus the new Thread in Ferrite's window (default false)."
+            }),
+        ),
+        (
+            "runtimeMode".into(),
+            json!({
+                "type": "string",
+                "enum": ["inherit", "approval-required", "auto-accept-edits", "auto", "full-access"],
+                "description": "Optional permission cap, never broader than this Thread's."
+            }),
+        ),
+    ]);
+    if linked_machines {
+        subagent_props.insert(
+            "machine".into(),
+            json!({
+                "type": "string",
+                "minLength": 1,
+                "description": "Saved remote machine name or id to run the subagent on without creating a Thread there. Omit for local execution."
+            }),
+        );
+        subagent_props.insert(
+            "project".into(),
+            json!({
+                "type": "string",
+                "minLength": 1,
+                "description": "With `machine`: project id on the remote machine."
+            }),
+        );
+        thread_props.insert(
+            "machine".into(),
+            json!({
+                "type": "string",
+                "minLength": 1,
+                "description": "Saved remote machine name or id to open the new Thread on."
+            }),
+        );
+    }
+    let subagent_desc = if linked_machines {
+        "Spawn a subagent owned by this Thread (same or another provider: claude, codex, gemini, grok; locally or on a saved remote machine via `machine`). Appears in this Thread's transcript and Lineage without creating a new Thread in the sidebar. Use `spawn_thread` instead when a standalone sidebar Thread is wanted."
+    } else {
+        "Spawn a subagent owned by this Thread (same or another provider: claude, codex, gemini, grok). Appears in this Thread's transcript and Lineage without creating a new Thread in the sidebar. Use `spawn_thread` instead when a standalone sidebar Thread is wanted."
+    };
+    let thread_desc = if linked_machines {
+        "Spawn a brand-new standalone Ferrite Thread that appears in the sidebar (locally or on a saved remote machine via `machine`). Use this only when a separate persistent Thread is wanted; use `spawn_subagent` for a subagent inside the current Thread."
+    } else {
+        "Spawn a brand-new standalone Ferrite Thread that appears in the sidebar. Use this only when a separate persistent Thread is wanted; use `spawn_subagent` for a subagent inside the current Thread."
+    };
     let mut defs = vec![
         Definition {
             name: "spawn_subagent".into(),
-            description: "Spawn a subagent owned by this Thread (same or another provider: claude, codex, gemini, grok; locally or on a saved remote machine via `machine`). Appears in this Thread's transcript and Lineage without creating a new Thread in the sidebar. Use `spawn_thread` instead when a standalone sidebar Thread is wanted.".into(),
+            description: subagent_desc.into(),
             input_schema: json!({
                 "type": "object",
-                "properties": {
-                    "task": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 120_000,
-                        "description": "Self-contained instructions for the subagent."
-                    },
-                    "provider": {
-                        "type": "string",
-                        "enum": PROVIDERS,
-                        "description": "Target provider. Omit to inherit this Thread's provider."
-                    },
-                    "model": {
-                        "type": "string",
-                        "minLength": 1,
-                        "description": "Optional model id for the chosen provider."
-                    },
-                    "effort": {
-                        "type": "string",
-                        "minLength": 1,
-                        "description": "Optional reasoning effort."
-                    },
-                    "title": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 512,
-                        "description": "Short label shown in the transcript step row and Lineage popover."
-                    },
-                    "role": {
-                        "type": "string",
-                        "enum": ROLES,
-                        "description": "Optional role for the subagent."
-                    },
-                    "machine": {
-                        "type": "string",
-                        "minLength": 1,
-                        "description": "Saved remote machine name or id to run the subagent on without creating a Thread there. Omit for local execution."
-                    },
-                    "project": {
-                        "type": "string",
-                        "minLength": 1,
-                        "description": "With `machine`: project id on the remote machine."
-                    },
-                    "checkout": {
-                        "type": "string",
-                        "minLength": 1,
-                        "description": "Optional working directory path (local or on the remote machine)."
-                    },
-                    "mode": {
-                        "type": "string",
-                        "enum": ["wait", "async"],
-                        "description": "Default 'wait': wait up to `timeoutMs` and return the final summary directly (without cancelling on timeout or pending approval). Use 'async' for parallel background fan-out; completion wakes this Thread."
-                    },
-                    "timeoutMs": {
-                        "type": "number",
-                        "description": "With mode 'wait': wait limit in ms (default 120000, max 300000). Timing out does not cancel the subagent."
-                    },
-                    "runtimeMode": {
-                        "type": "string",
-                        "enum": ["inherit", "approval-required", "auto-accept-edits", "auto", "full-access"],
-                        "description": "Optional permission cap, never broader than this Thread's."
-                    }
-                },
+                "properties": Value::Object(subagent_props),
                 "required": ["task"]
             }),
         },
@@ -140,7 +309,7 @@ pub(super) fn definitions() -> Vec<Definition> {
         },
         Definition {
             name: "subagent_stop".into(),
-            description: "Stop a running subagent started with `spawn_subagent` (local or remote) without interrupting this Thread.".into(),
+            description: "Stop a running subagent started with `spawn_subagent` without interrupting this Thread.".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -155,75 +324,10 @@ pub(super) fn definitions() -> Vec<Definition> {
         },
         Definition {
             name: "spawn_thread".into(),
-            description: "Spawn a brand-new standalone Ferrite Thread that appears in the sidebar (locally or on a saved remote machine via `machine`). Use this only when a separate persistent Thread is wanted; use `spawn_subagent` for a subagent inside the current Thread.".into(),
+            description: thread_desc.into(),
             input_schema: json!({
                 "type": "object",
-                "properties": {
-                    "prompt": {
-                        "type": "string",
-                        "minLength": 1,
-                        "description": "Optional initial prompt to send to the new Thread."
-                    },
-                    "title": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 512,
-                        "description": "Title for the new Thread in the sidebar."
-                    },
-                    "provider": {
-                        "type": "string",
-                        "enum": PROVIDERS,
-                        "description": "Target provider for the new Thread."
-                    },
-                    "model": {
-                        "type": "string",
-                        "minLength": 1,
-                        "description": "Optional model id."
-                    },
-                    "effort": {
-                        "type": "string",
-                        "minLength": 1,
-                        "description": "Optional reasoning effort."
-                    },
-                    "cwd": {
-                        "type": "string",
-                        "minLength": 1,
-                        "description": "Working directory. Defaults to this Thread's directory locally."
-                    },
-                    "worktree": {
-                        "type": "boolean",
-                        "description": "Start the new Thread in a fresh git worktree."
-                    },
-                    "branch": {
-                        "type": "string",
-                        "minLength": 1,
-                        "description": "Branch name when `worktree` is true."
-                    },
-                    "base": {
-                        "type": "string",
-                        "minLength": 1,
-                        "description": "Base git ref when `worktree` is true."
-                    },
-                    "project": {
-                        "type": "string",
-                        "minLength": 1,
-                        "description": "Project id."
-                    },
-                    "machine": {
-                        "type": "string",
-                        "minLength": 1,
-                        "description": "Saved remote machine name or id to open the new Thread on."
-                    },
-                    "focus": {
-                        "type": "boolean",
-                        "description": "Focus the new Thread in Ferrite's window (default false)."
-                    },
-                    "runtimeMode": {
-                        "type": "string",
-                        "enum": ["inherit", "approval-required", "auto-accept-edits", "auto", "full-access"],
-                        "description": "Optional permission cap."
-                    }
-                }
+                "properties": Value::Object(thread_props)
             }),
         },
     ];
@@ -324,21 +428,24 @@ fn wait_subagent(
             return Ok(format_subagent(info, false));
         }
         if info["has_pending_decision"].as_bool() == Some(true) {
-            let _ = ask(Method::SubagentGet(SubagentParams {
+            let ack = ask(Method::SubagentGet(SubagentParams {
                 thread: None,
                 subagent: subagent_id.to_string(),
                 notify: true,
-            }));
-            return Ok(format_subagent(info, false));
+            }))?;
+            let latest = &ack["subagent"];
+            return Ok(format_subagent(latest, false));
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            let _ = ask(Method::SubagentGet(SubagentParams {
+            let ack = ask(Method::SubagentGet(SubagentParams {
                 thread: None,
                 subagent: subagent_id.to_string(),
                 notify: true,
-            }));
-            return Ok(format_subagent(info, true));
+            }))?;
+            let latest = &ack["subagent"];
+            let timed_out = !is_terminal(latest);
+            return Ok(format_subagent(latest, timed_out));
         }
         std::thread::sleep(left.min(POLL_INTERVAL));
     }
@@ -580,15 +687,20 @@ mod tests {
 
     #[test]
     fn definitions_close_schemas_and_expose_both_spawning_tools() {
-        let defs = definitions();
-        let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
+        let local_defs = definitions(false);
+        let names: Vec<&str> = local_defs.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(
             names,
             ["spawn_subagent", "subagent_status", "subagent_stop", "spawn_thread"]
         );
-        for def in &defs {
+        for def in &local_defs {
             assert_eq!(def.input_schema["additionalProperties"], json!(false), "{}", def.name);
         }
+        assert!(local_defs[0].input_schema["properties"].get("machine").is_none());
+        assert!(local_defs[3].input_schema["properties"].get("machine").is_none());
+        let linked_defs = definitions(true);
+        assert!(linked_defs[0].input_schema["properties"].get("machine").is_some());
+        assert!(linked_defs[3].input_schema["properties"].get("machine").is_some());
     }
 
     #[test]

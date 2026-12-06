@@ -166,18 +166,22 @@ impl ThreadTools {
         })
     }
 
+    fn can_spawn(&self) -> bool {
+        self.callers != Some(Callers::Coordinator)
+    }
+
     /// What the agent is told of these tools beside them: the PR block,
-    /// the subagent/thread spawning block, and while the Delegate tools are
-    /// offered, T3's orchestration block.
+    /// the subagent/thread spawning block (except Factory Coordinators), and
+    /// while the Delegate tools are offered, T3's orchestration block.
     pub fn instructions(&self) -> String {
-        match self.delegation {
-            true => format!(
-                "{PR_INSTRUCTIONS}\n\n{}\n\n{}",
-                spawning::INSTRUCTIONS,
-                delegation::INSTRUCTIONS
-            ),
-            false => format!("{PR_INSTRUCTIONS}\n\n{}", spawning::INSTRUCTIONS),
+        let mut sections = vec![PR_INSTRUCTIONS];
+        if self.can_spawn() {
+            sections.push(spawning::instructions(self.delegation));
         }
+        if self.delegation {
+            sections.push(delegation::INSTRUCTIONS);
+        }
+        sections.join("\n\n")
     }
 
     pub fn definitions(&self) -> Vec<Definition> {
@@ -203,7 +207,12 @@ impl ThreadTools {
                 input_schema: input_schema(operation),
             })
             .chain(pr)
-            .chain(spawning::definitions())
+            .chain(
+                self.can_spawn()
+                    .then(|| spawning::definitions(self.delegation))
+                    .into_iter()
+                    .flatten(),
+            )
             .chain(self.delegation.then(delegation::definitions).into_iter().flatten())
             .collect()
     }
@@ -214,7 +223,7 @@ impl ThreadTools {
     }
 
     fn spawns(&self, tool: &str) -> bool {
-        spawning::NAMES.contains(&tool)
+        self.can_spawn() && spawning::NAMES.contains(&tool)
     }
 
     fn delegates(&self, tool: &str) -> bool {
@@ -255,7 +264,7 @@ impl ThreadTools {
         respond: impl FnOnce(Answer) + Send + 'static,
     ) {
         if self.spawns(tool) {
-            let schema = spawning::definitions()
+            let schema = spawning::definitions(self.delegation)
                 .into_iter()
                 .find(|definition| definition.name == tool)
                 .map(|definition| definition.input_schema);
@@ -633,17 +642,14 @@ mod tests {
                 "proposal_list",
                 "watch_pull_request",
                 "unwatch_pull_request",
-                "spawn_subagent",
-                "subagent_status",
-                "subagent_stop",
-                "spawn_thread",
             ]
         );
         assert!(!coordinator.offers("report_outcome"));
+        assert!(!coordinator.offers("spawn_subagent"));
         assert!(!coordinator.offers("workflow_save"), "reads, not acts");
         let briefing = crate::factory::briefing(serde_json::from_value(json!(3)).unwrap());
         let factory_tools = names(&coordinator).into_iter().filter(|tool| {
-            !tool.ends_with("_pull_request") && !spawning::NAMES.contains(&tool.as_str())
+            !tool.ends_with("_pull_request")
         });
         for tool in factory_tools {
             assert!(

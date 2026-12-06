@@ -83,7 +83,7 @@ impl Server {
                             None => Wait::until(Until::Ready, within, now),
                         }
                     });
-                    match (self.start_thread(params), ready) {
+                    match (self.start_thread(from, params), ready) {
                         (Ok(thread), Some(wait)) => {
                             self.api.wait(&self.engine, caller_id, id, thread, wait);
                             return;
@@ -555,7 +555,15 @@ impl Server {
     /// capped at `mode`, then title it, prompt it and land the windows on
     /// it as asked; or answer with the Thread an earlier start with the
     /// same `request` key opened, starting and sending nothing.
-    fn start_thread(&mut self, params: ThreadStartParams) -> Result<ThreadId, ApiError> {
+    fn start_thread(
+        &mut self,
+        from: Option<ThreadId>,
+        mut params: ThreadStartParams,
+    ) -> Result<ThreadId, ApiError> {
+        if let Some(parent) = from {
+            let (_, reach) = self.inheritance(parent);
+            params.mode = Some(super::delegates::check_mode(params.mode, reach)?);
+        }
         if params.delegated_from.is_some() && !self.takes_delegates()? {
             return Err(ApiError::new(
                 Code::LinkedMachinesOff,
@@ -864,7 +872,7 @@ impl Server {
 /// Refused `widens_cap`, naming it, when a capped launch on `provider`
 /// carries what would set or widen how far its agent goes: under a cap
 /// the Server alone sets that.
-fn refuse_widening(
+pub(super) fn refuse_widening(
     provider: Provider,
     args: &[String],
     env: &[(String, String)],

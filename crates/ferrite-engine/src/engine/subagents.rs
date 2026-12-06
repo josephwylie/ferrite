@@ -233,7 +233,7 @@ impl Engine {
         let mut lifecycle = match remote_session {
             Some(session) => SessionLifecycle::ready(session),
             None => self.spawner.start(SpawnRequest {
-                thread: Some(parent),
+                thread: None,
                 provider: spec.provider,
                 model: spec.model.as_deref(),
                 effort: spec.effort.as_deref(),
