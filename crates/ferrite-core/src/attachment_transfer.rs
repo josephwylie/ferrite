@@ -256,9 +256,14 @@ pub fn retained_parts(path: &Path) -> Option<(&str, &str)> {
 pub fn join_remote(base: &Path, parts: &[&str]) -> PathBuf {
     let raw = base.to_string_lossy();
     let sep = if raw.contains('\\') { '\\' } else { '/' };
-    let mut joined = raw.trim_end_matches(['/', '\\']).to_string();
+    let trimmed = raw.trim_end_matches(['/', '\\']);
+    let mut joined = if trimmed.is_empty() && raw.starts_with('/') {
+        "/".to_string()
+    } else {
+        trimmed.to_string()
+    };
     for part in parts {
-        if !joined.is_empty() {
+        if !joined.is_empty() && !joined.ends_with(sep) {
             joined.push(sep);
         }
         joined.push_str(part);

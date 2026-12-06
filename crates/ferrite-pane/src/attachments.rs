@@ -448,13 +448,13 @@ fn file_chip(
                     .left_0()
                     .right_0()
                     .bottom_0()
-                    .h(px(theme::CHIP_UPLOAD_BAR_H))
-                    .bg(theme::CHIP_UPLOAD_TRACK)
+                    .h(px(theme::ICON_STROKE))
+                    .bg(theme::GLASS)
                     .child(
                         div()
                             .h_full()
                             .w(gpui::relative(fraction))
-                            .bg(theme::CHIP_UPLOAD_FILL),
+                            .bg(theme::PRIMARY_RING),
                     ),
             )
         })
@@ -489,7 +489,7 @@ fn image_mini(path: &Path, preview: &Preview, local: bool) -> gpui::Div {
         .size(px(theme::ATTACH_MINI))
         .rounded(px(theme::R_CAP))
         .border_1()
-        .border_color(theme::CHIP_PREVIEW_RING)
+        .border_color(theme::CHIP_PREVIEW)
         .overflow_hidden()
         .bg(theme::CHIP_PREVIEW)
         .children(
@@ -848,7 +848,7 @@ fn status_label(id: impl Into<ElementId>, state: &Readiness) -> Option<gpui::Sta
                 .flex()
                 .flex_shrink_0()
                 .justify_end()
-                .min_w(px(theme::CHIP_UPLOAD_PCT_MIN_W))
+                .min_w(px(theme::CTL_SM))
                 .text_size(px(theme::T_XS))
                 .line_height(px(theme::LH_XS))
                 .text_color(gpui::rgb(theme::TEXT_2))
