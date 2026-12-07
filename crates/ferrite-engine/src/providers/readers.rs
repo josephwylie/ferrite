@@ -184,7 +184,7 @@ impl Stderr {
         tail: Arc<Mutex<StderrTail>>,
     ) -> io::Result<Self> {
         Ok(Self {
-            lines: Lines::new(pipe, unread)?,
+            lines: Lines::quiet(pipe, unread)?,
             line: Vec::new(),
             tail,
         })

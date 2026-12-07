@@ -35,6 +35,8 @@ pub(crate) struct Lines<P> {
     parking: Arc<Parking>,
     /// The caller has the last line: it is cleared before the next read.
     handed: bool,
+    /// Its lines hand events on: the window's bell rings before each read.
+    rings: bool,
 }
 
 pub(crate) enum Next {
@@ -66,6 +68,15 @@ impl<P: Pipe> Lines<P> {
             reader: BufReader::new(Cursor::new(unread).chain(source)),
             parking: Arc::new(parking),
             handed: false,
+            rings: true,
+        })
+    }
+
+    /// `new`, for lines that hand nothing on (a CLI's stderr): no bell.
+    pub(crate) fn quiet(pipe: P, unread: Vec<u8>) -> io::Result<Self> {
+        Ok(Self {
+            rings: false,
+            ..Self::new(pipe, unread)?
         })
     }
 
@@ -89,7 +100,9 @@ impl<P: Pipe> Lines<P> {
             }
             // What the last line handed on (an event, or an ack on a
             // channel of the Session's own) is there to read.
-            ferrite_core::doorbell::ring();
+            if self.rings {
+                ferrite_core::doorbell::ring();
+            }
             match self.reader.read_until(b'\n', line) {
                 Ok(0) if line.is_empty() => return Next::End,
                 Ok(_) => {
@@ -317,5 +330,26 @@ mod tests {
         );
         assert!(matches!(lines.next(&mut line), Next::End));
         writing.join().unwrap().unwrap();
+    }
+
+    /// Lines that hand nothing on, a CLI's stderr, never wake the window;
+    /// a Session's events do. The bell is the process's: nextest gives
+    /// this test a process of its own.
+    #[test]
+    fn quiet_lines_read_without_waking_the_window() {
+        let read = |lines: io::Result<Lines<io::PipeReader>>| {
+            let mut lines = lines.unwrap();
+            let mut line = Vec::new();
+            let before = ferrite_core::doorbell::rung();
+            while matches!(lines.next(&mut line), Next::Line) {}
+            ferrite_core::doorbell::rung() - before
+        };
+        let pipe = || {
+            let (pipe, mut writer) = io::pipe().unwrap();
+            writer.write_all(b"warning: one\nwarning: two\n").unwrap();
+            pipe
+        };
+        assert_eq!(read(Lines::quiet(pipe(), Vec::new())), 0);
+        assert!(read(Lines::new(pipe(), Vec::new())) > 0);
     }
 }
