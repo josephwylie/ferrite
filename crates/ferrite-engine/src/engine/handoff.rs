@@ -350,6 +350,44 @@ impl Engine {
         }
     }
 
+    /// The restart hands over: end the Session of each Thread `freeze`
+    /// left out, as one whose provider ended. What it sent last is taken
+    /// as ever, into its log, its Activity and the windows, and its
+    /// Activity hears it close. Replacements and pending startups end too;
+    /// a frozen Thread is left as it is. Should the restart still fail, the
+    /// Engine goes on (`thaw`).
+    pub fn end_left(&mut self) {
+        self.bootstraps.clear();
+        let left: Vec<ThreadId> = self
+            .threads
+            .keys()
+            .filter(|id| !self.frozen.contains(id))
+            .copied()
+            .collect();
+        let mut ended = 0;
+        for id in left {
+            let thread = self.threads.get_mut(&id).expect("listed");
+            thread.replacement = None;
+            if thread.session.is_none() {
+                continue;
+            }
+            ended += 1;
+            self.drain_frozen(id, &mut Taken::default());
+            let mut update = PaneUpdate::new(id);
+            let thread = self.threads.get_mut(&id).expect("listed");
+            if thread.session.is_some() {
+                thread.session_closed(&mut update);
+                self.visible_subjects.remove(&id);
+            }
+        }
+        ferrite_core::log!(
+            "restarting: {ended} sessions ended, {} handed over",
+            self.frozen.len()
+        );
+        // reviewr's private index copies leave each checkout's git dir.
+        ferrite_reviewr::git::end_sessions();
+    }
+
     /// Freeze `id`'s Session and each of its managed Subagents', stopping
     /// at the first that refuses. What froze is taken either way.
     fn freeze_sessions(&mut self, id: ThreadId) -> (Taken, Option<Refused>) {
@@ -386,9 +424,10 @@ impl Engine {
         (taken, None)
     }
 
-    /// Take what `id`'s frozen Sessions had sent, as the pump takes it:
-    /// into its Activity, its log and the inputs its windows are sent. A
-    /// Session that said it ended hands nothing over, its process ended.
+    /// Take what `id`'s Session had sent, and each managed Subagent's that
+    /// `taken` holds frozen, as the pump takes it: into its Activity, its
+    /// log and the inputs its windows are sent. A Session that said it
+    /// ended hands nothing over, its process ended.
     /// Answers what keeps the Thread from being carried after all: a log
     /// that would not take it, or a history to read back.
     fn drain_frozen(&mut self, id: ThreadId, taken: &mut Taken) -> Option<Unfreezable> {

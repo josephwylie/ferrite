@@ -221,8 +221,10 @@ impl Server {
         };
         let handed: BTreeSet<ThreadId> = handoff.threads().collect();
         self.close_decisions(|thread| !handed.contains(&thread));
+        self.engine.end_left();
+        // What the ended Sessions sent last, and that each closed.
+        self.broadcast();
         self.say(ServerMessage::Restarting { when });
-        self.engine.end_sessions();
         self.sign_ins.clear();
         self.let_clients_go();
         if let Err(error) = self.engine.browser_store().flush() {

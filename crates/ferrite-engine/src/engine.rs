@@ -3044,33 +3044,12 @@ impl Engine {
     /// Threads stay as they are — their logs are durable — and the Cockpit
     /// is not used again.
     pub fn halt_sessions(&mut self) {
-        self.end_sessions();
-        self.quit();
-    }
-
-    /// The process is quitting, its Sessions ended (`end_sessions`): every
-    /// record accepted is written before Ferrite goes (E1); only the final
-    /// syncs are bounded.
-    pub fn quit(&mut self) {
-        self.store.quit(QUIT_SYNC_DEADLINE);
-    }
-
-    /// End every Session, replacements and pending startups included, the
-    /// Store left as it is: a restart that may yet fail ends the Threads it
-    /// does not hand over this way, and goes on should it fail. A Session
-    /// frozen for a restart ends nothing.
-    pub fn end_sessions(&mut self) {
-        let (frozen, ended): (Vec<ThreadId>, Vec<ThreadId>) = self
+        let live = self
             .threads
-            .iter()
-            .filter(|(_, state)| state.session.is_some())
-            .map(|(id, _)| *id)
-            .partition(|id| self.frozen.contains(id));
-        ferrite_core::log!(
-            "ending sessions: {} ended, {} frozen for a restart",
-            ended.len(),
-            frozen.len()
-        );
+            .values()
+            .filter(|state| state.session.is_some())
+            .count();
+        ferrite_core::log!("quitting: {live} sessions ended");
         self.bootstraps.clear();
         for state in self.threads.values_mut() {
             state.replacement = None;
@@ -3078,6 +3057,14 @@ impl Engine {
         }
         // reviewr's private index copies leave each checkout's git dir.
         ferrite_reviewr::git::end_sessions();
+        self.quit();
+    }
+
+    /// The process is quitting, its Sessions ended (`halt_sessions`, or a
+    /// restart's `end_left`): every record accepted is written before
+    /// Ferrite goes (E1); only the final syncs are bounded.
+    pub fn quit(&mut self) {
+        self.store.quit(QUIT_SYNC_DEADLINE);
     }
 
     pub fn snooze_thread(
