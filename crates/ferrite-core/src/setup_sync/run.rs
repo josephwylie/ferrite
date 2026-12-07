@@ -116,6 +116,9 @@ pub struct Synced {
     /// Where what was removed or written over here was moved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trashed: Option<PathBuf>,
+    /// Whether this sync wrote or removed a key in `.ferrite/settings.json` here.
+    #[serde(skip)]
+    pub settings_changed: bool,
 }
 
 impl Synced {
@@ -255,8 +258,9 @@ pub fn run(
 
     let steps = steps_there(&actions, &here, &far);
     let sent = tree::send(&job.home, &steps, &Root::SETUP, there, &mut |_| {}, cancel)?;
-    let pulled = take_here(job, &held, &actions, &here, &far, there, cancel)?;
+    let (pulled, settings_changed) = take_here(job, &held, &actions, &here, &far, there, cancel)?;
     synced.trashed = job.home.trashed();
+    synced.settings_changed = settings_changed;
 
     if !actions.is_empty() {
         here = job.home.scan(&[]);
@@ -467,13 +471,18 @@ fn take_here(
     far: &Manifest,
     there: &mut dyn Exchange,
     cancel: &Cancellation,
-) -> io::Result<Vec<Problem>> {
+) -> io::Result<(Vec<Problem>, bool)> {
     let mut taken = Vec::new();
+    let mut settings_changed = false;
     for action in actions {
         cancel.check()?;
         let path = match action {
             Action::RemoveHere(path) => {
-                job.home.remove(path).map_err(|error| named(path, Side::Here, error))?;
+                if job.home.remove(path).map_err(|error| named(path, Side::Here, error))?
+                    && file_of(path) == super::FERRITE_SETTINGS
+                {
+                    settings_changed = true;
+                }
                 continue;
             }
             Action::Pull(path) | Action::Conflict { path, winner: Side::There } => path,
@@ -483,7 +492,11 @@ fn take_here(
             continue;
         };
         if mine.is_some_and(|mine| !same_kind(entry, mine)) {
-            job.home.remove(path).map_err(|error| named(path, Side::Here, error))?;
+            if job.home.remove(path).map_err(|error| named(path, Side::Here, error))?
+                && file_of(path) == super::FERRITE_SETTINGS
+            {
+                settings_changed = true;
+            }
         }
         taken.push((path.as_str(), entry));
     }
@@ -511,12 +524,14 @@ fn take_here(
     while !pulls.waiting.is_empty() {
         pulls.hear()?;
     }
+    let left = pulls.left;
+    settings_changed |= local.take_settings_changed();
     for (path, entry) in &taken {
         if let Entry::Symlink { target } = entry {
             job.home.link(path, target).map_err(|error| named(path, Side::Here, error))?;
         }
     }
-    Ok(pulls.left)
+    Ok((left, settings_changed))
 }
 
 /// Files read from the Machine into this computer's setup, a chunk at a

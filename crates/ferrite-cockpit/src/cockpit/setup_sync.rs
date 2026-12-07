@@ -51,6 +51,7 @@ pub(crate) struct SetupSync {
     news: BTreeMap<String, News>,
     /// The news moved since the toast was last put up.
     untold: bool,
+    settings_changed: bool,
 }
 
 /// A Machine as the window holds it now.
@@ -301,6 +302,8 @@ fn named(path: &str) -> String {
             "Gemini's"
         } else if item.path.starts_with(".grok/") {
             "Grok's"
+        } else if item.path.starts_with(".ferrite/") {
+            "Ferrite's"
         } else {
             "Claude's"
         };
@@ -309,7 +312,14 @@ fn named(path: &str) -> String {
             "enabledPlugins" | "plugins" => format!("plugin {}", name.rsplit_once('@').map_or(name, |(plugin, _)| plugin)),
             "extraKnownMarketplaces" | "marketplaces" => format!("marketplace {name}"),
             "mcpServers" | "mcp_servers" => format!("MCP server {name}"),
-            "" => words(name),
+            "" => match name {
+                "claude_permission_mode" => "Claude permission mode".to_string(),
+                "grok_permission_mode" => "Grok permission mode".to_string(),
+                "gemini_permission_mode" => "Gemini permission mode".to_string(),
+                "codex_approval_policy" => "Codex approval policy".to_string(),
+                "codex_sandbox" => "Codex sandbox".to_string(),
+                _ => words(name),
+            },
             _ => format!("{} › {name}", words(kind)),
         };
         return format!("{tool} {what}");
@@ -568,6 +578,7 @@ struct SetupSyncToast;
 
 impl SetupSync {
     pub(crate) fn new(home: Option<Result<Home, String>>, settings_dir: PathBuf, cockpit: Entity<Cockpit>) -> Self {
+        let home = home.map(|result| result.map(|home| home.with_settings_in(&settings_dir)));
         let changed = Arc::default();
         let watcher = match &home {
             Some(Ok(home)) => watch(home, &changed),
@@ -582,7 +593,12 @@ impl SetupSync {
             _watcher: watcher,
             news: BTreeMap::new(),
             untold: false,
+            settings_changed: false,
         }
+    }
+
+    fn take_settings_changed(&mut self) -> bool {
+        std::mem::take(&mut self.settings_changed)
     }
 
     /// What the Machine `target` names' line says; `None` when this window
@@ -628,6 +644,9 @@ impl SetupSync {
             track.machine = want.machine;
             track.name = want.name;
             if let Some((done, ask)) = track.hear() {
+                if matches!(&done, Ok(Outcome::Synced(synced)) if synced.settings_changed) {
+                    self.settings_changed = true;
+                }
                 let news = self.news.entry(track.name.clone()).or_default();
                 self.untold |= track.finished(done, ask, now, news);
                 if news.is_empty() {
@@ -907,9 +926,43 @@ impl CockpitView {
 
     pub(super) fn tick_setup_sync(&mut self, cx: &mut Context<Self>) {
         let wanted = self.setup_sync_wanted(cx);
-        if self.setup_sync.update(cx, |sync, cx| sync.tick(wanted, cx)) {
+        let (moved, settings_changed) = self.setup_sync.update(cx, |sync, cx| {
+            let moved = sync.tick(wanted, cx);
+            (moved, sync.take_settings_changed())
+        });
+        if settings_changed {
+            self.reload_synced_permissions(cx);
+        }
+        if moved {
             self.setup_sync_moved(cx);
         }
+    }
+
+    fn reload_synced_permissions(&mut self, cx: &mut Context<Self>) {
+        let Ok(loaded) = ferrite_core::settings::Settings::load(&self.prefs.dir) else {
+            return;
+        };
+        let changed = self.prefs.settings.claude_permission_mode != loaded.claude_permission_mode
+            || self.prefs.settings.grok_permission_mode != loaded.grok_permission_mode
+            || self.prefs.settings.gemini_permission_mode != loaded.gemini_permission_mode
+            || self.prefs.settings.codex_approval_policy != loaded.codex_approval_policy
+            || self.prefs.settings.codex_sandbox != loaded.codex_sandbox;
+        if !changed {
+            return;
+        }
+        self.prefs.settings.claude_permission_mode = loaded.claude_permission_mode;
+        self.prefs.settings.grok_permission_mode = loaded.grok_permission_mode;
+        self.prefs.settings.gemini_permission_mode = loaded.gemini_permission_mode;
+        self.prefs.settings.codex_approval_policy = loaded.codex_approval_policy;
+        self.prefs.settings.codex_sandbox = loaded.codex_sandbox;
+        self.cockpit.update(cx, |cockpit, _| cockpit.settings_changed(&self.prefs.settings));
+        if let Ok(mut defaults) = self.prefs.defaults.lock() {
+            *defaults = ferrite_core::settings::SessionDefaults::from_settings(&self.prefs.settings);
+        }
+        if let Some(settings) = self.settings_sheet(cx) {
+            settings.update(cx, |_, cx| cx.notify());
+        }
+        cx.notify();
     }
 
     /// A line or the news moved: Settings › Connections draws it, and the
@@ -1252,6 +1305,11 @@ mod tests {
             (".grok/skills/reui/SKILL.md", "the Grok skill reui"),
             (".grok/plugins/helper/index.js", "the Grok plugin helper"),
             (".grok/AGENTS.md", "Grok's AGENTS.md"),
+            (".ferrite/settings.json#claude_permission_mode", "Ferrite's Claude permission mode"),
+            (".ferrite/settings.json#grok_permission_mode", "Ferrite's Grok permission mode"),
+            (".ferrite/settings.json#gemini_permission_mode", "Ferrite's Gemini permission mode"),
+            (".ferrite/settings.json#codex_approval_policy", "Ferrite's Codex approval policy"),
+            (".ferrite/settings.json#codex_sandbox", "Ferrite's Codex sandbox"),
         ] {
             assert_eq!(named(path), name);
         }

@@ -39,12 +39,16 @@ pub(crate) use store::Place;
 /// Claude's settings and removed on a Machine with no trash. The third
 /// carried each side's Claude and Codex sign-in, which renew themselves
 /// and retire every other copy. The fourth dropped sign-ins; the fifth
-/// adds Gemini and Grok.
-pub const TABLE: u32 = 5;
+/// adds Gemini and Grok; the sixth adds Ferrite's permission defaults.
+pub const TABLE: u32 = 6;
+
+/// Setup path for Ferrite's own settings file (its synced permission defaults).
+pub const FERRITE_SETTINGS: &str = ".ferrite/settings.json";
 
 /// One part of the operator's setup, by its path from the home directory;
 /// `.claude/…` is from `$CLAUDE_CONFIG_DIR`, `.codex/…` from `$CODEX_HOME`,
-/// and `.grok/…` from `$GROK_HOME` when those are set.
+/// `.grok/…` from `$GROK_HOME`, and `.ferrite/…` from Ferrite's settings
+/// directory when those are set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Item {
     pub path: &'static str,
@@ -211,6 +215,19 @@ pub const ITEMS: &[Item] = &[
         source: Source::Keys {
             format: Format::Toml,
             keys: &[Key::whole("model"), Key::each("mcp_servers", Entries::Servers)],
+        },
+    },
+    Item {
+        path: FERRITE_SETTINGS,
+        source: Source::Keys {
+            format: Format::Json,
+            keys: &[
+                Key::whole("claude_permission_mode"),
+                Key::whole("grok_permission_mode"),
+                Key::whole("gemini_permission_mode"),
+                Key::whole("codex_approval_policy"),
+                Key::whole("codex_sandbox"),
+            ],
         },
     },
 ];

@@ -64,6 +64,7 @@ means each entry of the object or table it holds is one. `PortableJson`,
 | `.grok/{skills,plugins}` | tree |
 | `.grok/AGENTS.md` | file |
 | `.grok/config.toml` | keys: `model` whole; `mcp_servers` each |
+| `.ferrite/settings.json` | keys: `claude_permission_mode`, `grok_permission_mode`, `gemini_permission_mode`, `codex_approval_policy` and `codex_sandbox` whole |
 
 Every chosen file is an allowlist, and a key the table does not name is
 never read. In Claude's `settings.json` that leaves out each key that holds a
@@ -73,7 +74,11 @@ shows Claude (`tui`, `teammateMode`, `preferredNotifChannel`, `theme`). In
 Codex's `config.toml` it leaves out `projects`, `notify`, `skills.config` and
 the rest, which name this computer's own places or state. In Gemini's
 `config.json` it leaves out everything outside `plugins`, and in Grok's
-`config.toml` it leaves out `[cli]`, `[marketplace]` and the rest. All of
+`config.toml` it leaves out `[cli]`, `[marketplace]` and the rest. In
+Ferrite's `settings.json` it leaves out machine-local state (`labs`,
+`machines`, `pinned_threads`, `nav_width_px`, `local_environment_enabled`
+and the rest), and JSON `null` values on `Whole` keys are treated as absent
+so `Settings::save` does not conflict with or churn against omitted keys. All of
 `.claude/plugins`, `.codex/plugins`, `.agents/.skill-lock.json`,
 `.gemini/antigravity-cli`, `.gemini/config/projects`, `.gemini/config/.migrated`,
 `.grok/installed-plugins`, `.grok/sessions`, `.grok/agent_id` and every
@@ -296,16 +301,16 @@ over": what it asks was planned from a scan the home may no longer match.
 
 ## The table's version
 
-`setup_sync::TABLE` is 5, and the Setup root carries it:
-`{"kind":"setup_table","table":5}`. Table 2 was this ADR's first cut,
+`setup_sync::TABLE` is 6, and the Setup root carries it:
+`{"kind":"setup_table","table":6}`. Table 2 was this ADR's first cut,
 never released: it carried every key of `settings.json` and removed on a
 Machine with no trash, so a Server by it must not take this hub's writes.
 Table 3 carried each side's sign-in: a hub by it pushes its own to a
 Machine that has none, and a Machine by it lists its own for a hub by a
 later table to pull, or to remove where a base names it, so the two must
-not sync. Table 4 dropped sign-ins. Table 5 adds Gemini and Grok, and
-Table 4 stays refused cleanly so two Ferrites whose tables differ move
-nothing. A Server refuses any other table. One by a
+not sync. Table 4 dropped sign-ins. Table 5 added Gemini and Grok. Table 6
+adds Ferrite's permission defaults in `.ferrite/settings.json`, and Table 5
+stays refused cleanly so two Ferrites whose tables differ move nothing. A Server refuses any other table. One by a
 newer table is refused as `unsupported`, which the hub's row reads as
 "Update Ferrite on <name> to sync your setup". One by an older table, or
 ADR 0048's `{"kind":"setup"}`, is refused with "Update Ferrite on this
@@ -332,7 +337,7 @@ differ.
 
 ## Old bases
 
-A base is stamped with the table that wrote it: `{"table": 5, "agreed":
+A base is stamped with the table that wrote it: `{"table": 6, "agreed":
 <manifest>}`. A base with another table's number, or none, as every base
 before this one, is not read at all, and the sync is a first sync: the
 union of both sides, which removes nothing and, by the text hash, moves no

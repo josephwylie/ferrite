@@ -51,6 +51,7 @@ pub struct Home {
     /// `$CODEX_HOME`, else `.codex` in the home directory.
     codex: PathBuf,
     grok: PathBuf,
+    settings: PathBuf,
     /// What installs the plugins a sync turns on here.
     installs: Option<Arc<Installs>>,
     /// Where what a sync removes or writes over here goes.
@@ -157,15 +158,17 @@ impl Home {
             grok: root.join(".grok"),
             trash: Trash::at(settings.join(TRASH)),
             lock: Lock::at(settings.join(LOCK)),
+            settings,
             root,
             installs: None,
         }
     }
 
-    /// This side's Ferrite settings folder at `settings`: what a sync
-    /// removes or writes over here is kept in its trash, and the home is
-    /// held by its lock.
+    /// This side's Ferrite settings folder at `settings`: its synced
+    /// settings file lives here, what a sync removes or writes over here is
+    /// kept in its trash, and the home is held by its lock.
     pub fn with_settings_in(mut self, settings: &Path) -> Self {
+        self.settings = settings.to_path_buf();
         self.trash = Trash::at(settings.join(TRASH));
         self.lock = Lock::at(settings.join(LOCK));
         self
@@ -222,7 +225,7 @@ impl Home {
     fn of_its_own(&self, account: Option<&Path>) -> bool {
         let real = account.is_none_or(|account| same_dir(account, &self.root));
         let inside = |at: &PathBuf| tree::within(at, &self.root).unwrap_or(false);
-        !real && [&self.claude, &self.claude_json, &self.codex, &self.grok].into_iter().all(inside)
+        !real && [&self.claude, &self.claude_json, &self.codex, &self.grok, &self.settings].into_iter().all(inside)
     }
 
     /// The folders a change to this side's setup is seen in, each with
@@ -266,6 +269,8 @@ impl Home {
             (&self.claude, rest)
         } else if let Some(rest) = path.strip_prefix(".grok/") {
             (&self.grok, rest)
+        } else if let Some(rest) = path.strip_prefix(".ferrite/") {
+            (&self.settings, rest)
         } else {
             (&self.root, path)
         };
@@ -674,7 +679,7 @@ impl tree::Source for Home {
 /// Where a write is received and how it is put in place.
 pub(crate) struct Place {
     /// The setup path it writes.
-    path: String,
+    pub(crate) path: String,
     pub(crate) dir: PathBuf,
     pub(crate) mode: Option<u32>,
     how: How,
@@ -1065,9 +1070,31 @@ mod tests {
             assert!(Home::from_env().is_ok(), "{name} in its own home");
             std::env::remove_var(name);
         }
+        std::env::set_var("FERRITE_STORE", real.join(".ferrite").join("threads"));
+        refused();
+        std::env::set_var("FERRITE_STORE", own.join("store"));
         std::env::remove_var("FERRITE_STORE");
         at(&real);
         assert!(Home::from_env().is_ok(), "the operator's own Ferrite syncs the operator's home");
+    }
+
+    #[test]
+    fn ferrite_settings_resolves_in_settings_dir_and_watcher_only_names_settings_json() {
+        let root = std::env::temp_dir().join(format!("ferrite-setup-sync-watch-{}", std::process::id()));
+        let custom_settings = root.join("custom-ferrite");
+        let home = Home::at(root.clone(), None).with_settings_in(&custom_settings);
+        assert!(home.watched().contains(&(custom_settings.clone(), false)), "{:?}", home.watched());
+        assert!(home.names(&custom_settings.join("settings.json")));
+        for ignored in [
+            custom_settings.join("setup-sync.lock"),
+            custom_settings.join("sync-trash").join("20261207"),
+            custom_settings.join("setup-installs.json"),
+            custom_settings.join("drafts.json"),
+            custom_settings.join("machines").join("box").join("setup-sync.json"),
+            root.join(".ferrite").join("settings.json"),
+        ] {
+            assert!(!home.names(&ignored), "must not match {}", ignored.display());
+        }
     }
 
     #[test]
@@ -1101,6 +1128,16 @@ mod tests {
             ".grok/agent_id",
             ".grok/config.toml",
             ".grok/config.toml#cli",
+            ".ferrite/settings.json",
+            ".ferrite/settings.json#labs",
+            ".ferrite/settings.json#machines",
+            ".ferrite/settings.json#pinned_threads",
+            ".ferrite/settings.json#nav_width_px",
+            ".ferrite/settings.json#local_environment_enabled",
+            ".ferrite/setup-sync.lock",
+            ".ferrite/drafts.json",
+            ".ferrite/sync-trash/x",
+            ".ferrite/setup-installs.json",
         ] {
             assert!(!in_table(derived), "{derived}");
         }
@@ -1122,6 +1159,11 @@ mod tests {
             ".grok/AGENTS.md",
             ".grok/config.toml#model",
             ".grok/config.toml#mcp_servers/linear",
+            ".ferrite/settings.json#claude_permission_mode",
+            ".ferrite/settings.json#grok_permission_mode",
+            ".ferrite/settings.json#gemini_permission_mode",
+            ".ferrite/settings.json#codex_approval_policy",
+            ".ferrite/settings.json#codex_sandbox",
         ] {
             assert!(in_table(chosen), "{chosen}");
         }

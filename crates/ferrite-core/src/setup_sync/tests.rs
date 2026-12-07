@@ -2552,3 +2552,100 @@ fn grok_authored_files_linked_skills_chosen_keys_and_grok_home_sync() {
     assert!(is_link(&custom_grok.join("skills/reui")));
     assert!(!custom_base.root().join(".grok").exists());
 }
+
+#[test]
+fn ferrite_permission_defaults_sync_both_ways_while_local_settings_stay_local_and_nulls_do_not_churn() {
+    use crate::settings::{Labs, Settings};
+    assert_eq!(TABLE, 6);
+    let world = World::new("ferrite-permissions");
+    let (mine, far) = (world.home("here"), world.home("machine"));
+    let mine_settings_dir = world.root.join("settings");
+    let far_settings_dir = far.root().join(".ferrite");
+
+    let mut mine_settings = Settings {
+        claude_permission_mode: Some("bypassPermissions".into()),
+        grok_permission_mode: Some("auto".into()),
+        gemini_permission_mode: None,
+        codex_approval_policy: "never".into(),
+        codex_sandbox: Some("workspace-write".into()),
+        nav_width_px: Some(320.0),
+        local_environment_enabled: false,
+        machines: vec![crate::machine::Machine::new("me@local-box")],
+        pinned_threads: vec![crate::SavedThread {
+            machine: crate::MachineKey(None),
+            thread: crate::ThreadId::new(9),
+        }],
+        labs: Labs { linked_machines: true },
+        ..Settings::default()
+    };
+    mine_settings.save(&mine_settings_dir).unwrap();
+
+    put(
+        &far,
+        ".ferrite/settings.json",
+        r#"{
+  "claude_permission_mode": "plan",
+  "gemini_permission_mode": "auto",
+  "codex_approval_policy": "on-request",
+  "codex_sandbox": null,
+  "nav_width_px": 240.0,
+  "local_environment_enabled": true,
+  "labs": { "linked_machines": false }
+}"#,
+    );
+
+    let job = world.job(&mine, "far");
+    let first = sync(&job, &far);
+    assert_eq!(first.problems, [], "{first:?}");
+    assert_eq!(first.conflicts, [], "{first:?}");
+    assert!(first.settings_changed, "pulling gemini_permission_mode marks settings_changed");
+    let replaced: Vec<_> = first.replaced.iter().map(|key| (key.path.as_str(), key.winner, key.was.as_str())).collect();
+    assert_eq!(
+        replaced,
+        [
+            (".ferrite/settings.json#claude_permission_mode", Side::Here, "\"plan\""),
+            (".ferrite/settings.json#codex_approval_policy", Side::Here, "\"on-request\""),
+        ],
+        "first sync keeps this computer's conflicting values and pulls non-null remote value without conflict"
+    );
+
+    let here_loaded = Settings::load(&mine_settings_dir).unwrap();
+    let far_loaded = Settings::load(&far_settings_dir).unwrap();
+    for loaded in [&here_loaded, &far_loaded] {
+        assert_eq!(loaded.claude_permission_mode.as_deref(), Some("bypassPermissions"));
+        assert_eq!(loaded.grok_permission_mode.as_deref(), Some("auto"));
+        assert_eq!(loaded.gemini_permission_mode.as_deref(), Some("auto"));
+        assert_eq!(loaded.codex_approval_policy, "never");
+        assert_eq!(loaded.codex_sandbox.as_deref(), Some("workspace-write"));
+    }
+    assert!(here_loaded.labs.linked_machines);
+    assert_eq!(here_loaded.nav_width_px, Some(320.0));
+    assert!(!here_loaded.local_environment_enabled);
+    assert_eq!(here_loaded.machines.len(), 1);
+    assert_eq!(here_loaded.pinned_threads.len(), 1);
+    assert!(!far_loaded.labs.linked_machines);
+    assert_eq!(far_loaded.nav_width_px, Some(240.0));
+    assert!(far_loaded.local_environment_enabled);
+    assert!(far_loaded.machines.is_empty());
+    assert!(far_loaded.pinned_threads.is_empty());
+
+    let mut far_saved = far_loaded;
+    far_saved.nav_collapsed = true;
+    far_saved.save(&far_settings_dir).unwrap();
+    assert_eq!(sync(&job, &far), Synced::default(), "converged with zero churn");
+
+    far_saved.gemini_permission_mode = Some("accept-edits".into());
+    far_saved.codex_sandbox = None;
+    far_saved.save(&far_settings_dir).unwrap();
+    let second = sync(&job, &far);
+    assert_eq!((second.pulled, second.removed_here), (1, 1), "{second:?}");
+    assert!(second.settings_changed, "updating and removing permission keys marks settings_changed");
+    let here_after = Settings::load(&mine_settings_dir).unwrap();
+    assert_eq!(here_after.gemini_permission_mode.as_deref(), Some("accept-edits"));
+    assert_eq!(here_after.codex_sandbox, None);
+
+    mine_settings = here_after;
+    mine_settings.nav_collapsed = true;
+    mine_settings.save(&mine_settings_dir).unwrap();
+    assert_eq!(sync(&job, &far), Synced::default(), "null vs omitted stays idempotent");
+}

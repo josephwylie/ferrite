@@ -107,6 +107,14 @@ impl Server {
             self.engine.end_stale_sessions(*provider);
             self.engine.rediscover_models();
         }
+        if matches!(&answer, Ok(Some(Done::Tree { .. })))
+            && self.trees.get(&client).is_some_and(super::tree::Lane::take_settings_changed)
+        {
+            match super::Settings::load(&self.settings_dir) {
+                Ok(settings) => self.apply_settings(&settings),
+                Err(error) => ferrite_core::log!("server: settings.json could not be read: {error}"),
+            }
+        }
         self.reply(client, request, answer);
     }
 }
