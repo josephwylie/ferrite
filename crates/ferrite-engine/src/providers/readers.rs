@@ -53,13 +53,43 @@ impl<T: Send + 'static> Reading<T> {
     }
 }
 
+/// Stop a Session's readers for a freeze, as long as `carriable` says
+/// nothing is in flight that only this process can deliver: before they
+/// stop, and again after, since a tool call the reader took up before it
+/// stopped may still be answering. The events sent meanwhile come first
+/// on the Session's new channel (`events`). Refused after they stopped,
+/// they read again, through `start` with a sender on that channel, and
+/// the Session runs on, as a refusal promises.
+pub(crate) fn stop<R, V>(
+    readers: &mut Option<Readers<R>>,
+    events: &mut Receiver<V>,
+    capacity: usize,
+    carriable: impl Fn() -> io::Result<()>,
+    start: impl FnOnce(R, Stderr, SyncSender<V>) -> Readers<R>,
+) -> io::Result<(R, Stderr)> {
+    carriable()?;
+    let stopping = readers.take().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::BrokenPipe, "this Session's readers have ended")
+    })?;
+    let mut taken = Vec::new();
+    let parked = stopping.park(events, &mut taken);
+    let (sender, refed) = refeed(taken, capacity);
+    *events = refed;
+    let (reader, stderr) = parked?;
+    if let Err(refusal) = carriable() {
+        *readers = Some(start(reader, stderr, sender));
+        return Err(refusal);
+    }
+    Ok((reader, stderr))
+}
+
 impl<R> Readers<R> {
     /// Stop both where they are, emptying `events` into `taken` meanwhile:
     /// a reader blocked on a full channel stops only once it has sent.
     /// Joined, they hand their state back. One not stopped in time is
     /// abandoned to the channel `taken` emptied, which nobody reads again,
     /// so the Session cannot go on (`TimedOut`).
-    pub(crate) fn park<V>(self, events: &Receiver<V>, taken: &mut Vec<V>) -> io::Result<(R, Stderr)> {
+    fn park<V>(self, events: &Receiver<V>, taken: &mut Vec<V>) -> io::Result<(R, Stderr)> {
         let parkings = [&self.stdout.parking, &self.stderr.parking];
         for parking in parkings {
             parking.ask();
@@ -96,7 +126,7 @@ impl<R> Readers<R> {
 
 /// The events a freeze took off a Session's channel of `capacity`, first
 /// on a new one; its sender for whoever sends after them.
-pub(crate) fn refeed<V>(taken: Vec<V>, capacity: usize) -> (SyncSender<V>, Receiver<V>) {
+fn refeed<V>(taken: Vec<V>, capacity: usize) -> (SyncSender<V>, Receiver<V>) {
     let (sender, events) = doorbell::sync_channel(capacity + taken.len());
     for event in taken {
         let _ = sender.send(event);

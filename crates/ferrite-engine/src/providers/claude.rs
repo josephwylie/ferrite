@@ -295,6 +295,29 @@ struct Shared {
     owed: Owing,
 }
 
+impl Shared {
+    /// Refuses (`WouldBlock`) while an answer is outstanding that only this
+    /// process can deliver: one a channel here waits on, or one the CLI
+    /// waits on from a thread here.
+    fn carriable(&self) -> io::Result<()> {
+        let outstanding = if lock(&self.setting_reply).is_some() {
+            "a setting change"
+        } else if lock(&self.file_search).searching() {
+            "a file search"
+        } else if lock(&self.rewinds).pending() {
+            "a rewind"
+        } else if self.owed.any() {
+            "a tool's answer"
+        } else {
+            return Ok(());
+        };
+        Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            format!("{outstanding} is still in flight"),
+        ))
+    }
+}
+
 /// What a frozen Session carries beside its process: the state a turn in
 /// flight depends on, the Session's own and its reader's. What only a
 /// channel can deliver is never here: a freeze refuses while any is
@@ -619,50 +642,22 @@ impl ClaudeSession {
                 "this Session was handed over already",
             ));
         }
-        self.carriable()?;
-        let readers = self.readers.take().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::BrokenPipe, "this Session's readers have ended")
-        })?;
-        let mut taken = Vec::new();
-        let parked = readers.park(&self.events, &mut taken);
-        let (sender, events) = readers::refeed(taken, EVENT_CHANNEL_CAPACITY);
-        self.events = events;
-        let (mut reader, stderr) = parked?;
-        // A tool call the reader took up before it stopped may still be
-        // answering: run on, as a refusal promises.
-        if let Err(refusal) = self.carriable() {
-            reader.sender = sender;
-            self.readers = Some(Readers {
-                stdout: reader.start(),
-                stderr: stderr.start(),
-            });
-            return Err(refusal);
-        }
-        drop(sender);
+        let (reader, stderr) = readers::stop(
+            &mut self.readers,
+            &mut self.events,
+            EVENT_CHANNEL_CAPACITY,
+            || self.shared.carriable(),
+            |mut reader, stderr, sender| {
+                reader.sender = sender;
+                Readers {
+                    stdout: reader.start(),
+                    stderr: stderr.start(),
+                }
+            },
+        )?;
         let handoff = self.hand_over(reader, stderr)?;
         self.frozen = true;
         Ok(handoff)
-    }
-
-    /// Refuses (`WouldBlock`) while an answer is outstanding that only this
-    /// process can deliver: one a channel here waits on, or one the CLI
-    /// waits on from a thread here.
-    fn carriable(&self) -> io::Result<()> {
-        let outstanding = if lock(&self.shared.setting_reply).is_some() {
-            "a setting change"
-        } else if lock(&self.shared.file_search).searching() {
-            "a file search"
-        } else if lock(&self.shared.rewinds).pending() {
-            "a rewind"
-        } else if self.shared.owed.any() {
-            "a tool's answer"
-        } else {
-            return Ok(());
-        };
-        Err(io::Error::new(
-            io::ErrorKind::WouldBlock,
-            format!("{outstanding} is still in flight"),
-        ))
     }
 
     /// Everything the parked readers and the Session hold, and the process
