@@ -2,7 +2,7 @@
 //! turn's closing box under its whole answer, never a tool row.
 
 use ferrite_core::transcript::{Body, Input, Transcript};
-use ferrite_core::wrap_up::{WrapUp, ANSWER, CLAUDE_NAME};
+use ferrite_core::next_steps::{WrapUp, ANSWER, CLAUDE_NAME};
 use ferrite_core::{SessionEvent, ToolResult, TurnOutcome};
 
 fn event(transcript: &mut Transcript, event: SessionEvent) {

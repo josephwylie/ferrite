@@ -84,7 +84,7 @@ impl Server {
             }
             Some("can_use_tool")
                 if request["tool_name"] == visual::CLAUDE_NAME
-                    || request["tool_name"] == ferrite_core::wrap_up::CLAUDE_NAME
+                    || request["tool_name"] == ferrite_core::next_steps::CLAUDE_NAME
                     || request["tool_name"] == ferrite_core::browser::tools::CLAUDE_NAME
                     || self.offers_api_tool(&request["tool_name"]) =>
             {
@@ -168,9 +168,9 @@ impl Server {
             ("tools/list", _) => {
                 let ours = self.operator_reads.then(|| {
                     (
-                        ferrite_core::wrap_up::TOOL.to_owned(),
-                        ferrite_core::wrap_up::DESCRIPTION.to_owned(),
-                        ferrite_core::wrap_up::input_schema(),
+                        ferrite_core::next_steps::TOOL.to_owned(),
+                        ferrite_core::next_steps::DESCRIPTION.to_owned(),
+                        ferrite_core::next_steps::input_schema(),
                     )
                 });
                 let visual = definition.iter().map(|definition| {
@@ -217,10 +217,10 @@ impl Server {
             }
             // The box is drawn from the call's input; the answer only says so.
             ("tools/call", _)
-                if self.operator_reads && message["params"]["name"] == ferrite_core::wrap_up::TOOL =>
+                if self.operator_reads && message["params"]["name"] == ferrite_core::next_steps::TOOL =>
             {
                 Ok(json!({
-                    "content": [{"type": "text", "text": ferrite_core::wrap_up::ANSWER}],
+                    "content": [{"type": "text", "text": ferrite_core::next_steps::ANSWER}],
                     "isError": false,
                 }))
             }

@@ -96,7 +96,7 @@ fn the_send_chord_presses_a_wrap_ups_first_step_from_an_empty_line(cx: &mut Test
         let send = |event: SessionEvent| fake.streams.borrow()[0].send(event).unwrap();
         send(SessionEvent::ToolStarted {
             id: call.into(),
-            name: ferrite_core::wrap_up::CLAUDE_NAME.into(),
+            name: ferrite_core::next_steps::CLAUDE_NAME.into(),
             input: serde_json::json!({"next": ["Commit it", "Leave it"]}),
         });
         send(SessionEvent::TextDelta {

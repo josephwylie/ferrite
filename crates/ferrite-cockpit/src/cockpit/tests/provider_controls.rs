@@ -439,7 +439,7 @@ fn a_used_wrap_up_sends_once_and_draws_nothing(cx: &mut TestAppContext) {
     let send = |event: SessionEvent| fake.streams.borrow()[0].send(event).unwrap();
     send(SessionEvent::ToolStarted {
         id: "w".into(),
-        name: ferrite_core::wrap_up::CLAUDE_NAME.into(),
+        name: ferrite_core::next_steps::CLAUDE_NAME.into(),
         input: serde_json::json!({"next": ["Commit it", "Leave it"]}),
     });
     send(SessionEvent::TurnEnded {
@@ -468,7 +468,7 @@ fn a_wrap_up_is_spent_once_the_thread_moves_on(cx: &mut TestAppContext) {
     let send = |event: SessionEvent| fake.streams.borrow()[0].send(event).unwrap();
     send(SessionEvent::ToolStarted {
         id: "w".into(),
-        name: ferrite_core::wrap_up::CLAUDE_NAME.into(),
+        name: ferrite_core::next_steps::CLAUDE_NAME.into(),
         input: serde_json::json!({"next": ["Commit it"]}),
     });
     send(SessionEvent::TurnEnded {
@@ -496,7 +496,7 @@ fn a_wrap_up_without_steps_draws_no_box(cx: &mut TestAppContext) {
     let send = |event: SessionEvent| fake.streams.borrow()[0].send(event).unwrap();
     send(SessionEvent::ToolStarted {
         id: "b".into(),
-        name: ferrite_core::wrap_up::CLAUDE_NAME.into(),
+        name: ferrite_core::next_steps::CLAUDE_NAME.into(),
         input: serde_json::json!({
             "recap": "Stuck on a credential.",
             "ask": "Which token should I use?",

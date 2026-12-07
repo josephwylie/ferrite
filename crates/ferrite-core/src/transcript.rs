@@ -86,11 +86,11 @@ pub enum Body {
     /// An agent's `show_visual` page (see `crate::visual`): a tool call the
     /// Pane draws as the page itself, live while its input streams.
     Visual(crate::visual::Visual),
-    /// An agent's `wrap_up` (see `crate::wrap_up`): a tool call the Pane
+    /// An agent's `wrap_up` (see `crate::next_steps`): a tool call the Pane
     /// draws as the turn's closing box, its next steps to send with one
     /// press. Always its turn's last Block before the turn's end, whenever
     /// the agent called it.
-    WrapUp(crate::wrap_up::WrapUp),
+    WrapUp(crate::next_steps::WrapUp),
     /// A line the operator sent.
     Prompt(String),
     /// Extended thinking, kept apart from the answer.
@@ -1100,7 +1100,7 @@ pub struct Transcript {
     /// The running turn's wrap-up, the latest the agent called, held until
     /// the turn ends so it lands under the turn's whole answer
     /// (`place_wrap_up`).
-    pending_wrap_up: Option<crate::wrap_up::WrapUp>,
+    pending_wrap_up: Option<crate::next_steps::WrapUp>,
     /// How many settled calls may have moved the workspace's git or forge
     /// state behind the agent's own edits (`published`).
     published: u64,
@@ -2688,10 +2688,10 @@ impl Transcript {
             // call replaces it; a repeated start of the same call does not.
             // Like any call, it ends the prose before it.
             Input::Event(SessionEvent::ToolStarted { id, name, input })
-                if crate::wrap_up::is_tool(&name) =>
+                if crate::next_steps::is_tool(&name) =>
             {
                 if !self.wraps_up(&id) {
-                    self.pending_wrap_up = Some(crate::wrap_up::WrapUp::from_input(id, &input));
+                    self.pending_wrap_up = Some(crate::next_steps::WrapUp::from_input(id, &input));
                 }
                 self.fold(Input::Event(SessionEvent::ContentBoundary))
             }

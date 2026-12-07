@@ -194,7 +194,7 @@ fn a_finished_turns_answer_reads_across_a_plan_update_and_the_wrap_up() {
             ),
             (
                 "w1",
-                crate::wrap_up::CLAUDE_NAME,
+                crate::next_steps::CLAUDE_NAME,
                 serde_json::json!({ "next": ["Commit these changes"] }),
             ),
         ] {

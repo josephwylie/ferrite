@@ -362,7 +362,7 @@ impl ClaudeSession {
         // Ferrite's own tools are never a Decision: pre-allowed, so no
         // permission mode asks for them (verified on 2.1.292 in `default`).
         if config.operator_reads {
-            command.args(["--allowedTools", ferrite_core::wrap_up::CLAUDE_NAME]);
+            command.args(["--allowedTools", ferrite_core::next_steps::CLAUDE_NAME]);
         }
         if mcp::Server::offered(config.visuals.as_ref()) {
             command.args(["--allowedTools", ferrite_core::visual::CLAUDE_NAME]);

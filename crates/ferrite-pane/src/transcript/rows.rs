@@ -101,7 +101,7 @@ pub(crate) enum RowKind {
     /// a run of work.
     Compaction,
     /// A turn's wrap-up box, while its steps are on offer
-    /// (`ferrite_core::wrap_up::offered`).
+    /// (`ferrite_core::next_steps::offered`).
     WrapUp,
     /// The line over the first row that says earlier history is not shown
     /// (`RowShape::earlier`): a divider's neighbour, like a compaction.
@@ -677,7 +677,7 @@ fn project(blocks: &[Block], shape: &RowShape, reading: f32) -> Vec<Rc<Transcrip
     }
     // A wrap-up draws only while its steps are on offer and none of them
     // was pressed.
-    let offered = ferrite_core::wrap_up::offered(blocks).map(|wrap| wrap.call.as_str());
+    let offered = ferrite_core::next_steps::offered(blocks).map(|wrap| wrap.call.as_str());
     projection.skipped.extend(
         blocks
             .iter()
@@ -1309,7 +1309,7 @@ mod tests {
         fn wrap_up(transcript: &mut Transcript) {
             transcript.apply(Input::Event(SessionEvent::ToolStarted {
                 id: "w".into(),
-                name: ferrite_core::wrap_up::CLAUDE_NAME.into(),
+                name: ferrite_core::next_steps::CLAUDE_NAME.into(),
                 input: serde_json::json!({ "next": ["Commit these changes"] }),
             }));
         }

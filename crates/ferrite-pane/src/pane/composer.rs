@@ -355,7 +355,7 @@ pub(super) fn composer_card(view: &PaneView, transcript: Option<&Transcript>, st
         Some("Decision")
     } else {
         transcript
-            .and_then(|transcript| ferrite_core::wrap_up::offered(transcript.blocks()))
+            .and_then(|transcript| ferrite_core::next_steps::offered(transcript.blocks()))
             .map(|_| ferrite_ui::keymap::WRAP_UP)
     };
     let ring = |ink: theme::Paint| components::outer_ring(theme::R_CARD, ink);

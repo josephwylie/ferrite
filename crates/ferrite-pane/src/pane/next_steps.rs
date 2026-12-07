@@ -1,4 +1,4 @@
-//! A turn's next steps (HD58, `ferrite_core::wrap_up`): at most two buttons
+//! A turn's next steps (HD58, `ferrite_core::next_steps`): at most two buttons
 //! under the turn's answer, each sending its own words as the next prompt.
 use super::*;
 

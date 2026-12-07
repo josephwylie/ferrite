@@ -700,7 +700,7 @@ fn the_result_reads_across_a_plan_update_and_the_wrap_up() {
     );
     ran(
         "toolu_3",
-        ferrite_core::wrap_up::CLAUDE_NAME,
+        ferrite_core::next_steps::CLAUDE_NAME,
         serde_json::json!({ "next": ["Commit these changes"] }),
     );
     provider.send(text("The buttons below commit it.")).unwrap();

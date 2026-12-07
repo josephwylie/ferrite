@@ -991,7 +991,7 @@ fn wrap_up() -> (Scene, Setup) {
         .text("I added \u{201c}second line\u{201d} to the end of notes.txt, so it now has two lines. Nothing is committed yet. Should I commit it?")
         .tool(
             "wrap",
-            ferrite_core::wrap_up::CLAUDE_NAME,
+            ferrite_core::next_steps::CLAUDE_NAME,
             serde_json::json!({"next": ["Commit it", "Leave it uncommitted"]}),
         )
         .ev(SessionEvent::TurnEnded {
@@ -1018,10 +1018,10 @@ fn wrap_up_then_answer() -> (Scene, Setup) {
         .ok("edit", "Updated notes.txt")
         .tool(
             "wrap",
-            ferrite_core::wrap_up::CLAUDE_NAME,
+            ferrite_core::next_steps::CLAUDE_NAME,
             serde_json::json!({"next": ["Commit it", "Leave it uncommitted"]}),
         )
-        .ok("wrap", ferrite_core::wrap_up::ANSWER)
+        .ok("wrap", ferrite_core::next_steps::ANSWER)
         .text("THE ANSWER: notes.txt now has two lines.\n\n- **Line 1:** hello\n- **Line 2:** second line\n\nNothing is committed yet.")
         .ev(SessionEvent::TurnEnded {
             outcome: TurnOutcome::Completed,

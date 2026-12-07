@@ -1233,7 +1233,7 @@ impl TranscriptView {
     /// the box is spent already (a step of it was pressed, or the Thread
     /// went past it), so a repeat press sends nothing.
     fn press_step(&mut self, call: &str, words: String, cx: &mut Context<Self>) {
-        let offered = ferrite_core::wrap_up::offered(&self.input.body.blocks)
+        let offered = ferrite_core::next_steps::offered(&self.input.body.blocks)
             .is_some_and(|wrap| wrap.call == call);
         if offered && self.used_steps.insert(call.to_owned()) {
             self.reproject();
@@ -1244,7 +1244,7 @@ impl TranscriptView {
 
     /// The keys' press of the offered box's first step, as a click on it.
     pub fn press_first_step(&mut self, cx: &mut Context<Self>) {
-        let Some(wrap) = ferrite_core::wrap_up::offered(&self.input.body.blocks) else {
+        let Some(wrap) = ferrite_core::next_steps::offered(&self.input.body.blocks) else {
             return;
         };
         let (call, words) = (wrap.call.clone(), wrap.next[0].clone());

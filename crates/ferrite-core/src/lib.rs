@@ -41,6 +41,7 @@ pub mod login_shell;
 pub mod machine;
 pub mod memory;
 pub mod models;
+pub mod next_steps;
 pub mod notifications;
 pub mod pane_update;
 pub mod placement;
@@ -76,7 +77,6 @@ pub mod user_commands;
 pub mod visual;
 pub mod wake;
 pub mod window_frame;
-pub mod wrap_up;
 
 mod session_event;
 mod thread;

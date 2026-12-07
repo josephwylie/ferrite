@@ -48,7 +48,7 @@ fn background_opener(tool: &ferrite_core::transcript::ToolBlock, view: Option<&E
 /// primary (Claude's), with the keys that press it from an empty line: a
 /// press sends its words once (`TranscriptView::press_step`).
 fn wrap_up_steps(
-    wrap: &ferrite_core::wrap_up::WrapUp,
+    wrap: &ferrite_core::next_steps::WrapUp,
     view: &Entity<TranscriptView>,
     cx: &App,
 ) -> Vec<AnyElement> {
