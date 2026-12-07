@@ -2154,4 +2154,15 @@ mod tests {
         page.update_in(cx, |page, window, cx| page.edit_here(None, window, cx));
         assert!(!page.read_with(cx, |page, _| page.editing()), "and none opens");
     }
+
+    #[gpui::test]
+    fn clicking_a_remote_environments_actions_button_opens_its_menu_and_runs_open(cx: &mut TestAppContext) {
+        let (page, _kept, cx) = open(with(vec![listed(Reached::Online)]), cx);
+        let heard = record(cx, &page, ConnectionsEvent::clone);
+        assert!(!shows(cx, "connection-open-1"));
+        click(cx, "connection-menu-1");
+        assert!(shows(cx, "connection-open-1"));
+        click(cx, "connection-open-1");
+        assert_eq!(heard.take(), [ConnectionsEvent::Open(1)]);
+    }
 }
