@@ -34,11 +34,24 @@ pub type Transferred = u64;
 #[cfg(unix)]
 pub type Transferred = std::os::fd::RawFd;
 
-/// One Session, frozen: its process, the bytes its reader had taken from
-/// stdout and not yet parsed, and the adapter's own state (`adapter`,
+/// One Session, frozen.
+#[derive(Debug, Serialize, Deserialize)]
+pub enum SessionHandoff<H = Held> {
+    /// A provider's CLI, running on: every real adapter's.
+    Cli(CliHandoff<H>),
+    /// A Session with no process of its own (a scripted one, in a test):
+    /// its state is all there is to carry.
+    Processless {
+        provider: Provider,
+        state: serde_json::Value,
+    },
+}
+
+/// A provider's CLI, frozen: its process, the bytes its reader had taken
+/// from stdout and not yet parsed, and the adapter's own state (`adapter`,
 /// private to the provider that froze it).
 #[derive(Debug, Serialize, Deserialize)]
-pub struct SessionHandoff<H = Held> {
+pub struct CliHandoff<H = Held> {
     pub provider: Provider,
     pub process: ProcessHandoff<H>,
     /// Read from stdout before the freeze and not yet parsed: read before
@@ -66,7 +79,84 @@ pub struct ProcessHandoff<H = Held> {
     pub(crate) stderr: H,
 }
 
+impl<H> SessionHandoff<H> {
+    pub fn provider(&self) -> Provider {
+        match self {
+            Self::Cli(cli) => cli.provider,
+            Self::Processless { provider, .. } => *provider,
+        }
+    }
+
+    /// The CLI's hand-off: what every real adapter thaws from.
+    pub fn into_cli(self) -> io::Result<CliHandoff<H>> {
+        match self {
+            Self::Cli(cli) => Ok(cli),
+            Self::Processless { provider, .. } => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("this {provider} hand-off has no process to take over"),
+            )),
+        }
+    }
+}
+
 impl SessionHandoff {
+    /// The hand-off as `successor` will hold it (`CliHandoff::transfer`).
+    #[cfg(windows)]
+    pub fn transfer(
+        &self,
+        successor: std::os::windows::io::BorrowedHandle<'_>,
+    ) -> io::Result<SessionHandoff<Transferred>> {
+        Ok(match self {
+            Self::Cli(cli) => SessionHandoff::Cli(cli.transfer(successor)?),
+            Self::Processless { provider, state } => SessionHandoff::Processless {
+                provider: *provider,
+                state: state.clone(),
+            },
+        })
+    }
+
+    /// The hand-off as this process will hold it after `exec`
+    /// (`CliHandoff::transfer`).
+    #[cfg(unix)]
+    pub fn transfer(&self) -> SessionHandoff<Transferred> {
+        match self {
+            Self::Cli(cli) => SessionHandoff::Cli(cli.transfer()),
+            Self::Processless { provider, state } => SessionHandoff::Processless {
+                provider: *provider,
+                state: state.clone(),
+            },
+        }
+    }
+
+    /// Let the pipes survive `exec` (`CliHandoff::keep_across_exec`).
+    #[cfg(unix)]
+    pub fn keep_across_exec(&self) -> io::Result<()> {
+        match self {
+            Self::Cli(cli) => cli.keep_across_exec(),
+            Self::Processless { .. } => Ok(()),
+        }
+    }
+}
+
+impl SessionHandoff<Transferred> {
+    /// Own the handles a predecessor transferred into this process
+    /// (`CliHandoff::adopt`).
+    ///
+    /// # Safety
+    ///
+    /// As `CliHandoff::adopt`'s.
+    pub unsafe fn adopt(self) -> io::Result<SessionHandoff> {
+        Ok(match self {
+            // SAFETY: the caller's.
+            Self::Cli(cli) => SessionHandoff::Cli(unsafe { cli.adopt() }?),
+            Self::Processless { provider, state } => {
+                SessionHandoff::Processless { provider, state }
+            }
+        })
+    }
+}
+
+impl CliHandoff {
     /// The hand-off as `successor` will hold it: each handle duplicated
     /// into that process, which needs `PROCESS_DUP_HANDLE` (a process this
     /// one started has it). The handles here stay this process's, so a
@@ -75,7 +165,7 @@ impl SessionHandoff {
     pub fn transfer(
         &self,
         successor: std::os::windows::io::BorrowedHandle<'_>,
-    ) -> io::Result<SessionHandoff<Transferred>> {
+    ) -> io::Result<CliHandoff<Transferred>> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
         use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -100,7 +190,7 @@ impl SessionHandoff {
             Ok(target as Transferred)
         };
         let process = &self.process;
-        Ok(SessionHandoff {
+        Ok(CliHandoff {
             provider: self.provider,
             process: ProcessHandoff {
                 pid: process.pid,
@@ -118,10 +208,10 @@ impl SessionHandoff {
     /// The hand-off as this process will hold it after `exec`: the same
     /// descriptors, once `keep_across_exec` has run.
     #[cfg(unix)]
-    pub fn transfer(&self) -> SessionHandoff<Transferred> {
+    pub fn transfer(&self) -> CliHandoff<Transferred> {
         use std::os::fd::AsRawFd;
         let process = &self.process;
-        SessionHandoff {
+        CliHandoff {
             provider: self.provider,
             process: ProcessHandoff {
                 pid: process.pid,
@@ -148,7 +238,7 @@ impl SessionHandoff {
     }
 }
 
-impl SessionHandoff<Transferred> {
+impl CliHandoff<Transferred> {
     /// Own the handles a predecessor transferred into this process.
     ///
     /// # Safety
@@ -156,7 +246,7 @@ impl SessionHandoff<Transferred> {
     /// Each value names a handle transferred into this process for this
     /// hand-off (`transfer`), adopted at most once and owned by nothing
     /// else here.
-    pub unsafe fn adopt(self) -> io::Result<SessionHandoff> {
+    pub unsafe fn adopt(self) -> io::Result<CliHandoff> {
         let process = self.process;
         #[cfg(windows)]
         let own = |value: Transferred| -> io::Result<Held> {
@@ -172,7 +262,7 @@ impl SessionHandoff<Transferred> {
             close_on_exec(&fd, true)?;
             Ok(fd)
         };
-        Ok(SessionHandoff {
+        Ok(CliHandoff {
             provider: self.provider,
             process: ProcessHandoff {
                 pid: process.pid,
@@ -222,35 +312,6 @@ fn close_on_exec(fd: &Held, close: bool) -> io::Result<()> {
         }
     }
     Ok(())
-}
-
-/// An `Instant` serialized as the wall-clock time it stands for: an
-/// instant means nothing to another process, and how long ago it was is
-/// what a successor reads of it.
-pub(crate) mod instant {
-    use std::time::{Instant, SystemTime};
-
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-    pub(crate) fn serialize<S: Serializer>(
-        instant: &Instant,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        let wall = SystemTime::now()
-            .checked_sub(instant.elapsed())
-            .unwrap_or(SystemTime::UNIX_EPOCH);
-        wall.serialize(serializer)
-    }
-
-    /// One further back than this machine's monotonic clock reaches reads
-    /// as now.
-    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Instant, D::Error> {
-        let ago = SystemTime::now()
-            .duration_since(SystemTime::deserialize(deserializer)?)
-            .unwrap_or_default();
-        let now = Instant::now();
-        Ok(now.checked_sub(ago).unwrap_or(now))
-    }
 }
 
 /// A map serialized as a list of pairs: JSON keys are strings, and an

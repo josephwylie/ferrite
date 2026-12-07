@@ -29,7 +29,9 @@ impl Adapter for Grok {
     }
 
     fn thaw(handoff: SessionHandoff) -> Box<dyn Session> {
-        Box::new(AcpSession::thaw(AcpConfig::new(Provider::Grok), handoff).unwrap())
+        Box::new(
+            AcpSession::thaw(AcpConfig::new(Provider::Grok), handoff.into_cli().unwrap()).unwrap(),
+        )
     }
 
     fn play(scenario: &str) {

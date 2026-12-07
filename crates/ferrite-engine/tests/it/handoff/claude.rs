@@ -27,7 +27,7 @@ impl Adapter for Claude {
     }
 
     fn thaw(handoff: SessionHandoff) -> Box<dyn Session> {
-        Box::new(ClaudeSession::thaw(ClaudeConfig::default(), handoff).unwrap())
+        Box::new(ClaudeSession::thaw(ClaudeConfig::default(), handoff.into_cli().unwrap()).unwrap())
     }
 
     fn play(scenario: &str) {

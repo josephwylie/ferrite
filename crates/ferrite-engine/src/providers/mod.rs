@@ -224,6 +224,16 @@ pub trait Session {
             "this Session cannot be handed over",
         ))
     }
+
+    /// Whether `freeze` would hand this Session over now: `Ok`, or what it
+    /// would refuse with. Asked without stopping anything, so a restart
+    /// can wait out a `WouldBlock`.
+    fn freezable(&self) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this Session cannot be handed over",
+        ))
+    }
 }
 
 /// What a rewind asks of a Session (`Session::rewind`).
@@ -380,7 +390,11 @@ impl Session for ClaudeSession {
     }
 
     fn freeze(&mut self) -> io::Result<handoff::SessionHandoff> {
-        ClaudeSession::freeze(self)
+        ClaudeSession::freeze(self).map(handoff::SessionHandoff::Cli)
+    }
+
+    fn freezable(&self) -> io::Result<()> {
+        ClaudeSession::freezable(self)
     }
 }
 
@@ -457,7 +471,11 @@ impl Session for CodexSession {
     }
 
     fn freeze(&mut self) -> io::Result<handoff::SessionHandoff> {
-        CodexSession::freeze(self)
+        CodexSession::freeze(self).map(handoff::SessionHandoff::Cli)
+    }
+
+    fn freezable(&self) -> io::Result<()> {
+        CodexSession::freezable(self)
     }
 }
 
@@ -503,7 +521,11 @@ impl Session for AcpSession {
     }
 
     fn freeze(&mut self) -> io::Result<handoff::SessionHandoff> {
-        AcpSession::freeze(self)
+        AcpSession::freeze(self).map(handoff::SessionHandoff::Cli)
+    }
+
+    fn freezable(&self) -> io::Result<()> {
+        AcpSession::freezable(self)
     }
 }
 pub use claude::discovery::list as claude_sessions;

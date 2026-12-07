@@ -45,7 +45,7 @@ use ferrite_core::activity::AgentKey;
 use ferrite_core::provider::Provider;
 use ferrite_core::{ControlKind, DecisionAnswer, PermissionModeChoice, SessionControl, SessionEvent};
 
-use super::handoff::{self, Held, SessionHandoff};
+use super::handoff::{self, CliHandoff, Held};
 use super::lines::{Lines, Next};
 use super::process::{self, Process};
 use super::readers::{self, send, settled_stderr, Gone, Owing, Readers, Reading, Stderr, StderrTail};
@@ -501,7 +501,7 @@ impl CodexSession {
     /// stopped. Of `config` only what is this Server's own is read: the
     /// visuals, the browser and the Thread's tools. A thaw that fails ends
     /// the process.
-    pub fn thaw(config: CodexConfig, handoff: SessionHandoff) -> io::Result<Self> {
+    pub fn thaw(config: CodexConfig, handoff: CliHandoff) -> io::Result<Self> {
         let (process, stdin, stdout, stderr) = Process::adopt(handoff.process);
         if handoff.provider != Provider::Codex {
             return Err(io::Error::new(
@@ -584,10 +584,16 @@ impl CodexSession {
         })
     }
 
+    /// Whether `freeze` would hand this Session over now
+    /// (`Session::freezable`).
+    pub fn freezable(&self) -> io::Result<()> {
+        self.shared.carriable()
+    }
+
     /// Stop at a line boundary and give the process up, running, with all
     /// a turn in flight depends on (`Session::freeze`, which states what
     /// becomes of the events and of a refusal).
-    pub fn freeze(&mut self) -> io::Result<SessionHandoff> {
+    pub fn freeze(&mut self) -> io::Result<CliHandoff> {
         if self.frozen {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -615,7 +621,7 @@ impl CodexSession {
     /// Everything the parked readers and the Session hold, and the process
     /// given up. The Session's state is taken: a failure from here leaves
     /// a Session to end.
-    fn hand_over(&mut self, reader: Reader, stderr: Stderr) -> io::Result<SessionHandoff> {
+    fn hand_over(&mut self, reader: Reader, stderr: Stderr) -> io::Result<CliHandoff> {
         let shared = &self.shared;
         let (stderr, stderr_unread) = stderr.hand_over();
         let carried = Carried {
@@ -653,7 +659,7 @@ impl CodexSession {
             Held::from(reader.lines.into_pipe()),
             Held::from(stderr),
         )?;
-        Ok(SessionHandoff {
+        Ok(CliHandoff {
             provider: Provider::Codex,
             process,
             unread,

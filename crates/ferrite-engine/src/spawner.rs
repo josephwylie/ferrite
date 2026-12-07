@@ -275,6 +275,7 @@ impl SessionConfig {
         self,
         handoff: crate::providers::handoff::SessionHandoff,
     ) -> io::Result<Box<dyn Session>> {
+        let handoff = handoff.into_cli()?;
         match self {
             SessionConfig::Claude(config) => Ok(Box::new(ClaudeSession::thaw(config, handoff)?)),
             SessionConfig::Codex(config) => Ok(Box::new(CodexSession::thaw(config, handoff)?)),

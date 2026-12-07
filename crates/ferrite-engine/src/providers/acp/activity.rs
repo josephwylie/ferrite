@@ -55,7 +55,7 @@ struct PendingSpawn {
     role: Option<String>,
     kind: Option<String>,
     prompt: Option<String>,
-    #[serde(with = "crate::providers::handoff::instant")]
+    #[serde(with = "ferrite_core::clock::carried")]
     started_at: Instant,
     bound_to: Option<String>,
 }
@@ -65,7 +65,7 @@ struct ChildState {
     key: AgentKey,
     info: AgentInfo,
     status: AgentStatus,
-    #[serde(with = "crate::providers::handoff::instant")]
+    #[serde(with = "ferrite_core::clock::carried")]
     started_at: Instant,
     wire_streaming: bool,
     prompt_emitted: bool,

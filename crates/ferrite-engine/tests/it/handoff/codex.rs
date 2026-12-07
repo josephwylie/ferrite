@@ -28,7 +28,7 @@ impl Adapter for Codex {
     }
 
     fn thaw(handoff: SessionHandoff) -> Box<dyn Session> {
-        Box::new(CodexSession::thaw(CodexConfig::default(), handoff).unwrap())
+        Box::new(CodexSession::thaw(CodexConfig::default(), handoff.into_cli().unwrap()).unwrap())
     }
 
     fn play(scenario: &str) {

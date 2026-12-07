@@ -37,7 +37,7 @@ use ferrite_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::handoff::{Held, SessionHandoff};
+use super::handoff::{CliHandoff, Held};
 use super::lines::{Lines, Next};
 use super::process::Process;
 use super::readers::{self, Readers, Reading, Stderr};
@@ -361,7 +361,7 @@ impl AcpSession {
     /// that one had read to. Of `config` only what is this Server's own is
     /// read: the program the usage poll runs and the tools Ferrite's MCP
     /// server offers. A thaw that fails ends the process.
-    pub fn thaw(config: AcpConfig, handoff: SessionHandoff) -> io::Result<Self> {
+    pub fn thaw(config: AcpConfig, handoff: CliHandoff) -> io::Result<Self> {
         let (process, stdin, stdout, stderr) = Process::adopt(handoff.process);
         if handoff.provider != config.provider {
             return Err(io::Error::new(
@@ -442,11 +442,18 @@ impl AcpSession {
         })
     }
 
+    /// Whether `freeze` would hand this Session over now
+    /// (`Session::freezable`).
+    pub fn freezable(&self) -> io::Result<()> {
+        self.process.transferable()?;
+        carriable(&self.wire, self.limits.as_ref())
+    }
+
     /// Stop at a line boundary and give the process up, running, with all
     /// a turn in flight depends on (`Session::freeze`, which states what
     /// becomes of the events and of a refusal). On Windows a CLI outside a
     /// job is never handed over (`Unsupported`).
-    pub fn freeze(&mut self) -> io::Result<SessionHandoff> {
+    pub fn freeze(&mut self) -> io::Result<CliHandoff> {
         if self.events_tx.is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -476,7 +483,7 @@ impl AcpSession {
     /// Everything the parked readers and the Session hold, and the process
     /// given up. The Session's state is taken: a failure from here leaves
     /// a Session to end.
-    fn hand_over(&mut self, reader: Reader, stderr: Stderr) -> io::Result<SessionHandoff> {
+    fn hand_over(&mut self, reader: Reader, stderr: Stderr) -> io::Result<CliHandoff> {
         let (stderr, stderr_unread) = stderr.hand_over();
         let (stdin, wire) = {
             let mut wire = lock(&self.wire);
@@ -502,7 +509,7 @@ impl AcpSession {
             Held::from(reader.lines.into_pipe()),
             Held::from(stderr),
         )?;
-        Ok(SessionHandoff {
+        Ok(CliHandoff {
             provider: self.provider,
             process,
             unread,
