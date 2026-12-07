@@ -74,7 +74,6 @@ impl CockpitView {
                 pending_call: None,
                 workspace,
                 solo: false,
-                thinking: self.prefs.settings.show_thinking,
                 agents: Default::default(),
                 rewind: None,
                 quotes: false,

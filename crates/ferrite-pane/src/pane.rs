@@ -1830,7 +1830,6 @@ mod tests {
                     pending_call: None,
                     workspace: None,
                     solo: false,
-                    thinking: true,
                     agents: Default::default(),
                     rewind: None,
                     quotes: true,
