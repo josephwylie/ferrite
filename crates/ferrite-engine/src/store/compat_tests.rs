@@ -291,6 +291,43 @@ const V12_TORN: &str = concat!(
     r#"{"type":"text","te"#,
 );
 
+/// Schema 19 from a Claude Thread that planned with Ferrite's own
+/// `update_plan` and closed with `wrap_up`: the calls, the plan they set,
+/// its step changes (`plan_steps`) and the wrap-up's settling
+/// (`plan_settled`).
+const V19_PLAN_TOOL: &str = concat!(
+    r#"{"schema":19,"provider":"claude","workspace":{"kind":"main","checkout":"/fixture/repo"},"session_project_root":null,"model":"claude-opus-5-5","project_id":null,"title":"Fix the parser","effort":null}"#,
+    "\n",
+    r#"{"type":"prompt","text":"fix the parser"}"#,
+    "\n",
+    r#"{"type":"init","session_id":"plan-sess","model":"claude-opus-5-5"}"#,
+    "\n",
+    r#"{"type":"activity","observation":{"kind":"main_content","id":"toolu_p1","event":{"kind":"tool_started","id":"toolu_p1","name":"mcp__ferrite__update_plan","input":{"scope":"first_task","items":[{"content":"Read the parser","status":"in_progress"},{"content":"Fix it","status":"pending"}]}}}}"#,
+    "\n",
+    r#"{"type":"activity","observation":{"kind":"main_content","id":"toolu_p1","event":{"kind":"tool_completed","id":"toolu_p1","output":"Plan shown (2 steps).","is_error":false,"result":{"kind":"opaque"}}}}"#,
+    "\n",
+    r#"{"type":"progress","event":{"kind":"plan","steps":[{"text":"Read the parser","status":"in_progress"},{"text":"Fix it","status":"pending"}],"explanation":""}}"#,
+    "\n",
+    r#"{"type":"activity","observation":{"kind":"main_content","id":"toolu_p2","event":{"kind":"tool_started","id":"toolu_p2","name":"mcp__ferrite__update_plan","input":{"advance":true}}}}"#,
+    "\n",
+    r#"{"type":"activity","observation":{"kind":"main_content","id":"toolu_p2","event":{"kind":"tool_completed","id":"toolu_p2","output":"Plan updated: step 2 of 2 is in progress.","is_error":false,"result":{"kind":"opaque"}}}}"#,
+    "\n",
+    r#"{"type":"progress","event":{"kind":"plan_steps","advance":true}}"#,
+    "\n",
+    r#"{"type":"activity","observation":{"kind":"main_content","id":"msg_1","event":{"kind":"text","text":"Fixed the parser."}}}"#,
+    "\n",
+    r#"{"type":"activity","observation":{"kind":"main_content","id":"toolu_w1","event":{"kind":"tool_started","id":"toolu_w1","name":"mcp__ferrite__wrap_up","input":{"next":["Commit these changes"],"blocked":false}}}}"#,
+    "\n",
+    r#"{"type":"activity","observation":{"kind":"main_content","id":"toolu_w1","event":{"kind":"tool_completed","id":"toolu_w1","output":"Shown to the operator.","is_error":false,"result":{"kind":"opaque"}}}}"#,
+    "\n",
+    r#"{"type":"progress","event":{"kind":"plan_settled"}}"#,
+    "\n",
+    r#"{"type":"turn_ended","outcome":"completed","cost_usd":0.03}"#,
+    "\n",
+    r#"{"type":"completion_observation","elapsed_ms":4100,"completed_at":"7:41 pm"}"#,
+    "\n",
+);
+
 /// Each fixture: its log, how many records it must load (every whole line
 /// after the header), and the fingerprint of what it shows.
 pub(crate) const FIXTURES: &[(&str, &str, usize, u64)] = &[
@@ -329,6 +366,7 @@ pub(crate) const FIXTURES: &[(&str, &str, usize, u64)] = &[
     // Repinned when a finished turn stopped keeping a plan block: loading
     // shows `Progress` without `plan_touched`.
     ("v12-torn", V12_TORN, 10, 4877578810818087266),
+    ("v19-plan-tool", V19_PLAN_TOOL, 14, 5998999508561088522),
 ];
 
 /// Old logs load to exactly what they always showed — and still do after a
@@ -357,6 +395,50 @@ fn old_format_fixtures_load_identically_before_and_after_reopening() {
     }
     // Every moved fixture at once, so one run repins them all.
     assert!(moved.is_empty(), "no longer loads as it did:\n{}", moved.join("\n"));
+}
+
+/// A Thread that planned with Ferrite's retired `update_plan` loads whole
+/// and draws no row for either of its tools: the plan card holds the plan,
+/// settled by the wrap-up, and the wrap-up is its box.
+#[test]
+fn a_log_of_ferrites_plan_tool_loads_whole_with_no_raw_rows() {
+    use ferrite_core::progress::StepStatus;
+    use ferrite_core::transcript::Body;
+    let dir = scratch("plan-tool");
+    plant(&dir, 5, V19_PLAN_TOOL);
+    let store = Store::open(&dir).unwrap();
+    let snapshot = store.load(ThreadId::new(5)).unwrap();
+    assert_eq!(snapshot.records.len(), V19_PLAN_TOOL.lines().count() - 1);
+    let mut activity = Activity::default();
+    activity.apply(ActivityInput::Disconnect);
+    for input in snapshot.activity_inputs() {
+        activity.apply(input);
+    }
+    let view = activity.view();
+    let transcript = view.main().transcript();
+    let rows: Vec<_> = transcript
+        .blocks()
+        .iter()
+        .filter(|block| matches!(&block.body, Body::Tool(tool) if tool.draws_row()))
+        .collect();
+    assert!(rows.is_empty(), "{rows:?}");
+    assert!(transcript.blocks().iter().any(
+        |block| matches!(&block.body, Body::WrapUp(wrap) if wrap.next == ["Commit these changes"])
+    ));
+    let plan: Vec<_> = transcript
+        .progress()
+        .plan
+        .iter()
+        .map(|step| (step.text.as_str(), step.status))
+        .collect();
+    assert_eq!(
+        plan,
+        [
+            ("Read the parser", StepStatus::Completed),
+            ("Fix it", StepStatus::Completed)
+        ]
+    );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Invariant 1 (ADR 0009): every event logged today is still logged, in
