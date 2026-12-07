@@ -562,6 +562,21 @@ pub fn permission_result(options: &[Value], answer: &DecisionAnswer) -> Value {
     }
 }
 
+/// Whether a [`permission_result`] refuses the call: it cancels the request
+/// or picks a `reject_once` or `reject_always` option.
+pub(crate) fn refuses(options: &[Value], result: &Value) -> bool {
+    let Some(chosen) = result.pointer("/outcome/optionId") else {
+        return true;
+    };
+    options.iter().any(|option| {
+        option.get("optionId") == Some(chosen)
+            && option
+                .get("kind")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| kind.starts_with("reject"))
+    })
+}
+
 pub fn rpc_error_message(error: &Value) -> String {
     let message = error.get("message").and_then(Value::as_str).unwrap_or("the CLI failed");
     let detail = error.get("data").and_then(|data| {

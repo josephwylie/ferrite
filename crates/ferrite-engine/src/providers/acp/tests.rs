@@ -204,8 +204,11 @@ fn a_missing_cli_is_a_named_error() {
 }
 
 /// A stub ACP agent: answers the handshake, replays `history` as updates on
-/// `session/load`, and answers each `session/prompt` with `pong`. It writes
-/// every request it was sent to `requests.jsonl` beside itself.
+/// `session/load`, and answers each `session/prompt` with `pong`. A prompt
+/// that names `refused` asks to run a command instead; once answered, it
+/// reports that call, fails a parallel one and ends the turn, saying
+/// something only when the prompt starts `answer`. It writes every request
+/// it was sent to `requests.jsonl` beside itself.
 #[cfg(unix)]
 fn stub(dir: &Path) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
@@ -249,6 +252,21 @@ for line in sys.stdin:
         update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "history"}})
         update({"sessionUpdate": "available_commands_update", "availableCommands": [{"name": "tdd", "description": "Test first"}]})
         reply({})
+    elif method == "session/prompt" and "refused" in message["params"]["prompt"][0]["text"]:
+        asked = (rpc_id, message["params"]["prompt"][0]["text"])
+        update({"sessionUpdate": "tool_call", "toolCallId": "gated", "kind": "execute", "title": "rm -rf build", "status": "pending"})
+        send({"jsonrpc": "2.0", "id": "ask", "method": "session/request_permission", "params": {
+            "sessionId": "sess-kept",
+            "toolCall": {"toolCallId": "gated", "kind": "execute", "title": "rm -rf build"},
+            "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}, {"optionId": "deny", "name": "Deny", "kind": "reject_once"}],
+        }})
+    elif method is None and rpc_id == "ask":
+        prompt_id, text = asked
+        update({"sessionUpdate": "tool_call_update", "toolCallId": "gated", "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": "The user denied this command."}}]})
+        update({"sessionUpdate": "tool_call", "toolCallId": "parallel", "kind": "execute", "title": "ls", "status": "failed", "rawOutput": {"output": ""}})
+        if text.startswith("answer"):
+            update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "The command was refused."}})
+        send({"jsonrpc": "2.0", "id": prompt_id, "result": {"stopReason": "end_turn"}})
     elif method == "session/prompt":
         update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "pong"}})
         reply({"stopReason": "end_turn"})
@@ -581,6 +599,39 @@ fn an_agy_turn_draws_its_thinking_tools_permissions_and_edit() {
         .map(|sent| (&sent["id"], &sent["result"]["outcome"]["optionId"]))
         .collect();
     assert_eq!(answers, [(&json!("1"), &json!("allow")), (&json!("2"), &json!("allow"))]);
+}
+
+/// `agy acp` stops its whole run when Ferrite refuses a call, failing a
+/// parallel call it reports late, and still ends the prompt with `end_turn`.
+/// A turn that ends there was cut short; one that goes on to say something
+/// completed.
+#[cfg(unix)]
+#[test]
+fn a_turn_that_stops_on_a_refusal_is_interrupted() {
+    let dir = std::env::temp_dir().join(format!("ferrite-acp-refused-{}", std::process::id()));
+    let mut session = AcpSession::spawn(AcpConfig {
+        program: stub(&dir).display().to_string(),
+        ..AcpConfig::new(Provider::Gemini)
+    })
+    .unwrap();
+    let mut refused_turn = |prompt: &str| {
+        session.send(prompt).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            match session.events().recv_timeout(Duration::from_millis(50)) {
+                Ok(SessionEvent::DecisionRequested { decision }) => session
+                    .respond_to_decision(&decision.id, DecisionAnswer::Deny { message: "no".into() })
+                    .unwrap(),
+                Ok(SessionEvent::TurnEnded { outcome, .. }) => return Some(outcome),
+                _ => {}
+            }
+        }
+        None
+    };
+    assert_eq!(refused_turn("stop when refused"), Some(TurnOutcome::Interrupted));
+    assert_eq!(refused_turn("answer when refused"), Some(TurnOutcome::Completed));
+    drop(session);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(unix)]
