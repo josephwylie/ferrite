@@ -112,11 +112,12 @@ as ADR 0025 reopens a Thread.
    record, and builds the `ThreadHandoff` from what the log does not
    hold.
 5. Each Thread left out ends (`end_left_out`). What its Sessions sent
-   since the pump last read is taken as the pump takes it. Then each
-   managed Subagent's Session ends, and then its own, as Sessions whose
-   provider ended. The Thread hears each close, in its Activity and its
-   log. A Draft's first send under way is refused, and its Thread goes,
-   as a park refuses it.
+   since the pump last read is taken as the pump takes it. Then its
+   managed Subagents stop, interrupted, as a park stops them, and its own
+   Session ends. A turn under way reads as interrupted, as ADR 0025's
+   restart reads it once the log is read back (`Input::Revived`). A
+   Draft's first send under way is refused, and its Thread goes, as a
+   park refuses it.
 
 The Engine publishes again, and only then copies the boot into the
 hand-off: the `BootIdentity`, the Notifications and the count of
@@ -248,10 +249,10 @@ are listed last.
 - **A successor that cannot open the Store or an Engine.** It ends every
   process it took.
 - **A Thread left out of the freeze.** It ends within the freeze, before
-  the boot is copied (see "The freeze order"). What its Sessions and its
+  the boot is copied (see "The freeze order"). What its Session and its
   managed Subagents' Sessions sent since the pump last read is taken as
   the pump takes it, into its log and to the windows. Then each Session
-  ends and its Thread hears it close. Its Decisions close as
+  ends, and a turn under way reads as interrupted. Its Decisions close as
   `server_restart`, and the successor reopens it.
 
 A dropped hand-off ends its process only on Windows, where the last

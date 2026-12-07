@@ -354,8 +354,8 @@ impl Engine {
                 }
             }
         }
-        for (id, why) in &left {
-            self.end_left_out(*id, why);
+        for (id, _) in &left {
+            self.end_left_out(*id);
         }
         // What they sent last and that each closed, and the Notices they
         // raised: the boot's, before it is copied.
@@ -376,13 +376,14 @@ impl Engine {
         }
     }
 
-    /// End `id`, which the freeze leaves out (`why`): what its Sessions
-    /// sent last is taken as ever, then each, its managed Subagents' first,
-    /// hears it close as one whose provider ended, into its Activity and its
-    /// log. A replacement under way ends with it. A Draft's first send under
-    /// way is refused, as a park refuses it: its Thread goes, and the Draft
-    /// keeps its prompt.
-    fn end_left_out(&mut self, id: ThreadId, why: &Unfreezable) {
+    /// End `id`, which the freeze leaves out, as a restart that hands
+    /// nothing over ends it: what its Sessions sent last is taken as ever,
+    /// its managed Subagents stop, interrupted, as a park stops them, and
+    /// its Session ends inside its turn, which reads as interrupted, as its
+    /// log reads back (`Input::Revived`). A replacement under way ends with
+    /// it. A Draft's first send under way is refused, as a park refuses it:
+    /// its Thread goes, and the Draft keeps its prompt.
+    fn end_left_out(&mut self, id: ThreadId) {
         if let Some(pending) = self.bootstraps.remove(&id) {
             if let Err(error) = self.rollback_bootstrap(id) {
                 ferrite_core::log!("thread {id}: its first send was not taken back: {error}");
@@ -399,14 +400,13 @@ impl Engine {
         };
         thread.replacement = None;
         self.drain_frozen(id, &mut Taken::default());
-        let error = io::Error::other(why.to_string());
-        let thread = &self.threads[&id];
-        let main = thread.session.is_some();
-        for sub_id in in_session(thread) {
-            self.end_session_frozen(id, Some(&sub_id), &error);
-        }
-        if main {
-            self.end_session_frozen(id, None, &error);
+        self.stop_all_managed_subagents(id);
+        self.published.entry(id).or_default().digest_owed = true;
+        let thread = self.threads.get_mut(&id).expect("an open Thread");
+        if thread.session.is_some() {
+            thread.session_closed(&mut PaneUpdate::new(id));
+            thread.apply(Input::Revived);
+            self.visible_subjects.remove(&id);
         }
     }
 
