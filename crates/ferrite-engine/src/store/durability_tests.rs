@@ -67,6 +67,26 @@ fn a_second_process_reads_the_store_but_never_writes_it() {
     store.writer(id).unwrap();
 }
 
+/// An open that may wait takes a claim another process lets go within its
+/// wait; one that may not finds it taken.
+#[test]
+fn an_open_that_waits_takes_a_claim_let_go_meanwhile() {
+    let dir = scratch("claim-wait");
+    fs::create_dir_all(&dir).unwrap();
+    let other = claimed_elsewhere(&dir);
+    let store = Store::open_within(&dir, std::time::Duration::ZERO).unwrap();
+    assert!(store.read_only().is_some(), "taken, and no wait");
+    drop(store);
+    let letting_go = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        other.unlock().unwrap();
+        other
+    });
+    let store = Store::open_within(&dir, std::time::Duration::from_secs(10)).unwrap();
+    assert_eq!(store.read_only(), None, "let go within the wait");
+    drop(letting_go.join().unwrap());
+}
+
 /// Within one process every spelling of a store shares one claim, so a
 /// second handle on it (a reader thread, say) is not mistaken
 /// for a second Ferrite.

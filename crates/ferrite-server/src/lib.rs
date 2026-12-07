@@ -168,7 +168,7 @@ pub fn run(options: Options) -> i32 {
         .map(|file| handoff::take(file, options.after))
         .unwrap_or_default();
     taken.wait_for_predecessor(options.after);
-    let store = match Store::open(&options.store) {
+    let store = match taken.open_store(&options.store) {
         Ok(store) => store,
         Err(error) => {
             ferrite_core::log!("server: cannot open the Thread store: {error}");

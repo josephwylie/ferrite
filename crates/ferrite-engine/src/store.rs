@@ -689,6 +689,21 @@ impl Store {
         Self::with_flush_interval(dir, DEFAULT_FLUSH_INTERVAL)
     }
 
+    /// `open`, waiting up to `wait` for another process's claim on `dir`
+    /// to be let go: Windows lets go of an exited process's locks a moment
+    /// after its exit is signalled. Read-only once `wait` has passed.
+    pub fn open_within(dir: impl AsRef<Path>, wait: std::time::Duration) -> io::Result<Self> {
+        let until = std::time::Instant::now() + wait;
+        loop {
+            let store = Self::open(&dir)?;
+            if store.read_only().is_none() || std::time::Instant::now() >= until {
+                return Ok(store);
+            }
+            drop(store);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
     /// `open`, with the writers' flush interval chosen by the caller.
     pub fn with_flush_interval(
         dir: impl AsRef<Path>,

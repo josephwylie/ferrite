@@ -52,6 +52,9 @@ const WRITE_WAIT: Duration = Duration::from_secs(30);
 /// How long a successor that took the hand-off gives its predecessor to
 /// exit before it ends it.
 const EXIT_WAIT: Duration = Duration::from_secs(30);
+/// How long a successor that took the hand-off waits, once its predecessor
+/// has exited, for the Store's claim the predecessor held.
+const CLAIM_WAIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(20);
 /// Every hand-off file's name starts so, in the Store's directory.
 const PREFIX: &str = "handoff-";
@@ -383,6 +386,19 @@ impl Drop for Taken {
         if let Some(adopted) = self.adopted.take() {
             ferrite_core::log!("server: not running, so the handed-over agents end");
             adopted.engine.end();
+
+    /// The Store at `dir`, once its predecessor has exited. One that took
+    /// a hand-off waits up to [`CLAIM_WAIT`] for the claim the predecessor
+    /// held: read-only, it would not run, and every agent it took would
+    /// end.
+    pub(super) fn open_store(&self, dir: &Path) -> io::Result<Store> {
+        let wait = if self.adopted.is_some() {
+            CLAIM_WAIT
+        } else {
+            Duration::ZERO
+        };
+        Store::open_within(dir, wait)
+    }
         }
     }
 }
