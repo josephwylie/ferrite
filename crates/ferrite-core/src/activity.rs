@@ -274,14 +274,16 @@ pub enum ExecutionEvent {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct DecisionHandle {
     pub generation: u64,
     pub serial: u64,
     pub request_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PendingDecision {
     pub handle: DecisionHandle,
     pub subject: Option<Subject>,
@@ -298,9 +300,9 @@ enum Timings {
     All,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub enum ToolTiming {
-    Running(Instant),
+    Running(#[serde(with = "crate::clock::carried")] Instant),
     Done(Duration),
 }
 impl ToolTiming {
@@ -1020,6 +1022,7 @@ impl SubjectState {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct RuntimeState {
     transcript: transcript::Runtime,
     status: AgentStatus,
@@ -1047,6 +1050,23 @@ impl RuntimeState {
         state.last_outcome = self.outcome;
         state.timings = self.timings;
     }
+}
+
+/// What an Activity holds that its log does not: each subject's runtime
+/// (what `replay_event` keeps across a rebuild), the pending Decisions
+/// under their handles, the Session generation it hears, and whether
+/// Main's operator turn is out. A restart carries it to an Activity
+/// replayed from the same log (`Activity::restore_runtime`), which then
+/// reads as the one it was taken from.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct ActivityRuntime {
+    generation: u64,
+    connected: bool,
+    next_decision: u64,
+    main_operator_turn: bool,
+    main: RuntimeState,
+    agents: Vec<(AgentKey, RuntimeState)>,
+    pending: Vec<PendingDecision>,
 }
 
 struct AgentState {
@@ -1142,6 +1162,41 @@ impl Activity {
 
     pub fn view(&self) -> ActivityView<'_> {
         ActivityView { activity: self }
+    }
+
+    /// What this Activity holds beyond its log (`ActivityRuntime`).
+    pub fn runtime(&self) -> ActivityRuntime {
+        ActivityRuntime {
+            generation: self.generation,
+            connected: self.connected,
+            next_decision: self.next_decision,
+            main_operator_turn: self.main_operator_turn,
+            main: RuntimeState::capture(&self.main),
+            agents: self
+                .agents
+                .iter()
+                .map(|(key, agent)| (key.clone(), RuntimeState::capture(&agent.state)))
+                .collect(),
+            pending: self.pending.clone(),
+        }
+    }
+
+    /// Take up `runtime` over this Activity's replay of the same log, with
+    /// no `Connect` between: a connect would retire what runs.
+    pub fn restore_runtime(&mut self, runtime: ActivityRuntime) {
+        self.generation = runtime.generation;
+        self.connected = runtime.connected;
+        self.next_decision = runtime.next_decision;
+        self.main_operator_turn = runtime.main_operator_turn;
+        runtime.main.restore(&mut self.main);
+        for (key, state) in runtime.agents {
+            if let Some(agent) = self.agents.get_mut(&key) {
+                state.restore(&mut agent.state);
+            }
+        }
+        self.pending = runtime.pending;
+        self.tree_changed = true;
+        self.settle_order();
     }
 
     /// A window rebuilds Activity without the requests already answered on

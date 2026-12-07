@@ -565,7 +565,7 @@ pub struct Hunk {
 }
 
 /// Provider-normalized delivery, independent of tool names and input schemas.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DecisionDelivery {
     #[default]
     Blocking,
@@ -573,7 +573,7 @@ pub enum DecisionDelivery {
 }
 
 /// The one provider-neutral interaction a Decision asks the operator to make.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum DecisionKind {
     /// Permit or reject an action without collecting extra input.
     #[default]
@@ -619,7 +619,7 @@ impl DecisionKind {
 }
 
 /// Provider-normalized controls for an approval card.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DecisionPolicy {
     pub allow: bool,
     pub deny: bool,
@@ -819,7 +819,7 @@ pub fn validate_form(fields: &[FormField], values: &serde_json::Value) -> Result
 }
 
 /// A provider request for operator input.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Decision {
     pub delivery: DecisionDelivery,
     pub kind: DecisionKind,
@@ -926,7 +926,7 @@ pub enum DecisionAnswer {
 }
 
 /// How a turn ended.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum TurnOutcome {
     Completed,
     Interrupted,

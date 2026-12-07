@@ -88,12 +88,65 @@ pub fn system_time() -> SystemTime {
 /// The same `at` reads the same each time: it is measured from one pair of
 /// readings taken together, not from two fresh ones.
 pub fn instant_at(at: SystemTime) -> Instant {
-    static ANCHOR: OnceLock<(Instant, SystemTime)> = OnceLock::new();
-    let (instant, wall) = fixed(|fixed| (fixed.instant(), SystemTime::from(fixed.now())))
-        .unwrap_or_else(|| *ANCHOR.get_or_init(|| (Instant::now(), SystemTime::now())));
+    let (instant, wall) = anchor();
     match wall.duration_since(at) {
         Ok(ago) => instant.checked_sub(ago).unwrap_or(instant),
         Err(ahead) => instant + ahead.duration(),
+    }
+}
+
+/// The wall time an `instant` stands for: `instant_at` the other way, from
+/// the same pair of readings, so the one undoes the other exactly.
+pub fn wall_at(at: Instant) -> SystemTime {
+    let (instant, wall) = anchor();
+    match instant.checked_duration_since(at) {
+        Some(ago) => wall.checked_sub(ago).unwrap_or(SystemTime::UNIX_EPOCH),
+        None => wall + at.duration_since(instant),
+    }
+}
+
+/// A monotonic instant and the wall time read with it: the fixture's now,
+/// else one pair taken once.
+fn anchor() -> (Instant, SystemTime) {
+    static ANCHOR: OnceLock<(Instant, SystemTime)> = OnceLock::new();
+    fixed(|fixed| (fixed.instant(), SystemTime::from(fixed.now())))
+        .unwrap_or_else(|| *ANCHOR.get_or_init(|| (Instant::now(), SystemTime::now())))
+}
+
+/// An instant of this clock carried to another process as the wall time
+/// it stands for, and read there on that process's clock: how a restart's
+/// hand-off holds a running clock (`#[serde(with = "clock::carried")]`).
+pub mod carried {
+    use std::time::{Instant, SystemTime};
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(at: &Instant, serializer: S) -> Result<S::Ok, S::Error> {
+        super::wall_at(*at).serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Instant, D::Error> {
+        SystemTime::deserialize(deserializer).map(super::instant_at)
+    }
+
+    /// The same, for one that may not be running.
+    pub mod option {
+        use std::time::{Instant, SystemTime};
+
+        use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+        pub fn serialize<S: Serializer>(
+            at: &Option<Instant>,
+            serializer: S,
+        ) -> Result<S::Ok, S::Error> {
+            at.map(super::super::wall_at).serialize(serializer)
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<Option<Instant>, D::Error> {
+            Ok(Option::<SystemTime>::deserialize(deserializer)?.map(super::super::instant_at))
+        }
     }
 }
 
