@@ -803,6 +803,7 @@ impl Engine {
                 launch: AgentLaunch::default(),
                 owner: None,
                 cap: managed.cap,
+                delegated_from: None,
             };
             match self.spawner.thaw(request, handoff) {
                 Ok(session) => managed.session = Some(SessionLifecycle::ready(session)),

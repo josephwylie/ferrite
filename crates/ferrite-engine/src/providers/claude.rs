@@ -548,8 +548,8 @@ impl ClaudeSession {
     /// this Server or the one before it: no version check, no spawn, no
     /// handshake, no new job. Its readers start where the frozen ones
     /// stopped, and its shell followers where theirs had read to. Of
-    /// `config` only what is this Server's own is read: the visuals, the
-    /// browser and the Thread's tools. A thaw that fails ends the process.
+    /// `config` only what is this Server's own is read: who reads the
+    /// replies, the visuals, the browser and the Thread's tools. A thaw that fails ends the process.
     pub fn thaw(config: ClaudeConfig, handoff: CliHandoff) -> io::Result<Self> {
         let (process, stdin, stdout, stderr) = Process::adopt(handoff.process);
         if handoff.provider != Provider::Claude {
@@ -568,8 +568,9 @@ impl ClaudeSession {
     }
 
     /// The Session around `process`, its readers started: from a fresh
-    /// `Carried` at spawn, a frozen Session's at thaw. Of `config` only the
-    /// visuals, the browser and the Thread's tools are read. Should this
+    /// `Carried` at spawn, a frozen Session's at thaw. Of `config` only who
+    /// reads the replies, the visuals, the browser and the Thread's tools
+    /// are read. Should this
     /// fail, dropping `process` ends it.
     fn run(
         process: Process,
