@@ -1,0 +1,242 @@
+//! A Session handed from one Server process to the one that replaces it
+//! on a restart, its provider's process running on throughout
+//! (`Session::freeze`, `Spawner::thaw`).
+//!
+//! A hand-off has two forms. As `freeze` makes it, it holds the process's
+//! handles as this process owns them (`Held`): one that is never written
+//! down, which `Spawner::thaw` takes back here when a restart fails. To
+//! reach a successor it is `transfer`red into that process, which yields
+//! the same document with the handle values valid there (`Transferred`):
+//! the only form that serializes, so a hand-off can never be written down
+//! holding values that mean something only here. The successor `adopt`s
+//! those values back into owned handles.
+//!
+//! Windows duplicates each handle into the successor, never making one
+//! inheritable: an inheritable handle leaks into any child started at the
+//! same moment. Unix keeps the very descriptors across `exec`, the
+//! successor being the same process.
+
+use std::io;
+
+use serde::{Deserialize, Serialize};
+
+use ferrite_core::provider::Provider;
+
+/// A handle this process owns.
+#[cfg(windows)]
+pub type Held = std::os::windows::io::OwnedHandle;
+#[cfg(unix)]
+pub type Held = std::os::fd::OwnedFd;
+
+/// A handle's value in the process it was transferred to.
+#[cfg(windows)]
+pub type Transferred = u64;
+#[cfg(unix)]
+pub type Transferred = std::os::fd::RawFd;
+
+/// One Session, frozen: its process, the bytes its reader had taken from
+/// stdout and not yet parsed, and the adapter's own state (`adapter`,
+/// private to the provider that froze it).
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SessionHandoff<H = Held> {
+    pub provider: Provider,
+    pub process: ProcessHandoff<H>,
+    /// Read from stdout before the freeze and not yet parsed: read before
+    /// the pipe when the Session thaws.
+    pub unread: Vec<u8>,
+    pub adapter: serde_json::Value,
+}
+
+/// A provider's process and its pipes. On Windows also the job holding
+/// its tree: a job dies with its last handle, and its processes with it.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProcessHandoff<H = Held> {
+    pub pid: u32,
+    #[cfg(windows)]
+    pub(crate) process: H,
+    #[cfg(windows)]
+    pub(crate) job: H,
+    pub(crate) stdin: H,
+    pub(crate) stdout: H,
+    pub(crate) stderr: H,
+}
+
+impl SessionHandoff {
+    /// The hand-off as `successor` will hold it: each handle duplicated
+    /// into that process, which needs `PROCESS_DUP_HANDLE` (a process this
+    /// one started has it). The handles here stay this process's, so a
+    /// restart that fails after this still thaws from them.
+    #[cfg(windows)]
+    pub fn transfer(
+        &self,
+        successor: std::os::windows::io::BorrowedHandle<'_>,
+    ) -> io::Result<SessionHandoff<Transferred>> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let into = |handle: &Held| -> io::Result<Transferred> {
+            let mut target: HANDLE = std::ptr::null_mut();
+            // SAFETY: both process handles and the source handle are valid
+            // for the call; `target` outlives it. Not inheritable.
+            let duplicated = unsafe {
+                DuplicateHandle(
+                    GetCurrentProcess(),
+                    handle.as_raw_handle(),
+                    successor.as_raw_handle(),
+                    &mut target,
+                    0,
+                    0,
+                    DUPLICATE_SAME_ACCESS,
+                )
+            };
+            if duplicated == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(target as Transferred)
+        };
+        let process = &self.process;
+        Ok(SessionHandoff {
+            provider: self.provider,
+            process: ProcessHandoff {
+                pid: process.pid,
+                process: into(&process.process)?,
+                job: into(&process.job)?,
+                stdin: into(&process.stdin)?,
+                stdout: into(&process.stdout)?,
+                stderr: into(&process.stderr)?,
+            },
+            unread: self.unread.clone(),
+            adapter: self.adapter.clone(),
+        })
+    }
+
+    /// The hand-off as this process will hold it after `exec`: the same
+    /// descriptors, once `keep_across_exec` has run.
+    #[cfg(unix)]
+    pub fn transfer(&self) -> SessionHandoff<Transferred> {
+        use std::os::fd::AsRawFd;
+        let process = &self.process;
+        SessionHandoff {
+            provider: self.provider,
+            process: ProcessHandoff {
+                pid: process.pid,
+                stdin: process.stdin.as_raw_fd(),
+                stdout: process.stdout.as_raw_fd(),
+                stderr: process.stderr.as_raw_fd(),
+            },
+            unread: self.unread.clone(),
+            adapter: self.adapter.clone(),
+        }
+    }
+
+    /// Let the pipes survive `exec`: called last before it, with nothing
+    /// else spawning, since until `exec` every child started would inherit
+    /// them too. Adopting sets close-on-exec again.
+    #[cfg(unix)]
+    pub fn keep_across_exec(&self) -> io::Result<()> {
+        let process = &self.process;
+        for fd in [&process.stdin, &process.stdout, &process.stderr] {
+            close_on_exec(fd, false)?;
+        }
+        Ok(())
+    }
+}
+
+impl SessionHandoff<Transferred> {
+    /// Own the handles a predecessor transferred into this process.
+    ///
+    /// # Safety
+    ///
+    /// Each value names a handle transferred into this process for this
+    /// hand-off (`transfer`), adopted at most once and owned by nothing
+    /// else here.
+    pub unsafe fn adopt(self) -> io::Result<SessionHandoff> {
+        let process = self.process;
+        #[cfg(windows)]
+        let own = |value: Transferred| -> io::Result<Held> {
+            use std::os::windows::io::FromRawHandle;
+            // SAFETY: the caller's.
+            Ok(unsafe { Held::from_raw_handle(value as std::os::windows::io::RawHandle) })
+        };
+        #[cfg(unix)]
+        let own = |value: Transferred| -> io::Result<Held> {
+            use std::os::fd::FromRawFd;
+            // SAFETY: the caller's.
+            let fd = unsafe { Held::from_raw_fd(value) };
+            close_on_exec(&fd, true)?;
+            Ok(fd)
+        };
+        Ok(SessionHandoff {
+            provider: self.provider,
+            process: ProcessHandoff {
+                pid: process.pid,
+                #[cfg(windows)]
+                process: own(process.process)?,
+                #[cfg(windows)]
+                job: own(process.job)?,
+                stdin: own(process.stdin)?,
+                stdout: own(process.stdout)?,
+                stderr: own(process.stderr)?,
+            },
+            unread: self.unread,
+            adapter: self.adapter,
+        })
+    }
+}
+
+/// A second handle to what `of` holds, this process's own.
+#[cfg(windows)]
+pub(crate) fn duplicate(of: &impl std::os::windows::io::AsHandle) -> io::Result<Held> {
+    of.as_handle().try_clone_to_owned()
+}
+#[cfg(unix)]
+pub(crate) fn duplicate(of: &impl std::os::fd::AsFd) -> io::Result<Held> {
+    of.as_fd().try_clone_to_owned()
+}
+
+#[cfg(unix)]
+fn close_on_exec(fd: &Held, close: bool) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let fd = fd.as_raw_fd();
+    // SAFETY: plain fcntl calls on a descriptor this process owns.
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFD);
+        if flags == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        let flags = if close {
+            flags | libc::FD_CLOEXEC
+        } else {
+            flags & !libc::FD_CLOEXEC
+        };
+        if libc::fcntl(fd, libc::F_SETFD, flags) == -1 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// A map serialized as a list of pairs: JSON keys are strings, and an
+/// adapter's state keys some maps by tuples or enums.
+pub(crate) mod pairs {
+    use std::collections::HashMap;
+    use std::hash::Hash;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(crate) fn serialize<K: Serialize, V: Serialize, S: Serializer>(
+        map: &HashMap<K, V>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(map.iter())
+    }
+
+    pub(crate) fn deserialize<'de, K, V, D>(deserializer: D) -> Result<HashMap<K, V>, D::Error>
+    where
+        K: Deserialize<'de> + Eq + Hash,
+        V: Deserialize<'de>,
+        D: Deserializer<'de>,
+    {
+        Ok(Vec::<(K, V)>::deserialize(deserializer)?.into_iter().collect())
+    }
+}
