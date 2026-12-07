@@ -14,6 +14,7 @@ use ferrite_core::session_file::{Candidate, Found};
 struct BoxCli {
     commands_asked: Arc<AtomicUsize>,
     titles: Arc<Mutex<Titler>>,
+    spawned_modes: Arc<Mutex<Vec<Option<String>>>>,
 }
 
 /// box's titler: how often it was asked, and, while it holds its answers,
@@ -51,8 +52,12 @@ impl BoxCli {
 impl ferrite_engine::engine::Spawner for BoxCli {
     fn spawn(
         &mut self,
-        _: ferrite_engine::engine::SpawnRequest,
+        request: ferrite_engine::engine::SpawnRequest,
     ) -> std::io::Result<Box<dyn ferrite_engine::providers::Session>> {
+        self.spawned_modes
+            .lock()
+            .unwrap()
+            .push(request.permission_mode.map(str::to_string));
         let (alive, events) = ferrite_core::doorbell::channel();
         Ok(Box::new(Quiet {
             _alive: alive,
@@ -350,4 +355,203 @@ fn a_machines_signed_out_cli_is_signed_in_there(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     tick(cx);
     assert!(view.read_with(cx, |view, cx| !view.sheet_up(cx)), "Escape closes it");
+}
+
+fn draft_mode_text(
+    view: &Entity<CockpitView>,
+    draft: PaneIdentity,
+    cx: &mut gpui::VisualTestContext,
+) -> Option<String> {
+    let index = view.read_with(cx, |view, _| view.index_of(draft))?;
+    cx.update(|window, _| window.debug_text(&format!("draft-mode-{index}")))
+        .map(|lines| lines.join(" "))
+}
+
+fn box_draft_with_defaults<'a>(
+    cx: &'a mut TestAppContext,
+    name: &str,
+    here: ferrite_core::settings::Settings,
+    there: ferrite_core::settings::ServerDefaults,
+    cli: &BoxCli,
+) -> (
+    Entity<CockpitView>,
+    &'a mut gpui::VisualTestContext,
+    MachineId,
+    ProjectKey,
+    ProjectKey,
+    PaneIdentity,
+) {
+    bind_production_keys(cx);
+    let (mut core, _fake, machines) = beside_serving(name, 1, box_machine(), Box::new(cli.clone()));
+    let local_machine = core.this_computer().expect("this computer is held");
+    let on_box = machines.held(1).expect("box is held");
+    let wrote = core.server_defaults(on_box, Some(there)).expect("write remote defaults");
+    ferrite_core::doorbell::until("box wrote defaults", || {
+        core.pump();
+        wrote.try_recv().is_ok()
+    });
+    let base = resolved_dir(name);
+    let local_folder = base.join("here");
+    let remote_folder = base.join("on-box");
+    std::fs::create_dir_all(&local_folder).unwrap();
+    std::fs::create_dir_all(&remote_folder).unwrap();
+    let local_project = registered(&mut core, local_machine, &local_folder);
+    let remote_project = registered(&mut core, on_box, &remote_folder);
+    let mut prefs = Preferences::ephemeral();
+    prefs.settings = here;
+    let (view, cx) = window_of(cx, core, machines, prefs);
+    cx.simulate_resize(gpui::size(px(1400.), px(900.)));
+    view.update(cx, |view, cx| view.open_draft_in_project(remote_project, cx));
+    tick(cx);
+    let draft = focused_draft(&view, cx);
+    let composer = view.read_with(cx, |view, cx| {
+        view.panes[view.index_of(draft).unwrap()].read(cx).composer.clone()
+    });
+    cx.update(|window, cx| window.focus(&composer.read(cx).focus_handle(cx), cx));
+    tick(cx);
+    (view, cx, on_box, local_project, remote_project, draft)
+}
+
+#[gpui::test]
+fn a_remote_draft_uses_remote_default_when_local_skips_permissions(cx: &mut TestAppContext) {
+    let cli = BoxCli::default();
+    let here = ferrite_core::settings::Settings {
+        default_provider: Provider::Gemini,
+        gemini_permission_mode: Some("dangerously-skip-permissions".into()),
+        ..Default::default()
+    };
+    let there = ferrite_core::settings::ServerDefaults {
+        gemini_permission_mode: None,
+        ..Default::default()
+    };
+    let (view, cx, _, _, _, draft) =
+        box_draft_with_defaults(cx, "remote-draft-local-skip", here, there, &cli);
+    until(cx, |cx| draft_mode_text(&view, draft, cx).as_deref() == Some("Manual"));
+}
+
+#[gpui::test]
+fn a_remote_draft_uses_remote_skip_permissions_when_local_is_default(cx: &mut TestAppContext) {
+    let cli = BoxCli::default();
+    let here = ferrite_core::settings::Settings {
+        default_provider: Provider::Gemini,
+        gemini_permission_mode: None,
+        ..Default::default()
+    };
+    let there = ferrite_core::settings::ServerDefaults {
+        gemini_permission_mode: Some("dangerously-skip-permissions".into()),
+        ..Default::default()
+    };
+    let (view, cx, _, _, _, draft) =
+        box_draft_with_defaults(cx, "remote-draft-remote-skip", here, there, &cli);
+    until(cx, |cx| {
+        draft_mode_text(&view, draft, cx).as_deref() == Some("Skip permissions")
+    });
+}
+
+#[gpui::test]
+fn rebinding_a_draft_from_local_to_remote_updates_its_permission_mode_chip(
+    cx: &mut TestAppContext,
+) {
+    let cli = BoxCli::default();
+    let here = ferrite_core::settings::Settings {
+        default_provider: Provider::Gemini,
+        gemini_permission_mode: Some("dangerously-skip-permissions".into()),
+        ..Default::default()
+    };
+    let there = ferrite_core::settings::ServerDefaults {
+        gemini_permission_mode: None,
+        ..Default::default()
+    };
+    let (view, cx, _, local_project, remote_project, draft) =
+        box_draft_with_defaults(cx, "remote-draft-rebind", here, there, &cli);
+    view.update(cx, |view, cx| {
+        view.set_parts(true, cx);
+        view.rebind_draft(draft, local_project, cx);
+    });
+    until(cx, |cx| {
+        draft_mode_text(&view, draft, cx).as_deref() == Some("Skip permissions")
+    });
+
+    view.update(cx, |view, cx| view.rebind_draft(draft, remote_project, cx));
+    until(cx, |cx| draft_mode_text(&view, draft, cx).as_deref() == Some("Manual"));
+}
+
+#[gpui::test]
+fn picking_skip_permissions_on_a_remote_draft_sends_it_in_bootstrap(cx: &mut TestAppContext) {
+    let cli = BoxCli::default();
+    let here = ferrite_core::settings::Settings {
+        default_provider: Provider::Gemini,
+        gemini_permission_mode: Some("dangerously-skip-permissions".into()),
+        ..Default::default()
+    };
+    let there = ferrite_core::settings::ServerDefaults {
+        gemini_permission_mode: None,
+        ..Default::default()
+    };
+    let (view, cx, on_box, _, _, draft) =
+        box_draft_with_defaults(cx, "remote-draft-pick-skip", here, there, &cli);
+    until(cx, |cx| draft_mode_text(&view, draft, cx).as_deref() == Some("Manual"));
+
+    let index = view.read_with(cx, |view, _| view.index_of(draft).unwrap());
+    let mode_chip = bounds(cx, format!("draft-mode-{index}"));
+    cx.simulate_click(mode_chip.center(), gpui::Modifiers::none());
+    tick(cx);
+    assert!(cx.debug_bounds("mode-menu").is_some(), "mode menu opens on remote draft");
+
+    let skip_selector = (0..10)
+        .map(|at| format!("mode-segment-{at}"))
+        .find(|selector| {
+            cx.update(|window, _| window.debug_text(selector))
+                .is_some_and(|lines| lines.join(" ") == "Skip permissions")
+        })
+        .expect("Skip permissions row in mode menu");
+    let skip_row = bounds(cx, skip_selector);
+    cx.simulate_click(skip_row.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Turn on");
+    until(cx, |cx| {
+        draft_mode_text(&view, draft, cx).as_deref() == Some("Skip permissions")
+    });
+
+    let _thread = first_prompt(&view, on_box, draft, "Run with skip permissions", cx);
+    until(cx, |_| !cli.spawned_modes.lock().unwrap().is_empty());
+    assert_eq!(
+        cli.spawned_modes.lock().unwrap().last().and_then(|mode| mode.as_deref()),
+        Some("dangerously-skip-permissions"),
+        "Op::Bootstrap carries the picked permission mode to the remote server"
+    );
+}
+
+#[gpui::test]
+fn updating_a_remote_machines_defaults_updates_its_draft_permission_mode_chip(
+    cx: &mut TestAppContext,
+) {
+    let cli = BoxCli::default();
+    let here = ferrite_core::settings::Settings {
+        default_provider: Provider::Gemini,
+        gemini_permission_mode: None,
+        ..Default::default()
+    };
+    let there = ferrite_core::settings::ServerDefaults {
+        gemini_permission_mode: None,
+        ..Default::default()
+    };
+    let (view, cx, on_box, _, _, draft) =
+        box_draft_with_defaults(cx, "remote-draft-defaults-update", here, there, &cli);
+    view.update(cx, |view, cx| view.set_parts(true, cx));
+    until(cx, |cx| draft_mode_text(&view, draft, cx).as_deref() == Some("Manual"));
+
+    view.update(cx, |view, cx| view.edit_machine_settings(on_box, cx));
+    until(cx, |cx| {
+        view.read_with(cx, |view, cx| view.shown_defaults(cx).is_some())
+    });
+    view.update(cx, |view, cx| {
+        view.change_defaults(
+            |defaults| defaults.gemini_permission_mode = Some("dangerously-skip-permissions".into()),
+            cx,
+        );
+    });
+    until(cx, |cx| {
+        draft_mode_text(&view, draft, cx).as_deref() == Some("Skip permissions")
+    });
 }
