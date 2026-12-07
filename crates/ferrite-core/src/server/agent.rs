@@ -58,6 +58,18 @@ fn operators_store(store: &Path) -> bool {
 
 /// Start `executable server …` so it outlives this process.
 pub fn start_detached(executable: &Path, args: &[&str]) -> io::Result<()> {
+    let mut child = spawn_detached(executable, args)?;
+    // Reaped whenever it ends, which is meant to be after this process.
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+/// [`start_detached`], its process kept: a restart that hands its boot
+/// to the Server it starts needs a handle to that process.
+pub fn spawn_detached<A: AsRef<std::ffi::OsStr>>(
+    executable: &Path,
+    args: &[A],
+) -> io::Result<std::process::Child> {
     let mut command = Command::new(executable);
     command
         .arg("server")
@@ -95,10 +107,7 @@ pub fn start_detached(executable: &Path, args: &[&str]) -> io::Result<()> {
                 | CREATE_BREAKAWAY_FROM_JOB,
         );
     }
-    let mut child = command.spawn()?;
-    // Reaped whenever it ends, which is meant to be after this process.
-    std::thread::spawn(move || child.wait());
-    Ok(())
+    command.spawn()
 }
 
 /// The LaunchAgent's label, and the Run key's value name on Windows.
