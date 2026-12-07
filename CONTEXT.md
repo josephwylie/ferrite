@@ -19,7 +19,8 @@ The live provider process currently serving a Thread. A parked Thread has
 none; an open Thread has one only while it is in use — it starts when the
 Thread needs it and ends when the Thread has been idle a while, and the
 operator never sees either. Sessions are disposable; Threads are not.
-_Avoid_: process (when meaning the conversation), instance.
+_Avoid_: process (when meaning the conversation), instance (that is one
+Server process).
 
 **Activity**
 The Main and subagent activity observed within one Thread: their transcripts,
@@ -144,6 +145,7 @@ Switching a Thread to the other Provider after its first prompt: a fresh
 Session there, the Transcript kept, and a digest of the earlier exchanges
 carried ahead of the next prompt, once. Not a resume — the new Provider
 never saw the old conversation.
+_Avoid_: hand-off (that is a restarting Server's).
 
 **Header**
 A Thread's durable facts: its Provider, model, Effort, Title, Workspace
@@ -339,8 +341,29 @@ The headless Ferrite process (`ferrite server`) that owns every Session,
 the Threads' history and the pending Decisions, so agents keep running
 when no window is open. Windows are its clients; several may attach.
 Each has a stable id kept in its Store (`ServerId`), which its `welcome`
-and the API's `identity.get` name on every route to it.
+and the API's `identity.get` name on every route to it. A restart replaces
+its process and keeps its Boot, so its Sessions run on (ADR 0054).
 _Avoid_: daemon, backend (that is a Provider), host.
+
+**Boot**
+One run of a Server's Engine, named by its `boot_id`. A Thread's `seq`, a
+Decision's handle and a window's mirrors count within one Boot. A restart
+hands the Boot to the next Instance. A stop, a crash, a logout or a
+shutdown ends it, and the next Instance starts a new one.
+_Avoid_: session (that is a Provider's process), uptime.
+
+**Instance**
+One Server process, named in its `welcome`. A restart keeps the Boot and
+changes the Instance, so a window can tell a restart from a reconnect.
+_Avoid_: boot (a restart keeps it), Session.
+
+**Hand-off**
+What a restarting Server gives the Instance that replaces it: its frozen
+Engine, each Session's running process, and what its windows resume from.
+A Thread in it is handed over. A Thread left out has its Session ended
+and is reopened, as after a stop. The successor takes a Hand-off whole or
+takes none (ADR 0054).
+_Avoid_: Handover (that switches a Thread's Provider), migration.
 
 **Machine**
 Another computer whose Server a window reaches over ssh (`ferrite --remote
