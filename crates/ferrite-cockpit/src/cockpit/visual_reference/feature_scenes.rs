@@ -41,8 +41,8 @@ pub(super) const STATES: &[&str] = &[
     "nav-states",
     "mermaid",
     "toast-done",
-    "wrap-up",
-    "wrap-up-then-answer",
+    "next-steps",
+    "next-steps-then-answer",
     "page-pane",
     "lightbox",
     "files-code",
@@ -98,8 +98,8 @@ pub(super) fn build(state: &str) -> (Scene, Setup) {
         "nav-states" => nav_states(),
         "mermaid" => mermaid(),
         "toast-done" => toast_done(),
-        "wrap-up" => wrap_up(),
-        "wrap-up-then-answer" => wrap_up_then_answer(),
+        "next-steps" => next_steps(),
+        "next-steps-then-answer" => next_steps_then_answer(),
         "page-pane" => page_pane(),
         "lightbox" => lightbox(),
         "files-code" => tools(
@@ -970,10 +970,10 @@ fn factory() -> (Scene, Setup) {
 }
 
 /// A turn that did a little work, asked its question in its answer and
-/// closed with its wrap-up box: two steps under the answer
+/// closed with its next-steps box: two steps under the answer
 /// (`claude/parity/wrapup-question.png`).
-fn wrap_up() -> (Scene, Setup) {
-    let mut scene = Scene::new("wrap-up");
+fn next_steps() -> (Scene, Setup) {
+    let mut scene = Scene::new("next-steps");
     let ferrite = scene.project("ferrite");
     let (thread, feed) = scene.open(Provider::Claude, &ferrite, "Append line to notes.txt");
     let _ = scene.core.send(
@@ -991,7 +991,7 @@ fn wrap_up() -> (Scene, Setup) {
         .text("I added \u{201c}second line\u{201d} to the end of notes.txt, so it now has two lines. Nothing is committed yet. Should I commit it?")
         .tool(
             "wrap",
-            ferrite_core::wrap_up::CLAUDE_NAME,
+            ferrite_core::next_steps::CLAUDE_NAME,
             serde_json::json!({"next": ["Commit it", "Leave it uncommitted"]}),
         )
         .ev(SessionEvent::TurnEnded {
@@ -1001,10 +1001,10 @@ fn wrap_up() -> (Scene, Setup) {
     (scene, Box::new(|_, _, _| {}))
 }
 
-/// The order agents use in practice: the wrap-up called first, its answer
+/// The order agents use in practice: `next_steps` called first, its answer
 /// written after it. The box still stands under the answer.
-fn wrap_up_then_answer() -> (Scene, Setup) {
-    let mut scene = Scene::new("wrap-up-then-answer");
+fn next_steps_then_answer() -> (Scene, Setup) {
+    let mut scene = Scene::new("next-steps-then-answer");
     let ferrite = scene.project("ferrite");
     let (thread, feed) = scene.open(Provider::Claude, &ferrite, "Append line to notes.txt");
     let _ = scene.core.send(thread, "Append \"second line\" to notes.txt.".into());
@@ -1018,10 +1018,10 @@ fn wrap_up_then_answer() -> (Scene, Setup) {
         .ok("edit", "Updated notes.txt")
         .tool(
             "wrap",
-            ferrite_core::wrap_up::CLAUDE_NAME,
+            ferrite_core::next_steps::CLAUDE_NAME,
             serde_json::json!({"next": ["Commit it", "Leave it uncommitted"]}),
         )
-        .ok("wrap", ferrite_core::wrap_up::ANSWER)
+        .ok("wrap", ferrite_core::next_steps::ANSWER)
         .text("THE ANSWER: notes.txt now has two lines.\n\n- **Line 1:** hello\n- **Line 2:** second line\n\nNothing is committed yet.")
         .ev(SessionEvent::TurnEnded {
             outcome: TurnOutcome::Completed,

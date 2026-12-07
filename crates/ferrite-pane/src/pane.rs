@@ -13,6 +13,7 @@ mod background_work;
 pub(crate) mod block;
 mod composer;
 mod menus;
+mod next_steps;
 mod output;
 pub(crate) mod prompt;
 mod text;
@@ -21,7 +22,6 @@ mod turn_end;
 mod usage;
 mod working;
 mod work_row;
-mod wrap_up;
 pub(crate) use agents::{is_agent, render_agent, render_agent_steps, AgentStepsCx, AgentRowCx};
 pub use agents::{AgentClock, AgentFace, AgentFaces, AgentRun, Elsewhere};
 pub use background_work::{
@@ -51,7 +51,7 @@ pub use usage::{
 pub(crate) use work_row::{StepControl, StepPress};
 pub(crate) use working::{turn_fold, FoldFace, TurnHeading};
 pub use working::{background_clock, background_link, working_tail, WorkingFacts, WorkingTail};
-pub(crate) use wrap_up::render_wrap_up;
+pub(crate) use next_steps::render_next_steps;
 #[cfg(test)]
 use {
     composer::{composer_fixed_height, composer_queue_height, placeholder, queued_preview},
@@ -2005,7 +2005,7 @@ mod tests {
                 Body::Meta(_) => "meta",
                 Body::TurnEnd(_) => "turn-end",
                 Body::Visual(_) => "visual",
-                Body::WrapUp(_) => "wrap-up",
+                Body::NextSteps(_) => "next-steps",
                 Body::Compaction(_) => "compaction",
             })
             .collect();

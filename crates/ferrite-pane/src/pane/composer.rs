@@ -350,13 +350,13 @@ pub(super) fn composer_card(view: &PaneView, transcript: Option<&Transcript>, st
     } = stack;
     let geometry = view.geometry.clone();
     let namespace = view.text_namespace();
-    // The keys answer a Decision first; a wrap-up's step only with none.
+    // The keys answer a Decision first; a next step only with none.
     let key_context = if decision.is_some() {
         Some("Decision")
     } else {
         transcript
-            .and_then(|transcript| ferrite_core::wrap_up::offered(transcript.blocks()))
-            .map(|_| ferrite_ui::keymap::WRAP_UP)
+            .and_then(|transcript| ferrite_core::next_steps::offered(transcript.blocks()))
+            .map(|_| ferrite_ui::keymap::NEXT_STEPS)
     };
     let ring = |ink: theme::Paint| components::outer_ring(theme::R_CARD, ink);
     let field = div()

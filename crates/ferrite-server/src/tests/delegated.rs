@@ -665,12 +665,12 @@ fn a_wait_for_the_turn_answers_as_it_ends_and_the_result_is_its_whole_final_repl
     );
 }
 
-/// The result is the whole answer around the turn's wrap-up: a plan
+/// The result is the whole answer around the turn's next steps: a plan
 /// update and the box between the report and a closing line split neither
 /// off it.
 #[test]
-fn the_result_reads_across_a_plan_update_and_the_wrap_up() {
-    let harness = start("delegated-wrap-up");
+fn the_result_reads_across_a_plan_update_and_the_next_steps() {
+    let harness = start("delegated-next-steps");
     takes_delegates(&harness);
     let mut caller = call(&harness);
     let (thread, provider) = delegate(&harness, &mut caller, "k-1");
@@ -700,7 +700,7 @@ fn the_result_reads_across_a_plan_update_and_the_wrap_up() {
     );
     ran(
         "toolu_3",
-        ferrite_core::wrap_up::CLAUDE_NAME,
+        ferrite_core::next_steps::CLAUDE_NAME,
         serde_json::json!({ "next": ["Commit these changes"] }),
     );
     provider.send(text("The buttons below commit it.")).unwrap();

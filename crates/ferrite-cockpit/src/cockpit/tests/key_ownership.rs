@@ -81,38 +81,38 @@ fn approval_words_type_into_the_composer_and_answer_nothing(cx: &mut TestAppCont
     assert!(!pending(&view, cx), "the explicit chord still answers");
 }
 
-/// A wrap-up box stands under the answer written after its call, once the
+/// A next-steps box stands under the answer written after its call, once the
 /// turn ends. ⌘⏎ on an empty line presses its first step, once, as a click
 /// does; a line with text still sends its text, and a spent box takes
 /// nothing.
 #[gpui::test]
-fn the_send_chord_presses_a_wrap_ups_first_step_from_an_empty_line(cx: &mut TestAppContext) {
-    let (core, fake) = cockpit("key-wrap-up", 1);
+fn the_send_chord_presses_the_first_next_step_from_an_empty_line(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("key-next-steps", 1);
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1000.), px(700.)));
     tick(cx);
-    let wrap_up = |call: &str, cx: &mut gpui::VisualTestContext| {
+    let next_steps = |call: &str, cx: &mut gpui::VisualTestContext| {
         let send = |event: SessionEvent| fake.streams.borrow()[0].send(event).unwrap();
         send(SessionEvent::ToolStarted {
             id: call.into(),
-            name: ferrite_core::wrap_up::CLAUDE_NAME.into(),
+            name: ferrite_core::next_steps::CLAUDE_NAME.into(),
             input: serde_json::json!({"next": ["Commit it", "Leave it"]}),
         });
         send(SessionEvent::TextDelta {
             text: "Fixed the parser.".into(),
         });
         tick(cx);
-        assert!(cx.debug_bounds("wrap-up").is_none(), "no box while the turn runs");
+        assert!(cx.debug_bounds("next-steps").is_none(), "no box while the turn runs");
         send(SessionEvent::TurnEnded {
             outcome: ferrite_core::TurnOutcome::Completed,
             cost_usd: None,
         });
         tick(cx);
     };
-    wrap_up("w1", cx);
+    next_steps("w1", cx);
     let answer = cx.debug_bounds("transcript-answer").expect("the answer");
-    let card = cx.debug_bounds("wrap-up").expect("the box");
+    let card = cx.debug_bounds("next-steps").expect("the box");
     assert!(
         card.top() >= answer.bottom(),
         "the box stands under the answer written after the call"
@@ -123,7 +123,7 @@ fn the_send_chord_presses_a_wrap_ups_first_step_from_an_empty_line(cx: &mut Test
     cx.simulate_keystrokes("cmd-enter");
     cx.run_until_parked();
     assert_eq!(fake.sent.borrow().as_slice(), ["a note"], "text on the line is sent");
-    wrap_up("w2", cx);
+    next_steps("w2", cx);
     assert!(
         cx.debug_bounds("decision-key-caps").is_some(),
         "the first step shows its keys"

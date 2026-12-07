@@ -843,7 +843,7 @@ pub(crate) fn collect_block_text(
         // A divider, not the conversation: a sweep reads across it. Prose
         // and code are their Markdown row's (`collect_row_text`).
         Body::Compaction(_)
-        | Body::WrapUp(_)
+        | Body::NextSteps(_)
         | Body::Paragraph { .. }
         | Body::Heading { .. }
         | Body::Bullet { .. }

@@ -44,23 +44,23 @@ fn background_opener(tool: &ferrite_core::transcript::ToolBlock, view: Option<&E
     )
 }
 
-/// A wrap-up's next steps as buttons, the recommended one first and
+/// A turn's next steps as buttons, the recommended one first and
 /// primary (Claude's), with the keys that press it from an empty line: a
 /// press sends its words once (`TranscriptView::press_step`).
-fn wrap_up_steps(
-    wrap: &ferrite_core::wrap_up::WrapUp,
+fn next_step_buttons(
+    steps: &ferrite_core::next_steps::NextSteps,
     view: &Entity<TranscriptView>,
     cx: &App,
 ) -> Vec<AnyElement> {
-    wrap.next
+    steps.next
         .iter()
         .enumerate()
         .map(|(index, step)| {
-            let id = SharedString::from(format!("wrap-up-step-{}-{index}", wrap.call));
+            let id = SharedString::from(format!("next-step-{}-{index}", steps.call));
             let button = if index == 0 {
                 let keys = crate::decision::chord_keys(
                     "cockpit::SendNextStep",
-                    ferrite_ui::keymap::WRAP_UP_EMPTY,
+                    ferrite_ui::keymap::NEXT_STEPS_EMPTY,
                 );
                 ferrite_ui::components::text_button_face(id.clone(), ferrite_ui::components::ButtonKind::Primary, false, cx)
                     .child(crate::decision::labelled(step.clone(), keys))
@@ -68,7 +68,7 @@ fn wrap_up_steps(
                 ferrite_ui::components::text_button(id.clone(), ferrite_ui::components::ButtonKind::Plain, step.clone(), false, cx)
             };
             let view = view.clone();
-            let (call, words) = (wrap.call.clone(), step.clone());
+            let (call, words) = (steps.call.clone(), step.clone());
             div()
                 .debug_selector(move || id.to_string())
                 .child(button.on_click(move |_, _, cx| {
@@ -402,9 +402,9 @@ impl TranscriptView {
                 .into_any_element();
         }
         match &block.body {
-            Body::WrapUp(wrap) => pane::render_wrap_up(
+            Body::NextSteps(steps) => pane::render_next_steps(
                 view.as_ref()
-                    .map_or_else(Vec::new, |view| wrap_up_steps(wrap, view, cx)),
+                    .map_or_else(Vec::new, |view| next_step_buttons(steps, view, cx)),
             ),
             _ => self.render_work(block, &row_cx, view.as_ref(), cx),
         }

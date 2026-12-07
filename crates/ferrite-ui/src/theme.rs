@@ -390,7 +390,7 @@ pub const MOTION_BUBBLE_RISE: f32 = 6.0;
 /// `MOTION_RISE_DROP`.
 pub const MOTION_RISE: Timing = Timing { ms: 350, ease: EASE_OUT };
 /// What a turn's end brings (`.fin`): its `Worked for` fold and its
-/// wrap-up rise the same way, slower.
+/// next steps rise the same way, slower.
 pub const MOTION_RISE_FIN: Timing = Timing { ms: 450, ease: EASE_OUT };
 pub const MOTION_RISE_DROP: f32 = 5.0;
 /// A turn's work folding away under its `Worked for` at its end

@@ -171,11 +171,11 @@ fn a_finished_turn_digests_its_answer_or_its_failing_tests() {
     );
 }
 
-/// The bell words a turn's answer whole: a plan update and the wrap-up box
+/// The bell words a turn's answer whole: a plan update and the next-steps box
 /// after the report leave it the answer, and a closing line after the box
 /// is part of it, never the answer alone.
 #[test]
-fn a_finished_turns_answer_reads_across_a_plan_update_and_the_wrap_up() {
+fn a_finished_turns_answer_reads_across_a_plan_update_and_the_next_steps() {
     let boot = crate::clock::instant();
     let finished = |closing: Option<&str>| {
         let mut activity = asked("fix the parser");
@@ -194,7 +194,7 @@ fn a_finished_turns_answer_reads_across_a_plan_update_and_the_wrap_up() {
             ),
             (
                 "w1",
-                crate::wrap_up::CLAUDE_NAME,
+                crate::next_steps::CLAUDE_NAME,
                 serde_json::json!({ "next": ["Commit these changes"] }),
             ),
         ] {

@@ -122,12 +122,12 @@ pub(crate) fn render_block(
     let row = div().w_full().min_w_0().flex_shrink_0();
     match &block.body {
         // A visual's row owns a live page, so the transcript's `Shelf`
-        // draws it; a wrap-up's steps are presses the transcript wires
+        // draws it; next steps are presses the transcript wires
         // (`TranscriptView::render_row`); prose and code always carry their
         // Markdown, which the Markdown view draws (`rows::project`): none
         // reaches here.
         Body::Visual(_)
-        | Body::WrapUp(_)
+        | Body::NextSteps(_)
         | Body::Paragraph { .. }
         | Body::Heading { .. }
         | Body::Bullet { .. }

@@ -46,7 +46,7 @@
 //! | stream fade | [`STREAM_FADE`] 500ms ease-out; a row opacity only, a streamed word also sharpening from a 4px blur and rising 2px (`arrival`) | every other transcript row appended at the tail while the operator watches, and each run of words streaming into an answer (`TextView::fresh`); a row's clock starts on the frame that first draws it, and a row that arrives whole plays its whole fade; at turn end a streamed run with more than [`STREAM_LAND`] left lands within it; never first paint, a history window growing at its head, or scroll-back |
 //! | bubble pop | [`BUBBLE_IN`] 450ms overshoot | the operator's prompt bubble appended at the tail, a new Thread's first included: opacity, scale 0.92 → 1 from its right edge, a 6px rise ([`bubble_face`]) |
 //! | step rise | [`RISE_IN`] 350ms ease-out | a step row (a call, a group, a thought, a note) appended to a running turn fades in rising 5px ([`rise_face`]), the prototype's `.srow` |
-//! | turn end | [`RISE_FIN`] 450ms ease-out, [`FOLD_AWAY`] 380ms standard | the turn's `Worked for` and its wrap-up rise in as its steps fold away under it: each step row on screen shuts with [`fold_body`], its gap with it, and only then do the rows go (the prototype's `.fin` and `.work.folding`) |
+//! | turn end | [`RISE_FIN`] 450ms ease-out, [`FOLD_AWAY`] 380ms standard | the turn's `Worked for` and its next steps rise in as its steps fold away under it: each step row on screen shuts with [`fold_body`], its gap with it, and only then do the rows go (the prototype's `.fin` and `.work.folding`) |
 //! | request card | [`RISE_IN`] 350ms ease-out | a request card (an approval, a question, a form, a link) arriving at the transcript's foot rises in as a step row does ([`rise_in`]); answered, it goes at once |
 //! | label roll | [`MORPH`] 180ms | the working line's words when they change ([`morph`]) |
 //! | message actions | [`HOVER_REVEAL`] 150ms standard, in and out | a message's actions under the pointer ([`hover_listener_with`]), the prototype's `.hact` |
@@ -324,7 +324,7 @@ pub const STREAM_LAND: Duration = Duration::from_millis(theme::MOTION_STREAM_LAN
 pub const BUBBLE_IN: MotionSpec = timed(theme::MOTION_BUBBLE);
 /// A step row arriving in a running turn (`rise_face`).
 pub const RISE_IN: MotionSpec = timed(theme::MOTION_RISE);
-/// A turn's `Worked for` and its wrap-up arriving at its end (`rise_face`).
+/// A turn's `Worked for` and its next steps arriving at its end (`rise_face`).
 pub const RISE_FIN: MotionSpec = timed(theme::MOTION_RISE_FIN);
 /// A turn's work folding away at its end (`fold_body`, shutting).
 pub const FOLD_AWAY: MotionSpec = timed(theme::MOTION_FOLD_AWAY);
