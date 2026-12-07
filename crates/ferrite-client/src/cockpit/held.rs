@@ -481,6 +481,9 @@ pub(super) trait Link {
 
     fn upload_attachment(&self, path: PathBuf) -> io::Result<ferrite_core::attachment_transfer::Upload>;
 
+    /// The bytes of a file on the machine, to draw it here: an attachment
+    /// its Server retained, or (from another machine) any file by its path
+    /// there, such as an image a reply shows.
     fn read_attachment(&self, path: PathBuf) -> io::Result<Receiver<io::Result<Vec<u8>>>>;
 
     /// A browser annotation's screenshot, cached here for display.

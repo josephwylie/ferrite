@@ -3708,49 +3708,51 @@ mod inline_image_tests {
         write_png(&local_png, 800, 500, [80, 200, 160, 255]);
         let retained_remote =
             std::path::PathBuf::from("/remote/attachments/0123456789abcdef01234567/shot.png");
+        // The same file exists here, to show the card never reads it: in
+        // remote mode the path names a file on the other machine.
+        let elsewhere = local_png.clone();
 
         let (view, cx) = cx.add_window_view(|_, cx| {
             let preview = crate::preview::Preview::new(cx);
             preview.set_remote_files(true);
             ImageFixture {
                 cache: TextCache::default(),
-                source: format!("![local-path]({})", local_png.display()),
+                source: format!("![local-path]({})", elsewhere.display()),
                 cwd: dir.clone(),
                 preview,
             }
         });
         cx.simulate_resize(gpui::size(px(800.), px(800.)));
 
-        draw_fixture(cx);
-        assert!(cx.debug_bounds("markdown-image-frame").is_none());
-        let remote = cx
-            .debug_bounds("markdown-image-remote")
-            .expect("remote mode renders remote card");
-        assert!(remote.size.height >= px(theme::BAR_LG));
+        for remote_path in [elsewhere, retained_remote] {
+            view.update(cx, |view, cx| {
+                view.source = format!("![shot]({})", remote_path.display());
+                cx.notify();
+            });
+            draw_fixture(cx);
+            assert!(cx.debug_bounds("markdown-image-frame").is_none());
+            let card = cx
+                .debug_bounds("markdown-image-remote")
+                .expect("an image not yet fetched draws its card");
+            assert!(card.size.height >= px(theme::BAR_LG));
+            let requests = view.read_with(cx, |view, _| view.preview.take_attachment_requests());
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].0, remote_path);
 
-        view.update(cx, |view, cx| {
-            view.source = format!("![shot]({})", retained_remote.display());
-            cx.notify();
-        });
-        draw_fixture(cx);
-        assert!(cx.debug_bounds("markdown-image-remote").is_some());
-        let requests = view.read_with(cx, |view, _| view.preview.take_attachment_requests());
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].0, retained_remote);
-
-        let request_id = requests[0].1;
-        view.update(cx, |view, cx| {
-            view.preview
-                .finish_attachment(&retained_remote, request_id, Ok(local_png.clone()));
-            cx.notify();
-        });
-        draw_fixture(cx);
-        let ready = cx
-            .debug_bounds("markdown-image-frame")
-            .expect("ready remote attachment renders real image frame");
-        assert!(
-            ready.size.height > px(150.),
-            "ready remote image renders at fitted height: {ready:?}"
-        );
+            let request_id = requests[0].1;
+            view.update(cx, |view, cx| {
+                view.preview
+                    .finish_attachment(&remote_path, request_id, Ok(local_png.clone()));
+                cx.notify();
+            });
+            draw_fixture(cx);
+            let ready = cx
+                .debug_bounds("markdown-image-frame")
+                .expect("a fetched remote image draws its frame");
+            assert!(
+                ready.size.height > px(150.),
+                "a fetched remote image draws at its fitted height: {ready:?}"
+            );
+        }
     }
 }

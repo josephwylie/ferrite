@@ -229,6 +229,24 @@ pub fn file_name_any(path: &Path) -> Option<&str> {
     Some(name)
 }
 
+/// The folder that holds a file and the file's name, of a path spelled as
+/// either platform spells it. None for a name with no folder before it.
+pub fn split_remote(path: &Path) -> Option<(PathBuf, &str)> {
+    let name = file_name_any(path)?;
+    let folder = path
+        .to_str()?
+        .trim_end_matches(['/', '\\'])
+        .strip_suffix(name)?;
+    // `/` and `C:\` keep their separator: without it neither is a folder.
+    let bare = folder.trim_end_matches(['/', '\\']);
+    let folder = if bare.is_empty() || bare.ends_with(':') {
+        folder
+    } else {
+        bare
+    };
+    (!folder.is_empty()).then(|| (PathBuf::from(folder), name))
+}
+
 pub fn retained_parts(path: &Path) -> Option<(&str, &str)> {
     if !has_any_root(path) {
         return None;
@@ -870,6 +888,21 @@ mod tests {
         })
         .unwrap();
         assert_eq!(read_bytes, bytes);
+    }
+
+    #[test]
+    fn a_remote_path_splits_into_its_folder_and_name_however_it_is_spelled() {
+        let split = |path: &'static str| {
+            split_remote(Path::new(path)).map(|(folder, name)| (folder.to_string_lossy().into_owned(), name))
+        };
+        assert_eq!(split("/tmp/shots/a b.png"), Some(("/tmp/shots".into(), "a b.png")));
+        assert_eq!(split("~/shots/a.png"), Some(("~/shots".into(), "a.png")));
+        assert_eq!(split(r"C:\Users\me\shots\a.png"), Some((r"C:\Users\me\shots".into(), "a.png")));
+        assert_eq!(split("C:/Users/me/a.png"), Some(("C:/Users/me".into(), "a.png")));
+        assert_eq!(split("/a.png"), Some(("/".into(), "a.png")));
+        assert_eq!(split(r"C:\a.png"), Some((r"C:\".into(), "a.png")));
+        assert_eq!(split("a.png"), None);
+        assert_eq!(split("/"), None);
     }
 
     #[test]

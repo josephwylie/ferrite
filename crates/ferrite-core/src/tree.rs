@@ -1048,6 +1048,53 @@ pub fn scan_far(exchange: &mut dyn Exchange, root: &Root, skip: &[String]) -> io
     pages(exchange, root, skip, asked)
 }
 
+/// All of the file at `path` on the far side, a path as that computer
+/// spells it, while it holds at most `most` bytes. It is read as a file of
+/// the folder that holds it, so the far side refuses one that sits in its
+/// home folder itself or above it (`serve::resolve`).
+pub fn read_file(exchange: &mut dyn Exchange, path: &Path, most: u64) -> io::Result<Vec<u8>> {
+    use base64::Engine as _;
+    let changed = || io::Error::new(io::ErrorKind::InvalidData, "The file changed while it was read");
+    let (folder, name) = crate::attachment_transfer::split_remote(path).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} names no file in a folder", path.display()),
+        )
+    })?;
+    let mut bytes = Vec::new();
+    let mut whole = None;
+    loop {
+        let read = Request::Read {
+            root: Root::Path { path: folder.clone() },
+            path: name.to_owned(),
+            offset: bytes.len() as u64,
+        };
+        let Reply::Bytes { data, size } = exchange.call(read)? else {
+            return Err(unanswered());
+        };
+        if size > most {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{name} is larger than {} MiB", most >> 20),
+            ));
+        }
+        if *whole.get_or_insert(size) != size {
+            return Err(changed());
+        }
+        let chunk = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .map_err(|_| unanswered())?;
+        let read = bytes.len() as u64 + chunk.len() as u64;
+        if read > size || (chunk.is_empty() && read < size) {
+            return Err(changed());
+        }
+        bytes.extend(chunk);
+        if read == size {
+            return Ok(bytes);
+        }
+    }
+}
+
 pub(crate) fn scan_request(root: &Root, skip: &[String], after: Option<String>) -> Request {
     Request::Scan {
         root: root.clone(),

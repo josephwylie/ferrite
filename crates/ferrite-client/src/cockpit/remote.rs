@@ -1297,6 +1297,16 @@ impl Link for Remote {
     }
 
     fn read_attachment(&self, path: PathBuf) -> io::Result<Receiver<io::Result<Vec<u8>>>> {
+        if !ferrite_core::attachment_transfer::is_retained_path(&path) {
+            // The attachment op serves only what the Server retained; any
+            // other file there is read as a tree's is.
+            let connect = self.tree()?;
+            return Ok(super::read_here(move || {
+                let mut there = connect().map_err(|error| error.to_string())?;
+                ferrite_core::tree::read_file(&mut *there, &path, ferrite_core::attachment_transfer::MAX_SIZE)
+                    .map_err(|error| error.to_string())
+            }));
+        }
         let connect = self.attachment_connection()?;
         Ok(super::read_here(move || {
             ferrite_core::attachment_transfer::read(path, connect().map_err(|error| error.to_string())?).map_err(|error| error.to_string())

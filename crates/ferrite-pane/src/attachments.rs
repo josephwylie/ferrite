@@ -598,7 +598,7 @@ pub(crate) fn remote_thumbnail(
     use ferrite_ui::theme;
     let label = if preview.attachment_failed(path) {
         "Preview unavailable"
-    } else if ferrite_core::attachment_transfer::is_retained_path(path) {
+    } else if Preview::fetches(path) {
         "Loading preview"
     } else {
         "Remote image"
