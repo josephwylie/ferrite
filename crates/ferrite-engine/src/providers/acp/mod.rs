@@ -194,12 +194,25 @@ struct Wire {
     /// Prompts queued while a turn is running, oldest first.
     queued: VecDeque<QueuedPrompt>,
     /// A `session/request_permission`'s JSON-RPC id, a number or a string,
-    /// and its options.
-    permissions: HashMap<String, (Value, Vec<Value>)>,
+    /// its options, and the tool call it gates.
+    permissions: HashMap<String, (Value, Vec<Value>, String)>,
     session_id: String,
     /// The `session/load` still open. Until it answers, `session/update`s
     /// replay the conversation the Thread already holds.
     loading: Option<u64>,
+    /// The tool call Ferrite refused, until the turn goes on past it. A turn
+    /// the agent ends normally while it stands ended on the refusal.
+    refused: Option<String>,
+}
+
+impl Wire {
+    /// The outcome of a turn the agent ended with `reported`.
+    fn turn_outcome(&mut self, reported: &TurnOutcome) -> TurnOutcome {
+        match (self.refused.take(), reported) {
+            (Some(_), TurnOutcome::Completed) => TurnOutcome::Interrupted,
+            _ => reported.clone(),
+        }
+    }
 }
 
 pub struct AcpSession {
@@ -243,6 +256,7 @@ impl AcpSession {
             permissions: HashMap::new(),
             session_id: String::new(),
             loading: None,
+            refused: None,
         }));
         let (events_tx, events) = sync_channel(EVENT_CHANNEL_CAPACITY);
         let dialect = dialect(provider);
@@ -481,14 +495,19 @@ impl AcpSession {
     }
 
     pub fn respond_to_decision(&mut self, id: &str, answer: DecisionAnswer) -> io::Result<()> {
-        let (rpc_id, options) = lock(&self.wire)
-            .permissions
-            .remove(id)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "that permission request is gone"))?;
-        write_msg(
-            &self.wire,
-            &json!({"jsonrpc": "2.0", "id": rpc_id, "result": update::permission_result(&options, &answer)}),
-        )
+        let (rpc_id, result) = {
+            let mut wire = lock(&self.wire);
+            let (rpc_id, options, gated) = wire
+                .permissions
+                .remove(id)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "that permission request is gone"))?;
+            let result = update::permission_result(&options, &answer);
+            if update::refuses(&options, &result) {
+                wire.refused = Some(gated);
+            }
+            (rpc_id, result)
+        };
+        write_msg(&self.wire, &json!({"jsonrpc": "2.0", "id": rpc_id, "result": result}))
     }
 
     pub fn pid(&self) -> Option<u32> {
@@ -848,7 +867,8 @@ fn dispatch(
                 );
                 return;
             }
-            lock(wire).permissions.insert(key.clone(), (rpc_id.clone(), options));
+            let gated = call.get("toolCallId").and_then(Value::as_str).unwrap_or("").to_string();
+            lock(wire).permissions.insert(key.clone(), (rpc_id.clone(), options, gated));
             let event = lock(router).observe_permission(&key, params);
             let _ = events.send(event);
         }
@@ -874,17 +894,26 @@ fn dispatch(
                 .pointer("/params/update/name")
                 .and_then(Value::as_str)
                 .is_some_and(|name| trigger_tools.contains(&name));
-            for event in decoded {
+            for mut event in decoded {
                 if loading && !matches!(event, SessionEvent::Commands { .. }) {
                     continue;
                 }
-                let ended = match &event {
+                let ended = match &mut event {
                     SessionEvent::TurnEnded { outcome, .. } => {
                         let mut wire = lock(wire);
                         if wire.prompts.pop_front().is_none() || !wire.prompts.is_empty() {
                             continue;
                         }
+                        *outcome = wire.turn_outcome(outcome);
                         Some(outcome.clone())
+                    }
+                    SessionEvent::TextDelta { .. } => {
+                        lock(wire).refused = None;
+                        None
+                    }
+                    SessionEvent::ToolCompleted { id, is_error: false, .. } => {
+                        lock(wire).refused.take_if(|refused| refused != id);
+                        None
                     }
                     _ => None,
                 };
@@ -917,7 +946,7 @@ fn dispatch(
             };
             if prompt {
                 if !still_running {
-                    let outcome = update::response_outcome(value);
+                    let outcome = lock(wire).turn_outcome(&update::response_outcome(value));
                     let _ = events.send(SessionEvent::TurnEnded {
                         outcome: outcome.clone(),
                         cost_usd: None,
