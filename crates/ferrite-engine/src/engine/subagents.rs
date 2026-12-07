@@ -250,6 +250,7 @@ impl Engine {
                 launch: AgentLaunch::default(),
                 owner: None,
                 cap: spec.cap,
+                delegated_from: None,
             })?,
         };
 

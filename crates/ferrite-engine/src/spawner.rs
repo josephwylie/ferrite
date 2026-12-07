@@ -530,6 +530,7 @@ mod tests {
             launch: Default::default(),
             owner,
             cap: None,
+            delegated_from: None,
         };
         let SessionConfig::Claude(claude) = served.config(request(Provider::Claude, Some(&worker)))
         else {
@@ -618,6 +619,7 @@ mod tests {
             launch: Default::default(),
             owner,
             cap: None,
+            delegated_from: None,
         };
         let SessionConfig::Claude(claude) =
             served.config(request(Provider::Claude, Some(&coordinator)))
@@ -661,6 +663,7 @@ mod tests {
             launch: Default::default(),
             owner: None,
             cap: None,
+            delegated_from: None,
         };
         let served = Spawn {
             api: Some(PathBuf::from("/store/api.sock")),
@@ -711,6 +714,7 @@ mod tests {
             },
             owner: None,
             cap: None,
+            delegated_from: None,
         };
         let SessionConfig::Claude(claude) = Spawn::new(Arc::default(), None).config(request) else {
             panic!("a Claude request makes a Claude config");
@@ -754,6 +758,7 @@ mod tests {
             launch: Default::default(),
             owner: None,
             cap,
+            delegated_from: None,
         };
         let claude = |permission_mode, cap| match spawn.config(request(
             Provider::Claude,

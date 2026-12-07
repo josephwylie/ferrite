@@ -771,6 +771,7 @@ impl Server {
                 launch: AgentLaunch::default(),
                 owner: None,
                 cap: params.mode,
+                delegated_from: None,
             })
             .map_err(|err| ApiError::new(Code::Failed, err.to_string()))?;
 
