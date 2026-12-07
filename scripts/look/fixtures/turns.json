@@ -205,23 +205,48 @@
   ],
   "plan": [
    {
-    "mcp": "update_plan",
-    "args": {
-     "scope": "first_task",
-     "items": [
+    "tool": "TodoWrite",
+    "input": {
+     "todos": [
       {
        "content": "Read the theme and its callers",
-       "status": "completed"
+       "status": "completed",
+       "activeForm": "Reading the theme and its callers"
       },
       {
        "content": "Fold the greys into four surfaces",
-       "status": "completed"
+       "status": "completed",
+       "activeForm": "Folding the greys into four surfaces"
       },
       {
        "content": "Run the nav tests",
-       "status": "in_progress"
+       "status": "in_progress",
+       "activeForm": "Running the nav tests"
       }
      ]
+    },
+    "result": {
+     "content": "Todos have been modified successfully.",
+     "tool_use_result": {
+      "oldTodos": [],
+      "newTodos": [
+       {
+        "content": "Read the theme and its callers",
+        "status": "completed",
+        "activeForm": "Reading the theme and its callers"
+       },
+       {
+        "content": "Fold the greys into four surfaces",
+        "status": "completed",
+        "activeForm": "Folding the greys into four surfaces"
+       },
+       {
+        "content": "Run the nav tests",
+        "status": "in_progress",
+        "activeForm": "Running the nav tests"
+       }
+      ]
+     }
     }
    }
   ],

@@ -42,7 +42,9 @@ Preconditions:
 - **Escape keeps a Decision.** Leave a permission prompt unanswered with the Composer
   empty, open the mode menu, `escape`: `fv find approval-prompt` is still drawn and the
   Thread is still `blocked`.
-- **A plan.** Prompt "Use the mcp__ferrite__update_plan tool to record a three step plan
+- **A plan.** Ferrite offers no plan tool: the plan is the provider's own. Start the
+  Thread with `--env '{"CLAUDE_CODE_ENABLE_TODO_TOOLS":"1"}'`, which gives Claude its
+  checklist tools, and prompt "Use TaskCreate or TodoWrite to record a three step plan
   (steps: one, two, three, all pending), then reply PLANNED and stop." A plain "write a
   plan" can come back as a numbered list with no plan. Then `cmd-k`, "Show plan".
 - **Under the details card.** `fv find plan-card` and `fv find details-card`: the plan
