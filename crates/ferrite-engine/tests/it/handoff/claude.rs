@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use ferrite_engine::providers::handoff::SessionHandoff;
 use ferrite_engine::providers::{ClaudeConfig, ClaudeSession, Session};
 
-use super::{Adapter, Pipe, COUNT, SCENARIO, WAIT};
+use super::{Adapter, Pipe, COUNT, OUT, PACE, PACED, SCENARIO, WAIT};
 
 pub(super) struct Claude;
 
@@ -37,6 +37,7 @@ impl Adapter for Claude {
             "count" => cli.count(),
             "echo" => cli.echo(),
             "held" => cli.held(),
+            "paced" => cli.paced(),
             _ => {}
         }
         // A CLI lives as long as its stdin.
@@ -184,6 +185,44 @@ impl Cli {
             self.init();
             self.reply(&message, &text);
             self.result(&text);
+        }
+    }
+
+    /// `PACED` numbered deltas, one every `PACE`, then each prompt after
+    /// answered `echo: ` and its words. Its pid goes to `OUT` as the turn
+    /// starts: a restarted Server must keep this very process.
+    fn paced(&mut self) {
+        loop {
+            match self.next() {
+                Some(value) if value["type"] == "user" => break,
+                Some(_) => {}
+                None => return,
+            }
+        }
+        if let Some(out) = std::env::var_os(OUT) {
+            std::fs::write(out, std::process::id().to_string()).unwrap();
+        }
+        self.init();
+        self.stream(json!({"type":"message_start","message":message("msg_1")}));
+        self.stream(json!({"type":"content_block_start","index":0,"content_block":
+            {"type":"text","text":""}}));
+        for n in 1..=PACED {
+            self.stream(text_delta(0, &format!("{n},")));
+            std::thread::sleep(PACE);
+        }
+        self.stream(json!({"type":"content_block_stop","index":0}));
+        self.stream(json!({"type":"message_stop"}));
+        self.result("counted");
+        while let Some(value) = self.next() {
+            if value["type"] != "user" {
+                continue;
+            }
+            let content = &value["message"]["content"];
+            let text = content.as_str().or(content[0]["text"].as_str()).unwrap_or_default();
+            let answer = format!("echo: {text}");
+            let message = format!("msg_{}", self.uuid());
+            self.reply(&message, &answer);
+            self.result(&answer);
         }
     }
 

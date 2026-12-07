@@ -67,6 +67,10 @@ const HANDOFF: &str = "FERRITE_HANDOFF";
 const COUNT: usize = 5000;
 /// How many of them the old Server takes before it freezes.
 const TAKEN_BEFORE_FREEZE: usize = 500;
+/// The numbered deltas the `paced` script streams, and how far apart: a
+/// turn long enough for a real Server to restart in the middle of.
+const PACED: usize = 100;
+const PACE: Duration = Duration::from_millis(50);
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -89,6 +93,9 @@ trait Adapter {
     /// - `echo`: each prompt answered with its own words, a turn apiece.
     /// - `held`: the first request answered only once a prompt comes,
     ///   which is answered `ok`.
+    /// - `paced` (Claude's alone): `PACED` numbered deltas `PACE` apart,
+    ///   its pid written to `OUT` first, then each prompt answered
+    ///   `echo: ` and its words; for `ferrited`'s restart proof.
     fn play(scenario: &str);
 }
 
