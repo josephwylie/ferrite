@@ -88,11 +88,15 @@ pub fn offered(blocks: &[Block]) -> Option<&NextSteps> {
         .filter(|steps| steps.shows_box())
 }
 
-/// The tool's description, as the agent reads it.
-pub const DESCRIPTION: &str = "Adds one or two buttons under your reply, and nothing else. Write your \
-whole reply first, as your normal message: what you did, what you found, any question for the operator. \
-This never replaces, shortens or continues that reply. Call it as your very last action, and only when \
-there is an obvious next step.";
+/// The tool's description, as the agent reads it. It names no moment to call
+/// and asks for no silence afterwards: a turn cannot end on a tool call, so
+/// an agent always writes after one, and the transcript places the buttons
+/// under the whole answer either way.
+pub const DESCRIPTION: &str = "Offers the operator one or two next-step buttons. They appear at the \
+bottom of your reply when your turn ends, wherever in the turn you call this, so call it when it suits \
+you; just before your final message works well. It never replaces or shortens your reply: say what you \
+did, what you found and any question for the operator in your message, as you normally would. Use it \
+only when there is an obvious next step.";
 
 /// The tool's input schema.
 pub fn input_schema() -> Value {
@@ -112,8 +116,7 @@ pub fn input_schema() -> Value {
 }
 
 /// What the call is answered with: the box is drawn from its input.
-pub const ANSWER: &str =
-    "Buttons shown under your reply. Your turn is over: end it now without writing anything more.";
+pub const ANSWER: &str = "The buttons will appear at the bottom of your reply when your turn ends.";
 
 #[cfg(test)]
 mod tests {
