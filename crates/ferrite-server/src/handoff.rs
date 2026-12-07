@@ -467,10 +467,10 @@ fn adopt(text: &[u8]) -> Taken {
         }
     };
     ferrite_core::log!("server: the hand-off is not taken on ({why}): its Threads are reopened");
+    // One whose handles would not adopt was ended as it failed.
     for process in envelope.processes {
         // SAFETY: as the document's: it was not adopted, so none of these
         // was.
-        // One whose handles would not adopt was ended as it failed.
         match unsafe { process.adopt() } {
             Ok(process) => process.end(),
             Err(error) => ferrite_core::log!("server: a handed-over agent's handles would not adopt: {error}"),
