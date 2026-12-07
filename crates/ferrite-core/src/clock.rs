@@ -88,21 +88,7 @@ pub fn system_time() -> SystemTime {
 /// The same `at` reads the same each time: it is measured from one pair of
 /// readings taken together, not from two fresh ones.
 pub fn instant_at(at: SystemTime) -> Instant {
-    let (instant, wall) = anchor();
-    match wall.duration_since(at) {
-        Ok(ago) => instant.checked_sub(ago).unwrap_or(instant),
-        Err(ahead) => instant + ahead.duration(),
-    }
-}
-
-/// The wall time an `instant` stands for: `instant_at` the other way, from
-/// the same pair of readings, so the one undoes the other exactly.
-pub fn wall_at(at: Instant) -> SystemTime {
-    let (instant, wall) = anchor();
-    match instant.checked_duration_since(at) {
-        Some(ago) => wall.checked_sub(ago).unwrap_or(SystemTime::UNIX_EPOCH),
-        None => wall + at.duration_since(instant),
-    }
+    instant_from(anchor(), at)
 }
 
 /// A monotonic instant and the wall time read with it: the fixture's now,
@@ -113,20 +99,49 @@ fn anchor() -> (Instant, SystemTime) {
         .unwrap_or_else(|| *ANCHOR.get_or_init(|| (Instant::now(), SystemTime::now())))
 }
 
+/// A monotonic instant and the wall time read with it now: the fixture's,
+/// else the system's.
+fn pair() -> (Instant, SystemTime) {
+    fixed(|fixed| (fixed.instant(), SystemTime::from(fixed.now())))
+        .unwrap_or_else(|| (Instant::now(), SystemTime::now()))
+}
+
+/// Wall time `at` as an instant, measured from `instant` and `wall` read
+/// together.
+fn instant_from((instant, wall): (Instant, SystemTime), at: SystemTime) -> Instant {
+    match wall.duration_since(at) {
+        Ok(ago) => instant.checked_sub(ago).unwrap_or(instant),
+        Err(ahead) => instant + ahead.duration(),
+    }
+}
+
+/// The wall time an instant `at` stands for: `instant_from` the other way.
+fn wall_from((instant, wall): (Instant, SystemTime), at: Instant) -> SystemTime {
+    match instant.checked_duration_since(at) {
+        Some(ago) => wall.checked_sub(ago).unwrap_or(SystemTime::UNIX_EPOCH),
+        None => wall + at.duration_since(instant),
+    }
+}
+
 /// An instant of this clock carried to another process as the wall time
 /// it stands for, and read there on that process's clock: how a restart's
 /// hand-off holds a running clock (`#[serde(with = "clock::carried")]`).
+/// Each side measures from both clocks read as it converts, so what
+/// crosses is each instant's age. A pair read earlier would be off by as
+/// long as the machine has slept since: its wall clock ran on through the
+/// sleep, its monotonic one did not.
 pub mod carried {
     use std::time::{Instant, SystemTime};
 
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
     pub fn serialize<S: Serializer>(at: &Instant, serializer: S) -> Result<S::Ok, S::Error> {
-        super::wall_at(*at).serialize(serializer)
+        super::wall_from(super::pair(), *at).serialize(serializer)
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Instant, D::Error> {
-        SystemTime::deserialize(deserializer).map(super::instant_at)
+        let at = SystemTime::deserialize(deserializer)?;
+        Ok(super::instant_from(super::pair(), at))
     }
 
     /// The same, for one that may not be running.
@@ -139,13 +154,15 @@ pub mod carried {
             at: &Option<Instant>,
             serializer: S,
         ) -> Result<S::Ok, S::Error> {
-            at.map(super::super::wall_at).serialize(serializer)
+            let pair = super::super::pair();
+            at.map(|at| super::super::wall_from(pair, at)).serialize(serializer)
         }
 
         pub fn deserialize<'de, D: Deserializer<'de>>(
             deserializer: D,
         ) -> Result<Option<Instant>, D::Error> {
-            Ok(Option::<SystemTime>::deserialize(deserializer)?.map(super::super::instant_at))
+            let at = Option::<SystemTime>::deserialize(deserializer)?;
+            Ok(at.map(|at| super::super::instant_from(super::super::pair(), at)))
         }
     }
 }
