@@ -2,7 +2,8 @@
 
 Status: accepted 2026-10-15 (Herdr benchmark, Foundation #1). Amended
 2026-11-17 by the Groups amendment below, 2026-11-21 by the
-`ferrite-server` amendment, and 2026-12-02 by the pump's wake.
+`ferrite-server` amendment, 2026-12-02 by the pump's wake, and 2026-12-08
+by ADR 0054, under which a restart no longer ends Sessions.
 
 ## Context
 
@@ -396,7 +397,8 @@ still pending means the operator answers again.
 ### Upgrading the Server
 
 The plan's decision stands: restart when idle and resume, never hand
-over live processes.
+over live processes. (Amended 2026-12-08 below. A restart now hands its
+boot to its successor, ADR 0054.)
 
 - `welcome` names the Server's version and executable. When the app's
   version is higher (semver; equal versions never restart on their own — a
@@ -644,3 +646,43 @@ the window's pump has since ADR 0041's amendment of 2026-11-21.
   second. A test's window shares the process's bell, so each message the
   Server sends it rings once as it lands. A window in its own process does
   not.
+
+## Amendment (2026-12-08): a restart hands the boot to its successor
+
+"Upgrading the Server" chose to restart when idle and resume, and never
+to hand over live processes. ADR 0054 reverses that choice for `restart`.
+The Server now freezes its Engine and hands it to the Server process that
+replaces it. That process continues the same boot, and the provider CLIs
+run on. The text above stands as the record of the first decision. ADR
+0054 holds the design. These parts of this ADR now read differently:
+
+- **Sessions.** A restart ends no Session that it can hand over. A Thread
+  that is not freezable within 10 s, and every Thread of a hand-off that
+  the successor cannot take, still restarts as written above. Its Session
+  ends and the next Server resumes it.
+- **The turn in flight.** A turn that a restart hands over runs on. It
+  does not read interrupted. Queued prompts travel with their Thread.
+- **Decisions.** A pending Decision of a handed-over Thread stays
+  pending, under the same handle. `decision_closed {by: server_restart}`
+  goes only to the Decisions of the Threads that a restart leaves out,
+  and to every Decision on `stop`.
+- **Windows' `--after <pid>`.** A restart starts its successor with
+  `--after <pid> --handoff <file>`. The successor takes the hand-off
+  first, then waits for that pid to end before it claims the Store.
+- **`welcome`.** It gains `instance?`, a generation-1 addition that names
+  the Server process. A restart keeps `boot_id` and changes `instance`.
+- **`seq` and the ring.** A handed-over Thread's ring travels to the
+  successor, so a `watch` that resumes after a restart replays from its
+  `seq`. The window keeps its mirrors on the same boot.
+- **The window's restart watch.** It reads "restarted" when the window
+  reaches another Server process, which is another boot or another
+  `instance`. During the 2 s after `restarting`, the window tries this
+  computer's Server every 25 ms and starts none.
+- **Asking first.** Restart no longer asks. Stop still asks while an
+  agent works or a Decision waits.
+- **The Failures table.** A Ferrite update that restarts the Server
+  hands the agents over. On Windows an update still sends `stop` first,
+  as written above, so it ends Sessions.
+
+`stop`, a signal, logout, shutdown and a crash are unchanged. Each still
+ends every Session, and the next Server resumes the open Threads.
