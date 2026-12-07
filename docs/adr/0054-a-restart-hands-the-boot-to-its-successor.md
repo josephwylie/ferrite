@@ -46,7 +46,8 @@ The code is `crates/ferrite-server/src/handoff.rs` for the Server,
    it is due at once.
 2. Once due, the Server holds back new work and waits for every open
    Thread to be freezable, for at most `QUIESCE` (10 s).
-3. The Engine freezes (`Engine::freeze`).
+3. The Server marks the restart for the agents' callers (see "What
+   agent-side callers do"), and the Engine freezes (`Engine::freeze`).
 4. The Server starts its successor and transfers every handle into it.
 5. The Server writes one `Handoff` document for the successor.
 6. On Windows, the Server waits for the successor to take the document.
@@ -175,7 +176,8 @@ carries on, or the affected Threads restart as ADR 0025 restarts them.
 - **Before the successor takes the hand-off.** Any failure thaws the
   Engine in place (`fall_back`, `Engine::thaw`). The Server deletes the
   file, ends a successor that has not taken over, starts new work again,
-  and tells the windows "Ferrite did not restart" with the reason.
+  takes the restart's mark away, and tells the windows "Ferrite did not
+  restart" with the reason.
 - **After it.** If `exec` returns, or the Windows successor has exited,
   the Server thaws the same way. The windows were let go by then, and
   attach to the same Server again.
@@ -230,12 +232,20 @@ For a moment during a restart nothing listens on the API socket. On
 Windows the gap lasts until the successor claims the pipe's name. On Unix
 it lasts across the `exec`.
 
-`ferrite <group> <verb>` and `ferrite mcp` share one caller's end of this
-computer's API socket (`crates/ferrite-engine/src/api/client.rs`). A call
-that meets the gap is asked again for up to 15 s (`WINDOW`) from its
-first failure. The pause starts at 50 ms and doubles up to 500 ms.
+A Server marks its restart beside the API socket (`api.restarting`,
+`api::restart_mark`) as the restart begins, before it lets go of the
+socket. Every Server takes the mark away once it listens there, and a
+Server whose restart failed takes it away as it carries on. A mark older
+than 15 s is a restart that never finished, such as one whose Server died
+in the middle of it.
 
-- A refused connection is always asked again. Nothing was sent.
+`ferrite <group> <verb>` and `ferrite mcp` share one caller's end of this
+computer's API socket (`crates/ferrite-engine/src/api/client.rs`). While
+the mark stands, a call that meets the gap is asked again for up to 15 s
+(`WINDOW`) from its first failure. The pause starts at 50 ms and doubles
+up to 500 ms.
+
+- A refused connection is asked again. Nothing was sent.
 - A connection that ended before its answer is asked again only for an
   operation that reads or waits (`resendable`). A wait that is asked again
   gets what is left of its timeout. Any other operation may have been
@@ -243,6 +253,11 @@ first failure. The pause starts at 50 ms and doubles up to 500 ms.
 - `events.subscribe` is asked again only before its answer. Its events
   carry nothing to resume from, so a second subscription would repeat
   what the first told and miss what changed between the two.
+
+With no mark, a call fails at once, as it did before this ADR. A refused
+call is asked once more first, at once: a restart that ended between the
+refusal and the look at the mark took the mark away only once its
+successor listened.
 
 ## Out of scope
 

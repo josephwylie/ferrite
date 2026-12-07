@@ -2244,18 +2244,27 @@ fn gap_socket(name: &str) -> PathBuf {
     dir.join("api.sock")
 }
 
-/// A Server on `socket` from `after` on, taking one connection for each
-/// of `answers`: it reads the request, which it hands back on the channel
-/// answered, then answers with the line given and waits for the caller to
-/// hang up, or on `None` hangs up first, a moment later, as a Server that
-/// restarts does.
+/// Mark `socket` restarting, as a Server that restarts does, `age` ago.
+fn mark_restarting(socket: &Path, age: Duration) {
+    let mark = std::fs::File::create(restart_mark(socket)).unwrap();
+    mark.set_modified(std::time::SystemTime::now() - age).unwrap();
+}
+
+/// A Server on `socket` from `after` on (listening already when it is
+/// zero), taking one connection for each of `answers`: it reads the
+/// request, which it hands back on the channel answered, then answers with
+/// the line given and waits for the caller to hang up, or on `None` hangs
+/// up first, a moment later, as a Server that restarts does.
 fn stand_in(socket: &Path, after: Duration, answers: Vec<Option<Value>>) -> std::sync::mpsc::Receiver<Value> {
     use ferrite_core::link::{self, Lines, TryClone};
     let (heard, requests) = std::sync::mpsc::channel();
     let socket = socket.to_path_buf();
+    let listening = after.is_zero().then(|| link::listen(&socket).unwrap());
     std::thread::spawn(move || {
-        std::thread::sleep(after);
-        let listener = link::listen(&socket).unwrap();
+        let listener = listening.unwrap_or_else(|| {
+            std::thread::sleep(after);
+            link::listen(&socket).unwrap()
+        });
         for answer in answers {
             let mut stream = listener.accept().unwrap();
             let mut lines = Lines::new(stream.try_clone().unwrap());
@@ -2292,12 +2301,13 @@ fn called(request: &Request, socket: &Path) -> (i32, Vec<Value>, Vec<Value>) {
     (status, lines(out), lines(err))
 }
 
-/// A call refused while nothing listens, as in a restart's gap, is asked
-/// again until the Server that follows takes it: a prompt too, since a
-/// refused connection carried nothing.
+/// A call refused in a restart's gap is asked again until the Server that
+/// follows takes it: a prompt too, since a refused connection carried
+/// nothing.
 #[test]
 fn a_call_refused_in_a_restarts_gap_is_answered_by_the_server_that_follows() {
     let socket = gap_socket("refused");
+    mark_restarting(&socket, Duration::ZERO);
     let answer = json!({ "id": "1", "result": { "delivered": true } });
     let heard = stand_in(&socket, Duration::from_millis(400), vec![Some(answer.clone())]);
     let prompt = asked("agent.prompt", json!({ "thread": 3, "text": "go on" }));
@@ -2308,11 +2318,13 @@ fn a_call_refused_in_a_restarts_gap_is_answered_by_the_server_that_follows() {
     assert_eq!(heard.try_iter().count(), 1, "asked once it was taken");
 }
 
-/// A read or a wait whose connection drops before its answer is asked
-/// again, and a wait has only what is left of its timeout.
+/// A read or a wait whose connection drops before its answer as a
+/// restart begins is asked again, and a wait has only what is left of its
+/// timeout.
 #[test]
 fn a_wait_whose_connection_drops_before_its_answer_is_asked_again() {
     let socket = gap_socket("wait");
+    mark_restarting(&socket, Duration::ZERO);
     let answer = json!({ "id": "1", "result": { "thread": { "thread": 3 } } });
     let heard = stand_in(&socket, Duration::ZERO, vec![None, Some(answer.clone())]);
     let wait = asked("agent.wait", json!({ "thread": 3, "timeout_ms": 60_000 }));
@@ -2331,10 +2343,12 @@ fn a_wait_whose_connection_drops_before_its_answer_is_asked_again() {
 }
 
 /// A change whose connection drops before its answer may have been
-/// carried out: it is not asked again, and fails as it always has.
+/// carried out: even as a restart begins, it is not asked again, and fails
+/// as it always has.
 #[test]
 fn a_prompt_whose_connection_drops_before_its_answer_is_not_sent_again() {
     let socket = gap_socket("prompt");
+    mark_restarting(&socket, Duration::ZERO);
     let answer = json!({ "id": "1", "result": { "delivered": true } });
     let heard = stand_in(&socket, Duration::ZERO, vec![None, Some(answer)]);
     let prompt = asked("agent.prompt", json!({ "thread": 3, "text": "go on" }));
@@ -2348,11 +2362,12 @@ fn a_prompt_whose_connection_drops_before_its_answer_is_not_sent_again() {
     assert_eq!(heard.try_iter().count(), 1, "sent once");
 }
 
-/// With no Server at all, a call fails as it always has once its window
-/// has passed, having asked again throughout it.
+/// While a restart stands and no Server follows, a call fails once its
+/// window has passed, having asked again throughout it.
 #[test]
-fn with_no_server_a_call_fails_once_its_window_has_passed() {
+fn a_call_refused_while_a_restart_stands_fails_once_its_window_has_passed() {
     let socket = gap_socket("absent");
+    mark_restarting(&socket, Duration::ZERO);
     let window = Duration::from_millis(600);
     let started = Instant::now();
 
@@ -2361,4 +2376,31 @@ fn with_no_server_a_call_fails_once_its_window_has_passed() {
     assert!(matches!(failed, Err(client::Unanswered::Unreached(_))), "{:?}", failed.err());
     let took = started.elapsed();
     assert!(took >= window && took < window + Duration::from_secs(2), "{took:?}");
+}
+
+/// With no restart under way, a call fails at once, as it always has: one
+/// no Server takes, one whose restart's mark is stale (its Server died
+/// mid-restart), and a read whose connection drops before its answer.
+#[test]
+fn with_no_restart_under_way_a_call_fails_at_once() {
+    let at_once = Duration::from_secs(1);
+    let list = asked("thread.list", json!({}));
+
+    let socket = gap_socket("no-restart");
+    let started = Instant::now();
+    let refused = client::ask(&socket, &list);
+    assert!(matches!(refused, Err(client::Unanswered::Unreached(_))), "{:?}", refused.err());
+    assert!(started.elapsed() < at_once, "{:?}", started.elapsed());
+
+    mark_restarting(&socket, client::WINDOW);
+    let started = Instant::now();
+    let refused = client::ask(&socket, &list);
+    assert!(matches!(refused, Err(client::Unanswered::Unreached(_))), "{:?}", refused.err());
+    assert!(started.elapsed() < at_once, "a stale mark: {:?}", started.elapsed());
+
+    let socket = gap_socket("no-restart-dropped");
+    let heard = stand_in(&socket, Duration::ZERO, vec![None, Some(json!({ "id": "1", "result": {} }))]);
+    let dropped = client::ask(&socket, &list);
+    assert!(matches!(dropped, Err(client::Unanswered::Lost(_))), "{:?}", dropped.err());
+    assert_eq!(heard.try_iter().count(), 1, "asked once");
 }

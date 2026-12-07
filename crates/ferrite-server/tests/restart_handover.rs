@@ -78,7 +78,18 @@ fn a_restarted_server_hands_its_running_turn_to_its_successor() {
     window.until_let_go();
     assert!(window.restarting, "the window heard it restart");
     let exited = wait(&mut server, PATIENCE).expect("the old Server exits");
-    println!("old server {old_pid} exited: {exited}");
+    let api = ferrite_engine::api::address(&store);
+    let mark = ferrite_engine::api::restart_mark(&api);
+    println!("old server {old_pid} exited: {exited}; the restart's mark stands: {}", mark.exists());
+
+    // The agents' CLI, asked in the gap, waits for the successor.
+    let listed = serde_json::from_value(serde_json::json!({"id": "1", "method": "thread.list", "params": {}}))
+        .unwrap();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let status = ferrite_engine::api::cli::call(&listed, &api, &mut out, &mut err);
+    println!("`ferrite thread list` in the gap: status {status}");
+    assert_eq!(status, 0, "{}", String::from_utf8_lossy(&err));
+    assert!(!mark.exists(), "the successor listens, and took the mark away");
 
     let mut back = Window::attach(&address);
     let new_pid = u32::from_str_radix(back.instance.split('-').next().unwrap(), 16).unwrap();
