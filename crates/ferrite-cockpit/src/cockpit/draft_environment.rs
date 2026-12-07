@@ -335,6 +335,7 @@ impl CockpitView {
             self.aim_attachments(&composer, machine, cx);
             self.upload_attachments(&composer, machine, cx);
         }
+        self.notify_part(parts::Part::Pane(draft), cx);
         cx.notify();
     }
 
