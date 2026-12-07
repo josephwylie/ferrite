@@ -478,17 +478,18 @@ fn mcp_response<'a>(lines: &'a [Value], id: &str) -> &'a Value {
     &answer_to(lines, id).unwrap()["response"]["response"]["mcp_response"]
 }
 
-/// `next_steps` is answered with the end of the turn, so the agent stops
-/// there rather than writing on under its buttons.
+/// `next_steps` is answered with where its buttons will appear, and the
+/// agent is left to write on: the transcript puts the buttons last.
 #[test]
-fn a_next_steps_call_is_told_the_turn_is_over() {
+fn a_next_steps_call_is_told_where_its_buttons_appear() {
     let lines = next_steps_called("claude-next-steps", true);
     let result = mcp_response(&lines, "call");
     assert_eq!(result["id"], 2);
     assert_eq!(result["result"]["isError"], false);
-    let answer = result["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(answer.contains("Your turn is over"), "{answer}");
-    assert!(answer.contains("without writing anything more"), "{answer}");
+    assert_eq!(
+        result["result"]["content"][0]["text"],
+        ferrite_core::next_steps::ANSWER
+    );
 }
 
 /// A Session whose replies no operator reads lists no `next_steps`, and a
