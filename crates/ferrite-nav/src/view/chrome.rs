@@ -5,9 +5,9 @@
 
 use ferrite_core::ThreadKey;
 use ferrite_pane::composer::{Composer, Edited, Role};
-use ferrite_ui::components::{icon_button, icon_button_as, IconSize, IconState};
+use ferrite_ui::components::{icon_button, icon_button_as, icon_frame, IconSize, IconState};
 use ferrite_ui::icons;
-use ferrite_ui::theme::{MOTION_UNDO_NOTICE, NAV_UNDO_SHOWN_MS};
+use ferrite_ui::theme::{ICON, MOTION_UNDO_NOTICE, NAV_UNDO_SHOWN_MS, TEXT};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, Entity, Focusable, MouseButton, MouseDownEvent,
@@ -289,9 +289,20 @@ impl NavView {
         let usage = ferrite_pane::pane::plan_usage_popover(
             "nav-usage",
             // The popover opens it from the pointer only, so Tab passes it.
-            icon_button("nav-usage", icons::CHART_NO_AXES_COLUMN, IconSize::Standard, "Usage", cx)
-                .tab_stop(false)
-                .nav_tooltip("Usage"),
+            icon_frame(
+                "nav-usage",
+                IconSize::Standard,
+                "Usage",
+                IconState::Plain,
+                cx,
+                |ink| {
+                    icons::icon(icons::CHART_NO_AXES_COLUMN, ICON, TEXT)
+                        .text_color(ink)
+                        .into_any_element()
+                },
+            )
+            .tab_stop(false)
+            .nav_tooltip("Usage"),
             inputs.limits.clone(),
         );
         let mut end = Vec::new();

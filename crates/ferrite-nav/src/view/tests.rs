@@ -638,3 +638,11 @@ fn a_thread_row_is_one_line_a_hairline_from_the_next(cx: &mut TestAppContext) {
     assert_eq!(age.size.width, px(AGE_W));
     assert_eq!(branched.right() - age.right(), px(S4));
 }
+
+#[gpui::test]
+fn clicking_the_nav_usage_button_opens_the_plan_usage_popover(cx: &mut TestAppContext) {
+    let (_view, _kept, _heard, _doors, cx) = open(kept(&[(1, Section::Active)]), cx);
+    assert!(!shows(cx, "plan-usage-card"));
+    click(cx, "nav-usage");
+    assert!(shows(cx, "plan-usage-card"));
+}
