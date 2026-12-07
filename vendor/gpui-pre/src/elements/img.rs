@@ -361,6 +361,7 @@ impl Element for Img {
                                             .into(),
                                         )
                                     }
+                                    Length::Definite(DefiniteLength::Fraction(_)) => Length::Auto,
                                     _ => Length::Definite(image_size.width.into()),
                                 };
                             }
@@ -375,6 +376,7 @@ impl Element for Img {
                                             .into(),
                                         )
                                     }
+                                    Length::Definite(DefiniteLength::Fraction(_)) => Length::Auto,
                                     _ => Length::Definite(image_size.height.into()),
                                 };
                             }
@@ -979,5 +981,38 @@ mod tests {
                 .id(TEST_IMG_ID)
                 .into_any_element()
         });
+    }
+
+    #[gpui::test]
+    fn w_full_image_preserves_aspect_ratio_instead_of_using_raw_height(cx: &mut TestAppContext) {
+        let window = cx.add_empty_window();
+        window.draw(point(px(0.), px(0.)), size(px(400.), px(400.)), |_, _| {
+            div()
+                .w(px(300.))
+                .child(
+                    img(ImageSource::Render(test_image_with_size(600, 300)))
+                        .w_full()
+                        .object_fit(ObjectFit::Contain),
+                )
+                .into_any_element()
+        });
+
+        let (rendered_bounds, scale_factor) = window.update(|window, _| {
+            let sprite = window
+                .rendered_frame
+                .scene
+                .polychrome_sprites
+                .last()
+                .expect("w_full image should paint a sprite");
+            (sprite.bounds, window.scale_factor())
+        });
+
+        assert_eq!(
+            rendered_bounds,
+            Bounds {
+                origin: point(px(0.).scale(scale_factor), px(0.).scale(scale_factor)),
+                size: size(px(300.).scale(scale_factor), px(150.).scale(scale_factor)),
+            }
+        );
     }
 }

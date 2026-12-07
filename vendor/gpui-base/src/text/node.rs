@@ -103,6 +103,38 @@ enum BlockTextKind {
 }
 
 impl BlockNode {
+    pub(crate) fn collect_image_urls(&self, out: &mut Vec<SharedUri>) {
+        match self {
+            BlockNode::Root { children, .. }
+            | BlockNode::Blockquote { children, .. }
+            | BlockNode::List { children, .. }
+            | BlockNode::ListItem { children, .. } => {
+                for child in children {
+                    child.collect_image_urls(out);
+                }
+            }
+            BlockNode::Paragraph(p) | BlockNode::Heading { children: p, .. } => {
+                for child in &p.children {
+                    if let Some(image) = &child.image {
+                        out.push(image.url.clone());
+                    }
+                }
+            }
+            BlockNode::Table(table) => {
+                for row in &table.children {
+                    for cell in &row.children {
+                        for child in &cell.children.children {
+                            if let Some(image) = &child.image {
+                                out.push(image.url.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn is_list_item(&self) -> bool {
         matches!(self, Self::ListItem { .. })
     }
@@ -1500,6 +1532,7 @@ pub(crate) struct NodeContext {
     pub(crate) code_block_highlighter: Option<Arc<CodeBlockHighlighterFn>>,
     pub(crate) table_actions: Option<Arc<TableActionsFn>>,
     pub(crate) link_renderer: Option<Arc<super::text_view::LinkRendererFn>>,
+    pub(crate) image_renderer: Option<Arc<super::text_view::ImageRendererFn>>,
     pub(crate) link_click_handler: Option<Arc<LinkClickHandlerFn>>,
     pub(crate) markdown_extensions: Arc<MarkdownExtensions>,
 }
@@ -1555,6 +1588,7 @@ impl Paragraph {
         let mut offset = 0;
 
         let mut ix = 0;
+        let mut image_count = 0;
         for inline_node in children {
             let text_len = inline_node.text.len();
             text.push_str(&inline_node.text);
@@ -1579,7 +1613,8 @@ impl Paragraph {
                         .into_any_element(),
                     );
                 }
-                child_nodes.push(block_image(ix, image, node_cx));
+                image_count += 1;
+                child_nodes.push(block_image(ix, image, node_cx, _window, cx));
 
                 text.clear();
                 links.clear();
@@ -1666,100 +1701,148 @@ impl Paragraph {
 
         div()
             .id(span.unwrap_or_default())
+            .when(image_count > 0 && child_nodes.len() > 1, |this| {
+                this.flex().flex_col().gap(node_cx.style.image_gap())
+            })
             .children(child_nodes)
             .into_any_element()
     }
 
-    /// Ferrite: the children that are images alone on their line, with a
-    /// line break or the paragraph's edge on each side (a caption over a
-    /// picture). An image with text beside it (a badge) stays in the line.
-    fn own_line_images(&self) -> Vec<usize> {
+    fn own_line_images(&self) -> Vec<Range<usize>> {
         let children = &self.children;
-        let blank = |c: &&InlineNode| c.image.is_none() && c.text.is_empty();
-        (0..children.len())
-            .filter(|&ix| children[ix].image.is_some())
-            .filter(|&ix| {
-                children[..ix]
-                    .iter()
-                    .rev()
-                    .find(|c| !blank(c))
-                    .is_none_or(|c| {
-                        c.image.is_none() && c.text.trim_end_matches([' ', '\t']).ends_with('\n')
-                    })
-            })
-            .filter(|&ix| {
-                children[ix + 1..]
-                    .iter()
-                    .find(|c| !blank(c))
-                    .is_none_or(|c| {
-                        c.image.is_none()
-                            && c.text.trim_start_matches([' ', '\t']).starts_with('\n')
-                    })
-            })
-            .collect()
+        let is_hspace = |c: &InlineNode| {
+            c.image.is_none() && c.text.bytes().all(|b| b == b' ' || b == b'\t')
+        };
+        let mut runs = Vec::new();
+        let mut ix = 0;
+        while ix < children.len() {
+            if children[ix].image.is_none() {
+                ix += 1;
+                continue;
+            }
+            let left_ok = children[..ix]
+                .iter()
+                .rev()
+                .find(|c| !is_hspace(c))
+                .is_none_or(|c| {
+                    c.image.is_none() && c.text.trim_end_matches([' ', '\t']).ends_with('\n')
+                });
+            if !left_ok {
+                ix += 1;
+                continue;
+            }
+            let mut last_image = ix;
+            let mut end = ix + 1;
+            while end < children.len() {
+                if children[end].image.is_some() {
+                    last_image = end;
+                    end += 1;
+                } else if is_hspace(&children[end]) {
+                    end += 1;
+                } else {
+                    break;
+                }
+            }
+            let right_ok = children.get(end).is_none_or(|c| {
+                c.image.is_none() && c.text.trim_start_matches([' ', '\t']).starts_with('\n')
+            });
+            if right_ok {
+                runs.push(ix..last_image + 1);
+            }
+            ix = end;
+        }
+        runs
     }
 
-    /// Ferrite: the paragraph as a column, each image in `own_line` framed as
-    /// a block image between the text runs around it. Each run renders as its
-    /// own paragraph (an inline flow when it still holds badges or cards),
-    /// without the line breaks that set the images apart.
     fn render_split(
         &self,
-        own_line: &[usize],
+        own_line: &[Range<usize>],
         node_cx: &NodeContext,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
         let mut parts: Vec<AnyElement> = vec![];
         let mut start = 0;
-        for end in own_line.iter().copied().chain([self.children.len()]) {
+        let push_text_run = |parts: &mut Vec<AnyElement>,
+                             start: usize,
+                             end: usize,
+                             window: &mut Window,
+                             cx: &mut App| {
             let run = &self.children[start..end];
-            if run
+            if !run
                 .iter()
                 .any(|c| c.image.is_some() || !c.text.trim().is_empty())
             {
-                let last = run.len() - 1;
-                let children = run
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, c)| {
-                        let c = if ix == 0 && start > 0 {
-                            without_break(c, false)
-                        } else {
-                            c.clone()
-                        };
-                        if ix == last && end < self.children.len() {
-                            without_break(&c, true)
-                        } else {
-                            c
-                        }
-                    })
-                    .collect();
-                let run = Paragraph {
-                    span: self.span,
-                    children,
-                    link_refs: self.link_refs.clone(),
-                    // The state of the node that ends the run holds its text,
-                    // as in the block layout below.
-                    state: self
-                        .children
-                        .get(end)
-                        .map_or_else(|| self.state.clone(), |c| c.state.clone()),
-                };
+                return;
+            }
+            let last = run.len() - 1;
+            let children = run
+                .iter()
+                .enumerate()
+                .map(|(ix, c)| {
+                    let c = if ix == 0 && start > 0 {
+                        without_break(c, false)
+                    } else {
+                        c.clone()
+                    };
+                    if ix == last && end < self.children.len() {
+                        without_break(&c, true)
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            let run = Paragraph {
+                span: self.span,
+                children,
+                link_refs: self.link_refs.clone(),
+                // The state of the node that ends the run holds its text,
+                // as in the block layout below.
+                state: self
+                    .children
+                    .get(end)
+                    .map_or_else(|| self.state.clone(), |c| c.state.clone()),
+            };
+            parts.push(
+                div()
+                    .id(ElementId::named_usize("run", start))
+                    .child(run.render(node_cx, window, cx))
+                    .into_any_element(),
+            );
+        };
+
+        for range in own_line {
+            push_text_run(&mut parts, start, range.start, window, cx);
+            let images: Vec<AnyElement> = (range.start..range.end)
+                .filter_map(|ix| {
+                    self.children[ix]
+                        .image
+                        .as_ref()
+                        .map(|image| block_image(ix, image, node_cx, window, cx))
+                })
+                .collect();
+            if images.len() == 1 {
+                parts.extend(images);
+            } else if !images.is_empty() {
                 parts.push(
                     div()
-                        .id(ElementId::named_usize("run", start))
-                        .child(run.render(node_cx, window, cx))
+                        .id(ElementId::named_usize("image-row", range.start))
+                        .flex()
+                        .flex_wrap()
+                        .gap(node_cx.style.image_gap())
+                        .children(images)
                         .into_any_element(),
                 );
             }
-            if let Some(image) = self.children.get(end).and_then(|c| c.image.as_ref()) {
-                parts.push(block_image(end, image, node_cx));
-            }
-            start = end + 1;
+            start = range.end;
         }
+        push_text_run(&mut parts, start, self.children.len(), window, cx);
+
         div()
             .id(self.span.unwrap_or_default())
+            .flex()
+            .flex_col()
+            .gap(node_cx.style.image_gap())
             .children(parts)
             .into_any_element()
     }
@@ -1878,10 +1961,18 @@ impl Paragraph {
     }
 }
 
-/// A paragraph's image laid out as a block. Ferrite: a frame set by
-/// `TextViewStyle::with_image` holds the picture, which fills its width at
-/// its own proportions.
-fn block_image(ix: usize, image: &ImageNode, node_cx: &NodeContext) -> AnyElement {
+fn block_image(
+    ix: usize,
+    image: &ImageNode,
+    node_cx: &NodeContext,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    if let Some(renderer) = &node_cx.image_renderer
+        && let Some(element) = renderer(ix, image, window, cx)
+    {
+        return element;
+    }
     let link_click_handler = node_cx.link_click_handler.clone();
     let frame = node_cx.style.image();
     let framed = frame != StyleRefinement::default();

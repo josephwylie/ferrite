@@ -13,7 +13,7 @@ use crate::text::TextViewFormat;
 use crate::text::find::TextFind;
 use crate::text::fresh::TextFresh;
 use crate::text::markdown_ext::{MarkdownExtensions, MarkdownNode, MarkdownPlugin};
-use crate::text::node::{CodeBlock, NodeContext, TableData};
+use crate::text::node::{CodeBlock, ImageNode, NodeContext, TableData};
 use crate::text::state::{LineSpan, SelectionFormat, TextViewState};
 use crate::{GlobalState, TextSelection, TextSelectionDocument, text::TextViewStyle};
 
@@ -89,6 +89,9 @@ pub(crate) type LinkRendererFn = dyn Fn(
     + Send
     + Sync;
 
+pub(crate) type ImageRendererFn =
+    dyn Fn(usize, &ImageNode, &mut Window, &mut App) -> Option<AnyElement> + Send + Sync;
+
 pub(crate) type LinkClickHandlerFn =
     dyn Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync;
 
@@ -146,6 +149,7 @@ pub struct TextView {
     table_actions: Option<Arc<TableActionsFn>>,
     link_click_handler: Option<Arc<LinkClickHandlerFn>>,
     link_renderer: Option<Arc<LinkRendererFn>>,
+    image_renderer: Option<Arc<ImageRendererFn>>,
     markdown_extensions: Arc<MarkdownExtensions>,
     selection_document: Option<(TextSelectionDocument, SharedString)>,
     find: Option<TextFind>,
@@ -212,6 +216,7 @@ impl TextView {
             table_actions: None,
             link_click_handler: None,
             link_renderer: None,
+            image_renderer: None,
             markdown_extensions: Arc::default(),
             selection_document: None,
             find: None,
@@ -238,6 +243,7 @@ impl TextView {
             table_actions: None,
             link_click_handler: None,
             link_renderer: None,
+            image_renderer: None,
             markdown_extensions: Arc::default(),
             selection_document: None,
             find: None,
@@ -264,6 +270,7 @@ impl TextView {
             table_actions: None,
             link_click_handler: None,
             link_renderer: None,
+            image_renderer: None,
             markdown_extensions: Arc::default(),
             selection_document: None,
             find: None,
@@ -428,6 +435,19 @@ impl TextView {
             + 'static,
     {
         self.link_renderer = Some(Arc::new(renderer));
+        self
+    }
+
+    /// Ferrite: replace chosen block images with an application-owned element.
+    /// Returning `None` retains the native block image rendering.
+    pub fn image_renderer<F>(mut self, renderer: F) -> Self
+    where
+        F: Fn(usize, &ImageNode, &mut Window, &mut App) -> Option<AnyElement>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.image_renderer = Some(Arc::new(renderer));
         self
     }
 
@@ -666,6 +686,7 @@ impl Element for TextView {
             state.table_actions = self.table_actions.clone();
             state.link_click_handler = self.link_click_handler.clone();
             state.link_renderer = self.link_renderer.clone();
+            state.image_renderer = self.image_renderer.clone();
             state.set_markdown_extensions(self.markdown_extensions.clone(), cx);
             state.selectable = self.selectable;
             state.selection_format = self.selection_format;

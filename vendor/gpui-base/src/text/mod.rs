@@ -18,7 +18,7 @@ pub use find::{FindReport, TextFind, find_matches};
 pub use fresh::{FreshPaint, TextFresh, fade_progress};
 pub use inline::pressed_link;
 pub use markdown_ext::*;
-pub use node::{CodeBlock, TableData};
+pub use node::{CodeBlock, ImageNode, TableData};
 pub use state::*;
 pub use style::*;
 pub use text_view::*;
