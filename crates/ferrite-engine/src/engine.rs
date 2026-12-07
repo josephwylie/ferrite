@@ -99,11 +99,12 @@ pub struct Launch {
     pub delegated_from: Option<ferrite_core::DelegatedFrom>,
     /// The key of the `thread.start` that opens it (`Engine::started_by`).
     pub request: Option<String>,
-    /// The most its agent may do without asking (`thread.start`'s
-    /// `mode`), kept for its life: every Session starts within it.
+    /// The mode its agent was given and the most it may do without asking
+    /// (`thread.start`'s `mode`), kept for its life: every Session starts
+    /// at it, or within it at a mode of its own.
     pub cap: Option<ferrite_core::runtime_mode::RuntimeMode>,
     /// The permission mode the Session starts in (a draft's picker);
-    /// `None` follows the machine's defaults.
+    /// `None` starts at the cap, else follows the machine's defaults.
     pub permission_mode: Option<String>,
 }
 
@@ -131,8 +132,8 @@ pub struct SpawnRequest<'a> {
     /// provider could not make in place).
     pub resume_at: Option<&'a crate::store::ResumePoint>,
     /// The permission mode the Thread's last agent ran in, in the
-    /// provider's own word (ADR 0032). `None` is the operator's default for
-    /// the provider (Settings).
+    /// provider's own word (ADR 0032). `None` is the `cap` under one, else
+    /// the operator's default for the provider (Settings).
     pub permission_mode: Option<&'a str>,
     /// The Thread's title, for the provider's own session list. `None`
     /// until the operator names the Thread.
@@ -151,8 +152,9 @@ pub struct SpawnRequest<'a> {
     /// Coordinator's Session are offered their Factory tools
     /// (`api::tools`).
     pub owner: Option<&'a ferrite_core::ThreadOwner>,
-    /// The most the agent may do without asking: the spawner starts it at
-    /// the narrower of this and the mode it would otherwise start in.
+    /// The mode the agent was given and the most it may do without
+    /// asking: the spawner starts it here, or at its own
+    /// `permission_mode` held under it, never at the machine's default.
     pub cap: Option<ferrite_core::runtime_mode::RuntimeMode>,
 }
 

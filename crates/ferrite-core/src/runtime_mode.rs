@@ -3,11 +3,14 @@
 //! `thread.start` caps its Thread at, so a Thread on another
 //! machine never runs broader than the one that started it.
 //!
+//! A child starts in the mode its parent is in: its cap, which is the
+//! mode the parent may use when it starts the child, or a narrower one
+//! its caller asked for. Every Session of a capped Thread starts at that
+//! cap, or at a mode of its own held under it, never at this machine's
+//! default ([`RuntimeMode::hold_claude`], [`RuntimeMode::hold_codex`]).
 //! Under a cap the Server alone sets how far the agent goes: a capped
 //! launch carries no argument, environment or launcher of its own that
-//! could set or widen it ([`widening`]), and every Session of the Thread
-//! is started with the narrower of its cap and this machine's mode
-//! ([`RuntimeMode::hold_claude`], [`RuntimeMode::hold_codex`]).
+//! could set or widen it ([`widening`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -73,7 +76,9 @@ impl RuntimeMode {
     /// What a Thread on `provider` may do now: what its provider announced
     /// (Claude's permission mode, Codex's approval policy and sandbox),
     /// else what it starts at under `defaults`, and never more than its own
-    /// `cap`. What a Delegate it starts is capped at (G-A6).
+    /// `cap`. A Delegate, subagent or Thread it starts is capped at this
+    /// mode, and starts in it, unless its caller asks a narrower one
+    /// (G-A6).
     pub fn of_thread(
         provider: Provider,
         announced: Option<&str>,
@@ -128,17 +133,17 @@ impl RuntimeMode {
         }
     }
 
-    /// The permission mode a capped Claude Session starts in: `mode`
-    /// (Claude's default when `None`) when it is no broader than this
-    /// cap, else this cap's own. Always a word, so Claude's settings
-    /// files cannot pick a broader one.
+    /// Grok's, in Claude's words.
     pub fn hold_grok(self, mode: Option<String>) -> String {
         self.hold_claude(mode)
     }
 
+    /// The permission mode a capped Claude Session starts in: its own
+    /// `mode` when it is no broader than this cap, else this cap's own,
+    /// never this machine's default. Always a word, so Claude's settings
+    /// files cannot pick a broader one.
     pub fn hold_claude(self, mode: Option<String>) -> String {
-        let mode = mode.unwrap_or_else(|| CLAUDE_DEFAULT.into());
-        if Self::of_claude(&mode) <= self {
+        if let Some(mode) = mode.filter(|mode| Self::of_claude(mode) <= self) {
             return mode;
         }
         match self {
@@ -150,9 +155,9 @@ impl RuntimeMode {
         .into()
     }
 
+    /// agy's, as [`Self::hold_claude`] is Claude's.
     pub fn hold_gemini(self, mode: Option<String>) -> String {
-        let mode = mode.unwrap_or_else(|| GEMINI_DEFAULT.into());
-        if Self::of_gemini(&mode) <= self {
+        if let Some(mode) = mode.filter(|mode| Self::of_gemini(mode) <= self) {
             return mode;
         }
         match self {
@@ -165,10 +170,10 @@ impl RuntimeMode {
     }
 
     /// The approval policy and sandbox a capped Codex Session starts
-    /// with: these when they are no broader than this cap, else this
-    /// cap's own.
-    pub fn hold_codex(self, policy: String, sandbox: Option<String>) -> (String, Option<String>) {
-        if Self::of_codex(&policy, sandbox.as_deref()) <= self {
+    /// with: its own `policy`, with `sandbox`, when they are no broader
+    /// than this cap, else this cap's own.
+    pub fn hold_codex(self, policy: Option<String>, sandbox: Option<String>) -> (String, Option<String>) {
+        if let Some(policy) = policy.filter(|policy| Self::of_codex(policy, sandbox.as_deref()) <= self) {
             return (policy, sandbox);
         }
         let (policy, sandbox) = match self {
@@ -463,7 +468,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cap_holds_a_session_to_the_narrower_of_it_and_this_machines_mode() {
+    fn a_cap_holds_a_sessions_own_mode_and_starts_one_without_at_the_cap() {
         let claude = |cap: RuntimeMode, mode: Option<&str>| cap.hold_claude(mode.map(Into::into));
         assert_eq!(
             claude(RuntimeMode::ApprovalRequired, Some("bypassPermissions")),
@@ -473,28 +478,32 @@ mod tests {
         assert_eq!(claude(RuntimeMode::Auto, Some("someNewMode")), "auto");
         // Never broadened, and always named.
         assert_eq!(claude(RuntimeMode::FullAccess, Some("plan")), "plan");
-        assert_eq!(claude(RuntimeMode::FullAccess, None), "default");
+        assert_eq!(claude(RuntimeMode::FullAccess, None), "bypassPermissions");
 
-        let codex = |cap: RuntimeMode, policy: &str, sandbox: Option<&str>| {
-            cap.hold_codex(policy.into(), sandbox.map(Into::into))
+        let codex = |cap: RuntimeMode, policy: Option<&str>, sandbox: Option<&str>| {
+            cap.hold_codex(policy.map(Into::into), sandbox.map(Into::into))
         };
         let words = |policy: &str, sandbox: &str| (policy.to_string(), Some(sandbox.to_string()));
         // Codex's own sandbox is not known here: a cap pins it.
         assert_eq!(
-            codex(RuntimeMode::AutoAcceptEdits, "on-request", None),
+            codex(RuntimeMode::AutoAcceptEdits, Some("on-request"), None),
             words("on-request", "workspace-write")
         );
         assert_eq!(
             codex(
                 RuntimeMode::ApprovalRequired,
-                "never",
+                Some("never"),
                 Some("danger-full-access")
             ),
             words("untrusted", "read-only")
         );
         assert_eq!(
-            codex(RuntimeMode::FullAccess, "untrusted", Some("read-only")),
+            codex(RuntimeMode::FullAccess, Some("untrusted"), Some("read-only")),
             words("untrusted", "read-only")
+        );
+        assert_eq!(
+            codex(RuntimeMode::FullAccess, None, Some("read-only")),
+            words("never", "danger-full-access")
         );
     }
 
@@ -506,7 +515,7 @@ mod tests {
         assert_eq!(gemini(RuntimeMode::AutoAcceptEdits, Some("auto")), "accept-edits");
         assert_eq!(gemini(RuntimeMode::Auto, skip), "auto");
         assert_eq!(gemini(RuntimeMode::FullAccess, Some("plan")), "plan");
-        assert_eq!(gemini(RuntimeMode::FullAccess, None), "default");
+        assert_eq!(gemini(RuntimeMode::FullAccess, None), "dangerously-skip-permissions");
         let defaults = SessionDefaults::default();
         let announced = |mode| RuntimeMode::of_thread(Provider::Gemini, Some(mode), None, &defaults, None);
         assert_eq!(announced("accept-edits"), RuntimeMode::AutoAcceptEdits);
@@ -522,7 +531,7 @@ mod tests {
                 RuntimeMode::of_claude(&cap.hold_claude(Some("bypassPermissions".into()))),
                 cap
             );
-            let (policy, sandbox) = cap.hold_codex("never".into(), None);
+            let (policy, sandbox) = cap.hold_codex(Some("never".into()), None);
             assert_eq!(RuntimeMode::of_codex(&policy, sandbox.as_deref()), cap);
         }
     }

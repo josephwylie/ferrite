@@ -53,8 +53,8 @@ impl Place {
     }
 }
 
-/// The mode a Delegate is capped at: the one asked, or its parent's
-/// `reach`; never broader.
+/// The mode a Delegate starts in and is capped at: the one asked, or its
+/// parent's `reach`; never broader.
 pub(super) fn mode(asked: Option<RuntimeMode>, reach: RuntimeMode) -> Result<RuntimeMode, ApiError> {
     match asked {
         Some(mode) if mode > reach => Err(ApiError::new(

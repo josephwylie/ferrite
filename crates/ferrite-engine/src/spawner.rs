@@ -328,13 +328,10 @@ impl Spawn {
                 effort: own_effort.or_else(default_effort),
                 name,
                 permission_mode: {
-                    let mode = request
-                        .permission_mode
-                        .map(str::to_string)
-                        .or(defaults.claude_permission_mode);
+                    let own = request.permission_mode.map(str::to_string);
                     match request.cap {
-                        Some(cap) => Some(cap.hold_claude(mode)),
-                        None => mode,
+                        Some(cap) => Some(cap.hold_claude(own)),
+                        None => own.or(defaults.claude_permission_mode),
                     }
                 },
                 prompt_suggestions: defaults.placeholder_suggestions,
@@ -358,16 +355,18 @@ impl Spawn {
             Provider::Codex => {
                 // Written for Codex's terminal UI (ADR 0030).
                 let launch = crate::providers::codex_launch::from_tui_args(&args);
-                let approval_policy = request
+                let own = request
                     .permission_mode
                     .map(str::to_string)
-                    .or(launch.approval_policy)
-                    .or(defaults.codex_approval_policy.clone())
-                    .unwrap_or_else(|| "on-request".into());
+                    .or(launch.approval_policy);
                 let sandbox = launch.sandbox.or(defaults.codex_sandbox.clone());
                 let (approval_policy, sandbox) = match request.cap {
-                    Some(cap) => cap.hold_codex(approval_policy, sandbox),
-                    None => (approval_policy, sandbox),
+                    Some(cap) => cap.hold_codex(own, sandbox),
+                    None => (
+                        own.or(defaults.codex_approval_policy.clone())
+                            .unwrap_or_else(|| "on-request".into()),
+                        sandbox,
+                    ),
                 };
                 SessionConfig::Codex(CodexConfig {
                     program: program.clone(),
@@ -398,10 +397,10 @@ impl Spawn {
                 } else {
                     (defaults.gemini_permission_mode.clone(), RuntimeMode::hold_gemini)
                 };
-                let mode = request.permission_mode.map(str::to_string).or(default_mode);
+                let own = request.permission_mode.map(str::to_string);
                 let permission_mode = match request.cap {
-                    Some(cap) => Some(hold(cap, mode)),
-                    None => mode,
+                    Some(cap) => Some(hold(cap, own)),
+                    None => own.or(default_mode),
                 };
                 let mcp_server = request.thread.zip(self.api.as_deref()).and_then(|(thread, socket)| {
                     let tools = api_tools.as_ref()?;
@@ -728,10 +727,9 @@ mod tests {
         assert_eq!(claude.launcher, launcher);
     }
 
-    /// A capped Thread's every Session starts at the narrower of its cap
-    /// and the mode it would otherwise start in, however broad the
-    /// machine's defaults or the mode its last agent ran in; an uncapped
-    /// one is left to them.
+    /// A capped Thread's every Session starts within its cap, however
+    /// broad the machine's defaults or the mode its last agent ran in; an
+    /// uncapped one is left to them.
     #[test]
     fn a_capped_session_starts_within_its_cap() {
         use ferrite_core::runtime_mode::RuntimeMode;

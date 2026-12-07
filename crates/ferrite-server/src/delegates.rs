@@ -296,9 +296,10 @@ impl Server {
     }
 
     /// What the open Thread `parent` hands a Delegate that names nothing:
-    /// the provider, model and effort it runs on, and its own reach, which
-    /// caps the Delegate's (G-A6): what its provider announced, else this
-    /// machine's default, never past its own cap.
+    /// the provider, model and effort it runs on, and its own reach, the
+    /// mode the Delegate starts in and is capped at (G-A6): what its
+    /// provider announced last, else this machine's default, never past
+    /// its own cap.
     pub(super) fn inheritance(&self, parent: ThreadId) -> (Runs, RuntimeMode) {
         let view = self.engine.thread(parent).expect("open");
         let defaults = self.defaults.lock().map(|defaults| defaults.clone()).unwrap_or_default();
