@@ -413,10 +413,15 @@ The operator's agent setup kept the same on this computer and each Machine,
 both ways, with this computer as the hub. What the operator wrote travels as
 files: skills (`~/.agents/skills` too), commands, agents, instructions,
 rules, hooks and output styles. What they chose travels as keys of the files
-their tools keep, by an allowlist: preferences, permissions, plugins and the
+their tools keep — plus Ferrite's own permission defaults in
+`~/.ferrite/settings.json` (`claude_permission_mode`, `grok_permission_mode`,
+`gemini_permission_mode`, `codex_approval_policy`, `codex_sandbox`) — by an
+allowlist: preferences, permissions, plugins and the
 marketplaces they come from when those are fetched from elsewhere, and MCP
 servers that run nothing only one side has. The rest of those files (hooks,
-the status line, the environment), and all a tool derives (plugin
+the status line, the environment, machine-local Ferrite settings such as
+`labs`, `machines`, `pinned_threads`, `nav_width_px` and
+`local_environment_enabled`), and all a tool derives (plugin
 downloads, caches, install records), never moves; each side's tool installs
 what was turned on. It runs on its own as a Machine connects, as the setup
 here changes and every minute, unless that Machine's "Sync my setup" is

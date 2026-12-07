@@ -44,6 +44,7 @@ pub(super) fn list(format: Format, keys: &[Key], raw: &[u8], home: &Spelling) ->
             continue;
         };
         match (key.shape, value) {
+            (Shape::Whole, Value::Null) => {}
             (Shape::Whole, value) => listed.push(carried(spelled, value, home)),
             (Shape::Each(entries), Value::Object(each)) => {
                 for (entry, value) in each {

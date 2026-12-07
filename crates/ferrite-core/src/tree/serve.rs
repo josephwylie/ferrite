@@ -27,7 +27,7 @@ use base64::Engine as _;
 use super::links::link;
 use super::{at, canonical, check_path, holds, local, scan, windows_name, Manifest, Refusal, Reply, Request, Root};
 use crate::chunked::{self, CHUNK_SIZE, EXPIRY};
-use crate::setup_sync::{Held, Home, Installs, Place, TABLE};
+use crate::setup_sync::{file_of, Held, Home, Installs, Place, FERRITE_SETTINGS, TABLE};
 
 /// At most this many files are written at once on one connection.
 pub(crate) const MOST_WRITES: usize = 4;
@@ -76,6 +76,7 @@ pub struct Session {
     holding: Holding,
     /// How long the hold outlasts a quiet connection: [`HOLD_QUIET`].
     hold_quiet: Duration,
+    settings_changed: bool,
 }
 
 /// How a connection holds the Setup root's home: from the `hold` its sync
@@ -122,6 +123,7 @@ impl Default for Session {
             installs: None,
             holding: Holding::Never,
             hold_quiet: HOLD_QUIET,
+            settings_changed: false,
         }
     }
 }
@@ -178,6 +180,11 @@ impl Session {
         if let Holding::Held { .. } = self.holding {
             self.holding = Holding::Lapsed;
         }
+    }
+
+    /// Whether a Setup op modified `.ferrite/settings.json` since the last check.
+    pub fn take_settings_changed(&mut self) -> bool {
+        std::mem::take(&mut self.settings_changed)
     }
 
     fn home(&mut self) -> io::Result<&Home> {
@@ -303,6 +310,9 @@ impl Session {
                         self.holding.check()?;
                         received.sync()?;
                         self.home()?.place(place, received.path())?;
+                        if file_of(&place.path) == FERRITE_SETTINGS {
+                            self.settings_changed = true;
+                        }
                     }
                 }
                 Ok(Reply::Done)
@@ -371,7 +381,13 @@ impl Session {
             Request::Remove {
                 root: Root::Setup { .. },
                 path,
-            } => Ok(done(self.home()?.remove(&path)?)),
+            } => {
+                let changed = self.home()?.remove(&path)?;
+                if changed && file_of(&path) == FERRITE_SETTINGS {
+                    self.settings_changed = true;
+                }
+                Ok(done(changed))
+            }
             Request::Remove { root, path } => Ok(done(remove(&resolve(&root)?, &path)?)),
             Request::Unknown => Err(io::Error::new(
                 io::ErrorKind::Unsupported,

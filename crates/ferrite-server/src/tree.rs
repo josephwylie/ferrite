@@ -5,7 +5,9 @@
 //! and once it asks nothing for `HOLD_QUIET`.
 
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::Arc;
 
 use ferrite_core::chunked::Cancellation;
 use ferrite_engine::connection::{ClientId, Heard};
@@ -23,6 +25,7 @@ pub(super) const MOST: usize = 16;
 pub(super) struct Lane {
     asked: Sender<(u64, Request)>,
     gone: Cancellation,
+    settings_changed: Arc<AtomicBool>,
 }
 
 impl Lane {
@@ -37,6 +40,8 @@ impl Lane {
         let (asked, asks) = mpsc::channel::<(u64, Request)>();
         let gone = Cancellation::default();
         let going = gone.clone();
+        let settings_changed = Arc::new(AtomicBool::new(false));
+        let changed = Arc::clone(&settings_changed);
         std::thread::spawn(move || {
             ferrite_core::spawn::serve_the_operator();
             let mut session = session();
@@ -52,6 +57,9 @@ impl Lane {
                         .unwrap_or_else(|_| Err(io::Error::other("the tree op ended")))
                         .map(|reply| Some(Done::Tree { reply }))
                         .map_err(refused);
+                        if session.take_settings_changed() {
+                            changed.store(true, Ordering::Release);
+                        }
                         if heard.send(Heard::Answered(client, request, answer)).is_err() {
                             return;
                         }
@@ -61,11 +69,15 @@ impl Lane {
                 }
             }
         });
-        Self { asked, gone }
+        Self { asked, gone, settings_changed }
     }
 
     pub(super) fn ask(&self, request: u64, operation: Request) {
         let _ = self.asked.send((request, operation));
+    }
+
+    pub(super) fn take_settings_changed(&self) -> bool {
+        self.settings_changed.swap(false, Ordering::AcqRel)
     }
 }
 

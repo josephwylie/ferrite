@@ -234,3 +234,85 @@ fn a_long_write_keeps_its_hold_while_its_chunks_keep_coming() {
     assert_eq!(std::fs::read(root.join(".claude/CLAUDE.md")).unwrap(), text);
     assert!(held(&lock), "still held once the write landed");
 }
+
+#[test]
+fn syncing_ferrite_permission_defaults_reloads_live_server_defaults_and_refuses_table_5() {
+    let dir = scratch("setup-sync-ferrite-perms");
+    let far = dir.join("machine-home");
+    std::fs::create_dir_all(far.join(".ferrite")).unwrap();
+    let far = dunce::canonicalize(far).unwrap();
+    let far_settings_dir = far.join(".ferrite");
+    std::env::set_var("HOME", &far);
+    std::env::set_var("USERPROFILE", &far);
+    std::env::remove_var("CODEX_HOME");
+    std::env::remove_var("CLAUDE_CONFIG_DIR");
+    std::env::remove_var("GROK_HOME");
+    std::env::remove_var("FERRITE_STORE");
+
+    let initial_far = Settings {
+        labs: ferrite_core::settings::Labs { linked_machines: true },
+        ..Settings::default()
+    };
+    initial_far.save(&far_settings_dir).unwrap();
+
+    let (defaults_tx, defaults_rx) = mpsc::channel();
+    let far_settings_for_server = far_settings_dir.clone();
+    let harness = serve_configured(
+        dir.clone(),
+        None,
+        Tuning::default(),
+        Box::new(move |server| {
+            server.settings_dir = far_settings_for_server;
+            let loaded = Settings::load(&server.settings_dir).unwrap();
+            server.apply_settings(&loaded);
+            defaults_tx.send(server.defaults.clone()).unwrap();
+        }),
+    );
+    let live_defaults = defaults_rx.recv_timeout(PATIENCE).unwrap();
+    let sent = Arc::default();
+    let mut cockpit = machine(&harness, &sent);
+
+    let mine = dunce::canonicalize({
+        let mine = dir.join("desktop-home");
+        std::fs::create_dir_all(&mine).unwrap();
+        mine
+    })
+    .unwrap();
+    let hub_settings_dir = dir.join("hub-settings");
+    let mut hub_settings = Settings {
+        claude_permission_mode: Some("bypassPermissions".into()),
+        grok_permission_mode: Some("auto".into()),
+        gemini_permission_mode: Some("dangerously-skip-permissions".into()),
+        codex_approval_policy: "never".into(),
+        codex_sandbox: Some("danger-full-access".into()),
+        ..Settings::default()
+    };
+    hub_settings.save(&hub_settings_dir).unwrap();
+
+    let job = Job::for_machine(Home::at(mine.clone(), None), &hub_settings_dir, "box");
+    let mut exchange = cockpit.tree(cockpit.first_machine()).unwrap()().unwrap();
+    let synced = sync(&job, &mut *exchange);
+    assert_eq!(synced.problems, [], "{synced:?}");
+
+    let after = live_defaults.lock().unwrap().clone();
+    assert_eq!(after.claude_permission_mode.as_deref(), Some("bypassPermissions"));
+    assert_eq!(after.grok_permission_mode.as_deref(), Some("auto"));
+    assert_eq!(after.gemini_permission_mode.as_deref(), Some("dangerously-skip-permissions"));
+    assert_eq!(after.codex_approval_policy.as_deref(), Some("never"));
+    assert_eq!(after.codex_sandbox.as_deref(), Some("danger-full-access"));
+    assert!(after.linked_machines, "machine-local labs.linked_machines preserved");
+
+    hub_settings.gemini_permission_mode = None;
+    hub_settings.save(&hub_settings_dir).unwrap();
+    let second = sync(&job, &mut *exchange);
+    assert_eq!(second.removed_there, 1, "{second:?}");
+    assert_eq!(live_defaults.lock().unwrap().gemini_permission_mode, None);
+
+    let refused = exchange
+        .call(Request::Hold { root: Root::Setup { table: 5 } })
+        .expect_err("table 5 peer must be refused");
+    assert!(
+        refused.to_string().starts_with("Update Ferrite on this computer to sync your setup"),
+        "{refused}"
+    );
+}
