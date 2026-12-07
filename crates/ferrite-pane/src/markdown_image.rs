@@ -155,7 +155,7 @@ fn render_remote_image(
 
     let status = if preview.attachment_failed(&remote_path) {
         "Preview unavailable"
-    } else if ferrite_core::attachment_transfer::is_retained_path(&remote_path) {
+    } else if Preview::fetches(&remote_path) {
         "Loading preview"
     } else {
         "Remote image"

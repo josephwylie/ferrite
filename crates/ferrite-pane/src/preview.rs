@@ -249,14 +249,19 @@ impl Preview {
         self.state.lock().unwrap().remote_files
     }
 
+    /// Whether the window fetches `path` from another machine to draw it
+    /// here: an attachment that machine retained, or an image by its path
+    /// there. Any other file opens in Files, read where it is.
+    pub fn fetches(path: &Path) -> bool {
+        ferrite_core::attachment_transfer::is_retained_path(path)
+            || crate::image_viewer::is_image(path)
+    }
+
     /// Queue a remote attachment's preview for the window's pump, and ring
     /// its bell when the preview is new (ADR 0041).
     pub fn request_attachment(&self, path: &Path) {
         let mut state = self.state.lock().unwrap();
-        if state.remote_files
-            && ferrite_core::attachment_transfer::is_retained_path(path)
-            && !state.attachments.contains_key(path)
-        {
+        if state.remote_files && Self::fetches(path) && !state.attachments.contains_key(path) {
             state
                 .attachments
                 .insert(path.to_path_buf(), AttachmentPreview::Queued);
@@ -460,7 +465,7 @@ impl Preview {
         {
             let mut state = self.state.lock().unwrap();
             if state.remote_files {
-                if ferrite_core::attachment_transfer::is_retained_path(&path) {
+                if Self::fetches(&path) {
                     if matches!(
                         state.attachments.get(&path),
                         None | Some(AttachmentPreview::Failed(_))
@@ -1064,9 +1069,28 @@ mod tests {
         assert_eq!(first.attachment_local(&path), Some(local));
         assert_eq!(other.attachment_local(&path), None);
         assert_eq!(other.take_attachment_requests()[0].0, path);
-        let workspace = PathBuf::from("/server/workspace/image.png");
-        assert_eq!(first.attachment_local(&workspace), None);
-        assert!(first.take_attachment_requests().is_empty());
+    }
+
+    /// An image anywhere on the other machine is fetched as a retained
+    /// attachment is. Any other file there is left to Files.
+    #[gpui::test]
+    fn a_remote_image_outside_the_attachment_store_is_fetched_and_other_files_are_not(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let preview = cx.update(Preview::new);
+        preview.set_remote_files(true);
+        let notes = PathBuf::from("/server/workspace/notes.md");
+        assert_eq!(preview.attachment_local(&notes), None);
+        assert!(preview.take_attachment_requests().is_empty());
+
+        let image = PathBuf::from(r"C:\Users\me\shots\proof.png");
+        assert_eq!(preview.attachment_local(&image), None);
+        let requests = preview.take_attachment_requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].0, image);
+        let local = PathBuf::from("/local-cache/proof.png");
+        preview.finish_attachment(&image, requests[0].1, Ok(local.clone()));
+        assert_eq!(preview.attachment_local(&image), Some(local));
     }
 
     #[gpui::test]

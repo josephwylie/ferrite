@@ -142,3 +142,23 @@ fn remote_attachment_bytes_and_previews_cross_the_bridge_without_polling_the_win
         .iter()
         .any(|message| message["request"]["action"] == "read"));
 }
+
+/// An image an agent wrote anywhere on its machine reaches the window,
+/// though the Server never retained it as an attachment.
+#[test]
+fn a_remote_image_outside_the_attachment_store_crosses_the_bridge() {
+    let harness = start("remote-inline-image");
+    let sent = Arc::default();
+    let mut cockpit = machine(&harness, &sent);
+    let image = harness.dir.join("shots").join("proof.png");
+    std::fs::create_dir_all(image.parent().unwrap()).unwrap();
+    let bytes = vec![7; ferrite_core::chunked::CHUNK_SIZE * 2 + 3];
+    std::fs::write(&image, &bytes).unwrap();
+    assert!(!ferrite_core::attachment_transfer::is_retained_path(&image));
+    let read = cockpit.read_attachment(cockpit.first_machine(), &image).unwrap();
+    assert_eq!(read.recv_timeout(PATIENCE).unwrap().unwrap(), bytes);
+
+    let absent = harness.dir.join("shots").join("absent.png");
+    let read = cockpit.read_attachment(cockpit.first_machine(), &absent).unwrap();
+    assert!(read.recv_timeout(PATIENCE).unwrap().is_err());
+}

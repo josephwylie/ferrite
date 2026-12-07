@@ -789,3 +789,23 @@ fn a_root_holding_the_link_that_is_the_home_directory_holds_it() {
     assert!(!serve::holds_dir(&resolved(&real).join("project"), &home));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A window reads a far file whole by its path there, a chunk at a time,
+/// and stops at the size it was told to bear.
+#[test]
+fn a_far_file_is_read_whole_by_its_path_up_to_a_size() {
+    let dir = scratch("read-file");
+    let mut far = Local::default();
+    for size in [0, 1, chunked::CHUNK_SIZE, chunked::CHUNK_SIZE * 2 + 3] {
+        let path = dir.join("shot one.png");
+        let bytes: Vec<u8> = (0..size).map(|at| at as u8).collect();
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(read_file(&mut far, &path, size as u64).unwrap(), bytes, "{size}");
+    }
+    let large = dir.join("large.png");
+    fs::write(&large, [0; 9]).unwrap();
+    let error = read_file(&mut far, &large, 8).unwrap_err();
+    assert!(error.to_string().contains("larger than"), "{error}");
+    assert!(read_file(&mut far, &dir.join("absent.png"), 8).is_err());
+    assert!(read_file(&mut far, Path::new("shot.png"), 8).is_err());
+}
