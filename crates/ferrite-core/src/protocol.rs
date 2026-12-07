@@ -1347,6 +1347,12 @@ pub enum ServerMessage {
         /// Absent from a Server from before restarts did.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instance: Option<String>,
+        /// How long this Server process has run: the executable it runs
+        /// is the one on disk then. A restart that hands the boot on keeps
+        /// `uptime_ms` and starts this again. Absent from a Server from
+        /// before restarts did, whose process runs as long as its boot.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance_uptime_ms: Option<u64>,
     },
     Snapshot(Snapshot),
     /// A watched Thread's log, from its start or after `after`.
@@ -2681,6 +2687,7 @@ pub fn welcome(
     server_id: crate::server::ServerId,
     now_ms: i64,
     instance: String,
+    instance_uptime_ms: u64,
 ) -> ServerMessage {
     ServerMessage::Welcome {
         generation: GENERATION,
@@ -2695,6 +2702,7 @@ pub fn welcome(
         server_id: Some(server_id),
         now_ms: Some(now_ms),
         instance: Some(instance),
+        instance_uptime_ms: Some(instance_uptime_ms),
     }
 }
 

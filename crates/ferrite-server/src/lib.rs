@@ -547,6 +547,9 @@ struct Server {
     /// This process among every Server's (`welcome`): a restart that hands
     /// the boot on keeps the boot and changes this.
     instance: String,
+    /// When this process started serving: a window reads from it which
+    /// build it runs, since its boot may have started in another.
+    started: Instant,
     /// Where every Session's tools are bound: a restart hurries the ones
     /// that wait.
     tools: Tools,
@@ -660,6 +663,7 @@ impl Server {
             restart: None,
             quiesce: handoff::QUIESCE,
             instance: handoff::instance(),
+            started: ferrite_core::clock::instant(),
             tools,
             api: Api::default(),
             default_provider: Provider::Claude,
@@ -809,15 +813,16 @@ impl Server {
                 ..
             } = message
             {
-                let uptime = protocol::ms_since(ferrite_core::clock::instant(), self.engine.boot());
+                let now = ferrite_core::clock::instant();
                 let welcome = protocol::welcome(
                     generation,
                     self.info.clone(),
                     self.engine.boot_id().into(),
-                    uptime,
+                    protocol::ms_since(now, self.engine.boot()),
                     self.id.clone(),
                     (self.clock)(),
                     self.instance.clone(),
+                    protocol::ms_since(now, self.started),
                 );
                 let accepted = !matches!(welcome, ServerMessage::Welcome { error: Some(_), .. });
                 let _ = client.connection.send(welcome);

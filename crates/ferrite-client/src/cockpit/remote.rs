@@ -161,7 +161,9 @@ pub enum ServerState {
         /// Which Server it is; `None` for a Server from before every
         /// Server had an id.
         id: Option<ServerId>,
-        /// When the Server started, on this side's clock.
+        /// When this Server process started, on this side's clock: it runs
+        /// its executable as that was then. A restart that hands the boot
+        /// on starts it again.
         since: Instant,
         /// How its wall clock reads on this side's.
         clock: ServerClock,
@@ -200,6 +202,8 @@ struct Attachment {
     id: Option<ServerId>,
     /// The Server's boot on this side's clock: `at_ms` counts from it.
     boot: Instant,
+    /// When the Server's process started, on this side's clock.
+    started: Instant,
     /// It welcomed this connection with `Capability::ForkOf`.
     names_fork_owners: bool,
 }
@@ -294,7 +298,7 @@ impl Remote {
             Some(attachment) => ServerState::Attached {
                 server: attachment.server.clone(),
                 id: attachment.id.clone(),
-                since: attachment.boot,
+                since: attachment.started,
                 clock: self.clock,
             },
             None if self.restart() == Some(&ServerRestart::Restarting) => ServerState::Restarting,
@@ -784,15 +788,19 @@ impl Remote {
             capabilities,
             server_id,
             instance,
+            instance_uptime_ms,
             ..
         } = welcome
         else {
             return None;
         };
         let now = ferrite_core::clock::instant();
-        let boot = now
-            .checked_sub(Duration::from_millis(uptime_ms.unwrap_or(0)))
-            .unwrap_or(now);
+        let ago = |ms: Option<u64>| {
+            now.checked_sub(Duration::from_millis(ms.unwrap_or(0)))
+                .unwrap_or(now)
+        };
+        let boot = ago(uptime_ms);
+        let started = ago(instance_uptime_ms.or(uptime_ms));
         let reached = Reached {
             boot_id: snapshot.boot_id.clone(),
             instance,
@@ -826,6 +834,7 @@ impl Remote {
             server,
             id: server_id,
             boot,
+            started,
             names_fork_owners: capabilities.contains(&Capability::ForkOf),
         });
         self.backoff = RETRY_FIRST;

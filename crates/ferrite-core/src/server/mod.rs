@@ -72,8 +72,9 @@ pub fn wants_restart(
 }
 
 /// A manual install may keep the same version. Compare the executable's
-/// modification time with this Server's boot, including older servers that
-/// do not advertise a build id. Never restart a different executable.
+/// modification time with when this Server's process `started`, including
+/// older servers that do not advertise a build id. Never restart a
+/// different executable.
 pub fn executable_replaced_since(
     app_executable: &std::path::Path,
     server: &ServerInfo,

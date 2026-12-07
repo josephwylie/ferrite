@@ -1843,6 +1843,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 server_id: None,
                 now_ms: None,
                 instance: None,
+                instance_uptime_ms: None,
             }),
         ),
         (
@@ -1860,6 +1861,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 server_id: None,
                 now_ms: None,
                 instance: None,
+                instance_uptime_ms: None,
             }),
         ),
         (
@@ -1877,6 +1879,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 server_id: Some(ServerId::new("0123456789abcdef0123456789abcdef")),
                 now_ms: Some(1_790_000_000_000),
                 instance: None,
+                instance_uptime_ms: None,
             }),
         ),
         (
@@ -2826,6 +2829,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 server_id: None,
                 now_ms: None,
                 instance: None,
+                instance_uptime_ms: None,
             }),
         ),
         (
@@ -2843,6 +2847,25 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 server_id: Some(ServerId::new("0123456789abcdef0123456789abcdef")),
                 now_ms: Some(1_790_000_000_000),
                 instance: Some("4f2c-18b0a6e1d2c3f400".into()),
+                instance_uptime_ms: None,
+            }),
+        ),
+        (
+            "welcome_instance_uptime",
+            Sample::Server(ServerMessage::Welcome {
+                generation: 1,
+                server: ServerInfo {
+                    version: "0.9.0".into(),
+                    executable: "/Applications/Ferrite.app/Contents/MacOS/ferrite".into(),
+                },
+                boot_id: "b-1".into(),
+                capabilities: vec![Capability::BrowserDispatch, Capability::ForkOf],
+                error: None,
+                uptime_ms: Some(61_000),
+                server_id: Some(ServerId::new("0123456789abcdef0123456789abcdef")),
+                now_ms: Some(1_790_000_000_000),
+                instance: Some("4f2c-18b0a6e1d2c3f400".into()),
+                instance_uptime_ms: Some(4_000),
             }),
         ),
         (
@@ -3451,12 +3474,12 @@ fn a_newer_generation_is_refused_with_unsupported_generation() {
         version: "0.9.0".into(),
         executable: "/bin/ferrite".into(),
     };
-    let ServerMessage::Welcome { error, .. } = welcome(generation, server.clone(), "b-1".into(), 0, ServerId::new("s-1"), 0, "i-1".into())
+    let ServerMessage::Welcome { error, .. } = welcome(generation, server.clone(), "b-1".into(), 0, ServerId::new("s-1"), 0, "i-1".into(), 0)
     else {
         panic!("a welcome");
     };
     assert_eq!(error.unwrap().code, ErrorCode::UnsupportedGeneration);
-    let ServerMessage::Welcome { error, .. } = welcome(GENERATION, server, "b-1".into(), 0, ServerId::new("s-1"), 0, "i-1".into()) else {
+    let ServerMessage::Welcome { error, .. } = welcome(GENERATION, server, "b-1".into(), 0, ServerId::new("s-1"), 0, "i-1".into(), 0) else {
         panic!("a welcome");
     };
     assert_eq!(error, None);

@@ -23,7 +23,7 @@ fn server_answering(
     reply: fn(&Op) -> Option<Result<Done, WireError>>,
 ) -> Receiver<Op> {
     server_welcoming(store, drop_at, reply, |_| {
-        Some(protocol::welcome(1, server_info(), "b-1".into(), 0, server_id(), 0, "i-1".into()))
+        Some(protocol::welcome(1, server_info(), "b-1".into(), 0, server_id(), 0, "i-1".into(), 0))
     })
 }
 
@@ -77,7 +77,7 @@ fn server_welcoming(
                     let connection = &connections[&id];
                     welcomed += 1;
                     let welcome = welcome(welcomed).unwrap_or_else(|| {
-                        protocol::welcome(1, server_info(), "b-1".into(), 0, server_id(), 0, "i-1".into())
+                        protocol::welcome(1, server_info(), "b-1".into(), 0, server_id(), 0, "i-1".into(), 0)
                     });
                     connection.send(welcome).unwrap();
                     connection
@@ -168,7 +168,7 @@ fn server_restarting(
                     let (boot_id, instance) = reached(n);
                     let connection = &connections[&id];
                     let mut welcome =
-                        protocol::welcome(1, server_info(), boot_id.into(), 0, server_id(), 0, String::new());
+                        protocol::welcome(1, server_info(), boot_id.into(), 0, server_id(), 0, String::new(), 0);
                     if let ServerMessage::Welcome { instance: sent, .. } = &mut welcome {
                         *sent = instance.map(Into::into);
                     }
@@ -522,6 +522,7 @@ fn whether_the_server_names_fork_owners_is_learned_on_every_attach() {
             server_id: None,
             now_ms: None,
             instance: None,
+            instance_uptime_ms: None,
         })
     });
     let mut remote = remote(&store);
@@ -714,6 +715,52 @@ fn a_command_the_server_does_not_know_reads_as_unsupported() {
     }
     .into();
     assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+}
+
+/// The window dates a Server's build from when its process started, not
+/// from its boot: a Server that a restart handed a minute-old boot to
+/// started a second ago, and `at_ms` still counts from the boot. A Server
+/// from before restarts did started with its boot.
+#[test]
+fn a_servers_build_dates_from_its_process_and_its_clock_from_its_boot() {
+    fn welcome(instance_uptime_ms: Option<u64>) -> ServerMessage {
+        ServerMessage::Welcome {
+            generation: 1,
+            server: server_info(),
+            boot_id: "b-1".into(),
+            capabilities: Vec::new(),
+            error: None,
+            uptime_ms: Some(60_000),
+            server_id: None,
+            now_ms: None,
+            instance: instance_uptime_ms.map(|_| "i-2".into()),
+            instance_uptime_ms,
+        }
+    }
+    let store = scratch("instance-start");
+    let taken = server_welcoming(&store, 1, |_| None, |n| {
+        Some(welcome([None, Some(1_000)][n - 1]))
+    });
+    let started = |remote: &Remote| match remote.state() {
+        ServerState::Attached { since, .. } => since.elapsed(),
+        state => panic!("not attached: {state:?}"),
+    };
+    let mut remote = remote(&store);
+    assert!(started(&remote) >= Duration::from_secs(60), "an older Server started with its boot");
+
+    let _ = remote.execute(Op::Interrupt {
+        thread: ThreadId::new(1),
+    });
+    assert!(taken.recv_timeout(Duration::from_secs(5)).is_ok());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !matches!(remote.state(), ServerState::Attached { .. }) {
+        assert!(Instant::now() < deadline, "never attached again");
+        remote.poll();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(started(&remote) < Duration::from_secs(30), "its process is a second old");
+    assert!(remote.boot().elapsed() >= Duration::from_secs(60), "its boot is a minute old");
+    let _ = std::fs::remove_dir_all(&store);
 }
 
 /// A Server's clock outlives its link (F-A4): what it stamped still reads
