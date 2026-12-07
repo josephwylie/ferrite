@@ -50,10 +50,14 @@ pub(crate) fn fitted_size((nw, nh): (u32, u32), max_w: f32, max_h: f32) -> (f32,
     ((nw * scale).max(1.0), (nh * scale).max(1.0))
 }
 
-pub(crate) fn resolve_gallery(urls: &[SharedUri], cwd: Option<&Path>) -> Vec<PathBuf> {
+pub(crate) fn resolve_gallery(
+    urls: &[SharedUri],
+    cwd: Option<&Path>,
+    remote: bool,
+) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = Vec::new();
     for url in urls {
-        if let Some(file) = FileLink::resolve(url.as_ref(), cwd) {
+        if let Some(file) = FileLink::resolve_on(url.as_ref(), cwd, remote) {
             if !paths.contains(&file.path) {
                 paths.push(file.path);
             }
@@ -69,8 +73,8 @@ pub(crate) fn render_image(
     _window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let file = FileLink::resolve(image.url.as_ref(), ctx.cwd.as_deref());
     let is_remote = ctx.preview.as_ref().is_some_and(Preview::remote_files);
+    let file = FileLink::resolve_on(image.url.as_ref(), ctx.cwd.as_deref(), is_remote);
 
     match file {
         Some(file) if is_remote => render_remote_image(ix, image, file.path, ctx, cx),
@@ -97,7 +101,7 @@ fn render_local_image(
         );
     };
     let tooltip = image_caption(&name, Some(facts));
-    let external_link = non_self_link(image, &path, ctx.cwd.as_deref());
+    let external_link = non_self_link(image, &path, ctx.cwd.as_deref(), false);
     render_loaded_file_card(
         FileCard {
             ix,
@@ -127,7 +131,7 @@ fn render_remote_image(
         .expect("remote_files requires a preview");
     let name = file_name(&remote_path);
     let label = image_label(image, Some(&name));
-    let external_link = non_self_link(image, &remote_path, ctx.cwd.as_deref());
+    let external_link = non_self_link(image, &remote_path, ctx.cwd.as_deref(), true);
 
     if let Some(local) = preview.attachment_local(&remote_path) {
         if let Some(facts) = image_facts(&local) {
@@ -190,7 +194,7 @@ fn render_remote_image(
         if let Some(link_url) = &external_link {
             on_link_click(link_url, event, window, cx);
         } else if let Some(preview) = &host {
-            let gallery = resolve_gallery(&state.read(cx).image_urls(), cwd.as_deref());
+            let gallery = resolve_gallery(&state.read(cx).image_urls(), cwd.as_deref(), true);
             preview.open(remote_path.clone(), None, &gallery, rect.get(), window, cx);
         }
     })
@@ -283,7 +287,11 @@ fn render_loaded_file_card(card: FileCard<'_>, ctx: &ImageContext, cx: &App) -> 
             if let Some(link_url) = &external_link {
                 on_link_click(link_url, event, window, cx);
             } else if let Some(preview) = &host {
-                let gallery = resolve_gallery(&state.read(cx).image_urls(), cwd.as_deref());
+                let gallery = resolve_gallery(
+                    &state.read(cx).image_urls(),
+                    cwd.as_deref(),
+                    preview.remote_files(),
+                );
                 preview.open(open_path.clone(), None, &gallery, rect.get(), window, cx);
             } else {
                 FileLink {
@@ -440,13 +448,18 @@ fn compact_row(label: &str, status: &'static str) -> Div {
         )
 }
 
-fn non_self_link(image: &ImageNode, path: &Path, cwd: Option<&Path>) -> Option<SharedString> {
+fn non_self_link(
+    image: &ImageNode,
+    path: &Path,
+    cwd: Option<&Path>,
+    remote: bool,
+) -> Option<SharedString> {
     let link = image.link.as_ref()?;
     let url = link.url.as_ref().trim();
     if url.is_empty() || url == image.url.as_ref().trim() {
         return None;
     }
-    if let Some(resolved) = FileLink::resolve(url, cwd) {
+    if let Some(resolved) = FileLink::resolve_on(url, cwd, remote) {
         if resolved.path == path {
             return None;
         }
@@ -531,11 +544,37 @@ mod tests {
         .map(SharedUri::from)
         .collect();
         assert_eq!(
-            resolve_gallery(&urls, Some(cwd)),
+            resolve_gallery(&urls, Some(cwd), false),
             vec![
                 PathBuf::from("/repo/shots/light.png"),
                 PathBuf::from("/abs/dark.png"),
                 PathBuf::from("/repo/shots/my shot.png"),
+            ]
+        );
+    }
+
+    /// A remote Thread's image paths are that machine's strings on every
+    /// platform: a Unix path gets no drive, `\` or this machine's home, and
+    /// a Windows one stays whole.
+    #[test]
+    fn remote_inline_image_paths_stay_the_remote_machines_strings() {
+        let urls: Vec<SharedUri> = [
+            "shots/light.png",
+            "/home/me/.ferrite/attachments/0123456789abcdef01234567/shot.png",
+            "~/shots/dark.png",
+            r"C:\Users\me\shot.png",
+        ]
+        .into_iter()
+        .map(SharedUri::from)
+        .collect();
+        let gallery = resolve_gallery(&urls, Some(Path::new("/home/me/repo")), true);
+        assert_eq!(
+            gallery.iter().map(|path| path.to_str().unwrap()).collect::<Vec<_>>(),
+            [
+                "/home/me/repo/shots/light.png",
+                "/home/me/.ferrite/attachments/0123456789abcdef01234567/shot.png",
+                "~/shots/dark.png",
+                r"C:\Users\me\shot.png",
             ]
         );
     }

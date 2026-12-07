@@ -21,6 +21,15 @@ pub struct FileLink {
 
 impl FileLink {
     pub fn resolve(destination: &str, cwd: Option<&Path>) -> Option<Self> {
+        Self::resolve_on(destination, cwd, false)
+    }
+
+    /// As `resolve`, where `remote` says `cwd` is another machine's: there
+    /// the path stays that machine's string. Absolute by either platform's
+    /// rules or under its `~` it is kept whole, else joined to `cwd` with
+    /// its separator. This machine's rules would give a `/home/...` a drive
+    /// on Windows, and the remote, asked for it, has no such file.
+    pub fn resolve_on(destination: &str, cwd: Option<&Path>, remote: bool) -> Option<Self> {
         let destination = destination.trim();
         if destination.is_empty() || destination.starts_with('#') {
             return None;
@@ -49,7 +58,16 @@ impl FileLink {
             let decoded = percent_encoding::percent_decode_str(raw)
                 .decode_utf8()
                 .unwrap_or(std::borrow::Cow::Borrowed(raw));
-            if let Some(rest) = decoded.strip_prefix("~/") {
+            if remote {
+                let path = PathBuf::from(decoded.as_ref());
+                if ferrite_core::attachment_transfer::has_any_root(&path)
+                    || decoded.starts_with("~/")
+                {
+                    path
+                } else {
+                    ferrite_core::attachment_transfer::join_remote(cwd?, &[&decoded])
+                }
+            } else if let Some(rest) = decoded.strip_prefix("~/") {
                 PathBuf::from(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?)
                     .join(rest)
             } else {
