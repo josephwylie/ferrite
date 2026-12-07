@@ -37,7 +37,9 @@ const CAPACITY: usize = 100;
 
 /// A Notice's identity: monotonic per launch, so "newer than" is an
 /// ordering the window can keep a watermark against.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct NoticeId(u64);
 
 impl NoticeId {
@@ -53,7 +55,7 @@ impl NoticeId {
 }
 
 /// One "Main finished" fact, for the bell, a toast, and the Pane's ring.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Notice {
     pub id: NoticeId,
     pub thread: ThreadId,
@@ -68,7 +70,9 @@ pub struct Notice {
 
 /// Identity of one live request. The handle scopes the provider's request
 /// serial to its Session generation; the Thread scopes it to one Activity.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct DecisionNoticeId {
     pub thread: ThreadId,
     pub handle: DecisionHandle,
@@ -76,7 +80,7 @@ pub struct DecisionNoticeId {
 
 /// The small distinction a notification surface needs before it opens the
 /// real Decision from Activity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RequestKind {
     Question,
     Permission,
@@ -84,7 +88,7 @@ pub enum RequestKind {
 
 /// An unread live Decision asking for the operator. Its actionable data stays
 /// in Activity; this record only owns attention and read state.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DecisionNotice {
     pub id: DecisionNoticeId,
     pub subject: Option<Subject>,
@@ -114,7 +118,7 @@ pub struct Frame<'a> {
     pub delegated: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Phase {
     /// Nothing owed.
     Quiet,
@@ -124,17 +128,48 @@ enum Phase {
     Deferred,
     /// Every descendant has settled and Main is idle: waiting out the
     /// grace for a provider that resumes Main on its own.
-    Grace(Instant),
+    Grace(#[serde(with = "crate::clock::carried")] Instant),
 }
 
+/// A restart carries them whole (`Serialize`): the boot goes on, and so do
+/// its Notices' ids, which a window keeps a watermark against.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Notifications {
     notices: VecDeque<Notice>,
+    #[serde(with = "by_id")]
     decisions: BTreeMap<DecisionNoticeId, DecisionNotice>,
     phases: BTreeMap<ThreadId, Phase>,
     next: u64,
     /// The last request's arrival number (`DecisionNotice::seq`).
     raised: u64,
     grace: Duration,
+}
+
+/// The Decision notices as a list: each holds its id, and a JSON key is a
+/// string.
+mod by_id {
+    use std::collections::BTreeMap;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use super::{DecisionNotice, DecisionNoticeId};
+
+    pub(super) fn serialize<S: Serializer>(
+        decisions: &BTreeMap<DecisionNoticeId, DecisionNotice>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(decisions.values())
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<BTreeMap<DecisionNoticeId, DecisionNotice>, D::Error> {
+        let decisions = Vec::<DecisionNotice>::deserialize(deserializer)?;
+        Ok(decisions
+            .into_iter()
+            .map(|decision| (decision.id.clone(), decision))
+            .collect())
+    }
 }
 
 impl Default for Notifications {

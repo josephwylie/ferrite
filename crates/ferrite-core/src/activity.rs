@@ -1022,7 +1022,7 @@ impl SubjectState {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct RuntimeState {
     transcript: transcript::Runtime,
     status: AgentStatus,
@@ -1058,7 +1058,7 @@ impl RuntimeState {
 /// Main's operator turn is out. A restart carries it to an Activity
 /// replayed from the same log (`Activity::restore_runtime`), which then
 /// reads as the one it was taken from.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct ActivityRuntime {
     generation: u64,
     connected: bool,
