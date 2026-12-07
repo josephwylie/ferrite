@@ -67,6 +67,7 @@ The operator settled these after approving the prototype.
 - Where the prototype guessed at wording, the app's real wording wins. The permission mode names are the app's, not "Accept edits", "Plan" and "Bypass permissions".
 - Subagent rows do not say whether the agent is Claude or Codex.
 - The pinned prompt band and the minimap ticks are removed from the app.
+- Narration, the prose an agent writes before more work in its turn, takes the answer's ink, not the prototype's `.t2`.
 - Where the prototype contradicts an ADR, the prototype wins and the ADR is updated.
 - Dark only. There is no light theme.
 

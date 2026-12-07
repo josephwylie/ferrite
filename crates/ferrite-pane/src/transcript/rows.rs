@@ -56,8 +56,9 @@ pub(crate) enum RowKind {
     /// (`RowShape::note`), standing a line under the prompt it follows.
     Note,
     /// Agent prose. `narration`: more work follows it in its turn, so it
-    /// is the agent talking while it works (muted, as the work is); the
-    /// turn's last prose, with no work after it, is its answer.
+    /// is the agent talking while it works (in the answer's ink, with no
+    /// actions); the turn's last prose, with no work after it, is its
+    /// answer.
     Answer {
         narration: bool,
     },
