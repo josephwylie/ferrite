@@ -567,7 +567,7 @@ impl CodexSession {
         Ok(Self {
             readers: Some(Readers {
                 stdout: reader.start(),
-                stderr: stderr.start(),
+                stderr: stderr.start("ferrite-codex-err"),
             }),
             shared,
             events,
@@ -603,7 +603,7 @@ impl CodexSession {
                 reader.sender = sender;
                 Readers {
                     stdout: reader.start(),
-                    stderr: stderr.start(),
+                    stderr: stderr.start("ferrite-codex-err"),
                 }
             },
         )?;
@@ -1228,7 +1228,7 @@ struct Reader {
 
 impl Reader {
     fn start(self) -> Reading<Option<Reader>> {
-        Reading::start(self.lines.parking(), move || self.run())
+        Reading::start("ferrite-codex", self.lines.parking(), move || self.run())
     }
 
     /// Read until the server's output ends (`None`: the Session has closed,

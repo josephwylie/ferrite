@@ -621,7 +621,7 @@ impl ClaudeSession {
         Ok(Self {
             readers: Some(Readers {
                 stdout: reader.start(),
-                stderr: stderr.start(),
+                stderr: stderr.start("ferrite-claude-err"),
             }),
             shared,
             cwd: carried.cwd,
@@ -651,7 +651,7 @@ impl ClaudeSession {
                 reader.sender = sender;
                 Readers {
                     stdout: reader.start(),
-                    stderr: stderr.start(),
+                    stderr: stderr.start("ferrite-claude-err"),
                 }
             },
         )?;
@@ -1076,7 +1076,7 @@ impl Reader {
     fn start(mut self) -> Reading<Option<Reader>> {
         self.shells.resume(&self.sender);
         self.menu.resume(&self.shared.stdin);
-        Reading::start(self.lines.parking(), move || self.run())
+        Reading::start("ferrite-claude", self.lines.parking(), move || self.run())
     }
 
     /// Read until the CLI's output ends (`None`: the Session has closed,

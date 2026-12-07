@@ -42,14 +42,19 @@ pub(crate) struct Reading<T> {
 }
 
 impl<T: Send + 'static> Reading<T> {
-    /// Run `read` on a thread of its own, the pipe `parking` stops read
-    /// again.
-    pub(crate) fn start(parking: Arc<Parking>, read: impl FnOnce() -> T + Send + 'static) -> Self {
+    /// Run `read` on a thread of its own, called `name` in crash reports,
+    /// the pipe `parking` stops read again.
+    pub(crate) fn start(
+        name: &str,
+        parking: Arc<Parking>,
+        read: impl FnOnce() -> T + Send + 'static,
+    ) -> Self {
         parking.resume();
-        Self {
-            thread: thread::spawn(read),
-            parking,
-        }
+        let thread = thread::Builder::new()
+            .name(name.into())
+            .spawn(read)
+            .expect("a reader thread starts");
+        Self { thread, parking }
     }
 }
 
@@ -185,8 +190,8 @@ impl Stderr {
         })
     }
 
-    pub(crate) fn start(self) -> Reading<Stderr> {
-        Reading::start(self.lines.parking(), move || self.run())
+    pub(crate) fn start(self, name: &str) -> Reading<Stderr> {
+        Reading::start(name, self.lines.parking(), move || self.run())
     }
 
     /// Read until the stream ends or a freeze stops it: either way the

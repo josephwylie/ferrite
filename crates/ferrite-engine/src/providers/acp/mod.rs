@@ -426,7 +426,7 @@ impl AcpSession {
         Ok(Self {
             readers: Some(Readers {
                 stdout: reader.start(),
-                stderr: stderr.start(),
+                stderr: stderr.start("ferrite-acp-err"),
             }),
             provider,
             dialect,
@@ -464,7 +464,7 @@ impl AcpSession {
                 reader.sender = sender;
                 Readers {
                     stdout: reader.start(),
-                    stderr: stderr.start(),
+                    stderr: stderr.start("ferrite-acp-err"),
                 }
             },
         )?;
@@ -1047,7 +1047,7 @@ impl Reader {
             let from = WatchFrom::Parked(parked);
             *lock(&self.watcher) = start(from, Arc::clone(&self.router), self.sender.clone());
         }
-        Reading::start(self.lines.parking(), move || self.run())
+        Reading::start("ferrite-acp", self.lines.parking(), move || self.run())
     }
 
     /// Read until the CLI's output ends (`None`) or a freeze stops it (the
