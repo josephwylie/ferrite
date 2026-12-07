@@ -50,6 +50,8 @@ mod commands;
 mod delete_tests;
 mod events;
 mod handoff;
+#[cfg(test)]
+mod handoff_tests;
 mod history;
 #[cfg(any(test, feature = "test-support"))]
 mod probe;
