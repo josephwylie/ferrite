@@ -442,6 +442,42 @@ fn claude_without_visuals_offers_only_next_steps() {
     }
 }
 
+/// The CLI's MCP request `message` to Ferrite's server, as control request
+/// `id`.
+fn mcp_request(id: &str, message: Value) -> Value {
+    json!({"type": "control_request", "request_id": id, "request": {
+        "subtype": "mcp_message", "server_name": "ferrite", "message": message}})
+}
+
+/// `next_steps` is answered with the end of the turn, so the agent stops
+/// there rather than writing on under its buttons.
+#[test]
+fn a_next_steps_call_is_told_the_turn_is_over() {
+    let host = dir().join("claude-next-steps.host.jsonl");
+    let _ = fs::remove_file(&host);
+    let output = [
+        json!({"type":"control_response","response":{"subtype":"success","request_id":"req_1","response":{}}}),
+        mcp_request("call", json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+            "name": "next_steps", "arguments": {"next": ["Commit these changes"]}}})),
+        json!({"type":"result","subtype":"success","is_error":false,"result":""}),
+    ].into_iter().map(|frame| frame.to_string()).collect::<Vec<_>>().join("\n");
+    let (program, env) = stub("claude", output, &host, None);
+    let session = ClaudeSession::spawn(ClaudeConfig {
+        program,
+        env,
+        ..Default::default()
+    })
+    .unwrap();
+    drain(session.events());
+    let lines = host_lines(&host, |lines| answer_to(lines, "call").is_some());
+    let result = &answer_to(&lines, "call").unwrap()["response"]["response"]["mcp_response"];
+    assert_eq!(result["id"], 2);
+    assert_eq!(result["result"]["isError"], false);
+    let answer = result["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(answer.contains("Your turn is over"), "{answer}");
+    assert!(answer.contains("without writing anything more"), "{answer}");
+}
+
 /// Pre-allowed on the command line, the CLI should never ask; if it does
 /// anyway, Ferrite allows it itself rather than raise a Decision.
 #[test]
