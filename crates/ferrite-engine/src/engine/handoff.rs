@@ -124,9 +124,9 @@ struct ThreadLive {
     stale: bool,
 }
 
-/// Why an open Thread cannot be frozen now. Each but a Session that is
-/// never handed over, or cannot go on, passes (`passes`): a restart waits
-/// for it, holding back anything new (`Engine::hold_for_restart`).
+/// Why an open Thread cannot be frozen now. Each passes (`passes`) but a
+/// Session that is never handed over or cannot go on: a restart waits for
+/// it, holding back anything new (`Engine::hold_for_restart`).
 #[derive(Debug)]
 pub enum Unfreezable {
     /// Its Session, or a managed Subagent's, is still starting.
@@ -146,8 +146,6 @@ pub enum Unfreezable {
     Asking,
     /// Its log cannot take what it holds.
     Store(String),
-    /// What it holds would not write down.
-    Carry(String),
     /// A Session would not be frozen now (`Session::freezable`).
     Session(io::Error),
 }
@@ -157,7 +155,6 @@ impl Unfreezable {
     pub fn passes(&self) -> bool {
         match self {
             Unfreezable::Session(error) => error.kind() == io::ErrorKind::WouldBlock,
-            Unfreezable::Carry(_) => false,
             _ => true,
         }
     }
@@ -174,7 +171,6 @@ impl std::fmt::Display for Unfreezable {
             Unfreezable::ReadingHistory => write!(f, "a Subagent's history is being read"),
             Unfreezable::Asking => write!(f, "a control or file search waits on its agent"),
             Unfreezable::Store(error) => write!(f, "its history cannot be saved: {error}"),
-            Unfreezable::Carry(error) => write!(f, "its state would not write down: {error}"),
             Unfreezable::Session(error) => write!(f, "its agent cannot be handed over: {error}"),
         }
     }
@@ -227,9 +223,10 @@ impl Engine {
     /// A restart is pending, or no longer is. While it is, nothing starts
     /// that would keep a Thread from being frozen: a Session, a Handover, a
     /// model or effort change, a rewind or fork, a Draft's Thread, a
-    /// managed Subagent. Each is refused in words (`RESTARTING`), the
-    /// prompt a start was for back in its Composer; a Thread whose Session
-    /// runs takes its prompts as ever.
+    /// managed Subagent, a watchdog's replacement. Each is refused in words
+    /// (`RESTARTING`). No snoozed Thread wakes and no title is written: the
+    /// Engine that follows does both. A Thread whose Session runs takes its
+    /// prompts as ever.
     pub fn hold_for_restart(&mut self, pending: bool) {
         self.restarting = pending;
     }
@@ -495,10 +492,9 @@ impl Engine {
             thread.report_store_error(error);
             return Err((taken, why));
         }
-        let managed_subagents = match serde_json::to_value(&thread.managed_subagents) {
-            Ok(records) => records,
-            Err(error) => return Err((taken, Unfreezable::Carry(error.to_string()))),
-        };
+        // Strings, numbers and wall times, under string keys.
+        let managed_subagents = serde_json::to_value(&thread.managed_subagents)
+            .expect("a managed Subagent's record writes down");
         let live = ThreadLive {
             resume_lost: thread.resume_lost,
             history_errors: thread.history_errors.clone(),
@@ -586,7 +582,7 @@ impl Engine {
             match engine.take_over(handoff) {
                 Ok(taken) => failures.extend(engine.take_back(id, taken)),
                 Err(error) => {
-                    // Its Sessions went with the hand-off: their processes end.
+                    // Its Sessions' hand-offs are dropped: their processes end.
                     ferrite_core::log!("thread {id}: not taken over, reopened: {error}");
                     if let Err(error) = engine.reopen(id, None) {
                         ferrite_core::log!("thread {id}: could not be reopened: {error}");
@@ -741,12 +737,7 @@ impl Engine {
                 thread.agent_launch(thread.provider),
             );
             match self.spawner.thaw(request, handoff) {
-                Ok(session) => {
-                    thread.session = Some(SessionLifecycle::ready(session));
-                    if resend {
-                        resend_held(thread, self.suggestions_enabled);
-                    }
-                }
+                Ok(session) => thread.session = Some(SessionLifecycle::ready(session)),
                 Err(error) => failures.push(ThawFailure {
                     thread: id,
                     subagent: None,
@@ -788,6 +779,13 @@ impl Engine {
         }
         for failure in &failures {
             self.end_session_frozen(id, failure.subagent.as_deref(), &failure.error);
+        }
+        if resend {
+            // Thawed, or never frozen: a Session that refused runs on.
+            let running = self.threads.get_mut(&id).filter(|thread| thread.session.is_some());
+            if let Some(thread) = running {
+                resend_held(thread, self.suggestions_enabled);
+            }
         }
         failures
     }
