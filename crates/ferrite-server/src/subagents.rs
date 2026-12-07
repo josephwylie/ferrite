@@ -1,6 +1,6 @@
 //! Server runtime for local/remote managed subagents and ACP MCP tool dispatch.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,8 +21,8 @@ use ferrite_core::wake::{Outcome as WakeOutcome, Source as WakeSource, Wake};
 use ferrite_core::{DecisionAnswer, SessionEvent, ThreadId, TurnOutcome};
 use ferrite_engine::api::schema::{
     MachineParams, SubagentHostAnswerParams, SubagentHostParams, SubagentHostPollParams,
-    SubagentHostStartParams, SubagentListParams, SubagentParams, SubagentStartParams,
-    ThreadStartParams, ToolsCallParams, ToolsListParams,
+    SubagentHostSendParams, SubagentHostStartParams, SubagentListParams, SubagentParams,
+    SubagentSendParams, SubagentStartParams, ThreadStartParams, ToolsCallParams, ToolsListParams,
 };
 use ferrite_engine::api::tools::Answer;
 use ferrite_engine::api::{ApiError, CallerId, Code, Method};
@@ -51,7 +51,9 @@ struct PollWaiter {
 
 struct HostedSubagent {
     session: Option<SessionLifecycle>,
-    pending_prompt: Option<String>,
+    pending_prompts: VecDeque<String>,
+    turn_active: bool,
+    next_steer_seq: u64,
     events: Vec<(u64, WireInput)>,
     next_seq: u64,
     done: bool,
@@ -81,6 +83,7 @@ impl SubagentRuntime {
 
 enum RemoteControl {
     Answer { decision: String, answer: WireAnswer },
+    Send { message: String },
 }
 
 #[derive(Default)]
@@ -177,6 +180,56 @@ impl RemoteSubagentSession {
                 });
         }
     }
+    fn send_followup(&self, message: String) -> io::Result<()> {
+        if self.finished.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "remote subagent session is closed",
+            ));
+        }
+        let target = self
+            .stop_state
+            .lock()
+            .ok()
+            .and_then(|state| state.target.clone());
+        if let Some((server, host_id)) = target {
+            let peers = Arc::clone(&self.peers);
+            let events_tx = self.events_tx.clone();
+            let _ = thread::Builder::new()
+                .name("ferrite-remote-subagent-send".into())
+                .spawn(move || {
+                    ferrite_core::spawn::serve_the_operator();
+                    if let Err(err) = peers.call(
+                        &server,
+                        Method::SubagentHostSend(SubagentHostSendParams {
+                            subagent: host_id,
+                            message,
+                        }),
+                    ) {
+                        let detail = format_peer_failure(server.as_str(), &err);
+                        ferrite_core::log!("remote subagent follow-up send failed: {detail}");
+                        let _ = events_tx.send(SessionEvent::Activity(
+                            ferrite_core::activity::ActivityEvent::MainContent {
+                                id: None,
+                                event: ferrite_core::activity::ExecutionEvent::Notice {
+                                    text: format!(
+                                        "Follow-up message did not reach remote subagent: {detail}"
+                                    ),
+                                },
+                            },
+                        ));
+                        let _ = events_tx.send(SessionEvent::TurnEnded {
+                            outcome: TurnOutcome::Error(detail),
+                            cost_usd: None,
+                        });
+                    }
+                });
+            return Ok(());
+        }
+        self.control_tx
+            .send(RemoteControl::Send { message })
+            .map_err(|_| io::Error::other("remote subagent worker ended"))
+    }
 }
 
 impl Session for RemoteSubagentSession {
@@ -185,14 +238,21 @@ impl Session for RemoteSubagentSession {
     }
 
     fn send(&mut self, text: &str) -> io::Result<()> {
-        let tx = self
+        let initial = self
             .prompt_tx
             .lock()
             .map_err(|_| io::Error::other("remote subagent prompt lock poisoned"))?
-            .take()
-            .ok_or_else(|| io::Error::other("remote subagent already started"))?;
-        tx.send(text.to_string())
-            .map_err(|_| io::Error::other("remote subagent worker ended"))
+            .take();
+        if let Some(tx) = initial {
+            return tx
+                .send(text.to_string())
+                .map_err(|_| io::Error::other("remote subagent worker ended"));
+        }
+        self.send_followup(text.to_string())
+    }
+
+    fn enqueue(&mut self, _client_id: &str, text: &str) -> io::Result<()> {
+        self.send_followup(text.to_string())
     }
 
     fn interrupt(&mut self) -> io::Result<()> {
@@ -354,17 +414,33 @@ fn run_remote_subagent(
     let mut consecutive_errors = 0u32;
 
     while !is_stopped(&stop_state) {
-        while let Ok(RemoteControl::Answer { decision, answer }) = control_rx.try_recv() {
-            if let Err(err) = peers.call(
-                &peer.server,
-                Method::SubagentHostAnswer(SubagentHostAnswerParams {
-                    subagent: host_id.clone(),
-                    decision,
-                    answer,
-                }),
-            ) {
-                let detail = format_peer_failure(&spec.machine, &err);
-                ferrite_core::log!("remote subagent decision answer failed: {detail}");
+        while let Ok(ctrl) = control_rx.try_recv() {
+            match ctrl {
+                RemoteControl::Answer { decision, answer } => {
+                    if let Err(err) = peers.call(
+                        &peer.server,
+                        Method::SubagentHostAnswer(SubagentHostAnswerParams {
+                            subagent: host_id.clone(),
+                            decision,
+                            answer,
+                        }),
+                    ) {
+                        let detail = format_peer_failure(&spec.machine, &err);
+                        ferrite_core::log!("remote subagent decision answer failed: {detail}");
+                    }
+                }
+                RemoteControl::Send { message } => {
+                    if let Err(err) = peers.call(
+                        &peer.server,
+                        Method::SubagentHostSend(SubagentHostSendParams {
+                            subagent: host_id.clone(),
+                            message,
+                        }),
+                    ) {
+                        let detail = format_peer_failure(&spec.machine, &err);
+                        ferrite_core::log!("remote subagent follow-up send failed: {detail}");
+                    }
+                }
             }
         }
 
@@ -387,15 +463,15 @@ fn run_remote_subagent(
                         if let Ok(wire) = serde_json::from_value::<WireInput>(item["event"].clone())
                         {
                             if let Some(event) = decode_session_event(&wire) {
-                                let ended = matches!(event, SessionEvent::TurnEnded { .. });
-                                if ended {
+                                let closed = matches!(event, SessionEvent::Closed { .. });
+                                if closed {
                                     finished.store(true, Ordering::Release);
                                 }
                                 if events_tx.send(event).is_err() {
                                     finished.store(true, Ordering::Release);
                                     return;
                                 }
-                                if ended {
+                                if closed {
                                     return;
                                 }
                             }
@@ -404,9 +480,8 @@ fn run_remote_subagent(
                 }
                 if val["done"].as_bool() == Some(true) {
                     finished.store(true, Ordering::Release);
-                    let _ = events_tx.send(SessionEvent::TurnEnded {
-                        outcome: TurnOutcome::Completed,
-                        cost_usd: None,
+                    let _ = events_tx.send(SessionEvent::Closed {
+                        reason: "remote subagent ended".into(),
                     });
                     return;
                 }
@@ -616,6 +691,37 @@ impl Server {
         Ok(json!({ "subagents": subagents }))
     }
 
+    pub(super) fn api_subagent_send(
+        &mut self,
+        from: Option<ThreadId>,
+        params: SubagentSendParams,
+    ) -> Result<Value, ApiError> {
+        let parent = params
+            .thread
+            .or(from)
+            .ok_or_else(|| ApiError::new(Code::InvalidRequest, "Pass `thread` or call from inside a Thread."))?;
+        self.open_thread(parent)?;
+        let message = params.message.trim().to_string();
+        if message.is_empty() {
+            return Err(ApiError::new(
+                Code::InvalidRequest,
+                "Pass `message`: what to send to the subagent.",
+            ));
+        }
+        let info = self
+            .engine
+            .send_managed_subagent(parent, &params.subagent, message, params.notify)
+            .map_err(|err| {
+                let code = if err.kind() == io::ErrorKind::NotFound {
+                    Code::UnknownSubagent
+                } else {
+                    Code::Failed
+                };
+                ApiError::new(code, err.to_string())
+            })?;
+        Ok(json!({ "subagent": info }))
+    }
+
     pub(super) fn api_subagent_stop(
         &mut self,
         from: Option<ThreadId>,
@@ -668,12 +774,14 @@ impl Server {
             })
             .map_err(|err| ApiError::new(Code::Failed, err.to_string()))?;
 
-        let mut pending_prompt = Some(params.task);
+        let mut pending_prompts = VecDeque::from([params.task]);
+        let mut turn_active = false;
         if let Some(session) = lifecycle.session_mut() {
-            if let Some(prompt) = pending_prompt.take() {
+            if let Some(prompt) = pending_prompts.pop_front() {
                 session
                     .send(&prompt)
                     .map_err(|err| ApiError::new(Code::Failed, err.to_string()))?;
+                turn_active = true;
             }
         }
 
@@ -682,7 +790,9 @@ impl Server {
             id.clone(),
             HostedSubagent {
                 session: Some(lifecycle),
-                pending_prompt,
+                pending_prompts,
+                turn_active,
+                next_steer_seq: 0,
                 events: Vec::new(),
                 next_seq: 0,
                 done: false,
@@ -758,19 +868,87 @@ impl Server {
         Ok(json!({ "ok": true }))
     }
 
+    pub(super) fn api_subagent_host_send(
+        &mut self,
+        params: SubagentHostSendParams,
+    ) -> Result<Value, ApiError> {
+        let hosted = self
+            .subagents
+            .hosted
+            .get_mut(&params.subagent)
+            .ok_or_else(|| {
+                ApiError::new(
+                    Code::UnknownSubagent,
+                    format!("No hosted subagent '{}' on this server.", params.subagent),
+                )
+            })?;
+        let message = params.message.trim().to_string();
+        if message.is_empty() {
+            return Err(ApiError::new(
+                Code::InvalidRequest,
+                "Pass `message`: what to send to the hosted subagent.",
+            ));
+        }
+        if hosted.done {
+            return Err(ApiError::new(
+                Code::Failed,
+                "Hosted subagent session is closed.",
+            ));
+        }
+        let Some(lifecycle) = hosted.session.as_mut() else {
+            return Err(ApiError::new(
+                Code::Failed,
+                "Hosted subagent session is no longer running.",
+            ));
+        };
+        hosted.ended_at = None;
+        if lifecycle.is_starting() {
+            hosted.pending_prompts.push_back(message);
+        } else if let Some(session) = lifecycle.session_mut() {
+            if hosted.turn_active {
+                hosted.next_steer_seq = hosted.next_steer_seq.saturating_add(1);
+                let steer_id = format!("{}:msg:{}", params.subagent, hosted.next_steer_seq);
+                match session.enqueue(&steer_id, &message) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == io::ErrorKind::Unsupported => {
+                        session
+                            .send(&message)
+                            .map_err(|e| ApiError::new(Code::Failed, e.to_string()))?;
+                    }
+                    Err(err) => return Err(ApiError::new(Code::Failed, err.to_string())),
+                }
+            } else {
+                session
+                    .send(&message)
+                    .map_err(|err| ApiError::new(Code::Failed, err.to_string()))?;
+                hosted.turn_active = true;
+            }
+        } else {
+            return Err(ApiError::new(
+                Code::Failed,
+                "Hosted subagent session is no longer running.",
+            ));
+        }
+        Ok(json!({ "ok": true }))
+    }
+
     pub(super) fn api_subagent_host_stop(
         &mut self,
         params: SubagentHostParams,
     ) -> Result<Value, ApiError> {
         if let Some(hosted) = self.subagents.hosted.get_mut(&params.subagent) {
-            if let Some(session) = hosted
-                .session
-                .as_mut()
-                .and_then(SessionLifecycle::session_mut)
-            {
-                let _ = session.interrupt();
+            if hosted.turn_active {
+                if let Some(session) = hosted
+                    .session
+                    .as_mut()
+                    .and_then(SessionLifecycle::session_mut)
+                {
+                    let _ = session.interrupt();
+                }
             }
             hosted.session = None;
+            hosted.pending_prompts.clear();
+            hosted.turn_active = false;
             hosted.done = true;
             hosted.ended_at = Some(Instant::now());
             let waiters = std::mem::take(&mut hosted.waiters);
@@ -954,10 +1132,32 @@ impl Server {
                 if lifecycle.is_starting() {
                     match lifecycle.poll() {
                         Ok(true) => {
-                            if let (Some(session), Some(prompt)) =
-                                (lifecycle.session_mut(), hosted.pending_prompt.take())
-                            {
-                                if let Err(err) = session.send(&prompt) {
+                            let prompts: Vec<String> = hosted.pending_prompts.drain(..).collect();
+                            if let Some(session) = lifecycle.session_mut() {
+                                let mut failed = None;
+                                for (idx, prompt) in prompts.into_iter().enumerate() {
+                                    let res = if idx == 0 {
+                                        session.send(&prompt)
+                                    } else {
+                                        hosted.next_steer_seq =
+                                            hosted.next_steer_seq.saturating_add(1);
+                                        let steer_id =
+                                            format!("{id}:msg:{}", hosted.next_steer_seq);
+                                        match session.enqueue(&steer_id, &prompt) {
+                                            Ok(()) => Ok(()),
+                                            Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+                                                session.send(&prompt)
+                                            }
+                                            Err(e) => Err(e),
+                                        }
+                                    };
+                                    if let Err(err) = res {
+                                        failed = Some(err);
+                                        break;
+                                    }
+                                    hosted.turn_active = true;
+                                }
+                                if let Some(err) = failed {
                                     push_hosted_event(
                                         hosted,
                                         &SessionEvent::TurnEnded {
@@ -965,6 +1165,7 @@ impl Server {
                                             cost_usd: None,
                                         },
                                     );
+                                    hosted.turn_active = false;
                                     hosted.done = true;
                                     hosted.ended_at = Some(now);
                                     hosted.session = None;
@@ -998,17 +1199,22 @@ impl Server {
                 }
             }
             if !drained.is_empty() {
-                let mut finish = false;
+                let mut closed = false;
                 for event in drained {
-                    if matches!(
-                        event,
-                        SessionEvent::TurnEnded { .. } | SessionEvent::Closed { .. }
-                    ) {
-                        finish = true;
+                    match &event {
+                        SessionEvent::TurnEnded { .. } => {
+                            hosted.turn_active = false;
+                            hosted.ended_at = Some(now);
+                        }
+                        SessionEvent::Closed { .. } => {
+                            closed = true;
+                        }
+                        _ => {}
                     }
                     push_hosted_event(hosted, &event);
                 }
-                if finish {
+                if closed {
+                    hosted.turn_active = false;
                     hosted.done = true;
                     hosted.ended_at = Some(now);
                     hosted.session = None;
@@ -1027,7 +1233,7 @@ impl Server {
             }
             hosted.waiters = waiting;
 
-            if hosted.done
+            if !hosted.turn_active
                 && hosted.waiters.is_empty()
                 && hosted
                     .ended_at

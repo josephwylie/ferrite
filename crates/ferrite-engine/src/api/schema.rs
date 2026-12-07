@@ -290,6 +290,8 @@ operations! {
         "List managed Subagents of a Thread.";
     SubagentStop(SubagentParams) => "subagent.stop", ["subagent"], Operator,
         "Stop one running managed Subagent without interrupting its parent Thread.";
+    SubagentSend(SubagentSendParams) => "subagent.send", ["subagent", "message"], Operator,
+        "Send a follow-up message or mid-turn steer to a live managed Subagent.";
     SubagentHostStart(SubagentHostStartParams) => "subagent.host_start", ["task"], Operator,
         "Host an ephemeral remote Subagent Session on this Server without creating a Thread.";
     SubagentHostPoll(SubagentHostPollParams) => "subagent.host_poll", ["subagent"], Anyone,
@@ -298,6 +300,8 @@ operations! {
         "Answer a pending Decision on a hosted remote Subagent Session.";
     SubagentHostStop(SubagentHostParams) => "subagent.host_stop", ["subagent"], Operator,
         "Stop a hosted remote Subagent Session.";
+    SubagentHostSend(SubagentHostSendParams) => "subagent.host_send", ["subagent", "message"], Operator,
+        "Send a follow-up message or mid-turn steer to a hosted remote Subagent Session.";
     ToolsList(ToolsListParams) => "tools.list", [], Anyone,
         "List the Ferrite tools offered to a Thread.";
     ToolsCall(ToolsCallParams) => "tools.call", ["tool"], Operator,
@@ -1106,6 +1110,20 @@ pub struct SubagentParams {
     pub notify: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SubagentSendParams {
+    /// Parent Thread; the calling Thread when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<ThreadId>,
+    /// Managed subagent id (`sub-1`).
+    pub subagent: String,
+    /// Follow-up message or steering instruction for the subagent.
+    pub message: String,
+    /// Wake the parent Thread when the follow-up turn finishes asynchronously.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notify: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SubagentListParams {
     /// Parent Thread; the calling Thread when absent.
@@ -1149,6 +1167,12 @@ pub struct SubagentHostAnswerParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SubagentHostParams {
     pub subagent: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SubagentHostSendParams {
+    pub subagent: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

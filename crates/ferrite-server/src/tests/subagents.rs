@@ -523,3 +523,229 @@ fn remote_spawning_requires_linked_machines_and_enforces_parent_mode_cap() {
     );
     assert_eq!(unknown_caller["error"]["code"], "unknown_thread", "{unknown_caller}");
 }
+
+#[test]
+fn local_and_remote_subagent_send_supports_multi_turn_and_async_default() {
+    // 1. Local multi-turn (default async mode, no `mode` passed)
+    let harness = start("subagents-multiturn-local");
+    let mut window = attach(&harness.address);
+    let (thread, parent_agent) = open(&mut window, &harness);
+    window.watch(thread, None);
+
+    let spawned = call_as_agent(
+        &harness,
+        thread,
+        "tools.call",
+        serde_json::json!({
+            "tool": "spawn_subagent",
+            "arguments": {
+                "provider": "gemini",
+                "title": "Iterative Reviewer",
+                "task": "First pass audit"
+            }
+        }),
+    );
+    assert_eq!(spawned["result"]["is_error"], false, "{spawned}");
+    let spawned_payload: serde_json::Value =
+        serde_json::from_str(spawned["result"]["text"].as_str().unwrap()).unwrap();
+    let sub_id = spawned_payload["subagentId"].as_str().unwrap().to_string();
+    assert_eq!(spawned_payload["status"], "working");
+    assert_eq!(spawned_payload["canMessage"], true);
+
+    let child_session = harness.sessions.recv_timeout(PATIENCE).unwrap();
+    let launches_before = harness.launches.lock().unwrap().len();
+    child_session.send(text("Pass 1 complete.")).unwrap();
+    child_session
+        .send(SessionEvent::TurnEnded {
+            outcome: TurnOutcome::Completed,
+            cost_usd: None,
+        })
+        .unwrap();
+
+    window.until(|w| !wakes_in(w, thread).is_empty());
+    let (_, wake1) = wakes_in(&window, thread).remove(0);
+    assert!(wake1.contains("Pass 1 complete."), "{wake1}");
+
+    // Follow-up turn on the SAME warm subagent session (no new launch).
+    let followup = call_as_agent(
+        &harness,
+        thread,
+        "tools.call",
+        serde_json::json!({
+            "tool": "subagent_send",
+            "arguments": {
+                "subagentId": sub_id,
+                "message": "Now check error paths too."
+            }
+        }),
+    );
+    assert_eq!(followup["result"]["is_error"], false, "{followup}");
+    let followup_payload: serde_json::Value =
+        serde_json::from_str(followup["result"]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(followup_payload["status"], "working");
+    assert_eq!(
+        harness.launches.lock().unwrap().len(),
+        launches_before,
+        "subagent_send must reuse the live session, not spawn a new one"
+    );
+    until("follow-up delivered to child", || {
+        harness
+            .told
+            .lock()
+            .unwrap()
+            .prompts
+            .iter()
+            .any(|p| p == "Now check error paths too.")
+    });
+
+    // Mid-turn steer while the child is working on Turn 2.
+    let steer = call_as_agent(
+        &harness,
+        thread,
+        "tools.call",
+        serde_json::json!({
+            "tool": "subagent_send",
+            "arguments": {
+                "subagentId": sub_id,
+                "message": "Also check panics."
+            }
+        }),
+    );
+    assert_eq!(steer["result"]["is_error"], false, "{steer}");
+
+    // Main finishes its wake-1 turn and goes idle before Turn 2 wakes it again.
+    parent_agent
+        .send(SessionEvent::TurnEnded {
+            outcome: TurnOutcome::Completed,
+            cost_usd: None,
+        })
+        .unwrap();
+
+    child_session.send(text("Pass 2 checked errors and panics.")).unwrap();
+    child_session
+        .send(SessionEvent::TurnEnded {
+            outcome: TurnOutcome::Completed,
+            cost_usd: None,
+        })
+        .unwrap();
+
+    window.until(|w| wakes_in(w, thread).len() >= 2);
+    let wakes = wakes_in(&window, thread);
+    assert!(wakes[1].1.contains("Pass 2 checked errors and panics."), "{wakes:?}");
+
+    // Stopping the warm subagent tears down its session; further sends fail cleanly.
+    let stopped = call_as_agent(
+        &harness,
+        thread,
+        "tools.call",
+        serde_json::json!({
+            "tool": "subagent_stop",
+            "arguments": { "subagentId": sub_id }
+        }),
+    );
+    assert_eq!(stopped["result"]["is_error"], false, "{stopped}");
+    let after_stop = call_as_agent(
+        &harness,
+        thread,
+        "tools.call",
+        serde_json::json!({
+            "tool": "subagent_send",
+            "arguments": {
+                "subagentId": sub_id,
+                "message": "Are you still there?"
+            }
+        }),
+    );
+    assert_eq!(after_stop["result"]["is_error"], true, "{after_stop}");
+
+    // 2. Remote multi-turn on peer machine `pc`
+    let (parent, peer, mut remote_window, remote_thread, remote_parent_agent) =
+        two_servers("subagents-multiturn-remote");
+    let started = call_as_agent(
+        &parent,
+        remote_thread,
+        "tools.call",
+        serde_json::json!({
+            "tool": "spawn_subagent",
+            "arguments": {
+                "provider": "codex",
+                "machine": "pc",
+                "checkout": peer.dir,
+                "title": "Remote Multi",
+                "task": "Remote step 1"
+            }
+        }),
+    );
+    assert_eq!(started["result"]["is_error"], false, "{started}");
+    let remote_payload: serde_json::Value =
+        serde_json::from_str(started["result"]["text"].as_str().unwrap()).unwrap();
+    let remote_sub_id = remote_payload["subagentId"].as_str().unwrap().to_string();
+
+    let remote_session = peer.sessions.recv_timeout(PATIENCE).unwrap();
+    let peer_launches = peer.launches.lock().unwrap().len();
+    until("remote step 1 delivered", || {
+        peer.told.lock().unwrap().prompts == ["Remote step 1"]
+    });
+    remote_session.send(text("Remote 1 done.")).unwrap();
+    remote_session
+        .send(SessionEvent::TurnEnded {
+            outcome: TurnOutcome::Completed,
+            cost_usd: None,
+        })
+        .unwrap();
+
+    remote_window.until(|w| !wakes_in(w, remote_thread).is_empty());
+    assert!(wakes_in(&remote_window, remote_thread)[0]
+        .1
+        .contains("Remote 1 done."));
+
+    let remote_followup = call_as_agent(
+        &parent,
+        remote_thread,
+        "tools.call",
+        serde_json::json!({
+            "tool": "subagent_send",
+            "arguments": {
+                "subagentId": remote_sub_id,
+                "message": "Remote step 2"
+            }
+        }),
+    );
+    assert_eq!(remote_followup["result"]["is_error"], false, "{remote_followup}");
+    until("remote step 2 delivered", || {
+        peer.told
+            .lock()
+            .unwrap()
+            .prompts
+            .iter()
+            .any(|p| p == "Remote step 2")
+    });
+    assert_eq!(
+        peer.launches.lock().unwrap().len(),
+        peer_launches,
+        "remote subagent_send must reuse the warm hosted session"
+    );
+    assert_eq!(thread_count(&peer), 0);
+
+    // Main finishes its wake-1 turn and goes idle before Remote Turn 2 wakes it.
+    remote_parent_agent
+        .send(SessionEvent::TurnEnded {
+            outcome: TurnOutcome::Completed,
+            cost_usd: None,
+        })
+        .unwrap();
+
+    remote_session.send(text("Remote 2 done.")).unwrap();
+    remote_session
+        .send(SessionEvent::TurnEnded {
+            outcome: TurnOutcome::Completed,
+            cost_usd: None,
+        })
+        .unwrap();
+
+    remote_window.until(|w| wakes_in(w, remote_thread).len() >= 2);
+    assert!(wakes_in(&remote_window, remote_thread)[1]
+        .1
+        .contains("Remote 2 done."));
+    assert_eq!(thread_count(&peer), 0);
+}

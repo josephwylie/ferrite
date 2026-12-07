@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
 
+use ferrite_core::activity::{ActivityEvent, ExecutionEvent};
 use ferrite_core::provider::Provider;
 use ferrite_core::spawn::{AgentEnvironment, NoConsoleWindow};
 use ferrite_core::{
@@ -73,6 +74,10 @@ pub(crate) struct Dialect {
     >,
     /// Native tool names that wake `start_subagent_watcher` immediately.
     pub watcher_trigger_tools: &'static [&'static str],
+    /// Whether sending `session/prompt` while a turn runs steers that turn
+    /// natively (superseding the previous in-flight prompt RPC) rather than
+    /// queueing locally until the turn ends.
+    pub steers: bool,
 }
 
 pub(crate) fn dialect(provider: Provider) -> &'static Dialect {
@@ -417,7 +422,14 @@ impl AcpSession {
         send_prompt(&self.wire, &self.events_tx, text, None)
     }
 
+    pub fn steers(&self) -> bool {
+        self.dialect.steers
+    }
+
     pub fn enqueue(&mut self, client_id: &str, text: &str) -> io::Result<()> {
+        if self.dialect.steers {
+            return send_prompt(&self.wire, &self.events_tx, text, Some(client_id));
+        }
         let queued = {
             let mut wire = lock(&self.wire);
             if wire.prompts.is_empty() {
@@ -868,7 +880,8 @@ fn dispatch(
                 }
                 let ended = match &event {
                     SessionEvent::TurnEnded { outcome, .. } => {
-                        if lock(wire).prompts.pop_front().is_none() {
+                        let mut wire = lock(wire);
+                        if wire.prompts.pop_front().is_none() || !wire.prompts.is_empty() {
                             continue;
                         }
                         Some(outcome.clone())
@@ -893,27 +906,37 @@ fn dispatch(
             let Some(id) = id.as_u64() else {
                 return;
             };
-            let prompt = {
+            let (prompt, still_running) = {
                 let mut wire = lock(wire);
                 if wire.loading == Some(id) {
                     wire.loading = None;
                 }
                 let at = wire.prompts.iter().position(|prompt| *prompt == id);
-                at.map(|at| wire.prompts.remove(at)).is_some()
+                let removed = at.map(|at| wire.prompts.remove(at)).is_some();
+                (removed, !wire.prompts.is_empty())
             };
             if prompt {
-                let outcome = update::response_outcome(value);
-                let _ = events.send(SessionEvent::TurnEnded {
-                    outcome: outcome.clone(),
-                    cost_usd: None,
-                });
-                if let Some(watcher) = lock(watcher).as_ref() {
-                    watcher.wake();
+                if !still_running {
+                    let outcome = update::response_outcome(value);
+                    let _ = events.send(SessionEvent::TurnEnded {
+                        outcome: outcome.clone(),
+                        cost_usd: None,
+                    });
+                    if let Some(watcher) = lock(watcher).as_ref() {
+                        watcher.wake();
+                    }
+                    if let Some(limits) = limits {
+                        limits.spawn(events.clone());
+                    }
+                    drain_queued(wire, events, &outcome);
+                } else if let Some(error) = value.get("error") {
+                    let _ = events.send(SessionEvent::Activity(ActivityEvent::MainContent {
+                        id: None,
+                        event: ExecutionEvent::Notice {
+                            text: update::rpc_error_message(error),
+                        },
+                    }));
                 }
-                if let Some(limits) = limits {
-                    limits.spawn(events.clone());
-                }
-                drain_queued(wire, events, &outcome);
             }
             if let Some(waiter) = lock(wire).pending.remove(&id) {
                 let _ = waiter.send(match value.get("error") {
