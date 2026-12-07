@@ -5625,9 +5625,9 @@ fn a_window_sees_its_restart_through() {
     window.restart_server(here, When::Now).unwrap();
     assert_eq!(window.server_restart(here), Some(&ServerRestart::Restarting));
 
-    // `exec` closes the old Server's sockets; this thread's stay open.
+    // `exec` closes the old Server's socket; this thread's stays open. The
+    // API's went when the restart stopped taking its callers.
     gone(&harness.address);
-    gone(&harness.api);
     let base = harness.dir.join("threads");
     let _successor = restart::serve_successor(harness, taken, &base);
     pump_until(&mut window, |window| {
@@ -5676,7 +5676,6 @@ fn a_restart_not_back_in_time_reads_failed_until_it_is() {
 
     // Back at last: it did restart, and now reads so.
     gone(&harness.address);
-    gone(&harness.api);
     let base = harness.dir.join("threads");
     let _successor = restart::serve_successor(harness, taken, &base);
     pump_until(&mut window, |window| {
