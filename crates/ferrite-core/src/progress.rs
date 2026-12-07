@@ -191,7 +191,7 @@ pub struct Progress {
     pub explanation: String,
     pub has_plan: bool,
     /// The plan as the agent left it before a wrap-up settled it.
-    before_wrap_up: Option<Vec<PlanStep>>,
+    before_settling: Option<Vec<PlanStep>>,
     summary: String,
     tools: BTreeMap<String, ToolProgress>,
     latest_tool: Option<String>,
@@ -226,7 +226,7 @@ impl Progress {
             }
             ProgressEvent::Plan { steps, explanation } => {
                 self.has_plan = true;
-                self.before_wrap_up = None;
+                self.before_settling = None;
                 self.task_ids.clear();
                 self.plan = steps
                     .iter()
@@ -243,7 +243,7 @@ impl Progress {
                 if !self.task_ids.is_empty() {
                     return;
                 }
-                if let Some(before) = self.before_wrap_up.take() {
+                if let Some(before) = self.before_settling.take() {
                     self.plan = before;
                 }
                 let mut statuses: Vec<_> = self.plan.iter().map(|step| step.status).collect();
@@ -257,8 +257,8 @@ impl Progress {
                     .plan
                     .iter()
                     .any(|step| step.status != StepStatus::Completed);
-                if self.task_ids.is_empty() && unfinished && self.before_wrap_up.is_none() {
-                    self.before_wrap_up = Some(self.plan.clone());
+                if self.task_ids.is_empty() && unfinished && self.before_settling.is_none() {
+                    self.before_settling = Some(self.plan.clone());
                     for step in &mut self.plan {
                         step.status = StepStatus::Completed;
                     }
@@ -271,7 +271,7 @@ impl Progress {
                 deleted,
             } => {
                 self.has_plan = true;
-                self.before_wrap_up = None;
+                self.before_settling = None;
                 if let Some(at) = self.task_ids.iter().position(|key| key == id) {
                     if *deleted {
                         self.task_ids.remove(at);
@@ -298,7 +298,7 @@ impl Progress {
             }
             ProgressEvent::TasksSnapshot { tasks } => {
                 self.has_plan = true;
-                self.before_wrap_up = None;
+                self.before_settling = None;
                 self.task_ids = tasks
                     .iter()
                     .take(MAX_ENTRIES)

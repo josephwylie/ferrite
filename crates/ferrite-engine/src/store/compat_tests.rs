@@ -331,20 +331,24 @@ const V19_PLAN_TOOL: &str = concat!(
 /// Each fixture: its log, how many records it must load (every whole line
 /// after the header), and the fingerprint of what it shows.
 pub(crate) const FIXTURES: &[(&str, &str, usize, u64)] = &[
+    // All five repinned for the next-steps rename: loading shows
+    // `NextSteps` and `before_settling` where it showed `WrapUp` and
+    // `before_wrap_up`. With those names mapped back, each text hashes to
+    // its old pin: nothing a log holds or loading shows changed but names.
     // Repinned for HD64: a tool row carries its background work (`None`).
     // Repinned for image reads: a tool row carries `image` (`false`).
     // Repinned for update_plan: progress carries `before_wrap_up` (`None`).
     // Repinned for HD70: a tool row carries `findings` (`[]` here).
     // Repinned when a finished turn stopped keeping a plan block: loading
     // shows `Progress` without `plan_touched`.
-    ("v1", V1, 5, 5232674142773877343),
+    ("v1", V1, 5, 2404375311648637269),
     // Repinned for HD64: a tool row carries its background work (`None`).
     // Repinned for image reads: a tool row carries `image` (`false`).
     // Repinned for update_plan: progress carries `before_wrap_up` (`None`).
     // Repinned for HD70: a tool row carries `findings` (`[]` here).
     // Repinned when a finished turn stopped keeping a plan block: loading
     // shows `Progress` without `plan_touched`.
-    ("v8-handover", V8_HANDOVER, 13, 12177132485253144325),
+    ("v8-handover", V8_HANDOVER, 13, 4073358595489387521),
     // Repinned when `ContextDetails` dropped `usable_window` and
     // `auto_compact_threshold`: the record still loads, without them.
     // Repinned for HD64: a tool row carries its background work (`None`
@@ -355,7 +359,7 @@ pub(crate) const FIXTURES: &[(&str, &str, usize, u64)] = &[
     // Repinned for HD70: a tool row carries `findings` (`[]` here).
     // Repinned when a finished turn stopped keeping a plan block: loading
     // shows `Progress` without `plan_touched`.
-    ("v11-activity", V11_ACTIVITY, 31, 210607404832041922),
+    ("v11-activity", V11_ACTIVITY, 31, 13161241863812010406),
     // Repinned at schema 15: its observation now reads `prompt_id: None`.
     // Repinned for update_plan: progress carries `before_wrap_up` (`None`).
     // All four fixtures repinned for 39785ffd (a turn that ends in its answer
@@ -365,8 +369,8 @@ pub(crate) const FIXTURES: &[(&str, &str, usize, u64)] = &[
     // since. Nothing a log holds changed, only what loading it shows.
     // Repinned when a finished turn stopped keeping a plan block: loading
     // shows `Progress` without `plan_touched`.
-    ("v12-torn", V12_TORN, 10, 4877578810818087266),
-    ("v19-plan-tool", V19_PLAN_TOOL, 14, 5998999508561088522),
+    ("v12-torn", V12_TORN, 10, 10737764367258628794),
+    ("v19-plan-tool", V19_PLAN_TOOL, 14, 9402793784054930384),
 ];
 
 /// Old logs load to exactly what they always showed — and still do after a
@@ -423,7 +427,7 @@ fn a_log_of_ferrites_plan_tool_loads_whole_with_no_raw_rows() {
         .collect();
     assert!(rows.is_empty(), "{rows:?}");
     assert!(transcript.blocks().iter().any(
-        |block| matches!(&block.body, Body::WrapUp(wrap) if wrap.next == ["Commit these changes"])
+        |block| matches!(&block.body, Body::NextSteps(steps) if steps.next == ["Commit these changes"])
     ));
     let plan: Vec<_> = transcript
         .progress()

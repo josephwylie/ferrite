@@ -175,7 +175,7 @@ fn a_finished_turn_digests_its_answer_or_its_failing_tests() {
 /// after the report leave it the answer, and a closing line after the box
 /// is part of it, never the answer alone.
 #[test]
-fn a_finished_turns_answer_reads_across_a_plan_update_and_the_wrap_up() {
+fn a_finished_turns_answer_reads_across_a_plan_update_and_the_next_steps() {
     let boot = crate::clock::instant();
     let finished = |closing: Option<&str>| {
         let mut activity = asked("fix the parser");

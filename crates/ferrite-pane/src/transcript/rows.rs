@@ -102,7 +102,7 @@ pub(crate) enum RowKind {
     Compaction,
     /// A turn's wrap-up box, while its steps are on offer
     /// (`ferrite_core::next_steps::offered`).
-    WrapUp,
+    NextSteps,
     /// The line over the first row that says earlier history is not shown
     /// (`RowShape::earlier`): a divider's neighbour, like a compaction.
     Boundary,
@@ -117,7 +117,7 @@ impl RowKind {
             Body::Prompt(_) => Self::Prompt,
             Body::Tool(_) => Self::Activity,
             Body::Visual(_) => Self::Visual,
-            Body::WrapUp(_) => Self::WrapUp,
+            Body::NextSteps(_) => Self::NextSteps,
             Body::Thinking(_) => Self::Reasoning,
             Body::Notice(_) => Self::Notice,
             Body::Meta(_) => Self::Meta,
@@ -677,13 +677,13 @@ fn project(blocks: &[Block], shape: &RowShape, reading: f32) -> Vec<Rc<Transcrip
     }
     // A wrap-up draws only while its steps are on offer and none of them
     // was pressed.
-    let offered = ferrite_core::next_steps::offered(blocks).map(|wrap| wrap.call.as_str());
+    let offered = ferrite_core::next_steps::offered(blocks).map(|steps| steps.call.as_str());
     projection.skipped.extend(
         blocks
             .iter()
             .filter(|block| {
-                matches!(&block.body, Body::WrapUp(wrap)
-                    if Some(wrap.call.as_str()) != offered || shape.spent.contains(&wrap.call))
+                matches!(&block.body, Body::NextSteps(steps)
+                    if Some(steps.call.as_str()) != offered || shape.spent.contains(&steps.call))
             })
             .map(|block| block.id),
     );
@@ -1297,7 +1297,7 @@ mod tests {
     /// under it: a plan update or a thought between the report and a
     /// closing line folds away with the work and takes no prose with it.
     #[test]
-    fn a_settled_turn_keeps_its_whole_answer_over_its_wrap_up() {
+    fn a_settled_turn_keeps_its_whole_answer_over_its_next_steps() {
         const REPORT: &str = "Fixed the parser.";
         const POSTSCRIPT: &str = "The buttons below commit it.";
         fn report(transcript: &mut Transcript) {
@@ -1306,7 +1306,7 @@ mod tests {
         fn postscript(transcript: &mut Transcript) {
             text(transcript, POSTSCRIPT);
         }
-        fn wrap_up(transcript: &mut Transcript) {
+        fn next_steps(transcript: &mut Transcript) {
             transcript.apply(Input::Event(SessionEvent::ToolStarted {
                 id: "w".into(),
                 name: ferrite_core::next_steps::CLAUDE_NAME.into(),
@@ -1324,10 +1324,10 @@ mod tests {
         }
         let whole = format!("{REPORT}\n\n{POSTSCRIPT}");
         let shapes: [(&[fn(&mut Transcript)], Vec<&str>); 4] = [
-            (&[report, wrap_up, postscript], vec![whole.as_str()]),
-            (&[report, plan, wrap_up, postscript], vec![REPORT, POSTSCRIPT]),
-            (&[report, wrap_up, thought, postscript], vec![REPORT, POSTSCRIPT]),
-            (&[report, plan, wrap_up], vec![REPORT]),
+            (&[report, next_steps, postscript], vec![whole.as_str()]),
+            (&[report, plan, next_steps, postscript], vec![REPORT, POSTSCRIPT]),
+            (&[report, next_steps, thought, postscript], vec![REPORT, POSTSCRIPT]),
+            (&[report, plan, next_steps], vec![REPORT]),
         ];
         for (steps, answer) in shapes {
             let mut transcript = Transcript::default();
@@ -1349,7 +1349,7 @@ mod tests {
                 .collect();
             let mut expected = vec!["Prompt", "TurnFold"];
             expected.extend(answer);
-            expected.push("WrapUp");
+            expected.push("NextSteps");
             assert_eq!(shown, expected);
         }
     }
@@ -2194,7 +2194,7 @@ mod tests {
             (Some(Prompt), Prompt, 0.),
             (Some(Prompt), Working, 0.),
             (Some(answer), Prompt, 0.),
-            (Some(answer), WrapUp, 0.),
+            (Some(answer), NextSteps, 0.),
             (Some(TurnFold), Prompt, S7),
             (Some(TurnFold), answer, S7),
             (Some(Working), Group, S7),
@@ -2204,7 +2204,7 @@ mod tests {
             (Some(narration), LiveTail, S7),
             (Some(Activity), answer, S7),
             (Some(Activity), Tail, S7),
-            (Some(WrapUp), Prompt, S7),
+            (Some(NextSteps), Prompt, S7),
             (Some(Activity), Activity, 0.),
             (Some(Group), Activity, 0.),
             (Some(Activity), Reasoning, 0.),

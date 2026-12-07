@@ -90,7 +90,7 @@ pub enum Body {
     /// draws as the turn's closing box, its next steps to send with one
     /// press. Always its turn's last Block before the turn's end, whenever
     /// the agent called it.
-    WrapUp(crate::next_steps::WrapUp),
+    NextSteps(crate::next_steps::NextSteps),
     /// A line the operator sent.
     Prompt(String),
     /// Extended thinking, kept apart from the answer.
@@ -1099,8 +1099,8 @@ pub struct Transcript {
     orphan_results: Vec<(String, SessionEvent)>,
     /// The running turn's wrap-up, the latest the agent called, held until
     /// the turn ends so it lands under the turn's whole answer
-    /// (`place_wrap_up`).
-    pending_wrap_up: Option<crate::next_steps::WrapUp>,
+    /// (`place_next_steps`).
+    pending_next_steps: Option<crate::next_steps::NextSteps>,
     /// How many settled calls may have moved the workspace's git or forge
     /// state behind the agent's own edits (`published`).
     published: u64,
@@ -1422,7 +1422,7 @@ impl Transcript {
             latest_reasoning_part: None,
             reasoning_parts: Default::default(),
             orphan_results: Vec::new(),
-            pending_wrap_up: None,
+            pending_next_steps: None,
             clock: None,
             earlier_dropped: false,
         }
@@ -1926,7 +1926,7 @@ impl Transcript {
         self.thought = None;
         self.latest_reasoning_part = None;
         self.orphan_results.clear();
-        self.pending_wrap_up = None;
+        self.pending_next_steps = None;
         self.turn_diff = None;
         self.turn_outcome = None;
         self.forget_evicted();
@@ -2430,7 +2430,7 @@ impl Transcript {
                     self.progress.end_turn();
                     self.latest_reasoning_part = None;
                     self.turn_outcome = Some(TurnOutcome::Interrupted);
-                    dirty.extend(self.place_wrap_up());
+                    dirty.extend(self.place_next_steps());
                     dirty.push(self.push(Body::TurnEnd(TurnEnd {
                         outcome: TurnOutcome::Interrupted,
                         elapsed_ms: None,
@@ -2478,7 +2478,7 @@ impl Transcript {
             Input::Prompt(line) => {
                 self.turn_diff = None;
                 self.turn_outcome = None;
-                self.pending_wrap_up = None;
+                self.pending_next_steps = None;
                 // A new turn (not a steer folded into the running one):
                 // the last turn's live state ends.
                 self.progress.end_turn();
@@ -2502,8 +2502,8 @@ impl Transcript {
                     ..Update::default()
                 }
             }
-            // Its answer is ours (`wrap_up::ANSWER`): the box already says it.
-            Input::Event(SessionEvent::ToolCompleted { id, .. }) if self.wraps_up(&id) => {
+            // Its answer is ours (`next_steps::ANSWER`): the box already says it.
+            Input::Event(SessionEvent::ToolCompleted { id, .. }) if self.is_next_steps_call(&id) => {
                 self.progress.finish_tool(&id);
                 Update::default()
             }
@@ -2684,14 +2684,14 @@ impl Transcript {
                 }
             }
             // Agents call it before their last words as often as after:
-            // held, it lands when the turn ends (`place_wrap_up`). A later
+            // held, it lands when the turn ends (`place_next_steps`). A later
             // call replaces it; a repeated start of the same call does not.
             // Like any call, it ends the prose before it.
             Input::Event(SessionEvent::ToolStarted { id, name, input })
                 if crate::next_steps::is_tool(&name) =>
             {
-                if !self.wraps_up(&id) {
-                    self.pending_wrap_up = Some(crate::next_steps::WrapUp::from_input(id, &input));
+                if !self.is_next_steps_call(&id) {
+                    self.pending_next_steps = Some(crate::next_steps::NextSteps::from_input(id, &input));
                 }
                 self.fold(Input::Event(SessionEvent::ContentBoundary))
             }
@@ -2802,7 +2802,7 @@ impl Transcript {
                     Retire::Foreground
                 });
                 let completed = outcome == TurnOutcome::Completed;
-                dirty.extend(self.place_wrap_up());
+                dirty.extend(self.place_next_steps());
                 // The cost is kept (`last_cost`) but never rendered — no
                 // dollar value appears anywhere (#22 operator amendment); a
                 // completed turn ends without a row.
@@ -2920,7 +2920,7 @@ impl Transcript {
                 if matches!(self.status, Status::Streaming | Status::Blocked) {
                     let outcome = TurnOutcome::Error(TurnEnd::UNFINISHED.into());
                     self.turn_outcome = Some(outcome.clone());
-                    dirty.extend(self.place_wrap_up());
+                    dirty.extend(self.place_next_steps());
                     dirty.push(self.push(Body::TurnEnd(TurnEnd {
                         outcome,
                         elapsed_ms: None,
@@ -3173,19 +3173,19 @@ impl Transcript {
     }
 
     /// Whether call `id` is a wrap-up, held or placed.
-    fn wraps_up(&self, id: &str) -> bool {
-        self.pending_wrap_up.as_ref().is_some_and(|wrap| wrap.call == id)
+    fn is_next_steps_call(&self, id: &str) -> bool {
+        self.pending_next_steps.as_ref().is_some_and(|steps| steps.call == id)
             || self
                 .blocks
                 .iter()
                 .rev()
-                .any(|block| matches!(&block.body, Body::WrapUp(wrap) if wrap.call == id))
+                .any(|block| matches!(&block.body, Body::NextSteps(steps) if steps.call == id))
     }
 
     /// The running turn's held wrap-up, placed as it ends.
-    fn place_wrap_up(&mut self) -> Option<BlockId> {
-        let wrap = self.pending_wrap_up.take()?;
-        Some(self.push(Body::WrapUp(wrap)))
+    fn place_next_steps(&mut self) -> Option<BlockId> {
+        let steps = self.pending_next_steps.take()?;
+        Some(self.push(Body::NextSteps(steps)))
     }
 
     fn visual_index(&self, id: &str) -> Option<usize> {
@@ -3449,7 +3449,7 @@ pub fn plain_text(blocks: &[Block]) -> String {
             Body::Compaction(compaction) => compaction.text(),
             // The page is a picture; its words are its title and caption.
             Body::Visual(visual) => format!("● Visual ({})", visual.text().replace('\n', " · ")),
-            Body::WrapUp(wrap) => wrap.text(),
+            Body::NextSteps(steps) => steps.text(),
         };
         if !out.is_empty() {
             out.push_str("\n\n");
@@ -3519,7 +3519,7 @@ pub fn answer_run(blocks: &[Block], last: usize) -> Range<usize> {
 /// turn's wrap-up box, which stands under the answer and never splits it.
 fn answer_reads_across(block: &Block) -> bool {
     match &block.body {
-        Body::Thinking(_) | Body::WrapUp(_) => true,
+        Body::Thinking(_) | Body::NextSteps(_) => true,
         Body::Tool(tool) => !tool.draws_row(),
         _ => false,
     }
@@ -4216,7 +4216,7 @@ mod tests {
             Body::TurnEnd(end) => end.text(),
             Body::Compaction(compaction) => compaction.text(),
             Body::Visual(visual) => visual.text(),
-            Body::WrapUp(wrap) => wrap.text(),
+            Body::NextSteps(steps) => steps.text(),
         }
     }
 

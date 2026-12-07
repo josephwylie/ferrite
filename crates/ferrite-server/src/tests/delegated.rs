@@ -669,7 +669,7 @@ fn a_wait_for_the_turn_answers_as_it_ends_and_the_result_is_its_whole_final_repl
 /// update and the box between the report and a closing line split neither
 /// off it.
 #[test]
-fn the_result_reads_across_a_plan_update_and_the_wrap_up() {
+fn the_result_reads_across_a_plan_update_and_the_next_steps() {
     let harness = start("delegated-wrap-up");
     takes_delegates(&harness);
     let mut caller = call(&harness);

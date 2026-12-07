@@ -356,7 +356,7 @@ pub(super) fn composer_card(view: &PaneView, transcript: Option<&Transcript>, st
     } else {
         transcript
             .and_then(|transcript| ferrite_core::next_steps::offered(transcript.blocks()))
-            .map(|_| ferrite_ui::keymap::WRAP_UP)
+            .map(|_| ferrite_ui::keymap::NEXT_STEPS)
     };
     let ring = |ink: theme::Paint| components::outer_ring(theme::R_CARD, ink);
     let field = div()

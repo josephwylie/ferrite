@@ -98,8 +98,8 @@ pub(super) fn build(state: &str) -> (Scene, Setup) {
         "nav-states" => nav_states(),
         "mermaid" => mermaid(),
         "toast-done" => toast_done(),
-        "wrap-up" => wrap_up(),
-        "wrap-up-then-answer" => wrap_up_then_answer(),
+        "wrap-up" => next_steps(),
+        "wrap-up-then-answer" => next_steps_then_answer(),
         "page-pane" => page_pane(),
         "lightbox" => lightbox(),
         "files-code" => tools(
@@ -972,7 +972,7 @@ fn factory() -> (Scene, Setup) {
 /// A turn that did a little work, asked its question in its answer and
 /// closed with its wrap-up box: two steps under the answer
 /// (`claude/parity/wrapup-question.png`).
-fn wrap_up() -> (Scene, Setup) {
+fn next_steps() -> (Scene, Setup) {
     let mut scene = Scene::new("wrap-up");
     let ferrite = scene.project("ferrite");
     let (thread, feed) = scene.open(Provider::Claude, &ferrite, "Append line to notes.txt");
@@ -1003,7 +1003,7 @@ fn wrap_up() -> (Scene, Setup) {
 
 /// The order agents use in practice: the wrap-up called first, its answer
 /// written after it. The box still stands under the answer.
-fn wrap_up_then_answer() -> (Scene, Setup) {
+fn next_steps_then_answer() -> (Scene, Setup) {
     let mut scene = Scene::new("wrap-up-then-answer");
     let ferrite = scene.project("ferrite");
     let (thread, feed) = scene.open(Provider::Claude, &ferrite, "Append line to notes.txt");

@@ -127,7 +127,7 @@ pub(crate) fn render_block(
         // Markdown, which the Markdown view draws (`rows::project`): none
         // reaches here.
         Body::Visual(_)
-        | Body::WrapUp(_)
+        | Body::NextSteps(_)
         | Body::Paragraph { .. }
         | Body::Heading { .. }
         | Body::Bullet { .. }

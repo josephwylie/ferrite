@@ -51,7 +51,7 @@ pub use usage::{
 pub(crate) use work_row::{StepControl, StepPress};
 pub(crate) use working::{turn_fold, FoldFace, TurnHeading};
 pub use working::{background_clock, background_link, working_tail, WorkingFacts, WorkingTail};
-pub(crate) use next_steps::render_wrap_up;
+pub(crate) use next_steps::render_next_steps;
 #[cfg(test)]
 use {
     composer::{composer_fixed_height, composer_queue_height, placeholder, queued_preview},
@@ -2005,7 +2005,7 @@ mod tests {
                 Body::Meta(_) => "meta",
                 Body::TurnEnd(_) => "turn-end",
                 Body::Visual(_) => "visual",
-                Body::WrapUp(_) => "wrap-up",
+                Body::NextSteps(_) => "wrap-up",
                 Body::Compaction(_) => "compaction",
             })
             .collect();

@@ -2,14 +2,14 @@
 //! turn's closing box under its whole answer, never a tool row.
 
 use ferrite_core::transcript::{Body, Input, Transcript};
-use ferrite_core::next_steps::{WrapUp, ANSWER, CLAUDE_NAME};
+use ferrite_core::next_steps::{NextSteps, ANSWER, CLAUDE_NAME};
 use ferrite_core::{SessionEvent, ToolResult, TurnOutcome};
 
 fn event(transcript: &mut Transcript, event: SessionEvent) {
     transcript.apply(Input::Event(event));
 }
 
-fn wrap_up(transcript: &mut Transcript, id: &str, input: serde_json::Value) {
+fn next_steps(transcript: &mut Transcript, id: &str, input: serde_json::Value) {
     event(
         transcript,
         SessionEvent::ToolStarted {
@@ -46,7 +46,7 @@ fn read(transcript: &Transcript) -> Vec<String> {
         .iter()
         .map(|block| match (&block.body, &block.markdown) {
             (Body::Prompt(line), _) => format!("prompt: {line}"),
-            (Body::WrapUp(wrap), _) => format!("wrap-up: {}", wrap.text()),
+            (Body::NextSteps(steps), _) => format!("wrap-up: {}", steps.text()),
             (Body::TurnEnd(end), _) => format!("end: {}", end.text()),
             (_, Some(markdown)) => markdown.trim().to_owned(),
             (body, None) => format!("{body:?}"),
@@ -57,10 +57,10 @@ fn read(transcript: &Transcript) -> Vec<String> {
 /// A log from when the tool also took a recap and a question still reads:
 /// the box offers its steps, at most two.
 #[test]
-fn a_wrap_up_call_is_the_turns_box_not_a_tool_row() {
+fn a_next_steps_call_is_the_turns_box_not_a_tool_row() {
     let mut transcript = Transcript::default();
     transcript.apply(Input::Prompt("fix it".into()));
-    wrap_up(
+    next_steps(
         &mut transcript,
         "w",
         serde_json::json!({
@@ -75,16 +75,16 @@ fn a_wrap_up_call_is_the_turns_box_not_a_tool_row() {
         !bodies.iter().any(|body| matches!(body, Body::Tool(_) | Body::Notice(_))),
         "{bodies:?}"
     );
-    let wraps: Vec<&WrapUp> = bodies
+    let offers: Vec<&NextSteps> = bodies
         .iter()
         .filter_map(|body| match body {
-            Body::WrapUp(wrap) => Some(wrap),
+            Body::NextSteps(steps) => Some(steps),
             _ => None,
         })
         .collect();
     assert_eq!(
-        wraps,
-        [&WrapUp {
+        offers,
+        [&NextSteps {
             call: "w".into(),
             next: vec!["Commit these changes".into(), "Open a PR".into()],
         }]
@@ -117,7 +117,7 @@ fn a_call_under_either_name_is_the_box() {
 /// Agents call the tool before their last words as often as after: the box
 /// waits for the turn to end and lands under the whole answer.
 #[test]
-fn a_wrap_up_lands_under_the_answer_written_after_it() {
+fn next_steps_land_under_the_answer_written_after_them() {
     let mut transcript = Transcript::default();
     transcript.apply(Input::Prompt("fix it".into()));
     event(
@@ -126,7 +126,7 @@ fn a_wrap_up_lands_under_the_answer_written_after_it() {
             text: "Fixing the parser.".into(),
         },
     );
-    wrap_up(
+    next_steps(
         &mut transcript,
         "w",
         serde_json::json!({"next": ["Commit these changes"]}),
@@ -187,7 +187,7 @@ const POSTSCRIPT: &str = "The buttons below commit it.";
 enum Step {
     Report,
     Postscript,
-    WrapUp,
+    NextSteps,
     /// A plan update, which draws no row of its own.
     Plan,
     Thought,
@@ -201,7 +201,7 @@ fn take(transcript: &mut Transcript, id: &str, step: Step) {
     match step {
         Step::Report => said(transcript, REPORT),
         Step::Postscript => said(transcript, POSTSCRIPT),
-        Step::WrapUp => wrap_up(
+        Step::NextSteps => next_steps(
             transcript,
             id,
             serde_json::json!({"next": ["Commit these changes"]}),
@@ -236,12 +236,12 @@ fn the_reply_reads_across_the_box_a_plan_update_and_a_thought() {
     use Step::*;
     let whole = format!("{REPORT}\n\n{POSTSCRIPT}");
     let shapes: [(&[Step], Option<&str>); 8] = [
-        (&[Command, Report, WrapUp], Some(REPORT)),
-        (&[Command, Report, WrapUp, Postscript], Some(&whole)),
-        (&[Command, Report, Plan, WrapUp, Postscript], Some(&whole)),
-        (&[Command, Report, WrapUp, Thought, Postscript], Some(&whole)),
-        (&[Command, Report, Plan, WrapUp], Some(REPORT)),
-        (&[Command, Plan, Thought, WrapUp, Report], Some(REPORT)),
+        (&[Command, Report, NextSteps], Some(REPORT)),
+        (&[Command, Report, NextSteps, Postscript], Some(&whole)),
+        (&[Command, Report, Plan, NextSteps, Postscript], Some(&whole)),
+        (&[Command, Report, NextSteps, Thought, Postscript], Some(&whole)),
+        (&[Command, Report, Plan, NextSteps], Some(REPORT)),
+        (&[Command, Plan, Thought, NextSteps, Report], Some(REPORT)),
         (&[Command, Report], Some(REPORT)),
         (&[Report, Command], None),
     ];
@@ -263,10 +263,10 @@ fn the_reply_reads_across_the_box_a_plan_update_and_a_thought() {
 /// A stopped turn's box stands over its `You stopped` row, which its
 /// timing then completes.
 #[test]
-fn a_stopped_turns_wrap_up_stands_over_its_end() {
+fn a_stopped_turns_next_steps_stand_over_its_end() {
     let mut transcript = Transcript::default();
     transcript.apply(Input::Prompt("fix it".into()));
-    wrap_up(
+    next_steps(
         &mut transcript,
         "w",
         serde_json::json!({"next": ["Try again"]}),

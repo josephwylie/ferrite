@@ -39,7 +39,7 @@ fn foldable(block: &Block) -> bool {
         Body::Prompt(_)
         | Body::Notice(_)
         | Body::Visual(_)
-        | Body::WrapUp(_)
+        | Body::NextSteps(_)
         | Body::Compaction(_) => false,
         Body::Tool(tool) => {
             let kind = tools::policy(&tool.name).kind;

@@ -79,10 +79,10 @@ pub const ROOT: &str = "Ferrite";
 
 /// The key context a Pane's Composer carries while the Thread's wrap-up box
 /// offers its steps and no Decision waits.
-pub const WRAP_UP: &str = "WrapUp";
+pub const NEXT_STEPS: &str = "NextSteps";
 
 /// Where the wrap-up box's first step takes ⌘⏎: an empty line under it.
-pub const WRAP_UP_EMPTY: &str = "WrapUp > ComposerEmpty";
+pub const NEXT_STEPS_EMPTY: &str = "NextSteps > ComposerEmpty";
 
 /// The Cockpit's own key context: a row bound in it acts anywhere in the
 /// Cockpit, and every deeper context — a Composer, a float, the kit's menus,
@@ -251,7 +251,7 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         (with_primary("."), "cockpit::DenyOnce", Some("Decision")),
         // A wrap-up box's first step, from an empty line: deeper than the
         // Cockpit's ⌘⏎, which still sends a line that holds text.
-        (with_primary("enter"), "cockpit::SendNextStep", Some(WRAP_UP_EMPTY)),
+        (with_primary("enter"), "cockpit::SendNextStep", Some(NEXT_STEPS_EMPTY)),
         // A Subagent's tab has no Composer; its cards' own fields still type.
         ("y".into(), "cockpit::Allow", Some(SUBAGENT_DECISION)),
         ("n".into(), "cockpit::Deny", Some(SUBAGENT_DECISION)),

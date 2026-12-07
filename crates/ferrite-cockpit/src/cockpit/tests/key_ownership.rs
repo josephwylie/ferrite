@@ -86,13 +86,13 @@ fn approval_words_type_into_the_composer_and_answer_nothing(cx: &mut TestAppCont
 /// does; a line with text still sends its text, and a spent box takes
 /// nothing.
 #[gpui::test]
-fn the_send_chord_presses_a_wrap_ups_first_step_from_an_empty_line(cx: &mut TestAppContext) {
+fn the_send_chord_presses_the_first_next_step_from_an_empty_line(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("key-wrap-up", 1);
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1000.), px(700.)));
     tick(cx);
-    let wrap_up = |call: &str, cx: &mut gpui::VisualTestContext| {
+    let next_steps = |call: &str, cx: &mut gpui::VisualTestContext| {
         let send = |event: SessionEvent| fake.streams.borrow()[0].send(event).unwrap();
         send(SessionEvent::ToolStarted {
             id: call.into(),
@@ -110,7 +110,7 @@ fn the_send_chord_presses_a_wrap_ups_first_step_from_an_empty_line(cx: &mut Test
         });
         tick(cx);
     };
-    wrap_up("w1", cx);
+    next_steps("w1", cx);
     let answer = cx.debug_bounds("transcript-answer").expect("the answer");
     let card = cx.debug_bounds("wrap-up").expect("the box");
     assert!(
@@ -123,7 +123,7 @@ fn the_send_chord_presses_a_wrap_ups_first_step_from_an_empty_line(cx: &mut Test
     cx.simulate_keystrokes("cmd-enter");
     cx.run_until_parked();
     assert_eq!(fake.sent.borrow().as_slice(), ["a note"], "text on the line is sent");
-    wrap_up("w2", cx);
+    next_steps("w2", cx);
     assert!(
         cx.debug_bounds("decision-key-caps").is_some(),
         "the first step shows its keys"

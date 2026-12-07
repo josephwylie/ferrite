@@ -208,7 +208,7 @@ impl Entrance {
             RowKind::Activity | RowKind::Group | RowKind::Agents | RowKind::Reasoning => {
                 Self::Rise(ferrite_ui::motion::RISE_IN)
             }
-            RowKind::TurnFold | RowKind::WrapUp => Self::Rise(ferrite_ui::motion::RISE_FIN),
+            RowKind::TurnFold | RowKind::NextSteps => Self::Rise(ferrite_ui::motion::RISE_FIN),
             _ => Self::Fade,
         }
     }

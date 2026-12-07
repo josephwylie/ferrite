@@ -5,7 +5,7 @@
 //!
 //! Offered to agents as `next_steps` on Ferrite's in-band server beside
 //! `show_visual` (`providers::claude::mcp`); the transcript folds the call
-//! into its own row (`Body::WrapUp`), never a tool row, and places it at
+//! into its own row (`Body::NextSteps`), never a tool row, and places it at
 //! the turn's end whenever the agent called it. Like a visual, it needs no
 //! persistence of its own: the call's input is durable history.
 
@@ -31,7 +31,7 @@ pub fn is_tool(name: &str) -> bool {
 
 /// A turn's wrap-up, as its row shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WrapUp {
+pub struct NextSteps {
     /// The call it came from.
     pub call: String,
     /// What the operator can send next, recommended first; never more than
@@ -39,7 +39,7 @@ pub struct WrapUp {
     pub next: Vec<String>,
 }
 
-impl WrapUp {
+impl NextSteps {
     /// Read off the call's input. Anything malformed is dropped rather than
     /// refused: the box shows what is usable. A log written when the tool
     /// also took a recap and a question still reads; only its steps count.
@@ -75,17 +75,17 @@ impl WrapUp {
 
 /// The wrap-up whose steps are on offer: the last, with a step and no
 /// prompt after it. The operator has gone past any other: it is spent.
-pub fn offered(blocks: &[Block]) -> Option<&WrapUp> {
+pub fn offered(blocks: &[Block]) -> Option<&NextSteps> {
     blocks
         .iter()
         .rev()
         .find_map(|block| match &block.body {
             Body::Prompt(_) => Some(None),
-            Body::WrapUp(wrap) => Some(Some(wrap)),
+            Body::NextSteps(steps) => Some(Some(steps)),
             _ => None,
         })
         .flatten()
-        .filter(|wrap| wrap.shows_box())
+        .filter(|steps| steps.shows_box())
 }
 
 /// The tool's description, as the agent reads it.
@@ -122,9 +122,9 @@ mod tests {
     /// Two usable steps at most; blank words and a step that would run a
     /// command are not steps. A log's recap and question are not shown.
     #[test]
-    fn a_wrap_up_keeps_two_usable_steps() {
-        let wrap = |input: Value| WrapUp::from_input("c".into(), &input);
-        let kept = wrap(json!({
+    fn next_steps_keep_two_usable_steps() {
+        let read = |input: Value| NextSteps::from_input("c".into(), &input);
+        let kept = read(json!({
             "recap": "Fixed the parser.",
             "ask": "Commit?",
             "next": [" Commit ", " ", "/clear", "!rm x", "Push", "Merge"],
@@ -132,7 +132,7 @@ mod tests {
         assert_eq!(kept.next, ["Commit", "Push"]);
         assert_eq!(kept.text(), "Commit\nPush");
         assert!(kept.shows_box());
-        let stepless = wrap(json!({"recap": "Done.", "ask": "Commit?", "blocked": true}));
+        let stepless = read(json!({"recap": "Done.", "ask": "Commit?", "blocked": true}));
         assert!(stepless.next.is_empty() && !stepless.shows_box());
     }
 }
