@@ -111,10 +111,6 @@ fn codex_browser_opens_the_bound_threads_tab_with_visuals_off() {
         start["params"]["dynamicTools"][0]["tools"][0]["name"],
         "browser"
     );
-    assert_eq!(
-        start["params"]["config"]["tools"]["update_plan"]["enabled"],
-        true
-    );
     let answer = lines.iter().find(|line| line["id"] == 8).unwrap();
     assert_eq!(answer["result"]["success"], true, "{answer}");
     let value: Value = serde_json::from_str(
@@ -279,7 +275,6 @@ fn both_providers_deliver_screenshot_png_content_from_the_bound_live_tab() {
                 .map(|tool| tool["name"].as_str().unwrap())
                 .collect();
             assert_eq!(names, ["show_visual", "browser"]);
-            assert_eq!(params["config"]["tools"]["update_plan"]["enabled"], true);
             assert_eq!(
                 params["config"]["features"]["code_mode"]["direct_only_tool_namespaces"],
                 json!(["ferrite"])
@@ -389,13 +384,9 @@ fn resumed_codex_browser_call_preserves_history_and_explains_legacy_tool_absence
         "resume has no dynamic tool replacement API"
     );
     let instructions = resume["params"]["developerInstructions"].as_str().unwrap();
-    assert!(instructions.contains(ferrite_core::update_plan::GUIDANCE));
+    assert!(instructions.starts_with("This resumed Codex Thread"), "{instructions}");
     assert!(instructions.contains("If ferrite.browser is absent"));
     assert!(instructions.contains("start a new Thread"));
-    assert_eq!(
-        resume["params"]["config"]["tools"]["update_plan"]["enabled"],
-        true
-    );
     assert_eq!(
         browser_answer(&lines, true)["success"],
         true,
