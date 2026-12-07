@@ -299,7 +299,12 @@ impl CockpitView {
             ServerRestart::Restarting => (
                 NotificationType::Info,
                 "Restarting Ferrite’s server…".to_string(),
-                "Your agents keep working.".to_string(),
+                if self.home(cx).is_some_and(|home| self.cockpit.read(cx).server_hands_over(home)) {
+                    "Your agents keep working."
+                } else {
+                    "Your agents stop for a moment; their Threads resume."
+                }
+                .to_string(),
                 true,
                 false,
             ),
@@ -425,53 +430,76 @@ impl CockpitView {
         })
     }
 
-    /// Restart this computer's Server now. Nothing is asked first: every
-    /// agent at work, and every Decision waiting, carries on in the Server
-    /// that replaces it.
-    pub(super) fn restart_server(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    /// Restart this computer's Server now. One that hands its agents on is
+    /// asked nothing first: every agent at work, and every Decision
+    /// waiting, carries on in the Server that replaces it. One from before
+    /// restarts did cuts their turns off, so it asks first as Stop does.
+    pub(super) fn restart_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(home) = self.home(cx) else {
             return;
         };
         // A refused restart is the restart's own notice (`present_restart`),
         // not a second line beside it.
-        self.cockpit.update(cx, |cockpit, _| {
+        let restart = |cockpit: &mut Cockpit, home: MachineId| -> std::io::Result<()> {
             let _ = cockpit.restart_server(home, When::Now);
-        });
-        cx.notify();
+            Ok(())
+        };
+        if self.cockpit.read(cx).server_hands_over(home) {
+            let _ = self.cockpit.update(cx, |cockpit, _| restart(cockpit, home));
+            cx.notify();
+            return;
+        }
+        self.server_act("Restart", window, cx, restart);
     }
 
     /// Stop this computer's Server, asking first while an agent works or a
     /// Decision waits: the turn is cut off, and reads interrupted after.
     /// Its open Threads resume when a window starts it again.
     pub(super) fn stop_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.server_act("Stop", window, cx, |cockpit, home| {
+            cockpit.stop_server(home, When::Now)
+        });
+    }
+
+    /// `act` on this computer's Server, asking first while an agent works
+    /// or a Decision waits, since the Server going cuts their turns off.
+    fn server_act(
+        &mut self,
+        verb: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut Cockpit, MachineId) -> std::io::Result<()> + 'static,
+    ) {
         let Some(home) = self.home(cx) else {
             return;
         };
-        let stop = move |view: &mut Self, cx: &mut Context<Self>| {
-            if let Err(error) = view
-                .cockpit
-                .update(cx, |cockpit, _| cockpit.stop_server(home, When::Now))
-            {
-                view.nav_notice.problem(format!("the server did not Stop: {error}"));
+        let done = move |view: &mut Self, result: std::io::Result<()>| {
+            if let Err(error) = result {
+                view.nav_notice.problem(format!("the server did not {verb}: {error}"));
             }
-            cx.notify();
         };
         let Some(busy) = self.in_flight(|machine| machine == home, cx) else {
-            stop(self, cx);
+            let result = self.cockpit.update(cx, |cockpit, _| act(cockpit, home));
+            done(self, result);
+            cx.notify();
             return;
         };
         let answer = window.prompt(
             PromptLevel::Warning,
-            "Stop Ferrite's server?",
+            &format!("{verb} Ferrite's server?"),
             Some(&format!(
                 "{busy}. The server going cuts their turns off; their Threads resume."
             )),
-            &["Stop", "Cancel"],
+            &[verb, "Cancel"],
             cx,
         );
         cx.spawn_in(window, async move |view, cx| {
             if answer.await == Ok(0) {
-                let _ = view.update(cx, stop);
+                let _ = view.update(cx, |view, cx| {
+                    let result = view.cockpit.update(cx, |cockpit, _| act(cockpit, home));
+                    done(view, result);
+                    cx.notify();
+                });
             }
         })
         .detach();

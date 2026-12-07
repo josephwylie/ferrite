@@ -984,6 +984,15 @@ impl Remote {
         });
     }
 
+    /// Whether the Server process the window last attached to hands its
+    /// boot on when it restarts, its agents running on. One from before
+    /// restarts did names no instance, and ends every Session.
+    pub(crate) fn hands_over(&self) -> bool {
+        self.last
+            .as_ref()
+            .is_some_and(|reached| reached.instance.is_some())
+    }
+
     /// The restart as far as the window has seen it through.
     pub(crate) fn restart(&self) -> Option<&ServerRestart> {
         self.restart.as_ref().map(|watch| &watch.state)

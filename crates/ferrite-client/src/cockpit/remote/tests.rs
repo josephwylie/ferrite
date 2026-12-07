@@ -839,6 +839,7 @@ fn a_restart_onto_the_same_boot_keeps_the_mirrors_and_resumes_each_thread() {
     let (mut window, thread) = window_on(&store);
     pump_until(&mut window, |window| shows(window, thread, "before"));
     assert_eq!(watched.recv_timeout(Duration::from_secs(5)).unwrap(), (1, None));
+    assert!(window.server_hands_over(window.first_machine()), "it names its instance");
 
     let asked = Instant::now();
     let read = restart(&mut window);
@@ -892,9 +893,10 @@ fn a_restart_onto_a_new_boot_starts_every_mirror_over() {
     let _ = std::fs::remove_dir_all(&store);
 }
 
-/// A Server from before restarts handed the boot on says no instance: back
-/// on the same boot, it is the same Server, and the restart is not seen
-/// through.
+/// A Server from before restarts handed the boot on says no instance: its
+/// restart ends every Session, so the window does not take it to hand its
+/// agents over. Back on the same boot, it is the same Server, and the
+/// restart is not seen through.
 #[test]
 fn an_older_server_back_on_the_same_boot_has_not_restarted() {
     let store = scratch("restart-older");
@@ -904,6 +906,7 @@ fn an_older_server_back_on_the_same_boot_has_not_restarted() {
     assert_eq!(watched.recv_timeout(Duration::from_secs(5)).unwrap(), (1, None));
 
     let machine = window.first_machine();
+    assert!(!window.server_hands_over(machine), "it cannot hand its agents over");
     window.restart_server(machine, When::Now).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     let again = loop {

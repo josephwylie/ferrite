@@ -688,7 +688,8 @@ impl Cockpit {
 
     /// Restart `machine`'s Server into its executable as it is on disk now
     /// — at once, or once every agent is idle. Every open Thread carries on
-    /// in the Server that replaces it.
+    /// in the Server that replaces it, when this one hands over
+    /// (`server_hands_over`).
     pub fn restart_server(&mut self, machine: MachineId, when: When) -> io::Result<()> {
         // Asked again while one is under way: that one is the restart.
         if matches!(self.server_restart(machine), Some(ServerRestart::Restarting)) {
@@ -702,6 +703,16 @@ impl Cockpit {
             }
         }
         result
+    }
+
+    /// Whether `machine`'s Server, as last attached, keeps its agents
+    /// running across a restart. One from before restarts handed the boot
+    /// on ends every Session and resumes their Threads.
+    pub fn server_hands_over(&self, machine: MachineId) -> bool {
+        self.machines
+            .get(&machine)
+            .and_then(|held| held.link.remote_ref())
+            .is_some_and(remote::Remote::hands_over)
     }
 
     /// A restart of `machine`'s Server, as far as this window has seen it
