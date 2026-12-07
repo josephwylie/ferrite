@@ -46,7 +46,7 @@ fn read(transcript: &Transcript) -> Vec<String> {
         .iter()
         .map(|block| match (&block.body, &block.markdown) {
             (Body::Prompt(line), _) => format!("prompt: {line}"),
-            (Body::NextSteps(steps), _) => format!("wrap-up: {}", steps.text()),
+            (Body::NextSteps(steps), _) => format!("next-steps: {}", steps.text()),
             (Body::TurnEnd(end), _) => format!("end: {}", end.text()),
             (_, Some(markdown)) => markdown.trim().to_owned(),
             (body, None) => format!("{body:?}"),
@@ -108,7 +108,7 @@ fn a_call_under_either_name_is_the_box() {
         end_turn(&mut transcript, TurnOutcome::Completed);
         assert_eq!(
             read(&transcript),
-            ["prompt: fix it", "wrap-up: Commit these changes"],
+            ["prompt: fix it", "next-steps: Commit these changes"],
             "{name}"
         );
     }
@@ -153,7 +153,7 @@ fn next_steps_land_under_the_answer_written_after_them() {
             "prompt: fix it",
             "Fixing the parser.",
             "Fixed: the parser reads nested lists now.",
-            "wrap-up: Commit these changes",
+            "next-steps: Commit these changes",
         ]
     );
 }
@@ -282,7 +282,7 @@ fn a_stopped_turns_next_steps_stand_over_its_end() {
         read(&transcript),
         [
             "prompt: fix it",
-            "wrap-up: Try again",
+            "next-steps: Try again",
             "end: You stopped after 4.1s",
         ]
     );

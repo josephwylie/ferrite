@@ -87,7 +87,7 @@ fn approval_words_type_into_the_composer_and_answer_nothing(cx: &mut TestAppCont
 /// nothing.
 #[gpui::test]
 fn the_send_chord_presses_the_first_next_step_from_an_empty_line(cx: &mut TestAppContext) {
-    let (core, fake) = cockpit("key-wrap-up", 1);
+    let (core, fake) = cockpit("key-next-steps", 1);
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1000.), px(700.)));
@@ -103,7 +103,7 @@ fn the_send_chord_presses_the_first_next_step_from_an_empty_line(cx: &mut TestAp
             text: "Fixed the parser.".into(),
         });
         tick(cx);
-        assert!(cx.debug_bounds("wrap-up").is_none(), "no box while the turn runs");
+        assert!(cx.debug_bounds("next-steps").is_none(), "no box while the turn runs");
         send(SessionEvent::TurnEnded {
             outcome: ferrite_core::TurnOutcome::Completed,
             cost_usd: None,
@@ -112,7 +112,7 @@ fn the_send_chord_presses_the_first_next_step_from_an_empty_line(cx: &mut TestAp
     };
     next_steps("w1", cx);
     let answer = cx.debug_bounds("transcript-answer").expect("the answer");
-    let card = cx.debug_bounds("wrap-up").expect("the box");
+    let card = cx.debug_bounds("next-steps").expect("the box");
     assert!(
         card.top() >= answer.bottom(),
         "the box stands under the answer written after the call"

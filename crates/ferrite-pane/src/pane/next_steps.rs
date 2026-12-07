@@ -6,7 +6,7 @@ use super::*;
 /// apart and wrapping, with no box around them (the prototype's `.wrapup`).
 pub(crate) fn render_next_steps(steps: Vec<AnyElement>) -> AnyElement {
     div()
-        .debug_selector(|| "wrap-up".into())
+        .debug_selector(|| "next-steps".into())
         .flex()
         .flex_wrap()
         .gap(px(theme::S4))

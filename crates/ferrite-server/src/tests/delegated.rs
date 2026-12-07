@@ -670,7 +670,7 @@ fn a_wait_for_the_turn_answers_as_it_ends_and_the_result_is_its_whole_final_repl
 /// off it.
 #[test]
 fn the_result_reads_across_a_plan_update_and_the_next_steps() {
-    let harness = start("delegated-wrap-up");
+    let harness = start("delegated-next-steps");
     takes_delegates(&harness);
     let mut caller = call(&harness);
     let (thread, provider) = delegate(&harness, &mut caller, "k-1");

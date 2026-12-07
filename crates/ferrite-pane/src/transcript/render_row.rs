@@ -56,7 +56,7 @@ fn next_step_buttons(
         .iter()
         .enumerate()
         .map(|(index, step)| {
-            let id = SharedString::from(format!("wrap-up-step-{}-{index}", steps.call));
+            let id = SharedString::from(format!("next-step-{}-{index}", steps.call));
             let button = if index == 0 {
                 let keys = crate::decision::chord_keys(
                     "cockpit::SendNextStep",

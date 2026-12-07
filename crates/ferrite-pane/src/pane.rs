@@ -2005,7 +2005,7 @@ mod tests {
                 Body::Meta(_) => "meta",
                 Body::TurnEnd(_) => "turn-end",
                 Body::Visual(_) => "visual",
-                Body::NextSteps(_) => "wrap-up",
+                Body::NextSteps(_) => "next-steps",
                 Body::Compaction(_) => "compaction",
             })
             .collect();

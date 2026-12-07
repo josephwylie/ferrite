@@ -106,7 +106,7 @@ MAIN_PROMPT = "Ferrite's colours and sizes are all over the place. Put every sur
 LANDMARKS = [
     "nav-column", "nav-head", "nav-search", "nav-list", "nav-list-body", "nav-foot",
     "view-head", "view-title", "view-breadcrumb", "title-tools", "history-arrows",
-    "content-card", "board", "stage", "transcript-prompt", "transcript-answer", "turn-fold", "transcript-tail", "wrap-up",
+    "content-card", "board", "stage", "transcript-prompt", "transcript-answer", "turn-fold", "transcript-tail", "next-steps",
     "composer-block", "composer-row", "composer-toolbar", "composer-footer", "composer-send", "composer-attach",
     "panel", "panel-head", "panel-tabs", "panel-body", "panel-context", "details-card",
     "question-island", "approval-prompt", "decision-actions", "find-bar", "palette", "settings-card",

@@ -41,8 +41,8 @@ pub(super) const STATES: &[&str] = &[
     "nav-states",
     "mermaid",
     "toast-done",
-    "wrap-up",
-    "wrap-up-then-answer",
+    "next-steps",
+    "next-steps-then-answer",
     "page-pane",
     "lightbox",
     "files-code",
@@ -98,8 +98,8 @@ pub(super) fn build(state: &str) -> (Scene, Setup) {
         "nav-states" => nav_states(),
         "mermaid" => mermaid(),
         "toast-done" => toast_done(),
-        "wrap-up" => next_steps(),
-        "wrap-up-then-answer" => next_steps_then_answer(),
+        "next-steps" => next_steps(),
+        "next-steps-then-answer" => next_steps_then_answer(),
         "page-pane" => page_pane(),
         "lightbox" => lightbox(),
         "files-code" => tools(
@@ -973,7 +973,7 @@ fn factory() -> (Scene, Setup) {
 /// closed with its wrap-up box: two steps under the answer
 /// (`claude/parity/wrapup-question.png`).
 fn next_steps() -> (Scene, Setup) {
-    let mut scene = Scene::new("wrap-up");
+    let mut scene = Scene::new("next-steps");
     let ferrite = scene.project("ferrite");
     let (thread, feed) = scene.open(Provider::Claude, &ferrite, "Append line to notes.txt");
     let _ = scene.core.send(
@@ -1004,7 +1004,7 @@ fn next_steps() -> (Scene, Setup) {
 /// The order agents use in practice: the wrap-up called first, its answer
 /// written after it. The box still stands under the answer.
 fn next_steps_then_answer() -> (Scene, Setup) {
-    let mut scene = Scene::new("wrap-up-then-answer");
+    let mut scene = Scene::new("next-steps-then-answer");
     let ferrite = scene.project("ferrite");
     let (thread, feed) = scene.open(Provider::Claude, &ferrite, "Append line to notes.txt");
     let _ = scene.core.send(thread, "Append \"second line\" to notes.txt.".into());
