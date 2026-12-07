@@ -487,7 +487,7 @@ mod roles {
         let handoff = session.freeze().expect("freeze");
         text.extend(session.events().try_iter().filter_map(|e| spoken_in(&e).map(str::to_owned)));
         record(&out.join("old.json"), session.pid(), text);
-        handoff.keep_across_exec().expect("keep the pipes");
+        handoff.keep_across_exec(true).expect("keep the pipes");
         let transferred = serde_json::to_string(&handoff.transfer()).unwrap();
         let error = Command::new(std::env::current_exe().unwrap())
             .env(ROLE, "successor")

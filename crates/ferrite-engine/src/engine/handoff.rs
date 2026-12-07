@@ -22,7 +22,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::*;
-use crate::providers::handoff::{Held, SessionHandoff, Transferred};
+use crate::providers::handoff::{Held, ProcessHandoff, SessionHandoff, Transferred};
 use ferrite_core::activity::ActivityRuntime;
 
 /// What a restart that is pending refuses with (`hold_for_restart`).
@@ -878,7 +878,6 @@ impl<H> EngineHandoff<H> {
         })
     }
 
-    #[cfg(unix)]
     fn sessions(&self) -> impl Iterator<Item = &SessionHandoff<H>> {
         self.threads.iter().flat_map(|thread| {
             thread
@@ -886,6 +885,13 @@ impl<H> EngineHandoff<H> {
                 .iter()
                 .chain(thread.subagents.iter().map(|(_, session)| session))
         })
+    }
+}
+
+impl<H: Clone> EngineHandoff<H> {
+    /// Every process its Sessions hand over, by its handles alone.
+    pub fn processes(&self) -> Vec<ProcessHandoff<H>> {
+        self.sessions().filter_map(SessionHandoff::process).collect()
     }
 }
 
@@ -909,11 +915,21 @@ impl EngineHandoff {
             .expect("a transfer in place cannot fail")
     }
 
-    /// Let every Session's pipes survive `exec`
+    /// Let every Session's pipes survive `exec`, or no longer
     /// (`SessionHandoff::keep_across_exec`).
     #[cfg(unix)]
-    pub fn keep_across_exec(&self) -> io::Result<()> {
-        self.sessions().try_for_each(SessionHandoff::keep_across_exec)
+    pub fn keep_across_exec(&self, keep: bool) -> io::Result<()> {
+        self.sessions().try_for_each(|session| session.keep_across_exec(keep))
+    }
+
+    /// End every process it hands over: a hand-off no Server will take on.
+    pub fn end(self) {
+        for thread in self.threads {
+            thread.session.into_iter().for_each(SessionHandoff::end);
+            for (_, session) in thread.subagents {
+                session.end();
+            }
+        }
     }
 }
 

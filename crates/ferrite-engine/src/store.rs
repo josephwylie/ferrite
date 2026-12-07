@@ -932,6 +932,19 @@ impl Store {
         }
     }
 
+    /// Everything buffered in every log, written, nothing ended or synced:
+    /// what this process reads back once it `exec`s into the Server that
+    /// replaces it, the Store going on as before should `exec` fail.
+    pub fn flush(&self) -> io::Result<()> {
+        let Some(worker) = self.shared.worker.get() else {
+            return Ok(());
+        };
+        for writer in &worker.queue().writers() {
+            worker::lock(writer).flush()?;
+        }
+        Ok(())
+    }
+
     /// Records a writer could not write before Ferrite last quit, kept
     /// beside this Thread's log (`quit`).
     pub fn pending_records(&self, id: ThreadId) -> Vec<PathBuf> {

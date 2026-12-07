@@ -30,7 +30,7 @@ impl Server {
                 _ => answers.remove(0),
             }
         };
-        let answer = super::call(tool, &arguments, ThreadId::new(4), &ask);
+        let answer = super::call(tool, &arguments, ThreadId::new(4), &Default::default(), &ask);
         let text = serde_json::from_str(&answer.text).unwrap_or(Value::String(answer.text));
         (text, answer.is_error)
     }

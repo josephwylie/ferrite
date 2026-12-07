@@ -62,7 +62,7 @@ pub struct CliHandoff<H = Held> {
 
 /// A provider's process and its pipes. On Windows also the job holding
 /// its tree: a job dies with its last handle, and its processes with it.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProcessHandoff<H = Held> {
     pub pid: u32,
     #[cfg(windows)]
@@ -128,12 +128,31 @@ impl SessionHandoff {
         }
     }
 
-    /// Let the pipes survive `exec` (`CliHandoff::keep_across_exec`).
+    /// Let the pipes survive `exec`, or no longer
+    /// (`CliHandoff::keep_across_exec`).
     #[cfg(unix)]
-    pub fn keep_across_exec(&self) -> io::Result<()> {
+    pub fn keep_across_exec(&self, keep: bool) -> io::Result<()> {
         match self {
-            Self::Cli(cli) => cli.keep_across_exec(),
+            Self::Cli(cli) => cli.keep_across_exec(keep),
             Self::Processless { .. } => Ok(()),
+        }
+    }
+
+    /// End the process this holds, with all it started: a hand-off no
+    /// Server will take on.
+    pub fn end(self) {
+        if let Self::Cli(cli) = self {
+            cli.process.end();
+        }
+    }
+}
+
+impl<H: Clone> SessionHandoff<H> {
+    /// Its process, by its handles alone.
+    pub fn process(&self) -> Option<ProcessHandoff<H>> {
+        match self {
+            Self::Cli(cli) => Some(cli.process.clone()),
+            Self::Processless { .. } => None,
         }
     }
 }
@@ -227,14 +246,23 @@ impl CliHandoff {
 
     /// Let the pipes survive `exec`: called last before it, with nothing
     /// else spawning, since until `exec` every child started would inherit
-    /// them too. Adopting sets close-on-exec again.
+    /// them too. Adopting sets close-on-exec again, as does `keep: false`
+    /// when `exec` failed.
     #[cfg(unix)]
-    pub fn keep_across_exec(&self) -> io::Result<()> {
+    pub fn keep_across_exec(&self, keep: bool) -> io::Result<()> {
         let process = &self.process;
         for fd in [&process.stdin, &process.stdout, &process.stderr] {
-            close_on_exec(fd, false)?;
+            close_on_exec(fd, !keep)?;
         }
         Ok(())
+    }
+}
+
+impl ProcessHandoff {
+    /// End the process, with all it started, and its pipes: one no Server
+    /// will take on.
+    pub fn end(self) {
+        super::process::Process::adopt(self).0.end();
     }
 }
 
@@ -243,11 +271,27 @@ impl CliHandoff<Transferred> {
     ///
     /// # Safety
     ///
+    /// As `ProcessHandoff::adopt`'s.
+    pub unsafe fn adopt(self) -> io::Result<CliHandoff> {
+        Ok(CliHandoff {
+            provider: self.provider,
+            // SAFETY: the caller's.
+            process: unsafe { self.process.adopt() }?,
+            unread: self.unread,
+            adapter: self.adapter,
+        })
+    }
+}
+
+impl ProcessHandoff<Transferred> {
+    /// Own the handles a predecessor transferred into this process.
+    ///
+    /// # Safety
+    ///
     /// Each value names a handle transferred into this process for this
     /// hand-off (`transfer`), adopted at most once and owned by nothing
     /// else here.
-    pub unsafe fn adopt(self) -> io::Result<CliHandoff> {
-        let process = self.process;
+    pub unsafe fn adopt(self) -> io::Result<ProcessHandoff> {
         #[cfg(windows)]
         let own = |value: Transferred| -> io::Result<Held> {
             use std::os::windows::io::FromRawHandle;
@@ -262,22 +306,17 @@ impl CliHandoff<Transferred> {
             close_on_exec(&fd, true)?;
             Ok(fd)
         };
-        Ok(CliHandoff {
-            provider: self.provider,
-            process: ProcessHandoff {
-                pid: process.pid,
-                #[cfg(windows)]
-                process: own(process.process)?,
-                #[cfg(windows)]
-                job: own(process.job)?,
-                #[cfg(unix)]
-                group: process.group,
-                stdin: own(process.stdin)?,
-                stdout: own(process.stdout)?,
-                stderr: own(process.stderr)?,
-            },
-            unread: self.unread,
-            adapter: self.adapter,
+        Ok(ProcessHandoff {
+            pid: self.pid,
+            #[cfg(windows)]
+            process: own(self.process)?,
+            #[cfg(windows)]
+            job: own(self.job)?,
+            #[cfg(unix)]
+            group: self.group,
+            stdin: own(self.stdin)?,
+            stdout: own(self.stdout)?,
+            stderr: own(self.stderr)?,
         })
     }
 }

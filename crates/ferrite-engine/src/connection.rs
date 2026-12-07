@@ -424,8 +424,9 @@ fn merge(last: &mut ServerMessage, next: &ServerMessage) -> bool {
 // ---------------------------------------------------------------- ring
 
 /// The last [`RING_BYTES`] of one Thread's inputs, by `seq`: what a
-/// client reconnecting within this boot resumes from.
-#[derive(Default)]
+/// client reconnecting within this boot resumes from, carried to the
+/// Server a restart hands the boot to.
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Ring {
     /// The `seq` the Thread's current Activity began at: a client behind
     /// it holds the Activity before, and must rebuild, not resume.
