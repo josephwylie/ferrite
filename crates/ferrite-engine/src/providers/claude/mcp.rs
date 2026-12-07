@@ -18,11 +18,9 @@
 //! is allowed here, before the Decision decoder could see it.
 //!
 //! A freeze carries what the server knows (`State`), and refuses while an
-//! answer worked out off the reader is still owed (`Owed`): written after
-//! the hand-over, it would land on a pipe this Session no longer owns.
+//! answer worked out off the reader is still owed (`readers::Owing`).
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -31,6 +29,7 @@ use serde_json::{json, Value};
 use ferrite_core::visual::{self, Visuals};
 
 use super::lock;
+use crate::providers::readers::Owing;
 
 /// What the server answers `initialize` with when the CLI names no version.
 const PROTOCOL_VERSION: &str = "2025-11-25";
@@ -44,7 +43,7 @@ pub(super) struct Server {
     api_tools: Option<crate::api::tools::ThreadTools>,
     stdin: Arc<Mutex<std::process::ChildStdin>>,
     /// The answers worked out off the reader and not yet written.
-    owed: Arc<AtomicUsize>,
+    owed: Owing,
     /// The `tool_use` ids the stream named a subagent's, so a tool call
     /// from one is known for what it is.
     subagent_calls: Mutex<HashSet<String>>,
@@ -65,7 +64,7 @@ impl Server {
         browser: Option<ferrite_core::browser::ThreadClient>,
         api_tools: Option<crate::api::tools::ThreadTools>,
         stdin: Arc<Mutex<std::process::ChildStdin>>,
-        owed: Arc<AtomicUsize>,
+        owed: Owing,
         state: State,
     ) -> Self {
         Self {
@@ -159,7 +158,7 @@ impl Server {
             if method == "tools/call" {
                 let stdin = Arc::clone(&self.stdin);
                 let request_id = request_id.to_owned();
-                let owed = Owed::new(&self.owed);
+                let owed = self.owed.owe();
                 let cid = call_id(message);
                 let main = !lock(&self.subagent_calls).remove(cid);
                 tools.call_with_id(
@@ -258,7 +257,7 @@ impl Server {
                 let call = call_id(message).to_owned();
                 let stdin = Arc::clone(&self.stdin);
                 let request_id = request_id.to_owned();
-                let owed = Owed::new(&self.owed);
+                let owed = self.owed.owe();
                 let visuals = self.visuals.as_ref().expect("a definition needs visuals");
                 visual::answer(
                     visuals,
@@ -285,7 +284,7 @@ impl Server {
             ("tools/call", _) if message["params"]["name"] == ferrite_core::browser::tools::TOOL => {
                 let stdin = Arc::clone(&self.stdin);
                 let request_id = request_id.to_owned();
-                let owed = Owed::new(&self.owed);
+                let owed = self.owed.owe();
                 let respond = move |answer: ferrite_core::browser::tools::Answer| {
                     let mut content = vec![json!({"type": "text", "text": answer.text})];
                     if let Some(png) = answer.png_base64() {
@@ -326,23 +325,6 @@ impl Server {
             _ => Err((-32601, "method not found")),
         };
         respond_mcp(&self.stdin, request_id, id, result);
-    }
-}
-
-/// One answer owed to the CLI, counted from its call until it is written
-/// (or the work that would write it is dropped).
-struct Owed(Arc<AtomicUsize>);
-
-impl Owed {
-    fn new(count: &Arc<AtomicUsize>) -> Self {
-        count.fetch_add(1, Ordering::SeqCst);
-        Self(Arc::clone(count))
-    }
-}
-
-impl Drop for Owed {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 

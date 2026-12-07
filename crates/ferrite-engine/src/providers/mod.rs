@@ -26,6 +26,7 @@ pub(crate) mod oneshot;
 mod plugins;
 mod process;
 mod process_tree;
+mod readers;
 mod resume;
 pub mod sign_in;
 pub mod update;

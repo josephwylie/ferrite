@@ -9,6 +9,9 @@
 
 use std::io;
 use std::process::{Child, ExitStatus};
+use std::sync::Mutex;
+use std::thread;
+use std::time::Duration;
 
 #[cfg(windows)]
 use std::os::windows::io::{AsHandle, AsRawHandle, OwnedHandle};
@@ -214,5 +217,21 @@ impl Drop for Process {
         if !self.released && self.status.is_none() {
             self.end();
         }
+    }
+}
+
+/// How `process` exited, waited for: polled, never blocking, so whoever
+/// ends it can always take this lock, as a Session's `Drop` ends a CLI that
+/// closed its output without exiting.
+pub(crate) fn reap(process: &Mutex<Process>) -> io::Result<ExitStatus> {
+    loop {
+        let status = process
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .try_wait()?;
+        if let Some(status) = status {
+            return Ok(status);
+        }
+        thread::sleep(Duration::from_millis(10));
     }
 }

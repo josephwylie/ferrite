@@ -27,11 +27,10 @@ use ferrite_core::spawn::{AgentEnvironment, NoConsoleWindow};
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::process::{ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::process::{ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -41,8 +40,9 @@ use ferrite_core::provider::Provider;
 use ferrite_core::{ControlKind, DecisionAnswer, PermissionModeChoice, SessionControl, SessionEvent};
 
 use super::handoff::{self, Held, SessionHandoff};
-use super::lines::{Lines, Next, Parking};
-use super::process::Process;
+use super::lines::{Lines, Next};
+use super::process::{self, Process};
+use super::readers::{self, send, settled_stderr, Gone, Owing, Readers, Reading, Stderr, StderrTail};
 use super::{FileSearchReply, ForkAck, ForkRequest, RewindAck, RewindRequest, SettingAck};
 
 /// Minimum `claude` CLI version for stable stream-json + stdio control
@@ -65,20 +65,11 @@ const TESTED_BELOW_DISPLAY: &str = "3.0.0";
 /// frame throttles the CLI instead of losing its output.
 const EVENT_CHANNEL_CAPACITY: usize = 1024;
 
-/// Enough stderr to explain a crash, bounded so a chatty CLI cannot grow
-/// memory for the life of a Session.
-const STDERR_TAIL_LINES: usize = 20;
-
 /// How long spawn waits for the initialize control response. Measured against
 /// `claude` 2.1.243, which answers in well under a second from a cold start;
 /// the budget is generous because overrunning it costs only unknown
 /// capabilities, never a failed spawn.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// How long a freeze waits for the readers to stop. One still going is
-/// stuck in a write the CLI is not taking: that Session is ended, not
-/// handed over.
-const PARK_WITHIN: Duration = Duration::from_secs(5);
 
 /// The request id spawn uses for the handshake, before any operator traffic.
 const HANDSHAKE_REQUEST_ID: &str = "req_1";
@@ -274,7 +265,7 @@ pub struct ClaudeSession {
     capabilities: ClaudeCapabilities,
     next_request_id: u64,
     /// The threads reading the CLI's output, until a freeze joins them.
-    readers: Option<Readers>,
+    readers: Option<Readers<Reader>>,
     /// Given up to a hand-off (`freeze`): it writes nothing, and dropping
     /// it ends nothing.
     frozen: bool,
@@ -301,7 +292,7 @@ struct Shared {
     file_search: Arc<Mutex<file_search::Requests>>,
     rewinds: Arc<Mutex<rewind::Rewinds>>,
     /// Answers the in-band MCP server still owes the CLI (`mcp::Server`).
-    owed: Arc<AtomicUsize>,
+    owed: Owing,
 }
 
 /// What a frozen Session carries beside its process: the state a turn in
@@ -567,11 +558,12 @@ impl ClaudeSession {
     ) -> io::Result<Self> {
         let process = Arc::new(Mutex::new(process));
         let stdout = Lines::new(stdout, unread)?;
-        let stderr = Lines::new(stderr, carried.stderr_unread)?;
+        let stderr_tail = Arc::new(Mutex::new(carried.stderr));
+        let stderr = Stderr::new(stderr, carried.stderr_unread, Arc::clone(&stderr_tail))?;
         let shared = Shared {
             process,
             stdin: Arc::new(Mutex::new(stdin)),
-            stderr_tail: Arc::new(Mutex::new(carried.stderr)),
+            stderr_tail,
             setting_reply: Arc::default(),
             control_replies: Arc::new(Mutex::new(carried.control_replies)),
             decoder: Arc::new(Mutex::new(carried.decoder)),
@@ -581,7 +573,7 @@ impl ClaudeSession {
             skills: Arc::new(Mutex::new(carried.skills)),
             file_search: Arc::new(Mutex::new(carried.file_search)),
             rewinds: Arc::default(),
-            owed: Arc::default(),
+            owed: Owing::default(),
         };
         let (sender, events) = ferrite_core::doorbell::sync_channel(EVENT_CHANNEL_CAPACITY);
         let server = mcp::Server::new(
@@ -590,7 +582,7 @@ impl ClaudeSession {
             config.browser,
             config.api_tools,
             Arc::clone(&shared.stdin),
-            Arc::clone(&shared.owed),
+            shared.owed.clone(),
             carried.mcp,
         );
         let reader = Reader {
@@ -603,13 +595,11 @@ impl ClaudeSession {
             shells: carried.shells,
             server,
         };
-        let stderr = Stderr {
-            lines: stderr,
-            line: Vec::new(),
-            tail: Arc::clone(&shared.stderr_tail),
-        };
         Ok(Self {
-            readers: Some(Readers::start(reader, stderr)),
+            readers: Some(Readers {
+                stdout: reader.start(),
+                stderr: stderr.start(),
+            }),
             shared,
             cwd: carried.cwd,
             events,
@@ -630,16 +620,22 @@ impl ClaudeSession {
             ));
         }
         self.carriable()?;
+        let readers = self.readers.take().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::BrokenPipe, "this Session's readers have ended")
+        })?;
         let mut taken = Vec::new();
-        let parked = self.park(&mut taken);
-        let (sender, events) = refeed(taken);
+        let parked = readers.park(&self.events, &mut taken);
+        let (sender, events) = readers::refeed(taken, EVENT_CHANNEL_CAPACITY);
         self.events = events;
         let (mut reader, stderr) = parked?;
         // A tool call the reader took up before it stopped may still be
         // answering: run on, as a refusal promises.
         if let Err(refusal) = self.carriable() {
             reader.sender = sender;
-            self.readers = Some(Readers::start(reader, stderr));
+            self.readers = Some(Readers {
+                stdout: reader.start(),
+                stderr: stderr.start(),
+            });
             return Err(refusal);
         }
         drop(sender);
@@ -658,7 +654,7 @@ impl ClaudeSession {
             "a file search"
         } else if lock(&self.shared.rewinds).pending() {
             "a rewind"
-        } else if self.shared.owed.load(Ordering::SeqCst) > 0 {
+        } else if self.shared.owed.any() {
             "a tool's answer"
         } else {
             return Ok(());
@@ -669,54 +665,12 @@ impl ClaudeSession {
         ))
     }
 
-    /// Stop both readers where they are, emptying the event channel into
-    /// `taken` meanwhile: a reader blocked on a full channel stops only
-    /// once it has sent. Joined, they hand their state back. One not
-    /// stopped in time is abandoned to the channel `taken` emptied, which
-    /// nobody reads again, so the Session cannot go on (`TimedOut`).
-    fn park(&mut self, taken: &mut Vec<SessionEvent>) -> io::Result<(Reader, Stderr)> {
-        let readers = self.readers.take().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::BrokenPipe, "this Session's readers have ended")
-        })?;
-        let parkings = [&readers.stdout.parking, &readers.stderr.parking];
-        for parking in parkings {
-            parking.ask();
-        }
-        let deadline = Instant::now() + PARK_WITHIN;
-        loop {
-            taken.extend(self.events.try_iter());
-            if readers.stdout.thread.is_finished() && readers.stderr.thread.is_finished() {
-                break;
-            }
-            if Instant::now() >= deadline {
-                for parking in parkings {
-                    parking.abandon();
-                }
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "the CLI's output did not stop in time",
-                ));
-            }
-            for parking in parkings {
-                parking.nudge();
-            }
-            thread::sleep(Duration::from_millis(1));
-        }
-        taken.extend(self.events.try_iter());
-        let panicked = |_| io::Error::other("a reader panicked");
-        let stderr = readers.stderr.thread.join().map_err(panicked)?;
-        let reader = readers.stdout.thread.join().map_err(panicked)?;
-        let reader = reader.ok_or_else(|| {
-            io::Error::new(io::ErrorKind::BrokenPipe, "the CLI has closed")
-        })?;
-        Ok((reader, stderr))
-    }
-
     /// Everything the parked readers and the Session hold, and the process
     /// given up. The Session's state is taken: a failure from here leaves
     /// a Session to end.
     fn hand_over(&mut self, reader: Reader, stderr: Stderr) -> io::Result<SessionHandoff> {
         let shared = &self.shared;
+        let (stderr, stderr_unread) = stderr.hand_over();
         let carried = Carried {
             cwd: self.cwd.clone(),
             capabilities: self.capabilities.clone(),
@@ -729,7 +683,7 @@ impl ClaudeSession {
             skills: std::mem::take(&mut *lock(&shared.skills)),
             file_search: std::mem::take(&mut *lock(&shared.file_search)),
             stderr: std::mem::take(&mut *lock(&shared.stderr_tail)),
-            stderr_unread: stderr.lines.unread(&stderr.line),
+            stderr_unread,
             handshaking: reader.handshake.is_some(),
             mcp: reader.server.into_state(),
             menu: reader.menu,
@@ -742,7 +696,7 @@ impl ClaudeSession {
         let process = lock(&shared.process).release(
             stdin,
             Held::from(reader.lines.into_pipe()),
-            Held::from(stderr.lines.into_pipe()),
+            Held::from(stderr),
         )?;
         Ok(SessionHandoff {
             provider: Provider::Claude,
@@ -1106,50 +1060,6 @@ impl Drop for ClaudeSession {
     }
 }
 
-/// The events a freeze took off the channel, first on a new one; its
-/// sender for whoever sends after them.
-fn refeed(
-    taken: Vec<SessionEvent>,
-) -> (ferrite_core::doorbell::SyncSender<SessionEvent>, Receiver<SessionEvent>) {
-    let (sender, events) =
-        ferrite_core::doorbell::sync_channel(EVENT_CHANNEL_CAPACITY + taken.len());
-    for event in taken {
-        let _ = sender.send(event);
-    }
-    (sender, events)
-}
-
-/// The threads reading the CLI's output, and how a freeze stops them.
-struct Readers {
-    stdout: Reading<Option<Reader>>,
-    stderr: Reading<Stderr>,
-}
-
-/// One reading thread: joined, it hands back what it holds.
-struct Reading<T> {
-    thread: JoinHandle<T>,
-    parking: Arc<Parking>,
-}
-
-impl Readers {
-    fn start(reader: Reader, stderr: Stderr) -> Self {
-        Self {
-            stdout: reader.start(),
-            stderr: stderr.start(),
-        }
-    }
-}
-
-/// The Session's side of a send: the receiver gone means the Session is.
-struct Gone;
-
-fn send(
-    sender: &ferrite_core::doorbell::SyncSender<SessionEvent>,
-    event: SessionEvent,
-) -> Result<(), Gone> {
-    sender.send(event).map_err(|_| Gone)
-}
-
 /// The thread reading the CLI's stdout, and all it keeps between lines:
 /// what a freeze stops and carries. Only it reads stdout, so spawn learns
 /// the initialize answer from it, on `handshake`.
@@ -1169,14 +1079,9 @@ impl Reader {
     /// Read on a thread of its own, once what a freeze stopped beside it
     /// runs again.
     fn start(mut self) -> Reading<Option<Reader>> {
-        let parking = self.lines.parking();
-        parking.resume();
         self.shells.resume(&self.sender);
         self.menu.resume(&self.shared.stdin);
-        Reading {
-            thread: thread::spawn(move || self.run()),
-            parking,
-        }
+        Reading::start(self.lines.parking(), move || self.run())
     }
 
     /// Read until the CLI's output ends (`None`: the Session has closed,
@@ -1404,48 +1309,6 @@ impl Reader {
     }
 }
 
-/// The thread draining the CLI's stderr into its tail, and the part of a
-/// line it had read when a freeze stopped it.
-struct Stderr {
-    lines: Lines<ChildStderr>,
-    line: Vec<u8>,
-    tail: Arc<Mutex<StderrTail>>,
-}
-
-impl Stderr {
-    fn start(self) -> Reading<Stderr> {
-        let parking = self.lines.parking();
-        parking.resume();
-        Reading {
-            thread: thread::spawn(move || self.run()),
-            parking,
-        }
-    }
-
-    /// Read until the stream ends or a freeze stops it: either way the
-    /// pipe comes back, for a hand-off to carry.
-    fn run(mut self) -> Self {
-        loop {
-            match self.lines.next(&mut self.line) {
-                Next::Line => {
-                    let text = String::from_utf8_lossy(&self.line);
-                    let mut tail = lock(&self.tail);
-                    if tail.lines.len() == STDERR_TAIL_LINES {
-                        tail.lines.remove(0);
-                    }
-                    tail.lines
-                        .push(text.trim_end_matches(['\r', '\n']).to_owned());
-                }
-                Next::End => {
-                    lock(&self.tail).finished = true;
-                    return self;
-                }
-                Next::Parked => return self,
-            }
-        }
-    }
-}
-
 /// The items `get_context_usage` lists behind a category (`mcpTools`,
 /// `skills.skillFrontmatter`, `memoryFiles`): each one's `key` and tokens.
 fn context_items(list: &serde_json::Value, key: &str) -> Vec<ferrite_core::ContextItem> {
@@ -1536,16 +1399,6 @@ fn write_stdin_line(stdin: &Mutex<ChildStdin>, value: &serde_json::Value) -> io:
     stdin.flush()
 }
 
-/// The last of the CLI's stderr, and whether there is any more coming.
-#[derive(Default, Serialize, Deserialize)]
-#[serde(default)]
-struct StderrTail {
-    lines: Vec<String>,
-    /// A thawed Session's stderr reader says so itself.
-    #[serde(skip)]
-    finished: bool,
-}
-
 fn closed_event(child: &Mutex<Process>, stderr_tail: &Mutex<StderrTail>) -> SessionEvent {
     SessionEvent::Closed {
         reason: exit_reason(child, stderr_tail),
@@ -1572,7 +1425,7 @@ fn exited_at_start(
 }
 
 fn exit_reason(child: &Mutex<Process>, stderr_tail: &Mutex<StderrTail>) -> String {
-    let status = reap(child);
+    let status = process::reap(child);
     let mut reason = match &status {
         Ok(status) => format!("claude CLI exited: {status}"),
         Err(e) => format!("claude CLI exit status unknown: {e}"),
@@ -1585,32 +1438,6 @@ fn exit_reason(child: &Mutex<Process>, stderr_tail: &Mutex<StderrTail>) -> Strin
         }
     }
     reason
-}
-
-/// The drain thread reaches EOF just after the child exits; wait for it rather
-/// than explaining a crash with the reason cut off. Bounded, because a
-/// surviving grandchild can hold the inherited stderr open indefinitely.
-fn settled_stderr(stderr_tail: &Mutex<StderrTail>) -> Vec<String> {
-    let deadline = Instant::now() + Duration::from_millis(250);
-    loop {
-        let tail = lock(stderr_tail);
-        if tail.finished || Instant::now() >= deadline {
-            return tail.lines.clone();
-        }
-        drop(tail);
-        thread::sleep(Duration::from_millis(5));
-    }
-}
-
-/// Polled, never blocking, so `Drop` can always take this lock and kill a CLI
-/// that closed stdout without exiting.
-fn reap(child: &Mutex<Process>) -> io::Result<ExitStatus> {
-    loop {
-        if let Some(status) = lock(child).try_wait()? {
-            return Ok(status);
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
 }
 
 /// A panicking thread must not take the Session down with it: the data behind
