@@ -19,6 +19,7 @@ pub mod hunks;
 pub mod image_viewer;
 pub mod line;
 mod link_chip;
+mod markdown_image;
 pub mod page;
 pub mod pane;
 pub mod preview;
@@ -79,6 +80,7 @@ mod tests {
             ("prompt_drop.rs", include_str!("prompt_drop.rs")),
             ("file_links.rs", include_str!("file_links.rs")),
             ("link_chip.rs", include_str!("link_chip.rs")),
+            ("markdown_image.rs", include_str!("markdown_image.rs")),
         ]);
     }
 }

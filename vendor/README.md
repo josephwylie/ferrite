@@ -167,13 +167,21 @@ look above (they join `PartialEq`, so a change re-keys selection layout):
   view's ground over `fade` on `ease`, by a veil painted over its glyphs.
   Runs are counted in paint order, as a find counts them; the first frame
   fades nothing, and `None` (the default) lands any fade and forgets.
-- `with_image(StyleRefinement)`: a block Markdown image is drawn in a frame
-  refined by this style (its width, border, ground), the picture filling the
-  frame's width at its own proportions. The default draws no frame, exactly as
-  upstream does. An image alone on its line inside a paragraph of text (a
-  caption over a picture: a line break or the paragraph's edge on each side)
-  is split out of the `InlineFlow` and framed the same way; an image with text
-  beside it on its line (a badge) stays text-sized in the flow.
+- `TextView::image_renderer` and `TextViewState::image_urls` let Ferrite replace
+  block Markdown images with application-owned elements (local file resolution,
+  aspect-fitted framing, fallback states, and lightbox gallery integration from
+  the parsed AST). Returning `None` keeps the default framed image rendering.
+  Remove when upstream offers custom image rendering.
+
+- `with_image(StyleRefinement)` and `with_image_gap(Pixels)`: a block Markdown
+  image is drawn in a frame refined by `with_image` (its width, border, ground),
+  the picture filling the frame's width at its own proportions, and adjacent
+  block images and captions inside a split paragraph are separated by
+  `with_image_gap` (default `0`, reproducing upstream). The default draws no
+  frame, exactly as upstream does. Images alone on their line inside a paragraph
+  (a caption over a picture, or multiple images separated only by spaces on one
+  line) are split out of `InlineFlow` and framed the same way; an image with
+  text beside it on its line (a badge) stays text-sized in the flow.
 
 Ferrite's `rich.rs` `vendor_knob_tests` pin these through the real renderer
 (this crate is not a workspace member, so its own tests do not run there).
@@ -406,6 +414,12 @@ browser does, so the same CSS geometry lands on the same device pixels:
   `Window::focused_debug_selector` names the nearest one on the focused
   element's dispatch path. Without test support nothing is recorded: the
   only trace is `paint_line`'s unused text argument.
+- **Image aspect ratio with fractional sizes** (`elements/img.rs`). When one
+  axis of an `Img` is `Length::Auto` and the other is a fractional length (such
+  as `.w_full()`), `Img::request_layout` leaves the auto axis `Auto` so Taffy
+  resolves it from `style.aspect_ratio` instead of clobbering it with the raw
+  unscaled pixel dimension. Remove when upstream fixes fractional image sizing.
+
 - **A spring reads the executor's clock** (`elements/animation.rs`). A
   spring element stepped by `Instant::now()`, so its tests' fake clock did
   not move it: it moved by the real time between two frames, and under

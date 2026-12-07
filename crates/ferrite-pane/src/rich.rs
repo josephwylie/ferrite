@@ -526,6 +526,28 @@ impl gpui::RenderOnce for Markdown {
         let link_cwd = cwd.clone();
         let link_preview = preview.clone();
         let link_scope = scope.clone();
+        let on_link_click: crate::markdown_image::LinkActivateFn = std::sync::Arc::new(
+            move |url, event, window, cx| {
+                activate_link(
+                    url,
+                    event,
+                    link_cwd.as_deref(),
+                    link_preview.as_ref(),
+                    link_scope.clone(),
+                    window,
+                    cx,
+                );
+            },
+        );
+        let cell = theme::tx_cell(f32::from(base));
+        let image_ctx = crate::markdown_image::ImageContext {
+            id_salt: self.id.clone(),
+            state: state.clone(),
+            cwd: cwd.clone(),
+            preview: preview.clone(),
+            frame_w: theme::IMAGE_CELLS * cell,
+            on_link_click: on_link_click.clone(),
+        };
         // A ```mermaid fence draws as its diagram (`visual::diagram`); the
         // fence's Markdown (the source, moved in) says whether it has closed.
         let diagrams = self
@@ -563,6 +585,11 @@ impl gpui::RenderOnce for Markdown {
                     cx,
                 ))
             })
+            .image_renderer(move |ix, image, window, cx| {
+                Some(crate::markdown_image::render_image(
+                    ix, image, &image_ctx, window, cx,
+                ))
+            })
             .when_some(self.document, |view, document| {
                 view.selection_document(document, self.id)
             })
@@ -575,46 +602,7 @@ impl gpui::RenderOnce for Markdown {
             // A list's items take the inherited ink, not the style's.
             .when_some(ink, |view, ink| view.text_color(rgb(ink)))
             .style(text_style)
-            .on_link_click(move |url, event, window, cx| {
-                let activate = match event {
-                    gpui::ClickEvent::Mouse(click) => matches!(
-                        click.up.button,
-                        gpui::MouseButton::Left | gpui::MouseButton::Middle
-                    ),
-                    gpui::ClickEvent::Keyboard(_) => true,
-                    gpui::ClickEvent::Touch(click) => !click.long_press,
-                };
-                if !activate {
-                    return;
-                }
-                let from_call = url.starts_with(PATH_SCHEME);
-                let target = LinkTarget::resolve(url, link_cwd.as_deref());
-                match (&target, from_call, link_scope.clone()) {
-                    // A call's path opens where a prose path's ⌘-click does:
-                    // the Thread's preview, in Files.
-                    (LinkTarget::File(file), true, Some(scope)) => {
-                        let at = file.location.as_deref().and_then(crate::file_links::location_line);
-                        let target = crate::file_links::PathTarget::new(file.path.clone())
-                            .at_line(at)
-                            .in_scope(scope);
-                        crate::file_links::open_target(&target, window, cx);
-                    }
-                    (LinkTarget::RepoPullRequest { number, url }, _, scope) => {
-                        let how = Open::of(event);
-                        let routed = how == Open::Primary
-                            && scope.is_some_and(|scope| {
-                                crate::file_links::open_pull_request(&scope, *number, url.clone(), window, cx)
-                            });
-                        if !routed {
-                            let browser = if how == Open::Primary { Open::Integrated } else { how };
-                            LinkTarget::External(url.clone()).open(browser, link_preview.as_ref(), window, cx);
-                        }
-                    }
-                    _ => {
-                        target.open(Open::of(event), link_preview.as_ref(), window, cx);
-                    }
-                }
-            })
+            .on_link_click(move |url, event, window, cx| on_link_click(url, event, window, cx))
             .when_some(diagrams, |view, source| {
                 view.code_block_view(move |block, element, window, cx| {
                     let fence = block.span.and_then(|span| source.get(span.start..span.end));
@@ -662,6 +650,62 @@ impl gpui::RenderOnce for Markdown {
             .min_w_0()
             .child(view)
             .into_any_element()
+    }
+}
+
+fn activate_link(
+    url: &SharedString,
+    event: &gpui::ClickEvent,
+    cwd: Option<&std::path::Path>,
+    preview: Option<&crate::preview::Preview>,
+    scope: Option<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let activate = match event {
+        gpui::ClickEvent::Mouse(click) => matches!(
+            click.up.button,
+            gpui::MouseButton::Left | gpui::MouseButton::Middle
+        ),
+        gpui::ClickEvent::Keyboard(_) => true,
+        gpui::ClickEvent::Touch(click) => !click.long_press,
+    };
+    if !activate {
+        return;
+    }
+    let target = LinkTarget::resolve(url, cwd);
+    if url.starts_with(PATH_SCHEME) {
+        if let (LinkTarget::File(file), Some(scope)) = (&target, scope.as_ref()) {
+            let at = file
+                .location
+                .as_deref()
+                .and_then(crate::file_links::location_line);
+            let target = crate::file_links::PathTarget::new(file.path.clone())
+                .at_line(at)
+                .in_scope(scope.clone());
+            crate::file_links::open_target(&target, window, cx);
+            return;
+        }
+    }
+    match (&target, scope) {
+        (LinkTarget::RepoPullRequest { number, url }, scope) => {
+            let how = Open::of(event);
+            let routed = how == Open::Primary
+                && scope.is_some_and(|scope| {
+                    crate::file_links::open_pull_request(&scope, *number, url.clone(), window, cx)
+                });
+            if !routed {
+                let browser = if how == Open::Primary {
+                    Open::Integrated
+                } else {
+                    how
+                };
+                LinkTarget::External(url.clone()).open(browser, preview, window, cx);
+            }
+        }
+        _ => {
+            target.open(Open::of(event), preview, window, cx);
+        }
     }
 }
 
@@ -881,9 +925,12 @@ pub fn style_at(rem_size: gpui::Pixels, base: gpui::Pixels) -> TextViewStyle {
         .with_image(
             gpui::StyleRefinement::default()
                 .w(px(theme::IMAGE_CELLS * cell))
+                .rounded(px(theme::R_CARD))
                 .border_1()
-                .border_color(theme::LINE),
+                .border_color(theme::LINE)
+                .bg(theme::CODE_FILL),
         )
+        .with_image_gap(px(theme::S4))
         .with_selection(theme::SELECTION.into())
         .with_strong(gpui::HighlightStyle {
             color: Some(rgb(theme::TEXT).into()),
@@ -3254,5 +3301,456 @@ mod stream_fade_tests {
             cx.notify();
         });
         draw(cx);
+    }
+}
+
+#[cfg(test)]
+mod inline_image_tests {
+    use super::*;
+    use gpui::{div, Context, Render, TestAppContext, VisualTestContext};
+
+    struct ImageFixture {
+        cache: TextCache,
+        source: String,
+        cwd: std::path::PathBuf,
+        preview: crate::preview::Preview,
+    }
+
+    impl Render for ImageFixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.cache.file_context(Some(&self.cwd), &self.preview);
+            div()
+                .w(px(640.))
+                .text_size(px(theme::T_MD))
+                .line_height(px(theme::LH_TX))
+                .child(
+                    div()
+                        .debug_selector(|| "inline-image-host".into())
+                        .w_full()
+                        .child(Markdown::new(
+                            "inline-image-fixture",
+                            self.source.clone(),
+                            self.cache.clone(),
+                        )),
+                )
+        }
+    }
+
+    fn write_png(path: &std::path::Path, width: u32, height: u32, color: [u8; 4]) {
+        let img = image::RgbaImage::from_pixel(width, height, image::Rgba(color));
+        img.save(path).expect("write test png");
+    }
+
+    fn draw_fixture(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+    }
+
+    #[gpui::test]
+    fn inline_markdown_images_render_with_real_dimensions_and_fallbacks(cx: &mut TestAppContext) {
+        cx.update(crate::pane::init_components);
+        let dir = std::env::temp_dir().join("ferrite-inline-image-repro");
+        std::fs::create_dir_all(&dir).unwrap();
+        let light = dir.join("laptop-light.png");
+        let dark = dir.join("laptop-dark.png");
+        let relative = dir.join("relative.png");
+        let file_uri_path = dir.join("file-uri.png");
+        write_png(&light, 1440, 900, [240, 240, 240, 255]);
+        write_png(&dark, 1440, 900, [30, 30, 30, 255]);
+        write_png(&relative, 800, 400, [80, 140, 220, 255]);
+        write_png(&file_uri_path, 600, 300, [100, 200, 120, 255]);
+        let file_uri = url::Url::from_file_path(&file_uri_path).unwrap().to_string();
+
+        let (view, cx) = cx.add_window_view(|_, cx| ImageFixture {
+            cache: TextCache::default(),
+            source: String::new(),
+            cwd: dir.clone(),
+            preview: crate::preview::Preview::new(cx),
+        });
+        cx.simulate_resize(gpui::size(px(800.), px(1200.)));
+
+        let cases = [
+            ("absolute local path", format!("![abs]({})", light.display()), px(150.)),
+            ("relative local path", "![rel](relative.png)".to_string(), px(150.)),
+            ("file URI", format!("![uri]({file_uri})"), px(150.)),
+            (
+                "stacked images under bold caption",
+                format!(
+                    "**Laptop** `By day`\n![light]({})\n![dark]({})",
+                    light.display(),
+                    dark.display()
+                ),
+                px(400.),
+            ),
+            (
+                "missing local image",
+                "![missing](does-not-exist.png)".to_string(),
+                px(theme::BAR_LG),
+            ),
+        ];
+
+        for (label, source, min_height) in cases {
+            view.update(cx, |view, cx| {
+                view.source = source;
+                cx.notify();
+            });
+            draw_fixture(cx);
+            let host = cx
+                .debug_bounds("inline-image-host")
+                .expect("host bounds");
+            assert!(
+                host.size.height >= min_height,
+                "{label}: expected height >= {min_height:?}, got {:?} (frame: {:?})",
+                host.size.height,
+                cx.debug_bounds("markdown-image-frame")
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn landscape_portrait_svg_and_small_images_fit_their_natural_proportions(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::pane::init_components);
+        let dir = std::env::temp_dir().join("ferrite-inline-image-fit");
+        std::fs::create_dir_all(&dir).unwrap();
+        let landscape = dir.join("landscape.png");
+        let portrait_phone = dir.join("portrait-phone.png");
+        let portrait_tablet = dir.join("portrait-tablet.png");
+        let small = dir.join("small.png");
+        let vector = dir.join("vector.svg");
+        write_png(&landscape, 1440, 900, [200, 200, 200, 255]);
+        write_png(&portrait_phone, 390, 844, [120, 160, 220, 255]);
+        write_png(&portrait_tablet, 820, 1180, [180, 140, 220, 255]);
+        write_png(&small, 120, 80, [90, 210, 140, 255]);
+        std::fs::write(
+            &vector,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="red"/></svg>"#,
+        )
+        .unwrap();
+
+        let (view, cx) = cx.add_window_view(|_, cx| ImageFixture {
+            cache: TextCache::default(),
+            source: String::new(),
+            cwd: dir.clone(),
+            preview: crate::preview::Preview::new(cx),
+        });
+        cx.simulate_resize(gpui::size(px(800.), px(1200.)));
+
+        let frame_w = theme::IMAGE_CELLS * theme::tx_cell(theme::T_MD);
+        let border = 2.0 * theme::HAIRLINE_W;
+        let inner = frame_w - border;
+
+        let expected = [
+            ("landscape", "![l](landscape.png)", frame_w, inner * (900.0 / 1440.0) + border),
+            (
+                "portrait phone",
+                "![p](portrait-phone.png)",
+                inner * (390.0 / 844.0) + border,
+                frame_w,
+            ),
+            (
+                "portrait tablet",
+                "![t](portrait-tablet.png)",
+                inner * (820.0 / 1180.0) + border,
+                frame_w,
+            ),
+            ("small", "![s](small.png)", 120.0 + border, 80.0 + border),
+        ];
+
+        for (label, source, want_w, want_h) in expected {
+            view.update(cx, |view, cx| {
+                view.source = source.into();
+                cx.notify();
+            });
+            draw_fixture(cx);
+            let frame = cx
+                .debug_bounds("markdown-image-frame")
+                .expect("fitted image frame");
+            assert!(
+                (f32::from(frame.size.width) - want_w).abs() <= 1.5,
+                "{label}: width {:?}, want ~{want_w}",
+                frame.size.width
+            );
+            assert!(
+                (f32::from(frame.size.height) - want_h).abs() <= 1.5,
+                "{label}: height {:?}, want ~{want_h}",
+                frame.size.height
+            );
+        }
+
+        view.update(cx, |view, cx| {
+            view.source = "![svg](vector.svg)".into();
+            cx.notify();
+        });
+        draw_fixture(cx);
+        let svg_frame = cx
+            .debug_bounds("markdown-image-frame")
+            .expect("svg image frame");
+        assert!(
+            (f32::from(svg_frame.size.width) - frame_w).abs() <= 1.5,
+            "svg width: {:?}",
+            svg_frame.size.width
+        );
+        assert!(
+            svg_frame.size.height >= px(150.),
+            "svg height preserves aspect ratio: {:?}",
+            svg_frame.size.height
+        );
+    }
+
+    #[gpui::test]
+    fn stacked_images_and_caption_keep_s4_gaps_and_space_separated_images_frame(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::pane::init_components);
+        let dir = std::env::temp_dir().join("ferrite-inline-image-gaps");
+        std::fs::create_dir_all(&dir).unwrap();
+        write_png(&dir.join("a.png"), 1440, 900, [210, 210, 210, 255]);
+        write_png(&dir.join("b.png"), 1440, 900, [40, 40, 40, 255]);
+        write_png(&dir.join("small-a.png"), 120, 80, [100, 180, 240, 255]);
+        write_png(&dir.join("small-b.png"), 120, 80, [240, 140, 100, 255]);
+
+        let (view, cx) = cx.add_window_view(|_, cx| ImageFixture {
+            cache: TextCache::default(),
+            source: "**Caption**".into(),
+            cwd: dir.clone(),
+            preview: crate::preview::Preview::new(cx),
+        });
+        cx.simulate_resize(gpui::size(px(800.), px(1200.)));
+
+        draw_fixture(cx);
+        let caption_h = cx.debug_bounds("inline-image-host").unwrap().size.height;
+
+        view.update(cx, |view, cx| {
+            view.source = "![a](a.png)".into();
+            cx.notify();
+        });
+        draw_fixture(cx);
+        let single_img_h = cx.debug_bounds("markdown-image-frame").unwrap().size.height;
+
+        view.update(cx, |view, cx| {
+            view.source = "**Caption**\n![a](a.png)\n![b](b.png)".into();
+            cx.notify();
+        });
+        draw_fixture(cx);
+        let stacked_h = cx.debug_bounds("inline-image-host").unwrap().size.height;
+        let combined_gaps = stacked_h - caption_h - single_img_h * 2.0;
+        assert!(
+            combined_gaps >= px(2.0 * theme::S4 - 1.0),
+            "expected >= 2 * S4 ({}) vertical gap between caption and stacked images, got {combined_gaps:?} (total {stacked_h:?}, caption {caption_h:?}, img {single_img_h:?})",
+            2.0 * theme::S4
+        );
+
+        view.update(cx, |view, cx| {
+            view.source = "![a](small-a.png) ![b](small-b.png)".into();
+            cx.notify();
+        });
+        draw_fixture(cx);
+        let row_frame = cx
+            .debug_bounds("markdown-image-frame")
+            .expect("space-separated images render framed, not inline badges");
+        let row_host = cx.debug_bounds("inline-image-host").unwrap();
+        assert!(
+            row_frame.size.height >= px(80.),
+            "framed image height, not 21px badge: {row_frame:?}"
+        );
+        assert!(
+            row_host.size.height < px(120.),
+            "two small images sit side by side in wrapping row: {row_host:?}"
+        );
+        assert!(
+            row_frame.left() >= px(120. + theme::S4),
+            "second image sits to the right of the first with S4 gap: {row_frame:?}"
+        );
+
+        view.update(cx, |view, cx| {
+            view.source = "A badge ![b](small-a.png) in a line.".into();
+            cx.notify();
+        });
+        draw_fixture(cx);
+        assert!(
+            cx.debug_bounds("markdown-image-frame").is_none(),
+            "inline badge with surrounding text must stay inline"
+        );
+    }
+
+    #[gpui::test]
+    fn missing_local_and_unreachable_http_images_show_compact_cards(cx: &mut TestAppContext) {
+        cx.update(crate::pane::init_components);
+        let dir = std::env::temp_dir().join("ferrite-inline-image-fallback");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let (view, cx) = cx.add_window_view(|_, cx| ImageFixture {
+            cache: TextCache::default(),
+            source: "![missing shot](does-not-exist.png)".into(),
+            cwd: dir,
+            preview: crate::preview::Preview::new(cx),
+        });
+        cx.simulate_resize(gpui::size(px(800.), px(600.)));
+
+        draw_fixture(cx);
+        let missing = cx
+            .debug_bounds("markdown-image-missing")
+            .expect("missing local image renders unavailable card");
+        assert!(
+            missing.size.height >= px(theme::BAR_LG),
+            "missing card must be >= BAR_LG tall: {missing:?}"
+        );
+
+        view.update(cx, |view, cx| {
+            view.source = "![remote](https://example.invalid/unreachable.png)".into();
+            cx.notify();
+        });
+        draw_fixture(cx);
+        let http_frame = cx
+            .debug_bounds("markdown-image-frame")
+            .expect("http image renders framed card");
+        assert!(
+            http_frame.size.height >= px(theme::BAR_LG),
+            "unreachable http image must never collapse to 2px: {http_frame:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn clicking_an_inline_image_opens_lightbox_gallery_and_external_link_routes_outside(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::pane::init_components);
+        let dir = std::env::temp_dir().join("ferrite-inline-image-click");
+        std::fs::create_dir_all(&dir).unwrap();
+        let one = dir.join("one.png");
+        let two = dir.join("two.png");
+        write_png(&one, 640, 400, [200, 100, 100, 255]);
+        write_png(&two, 640, 400, [100, 100, 200, 255]);
+
+        let (view, cx) = cx.add_window_view(|_, cx| ImageFixture {
+            cache: TextCache::default(),
+            source: "**Gallery**\n![one](one.png)\n![two](two.png)".into(),
+            cwd: dir.clone(),
+            preview: crate::preview::Preview::new(cx),
+        });
+        cx.simulate_resize(gpui::size(px(800.), px(1200.)));
+        draw_fixture(cx);
+
+        let first = cx
+            .debug_bounds("markdown-image-file-one.png")
+            .expect("first image button");
+        cx.simulate_click(first.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+
+        let lightbox = view
+            .read_with(cx, |view, _| view.preview.lightbox())
+            .expect("clicking inline local image opens lightbox");
+        assert_eq!(lightbox.path(), one);
+        assert_eq!(lightbox.gallery.len(), 2);
+        assert_eq!(lightbox.gallery[0], one);
+        assert_eq!(lightbox.gallery[1], two);
+
+        let stepped = cx.update(|_, cx| {
+            let preview = view.read(cx).preview.clone();
+            preview.step_image(1, cx)
+        });
+        assert!(stepped, "step_image advances through the message gallery");
+        let next = view
+            .read_with(cx, |view, _| view.preview.lightbox())
+            .expect("lightbox still open");
+        assert_eq!(next.path(), two);
+
+        view.read_with(cx, |view, _| {
+            view.preview.close_lightbox(std::time::Instant::now());
+        });
+        view.update(cx, |view, cx| {
+            view.source = "[![one](one.png)](https://example.com/details)".into();
+            cx.notify();
+        });
+        draw_fixture(cx);
+        let linked = cx.debug_bounds("markdown-image-frame").unwrap();
+        cx.simulate_click(linked.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |view, _| view.preview.lightbox().is_none()),
+            "explicit external link on image routes to link handler"
+        );
+        assert_eq!(
+            view.read_with(cx, |view, _| view.preview.take_browser_urls()),
+            vec!["https://example.com/details".to_string()]
+        );
+
+        view.update(cx, |view, cx| {
+            view.source = "[![one](one.png)](one.png)".into();
+            cx.notify();
+        });
+        draw_fixture(cx);
+        let self_linked = cx.debug_bounds("markdown-image-frame").unwrap();
+        cx.simulate_click(self_linked.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        let lightbox = view
+            .read_with(cx, |view, _| view.preview.lightbox())
+            .expect("self-linked image opens lightbox");
+        assert_eq!(lightbox.path(), one);
+    }
+
+    #[gpui::test]
+    fn remote_files_mode_renders_remote_cards_without_reading_local_disk(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::pane::init_components);
+        let dir = std::env::temp_dir().join("ferrite-inline-image-remote");
+        std::fs::create_dir_all(&dir).unwrap();
+        let local_png = dir.join("fetched.png");
+        write_png(&local_png, 800, 500, [80, 200, 160, 255]);
+        let retained_remote =
+            std::path::PathBuf::from("/remote/attachments/0123456789abcdef01234567/shot.png");
+
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let preview = crate::preview::Preview::new(cx);
+            preview.set_remote_files(true);
+            ImageFixture {
+                cache: TextCache::default(),
+                source: format!("![local-path]({})", local_png.display()),
+                cwd: dir.clone(),
+                preview,
+            }
+        });
+        cx.simulate_resize(gpui::size(px(800.), px(800.)));
+
+        draw_fixture(cx);
+        assert!(cx.debug_bounds("markdown-image-frame").is_none());
+        let remote = cx
+            .debug_bounds("markdown-image-remote")
+            .expect("remote mode renders remote card");
+        assert!(remote.size.height >= px(theme::BAR_LG));
+
+        view.update(cx, |view, cx| {
+            view.source = format!("![shot]({})", retained_remote.display());
+            cx.notify();
+        });
+        draw_fixture(cx);
+        assert!(cx.debug_bounds("markdown-image-remote").is_some());
+        let requests = view.read_with(cx, |view, _| view.preview.take_attachment_requests());
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].0, retained_remote);
+
+        let request_id = requests[0].1;
+        view.update(cx, |view, cx| {
+            view.preview
+                .finish_attachment(&retained_remote, request_id, Ok(local_png.clone()));
+            cx.notify();
+        });
+        draw_fixture(cx);
+        let ready = cx
+            .debug_bounds("markdown-image-frame")
+            .expect("ready remote attachment renders real image frame");
+        assert!(
+            ready.size.height > px(150.),
+            "ready remote image renders at fitted height: {ready:?}"
+        );
     }
 }

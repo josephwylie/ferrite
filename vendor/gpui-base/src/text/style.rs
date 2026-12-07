@@ -51,6 +51,7 @@ pub struct TextViewStyle {
     numeric_columns_right: bool,
     trailing_column_w: Option<Pixels>,
     image: StyleRefinement,
+    image_gap: Pixels,
 }
 
 /// A fixed hang for list text: markers right-aligned in a box `width` wide,
@@ -131,6 +132,7 @@ impl PartialEq for TextViewStyle {
             && self.numeric_columns_right == other.numeric_columns_right
             && self.trailing_column_w == other.trailing_column_w
             && self.image == other.image
+            && self.image_gap == other.image_gap
     }
 }
 
@@ -197,6 +199,7 @@ impl TextViewStyle {
             numeric_columns_right: false,
             trailing_column_w: None,
             image: StyleRefinement::default(),
+            image_gap: px(0.),
         }
     }
 
@@ -384,6 +387,13 @@ impl TextViewStyle {
         self
     }
 
+    /// Ferrite: spacing between split block images and adjacent caption/image
+    /// lines within a paragraph. `0` (the default) is upstream.
+    pub fn with_image_gap(mut self, gap: Pixels) -> Self {
+        self.image_gap = gap;
+        self
+    }
+
     /// Sets the font family inline code runs are shaped in. `None` (the
     /// default) keeps the surrounding family.
     pub fn with_inline_code_font(mut self, family: Option<SharedString>) -> Self {
@@ -518,6 +528,11 @@ impl TextViewStyle {
     /// The refinement on a Markdown image's frame.
     pub fn image(&self) -> StyleRefinement {
         self.image.clone()
+    }
+
+    /// Spacing between block images and adjacent lines inside a paragraph.
+    pub fn image_gap(&self) -> Pixels {
+        self.image_gap
     }
 
     /// The family inline code is shaped in, when it differs.
@@ -691,6 +706,8 @@ mod tests {
         assert!(base != base.clone().with_link_underline_on_hover(true));
         assert!(base != base.clone().with_numeric_columns_right(true));
         assert!(base != base.clone().with_image(gpui::Styled::w(StyleRefinement::default(), px(10.))));
+        assert_eq!(base.image_gap(), px(0.));
+        assert!(base != base.clone().with_image_gap(px(8.)));
         assert!(base != base.clone().with_inline_code_font(Some("Mono".into())));
         assert!(base != base.clone().with_blockquote(heading.clone()));
         assert!(base != base.clone().with_rule(heading.clone()));

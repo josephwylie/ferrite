@@ -8,7 +8,7 @@ use std::{
 
 use gpui::{
     App, AppContext as _, Bounds, Context, FocusHandle, IntoElement, KeyBinding, ListState,
-    ParentElement as _, Pixels, Point, Render, SharedString, Styled as _, Task, Window,
+    ParentElement as _, Pixels, Point, Render, SharedString, SharedUri, Styled as _, Task, Window,
     prelude::FluentBuilder as _, px,
 };
 
@@ -107,6 +107,7 @@ pub struct TextViewState {
     pub(super) code_block_highlighter: Option<std::sync::Arc<CodeBlockHighlighterFn>>,
     pub(super) table_actions: Option<std::sync::Arc<TableActionsFn>>,
     pub(super) link_renderer: Option<std::sync::Arc<super::text_view::LinkRendererFn>>,
+    pub(super) image_renderer: Option<std::sync::Arc<super::text_view::ImageRendererFn>>,
     pub(super) link_click_handler: Option<std::sync::Arc<LinkClickHandlerFn>>,
     pub(super) markdown_extensions: Arc<MarkdownExtensions>,
     // Ferrite: a find bar's marks, and their ordinals as this frame paints.
@@ -215,6 +216,7 @@ impl TextViewState {
             table_actions: None,
             link_click_handler: None,
             link_renderer: None,
+            image_renderer: None,
             markdown_extensions: Arc::default(),
             find: None,
             find_tally: Default::default(),
@@ -290,6 +292,15 @@ impl TextViewState {
     /// [`TextView::max_lines`](crate::text::TextView::max_lines).
     pub fn is_clamped(&self) -> bool {
         self.clamped
+    }
+
+    /// Ferrite: every parsed image URL in document order.
+    pub fn image_urls(&self) -> Vec<SharedUri> {
+        let mut urls = Vec::new();
+        for block in self.parsed_content.document.blocks.iter() {
+            block.collect_image_urls(&mut urls);
+        }
+        urls
     }
 
     /// Set the text content.
@@ -628,6 +639,7 @@ impl Render for TextViewState {
         node_cx.table_actions = self.table_actions.clone();
         node_cx.link_click_handler = self.link_click_handler.clone();
         node_cx.link_renderer = self.link_renderer.clone();
+        node_cx.image_renderer = self.image_renderer.clone();
         node_cx.markdown_extensions = self.markdown_extensions.clone();
         node_cx.style = self.text_view_style.clone();
 
