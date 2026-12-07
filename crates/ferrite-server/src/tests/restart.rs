@@ -290,6 +290,47 @@ fn a_thread_not_frozen_in_time_ends_while_the_other_carries_on() {
     assert_eq!(successor.server.join().unwrap(), 0);
 }
 
+/// An agent's tool call that waits on its Subagent through the API answers
+/// at once when a restart is asked, as its timeout would, and the restart
+/// goes only once that answer is out.
+#[test]
+fn a_tool_call_waiting_on_a_subagent_answers_before_the_restart_goes() {
+    let harness = start("handover-tool-wait");
+    let mut window = attach(&harness.address);
+    let (thread, _provider) = open(&mut window, &harness);
+    let api = harness.api.clone();
+    let waiting = std::thread::spawn(move || {
+        let mut stream = link::connect(&api).unwrap();
+        let request = serde_json::json!({
+            "id": "1",
+            "method": "tools.call",
+            "caller": thread,
+            "params": {
+                "tool": "spawn_subagent",
+                "arguments": {
+                    "provider": "codex",
+                    "task": "Audit parser.rs",
+                    "mode": "wait",
+                    "timeoutMs": 300_000
+                }
+            }
+        });
+        link::send(&mut stream, &request).unwrap();
+        link::Lines::new(stream).next_line().unwrap()
+    });
+    let _subagent = harness.sessions.recv_timeout(PATIENCE).unwrap();
+
+    window.command(2, Op::Restart { when: When::Now });
+    let answer = waiting.join().unwrap().expect("answered before the restart went");
+    let answer: serde_json::Value = serde_json::from_slice(&answer).unwrap();
+    let text = answer["result"]["text"].as_str().expect("a tool's answer");
+    let payload: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(payload["waitTimedOut"], true, "{payload}");
+    let Relaunched { .. } = harness.relaunched.recv_timeout(PATIENCE).unwrap();
+    until_let_go(&mut window);
+    assert_eq!(harness.server.join().unwrap(), 0);
+}
+
 /// A hand-off a failed restart could not delete is gone before the next
 /// restart starts its successor, which would otherwise read it before the
 /// new one is written.

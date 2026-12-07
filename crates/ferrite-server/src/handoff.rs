@@ -172,7 +172,10 @@ impl Server {
         let Some(Restart::Quiescing { when, until }) = self.restart else {
             return None;
         };
-        let waiting = self.engine.unfreezable().iter().any(|(_, why)| why.passes());
+        // A tool call an agent asks through the API is answered on a
+        // connection the restart drops: the hold hurries one that waits.
+        let waiting = self.engine.unfreezable().iter().any(|(_, why)| why.passes())
+            || self.subagents.answering_tool_calls();
         if waiting && Instant::now() < until {
             return None;
         }
