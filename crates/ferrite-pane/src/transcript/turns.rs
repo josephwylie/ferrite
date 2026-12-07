@@ -10,7 +10,7 @@
 //! under the steer's prompt. Everything here reads the blocks alone, so a
 //! replayed thread folds as the live one did.
 
-use ferrite_core::transcript::{tools, Block, BlockId, Body, ToolState};
+use ferrite_core::transcript::{answer_run, tools, Block, BlockId, Body, ToolState};
 use ferrite_core::TurnOutcome;
 use std::collections::HashSet;
 
@@ -51,8 +51,9 @@ fn foldable(block: &Block) -> bool {
     }
 }
 
-/// Work after the final answer folds only when it finished cleanly: a
-/// failed call, or one still running, stays in view under the answer.
+/// The final answer's sections stay in view. What it reads across and the
+/// work after it fold only when they finished cleanly: a failed call, or one
+/// still running, stays in view under the answer.
 fn foldable_after_answer(block: &Block) -> bool {
     match &block.body {
         Body::Tool(tool) => matches!(tool.state, ToolState::Ok | ToolState::Stopped),
@@ -60,15 +61,6 @@ fn foldable_after_answer(block: &Block) -> bool {
         Body::TurnEnd(end) => end.outcome == TurnOutcome::Interrupted,
         _ => false,
     }
-}
-
-/// Agent prose: an answer's Markdown, or fallback prose.
-fn is_prose(block: &Block) -> bool {
-    block.markdown.is_some()
-        || matches!(
-            block.body,
-            Body::Paragraph { .. } | Body::Heading { .. } | Body::Bullet { .. } | Body::Code { .. }
-        )
 }
 
 /// One turn in the window: its prompt, its steers (each with the index its
@@ -177,21 +169,17 @@ fn turn_folds(
     if matches!(stamp.outcome, TurnOutcome::Error(_)) {
         return Vec::new();
     }
-    // The final answer: the turn's last run of prose.
-    let answer = (turn.prompt + 1..end).rev().find(|at| is_prose(&blocks[*at]));
-    let answer_start = answer.map(|last| {
-        (turn.prompt + 1..=last)
-            .rev()
-            .take_while(|at| is_prose(&blocks[*at]))
-            .last()
-            .unwrap_or(last)
-    });
+    // The final answer: the run that ends at the turn's last section
+    // (`answer_run`).
+    let answer_start = (turn.prompt + 1..end)
+        .rev()
+        .find(|at| blocks[*at].markdown.is_some())
+        .map(|last| answer_run(blocks, last).start);
     let hides = |at: usize| {
         let block = &blocks[at];
-        match (answer_start, answer) {
+        match answer_start {
             _ if live.contains(&block.id) => false,
-            (Some(start), Some(last)) if (start..=last).contains(&at) => false,
-            (_, Some(last)) if at > last => foldable_after_answer(block),
+            Some(start) if at >= start => foldable_after_answer(block),
             _ => foldable(block),
         }
     };

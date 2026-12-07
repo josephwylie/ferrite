@@ -144,7 +144,7 @@ pub struct ShownWall {
 }
 
 /// What a finished turn left for the bell: the tests it left failing, else
-/// its answer when that is one row of words after its last call.
+/// its final answer when that is one row of words.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Finish {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -294,13 +294,10 @@ impl Finish {
                 _ => None,
             })
             .flatten();
-        // The final answer: the turn's prose after its last call, when it
-        // is a single paragraph.
-        let last_tool = turn
-            .iter()
-            .rposition(|block| matches!(block.body, Body::Tool(_)))
-            .map_or(0, |at| at + 1);
-        let mut prose = turn[last_tool..].iter().filter(|block| {
+        // The final answer (`transcript::final_answer`), when it is a
+        // single paragraph.
+        let said = crate::transcript::final_answer(turn).map_or(&[][..], |answer| &turn[answer]);
+        let mut prose = said.iter().filter(|block| {
             matches!(
                 block.body,
                 Body::Paragraph { .. }

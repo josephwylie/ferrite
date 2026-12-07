@@ -181,9 +181,9 @@ fn claude_plans_with_update_plan_and_the_steps_move_as_it_works() {
     );
 }
 
-/// Real `codex` 0.166.0 on the same task, its own `update_plan` enabled and
-/// the planning guidance given at thread start: `turn/plan/updated` moves
-/// the same plan model.
+/// Real `codex` 0.166.0 on the same task, its own `update_plan` enabled
+/// (`tools.update_plan.enabled`): `turn/plan/updated` moves the same plan
+/// model.
 #[test]
 fn codex_plans_with_its_own_update_plan_and_the_steps_move_as_it_works() {
     use StepStatus::*;

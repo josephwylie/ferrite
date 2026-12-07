@@ -1,12 +1,12 @@
-//! Does an agent in Ferrite plan? Real `claude` and `codex` on a multi-step
-//! task, folded into the transcript model as Ferrite folds them, printing
-//! the plan each time it moves. Ignored by default: they cost money, need
-//! auth and talk to a vendor service.
+//! Does an agent in Ferrite plan? Real `claude` on a multi-step task,
+//! folded into the transcript model as Ferrite folds it, printing the plan
+//! each time it moves. Ignored by default: it costs money, needs auth and
+//! talks to a vendor service.
 //!
 //! `cargo test -p ferrite-core --test it live_plans:: -- --ignored --nocapture`
 //! With `FERRITE_PLAN_CAPTURE=<dir>` the provider's stdout is also kept
-//! there (`claude.jsonl`, `codex.jsonl`), which is how the committed
-//! `*-update-plan-*` fixtures were captured.
+//! there (`claude.jsonl`), which is how the committed `*-update-plan-*`
+//! fixtures were captured.
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use ferrite_core::activity::{Activity, ActivityInput};
 use ferrite_core::progress::{PlanStep, StepStatus};
-use ferrite_engine::providers::{ClaudeConfig, ClaudeSession, CodexConfig, CodexSession, Session};
+use ferrite_engine::providers::{ClaudeConfig, ClaudeSession, Session};
 use ferrite_core::transcript::Input;
 use ferrite_core::{DecisionAnswer, SessionEvent};
 
@@ -189,21 +189,4 @@ fn claude_moves_its_plan_through_independent_lookups() {
     let plans = plans_through_a_turn(&mut session, LOOKUPS);
     assert_planned_and_worked(&plans);
     assert_plan_finished(&plans);
-}
-
-#[test]
-#[ignore = "spawns the real codex CLI"]
-fn codex_plans_a_multi_step_task() {
-    let dir = workspace("codex");
-    let real = std::env::var("FERRITE_CODEX_BIN").unwrap_or_else(|_| "codex".into());
-    let mut session = CodexSession::spawn(CodexConfig {
-        program: program(&real, "codex.jsonl", &dir),
-        cwd: Some(dir.clone()),
-        approval_policy: Some("never".into()),
-        sandbox: Some("workspace-write".into()),
-        ..Default::default()
-    })
-    .unwrap();
-    let plans = plans_through_a_turn(&mut session, TASK);
-    assert_planned_and_worked(&plans);
 }
