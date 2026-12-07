@@ -30,12 +30,12 @@ impl Requests {
         }
     }
 
-    /// Request `id` only builds the CLI's file index: its answer is dropped.
     /// Whether a search is waiting on its answer.
     pub fn searching(&self) -> bool {
         self.pending.is_some()
     }
 
+    /// Request `id` only builds the CLI's file index: its answer is dropped.
     pub fn warm(&mut self, id: String) {
         self.warming = Some(id);
     }
