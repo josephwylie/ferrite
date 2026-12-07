@@ -678,10 +678,12 @@ fn a_thread_still_starting_is_left_out_and_reopened() {
     assert!(engine.threads[&thread].session.is_none(), "it reopens with nothing running");
 }
 
-/// A Thread holding a path that is not Unicode, a managed Subagent's cwd,
-/// has no JSON for it: the freeze leaves it out, running on, and says why.
+/// A Thread holding a path that is not Unicode, a managed Subagent's cwd
+/// or a checkout it follows, has no JSON for it: the freeze leaves it out
+/// and says why. Only it: the Thread beside it is handed over, and the
+/// hand-off is written down whole.
 #[test]
-fn a_thread_whose_record_cannot_be_written_down_is_left_out_running() {
+fn a_thread_whose_record_cannot_be_written_down_is_left_out_alone() {
     let at = chrono::Local::now();
     let (origin, thread) = parked_thread("unwritable");
     let mut run = Run::open(&origin, scratch("unwritable-restarted"), thread, at);
@@ -710,20 +712,33 @@ fn a_thread_whose_record_cannot_be_written_down_is_left_out_running() {
         std::thread::sleep(Duration::from_millis(2));
     }
     assert!(run.engine.unfreezable().is_empty(), "{:?}", run.engine.unfreezable());
+    let checkout = scratch("unwritable-beside");
+    let beside = run.engine.open(Provider::Codex, WorkspaceChoice::Main { checkout }).unwrap();
+
     let state = run.engine.threads.get_mut(&thread).unwrap();
+    let listed = vec![scratch("unwritable-follow").join(not_unicode())];
+    state.follow.observe_listing(listed, Instant::now(), None);
+    left_out_alone(&mut run, thread, beside);
+
+    let state = run.engine.threads.get_mut(&thread).unwrap();
+    state.follow.observe_listing(Vec::new(), Instant::now(), None);
     let managed = state.managed_subagents.values_mut().next().unwrap();
     managed.cwd = Some(not_unicode());
+    left_out_alone(&mut run, thread, beside);
+    run.engine.halt_sessions();
+}
 
-    run.engine.hold_for_restart(true);
+/// Freeze `run`: `thread` alone is left out, what it holds having no JSON,
+/// and `beside` is handed over, written down whole. Then thaw it.
+fn left_out_alone(run: &mut Run, thread: ThreadId, beside: ThreadId) {
     let Frozen { handoff, left } = run.engine.freeze();
     assert!(
         matches!(left[..], [(id, Unfreezable::Record(_))] if id == thread),
         "{left:?}"
     );
-    assert!(!left[0].1.passes(), "waiting cannot clear it");
-    assert_eq!(handoff.threads().count(), 0);
-    assert!(run.engine.threads[&thread].session.is_some(), "it runs on");
-    run.engine.halt_sessions();
+    let handoff = through_json(handoff);
+    assert_eq!(handoff.threads().collect::<Vec<_>>(), vec![beside]);
+    assert!(run.engine.thaw(handoff).is_empty(), "it thaws");
 }
 
 #[cfg(windows)]

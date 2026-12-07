@@ -65,6 +65,20 @@ pub struct EngineHandoff<H = Held> {
 #[derive(Serialize, Deserialize)]
 pub struct ThreadHandoff<H = Held> {
     thread: ThreadId,
+    /// Its `Carried`, written down as it froze: a Thread holding anything
+    /// with no JSON is left out of the hand-off, and no other.
+    carried: serde_json::Value,
+    /// Its turn ended while it was frozen, with prompts held over an
+    /// interrupt: they go out once its Session runs again (`resend_held`).
+    resend: bool,
+    session: Option<SessionHandoff<H>>,
+    /// Each managed Subagent's Session, by the Subagent's id.
+    subagents: Vec<(String, SessionHandoff<H>)>,
+}
+
+/// What a frozen Thread holds beside its log and its Sessions.
+#[derive(Serialize, Deserialize)]
+struct Carried {
     /// Its Session's generation: a Decision asked under it is answered
     /// under it.
     generation: u64,
@@ -76,12 +90,6 @@ pub struct ThreadHandoff<H = Held> {
     /// used, there as here.
     runtime: Option<ActivityRuntime>,
     live: ThreadLive,
-    /// Its turn ended while it was frozen, with prompts held over an
-    /// interrupt: they go out once its Session runs again (`resend_held`).
-    resend: bool,
-    session: Option<SessionHandoff<H>>,
-    /// Each managed Subagent's Session, by the Subagent's id.
-    subagents: Vec<(String, SessionHandoff<H>)>,
 }
 
 /// What a Thread holds beside its log and its Activity, as it stood when
@@ -89,7 +97,7 @@ pub struct ThreadHandoff<H = Held> {
 /// starts as on any Thread with nothing under way, which `Unfreezable`
 /// ensures it was: no Session starting or being replaced, no change
 /// waiting on its provider, no rewind, no history being read.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct ThreadLive {
     resume_lost: bool,
     history_errors: HashMap<AgentKey, String>,
@@ -125,9 +133,8 @@ struct ThreadLive {
 }
 
 /// Why an open Thread cannot be frozen now. Each passes (`passes`) but a
-/// Session that is never handed over or cannot go on, and a record that
-/// cannot be written down: a restart waits for it, holding back anything
-/// new (`Engine::hold_for_restart`).
+/// Session that is never handed over or cannot go on: a restart waits for
+/// it, holding back anything new (`Engine::hold_for_restart`).
 #[derive(Debug)]
 pub enum Unfreezable {
     /// Its Session, or a managed Subagent's, is still starting.
@@ -147,7 +154,8 @@ pub enum Unfreezable {
     Asking,
     /// Its log cannot take what it holds.
     Store(String),
-    /// What it holds beside its log cannot be written down.
+    /// What it holds beside its log cannot be written down: found as the
+    /// freeze writes it, so never waited for.
     Record(String),
     /// A Session would not be frozen now (`Session::freezable`).
     Session(io::Error),
@@ -158,7 +166,6 @@ impl Unfreezable {
     pub fn passes(&self) -> bool {
         match self {
             Unfreezable::Session(error) => error.kind() == io::ErrorKind::WouldBlock,
-            Unfreezable::Record(_) => false,
             _ => true,
         }
     }
@@ -540,7 +547,8 @@ impl Engine {
     }
 
     /// The hand-off of `id`, its log written: what it holds beside the log,
-    /// and its Sessions'. Refused, `taken` comes back to be thawed here.
+    /// written down, and its Sessions'. Refused, `taken` comes back to be
+    /// thawed here.
     fn carry(
         &mut self,
         id: ThreadId,
@@ -552,12 +560,34 @@ impl Engine {
             thread.report_store_error(error);
             return Err((taken, why));
         }
-        // A path that is not Unicode (a Subagent's cwd) has no JSON.
-        let managed_subagents = match serde_json::to_value(&thread.managed_subagents) {
-            Ok(records) => records,
-            Err(error) => return Err((taken, Unfreezable::Record(error.to_string()))),
-        };
-        let live = ThreadLive {
+        let thread = &self.threads[&id];
+        // A path that is not Unicode, wherever the Thread holds one, has no
+        // JSON.
+        let carried = serde_json::to_value(&thread.managed_subagents).and_then(|managed_subagents| {
+            serde_json::to_value(Carried {
+                generation: thread.generation,
+                published: self.published.get(&id).cloned().unwrap_or_default(),
+                runtime: thread.held.then(|| thread.activity.activity.runtime()),
+                live: self.thread_live(id, managed_subagents),
+            })
+        });
+        match carried {
+            Ok(carried) => Ok(ThreadHandoff {
+                thread: id,
+                carried,
+                resend: taken.resend,
+                session: taken.main,
+                subagents: taken.subagents,
+            }),
+            Err(error) => Err((taken, Unfreezable::Record(error.to_string()))),
+        }
+    }
+
+    /// What the open Thread `id` holds beside its log and its Activity,
+    /// its managed Subagents' records written down already.
+    fn thread_live(&self, id: ThreadId, managed_subagents: serde_json::Value) -> ThreadLive {
+        let thread = &self.threads[&id];
+        ThreadLive {
             resume_lost: thread.resume_lost,
             history_errors: thread.history_errors.clone(),
             wake_waiting: thread.wake_waiting,
@@ -583,17 +613,7 @@ impl Engine {
             next_subagent: thread.next_subagent,
             visible_subject: self.visible_subjects.get(&id).cloned(),
             stale: self.stale_sessions.contains(&id),
-        };
-        Ok(ThreadHandoff {
-            thread: id,
-            generation: thread.generation,
-            published: self.published.get(&id).cloned().unwrap_or_default(),
-            runtime: thread.held.then(|| thread.activity.activity.runtime()),
-            live,
-            resend: taken.resend,
-            session: taken.main,
-            subagents: taken.subagents,
-        })
+        }
     }
 
     /// Continue here after a restart that failed: each Thread `freeze`
@@ -675,10 +695,7 @@ impl Engine {
     fn take_over(&mut self, handoff: ThreadHandoff) -> Result<Taken, LoadError> {
         let ThreadHandoff {
             thread: id,
-            generation,
-            published,
-            runtime,
-            live,
+            carried,
             resend,
             session,
             subagents,
@@ -687,6 +704,18 @@ impl Engine {
             main: session,
             subagents,
             resend,
+        };
+        let Carried {
+            generation,
+            published,
+            runtime,
+            live,
+        } = match serde_json::from_value(carried) {
+            Ok(carried) => carried,
+            Err(error) => {
+                taken.end();
+                return Err(LoadError::Io(io::Error::other(error)));
+            }
         };
         self.published.insert(id, published);
         let read = serde_json::from_value(live.managed_subagents)
@@ -939,10 +968,7 @@ impl<H> EngineHandoff<H> {
             .map(|thread| {
                 Ok(ThreadHandoff {
                     thread: thread.thread,
-                    generation: thread.generation,
-                    published: thread.published.clone(),
-                    runtime: thread.runtime.clone(),
-                    live: thread.live.clone(),
+                    carried: thread.carried.clone(),
                     resend: thread.resend,
                     session: thread.session.as_ref().map(&mut move_session).transpose()?,
                     subagents: thread
@@ -1048,10 +1074,7 @@ impl EngineHandoff<Transferred> {
             .into_iter()
             .map(|thread| ThreadHandoff {
                 thread: thread.thread,
-                generation: thread.generation,
-                published: thread.published,
-                runtime: thread.runtime,
-                live: thread.live,
+                carried: thread.carried,
                 resend: thread.resend,
                 session: thread.session.and_then(&mut adopt),
                 subagents: thread
