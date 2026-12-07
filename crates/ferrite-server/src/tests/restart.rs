@@ -113,12 +113,20 @@ fn handoffs(dir: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Whether the Store in `dir` is marked for the API's callers as
+/// restarting.
+fn marked(dir: &Path) -> bool {
+    let api = ferrite_engine::api::address(&dir.join("threads"));
+    ferrite_engine::api::restart_mark(&api).exists()
+}
+
 /// Mid-turn, with a Decision pending and a prompt in its provider's queue,
 /// a restart hands the Thread over: the window reattaches to the same boot
 /// on another process and resumes from the ring with no history read
 /// again; the turn goes on to its end, the Decision is answered across the
 /// restart and reaches the provider, the queued prompt starts as the
-/// operator's, and the log holds each record once.
+/// operator's, and the log holds each record once. The API's callers wait
+/// through the gap until the successor listens.
 #[test]
 fn a_restart_hands_a_turn_over_and_the_window_resumes_as_if_never_gone() {
     let dir = scratch("handover");
@@ -143,6 +151,7 @@ fn a_restart_hands_a_turn_over_and_the_window_resumes_as_if_never_gone() {
     until_let_go(&mut window);
     assert!(window.closed().is_empty(), "its Decision stays pending: {:?}", window.closed());
     assert!(handoffs(&dir).is_empty(), "the hand-off was taken");
+    assert!(marked(&dir), "the API's callers wait for the successor");
     // The provider runs on while no Server reads it.
     provider.send(text("AFTER-RESTART ")).unwrap();
 
@@ -155,6 +164,7 @@ fn a_restart_hands_a_turn_over_and_the_window_resumes_as_if_never_gone() {
     let after = mirrors.seq(thread).unwrap();
     let successor = serve_successor(harness, taken, &dir.join("next"));
     let mut back = attach(&successor.address);
+    assert!(!marked(&dir), "the successor listens");
     assert_eq!(back.boot_id, boot_id, "the same boot");
     assert_ne!(back.instance, instance, "another Server process");
     std::mem::swap(&mut back.mirrors, &mut mirrors);
@@ -190,8 +200,8 @@ fn a_restart_hands_a_turn_over_and_the_window_resumes_as_if_never_gone() {
 }
 
 /// A restart whose successor cannot be started thaws every Thread here:
-/// the same Server carries on, its windows told it did not restart, and
-/// its agents go on as before.
+/// the same Server carries on, its windows told it did not restart, its
+/// agents go on as before, and the API's callers wait for no restart.
 #[test]
 fn a_restart_that_cannot_relaunch_carries_on_here() {
     let harness = serve_configured(
@@ -213,6 +223,7 @@ fn a_restart_that_cannot_relaunch_carries_on_here() {
     window.command(3, Op::Restart { when: When::Now });
     window.until(|window| !window.notices.is_empty());
     assert_eq!(window.notices, vec!["Ferrite did not restart".to_string()]);
+    assert!(!marked(&harness.dir), "no restart is under way");
     provider.send(text("STILL HERE")).unwrap();
     window.until(heard(thread, "STILL HERE"));
     provider.send(turn_ended()).unwrap();

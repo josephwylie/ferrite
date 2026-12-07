@@ -425,6 +425,7 @@ fn launch(
     let listener = link::listen(&address).unwrap();
     let api = ferrite_engine::api::address(base);
     let api_listener = link::listen(&api).unwrap();
+    handoff::restart_over(&store);
     let settings_dir = dir.clone();
     let (relaunches, relaunched) = mpsc::channel();
     let (browser, browser_requests) = ferrite_core::browser::channel();

@@ -207,6 +207,7 @@ pub fn run(options: Options) -> i32 {
             None
         }
     };
+    handoff::restart_over(&options.store);
     let settings = Settings::load(&options.settings_dir).unwrap_or_else(|error| {
         ferrite_core::log!("server: settings.json could not be read: {error}");
         Settings::default()
