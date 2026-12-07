@@ -3,27 +3,30 @@
 //! §13). At most two, each a button under the turn's answer whose words are
 //! exactly what is sent. The answer itself stays in the agent's message.
 //!
-//! Offered on Ferrite's in-band server beside `show_visual`
-//! (`providers::claude::mcp`); the transcript folds the call into its own
-//! row (`Body::WrapUp`), never a tool row, and places it at the turn's end
-//! whenever the agent called it. Like a visual, it needs no persistence of
-//! its own: the call's input is durable history.
+//! Offered to agents as `next_steps` on Ferrite's in-band server beside
+//! `show_visual` (`providers::claude::mcp`); the transcript folds the call
+//! into its own row (`Body::WrapUp`), never a tool row, and places it at
+//! the turn's end whenever the agent called it. Like a visual, it needs no
+//! persistence of its own: the call's input is durable history.
 
 use serde_json::{json, Value};
 
 use crate::transcript::{Block, Body};
 
 /// The tool's name inside Ferrite's server (`visual::SERVER`).
-pub const TOOL: &str = "wrap_up";
+pub const TOOL: &str = "next_steps";
 /// What Claude calls it.
-pub const CLAUDE_NAME: &str = "mcp__ferrite__wrap_up";
+pub const CLAUDE_NAME: &str = "mcp__ferrite__next_steps";
+/// What Claude called it before, as older logs hold its calls.
+const FORMER_CLAUDE_NAME: &str = "mcp__ferrite__wrap_up";
 
 /// How many next steps a box offers; the first is the one recommended.
 pub const MAX_NEXT: usize = 2;
 
-/// Whether a call (as the provider names it) is this tool.
+/// Whether a call (as the provider names it) is this tool, under either
+/// name: a transcript is rebuilt from its log.
 pub fn is_tool(name: &str) -> bool {
-    name == CLAUDE_NAME
+    name == CLAUDE_NAME || name == FORMER_CLAUDE_NAME
 }
 
 /// A turn's wrap-up, as its row shows it.
@@ -86,9 +89,10 @@ pub fn offered(blocks: &[Block]) -> Option<&WrapUp> {
 }
 
 /// The tool's description, as the agent reads it.
-pub const DESCRIPTION: &str = "Next-step buttons under your reply, for a turn in which you did work and \
-have an obvious next step to offer. Write your whole reply first, in your message: what you did, what you \
-found, any question for the operator. Then call this as your last action. The buttons are all it adds.";
+pub const DESCRIPTION: &str = "Adds one or two buttons under your reply, and nothing else. Write your \
+whole reply first, as your normal message: what you did, what you found, any question for the operator. \
+This never replaces, shortens or continues that reply. Call it as your very last action, and only when \
+there is an obvious next step.";
 
 /// The tool's input schema.
 pub fn input_schema() -> Value {
@@ -108,7 +112,8 @@ pub fn input_schema() -> Value {
 }
 
 /// What the call is answered with: the box is drawn from its input.
-pub const ANSWER: &str = "Shown to the operator.";
+pub const ANSWER: &str =
+    "Buttons shown under your reply. Your turn is over: end it now without writing anything more.";
 
 #[cfg(test)]
 mod tests {

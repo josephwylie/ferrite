@@ -193,7 +193,7 @@
   ],
   "wrap": [
    {
-    "mcp": "wrap_up",
+    "mcp": "next_steps",
     "args": {
      "recap": "Nav, panel, transcript and composer read from one token set.",
      "next": [

@@ -1,4 +1,4 @@
-//! A turn's wrap-up box (HD58): the agent's `wrap_up` call becomes the
+//! A turn's wrap-up box (HD58): the agent's `next_steps` call becomes the
 //! turn's closing box under its whole answer, never a tool row.
 
 use ferrite_core::transcript::{Body, Input, Transcript};
@@ -91,7 +91,30 @@ fn a_wrap_up_call_is_the_turns_box_not_a_tool_row() {
     );
 }
 
-/// Agents call `wrap_up` before their last words as often as after: the box
+/// Agents call it `next_steps`; a log written when they called it
+/// `wrap_up` holds its calls under that name, and a transcript rebuilt from
+/// that log still makes them the box, never a tool row.
+#[test]
+fn a_call_under_either_name_is_the_box() {
+    for name in ["mcp__ferrite__next_steps", "mcp__ferrite__wrap_up"] {
+        let mut transcript = Transcript::default();
+        transcript.apply(Input::Prompt("fix it".into()));
+        called(
+            &mut transcript,
+            "w",
+            name,
+            serde_json::json!({"next": ["Commit these changes"]}),
+        );
+        end_turn(&mut transcript, TurnOutcome::Completed);
+        assert_eq!(
+            read(&transcript),
+            ["prompt: fix it", "wrap-up: Commit these changes"],
+            "{name}"
+        );
+    }
+}
+
+/// Agents call the tool before their last words as often as after: the box
 /// waits for the turn to end and lands under the whole answer.
 #[test]
 fn a_wrap_up_lands_under_the_answer_written_after_it() {

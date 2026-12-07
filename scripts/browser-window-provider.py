@@ -155,8 +155,8 @@ for line in sys.stdin:
     if name == 'browser-definitions' and answer is not None:
         tools = {tool['name']:tool for tool in answer.get('tools', [])}
         (output/'provider-definitions.json').write_text(json.dumps(answer, indent=2), encoding='utf-8')
-        if not {'browser','wrap_up'} <= tools.keys() or not tools['browser'].get('inputSchema'):
-            record({'isError':True, 'success':False, 'error':'Browser capability was not advertised beside wrap_up'})
+        if not {'browser','next_steps'} <= tools.keys() or not tools['browser'].get('inputSchema'):
+            record({'isError':True, 'success':False, 'error':'Browser capability was not advertised beside next_steps'})
         else:
             boundary.begin() if boundaries else (scenario.begin() if work_orders else call('browser-state', {'kind':'state'}))
     if boundaries and isinstance(name,str) and name.startswith('boundary-') and answer is not None:
