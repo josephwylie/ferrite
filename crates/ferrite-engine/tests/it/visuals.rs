@@ -449,14 +449,14 @@ fn mcp_request(id: &str, message: Value) -> Value {
         "subtype": "mcp_message", "server_name": "ferrite", "message": message}})
 }
 
-/// `next_steps` is answered with the end of the turn, so the agent stops
-/// there rather than writing on under its buttons.
-#[test]
-fn a_next_steps_call_is_told_the_turn_is_over() {
-    let host = dir().join("claude-next-steps.host.jsonl");
+/// The host's writes to a CLI that lists Ferrite's tools (request `list`)
+/// and calls `next_steps` (request `call`).
+fn next_steps_called(name: &str, operator_reads: bool) -> Vec<Value> {
+    let host = dir().join(format!("{name}.host.jsonl"));
     let _ = fs::remove_file(&host);
     let output = [
         json!({"type":"control_response","response":{"subtype":"success","request_id":"req_1","response":{}}}),
+        mcp_request("list", json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})),
         mcp_request("call", json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
             "name": "next_steps", "arguments": {"next": ["Commit these changes"]}}})),
         json!({"type":"result","subtype":"success","is_error":false,"result":""}),
@@ -465,17 +465,44 @@ fn a_next_steps_call_is_told_the_turn_is_over() {
     let session = ClaudeSession::spawn(ClaudeConfig {
         program,
         env,
+        operator_reads,
         ..Default::default()
     })
     .unwrap();
     drain(session.events());
-    let lines = host_lines(&host, |lines| answer_to(lines, "call").is_some());
-    let result = &answer_to(&lines, "call").unwrap()["response"]["response"]["mcp_response"];
+    host_lines(&host, |lines| answer_to(lines, "call").is_some())
+}
+
+/// The JSON-RPC response to the CLI's control request `id`.
+fn mcp_response<'a>(lines: &'a [Value], id: &str) -> &'a Value {
+    &answer_to(lines, id).unwrap()["response"]["response"]["mcp_response"]
+}
+
+/// `next_steps` is answered with the end of the turn, so the agent stops
+/// there rather than writing on under its buttons.
+#[test]
+fn a_next_steps_call_is_told_the_turn_is_over() {
+    let lines = next_steps_called("claude-next-steps", true);
+    let result = mcp_response(&lines, "call");
     assert_eq!(result["id"], 2);
     assert_eq!(result["result"]["isError"], false);
     let answer = result["result"]["content"][0]["text"].as_str().unwrap();
     assert!(answer.contains("Your turn is over"), "{answer}");
     assert!(answer.contains("without writing anything more"), "{answer}");
+}
+
+/// A Session whose replies no operator reads lists no `next_steps`, and a
+/// call to it anyway is refused as any unknown tool is.
+#[test]
+fn a_session_no_operator_reads_lists_no_next_steps_and_refuses_its_call() {
+    let lines = next_steps_called("claude-unread", false);
+    assert_eq!(mcp_response(&lines, "list")["result"]["tools"], json!([]));
+    let refused = mcp_response(&lines, "call");
+    assert_eq!(refused["id"], 2);
+    assert_eq!(
+        refused["error"],
+        json!({"code": -32602, "message": "unknown tool"})
+    );
 }
 
 /// Pre-allowed on the command line, the CLI should never ask; if it does

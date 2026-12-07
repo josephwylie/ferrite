@@ -346,6 +346,9 @@ impl Spawn {
                     .zip(self.browser.as_ref())
                     .map(|(thread, browser)| browser.for_thread(thread)),
                 api_tools,
+                // A thread-less subagent's replies go to the agent that
+                // started it, and a delegated Thread's to its delegator.
+                operator_reads: request.thread.is_some() && request.delegated_from.is_none(),
                 instructions,
                 env,
                 launcher,
@@ -643,6 +646,48 @@ mod tests {
             };
             assert_eq!(claude.instructions, None);
         }
+    }
+
+    /// Only a Session whose replies an operator reads is offered
+    /// `next_steps`: an ordinary Thread's and a Worker's, not a thread-less
+    /// subagent's, nor a Thread's that another machine delegated.
+    #[test]
+    fn only_a_session_an_operator_reads_is_offered_next_steps() {
+        let served = Spawn::new(Arc::default(), None);
+        let worker = ferrite_core::ThreadOwner::Task("t-1".into());
+        let delegator = ferrite_core::DelegatedFrom {
+            server: ferrite_core::server::ServerId::new("s-mac"),
+            label: "mac".into(),
+            thread: ThreadId::new(3),
+            title: "Release checklist".into(),
+        };
+        let reads = |thread, owner, delegated_from| {
+            let request = SpawnRequest {
+                thread,
+                provider: Provider::Claude,
+                model: None,
+                effort: None,
+                resume: None,
+                resume_at: None,
+                permission_mode: None,
+                name: None,
+                cwd: None,
+                additional_directories: Vec::new(),
+                launch: Default::default(),
+                owner,
+                cap: None,
+                delegated_from,
+            };
+            match served.config(request) {
+                SessionConfig::Claude(config) => config.operator_reads,
+                SessionConfig::Codex(_) | SessionConfig::Acp(_) => unreachable!(),
+            }
+        };
+        let thread = Some(ThreadId::new(12));
+        assert!(reads(thread, None, None), "an ordinary Thread");
+        assert!(reads(thread, Some(&worker), None), "a Worker");
+        assert!(!reads(None, None, None), "a thread-less subagent");
+        assert!(!reads(thread, None, Some(&delegator)), "a delegated Thread");
     }
 
     /// Every agent knows its own Thread; one the Server runs also knows
