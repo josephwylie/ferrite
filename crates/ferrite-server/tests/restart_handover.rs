@@ -77,10 +77,16 @@ fn a_restarted_server_hands_its_running_turn_to_its_successor() {
     window.command(Op::Restart { when: When::Now });
     window.until_let_go();
     assert!(window.restarting, "the window heard it restart");
+    // The turn runs on until it is frozen, and what was sent before then
+    // reaches the window after the ask.
+    let held = window.counted();
     let exited = wait(&mut server, PATIENCE).expect("the old Server exits");
     let api = ferrite_engine::api::address(&store);
     let mark = ferrite_engine::api::restart_mark(&api);
-    println!("old server {old_pid} exited: {exited}; the restart's mark stands: {}", mark.exists());
+    println!(
+        "old server {old_pid} exited: {exited}; the window held up to {held}; the restart's mark stands: {}",
+        mark.exists()
+    );
 
     // The agents' CLI, asked in the gap, waits for the successor.
     let listed = serde_json::from_value(serde_json::json!({"id": "1", "method": "thread.list", "params": {}}))
@@ -113,7 +119,7 @@ fn a_restarted_server_hands_its_running_turn_to_its_successor() {
         back.counted(),
         back.histories
     );
-    assert_eq!(first, before + 1, "no delta lost or repeated");
+    assert_eq!(first, held + 1, "no delta lost or repeated");
     assert_eq!(back.histories, 0, "resumed from the ring");
 
     back.command(Op::Send {
