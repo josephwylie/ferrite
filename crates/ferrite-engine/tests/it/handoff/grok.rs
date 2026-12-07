@@ -6,10 +6,11 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 use ferrite_core::provider::Provider;
+use ferrite_core::{DecisionAnswer, SessionEvent, TurnOutcome};
 use ferrite_engine::providers::handoff::SessionHandoff;
 use ferrite_engine::providers::{AcpConfig, AcpSession, Session};
 
-use super::{Adapter, Pipe, COUNT, SCENARIO, WAIT};
+use super::{until, Adapter, Pipe, COUNT, SCENARIO, WAIT};
 
 pub(super) struct Grok;
 
@@ -41,6 +42,7 @@ impl Adapter for Grok {
             "count" => agent.count(),
             "echo" => agent.echo(),
             "held" => agent.held(),
+            "refused" => agent.refused(),
             _ => {}
         }
         // An agent lives as long as its stdin.
@@ -57,6 +59,36 @@ fn a_freeze_refused_for_a_setting_in_flight_leaves_the_session_running() {
     super::refused_while_waiting::<Grok, _>(
         |session| session.set_effort(Some("high")).unwrap(),
         |ack| assert!(ack.recv_timeout(WAIT).unwrap().is_ok()),
+    );
+}
+
+/// A refusal crosses a restart: a permission asked before one and refused
+/// after it still names the call it gated, and a refusal standing across
+/// another still ends its turn interrupted, as a turn the agent ends with
+/// nothing more said after Ferrite refused it does.
+#[test]
+fn a_refusal_crosses_a_restart_and_still_ends_its_turn_interrupted() {
+    let mut session = Grok::spawn("refused", &super::stand_in::<Grok>());
+    let mut seen = Vec::new();
+    session.send("clean the build").unwrap();
+    let SessionEvent::DecisionRequested { decision } = until(session.events(), &mut seen, |event| {
+        matches!(event, SessionEvent::DecisionRequested { .. })
+    }) else {
+        unreachable!()
+    };
+    session = Grok::thaw(session.freeze().unwrap());
+    session
+        .respond_to_decision(&decision.id, DecisionAnswer::Deny { message: "no".into() })
+        .unwrap();
+    until(session.events(), &mut seen, |event| {
+        matches!(event, SessionEvent::ToolCompleted { .. })
+    });
+    session = Grok::thaw(session.freeze().unwrap());
+    session.send("go on").unwrap();
+    let ended = until(session.events(), &mut seen, super::is_turn_end);
+    assert!(
+        matches!(ended, SessionEvent::TurnEnded { outcome: TurnOutcome::Interrupted, .. }),
+        "{seen:#?}"
     );
 }
 
@@ -162,6 +194,36 @@ impl Agent {
         self.answer(&held, json!({}));
         self.update(chunk("ok"));
         self.answer(&prompt, ended());
+    }
+
+    /// A command whose permission is asked; once answered, the call
+    /// reported denied, and then, once Ferrite writes again, the turn ended
+    /// with nothing said, the prompt that wrote answered too.
+    fn refused(&mut self) {
+        let Some(prompt) = self.next() else {
+            return;
+        };
+        let call = json!({"toolCallId": "call_1", "kind": "execute", "title": "rm -rf build"});
+        let mut started = call.clone();
+        started["sessionUpdate"] = json!("tool_call");
+        started["status"] = json!("pending");
+        self.update(started);
+        self.pipe.say(&json!({"jsonrpc": "2.0", "id": "perm-1",
+            "method": "session/request_permission", "params": {"sessionId": SESSION,
+                "toolCall": call, "options": [
+                    {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                    {"optionId": "deny", "name": "Deny", "kind": "reject_once"}]}}));
+        if self.next().is_none() {
+            return;
+        }
+        self.update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "call_1",
+            "status": "completed", "content": [{"type": "content",
+                "content": {"type": "text", "text": "The user denied this command."}}]}));
+        let Some(next) = self.next() else {
+            return;
+        };
+        self.answer(&prompt, ended());
+        self.answer(&next, ended());
     }
 
     fn update(&mut self, update: Value) {
