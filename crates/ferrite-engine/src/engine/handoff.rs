@@ -338,9 +338,6 @@ impl Engine {
                 }
             }
         }
-        for (id, why) in &left {
-            ferrite_core::log!("thread {id}: not handed over: {why}");
-        }
         self.frozen = threads.iter().map(|thread| thread.thread).collect();
         Frozen {
             handoff: EngineHandoff {

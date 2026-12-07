@@ -142,7 +142,7 @@ impl Process {
     /// End the process, with all it started, and wait for it. On Windows
     /// the job takes the whole tree down first: killing only a `.cmd`
     /// shim's wrapper would orphan the CLI beneath it. Failures are
-    /// ignored, as `Child::kill`'s were: closing the job is the backstop.
+    /// ignored: closing the job is the backstop.
     pub(crate) fn end(&mut self) {
         let _ = self.kill();
         let _ = self.wait();

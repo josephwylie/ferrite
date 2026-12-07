@@ -43,7 +43,7 @@ pub(crate) struct Reading<T> {
 
 impl<T: Send + 'static> Reading<T> {
     /// Run `read` on a thread of its own, called `name` in crash reports,
-    /// the pipe `parking` stops read again.
+    /// `parking` reset first, so a pipe it stopped is read again.
     pub(crate) fn start(
         name: &str,
         parking: Arc<Parking>,

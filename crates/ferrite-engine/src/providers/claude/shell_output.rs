@@ -492,8 +492,7 @@ mod tests {
         let tasks = root.join("claude-501").join(slug("/work/repo")).join("s").join("tasks");
         std::fs::create_dir_all(&tasks).unwrap();
         let file = tasks.join("b1.output");
-        std::fs::write(&file, "first
-").unwrap();
+        std::fs::write(&file, "first\n").unwrap();
         let locator = Locator {
             root: root.clone(),
             slug: slug("/work/repo"),
@@ -508,20 +507,16 @@ mod tests {
             text: text.into(),
         };
         let wait = Duration::from_secs(5);
-        assert_eq!(events.recv_timeout(wait).unwrap(), delta("first
-"));
+        assert_eq!(events.recv_timeout(wait).unwrap(), delta("first\n"));
 
         outputs.park();
         let carried = serde_json::to_value(&outputs).unwrap();
         drop(outputs);
-        std::fs::write(&file, "first
-second
-").unwrap();
+        std::fs::write(&file, "first\nsecond\n").unwrap();
         let mut outputs: ShellOutputs = serde_json::from_value(carried).unwrap();
         outputs.resume(&sender);
 
-        assert_eq!(events.recv_timeout(wait).unwrap(), delta("second
-"));
+        assert_eq!(events.recv_timeout(wait).unwrap(), delta("second\n"));
         outputs.stop_all();
         let _ = std::fs::remove_dir_all(&root);
     }

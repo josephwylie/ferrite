@@ -100,8 +100,7 @@ const SKILLS_REQUEST_ID: u64 = 3;
 /// And the one after it: the model/list the picker's rows come from. Sent
 /// after the thread is up rather than between initialize and thread/start
 /// so the handshake's own ids (1, 2) stay what every committed capture
-/// answers. A thawed Session numbers its requests after it: the catalogs
-/// may still wait on this one's answer.
+/// answers.
 const MODELS_REQUEST_ID: u64 = 4;
 
 /// How to spawn a Codex Session.
@@ -258,7 +257,7 @@ pub struct CodexCapabilities {
     pub reasoning_effort: Option<String>,
 }
 
-//// A live Codex Session: one app-server process serving one Thread.
+/// A live Codex Session: one app-server process serving one Thread.
 pub struct CodexSession {
     shared: Shared,
     events: Receiver<SessionEvent>,
@@ -509,9 +508,8 @@ impl CodexSession {
                 format!("a {} hand-off is not Codex's", handoff.provider),
             ));
         }
-        let mut carried: Carried = serde_json::from_value(handoff.adapter)
+        let carried: Carried = serde_json::from_value(handoff.adapter)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        carried.next_request_id = carried.next_request_id.max(MODELS_REQUEST_ID + 1);
         let pipes = (stdin.into(), stdout.into(), stderr.into());
         Self::run(process, pipes, handoff.unread, carried, &config, None, None)
     }
@@ -1194,7 +1192,7 @@ fn await_step(
     }
 }
 
-//// The handshake response spawn waits on next: request 1, then request 2.
+/// The handshake response spawn waits on next: request 1, then request 2.
 /// The steps go to spawn on a channel rather than as return values
 /// because only the reader ever reads stdout: letting spawn read it
 /// directly would race the reader for lines.

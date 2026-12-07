@@ -20,15 +20,15 @@ use serde_json::Value;
 
 use super::CodexCapabilities;
 use crate::providers::readers::Owing;
-
-/// The server's stdin, as the threads answering its tool calls share it.
-type Stdin = Arc<Mutex<ChildStdin>>;
 use ferrite_core::file_change::parse_file_change;
 use ferrite_core::progress::{Phase, PlanStep, ProgressEvent, StepStatus};
 use ferrite_core::{
     Decision, DecisionChoice, DecisionPolicy, FileEdit, ModelInfo, RateLimitWindow, SessionCommand,
     SessionEvent, ToolResult, TurnOutcome, UsageDetails, UsageScope,
 };
+
+/// The server's stdin, as the threads answering its tool calls share it.
+type Stdin = Arc<Mutex<ChildStdin>>;
 
 /// The item types Ferrite reads as tool runs. Everything else the server
 /// wraps in an item — user messages, agent messages, reasoning — either

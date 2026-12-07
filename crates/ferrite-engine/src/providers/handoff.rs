@@ -80,13 +80,6 @@ pub struct ProcessHandoff<H = Held> {
 }
 
 impl<H> SessionHandoff<H> {
-    pub fn provider(&self) -> Provider {
-        match self {
-            Self::Cli(cli) => cli.provider,
-            Self::Processless { provider, .. } => *provider,
-        }
-    }
-
     /// The CLI's hand-off: what every real adapter thaws from.
     pub fn into_cli(self) -> io::Result<CliHandoff<H>> {
         match self {

@@ -184,12 +184,12 @@ impl Parking {
         }
     }
 
-    /// Give up asking. False when the reader has parked already, and so
-    /// waits for its parker to resume or hand it over.
-    pub(crate) fn abandon(&self) -> bool {
-        self.state
-            .compare_exchange(ASKED, ABANDONED, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
+    /// Give up asking. A reader that has parked already waits for its
+    /// parker to resume or hand it over.
+    pub(crate) fn abandon(&self) {
+        let _ = self
+            .state
+            .compare_exchange(ASKED, ABANDONED, Ordering::SeqCst, Ordering::SeqCst);
     }
 
     /// A parked reader is about to read again.
