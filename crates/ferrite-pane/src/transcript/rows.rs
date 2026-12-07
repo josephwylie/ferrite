@@ -1633,6 +1633,62 @@ mod tests {
         assert!(shown.contains(&RowKind::Reasoning), "{shown:?}");
     }
 
+    /// Every thought keeps its own row in the default shape: while the
+    /// call after it runs, and inside its turn's fold once the turn settles.
+    #[test]
+    fn every_thought_keeps_its_row() {
+        use RowKind::*;
+        let mut transcript = Transcript::default();
+        prompt(&mut transcript, "go");
+        transcript.apply(Input::Event(SessionEvent::ThinkingDelta {
+            text: "Read the config first.".into(),
+        }));
+        bash(&mut transcript, "a");
+        let running = RowShape {
+            working: Some(TurnHeading::reading("1s")),
+            live: Some(WorkingTail::starting(2)),
+            ..RowShape::default()
+        };
+        assert_eq!(
+            calls(&TranscriptRows::new(transcript.blocks(), &running, READING)),
+            [
+                (Prompt, vec![]),
+                (Working, vec![]),
+                (Reasoning, vec![]),
+                (LiveTail, vec!["a".to_string()]),
+            ],
+            "the thought keeps its row once the call after it draws"
+        );
+        settle(&mut transcript, "a", false);
+        transcript.apply(Input::Event(SessionEvent::ThinkingDelta {
+            text: "Now the tests.".into(),
+        }));
+        bash(&mut transcript, "b");
+        settle(&mut transcript, "b", false);
+        text(&mut transcript, "Done.");
+        complete(&mut transcript, 2_000);
+        assert_eq!(
+            kinds(&transcript, &RowShape::default()),
+            [Prompt, TurnFold, Answer { narration: false }]
+        );
+        let open = RowShape {
+            open_folds: [transcript.blocks()[0].id].into(),
+            ..RowShape::default()
+        };
+        assert_eq!(
+            kinds(&transcript, &open),
+            [
+                Prompt,
+                TurnFold,
+                Reasoning,
+                Activity,
+                Reasoning,
+                Activity,
+                Answer { narration: false },
+            ]
+        );
+    }
+
     #[test]
     fn contiguous_markdown_blocks_share_one_native_answer_row() {
         let mut transcript = Transcript::default();
