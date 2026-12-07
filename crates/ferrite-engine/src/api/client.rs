@@ -10,9 +10,9 @@
 //! - one whose connection was refused: nothing was sent;
 //! - one whose connection ended before its answer began, only when it
 //!   reads or waits (`resendable`), since asking again changes nothing.
-//!   Anything else may have been carried out, and fails as it always has.
+//!   Anything else may have been carried out, and fails.
 //!
-//! With no restart under way, a call fails at once, as it always has.
+//! With no restart under way, a call fails at once.
 //!
 //! A subscription that has had its answer is never asked again: its events
 //! carry nothing to resume from, so a second one would repeat what the

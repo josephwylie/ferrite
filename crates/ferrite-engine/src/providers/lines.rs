@@ -37,7 +37,6 @@ pub(crate) struct Lines<P> {
     handed: bool,
 }
 
-/// What `Lines::next` found.
 pub(crate) enum Next {
     /// A line, in the caller's buffer, with its newline unless it ended
     /// the stream.

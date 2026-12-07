@@ -2343,8 +2343,7 @@ fn a_wait_whose_connection_drops_before_its_answer_is_asked_again() {
 }
 
 /// A change whose connection drops before its answer may have been
-/// carried out: even as a restart begins, it is not asked again, and fails
-/// as it always has.
+/// carried out: even as a restart begins, it is not asked again, and fails.
 #[test]
 fn a_prompt_whose_connection_drops_before_its_answer_is_not_sent_again() {
     let socket = gap_socket("prompt");
@@ -2378,8 +2377,8 @@ fn a_call_refused_while_a_restart_stands_fails_once_its_window_has_passed() {
     assert!(took >= window && took < window + Duration::from_secs(2), "{took:?}");
 }
 
-/// With no restart under way, a call fails at once, as it always has: one
-/// no Server takes, one whose restart's mark is stale (its Server died
+/// With no restart under way, a call fails at once: one no Server
+/// takes, one whose restart's mark is stale (its Server died
 /// mid-restart), and a read whose connection drops before its answer.
 #[test]
 fn with_no_restart_under_way_a_call_fails_at_once() {

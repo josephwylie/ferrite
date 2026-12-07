@@ -2,7 +2,7 @@
 //! one (`handoff`): its window reattaches to the same boot and resumes as
 //! if it had never gone, and its agents never stopped. One that cannot be
 //! handed over carries on here; a Thread that cannot be frozen in time is
-//! ended and reopened, as before.
+//! ended and reopened.
 
 use super::*;
 pub(super) use crate::handoff::Taken;
@@ -290,7 +290,7 @@ fn a_thread_not_frozen_in_time_ends_while_the_other_carries_on() {
     assert_eq!(successor.server.join().unwrap(), 0);
 }
 
-/// `stop` hands nothing over: every Session ends, as before.
+/// `stop` hands nothing over: every Session ends.
 #[test]
 fn stop_now_still_ends_every_session() {
     let harness = start("stop-ends");

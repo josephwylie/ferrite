@@ -41,7 +41,6 @@ struct Processes {
 }
 
 impl Processes {
-    /// Process `process` says `event`.
     fn say(&self, process: usize, event: SessionEvent) {
         self.said.lock().unwrap()[process].send(event).unwrap();
     }

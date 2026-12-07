@@ -847,7 +847,7 @@ fn a_restart_onto_a_new_boot_starts_every_mirror_over() {
 
 /// A Server from before restarts handed the boot on says no instance: back
 /// on the same boot, it is the same Server, and the restart is not seen
-/// through, as before.
+/// through.
 #[test]
 fn an_older_server_back_on_the_same_boot_has_not_restarted() {
     let store = scratch("restart-older");

@@ -301,7 +301,6 @@ impl Window {
         self.inputs.iter().any(|input| input.contains(&quoted))
     }
 
-    /// Whether an input of `kind` arrived.
     fn said_kind(&self, kind: &str) -> bool {
         self.inputs.iter().any(|input| input.contains(kind))
     }
@@ -337,7 +336,6 @@ fn wait(child: &mut std::process::Child, patience: Duration) -> Option<std::proc
     }
 }
 
-/// Whether process `pid` runs.
 fn alive(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
     use windows_sys::Win32::System::Threading::{

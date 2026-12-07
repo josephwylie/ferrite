@@ -41,7 +41,6 @@ enum Stage {
 }
 
 impl Rewinds {
-    /// Whether a rewind is waiting on its answers.
     pub(super) fn pending(&self) -> bool {
         self.pending.is_some()
     }

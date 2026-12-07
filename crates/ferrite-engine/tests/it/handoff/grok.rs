@@ -235,7 +235,6 @@ impl Agent {
     }
 }
 
-/// The `session/update` carrying `update`.
 fn notification(update: Value) -> Value {
     json!({"jsonrpc": "2.0", "method": "session/update",
         "params": {"sessionId": SESSION, "update": update}})

@@ -84,7 +84,6 @@ enum Located {
 }
 
 impl Rewinds {
-    /// Whether an ask is waiting on its answers.
     pub(super) fn pending(&self) -> bool {
         self.pending.is_some()
     }

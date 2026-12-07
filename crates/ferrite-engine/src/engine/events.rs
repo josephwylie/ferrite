@@ -32,7 +32,6 @@ pub(super) struct Heard {
 }
 
 impl Hearing<'_> {
-    /// Take `event`, from the Session of Thread `id`.
     pub(super) fn take(
         &mut self,
         id: ThreadId,
