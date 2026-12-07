@@ -4,6 +4,7 @@ use ferrite_core::{
     activity::ActivityEvent, validate_form, Decision, DecisionAnswer, DecisionChoice, DecisionKind,
     DecisionPolicy, FormField, SessionEvent,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::HashMap, io};
 
@@ -178,11 +179,13 @@ pub(super) fn decode_permissions(params: &Value, id: String) -> Option<Decision>
 /// Native request handles are registered by the reader, and selected here at
 /// reply time. This keeps reply matching in the provider adapter instead of
 /// inferring it from a renderer-visible tool name.
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct NativeRequests {
     pending: HashMap<String, NativeRequest>,
 }
 
+#[derive(Serialize, Deserialize)]
 enum NativeRequest {
     McpApproval(Vec<Value>),
     Questions(Vec<ferrite_core::questions::Question>),
@@ -473,7 +476,8 @@ pub(super) fn decode(params: &Value) -> Option<Decision> {
     })
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct Replies {
     pending: HashMap<u64, String>,
     questions: HashMap<String, Vec<ferrite_core::questions::Question>>,

@@ -1,14 +1,20 @@
 //! One latest-wins native fuzzy-file request for a Codex Session.
 use std::io;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use ferrite_core::prompt_files::FileSuggestion;
 use crate::providers::FileSearchReply;
 
-#[derive(Default)]
+/// A hand-off carries the cancellation token; a search waiting on its
+/// answer holds the asker's reply, so a freeze refuses while one does
+/// (`searching`).
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct Requests {
     token: String,
+    #[serde(skip)]
     pending: Option<(u64, FileSearchReply)>,
 }
 
@@ -28,6 +34,11 @@ impl Requests {
                 "file search superseded",
             )));
         }
+    }
+
+    /// Whether a search is waiting on its answer.
+    pub fn searching(&self) -> bool {
+        self.pending.is_some()
     }
 
     pub fn discard(&mut self, id: u64) {

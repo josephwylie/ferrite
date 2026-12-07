@@ -7,6 +7,7 @@
 //! a steer's mirror id carries the `steer:` prefix because the server never
 //! names it and cannot take it back.
 use ferrite_core::{QueueEvent, QueuedPrompt, SessionEvent};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -30,7 +31,8 @@ fn steer_missed_turn(error: &str) -> bool {
         || error.contains("mismatch")
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct Queue {
     pub supported: bool,
     thread: String,
@@ -42,6 +44,7 @@ pub(super) struct Queue {
     paused: bool,
     page: Vec<QueuedPrompt>,
 }
+#[derive(Serialize, Deserialize)]
 enum Request {
     List,
     Add(String),

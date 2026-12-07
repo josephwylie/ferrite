@@ -469,6 +469,10 @@ impl Session for CodexSession {
     fn pid(&self) -> Option<u32> {
         CodexSession::pid(self)
     }
+
+    fn freeze(&mut self) -> io::Result<handoff::SessionHandoff> {
+        CodexSession::freeze(self)
+    }
 }
 
 impl Session for AcpSession {

@@ -9,6 +9,10 @@
 //! bounded channel; backpressure is stated and simple: when the channel is
 //! full the reader blocks, the pipe fills, and the server stalls — nothing is
 //! dropped.
+//!
+//! A restart hands the Session to the Server that replaces this one, the
+//! app-server running on (`freeze`, `thaw`): the readers stop at a line
+//! boundary, and what they and the Session hold travels as `Carried`.
 
 mod activity;
 mod background;
@@ -27,18 +31,24 @@ pub(crate) use queue::is_steer_id;
 
 use ferrite_core::spawn::{AgentEnvironment, NoConsoleWindow};
 use std::collections::HashMap;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
 
 use ferrite_core::activity::AgentKey;
 use ferrite_core::provider::Provider;
 use ferrite_core::{ControlKind, DecisionAnswer, PermissionModeChoice, SessionControl, SessionEvent};
 
+use super::handoff::{self, Held, SessionHandoff};
+use super::lines::{Lines, Next};
+use super::process::{self, Process};
+use super::readers::{self, send, settled_stderr, Gone, Owing, Readers, Reading, Stderr, StderrTail};
 use super::{FileSearchReply, ForkAck, ForkRequest, RewindAck, RewindRequest};
 
 use wire::ThreadHandshake;
@@ -59,10 +69,6 @@ const TESTED_BELOW_DISPLAY: &str = "1.0.0";
 /// One frame of UI drains far less than this; the depth exists so a stalled
 /// frame throttles the server instead of losing its output.
 const EVENT_CHANNEL_CAPACITY: usize = 1024;
-
-/// Enough stderr to explain a crash, bounded so a chatty server cannot grow
-/// memory for the life of a Session.
-const STDERR_TAIL_LINES: usize = 20;
 
 /// Local protocol initialization and skill discovery should answer promptly.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -94,7 +100,8 @@ const SKILLS_REQUEST_ID: u64 = 3;
 /// And the one after it: the model/list the picker's rows come from. Sent
 /// after the thread is up rather than between initialize and thread/start
 /// so the handshake's own ids (1, 2) stay what every committed capture
-/// answers.
+/// answers. A thawed Session numbers its requests after it: the catalogs
+/// may still wait on this one's answer.
 const MODELS_REQUEST_ID: u64 = 4;
 
 /// How to spawn a Codex Session.
@@ -234,7 +241,8 @@ impl std::error::Error for CodexSpawnError {}
 /// never offers what this install cannot do. Every field is the server's own
 /// word — Codex has no dollar cost, no thinking stream, no input-editing on
 /// approvals, and nothing here pretends otherwise.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CodexCapabilities {
     /// The model actually serving the thread.
     pub model: String,
@@ -250,23 +258,38 @@ pub struct CodexCapabilities {
     pub reasoning_effort: Option<String>,
 }
 
-/// A live Codex Session: one app-server process serving one Thread.
+//// A live Codex Session: one app-server process serving one Thread.
 pub struct CodexSession {
-    child: Arc<Mutex<Child>>,
-    /// The Session's whole process tree. An npm `.cmd` install makes `child`
-    /// cmd.exe with the real CLI beneath it; the job is how kill reaches the
-    /// CLI and how the watchdog learns which pid to meter.
-    #[cfg(windows)]
-    job: super::job::SessionJob,
-    /// Held open for the life of the Session: closing it ends the Session,
-    /// so multi-turn depends on this staying alive.
-    stdin: Arc<Mutex<ChildStdin>>,
+    shared: Shared,
     events: Receiver<SessionEvent>,
     capabilities: CodexCapabilities,
     thread_id: String,
     model: String,
     model_override: Option<String>,
     effort: Option<String>,
+    /// The thread's cwd, kept for resolving `@path` mention tokens.
+    cwd: Option<PathBuf>,
+    additional_directories: Vec<PathBuf>,
+    sandbox: Option<String>,
+    next_request_id: u64,
+    /// The threads reading the server's output, until a freeze joins them.
+    readers: Option<Readers<Reader>>,
+    /// Given up to a hand-off (`freeze`): it writes nothing, and dropping
+    /// it ends nothing.
+    frozen: bool,
+}
+
+/// What the Session shares with the thread reading the server's stdout.
+#[derive(Clone)]
+struct Shared {
+    /// The Session's whole process tree. An npm `.cmd` install makes the
+    /// child cmd.exe with the real CLI beneath it; the job is how kill
+    /// reaches the CLI and how the watchdog learns which pid to meter.
+    process: Arc<Mutex<Process>>,
+    /// Held open for the life of the Session: closing it ends the Session,
+    /// so multi-turn depends on this staying alive.
+    stdin: Arc<Mutex<ChildStdin>>,
+    stderr_tail: Arc<Mutex<StderrTail>>,
     models: Arc<Mutex<Vec<ferrite_core::ModelInfo>>>,
     /// Ordinary host requests and Main's native interrupt target. Child turns
     /// must never become this Session's interrupt target.
@@ -276,16 +299,71 @@ pub struct CodexSession {
     /// (#23). `send` translates a leading `/name` against this list into the
     /// typed skill item — slash text is never intercepted server-side.
     skills: Arc<Mutex<Vec<ferrite_core::SessionCommand>>>,
-    /// The thread's cwd, kept for resolving `@path` mention tokens.
-    cwd: Option<PathBuf>,
-    additional_directories: Vec<PathBuf>,
-    sandbox: Option<String>,
-    next_request_id: u64,
     question_replies: Arc<Mutex<questions::Replies>>,
     native_questions: Arc<Mutex<questions::NativeRequests>>,
     file_search: Arc<Mutex<file_search::Requests>>,
     queue: Arc<Mutex<queue::Queue>>,
     rewinds: Arc<Mutex<rewind::Rewinds>>,
+    /// Answers to Ferrite's own tools still owed to the server, worked out
+    /// off the reader (`wire::answer_visual` and its kind).
+    owed: Owing,
+}
+
+impl Shared {
+    /// Refuses (`WouldBlock`) while an answer is outstanding that only this
+    /// process can deliver: one a channel here waits on, or one the server
+    /// waits on from a thread here.
+    fn carriable(&self) -> io::Result<()> {
+        let outstanding = if lock(&self.file_search).searching() {
+            "a file search"
+        } else if lock(&self.rewinds).pending() {
+            "a rewind or a fork"
+        } else if self.owed.any() {
+            "a tool's answer"
+        } else {
+            return Ok(());
+        };
+        Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            format!("{outstanding} is still in flight"),
+        ))
+    }
+}
+
+/// What a frozen Session carries beside its process: the state a turn in
+/// flight depends on, the Session's own and its reader's. What only a
+/// channel can deliver is never here: a freeze refuses while any is
+/// outstanding (`Shared::carriable`). Every struct in it fills a field it
+/// lacks with its default, so a hand-off an older Server wrote still thaws
+/// once a field is added.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Carried {
+    capabilities: CodexCapabilities,
+    thread_id: String,
+    model: String,
+    model_override: Option<String>,
+    effort: Option<String>,
+    cwd: Option<PathBuf>,
+    additional_directories: Vec<PathBuf>,
+    sandbox: Option<String>,
+    next_request_id: u64,
+    models: Vec<ferrite_core::ModelInfo>,
+    requests: requests::Requests,
+    controls: controls::Controls,
+    skills: Vec<ferrite_core::SessionCommand>,
+    question_replies: questions::Replies,
+    native_questions: questions::NativeRequests,
+    file_search: file_search::Requests,
+    queue: queue::Queue,
+    rewinds: rewind::Rewinds,
+    stderr: StderrTail,
+    /// Stderr read and not yet a line of the tail.
+    stderr_unread: Vec<u8>,
+    activity: activity::Router,
+    turns: MainTurnTracker,
+    catalogs: live_catalogs::Catalogs,
+    background: background::BackgroundTerminals,
 }
 
 impl CodexSession {
@@ -345,84 +423,50 @@ impl CodexSession {
         let job =
             super::job::SessionJob::assign_or_reap(&mut child).map_err(CodexSpawnError::Io)?;
 
-        let stdin = Arc::new(Mutex::new(child.stdin.take().expect("stdin was piped")));
+        let stdin = child.stdin.take().expect("stdin was piped");
         let stdout = child.stdout.take().expect("stdout was piped");
         let stderr = child.stderr.take().expect("stderr was piped");
+        #[cfg(windows)]
+        let process = Process::spawned(child, job);
+        #[cfg(unix)]
+        let process = Process::spawned(child);
 
-        let stderr_tail = Arc::new(Mutex::new(StderrTail::default()));
-        drain_stderr(stderr, Arc::clone(&stderr_tail));
-
-        let (sender, events) = ferrite_core::doorbell::sync_channel(EVENT_CHANNEL_CAPACITY);
-        let child = Arc::new(Mutex::new(child));
-        let requests = Arc::new(Mutex::new(requests::Requests::default()));
-        let controls = Arc::new(Mutex::new(controls::Controls::default()));
-        let skills = Arc::new(Mutex::new(Vec::new()));
-        let models = Arc::new(Mutex::new(Vec::new()));
-        let question_replies = Arc::new(Mutex::new(questions::Replies::default()));
-        let native_questions = Arc::new(Mutex::new(questions::NativeRequests::default()));
-        let file_search = Arc::new(Mutex::new(file_search::Requests::default()));
-        let (skills_sender, skills_ready) = sync_channel(1);
-        let queue = Arc::new(Mutex::new(queue::Queue::default()));
-        let rewinds = Arc::new(Mutex::new(rewind::Rewinds::default()));
-        let handshake = read_stdout(
-            stdout,
-            Arc::downgrade(&stdin),
-            sender,
-            Arc::clone(&child),
-            Arc::clone(&stderr_tail),
-            Arc::clone(&requests),
-            Arc::clone(&controls),
-            Arc::clone(&skills),
-            skills_sender,
-            Arc::clone(&models),
-            Arc::clone(&question_replies),
-            Arc::clone(&native_questions),
-            Arc::clone(&file_search),
-            queue.clone(),
-            Arc::clone(&rewinds),
-            config.cwd.clone(),
-            config.resume.is_some(),
-            config.visuals.clone(),
-            config.browser.clone(),
-            config.api_tools.clone(),
-        );
-
-        let mut session = Self {
-            child,
-            #[cfg(windows)]
-            job,
-            stdin,
-            events,
-            capabilities: CodexCapabilities::default(),
-            thread_id: String::new(),
-            model: String::new(),
-            model_override: None,
+        let fresh = Carried {
             effort: config.effort.clone(),
-            models,
-            requests,
-            controls,
-            skills,
             cwd: config.cwd.clone(),
             additional_directories: config.additional_directories.clone(),
             sandbox: config.sandbox.clone(),
             next_request_id: 1,
-            question_replies,
-            native_questions,
-            file_search,
-            queue,
-            rewinds,
+            catalogs: live_catalogs::Catalogs::new(config.cwd.as_deref()),
+            ..Carried::default()
         };
+        let (steps, handshake) = sync_channel(2);
+        let (skills_sender, skills_ready) = sync_channel(1);
+        let opening = Handshake {
+            steps,
+            awaiting: 1,
+            resumed: config.resume.is_some(),
+        };
+        let mut session = Self::run(
+            process,
+            (stdin, stdout, stderr),
+            Vec::new(),
+            fresh,
+            config,
+            Some(opening),
+            Some(skills_sender),
+        )
+        .map_err(CodexSpawnError::Io)?;
 
         // The handshake, in the server's required order. A failed one must
-        // not leak a live process: kill it and fold whatever it said on
+        // not leak a live process: end it and fold whatever it said on
         // stderr into the explanation.
         session
             .handshake(config, &handshake, &skills_ready)
             .map_err(|detail| {
-                let mut child = lock(&session.child);
-                let _ = child.kill();
-                let _ = child.wait();
-                let stderr = settled_stderr(&stderr_tail);
+                let shared = &session.shared;
+                lock(&shared.process).end();
+                let stderr = settled_stderr(&shared.stderr_tail);
                 CodexSpawnError::HandshakeFailed {
                     detail: if stderr.is_empty() {
                         detail
@@ -434,7 +478,7 @@ impl CodexSession {
         // Request 3 was completed during startup, before thread creation.
         let skills_id = session.take_request_id();
         debug_assert_eq!(skills_id, SKILLS_REQUEST_ID);
-        lock(&session.file_search).configure(&session.thread_id);
+        lock(&session.shared.file_search).configure(&session.thread_id);
         // And the model menu (#25), answered the same way and announced as
         // `SessionEvent::Models`; a server without the method, or one that
         // never answers, just leaves the picker on the fallback catalog.
@@ -446,9 +490,175 @@ impl CodexSession {
             "method": "model/list",
             "params": {},
         }));
-        let request = lock(&session.queue).initialize(&session.thread_id);
+        let request = lock(&session.shared.queue).initialize(&session.thread_id);
         let _ = session.write_line(&request);
         Ok(session)
+    }
+
+    /// A Session around the process a frozen one gave up (`freeze`), in
+    /// this Server or the one before it: no version check, no spawn, no
+    /// handshake, no new job. Its reader starts where the frozen one
+    /// stopped. Of `config` only what is this Server's own is read: the
+    /// visuals, the browser and the Thread's tools. A thaw that fails ends
+    /// the process.
+    pub fn thaw(config: CodexConfig, handoff: SessionHandoff) -> io::Result<Self> {
+        let (process, stdin, stdout, stderr) = Process::adopt(handoff.process);
+        if handoff.provider != Provider::Codex {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("a {} hand-off is not Codex's", handoff.provider),
+            ));
+        }
+        let mut carried: Carried = serde_json::from_value(handoff.adapter)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        carried.next_request_id = carried.next_request_id.max(MODELS_REQUEST_ID + 1);
+        let pipes = (stdin.into(), stdout.into(), stderr.into());
+        Self::run(process, pipes, handoff.unread, carried, &config, None, None)
+    }
+
+    /// The Session around `process`, its readers started: from a fresh
+    /// `Carried` at spawn, with the handshake still to answer, or a frozen
+    /// Session's at thaw. Of `config` only the visuals, the browser and the
+    /// Thread's tools are read. Should this fail, dropping `process` ends
+    /// it.
+    fn run(
+        process: Process,
+        (stdin, stdout, stderr): (ChildStdin, ChildStdout, ChildStderr),
+        unread: Vec<u8>,
+        carried: Carried,
+        config: &CodexConfig,
+        handshake: Option<Handshake>,
+        skills_ready: Option<SyncSender<Result<(), String>>>,
+    ) -> io::Result<Self> {
+        let stdout = Lines::new(stdout, unread)?;
+        let stderr_tail = Arc::new(Mutex::new(carried.stderr));
+        let stderr = Stderr::new(stderr, carried.stderr_unread, Arc::clone(&stderr_tail))?;
+        let shared = Shared {
+            process: Arc::new(Mutex::new(process)),
+            stdin: Arc::new(Mutex::new(stdin)),
+            stderr_tail,
+            models: Arc::new(Mutex::new(carried.models)),
+            requests: Arc::new(Mutex::new(carried.requests)),
+            controls: Arc::new(Mutex::new(carried.controls)),
+            skills: Arc::new(Mutex::new(carried.skills)),
+            question_replies: Arc::new(Mutex::new(carried.question_replies)),
+            native_questions: Arc::new(Mutex::new(carried.native_questions)),
+            file_search: Arc::new(Mutex::new(carried.file_search)),
+            queue: Arc::new(Mutex::new(carried.queue)),
+            rewinds: Arc::new(Mutex::new(carried.rewinds)),
+            owed: Owing::default(),
+        };
+        let (sender, events) = ferrite_core::doorbell::sync_channel(EVENT_CHANNEL_CAPACITY);
+        let reader = Reader {
+            lines: stdout,
+            line: Vec::new(),
+            sender,
+            shared: shared.clone(),
+            handshake,
+            skills_ready,
+            activity: carried.activity,
+            turns: carried.turns,
+            catalogs: carried.catalogs,
+            background: carried.background,
+            visuals: config.visuals.clone(),
+            browser: config.browser.clone(),
+            api_tools: config.api_tools.clone(),
+        };
+        Ok(Self {
+            readers: Some(Readers {
+                stdout: reader.start(),
+                stderr: stderr.start(),
+            }),
+            shared,
+            events,
+            capabilities: carried.capabilities,
+            thread_id: carried.thread_id,
+            model: carried.model,
+            model_override: carried.model_override,
+            effort: carried.effort,
+            cwd: carried.cwd,
+            additional_directories: carried.additional_directories,
+            sandbox: carried.sandbox,
+            next_request_id: carried.next_request_id,
+            frozen: false,
+        })
+    }
+
+    /// Stop at a line boundary and give the process up, running, with all
+    /// a turn in flight depends on (`Session::freeze`, which states what
+    /// becomes of the events and of a refusal).
+    pub fn freeze(&mut self) -> io::Result<SessionHandoff> {
+        if self.frozen {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "this Session was handed over already",
+            ));
+        }
+        let (reader, stderr) = readers::stop(
+            &mut self.readers,
+            &mut self.events,
+            EVENT_CHANNEL_CAPACITY,
+            || self.shared.carriable(),
+            |mut reader, stderr, sender| {
+                reader.sender = sender;
+                Readers {
+                    stdout: reader.start(),
+                    stderr: stderr.start(),
+                }
+            },
+        )?;
+        let handoff = self.hand_over(reader, stderr)?;
+        self.frozen = true;
+        Ok(handoff)
+    }
+
+    /// Everything the parked readers and the Session hold, and the process
+    /// given up. The Session's state is taken: a failure from here leaves
+    /// a Session to end.
+    fn hand_over(&mut self, reader: Reader, stderr: Stderr) -> io::Result<SessionHandoff> {
+        let shared = &self.shared;
+        let (stderr, stderr_unread) = stderr.hand_over();
+        let carried = Carried {
+            capabilities: self.capabilities.clone(),
+            thread_id: self.thread_id.clone(),
+            model: self.model.clone(),
+            model_override: self.model_override.clone(),
+            effort: self.effort.clone(),
+            cwd: self.cwd.clone(),
+            additional_directories: self.additional_directories.clone(),
+            sandbox: self.sandbox.clone(),
+            next_request_id: self.next_request_id,
+            models: std::mem::take(&mut *lock(&shared.models)),
+            requests: std::mem::take(&mut *lock(&shared.requests)),
+            controls: std::mem::take(&mut *lock(&shared.controls)),
+            skills: std::mem::take(&mut *lock(&shared.skills)),
+            question_replies: std::mem::take(&mut *lock(&shared.question_replies)),
+            native_questions: std::mem::take(&mut *lock(&shared.native_questions)),
+            file_search: std::mem::take(&mut *lock(&shared.file_search)),
+            queue: std::mem::take(&mut *lock(&shared.queue)),
+            rewinds: std::mem::take(&mut *lock(&shared.rewinds)),
+            stderr: std::mem::take(&mut *lock(&shared.stderr_tail)),
+            stderr_unread,
+            activity: reader.activity,
+            turns: reader.turns,
+            catalogs: reader.catalogs,
+            background: reader.background,
+        };
+        let adapter = serde_json::to_value(&carried)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let unread = reader.lines.unread(&reader.line);
+        let stdin = handoff::duplicate(&*lock(&shared.stdin))?;
+        let process = lock(&shared.process).release(
+            stdin,
+            Held::from(reader.lines.into_pipe()),
+            Held::from(stderr),
+        )?;
+        Ok(SessionHandoff {
+            provider: Provider::Codex,
+            process,
+            unread,
+            adapter,
+        })
     }
 
     fn handshake(
@@ -565,7 +775,7 @@ impl CodexSession {
                 .reasoning_effort
                 .clone()
                 .or_else(|| {
-                    lock(&self.models)
+                    lock(&self.shared.models)
                         .iter()
                         .find(|row| {
                             let model = self.model_override.as_deref().unwrap_or(&self.model);
@@ -603,10 +813,10 @@ impl CodexSession {
     /// turn — the server folds it in at the next tool boundary, as the
     /// Codex CLI's Enter does — and otherwise it joins the after-turn queue.
     pub fn enqueue(&mut self, client_id: &str, text: &str) -> io::Result<()> {
-        let input = wire::input_items(text, &lock(&self.skills), self.cwd.as_deref());
-        let turn = lock(&self.requests).current_turn.clone();
+        let input = wire::input_items(text, &lock(&self.shared.skills), self.cwd.as_deref());
+        let turn = lock(&self.shared.requests).current_turn.clone();
         let request = {
-            let mut queue = lock(&self.queue);
+            let mut queue = lock(&self.shared.queue);
             if !queue.supported {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
@@ -622,7 +832,7 @@ impl CodexSession {
     }
 
     pub fn cancel_queued(&mut self, id: &str) -> io::Result<()> {
-        let request = lock(&self.queue).delete(id)?;
+        let request = lock(&self.shared.queue).delete(id)?;
         self.write_line(&request)
     }
 
@@ -637,7 +847,7 @@ impl CodexSession {
     }
 
     fn start_turn(&mut self, id: Option<&str>, text: &str) -> io::Result<()> {
-        let input = wire::input_items(text, &lock(&self.skills), self.cwd.as_deref());
+        let input = wire::input_items(text, &lock(&self.shared.skills), self.cwd.as_deref());
         // The Pane makes its own compact preview; request the detailed
         // provider summary so expanding it can reveal additional text.
         let mut params =
@@ -653,7 +863,7 @@ impl CodexSession {
         }
         self.apply_project_roots(&mut params);
         let id = self.take_request_id();
-        lock(&self.requests).start(id)?;
+        lock(&self.shared.requests).start(id)?;
         let result = self.write_line(&serde_json::json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -661,7 +871,7 @@ impl CodexSession {
             "params": params,
         }));
         if result.is_err() {
-            lock(&self.requests).discard(id);
+            lock(&self.shared.requests).discard(id);
         }
         result
     }
@@ -677,7 +887,7 @@ impl CodexSession {
             ));
         }
         let (reply, ack) = sync_channel(1);
-        let line = lock(&self.rewinds).rewind(&self.thread_id, request, reply);
+        let line = lock(&self.shared.rewinds).rewind(&self.thread_id, request, reply);
         self.write_line(&line)?;
         Ok(ack)
     }
@@ -686,7 +896,7 @@ impl CodexSession {
     /// `request` names, or all of it (`thread/fork`); answered on the ack.
     pub fn fork(&mut self, request: ForkRequest) -> io::Result<ForkAck> {
         let (reply, ack) = sync_channel(1);
-        let line = lock(&self.rewinds).fork(&self.thread_id, request, reply);
+        let line = lock(&self.shared.rewinds).fork(&self.thread_id, request, reply);
         self.write_line(&line)?;
         Ok(ack)
     }
@@ -701,7 +911,7 @@ impl CodexSession {
         };
         let id = self.take_request_id();
         let token = {
-            let mut searches = lock(&self.file_search);
+            let mut searches = lock(&self.shared.file_search);
             searches.begin(id, reply);
             searches.token().to_owned()
         };
@@ -715,7 +925,7 @@ impl CodexSession {
                 "cancellationToken": token,
             },
         })) {
-            lock(&self.file_search).discard(id);
+            lock(&self.shared.file_search).discard(id);
             return Err(error);
         }
         Ok(())
@@ -725,13 +935,13 @@ impl CodexSession {
     /// one interruption until its acknowledgement or turn/started supplies it.
     pub fn interrupt(&mut self) -> io::Result<()> {
         let id = self.take_request_id();
-        let request = lock(&self.requests).interrupt(id, &self.thread_id)?;
+        let request = lock(&self.shared.requests).interrupt(id, &self.thread_id)?;
         let Some(request) = request else {
             return Ok(());
         };
         let result = self.write_line(&request);
         if result.is_err() {
-            lock(&self.requests).discard(id);
+            lock(&self.shared.requests).discard(id);
         }
         result
     }
@@ -741,12 +951,12 @@ impl CodexSession {
     /// Subagent running no turn is left be.
     pub fn stop_subagent(&mut self, key: &AgentKey) -> io::Result<()> {
         let ids = [self.take_request_id(), self.take_request_id()];
-        let requests = lock(&self.requests).stop_child(ids, key)?;
+        let requests = lock(&self.shared.requests).stop_child(ids, key)?;
         let result = requests
             .iter()
             .try_for_each(|request| self.write_line(request));
         if result.is_err() {
-            let mut pending = lock(&self.requests);
+            let mut pending = lock(&self.shared.requests);
             ids.into_iter().for_each(|id| pending.discard(id));
         }
         result
@@ -804,13 +1014,13 @@ impl CodexSession {
 
     pub fn control(&mut self, action: SessionControl) -> io::Result<()> {
         let id = serde_json::json!(self.take_request_id());
-        let request = lock(&self.controls).begin(id, action, &self.thread_id)?;
+        let request = lock(&self.shared.controls).begin(id, action, &self.thread_id)?;
         let Some(request) = request else {
             return Ok(());
         };
         let result = self.write_line(&request);
         if result.is_err() {
-            lock(&self.controls).discard(&request);
+            lock(&self.shared.controls).discard(&request);
         }
         result
     }
@@ -820,7 +1030,7 @@ impl CodexSession {
     /// a Main notice without ending its turn.
     pub fn set_name(&mut self, name: &str) -> io::Result<()> {
         let id = self.take_request_id();
-        lock(&self.requests).rename(id)?;
+        lock(&self.shared.requests).rename(id)?;
         let result = self.write_line(&serde_json::json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -828,7 +1038,7 @@ impl CodexSession {
             "params": {"threadId": self.thread_id, "name": name},
         }));
         if result.is_err() {
-            lock(&self.requests).discard(id);
+            lock(&self.shared.requests).discard(id);
         }
         result
     }
@@ -843,8 +1053,8 @@ impl CodexSession {
     /// only that the tool was rejected).
     pub fn respond_to_decision(&mut self, id: &str, answer: DecisionAnswer) -> io::Result<()> {
         let rpc = self.take_request_id();
-        let turn = lock(&self.requests).current_turn.clone();
-        let request = lock(&self.question_replies).prepare(
+        let turn = lock(&self.shared.requests).current_turn.clone();
+        let request = lock(&self.shared.question_replies).prepare(
             id,
             &answer,
             rpc,
@@ -863,12 +1073,12 @@ impl CodexSession {
             }
             let result = self.write_line(&request);
             if result.is_err() {
-                lock(&self.question_replies).discard(rpc);
+                lock(&self.shared.question_replies).discard(rpc);
             }
             return result;
         }
 
-        let native = { lock(&self.native_questions).response(id, &answer) };
+        let native = { lock(&self.shared.native_questions).response(id, &answer) };
         if let Some(result) = native {
             let handle = id.to_owned();
             let id = wire::decision_request_id(&handle)?;
@@ -878,7 +1088,7 @@ impl CodexSession {
                 "id": id,
                 "result": result,
             }))?;
-            lock(&self.native_questions).resolved(&handle);
+            lock(&self.shared.native_questions).resolved(&handle);
             return Ok(());
         }
 
@@ -888,19 +1098,11 @@ impl CodexSession {
         ))
     }
 
-    /// The process this Session runs, for a watchdog counting its memory.
-    #[cfg(not(windows))]
-    pub fn pid(&self) -> Option<u32> {
-        self.child.lock().ok().map(|child| child.id())
-    }
-
     /// The process the watchdog should meter. Under an npm `.cmd` shim the
     /// child is a ~5MB cmd.exe and the CLI leaks beneath it, so the job
     /// answers with the wrapper's child instead.
-    #[cfg(windows)]
     pub fn pid(&self) -> Option<u32> {
-        let wrapper = self.child.lock().ok().map(|child| child.id())?;
-        Some(self.job.watchdog_pid(wrapper))
+        Some(lock(&self.shared.process).watchdog_pid())
     }
 
     /// The bounded event stream. Poll with `try_recv`/`try_iter`; the UI
@@ -929,7 +1131,13 @@ impl CodexSession {
     }
 
     fn write_line(&mut self, value: &serde_json::Value) -> io::Result<()> {
-        write_request(&self.stdin, value)
+        if self.frozen {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "this Session was handed over",
+            ));
+        }
+        write_request(&self.shared.stdin, value)
     }
 }
 
@@ -945,15 +1153,13 @@ fn write_request(stdin: &Mutex<ChildStdin>, value: &serde_json::Value) -> io::Re
 
 impl Drop for CodexSession {
     fn drop(&mut self) {
-        // A `.cmd` shim's Session is a tree; killing only the wrapper would
-        // orphan the CLI. The job takes all of it down, wrapper included.
-        // The handshake-failure path in `spawn` kills only the wrapper; the
-        // rest of its tree dies here when the failed Session is dropped.
-        #[cfg(windows)]
-        self.job.terminate();
-        let mut child = lock(&self.child);
-        let _ = child.kill();
-        let _ = child.wait();
+        // The reader holds the process too, until the server's output ends:
+        // ended here, or it never would. Ending a `.cmd` shim's Session
+        // takes its whole tree down: killing only the wrapper would orphan
+        // the CLI. A frozen Session's is the hand-off's.
+        if !self.frozen {
+            lock(&self.shared.process).end();
+        }
     }
 }
 
@@ -982,366 +1188,349 @@ fn await_step(
     }
 }
 
-/// Returns the channel the handshake steps arrive on. It is a channel rather
-/// than return values because only this thread ever reads stdout: letting
-/// spawn read it directly would race the reader for lines.
-fn read_stdout(
-    stdout: ChildStdout,
-    stdin: Weak<Mutex<ChildStdin>>,
-    sender: ferrite_core::doorbell::SyncSender<SessionEvent>,
-    child: Arc<Mutex<Child>>,
-    stderr_tail: Arc<Mutex<StderrTail>>,
-    requests: Arc<Mutex<requests::Requests>>,
-    controls: Arc<Mutex<controls::Controls>>,
-    skills: Arc<Mutex<Vec<ferrite_core::SessionCommand>>>,
-    skills_ready: SyncSender<Result<(), String>>,
-    model_catalog: Arc<Mutex<Vec<ferrite_core::ModelInfo>>>,
-    question_replies: Arc<Mutex<questions::Replies>>,
-    native_questions: Arc<Mutex<questions::NativeRequests>>,
-    file_search: Arc<Mutex<file_search::Requests>>,
-    queue: Arc<Mutex<queue::Queue>>,
-    rewinds: Arc<Mutex<rewind::Rewinds>>,
-    cwd: Option<PathBuf>,
+//// The handshake response spawn waits on next: request 1, then request 2.
+/// The steps go to spawn on a channel rather than as return values
+/// because only the reader ever reads stdout: letting spawn read it
+/// directly would race the reader for lines.
+struct Handshake {
+    steps: SyncSender<Result<HandshakeStep, String>>,
+    awaiting: u64,
+    /// The thread was resumed: its history is paged once it is identified.
     resumed: bool,
+}
+
+/// The thread reading the server's stdout, and all it keeps between lines:
+/// what a freeze stops and carries. Only it reads stdout, so spawn learns
+/// the handshake's answers from it.
+struct Reader {
+    lines: Lines<ChildStdout>,
+    /// The part of a line read when a freeze stopped it.
+    line: Vec<u8>,
+    sender: ferrite_core::doorbell::SyncSender<SessionEvent>,
+    shared: Shared,
+    /// Until the thread's answer, spawn's.
+    handshake: Option<Handshake>,
+    /// Until the startup skills/list answer, spawn's. Skill discovery
+    /// belongs to startup; model discovery stays optional. Skills are
+    /// requested before thread/start so history backpressure cannot block
+    /// readiness.
+    skills_ready: Option<SyncSender<Result<(), String>>>,
+    activity: activity::Router,
+    turns: MainTurnTracker,
+    catalogs: live_catalogs::Catalogs,
+    /// Main's background terminals, read off the item stream; a change
+    /// is announced before the frame goes on to its other readers.
+    background: background::BackgroundTerminals,
     visuals: Option<ferrite_core::visual::Visuals>,
     browser: Option<ferrite_core::browser::ThreadClient>,
     api_tools: Option<crate::api::tools::ThreadTools>,
-) -> Receiver<Result<HandshakeStep, String>> {
-    let (step_sender, steps) = sync_channel(2);
-    thread::spawn(move || {
-        let mut reader = BufReader::new(stdout);
-        let mut line = Vec::new();
-        let mut activity = activity::Router::default();
-        let mut turns = MainTurnTracker {
-            main_thread_id: None,
-            early_turns: HashMap::new(),
-            requests: requests.clone(),
-        };
-        // Which handshake response is awaited: request 1, then request 2,
-        // then none.
-        let mut handshake = Some((step_sender, 1u64));
-        // Skill discovery belongs to startup; model discovery stays optional.
-        // Skills are requested before thread/start so history backpressure
-        // cannot block readiness.
-        let mut menu_pending = true;
-        let mut catalogs = live_catalogs::Catalogs::new(cwd.as_deref());
-        // Main's background terminals, read off the item stream; a change
-        // is announced before the frame goes on to its other readers.
-        let mut background = background::BackgroundTerminals::default();
+}
+
+impl Reader {
+    fn start(self) -> Reading<Option<Reader>> {
+        Reading::start(self.lines.parking(), move || self.run())
+    }
+
+    /// Read until the server's output ends (`None`: the Session has closed,
+    /// or is gone) or a freeze stops it (the reader).
+    fn run(mut self) -> Option<Self> {
+        let mut line = std::mem::take(&mut self.line);
         loop {
-            match super::read_line(&mut reader, &mut line) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
+            match self.lines.next(&mut line) {
+                Next::Line => {}
+                Next::End => break,
+                Next::Parked => {
+                    self.line = line;
+                    return Some(self);
+                }
             }
             // Lossy rather than strict: a byte the server mangles must not
             // end a Session.
             let text = String::from_utf8_lossy(&line);
-            let text = text.trim_end();
-            if let Some((step_sender, pending)) = handshake.take() {
-                match wire::parse_response(text, pending) {
-                    Some(Ok(_)) if pending == 1 => {
-                        let _ = step_sender.send(Ok(HandshakeStep::Initialized));
-                        handshake = Some((step_sender, 2));
-                        continue;
-                    }
-                    Some(Ok(result)) => match wire::parse_thread_response(&result) {
-                        Some(thread) => {
-                            turns.identify_main(&thread.thread_id);
-                            let queue_events = lock(&queue).identify(&result["thread"]);
-                            // The Session announces itself the way every
-                            // provider does; the values are the wire's, only
-                            // the correlation is Ferrite's.
-                            let _ = sender.send(SessionEvent::Init {
-                                session_id: thread.thread_id.clone(),
-                                model: thread.model.clone(),
-                            });
-                            // So does the approval policy that took effect —
-                            // the Composer's mode chip — the way Claude's
-                            // handshake names its permission mode. A server
-                            // that named none announces none.
-                            if !thread.capabilities.approval_policy.is_empty() {
-                                let _ = sender.send(SessionEvent::PermissionMode {
-                                    mode: thread.capabilities.approval_policy.clone(),
-                                });
-                            }
-                            let update = activity.identify_main(&thread.thread_id);
-                            // Release spawn before publishing a potentially
-                            // large resumed tree into the bounded event stream.
-                            // Main's interrupt owner is already authoritative.
-                            let _ = step_sender.send(Ok(HandshakeStep::Thread(Box::new(thread))));
-                            for event in queue_events {
-                                if sender.send(event).is_err() {
-                                    return;
-                                }
-                            }
-                            if !publish_activity(update, &mut activity, &sender, &stdin) {
-                                return;
-                            }
-                            // A resumed Main may have spawned children
-                            // before: a server that hydrated regardless has
-                            // said it all; otherwise its history is paged. A
-                            // fresh thread has none to page.
-                            let hydrated = result["thread"]["turns"]
-                                .as_array()
-                                .is_some_and(|turns| !turns.is_empty());
-                            let update = if hydrated {
-                                activity.root_history(&result["thread"])
-                            } else if resumed {
-                                activity.request_root_history()
-                            } else {
-                                activity::Update::default()
-                            };
-                            if !publish_activity(update, &mut activity, &sender, &stdin) {
-                                return;
-                            }
-                            continue;
-                        }
-                        None => {
-                            let _ = step_sender
-                                .send(Err(format!("thread response carried no thread: {result}")));
-                            return;
-                        }
-                    },
-                    Some(Err(error)) => {
-                        let _ = step_sender.send(Err(error));
-                        return;
-                    }
-                    None => handshake = Some((step_sender, pending)),
-                }
+            if self.take(text.trim_end()).is_err() {
+                return None;
             }
-            let mut startup_skills = false;
-            if menu_pending {
-                if let Some(response) = wire::parse_response(text, SKILLS_REQUEST_ID) {
-                    menu_pending = false;
-                    startup_skills = true;
-                    let result = match response {
-                        Ok(result) => result,
-                        Err(error) => {
-                            let _ = skills_ready.send(Err(error));
-                            continue;
-                        }
-                    };
-                    if !result["data"].is_array() {
-                        let _ = skills_ready.send(Err("skills/list carried no data".into()));
-                        continue;
-                    }
-                    *lock(&skills) = wire::parse_skills(&result);
-                    let _ = skills_ready.send(Ok(()));
+        }
+        if let Some(handshake) = self.handshake.take() {
+            let _ = handshake
+                .steps
+                .send(Err("server closed stdout before answering".into()));
+        }
+        let shared = &self.shared;
+        *lock(&shared.requests) = requests::Requests::default();
+        *lock(&shared.controls) = controls::Controls::default();
+        lock(&shared.file_search).disconnect();
+        let _ = self
+            .sender
+            .send(closed_event(&shared.process, &shared.stderr_tail));
+        None
+    }
+
+    /// Take in one line of the server's output. A failed handshake is
+    /// `Gone` too: spawn ends the Session.
+    fn take(&mut self, text: &str) -> Result<(), Gone> {
+        if let Some(handshake) = self.handshake.take() {
+            match wire::parse_response(text, handshake.awaiting) {
+                Some(Ok(_)) if handshake.awaiting == 1 => {
+                    let _ = handshake.steps.send(Ok(HandshakeStep::Initialized));
+                    self.handshake = Some(Handshake {
+                        awaiting: 2,
+                        ..handshake
+                    });
+                    return Ok(());
+                }
+                Some(Ok(result)) => return self.identify(handshake, &result),
+                Some(Err(error)) => {
+                    let _ = handshake.steps.send(Err(error));
+                    return Err(Gone);
+                }
+                None => self.handshake = Some(handshake),
+            }
+        }
+        let startup_skills = match self.skills_ready.take() {
+            None => false,
+            Some(ready) => match wire::parse_response(text, SKILLS_REQUEST_ID) {
+                None => {
+                    self.skills_ready = Some(ready);
+                    false
+                }
+                Some(Err(error)) => {
+                    let _ = ready.send(Err(error));
+                    return Ok(());
+                }
+                Some(Ok(result)) if !result["data"].is_array() => {
+                    let _ = ready.send(Err("skills/list carried no data".into()));
+                    return Ok(());
+                }
+                Some(Ok(result)) => {
+                    *lock(&self.shared.skills) = wire::parse_skills(&result);
+                    let _ = ready.send(Ok(()));
                     // Let the catalog owner finish the pending startup read
                     // and refresh any invalidations received while it ran.
+                    true
+                }
+            },
+        };
+        let Self {
+            sender,
+            shared,
+            activity,
+            turns,
+            catalogs,
+            background,
+            visuals,
+            browser,
+            api_tools,
+            ..
+        } = self;
+        turns.observe(text, &shared.requests);
+        let Ok(frame) = serde_json::from_str::<serde_json::Value>(text) else {
+            return Ok(());
+        };
+        let stdin = &shared.stdin;
+        let main = turns.main_thread_id.as_deref();
+        if wire::answer_browser(&frame, browser.as_ref(), stdin, &shared.owed)
+            || wire::answer_api_tool(&frame, api_tools.as_ref(), main, stdin, &shared.owed)
+            || wire::answer_visual(&frame, visuals.as_ref(), stdin, &shared.owed)
+        {
+            return Ok(());
+        }
+        if let Some(event) = background.observe(&frame, main) {
+            send(sender, event)?;
+        }
+        if lock(&shared.file_search).observe(&frame) {
+            return Ok(());
+        }
+        if lock(&shared.rewinds).owns(&frame) {
+            let next = lock(&shared.rewinds).observe(&frame);
+            if let Some(request) = next {
+                if let Err(error) = write_request(stdin, &request) {
+                    lock(&shared.rewinds).write_failed(error);
                 }
             }
-            turns.observe(text);
-            if let Ok(frame) = serde_json::from_str::<serde_json::Value>(text) {
-                if let Some(stdin) = stdin.upgrade() {
-                    if wire::answer_browser(&frame, browser.as_ref(), Arc::clone(&stdin))
-                        || wire::answer_api_tool(
-                            &frame,
-                            api_tools.as_ref(),
-                            turns.main_thread_id.as_deref(),
-                            Arc::clone(&stdin),
-                        )
-                        || wire::answer_visual(&frame, visuals.as_ref(), stdin)
-                    {
-                        continue;
-                    }
-                }
-                if let Some(event) = background.observe(&frame, turns.main_thread_id.as_deref()) {
-                    if sender.send(event).is_err() {
-                        return;
-                    }
-                }
-                if lock(&file_search).observe(&frame) {
-                    continue;
-                }
-                if lock(&rewinds).owns(&frame) {
-                    let next = lock(&rewinds).observe(&frame);
-                    if let (Some(request), Some(stdin)) = (next, stdin.upgrade()) {
-                        if let Err(error) = write_request(&stdin, &request) {
-                            lock(&rewinds).write_failed(error);
+            return Ok(());
+        }
+        if let Some(update) = catalogs.observe(&frame) {
+            for event in update.events {
+                match &event {
+                    SessionEvent::Commands { commands } => {
+                        *lock(&shared.skills) = commands.clone();
+                        // Startup's empty menu is quiet; a later empty
+                        // refresh must still clear removed commands.
+                        if startup_skills && commands.is_empty() {
+                            continue;
                         }
                     }
-                    continue;
-                }
-                if let Some(update) = catalogs.observe(&frame) {
-                    for event in update.events {
-                        match &event {
-                            SessionEvent::Commands { commands } => {
-                                *lock(&skills) = commands.clone();
-                                // Startup's empty menu is quiet; a later empty
-                                // refresh must still clear removed commands.
-                                if startup_skills && commands.is_empty() {
-                                    continue;
-                                }
-                            }
-                            SessionEvent::Models { models } => {
-                                *lock(&model_catalog) = models.clone();
-                            }
-                            _ => {}
-                        }
-                        if sender.send(event).is_err() {
-                            return;
-                        }
+                    SessionEvent::Models { models } => {
+                        *lock(&shared.models) = models.clone();
                     }
-                    if let Some(request) = update.request {
-                        let Some(stdin) = stdin.upgrade() else {
-                            return;
-                        };
-                        if let Err(error) = write_request(&stdin, &request) {
-                            if sender
-                                .send(catalogs.write_failed(&request, &error))
-                                .is_err()
-                            {
-                                return;
-                            }
-                        }
-                    }
-                    continue;
+                    _ => {}
                 }
-                let control = turns
-                    .main_thread_id
-                    .as_deref()
-                    .and_then(|thread| lock(&controls).observe(&frame, thread));
-                if let Some(update) = control {
-                    for event in update.events {
-                        if sender.send(event).is_err() {
-                            return;
-                        }
-                    }
-                    if let Some(request) = update.request {
-                        let Some(stdin) = stdin.upgrade() else {
-                            return;
-                        };
-                        if let Err(error) = write_request(&stdin, &request) {
-                            lock(&controls).discard(&request);
-                            if sender
-                                .send(requests::notice(format!(
-                                    "Could not send Codex control: {error}"
-                                )))
-                                .is_err()
-                            {
-                                return;
-                            }
-                        }
-                    }
-                    continue;
-                }
-                let (events, queue_requests) = lock(&queue).observe(&frame);
-                for event in events {
-                    if sender.send(event).is_err() {
-                        return;
-                    }
-                }
-                for request in queue_requests {
-                    if let Some(stdin) = stdin.upgrade() {
-                        let _ = write_request(&stdin, &request);
-                    }
-                }
-                let (response, interrupt) = {
-                    let mut requests = lock(&requests);
-                    let response = requests.response(&frame);
-                    let interrupt = turns
-                        .main_thread_id
-                        .as_deref()
-                        .and_then(|thread| requests.take_interrupt(thread));
-                    (response, interrupt)
-                };
-                if let Some(interrupt) = interrupt {
-                    let Some(stdin) = stdin.upgrade() else {
-                        return;
-                    };
-                    if let Err(error) = write_request(&stdin, &interrupt) {
-                        lock(&requests).discard(interrupt["id"].as_u64().expect("host request ID"));
-                        if sender
-                            .send(requests::notice(format!(
-                                "Could not interrupt Codex: {error}"
-                            )))
-                            .is_err()
-                        {
-                            return;
-                        }
-                    }
-                }
-                if let Some(events) = response {
-                    for event in events {
-                        if sender.send(event).is_err() {
-                            return;
-                        }
-                    }
-                    continue;
-                }
-                lock(&native_questions).observe(&frame);
-                if let Some(decision) = questions::decode(&frame["params"]) {
-                    lock(&question_replies).register(&decision);
-                }
-                let reply = lock(&question_replies).observe(&frame);
-                if let Some(reply) = reply {
-                    if sender.send(reply).is_err() {
-                        return;
-                    }
-                    continue;
-                }
-                let update = activity.observe(frame);
-                if !publish_activity(update, &mut activity, &sender, &stdin) {
-                    return;
+                send(sender, event)?;
+            }
+            if let Some(request) = update.request {
+                if let Err(error) = write_request(stdin, &request) {
+                    send(sender, catalogs.write_failed(&request, &error))?;
                 }
             }
+            return Ok(());
         }
-        if let Some((step_sender, _)) = handshake {
-            let _ = step_sender.send(Err("server closed stdout before answering".into()));
+        let control = main.and_then(|thread| lock(&shared.controls).observe(&frame, thread));
+        if let Some(update) = control {
+            for event in update.events {
+                send(sender, event)?;
+            }
+            if let Some(request) = update.request {
+                if let Err(error) = write_request(stdin, &request) {
+                    lock(&shared.controls).discard(&request);
+                    send(
+                        sender,
+                        requests::notice(format!("Could not send Codex control: {error}")),
+                    )?;
+                }
+            }
+            return Ok(());
         }
-        *lock(&requests) = requests::Requests::default();
-        *lock(&controls) = controls::Controls::default();
-        lock(&file_search).disconnect();
-        let _ = sender.send(closed_event(&child, &stderr_tail));
-    });
-    steps
+        let (events, queue_requests) = lock(&shared.queue).observe(&frame);
+        for event in events {
+            send(sender, event)?;
+        }
+        for request in queue_requests {
+            let _ = write_request(stdin, &request);
+        }
+        let (response, interrupt) = {
+            let mut requests = lock(&shared.requests);
+            let response = requests.response(&frame);
+            let interrupt = main.and_then(|thread| requests.take_interrupt(thread));
+            (response, interrupt)
+        };
+        if let Some(interrupt) = interrupt {
+            if let Err(error) = write_request(stdin, &interrupt) {
+                lock(&shared.requests).discard(interrupt["id"].as_u64().expect("host request ID"));
+                send(
+                    sender,
+                    requests::notice(format!("Could not interrupt Codex: {error}")),
+                )?;
+            }
+        }
+        if let Some(events) = response {
+            for event in events {
+                send(sender, event)?;
+            }
+            return Ok(());
+        }
+        lock(&shared.native_questions).observe(&frame);
+        if let Some(decision) = questions::decode(&frame["params"]) {
+            lock(&shared.question_replies).register(&decision);
+        }
+        let reply = lock(&shared.question_replies).observe(&frame);
+        if let Some(reply) = reply {
+            return send(sender, reply);
+        }
+        let update = activity.observe(frame);
+        publish_activity(update, activity, sender, stdin)
+    }
+
+    /// The thread the handshake started or resumed, from its answer: the
+    /// Session announces it, spawn is released, and what the thread holds
+    /// already is published.
+    fn identify(&mut self, handshake: Handshake, result: &serde_json::Value) -> Result<(), Gone> {
+        let Some(thread) = wire::parse_thread_response(result) else {
+            let _ = handshake
+                .steps
+                .send(Err(format!("thread response carried no thread: {result}")));
+            return Err(Gone);
+        };
+        let Self {
+            sender,
+            shared,
+            activity,
+            turns,
+            ..
+        } = self;
+        turns.identify_main(&thread.thread_id, &shared.requests);
+        let queue_events = lock(&shared.queue).identify(&result["thread"]);
+        // The Session announces itself the way every provider does; the
+        // values are the wire's, only the correlation is Ferrite's.
+        let _ = sender.send(SessionEvent::Init {
+            session_id: thread.thread_id.clone(),
+            model: thread.model.clone(),
+        });
+        // So does the approval policy that took effect — the Composer's
+        // mode chip — the way Claude's handshake names its permission mode.
+        // A server that named none announces none.
+        if !thread.capabilities.approval_policy.is_empty() {
+            let _ = sender.send(SessionEvent::PermissionMode {
+                mode: thread.capabilities.approval_policy.clone(),
+            });
+        }
+        let update = activity.identify_main(&thread.thread_id);
+        // Release spawn before publishing a potentially large resumed tree
+        // into the bounded event stream. Main's interrupt owner is already
+        // authoritative.
+        let _ = handshake
+            .steps
+            .send(Ok(HandshakeStep::Thread(Box::new(thread))));
+        for event in queue_events {
+            send(sender, event)?;
+        }
+        publish_activity(update, activity, sender, &shared.stdin)?;
+        // A resumed Main may have spawned children before: a server that
+        // hydrated regardless has said it all; otherwise its history is
+        // paged. A fresh thread has none to page.
+        let hydrated = result["thread"]["turns"]
+            .as_array()
+            .is_some_and(|turns| !turns.is_empty());
+        let update = if hydrated {
+            activity.root_history(&result["thread"])
+        } else if handshake.resumed {
+            activity.request_root_history()
+        } else {
+            activity::Update::default()
+        };
+        publish_activity(update, activity, sender, &shared.stdin)
+    }
 }
 
 fn publish_activity(
     update: activity::Update,
     router: &mut activity::Router,
     sender: &ferrite_core::doorbell::SyncSender<SessionEvent>,
-    stdin: &Weak<Mutex<ChildStdin>>,
-) -> bool {
+    stdin: &Mutex<ChildStdin>,
+) -> Result<(), Gone> {
     for event in update.events {
         // A full channel parks the reader and backpressures the provider.
-        if sender.send(event).is_err() {
-            return false;
-        }
+        send(sender, event)?;
     }
     for request in update.requests {
-        let Some(stdin) = stdin.upgrade() else {
-            return false;
-        };
-        if write_request(&stdin, &request).is_err() {
+        if write_request(stdin, &request).is_err() {
             for event in router.request_failed(&request).events {
-                if sender.send(event).is_err() {
-                    return false;
-                }
+                send(sender, event)?;
             }
         }
     }
-    true
+    Ok(())
 }
 
-/// Main's interrupt target, and each Subagent's own. Child lifecycle shares
-/// this connection but cannot replace or retire Main's turn; it names only
-/// the child's. The handshake is the sole identity authority.
+/// Main's interrupt target, and each Subagent's own, kept in `requests`.
+/// Child lifecycle shares this connection but cannot replace or retire
+/// Main's turn; it names only the child's. The handshake is the sole
+/// identity authority.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 struct MainTurnTracker {
     main_thread_id: Option<String>,
     early_turns: HashMap<String, String>,
-    requests: Arc<Mutex<requests::Requests>>,
 }
 
 impl MainTurnTracker {
-    fn identify_main(&mut self, thread_id: &str) {
-        lock(&self.requests).current_turn = self.early_turns.remove(thread_id);
+    fn identify_main(&mut self, thread_id: &str, requests: &Mutex<requests::Requests>) {
+        lock(requests).current_turn = self.early_turns.remove(thread_id);
         self.early_turns.clear();
         self.main_thread_id = Some(thread_id.to_owned());
     }
 
-    fn observe(&mut self, line: &str) {
+    fn observe(&mut self, line: &str, requests: &Mutex<requests::Requests>) {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
             return;
         };
@@ -1357,7 +1546,7 @@ impl MainTurnTracker {
             return;
         };
         if let Some(main_thread_id) = &self.main_thread_id {
-            let mut requests = lock(&self.requests);
+            let mut requests = lock(requests);
             if thread_id != main_thread_id {
                 let key = AgentKey::new(Provider::Codex, main_thread_id, thread_id);
                 if started {
@@ -1383,28 +1572,8 @@ impl MainTurnTracker {
     }
 }
 
-/// The last of the server's stderr, and whether there is any more coming.
-#[derive(Default)]
-struct StderrTail {
-    lines: Vec<String>,
-    finished: bool,
-}
-
-fn drain_stderr(stderr: ChildStderr, tail: Arc<Mutex<StderrTail>>) {
-    thread::spawn(move || {
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            let mut tail = lock(&tail);
-            if tail.lines.len() == STDERR_TAIL_LINES {
-                tail.lines.remove(0);
-            }
-            tail.lines.push(line);
-        }
-        lock(&tail).finished = true;
-    });
-}
-
-fn closed_event(child: &Mutex<Child>, stderr_tail: &Mutex<StderrTail>) -> SessionEvent {
-    let status = reap(child);
+fn closed_event(process: &Mutex<Process>, stderr_tail: &Mutex<StderrTail>) -> SessionEvent {
+    let status = process::reap(process);
     let mut reason = match &status {
         Ok(status) => format!("codex app-server exited: {status}"),
         Err(e) => format!("codex app-server exit status unknown: {e}"),
@@ -1417,32 +1586,6 @@ fn closed_event(child: &Mutex<Child>, stderr_tail: &Mutex<StderrTail>) -> Sessio
         }
     }
     SessionEvent::Closed { reason }
-}
-
-/// The drain thread reaches EOF just after the child exits; wait for it rather
-/// than explaining a crash with the reason cut off. Bounded, because a
-/// surviving grandchild can hold the inherited stderr open indefinitely.
-fn settled_stderr(stderr_tail: &Mutex<StderrTail>) -> Vec<String> {
-    let deadline = Instant::now() + Duration::from_millis(250);
-    loop {
-        let tail = lock(stderr_tail);
-        if tail.finished || Instant::now() >= deadline {
-            return tail.lines.clone();
-        }
-        drop(tail);
-        thread::sleep(Duration::from_millis(5));
-    }
-}
-
-/// Polled, never blocking, so `Drop` can always take this lock and kill a
-/// server that closed stdout without exiting.
-fn reap(child: &Mutex<Child>) -> io::Result<ExitStatus> {
-    loop {
-        if let Some(status) = lock(child).try_wait()? {
-            return Ok(status);
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
 }
 
 /// A panicking thread must not take the Session down with it: the data behind
@@ -1615,6 +1758,8 @@ pub(super) mod followup {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
 
     #[test]

@@ -21,6 +21,7 @@
 use std::io;
 use std::sync::mpsc::SyncSender;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::providers::{Cut, ForkRequest, Forked, RewindRequest, Rewound};
@@ -30,10 +31,14 @@ const PAGE_TURNS: u64 = 20;
 /// Pages read before the prompt counts as gone: 1,000 turns back.
 const MAX_PAGES: usize = 50;
 
-/// The rewind or fork in flight.
-#[derive(Default)]
+/// The rewind or fork in flight. A hand-off carries the request counter;
+/// an ask in flight holds the asker's reply, so a freeze refuses while one
+/// is (`pending`).
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct Rewinds {
     next: u64,
+    #[serde(skip)]
     pending: Option<Pending>,
 }
 
@@ -79,6 +84,11 @@ enum Located {
 }
 
 impl Rewinds {
+    /// Whether an ask is waiting on its answers.
+    pub(super) fn pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
     /// Start a rewind of `thread`: the line to write.
     pub(super) fn rewind(
         &mut self,

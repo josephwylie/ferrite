@@ -11,11 +11,18 @@
 //! [`parse_thread_response`]; every other response — turn/start
 //! acknowledgements, interrupt receipts — is ignored.
 
+use std::process::ChildStdin;
+use std::sync::{Arc, Mutex};
 use std::{io, path::Path};
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::CodexCapabilities;
+use crate::providers::readers::Owing;
+
+/// The server's stdin, as the threads answering its tool calls share it.
+type Stdin = Arc<Mutex<ChildStdin>>;
 use ferrite_core::file_change::parse_file_change;
 use ferrite_core::progress::{Phase, PlanStep, ProgressEvent, StepStatus};
 use ferrite_core::{
@@ -181,12 +188,14 @@ fn instruct(params: &mut Value, paragraph: &str) {
 }
 
 /// Answer the server's `item/tool/call` for `show_visual`, off this thread:
-/// the render's text and screenshot as the call's content items. Returns
-/// whether `frame` was that call. Any other dynamic call is not Ferrite's.
+/// the render's text and screenshot as the call's content items, `owing`
+/// it until written. Returns whether `frame` was that call. Any other
+/// dynamic call is not Ferrite's.
 pub(super) fn answer_visual(
     frame: &Value,
     visuals: Option<&ferrite_core::visual::Visuals>,
-    stdin: std::sync::Arc<std::sync::Mutex<std::process::ChildStdin>>,
+    stdin: &Stdin,
+    owing: &Owing,
 ) -> bool {
     if frame["method"] != "item/tool/call" {
         return false;
@@ -198,6 +207,8 @@ pub(super) fn answer_visual(
     let Some(id) = frame.get("id").cloned() else {
         return false;
     };
+    let stdin = Arc::clone(stdin);
+    let owed = owing.owe();
     let respond = move |answer: ferrite_core::visual::Answer| {
         let mut items = vec![serde_json::json!({"type": "inputText", "text": answer.text})];
         if let Some(png) = answer.png_base64() {
@@ -214,6 +225,7 @@ pub(super) fn answer_visual(
                 "result": {"success": !answer.is_error, "contentItems": items},
             }),
         );
+        drop(owed);
     };
     match visuals {
         Some(visuals) => ferrite_core::visual::answer(
@@ -247,13 +259,14 @@ pub(super) fn offer_api_tools(
 }
 
 /// Answer the server's `item/tool/call` for one of the Thread's own tools,
-/// off this thread. Returns whether `frame` was one. A call on another
-/// thread than `main` is a subagent's.
+/// off this thread, `owing` it until written. Returns whether `frame` was
+/// one. A call on another thread than `main` is a subagent's.
 pub(super) fn answer_api_tool(
     frame: &Value,
     tools: Option<&crate::api::tools::ThreadTools>,
     main: Option<&str>,
-    stdin: std::sync::Arc<std::sync::Mutex<std::process::ChildStdin>>,
+    stdin: &Stdin,
+    owing: &Owing,
 ) -> bool {
     let params = &frame["params"];
     let tool = params["tool"].as_str().unwrap_or_default();
@@ -269,6 +282,8 @@ pub(super) fn answer_api_tool(
     };
     let main = called_by_main(params, main);
     let call_id = params["callId"].as_str().filter(|id| !id.is_empty());
+    let stdin = Arc::clone(stdin);
+    let owed = owing.owe();
     tools.call_with_id(tool, &params["arguments"], main, call_id, move |answer| {
         let _ = super::write_request(
             &stdin,
@@ -277,6 +292,7 @@ pub(super) fn answer_api_tool(
                 "contentItems": [{"type": "inputText", "text": answer.text}],
             }}),
         );
+        drop(owed);
     });
     true
 }
@@ -290,12 +306,14 @@ fn called_by_main(params: &Value, main: Option<&str>) -> bool {
     }
 }
 
-/// Translate only our browser dynamic call. The shared tool contract owns
-/// parsing, bounded asynchronous completion and Thread routing.
+/// Translate only our browser dynamic call, `owing` its answer until
+/// written. The shared tool contract owns parsing, bounded asynchronous
+/// completion and Thread routing.
 pub(super) fn answer_browser(
     frame: &Value,
     browser: Option<&ferrite_core::browser::ThreadClient>,
-    stdin: std::sync::Arc<std::sync::Mutex<std::process::ChildStdin>>,
+    stdin: &Stdin,
+    owing: &Owing,
 ) -> bool {
     if frame["method"] != "item/tool/call"
         || frame["params"]["namespace"] != ferrite_core::visual::SERVER
@@ -306,6 +324,8 @@ pub(super) fn answer_browser(
     let Some(id) = frame.get("id").cloned() else {
         return false;
     };
+    let stdin = Arc::clone(stdin);
+    let owed = owing.owe();
     let respond = move |answer: ferrite_core::browser::tools::Answer| {
         let mut items = vec![serde_json::json!({"type":"inputText", "text":answer.text})];
         if let Some(png) = answer.png_base64() {
@@ -316,6 +336,7 @@ pub(super) fn answer_browser(
             &serde_json::json!({"jsonrpc":"2.0", "id":id,
             "result":{"success":!answer.is_error, "contentItems":items}}),
         );
+        drop(owed);
     };
     match browser {
         Some(browser) => {
@@ -416,7 +437,8 @@ pub(super) fn parse_line(line: &str) -> Option<SessionEvent> {
 
 /// Request delivery state is per native thread. Content identity remains on
 /// the Activity events, where snapshots reconcile the matching item.
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct Decoder {
     threads: std::collections::BTreeMap<String, ContentDecoder>,
 }
@@ -443,7 +465,8 @@ impl Decoder {
 
 /// Async question delivery repeats on started and completed frames. Keep that
 /// bounded delivery state without retaining a second accumulated text copy.
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 struct ContentDecoder {
     decisions: std::collections::BTreeSet<String>,
     decision_order: std::collections::VecDeque<String>,

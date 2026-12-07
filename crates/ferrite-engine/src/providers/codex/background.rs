@@ -23,12 +23,14 @@
 use ferrite_core::shell::unwrap_shell;
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use ferrite_core::progress::{BackgroundTask, ProgressEvent, TaskStatus};
 use ferrite_core::SessionEvent;
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct BackgroundTerminals {
     /// Main's open `commandExecution` items with a process behind them, by
     /// item id: candidates until a later item or the turn's end proves the
@@ -36,6 +38,7 @@ pub(super) struct BackgroundTerminals {
     open: BTreeMap<String, Terminal>,
 }
 
+#[derive(Serialize, Deserialize)]
 struct Terminal {
     process_id: String,
     command: String,

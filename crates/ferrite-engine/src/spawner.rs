@@ -277,9 +277,10 @@ impl SessionConfig {
     ) -> io::Result<Box<dyn Session>> {
         match self {
             SessionConfig::Claude(config) => Ok(Box::new(ClaudeSession::thaw(config, handoff)?)),
-            SessionConfig::Codex(_) | SessionConfig::Acp(_) => Err(io::Error::new(
+            SessionConfig::Codex(config) => Ok(Box::new(CodexSession::thaw(config, handoff)?)),
+            SessionConfig::Acp(_) => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "only a Claude Session can be taken over",
+                "only a Claude or Codex Session can be taken over",
             )),
         }
     }
