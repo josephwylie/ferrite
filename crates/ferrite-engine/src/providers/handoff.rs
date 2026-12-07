@@ -56,6 +56,11 @@ pub struct ProcessHandoff<H = Held> {
     pub(crate) process: H,
     #[cfg(windows)]
     pub(crate) job: H,
+    /// It leads a process group holding all it started, so ending it is
+    /// sent to the group.
+    #[cfg(unix)]
+    #[serde(default)]
+    pub(crate) group: bool,
     pub(crate) stdin: H,
     pub(crate) stdout: H,
     pub(crate) stderr: H,
@@ -120,6 +125,7 @@ impl SessionHandoff {
             provider: self.provider,
             process: ProcessHandoff {
                 pid: process.pid,
+                group: process.group,
                 stdin: process.stdin.as_raw_fd(),
                 stdout: process.stdout.as_raw_fd(),
                 stderr: process.stderr.as_raw_fd(),
@@ -174,6 +180,8 @@ impl SessionHandoff<Transferred> {
                 process: own(process.process)?,
                 #[cfg(windows)]
                 job: own(process.job)?,
+                #[cfg(unix)]
+                group: process.group,
                 stdin: own(process.stdin)?,
                 stdout: own(process.stdout)?,
                 stderr: own(process.stderr)?,

@@ -1,17 +1,22 @@
-//! A provider's process: one this Server spawned, or one it adopted from
-//! the Server before it (`handoff`). Either way it is a pid and, on
-//! Windows, a handle to the process and one to the job holding its tree,
-//! so what the Session asks of it is the same whichever it is.
+//! A child the Server holds, with everything it starts: a provider's
+//! process, or one the Server runs for the operator. One this Server
+//! spawned, or one it adopted from the Server before it (`handoff`).
+//! Either way it is a pid and, on Windows, a handle to the process and one
+//! to the job holding its tree, so what its holder asks of it is the same
+//! whichever it is. A child spawned as a tree (`tree`) leads a process
+//! group of its own on Unix, and on Windows is in a job when one can be
+//! had.
 //!
 //! On Unix an adopted process is still this process's child: the Server
 //! before it `exec`ed into this one, so `waitpid` reaps it as it would
-//! one spawned here.
+//! one spawned here, and its pid, its group's too, is not another's
+//! until it is reaped.
 
-use std::io;
-use std::process::{Child, ExitStatus};
-use std::sync::Mutex;
+use std::io::{self, Read};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Output, Stdio};
+use std::sync::{mpsc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 use std::os::windows::io::{AsHandle, AsRawHandle, OwnedHandle};
@@ -25,12 +30,23 @@ use std::os::unix::process::ExitStatusExt;
 use super::job::SessionJob;
 use super::handoff::{Held, ProcessHandoff};
 
+const POLL: Duration = Duration::from_millis(25);
+/// How long a stopped run's output is waited for: whatever it started
+/// that outlived the stop may still hold its pipes.
+pub(crate) const DRAIN: Duration = Duration::from_secs(1);
+
 pub(crate) struct Process {
     pid: u32,
     #[cfg(windows)]
     handle: OwnedHandle,
+    /// The job holding its tree: how a kill reaches all of it. Without one
+    /// a kill reaches the process alone, and it is never handed over.
     #[cfg(windows)]
-    job: SessionJob,
+    job: Option<SessionJob>,
+    /// It leads a process group holding all it starts: a kill is sent to
+    /// the group.
+    #[cfg(unix)]
+    group: bool,
     /// How it exited, once reaped. Unix: a reaped pid may be another
     /// process's, so this one is never signalled again.
     status: Option<ExitStatus>,
@@ -38,14 +54,17 @@ pub(crate) struct Process {
     released: bool,
 }
 
+/// A child's pipes, each one its command piped.
+pub(crate) type Pipes = (Option<ChildStdin>, Option<ChildStdout>, Option<ChildStderr>);
+
 impl Process {
-    /// A child this Server spawned, its pipes already taken.
+    /// A child this Server spawned into `job`, its pipes already taken.
     #[cfg(windows)]
     pub(crate) fn spawned(child: Child, job: SessionJob) -> Self {
         Self {
             pid: child.id(),
             handle: OwnedHandle::from(child),
-            job,
+            job: Some(job),
             status: None,
             released: false,
         }
@@ -57,9 +76,34 @@ impl Process {
     pub(crate) fn spawned(child: Child) -> Self {
         Self {
             pid: child.id(),
+            group: false,
             status: None,
             released: false,
         }
+    }
+
+    /// Spawn `command` with all it will start: in a process group of its
+    /// own on Unix, in a job on Windows when one can be had. Its pipes are
+    /// taken, for the caller.
+    pub(crate) fn tree(mut command: Command) -> io::Result<(Self, Pipes)> {
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = command.spawn()?;
+        let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+        #[cfg(windows)]
+        let job = SessionJob::assign(&child).ok();
+        let process = Self {
+            pid: child.id(),
+            #[cfg(windows)]
+            handle: OwnedHandle::from(child),
+            #[cfg(windows)]
+            job,
+            #[cfg(unix)]
+            group: true,
+            status: None,
+            released: false,
+        };
+        Ok((process, pipes))
     }
 
     /// The process a hand-off carried, and its stdin, stdout and stderr.
@@ -70,26 +114,35 @@ impl Process {
             #[cfg(windows)]
             handle: handoff.process,
             #[cfg(windows)]
-            job: SessionJob::adopt(handoff.job),
+            job: Some(SessionJob::adopt(handoff.job)),
+            #[cfg(unix)]
+            group: handoff.group,
             status: None,
             released: false,
         };
         (process, handoff.stdin, handoff.stdout, handoff.stderr)
     }
 
+    pub(crate) fn id(&self) -> u32 {
+        self.pid
+    }
+
     /// The process whoever watches memory should meter: under a Windows
     /// `.cmd` shim, the CLI beneath the cmd.exe wrapper.
     pub(crate) fn watchdog_pid(&self) -> u32 {
         #[cfg(windows)]
-        return self.job.watchdog_pid(self.pid);
+        return self
+            .job
+            .as_ref()
+            .map_or(self.pid, |job| job.watchdog_pid(self.pid));
         #[cfg(unix)]
         return self.pid;
     }
 
-    /// End the process and wait for it. On Windows the job takes the whole
-    /// tree down first: killing only a `.cmd` shim's wrapper would orphan
-    /// the CLI beneath it. Failures are ignored, as `Child::kill`'s were:
-    /// closing the job is the backstop.
+    /// End the process, with all it started, and wait for it. On Windows
+    /// the job takes the whole tree down first: killing only a `.cmd`
+    /// shim's wrapper would orphan the CLI beneath it. Failures are
+    /// ignored, as `Child::kill`'s were: closing the job is the backstop.
     pub(crate) fn end(&mut self) {
         let _ = self.kill();
         let _ = self.wait();
@@ -98,7 +151,9 @@ impl Process {
     #[cfg(windows)]
     fn kill(&mut self) -> io::Result<()> {
         use windows_sys::Win32::System::Threading::TerminateProcess;
-        self.job.terminate();
+        if let Some(job) = &self.job {
+            job.terminate();
+        }
         // SAFETY: the handle is owned, so valid for `self`'s life. One that
         // already exited refuses, which is no failure.
         if unsafe { TerminateProcess(self.handle.as_raw_handle(), 1) } == 0
@@ -114,9 +169,11 @@ impl Process {
         if self.status.is_some() {
             return Ok(());
         }
+        let pid = self.pid as libc::pid_t;
         // SAFETY: a plain system call on a pid that is this process's
-        // unreaped child, so still the same process.
-        if unsafe { libc::kill(self.pid as libc::pid_t, libc::SIGKILL) } != 0 {
+        // unreaped child, so still the same process, and still its group's
+        // id when it leads one.
+        if unsafe { libc::kill(if self.group { -pid } else { pid }, libc::SIGKILL) } != 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(())
@@ -187,6 +244,19 @@ impl Process {
         }
     }
 
+    /// The job `release` hands over: a process outside one never is, since
+    /// whoever took it on could end it alone, orphaning the CLI beneath a
+    /// `.cmd` shim's wrapper.
+    #[cfg(windows)]
+    fn job(&self) -> io::Result<&SessionJob> {
+        self.job.as_ref().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "a process outside a job is never handed over",
+            )
+        })
+    }
+
     /// Give the process up without ending it, with its pipes, for whoever
     /// takes it on (`Session::freeze`). The handles are this process's
     /// own second ones: those held here close with it and end nothing,
@@ -202,7 +272,9 @@ impl Process {
             #[cfg(windows)]
             process: self.handle.as_handle().try_clone_to_owned()?,
             #[cfg(windows)]
-            job: self.job.handle().try_clone_to_owned()?,
+            job: self.job()?.handle().try_clone_to_owned()?,
+            #[cfg(unix)]
+            group: self.group,
             stdin,
             stdout,
             stderr,
@@ -233,5 +305,80 @@ pub(crate) fn reap(process: &Mutex<Process>) -> io::Result<ExitStatus> {
             return Ok(status);
         }
         thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Run `command` to its end, with nothing on its input: what it wrote, or
+/// `TimedOut` once `deadline` passed, when it is stopped with everything it
+/// started.
+pub(crate) fn within(mut command: Command, deadline: Duration) -> io::Result<Output> {
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let (mut process, (_, stdout, stderr)) = Process::tree(command)?;
+    let read = |pipe: Option<Box<dyn Read + Send>>| {
+        let (tx, rx) = mpsc::channel();
+        if let Some(mut pipe) = pipe {
+            thread::spawn(move || {
+                let mut bytes = Vec::new();
+                let _ = pipe.read_to_end(&mut bytes);
+                let _ = tx.send(bytes);
+            });
+        }
+        rx
+    };
+    let stdout = read(stdout.map(|pipe| Box::new(pipe) as Box<dyn Read + Send>));
+    let stderr = read(stderr.map(|pipe| Box::new(pipe) as Box<dyn Read + Send>));
+    let ends = Instant::now() + deadline;
+    let status = loop {
+        if let Some(status) = process.try_wait()? {
+            break Some(status);
+        }
+        if Instant::now() >= ends {
+            process.end();
+            break None;
+        }
+        thread::sleep(POLL);
+    };
+    let drained = Instant::now() + DRAIN;
+    let output = |rx: mpsc::Receiver<Vec<u8>>| rx.recv_timeout(drained.saturating_duration_since(Instant::now())).unwrap_or_default();
+    let (stdout, stderr) = (output(stdout), output(stderr));
+    match status {
+        Some(status) => Ok(Output { status, stdout, stderr }),
+        None => Err(io::Error::new(io::ErrorKind::TimedOut, "it did not finish in its time")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A shell that starts a command that never ends, as a tool waiting on
+    /// a prompt does, and holds its pipes open.
+    fn never_ending() -> Command {
+        if cfg!(windows) {
+            let mut command = Command::new("cmd");
+            command.args(["/C", "ping -n 60 127.0.0.1 & echo done"]);
+            command
+        } else {
+            let mut command = Command::new("sh");
+            command.args(["-c", "sleep 60; echo done"]);
+            command
+        }
+    }
+
+    #[test]
+    fn a_run_that_does_not_end_is_stopped_with_all_it_started() {
+        let started = Instant::now();
+        let error = within(never_ending(), Duration::from_millis(500)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(
+            started.elapsed() < Duration::from_millis(500) + DRAIN,
+            "the command it started held the pipes: it was not stopped ({:?})",
+            started.elapsed()
+        );
+
+        let mut echo = Command::new(if cfg!(windows) { "cmd" } else { "sh" });
+        echo.args(if cfg!(windows) { ["/C", "echo said"] } else { ["-c", "echo said"] });
+        let output = within(echo, Duration::from_secs(30)).unwrap();
+        assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "said", "{output:?}");
     }
 }

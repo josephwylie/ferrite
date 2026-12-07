@@ -13,7 +13,7 @@ use ferrite_core::setup_sync::{Installer, Installs};
 use serde_json::Value;
 
 use crate::providers::discover;
-use crate::providers::process_tree::within;
+use crate::providers::process::within;
 
 /// How long one `<tool> plugin …` may run: a marketplace's clone takes
 /// seconds, and a prompt for a password never ends.

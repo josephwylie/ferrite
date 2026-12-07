@@ -30,7 +30,7 @@ use ferrite_core::{
 };
 use serde_json::{json, Value};
 
-use super::process_tree::ProcessTree;
+use super::process::Process;
 use super::{antigravity, grok, SettingAck};
 
 /// How many events a stalled frame may hold before the CLI blocks on its stdout.
@@ -219,7 +219,7 @@ pub struct AcpSession {
     provider: Provider,
     dialect: &'static Dialect,
     wire: Arc<Mutex<Wire>>,
-    tree: Mutex<Option<ProcessTree>>,
+    tree: Mutex<Option<Process>>,
     watcher: Arc<Mutex<Option<Box<dyn SubagentWatcher>>>>,
     events_tx: SyncSender<SessionEvent>,
     events: Receiver<SessionEvent>,
@@ -241,9 +241,8 @@ impl AcpSession {
             command.current_dir(cwd);
         }
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut tree =
-            ProcessTree::spawn(command).map_err(|error| spawn_error(provider, &program, error))?;
-        let (stdin, stdout, stderr) = tree.pipes();
+        let (tree, (stdin, stdout, stderr)) =
+            Process::tree(command).map_err(|error| spawn_error(provider, &program, error))?;
         let (Some(stdin), Some(stdout), Some(stderr)) = (stdin, stdout, stderr) else {
             return Err(AcpSpawnError::Io(io::Error::other("the CLI's pipes were not opened")));
         };
@@ -511,7 +510,7 @@ impl AcpSession {
     }
 
     pub fn pid(&self) -> Option<u32> {
-        lock(&self.tree).as_ref().map(ProcessTree::pid)
+        lock(&self.tree).as_ref().map(Process::id)
     }
 
     fn call(&self, method: &str, params: Value) -> io::Result<Receiver<Result<Value, String>>> {
