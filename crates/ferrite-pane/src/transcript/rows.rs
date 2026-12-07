@@ -1292,6 +1292,67 @@ mod tests {
         assert_eq!(gaps[2], ferrite_ui::theme::S7);
     }
 
+    /// A settled turn keeps its whole answer in view with its wrap-up box
+    /// under it: a plan update or a thought between the report and a
+    /// closing line folds away with the work and takes no prose with it.
+    #[test]
+    fn a_settled_turn_keeps_its_whole_answer_over_its_wrap_up() {
+        const REPORT: &str = "Fixed the parser.";
+        const POSTSCRIPT: &str = "The buttons below commit it.";
+        fn report(transcript: &mut Transcript) {
+            text(transcript, REPORT);
+        }
+        fn postscript(transcript: &mut Transcript) {
+            text(transcript, POSTSCRIPT);
+        }
+        fn wrap_up(transcript: &mut Transcript) {
+            transcript.apply(Input::Event(SessionEvent::ToolStarted {
+                id: "w".into(),
+                name: ferrite_core::wrap_up::CLAUDE_NAME.into(),
+                input: serde_json::json!({ "next": ["Commit these changes"] }),
+            }));
+        }
+        fn plan(transcript: &mut Transcript) {
+            call(transcript, "p", ferrite_core::update_plan::CLAUDE_NAME);
+            settle(transcript, "p", false);
+        }
+        fn thought(transcript: &mut Transcript) {
+            transcript.apply(Input::Event(SessionEvent::ThinkingDelta {
+                text: "Say what the buttons do.".into(),
+            }));
+        }
+        let whole = format!("{REPORT}\n\n{POSTSCRIPT}");
+        let shapes: [(&[fn(&mut Transcript)], Vec<&str>); 4] = [
+            (&[report, wrap_up, postscript], vec![whole.as_str()]),
+            (&[report, plan, wrap_up, postscript], vec![REPORT, POSTSCRIPT]),
+            (&[report, wrap_up, thought, postscript], vec![REPORT, POSTSCRIPT]),
+            (&[report, plan, wrap_up], vec![REPORT]),
+        ];
+        for (steps, answer) in shapes {
+            let mut transcript = Transcript::default();
+            prompt(&mut transcript, "go");
+            bash(&mut transcript, "a");
+            settle(&mut transcript, "a", false);
+            for step in steps {
+                step(&mut transcript);
+            }
+            complete(&mut transcript, 2_000);
+            // The rows in view, an answer's as its words.
+            let shown: Vec<String> = TranscriptRows::new(transcript.blocks(), &shape(), READING)
+                .rows()
+                .iter()
+                .map(|row| match (row.kind(), row.source()) {
+                    (RowKind::Answer { narration: false }, Some(source)) => source.trim().to_owned(),
+                    (kind, _) => format!("{kind:?}"),
+                })
+                .collect();
+            let mut expected = vec!["Prompt", "TurnFold"];
+            expected.extend(answer);
+            expected.push("WrapUp");
+            assert_eq!(shown, expected);
+        }
+    }
+
     /// A compaction breaks the run of work it falls in and stands in view
     /// under its turn's shut fold.
     #[test]

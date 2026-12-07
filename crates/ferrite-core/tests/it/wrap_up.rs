@@ -135,6 +135,108 @@ fn a_wrap_up_lands_under_the_answer_written_after_it() {
     );
 }
 
+/// A call that ran and succeeded.
+fn called(transcript: &mut Transcript, id: &str, name: &str, input: serde_json::Value) {
+    event(
+        transcript,
+        SessionEvent::ToolStarted {
+            id: id.into(),
+            name: name.into(),
+            input,
+        },
+    );
+    event(
+        transcript,
+        SessionEvent::ToolCompleted {
+            id: id.into(),
+            output: "done".into(),
+            is_error: false,
+            result: ToolResult::Opaque,
+        },
+    );
+}
+
+const REPORT: &str = "Fixed the parser; the suite passes.";
+const POSTSCRIPT: &str = "The buttons below commit it.";
+
+/// What an agent does at the end of a turn, in the order it does it.
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    Report,
+    Postscript,
+    WrapUp,
+    /// A plan update, which draws no row of its own.
+    Plan,
+    Thought,
+    Command,
+}
+
+fn take(transcript: &mut Transcript, id: &str, step: Step) {
+    let said = |transcript: &mut Transcript, text: &str| {
+        event(transcript, SessionEvent::TextDelta { text: text.into() })
+    };
+    match step {
+        Step::Report => said(transcript, REPORT),
+        Step::Postscript => said(transcript, POSTSCRIPT),
+        Step::WrapUp => wrap_up(
+            transcript,
+            id,
+            serde_json::json!({"next": ["Commit these changes"]}),
+        ),
+        Step::Plan => called(
+            transcript,
+            id,
+            ferrite_core::update_plan::CLAUDE_NAME,
+            serde_json::json!({"items": [{"content": "Fix the parser", "status": "completed"}]}),
+        ),
+        Step::Thought => event(
+            transcript,
+            SessionEvent::ThinkingDelta {
+                text: "Say what the buttons do.".into(),
+            },
+        ),
+        Step::Command => called(
+            transcript,
+            id,
+            "Bash",
+            serde_json::json!({"command": "cargo test"}),
+        ),
+    }
+}
+
+/// A turn's reply is everything its agent said after its last work: the
+/// box, a plan update or a thought between the report and a closing line
+/// neither cuts the report off nor stands in for it. A turn that ended on
+/// work has no reply.
+#[test]
+fn the_reply_reads_across_the_box_a_plan_update_and_a_thought() {
+    use Step::*;
+    let whole = format!("{REPORT}\n\n{POSTSCRIPT}");
+    let shapes: [(&[Step], Option<&str>); 8] = [
+        (&[Command, Report, WrapUp], Some(REPORT)),
+        (&[Command, Report, WrapUp, Postscript], Some(&whole)),
+        (&[Command, Report, Plan, WrapUp, Postscript], Some(&whole)),
+        (&[Command, Report, WrapUp, Thought, Postscript], Some(&whole)),
+        (&[Command, Report, Plan, WrapUp], Some(REPORT)),
+        (&[Command, Plan, Thought, WrapUp, Report], Some(REPORT)),
+        (&[Command, Report], Some(REPORT)),
+        (&[Report, Command], None),
+    ];
+    for (steps, reply) in shapes {
+        let mut transcript = Transcript::default();
+        transcript.apply(Input::Prompt("fix it".into()));
+        for (at, step) in steps.iter().enumerate() {
+            take(&mut transcript, &format!("call-{at}"), *step);
+        }
+        end_turn(&mut transcript, TurnOutcome::Completed);
+        assert_eq!(
+            transcript.turn_result().reply.as_deref(),
+            reply,
+            "{steps:?}"
+        );
+    }
+}
+
 /// A stopped turn's box stands over its `You stopped` row, which its
 /// timing then completes.
 #[test]

@@ -4,6 +4,7 @@
 //! which Blocks changed. That is the seam the wall will repaint through; the
 //! single Pane shipping today still redraws whole and drops the report.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use crate::progress::{Phase, Progress, ProgressEvent, StepStatus};
@@ -3467,34 +3468,61 @@ pub struct TurnResult {
 }
 
 /// The answer the latest turn ended on, whole: the Markdown sections after
-/// its last tool call, prompt or page, joined as the Pane joins a run. What
-/// trails an answer (the turn's footer, a notice, thinking) is
-/// passed over; `None` when the turn ended on no answer.
+/// its last work, prompt or page (`final_answer`), joined as the Pane joins
+/// a run; `None` when the turn ended on no answer.
 pub fn final_reply(blocks: &[Block]) -> Option<String> {
-    let trails = |block: &Block| {
-        block.markdown.is_none()
-            && matches!(
-                block.body,
-                Body::TurnEnd(_)
-                    | Body::Meta(_)
-                    | Body::Notice(_)
-                    | Body::Compaction(_)
-                    | Body::Thinking(_)
-            )
-    };
-    let end = blocks.iter().rposition(|block| !trails(block))? + 1;
-    let start = blocks[..end]
-        .iter()
-        .rposition(|block| block.markdown.is_none())
-        .map_or(0, |at| at + 1);
     let mut reply = String::new();
-    for markdown in blocks[start..end].iter().filter_map(|block| block.markdown.as_ref()) {
+    for markdown in blocks[final_answer(blocks)?]
+        .iter()
+        .filter_map(|block| block.markdown.as_ref())
+    {
         if !reply.is_empty() && !reply.ends_with('\n') {
             reply.push_str("\n\n");
         }
         reply.push_str(markdown);
     }
     (!reply.is_empty()).then_some(reply)
+}
+
+/// The blocks of the answer the latest turn ended on (`answer_run`). What
+/// trails it (the turn's footer, a notice, a compaction, and what an answer
+/// reads across) is passed over; `None` when the turn ended on work.
+pub fn final_answer(blocks: &[Block]) -> Option<Range<usize>> {
+    let trails = |block: &Block| {
+        answer_reads_across(block)
+            || matches!(
+                block.body,
+                Body::TurnEnd(_) | Body::Meta(_) | Body::Notice(_) | Body::Compaction(_)
+            )
+    };
+    let last = blocks.iter().rposition(|block| !trails(block))?;
+    blocks[last]
+        .markdown
+        .is_some()
+        .then(|| answer_run(blocks, last))
+}
+
+/// The answer whose last section is `blocks[last]`, as the blocks it spans:
+/// back from it across its sections and what it reads across, up to the
+/// first block that is neither (a call that draws a row, a prompt, a page,
+/// a notice).
+pub fn answer_run(blocks: &[Block], last: usize) -> Range<usize> {
+    let start = blocks[..last]
+        .iter()
+        .rposition(|block| block.markdown.is_none() && !answer_reads_across(block))
+        .map_or(0, |at| at + 1);
+    start..last + 1
+}
+
+/// What an answer reads across, neither its words nor work that ends it: a
+/// thought, a call that draws no row (`ToolBlock::draws_row`), and the
+/// turn's wrap-up box, which stands under the answer and never splits it.
+fn answer_reads_across(block: &Block) -> bool {
+    match &block.body {
+        Body::Thinking(_) | Body::WrapUp(_) => true,
+        Body::Tool(tool) => !tool.draws_row(),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
