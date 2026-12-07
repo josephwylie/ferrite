@@ -280,6 +280,12 @@ successor listened.
 - **A prompt sent in the gap.** A prompt sent while no Server answers is
   not held. It goes back to the Composer.
 - **A sign-in under way.** A Machine sign-in (ADR 0051) is stopped.
+- **A Thread's browser pages.** The hand-off does not carry which window
+  owns each tab. An owner names a connection, and every Server numbers
+  its connections from 1. The successor restores the tabs from the Store
+  as any Server that starts does, none live. The window keeps its pages
+  drawn through the gap, then each page loads again once the window
+  claims the tab.
 - **A Thread that is not freezable within 10 s.** It ends and is
   reopened.
 - **A CLI outside a job, on Windows.** It is never handed over
