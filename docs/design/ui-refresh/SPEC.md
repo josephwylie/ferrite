@@ -571,7 +571,7 @@ alignment.
 | **Prose** (`rich::style_at`) | Inline code cyan, links cyan | Prose `TEXT_PROSE`. `**strong**` 600 `TEXT_STRONG`. Inline code is a chip: `RAISED`, radius 4, padding 1 5, `TEXT_STRONG`. Links and paths are `TEXT_STRONG`, underlined on hover. Bullets keep `•` in `TEXT_DIM` (the mockup's `-` is illustrative). Headings are unchanged (body size, 600). |
 | **Code fence** | No ground, `LINE2` rule | Same box as the diff block (below), keeping the syntax colours. |
 | **Diff block** (`render_diff`) | No box; hunk header row | A box: margin-top 6, `BAR` ground, radius 7, an inset 1px `HAIRLINE`, padding 6 0. Each line: a 5ch right-aligned line number (`TEXT_FAINT`, or the add/delete number tint), a 2ch sign, then the code. Row washes as today, changed-word washes as today. Keep the split view (≥ `SPLIT_DIFF_MIN_W`), `HUNK_MAX_ROWS` and `… +N lines`. |
-| **Reasoning** | `∴` folded | Unchanged. |
+| **Reasoning** | `∴` folded | Always drawn: each thought with words is a row with the brain icon, one line shut and the whole thought open. No setting hides it. |
 | **Subagent row** | Plain tool row | Unchanged. Clicking it selects that Subagent's tab. |
 | **Working line** (`working_line_for`; the Composer stack's top row) | `Pondering… (5m22s · ↑ 4.1k tokens · esc to interrupt)` | It stays the Composer stack's top row, inside the card. The parentheses go: `✶ Pondering… 5m22s · ↑ 4.1k tokens` on the left, `esc to interrupt` right-aligned, `TEXT_DIM`. Keep the provider-ink spinner and the shimmer (focused Pane only, static under reduced motion). |
 | **Turn end** | `✻ Worked for 41s · 7:32 pm · ↑3.2k ↓1.1k` | Unchanged; the inks follow the new ladder. |

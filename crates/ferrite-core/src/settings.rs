@@ -103,11 +103,6 @@ pub struct Settings {
     /// Whether the Server starts at login (ADR 0025): a LaunchAgent on
     /// macOS, the Run key on Windows. Default: true.
     pub start_at_login: bool,
-    /// Whether a transcript shows the model's thinking (Claude's thinking,
-    /// Codex's reasoning summaries), folded into `Thought (×3)` step rows
-    /// as the prototype draws them; the ⌘K palette's `hide thinking` keeps
-    /// them off. Default: true.
-    pub show_thinking: bool,
     /// Whether agents may show interactive visuals inline (Ferrite's own
     /// `show_visual` tool), and how readily: Off (not offered), When asked,
     /// or Automatic. Applies to Sessions started after it changes; a Codex
@@ -428,7 +423,6 @@ impl Default for Settings {
             auto_update_clis: true,
             check_for_updates: true,
             start_at_login: true,
-            show_thinking: true,
             visuals: crate::visual::Level::WhenAsked,
             commands: Vec::new(),
             keys: BTreeMap::new(),
@@ -782,7 +776,6 @@ mod tests {
             auto_update_clis: false,
             check_for_updates: false,
             start_at_login: false,
-            show_thinking: false,
             visuals: crate::visual::Level::Automatic,
             commands: vec![crate::user_commands::UserCommand {
                 name: "run tests".to_string(),

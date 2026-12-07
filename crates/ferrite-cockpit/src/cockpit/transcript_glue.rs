@@ -615,7 +615,6 @@ impl CockpitView {
                 pending_call,
                 workspace,
                 solo,
-                thinking: self.prefs.settings.show_thinking,
                 agents,
                 rewind,
                 quotes,

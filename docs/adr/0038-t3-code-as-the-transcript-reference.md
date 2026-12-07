@@ -27,7 +27,8 @@ glance, and its finished work gets out of the way.
 - **Work rows carry an icon** in a 24px gutter, one per kind (command,
   edit, read, search, web, reasoning, mixed, agent…), a one-line label,
   a timestamp on hover, and a chevron at the right edge whose slot is kept
-  when the row cannot open. Reasoning uses the brain icon, not `∴`.
+  when the row cannot open. Reasoning uses the brain icon, not `∴`, and
+  always shows: no setting hides a thought's row.
 - **Group summaries** name at most two kinds, commands and edits first,
   joined with "and" (`Ran 4 commands and changed 10 files`); the rest is
   `performed N other actions`. Past tense always; edits count unique

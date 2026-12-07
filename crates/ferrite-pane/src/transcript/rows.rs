@@ -162,8 +162,8 @@ pub(crate) fn gap_before(previous: Option<RowKind>, kind: RowKind, folded: bool,
 }
 
 /// What a projection reads besides the blocks: the body's top padding, the
-/// rows the presentation adds, the call a pending Decision gates (hidden
-/// while it waits), and whether thinking draws.
+/// rows the presentation adds and the call a pending Decision gates (hidden
+/// while it waits).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct RowShape {
     /// Room over the first row (`S6` in Solo, `S5` on a
@@ -183,8 +183,6 @@ pub(crate) struct RowShape {
     /// The row after the last (the pending Decision).
     pub tail: Option<TranscriptTail>,
     pub pending_call: Option<String>,
-    /// The model's thinking drawn as `∴` rows; off, it draws nothing.
-    pub thinking: bool,
     /// A muted line under the first prompt (`TranscriptPresentation::note`).
     pub note: Option<gpui::SharedString>,
     /// Earlier history exists that these blocks do not hold: a boundary
@@ -405,7 +403,7 @@ pub fn gated(call: &str, pending: &str) -> bool {
 /// a group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Run {
-    /// Shown thoughts: `Thought (×3)`.
+    /// Thoughts: `Thought (×3)`.
     Thoughts,
     /// Routine calls that look: reads, listings, searches, fetches — `Read
     /// 3 files`.
@@ -433,7 +431,7 @@ fn run_of(tool: &ToolBlock, shape: &RowShape) -> Option<Run> {
     })
 }
 
-/// A block that projects to no row: blank or hidden thinking, an answered
+/// A block that projects to no row: blank thinking, an answered
 /// request's record, the `opened in` note, the call a pending Decision
 /// gates, a checklist call that did not fail (`ToolBlock::draws_row`) and
 /// a completed turn's end (its fold says how long it worked). A group of
@@ -443,7 +441,7 @@ fn draws_nothing(block: &Block, shape: &RowShape) -> bool {
         return false;
     }
     match &block.body {
-        Body::Thinking(text) => text.trim().is_empty() || !shape.thinking,
+        Body::Thinking(text) => text.trim().is_empty(),
         Body::Meta(text) => ferrite_core::transcript::is_decision_record(text),
         Body::Notice(text) => ferrite_core::transcript::is_opened_notice(text),
         Body::Tool(tool) => is_gated(tool, shape) || !tool.draws_row(),
@@ -642,7 +640,7 @@ fn group_at(blocks: &[Block], start: usize, projection: &Projection) -> (Vec<usi
 
 /// The run a block folds into with its neighbours (`Run`): a call's
 /// (`run_of`), though a routine call that failed stands on a row of its
-/// own while a failed agent stays on its card, which counts it; a shown
+/// own while a failed agent stays on its card, which counts it; a
 /// thought, the thoughts'.
 fn run_at(block: &Block, shape: &RowShape) -> Option<Run> {
     if block.markdown.is_some() {
@@ -817,7 +815,7 @@ fn project(blocks: &[Block], shape: &RowShape, reading: f32) -> Vec<Rc<Transcrip
                     RowKind::of(block),
                 ));
             }
-            // Hidden thinking; an answered request's record (`allowed
+            // Blank thinking; an answered request's record (`allowed
             // Bash`), whose call's own row is its account, as the approved
             // transcript draws it; where the Thread works, which the head
             // and the Panel say; and a completed turn's end.
@@ -942,10 +940,7 @@ mod tests {
     const READING: f32 = ferrite_ui::theme::T_MD;
 
     fn shape() -> RowShape {
-        RowShape {
-            thinking: true,
-            ..RowShape::default()
-        }
+        RowShape::default()
     }
 
     /// A pending Decision after the last row, `key` its draw's.
@@ -1660,10 +1655,10 @@ mod tests {
         );
     }
 
-    /// The model's thinking, an answered request's record and the
-    /// `opened in` note leave no row of their own unless thinking is shown.
+    /// An answered request's record and the `opened in` note leave no row
+    /// of their own; the thought stands on its own row, apart from the call.
     #[test]
-    fn thinking_records_and_the_opened_note_draw_no_rows_by_default() {
+    fn records_and_the_opened_note_draw_no_rows() {
         let mut transcript = Transcript::default();
         transcript.apply(Input::Notice(format!(
             "{}/work/repo",
@@ -1678,20 +1673,58 @@ mod tests {
             allowed: true,
             tool_name: "Bash".into(),
         });
-        let kinds = |shape: &RowShape| -> Vec<RowKind> {
-            TranscriptRows::new(transcript.blocks(), shape, READING)
-                .rows()
-                .iter()
-                .map(|row| row.kind())
-                .collect()
+        assert_eq!(
+            kinds(&transcript, &shape()),
+            [RowKind::Prompt, RowKind::Reasoning, RowKind::Activity]
+        );
+    }
+
+    /// Every thought keeps its own row: while the call after it runs, and
+    /// inside its turn's fold once the turn settles.
+    #[test]
+    fn every_thought_keeps_its_row() {
+        use RowKind::*;
+        let mut transcript = Transcript::default();
+        prompt(&mut transcript, "go");
+        transcript.apply(Input::Event(SessionEvent::ThinkingDelta {
+            text: "Read the config first.".into(),
+        }));
+        bash(&mut transcript, "a");
+        assert_eq!(
+            calls(&TranscriptRows::new(transcript.blocks(), &running(), READING)),
+            [
+                (Prompt, vec![]),
+                (Working, vec![]),
+                (Reasoning, vec![]),
+                (LiveTail, vec!["a".to_string()]),
+            ],
+            "the thought keeps its row once the call after it draws"
+        );
+        settle(&mut transcript, "a", false);
+        transcript.apply(Input::Event(SessionEvent::ThinkingDelta {
+            text: "Now the tests.".into(),
+        }));
+        bash(&mut transcript, "b");
+        settle(&mut transcript, "b", false);
+        text(&mut transcript, "Done.");
+        complete(&mut transcript, 2_000);
+        assert_eq!(kinds(&transcript, &shape()), [Prompt, TurnFold, Answer { narration: false }]);
+        let open = RowShape {
+            open_folds: [transcript.blocks()[0].id].into(),
+            ..shape()
         };
-        let hidden = kinds(&RowShape::default());
-        assert!(!hidden.contains(&RowKind::Reasoning), "{hidden:?}");
-        assert!(!hidden.contains(&RowKind::Notice), "{hidden:?}");
-        assert!(!hidden.contains(&RowKind::Meta), "{hidden:?}");
-        // Shown, the thought stands on its own row, apart from the call.
-        let shown = kinds(&shape());
-        assert!(shown.contains(&RowKind::Reasoning), "{shown:?}");
+        assert_eq!(
+            kinds(&transcript, &open),
+            [
+                Prompt,
+                TurnFold,
+                Reasoning,
+                Activity,
+                Reasoning,
+                Activity,
+                Answer { narration: false },
+            ]
+        );
     }
 
     #[test]
@@ -1897,7 +1930,7 @@ mod tests {
     /// Visible rows split groups: prose, a prompt, a turn's end, and work
     /// of another kind (the prototype's `Thought (×3)`, `Read 3 files`, `Ran
     /// 4 commands and changed 9 files`): reads apart from edits and
-    /// commands, a shown thought apart from both. Prose with more work
+    /// commands, a thought apart from both. Prose with more work
     /// after it in its turn narrates.
     #[test]
     fn prose_prompts_and_kinds_of_work_split_groups() {
@@ -1915,31 +1948,17 @@ mod tests {
             text: "checking the output".into(),
         }));
         bash(&mut transcript, "b4");
-        let kinds = |shape: &RowShape| -> Vec<RowKind> {
-            TranscriptRows::new(transcript.blocks(), shape, READING)
-                .rows()
-                .iter()
-                .map(|row| row.kind())
-                .collect()
-        };
-        let narration = RowKind::Answer { narration: true };
         assert_eq!(
-            kinds(&shape()),
+            kinds(&transcript, &shape()),
             vec![
                 RowKind::Prompt,
                 RowKind::Group,
                 RowKind::Group,
-                narration,
+                RowKind::Answer { narration: true },
                 RowKind::Activity,
                 RowKind::Reasoning,
                 RowKind::Activity,
             ]
-        );
-        // Hidden thinking draws nothing, so the calls either side of it
-        // read as one run.
-        assert_eq!(
-            kinds(&RowShape::default())[3..],
-            [narration, RowKind::Group]
         );
     }
 
@@ -2407,7 +2426,7 @@ mod tests {
         assert_eq!(shown, ["bad"], "the failure stays, the clean call folds");
     }
 
-    /// A steer into a turn that had drawn nothing yet (its thought hidden):
+    /// A steer into a turn that had drawn nothing yet (its thought blank):
     /// the turn's first segment hides nothing that draws, so it has no
     /// fold; the steer's segment keeps its own.
     #[test]
@@ -2421,19 +2440,12 @@ mod tests {
             });
         };
         sent(&mut transcript, "go", "2026-11-09T20:00:00+00:00");
-        transcript.apply(Input::Event(SessionEvent::ThinkingDelta { text: "hm".into() }));
+        transcript.apply(Input::Event(SessionEvent::ThinkingDelta { text: "\n".into() }));
         sent(&mut transcript, "and the docs", "2026-11-09T20:01:00+00:00");
         bash(&mut transcript, "b");
         settle(&mut transcript, "b", false);
         text(&mut transcript, "Done.");
         complete(&mut transcript, 90_000);
-        let hidden_thinking = RowShape { thinking: false, ..shape() };
-        let rows = TranscriptRows::new(transcript.blocks(), &hidden_thinking, READING);
-        let folds: Vec<_> = rows
-            .rows()
-            .iter()
-            .filter_map(|row| row.fold().map(|fold| fold.label.clone()))
-            .collect();
-        assert_eq!(folds, ["Continued for 30s"]);
+        assert_eq!(folds(&transcript, &shape()), ["Continued for 30s"]);
     }
 }

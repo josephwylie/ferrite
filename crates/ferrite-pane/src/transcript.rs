@@ -195,9 +195,6 @@ pub struct TranscriptPresentation<'a> {
     /// The Pane stands alone (Solo): the first row takes the body's top
     /// padding, which board Panes do not have.
     pub solo: bool,
-    /// Whether the model's thinking shows, as `Thought (×3)` step rows
-    /// (Settings' `show_thinking`, the palette's `hide thinking`).
-    pub thinking: bool,
     /// The subagents this transcript's calls started, by call. Reconciliation
     /// applies their standing to the blocks; a call with a
     /// face opens its agent (`TranscriptEvent::OpenAgent`).
@@ -307,7 +304,6 @@ impl TranscriptInput {
                 .collect(),
             tail: self.presentation.tail.clone(),
             pending_call: self.presentation.pending_call.clone(),
-            thinking: self.presentation.thinking,
             note: self.presentation.note.clone(),
             earlier: self.presentation.earlier,
             parent: self.presentation.parent.clone(),
@@ -482,7 +478,6 @@ impl TranscriptView {
                 pending_call: None,
                 workspace: None,
                 solo: false,
-                thinking: false,
                 agents: Default::default(),
                 rewind: None,
                 quotes: false,
