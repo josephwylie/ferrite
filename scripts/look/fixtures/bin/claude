@@ -216,7 +216,7 @@ class Session:
             self.emit({"type": "command_lifecycle", "command_uuid": uid, "state": "started"})
         self.frame("system", subtype="init", cwd=self.cwd, model=self.model, permissionMode=self.mode,
                    tools=["Task", "Bash", "Edit", "Read", "Write", "Grep", "Glob", "AskUserQuestion", "ExitPlanMode",
-                          "TodoWrite", "mcp__ferrite__wrap_up"],
+                          "TodoWrite", "mcp__ferrite__next_steps"],
                    mcp_servers=[{"name": "ferrite", "status": "connected"}],
                    slash_commands=[c["name"] for c in self.initialize["commands"]],
                    claude_code_version=VERSION, output_style="default",
@@ -327,7 +327,7 @@ class Session:
         question: AskUserQuestion with `questions`.
         plan: ExitPlanMode asking approval of `plan`.
         elicit: an MCP elicitation (`mode` form or url).
-        mcp: a call to Ferrite's own tool (`wrap_up`, …) with `args`.
+        mcp: a call to Ferrite's own tool (`next_steps`, …) with `args`.
         agents: subagents run under Agent calls; one with `hold` stays working.
         background: a Bash command launched into the background; with `exit`
           its task ends at once with that code.

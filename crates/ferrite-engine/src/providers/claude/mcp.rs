@@ -1,4 +1,4 @@
-//! Ferrite's in-band MCP server: how a Claude Session is offered `wrap_up`
+//! Ferrite's in-band MCP server: how a Claude Session is offered `next_steps`
 //! (always), `show_visual` (at the operator's level), the browser, and the
 //! Thread's own tools (`api::tools`: the PR watch, and an owned Thread's
 //! Factory tools), with no server process of its own.
