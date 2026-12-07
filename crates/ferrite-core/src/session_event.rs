@@ -934,7 +934,7 @@ pub enum TurnOutcome {
 }
 
 /// A provider-owned pending submission. Client identity only correlates metadata.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct QueuedPrompt {
     pub id: String,
     pub client_id: String,
