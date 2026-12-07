@@ -115,6 +115,20 @@ pub(super) struct ServerHandoff {
     /// restart was due (`restart_due`): the successor carries it out.
     #[serde(default)]
     factory: Vec<Effect>,
+    /// Where the requests handed to the windows are numbered up to.
+    #[serde(default)]
+    numbering: Numbering,
+}
+
+/// The last request of each kind handed to a window. A window answers on
+/// whatever link it holds, so the numbering belongs to the boot and the
+/// successor continues it: an answer to a request handed out here answers
+/// none of the successor's.
+#[derive(Default, Serialize, Deserialize)]
+struct Numbering {
+    drives: u64,
+    renders: u64,
+    browser: u64,
 }
 
 /// How a Server starts its successor, given this executable and the file
@@ -312,6 +326,11 @@ impl Server {
                 .collect(),
             wakes: self.wakes.clone(),
             factory: self.factory.pending().to_vec(),
+            numbering: Numbering {
+                drives: self.drives.next,
+                renders: self.renders.next,
+                browser: self.browser_next,
+            },
         }
     }
 
@@ -369,12 +388,16 @@ impl Server {
             decisions,
             wakes,
             factory,
+            numbering,
         }) = carried
         {
             self.rings.extend(rings);
             self.decisions.extend(decisions);
             self.wakes = wakes;
             self.factory.take_up(factory);
+            self.drives.next = numbering.drives;
+            self.renders.next = numbering.renders;
+            self.browser_next = numbering.browser;
             // What a thaw that failed published goes into its ring before
             // the reopening below lets the rest go untold.
             self.broadcast();
