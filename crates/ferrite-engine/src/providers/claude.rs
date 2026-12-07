@@ -113,6 +113,9 @@ pub struct ClaudeConfig {
     /// With `resume`: continue it as a new session of its own
     /// (`--fork-session`), leaving the original as it was.
     pub fork: bool,
+    /// Whether an operator reads the Session's replies: only then is it
+    /// offered `next_steps`, whose buttons need someone to press them.
+    pub operator_reads: bool,
     /// Ferrite's own `show_visual` tool (`ferrite_core::visual`): the operator's
     /// level and the app's renderer. `None`, or a level of Off, offers
     /// nothing. Fixed for the Session: the CLI lists its tools once.
@@ -154,6 +157,7 @@ impl Default for ClaudeConfig {
             resume_at: None,
             resume_drops: None,
             fork: false,
+            operator_reads: true,
             visuals: None,
             browser: None,
             api_tools: None,
@@ -357,7 +361,9 @@ impl ClaudeSession {
         }
         // Ferrite's own tools are never a Decision: pre-allowed, so no
         // permission mode asks for them (verified on 2.1.292 in `default`).
-        command.args(["--allowedTools", ferrite_core::wrap_up::CLAUDE_NAME]);
+        if config.operator_reads {
+            command.args(["--allowedTools", ferrite_core::wrap_up::CLAUDE_NAME]);
+        }
         if mcp::Server::offered(config.visuals.as_ref()) {
             command.args(["--allowedTools", ferrite_core::visual::CLAUDE_NAME]);
         }
@@ -410,6 +416,7 @@ impl ClaudeSession {
         let file_search = Arc::new(Mutex::new(file_search::Requests::default()));
         let rewinds = Arc::new(Mutex::new(rewind::Rewinds::default()));
         let server = mcp::Server::new(
+            config.operator_reads,
             config.visuals.clone(),
             config.browser.clone(),
             config.api_tools.clone(),

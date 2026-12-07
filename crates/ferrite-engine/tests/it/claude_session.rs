@@ -979,6 +979,34 @@ fn no_model_or_permission_mode_is_passed_when_the_config_names_none() {
     );
 }
 
+/// A Session whose replies no operator reads (a subagent's, a delegated
+/// Thread's) is not offered `next_steps`, so nothing of Ferrite's is
+/// pre-allowed.
+#[test]
+fn a_session_no_operator_reads_pre_allows_no_next_steps() {
+    let log = log_path("argv-unread.log");
+    let program = stub(
+        "claude-echoes-unread",
+        &format!(
+            "{PRELUDE}\necho \"$@\" > '{}'\nexec cat > /dev/null",
+            log.display()
+        ),
+    );
+    let session = ClaudeSession::spawn(ClaudeConfig {
+        operator_reads: false,
+        ..config(program)
+    })
+    .unwrap();
+    let recorded = read_lines(&log, 1);
+    drop(session);
+    assert_eq!(
+        recorded[0],
+        "-p --input-format stream-json --output-format stream-json \
+         --include-partial-messages --forward-subagent-text --verbose --permission-prompt-tool stdio \
+         --thinking=adaptive --thinking-display=summarized --settings {\"showThinkingSummaries\":true} --prompt-suggestions false"
+    );
+}
+
 /// A Thread's own arguments (`thread.start --args`, a `--settings` file
 /// here) reach the CLI last, after Ferrite's own flags, with its own
 /// environment (`--env`).

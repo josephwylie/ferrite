@@ -156,6 +156,9 @@ pub struct SpawnRequest<'a> {
     /// asking: the spawner starts it here, or at its own
     /// `permission_mode` held under it, never at the machine's default.
     pub cap: Option<ferrite_core::runtime_mode::RuntimeMode>,
+    /// The Thread on another machine that delegated this one, whose agent
+    /// reads its replies.
+    pub delegated_from: Option<&'a ferrite_core::DelegatedFrom>,
 }
 
 /// What a Session starts with beyond Ferrite's own (`thread.start --args
@@ -1506,6 +1509,7 @@ impl Engine {
                 launch: thread.agent_launch(thread.provider),
                 owner: thread.owner.as_ref(),
                 cap: thread.cap,
+                delegated_from: thread.delegated_from.as_ref(),
             },
         );
         Some(spawned.map(|session| thread.begin_session(session)))
@@ -1773,6 +1777,7 @@ impl Engine {
             launch: launch_args::for_provider(first_args.as_ref(), provider),
             owner: owner.as_ref(),
             cap,
+            delegated_from: delegated_from.as_ref(),
         };
         let started = match make {
             MakeCheckout::BeforeReply => prepare().and_then(|()| self.spawner.start(request)),
@@ -2121,6 +2126,7 @@ impl Engine {
                     launch: state.agent_launch(provider),
                     owner: state.owner.as_ref(),
                     cap: state.cap,
+                    delegated_from: state.delegated_from.as_ref(),
                 },
             );
             Some(started.map_err(ProvisionError::Spawn)?)
@@ -2583,6 +2589,7 @@ impl Engine {
                 },
                 owner: state.owner.as_ref(),
                 cap: state.cap,
+                delegated_from: state.delegated_from.as_ref(),
             },
         )?;
         state.begin_session(session);

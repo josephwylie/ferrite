@@ -1354,6 +1354,7 @@ mod tests {
                 launch: Default::default(),
                 owner: None,
                 cap: None,
+                delegated_from: None,
             })
             .expect("demo spawns never fail");
         let events = revived.events();

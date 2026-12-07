@@ -1,7 +1,8 @@
 //! Ferrite's in-band MCP server: how a Claude Session is offered `next_steps`
-//! (always), `show_visual` (at the operator's level), the browser, and the
-//! Thread's own tools (`api::tools`: the PR watch, and an owned Thread's
-//! Factory tools), with no server process of its own.
+//! (when an operator reads its replies), `show_visual` (at the operator's
+//! level), the browser, and the Thread's own tools (`api::tools`: the PR
+//! watch, and an owned Thread's Factory tools), with no server process of
+//! its own.
 //!
 //! The CLI's SDK MCP transport, as the Agent SDK speaks it (verified against
 //! 2.1.292, fixture `claude-show-visual-2.1.292`): the initialize control
@@ -29,6 +30,9 @@ use super::lock;
 const PROTOCOL_VERSION: &str = "2025-11-25";
 
 pub(super) struct Server {
+    /// Whether an operator reads the Session's replies, and so whether
+    /// `next_steps` is offered.
+    operator_reads: bool,
     visuals: Option<Visuals>,
     browser: Option<ferrite_core::browser::ThreadClient>,
     api_tools: Option<crate::api::tools::ThreadTools>,
@@ -41,12 +45,14 @@ pub(super) struct Server {
 impl Server {
     /// `visuals` is `None` (or Off) for a Session that offers no visual.
     pub(super) fn new(
+        operator_reads: bool,
         visuals: Option<Visuals>,
         browser: Option<ferrite_core::browser::ThreadClient>,
         api_tools: Option<crate::api::tools::ThreadTools>,
         stdin: Arc<Mutex<std::process::ChildStdin>>,
     ) -> Self {
         Self {
+            operator_reads,
             visuals,
             browser,
             api_tools,
@@ -160,11 +166,13 @@ impl Server {
             // ToolSearch, and an agent that must search for a tool first
             // rarely reaches for it unprompted.
             ("tools/list", _) => {
-                let ours = [(
-                    ferrite_core::wrap_up::TOOL.to_owned(),
-                    ferrite_core::wrap_up::DESCRIPTION.to_owned(),
-                    ferrite_core::wrap_up::input_schema(),
-                )];
+                let ours = self.operator_reads.then(|| {
+                    (
+                        ferrite_core::wrap_up::TOOL.to_owned(),
+                        ferrite_core::wrap_up::DESCRIPTION.to_owned(),
+                        ferrite_core::wrap_up::input_schema(),
+                    )
+                });
                 let visual = definition.iter().map(|definition| {
                     (
                         definition.name.to_owned(),
@@ -208,7 +216,9 @@ impl Server {
                 Ok(json!({ "tools": tools }))
             }
             // The box is drawn from the call's input; the answer only says so.
-            ("tools/call", _) if message["params"]["name"] == ferrite_core::wrap_up::TOOL => {
+            ("tools/call", _)
+                if self.operator_reads && message["params"]["name"] == ferrite_core::wrap_up::TOOL =>
+            {
                 Ok(json!({
                     "content": [{"type": "text", "text": ferrite_core::wrap_up::ANSWER}],
                     "isError": false,
