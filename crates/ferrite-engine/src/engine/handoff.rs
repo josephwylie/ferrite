@@ -125,8 +125,9 @@ struct ThreadLive {
 }
 
 /// Why an open Thread cannot be frozen now. Each passes (`passes`) but a
-/// Session that is never handed over or cannot go on: a restart waits for
-/// it, holding back anything new (`Engine::hold_for_restart`).
+/// Session that is never handed over or cannot go on, and a record that
+/// cannot be written down: a restart waits for it, holding back anything
+/// new (`Engine::hold_for_restart`).
 #[derive(Debug)]
 pub enum Unfreezable {
     /// Its Session, or a managed Subagent's, is still starting.
@@ -146,6 +147,8 @@ pub enum Unfreezable {
     Asking,
     /// Its log cannot take what it holds.
     Store(String),
+    /// What it holds beside its log cannot be written down.
+    Record(String),
     /// A Session would not be frozen now (`Session::freezable`).
     Session(io::Error),
 }
@@ -155,6 +158,7 @@ impl Unfreezable {
     pub fn passes(&self) -> bool {
         match self {
             Unfreezable::Session(error) => error.kind() == io::ErrorKind::WouldBlock,
+            Unfreezable::Record(_) => false,
             _ => true,
         }
     }
@@ -171,6 +175,7 @@ impl std::fmt::Display for Unfreezable {
             Unfreezable::ReadingHistory => write!(f, "a Subagent's history is being read"),
             Unfreezable::Asking => write!(f, "a control or file search waits on its agent"),
             Unfreezable::Store(error) => write!(f, "its history cannot be saved: {error}"),
+            Unfreezable::Record(error) => write!(f, "what it holds cannot be written down: {error}"),
             Unfreezable::Session(error) => write!(f, "its agent cannot be handed over: {error}"),
         }
     }
@@ -547,9 +552,11 @@ impl Engine {
             thread.report_store_error(error);
             return Err((taken, why));
         }
-        // Strings, numbers and wall times, under string keys.
-        let managed_subagents = serde_json::to_value(&thread.managed_subagents)
-            .expect("a managed Subagent's record writes down");
+        // A path that is not Unicode (a Subagent's cwd) has no JSON.
+        let managed_subagents = match serde_json::to_value(&thread.managed_subagents) {
+            Ok(records) => records,
+            Err(error) => return Err((taken, Unfreezable::Record(error.to_string()))),
+        };
         let live = ThreadLive {
             resume_lost: thread.resume_lost,
             history_errors: thread.history_errors.clone(),

@@ -678,6 +678,66 @@ fn a_thread_still_starting_is_left_out_and_reopened() {
     assert!(engine.threads[&thread].session.is_none(), "it reopens with nothing running");
 }
 
+/// A Thread holding a path that is not Unicode, a managed Subagent's cwd,
+/// has no JSON for it: the freeze leaves it out, running on, and says why.
+#[test]
+fn a_thread_whose_record_cannot_be_written_down_is_left_out_running() {
+    let at = chrono::Local::now();
+    let (origin, thread) = parked_thread("unwritable");
+    let mut run = Run::open(&origin, scratch("unwritable-restarted"), thread, at);
+    let sent = run.engine.send(thread, "build it".into());
+    assert!(matches!(sent, Admission::Delivered | Admission::Held), "{sent:?}");
+    run.started();
+    let spec = ManagedSubagentSpec {
+        provider: Provider::Codex,
+        model: None,
+        effort: None,
+        title: Some("checker".into()),
+        role: None,
+        task: "check the build".into(),
+        cwd: None,
+        cap: None,
+        call_id: None,
+        machine: None,
+        notify_on_complete: false,
+    };
+    run.engine.start_managed_subagent(thread, spec, None).unwrap();
+    for _ in 0..2_000 {
+        if run.engine.unfreezable().is_empty() {
+            break;
+        }
+        run.pump();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(run.engine.unfreezable().is_empty(), "{:?}", run.engine.unfreezable());
+    let state = run.engine.threads.get_mut(&thread).unwrap();
+    let managed = state.managed_subagents.values_mut().next().unwrap();
+    managed.cwd = Some(not_unicode());
+
+    run.engine.hold_for_restart(true);
+    let Frozen { handoff, left } = run.engine.freeze();
+    assert!(
+        matches!(left[..], [(id, Unfreezable::Record(_))] if id == thread),
+        "{left:?}"
+    );
+    assert!(!left[0].1.passes(), "waiting cannot clear it");
+    assert_eq!(handoff.threads().count(), 0);
+    assert!(run.engine.threads[&thread].session.is_some(), "it runs on");
+    run.engine.halt_sessions();
+}
+
+#[cfg(windows)]
+fn not_unicode() -> PathBuf {
+    use std::os::windows::ffi::OsStringExt;
+    std::ffi::OsString::from_wide(&[0xD800]).into()
+}
+
+#[cfg(unix)]
+fn not_unicode() -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::OsStr::from_bytes(b"\xff").into()
+}
+
 /// An idle Thread whose Session has ended is handed over too: its window's
 /// `seq` and its Activity go on, and its next Session starts as ever.
 #[test]
