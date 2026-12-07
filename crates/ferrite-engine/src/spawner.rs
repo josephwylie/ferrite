@@ -861,6 +861,7 @@ mod tests {
             launch: Default::default(),
             owner: None,
             cap,
+            delegated_from: None,
         };
         match spawn.config(request) {
             SessionConfig::Claude(config) => (config.permission_mode, None),
