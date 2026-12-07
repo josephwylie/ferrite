@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 /// What becomes of a queued prompt once the provider confirms it took it
 /// back.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Then {
     /// It is gone.
     Drop,
@@ -18,6 +18,7 @@ pub enum Then {
 }
 
 /// A take-back the provider has not answered yet.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Cancelling {
     id: String,
     text: String,
@@ -26,17 +27,20 @@ struct Cancelling {
 
 /// A prompt Ferrite holds until its Session can take it, under the
 /// client id it will be handed to the provider with.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Held {
     pub id: String,
     pub text: String,
 }
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 struct Metadata {
     pending: HashMap<String, String>,
     consumed: Vec<String>,
 }
-#[derive(Default)]
+/// A restart carries it whole (`handoff`): what the provider holds goes on
+/// holding there.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Queue {
     pub items: Vec<QueuedPrompt>,
     metadata: Metadata,
@@ -52,7 +56,9 @@ pub(super) struct Queue {
     /// Native ids Ferrite let go of itself (an interrupt's resend); their
     /// late cancellation receipts are not the operator's news.
     dropped: HashSet<String>,
-    /// Why the saved queue could not be read, until said once.
+    /// Why the saved queue could not be read, until said once: at the
+    /// Thread's start, so never by the time a restart carries it.
+    #[serde(skip)]
     unreadable: Option<String>,
 }
 pub(super) struct Change {

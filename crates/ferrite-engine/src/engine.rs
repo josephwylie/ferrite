@@ -49,6 +49,7 @@ mod commands;
 #[cfg(test)]
 mod delete_tests;
 mod events;
+mod handoff;
 mod history;
 #[cfg(any(test, feature = "test-support"))]
 mod probe;
@@ -65,6 +66,7 @@ mod windows;
 
 use threads::Threads;
 
+pub use handoff::{BootIdentity, EngineHandoff, Frozen, ThawFailure, ThreadHandoff, Unfreezable};
 pub use reopen::{Reopen, Reopened};
 pub use subagents::{ManagedStatus, ManagedSubagentInfo, ManagedSubagentSpec};
 pub use windows::WindowId;
@@ -323,6 +325,9 @@ pub enum ProvisionError {
     Tune(io::Error),
     /// The durable header rewrite failed.
     Store(LoadError),
+    /// A restart is pending (`Engine::hold_for_restart`): the change would
+    /// keep the Thread from going on in the Server that follows.
+    Restarting,
 }
 
 impl std::fmt::Display for ProvisionError {
@@ -339,6 +344,7 @@ impl std::fmt::Display for ProvisionError {
             ProvisionError::Spawn(e) => write!(f, "{e}"),
             ProvisionError::Tune(e) => write!(f, "{e}"),
             ProvisionError::Store(e) => write!(f, "{e}"),
+            ProvisionError::Restarting => write!(f, "{}", handoff::RESTARTING),
         }
     }
 }
@@ -839,8 +845,9 @@ fn changed<T: Clone + PartialEq>(published: &mut Option<T>, now: T) -> Option<T>
     Some(now)
 }
 
-/// What a Thread's clients were last told.
-#[derive(Default)]
+/// What a Thread's clients were last told. A restart carries it: the
+/// Server that follows tells them only what is new to them.
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 struct Published {
     /// The Thread's last input this boot, counted across every reset and
     /// reopen, so a `seq` names one moment of one Activity.
@@ -849,6 +856,7 @@ struct Published {
     digest: Option<Digest>,
     /// When the digest last refolded: a stream refolds it once per
     /// `DIGEST_REFOLD`.
+    #[serde(skip)]
     digest_at: Option<Instant>,
     /// Inputs applied since the digest last refolded.
     digest_owed: bool,
@@ -1319,6 +1327,9 @@ pub struct Engine {
     /// and this Engine's feed into it.
     turn_agents: Vec<ferrite_reviewr::ferrite::Agent>,
     turns: ferrite_reviewr::ferrite::TurnSource,
+    /// A restart is pending (`hold_for_restart`): nothing starts that
+    /// would keep a Thread from being frozen.
+    restarting: bool,
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) refuse_park: std::collections::HashSet<ThreadId>,
     /// How many Thread states `publish` has built (`states_built`).
@@ -1386,6 +1397,7 @@ impl Engine {
             attention_count: Default::default(),
             turn_agents: Vec::new(),
             turns: Default::default(),
+            restarting: false,
             #[cfg(any(test, feature = "test-support"))]
             refuse_park: std::collections::HashSet::new(),
             #[cfg(any(test, feature = "test-support"))]
@@ -1480,7 +1492,7 @@ impl Engine {
     /// Replace any Session that has grown past the limit. The Thread keeps its
     /// transcript and its log; only the process is new, and the Pane says so.
     pub fn sweep(&mut self) -> Vec<Restart> {
-        let Some(sampler) = &mut self.sampler else {
+        let Some(sampler) = self.sampler.as_mut().filter(|_| !self.restarting) else {
             return Vec::new();
         };
         let over: Vec<(ThreadId, u64)> = self
@@ -1902,6 +1914,7 @@ impl Engine {
         effort: Option<String>,
         permission_mode: Option<String>,
     ) -> io::Result<ThreadId> {
+        self.refuse_while_restarting()?;
         let id = self.open_choice(
             choice,
             workspace,
@@ -2103,6 +2116,9 @@ impl Engine {
         effort: Option<String>,
         kind: ReplacementKind,
     ) -> Result<(), ProvisionError> {
+        if self.restarting {
+            return Err(ProvisionError::Restarting);
+        }
         let project = self.project_id(thread);
         let state = self.threads.get(&thread).expect("checked by caller");
         if state.tuning.is_some() {
@@ -2572,6 +2588,9 @@ impl Engine {
         };
         if state.session.is_some() || state.replacement.is_some() {
             return Ok(());
+        }
+        if self.restarting {
+            return Err(io::Error::other(handoff::RESTARTING));
         }
         if let Some(refusal) = vanished_root_refusal(state) {
             return Err(io::Error::new(io::ErrorKind::NotFound, refusal));
@@ -3277,6 +3296,10 @@ impl Engine {
     }
 
     fn wake_snoozed(&mut self) {
+        // A restart pending wakes none: the Engine that follows does.
+        if self.restarting {
+            return;
+        }
         let wake: Vec<_> = self
             .threads
             .iter()
@@ -4443,6 +4466,9 @@ impl Engine {
         thread: ThreadId,
         change: impl FnOnce(&mut Self) -> Result<(), ProvisionError>,
     ) -> Result<(), ProvisionError> {
+        if self.restarting && self.threads.contains_key(&thread) {
+            return Err(ProvisionError::Restarting);
+        }
         let dropped = self
             .threads
             .get_mut(&thread)
