@@ -32,6 +32,7 @@ mod factory;
 mod file_operations;
 mod remote_operations;
 mod owned;
+mod restart;
 mod peers;
 mod pr_watch;
 mod progress;
@@ -81,6 +82,31 @@ struct Scripted {
     queued: Queued,
     can_queue: CanQueue,
     controls: Controls,
+    /// Which Session it is, by the order they started in.
+    index: usize,
+    parked: Parked,
+    /// Frozen for a restart: it tells its provider nothing more.
+    frozen: bool,
+}
+
+/// The providers' pipes while their Sessions are frozen, by each Session's
+/// index, and the Sessions that refuse a freeze for now: a provider runs
+/// on across a restart, as a CLI does.
+#[derive(Clone, Default)]
+struct Parked {
+    pipes: Arc<Mutex<HashMap<usize, Receiver<SessionEvent>>>>,
+    busy: Arc<Mutex<BTreeSet<usize>>>,
+    started: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Scripted {
+    /// A frozen Session writes nothing to its provider.
+    fn live(&self) -> io::Result<()> {
+        if self.frozen {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "the Session is frozen"));
+        }
+        Ok(())
+    }
 }
 
 /// The controls run on the providers' Sessions, in order.
@@ -95,6 +121,7 @@ impl Session for Scripted {
         &self.events
     }
     fn send(&mut self, text: &str) -> io::Result<()> {
+        self.live()?;
         self.told.lock().unwrap().prompts.push(text.into());
         Ok(())
     }
@@ -102,11 +129,13 @@ impl Session for Scripted {
         Ok(())
     }
     fn respond_to_decision(&mut self, id: &str, answer: DecisionAnswer) -> io::Result<()> {
+        self.live()?;
         self.answers.lock().unwrap().push((id.into(), answer));
         Ok(())
     }
     /// Takes every prompt once it can queue at all.
     fn enqueue(&mut self, client_id: &str, _: &str) -> io::Result<()> {
+        self.live()?;
         if self
             .can_queue
             .as_ref()
@@ -151,12 +180,35 @@ impl Session for Scripted {
         }]));
         Ok(())
     }
+    fn freezable(&self) -> io::Result<()> {
+        if self.parked.busy.lock().unwrap().contains(&self.index) {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "it is busy"));
+        }
+        Ok(())
+    }
+    /// What it read before the freeze stays in `events()`; what its
+    /// provider says after waits in the pipe for the Session that thaws.
+    fn freeze(&mut self) -> io::Result<ferrite_engine::providers::handoff::SessionHandoff> {
+        self.freezable()?;
+        let (read, events) = mpsc::channel();
+        let pipe = std::mem::replace(&mut self.events, events);
+        for event in pipe.try_iter() {
+            read.send(event).unwrap();
+        }
+        self.parked.pipes.lock().unwrap().insert(self.index, pipe);
+        self.frozen = true;
+        Ok(ferrite_engine::providers::handoff::SessionHandoff::Processless {
+            provider: Provider::Claude,
+            state: serde_json::json!({ "session": self.index }),
+        })
+    }
 }
 
 /// What each Session was started on: its Provider, model and Effort.
 type Launches = Arc<Mutex<Vec<(Provider, Option<String>, Option<String>)>>>;
 
 /// Each Session it starts hands the test the Sender that plays its provider.
+#[derive(Clone)]
 struct Spawn {
     sessions: Sender<doorbell::Sender<SessionEvent>>,
     launches: Launches,
@@ -168,9 +220,31 @@ struct Spawn {
     can_queue: CanQueue,
     controls: Controls,
     installed: Installed,
+    parked: Parked,
 }
 
 impl Spawn {
+    /// Sessions that start at once, or as `gate` lets each through; the
+    /// Receiver hands the test each one's provider.
+    fn new(
+        gate: Option<Arc<Mutex<Receiver<()>>>>,
+    ) -> (Self, Receiver<doorbell::Sender<SessionEvent>>) {
+        let (sessions, started) = mpsc::channel();
+        let spawn = Spawn {
+            sessions,
+            launches: Launches::default(),
+            told: Telling::default(),
+            answers: Answers::default(),
+            queued: Queued::default(),
+            gate,
+            can_queue: None,
+            controls: Controls::default(),
+            installed: Installed::default(),
+            parked: Parked::default(),
+        };
+        (spawn, started)
+    }
+
     fn launched(&self, request: &SpawnRequest) {
         self.launches.lock().unwrap().push((
             request.provider,
@@ -185,6 +259,14 @@ impl Spawn {
     fn scripted(&self) -> Scripted {
         let (provider, events) = doorbell::channel();
         self.sessions.send(provider).unwrap();
+        let index = self
+            .parked
+            .started
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.around(events, index)
+    }
+
+    fn around(&self, events: Receiver<SessionEvent>, index: usize) -> Scripted {
         Scripted {
             events,
             told: self.told.clone(),
@@ -192,6 +274,9 @@ impl Spawn {
             queued: self.queued.clone(),
             can_queue: self.can_queue.clone(),
             controls: self.controls.clone(),
+            index,
+            parked: self.parked.clone(),
+            frozen: false,
         }
     }
 }
@@ -200,6 +285,21 @@ impl Spawner for Spawn {
     fn spawn(&mut self, request: SpawnRequest) -> io::Result<Box<dyn ferrite_engine::providers::Session>> {
         self.launched(&request);
         Ok(Box::new(self.scripted()))
+    }
+    /// The Session around the pipe its freeze parked.
+    fn thaw(
+        &mut self,
+        _: SpawnRequest,
+        handoff: ferrite_engine::providers::handoff::SessionHandoff,
+    ) -> io::Result<Box<dyn ferrite_engine::providers::Session>> {
+        let ferrite_engine::providers::handoff::SessionHandoff::Processless { state, .. } = handoff
+        else {
+            return Err(io::Error::other("a scripted Session has no process"));
+        };
+        let index = state["session"].as_u64().ok_or_else(|| io::Error::other("no session"))? as usize;
+        let pipe = self.parked.pipes.lock().unwrap().remove(&index);
+        let pipe = pipe.ok_or_else(|| io::Error::other("its pipe was not parked"))?;
+        Ok(Box::new(self.around(pipe, index)))
     }
     fn start(&mut self, request: SpawnRequest) -> io::Result<ferrite_engine::session::SessionLifecycle> {
         use ferrite_engine::session::SessionLifecycle;
@@ -235,8 +335,8 @@ impl Spawner for Spawn {
 
 struct Harness {
     server: std::thread::JoinHandle<i32>,
-    /// Every executable the Server restarted into, in place of `exec`.
-    relaunched: Receiver<PathBuf>,
+    /// Every successor the Server restarted into, in place of a process.
+    relaunched: Receiver<restart::Relaunched>,
     dir: PathBuf,
     address: PathBuf,
     /// The API's socket.
@@ -251,6 +351,8 @@ struct Harness {
     installed: Installed,
     /// The Factory tools a Session is bound to, on this Server's pump.
     tools: ferrite_engine::api::tools::Tools,
+    /// What plays the providers, for the Server a restart hands over to.
+    spawn: Spawn,
 }
 
 fn start(name: &str) -> Harness {
@@ -302,40 +404,39 @@ fn serve_configured(
     tuning: Tuning,
     configure: Configure,
 ) -> Harness {
+    let (spawn, sessions) = Spawn::new(gate);
+    let base = dir.join("threads");
+    launch(dir, &base, (spawn, sessions), restart::Taken::default(), tuning, configure)
+}
+
+/// A Server on the Store in `dir`, its Sessions `providers`', listening at
+/// the addresses `base` names, booted as `taken` says: anew, or as the
+/// successor a restart handed its boot to.
+fn launch(
+    dir: PathBuf,
+    base: &Path,
+    (spawn, sessions): (Spawn, Receiver<doorbell::Sender<SessionEvent>>),
+    taken: restart::Taken,
+    tuning: Tuning,
+    configure: Configure,
+) -> Harness {
     let store = dir.join("threads");
-    let address = link::address(&store);
+    let address = link::address(base);
     let listener = link::listen(&address).unwrap();
-    let api = ferrite_engine::api::address(&store);
+    let api = ferrite_engine::api::address(base);
     let api_listener = link::listen(&api).unwrap();
-    let (sessions, started) = mpsc::channel();
-    let answers = Answers::default();
-    let queued = Queued::default();
-    let launches = Launches::default();
-    let told = Telling::default();
-    let installed = Installed::default();
-    let spawn = Spawn {
-        installed: installed.clone(),
-        sessions,
-        launches: launches.clone(),
-        told: told.clone(),
-        answers: answers.clone(),
-        queued: queued.clone(),
-        gate,
-        can_queue: None,
-        controls: Controls::default(),
-    };
     let settings_dir = dir.clone();
     let (relaunches, relaunched) = mpsc::channel();
     let (browser, browser_requests) = ferrite_core::browser::channel();
     let (disk_ready, disk) = mpsc::channel();
     let (heard, hear) = mpsc::channel();
     let tools = ferrite_engine::api::tools::Tools::new(heard.clone());
+    let server_tools = tools.clone();
+    let providers = spawn.clone();
     let server = std::thread::spawn(move || {
         let id = server_id::open(&store).unwrap();
         let store = Store::open(&store).unwrap();
-        let reopen = launch_threads(&store);
-        let mut engine = Engine::try_new(store, Box::new(spawn)).unwrap();
-        revive_launch(&mut engine, reopen);
+        let (engine, reopen, carried) = handoff::start(store, Box::new(spawn), taken).unwrap();
         let info = ServerInfo {
             version: "0.9.0".into(),
             executable: "/bin/ferrite".into(),
@@ -344,10 +445,14 @@ fn serve_configured(
         let defaults = Arc::new(Mutex::new(SessionDefaults::default()));
         let mut server = Server::new(engine, info, id, renders, defaults, settings_dir, heard.clone());
         server.browser_requests = browser_requests;
+        server.tools = server_tools;
+        server.boot(carried, reopen);
         disk_ready.send(server.browser_disk.control()).unwrap();
-        server.relaunch = Box::new(move |executable: &Path| {
-            relaunches.send(executable.to_owned()).unwrap();
-            Ok(())
+        server.relaunch = Box::new(move |executable: &Path, _: &Path| {
+            Ok(Box::new(restart::InProcess {
+                executable: executable.to_owned(),
+                relaunched: relaunches.clone(),
+            }) as Box<dyn handoff::Successor>)
         });
         configure(&mut server);
         ferrite_engine::api::accept_all(api_listener, heard.clone()).unwrap();
@@ -360,15 +465,16 @@ fn serve_configured(
         dir,
         address,
         api,
-        sessions: started,
-        launches,
-        told,
-        answers,
-        queued,
+        sessions,
+        launches: providers.launches.clone(),
+        told: providers.told.clone(),
+        answers: providers.answers.clone(),
+        queued: providers.queued.clone(),
         browser,
         browser_disk: disk.recv_timeout(PATIENCE).unwrap(),
-        installed,
+        installed: providers.installed.clone(),
         tools,
+        spawn: providers,
     }
 }
 
@@ -376,6 +482,10 @@ fn serve_configured(
 struct Window {
     client: Client,
     boot_id: String,
+    /// The Server process it reached (`welcome`'s `instance`).
+    instance: Option<String>,
+    /// The titles of the notifications the Server raised.
+    notices: Vec<String>,
     mirrors: Mirrors,
     replies: Vec<ServerMessage>,
     /// The `decision` and `decision_closed` messages, in order.
@@ -387,7 +497,10 @@ struct Window {
 
 fn attach(address: &Path) -> Window {
     let Attached {
-        client, snapshot, ..
+        client,
+        snapshot,
+        welcome,
+        ..
     } = Client::attach(
         address,
         ClientMessage::Hello {
@@ -400,9 +513,14 @@ fn attach(address: &Path) -> Window {
         },
     )
     .unwrap();
+    let ServerMessage::Welcome { instance, .. } = welcome else {
+        panic!("not a welcome: {welcome:?}");
+    };
     let mut window = Window {
         client,
         boot_id: snapshot.boot_id.clone(),
+        instance,
+        notices: Vec::new(),
         mirrors: Mirrors::default(),
         replies: Vec::new(),
         decisions: Vec::new(),
@@ -424,6 +542,7 @@ impl Window {
             ServerMessage::Decision { .. } | ServerMessage::DecisionClosed { .. } => {
                 self.decisions.push(message)
             }
+            ServerMessage::Notification { title, .. } => self.notices.push(title),
             message => {
                 if matches!(
                     message,
@@ -1380,7 +1499,7 @@ fn a_restart_when_idle_waits_for_the_turn_and_happens_once() {
         .relaunched
         .recv_timeout(PATIENCE)
         .unwrap();
-    assert_eq!(successor, std::env::current_exe().unwrap());
+    assert_eq!(successor.executable, std::env::current_exe().unwrap());
     let restarting = loop {
         match window.client.messages.recv_timeout(PATIENCE) {
             Ok(ServerMessage::Restarting { when }) => break when,
@@ -1766,18 +1885,7 @@ pub(super) fn engine(dir: &Path, spawner: Box<dyn Spawner>) -> Engine {
 /// Scripted Sessions, and where their providers arrive: held, so each
 /// Session lives as long as the test.
 pub(super) fn spawn() -> (Box<dyn Spawner>, Receiver<doorbell::Sender<SessionEvent>>) {
-    let (sessions, providers) = mpsc::channel();
-    let spawner = Spawn {
-        launches: Default::default(),
-        told: Default::default(),
-        sessions,
-        answers: Answers::default(),
-        queued: Queued::default(),
-        gate: None,
-        can_queue: None,
-        controls: Controls::default(),
-        installed: Installed::default(),
-    };
+    let (spawner, providers) = Spawn::new(None);
     (Box::new(spawner), providers)
 }
 
@@ -2446,19 +2554,8 @@ fn escape_while_the_agent_starts_gives_the_prompt_back() {
 /// Scripted Sessions that start only as the returned Sender lets each
 /// through, and where their providers arrive.
 fn spawn_gated() -> (Box<dyn Spawner>, Receiver<doorbell::Sender<SessionEvent>>, Sender<()>) {
-    let (sessions, providers) = mpsc::channel();
     let (gate, opens) = mpsc::channel();
-    let spawner = Spawn {
-        launches: Default::default(),
-        told: Default::default(),
-        sessions,
-        answers: Answers::default(),
-        queued: Queued::default(),
-        gate: Some(Arc::new(Mutex::new(opens))),
-        can_queue: None,
-        controls: Controls::default(),
-        installed: Installed::default(),
-    };
+    let (spawner, providers) = Spawn::new(Some(Arc::new(Mutex::new(opens))));
     (Box::new(spawner), providers, gate)
 }
 
@@ -2602,20 +2699,9 @@ fn writing_during_a_provider_change_starts_no_other_agent() {
 /// starts it, unseen, and reaches it once it is up.
 #[test]
 fn asking_a_thread_without_its_agent_starts_it_and_asks_it() {
-    let (sessions, started) = mpsc::channel();
     let (gate, opens) = mpsc::channel();
-    let controls = Controls::default();
-    let spawner = Spawn {
-        launches: Default::default(),
-        told: Default::default(),
-        sessions,
-        answers: Answers::default(),
-        queued: Queued::default(),
-        gate: Some(Arc::new(Mutex::new(opens))),
-        can_queue: None,
-        controls: controls.clone(),
-        installed: Installed::default(),
-    };
+    let (spawner, started) = Spawn::new(Some(Arc::new(Mutex::new(opens))));
+    let controls = spawner.controls.clone();
     let (mut engine, thread) =
         restored_after("restored-ask", Box::new(spawner), |engine, thread, _| {
             pump_engine_until(engine, "the agent's controls were not heard", |engine| {
@@ -2658,23 +2744,10 @@ fn asking_a_thread_without_its_agent_starts_it_and_asks_it() {
 /// queues meanwhile waits for it, in order, instead of being refused.
 #[test]
 fn prompts_queued_while_the_agent_starts_wait_for_it() {
-    let (sessions, _providers) = mpsc::channel();
     let (gate, opens) = mpsc::channel();
-    let queued = Queued::default();
-    let (mut engine, thread) = restored(
-        "restored-queue",
-        Box::new(Spawn {
-            launches: Default::default(),
-            told: Default::default(),
-            sessions,
-            answers: Answers::default(),
-            queued: queued.clone(),
-            gate: Some(Arc::new(Mutex::new(opens))),
-            can_queue: None,
-            controls: Controls::default(),
-            installed: Installed::default(),
-        }),
-    );
+    let (spawn, _providers) = Spawn::new(Some(Arc::new(Mutex::new(opens))));
+    let queued = spawn.queued.clone();
+    let (mut engine, thread) = restored("restored-queue", Box::new(spawn));
     let _ = engine.send(thread, "first".into());
     assert!(engine.thread(thread).unwrap().starting());
     assert!(engine.queue(thread, "second".into()), "queued, not refused");
@@ -2697,24 +2770,15 @@ fn prompts_queued_while_the_agent_starts_wait_for_it() {
 /// ahead ends first.
 #[test]
 fn prompts_wait_for_a_provider_that_cannot_queue_yet() {
-    let (sessions, providers) = mpsc::channel();
     let (gate, opens) = mpsc::channel();
-    let queued = Queued::default();
+    let (spawn, providers) = Spawn::new(Some(Arc::new(Mutex::new(opens))));
+    let queued = spawn.queued.clone();
     let can_queue = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (mut engine, thread) = restored(
-        "restored-cannot-queue",
-        Box::new(Spawn {
-            launches: Default::default(),
-            told: Default::default(),
-            sessions,
-            answers: Answers::default(),
-            queued: queued.clone(),
-            gate: Some(Arc::new(Mutex::new(opens))),
-            can_queue: Some(can_queue.clone()),
-            controls: Controls::default(),
-            installed: Installed::default(),
-        }),
-    );
+    let spawn = Spawn {
+        can_queue: Some(can_queue.clone()),
+        ..spawn
+    };
+    let (mut engine, thread) = restored("restored-cannot-queue", Box::new(spawn));
     let _ = engine.send(thread, "first".into());
     assert!(engine.queue(thread, "second".into()));
     assert!(engine.queue(thread, "third".into()));
@@ -5525,10 +5589,10 @@ fn gone(address: &Path) {
 }
 
 /// A window that asks for a restart sees it through: restarting, then
-/// restarted once it reaches the successor, with the version it runs.
-// A successor takes the store as `exec` hands it over (Unix): a Windows
-// Server waits for its predecessor's process to end, which a test's own
-// thread never does.
+/// restarted once it reaches the successor, the same boot on another
+/// Server process, with the version it runs.
+// The successor listens where `exec` would have it (Unix): the old
+// Server's named pipe outlives it in a test's process on Windows.
 #[cfg(unix)]
 #[test]
 fn a_window_sees_its_restart_through() {
@@ -5545,11 +5609,7 @@ fn a_window_sees_its_restart_through() {
 
     window.restart_server(here, When::Now).unwrap();
     assert_eq!(window.server_restart(here), Some(&ServerRestart::Restarting));
-    harness
-        .relaunched
-        .recv_timeout(PATIENCE)
-        .unwrap();
-    assert_eq!(harness.server.join().unwrap(), 0);
+    let restart::Relaunched { taken, .. } = harness.relaunched.recv_timeout(PATIENCE).unwrap();
     pump_until(&mut window, |window| {
         matches!(
             window.server(here),
@@ -5564,7 +5624,8 @@ fn a_window_sees_its_restart_through() {
     // `exec` closes the old Server's sockets; this thread's stay open.
     gone(&harness.address);
     gone(&harness.api);
-    let _successor = serve_in(harness.dir.clone(), None);
+    let base = harness.dir.join("threads");
+    let _successor = restart::serve_successor(harness, taken, &base);
     pump_until(&mut window, |window| {
         window.server_restart(here) != Some(&ServerRestart::Restarting)
     });
@@ -5577,10 +5638,10 @@ fn a_window_sees_its_restart_through() {
 }
 
 /// A restart the window does not see come back in time reads as failed,
-/// with why, rather than as nothing at all; back at last, restarted.
-// A successor takes the store as `exec` hands it over (Unix): a Windows
-// Server waits for its predecessor's process to end, which a test's own
-// thread never does.
+/// with why, rather than as nothing at all; back at last, on the same boot
+/// in another Server process, restarted.
+// The successor listens where `exec` would have it (Unix): the old
+// Server's named pipe outlives it in a test's process on Windows.
 #[cfg(unix)]
 #[test]
 fn a_restart_not_back_in_time_reads_failed_until_it_is() {
@@ -5597,10 +5658,7 @@ fn a_restart_not_back_in_time_reads_failed_until_it_is() {
     });
 
     window.restart_server(here, When::Now).unwrap();
-    harness
-        .relaunched
-        .recv_timeout(PATIENCE)
-        .unwrap();
+    let restart::Relaunched { taken, .. } = harness.relaunched.recv_timeout(PATIENCE).unwrap();
     clock.advance(Duration::from_secs(29));
     window.pump();
     assert_eq!(window.server_restart(here), Some(&ServerRestart::Restarting));
@@ -5612,11 +5670,11 @@ fn a_restart_not_back_in_time_reads_failed_until_it_is() {
         window.server_restart(here)
     );
 
-    // Back at last on a new boot: it did restart, and now reads so.
-    assert_eq!(harness.server.join().unwrap(), 0);
+    // Back at last: it did restart, and now reads so.
     gone(&harness.address);
     gone(&harness.api);
-    let _successor = serve_in(harness.dir.clone(), None);
+    let base = harness.dir.join("threads");
+    let _successor = restart::serve_successor(harness, taken, &base);
     pump_until(&mut window, |window| {
         matches!(
             window.server_restart(here),

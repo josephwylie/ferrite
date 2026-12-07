@@ -1337,6 +1337,11 @@ pub enum ServerMessage {
         /// measures from it (`clock::ServerClock`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         now_ms: Option<i64>,
+        /// This Server process, unlike every other: a restart that hands
+        /// the boot to its successor keeps `boot_id` and changes this.
+        /// Absent from a Server from before restarts did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
     },
     Snapshot(Snapshot),
     /// A watched Thread's log, from its start or after `after`.
@@ -2669,6 +2674,7 @@ pub fn welcome(
     uptime_ms: u64,
     server_id: crate::server::ServerId,
     now_ms: i64,
+    instance: String,
 ) -> ServerMessage {
     ServerMessage::Welcome {
         generation: GENERATION,
@@ -2682,6 +2688,7 @@ pub fn welcome(
         uptime_ms: Some(uptime_ms),
         server_id: Some(server_id),
         now_ms: Some(now_ms),
+        instance: Some(instance),
     }
 }
 

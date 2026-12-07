@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Wake, Waker};
 use std::time::{Duration, Instant};
 
+use ferrite_engine::api::tools::Tools;
 use ferrite_engine::api::Api;
 use ferrite_engine::engine::{Engine, Reopened};
 use ferrite_engine::connection::{self, ClientId, Connection, Heard, Ring};
@@ -52,6 +53,7 @@ mod delegates;
 mod drive;
 mod factory;
 mod github;
+mod handoff;
 pub mod peers;
 mod pr_watch;
 mod render;
@@ -96,6 +98,27 @@ pub struct Options {
     /// `--after <pid>`: the Server this one replaces, on Windows, where a
     /// restart cannot `exec`. It must be gone before the Store is claimed.
     pub after: Option<u32>,
+    /// `--handoff <file>`: what the Server this one replaces handed over
+    /// (`handoff`). Without it, no hand-off is read.
+    pub handoff: Option<PathBuf>,
+}
+
+impl Options {
+    /// `server [--after <pid>] [--handoff <file>]`, on this machine's Store.
+    pub fn from_args(args: &[String], version: &str) -> Self {
+        let value = |flag: &str| {
+            args.iter()
+                .position(|arg| arg == flag)
+                .and_then(|at| args.get(at + 1))
+        };
+        Self {
+            store: store_dir(),
+            settings_dir: settings_dir(),
+            version: version.into(),
+            after: value("--after").and_then(|pid| pid.parse().ok()),
+            handoff: value("--handoff").map(PathBuf::from),
+        }
+    }
 }
 
 /// `ferrited` (ADR 0026): the Server alone, for a machine a window reaches
@@ -110,16 +133,7 @@ pub fn ferrited(args: &[String]) -> i32 {
             println!("ferrited {}", env!("CARGO_PKG_VERSION"));
             0
         }
-        Some("server") => run(Options {
-            store: store_dir(),
-            settings_dir: settings_dir(),
-            version: env!("CARGO_PKG_VERSION").into(),
-            after: args
-                .iter()
-                .position(|arg| arg == "--after")
-                .and_then(|at| args.get(at + 1))
-                .and_then(|pid| pid.parse().ok()),
-        }),
+        Some("server") => run(Options::from_args(args, env!("CARGO_PKG_VERSION"))),
         Some("remote") => remote::cli(&args[2..], &store_dir(), &executable),
         Some("--remote-terminal") => ferrite_core::machine::remote::terminal_dispatch(args).unwrap_or(2),
         Some("api-bridge") => bridge::api(&store_dir()),
@@ -148,9 +162,12 @@ const USAGE_SERVICE: &str = "";
 pub fn run(options: Options) -> i32 {
     ferrite_core::diagnostics::open_server(&options.settings_dir);
     ferrite_core::login_shell::adopt_login_environment();
-    if let Some(pid) = options.after {
-        wait_for_exit(pid);
-    }
+    let taken = options
+        .handoff
+        .as_deref()
+        .map(|file| handoff::take(file, options.after))
+        .unwrap_or_default();
+    taken.wait_for_predecessor(options.after);
     let store = match Store::open(&options.store) {
         Ok(store) => store,
         Err(error) => {
@@ -162,6 +179,7 @@ pub fn run(options: Options) -> i32 {
         ferrite_core::log!("server: not starting: another Ferrite server holds this store");
         return 0;
     }
+    handoff::clear(&options.store);
     let id = match server_id::open(&options.store) {
         Ok(id) => id,
         Err(error) => {
@@ -169,7 +187,6 @@ pub fn run(options: Options) -> i32 {
             return 1;
         }
     };
-    let reopen = launch_threads(&store);
     let listener = match link::listen(&link::address(&options.store)) {
         Ok(listener) => listener,
         Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
@@ -198,14 +215,15 @@ pub fn run(options: Options) -> i32 {
     let (renderer, renders) = render::remote();
     let (browser_client, browser_requests) = ferrite_core::browser::channel();
     let (heard, hear) = mpsc::channel();
+    let tools = Tools::new(heard.clone());
     let spawner = Spawn {
         browser: Some(browser_client),
         api: api.is_some().then_some(api_address),
-        api_tools: Some(ferrite_engine::api::tools::Tools::new(heard.clone())),
+        api_tools: Some(tools.clone()),
         ..Spawn::new(defaults.clone(), Some(Arc::new(renderer)))
     };
-    let mut engine = match Engine::try_new(store, Box::new(spawner)) {
-        Ok(engine) => engine,
+    let (mut engine, reopen, carried) = match handoff::start(store, Box::new(spawner), taken) {
+        Ok(started) => started,
         Err(error) => {
             ferrite_core::log!("server: cannot open the workspace registry: {error}");
             return 1;
@@ -228,8 +246,9 @@ pub fn run(options: Options) -> i32 {
     };
     let mut server = Server::new(engine, info, id, renders, defaults, options.settings_dir, heard);
     server.browser_requests = browser_requests;
+    server.tools = tools;
     server.apply_settings(&settings);
-    revive_launch(&mut server.engine, reopen);
+    server.boot(carried, reopen);
     ferrite_core::log!(
         "server: {} listening, boot {}",
         server.info.version,
@@ -411,9 +430,6 @@ struct Client {
     watching: BTreeSet<ThreadId>,
 }
 
-/// How a Server starts its successor, given the executable.
-type Relaunch = dyn FnMut(&std::path::Path) -> io::Result<()>;
-
 /// A file search a Session is answering: who asked, in which command.
 type Search = (
     ClientId,
@@ -522,14 +538,24 @@ struct Server {
     settings_dir: PathBuf,
     /// `stop` was asked for: at once, or once every agent is idle.
     stopping: Option<When>,
-    /// `restart` was asked for, likewise.
-    restarting: Option<When>,
+    /// `restart` was asked for, likewise, and how far it has come.
+    restart: Option<handoff::Restart>,
+    /// How long a restart that is due waits for every Thread to be frozen
+    /// ([`handoff::QUIESCE`], or a test's).
+    quiesce: Duration,
+    /// This process among every Server's (`welcome`): a restart that hands
+    /// the boot on keeps the boot and changes this.
+    instance: String,
+    /// Where every Session's tools are bound: a restart hurries the ones
+    /// that wait.
+    tools: Tools,
     /// The automation API's connections, waits and subscriptions.
     api: Api,
     /// The operator's Provider, for a `thread.start` that names none.
     default_provider: Provider,
-    /// How this Server starts its successor (`relaunch`; a test's own).
-    relaunch: Box<Relaunch>,
+    /// How this Server starts its successor (`handoff::relaunch`; a
+    /// test's own).
+    relaunch: Box<handoff::Relaunch>,
     /// The self-hosted forges a review's pull request is read from.
     forge: ferrite_reviewr::config::PluginConfig,
     /// Every Project's Factory (ADR 0037), stepped once a pass.
@@ -596,6 +622,7 @@ impl Server {
         let browser = browser::load(engine.browser_store());
         let browser_disk = browser::Disk::new(engine.browser_store().clone());
         let factory = factory::load(engine.browser_store().dir());
+        let tools = Tools::new(heard.clone());
         Self {
             engine,
             info,
@@ -629,10 +656,13 @@ impl Server {
             swept: Instant::now(),
             defaults,
             stopping: None,
-            restarting: None,
+            restart: None,
+            quiesce: handoff::QUIESCE,
+            instance: handoff::instance(),
+            tools,
             api: Api::default(),
             default_provider: Provider::Claude,
-            relaunch: Box::new(relaunch),
+            relaunch: Box::new(handoff::relaunch),
             forge: Default::default(),
             factory,
             told_factory: None,
@@ -736,12 +766,8 @@ impl Server {
                     return 0;
                 }
             }
-            if let Some(when) = self.restarting {
-                if when == When::Now || self.engine.idle() {
-                    if let Some(code) = self.restart(when) {
-                        return code;
-                    }
-                }
+            if let Some(code) = self.serve_restart() {
+                return code;
             }
         }
     }
@@ -790,6 +816,7 @@ impl Server {
                     uptime,
                     self.id.clone(),
                     (self.clock)(),
+                    self.instance.clone(),
                 );
                 let accepted = !matches!(welcome, ServerMessage::Welcome { error: Some(_), .. });
                 let _ = client.connection.send(welcome);
@@ -1372,9 +1399,9 @@ impl Server {
                 self.read_off_pump(id, request, move || github::list(&*github, &ask));
                 return;
             }
-            Op::Restart { when } => match self.successor() {
+            Op::Restart { when } => match handoff::successor() {
                 Ok(_) => {
-                    self.restarting = Some(*when);
+                    self.ask_restart(*when);
                     Ok(None)
                 }
                 Err(error) => Err(failed(error)),
@@ -1693,9 +1720,14 @@ impl Server {
         changes
     }
 
-    /// Close every pending Decision for the clients: this Server is going.
-    fn close_decisions(&mut self) {
-        for (thread, handle) in std::mem::take(&mut self.decisions) {
+    /// Close for the clients each pending Decision of a Thread `going`
+    /// says ends with this Server.
+    fn close_decisions(&mut self, going: impl Fn(ThreadId) -> bool) {
+        let (closed, kept) = std::mem::take(&mut self.decisions)
+            .into_iter()
+            .partition(|(thread, _)| going(*thread));
+        self.decisions = kept;
+        for (thread, handle) in closed {
             self.say(ServerMessage::DecisionClosed {
                 thread,
                 handle,
@@ -1735,7 +1767,7 @@ impl Server {
     /// Flush every writer and end every Session without parking it: the
     /// open markers stay, so the next Server resumes the same Threads.
     fn stop(&mut self) {
-        self.close_decisions();
+        self.close_decisions(|_| true);
         self.say(ServerMessage::Stopping);
         self.halt();
     }
@@ -1758,95 +1790,14 @@ impl Server {
     fn halt(&mut self) {
         self.engine.halt_sessions();
         self.sign_ins.clear();
+        self.let_clients_go();
+    }
+
+    /// Let every client go once it has heard the last words.
+    fn let_clients_go(&mut self) {
         let deadline = Instant::now() + LAST_WORDS;
         for (_, client) in std::mem::take(&mut self.clients) {
             client.connection.finish(deadline);
-        }
-    }
-}
-
-impl Server {
-    /// What a restart starts: this executable, as it is on disk now. An
-    /// update may have replaced it — that is the point — but one that is
-    /// gone would leave no Server at all.
-    fn successor(&self) -> io::Result<PathBuf> {
-        let executable = std::env::current_exe()?;
-        if executable.exists() {
-            Ok(executable)
-        } else {
-            Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "this server's executable is gone",
-            ))
-        }
-    }
-
-    /// Restart into this executable: windows hear it, every Session ends
-    /// as on SIGTERM (a turn cut off reads interrupted when it is revived),
-    /// and the successor revives the open Threads. `None` when it cannot,
-    /// and this Server keeps running.
-    fn restart(&mut self, when: When) -> Option<i32> {
-        self.restarting = None;
-        let executable = match self.successor() {
-            Ok(executable) => executable,
-            Err(error) => {
-                ferrite_core::log!("server: not restarting: {error}");
-                return None;
-            }
-        };
-        ferrite_core::log!("server: restarting ({when:?})");
-        self.close_decisions();
-        self.say(ServerMessage::Restarting { when });
-        self.halt();
-        match (self.relaunch)(&executable) {
-            Ok(()) => Some(0),
-            Err(error) => {
-                // Sessions are already gone: a failure exit has launchd or
-                // systemd (or the next window) start a Server again.
-                ferrite_core::log!("server: could not restart: {error}");
-                Some(1)
-            }
-        }
-    }
-}
-
-/// Start the successor. On Unix the same process becomes it (`exec`: same
-/// pid, so launchd and systemd see no exit; the Store's claim is
-/// close-on-exec, so the new image takes it). On Windows, a detached
-/// Server that waits for this one to exit before it claims the Store.
-fn relaunch(executable: &std::path::Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        Err(std::process::Command::new(executable).arg("server").exec())
-    }
-    #[cfg(not(unix))]
-    {
-        let pid = std::process::id().to_string();
-        ferrite_core::server::agent::start_detached(executable, &["--after", &pid])
-    }
-}
-
-/// Wait for the Server this one replaces to exit.
-fn wait_for_exit(pid: u32) {
-    #[cfg(unix)]
-    // SAFETY: signal 0 only asks whether the process exists.
-    while unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::Threading::{
-            OpenProcess, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE,
-        };
-        // SAFETY: a handle opened only to wait on, and closed after.
-        unsafe {
-            let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
-            if !process.is_null() {
-                WaitForSingleObject(process, INFINITE);
-                CloseHandle(process);
-            }
         }
     }
 }

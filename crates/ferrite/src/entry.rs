@@ -17,16 +17,10 @@ pub fn run() {
     // `ferrite server` is the headless Server the window attaches to (ADR
     // 0025): it never starts a window, Chromium or the self-update.
     if args.get(1).map(String::as_str) == Some("server") {
-        std::process::exit(ferrite_server::run(ferrite_server::Options {
-            store: store_dir(),
-            settings_dir: settings_dir(),
-            version: env!("CARGO_PKG_VERSION").into(),
-            after: args
-                .iter()
-                .position(|arg| arg == "--after")
-                .and_then(|at| args.get(at + 1))
-                .and_then(|pid| pid.parse().ok()),
-        }));
+        std::process::exit(ferrite_server::run(ferrite_server::Options::from_args(
+            &args,
+            env!("CARGO_PKG_VERSION"),
+        )));
     }
     // `ferrite thread list`, `ferrite agent prompt …`, `ferrite --skill`:
     // the automation API's CLI (ADR 0027), which never starts a window.

@@ -1,0 +1,297 @@
+//! A restart that hands every open Thread to the Server that replaces this
+//! one (`handoff`): its window reattaches to the same boot and resumes as
+//! if it had never gone, and its agents never stopped. One that cannot be
+//! handed over carries on here; a Thread that cannot be frozen in time is
+//! ended and reopened, as before.
+
+use super::*;
+pub(super) use crate::handoff::Taken;
+use ferrite_core::protocol::WireOutcome;
+use ferrite_engine::engine::EngineHandoff;
+use ferrite_engine::providers::handoff::Transferred;
+
+/// What a test Server's restart started in place of a process: the
+/// hand-off, taken as a successor takes it.
+pub(super) struct Relaunched {
+    pub executable: PathBuf,
+    pub taken: Taken,
+}
+
+/// The successor of a test Server: this process, which takes the hand-off
+/// as soon as it is written, and hands it to the test to serve.
+pub(super) struct InProcess {
+    pub executable: PathBuf,
+    pub relaunched: Sender<Relaunched>,
+}
+
+impl handoff::Successor for InProcess {
+    fn transfer(&self, handoff: &EngineHandoff) -> io::Result<EngineHandoff<Transferred>> {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Threading::GetCurrentProcess;
+            // SAFETY: this process's pseudo-handle, valid for the call.
+            handoff.transfer(unsafe {
+                std::os::windows::io::BorrowedHandle::borrow_raw(GetCurrentProcess())
+            })
+        }
+        #[cfg(unix)]
+        {
+            Ok(handoff.transfer())
+        }
+    }
+
+    fn predecessor(&self) -> io::Result<Option<Transferred>> {
+        Ok(None)
+    }
+
+    fn taken(&mut self, file: &Path) -> io::Result<()> {
+        let taken = handoff::take(file, None);
+        self.relaunched
+            .send(Relaunched {
+                executable: self.executable.clone(),
+                taken,
+            })
+            .map_err(|_| io::Error::other("the test is gone"))
+    }
+
+    fn replace(&mut self, _: &EngineHandoff) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The Server `harness`'s restart handed its boot to, on the same Store
+/// once the old one is gone, listening at the addresses `base` names: in
+/// one process the old Server's listeners keep their names.
+pub(super) fn serve_successor(harness: Harness, taken: Taken, base: &Path) -> Harness {
+    assert_eq!(harness.server.join().unwrap(), 0, "the old Server went");
+    std::fs::create_dir_all(base).unwrap();
+    launch(
+        harness.dir,
+        base,
+        (harness.spawn, harness.sessions),
+        taken,
+        Tuning::default(),
+        Box::new(|_| {}),
+    )
+}
+
+/// Take what arrives until the Server lets this window go.
+fn until_let_go(window: &mut Window) {
+    while let Ok(message) = window.client.messages.recv_timeout(PATIENCE) {
+        window.receive(message);
+    }
+}
+
+fn heard(thread: ThreadId, text: &'static str) -> impl Fn(&Window) -> bool {
+    move |window| window.said(thread).iter().any(|said| said.contains(text))
+}
+
+fn turn_ended() -> SessionEvent {
+    SessionEvent::TurnEnded {
+        outcome: ferrite_core::TurnOutcome::Completed,
+        cost_usd: None,
+    }
+}
+
+/// The lines of `thread`'s log, in the Store in `dir`, that hold `text`.
+fn logged(dir: &Path, thread: ThreadId, text: &str) -> usize {
+    let log = dir.join("threads").join(thread.to_string()).join("log.jsonl");
+    std::fs::read_to_string(log)
+        .unwrap()
+        .lines()
+        .filter(|line| line.contains(text))
+        .count()
+}
+
+/// The hand-off files left in the Store in `dir`.
+fn handoffs(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir.join("threads"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("handoff-"))
+        .collect()
+}
+
+/// Mid-turn, with a Decision pending and a prompt in its provider's queue,
+/// a restart hands the Thread over: the window reattaches to the same boot
+/// on another process and resumes from the ring with no history read
+/// again; the turn goes on to its end, the Decision is answered across the
+/// restart and reaches the provider, the queued prompt starts as the
+/// operator's, and the log holds each record once.
+#[test]
+fn a_restart_hands_a_turn_over_and_the_window_resumes_as_if_never_gone() {
+    let dir = scratch("handover");
+    let harness = serve_in(dir.clone(), None);
+    let mut window = attach(&harness.address);
+    let (thread, provider) = open(&mut window, &harness);
+    window.watch(thread, None);
+    window.command(2, Op::Send { thread, text: "go".into() });
+    told_prompts(&harness, 1);
+    provider.send(text("BEFORE-RESTART ")).unwrap();
+    provider.send(decision()).unwrap();
+    let handle = pending_handle(&mut window, thread, None);
+    let queued = window.command(3, Op::Queue { thread, text: "QUEUED-PROMPT".into() });
+    assert!(matches!(queued, ServerMessage::Reply { error: None, .. }), "{queued:?}");
+    let client_id = harness.queued.lock().unwrap()[0].clone();
+    window.until(heard(thread, "BEFORE-RESTART"));
+    assert!(!heard(thread, "QUEUED-PROMPT")(&window), "not started yet");
+
+    let reply = window.command(4, Op::Restart { when: When::Now });
+    assert!(matches!(reply, ServerMessage::Reply { error: None, .. }), "{reply:?}");
+    let Relaunched { taken, .. } = harness.relaunched.recv_timeout(PATIENCE).unwrap();
+    until_let_go(&mut window);
+    assert!(window.closed().is_empty(), "its Decision stays pending: {:?}", window.closed());
+    assert!(handoffs(&dir).is_empty(), "the hand-off was taken");
+    // The provider runs on while no Server reads it.
+    provider.send(text("AFTER-RESTART ")).unwrap();
+
+    let Window {
+        mut mirrors,
+        boot_id,
+        instance,
+        ..
+    } = window;
+    let after = mirrors.seq(thread).unwrap();
+    let successor = serve_successor(harness, taken, &dir.join("next"));
+    let mut back = attach(&successor.address);
+    assert_eq!(back.boot_id, boot_id, "the same boot");
+    assert_ne!(back.instance, instance, "another Server process");
+    std::mem::swap(&mut back.mirrors, &mut mirrors);
+    back.watch(thread, Some(Resume { boot_id, after }));
+    back.until(heard(thread, "AFTER-RESTART"));
+    assert_eq!(back.histories, 0, "resumed from the ring");
+
+    assert_eq!(pending_handle(&mut back, thread, None), handle);
+    let answered = back.command(5, allow(thread, &handle));
+    assert!(matches!(answered, ServerMessage::Reply { error: None, .. }), "{answered:?}");
+    assert_eq!(successor.answers.lock().unwrap().len(), 1, "it reached the provider");
+    provider.send(turn_ended()).unwrap();
+    provider
+        .send(SessionEvent::Queue(ferrite_core::QueueEvent::Started {
+            historical: false,
+            client_id,
+            text: None,
+        }))
+        .unwrap();
+    back.until(heard(thread, "QUEUED-PROMPT"));
+
+    back.command(6, Op::Stop { when: When::Now });
+    assert_eq!(successor.server.join().unwrap(), 0);
+    for text in [
+        "\"text\":\"go\"",
+        "BEFORE-RESTART",
+        "AFTER-RESTART",
+        "turn_ended",
+        "QUEUED-PROMPT",
+    ] {
+        assert_eq!(logged(&dir, thread, text), 1, "{text} logged once");
+    }
+}
+
+/// A restart whose successor cannot be started thaws every Thread here:
+/// the same Server carries on, its windows told it did not restart, and
+/// its agents go on as before.
+#[test]
+fn a_restart_that_cannot_relaunch_carries_on_here() {
+    let harness = serve_configured(
+        scratch("handover-fails"),
+        None,
+        Tuning::default(),
+        Box::new(|server| {
+            server.relaunch = Box::new(|_, _| Err(io::Error::other("no successor")));
+        }),
+    );
+    let mut window = attach(&harness.address);
+    let (thread, provider) = open(&mut window, &harness);
+    window.watch(thread, None);
+    window.command(2, Op::Send { thread, text: "go".into() });
+    told_prompts(&harness, 1);
+    provider.send(text("BEFORE ")).unwrap();
+    window.until(heard(thread, "BEFORE"));
+
+    window.command(3, Op::Restart { when: When::Now });
+    window.until(|window| !window.notices.is_empty());
+    assert_eq!(window.notices, vec!["Ferrite did not restart".to_string()]);
+    provider.send(text("STILL HERE")).unwrap();
+    window.until(heard(thread, "STILL HERE"));
+    provider.send(turn_ended()).unwrap();
+    window.command(4, Op::Send { thread, text: "again".into() });
+    assert_eq!(told_prompts(&harness, 2)[1], "again");
+    assert!(handoffs(&harness.dir).is_empty(), "no hand-off is left behind");
+    window.command(5, Op::Stop { when: When::Now });
+    assert_eq!(harness.server.join().unwrap(), 0);
+}
+
+/// A Thread that still cannot be frozen when the quiesce runs out is left
+/// out: it ends, its Decision closes as `server_restart`, and the successor
+/// reopens it with nothing running, its turn read as interrupted, while the
+/// Thread handed over carries on.
+#[test]
+fn a_thread_not_frozen_in_time_ends_while_the_other_carries_on() {
+    let dir = scratch("handover-left");
+    let harness = serve_configured(
+        dir.clone(),
+        None,
+        Tuning::default(),
+        Box::new(|server| server.quiesce = Duration::from_millis(300)),
+    );
+    let mut window = attach(&harness.address);
+    let (handed, handed_provider) = open(&mut window, &harness);
+    let (left, left_provider) = open(&mut window, &harness);
+    harness.spawn.parked.busy.lock().unwrap().insert(1);
+    window.watch(handed, None);
+    window.watch(left, None);
+    window.command(2, Op::Send { thread: handed, text: "go".into() });
+    window.command(3, Op::Send { thread: left, text: "go".into() });
+    told_prompts(&harness, 2);
+    handed_provider.send(text("HANDED ")).unwrap();
+    left_provider.send(text("LEFT ")).unwrap();
+    left_provider.send(decision()).unwrap();
+    pending_handle(&mut window, left, None);
+    window.until(heard(handed, "HANDED"));
+
+    window.command(4, Op::Restart { when: When::Now });
+    let Relaunched { taken, .. } = harness.relaunched.recv_timeout(PATIENCE).unwrap();
+    until_let_go(&mut window);
+    assert_eq!(window.closed(), vec![ClosedBy::ServerRestart]);
+    assert!(left_provider.send(text("UNHEARD")).is_err(), "its Session ended");
+    handed_provider.send(text("CARRIED ON")).unwrap();
+
+    let successor = serve_successor(harness, taken, &dir.join("next"));
+    let mut back = attach(&successor.address);
+    back.watch(handed, None);
+    back.watch(left, None);
+    back.until(heard(handed, "CARRIED ON"));
+    back.until(heard(left, "LEFT"));
+    back.until(|window| {
+        window
+            .digest(left)
+            .is_some_and(|digest| matches!(digest.outcome, Some(WireOutcome::Interrupted)))
+    });
+    let view = back.mirrors.view(left).unwrap();
+    assert!(view.activity().decisions().is_empty(), "its Decision went with it");
+    assert!(
+        successor.sessions.try_recv().is_err(),
+        "it reopens with nothing running"
+    );
+    back.command(5, Op::Stop { when: When::Now });
+    assert_eq!(successor.server.join().unwrap(), 0);
+}
+
+/// `stop` hands nothing over: every Session ends, as before.
+#[test]
+fn stop_now_still_ends_every_session() {
+    let harness = start("stop-ends");
+    let mut window = attach(&harness.address);
+    let (thread, provider) = open(&mut window, &harness);
+    window.watch(thread, None);
+    window.command(2, Op::Send { thread, text: "go".into() });
+    told_prompts(&harness, 1);
+
+    window.command(3, Op::Stop { when: When::Now });
+    assert_eq!(harness.server.join().unwrap(), 0);
+    assert!(provider.send(text("UNHEARD")).is_err(), "its Session ended");
+    assert!(harness.relaunched.try_recv().is_err(), "nothing was handed over");
+    assert!(handoffs(&harness.dir).is_empty());
+}

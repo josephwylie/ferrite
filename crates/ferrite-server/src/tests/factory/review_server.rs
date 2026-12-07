@@ -313,19 +313,9 @@ fn interrogate_a_workflow_read_blocks_the_pump_on_skills_discovery() {
     let listener = link::listen(&address).unwrap();
     let api = ferrite_engine::api::address(&store);
     let api_listener = link::listen(&api).unwrap();
-    let (sessions, started) = mpsc::channel();
+    let (inner, started) = Spawn::new(None);
     let spawn = HungDiscovery {
-        inner: Spawn {
-            installed: Installed::default(),
-            sessions,
-            launches: Launches::default(),
-            told: Default::default(),
-            answers: Answers::default(),
-            queued: Queued::default(),
-            gate: None,
-            can_queue: None,
-            controls: Controls::default(),
-        },
+        inner,
         held: Vec::new(),
     };
     let settings_dir = dir.clone();

@@ -164,6 +164,7 @@ fn browser_annotation_upload_does_not_wait_for_socket_and_keeps_following_messag
                 0,
                 ServerId::new("s-1"),
                 0,
+                "i-1".into(),
             ),
         )
         .unwrap();
