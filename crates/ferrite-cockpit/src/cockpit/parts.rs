@@ -497,9 +497,7 @@ impl CockpitView {
                 .binding
                 .permission_mode()
                 .unwrap_or_else(|| {
-                    self.prefs
-                        .settings
-                        .permission_mode_for(draft.binding.provider().provider)
+                    self.permission_mode_for(machine, draft.binding.provider().provider, cx)
                 })
                 .to_string(),
         }

@@ -209,6 +209,33 @@ impl Default for ServerDefaults {
     }
 }
 
+impl ServerDefaults {
+    pub fn permission_mode_for(&self, provider: Provider) -> &str {
+        resolve_permission_mode(
+            provider,
+            self.claude_permission_mode.as_deref(),
+            &self.codex_approval_policy,
+            self.grok_permission_mode.as_deref(),
+            self.gemini_permission_mode.as_deref(),
+        )
+    }
+}
+
+fn resolve_permission_mode<'a>(
+    provider: Provider,
+    claude: Option<&'a str>,
+    codex: &'a str,
+    grok: Option<&'a str>,
+    gemini: Option<&'a str>,
+) -> &'a str {
+    match provider {
+        Provider::Claude => claude.unwrap_or("default"),
+        Provider::Codex => codex,
+        Provider::Grok => grok.unwrap_or("default"),
+        Provider::Gemini => gemini.unwrap_or("default"),
+    }
+}
+
 fn is_on(on: &bool) -> bool {
     *on
 }
@@ -517,17 +544,15 @@ impl Settings {
         }
     }
 
-    /// The reasoning effort a new Thread on `provider` starts with; `None`
-    /// is that provider's own default.
-    /// The permission mode new Threads on `provider` start in: Claude's
-    /// mode (`default` unless one is set), Codex's approval policy.
+    /// The permission mode new Threads on `provider` start in.
     pub fn permission_mode_for(&self, provider: Provider) -> &str {
-        match provider {
-            Provider::Claude => self.claude_permission_mode.as_deref().unwrap_or("default"),
-            Provider::Codex => &self.codex_approval_policy,
-            Provider::Grok => self.grok_permission_mode.as_deref().unwrap_or("default"),
-            Provider::Gemini => self.gemini_permission_mode.as_deref().unwrap_or("default"),
-        }
+        resolve_permission_mode(
+            provider,
+            self.claude_permission_mode.as_deref(),
+            &self.codex_approval_policy,
+            self.grok_permission_mode.as_deref(),
+            self.gemini_permission_mode.as_deref(),
+        )
     }
 
     /// The permission mode in which `provider`'s agent goes on without
@@ -906,6 +931,33 @@ mod tests {
         assert!(settings.sounds_for(Provider::Claude) && settings.sounds_for(Provider::Codex));
         assert!(settings.system_notifications);
         assert_eq!(settings.allowance_warnings, [80, 95]);
+    }
+
+    #[test]
+    fn server_defaults_permission_mode_matches_settings_for_every_provider() {
+        let default_settings = Settings::default();
+        let default_server = ServerDefaults::default();
+        for provider in Provider::ALL {
+            assert_eq!(
+                default_server.permission_mode_for(provider),
+                default_settings.permission_mode_for(provider)
+            );
+        }
+
+        let custom = Settings {
+            claude_permission_mode: Some("bypassPermissions".into()),
+            codex_approval_policy: "never".into(),
+            grok_permission_mode: Some("auto".into()),
+            gemini_permission_mode: Some("dangerously-skip-permissions".into()),
+            ..Settings::default()
+        };
+        let custom_server = custom.server_defaults();
+        for provider in Provider::ALL {
+            assert_eq!(
+                custom_server.permission_mode_for(provider),
+                custom.permission_mode_for(provider)
+            );
+        }
     }
 
     /// A provider's mute silences only its own Threads, and turning sounds

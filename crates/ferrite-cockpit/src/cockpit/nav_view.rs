@@ -720,6 +720,7 @@ impl CockpitView {
                     draft.binding.choose_project(project);
                     draft.error = None;
                 });
+                self.notify_part(parts::Part::Pane(self.panes[index].identity), cx);
             }
         }
         cx.notify();

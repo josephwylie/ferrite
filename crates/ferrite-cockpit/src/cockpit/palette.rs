@@ -1299,11 +1299,12 @@ impl CockpitView {
         if let Some((draft, next)) = self.panes.get(self.focused(cx)).and_then(|pane| {
             let id = pane.identity.draft()?;
             let draft = pane.read(cx).draft()?;
+            let machine = draft.binding.project().machine();
             let provider = draft.binding.provider().provider;
             let current = draft
                 .binding
                 .permission_mode()
-                .unwrap_or_else(|| self.prefs.settings.permission_mode_for(provider));
+                .unwrap_or_else(|| self.permission_mode_for(machine, provider, cx));
             let modes: Vec<String> = ferrite_core::runtime_mode::permission_modes(provider)
                 .into_iter()
                 .map(|choice| choice.value)

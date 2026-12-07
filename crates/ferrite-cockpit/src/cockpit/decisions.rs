@@ -118,10 +118,6 @@ impl CockpitView {
         Some(card_tail(Cards { kept_in, ..cards }))
     }
 
-    /// The head's provider and its context word: the sandbox its provider
-    /// announced for this Thread, else its permission mode (the Session's,
-    /// else the one it was spawned with). Settings' defaults are for the
-    /// next Session and never relabel this one.
     pub(super) fn decision_context(
         &self,
         thread: ThreadKey,
@@ -131,10 +127,9 @@ impl CockpitView {
             return (None, None);
         };
         let provider = open.provider();
-        let settings = &self.prefs.settings;
         let context = decision::context_label(
             open.permission_mode()
-                .unwrap_or(settings.permission_mode_for(provider)),
+                .unwrap_or_else(|| self.permission_mode_for(thread.machine(), provider, cx)),
             open.sandbox(),
         );
         (Some(provider), Some(context))

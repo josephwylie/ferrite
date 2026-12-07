@@ -97,11 +97,12 @@ impl CockpitView {
             ModeTarget::Draft(id) => {
                 let index = self.index_of(PaneIdentity::Draft(id))?;
                 let draft = self.panes[index].read(cx).draft()?;
+                let machine = draft.binding.project().machine();
                 let provider = draft.binding.provider().provider;
                 let current = draft
                     .binding
                     .permission_mode()
-                    .unwrap_or_else(|| self.prefs.settings.permission_mode_for(provider))
+                    .unwrap_or_else(|| self.permission_mode_for(machine, provider, cx))
                     .to_string();
                 ModeSegments::of_draft(id, provider, current)
             }
@@ -209,11 +210,12 @@ impl CockpitView {
             .index_of(PaneIdentity::Draft(draft))
             .and_then(|index| self.panes[index].read(cx).draft())
             .is_some_and(|binding| {
+                let machine = binding.binding.project().machine();
                 let provider = binding.binding.provider().provider;
                 let current = binding
                     .binding
                     .permission_mode()
-                    .unwrap_or_else(|| self.prefs.settings.permission_mode_for(provider));
+                    .unwrap_or_else(|| self.permission_mode_for(machine, provider, cx));
                 current == mode
             });
         if standing || !ferrite_ui::theme::mode_stops_asking(&mode) {

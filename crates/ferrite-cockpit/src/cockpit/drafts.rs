@@ -493,6 +493,7 @@ impl CockpitView {
             // back here.
             self.leave_destination();
             self.sync_panes(cx);
+            self.notify_part(parts::Part::Pane(identity), cx);
             cx.notify();
             return;
         }

@@ -10,12 +10,23 @@
 //! in there, from here (`Op::SignIn`, ADR 0051).
 
 use super::*;
+use ferrite_client::cockpit::ServerState;
 use ferrite_core::protocol::{CliAction, CliBinary, Done, SignInStep};
-use ferrite_settings::sign_in::{SignInEvent, SignInView};
 use ferrite_core::settings::ServerDefaults;
+use ferrite_settings::sign_in::{SignInEvent, SignInView};
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::OnceLock;
 
 type Answer<T> = Receiver<std::io::Result<T>>;
+
+#[derive(Default)]
+pub(crate) struct MachineDefaults {
+    cached: HashMap<MachineId, ServerDefaults>,
+    reading: HashMap<MachineId, Answer<ServerDefaults>>,
+    attached: HashSet<MachineId>,
+    sync_status: HashMap<String, setup_sync::Status>,
+}
 
 /// The machine Settings edits, what the window has asked of it and not yet
 /// heard, and the defaults and CLI versions it last heard.
@@ -43,14 +54,17 @@ pub(crate) struct Environment {
     /// The CLIs' versions as the machine last said (`--version`), for
     /// Settings › About, in `Provider::ALL` order.
     pub(super) cli_versions: Option<[SharedString; Provider::ALL.len()]>,
+    machine_defaults: MachineDefaults,
 }
 
 impl Environment {
     /// Settings edits `machine` from now: what was asked of the one before
     /// and heard from it is forgotten.
     fn edit(&mut self, machine: MachineId) {
+        let machine_defaults = std::mem::take(&mut self.machine_defaults);
         *self = Self {
             machine: Some(machine),
+            machine_defaults,
             ..Self::default()
         };
     }
@@ -203,7 +217,10 @@ impl CockpitView {
         };
         change(&mut defaults);
         if self.send_defaults(Some(defaults.clone()), cx) {
-            self.environment.defaults = Some(defaults);
+            self.environment.defaults = Some(defaults.clone());
+            if let Some(machine) = self.settings_machine(cx) {
+                self.cache_machine_defaults(machine, defaults, cx);
+            }
         }
         cx.notify();
     }
@@ -330,7 +347,7 @@ impl CockpitView {
     /// reply keeps the edits still in flight, so only the last one replaces
     /// what Settings shows; a write that failed is read back, so the rows
     /// show what the machine kept.
-    fn poll_defaults(&mut self, cx: &mut gpui::App) -> bool {
+    fn poll_defaults(&mut self, cx: &mut Context<Self>) -> bool {
         let mut landed = Vec::new();
         let mut waiting = Vec::new();
         for ask in std::mem::take(&mut self.environment.defaults_asked) {
@@ -358,7 +375,10 @@ impl CockpitView {
                         self.environment.defaults_error = None;
                     }
                     if self.environment.defaults_asked.is_empty() {
-                        self.environment.defaults = Some(defaults);
+                        self.environment.defaults = Some(defaults.clone());
+                        if let Some(machine) = self.settings_machine(cx) {
+                            self.cache_machine_defaults(machine, defaults, cx);
+                        }
                     }
                 }
                 Err(error) => {
@@ -373,10 +393,193 @@ impl CockpitView {
         heard
     }
 
+    pub(super) fn permission_mode_for(
+        &self,
+        machine: MachineId,
+        provider: Provider,
+        cx: &gpui::App,
+    ) -> &str {
+        if !self.elsewhere(machine, cx) {
+            return self.prefs.settings.permission_mode_for(provider);
+        }
+        static DEFAULT: OnceLock<ServerDefaults> = OnceLock::new();
+        self.environment.machine_defaults
+            .cached
+            .get(&machine)
+            .unwrap_or_else(|| DEFAULT.get_or_init(ServerDefaults::default))
+            .permission_mode_for(provider)
+    }
+
+    fn notify_machine_drafts(&self, machine: MachineId, cx: &mut Context<Self>) {
+        let drafts: Vec<PaneIdentity> = self
+            .panes
+            .iter()
+            .filter(|pane| {
+                pane.read(cx)
+                    .draft()
+                    .is_some_and(|draft| draft.binding.project().machine() == machine)
+            })
+            .map(|pane| pane.identity)
+            .collect();
+        for identity in drafts {
+            self.notify_part(parts::Part::Pane(identity), cx);
+        }
+    }
+
+    fn cache_machine_defaults(
+        &mut self,
+        machine: MachineId,
+        defaults: ServerDefaults,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.elsewhere(machine, cx) {
+            return;
+        }
+        self.environment.machine_defaults.reading.remove(&machine);
+        if self.environment.machine_defaults.cached.get(&machine) != Some(&defaults) {
+            self.environment.machine_defaults.cached.insert(machine, defaults);
+            self.notify_machine_drafts(machine, cx);
+        }
+    }
+
+    fn fetch_machine_defaults(&mut self, machine: MachineId, cx: &mut gpui::App) {
+        match self
+            .cockpit
+            .update(cx, |cockpit, _| cockpit.server_defaults(machine, None))
+        {
+            Ok(answer) => {
+                self.environment.machine_defaults.reading.insert(machine, answer);
+            }
+            Err(error) => {
+                ferrite_core::log!("could not read defaults for {machine:?}: {error}");
+            }
+        }
+    }
+
+    fn poll_machine_defaults(&mut self, cx: &mut Context<Self>) -> bool {
+        let (attached_remotes, remote_targets) = {
+            let cockpit = self.cockpit.read(cx);
+            let mut attached = HashSet::new();
+            let mut targets = Vec::new();
+            for machine in cockpit.machines() {
+                if cockpit.local(machine) {
+                    continue;
+                }
+                if matches!(cockpit.server(machine), Some(ServerState::Attached { .. })) {
+                    attached.insert(machine);
+                    if let Some(target) = cockpit.saved_as(machine).and_then(|key| key.0.clone()) {
+                        targets.push((machine, target));
+                    }
+                }
+            }
+            (attached, targets)
+        };
+
+        let mut heard = false;
+        self.environment.machine_defaults
+            .attached
+            .retain(|machine| attached_remotes.contains(machine));
+        self.environment.machine_defaults
+            .reading
+            .retain(|machine, _| attached_remotes.contains(machine));
+        let stale_cached: Vec<MachineId> = self
+            .environment
+            .machine_defaults
+            .cached
+            .keys()
+            .copied()
+            .filter(|machine| !attached_remotes.contains(machine))
+            .collect();
+        for machine in stale_cached {
+            self.environment.machine_defaults.cached.remove(&machine);
+            self.notify_machine_drafts(machine, cx);
+            heard = true;
+        }
+
+        let mut to_fetch = Vec::new();
+        for &machine in &attached_remotes {
+            if self.environment.machine_defaults.attached.insert(machine) {
+                to_fetch.push(machine);
+            }
+        }
+
+        let live_targets: HashSet<&str> = remote_targets
+            .iter()
+            .map(|(_, target)| target.as_str())
+            .collect();
+        self.environment.machine_defaults
+            .sync_status
+            .retain(|target, _| live_targets.contains(target.as_str()));
+        for (machine, target) in &remote_targets {
+            let status = self.setup_sync.read(cx).status(target);
+            let prev = self.environment.machine_defaults.sync_status.get(target);
+            if matches!(&status, Some(setup_sync::Status::InSync(_)))
+                && !matches!(prev, Some(setup_sync::Status::InSync(_)))
+                && !to_fetch.contains(machine)
+            {
+                to_fetch.push(*machine);
+            }
+            match status {
+                Some(status) => {
+                    self.environment.machine_defaults
+                        .sync_status
+                        .insert(target.clone(), status);
+                }
+                None => {
+                    self.environment.machine_defaults.sync_status.remove(target);
+                }
+            }
+        }
+
+        for machine in to_fetch {
+            self.fetch_machine_defaults(machine, cx);
+        }
+
+        let mut landed = Vec::new();
+        self.environment.machine_defaults
+            .reading
+            .retain(|machine, answer| match try_answer(answer) {
+                None => true,
+                Some(reply) => {
+                    landed.push((*machine, reply));
+                    false
+                }
+            });
+        for (machine, reply) in landed {
+            match reply {
+                Ok(defaults) => {
+                    let settings_busy = self.settings_machine(cx) == Some(machine)
+                        && !self.environment.defaults_asked.is_empty();
+                    if settings_busy {
+                        continue;
+                    }
+                    if self.environment.machine_defaults.cached.get(&machine) != Some(&defaults) {
+                        self.environment.machine_defaults.cached.insert(machine, defaults.clone());
+                        self.notify_machine_drafts(machine, cx);
+                        heard = true;
+                    }
+                    if self.settings_machine(cx) == Some(machine)
+                        && self.environment.defaults.is_some()
+                        && self.environment.defaults.as_ref() != Some(&defaults)
+                    {
+                        self.environment.defaults = Some(defaults);
+                        heard = true;
+                    }
+                }
+                Err(error) => {
+                    ferrite_core::log!("could not read defaults for {machine:?}: {error}");
+                }
+            }
+        }
+
+        heard
+    }
+
     /// What the machine answered since the pump last looked.
     pub(super) fn poll_environment(&mut self, cx: &mut Context<Self>) {
         let mut heard = false;
         heard |= self.poll_defaults(cx);
+        heard |= self.poll_machine_defaults(cx);
         if let Some(sheet) = self.sheets.read(cx).sign_in().cloned() {
             sheet.update(cx, |sheet, cx| sheet.poll(cx));
         }
