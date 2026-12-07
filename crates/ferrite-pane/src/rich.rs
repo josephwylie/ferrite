@@ -3256,3 +3256,113 @@ mod stream_fade_tests {
         draw(cx);
     }
 }
+
+#[cfg(test)]
+mod inline_image_tests {
+    use super::*;
+    use gpui::{div, Context, Render, TestAppContext, VisualTestContext};
+
+    struct ImageFixture {
+        cache: TextCache,
+        source: String,
+        cwd: std::path::PathBuf,
+        preview: crate::preview::Preview,
+    }
+
+    impl Render for ImageFixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.cache.file_context(Some(&self.cwd), &self.preview);
+            div()
+                .w(px(640.))
+                .text_size(px(theme::T_MD))
+                .line_height(px(theme::LH_TX))
+                .child(
+                    div()
+                        .debug_selector(|| "inline-image-host".into())
+                        .w_full()
+                        .child(Markdown::new(
+                            "inline-image-fixture",
+                            self.source.clone(),
+                            self.cache.clone(),
+                        )),
+                )
+        }
+    }
+
+    fn write_png(path: &std::path::Path, width: u32, height: u32, color: [u8; 4]) {
+        let img = image::RgbaImage::from_pixel(width, height, image::Rgba(color));
+        img.save(path).expect("write test png");
+    }
+
+    fn draw_fixture(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+    }
+
+    #[gpui::test]
+    fn inline_markdown_images_render_with_real_dimensions_and_fallbacks(cx: &mut TestAppContext) {
+        cx.update(crate::pane::init_components);
+        let dir = std::env::temp_dir().join("ferrite-inline-image-repro");
+        std::fs::create_dir_all(&dir).unwrap();
+        let light = dir.join("laptop-light.png");
+        let dark = dir.join("laptop-dark.png");
+        let relative = dir.join("relative.png");
+        let file_uri_path = dir.join("file-uri.png");
+        write_png(&light, 1440, 900, [240, 240, 240, 255]);
+        write_png(&dark, 1440, 900, [30, 30, 30, 255]);
+        write_png(&relative, 800, 400, [80, 140, 220, 255]);
+        write_png(&file_uri_path, 600, 300, [100, 200, 120, 255]);
+        let file_uri = url::Url::from_file_path(&file_uri_path).unwrap().to_string();
+
+        let (view, cx) = cx.add_window_view(|_, cx| ImageFixture {
+            cache: TextCache::default(),
+            source: String::new(),
+            cwd: dir.clone(),
+            preview: crate::preview::Preview::new(cx),
+        });
+        cx.simulate_resize(gpui::size(px(800.), px(1200.)));
+
+        let cases = [
+            ("absolute local path", format!("![abs]({})", light.display()), px(150.)),
+            ("relative local path", "![rel](relative.png)".to_string(), px(150.)),
+            ("file URI", format!("![uri]({file_uri})"), px(150.)),
+            (
+                "stacked images under bold caption",
+                format!(
+                    "**Laptop** `By day`\n![light]({})\n![dark]({})",
+                    light.display(),
+                    dark.display()
+                ),
+                px(400.),
+            ),
+            (
+                "missing local image",
+                "![missing](does-not-exist.png)".to_string(),
+                px(theme::BAR_LG),
+            ),
+        ];
+
+        for (label, source, min_height) in cases {
+            view.update(cx, |view, cx| {
+                view.source = source;
+                cx.notify();
+            });
+            draw_fixture(cx);
+            let host = cx
+                .debug_bounds("inline-image-host")
+                .expect("host bounds");
+            assert!(
+                host.size.height >= min_height,
+                "{label}: expected height >= {min_height:?}, got {:?} (frame: {:?})",
+                host.size.height,
+                cx.debug_bounds("markdown-image-frame")
+            );
+        }
+    }
+}
