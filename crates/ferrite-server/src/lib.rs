@@ -161,7 +161,11 @@ const USAGE_SERVICE: &str = "";
 /// failure would have launchd (or systemd) start it again and again.
 pub fn run(options: Options) -> i32 {
     ferrite_core::diagnostics::open_server(&options.settings_dir);
-    ferrite_core::login_shell::adopt_login_environment();
+    // A successor runs in the environment of the Server it replaces, which
+    // adopted it already, and the Store waits unclaimed meanwhile.
+    if options.handoff.is_none() {
+        ferrite_core::login_shell::adopt_login_environment();
+    }
     let taken = options
         .handoff
         .as_deref()
