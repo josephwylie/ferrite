@@ -18,13 +18,15 @@ use ferrite_core::ThreadId;
 use serde_json::{json, Value};
 
 use super::super::schema::{
-    MachineListParams, SubagentParams, SubagentStartParams, ThreadParams, ThreadStartParams,
+    MachineListParams, SubagentParams, SubagentSendParams, SubagentStartParams, ThreadParams,
+    ThreadStartParams,
 };
 use super::super::Method;
 use super::{Answer, Definition, Refusal};
 
-pub(super) const NAMES: [&str; 4] = [
+pub(super) const NAMES: [&str; 5] = [
     "spawn_subagent",
+    "subagent_send",
     "subagent_status",
     "subagent_stop",
     "spawn_thread",
@@ -32,13 +34,13 @@ pub(super) const NAMES: [&str; 4] = [
 
 const LOCAL_INSTRUCTIONS: &str = "## Ferrite subagents and threads
 
-- Use `spawn_subagent` when spawning a subagent from another provider (`claude`, `codex`, `gemini`, `grok`). It runs inside this Thread's Lineage and transcript without creating a new sidebar Thread.
+- Use `spawn_subagent` when spawning a subagent from another provider (`claude`, `codex`, `gemini`, `grok`). It runs inside this Thread's Lineage and transcript without creating a new sidebar Thread, and runs asynchronously by default (completion wakes this Thread; use `subagent_send` for follow-up messages or mid-turn steers).
 - Use `spawn_thread` only when a brand-new standalone Thread in Ferrite's sidebar is wanted.
 - Never shell out to `ferrite thread start` when spawning a subagent: call `spawn_subagent`.";
 
 const LINKED_INSTRUCTIONS: &str = "## Ferrite subagents and threads
 
-- Use `spawn_subagent` when spawning a subagent from another provider (`claude`, `codex`, `gemini`, `grok`). It runs inside this Thread's Lineage and transcript without creating a new sidebar Thread.
+- Use `spawn_subagent` when spawning a subagent from another provider (`claude`, `codex`, `gemini`, `grok`). It runs inside this Thread's Lineage and transcript without creating a new sidebar Thread, and runs asynchronously by default (completion wakes this Thread; use `subagent_send` for follow-up messages or mid-turn steers).
 - Use `spawn_thread` only when a brand-new standalone Thread in Ferrite's sidebar is wanted.
 - Never shell out to `ferrite thread start` when spawning a subagent: call `spawn_subagent`.
 - Pass `machine` to `spawn_subagent` or `spawn_thread` to run on a saved remote machine.";
@@ -129,8 +131,8 @@ pub(super) fn definitions(linked_machines: bool) -> Vec<Definition> {
             "mode".into(),
             json!({
                 "type": "string",
-                "enum": ["wait", "async"],
-                "description": "Default 'wait': wait up to `timeoutMs` and return the final summary directly (without cancelling on timeout or pending approval). Use 'async' for parallel background fan-out; completion wakes this Thread."
+                "enum": ["async", "wait"],
+                "description": "Default 'async': return immediately so this Thread stays responsive; completion wakes this Thread. Use 'wait' to block up to `timeoutMs` and return the final summary directly (without cancelling on timeout or pending approval)."
             }),
         ),
         (
@@ -293,6 +295,36 @@ pub(super) fn definitions(linked_machines: bool) -> Vec<Definition> {
             }),
         },
         Definition {
+            name: "subagent_send".into(),
+            description: "Send a follow-up message (or mid-turn steer if still running) to a live subagent started with `spawn_subagent`.".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "subagentId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Subagent id returned by `spawn_subagent` (e.g. 'sub-1')."
+                    },
+                    "message": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 120_000,
+                        "description": "Follow-up instructions or steering message for the subagent."
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["async", "wait"],
+                        "description": "Default 'async': return immediately and wake this Thread when the subagent's turn finishes. Use 'wait' to block up to `timeoutMs` for the reply."
+                    },
+                    "timeoutMs": {
+                        "type": "number",
+                        "description": "With mode 'wait': wait limit in ms (default 120000, max 300000). Timing out does not cancel the subagent."
+                    }
+                },
+                "required": ["subagentId", "message"]
+            }),
+        },
+        Definition {
             name: "subagent_status".into(),
             description: "Read the status and final summary of a subagent started with `spawn_subagent`.".into(),
             input_schema: json!({
@@ -346,6 +378,7 @@ pub(super) fn call(
 ) -> Answer {
     let result = match tool {
         "spawn_subagent" => spawn_subagent(arguments, call_id, ask),
+        "subagent_send" => subagent_send(arguments, ask),
         "subagent_status" => subagent_status(arguments, ask),
         "subagent_stop" => subagent_stop(arguments, ask),
         "spawn_thread" => spawn_thread(arguments, thread, ask),
@@ -377,8 +410,9 @@ fn spawn_subagent(
     let provider = parse_provider(&arguments["provider"])?;
     let mode_cap = parse_runtime_mode(&arguments["runtimeMode"])?;
     let machine = resolve_remote_machine(&arguments["machine"], ask)?;
-    let async_mode = arguments["mode"].as_str() == Some("async");
-    let wait_budget = (!async_mode).then(|| {
+    let wait_mode = arguments["mode"].as_str() == Some("wait");
+    let async_mode = !wait_mode;
+    let wait_budget = wait_mode.then(|| {
         let ms = arguments["timeoutMs"]
             .as_f64()
             .map_or(DEFAULT_WAIT.as_millis() as f64, |v| v.max(1.0));
@@ -449,6 +483,38 @@ fn wait_subagent(
         }
         std::thread::sleep(left.min(POLL_INTERVAL));
     }
+}
+
+fn subagent_send(
+    arguments: &Value,
+    ask: &dyn Fn(Method) -> Result<Value, Refusal>,
+) -> Result<Value, Refusal> {
+    let id = opt_str(&arguments["subagentId"])
+        .ok_or_else(|| invalid("Pass subagentId returned by spawn_subagent."))?;
+    let message = arguments["message"]
+        .as_str()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .ok_or_else(|| invalid("Pass message: what to send to the subagent."))?
+        .to_string();
+    let wait_mode = arguments["mode"].as_str() == Some("wait");
+    let wait_budget = wait_mode.then(|| {
+        let ms = arguments["timeoutMs"]
+            .as_f64()
+            .map_or(DEFAULT_WAIT.as_millis() as f64, |v| v.max(1.0));
+        Duration::from_millis(ms as u64).min(MAX_WAIT)
+    });
+    let sent = ask(Method::SubagentSend(SubagentSendParams {
+        thread: None,
+        subagent: id.clone(),
+        message,
+        notify: !wait_mode,
+    }))?;
+    let info = &sent["subagent"];
+    let Some(budget) = wait_budget else {
+        return Ok(format_subagent(info, false));
+    };
+    wait_subagent(&id, budget, ask)
 }
 
 fn subagent_status(
@@ -627,6 +693,7 @@ fn format_subagent(info: &Value, wait_timed_out: bool) -> Value {
         "summary": info["summary"],
         "error": info["error"],
         "hasPendingDecision": waiting,
+        "canMessage": info["can_message"].as_bool().unwrap_or(false),
         "elapsedMs": info["elapsed_ms"],
         "waitTimedOut": wait_timed_out,
     });
@@ -691,20 +758,26 @@ mod tests {
         let names: Vec<&str> = local_defs.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(
             names,
-            ["spawn_subagent", "subagent_status", "subagent_stop", "spawn_thread"]
+            [
+                "spawn_subagent",
+                "subagent_send",
+                "subagent_status",
+                "subagent_stop",
+                "spawn_thread",
+            ]
         );
         for def in &local_defs {
             assert_eq!(def.input_schema["additionalProperties"], json!(false), "{}", def.name);
         }
         assert!(local_defs[0].input_schema["properties"].get("machine").is_none());
-        assert!(local_defs[3].input_schema["properties"].get("machine").is_none());
+        assert!(local_defs[4].input_schema["properties"].get("machine").is_none());
         let linked_defs = definitions(true);
         assert!(linked_defs[0].input_schema["properties"].get("machine").is_some());
-        assert!(linked_defs[3].input_schema["properties"].get("machine").is_some());
+        assert!(linked_defs[4].input_schema["properties"].get("machine").is_some());
     }
 
     #[test]
-    fn spawn_subagent_async_forwards_remote_provider_and_call_id() {
+    fn spawn_subagent_defaults_to_async_and_forwards_remote_provider_and_call_id() {
         let seen = RefCell::new(Vec::new());
         let ask = |method: Method| -> Result<Value, Refusal> {
             seen.borrow_mut().push(method.clone());
@@ -714,7 +787,7 @@ mod tests {
                     assert_eq!(params.provider, Some(Provider::Codex));
                     assert_eq!(params.machine.as_deref(), Some("build-box"));
                     assert_eq!(params.call_id.as_deref(), Some("toolu_99"));
-                    assert!(params.notify);
+                    assert!(params.notify, "default mode must be async with wake notify");
                     Ok(json!({
                         "subagent": {
                             "id": "sub-1",
@@ -724,6 +797,7 @@ mod tests {
                             "title": "Build check on build-box",
                             "status": "working",
                             "has_pending_decision": false,
+                            "can_message": true,
                             "elapsed_ms": 12
                         }
                     }))
@@ -738,8 +812,7 @@ mod tests {
                 "task": "Run cargo check",
                 "provider": "codex",
                 "machine": "build-box",
-                "title": "Build check",
-                "mode": "async"
+                "title": "Build check"
             }),
             ThreadId::new(7),
             Some("toolu_99"),
@@ -751,6 +824,88 @@ mod tests {
         assert_eq!(parsed["status"], "working");
         assert_eq!(parsed["machine"], "build-box");
         assert!(parsed["next"].as_str().unwrap().contains("wake"));
+    }
+
+    #[test]
+    fn subagent_send_defaults_to_async_and_supports_wait_mode() {
+        let ask_async = |method: Method| -> Result<Value, Refusal> {
+            match method {
+                Method::SubagentSend(params) => {
+                    assert_eq!(params.subagent, "sub-1");
+                    assert_eq!(params.message, "Also run clippy");
+                    assert!(params.notify);
+                    Ok(json!({
+                        "subagent": {
+                            "id": "sub-1",
+                            "parent": 7,
+                            "provider": "gemini",
+                            "title": "Check",
+                            "status": "working",
+                            "has_pending_decision": false,
+                            "can_message": true,
+                            "elapsed_ms": 5
+                        }
+                    }))
+                }
+                other => panic!("unexpected method {other:?}"),
+            }
+        };
+        let async_ans = call(
+            "subagent_send",
+            &json!({ "subagentId": "sub-1", "message": "Also run clippy" }),
+            ThreadId::new(7),
+            None,
+            &ask_async,
+        );
+        assert!(!async_ans.is_error, "{}", async_ans.text);
+        let parsed: Value = serde_json::from_str(&async_ans.text).unwrap();
+        assert_eq!(parsed["status"], "working");
+        assert!(parsed["next"].as_str().unwrap().contains("wake"));
+
+        let ask_wait = |method: Method| -> Result<Value, Refusal> {
+            match method {
+                Method::SubagentSend(params) => {
+                    assert!(!params.notify);
+                    Ok(json!({
+                        "subagent": {
+                            "id": "sub-1",
+                            "parent": 7,
+                            "provider": "gemini",
+                            "title": "Check",
+                            "status": "working",
+                            "has_pending_decision": false,
+                            "can_message": true,
+                            "elapsed_ms": 5
+                        }
+                    }))
+                }
+                Method::SubagentGet(_) => Ok(json!({
+                    "subagent": {
+                        "id": "sub-1",
+                        "parent": 7,
+                        "provider": "gemini",
+                        "title": "Check",
+                        "status": "completed",
+                        "summary": "Clippy clean.",
+                        "has_pending_decision": false,
+                        "can_message": true,
+                        "elapsed_ms": 20
+                    }
+                })),
+                other => panic!("unexpected method {other:?}"),
+            }
+        };
+        let wait_ans = call(
+            "subagent_send",
+            &json!({ "subagentId": "sub-1", "message": "Also run clippy", "mode": "wait", "timeoutMs": 500 }),
+            ThreadId::new(7),
+            None,
+            &ask_wait,
+        );
+        assert!(!wait_ans.is_error, "{}", wait_ans.text);
+        let parsed: Value = serde_json::from_str(&wait_ans.text).unwrap();
+        assert_eq!(parsed["status"], "completed");
+        assert_eq!(parsed["summary"], "Clippy clean.");
     }
 
     #[test]
@@ -787,7 +942,7 @@ mod tests {
 
         let answer = call(
             "spawn_subagent",
-            &json!({ "task": "Edit file", "provider": "claude", "timeoutMs": 500 }),
+            &json!({ "task": "Edit file", "provider": "claude", "mode": "wait", "timeoutMs": 500 }),
             ThreadId::new(3),
             None,
             &ask,

@@ -68,12 +68,13 @@ Every answer about a Thread carries its **attention**, one of:
 ## Start a Subagent (same or another provider, local or remote)
 
 To spawn a subagent owned by your current Thread without adding a Thread to the
-sidebar, prefer your `spawn_subagent` tool (`subagent_status` and `subagent_stop`
-check or stop it). From the CLI:
+sidebar, prefer your `spawn_subagent` tool (`subagent_send`, `subagent_status`,
+and `subagent_stop` message, check, or stop it). From the CLI:
 
 ```bash
 "$F" subagent start "Review the diff for regressions." --provider codex --title "Codex review"
 "$F" subagent start "Run the Linux build." --provider claude --machine build-box --title "Linux build"
+"$F" subagent send sub-1 "Also check error handling."
 "$F" subagent list
 "$F" subagent get sub-1
 "$F" subagent stop sub-1
@@ -83,6 +84,7 @@ Ferrite's server-to-server remote subagent transport and stdio MCP bridge (`ferr
 
 ```bash
 "$F" subagent host_start "Run tests" --cwd /repo
+"$F" subagent host_send rsub-1 "Also check clippy"
 "$F" subagent host_poll rsub-1
 "$F" subagent host_answer rsub-1 perm_1 --answer '{"kind":"allow","input":{}}'
 "$F" subagent host_stop rsub-1

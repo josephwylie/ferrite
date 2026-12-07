@@ -466,6 +466,9 @@ impl Session for AcpSession {
     fn enqueue(&mut self, client_id: &str, text: &str) -> io::Result<()> {
         AcpSession::enqueue(self, client_id, text)
     }
+    fn steers(&self) -> bool {
+        AcpSession::steers(self)
+    }
     fn cancel_queued(&mut self, id: &str) -> io::Result<()> {
         AcpSession::cancel_queued(self, id)
     }

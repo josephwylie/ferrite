@@ -1,0 +1,1 @@
+{"id":"1","method":"subagent.send","params":{"thread":12,"subagent":"sub-1","message":"Also check edge cases.","notify":true}}

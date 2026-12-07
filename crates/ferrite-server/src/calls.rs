@@ -448,6 +448,7 @@ impl Server {
             Method::SubagentGet(params) => self.api_subagent_get(from, &params),
             Method::SubagentList(params) => self.api_subagent_list(from, &params),
             Method::SubagentStop(params) => self.api_subagent_stop(from, &params),
+            Method::SubagentSend(params) => self.api_subagent_send(from, params),
             Method::SubagentHostStart(params) => self.api_subagent_host_start(params),
             Method::SubagentHostPoll(params) => {
                 match self.api_subagent_host_poll(caller_id, &id, params) {
@@ -457,6 +458,7 @@ impl Server {
             }
             Method::SubagentHostAnswer(params) => self.api_subagent_host_answer(params),
             Method::SubagentHostStop(params) => self.api_subagent_host_stop(params),
+            Method::SubagentHostSend(params) => self.api_subagent_host_send(params),
             Method::ToolsList(params) => self.api_tools_list(from, &params),
             Method::ToolsCall(params) => match self.api_tools_call(caller_id, &id, from, params) {
                 Some(result) => result,

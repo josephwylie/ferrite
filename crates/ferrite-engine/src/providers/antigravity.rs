@@ -66,6 +66,7 @@ pub(crate) const DIALECT: Dialect = Dialect {
     deferred_subagent_watcher: true,
     start_subagent_watcher: Some(start_subagent_watcher),
     watcher_trigger_tools: &["invoke_subagent", "manage_subagents", "send_message"],
+    steers: true,
 };
 
 const SKIP_PERMISSIONS: &str = "dangerously-skip-permissions";

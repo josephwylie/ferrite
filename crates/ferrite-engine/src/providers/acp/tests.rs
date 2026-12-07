@@ -629,9 +629,10 @@ for line in sys.stdin:
 
     let mut session = AcpSession::spawn(AcpConfig {
         program: program.display().to_string(),
-        ..AcpConfig::new(Provider::Gemini)
+        ..AcpConfig::new(Provider::Grok)
     })
     .unwrap();
+    assert!(!session.steers());
     let _ = drain(&session, Duration::from_secs(3), |event| {
         matches!(event, SessionEvent::PermissionMode { .. })
     });
@@ -674,6 +675,160 @@ for line in sys.stdin:
         })
         .collect();
     assert_eq!(replies, ["echo:first", "echo:third"]);
+    drop(session);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn agy_mid_turn_enqueue_steers_natively_and_suppresses_handoff_turn_end() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("ferrite-acp-steer-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let gate = dir.join("finish");
+    let program = dir.join("agent");
+    // Mirrors real `agy acp` 1.5.25 steering wire behavior: a second
+    // `session/prompt` sent mid-turn immediately resolves the superseded
+    // prompt id with `end_turn` while open tools and later text continue under
+    // the new prompt id; `session/cancel` resolves the active steering id with
+    // `cancelled`.
+    std::fs::write(
+        &program,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys, threading, time
+if "--version" in sys.argv[1:]:
+    print("1.5.25", flush=True)
+    raise SystemExit(0)
+if sys.argv[1:3] == ["usage", "--json"]:
+    raise SystemExit(0)
+lock = threading.Lock()
+state = {{"active_id": None, "steers": [], "cancelled": False}}
+gate = {gate:?}
+def send(m):
+    with lock:
+        print(json.dumps(m), flush=True)
+def run_turn(initial_id, text):
+    send({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": "s1", "update": {{"sessionUpdate": "tool_call", "toolCallId": "tc-1", "name": "run_command", "kind": "execute", "title": "sleep 3", "status": "in_progress"}}}}}})
+    while not os.path.exists(gate) and not state["cancelled"]:
+        time.sleep(0.01)
+    with lock:
+        owner = state["active_id"]
+        steers = list(state["steers"])
+        cancelled = state["cancelled"]
+        state["active_id"] = None
+        state["steers"].clear()
+        state["cancelled"] = False
+    send({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": "s1", "update": {{"sessionUpdate": "tool_call_update", "toolCallId": "tc-1", "name": "run_command", "kind": "execute", "title": "sleep 3", "status": "completed", "rawOutput": {{"output": "ok", "exit_code": 0}}}}}}}})
+    if cancelled:
+        send({{"jsonrpc": "2.0", "id": owner, "result": {{"stopReason": "cancelled"}}}})
+    else:
+        reply = "+".join([text] + steers)
+        send({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": "s1", "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": reply}}}}}}}})
+        send({{"jsonrpc": "2.0", "id": owner, "result": {{"stopReason": "end_turn"}}}})
+for line in sys.stdin:
+    m = json.loads(line)
+    method, rpc_id = m.get("method"), m.get("id")
+    if method == "initialize":
+        send({{"jsonrpc": "2.0", "id": rpc_id, "result": {{"protocolVersion": 1}}}})
+    elif method == "session/new":
+        send({{"jsonrpc": "2.0", "id": rpc_id, "result": {{"sessionId": "s1", "modes": {{"currentModeId": "default", "availableModes": [{{"id": "default"}}]}}}}}})
+    elif method == "session/prompt":
+        text = m["params"]["prompt"][0]["text"]
+        with lock:
+            prev = state["active_id"]
+            state["active_id"] = rpc_id
+            if prev is not None:
+                state["steers"].append(text)
+        if prev is not None:
+            send({{"jsonrpc": "2.0", "id": prev, "result": {{"stopReason": "end_turn"}}}})
+        else:
+            threading.Thread(target=run_turn, args=(rpc_id, text), daemon=True).start()
+    elif method == "session/cancel":
+        with lock:
+            state["cancelled"] = True
+"#,
+            gate = gate.display().to_string()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut session = AcpSession::spawn(AcpConfig {
+        program: program.display().to_string(),
+        ..AcpConfig::new(Provider::Gemini)
+    })
+    .unwrap();
+    assert!(session.steers());
+    let _ = drain(&session, Duration::from_secs(3), |event| {
+        matches!(event, SessionEvent::PermissionMode { .. })
+    });
+
+    // Turn 1: two mid-turn steers supersede prior prompt RPCs without ending
+    // the turn early; tool completion and final text arrive before one TurnEnded.
+    session.send("start").unwrap();
+    let _ = drain(&session, Duration::from_secs(3), |event| {
+        matches!(event, SessionEvent::ToolStarted { id, .. } if id == "tc-1")
+    });
+    session.enqueue("s-1", "apple").unwrap();
+    session.enqueue("s-2", "mango").unwrap();
+
+    let mid = drain(&session, Duration::from_millis(250), |_| false);
+    assert!(
+        !mid.iter().any(|event| matches!(event, SessionEvent::TurnEnded { .. })),
+        "superseded prompt handoffs must not end the active turn: {mid:?}"
+    );
+    assert!(mid.iter().any(|event| matches!(
+        event,
+        SessionEvent::Queue(ferrite_core::QueueEvent::Started { client_id, .. })
+            if client_id == "s-1"
+    )));
+    assert!(mid.iter().any(|event| matches!(
+        event,
+        SessionEvent::Queue(ferrite_core::QueueEvent::Started { client_id, .. })
+            if client_id == "s-2"
+    )));
+
+    std::fs::write(&gate, "go").unwrap();
+    let post = drain(&session, Duration::from_secs(5), |event| {
+        matches!(event, SessionEvent::TurnEnded { .. })
+    });
+    let ended: Vec<_> = post
+        .iter()
+        .filter(|event| matches!(event, SessionEvent::TurnEnded { .. }))
+        .collect();
+    assert_eq!(ended.len(), 1);
+    assert!(matches!(
+        ended[0],
+        SessionEvent::TurnEnded { outcome: TurnOutcome::Completed, .. }
+    ));
+    assert!(post.iter().any(|event| matches!(
+        event,
+        SessionEvent::ToolCompleted { id, .. } if id == "tc-1"
+    )));
+    assert!(post.iter().any(|event| matches!(
+        event,
+        SessionEvent::TextDelta { text } if text == "start+apple+mango"
+    )));
+
+    // Turn 2: steer + interrupt cancels cleanly with a single Interrupted TurnEnded.
+    let _ = std::fs::remove_file(&gate);
+    session.send("long").unwrap();
+    let _ = drain(&session, Duration::from_secs(3), |event| {
+        matches!(event, SessionEvent::ToolStarted { id, .. } if id == "tc-1")
+    });
+    session.enqueue("s-3", "grape").unwrap();
+    let _ = drain(&session, Duration::from_millis(150), |_| false);
+    session.interrupt().unwrap();
+    let cancelled = drain(&session, Duration::from_secs(5), |event| {
+        matches!(event, SessionEvent::TurnEnded { .. })
+    });
+    assert!(matches!(
+        cancelled.last(),
+        Some(SessionEvent::TurnEnded { outcome: TurnOutcome::Interrupted, .. })
+    ));
+
     drop(session);
     let _ = std::fs::remove_dir_all(&dir);
 }

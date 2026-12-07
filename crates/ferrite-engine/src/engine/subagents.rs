@@ -7,7 +7,7 @@
 //! [`Subject::Subagent`], so transcript rows, Lineage, breadcrumbs, Decisions,
 //! Escape-to-stop, and persistence all reuse the existing subagent seam.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -91,6 +91,8 @@ pub struct ManagedSubagentInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub has_pending_decision: bool,
+    #[serde(default)]
+    pub can_message: bool,
     pub elapsed_ms: u64,
 }
 
@@ -102,7 +104,8 @@ pub(super) struct ManagedSubagent {
     pub machine: Option<String>,
     pub title: String,
     pub session: Option<SessionLifecycle>,
-    pub pending_prompt: Option<String>,
+    pub pending_prompts: VecDeque<String>,
+    pub next_steer_seq: u64,
     pub status: ManagedStatus,
     pub started_at: Instant,
     pub ended_at: Option<Instant>,
@@ -132,6 +135,7 @@ impl ManagedSubagent {
             summary: self.summary.clone(),
             error: self.error.clone(),
             has_pending_decision: !self.decisions.is_empty(),
+            can_message: self.session.is_some(),
             elapsed_ms,
         }
     }
@@ -252,10 +256,10 @@ impl Engine {
         let key = AgentKey::new(spec.provider, &parent_root, &sub_id);
         let started_at = ferrite_core::clock::instant();
 
-        let mut pending_prompt = Some(prompt_text);
+        let mut pending_prompts = VecDeque::from([prompt_text]);
         let mut status = ManagedStatus::Pending;
         if let Some(session) = lifecycle.session_mut() {
-            if let Some(prompt) = pending_prompt.take() {
+            if let Some(prompt) = pending_prompts.pop_front() {
                 session.send(&prompt)?;
                 status = ManagedStatus::Working;
             }
@@ -316,7 +320,8 @@ impl Engine {
             machine: spec.machine,
             title: display_title,
             session: Some(lifecycle),
-            pending_prompt,
+            pending_prompts,
+            next_steer_seq: 0,
             status,
             started_at,
             ended_at: None,
@@ -369,6 +374,93 @@ impl Engine {
         }
     }
 
+    pub fn send_managed_subagent(
+        &mut self,
+        parent: ThreadId,
+        id: &str,
+        message: String,
+        notify: bool,
+    ) -> io::Result<ManagedSubagentInfo> {
+        let now = ferrite_core::clock::instant();
+        let thread = self.threads.get_mut(&parent).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, format!("unknown thread {parent}"))
+        })?;
+        let managed = thread.managed_subagents.get_mut(id).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("No subagent '{id}' on thread {parent}."),
+            )
+        })?;
+        let Some(lifecycle) = managed.session.as_mut() else {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                format!("Subagent '{id}' is closed and cannot receive follow-up messages."),
+            ));
+        };
+        let key = managed.key.clone();
+        let was_terminal = managed.status.is_terminal();
+        if lifecycle.is_starting() {
+            managed.pending_prompts.push_back(message.clone());
+            managed.notify_on_complete |= notify;
+            managed.told = false;
+        } else if let Some(session) = lifecycle.session_mut() {
+            if was_terminal {
+                session.send(&message)?;
+                managed.status = ManagedStatus::Working;
+                managed.started_at = now;
+                managed.ended_at = None;
+                managed.summary = None;
+                managed.error = None;
+                managed.told = false;
+                managed.notify_on_complete = notify;
+            } else {
+                managed.next_steer_seq = managed.next_steer_seq.saturating_add(1);
+                let steer_id = format!("{id}:msg:{}", managed.next_steer_seq);
+                match session.enqueue(&steer_id, &message) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == io::ErrorKind::Unsupported => {
+                        session.send(&message)?;
+                    }
+                    Err(err) => return Err(err),
+                }
+                managed.notify_on_complete |= notify;
+                managed.told = false;
+            }
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                format!("Subagent '{id}' is closed and cannot receive follow-up messages."),
+            ));
+        }
+        let info = managed.info(parent);
+        observe_and_record(
+            thread,
+            ActivityEvent::Content {
+                key: key.clone(),
+                id: None,
+                event: ExecutionEvent::Prompt { text: message },
+            },
+            now,
+        );
+        if was_terminal {
+            observe_and_record(
+                thread,
+                ActivityEvent::Status {
+                    key,
+                    state: AgentStatus::Working,
+                },
+                now,
+            );
+        }
+        if let Err(err) = thread.writer.flush() {
+            thread.report_store_error(err);
+        }
+        thread.state_changed = true;
+        self.threads.mark_changed(parent);
+        self.published.entry(parent).or_default().digest_owed = true;
+        Ok(info)
+    }
+
     pub fn stop_managed_subagent(&mut self, parent: ThreadId, id: &str) -> Option<ManagedSubagentInfo> {
         let thread = self.threads.get_mut(&parent)?;
         if !thread.managed_subagents.contains_key(id) {
@@ -406,13 +498,13 @@ impl Engine {
         let Some(thread) = self.threads.get_mut(&parent) else {
             return;
         };
-        let running: Vec<String> = thread
+        let to_stop: Vec<String> = thread
             .managed_subagents
             .iter()
-            .filter(|(_, m)| !m.status.is_terminal())
+            .filter(|(_, m)| !m.status.is_terminal() || m.session.is_some())
             .map(|(id, _)| id.clone())
             .collect();
-        for id in running {
+        for id in to_stop {
             stop_one_managed(thread, parent, &id);
         }
     }
@@ -513,11 +605,35 @@ impl Engine {
                     Some(Ok(())) => {
                         let send_err = {
                             let managed = thread.managed_subagents.get_mut(&sub_id).expect("listed");
-                            if let (Some(session), Some(prompt)) = (
-                                managed.session.as_mut().and_then(SessionLifecycle::session_mut),
-                                managed.pending_prompt.take(),
-                            ) {
-                                session.send(&prompt).err()
+                            let prompts: Vec<String> = managed.pending_prompts.drain(..).collect();
+                            if let Some(session) = managed
+                                .session
+                                .as_mut()
+                                .and_then(SessionLifecycle::session_mut)
+                            {
+                                let mut err = None;
+                                for (idx, prompt) in prompts.into_iter().enumerate() {
+                                    let res = if idx == 0 {
+                                        session.send(&prompt)
+                                    } else {
+                                        managed.next_steer_seq =
+                                            managed.next_steer_seq.saturating_add(1);
+                                        let steer_id =
+                                            format!("{sub_id}:msg:{}", managed.next_steer_seq);
+                                        match session.enqueue(&steer_id, &prompt) {
+                                            Ok(()) => Ok(()),
+                                            Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+                                                session.send(&prompt)
+                                            }
+                                            Err(e) => Err(e),
+                                        }
+                                    };
+                                    if let Err(e) = res {
+                                        err = Some(e);
+                                        break;
+                                    }
+                                }
+                                err
                             } else {
                                 None
                             }
@@ -926,7 +1042,6 @@ fn handle_managed_event(
                 managed.summary = reply;
                 managed.error = error;
                 managed.decisions.clear();
-                managed.session = None;
                 now.saturating_duration_since(managed.started_at).as_millis() as u64
             };
             apply_and_record(
@@ -961,6 +1076,8 @@ fn handle_managed_event(
                 .is_some_and(|m| !m.status.is_terminal());
             if still_active {
                 fail_managed(thread, sub_id, reason, now, update);
+            } else if let Some(managed) = thread.managed_subagents.get_mut(sub_id) {
+                managed.session = None;
             }
         }
         _ => {}
@@ -1026,14 +1143,17 @@ fn stop_one_managed(thread: &mut Thread, parent: ThreadId, sub_id: &str) -> Mana
     let (key, was_active, elapsed_ms) = {
         let managed = thread.managed_subagents.get_mut(sub_id).expect("checked");
         let was_active = !managed.status.is_terminal();
-        if let Some(session) = managed
-            .session
-            .as_mut()
-            .and_then(SessionLifecycle::session_mut)
-        {
-            let _ = session.interrupt();
+        if was_active {
+            if let Some(session) = managed
+                .session
+                .as_mut()
+                .and_then(SessionLifecycle::session_mut)
+            {
+                let _ = session.interrupt();
+            }
         }
         managed.session = None;
+        managed.pending_prompts.clear();
         managed.decisions.clear();
         if was_active {
             managed.status = ManagedStatus::Interrupted;

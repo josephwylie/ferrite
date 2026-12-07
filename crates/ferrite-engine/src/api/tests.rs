@@ -255,10 +255,12 @@ fn the_operations_are_the_ones_declared_and_never_renamed() {
             "subagent.get",
             "subagent.list",
             "subagent.stop",
+            "subagent.send",
             "subagent.host_start",
             "subagent.host_poll",
             "subagent.host_answer",
             "subagent.host_stop",
+            "subagent.host_send",
             "tools.list",
             "tools.call",
         ]
@@ -716,6 +718,12 @@ fn samples() -> Vec<Request> {
             subagent: "sub-1".into(),
             notify: false,
         })),
+        request(Method::SubagentSend(SubagentSendParams {
+            thread: Some(thread()),
+            subagent: "sub-1".into(),
+            message: "Also check edge cases.".into(),
+            notify: true,
+        })),
         request(Method::SubagentHostStart(SubagentHostStartParams {
             task: "Run cargo test.".into(),
             cwd: PathBuf::from("/work/app"),
@@ -739,6 +747,10 @@ fn samples() -> Vec<Request> {
         })),
         request(Method::SubagentHostStop(SubagentHostParams {
             subagent: "rsub-1".into(),
+        })),
+        request(Method::SubagentHostSend(SubagentHostSendParams {
+            subagent: "rsub-1".into(),
+            message: "Also check edge cases.".into(),
         })),
         request(Method::ToolsList(ToolsListParams {
             thread: Some(thread()),
