@@ -728,6 +728,74 @@ fn a_thread_whose_record_cannot_be_written_down_is_left_out_alone() {
     run.engine.halt_sessions();
 }
 
+/// A Thread left out of the hand-off ends within the freeze, before the
+/// boot is copied: what its Session and its managed Subagent said last is
+/// taken into its log and its window, then each hears its Session close.
+/// Nothing the boot holds changes once copied, and a restart that then
+/// fails leaves the Thread ended, not working with no Session.
+#[test]
+fn a_thread_left_out_ends_within_the_freeze_heard_to_its_last_word() {
+    let at = chrono::Local::now();
+    let (origin, thread) = parked_thread("left-out");
+    let mut run = Run::open(&origin, scratch("left-out-restarted"), thread, at);
+    before(&mut run);
+    let state = run.engine.threads.get_mut(&thread).unwrap();
+    let listed = vec![scratch("left-out-follow").join(not_unicode())];
+    state.follow.observe_listing(listed, Instant::now(), None);
+
+    let Frozen { handoff, left } = run.engine.freeze();
+    assert!(
+        matches!(left[..], [(id, Unfreezable::Record(_))] if id == thread),
+        "{left:?}"
+    );
+    let copied = boot(&run.engine);
+    run.hear();
+    assert_eq!(boot(&run.engine), copied, "nothing the boot holds changes once copied");
+    let state = &run.engine.threads[&thread];
+    assert!(state.session.is_none(), "its Session ended");
+    assert!(
+        state
+            .managed_subagents
+            .values()
+            .all(|managed| managed.session.is_none() && managed.status.is_terminal()),
+        "and its managed Subagent's"
+    );
+    let heard = dump(&state.activity.activity);
+    assert!(heard["main"].to_string().contains("the crate"), "{heard}");
+    assert!(heard["children"].to_string().contains("the build"), "{heard}");
+    assert!(!state.activity.view().main().busy(), "it heard its Session close");
+    assert!(!run.mirror.activity.view().main().busy(), "and so did its window");
+    let told = dump(&run.mirror.activity);
+    assert!(told["main"].to_string().contains("the crate"), "{told}");
+
+    assert!(run.engine.thaw(handoff).is_empty());
+    run.tick();
+    let state = &run.engine.threads[&thread];
+    assert!(
+        state.session.is_some() || !state.activity.view().main().busy(),
+        "not working with no Session"
+    );
+    run.engine.halt_sessions();
+    let Run { engine, processes, dir, .. } = run;
+    drop(engine);
+
+    let (spawn, _) = Spawn::new(&processes);
+    let mut engine = Engine::try_new(Store::open(&dir).unwrap(), Box::new(spawn)).unwrap();
+    engine.revive(thread).unwrap();
+    let logged = dump(&engine.threads[&thread].activity.activity);
+    assert!(logged["main"].to_string().contains("the crate"), "its log holds it: {logged}");
+    assert!(logged["children"].to_string().contains("the build"), "{logged}");
+}
+
+/// What the boot holds beyond its Threads, as a hand-off copies it.
+fn boot(engine: &Engine) -> Value {
+    json!({
+        "revision": engine.revision,
+        "notifications": serde_json::to_value(&engine.notifications).unwrap(),
+        "attention": serde_json::to_value(&engine.attention_count).unwrap(),
+    })
+}
+
 /// Freeze `run`: `thread` alone is left out, what it holds having no JSON,
 /// and `beside` is handed over, written down whole. Then thaw it.
 fn left_out_alone(run: &mut Run, thread: ThreadId, beside: ThreadId) {

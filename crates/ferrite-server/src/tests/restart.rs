@@ -297,14 +297,16 @@ fn a_thread_not_frozen_in_time_ends_while_the_other_carries_on() {
     assert_eq!(successor.server.join().unwrap(), 0);
 }
 
-/// What a Session left out of the restart says after the freeze is taken
-/// as ever before it ends: its log holds it, the window hears it, and then
-/// that its Session closed.
+/// A Session left out of the restart ends within the freeze, before the
+/// successor is started: what it said last is taken as ever, its log holds
+/// it, and the window hears it, then that its Session closed.
 #[test]
-fn a_session_left_out_is_heard_to_its_last_word() {
+fn a_session_left_out_ends_heard_to_its_last_word_before_the_hand_over() {
     let dir = scratch("handover-last-word");
     let last: Arc<Mutex<Option<doorbell::Sender<SessionEvent>>>> = Arc::default();
     let speaker = Arc::clone(&last);
+    let ended_first = Arc::new(Mutex::new(None));
+    let ended = Arc::clone(&ended_first);
     let (relaunches, relaunched) = mpsc::channel();
     let harness = serve_configured(
         dir.clone(),
@@ -312,10 +314,10 @@ fn a_session_left_out_is_heard_to_its_last_word() {
         Tuning::default(),
         Box::new(move |server| {
             server.quiesce = Duration::from_millis(300);
-            // Past the freeze, before the Sessions left out end.
+            // Past the freeze: the Session left out has ended.
             server.relaunch = Box::new(move |executable: &Path, _: &Path| {
                 if let Some(provider) = speaker.lock().unwrap().as_ref() {
-                    provider.send(text("LAST WORD")).unwrap();
+                    *ended.lock().unwrap() = Some(provider.send(text("TOO LATE")).is_err());
                 }
                 Ok(Box::new(InProcess {
                     executable: executable.to_owned(),
@@ -335,15 +337,17 @@ fn a_session_left_out_is_heard_to_its_last_word() {
     window.until(|window| window.mirrors.view(left).is_some_and(|view| view.working()));
     *last.lock().unwrap() = Some(provider.clone());
 
+    provider.send(text("LAST WORD")).unwrap();
     window.command(3, Op::Restart { when: When::Now });
     let Relaunched { .. } = relaunched.recv_timeout(PATIENCE).unwrap();
+    assert_eq!(*ended_first.lock().unwrap(), Some(true), "ended before the hand-over");
     until_let_go(&mut window);
     assert!(heard(left, "LAST WORD")(&window), "the window heard it");
     let view = window.mirrors.view(left).unwrap();
     assert!(!view.working(), "its Thread heard its Session close");
-    assert!(provider.send(text("UNHEARD")).is_err(), "its Session ended");
     assert_eq!(harness.server.join().unwrap(), 0);
     assert_eq!(logged(&dir, left, "LAST WORD"), 1, "its log holds it");
+    assert_eq!(logged(&dir, left, "TOO LATE"), 0);
 }
 
 /// An agent's tool call that waits on its Subagent through the API answers

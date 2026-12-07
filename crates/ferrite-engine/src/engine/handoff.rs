@@ -15,9 +15,11 @@
 //! nothing of that: what it publishes next follows the last `seq` its
 //! windows saw.
 //!
-//! A Thread that cannot be frozen now (`Unfreezable`) is left running and
-//! out of the hand-off: the halt that follows a restart ends its Session,
-//! and the Server that follows reopens it, as any restart does.
+//! A Thread that cannot be frozen now (`Unfreezable`) is left out of the
+//! hand-off and ended within the freeze, its Sessions as ones whose
+//! provider ended, before the boot is copied for the Engine that continues
+//! it. That Engine reopens it, as any restart does; should the restart
+//! fail, it stays ended here, and starts again when next used.
 
 use serde::{Deserialize, Serialize};
 
@@ -189,7 +191,7 @@ impl std::fmt::Display for Unfreezable {
 }
 
 /// What `Engine::freeze` made: the hand-off, and each open Thread left out
-/// of it, running, with why.
+/// of it and ended, with why.
 pub struct Frozen {
     pub handoff: EngineHandoff,
     pub left: Vec<(ThreadId, Unfreezable)>,
@@ -307,12 +309,14 @@ impl Engine {
     /// Freeze the Engine for a restart, holding back anything new
     /// (`hold_for_restart`): every open Thread that can be frozen now
     /// stops its Sessions, takes what they had sent, writes its log and is
-    /// handed over; the rest run on, left out. What the Sessions sent goes
-    /// out to the windows as ever (`take_messages`).
+    /// handed over; the rest are left out and end here (`end_left_out`),
+    /// before the boot is copied into the hand-off, so the boot that goes
+    /// on holds their ending. What the Sessions sent goes out to the
+    /// windows as ever (`take_messages`).
     ///
     /// Afterwards the Engine only thaws the hand-off (`thaw`), when the
     /// restart fails, or halts: a frozen Thread keeps its stopped Sessions,
-    /// which end nothing when dropped.
+    /// which end nothing when dropped. A Thread left out stays ended.
     pub fn freeze(&mut self) -> Frozen {
         self.restarting = true;
         let mut left = Vec::new();
@@ -350,7 +354,17 @@ impl Engine {
                 }
             }
         }
-        self.frozen = threads.iter().map(|thread| thread.thread).collect();
+        for (id, why) in &left {
+            self.end_left_out(*id, why);
+        }
+        // What they sent last and that each closed, and the Notices they
+        // raised: the boot's, before it is copied.
+        self.publish();
+        ferrite_core::log!(
+            "restarting: {} threads handed over, {} left out and ended",
+            threads.len(),
+            left.len()
+        );
         Frozen {
             handoff: EngineHandoff {
                 boot: self.boot_identity(),
@@ -362,42 +376,38 @@ impl Engine {
         }
     }
 
-    /// The restart hands over: end the Session of each Thread `freeze`
-    /// left out, as one whose provider ended. What it sent last is taken
-    /// as ever, into its log, its Activity and the windows, and its
-    /// Activity hears it close. Replacements and pending startups end too;
-    /// a frozen Thread is left as it is. Should the restart still fail, the
-    /// Engine goes on (`thaw`).
-    pub fn end_left(&mut self) {
-        self.bootstraps.clear();
-        let left: Vec<ThreadId> = self
-            .threads
-            .keys()
-            .filter(|id| !self.frozen.contains(id))
-            .copied()
-            .collect();
-        let mut ended = 0;
-        for id in left {
-            let thread = self.threads.get_mut(&id).expect("listed");
-            thread.replacement = None;
-            if thread.session.is_none() {
-                continue;
+    /// End `id`, which the freeze leaves out (`why`): what its Sessions
+    /// sent last is taken as ever, then each, its managed Subagents' first,
+    /// hears it close as one whose provider ended, into its Activity and its
+    /// log. A replacement under way ends with it. A Draft's first send under
+    /// way is refused, as a park refuses it: its Thread goes, and the Draft
+    /// keeps its prompt.
+    fn end_left_out(&mut self, id: ThreadId, why: &Unfreezable) {
+        if let Some(pending) = self.bootstraps.remove(&id) {
+            if let Err(error) = self.rollback_bootstrap(id) {
+                ferrite_core::log!("thread {id}: its first send was not taken back: {error}");
             }
-            ended += 1;
-            self.drain_frozen(id, &mut Taken::default());
-            let mut update = PaneUpdate::new(id);
-            let thread = self.threads.get_mut(&id).expect("listed");
-            if thread.session.is_some() {
-                thread.session_closed(&mut update);
-                self.visible_subjects.remove(&id);
-            }
+            self.bootstrap_results.push(BootstrapResult {
+                draft: pending.draft,
+                prompt: pending.prompt,
+                result: Err(io::Error::new(io::ErrorKind::Interrupted, RESTARTING)),
+            });
+            return;
         }
-        ferrite_core::log!(
-            "restarting: {ended} sessions ended, {} handed over",
-            self.frozen.len()
-        );
-        // reviewr's private index copies leave each checkout's git dir.
-        ferrite_reviewr::git::end_sessions();
+        let Some(thread) = self.threads.get_mut(&id) else {
+            return;
+        };
+        thread.replacement = None;
+        self.drain_frozen(id, &mut Taken::default());
+        let error = io::Error::other(why.to_string());
+        let thread = &self.threads[&id];
+        let main = thread.session.is_some();
+        for sub_id in in_session(thread) {
+            self.end_session_frozen(id, Some(&sub_id), &error);
+        }
+        if main {
+            self.end_session_frozen(id, None, &error);
+        }
     }
 
     /// Freeze `id`'s Session and each of its managed Subagents', stopping
@@ -436,10 +446,10 @@ impl Engine {
         (taken, None)
     }
 
-    /// Take what `id`'s Session had sent, and each managed Subagent's that
-    /// `taken` holds frozen, as the pump takes it: into its Activity, its
-    /// log and the inputs its windows are sent. A Session that said it
-    /// ended hands nothing over, its process ended.
+    /// Take what `id`'s Session and each of its managed Subagents' had
+    /// sent, frozen or not, as the pump takes it: into its Activity, its
+    /// log and the inputs its windows are sent. A frozen Session that said
+    /// it ended hands nothing over, its process ended.
     /// Answers what keeps the Thread from being carried after all: a log
     /// that would not take it, or a history to read back.
     fn drain_frozen(&mut self, id: ThreadId, taken: &mut Taken) -> Option<Unfreezable> {
@@ -450,7 +460,7 @@ impl Engine {
         let thread = self.threads.get_mut(&id).expect("an open Thread");
         // The managed Subagents first, as the pump takes them.
         let mut subagents_heard = false;
-        for (sub_id, _) in &taken.subagents {
+        for sub_id in &in_session(thread) {
             while let Some(event) = thread
                 .managed_subagents
                 .get(sub_id)
@@ -621,7 +631,6 @@ impl Engine {
     /// that ran on, and new work may start again. Answers each Session
     /// that would not thaw.
     pub fn thaw(&mut self, handoff: EngineHandoff) -> Vec<ThawFailure> {
-        self.frozen.clear();
         let mut failures = Vec::new();
         for thread in handoff.threads {
             let taken = Taken {
@@ -948,6 +957,16 @@ impl Engine {
             next_generation: NEXT_GENERATION.load(Ordering::Relaxed),
         }
     }
+}
+
+/// The ids of `thread`'s managed Subagents that have a Session.
+fn in_session(thread: &Thread) -> Vec<String> {
+    thread
+        .managed_subagents
+        .iter()
+        .filter(|(_, managed)| managed.session.is_some())
+        .map(|(sub_id, _)| sub_id.clone())
+        .collect()
 }
 
 impl<H> EngineHandoff<H> {

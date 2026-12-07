@@ -12,8 +12,9 @@
 //! every handle and deletes the file, which is its acknowledgement, then
 //! waits for this Server to exit before it claims the Store; on Unix this
 //! process `exec`s into it. Until then any failure thaws the Engine in
-//! place and this Server carries on (`fall_back`). Past it, the Threads
-//! left out of the freeze end, as on any restart, and this Server goes.
+//! place and this Server carries on (`fall_back`). Past it, this Server
+//! goes. A Thread left out of the freeze ended within it, as on any
+//! restart, whichever way the restart goes.
 //!
 //! A hand-off is read only by a Server started with `--handoff`; every
 //! Server that claims the Store deletes any left behind (`clear`).
@@ -74,7 +75,7 @@ pub(super) enum Restart {
 struct Handoff {
     #[serde(flatten)]
     envelope: Envelope,
-    /// The open Threads left out, and why: they end here, and the
+    /// The open Threads left out, and why: they ended here, and the
     /// successor reopens them.
     left: Vec<(ThreadId, String)>,
     engine: EngineHandoff<Transferred>,
@@ -184,8 +185,9 @@ impl Server {
     }
 
     /// Hand every Thread that can be frozen to the successor, and go. The
-    /// rest end, as on any restart, and the successor reopens them. `None`
-    /// when the restart failed and this Server carries on.
+    /// rest end within the freeze, as on any restart, and the successor
+    /// reopens them; they stay ended should the restart fail. `None` when
+    /// the restart failed and this Server carries on.
     fn restart(&mut self, when: When) -> Option<i32> {
         let executable = match successor() {
             Ok(executable) => executable,
@@ -203,8 +205,13 @@ impl Server {
         }
         let Frozen { handoff, left } = self.engine.freeze();
         for (thread, why) in &left {
-            ferrite_core::log!("thread {thread}: not handed over, so it ends: {why}");
+            ferrite_core::log!("thread {thread}: not handed over, so it ended: {why}");
         }
+        // The freeze ended each Thread left out: its Decisions close with
+        // the restart, and a Draft whose first send it refused hears why.
+        let ended: BTreeSet<ThreadId> = left.iter().map(|(thread, _)| *thread).collect();
+        self.close_decisions(|thread| ended.contains(&thread));
+        self.answer_bootstraps();
         // What the freeze took from the Sessions, into the rings carried.
         self.broadcast();
         let file = self
@@ -219,11 +226,8 @@ impl Server {
                 return None;
             }
         };
-        let handed: BTreeSet<ThreadId> = handoff.threads().collect();
-        self.close_decisions(|thread| !handed.contains(&thread));
-        self.engine.end_left();
-        // What the ended Sessions sent last, and that each closed.
-        self.broadcast();
+        // reviewr's private index copies leave each checkout's git dir.
+        ferrite_reviewr::git::end_sessions();
         self.say(ServerMessage::Restarting { when });
         self.sign_ins.clear();
         self.let_clients_go();
