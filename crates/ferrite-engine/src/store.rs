@@ -949,7 +949,9 @@ impl Store {
 
     /// Everything buffered in every log, written, nothing ended or synced:
     /// what this process reads back once it `exec`s into the Server that
-    /// replaces it, the Store going on as before should `exec` fail.
+    /// replaces it, the Store going on as before should `exec` fail. A log
+    /// that cannot be written keeps no other from being written; the first
+    /// such failure is the error.
     pub fn flush(&self) -> io::Result<()> {
         let Some(worker) = self.shared.worker.get() else {
             return Ok(());
@@ -957,10 +959,10 @@ impl Store {
         // Collected first: a writer that writes takes the queue's lock to
         // poke the worker, so it must not be held here.
         let writers = worker.queue().writers();
-        for writer in &writers {
-            worker::lock(writer).flush()?;
-        }
-        Ok(())
+        writers
+            .iter()
+            .map(|writer| worker::lock(writer).flush())
+            .fold(Ok(()), Result::and)
     }
 
     /// Records a writer could not write before Ferrite last quit, kept

@@ -587,6 +587,30 @@ fn a_failed_rollback_closes_the_writer_until_reopened() {
     );
 }
 
+/// A log that cannot be written keeps no other log from being written
+/// when the whole Store is flushed, and its failure is the answer.
+#[test]
+fn flushing_the_store_writes_every_log_past_one_that_fails() {
+    use std::sync::atomic::Ordering;
+    let dir = scratch("flush-past-a-failure");
+    let store = Store::open(&dir).unwrap();
+    let (stuck, mut closed) = store.create(Provider::Claude, None, main()).unwrap();
+    let (id, mut open) = store.create(Provider::Claude, None, main()).unwrap();
+    store.faults().fail_commit.store(true, Ordering::SeqCst);
+    store.faults().fail_rollback.store(true, Ordering::SeqCst);
+    assert!(store
+        .set_title(stuck, "stuck".into(), Some(&mut closed))
+        .is_err());
+    store.faults().fail_commit.store(false, Ordering::SeqCst);
+    store.faults().fail_rollback.store(false, Ordering::SeqCst);
+    closed.record_prompt("never written").unwrap();
+    open.record_prompt("buffered").unwrap();
+
+    assert!(store.flush().is_err(), "the closed log's failure");
+    let log = dir.join(id.to_string()).join("log.jsonl");
+    assert!(fs::read_to_string(&log).unwrap().contains("buffered"));
+}
+
 /// Marks are bookkeeping: each restates the facts as the log has them at
 /// that point, and a log with every mark removed reads exactly the same.
 #[test]
