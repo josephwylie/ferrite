@@ -10,6 +10,7 @@ mod support;
 mod background_handback;
 mod browser_annotations;
 mod browser_conversations;
+mod claude_handoff;
 mod claude_session;
 mod claude_subagents;
 mod codex_decision_ids;
