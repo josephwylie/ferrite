@@ -665,6 +665,58 @@ fn a_wait_for_the_turn_answers_as_it_ends_and_the_result_is_its_whole_final_repl
     );
 }
 
+/// The result is the whole answer around the turn's wrap-up: a plan
+/// update and the box between the report and a closing line split neither
+/// off it.
+#[test]
+fn the_result_reads_across_a_plan_update_and_the_wrap_up() {
+    let harness = start("delegated-wrap-up");
+    takes_delegates(&harness);
+    let mut caller = call(&harness);
+    let (thread, provider) = delegate(&harness, &mut caller, "k-1");
+    let ran = |id: &str, name: &str, input: serde_json::Value| {
+        provider
+            .send(SessionEvent::ToolStarted {
+                id: id.into(),
+                name: name.into(),
+                input,
+            })
+            .unwrap();
+        provider
+            .send(SessionEvent::ToolCompleted {
+                id: id.into(),
+                output: "done".into(),
+                is_error: false,
+                result: ferrite_core::ToolResult::Opaque,
+            })
+            .unwrap();
+    };
+    ran("toolu_1", "Bash", serde_json::json!({ "command": "cargo test" }));
+    provider.send(text("Fixed the parser; the suite passes.")).unwrap();
+    ran(
+        "toolu_2",
+        ferrite_core::update_plan::CLAUDE_NAME,
+        serde_json::json!({ "items": [{ "content": "Fix the parser", "status": "completed" }] }),
+    );
+    ran(
+        "toolu_3",
+        ferrite_core::wrap_up::CLAUDE_NAME,
+        serde_json::json!({ "next": ["Commit these changes"] }),
+    );
+    provider.send(text("The buttons below commit it.")).unwrap();
+    turn_ends(&provider);
+    wait_for_the_turn(&mut caller, "wait", thread, 10_000);
+    let ended = caller.next();
+    assert_eq!(ended["result"]["thread"]["turn"], "completed", "{ended}");
+
+    let result = caller.answer("r", "agent.result", serde_json::json!({ "thread": thread }));
+    assert_eq!(
+        result["result"]["text"],
+        "Fixed the parser; the suite passes.\n\nThe buttons below commit it.",
+        "{result}"
+    );
+}
+
 /// Each way a turn ends is its outcome; a failed turn's result is its
 /// error, not what it said before it failed.
 #[test]

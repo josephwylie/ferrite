@@ -100,7 +100,7 @@ pub(super) fn offer_visuals(
 }
 
 /// Append a function to Ferrite's namespace without replacing other tools or
-/// the per-Thread planning configuration.
+/// the rest of the per-Thread configuration.
 fn offer_function(params: &mut Value, name: &str, description: String, schema: Value, start: bool) {
     if start {
         if !params["dynamicTools"].is_array() {
@@ -158,30 +158,26 @@ pub(super) fn offer_browser(
     );
     if !start {
         let guidance = "This resumed Codex Thread retains its original dynamic tools. If ferrite.browser is absent, Conversation browser control is unavailable in this Thread; ask the operator to start a new Thread for browser work. Never launch a separate browser.";
-        let instructions = params["developerInstructions"].as_str().unwrap_or_default();
-        params["developerInstructions"] = format!("{instructions}\n\n{guidance}").into();
+        instruct(params, guidance);
     }
 }
 
-/// Offer Codex its own plan tool, and say when to use it. `update_plan` is
-/// off unless configured (`tools.update_plan.enabled`, 0.166) and, when on,
-/// comes with no word on planning: without both an agent never plans
-/// (`turn/plan/updated` never fires). Every start and resume carries both,
-/// as neither is the thread's to remember.
-pub(super) fn offer_plan(params: &mut Value) {
-    params["config"]["tools"]["update_plan"]["enabled"] = Value::Bool(true);
-    params["developerInstructions"] = Value::String(ferrite_core::update_plan::GUIDANCE.into());
+/// Tell the thread `instructions`: its developer instructions, so none of it
+/// shows as a message of the operator's. Every start and resume carries them
+/// again.
+pub(super) fn offer_instructions(params: &mut Value, instructions: Option<&str>) {
+    if let Some(instructions) = instructions {
+        instruct(params, instructions);
+    }
 }
 
-/// Tell the thread `instructions` after the plan guidance: its developer
-/// instructions, so none of it shows as a message of the operator's. Every
-/// start and resume carries them again.
-pub(super) fn offer_instructions(params: &mut Value, instructions: Option<&str>) {
-    let Some(instructions) = instructions else {
-        return;
+/// Add a paragraph to the thread's developer instructions.
+fn instruct(params: &mut Value, paragraph: &str) {
+    let told = match params["developerInstructions"].as_str() {
+        Some(told) => format!("{told}\n\n{paragraph}"),
+        None => paragraph.to_owned(),
     };
-    let guidance = params["developerInstructions"].as_str().unwrap_or_default();
-    params["developerInstructions"] = format!("{guidance}\n\n{instructions}").into();
+    params["developerInstructions"] = told.into();
 }
 
 /// Answer the server's `item/tool/call` for `show_visual`, off this thread:

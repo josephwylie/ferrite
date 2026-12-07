@@ -171,6 +171,72 @@ fn a_finished_turn_digests_its_answer_or_its_failing_tests() {
     );
 }
 
+/// The bell words a turn's answer whole: a plan update and the wrap-up box
+/// after the report leave it the answer, and a closing line after the box
+/// is part of it, never the answer alone.
+#[test]
+fn a_finished_turns_answer_reads_across_a_plan_update_and_the_wrap_up() {
+    let boot = crate::clock::instant();
+    let finished = |closing: Option<&str>| {
+        let mut activity = asked("fix the parser");
+        ran(&mut activity, "t1", "cargo test", Some("ok"));
+        said(
+            &mut activity,
+            SessionEvent::TextDelta {
+                text: "Fixed the parser.".into(),
+            },
+        );
+        for (id, name, input) in [
+            (
+                "p1",
+                crate::update_plan::CLAUDE_NAME,
+                serde_json::json!({ "items": [{ "content": "Fix it", "status": "completed" }] }),
+            ),
+            (
+                "w1",
+                crate::wrap_up::CLAUDE_NAME,
+                serde_json::json!({ "next": ["Commit these changes"] }),
+            ),
+        ] {
+            said(
+                &mut activity,
+                SessionEvent::ToolStarted {
+                    id: id.into(),
+                    name: name.into(),
+                    input,
+                },
+            );
+            said(
+                &mut activity,
+                SessionEvent::ToolCompleted {
+                    id: id.into(),
+                    output: "done".into(),
+                    is_error: false,
+                    result: ToolResult::Opaque,
+                },
+            );
+        }
+        if let Some(closing) = closing {
+            said(
+                &mut activity,
+                SessionEvent::TextDelta {
+                    text: closing.into(),
+                },
+            );
+        }
+        said(
+            &mut activity,
+            SessionEvent::TurnEnded {
+                outcome: TurnOutcome::Completed,
+                cost_usd: None,
+            },
+        );
+        Digest::of(ThreadId::new(1), activity.view(), None, boot).finish.answer
+    };
+    assert_eq!(finished(None).as_deref(), Some("Fixed the parser."));
+    assert_eq!(finished(Some("The buttons below commit it.")), None);
+}
+
 /// A tile showing a Subagent reads that Subagent's card, so the digest
 /// carries the card of the Subject the windows show beside Main's: none
 /// of its words, as Main's has none.
