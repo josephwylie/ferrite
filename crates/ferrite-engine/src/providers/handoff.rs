@@ -251,10 +251,10 @@ impl ProcessHandoff {
         super::process::Process::adopt(self).0.end();
     }
 
-    /// Let the pipes survive `exec`: called last before it, with nothing
-    /// else spawning, since until `exec` every child started would inherit
-    /// them too. Adopting sets close-on-exec again, as does `keep: false`
-    /// when `exec` failed.
+    /// Let the pipes survive `exec`: called last before it, since until
+    /// `exec` every child started would inherit them too, one another
+    /// thread starts meanwhile included. Adopting sets close-on-exec again,
+    /// as does `keep: false` when `exec` failed.
     #[cfg(unix)]
     fn keep_across_exec(&self, keep: bool) -> io::Result<()> {
         for fd in [&self.stdin, &self.stdout, &self.stderr] {
