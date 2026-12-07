@@ -920,6 +920,29 @@ fn a_panic_rescue_writes_what_writers_hold() {
     drop(writer);
 }
 
+/// A restart's flush writes what every writer holds, and the Store goes
+/// on. A writer that writes pokes the worker, so the flush must hold none
+/// of the worker's locks while it asks.
+#[test]
+fn a_flush_writes_what_writers_hold() {
+    let dir = scratch("flush");
+    let store = Store::open(&dir).unwrap();
+    let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
+    let said = SessionEvent::TextDelta {
+        text: "mid-turn".into(),
+    };
+    writer.record_event(&said, None).unwrap();
+    assert!(store.load(id).unwrap().inputs().is_empty(), "only buffered");
+    let flushing = store.clone();
+    let (done, flushed) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(flushing.flush()).unwrap());
+    let flushed = flushed.recv_timeout(std::time::Duration::from_secs(10));
+    flushed.expect("the flush ends").unwrap();
+    assert_eq!(store.load(id).unwrap().inputs(), vec![Input::Event(said)]);
+    writer.record_prompt("again").unwrap();
+    drop(writer);
+}
+
 /// Renaming a Thread — live or parked — never waits on the drive: the
 /// line is written at once, the worker syncs it.
 #[test]

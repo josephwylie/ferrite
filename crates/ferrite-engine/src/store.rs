@@ -954,7 +954,10 @@ impl Store {
         let Some(worker) = self.shared.worker.get() else {
             return Ok(());
         };
-        for writer in &worker.queue().writers() {
+        // Collected first: a writer that writes takes the queue's lock to
+        // poke the worker, so it must not be held here.
+        let writers = worker.queue().writers();
+        for writer in &writers {
             worker::lock(writer).flush()?;
         }
         Ok(())
