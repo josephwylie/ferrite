@@ -790,6 +790,98 @@ mod tests {
         assert_eq!(codex(None), words("never", "danger-full-access"));
     }
 
+    /// The mode `spawn` starts a `provider` Session in, given its own
+    /// `permission_mode` and `cap`: Codex's approval policy and sandbox,
+    /// another provider's permission mode.
+    fn start_mode(
+        spawn: &Spawn,
+        provider: Provider,
+        permission_mode: Option<&str>,
+        cap: Option<RuntimeMode>,
+    ) -> (Option<String>, Option<String>) {
+        let request = SpawnRequest {
+            thread: Some(ThreadId::new(12)),
+            provider,
+            model: None,
+            effort: None,
+            resume: None,
+            resume_at: None,
+            permission_mode,
+            name: None,
+            cwd: None,
+            additional_directories: Vec::new(),
+            launch: Default::default(),
+            owner: None,
+            cap,
+        };
+        match spawn.config(request) {
+            SessionConfig::Claude(config) => (config.permission_mode, None),
+            SessionConfig::Codex(config) => (config.approval_policy, config.sandbox),
+            SessionConfig::Acp(config) => (config.permission_mode, None),
+        }
+    }
+
+    /// A child starts in the mode its parent is in: a capped Session with
+    /// no mode of its own starts at its cap, in its provider's own word,
+    /// however narrow this machine's defaults. A mode of its own is held
+    /// under the cap, and an uncapped Session starts at the defaults.
+    #[test]
+    fn a_capped_session_with_no_mode_of_its_own_starts_at_its_cap() {
+        let asks = Spawn::new(
+            Arc::new(Mutex::new(SessionDefaults {
+                claude_permission_mode: Some("default".into()),
+                codex_approval_policy: Some("untrusted".into()),
+                codex_sandbox: Some("read-only".into()),
+                grok_permission_mode: Some("default".into()),
+                gemini_permission_mode: Some("default".into()),
+                ..SessionDefaults::default()
+            })),
+            None,
+        );
+        let word = |word: &str| Some(word.to_string());
+        let providers = [Provider::Claude, Provider::Codex, Provider::Grok, Provider::Gemini];
+        let at_full_access: Vec<_> = providers
+            .iter()
+            .map(|provider| start_mode(&asks, *provider, None, Some(RuntimeMode::FullAccess)))
+            .collect();
+        assert_eq!(
+            at_full_access,
+            [
+                (word("bypassPermissions"), None),
+                (word("never"), word("danger-full-access")),
+                (word("bypassPermissions"), None),
+                (word("dangerously-skip-permissions"), None),
+            ]
+        );
+        assert_eq!(
+            start_mode(&asks, Provider::Gemini, None, Some(RuntimeMode::Auto)),
+            (word("auto"), None)
+        );
+        assert_eq!(
+            start_mode(&asks, Provider::Claude, Some("acceptEdits"), Some(RuntimeMode::FullAccess)),
+            (word("acceptEdits"), None),
+            "its own mode, within the cap"
+        );
+        assert_eq!(
+            start_mode(&asks, Provider::Claude, Some("bypassPermissions"), Some(RuntimeMode::Auto)),
+            (word("auto"), None),
+            "its own mode, past the cap"
+        );
+        let uncapped: Vec<_> = providers
+            .iter()
+            .map(|provider| start_mode(&asks, *provider, None, None))
+            .collect();
+        assert_eq!(
+            uncapped,
+            [
+                (word("default"), None),
+                (word("untrusted"), word("read-only")),
+                (word("default"), None),
+                (word("default"), None),
+            ]
+        );
+    }
+
     /// The spawner's default effort is each provider's in Settings as they
     /// are when it is asked, not when it was made.
     #[test]
