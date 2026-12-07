@@ -1333,6 +1333,9 @@ pub struct Engine {
     /// A restart is pending (`hold_for_restart`): nothing starts that
     /// would keep a Thread from being frozen.
     restarting: bool,
+    /// The Threads the last `freeze` handed over, until `thaw` takes them
+    /// back: their Sessions are frozen, so ending one ends nothing.
+    frozen: BTreeSet<ThreadId>,
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) refuse_park: std::collections::HashSet<ThreadId>,
     /// How many Thread states `publish` has built (`states_built`).
@@ -1401,6 +1404,7 @@ impl Engine {
             turn_agents: Vec::new(),
             turns: Default::default(),
             restarting: false,
+            frozen: BTreeSet::new(),
             #[cfg(any(test, feature = "test-support"))]
             refuse_park: std::collections::HashSet::new(),
             #[cfg(any(test, feature = "test-support"))]
@@ -3056,12 +3060,17 @@ impl Engine {
     /// does not hand over this way, and goes on should it fail. A Session
     /// frozen for a restart ends nothing.
     pub fn end_sessions(&mut self) {
-        let live = self
+        let (frozen, ended): (Vec<ThreadId>, Vec<ThreadId>) = self
             .threads
-            .values()
-            .filter(|state| state.session.is_some())
-            .count();
-        ferrite_core::log!("quitting: {live} sessions ended");
+            .iter()
+            .filter(|(_, state)| state.session.is_some())
+            .map(|(id, _)| *id)
+            .partition(|id| self.frozen.contains(id));
+        ferrite_core::log!(
+            "ending sessions: {} ended, {} frozen for a restart",
+            ended.len(),
+            frozen.len()
+        );
         self.bootstraps.clear();
         for state in self.threads.values_mut() {
             state.replacement = None;

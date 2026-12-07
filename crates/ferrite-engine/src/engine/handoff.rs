@@ -341,6 +341,7 @@ impl Engine {
         for (id, why) in &left {
             ferrite_core::log!("thread {id}: not handed over: {why}");
         }
+        self.frozen = threads.iter().map(|thread| thread.thread).collect();
         Frozen {
             handoff: EngineHandoff {
                 boot: self.boot_identity(),
@@ -557,6 +558,7 @@ impl Engine {
     /// that ran on, and new work may start again. Answers each Session
     /// that would not thaw.
     pub fn thaw(&mut self, handoff: EngineHandoff) -> Vec<ThawFailure> {
+        self.frozen.clear();
         let mut failures = Vec::new();
         for thread in handoff.threads {
             let taken = Taken {
