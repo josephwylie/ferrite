@@ -83,12 +83,12 @@ pub enum ProgressEvent {
         steps: Vec<PlanStep>,
         explanation: String,
     },
-    /// Step changes on the plan as it stands (`update_plan`'s `done`,
-    /// `start`, `advance`, by 1-based number).
-    PlanSteps(crate::update_plan::Steps),
-    /// The turn that moved the plan wrapped up (`wrap_up`, not blocked):
-    /// its unfinished steps are done. What the agent itself last said is kept, so a later
-    /// step change applies to that, not to the settling.
+    /// Step changes on the plan as it stands, as an older log holds them
+    /// (Ferrite's retired `update_plan`).
+    PlanSteps(Steps),
+    /// The turn that moved the plan wrapped up, as an older log holds it:
+    /// its unfinished steps are done. What the agent itself last said is
+    /// kept, so a later step change applies to that, not to the settling.
     PlanSettled,
     Task {
         id: String,
@@ -116,6 +116,53 @@ pub enum ProgressEvent {
     /// The provider compacted the context: the token counts it reported
     /// before and after, or why it failed (`transcript::Compaction`).
     Compacted(crate::transcript::Compacted),
+}
+
+/// Step changes by 1-based number, applied in this order: `done`, `start`,
+/// then `advance`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Steps {
+    pub done: Vec<usize>,
+    pub start: Option<usize>,
+    pub advance: bool,
+}
+
+impl Steps {
+    /// Apply to a plan's statuses: `advance` completes the first step in
+    /// progress, then starts the next pending step after it, or else the
+    /// first pending one. Numbers past the plan's end change nothing.
+    fn apply(&self, statuses: &mut [StepStatus]) {
+        for &number in &self.done {
+            if let Some(status) = number.checked_sub(1).and_then(|at| statuses.get_mut(at)) {
+                *status = StepStatus::Completed;
+            }
+        }
+        let start = self.start.and_then(|number| number.checked_sub(1));
+        if let Some(status) = start.and_then(|at| statuses.get_mut(at)) {
+            *status = StepStatus::InProgress;
+        }
+        if self.advance {
+            let current = statuses
+                .iter()
+                .position(|status| *status == StepStatus::InProgress);
+            if let Some(at) = current {
+                statuses[at] = StepStatus::Completed;
+            }
+            let after = current.map_or(0, |at| at + 1);
+            let next = statuses[after.min(statuses.len())..]
+                .iter()
+                .position(|status| *status == StepStatus::Pending)
+                .map(|offset| after + offset)
+                .or_else(|| {
+                    statuses
+                        .iter()
+                        .position(|status| *status == StepStatus::Pending)
+                });
+            if let Some(at) = next {
+                statuses[at] = StepStatus::InProgress;
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -192,7 +239,7 @@ impl Progress {
                 self.explanation = one_line(explanation, MAX_TEXT);
             }
             ProgressEvent::PlanSteps(steps) => {
-                // A native task list is the CLI's, not this tool's to move.
+                // A native task list is the CLI's, not a step change's to move.
                 if !self.task_ids.is_empty() {
                     return;
                 }
@@ -845,5 +892,87 @@ mod duration_tests {
         let verbs: std::collections::BTreeSet<_> =
             (0..12).map(|turn| spinner_verb(7, turn)).collect();
         assert!(verbs.len() > 1, "turns vary their verb");
+    }
+}
+
+#[cfg(test)]
+mod plan_tests {
+    use super::*;
+    use StepStatus::*;
+
+    /// The plan's statuses after `events`, from a plan of `statuses`.
+    fn after(statuses: &[StepStatus], events: &[ProgressEvent]) -> Vec<StepStatus> {
+        let mut progress = Progress::default();
+        progress.apply(&ProgressEvent::Plan {
+            steps: statuses
+                .iter()
+                .map(|&status| PlanStep {
+                    text: "step".into(),
+                    status,
+                })
+                .collect(),
+            explanation: String::new(),
+        });
+        for event in events {
+            progress.apply(event);
+        }
+        progress.plan.iter().map(|step| step.status).collect()
+    }
+
+    fn steps(done: &[usize], start: Option<usize>, advance: bool) -> ProgressEvent {
+        ProgressEvent::PlanSteps(Steps {
+            done: done.to_vec(),
+            start,
+            advance,
+        })
+    }
+
+    #[test]
+    fn advance_completes_the_current_step_and_starts_the_next() {
+        let advance = [steps(&[], None, true)];
+        assert_eq!(
+            after(&[Completed, InProgress, Pending, Pending], &advance),
+            [Completed, Completed, InProgress, Pending]
+        );
+        // Nothing in progress: the first pending step starts.
+        assert_eq!(
+            after(&[Pending, Completed, Pending], &advance),
+            [InProgress, Completed, Pending]
+        );
+        // Nothing pending after the current step: wrap to the first.
+        assert_eq!(
+            after(&[Pending, InProgress], &advance),
+            [InProgress, Completed]
+        );
+    }
+
+    #[test]
+    fn done_and_start_set_steps_by_number() {
+        assert_eq!(
+            after(&[InProgress, Pending, Pending], &[steps(&[1], Some(3), false)]),
+            [Completed, Pending, InProgress]
+        );
+        // A number past the plan is no change.
+        assert_eq!(
+            after(&[InProgress, Pending], &[steps(&[9], None, false)]),
+            [InProgress, Pending]
+        );
+    }
+
+    /// Settling completes the plan; a step change after it applies to the
+    /// plan as the agent left it, not as the settling marked it.
+    #[test]
+    fn a_step_change_after_settling_applies_to_the_plan_as_left() {
+        assert_eq!(
+            after(&[InProgress, Pending], &[ProgressEvent::PlanSettled]),
+            [Completed, Completed]
+        );
+        assert_eq!(
+            after(
+                &[InProgress, Pending],
+                &[ProgressEvent::PlanSettled, steps(&[], None, true)]
+            ),
+            [Completed, InProgress]
+        );
     }
 }

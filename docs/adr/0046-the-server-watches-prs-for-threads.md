@@ -103,9 +103,8 @@ from T3 and why.
   reaches the Server as `pr.watch` or `pr.unwatch` from the Session's own
   Thread. A subagent's watch is refused in T3's words before the Server
   hears it. Claude's call counts as Main's unless the stream named its
-  `tool_use` a subagent's (`parent_tool_use_id`, the check the receipt
-  for `update_plan` makes); Codex's counts as Main's when it comes on
-  Main's own thread.
+  `tool_use` a subagent's (`parent_tool_use_id`); Codex's counts as
+  Main's when it comes on Main's own thread.
 
 ## Where Ferrite differs from T3, and why
 

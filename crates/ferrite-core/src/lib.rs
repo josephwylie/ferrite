@@ -72,7 +72,6 @@ pub mod spawn;
 pub mod thread_log;
 pub mod transcript;
 pub mod tree;
-pub mod update_plan;
 pub mod user_commands;
 pub mod visual;
 pub mod wake;

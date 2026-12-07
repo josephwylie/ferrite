@@ -186,8 +186,8 @@ fn take(transcript: &mut Transcript, id: &str, step: Step) {
         Step::Plan => called(
             transcript,
             id,
-            ferrite_core::update_plan::CLAUDE_NAME,
-            serde_json::json!({"items": [{"content": "Fix the parser", "status": "completed"}]}),
+            "TodoWrite",
+            serde_json::json!({"todos": [{"content": "Fix the parser", "status": "completed"}]}),
         ),
         Step::Thought => event(
             transcript,

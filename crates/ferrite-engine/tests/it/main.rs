@@ -38,7 +38,6 @@ mod import;
 mod live_claude;
 mod live_codex;
 mod live_import;
-mod live_plans;
 mod live_progress;
 mod progress_lifecycle;
 mod provider_progress;

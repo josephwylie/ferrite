@@ -689,7 +689,7 @@ fn a_resumed_session_answers_from_the_previous_process_history() {
             "-p --input-format stream-json --output-format stream-json \
              --include-partial-messages --forward-subagent-text --verbose --permission-prompt-tool stdio \
              --thinking=adaptive --thinking-display=summarized --settings {{\"showThinkingSummaries\":true}} --prompt-suggestions false \
-             --resume {resumed} --allowedTools mcp__ferrite__wrap_up --allowedTools mcp__ferrite__update_plan"
+             --resume {resumed} --allowedTools mcp__ferrite__wrap_up"
         )
     );
 
@@ -851,7 +851,7 @@ fn the_session_speaks_the_pinned_command_line_and_protocol() {
          --include-partial-messages --forward-subagent-text --verbose --permission-prompt-tool stdio \
          --thinking=adaptive --thinking-display=summarized --effort=high --settings {\"showThinkingSummaries\":true} --prompt-suggestions false \
          --model haiku --permission-mode default --name CI flake --add-dir /extra/project \
-         --allowedTools mcp__ferrite__wrap_up --allowedTools mcp__ferrite__update_plan --dangerously-skip-permissions"
+         --allowedTools mcp__ferrite__wrap_up --dangerously-skip-permissions"
     );
     assert_eq!(sent.len(), 5);
     // Feature detection comes first, before a word of the Thread. Declaring
@@ -975,7 +975,7 @@ fn no_model_or_permission_mode_is_passed_when_the_config_names_none() {
         "-p --input-format stream-json --output-format stream-json \
          --include-partial-messages --forward-subagent-text --verbose --permission-prompt-tool stdio \
          --thinking=adaptive --thinking-display=summarized --settings {\"showThinkingSummaries\":true} --prompt-suggestions false \
-         --allowedTools mcp__ferrite__wrap_up --allowedTools mcp__ferrite__update_plan"
+         --allowedTools mcp__ferrite__wrap_up"
     );
 }
 
@@ -1009,7 +1009,7 @@ fn a_threads_args_reach_the_cli_after_ferrites_flags() {
         "-p --input-format stream-json --output-format stream-json \
          --include-partial-messages --forward-subagent-text --verbose --permission-prompt-tool stdio \
          --thinking=adaptive --thinking-display=summarized --settings {\"showThinkingSummaries\":true} --prompt-suggestions false \
-         --allowedTools mcp__ferrite__wrap_up --allowedTools mcp__ferrite__update_plan --settings /d/tasks/app/1/claude.json | /store/tool.sock /f/tool"
+         --allowedTools mcp__ferrite__wrap_up --settings /d/tasks/app/1/claude.json | /store/tool.sock /f/tool"
     );
 }
 

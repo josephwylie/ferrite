@@ -21,7 +21,7 @@ Seeding, with no model and no network:
   crates/ferrite-engine/tests/fixtures and plays one scripted turn per
   prompt from fixtures/turns.json: streamed text, thinking, tool steps with
   diffs, subagents, permission and question Decisions, elicitations,
-  Ferrite's own wrap_up and update_plan tools, rate limits. A Thread started
+  Ferrite's own wrap_up tool, a TodoWrite plan, rate limits. A Thread started
   with LOOK_SCENE=<name> in its env gets that scene's version of a prompt.
   A turn can hold mid-step until scenes.py touches a signal file. A stand-in
   `codex` (fixtures/bin/codex) only answers --version: it outranks the

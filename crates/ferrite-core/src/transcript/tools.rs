@@ -143,8 +143,8 @@ pub fn policy(name: &str) -> ToolPolicy<'_> {
         // `TaskStop` and `TaskOutput` are background-task tools, not the
         // checklist's: they stay ordinary rows.
         "TodoWrite" | "TaskCreate" | "TaskUpdate" | "TaskGet" | "TaskList" => (Todo, StateOnly),
-        // Before `mcp__`: Ferrite's own plan tool is the checklist's too.
-        name if crate::update_plan::is_tool(name) => (Todo, StateOnly),
+        // Ferrite's retired plan tool, as older logs hold its calls.
+        "mcp__ferrite__update_plan" => (Todo, StateOnly),
         name => match name
             .strip_prefix("mcp__")
             .and_then(|rest| rest.split_once("__"))
