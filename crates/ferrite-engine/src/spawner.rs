@@ -202,6 +202,14 @@ impl Spawner for Spawn {
             .map(|session| session as Box<dyn Session>)
     }
 
+    fn thaw(
+        &mut self,
+        request: SpawnRequest,
+        handoff: crate::providers::handoff::SessionHandoff,
+    ) -> io::Result<Box<dyn Session>> {
+        self.config(request).thaw(handoff)
+    }
+
     fn default_effort(&self, provider: Provider) -> Option<String> {
         self.defaults.lock().ok()?.effort_for(provider)
     }
@@ -258,6 +266,21 @@ impl SessionConfig {
                     .map_err(|e| ResumeRefused::error(resuming, e.to_string()))?;
                 Ok(Box::new(session))
             }
+        }
+    }
+
+    /// The Session `handoff` froze, around its own process: built from the
+    /// same config a spawn would use, its tools and visuals included.
+    fn thaw(
+        self,
+        handoff: crate::providers::handoff::SessionHandoff,
+    ) -> io::Result<Box<dyn Session>> {
+        match self {
+            SessionConfig::Claude(config) => Ok(Box::new(ClaudeSession::thaw(config, handoff)?)),
+            SessionConfig::Codex(_) | SessionConfig::Acp(_) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "only a Claude Session can be taken over",
+            )),
         }
     }
 }

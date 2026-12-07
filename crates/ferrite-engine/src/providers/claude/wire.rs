@@ -67,6 +67,7 @@ fn media(text: &str, cwd: Option<&std::path::Path>) -> Vec<serde_json::Value> {
     media
 }
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::ClaudeCapabilities;
@@ -1130,11 +1131,13 @@ fn parse_elicitation_request(value: &Value, request: &Value) -> Option<SessionEv
     })
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct Requests {
     pending: std::collections::HashMap<String, Request>,
 }
 
+#[derive(Serialize, Deserialize)]
 enum Request {
     Questions {
         questions: Vec<ferrite_core::questions::Question>,

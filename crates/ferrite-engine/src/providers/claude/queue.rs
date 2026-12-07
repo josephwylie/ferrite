@@ -8,10 +8,12 @@
 //! its result). Whichever comes first starts it; the other is the same
 //! start.
 use ferrite_core::{QueueEvent, QueuedPrompt, SessionEvent};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct Queue {
     pub supported: bool,
     pub submitted: HashMap<String, String>,

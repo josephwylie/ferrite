@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use ferrite_core::SessionEvent;
@@ -16,12 +17,14 @@ use ferrite_core::SessionEvent;
 /// re-read and re-sent per few-byte delta.
 const DRAFT_STEP: usize = 256;
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct Drafts {
     /// Open calls by their block index in the current message.
     open: HashMap<u64, Draft>,
 }
 
+#[derive(Serialize, Deserialize)]
 struct Draft {
     id: String,
     name: String,

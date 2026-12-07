@@ -16,6 +16,10 @@
 //! layout, a CLI that writes none) nothing is sent and the row reads as it
 //! did: the call's result when it ends. The result itself always comes from
 //! stream-json; these deltas only fill the wait.
+//!
+//! A freeze stops every follower where it has read to (`park`) and the
+//! hand-off carries that; the thawed Session follows on from there
+//! (`resume`), so no output is sent twice or skipped.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -23,9 +27,10 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use ferrite_core::SessionEvent;
@@ -40,14 +45,18 @@ const APPEAR_WITHIN: Duration = Duration::from_secs(20);
 const STREAM_LIMIT: u64 = 1 << 20;
 
 /// The foreground shell tasks being followed, by the tool call each serves.
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct ShellOutputs {
     cwd: Option<String>,
     session: Option<String>,
-    /// Tool call id → the flag that stops its follower.
-    following: HashMap<String, Arc<AtomicBool>>,
+    /// Tool call id → its follower.
+    #[serde(skip)]
+    following: HashMap<String, Follower>,
     /// Task id → the tool call it runs.
     tasks: HashMap<String, String>,
+    /// The follows a freeze stopped, each as far as it had read.
+    parked: Vec<Follow>,
 }
 
 impl ShellOutputs {
@@ -107,39 +116,60 @@ impl ShellOutputs {
         let (Some(cwd), Some(session)) = (self.cwd.clone(), self.session.clone()) else {
             return;
         };
-        let stop = Arc::new(AtomicBool::new(false));
-        if let Some(previous) = self.following.insert(tool.to_owned(), stop.clone()) {
-            previous.store(true, Ordering::Relaxed);
-        }
+        self.stop(tool);
         self.tasks.insert(task.to_owned(), tool.to_owned());
         let root = std::env::var_os("CLAUDE_CODE_TMPDIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/tmp"));
-        follow(
-            Locator {
-                root,
-                slug: slug(&cwd),
-                session,
-                task: task.to_owned(),
-            },
-            tool.to_owned(),
-            stop,
-            sender.clone(),
-        );
+        let locator = Locator {
+            root,
+            slug: slug(&cwd),
+            session,
+            task: task.to_owned(),
+        };
+        self.follow(Follow::new(locator, tool.to_owned()), sender);
+    }
+
+    fn follow(&mut self, follow: Follow, sender: &ferrite_core::doorbell::SyncSender<SessionEvent>) {
+        let tool = follow.tool.clone();
+        if let Some(follower) = Follower::start(follow, sender.clone()) {
+            self.following.insert(tool, follower);
+        }
     }
 
     fn stop(&mut self, tool: &str) {
-        if let Some(stop) = self.following.remove(tool) {
-            stop.store(true, Ordering::Relaxed);
+        if let Some(follower) = self.following.remove(tool) {
+            follower.stop.store(true, Ordering::Relaxed);
         }
     }
 
     /// The Session ended: every follower stops.
     pub(super) fn stop_all(&mut self) {
-        for (_, stop) in self.following.drain() {
-            stop.store(true, Ordering::Relaxed);
+        for (_, follower) in self.following.drain() {
+            follower.stop.store(true, Ordering::Relaxed);
         }
         self.tasks.clear();
+    }
+
+    /// A freeze: every follower stops, and is waited for, so none sends
+    /// after it. What each had read to stays, for `resume`.
+    pub(super) fn park(&mut self) {
+        for follower in self.following.values() {
+            follower.stop.store(true, Ordering::Relaxed);
+        }
+        for (_, follower) in self.following.drain() {
+            // `None`: it ended on its own as it was stopped.
+            if let Ok(Some(follow)) = follower.thread.join() {
+                self.parked.push(follow);
+            }
+        }
+    }
+
+    /// The reader reads again: the follows a freeze stopped go on.
+    pub(super) fn resume(&mut self, sender: &ferrite_core::doorbell::SyncSender<SessionEvent>) {
+        for follow in std::mem::take(&mut self.parked) {
+            self.follow(follow, sender);
+        }
     }
 }
 
@@ -178,6 +208,7 @@ fn slug(cwd: &str) -> String {
 /// Where one task's output file is: found under whichever `claude-<uid>`
 /// directory holds this Session (the session id is unique, so no uid is
 /// needed to name it).
+#[derive(Serialize, Deserialize)]
 struct Locator {
     root: PathBuf,
     slug: String,
@@ -219,63 +250,99 @@ impl Locator {
     }
 }
 
-/// Follow one task's file on its own thread, sending what it gains as the
-/// tool call's output, until stopped, the file goes, or the Session closes.
-fn follow(locator: Locator, tool: String, stop: Arc<AtomicBool>, sender: ferrite_core::doorbell::SyncSender<SessionEvent>) {
-    let _ = thread::Builder::new()
-        .name("ferrite-claude-shell-output".into())
-        .spawn(move || {
-            let begun = Instant::now();
-            let mut file: Option<(PathBuf, File)> = None;
-            let mut offset: u64 = 0;
-            let mut partial: Vec<u8> = Vec::new();
-            while !stop.load(Ordering::Relaxed) {
-                if file.is_none() {
-                    match locator
-                        .find()
-                        .and_then(|path| Some((path.clone(), File::open(path).ok()?)))
-                    {
-                        Some(found) => file = Some(found),
-                        None if begun.elapsed() > APPEAR_WITHIN => return,
-                        None => {
-                            thread::sleep(POLL);
-                            continue;
+/// One task's file followed as a tool call's output, and how far it has
+/// been read.
+#[derive(Serialize, Deserialize)]
+struct Follow {
+    locator: Locator,
+    tool: String,
+    /// The bytes of the file already read.
+    offset: u64,
+    /// Read, and held back: a character the read cut.
+    partial: Vec<u8>,
+}
+
+impl Follow {
+    fn new(locator: Locator, tool: String) -> Self {
+        Self {
+            locator,
+            tool,
+            offset: 0,
+            partial: Vec::new(),
+        }
+    }
+}
+
+/// A follow on its own thread, sending what the file gains as the tool
+/// call's output until stopped, the file goes, or the Session closes.
+/// Stopped, it hands the follow back.
+struct Follower {
+    stop: Arc<AtomicBool>,
+    thread: JoinHandle<Option<Follow>>,
+}
+
+impl Follower {
+    fn start(
+        mut follow: Follow,
+        sender: ferrite_core::doorbell::SyncSender<SessionEvent>,
+    ) -> Option<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        let thread = thread::Builder::new()
+            .name("ferrite-claude-shell-output".into())
+            .spawn(move || {
+                let begun = Instant::now();
+                let mut file: Option<(PathBuf, File)> = None;
+                while !stopped.load(Ordering::Relaxed) {
+                    if file.is_none() {
+                        match follow
+                            .locator
+                            .find()
+                            .and_then(|path| Some((path.clone(), File::open(path).ok()?)))
+                        {
+                            Some(found) => file = Some(found),
+                            None if begun.elapsed() > APPEAR_WITHIN => return None,
+                            None => {
+                                thread::sleep(POLL);
+                                continue;
+                            }
                         }
                     }
-                }
-                let Some((path, handle)) = file.as_mut() else {
-                    return;
-                };
-                if !path.exists() {
-                    return;
-                }
-                let mut gained = Vec::new();
-                if handle.seek(SeekFrom::Start(offset)).is_err()
-                    || handle.read_to_end(&mut gained).is_err()
-                {
-                    return;
-                }
-                if !gained.is_empty() {
-                    offset += gained.len() as u64;
-                    partial.extend_from_slice(&gained);
-                    let text = take_text(&mut partial);
-                    if !text.is_empty()
-                        && sender
-                            .send(SessionEvent::ToolOutputDelta {
-                                id: tool.clone(),
-                                text,
-                            })
-                            .is_err()
+                    let (path, handle) = file.as_mut()?;
+                    if !path.exists() {
+                        return None;
+                    }
+                    let mut gained = Vec::new();
+                    if handle.seek(SeekFrom::Start(follow.offset)).is_err()
+                        || handle.read_to_end(&mut gained).is_err()
                     {
-                        return;
+                        return None;
                     }
-                    if offset >= STREAM_LIMIT {
-                        return;
+                    if !gained.is_empty() {
+                        follow.offset += gained.len() as u64;
+                        follow.partial.extend_from_slice(&gained);
+                        let text = take_text(&mut follow.partial);
+                        if !text.is_empty()
+                            && sender
+                                .send(SessionEvent::ToolOutputDelta {
+                                    id: follow.tool.clone(),
+                                    text,
+                                })
+                                .is_err()
+                        {
+                            return None;
+                        }
+                        if follow.offset >= STREAM_LIMIT {
+                            return None;
+                        }
                     }
+                    thread::sleep(POLL);
                 }
-                thread::sleep(POLL);
-            }
-        });
+                Some(follow)
+            })
+            .ok()?;
+        Some(Self { stop, thread })
+    }
 }
 
 /// The valid UTF-8 at the front of `bytes`, taken; a character cut by the
@@ -355,18 +422,19 @@ mod tests {
         std::fs::create_dir_all(&tasks).unwrap();
         std::fs::write(tasks.join("b1.output"), "running 2 tests\ntest a ... ok\n").unwrap();
         let (sender, events) = ferrite_core::doorbell::sync_channel(16);
-        let stop = Arc::new(AtomicBool::new(false));
-        follow(
-            Locator {
-                root: root.clone(),
-                slug: slug("/work/repo"),
-                session: "session-1".into(),
-                task: "b1".into(),
-            },
-            "toolu_1".into(),
-            stop.clone(),
+        let follower = Follower::start(
+            Follow::new(
+                Locator {
+                    root: root.clone(),
+                    slug: slug("/work/repo"),
+                    session: "session-1".into(),
+                    task: "b1".into(),
+                },
+                "toolu_1".into(),
+            ),
             sender,
-        );
+        )
+        .unwrap();
         let first = events.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(
             first,
@@ -375,7 +443,7 @@ mod tests {
                 text: "running 2 tests\ntest a ... ok\n".into(),
             }
         );
-        stop.store(true, Ordering::Relaxed);
+        follower.stop.store(true, Ordering::Relaxed);
         let _ = std::fs::remove_dir_all(&root);
 
         let mut outputs = ShellOutputs::default();
@@ -413,5 +481,48 @@ mod tests {
         );
         assert!(outputs.following.is_empty(), "the result ends the follow");
         drop(events);
+    }
+
+    /// A follow a freeze stops goes on, once carried and resumed, from
+    /// where it had read: nothing sent twice, nothing skipped.
+    #[test]
+    fn a_parked_follow_resumes_where_it_had_read() {
+        let root = std::env::temp_dir().join(format!("ferrite-shell-park-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let tasks = root.join("claude-501").join(slug("/work/repo")).join("s").join("tasks");
+        std::fs::create_dir_all(&tasks).unwrap();
+        let file = tasks.join("b1.output");
+        std::fs::write(&file, "first
+").unwrap();
+        let locator = Locator {
+            root: root.clone(),
+            slug: slug("/work/repo"),
+            session: "s".into(),
+            task: "b1".into(),
+        };
+        let (sender, events) = ferrite_core::doorbell::sync_channel(16);
+        let mut outputs = ShellOutputs::default();
+        outputs.follow(Follow::new(locator, "toolu_1".into()), &sender);
+        let delta = |text: &str| SessionEvent::ToolOutputDelta {
+            id: "toolu_1".into(),
+            text: text.into(),
+        };
+        let wait = Duration::from_secs(5);
+        assert_eq!(events.recv_timeout(wait).unwrap(), delta("first
+"));
+
+        outputs.park();
+        let carried = serde_json::to_value(&outputs).unwrap();
+        drop(outputs);
+        std::fs::write(&file, "first
+second
+").unwrap();
+        let mut outputs: ShellOutputs = serde_json::from_value(carried).unwrap();
+        outputs.resume(&sender);
+
+        assert_eq!(events.recv_timeout(wait).unwrap(), delta("second
+"));
+        outputs.stop_all();
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

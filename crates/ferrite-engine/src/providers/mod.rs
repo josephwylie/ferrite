@@ -215,6 +215,29 @@ pub trait Session {
     fn pid(&self) -> Option<u32> {
         None
     }
+
+    /// Stop this Session where it stands, its process running on, for a
+    /// restart to hand to the Server that replaces this one, or to take
+    /// back here (`Spawner::thaw`).
+    ///
+    /// Events: whatever the Session produced before the freeze is still in
+    /// `events()`, in order, and nothing comes after it. The caller drains
+    /// `events()` into the Thread before handing the Thread's state over;
+    /// the hand-off carries no event.
+    ///
+    /// `Ok`: the Session is frozen. It writes nothing more, and dropping it
+    /// ends nothing: its process is the hand-off's. `Unsupported`: this
+    /// kind of Session is never handed over. `WouldBlock`: not now —
+    /// something in flight holds what a hand-off cannot carry (a reply
+    /// someone waits on); the Session runs on untouched, and a later try
+    /// may succeed. Any other error: the Session cannot go on, and the
+    /// caller ends it as it would a Session whose provider died.
+    fn freeze(&mut self) -> io::Result<handoff::SessionHandoff> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this Session cannot be handed over",
+        ))
+    }
 }
 
 /// What a rewind asks of a Session (`Session::rewind`).
@@ -368,6 +391,10 @@ impl Session for ClaudeSession {
 
     fn pid(&self) -> Option<u32> {
         ClaudeSession::pid(self)
+    }
+
+    fn freeze(&mut self) -> io::Result<handoff::SessionHandoff> {
+        ClaudeSession::freeze(self)
     }
 }
 

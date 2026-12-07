@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use ferrite_core::activity::{
@@ -16,19 +17,20 @@ use ferrite_core::SessionEvent;
 
 use super::wire;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 enum Alias {
     Invocation(String),
     Task(String),
     Agent(String),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum MainStreamKind {
     Text,
     Thinking,
 }
 
+#[derive(Serialize, Deserialize)]
 struct MainStreamBlock {
     message: String,
     index: u64,
@@ -36,9 +38,13 @@ struct MainStreamBlock {
     delivery: Option<String>,
 }
 
-#[derive(Default)]
+/// A hand-off carries it whole. Maps keyed by more than a string are
+/// written as lists of pairs (`handoff::pairs`).
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct Decoder {
     root: String,
+    #[serde(with = "crate::providers::handoff::pairs")]
     aliases: HashMap<Alias, AgentKey>,
     agents: HashMap<AgentKey, AgentInfo>,
     originals: HashSet<AgentKey>,
@@ -68,10 +74,12 @@ pub(super) struct Decoder {
     main_thought: Option<MainThought>,
     /// Main's streaming `show_visual` inputs, drawn as they arrive.
     visual_drafts: super::drafts::Drafts,
+    #[serde(with = "crate::providers::handoff::pairs")]
     main_stream_blocks: HashMap<(String, u64), MainStreamBlock>,
     main_stream_order: VecDeque<(String, u64)>,
     seen_main_frames: HashSet<String>,
     main_frame_order: VecDeque<String>,
+    #[serde(with = "crate::providers::handoff::pairs")]
     deliveries: HashMap<(Subject, String), Vec<String>>,
     delivery_order: VecDeque<(Subject, String)>,
     pending_retractions: HashSet<(Subject, String)>,
@@ -84,11 +92,14 @@ pub(super) struct Decoder {
     ),
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 struct Usage {
     occupancy: Option<u64>,
     context_window: Option<u64>,
+    #[serde(with = "crate::providers::handoff::pairs")]
     message_outputs: HashMap<Subject, HashMap<String, u64>>,
+    #[serde(with = "crate::providers::handoff::pairs")]
     retired_outputs: HashMap<Subject, u64>,
     message_order: VecDeque<(Subject, String)>,
 }
@@ -1678,6 +1689,7 @@ fn delivery_id(value: &Value, part: &str) -> Option<String> {
 }
 
 /// A thought of main's, kept until the block after it shows what it was.
+#[derive(Serialize, Deserialize)]
 struct MainThought {
     /// The API message it is a block of.
     message: String,
@@ -1769,6 +1781,34 @@ mod tests {
             .flat_map(|line| decoder.decode(line))
             .collect();
         (decoder, events)
+    }
+
+    /// A hand-off carries the decoder (`Session::freeze`): one carried
+    /// through JSON after every line decodes each capture exactly as one
+    /// never carried — subagents, background work and visual drafts too.
+    #[test]
+    fn a_decoder_carried_after_every_line_decodes_as_one_never_carried() {
+        let captures = [
+            OVERLAP,
+            NESTED,
+            REUSED,
+            DECISIONS,
+            include_str!("../../../tests/fixtures/claude-background-2.1.318.jsonl"),
+            include_str!("../../../tests/fixtures/claude-steer-2.1.318.jsonl"),
+            include_str!("../../../tests/fixtures/claude-show-visual-2.1.292.jsonl"),
+            include_str!("../../../tests/fixtures/claude-permission-allow-2.1.243.jsonl"),
+        ];
+        for capture in captures {
+            let (_, straight) = replay(capture);
+            let mut decoder = Decoder::default();
+            let mut carried = Vec::new();
+            for line in capture.lines() {
+                carried.extend(decoder.decode(line));
+                let state = serde_json::to_value(&decoder).unwrap();
+                decoder = serde_json::from_value(state).unwrap();
+            }
+            assert_eq!(carried, straight);
+        }
     }
 
     /// One API message as the CLI streams it: two thinking blocks, then a

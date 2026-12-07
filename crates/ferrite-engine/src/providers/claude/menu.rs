@@ -23,10 +23,12 @@
 
 use std::collections::HashMap;
 use std::process::ChildStdin;
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{wire, write_stdin_line};
@@ -39,12 +41,14 @@ const SETTLE_ATTEMPTS: u32 = 30;
 const SETTLE_INTERVAL: Duration = Duration::from_secs(1);
 
 /// One of this module's own requests, awaiting its answer.
+#[derive(Serialize, Deserialize)]
 pub(super) enum Step {
     Status { attempt: u32 },
     Initialize,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct McpMenu {
     /// The menu as last announced — what a fresh answer is compared to.
     known: Vec<SessionCommand>,
@@ -53,6 +57,22 @@ pub(super) struct McpMenu {
     /// One initialize in flight at a time: a burst of `system:init` lines
     /// must not become a burst of requests.
     initializing: bool,
+    /// The status poll waiting out its interval beside the reader.
+    #[serde(skip)]
+    sleeper: Option<Sleeper>,
+    /// The attempt of a poll a freeze stopped before it was sent: sent
+    /// again, after its interval, when the reader resumes (`resume`).
+    due: Option<u32>,
+}
+
+/// A status poll's wait, on a thread beside the reader: the reader must
+/// not sleep, being the only thing draining the CLI's stdout. Answers
+/// whether it sent the poll.
+struct Sleeper {
+    id: String,
+    /// Dropped to stop the wait.
+    stop: Sender<()>,
+    thread: JoinHandle<bool>,
 }
 
 impl McpMenu {
@@ -60,6 +80,28 @@ impl McpMenu {
     pub fn begin(&mut self, commands: &[SessionCommand], stdin: &Arc<Mutex<ChildStdin>>) {
         self.known = commands.to_vec();
         self.poll(1, stdin, false);
+    }
+
+    /// Stop the poll waiting beside the reader, so nothing writes after a
+    /// freeze. One not yet sent is owed again, on `resume`.
+    pub fn park(&mut self) {
+        let Some(sleeper) = self.sleeper.take() else {
+            return;
+        };
+        drop(sleeper.stop);
+        if !sleeper.thread.join().unwrap_or(true) {
+            if let Some(Step::Status { attempt }) = self.pending.remove(&sleeper.id) {
+                self.due = Some(attempt);
+            }
+        }
+    }
+
+    /// The reader reads again: a poll a freeze stopped is sent after its
+    /// interval, as it would have been.
+    pub fn resume(&mut self, stdin: &Arc<Mutex<ChildStdin>>) {
+        if let Some(attempt) = self.due.take() {
+            self.poll(attempt, stdin, true);
+        }
     }
 
     /// The CLI announced a menu on its own (`commands_changed`).
@@ -140,14 +182,19 @@ impl McpMenu {
             "request": {"subtype": "mcp_status"},
         });
         if delayed {
-            // The reader must not sleep — it is the only thing draining the
-            // CLI's stdout — so the wait happens beside it. A write that
-            // fails is a Session already gone.
+            // A write that fails is a Session already gone.
             let stdin = Arc::clone(stdin);
-            thread::spawn(move || {
-                thread::sleep(SETTLE_INTERVAL);
-                let _ = write_stdin_line(&stdin, &request);
+            let (stop, stopped) = channel::<()>();
+            let thread = thread::spawn(move || {
+                match stopped.recv_timeout(SETTLE_INTERVAL) {
+                    Err(RecvTimeoutError::Timeout) => {
+                        let _ = write_stdin_line(&stdin, &request);
+                        true
+                    }
+                    _ => false,
+                }
             });
+            self.sleeper = Some(Sleeper { id, stop, thread });
         } else {
             let _ = write_stdin_line(stdin, &request);
         }
