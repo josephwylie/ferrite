@@ -242,12 +242,13 @@ pub trait Spawner {
     /// The Session `handoff` froze (`Session::freeze`), running on: built
     /// from `request` as `spawn` builds it, but around the process the
     /// hand-off holds, so no CLI is started and none is initialized.
-    /// Refused, the hand-off is dropped, and the process ends with it.
+    /// Refused, the process is ended.
     fn thaw(
         &mut self,
         _request: SpawnRequest,
-        _handoff: crate::providers::handoff::SessionHandoff,
+        handoff: crate::providers::handoff::SessionHandoff,
     ) -> io::Result<Box<dyn Session>> {
+        handoff.end();
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "this adapter cannot take a Session over",

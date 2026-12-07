@@ -202,6 +202,16 @@ struct Taken {
     resend: bool,
 }
 
+impl Taken {
+    /// End every process it holds: Sessions nothing will thaw. A hand-off
+    /// dropped ends its process only on Windows, as the last handle to its
+    /// job closes; on Unix it would run on, owned by nothing.
+    fn end(self) {
+        let subagents = self.subagents.into_iter().map(|(_, session)| session);
+        self.main.into_iter().chain(subagents).for_each(SessionHandoff::end);
+    }
+}
+
 /// A Session that refused its freeze, and why.
 struct Refused {
     /// The managed Subagent it serves; `None`, the Thread's own.
@@ -380,9 +390,9 @@ impl Engine {
 
     /// Take what `id`'s frozen Sessions had sent, as the pump takes it:
     /// into its Activity, its log and the inputs its windows are sent. A
-    /// Session that said it ended hands nothing over. Answers what keeps
-    /// the Thread from being carried after all: a log that would not take
-    /// it, or a history to read back.
+    /// Session that said it ended hands nothing over, its process ended.
+    /// Answers what keeps the Thread from being carried after all: a log
+    /// that would not take it, or a history to read back.
     fn drain_frozen(&mut self, id: ThreadId, taken: &mut Taken) -> Option<Unfreezable> {
         let now = ferrite_core::clock::instant();
         let mut update = PaneUpdate::new(id);
@@ -421,18 +431,26 @@ impl Engine {
         {
             hearing.take(id, thread, event, &mut update, &mut heard);
         }
-        taken.subagents.retain(|(sub_id, _)| {
-            thread
-                .managed_subagents
-                .get(sub_id)
-                .is_some_and(|managed| managed.session.is_some())
-        });
+        let (running, ended): (Vec<_>, Vec<_>) = std::mem::take(&mut taken.subagents)
+            .into_iter()
+            .partition(|(sub_id, _)| {
+                thread
+                    .managed_subagents
+                    .get(sub_id)
+                    .is_some_and(|managed| managed.session.is_some())
+            });
+        taken.subagents = running;
+        for (_, session) in ended {
+            session.end();
+        }
         if heard.turn_ended && std::mem::take(&mut thread.resend_held_on_turn_end) {
             taken.resend = true;
         }
         if heard.closed {
             thread.session_closed(&mut update);
-            taken.main = None;
+            if let Some(main) = taken.main.take() {
+                main.end();
+            }
         }
         if thread.held {
             self.notifications.observe(
@@ -557,13 +575,21 @@ impl Engine {
     /// Thread it carries as it was, built from its log and what it held
     /// beside it, its Sessions thawed. Nothing of that is published.
     /// Answers each Session that would not thaw; a Thread whose log would
-    /// not read back is reopened as any restart reopens it.
+    /// not read back is reopened as any restart reopens it, its Sessions'
+    /// processes ended. Should no Engine open at all, every process the
+    /// hand-off holds is ended.
     pub fn try_continue(
         store: Store,
         spawner: Box<dyn Spawner>,
         handoff: EngineHandoff,
     ) -> io::Result<(Self, Vec<ThawFailure>)> {
-        let mut engine = Self::try_new(store, spawner)?;
+        let mut engine = match Self::try_new(store, spawner) {
+            Ok(engine) => engine,
+            Err(error) => {
+                handoff.end();
+                return Err(error);
+            }
+        };
         let EngineHandoff {
             boot,
             notifications,
@@ -582,7 +608,6 @@ impl Engine {
             match engine.take_over(handoff) {
                 Ok(taken) => failures.extend(engine.take_back(id, taken)),
                 Err(error) => {
-                    // Its Sessions' hand-offs are dropped: their processes end.
                     ferrite_core::log!("thread {id}: not taken over, reopened: {error}");
                     if let Err(error) = engine.reopen(id, None) {
                         ferrite_core::log!("thread {id}: could not be reopened: {error}");
@@ -600,7 +625,8 @@ impl Engine {
 
     /// Open the Thread `handoff` carries as it was: its Activity replayed
     /// from its log with nothing invalidated, its runtime taken up over the
-    /// replay, then what it held beside them. Answers its Sessions, to thaw.
+    /// replay, then what it held beside them. Answers its Sessions, to thaw;
+    /// refused, their processes are ended.
     fn take_over(&mut self, handoff: ThreadHandoff) -> Result<Taken, LoadError> {
         let ThreadHandoff {
             thread: id,
@@ -612,10 +638,22 @@ impl Engine {
             session,
             subagents,
         } = handoff;
+        let taken = Taken {
+            main: session,
+            subagents,
+            resend,
+        };
         self.published.insert(id, published);
-        let managed_subagents = serde_json::from_value(live.managed_subagents)
-            .map_err(|error| LoadError::Io(io::Error::other(error)))?;
-        let mut revival = self.store.revive(id)?;
+        let read = serde_json::from_value(live.managed_subagents)
+            .map_err(|error| LoadError::Io(io::Error::other(error)))
+            .and_then(|managed| Ok((managed, self.store.revive(id)?)));
+        let (managed_subagents, mut revival) = match read {
+            Ok(read) => read,
+            Err(error) => {
+                taken.end();
+                return Err(error);
+            }
+        };
         let limits = self.store.activity_limits();
         let mut activity = Journaled {
             activity: Activity::new(limits),
@@ -700,28 +738,26 @@ impl Engine {
         if live.stale {
             self.stale_sessions.insert(id);
         }
-        Ok(Taken {
-            main: session,
-            subagents,
-            resend,
-        })
+        Ok(taken)
     }
 
     /// Put `taken` into the open Thread `id`, each Session thawed around
     /// the process its hand-off holds: built as a start of it would be,
     /// none started. One that will not thaw ends as a Session whose
-    /// provider died. Held prompts owed go out once its Session runs.
+    /// provider died; one with no Thread or managed Subagent to go to has
+    /// its process ended. Held prompts owed go out once its Session runs.
     fn take_back(&mut self, id: ThreadId, taken: Taken) -> Vec<ThawFailure> {
+        let project = self.project_id(id);
+        let Some(thread) = self.threads.get_mut(&id) else {
+            taken.end();
+            return Vec::new();
+        };
         let Taken {
             main,
             subagents,
             resend,
         } = taken;
         let mut failures = Vec::new();
-        let project = self.project_id(id);
-        let Some(thread) = self.threads.get_mut(&id) else {
-            return failures;
-        };
         if let Some(handoff) = main {
             let cwd = checkout::effective_cwd(
                 thread.session_project_root.as_deref(),
@@ -747,6 +783,7 @@ impl Engine {
         }
         for (sub_id, handoff) in subagents {
             let Some(managed) = thread.managed_subagents.get_mut(&sub_id) else {
+                handoff.end();
                 continue;
             };
             let request = SpawnRequest {

@@ -24,7 +24,7 @@ mod lines;
 pub(crate) mod model_cache;
 pub(crate) mod oneshot;
 mod plugins;
-mod process;
+pub(crate) mod process;
 mod readers;
 mod resume;
 pub mod sign_in;

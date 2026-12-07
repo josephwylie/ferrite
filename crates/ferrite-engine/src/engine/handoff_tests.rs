@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 
 use super::*;
-use crate::providers::handoff::{SessionHandoff, Transferred};
+use crate::providers::handoff::{CliHandoff, Held, SessionHandoff, Transferred};
 use ferrite_core::activity::{AgentInfo, AgentKey, AgentStatus, ExecutionEvent, TranscriptCoverage};
 use ferrite_core::clock::ThreadFixture;
 use ferrite_core::progress::{ProgressEvent, TaskStatus};
@@ -775,11 +775,163 @@ fn through_json(handoff: EngineHandoff) -> EngineHandoff {
         handoff.transfer(this).unwrap()
     };
     #[cfg(unix)]
-    let transferred = handoff.transfer();
+    let transferred = {
+        let transferred = handoff.transfer();
+        // The same descriptors, which `exec` would have left open.
+        std::mem::forget(handoff);
+        transferred
+    };
     let written = serde_json::to_string(&transferred).unwrap();
     let read: EngineHandoff<Transferred> = serde_json::from_str(&written).unwrap();
-    // SAFETY: scripted Sessions only, which hold no handle.
+    // SAFETY: every handle it names was transferred into this process for
+    // it, and nothing else here owns one.
     unsafe { read.adopt() }.unwrap()
+}
+
+/// A Session around a real process that rests until it is ended, as a CLI
+/// between turns does: its freeze hands the process over, running.
+struct Resting {
+    process: crate::providers::process::Process,
+    pipes: Option<(Held, Held, Held)>,
+    events: Receiver<SessionEvent>,
+    /// Held, so its events never read as ended.
+    _said: mpsc::Sender<SessionEvent>,
+}
+
+impl Resting {
+    fn start() -> Self {
+        let mut command = if cfg!(windows) {
+            let mut command = std::process::Command::new("cmd");
+            command.args(["/C", "ping -n 120 127.0.0.1 >NUL"]);
+            command
+        } else {
+            let mut command = std::process::Command::new("sh");
+            command.args(["-c", "sleep 120"]);
+            command
+        };
+        command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let (process, (stdin, stdout, stderr)) =
+            crate::providers::process::Process::tree(command).unwrap();
+        let (said, events) = mpsc::channel();
+        Resting {
+            process,
+            pipes: Some((stdin.unwrap().into(), stdout.unwrap().into(), stderr.unwrap().into())),
+            events,
+            _said: said,
+        }
+    }
+}
+
+impl Session for Resting {
+    fn events(&self) -> &Receiver<SessionEvent> {
+        &self.events
+    }
+    fn send(&mut self, _: &str) -> io::Result<()> {
+        Ok(())
+    }
+    fn interrupt(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    fn respond_to_decision(&mut self, _: &str, _: DecisionAnswer) -> io::Result<()> {
+        Ok(())
+    }
+    fn pid(&self) -> Option<u32> {
+        Some(self.process.id())
+    }
+    fn freezable(&self) -> io::Result<()> {
+        Ok(())
+    }
+    fn freeze(&mut self) -> io::Result<SessionHandoff> {
+        let (stdin, stdout, stderr) = self.pipes.take().expect("frozen once");
+        Ok(SessionHandoff::Cli(CliHandoff {
+            provider: Provider::Codex,
+            process: self.process.release(stdin, stdout, stderr)?,
+            unread: Vec::new(),
+            adapter: Value::Null,
+        }))
+    }
+}
+
+/// Starts a resting process for each Session, and thaws none.
+struct Rests;
+
+impl Spawner for Rests {
+    fn spawn(&mut self, _: SpawnRequest) -> io::Result<Box<dyn Session>> {
+        Ok(Box::new(Resting::start()))
+    }
+}
+
+/// A Thread the Engine that follows cannot take over is reopened as any
+/// restart reopens it, and the process its Session handed over, running,
+/// is ended: on Unix as on Windows, where only the last handle to its job
+/// closing would have ended it.
+#[test]
+fn a_thread_not_taken_over_ends_the_process_it_handed_over() {
+    let (origin, thread) = parked_thread("refused");
+    let dir = scratch("refused-restarted");
+    copy_dir(&origin, &dir);
+    let mut engine = Engine::try_new(Store::open(&dir).unwrap(), Box::new(Rests)).unwrap();
+    engine.revive(thread).unwrap();
+    assert_eq!(engine.send(thread, "rest".into()), Admission::Delivered);
+    let pid = engine.threads[&thread]
+        .session
+        .as_ref()
+        .and_then(SessionLifecycle::session)
+        .and_then(|session| session.pid())
+        .expect("its process");
+    let Frozen { handoff, left } = engine.freeze();
+    assert!(left.is_empty(), "{left:?}");
+    let handoff = through_json(handoff);
+    drop(engine);
+    assert!(!ended_within(pid, Duration::from_millis(200)), "its process runs on, handed over");
+    // The successor finds its log written by a later Ferrite.
+    fs::write(log_path(&dir, thread), "{\"schema\":999}\n").unwrap();
+
+    let (_engine, failures) =
+        Engine::try_continue(Store::open(&dir).unwrap(), Box::new(Rests), handoff).unwrap();
+
+    assert!(
+        matches!(failures[..], [ThawFailure { thread: id, subagent: None, .. }] if id == thread),
+        "{failures:?}"
+    );
+    assert!(ended_within(pid, Duration::from_secs(10)), "the process it handed over is ended");
+}
+
+/// Whether process `pid` has ended, waiting up to `within`.
+#[cfg(windows)]
+fn ended_within(pid: u32, within: Duration) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+    // SAFETY: plain calls on a handle opened here and closed before return.
+    unsafe {
+        let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if process.is_null() {
+            return true;
+        }
+        let ended = WaitForSingleObject(process, within.as_millis() as u32) == WAIT_OBJECT_0;
+        CloseHandle(process);
+        ended
+    }
+}
+
+/// Whether process `pid` has ended, waiting up to `within`: ended, it was
+/// reaped, so its pid names no process.
+#[cfg(unix)]
+fn ended_within(pid: u32, within: Duration) -> bool {
+    let deadline = Instant::now() + within;
+    loop {
+        // SAFETY: signal 0 only asks whether the pid names a process.
+        if unsafe { libc::kill(pid as libc::pid_t, 0) } != 0 {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// A Store holding one parked Codex Thread, working in a checkout of its
