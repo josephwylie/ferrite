@@ -656,6 +656,9 @@ fn a_thread_still_starting_is_left_out_and_reopened() {
         None,
     );
     assert_eq!(refused.unwrap_err().to_string(), handoff::RESTARTING);
+    let checkout = scratch("starting-another");
+    let opened = run.engine.open(Provider::Claude, WorkspaceChoice::Main { checkout });
+    assert_eq!(opened.unwrap_err().to_string(), handoff::RESTARTING);
 
     let Frozen { handoff, left } = run.engine.freeze();
     assert!(matches!(left[..], [(id, Unfreezable::Starting)] if id == thread));

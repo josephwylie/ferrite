@@ -1653,6 +1653,8 @@ impl Engine {
     /// A Factory Step's Worker and a Coordinator open this way (ADR 0037).
     /// `make` says whether the branch switch or worktree the choice asks
     /// for is made before this answers or by the first start (ADR 0018).
+    /// Every new Thread starts here, so here a pending restart refuses it
+    /// (`hold_for_restart`).
     pub fn open_choice(
         &mut self,
         choice: ProviderChoice,
@@ -1661,6 +1663,7 @@ impl Engine {
         launch: Launch,
         make: MakeCheckout,
     ) -> io::Result<ThreadId> {
+        self.refuse_while_restarting()?;
         let ProviderChoice { provider, model } = choice;
         let mut first_args = launch_args::LaunchArgs::of(provider, &launch);
         // What the launch names wins, as on the CLI's command line, where
@@ -1921,7 +1924,6 @@ impl Engine {
         effort: Option<String>,
         permission_mode: Option<String>,
     ) -> io::Result<ThreadId> {
-        self.refuse_while_restarting()?;
         let id = self.open_choice(
             choice,
             workspace,
