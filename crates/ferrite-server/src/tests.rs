@@ -5610,10 +5610,11 @@ fn a_window_sees_its_restart_through() {
     window.restart_server(here, When::Now).unwrap();
     assert_eq!(window.server_restart(here), Some(&ServerRestart::Restarting));
     let restart::Relaunched { taken, .. } = harness.relaunched.recv_timeout(PATIENCE).unwrap();
+    // Down, and expected back: neither attached nor detached.
     pump_until(&mut window, |window| {
         matches!(
             window.server(here),
-            Some(ferrite_client::cockpit::ServerState::Detached { .. })
+            Some(ferrite_client::cockpit::ServerState::Restarting)
         )
     });
     assert_eq!(window.server_restart(here), Some(&ServerRestart::Restarting));

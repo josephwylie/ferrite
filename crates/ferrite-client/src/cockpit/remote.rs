@@ -63,8 +63,12 @@ const RETRY_FIRST: Duration = Duration::from_millis(250);
 const RETRY_MOST: Duration = Duration::from_secs(5);
 const MACHINE_RETRY_MOST: Duration = Duration::from_secs(30);
 /// How long a restarting Server is given to come back before the window
-/// starts one of its own.
+/// starts one of its own: one it started would take the Store from the
+/// successor. Meanwhile this computer's is tried every `RESTART_POLL`,
+/// since a successor a restart hands its boot to answers within
+/// milliseconds.
 const RESTART_GRACE: Duration = Duration::from_secs(2);
+const RESTART_POLL: Duration = Duration::from_millis(25);
 
 /// What attaching needs: where the Server is, how to start one, and who
 /// this window is.
@@ -103,19 +107,30 @@ pub enum Endpoint {
 pub enum ServerRestart {
     /// Asked for, or the Server said it is restarting: not back yet.
     Restarting,
-    /// The window reached the successor, a new boot running `version`.
+    /// The window reached the successor, another Server process running
+    /// `version`.
     Restarted { version: String },
     /// Refused, or no successor within `RESTART_TIMEOUT`: why.
     Failed { reason: String },
 }
 
-/// A restart being seen through: where it stands, the boot it restarts
-/// away from (none for one the Server refused: nothing restarts), and
-/// when it was asked for.
+/// A restart being seen through: where it stands, the Server process it
+/// restarts away from (none for one the Server refused: nothing
+/// restarts), and when it was asked for.
 struct Watch {
     state: ServerRestart,
-    from: Option<String>,
+    from: Option<Reached>,
     asked: Instant,
+}
+
+/// A Server process the window attached to: its boot, and the instance a
+/// Server says it is (`None` from one from before restarts handed the boot
+/// on). A restart that hands the boot on keeps `boot_id` and changes
+/// `instance`; any other is a new boot.
+#[derive(Clone, PartialEq, Eq)]
+struct Reached {
+    boot_id: String,
+    instance: Option<String>,
 }
 
 /// How long a restart is given to come back before the window says it
@@ -135,6 +150,9 @@ pub enum ServerState {
         /// How its wall clock reads on this side's.
         clock: ServerClock,
     },
+    /// Gone for a restart, and expected back until the restart reads
+    /// failed: what the window holds of it stays as it is meanwhile.
+    Restarting,
     /// No Server answers: why, and the window keeps trying. `attention`:
     /// what the operator must do first (sign in, install `ferrited`) for
     /// trying again to help.
@@ -147,11 +165,9 @@ pub enum ServerState {
 /// What arrived from the Server for the window.
 pub(crate) enum Arrival {
     Message(ServerMessage),
-    /// Attached afresh: the shared state is this snapshot's. `new_boot`
-    /// means a different Server than before, so every mirror starts over.
+    /// Attached afresh: the shared state is this snapshot's.
     Attached {
         snapshot: Snapshot,
-        new_boot: bool,
     },
     /// A first send settled: its Thread, or why not.
     Started(BootstrapResult),
@@ -190,8 +206,11 @@ pub(crate) struct Remote {
     retry_asked: bool,
     retry_at: Instant,
     backoff: Duration,
-    /// The boot the window's mirrors were built from.
-    last_boot: Option<String>,
+    /// Until when this computer's restarting Server is tried without
+    /// starting one (`RESTART_GRACE`).
+    restart_grace: Option<Instant>,
+    /// The Server process the window last attached to.
+    last: Option<Reached>,
     /// The restart being seen through.
     restart: Option<Watch>,
     next_request: u64,
@@ -232,7 +251,8 @@ impl Remote {
             retry_asked: false,
             retry_at: Instant::now(),
             backoff: RETRY_FIRST,
-            last_boot: None,
+            restart_grace: None,
+            last: None,
             restart: None,
             next_request: 0,
             inbox: VecDeque::new(),
@@ -249,7 +269,7 @@ impl Remote {
     /// Attach now, waiting for it: when a Server answers or can be
     /// started. Otherwise the window stays detached and keeps trying.
     pub(crate) fn attach_now(&mut self) -> Option<Arrival> {
-        let attached = attach_to(&self.attach.store, &self.attach.server, hello(&self.attach), None);
+        let attached = attach_to(&self.attach.store, &self.attach.server, hello(&self.attach), None, true);
         self.attached(attached)
     }
 
@@ -261,6 +281,7 @@ impl Remote {
                 since: attachment.boot,
                 clock: self.clock,
             },
+            None if self.restart() == Some(&ServerRestart::Restarting) => ServerState::Restarting,
             None => ServerState::Detached {
                 reason: self.detached.clone(),
                 attention: self.attention.clone(),
@@ -367,7 +388,7 @@ impl Remote {
             client: self.attach.client.clone(),
             capabilities: Vec::new(),
         };
-        Ok(move || Ok((attach_to(&store, &endpoint, hello, patience)?, endpoint)))
+        Ok(move || Ok((attach_to(&store, &endpoint, hello, patience, true)?, endpoint)))
     }
 
     fn attachment_connection(&self) -> io::Result<impl FnOnce() -> io::Result<ferrite_core::attachment_transfer::Exchange> + Send + 'static> {
@@ -655,13 +676,12 @@ impl Remote {
     }
 
     /// Stream exactly `threads` to this window: each from where its mirror
-    /// left off when the boot is the same, else from its history. The rest
-    /// stop streaming.
-    pub(crate) fn watch(&mut self, threads: &[ThreadId], seq: impl Fn(ThreadId) -> Option<u64>) {
-        let Some(attachment) = &self.attachment else {
+    /// left off (`resume`), which the Server serves only on the boot the
+    /// resume names, else from its history. The rest stop streaming.
+    pub(crate) fn watch(&mut self, threads: &[ThreadId], resume: impl Fn(ThreadId) -> Option<Resume>) {
+        if self.attachment.is_none() {
             return;
-        };
-        let boot_id = attachment.boot_id.clone();
+        }
         let dropped: Vec<ThreadId> = self
             .watching
             .iter()
@@ -676,12 +696,11 @@ impl Remote {
             if self.watching.contains(&thread) {
                 continue;
             }
-            let resume = seq(thread).map(|after| Resume {
-                boot_id: boot_id.clone(),
-                after,
-            });
             self.watching.insert(thread);
-            self.say(&ClientMessage::Watch { thread, resume });
+            self.say(&ClientMessage::Watch {
+                thread,
+                resume: resume(thread),
+            });
         }
     }
 
@@ -734,6 +753,10 @@ impl Remote {
                 self.attention = machine::failure(&error)
                     .filter(|failure| failure.needs_operator())
                     .cloned();
+                if self.restart_grace.is_some_and(|until| Instant::now() < until) {
+                    self.retry_at = Instant::now() + RESTART_POLL;
+                    return None;
+                }
                 self.retry_at = Instant::now() + self.backoff;
                 self.backoff = (self.backoff * 2).min(most);
                 return None;
@@ -744,6 +767,7 @@ impl Remote {
             uptime_ms,
             capabilities,
             server_id,
+            instance,
             ..
         } = welcome
         else {
@@ -753,15 +777,15 @@ impl Remote {
         let boot = now
             .checked_sub(Duration::from_millis(uptime_ms.unwrap_or(0)))
             .unwrap_or(now);
-        let new_boot = self.last_boot.as_ref() != Some(&snapshot.boot_id);
-        // A new boot sees a restart through, even one that came back
-        // after the window said it had not.
+        let reached = Reached {
+            boot_id: snapshot.boot_id.clone(),
+            instance,
+        };
+        // Another Server process sees a restart through, even one that
+        // came back after the window said it had not.
         if let Some(watch) = &mut self.restart {
             if !matches!(watch.state, ServerRestart::Restarted { .. })
-                && watch
-                    .from
-                    .as_ref()
-                    .is_some_and(|from| *from != snapshot.boot_id)
+                && watch.from.as_ref().is_some_and(|from| *from != reached)
             {
                 watch.state = ServerRestart::Restarted {
                     version: server.version.clone(),
@@ -769,7 +793,8 @@ impl Remote {
                 ferrite_core::log!("the Ferrite server restarted: {}", server.version);
             }
         }
-        self.last_boot = Some(snapshot.boot_id.clone());
+        self.last = Some(reached);
+        self.restart_grace = None;
         self.clock = clock;
         self.attachment = Some(Attachment {
             client,
@@ -783,7 +808,7 @@ impl Remote {
         self.attention = None;
         self.watching.clear();
         ferrite_core::log!("attached to the Ferrite server, boot {}", snapshot.boot_id);
-        Some(Arrival::Attached { snapshot, new_boot })
+        Some(Arrival::Attached { snapshot })
     }
 
     /// The connection is gone: what was in flight is answered here, since
@@ -864,7 +889,13 @@ impl Remote {
             ServerMessage::Restarting { .. } => {
                 self.restarting();
                 self.detach("the Ferrite server is restarting");
-                self.retry_at = Instant::now() + RESTART_GRACE;
+                let grace = Instant::now() + RESTART_GRACE;
+                match self.attach.server {
+                    Endpoint::Local { .. } => self.restart_grace = Some(grace),
+                    // Each try starts an ssh, and nothing is started there
+                    // from here: a machine's waits the grace out.
+                    Endpoint::Machine(_) => self.retry_at = grace,
+                }
                 Vec::new()
             }
             ServerMessage::Stopping => {
@@ -875,8 +906,9 @@ impl Remote {
         }
     }
 
-    /// A restart is under way: seen through once the window reaches a new
-    /// boot. Asked for again while one is, it keeps the first's clock.
+    /// A restart is under way: seen through once the window reaches
+    /// another Server process. Asked for again while one is, it keeps the
+    /// first's clock.
     pub(crate) fn restarting(&mut self) {
         if self
             .restart
@@ -885,15 +917,10 @@ impl Remote {
         {
             return;
         }
-        let from = self
-            .attachment
-            .as_ref()
-            .map(|attachment| attachment.boot_id.clone())
-            .or_else(|| self.last_boot.clone());
         ferrite_core::log!("the Ferrite server is restarting");
         self.restart = Some(Watch {
             state: ServerRestart::Restarting,
-            from,
+            from: self.last.clone(),
             asked: ferrite_core::clock::instant(),
         });
     }
@@ -926,14 +953,16 @@ impl Remote {
         {
             return;
         }
-        // Attached to another boot, it would read restarted (`attached`).
+        // Attached to another Server process, it would read restarted
+        // (`attached`).
         let reason = if attached {
             "Still the same server after 30 s".to_string()
         } else {
             format!("Not back after 30 s ({detached})")
         };
         ferrite_core::log!("the Ferrite server did not restart: {reason}");
-        // The boot it left stays known: a late new one still reads restarted.
+        // The process it left stays known: a late new one still reads
+        // restarted.
         watch.state = ServerRestart::Failed { reason };
     }
 
@@ -1038,10 +1067,13 @@ impl Link for Remote {
             let store = self.attach.store.clone();
             let server = self.attach.server.clone();
             let hello = hello(&self.attach);
+            let start = self
+                .restart_grace
+                .is_none_or(|until| Instant::now() >= until);
             let started = std::thread::Builder::new()
                 .name("ferrite-attach".into())
                 .spawn(move || {
-                    let _ = done.send(attach_to(&store, &server, hello, None));
+                    let _ = done.send(attach_to(&store, &server, hello, None, start));
                 });
             if started.is_ok() {
                 self.attaching = Some(attaching);
@@ -1176,7 +1208,7 @@ impl Link for Remote {
     }
 
     fn stream(&mut self, watched: &[ThreadId], mirrors: &mut super::mirror::Mirrors) {
-        self.watch(watched, |thread| mirrors.seq(thread));
+        self.watch(watched, |thread| mirrors.resume(thread));
         mirrors.watch_only(watched);
     }
 
@@ -1626,17 +1658,20 @@ impl ferrite_core::tree::Exchange for Routed {
 }
 
 /// Attach to the Server: this computer's, started first when none runs
-/// for `store`, or a machine's through its bridge. `patience`: how long
-/// the Server is given to welcome it, if any.
+/// for `store` and `start` says so, or a machine's through its bridge.
+/// `patience`: how long the Server is given to welcome it, if any.
 fn attach_to(
     store: &std::path::Path,
     server: &Endpoint,
     hello: ClientMessage,
     patience: Option<Duration>,
+    start: bool,
 ) -> io::Result<link::Attached> {
     match server {
         Endpoint::Local { executable } => {
-            ferrite_core::server::agent::ensure_running(store, executable)?;
+            if start {
+                ferrite_core::server::agent::ensure_running(store, executable)?;
+            }
             match patience {
                 Some(patience) => link::Client::attach_within(&link::address(store), hello, patience),
                 None => link::Client::attach(&link::address(store), hello),

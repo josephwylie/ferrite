@@ -687,8 +687,8 @@ impl Cockpit {
     }
 
     /// Restart `machine`'s Server into its executable as it is on disk now
-    /// — at once, or once every agent is idle — and resume every open
-    /// Thread.
+    /// — at once, or once every agent is idle. Every open Thread carries on
+    /// in the Server that replaces it.
     pub fn restart_server(&mut self, machine: MachineId, when: When) -> io::Result<()> {
         // Asked again while one is under way: that one is the restart.
         if matches!(self.server_restart(machine), Some(ServerRestart::Restarting)) {
@@ -705,8 +705,8 @@ impl Cockpit {
     }
 
     /// A restart of `machine`'s Server, as far as this window has seen it
-    /// through: asked for or heard of, back on a new boot, or failed and
-    /// why.
+    /// through: asked for or heard of, back in another Server process, or
+    /// failed and why.
     pub fn server_restart(&self, machine: MachineId) -> Option<&ServerRestart> {
         self.machines.get(&machine)?.link.remote_ref()?.restart()
     }
