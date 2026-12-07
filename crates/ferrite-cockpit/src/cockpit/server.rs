@@ -152,14 +152,9 @@ impl CockpitView {
             .map(|bridge| bridge.name().to_string());
         let local = name.is_none();
         match self.cockpit.read(cx).server(machine) {
-            None => {}
-            // Down mid-restart: the restart's own notice says so.
-            Some(ServerState::Detached { .. })
-                if local
-                    && matches!(
-                        self.cockpit.read(cx).server_restart(machine),
-                        Some(ServerRestart::Restarting)
-                    ) => {}
+            // Down for a restart, and expected back: a band only once the
+            // restart reads failed.
+            None | Some(ServerState::Restarting) => {}
             Some(ServerState::Detached { reason, attention }) => {
                 if local {
                     self.server_bands.restart_asked = false;
@@ -304,7 +299,7 @@ impl CockpitView {
             ServerRestart::Restarting => (
                 NotificationType::Info,
                 "Restarting Ferrite’s server…".to_string(),
-                "Your agents stop for a moment; their Threads resume.".to_string(),
+                "Your agents keep working.".to_string(),
                 true,
                 false,
             ),
@@ -375,6 +370,8 @@ impl CockpitView {
         }
         match self.cockpit.read(cx).server(home) {
             None => "This window runs without a separate server".to_string(),
+            // Only while the restart above is under way.
+            Some(ServerState::Restarting) => "restarting…".to_string(),
             Some(ServerState::Detached { reason, .. }) => format!("not running \u{b7} {reason}"),
             Some(ServerState::Attached { server, since, .. }) => {
                 let up = format!("{} · up {}", server.version, uptime(since.elapsed()));
@@ -428,63 +425,53 @@ impl CockpitView {
         })
     }
 
-    /// Restart this computer's Server now, asking first while an agent
-    /// works or a Decision waits: the turn is cut off, and reads
-    /// interrupted after.
-    pub(super) fn restart_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // A refused restart is the restart's own notice (`present_restart`),
-        // not a second line beside it.
-        self.server_act("Restart", window, cx, |cockpit, home| {
-            let _ = cockpit.restart_server(home, When::Now);
-            Ok(())
-        });
-    }
-
-    /// Stop this computer's Server, asking first as a restart does. Its
-    /// open Threads resume when a window starts it again.
-    pub(super) fn stop_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.server_act("Stop", window, cx, |cockpit, home| {
-            cockpit.stop_server(home, When::Now)
-        });
-    }
-
-    fn server_act(
-        &mut self,
-        verb: &'static str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        act: impl FnOnce(&mut Cockpit, MachineId) -> std::io::Result<()> + 'static,
-    ) {
+    /// Restart this computer's Server now. Nothing is asked first: every
+    /// agent at work, and every Decision waiting, carries on in the Server
+    /// that replaces it.
+    pub(super) fn restart_server(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         let Some(home) = self.home(cx) else {
             return;
         };
-        let done = move |view: &mut Self, result: std::io::Result<()>| {
-            if let Err(error) = result {
-                view.nav_notice.problem(format!("the server did not {verb}: {error}"));
+        // A refused restart is the restart's own notice (`present_restart`),
+        // not a second line beside it.
+        self.cockpit.update(cx, |cockpit, _| {
+            let _ = cockpit.restart_server(home, When::Now);
+        });
+        cx.notify();
+    }
+
+    /// Stop this computer's Server, asking first while an agent works or a
+    /// Decision waits: the turn is cut off, and reads interrupted after.
+    /// Its open Threads resume when a window starts it again.
+    pub(super) fn stop_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(home) = self.home(cx) else {
+            return;
+        };
+        let stop = move |view: &mut Self, cx: &mut Context<Self>| {
+            if let Err(error) = view
+                .cockpit
+                .update(cx, |cockpit, _| cockpit.stop_server(home, When::Now))
+            {
+                view.nav_notice.problem(format!("the server did not Stop: {error}"));
             }
+            cx.notify();
         };
         let Some(busy) = self.in_flight(|machine| machine == home, cx) else {
-            let result = self.cockpit.update(cx, |cockpit, _| act(cockpit, home));
-            done(self, result);
-            cx.notify();
+            stop(self, cx);
             return;
         };
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("{verb} Ferrite's server?"),
+            "Stop Ferrite's server?",
             Some(&format!(
                 "{busy}. The server going cuts their turns off; their Threads resume."
             )),
-            &[verb, "Cancel"],
+            &["Stop", "Cancel"],
             cx,
         );
         cx.spawn_in(window, async move |view, cx| {
             if answer.await == Ok(0) {
-                let _ = view.update(cx, |view, cx| {
-                    let result = view.cockpit.update(cx, |cockpit, _| act(cockpit, home));
-                    done(view, result);
-                    cx.notify();
-                });
+                let _ = view.update(cx, stop);
             }
         })
         .detach();

@@ -85,6 +85,19 @@ fn every_enabled_machine_is_held_at_once() {
     );
 }
 
+/// A Server gone for a restart reads online in Connections, as it did
+/// before it went: it is back in a moment. Gone any other way, it is
+/// being reached again.
+#[test]
+fn a_server_gone_for_a_restart_reads_online() {
+    assert_eq!(Connection::of(Some(&ServerState::Restarting)), Connection::Online);
+    let gone = ServerState::Detached {
+        reason: "the Ferrite server went away".into(),
+        attention: None,
+    };
+    assert_eq!(Connection::of(Some(&gone)), Connection::Connecting);
+}
+
 #[test]
 fn a_driven_window_answers_only_the_first_machine_enabled() {
     let driven = |name| Reach {
