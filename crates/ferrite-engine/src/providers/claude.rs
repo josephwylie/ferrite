@@ -482,6 +482,7 @@ impl ClaudeSession {
             cwd: config.cwd.clone(),
             next_request_id: 1,
             suggestions,
+            handshaking: true,
             ..Carried::default()
         };
         let instructions = config.instructions.clone();
@@ -561,11 +562,8 @@ impl ClaudeSession {
         }
         let carried: Carried = serde_json::from_value(handoff.adapter)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        // The receiver spawn waited on is long gone; the reader still owes
-        // the answer's announcements.
-        let handshake = carried.handshaking.then(|| sync_channel(1).0);
         let pipes = (stdin.into(), stdout.into(), stderr.into());
-        Self::run(process, pipes, handoff.unread, carried, config, handshake)
+        Self::run(process, pipes, handoff.unread, carried, config, None)
     }
 
     /// The Session around `process`, its readers started: from a fresh
@@ -578,7 +576,7 @@ impl ClaudeSession {
         unread: Vec<u8>,
         carried: Carried,
         config: ClaudeConfig,
-        handshake: Option<SyncSender<ClaudeCapabilities>>,
+        waiter: Option<SyncSender<ClaudeCapabilities>>,
     ) -> io::Result<Self> {
         let process = Arc::new(Mutex::new(process));
         let stdout = Lines::new(stdout, unread)?;
@@ -614,7 +612,8 @@ impl ClaudeSession {
             line: Vec::new(),
             sender,
             shared: shared.clone(),
-            handshake,
+            handshaking: carried.handshaking,
+            waiter,
             menu: carried.menu,
             shells: carried.shells,
             server,
@@ -686,7 +685,7 @@ impl ClaudeSession {
             file_search: std::mem::take(&mut *lock(&shared.file_search)),
             stderr: std::mem::take(&mut *lock(&shared.stderr_tail)),
             stderr_unread,
-            handshaking: reader.handshake.is_some(),
+            handshaking: reader.handshaking,
             mcp: reader.server.into_state(),
             menu: reader.menu,
             shells: reader.shells,
@@ -1064,14 +1063,18 @@ impl Drop for ClaudeSession {
 
 /// The thread reading the CLI's stdout, and all it keeps between lines:
 /// what a freeze stops and carries. Only it reads stdout, so spawn learns
-/// the initialize answer from it, on `handshake`.
+/// the initialize answer from it, on `waiter`.
 struct Reader {
     lines: Lines<ChildStdout>,
     /// The part of a line read when a freeze stopped it.
     line: Vec<u8>,
     sender: ferrite_core::doorbell::SyncSender<SessionEvent>,
     shared: Shared,
-    handshake: Option<SyncSender<ClaudeCapabilities>>,
+    /// Whether the initialize answer is still to come.
+    handshaking: bool,
+    /// Spawn, waiting on that answer. A thawed reader has none: its spawn
+    /// returned in the Server before.
+    waiter: Option<SyncSender<ClaudeCapabilities>>,
     menu: menu::McpMenu,
     shells: shell_output::ShellOutputs,
     server: mcp::Server,
@@ -1125,7 +1128,8 @@ impl Reader {
         let Self {
             sender,
             shared,
-            handshake,
+            handshaking,
+            waiter,
             menu,
             shells,
             server,
@@ -1249,7 +1253,7 @@ impl Reader {
                 return Ok(());
             }
         }
-        if handshake.is_some() {
+        if *handshaking {
             if let Some(capabilities) = wire::parse_capabilities(text, HANDSHAKE_REQUEST_ID) {
                 // The MCP prompts are not in this menu yet; the settle
                 // that fetches them starts now, before spawn returns.
@@ -1289,9 +1293,11 @@ impl Reader {
                 if let Some(name) = capabilities.plan.clone() {
                     send(sender, SessionEvent::AccountPlan { name })?;
                 }
-                // Unblocks spawn. Dropping the sender afterwards is what
-                // stops a second control response being mistaken for it.
-                let _ = handshake.take().expect("just checked").send(capabilities);
+                // A second control response is not mistaken for it.
+                *handshaking = false;
+                if let Some(waiter) = waiter.take() {
+                    let _ = waiter.send(capabilities);
+                }
                 return Ok(());
             }
         }
