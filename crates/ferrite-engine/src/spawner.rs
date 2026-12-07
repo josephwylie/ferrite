@@ -278,10 +278,7 @@ impl SessionConfig {
         match self {
             SessionConfig::Claude(config) => Ok(Box::new(ClaudeSession::thaw(config, handoff)?)),
             SessionConfig::Codex(config) => Ok(Box::new(CodexSession::thaw(config, handoff)?)),
-            SessionConfig::Acp(_) => Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "only a Claude or Codex Session can be taken over",
-            )),
+            SessionConfig::Acp(config) => Ok(Box::new(AcpSession::thaw(config, handoff)?)),
         }
     }
 }

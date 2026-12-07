@@ -224,6 +224,35 @@ fn close_on_exec(fd: &Held, close: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// An `Instant` serialized as the wall-clock time it stands for: an
+/// instant means nothing to another process, and how long ago it was is
+/// what a successor reads of it.
+pub(crate) mod instant {
+    use std::time::{Instant, SystemTime};
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(crate) fn serialize<S: Serializer>(
+        instant: &Instant,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let wall = SystemTime::now()
+            .checked_sub(instant.elapsed())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        wall.serialize(serializer)
+    }
+
+    /// One further back than this machine's monotonic clock reaches reads
+    /// as now.
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Instant, D::Error> {
+        let ago = SystemTime::now()
+            .duration_since(SystemTime::deserialize(deserializer)?)
+            .unwrap_or_default();
+        let now = Instant::now();
+        Ok(now.checked_sub(ago).unwrap_or(now))
+    }
+}
+
 /// A map serialized as a list of pairs: JSON keys are strings, and an
 /// adapter's state keys some maps by tuples or enums.
 pub(crate) mod pairs {

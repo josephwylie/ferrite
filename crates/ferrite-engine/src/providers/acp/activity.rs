@@ -10,6 +10,7 @@ use ferrite_core::activity::{
 };
 use ferrite_core::provider::Provider;
 use ferrite_core::SessionEvent;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::update;
@@ -47,25 +48,32 @@ pub(crate) enum ExternalEvent {
     },
 }
 
+#[derive(Serialize, Deserialize)]
 struct PendingSpawn {
     call_id: String,
     parent: Subject,
     role: Option<String>,
     kind: Option<String>,
     prompt: Option<String>,
+    #[serde(with = "crate::providers::handoff::instant")]
     started_at: Instant,
     bound_to: Option<String>,
 }
 
+#[derive(Serialize, Deserialize)]
 struct ChildState {
     key: AgentKey,
     info: AgentInfo,
     status: AgentStatus,
+    #[serde(with = "crate::providers::handoff::instant")]
     started_at: Instant,
     wire_streaming: bool,
     prompt_emitted: bool,
 }
 
+/// A hand-off carries it whole. It has no default: its provider is part of
+/// every key it makes.
+#[derive(Serialize, Deserialize)]
 pub(crate) struct Router {
     provider: Provider,
     root: String,

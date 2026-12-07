@@ -289,3 +289,34 @@ fn interrupted(error: &io::Error) -> bool {
     #[cfg(unix)]
     return error.get_ref().is_some_and(|inner| inner.is::<Woken>());
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use super::*;
+
+    /// One huge line (a large tool result) must not keep its buffer for
+    /// the rest of the Session's life.
+    #[test]
+    fn a_huge_line_does_not_keep_its_buffer_for_the_lines_after_it() {
+        let huge = 5 * 1024 * 1024;
+        let (pipe, mut writer) = io::pipe().unwrap();
+        let writing = std::thread::spawn(move || {
+            writer.write_all(format!("{}\nsmall\n", "x".repeat(huge)).as_bytes())
+        });
+        let mut lines = Lines::new(pipe, Vec::new()).unwrap();
+        let mut line = Vec::new();
+        assert!(matches!(lines.next(&mut line), Next::Line));
+        assert_eq!(line.len(), huge + 1);
+        assert!(matches!(lines.next(&mut line), Next::Line));
+        assert_eq!(line, b"small\n");
+        assert!(
+            line.capacity() <= super::super::LINE_KEEP,
+            "a {} byte buffer kept after the huge line",
+            line.capacity()
+        );
+        assert!(matches!(lines.next(&mut line), Next::End));
+        writing.join().unwrap().unwrap();
+    }
+}

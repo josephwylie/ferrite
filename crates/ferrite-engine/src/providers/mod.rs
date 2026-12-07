@@ -34,23 +34,9 @@ pub mod update;
 #[cfg(any(windows, test))]
 mod job;
 
-/// Read a provider's next stdout line into `line`, replacing what it held.
-/// Answers the bytes read; 0 at the end of the stream. A buffer a rare
-/// huge line (a large tool result) grew past `LINE_KEEP` is released to a
-/// working size first, so it is not held for the rest of the Session.
-/// Rings the window's bell first: what the last line handed on (an event,
-/// or an ack on a channel of the Session's own) is there to read.
-pub(crate) fn read_line(reader: &mut impl io::BufRead, line: &mut Vec<u8>) -> io::Result<usize> {
-    ferrite_core::doorbell::ring();
-    line.clear();
-    if line.capacity() > LINE_KEEP {
-        line.shrink_to(LINE_START);
-    }
-    reader.read_until(b'\n', line)
-}
-
-/// The most a provider's line buffer keeps between lines, and the size it
-/// returns to once a line has grown it past that.
+/// The most a provider's line buffer keeps between lines (`lines`), and
+/// the size it returns to once a rare huge line (a large tool result) has
+/// grown it past that, so it is not held for the rest of the Session.
 const LINE_KEEP: usize = 1024 * 1024;
 const LINE_START: usize = 64 * 1024;
 
@@ -515,6 +501,10 @@ impl Session for AcpSession {
     fn pid(&self) -> Option<u32> {
         AcpSession::pid(self)
     }
+
+    fn freeze(&mut self) -> io::Result<handoff::SessionHandoff> {
+        AcpSession::freeze(self)
+    }
 }
 pub use claude::discovery::list as claude_sessions;
 /// What installs the plugins a setup sync turns on (ADR 0050).
@@ -540,28 +530,3 @@ pub use acp::{AcpConfig, AcpMcpServer, AcpSession, AcpSpawnError};
 pub use antigravity::title as antigravity_title;
 pub use grok::title as grok_title;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// One huge line (a large tool result) must not keep its buffer for
-    /// the rest of the Session's life.
-    #[test]
-    fn a_huge_line_does_not_keep_its_buffer_for_the_lines_after_it() {
-        let huge = "x".repeat(5 * 1024 * 1024);
-        let stream = format!("{huge}\nsmall\nsmaller\n");
-        let mut reader = io::BufReader::new(stream.as_bytes());
-        let mut line = Vec::new();
-        assert_eq!(read_line(&mut reader, &mut line).unwrap(), huge.len() + 1);
-        assert_eq!(read_line(&mut reader, &mut line).unwrap(), 6);
-        assert_eq!(line, b"small\n");
-        assert!(
-            line.capacity() <= 1024 * 1024,
-            "a {} byte buffer kept after the huge line",
-            line.capacity()
-        );
-        assert_eq!(read_line(&mut reader, &mut line).unwrap(), 8);
-        assert_eq!(read_line(&mut reader, &mut line).unwrap(), 0);
-    }
-
-}

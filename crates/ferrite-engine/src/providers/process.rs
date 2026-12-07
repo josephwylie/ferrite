@@ -244,6 +244,14 @@ impl Process {
         }
     }
 
+    /// Refuses (`Unsupported`) what `release` cannot give up, before
+    /// anything is stopped for it.
+    pub(crate) fn transferable(&self) -> io::Result<()> {
+        #[cfg(windows)]
+        self.job()?;
+        Ok(())
+    }
+
     /// The job `release` hands over: a process outside one never is, since
     /// whoever took it on could end it alone, orphaning the CLI beneath a
     /// `.cmd` shim's wrapper.

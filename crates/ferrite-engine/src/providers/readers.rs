@@ -7,7 +7,7 @@
 use std::io;
 use std::process::ChildStderr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -56,11 +56,12 @@ impl<T: Send + 'static> Reading<T> {
 /// Stop a Session's readers for a freeze, as long as `carriable` says
 /// nothing is in flight that only this process can deliver: before they
 /// stop, and again after, since a tool call the reader took up before it
-/// stopped may still be answering. The events sent meanwhile come first
-/// on the Session's new channel (`events`). Refused after they stopped,
-/// they read again, through `start` with a sender on that channel, and
-/// the Session runs on, as a refusal promises.
-pub(crate) fn stop<R, V>(
+/// stopped may still be answering. The events sent until that second
+/// answer, by a thread beside the readers too, come first on the
+/// Session's new channel (`events`). Refused after they stopped, they
+/// read again, through `start` with a sender on that channel, and the
+/// Session runs on, as a refusal promises.
+pub(crate) fn stop<R, V: Send + 'static>(
     readers: &mut Option<Readers<R>>,
     events: &mut Receiver<V>,
     capacity: usize,
@@ -73,14 +74,35 @@ pub(crate) fn stop<R, V>(
     })?;
     let mut taken = Vec::new();
     let parked = stopping.park(events, &mut taken);
+    let carried = carriable();
+    taken.extend(events.try_iter());
     let (sender, refed) = refeed(taken, capacity);
-    *events = refed;
+    let stopped_on = std::mem::replace(events, refed);
     let (reader, stderr) = parked?;
-    if let Err(refusal) = carriable() {
-        *readers = Some(start(reader, stderr, sender));
+    if let Err(refusal) = carried {
+        *readers = Some(start(reader, stderr, sender.clone()));
+        forward(stopped_on, sender);
         return Err(refusal);
     }
     Ok((reader, stderr))
+}
+
+/// Carry on to `to` what is still sent on `from`, the channel the readers
+/// stopped on, by a thread beside them that holds a sender of its own (an
+/// ACP CLI's usage poll): its event is the Session's still.
+fn forward<V: Send + 'static>(from: Receiver<V>, to: SyncSender<V>) {
+    let first = match from.try_recv() {
+        Err(TryRecvError::Disconnected) => return,
+        Err(TryRecvError::Empty) => None,
+        Ok(event) => Some(event),
+    };
+    thread::spawn(move || {
+        for event in first.into_iter().chain(from) {
+            if to.send(event).is_err() {
+                return;
+            }
+        }
+    });
 }
 
 impl<R> Readers<R> {

@@ -18,7 +18,7 @@ ferrite-reviewr = { path = "../ferrite-reviewr" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 base64 = "0.22"
-chrono = "0.4.45"
+chrono = { version = "0.4.45", features = ["serde"] }
 ureq = { version = "3", features = ["platform-verifier"] }
 # The API's JSON Schema, generated from its one declaration of each
 # operation (`api::schema`).
