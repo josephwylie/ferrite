@@ -1820,7 +1820,7 @@ mod tests {
                     selection_scope: gpui::base::TextSelectionScopeId::new(),
                     thread: self.thread,
                     namespace: "pane-block-test".into(),
-                    content_revision: (0, 0),
+                    content_revision: (1, 0),
                     display_revision: self.display_revision,
                     signal_status: Some(Status::Idle),
                     focused: true,
