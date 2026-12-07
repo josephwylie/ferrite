@@ -319,6 +319,7 @@ fn interrogate_a_workflow_read_blocks_the_pump_on_skills_discovery() {
         held: Vec::new(),
     };
     let settings_dir = dir.clone();
+    let api_address = api.clone();
     let _server = std::thread::spawn(move || {
         let id = crate::server_id::open(&store).unwrap();
         let store = Store::open(&store).unwrap();
@@ -331,7 +332,7 @@ fn interrogate_a_workflow_read_blocks_the_pump_on_skills_discovery() {
         let defaults = Arc::new(Mutex::new(SessionDefaults::default()));
         let (heard, hear) = mpsc::channel();
         let server = Server::new(engine, info, id, renders, defaults, settings_dir, heard.clone());
-        ferrite_engine::api::accept_all(api_listener, heard.clone()).unwrap();
+        ferrite_engine::api::accept_all(api_listener, &api_address, heard.clone()).unwrap();
         connection::accept_all(listener, heard, link::LAGGED_BYTES).unwrap();
         server.serve(hear)
     });

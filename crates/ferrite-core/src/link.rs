@@ -18,11 +18,11 @@ use crate::protocol::{self, ClientMessage, Command, Done, Op, ServerMessage};
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
-pub use unix::{connect, listen, Listener, Stream};
+pub use unix::{connect, listen, listen_again, Listener, Stream};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{connect, listen, Listener, Stream};
+pub use windows::{connect, listen, listen_again, Listener, Stream};
 
 /// A line longer than this is not a message: the peer is not speaking
 /// the protocol, and the connection closes.

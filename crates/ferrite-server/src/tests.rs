@@ -434,6 +434,7 @@ fn launch(
     let tools = ferrite_engine::api::tools::Tools::new(heard.clone());
     let server_tools = tools.clone();
     let providers = spawn.clone();
+    let api_address = api.clone();
     let server = std::thread::spawn(move || {
         let id = server_id::open(&store).unwrap();
         let store = Store::open(&store).unwrap();
@@ -456,7 +457,8 @@ fn launch(
             }) as Box<dyn handoff::Successor>)
         });
         configure(&mut server);
-        ferrite_engine::api::accept_all(api_listener, heard.clone()).unwrap();
+        server.accepting =
+            Some(ferrite_engine::api::accept_all(api_listener, &api_address, heard.clone()).unwrap());
         connection::accept_all(listener, heard, tuning.lag_bytes).unwrap();
         server.serve(hear)
     });
@@ -2125,7 +2127,7 @@ fn a_request_made_during_the_launch_is_answered_about_every_open_thread() {
     let api = ferrite_engine::api::address(&store);
     let (heard, hear) = mpsc::channel();
     // As `run` does: callers are taken before the launch.
-    ferrite_engine::api::accept_all(link::listen(&api).unwrap(), heard.clone()).unwrap();
+    ferrite_engine::api::accept_all(link::listen(&api).unwrap(), &api, heard.clone()).unwrap();
     let mut caller = caller(&api);
     caller.ask("1", "thread.list", serde_json::json!({}));
 

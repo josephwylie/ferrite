@@ -152,6 +152,7 @@ fn a_restart_hands_a_turn_over_and_the_window_resumes_as_if_never_gone() {
     assert!(window.closed().is_empty(), "its Decision stays pending: {:?}", window.closed());
     assert!(handoffs(&dir).is_empty(), "the hand-off was taken");
     assert!(marked(&dir), "the API's callers wait for the successor");
+    assert!(link::connect(&harness.api).is_err(), "refused, a caller asks again");
     // The provider runs on while no Server reads it.
     provider.send(text("AFTER-RESTART ")).unwrap();
 
@@ -201,7 +202,8 @@ fn a_restart_hands_a_turn_over_and_the_window_resumes_as_if_never_gone() {
 
 /// A restart whose successor cannot be started thaws every Thread here:
 /// the same Server carries on, its windows told it did not restart, its
-/// agents go on as before, and the API's callers wait for no restart.
+/// agents go on as before, and the API takes its callers again, who wait
+/// for no restart.
 #[test]
 fn a_restart_that_cannot_relaunch_carries_on_here() {
     let harness = serve_configured(
@@ -219,11 +221,16 @@ fn a_restart_that_cannot_relaunch_carries_on_here() {
     told_prompts(&harness, 1);
     provider.send(text("BEFORE ")).unwrap();
     window.until(heard(thread, "BEFORE"));
+    let mut connected = call(&harness);
 
     window.command(3, Op::Restart { when: When::Now });
     window.until(|window| !window.notices.is_empty());
     assert_eq!(window.notices, vec![ferrite_core::protocol::NOT_RESTARTED.to_string()]);
     assert!(!marked(&harness.dir), "no restart is under way");
+    let listed = call(&harness).answer("1", "thread.list", serde_json::json!({}));
+    assert!(listed["result"]["threads"].is_array(), "{listed}");
+    let listed = connected.answer("1", "thread.list", serde_json::json!({}));
+    assert!(listed["result"]["threads"].is_array(), "{listed}");
     provider.send(text("STILL HERE")).unwrap();
     window.until(heard(thread, "STILL HERE"));
     provider.send(turn_ended()).unwrap();

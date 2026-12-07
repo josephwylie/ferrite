@@ -223,7 +223,7 @@ pub fn run(options: Options) -> i32 {
     let tools = Tools::new(heard.clone());
     let spawner = Spawn {
         browser: Some(browser_client),
-        api: api.is_some().then_some(api_address),
+        api: api.is_some().then(|| api_address.clone()),
         api_tools: Some(tools.clone()),
         ..Spawn::new(defaults.clone(), Some(Arc::new(renderer)))
     };
@@ -235,11 +235,11 @@ pub fn run(options: Options) -> i32 {
         }
     };
     engine.watch_memory(Box::new(ProcessRss::default()), RSS_LIMIT);
-    if let Some(api) = api {
-        if let Err(error) = ferrite_engine::api::accept_all(api, heard.clone()) {
-            ferrite_core::log!("server: cannot accept API connections: {error}");
-        }
-    }
+    let accepting = api.and_then(|api| {
+        ferrite_engine::api::accept_all(api, &api_address, heard.clone())
+            .inspect_err(|error| ferrite_core::log!("server: cannot accept API connections: {error}"))
+            .ok()
+    });
     if let Err(error) = connection::accept_all(listener, heard.clone(), link::LAGGED_BYTES) {
         ferrite_core::log!("server: cannot accept connections: {error}");
         return 1;
@@ -252,6 +252,7 @@ pub fn run(options: Options) -> i32 {
     let mut server = Server::new(engine, info, id, renders, defaults, options.settings_dir, heard);
     server.browser_requests = browser_requests;
     server.tools = tools;
+    server.accepting = accepting;
     server.apply_settings(&settings);
     server.boot(carried, reopen);
     ferrite_core::log!(
@@ -559,6 +560,9 @@ struct Server {
     tools: Tools,
     /// The automation API's connections, waits and subscriptions.
     api: Api,
+    /// What takes the API's connections, where it listens: a restart stops
+    /// it while it hands over.
+    accepting: Option<ferrite_engine::api::Accepting>,
     /// The operator's Provider, for a `thread.start` that names none.
     default_provider: Provider,
     /// How this Server starts its successor (`handoff::relaunch`; a
@@ -670,6 +674,7 @@ impl Server {
             started: ferrite_core::clock::instant(),
             tools,
             api: Api::default(),
+            accepting: None,
             default_provider: Provider::Claude,
             relaunch: Box::new(handoff::relaunch),
             forge: Default::default(),

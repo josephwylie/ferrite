@@ -196,6 +196,11 @@ impl Server {
         };
         ferrite_core::log!("server: restarting ({when:?})");
         mark_restart(self.engine.browser_store().dir());
+        // A caller is refused from here, and asks again, the mark standing:
+        // this Server would hear it but never answer.
+        if let Some(accepting) = &mut self.accepting {
+            accepting.stop();
+        }
         let Frozen { handoff, left } = self.engine.freeze();
         for (thread, why) in &left {
             ferrite_core::log!("thread {thread}: not handed over, so it ends: {why}");
@@ -313,10 +318,16 @@ impl Server {
         self.not_restarted(error);
     }
 
-    /// No restart happened: new work starts again, the API's callers no
-    /// longer wait through a gap, and the windows hear why.
+    /// No restart happened: new work starts again, the API takes its
+    /// callers again and they no longer wait through a gap, and the
+    /// windows hear why.
     fn not_restarted(&mut self, error: &io::Error) {
         self.hold_for_restart(false);
+        if let Some(accepting) = &mut self.accepting {
+            if let Err(error) = accepting.resume() {
+                ferrite_core::log!("server: the API is unavailable: {error}");
+            }
+        }
         restart_over(self.engine.browser_store().dir());
         self.say(ServerMessage::Notification {
             title: ferrite_core::protocol::NOT_RESTARTED.into(),

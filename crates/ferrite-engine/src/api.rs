@@ -17,7 +17,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -669,27 +671,95 @@ pub enum Heard {
     Hungup(CallerId),
 }
 
-/// Serve every API connection `listener` accepts, for as long as the pump
-/// listens.
-pub fn accept_all(listener: link::Listener, heard: Sender<connection::Heard>) -> io::Result<()> {
-    std::thread::Builder::new()
-        .name("ferrite-api-accept".into())
-        .spawn(move || {
-            for caller in FIRST_CALLER.. {
-                match listener.accept() {
-                    Ok(stream) => {
-                        if let Err(error) = serve(caller, stream, heard.clone()) {
-                            ferrite_core::log!("api: a connection could not be served: {error}");
-                        }
-                    }
+/// Serve every API connection `listener`, listening at `address`, accepts,
+/// for as long as the pump listens or until `Accepting::stop`.
+pub fn accept_all(
+    listener: link::Listener,
+    address: &Path,
+    heard: Sender<connection::Heard>,
+) -> io::Result<Accepting> {
+    let mut accepting = Accepting {
+        address: address.to_owned(),
+        heard,
+        next: Arc::new(AtomicU64::new(FIRST_CALLER)),
+        taking: None,
+    };
+    accepting.take(listener)?;
+    Ok(accepting)
+}
+
+/// The API's connections, taken as they come (`accept_all`), but while a
+/// restart hands over (`stop`): then a caller is refused, as in the gap
+/// before its successor listens, and asks again, rather than being heard by
+/// a Server that will not answer it.
+pub struct Accepting {
+    address: PathBuf,
+    heard: Sender<connection::Heard>,
+    /// The next connection's number, counting on across a `stop`.
+    next: Arc<AtomicU64>,
+    /// The thread that takes them; `None` once stopped.
+    taking: Option<Taking>,
+}
+
+struct Taking {
+    stopped: Arc<AtomicBool>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl Accepting {
+    fn take(&mut self, listener: link::Listener) -> io::Result<()> {
+        let stopped = Arc::new(AtomicBool::new(false));
+        let (stop, next, heard) = (
+            Arc::clone(&stopped),
+            Arc::clone(&self.next),
+            self.heard.clone(),
+        );
+        let thread = std::thread::Builder::new()
+            .name("ferrite-api-accept".into())
+            .spawn(move || loop {
+                let stream = match listener.accept() {
+                    Ok(stream) => stream,
                     Err(error) => {
                         ferrite_core::log!("api: stopped accepting: {error}");
                         return;
                     }
+                };
+                // Woken to stop: the listener goes, its connection unserved.
+                if stop.load(Ordering::SeqCst) {
+                    return;
                 }
+                let caller = next.fetch_add(1, Ordering::Relaxed);
+                if let Err(error) = serve(caller, stream, heard.clone()) {
+                    ferrite_core::log!("api: a connection could not be served: {error}");
+                }
+            })?;
+        self.taking = Some(Taking { stopped, thread });
+        Ok(())
+    }
+
+    /// Take no more connections: the listener goes, so a caller is
+    /// refused. Those taken already are served on.
+    pub fn stop(&mut self) {
+        let Some(Taking { stopped, thread }) = self.taking.take() else {
+            return;
+        };
+        stopped.store(true, Ordering::SeqCst);
+        // A connection of its own wakes the thread from its accept.
+        match link::connect(&self.address) {
+            Ok(_) => {
+                let _ = thread.join();
             }
-        })?;
-    Ok(())
+            Err(error) => ferrite_core::log!("api: still taking connections: {error}"),
+        }
+    }
+
+    /// Take connections again, after `stop`.
+    pub fn resume(&mut self) -> io::Result<()> {
+        if self.taking.is_some() {
+            return Ok(());
+        }
+        self.take(link::listen_again(&self.address)?)
+    }
 }
 
 /// A reader thread that hands each request to the pump (and answers a line
