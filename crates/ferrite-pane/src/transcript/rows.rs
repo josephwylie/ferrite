@@ -1318,7 +1318,7 @@ mod tests {
             }));
         }
         fn plan(transcript: &mut Transcript) {
-            call(transcript, "p", ferrite_core::update_plan::CLAUDE_NAME);
+            call(transcript, "p", "TodoWrite");
             settle(transcript, "p", false);
         }
         fn thought(transcript: &mut Transcript) {

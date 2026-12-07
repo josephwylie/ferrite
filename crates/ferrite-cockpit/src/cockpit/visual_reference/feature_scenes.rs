@@ -1002,8 +1002,7 @@ fn wrap_up() -> (Scene, Setup) {
 }
 
 /// The order agents use in practice: the wrap-up called first, its answer
-/// written after it, then the plan settled. The box still stands under the
-/// answer.
+/// written after it. The box still stands under the answer.
 fn wrap_up_then_answer() -> (Scene, Setup) {
     let mut scene = Scene::new("wrap-up-then-answer");
     let ferrite = scene.project("ferrite");
@@ -1024,12 +1023,6 @@ fn wrap_up_then_answer() -> (Scene, Setup) {
         )
         .ok("wrap", ferrite_core::wrap_up::ANSWER)
         .text("THE ANSWER: notes.txt now has two lines.\n\n- **Line 1:** hello\n- **Line 2:** second line\n\nNothing is committed yet.")
-        .tool(
-            "plan",
-            "mcp__ferrite__update_plan",
-            serde_json::json!({"advance": true}),
-        )
-        .ok("plan", "ok")
         .ev(SessionEvent::TurnEnded {
             outcome: TurnOutcome::Completed,
             cost_usd: Some(0.02),

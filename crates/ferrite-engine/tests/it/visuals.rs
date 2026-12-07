@@ -260,8 +260,7 @@ fn claude_is_offered_the_tool_in_band_and_its_call_gets_text_and_the_screenshot(
         tools[0]["name"], "wrap_up",
         "the wrap-up box is always offered"
     );
-    assert_eq!(tools[1]["name"], "update_plan", "so is the plan");
-    let tool = &tools[2];
+    let tool = &tools[1];
     assert_eq!(tool["name"], "show_visual");
     assert_eq!(tool["_meta"]["anthropic/alwaysLoad"], true);
     assert_eq!(

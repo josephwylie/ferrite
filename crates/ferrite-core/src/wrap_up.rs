@@ -100,10 +100,6 @@ pub fn input_schema() -> Value {
                 "items": {"type": "string"},
                 "maxItems": MAX_NEXT,
                 "description": "One or two buttons, best first. A pressed button sends its words to you as the operator's next prompt, so write each as that instruction: \"Commit these changes\", \"Run the full test suite\"."
-            },
-            "blocked": {
-                "type": "boolean",
-                "description": "True when you cannot go on until the operator answers or acts."
             }
         },
         "required": ["next"],

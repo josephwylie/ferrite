@@ -6,7 +6,7 @@
 //! `proposal_raise` (a Coordinator's), one per operation whose callers are
 //! that Thread's kind (`schema::Callers`), and a Coordinator's Factory
 //! reads ([`COORDINATOR_READS`]). As Ferrite's own tools they are
-//! pre-allowed beside `update_plan`, never a permission Decision, and a
+//! pre-allowed beside `wrap_up`, never a permission Decision, and a
 //! call reaches the Server as an API request whose caller is the Thread
 //! its Session was spawned for: the agent never names it.
 //!

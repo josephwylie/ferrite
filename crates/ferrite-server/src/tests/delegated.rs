@@ -695,8 +695,8 @@ fn the_result_reads_across_a_plan_update_and_the_wrap_up() {
     provider.send(text("Fixed the parser; the suite passes.")).unwrap();
     ran(
         "toolu_2",
-        ferrite_core::update_plan::CLAUDE_NAME,
-        serde_json::json!({ "items": [{ "content": "Fix the parser", "status": "completed" }] }),
+        "TodoWrite",
+        serde_json::json!({ "todos": [{ "content": "Fix the parser", "status": "completed" }] }),
     );
     ran(
         "toolu_3",

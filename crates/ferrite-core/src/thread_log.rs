@@ -1129,7 +1129,7 @@ impl PersistedProgress {
                 done,
                 start,
                 advance,
-            } => E::PlanSteps(crate::update_plan::Steps {
+            } => E::PlanSteps(crate::progress::Steps {
                 done: done.clone(),
                 start: *start,
                 advance: *advance,

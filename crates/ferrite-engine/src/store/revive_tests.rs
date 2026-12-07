@@ -187,7 +187,7 @@ fn write_thread(store: &Store, seed: u64, turns: usize) -> ThreadId {
                                     detail: String::new(),
                                 }],
                             },
-                            5 => ProgressEvent::PlanSteps(ferrite_core::update_plan::Steps {
+                            5 => ProgressEvent::PlanSteps(ferrite_core::progress::Steps {
                                 done: vec![],
                                 start: None,
                                 advance: true,
