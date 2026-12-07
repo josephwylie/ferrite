@@ -524,7 +524,6 @@ impl CodexSession {
             config.visuals.as_ref(),
             config.resume.is_none(),
         );
-        wire::offer_plan(&mut params);
         wire::offer_instructions(&mut params, config.instructions.as_deref());
         wire::offer_browser(
             &mut params,

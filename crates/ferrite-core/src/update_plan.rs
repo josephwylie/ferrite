@@ -9,8 +9,6 @@
 //! validates each call and, once the CLI reports it succeeded for Main,
 //! turns it into the same `ProgressEvent`s every other plan becomes: a
 //! replacement is a `Plan`, a step change a `PlanSteps`. One plan model.
-//! Codex has a native `update_plan` of its own (`turn/plan/updated`);
-//! [`GUIDANCE`] is what both are told about planning.
 
 use serde_json::{json, Value};
 
@@ -34,11 +32,10 @@ pub fn is_tool(name: &str) -> bool {
 /// When and how to plan, as the agent reads it: §12's guidance, as Claude
 /// Desktop gives it (a plan with the turn's very first tool call, in the
 /// same message; each step marked done as it finishes, with the call that
-/// starts the next; short steps; replan after steering). Shared by both
-/// providers, whose tools take different arguments, so it names none.
-/// "Keep it current" alone was not enough: a Claude turn planned four
-/// searches, ran them all, answered, and never moved the plan.
-pub const GUIDANCE: &str = "The operator follows your progress on the plan Ferrite shows under \
+/// starts the next; short steps; replan after steering). "Keep it current"
+/// alone was not enough: a Claude turn planned four searches, ran them all,
+/// answered, and never moved the plan.
+const GUIDANCE: &str = "The operator follows your progress on the plan Ferrite shows under \
 your latest message, not by reading your messages, so keeping it is part of doing the task. Every \
 request that edits files or runs more than one command gets a plan; only a single-command answer \
 or pure conversation does not. Make it with `update_plan` in the same message as the turn's very \
