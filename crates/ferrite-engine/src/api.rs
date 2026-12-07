@@ -35,6 +35,7 @@ use ferrite_core::provider::Provider;
 use ferrite_core::{Attention, ThreadId};
 
 pub mod cli;
+mod client;
 pub mod mcp;
 pub mod schema;
 pub mod tools;
