@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -697,20 +697,26 @@ pub struct Accepting {
     heard: Sender<connection::Heard>,
     /// The next connection's number, counting on across a `stop`.
     next: Arc<AtomicU64>,
-    /// The thread that takes them; `None` once stopped.
+    /// The thread that takes them, while it may; `None` once it has gone.
     taking: Option<Taking>,
 }
 
 struct Taking {
-    stopped: Arc<AtomicBool>,
+    /// `TAKING`, `STOPPING` once asked to stop, `GONE` once the thread
+    /// has stopped taking.
+    state: Arc<AtomicU8>,
     thread: std::thread::JoinHandle<()>,
 }
 
+const TAKING: u8 = 0;
+const STOPPING: u8 = 1;
+const GONE: u8 = 2;
+
 impl Accepting {
     fn take(&mut self, listener: link::Listener) -> io::Result<()> {
-        let stopped = Arc::new(AtomicBool::new(false));
-        let (stop, next, heard) = (
-            Arc::clone(&stopped),
+        let state = Arc::new(AtomicU8::new(TAKING));
+        let (taking, next, heard) = (
+            Arc::clone(&state),
             Arc::clone(&self.next),
             self.heard.clone(),
         );
@@ -721,11 +727,15 @@ impl Accepting {
                     Ok(stream) => stream,
                     Err(error) => {
                         ferrite_core::log!("api: stopped accepting: {error}");
+                        taking.store(GONE, Ordering::SeqCst);
                         return;
                     }
                 };
                 // Woken to stop: the listener goes, its connection unserved.
-                if stop.load(Ordering::SeqCst) {
+                if taking
+                    .compare_exchange(STOPPING, GONE, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+                {
                     return;
                 }
                 let caller = next.fetch_add(1, Ordering::Relaxed);
@@ -733,24 +743,32 @@ impl Accepting {
                     ferrite_core::log!("api: a connection could not be served: {error}");
                 }
             })?;
-        self.taking = Some(Taking { stopped, thread });
+        self.taking = Some(Taking { state, thread });
         Ok(())
     }
 
     /// Take no more connections: the listener goes, so a caller is
-    /// refused. Those taken already are served on.
+    /// refused. Those taken already are served on. A thread that cannot be
+    /// woken from its accept takes connections still, and `resume` finds it
+    /// so.
     pub fn stop(&mut self) {
-        let Some(Taking { stopped, thread }) = self.taking.take() else {
+        let Some(taking) = self.taking.take() else {
             return;
         };
-        stopped.store(true, Ordering::SeqCst);
+        taking.state.store(STOPPING, Ordering::SeqCst);
         // A connection of its own wakes the thread from its accept.
-        match link::connect(&self.address) {
-            Ok(_) => {
-                let _ = thread.join();
+        if let Err(error) = link::connect(&self.address) {
+            let unwoken = taking
+                .state
+                .compare_exchange(STOPPING, TAKING, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok();
+            if unwoken {
+                ferrite_core::log!("api: still taking connections: {error}");
+                self.taking = Some(taking);
+                return;
             }
-            Err(error) => ferrite_core::log!("api: still taking connections: {error}"),
         }
+        let _ = taking.thread.join();
     }
 
     /// Take connections again, after `stop`.

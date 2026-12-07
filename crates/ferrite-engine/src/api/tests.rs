@@ -2282,6 +2282,27 @@ fn stand_in(socket: &Path, after: Duration, answers: Vec<Option<Value>>) -> std:
     requests
 }
 
+/// A stop that cannot wake its listener leaves it taking connections, as
+/// they are still heard, so resuming starts no second one beside it.
+#[test]
+fn a_stop_that_cannot_wake_its_listener_leaves_it_taking() {
+    let socket = gap_socket("unwoken");
+    let (heard, hear) = std::sync::mpsc::channel();
+    let mut accepting = accept_all(link::listen(&socket).unwrap(), &socket, heard).unwrap();
+    accepting.address = socket.with_file_name("nobody.sock");
+
+    accepting.stop();
+    assert!(accepting.taking.is_some(), "unwoken, it takes connections");
+    accepting.resume().unwrap();
+
+    let _caller = link::connect(&socket).unwrap();
+    let joined = hear.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(matches!(joined, connection::Heard::Api(Heard::Joined(..))));
+    accepting.address = socket;
+    accepting.stop();
+    assert!(accepting.taking.is_none(), "woken, it has gone");
+}
+
 fn asked(method: &str, params: Value) -> Request {
     serde_json::from_value(json!({ "id": "1", "method": method, "params": params })).unwrap()
 }
