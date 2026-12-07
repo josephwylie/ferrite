@@ -392,6 +392,21 @@ impl Engine {
         let mut heard = events::Heard::default();
         let mut reloads = Vec::new();
         let thread = self.threads.get_mut(&id).expect("an open Thread");
+        // The managed Subagents first, as the pump takes them.
+        let mut subagents_heard = false;
+        for (sub_id, _) in &taken.subagents {
+            while let Some(event) = thread
+                .managed_subagents
+                .get(sub_id)
+                .and_then(|managed| managed.session.as_ref())
+                .and_then(SessionLifecycle::session)
+                .and_then(|session| session.events().try_recv().ok())
+            {
+                subagents::handle_managed_event(thread, sub_id, event, now, &mut update);
+                thread.state_changed = true;
+                subagents_heard = true;
+            }
+        }
         let mut hearing = events::Hearing {
             store: &self.store,
             limit_cache: &mut self.limit_cache,
@@ -408,20 +423,6 @@ impl Engine {
             .and_then(|session| session.events().try_recv().ok())
         {
             hearing.take(id, thread, event, &mut update, &mut heard);
-        }
-        let mut subagents_heard = false;
-        for (sub_id, _) in &taken.subagents {
-            while let Some(event) = thread
-                .managed_subagents
-                .get(sub_id)
-                .and_then(|managed| managed.session.as_ref())
-                .and_then(SessionLifecycle::session)
-                .and_then(|session| session.events().try_recv().ok())
-            {
-                subagents::handle_managed_event(thread, sub_id, event, now, &mut update);
-                thread.state_changed = true;
-                subagents_heard = true;
-            }
         }
         taken.subagents.retain(|(sub_id, _)| {
             thread
