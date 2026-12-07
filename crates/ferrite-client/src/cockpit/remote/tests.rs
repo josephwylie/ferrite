@@ -130,12 +130,14 @@ fn server_welcoming(
 type Watched = (usize, Option<Resume>);
 
 /// A Server that restarts when asked, welcoming its `n`th connection (from
-/// 1) on the boot and with the instance `reached` makes of `n`. Its one
+/// 1) on the boot and with the instance `reached` makes of `n`; or, with
+/// `not_restarted`, that says the restart did not happen, and why. Its one
 /// open Thread, 1, streams "before" as its history and "after" to a window
 /// that resumes it; how each connection watched it goes to the test.
 fn server_restarting(
     store: &std::path::Path,
     reached: fn(usize) -> (&'static str, Option<&'static str>),
+    not_restarted: Option<&'static str>,
 ) -> Receiver<Watched> {
     std::fs::create_dir_all(store).unwrap();
     let listener = link::listen(&link::address(store)).unwrap();
@@ -213,7 +215,16 @@ fn server_restarting(
                             error: None,
                         })
                         .unwrap();
-                    if let Op::Restart { when } = command.op {
+                    if let (Op::Restart { .. }, Some(reason)) = (&command.op, not_restarted) {
+                        connection
+                            .send(ServerMessage::Notification {
+                                title: protocol::NOT_RESTARTED.into(),
+                                body: Some(reason.into()),
+                                sound: protocol::WireSound::None,
+                                important: true,
+                            })
+                            .unwrap();
+                    } else if let Op::Restart { when } = command.op {
                         connection.send(ServerMessage::Restarting { when }).unwrap();
                         let connection = connections.remove(&id).unwrap();
                         connection.finish(Instant::now() + Duration::from_secs(5));
@@ -777,7 +788,7 @@ fn a_retry_asked_while_an_attach_runs_is_answered_once_it_fails() {
 #[test]
 fn a_restart_onto_the_same_boot_keeps_the_mirrors_and_resumes_each_thread() {
     let store = scratch("restart-same-boot");
-    let watched = server_restarting(&store, |n| ("b-1", Some(["i-1", "i-2"][n - 1])));
+    let watched = server_restarting(&store, |n| ("b-1", Some(["i-1", "i-2"][n - 1])), None);
     let (mut window, thread) = window_on(&store);
     pump_until(&mut window, |window| shows(window, thread, "before"));
     assert_eq!(watched.recv_timeout(Duration::from_secs(5)).unwrap(), (1, None));
@@ -819,7 +830,7 @@ fn a_restart_onto_the_same_boot_keeps_the_mirrors_and_resumes_each_thread() {
 #[test]
 fn a_restart_onto_a_new_boot_starts_every_mirror_over() {
     let store = scratch("restart-new-boot");
-    let watched = server_restarting(&store, |n| (["b-1", "b-2"][n - 1], Some(["i-1", "i-2"][n - 1])));
+    let watched = server_restarting(&store, |n| (["b-1", "b-2"][n - 1], Some(["i-1", "i-2"][n - 1])), None);
     let (mut window, thread) = window_on(&store);
     pump_until(&mut window, |window| shows(window, thread, "before"));
     assert_eq!(watched.recv_timeout(Duration::from_secs(5)).unwrap(), (1, None));
@@ -840,7 +851,7 @@ fn a_restart_onto_a_new_boot_starts_every_mirror_over() {
 #[test]
 fn an_older_server_back_on_the_same_boot_has_not_restarted() {
     let store = scratch("restart-older");
-    let watched = server_restarting(&store, |_| ("b-1", None));
+    let watched = server_restarting(&store, |_| ("b-1", None), None);
     let (mut window, thread) = window_on(&store);
     pump_until(&mut window, |window| shows(window, thread, "before"));
     assert_eq!(watched.recv_timeout(Duration::from_secs(5)).unwrap(), (1, None));
@@ -860,5 +871,54 @@ fn an_older_server_back_on_the_same_boot_has_not_restarted() {
     window.pump();
     assert!(matches!(window.server(machine), Some(ServerState::Attached { .. })));
     assert_eq!(window.server_restart(machine), Some(&ServerRestart::Restarting));
+    let _ = std::fs::remove_dir_all(&store);
+}
+
+/// A restart that lets the window go and is back at the same Server
+/// process did not happen: it reads failed at once, not after 30 s.
+#[test]
+fn a_restart_back_at_the_same_server_reads_failed_at_once() {
+    let store = scratch("restart-same-server");
+    let watched = server_restarting(&store, |_| ("b-1", Some("i-1")), None);
+    let (mut window, thread) = window_on(&store);
+    pump_until(&mut window, |window| shows(window, thread, "before"));
+    assert_eq!(watched.recv_timeout(Duration::from_secs(5)).unwrap(), (1, None));
+
+    restart(&mut window);
+    assert_eq!(
+        window.server_restart(window.first_machine()),
+        Some(&ServerRestart::Failed {
+            reason: STILL_RUNNING.into()
+        })
+    );
+    let _ = std::fs::remove_dir_all(&store);
+}
+
+/// A Server that says the restart did not happen fails it at once with
+/// its reason, said once, by the restart, and not again as a notice.
+#[test]
+fn a_restart_the_server_says_did_not_happen_reads_failed_with_its_reason() {
+    let store = scratch("restart-not-restarted");
+    let watched = server_restarting(&store, |_| ("b-1", Some("i-1")), Some("no successor"));
+    let (mut window, thread) = window_on(&store);
+    pump_until(&mut window, |window| shows(window, thread, "before"));
+    assert_eq!(watched.recv_timeout(Duration::from_secs(5)).unwrap(), (1, None));
+
+    restart(&mut window);
+    let machine = window.first_machine();
+    assert_eq!(
+        window.server_restart(machine),
+        Some(&ServerRestart::Failed {
+            reason: "no successor".into()
+        })
+    );
+    assert!(matches!(window.server(machine), Some(ServerState::Attached { .. })));
+    assert!(
+        !window
+            .take_asked()
+            .iter()
+            .any(|asked| matches!(asked, super::super::Asked::Notification { .. })),
+        "not said again as a notice"
+    );
     let _ = std::fs::remove_dir_all(&store);
 }

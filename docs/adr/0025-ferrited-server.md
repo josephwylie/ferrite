@@ -676,8 +676,10 @@ run on. The text above stands as the record of the first decision. ADR
   `seq`. The window keeps its mirrors on the same boot.
 - **The window's restart watch.** It reads "restarted" when the window
   reaches another Server process, which is another boot or another
-  `instance`. During the 2 s after `restarting`, the window tries this
-  computer's Server every 25 ms and starts none.
+  `instance`. It reads failed at once when the Server says the restart
+  did not happen, or when the window it let go reaches the same
+  `instance` again. During the 2 s after `restarting`, the window tries
+  this computer's Server every 25 ms and starts none.
 - **Asking first.** Restart no longer asks. Stop still asks while an
   agent works or a Decision waits.
 - **The Failures table.** A Ferrite update that restarts the Server

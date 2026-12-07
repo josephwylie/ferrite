@@ -306,7 +306,7 @@ impl Server {
         self.hold_for_restart(false);
         restart_over(self.engine.browser_store().dir());
         self.say(ServerMessage::Notification {
-            title: "Ferrite did not restart".into(),
+            title: ferrite_core::protocol::NOT_RESTARTED.into(),
             body: Some(error.to_string()),
             sound: WireSound::None,
             important: true,

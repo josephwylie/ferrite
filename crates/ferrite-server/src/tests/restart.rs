@@ -222,7 +222,7 @@ fn a_restart_that_cannot_relaunch_carries_on_here() {
 
     window.command(3, Op::Restart { when: When::Now });
     window.until(|window| !window.notices.is_empty());
-    assert_eq!(window.notices, vec!["Ferrite did not restart".to_string()]);
+    assert_eq!(window.notices, vec![ferrite_core::protocol::NOT_RESTARTED.to_string()]);
     assert!(!marked(&harness.dir), "no restart is under way");
     provider.send(text("STILL HERE")).unwrap();
     window.until(heard(thread, "STILL HERE"));

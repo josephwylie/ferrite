@@ -207,6 +207,13 @@ above therefore ends the process itself (`SessionHandoff::end`).
   process, which is another boot or another `instance` (`Reached`). A
   Server that sends no `instance` keeps the rule of ADR 0025, a new boot
   only. The 30 s limit stands.
+- A restart that does not happen reads failed at once. The Server sends
+  the notice `Ferrite did not restart` (`protocol::NOT_RESTARTED`) with
+  the reason, and the window reads it as the failure of the restart it is
+  seeing through, in place of the notice. A window that the Server let go
+  for the restart and that reaches the same `instance` again reads it
+  failed too: "The same server is still running". A connection that
+  drops while a restart waits for idle is no sign either way.
 - While its Server is gone for a restart, the window reads
   `ServerState::Restarting`, not `Detached`. Connections reads the Server
   as online, the browser panel keeps its pages, and the no-Server band

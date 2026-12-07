@@ -110,7 +110,8 @@ pub enum ServerRestart {
     /// The window reached the successor, another Server process running
     /// `version`.
     Restarted { version: String },
-    /// Refused, or no successor within `RESTART_TIMEOUT`: why.
+    /// Refused, said not to have happened, back at the same Server
+    /// process, or no successor within `RESTART_TIMEOUT`: why.
     Failed { reason: String },
 }
 
@@ -121,7 +122,22 @@ struct Watch {
     state: ServerRestart,
     from: Option<Reached>,
     asked: Instant,
+    /// The Server said it is restarting and let this window go: back at
+    /// the same process, the restart did not happen. Until then, a
+    /// connection that drops while the restart waits for idle is no sign.
+    let_go: bool,
 }
+
+impl Watch {
+    fn fail(&mut self, reason: String) {
+        ferrite_core::log!("the Ferrite server did not restart: {reason}");
+        self.state = ServerRestart::Failed { reason };
+    }
+}
+
+/// Why a restart failed when the Server it left answers again and says
+/// nothing of why.
+const STILL_RUNNING: &str = "The same server is still running";
 
 /// A Server process the window attached to: its boot, and the instance a
 /// Server says it is (`None` from one from before restarts handed the boot
@@ -782,15 +798,23 @@ impl Remote {
             instance,
         };
         // Another Server process sees a restart through, even one that
-        // came back after the window said it had not.
+        // came back after the window said it had not. The same one, named
+        // by its instance, carried on in its place.
         if let Some(watch) = &mut self.restart {
+            let from = watch.from.as_ref();
             if !matches!(watch.state, ServerRestart::Restarted { .. })
-                && watch.from.as_ref().is_some_and(|from| *from != reached)
+                && from.is_some_and(|from| *from != reached)
             {
                 watch.state = ServerRestart::Restarted {
                     version: server.version.clone(),
                 };
                 ferrite_core::log!("the Ferrite server restarted: {}", server.version);
+            } else if watch.state == ServerRestart::Restarting
+                && watch.let_go
+                && reached.instance.is_some()
+                && from == Some(&reached)
+            {
+                watch.fail(STILL_RUNNING.into());
             }
         }
         self.last = Some(reached);
@@ -888,6 +912,9 @@ impl Remote {
             // The connection closes after either; attaching again follows.
             ServerMessage::Restarting { .. } => {
                 self.restarting();
+                if let Some(watch) = &mut self.restart {
+                    watch.let_go = true;
+                }
                 self.detach("the Ferrite server is restarting");
                 let grace = Instant::now() + RESTART_GRACE;
                 match self.attach.server {
@@ -900,6 +927,17 @@ impl Remote {
             }
             ServerMessage::Stopping => {
                 self.detach("the Ferrite server stopped");
+                Vec::new()
+            }
+            // Said of the restart being seen through, it is that restart's
+            // failure, and says so in its place.
+            ServerMessage::Notification { title, body, .. }
+                if title == protocol::NOT_RESTARTED
+                    && self.restart() == Some(&ServerRestart::Restarting) =>
+            {
+                if let Some(watch) = &mut self.restart {
+                    watch.fail(body.unwrap_or_else(|| STILL_RUNNING.into()));
+                }
                 Vec::new()
             }
             message => vec![Arrival::Message(message)],
@@ -922,6 +960,7 @@ impl Remote {
             state: ServerRestart::Restarting,
             from: self.last.clone(),
             asked: ferrite_core::clock::instant(),
+            let_go: false,
         });
     }
 
@@ -932,6 +971,7 @@ impl Remote {
             state: ServerRestart::Failed { reason },
             from: None,
             asked: ferrite_core::clock::instant(),
+            let_go: false,
         });
     }
 
@@ -960,10 +1000,9 @@ impl Remote {
         } else {
             format!("Not back after 30 s ({detached})")
         };
-        ferrite_core::log!("the Ferrite server did not restart: {reason}");
         // The process it left stays known: a late new one still reads
         // restarted.
-        watch.state = ServerRestart::Failed { reason };
+        watch.fail(reason);
     }
 
     /// First sends the Server will never answer now: each Draft hears it

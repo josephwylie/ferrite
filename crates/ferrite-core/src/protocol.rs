@@ -39,6 +39,11 @@ pub use review::*;
 /// The only generation this build speaks.
 pub const GENERATION: u32 = 1;
 
+/// The title of the `notification` a Server sends its windows when a
+/// restart it began does not happen, its `body` the reason (ADR 0054). A
+/// window seeing a restart through reads it as failed.
+pub const NOT_RESTARTED: &str = "Ferrite did not restart";
+
 // ------------------------------------------------------- client → server
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1465,7 +1470,8 @@ pub enum ServerMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fork_of: Option<ThreadId>,
     },
-    /// An API caller's toast (`notification.show`, ADR 0027).
+    /// An API caller's toast (`notification.show`, ADR 0027), or the
+    /// Server's own: [`NOT_RESTARTED`].
     Notification {
         title: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
