@@ -366,7 +366,7 @@ impl Markdown {
         self
     }
 
-    /// Set the run in the work's tier (narration, activity): `TEXT_2`
+    /// Set the run in the work's tier (an activity line): `TEXT_2`
     /// unless inked otherwise, its code (a command, a bundle id) a step
     /// brighter on no chip.
     pub fn quiet(mut self) -> Self {
@@ -423,8 +423,8 @@ impl Markdown {
 impl gpui::RenderOnce for Markdown {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         // A parsed document keeps parts of the style it was first laid out
-        // in (a list's items): prose that turns to narration once more work
-        // follows it is laid out afresh in the quiet style.
+        // in (a list's items): a quiet run is laid out apart from the same
+        // source drawn plain.
         let key = if self.quiet {
             SharedString::from(format!("{}~quiet", self.id))
         } else {

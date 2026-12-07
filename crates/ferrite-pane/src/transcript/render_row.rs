@@ -197,12 +197,12 @@ impl TranscriptView {
         }
         if let Some(source) = row.source() {
             let first = answer_first(blocks);
-            // Prose on the column's edge; narration (more work follows it
-            // in its turn) in `TEXT_2`, the work's ink (the prototype's
-            // `.t2`). A turn's answer carries its actions under it (narration is the
-            // work's, and copies with it) once it is written: the answer
-            // still streaming above the working row has none, so the
-            // working line stands right under its words.
+            // Prose on the column's edge, narration (more work follows it
+            // in its turn) in the answer's ink. A turn's answer carries its
+            // actions under it (narration is the work's, and copies with
+            // it) once it is written: the answer still streaming above the
+            // working row has none, so the working line stands right under
+            // its words.
             let narration = row.kind() == RowKind::Answer { narration: true };
             let newest = self
                 .newest_content()
@@ -272,7 +272,6 @@ impl TranscriptView {
                 .streaming(streaming && !ferrite_ui::motion::reduced_motion(cx))
                 .landing(landing)
                 .pretty();
-            let prose = if narration { prose.ink(theme::TEXT_2) } else { prose };
             let right_id = row.id().clone();
             let right_source = source.to_owned();
             return div()
