@@ -448,10 +448,12 @@ fn adopt(text: &[u8]) -> Taken {
                     });
                     return taken;
                 }
-                // Those adopted before it failed ended as they dropped;
-                // the others stay as they are, adopted by nothing.
+                // Adopted whole or not at all: every process it held has
+                // ended, and its Threads are reopened.
                 Err(error) => {
-                    ferrite_core::log!("server: the hand-off could not be adopted: {error}");
+                    ferrite_core::log!(
+                        "server: the hand-off could not be adopted, so its agents end and its Threads are reopened: {error}"
+                    );
                     return taken;
                 }
             },
@@ -462,9 +464,10 @@ fn adopt(text: &[u8]) -> Taken {
     for process in envelope.processes {
         // SAFETY: as the document's: it was not adopted, so none of these
         // was.
+        // One whose handles would not adopt was ended as it failed.
         match unsafe { process.adopt() } {
             Ok(process) => process.end(),
-            Err(error) => ferrite_core::log!("server: a handed-over agent could not be ended: {error}"),
+            Err(error) => ferrite_core::log!("server: a handed-over agent's handles would not adopt: {error}"),
         }
     }
     taken
