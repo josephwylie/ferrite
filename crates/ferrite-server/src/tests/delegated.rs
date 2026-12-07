@@ -1,9 +1,9 @@
 //! A Thread another machine's Thread starts to do a piece of work (a
 //! Delegate), from this machine's side: one start per key with
-//! its task sent inside it, a mode capped at the narrower of the caller's
-//! and this machine's that nothing the caller sends can widen, the Labs
-//! gate, what `provider.list` offers, and how a follower waits for its
-//! turn to end and reads how it ended.
+//! its task sent inside it, the caller's mode as the mode it starts in
+//! and its cap, which nothing the caller sends can widen, the Labs gate,
+//! what `provider.list` offers, and how a follower waits for its turn to
+//! end and reads how it ended.
 
 use super::*;
 use ferrite_core::settings::{Labs, Settings};

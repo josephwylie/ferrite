@@ -225,7 +225,7 @@ Stopping the agent or parking its Thread ends its watches.
 
 `delegate start` starts a Thread on the saved machine `pc` to do the task,
 in `--checkout` there, for the Thread you run in (`--thread` for another),
-capped at your mode. Without `--checkout` it works in `--project` there,
+in your mode and capped at it. Without `--checkout` it works in `--project` there,
 else in the Project there with your repository. `--model`, `--effort` and
 `--mode` (no broader than yours) set what it runs; on your provider it
 runs the model your agent runs, and on that model its effort. `delegate

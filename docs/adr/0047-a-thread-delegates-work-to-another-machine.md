@@ -45,11 +45,15 @@ and `agent.result`. Peers is the Server's client of a saved machine.
   It carries:
   - the task as its `prompt` (G-A5);
   - the key as its `request`;
-  - the parent's reach as its `mode` (G-A6): what its provider announced,
-    else this machine's default, and never more than the parent's own
-    cap. A narrower `mode` may be asked; a broader one is refused
-    `widens_cap` in T3's words ("Child runtime mode … is broader than
-    parent mode …");
+  - the parent's reach as its `mode` (G-A6): the mode the parent is in
+    when it starts the Delegate, as its provider last announced it (a
+    mode the operator picked since included), else this machine's
+    default, and never more than the parent's own cap. A narrower `mode`
+    may be asked; a broader one is refused `widens_cap` in T3's words
+    ("Child runtime mode … is broader than parent mode …"). A child
+    starts in the mode its parent is in: the Thread there starts at this
+    `mode`, not at its machine's default, and a mode it takes later is
+    held under it;
   - the model and effort as the CLI's own arguments (`--model`/`--effort`,
     `-m`/`-c model_reasoning_effort=`). As T3 does, a Delegate on its
     parent's provider inherits the parent's model, and on that model its

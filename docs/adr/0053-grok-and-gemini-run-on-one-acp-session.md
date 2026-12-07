@@ -123,8 +123,10 @@ agy's ACP modes map onto Ferrite's runtime modes:
 Full access is a start flag, not an ACP mode. Ferrite stores it as
 `dangerously-skip-permissions`. A session started with it keeps it, and a
 session started without it cannot gain it, so either change is refused
-with `ControlRefused` before anything is sent. A cap holds agy at the cap's
-own mode (`RuntimeMode::hold_gemini`). Under a cap, a launch may not pass
+with `ControlRefused` before anything is sent. A capped agy Session with no
+mode of its own starts at the cap's own mode, so a full-access cap starts
+it with the flag; a mode of its own is held under the cap
+(`RuntimeMode::hold_gemini`). Under a cap, a launch may not pass
 `--dangerously-skip-permissions`, `--add-dir`, `--agent`, another app
 data or settings directory, or `--ide-mcp-port`.
 

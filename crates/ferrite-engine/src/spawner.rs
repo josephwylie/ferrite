@@ -328,13 +328,10 @@ impl Spawn {
                 effort: own_effort.or_else(default_effort),
                 name,
                 permission_mode: {
-                    let mode = request
-                        .permission_mode
-                        .map(str::to_string)
-                        .or(defaults.claude_permission_mode);
+                    let own = request.permission_mode.map(str::to_string);
                     match request.cap {
-                        Some(cap) => Some(cap.hold_claude(mode)),
-                        None => mode,
+                        Some(cap) => Some(cap.hold_claude(own)),
+                        None => own.or(defaults.claude_permission_mode),
                     }
                 },
                 prompt_suggestions: defaults.placeholder_suggestions,
@@ -358,16 +355,18 @@ impl Spawn {
             Provider::Codex => {
                 // Written for Codex's terminal UI (ADR 0030).
                 let launch = crate::providers::codex_launch::from_tui_args(&args);
-                let approval_policy = request
+                let own = request
                     .permission_mode
                     .map(str::to_string)
-                    .or(launch.approval_policy)
-                    .or(defaults.codex_approval_policy.clone())
-                    .unwrap_or_else(|| "on-request".into());
+                    .or(launch.approval_policy);
                 let sandbox = launch.sandbox.or(defaults.codex_sandbox.clone());
                 let (approval_policy, sandbox) = match request.cap {
-                    Some(cap) => cap.hold_codex(approval_policy, sandbox),
-                    None => (approval_policy, sandbox),
+                    Some(cap) => cap.hold_codex(own, sandbox),
+                    None => (
+                        own.or(defaults.codex_approval_policy.clone())
+                            .unwrap_or_else(|| "on-request".into()),
+                        sandbox,
+                    ),
                 };
                 SessionConfig::Codex(CodexConfig {
                     program: program.clone(),
@@ -398,10 +397,10 @@ impl Spawn {
                 } else {
                     (defaults.gemini_permission_mode.clone(), RuntimeMode::hold_gemini)
                 };
-                let mode = request.permission_mode.map(str::to_string).or(default_mode);
+                let own = request.permission_mode.map(str::to_string);
                 let permission_mode = match request.cap {
-                    Some(cap) => Some(hold(cap, mode)),
-                    None => mode,
+                    Some(cap) => Some(hold(cap, own)),
+                    None => own.or(default_mode),
                 };
                 let mcp_server = request.thread.zip(self.api.as_deref()).and_then(|(thread, socket)| {
                     let tools = api_tools.as_ref()?;
@@ -728,10 +727,9 @@ mod tests {
         assert_eq!(claude.launcher, launcher);
     }
 
-    /// A capped Thread's every Session starts at the narrower of its cap
-    /// and the mode it would otherwise start in, however broad the
-    /// machine's defaults or the mode its last agent ran in; an uncapped
-    /// one is left to them.
+    /// A capped Thread's every Session starts within its cap, however
+    /// broad the machine's defaults or the mode its last agent ran in; an
+    /// uncapped one is left to them.
     #[test]
     fn a_capped_session_starts_within_its_cap() {
         use ferrite_core::runtime_mode::RuntimeMode;
@@ -788,6 +786,98 @@ mod tests {
             words("never", "workspace-write")
         );
         assert_eq!(codex(None), words("never", "danger-full-access"));
+    }
+
+    /// The mode `spawn` starts a `provider` Session in, given its own
+    /// `permission_mode` and `cap`: Codex's approval policy and sandbox,
+    /// another provider's permission mode.
+    fn start_mode(
+        spawn: &Spawn,
+        provider: Provider,
+        permission_mode: Option<&str>,
+        cap: Option<RuntimeMode>,
+    ) -> (Option<String>, Option<String>) {
+        let request = SpawnRequest {
+            thread: Some(ThreadId::new(12)),
+            provider,
+            model: None,
+            effort: None,
+            resume: None,
+            resume_at: None,
+            permission_mode,
+            name: None,
+            cwd: None,
+            additional_directories: Vec::new(),
+            launch: Default::default(),
+            owner: None,
+            cap,
+        };
+        match spawn.config(request) {
+            SessionConfig::Claude(config) => (config.permission_mode, None),
+            SessionConfig::Codex(config) => (config.approval_policy, config.sandbox),
+            SessionConfig::Acp(config) => (config.permission_mode, None),
+        }
+    }
+
+    /// A child starts in the mode its parent is in: a capped Session with
+    /// no mode of its own starts at its cap, in its provider's own word,
+    /// however narrow this machine's defaults. A mode of its own is held
+    /// under the cap, and an uncapped Session starts at the defaults.
+    #[test]
+    fn a_capped_session_with_no_mode_of_its_own_starts_at_its_cap() {
+        let asks = Spawn::new(
+            Arc::new(Mutex::new(SessionDefaults {
+                claude_permission_mode: Some("default".into()),
+                codex_approval_policy: Some("untrusted".into()),
+                codex_sandbox: Some("read-only".into()),
+                grok_permission_mode: Some("default".into()),
+                gemini_permission_mode: Some("default".into()),
+                ..SessionDefaults::default()
+            })),
+            None,
+        );
+        let word = |word: &str| Some(word.to_string());
+        let providers = [Provider::Claude, Provider::Codex, Provider::Grok, Provider::Gemini];
+        let at_full_access: Vec<_> = providers
+            .iter()
+            .map(|provider| start_mode(&asks, *provider, None, Some(RuntimeMode::FullAccess)))
+            .collect();
+        assert_eq!(
+            at_full_access,
+            [
+                (word("bypassPermissions"), None),
+                (word("never"), word("danger-full-access")),
+                (word("bypassPermissions"), None),
+                (word("dangerously-skip-permissions"), None),
+            ]
+        );
+        assert_eq!(
+            start_mode(&asks, Provider::Gemini, None, Some(RuntimeMode::Auto)),
+            (word("auto"), None)
+        );
+        assert_eq!(
+            start_mode(&asks, Provider::Claude, Some("acceptEdits"), Some(RuntimeMode::FullAccess)),
+            (word("acceptEdits"), None),
+            "its own mode, within the cap"
+        );
+        assert_eq!(
+            start_mode(&asks, Provider::Claude, Some("bypassPermissions"), Some(RuntimeMode::Auto)),
+            (word("auto"), None),
+            "its own mode, past the cap"
+        );
+        let uncapped: Vec<_> = providers
+            .iter()
+            .map(|provider| start_mode(&asks, *provider, None, None))
+            .collect();
+        assert_eq!(
+            uncapped,
+            [
+                (word("default"), None),
+                (word("untrusted"), word("read-only")),
+                (word("default"), None),
+                (word("default"), None),
+            ]
+        );
     }
 
     /// The spawner's default effort is each provider's in Settings as they

@@ -713,6 +713,35 @@ fn a_delegate_runs_the_model_its_parent_runs() {
     assert_eq!(launched.as_deref(), Some(model));
 }
 
+/// AC: a Delegate that names no mode is given the mode its parent is in
+/// when it starts it, the one the operator picked there since included,
+/// not the one the parent started in.
+#[test]
+fn a_delegate_is_given_the_mode_its_parent_is_in_now() {
+    let world = world("delegates-parent-mode");
+    world
+        .agent
+        .send(SessionEvent::PermissionMode {
+            mode: "bypassPermissions".into(),
+        })
+        .unwrap();
+    let defaults = || {
+        world.as_agent("delegate.defaults", serde_json::json!({ "thread": world.thread }))
+            ["result"]
+            .clone()
+    };
+    until("the parent's mode", || defaults()["mode"] == "full_access");
+    world.as_agent(
+        "delegate.start",
+        serde_json::json!({ "machine": "pc", "task": "x", "checkout": world.peer.dir }),
+    );
+    let _provider = world.peer.sessions.recv_timeout(PATIENCE).unwrap();
+    assert_eq!(
+        world.peer.told.lock().unwrap().caps,
+        vec![Some(ferrite_core::runtime_mode::RuntimeMode::FullAccess)]
+    );
+}
+
 /// AC: the agent's own Delegate tools start one on `pc` in the Project
 /// with its repository, answer T3's `next`, and read its result once it
 /// has woken the agent.
