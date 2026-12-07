@@ -290,6 +290,41 @@ fn a_thread_not_frozen_in_time_ends_while_the_other_carries_on() {
     assert_eq!(successor.server.join().unwrap(), 0);
 }
 
+/// A hand-off a failed restart could not delete is gone before the next
+/// restart starts its successor, which would otherwise read it before the
+/// new one is written.
+#[test]
+fn a_stale_hand_off_is_gone_before_the_successor_starts() {
+    let dir = scratch("handover-stale");
+    let (seen, saw) = mpsc::channel();
+    let (relaunches, relaunched) = mpsc::channel();
+    let harness = serve_configured(
+        dir.clone(),
+        None,
+        Tuning::default(),
+        Box::new(move |server| {
+            server.relaunch = Box::new(move |executable: &Path, file: &Path| {
+                seen.send(file.exists()).unwrap();
+                Ok(Box::new(InProcess {
+                    executable: executable.to_owned(),
+                    relaunched: relaunches.clone(),
+                }) as Box<dyn handoff::Successor>)
+            });
+        }),
+    );
+    let stale = dir
+        .join("threads")
+        .join(format!("handoff-{}.json", std::process::id()));
+    std::fs::write(&stale, br#"{"version":1}"#).unwrap();
+    let mut window = attach(&harness.address);
+
+    window.command(2, Op::Restart { when: When::Now });
+    assert!(!saw.recv_timeout(PATIENCE).unwrap(), "the successor met a stale hand-off");
+    let Relaunched { .. } = relaunched.recv_timeout(PATIENCE).unwrap();
+    until_let_go(&mut window);
+    assert_eq!(harness.server.join().unwrap(), 0);
+}
+
 /// `stop` hands nothing over: every Session ends.
 #[test]
 fn stop_now_still_ends_every_session() {

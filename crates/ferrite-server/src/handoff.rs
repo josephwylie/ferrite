@@ -241,6 +241,13 @@ impl Server {
         handoff: &EngineHandoff,
         left: &[(ThreadId, Unfreezable)],
     ) -> io::Result<Box<dyn Successor>> {
+        // One a failed restart of this Server could not delete would be
+        // read by the successor before this one is written.
+        if let Err(error) = fs::remove_file(file) {
+            if error.kind() != io::ErrorKind::NotFound {
+                return Err(error);
+            }
+        }
         let mut successor = (self.relaunch)(executable, file)?;
         let engine = successor.transfer(handoff)?;
         let document = Handoff {
@@ -379,13 +386,6 @@ impl Taken {
             while !predecessor.exited(Duration::from_secs(1)) {}
         }
     }
-}
-
-impl Drop for Taken {
-    fn drop(&mut self) {
-        if let Some(adopted) = self.adopted.take() {
-            ferrite_core::log!("server: not running, so the handed-over agents end");
-            adopted.engine.end();
 
     /// The Store at `dir`, once its predecessor has exited. One that took
     /// a hand-off waits up to [`CLAIM_WAIT`] for the claim the predecessor
@@ -399,6 +399,13 @@ impl Drop for Taken {
         };
         Store::open_within(dir, wait)
     }
+}
+
+impl Drop for Taken {
+    fn drop(&mut self) {
+        if let Some(adopted) = self.adopted.take() {
+            ferrite_core::log!("server: not running, so the handed-over agents end");
+            adopted.engine.end();
         }
     }
 }
