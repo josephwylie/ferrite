@@ -549,15 +549,18 @@ fn sync_controls(sync: ConnectionSync, cx: &App) -> Div {
 /// A remote environment's menu (`⋯`): every verb it takes, in the kit's
 /// float of menu rows.
 fn actions_menu(id: SharedString, actions: Vec<ConnectionAction>, cx: &App) -> impl IntoElement {
-    let selector = id.clone();
-    components::icon_button(
+    components::icon_frame(
         id,
-        icons::ELLIPSIS,
         components::IconSize::Standard,
         "Environment actions",
+        components::IconState::Plain,
         cx,
+        |ink| {
+            icons::icon(icons::ELLIPSIS, ICON, TEXT)
+                .text_color(ink)
+                .into_any_element()
+        },
     )
-    .debug_selector(move || selector.to_string())
     .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
         actions.iter().fold(menu.min_w(px(MENU_W)), |menu, action| {
             let action = action.clone();
