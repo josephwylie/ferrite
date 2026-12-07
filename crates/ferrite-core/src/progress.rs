@@ -86,9 +86,10 @@ pub enum ProgressEvent {
     /// Step changes on the plan as it stands, as an older log holds them
     /// (Ferrite's retired `update_plan`).
     PlanSteps(Steps),
-    /// The turn that moved the plan wrapped up, as an older log holds it:
-    /// its unfinished steps are done. What the agent itself last said is
-    /// kept, so a later step change applies to that, not to the settling.
+    /// The turn that moved the plan offered its next steps, as an older log
+    /// holds it: its unfinished steps are done. What the agent itself last
+    /// said is kept, so a later step change applies to that, not to the
+    /// settling.
     PlanSettled,
     Task {
         id: String,
@@ -190,7 +191,7 @@ pub struct Progress {
     pub plan: Vec<PlanStep>,
     pub explanation: String,
     pub has_plan: bool,
-    /// The plan as the agent left it before a wrap-up settled it.
+    /// The plan as the agent left it before a `PlanSettled` marked it done.
     before_settling: Option<Vec<PlanStep>>,
     summary: String,
     tools: BTreeMap<String, ToolProgress>,

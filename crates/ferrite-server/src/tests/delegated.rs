@@ -665,7 +665,7 @@ fn a_wait_for_the_turn_answers_as_it_ends_and_the_result_is_its_whole_final_repl
     );
 }
 
-/// The result is the whole answer around the turn's wrap-up: a plan
+/// The result is the whole answer around the turn's next steps: a plan
 /// update and the box between the report and a closing line split neither
 /// off it.
 #[test]

@@ -403,7 +403,7 @@ fn old_format_fixtures_load_identically_before_and_after_reopening() {
 
 /// A Thread that planned with Ferrite's retired `update_plan` loads whole
 /// and draws no row for either of its tools: the plan card holds the plan,
-/// settled by the wrap-up, and the wrap-up is its box.
+/// settled by its `wrap_up` call, which loads as its next-steps box.
 #[test]
 fn a_log_of_ferrites_plan_tool_loads_whole_with_no_raw_rows() {
     use ferrite_core::progress::StepStatus;

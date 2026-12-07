@@ -30,7 +30,7 @@ pub(crate) struct Fold {
 
 /// A block that hides under its turn's fold, if it were inside one: work,
 /// thoughts, interim prose and notes. The operator's own blocks (prompts),
-/// notices, a context compaction, the turn's resource cards (a visual, a wrap-up, review
+/// notices, a context compaction, the turn's resource cards (a visual, next steps, review
 /// findings), questions put to the operator, a failed call (ADR 0007:
 /// failures are never hidden), and anything still running (a live
 /// subagent, background work) stay in view.

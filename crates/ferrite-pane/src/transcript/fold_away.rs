@@ -2,7 +2,7 @@
 //! prototype's `.work.folding`): the rows on screen when the turn ended
 //! stay in the list, each shutting with `motion::fold_body`, its gap with
 //! it, over `FOLD_AWAY`; only then do the rows go. The fold itself and the
-//! wrap-up rise in meanwhile (`arrival.rs`).
+//! next steps rise in meanwhile (`arrival.rs`).
 
 use std::collections::HashSet;
 

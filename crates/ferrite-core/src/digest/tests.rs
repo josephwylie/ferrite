@@ -171,7 +171,7 @@ fn a_finished_turn_digests_its_answer_or_its_failing_tests() {
     );
 }
 
-/// The bell words a turn's answer whole: a plan update and the wrap-up box
+/// The bell words a turn's answer whole: a plan update and the next-steps box
 /// after the report leave it the answer, and a closing line after the box
 /// is part of it, never the answer alone.
 #[test]

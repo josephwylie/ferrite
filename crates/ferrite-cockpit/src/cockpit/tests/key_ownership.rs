@@ -81,7 +81,7 @@ fn approval_words_type_into_the_composer_and_answer_nothing(cx: &mut TestAppCont
     assert!(!pending(&view, cx), "the explicit chord still answers");
 }
 
-/// A wrap-up box stands under the answer written after its call, once the
+/// A next-steps box stands under the answer written after its call, once the
 /// turn ends. ⌘⏎ on an empty line presses its first step, once, as a click
 /// does; a line with text still sends its text, and a spent box takes
 /// nothing.

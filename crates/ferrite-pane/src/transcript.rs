@@ -344,7 +344,7 @@ pub enum TranscriptEvent {
     /// (`#N`, or its forge address) pressed: that PR's native detail, or
     /// its forge `url` where no Project of this repository reads it.
     OpenPullRequest { number: u64, url: String },
-    /// A wrap-up's next step pressed: its words, sent as the next prompt.
+    /// A next step pressed: its words, sent as the next prompt.
     Send(String),
     /// The boundary row's `Copy full history`: the whole conversation to
     /// the clipboard, from where the Thread keeps it.
@@ -385,7 +385,7 @@ pub struct TranscriptView {
     heights: Rc<std::cell::RefCell<HashMap<RowId, f32>>>,
     /// Where each disclosure control was last laid out, which the tests
     /// aim at.
-    /// The wrap-up boxes a step was pressed on, by call, so a second press
+    /// The next-steps boxes a step was pressed on, by call, so a second press
     /// (a double-click) sends nothing before the sent prompt reaches the
     /// transcript and spends the box.
     used_steps: std::collections::BTreeSet<String>,
@@ -1229,7 +1229,7 @@ impl TranscriptView {
         );
     }
 
-    /// Send a wrap-up step's words as the next prompt, once: nothing when
+    /// Send a next step's words as the next prompt, once: nothing when
     /// the box is spent already (a step of it was pressed, or the Thread
     /// went past it), so a repeat press sends nothing.
     fn press_step(&mut self, call: &str, words: String, cx: &mut Context<Self>) {
@@ -1257,8 +1257,8 @@ impl TranscriptView {
     }
 
     /// The rows' shape: the input's, with what the view holds of its own:
-    /// a folding turn's fold held open, the wrap-ups a step was pressed on
-    /// spent.
+    /// a folding turn's fold held open, the next-steps boxes a step was
+    /// pressed on spent.
     fn row_shape(&self) -> RowShape {
         let mut shape = self.input.shape();
         if let Some(fold) = &self.fold_away {

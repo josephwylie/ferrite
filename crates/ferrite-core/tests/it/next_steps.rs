@@ -1,4 +1,4 @@
-//! A turn's wrap-up box (HD58): the agent's `next_steps` call becomes the
+//! A turn's next steps (HD58): the agent's `next_steps` call becomes the
 //! turn's closing box under its whole answer, never a tool row.
 
 use ferrite_core::transcript::{Body, Input, Transcript};

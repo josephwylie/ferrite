@@ -100,7 +100,7 @@ pub(crate) enum RowKind {
     /// A context compaction's divider (T3's): never folded, and it breaks
     /// a run of work.
     Compaction,
-    /// A turn's wrap-up box, while its steps are on offer
+    /// A turn's next-steps box, while its steps are on offer
     /// (`ferrite_core::next_steps::offered`).
     NextSteps,
     /// The line over the first row that says earlier history is not shown
@@ -195,8 +195,8 @@ pub(crate) struct RowShape {
     /// The `delegate_task` calls a Delegate answers for: they fold as
     /// agents do, where any other is an ordinary call.
     pub delegates: std::collections::BTreeSet<String>,
-    /// The wrap-ups a step was pressed on, by call: spent, they draw no
-    /// row while the step's prompt is on its way.
+    /// The next-steps boxes a step was pressed on, by call: spent, they
+    /// draw no row while the step's prompt is on its way.
     pub spent: std::collections::BTreeSet<String>,
 }
 
@@ -675,7 +675,7 @@ fn project(blocks: &[Block], shape: &RowShape, reading: f32) -> Vec<Rc<Transcrip
             .skipped
             .extend(blocks[live..].iter().map(|block| block.id));
     }
-    // A wrap-up draws only while its steps are on offer and none of them
+    // A next-steps box draws only while its steps are on offer and none of them
     // was pressed.
     let offered = ferrite_core::next_steps::offered(blocks).map(|steps| steps.call.as_str());
     projection.skipped.extend(
@@ -1293,7 +1293,7 @@ mod tests {
         assert_eq!(gaps[2], ferrite_ui::theme::S7);
     }
 
-    /// A settled turn keeps its whole answer in view with its wrap-up box
+    /// A settled turn keeps its whole answer in view with its next-steps box
     /// under it: a plan update or a thought between the report and a
     /// closing line folds away with the work and takes no prose with it.
     #[test]

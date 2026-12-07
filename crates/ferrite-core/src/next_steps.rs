@@ -1,4 +1,4 @@
-//! `wrap_up`: the next steps an agent offers at the end of a turn that did
+//! `next_steps`: the steps an agent offers at the end of a turn that did
 //! work (HD58, Claude's turn box, `claude-desktop-transcript-handoff.md`
 //! §13). At most two, each a button under the turn's answer whose words are
 //! exactly what is sent. The answer itself stays in the agent's message.
@@ -29,7 +29,7 @@ pub fn is_tool(name: &str) -> bool {
     name == CLAUDE_NAME || name == FORMER_CLAUDE_NAME
 }
 
-/// A turn's wrap-up, as its row shows it.
+/// A turn's next steps, as its row shows them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NextSteps {
     /// The call it came from.
@@ -73,7 +73,7 @@ impl NextSteps {
     }
 }
 
-/// The wrap-up whose steps are on offer: the last, with a step and no
+/// The next steps on offer: the last a turn placed, with a step and no
 /// prompt after it. The operator has gone past any other: it is spent.
 pub fn offered(blocks: &[Block]) -> Option<&NextSteps> {
     blocks

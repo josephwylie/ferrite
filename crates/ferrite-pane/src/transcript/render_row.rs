@@ -44,7 +44,7 @@ fn background_opener(tool: &ferrite_core::transcript::ToolBlock, view: Option<&E
     )
 }
 
-/// A wrap-up's next steps as buttons, the recommended one first and
+/// A turn's next steps as buttons, the recommended one first and
 /// primary (Claude's), with the keys that press it from an empty line: a
 /// press sends its words once (`TranscriptView::press_step`).
 fn next_step_buttons(

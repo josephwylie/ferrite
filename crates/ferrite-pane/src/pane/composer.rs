@@ -350,7 +350,7 @@ pub(super) fn composer_card(view: &PaneView, transcript: Option<&Transcript>, st
     } = stack;
     let geometry = view.geometry.clone();
     let namespace = view.text_namespace();
-    // The keys answer a Decision first; a wrap-up's step only with none.
+    // The keys answer a Decision first; a next step only with none.
     let key_context = if decision.is_some() {
         Some("Decision")
     } else {

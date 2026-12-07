@@ -970,7 +970,7 @@ fn factory() -> (Scene, Setup) {
 }
 
 /// A turn that did a little work, asked its question in its answer and
-/// closed with its wrap-up box: two steps under the answer
+/// closed with its next-steps box: two steps under the answer
 /// (`claude/parity/wrapup-question.png`).
 fn next_steps() -> (Scene, Setup) {
     let mut scene = Scene::new("next-steps");
@@ -1001,7 +1001,7 @@ fn next_steps() -> (Scene, Setup) {
     (scene, Box::new(|_, _, _| {}))
 }
 
-/// The order agents use in practice: the wrap-up called first, its answer
+/// The order agents use in practice: `next_steps` called first, its answer
 /// written after it. The box still stands under the answer.
 fn next_steps_then_answer() -> (Scene, Setup) {
     let mut scene = Scene::new("next-steps-then-answer");

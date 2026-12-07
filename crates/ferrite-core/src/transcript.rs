@@ -86,7 +86,7 @@ pub enum Body {
     /// An agent's `show_visual` page (see `crate::visual`): a tool call the
     /// Pane draws as the page itself, live while its input streams.
     Visual(crate::visual::Visual),
-    /// An agent's `wrap_up` (see `crate::next_steps`): a tool call the Pane
+    /// An agent's `next_steps` (see `crate::next_steps`): a tool call the Pane
     /// draws as the turn's closing box, its next steps to send with one
     /// press. Always its turn's last Block before the turn's end, whenever
     /// the agent called it.
@@ -1097,7 +1097,7 @@ pub struct Transcript {
     /// Results that arrived before their call's row (a denial can), oldest
     /// first, waiting for it within the turn.
     orphan_results: Vec<(String, SessionEvent)>,
-    /// The running turn's wrap-up, the latest the agent called, held until
+    /// The running turn's next steps, the latest the agent called, held until
     /// the turn ends so it lands under the turn's whole answer
     /// (`place_next_steps`).
     pending_next_steps: Option<crate::next_steps::NextSteps>,
@@ -3172,7 +3172,7 @@ impl Transcript {
             })
     }
 
-    /// Whether call `id` is a wrap-up, held or placed.
+    /// Whether call `id` is a `next_steps` call, held or placed.
     fn is_next_steps_call(&self, id: &str) -> bool {
         self.pending_next_steps.as_ref().is_some_and(|steps| steps.call == id)
             || self
@@ -3182,7 +3182,7 @@ impl Transcript {
                 .any(|block| matches!(&block.body, Body::NextSteps(steps) if steps.call == id))
     }
 
-    /// The running turn's held wrap-up, placed as it ends.
+    /// The running turn's held next steps, placed as it ends.
     fn place_next_steps(&mut self) -> Option<BlockId> {
         let steps = self.pending_next_steps.take()?;
         Some(self.push(Body::NextSteps(steps)))
@@ -3516,7 +3516,7 @@ pub fn answer_run(blocks: &[Block], last: usize) -> Range<usize> {
 
 /// What an answer reads across, neither its words nor work that ends it: a
 /// thought, a call that draws no row (`ToolBlock::draws_row`), and the
-/// turn's wrap-up box, which stands under the answer and never splits it.
+/// turn's next-steps box, which stands under the answer and never splits it.
 fn answer_reads_across(block: &Block) -> bool {
     match &block.body {
         Body::Thinking(_) | Body::NextSteps(_) => true,

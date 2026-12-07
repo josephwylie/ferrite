@@ -429,7 +429,7 @@ fn background_work_lives_in_its_row_the_rail_and_the_pane(cx: &mut TestAppContex
     assert!(cx.debug_bounds("panel-background").is_none(), "nothing runs");
 }
 
-/// A wrap-up box is used once: a double-click sends once, and the used box
+/// A next-steps box is used once: a double-click sends once, and the used box
 /// draws nothing.
 #[gpui::test]
 fn used_next_steps_send_once_and_draw_nothing(cx: &mut TestAppContext) {
@@ -486,7 +486,7 @@ fn next_steps_are_spent_once_the_thread_moves_on(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("next-step-w-0").is_none());
 }
 
-/// A wrap-up with no step draws no box, blocked or not; an older log's
+/// A `next_steps` call with no step draws no box, blocked or not; an older log's
 /// recap and question are not drawn either.
 #[gpui::test]
 fn a_next_steps_call_without_steps_draws_no_box(cx: &mut TestAppContext) {

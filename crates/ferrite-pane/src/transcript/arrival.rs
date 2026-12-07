@@ -192,7 +192,7 @@ impl Arrival {
 
 /// How a row appended live comes in: the operator's bubble pops in over
 /// `BUBBLE_IN` (`motion::bubble_face`); a step rises over `RISE_IN` and a
-/// wrap-up over `RISE_FIN` (`motion::rise_face`); what the agent streams
+/// next steps over `RISE_FIN` (`motion::rise_face`); what the agent streams
 /// fades in over `STREAM_FADE`, opacity only.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Entrance {

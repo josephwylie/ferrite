@@ -849,7 +849,7 @@ impl CockpitView {
                     self.open_elsewhere(&from.server, from.thread, cx);
                 }
             }
-            // A wrap-up's next step: its words go as the next prompt.
+            // A next step: its words go as the next prompt.
             ferrite_pane::transcript::TranscriptEvent::Send(words) => {
                 self.focus_pane(index, cx);
                 if let Some(thread) = self.panes[index].thread() {
