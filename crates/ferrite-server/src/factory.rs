@@ -97,8 +97,14 @@ impl Server {
     }
 
     /// One pass of the Factory, and its effects carried out. What a
-    /// deleted Task's worktree removal left behind is said back.
+    /// deleted Task's worktree removal left behind is said back. While a
+    /// restart is due nothing is stepped: what the Factory decides then is
+    /// put off, and carried out by the successor (`ServerHandoff`), or here
+    /// should the restart fall back.
     pub(super) fn step_factory(&mut self) -> Vec<String> {
+        if self.restart_due() {
+            return Vec::new();
+        }
         let mut kept = Vec::new();
         for heard in self.github_answers() {
             if let Err(refusal) = self.factory.command(heard, self.now_ms()) {

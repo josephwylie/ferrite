@@ -35,6 +35,7 @@ use ferrite_core::protocol::{ServerMessage, When, WireHandle, WireSound};
 use ferrite_core::ThreadId;
 use ferrite_engine::connection::Ring;
 use ferrite_engine::engine::{Engine, EngineHandoff, Frozen, Spawner, Unfreezable};
+use ferrite_engine::factory::Effect;
 use ferrite_engine::providers::handoff::{ProcessHandoff, Transferred};
 use ferrite_engine::store::Store;
 
@@ -110,6 +111,10 @@ pub(super) struct ServerHandoff {
     /// The wakes waiting for their Thread: a PR's news is saved before its
     /// wake is held, so a wake left behind is news lost.
     wakes: Wakes,
+    /// What the Factory decided and did not carry out, put off while the
+    /// restart was due (`restart_due`): the successor carries it out.
+    #[serde(default)]
+    factory: Vec<Effect>,
 }
 
 /// How a Server starts its successor, given this executable and the file
@@ -152,9 +157,14 @@ pub(super) fn successor() -> io::Result<PathBuf> {
 impl Server {
     /// A window asked for a restart. One already due stands.
     pub(super) fn ask_restart(&mut self, when: When) {
-        if !matches!(self.restart, Some(Restart::Quiescing { .. })) {
+        if !self.restart_due() {
             self.restart = Some(Restart::Asked(when));
         }
+    }
+
+    /// Whether a restart is due, holding back anything new until it goes.
+    pub(super) fn restart_due(&self) -> bool {
+        matches!(self.restart, Some(Restart::Quiescing { .. }))
     }
 
     /// Move a restart on, once a pass. `Some` with the exit code once this
@@ -301,6 +311,7 @@ impl Server {
                 .cloned()
                 .collect(),
             wakes: self.wakes.clone(),
+            factory: self.factory.pending().to_vec(),
         }
     }
 
@@ -357,11 +368,13 @@ impl Server {
             rings,
             decisions,
             wakes,
+            factory,
         }) = carried
         {
             self.rings.extend(rings);
             self.decisions.extend(decisions);
             self.wakes = wakes;
+            self.factory.take_up(factory);
             // What a thaw that failed published goes into its ring before
             // the reopening below lets the rest go untold.
             self.broadcast();

@@ -696,6 +696,98 @@ fn a_workflow_task_runs_each_step_with_its_own_agent_and_context() {
     assert!(harness.sessions.try_recv().is_err(), "nothing more started");
 }
 
+/// A Step due while a restart is pending waits for it: nothing starts
+/// meanwhile, and the Server the restart hands over to starts its Worker.
+/// Its Task is never stopped (ADR 0054).
+#[test]
+fn a_step_due_while_a_restart_is_pending_starts_after_it() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = scratch("factory-restart-step");
+    let passes = Arc::<AtomicUsize>::default();
+    let counted = passes.clone();
+    let harness = serve_configured(
+        dir.clone(),
+        None,
+        Tuning::default(),
+        Box::new(move |server| server.passes = counted),
+    );
+    let repo = repo_in(&harness.dir);
+    let mut caller = call(&harness);
+    let opened = caller.answer("p", "project.open", serde_json::json!({ "cwd": repo }));
+    let project = opened["result"]["project"]["id"].as_str().unwrap().to_string();
+    let author = |method: &str, params: serde_json::Value| {
+        let (status, said, refused) = cli(&harness.api, method, params);
+        assert_eq!((status, refused.len()), (0, 0), "{method}: {refused:?}");
+        said[0]["result"].clone()
+    };
+    let made = author(
+        "workflow.create",
+        serde_json::json!({ "project": project, "name": "Two steps" }),
+    );
+    let workflow = made["workflow"]["id"].as_str().unwrap().to_string();
+    let scout = made["workflow"]["draft"]["steps"][0]["id"].as_str().unwrap().to_string();
+    author(
+        "step.edit",
+        serde_json::json!({
+            "workflow": workflow, "step": scout, "name": "Scout",
+            "instructions": "Map the code", "on_finished": "next",
+        }),
+    );
+    let added = author("step.add", serde_json::json!({ "workflow": workflow }));
+    let writer = added["step"].as_str().unwrap().to_string();
+    author(
+        "step.edit",
+        serde_json::json!({
+            "workflow": workflow, "step": writer, "name": "Writer",
+            "instructions": "Write it up", "on_finished": "complete",
+        }),
+    );
+    author("workflow.save", serde_json::json!({ "workflow": workflow }));
+    let (_, said, _) = cli(
+        &harness.api,
+        "task.start",
+        serde_json::json!({ "instructions": "Notes", "cwd": repo, "workflow": workflow }),
+    );
+    let task = started(&said);
+    let _scout = harness.sessions.recv_timeout(PATIENCE).expect("Scout's Worker");
+    let scouting = worker_of(&mut caller, &task);
+
+    // Its Session cannot be frozen yet: the restart is due and waits.
+    harness.spawn.parked.busy.lock().unwrap().insert(0);
+    let mut window = attach(&harness.address);
+    window.command(1, Op::Restart { when: When::Now });
+    // The pass that heard it has ended, the restart due.
+    let heard = passes.load(Ordering::SeqCst);
+    let deadline = Instant::now() + PATIENCE;
+    while passes.load(Ordering::SeqCst) <= heard {
+        assert!(Instant::now() < deadline, "the pump never passed again");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    ok_in(
+        &harness,
+        scouting,
+        "report.outcome",
+        serde_json::json!({ "outcome": "finished", "summary": "Found three modules" }),
+    );
+    let due = task_until(&mut caller, &task, |_| true);
+    assert_eq!(due["status"], "working", "not stopped: {due}");
+    assert!(harness.sessions.try_recv().is_err(), "nothing starts while it is due");
+
+    harness.spawn.parked.busy.lock().unwrap().remove(&0);
+    let restart::Relaunched { taken, .. } = harness.relaunched.recv_timeout(PATIENCE).unwrap();
+    let successor = restart::serve_successor(harness, taken, &dir.join("next"));
+    let _writer = successor
+        .sessions
+        .recv_timeout(PATIENCE)
+        .expect("the successor starts Writer's Worker");
+    let mut caller = call(&successor);
+    let moved = task_until(&mut caller, &task, |task| {
+        task["worker"].is_u64() && task["worker"] != serde_json::json!(scouting)
+    });
+    assert_eq!(moved["status"], "working", "{moved}");
+    assert!(read(&mut caller, ThreadId::new(moved["worker"].as_u64().unwrap())).contains("Write it up"));
+}
+
 mod coordinator;
 mod direction;
 #[cfg(unix)]

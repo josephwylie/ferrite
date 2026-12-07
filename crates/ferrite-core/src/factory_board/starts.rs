@@ -474,7 +474,7 @@ pub enum GitHubRead {
 }
 
 /// One read for the Server to make.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitHubQuery {
     pub kind: StartKind,
     pub source: GitHubSource,
