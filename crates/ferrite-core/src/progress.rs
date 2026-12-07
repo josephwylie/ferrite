@@ -38,14 +38,14 @@ pub fn decision_wait(phase: Phase, detail: &str) -> bool {
     phase == Phase::Waiting && (detail == APPROVAL_NEEDED || detail == ANSWER_NEEDED)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum StepStatus {
     Pending,
     InProgress,
     Completed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PlanStep {
     pub text: String,
     pub status: StepStatus,

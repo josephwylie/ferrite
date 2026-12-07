@@ -289,7 +289,7 @@ pub enum ControlKind {
     RewindFiles,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SessionControl {
     RefreshContext,
     RefreshMcp,
@@ -351,7 +351,7 @@ pub enum McpStatus {
 
 /// One rolling subscription limit, normalized to a fraction for the UI while
 /// retaining the provider's reset instant for detail surfaces.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RateLimitWindow {
     pub used_fraction: f32,
     pub resets_at: Option<u64>,
@@ -628,7 +628,7 @@ pub struct DecisionPolicy {
 }
 
 /// One provider-normalized label paired with its opaque reply token.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DecisionChoice {
     pub label: String,
     pub value: serde_json::Value,
@@ -647,7 +647,7 @@ impl Default for DecisionPolicy {
 }
 
 /// One provider-neutral field in an MCP elicitation form.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FormField {
     pub id: String,
     pub label: String,
@@ -657,7 +657,7 @@ pub struct FormField {
 }
 
 /// One rendered label and the wire value it represents.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FormChoice {
     pub value: String,
     pub label: String,
@@ -671,7 +671,7 @@ pub struct PermissionModeChoice {
 }
 
 /// Constraints and defaults for the MCP flat primitive subset.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FormFieldKind {
     String {
         min_length: Option<usize>,
