@@ -935,7 +935,9 @@ impl EngineHandoff {
 
 impl EngineHandoff<Transferred> {
     /// Own every handle a predecessor transferred into this process
-    /// (`SessionHandoff::adopt`).
+    /// (`SessionHandoff::adopt`), all or none: should one Session's fail,
+    /// every process it hands over is ended, so none runs on with nothing
+    /// here to own it.
     ///
     /// # Safety
     ///
@@ -947,32 +949,47 @@ impl EngineHandoff<Transferred> {
             attention,
             threads,
         } = self;
+        let mut failed = None;
+        // A Session that fails has ended its own process.
+        let mut adopt = |session: SessionHandoff<Transferred>| {
+            // SAFETY: the caller's, for each Session.
+            match unsafe { session.adopt() } {
+                Ok(session) => Some(session),
+                Err(error) => {
+                    failed.get_or_insert(error);
+                    None
+                }
+            }
+        };
         let threads = threads
             .into_iter()
-            .map(|thread| {
-                // SAFETY: the caller's, for each Session.
-                let adopt = |session: SessionHandoff<Transferred>| unsafe { session.adopt() };
-                Ok(ThreadHandoff {
-                    thread: thread.thread,
-                    generation: thread.generation,
-                    published: thread.published,
-                    runtime: thread.runtime,
-                    live: thread.live,
-                    resend: thread.resend,
-                    session: thread.session.map(adopt).transpose()?,
-                    subagents: thread
-                        .subagents
-                        .into_iter()
-                        .map(|(id, session)| Ok((id, adopt(session)?)))
-                        .collect::<io::Result<_>>()?,
-                })
+            .map(|thread| ThreadHandoff {
+                thread: thread.thread,
+                generation: thread.generation,
+                published: thread.published,
+                runtime: thread.runtime,
+                live: thread.live,
+                resend: thread.resend,
+                session: thread.session.and_then(&mut adopt),
+                subagents: thread
+                    .subagents
+                    .into_iter()
+                    .filter_map(|(id, session)| Some((id, adopt(session)?)))
+                    .collect(),
             })
-            .collect::<io::Result<_>>()?;
-        Ok(EngineHandoff {
+            .collect();
+        let handoff = EngineHandoff {
             boot,
             notifications,
             attention,
             threads,
-        })
+        };
+        match failed {
+            None => Ok(handoff),
+            Some(error) => {
+                handoff.end();
+                Err(error)
+            }
+        }
     }
 }

@@ -244,17 +244,10 @@ impl CliHandoff {
         }
     }
 
-    /// Let the pipes survive `exec`: called last before it, with nothing
-    /// else spawning, since until `exec` every child started would inherit
-    /// them too. Adopting sets close-on-exec again, as does `keep: false`
-    /// when `exec` failed.
+    /// Let the pipes survive `exec` (`ProcessHandoff::keep_across_exec`).
     #[cfg(unix)]
     pub fn keep_across_exec(&self, keep: bool) -> io::Result<()> {
-        let process = &self.process;
-        for fd in [&process.stdin, &process.stdout, &process.stderr] {
-            close_on_exec(fd, !keep)?;
-        }
-        Ok(())
+        self.process.keep_across_exec(keep)
     }
 }
 
@@ -263,6 +256,18 @@ impl ProcessHandoff {
     /// will take on.
     pub fn end(self) {
         super::process::Process::adopt(self).0.end();
+    }
+
+    /// Let the pipes survive `exec`: called last before it, with nothing
+    /// else spawning, since until `exec` every child started would inherit
+    /// them too. Adopting sets close-on-exec again, as does `keep: false`
+    /// when `exec` failed.
+    #[cfg(unix)]
+    fn keep_across_exec(&self, keep: bool) -> io::Result<()> {
+        for fd in [&self.stdin, &self.stdout, &self.stderr] {
+            close_on_exec(fd, !keep)?;
+        }
+        Ok(())
     }
 }
 
@@ -284,7 +289,9 @@ impl CliHandoff<Transferred> {
 }
 
 impl ProcessHandoff<Transferred> {
-    /// Own the handles a predecessor transferred into this process.
+    /// Own the handles a predecessor transferred into this process: every
+    /// one owned before anything can fail, so a failure leaves none
+    /// unowned, and ends the process, with all it started.
     ///
     /// # Safety
     ///
@@ -293,31 +300,37 @@ impl ProcessHandoff<Transferred> {
     /// else here.
     pub unsafe fn adopt(self) -> io::Result<ProcessHandoff> {
         #[cfg(windows)]
-        let own = |value: Transferred| -> io::Result<Held> {
+        let own = |value: Transferred| {
             use std::os::windows::io::FromRawHandle;
             // SAFETY: the caller's.
-            Ok(unsafe { Held::from_raw_handle(value as std::os::windows::io::RawHandle) })
+            unsafe { Held::from_raw_handle(value as std::os::windows::io::RawHandle) }
         };
         #[cfg(unix)]
-        let own = |value: Transferred| -> io::Result<Held> {
+        let own = |value: Transferred| {
             use std::os::fd::FromRawFd;
             // SAFETY: the caller's.
-            let fd = unsafe { Held::from_raw_fd(value) };
-            close_on_exec(&fd, true)?;
-            Ok(fd)
+            unsafe { Held::from_raw_fd(value) }
         };
-        Ok(ProcessHandoff {
+        let process = ProcessHandoff {
             pid: self.pid,
             #[cfg(windows)]
-            process: own(self.process)?,
+            process: own(self.process),
             #[cfg(windows)]
-            job: own(self.job)?,
+            job: own(self.job),
             #[cfg(unix)]
             group: self.group,
-            stdin: own(self.stdin)?,
-            stdout: own(self.stdout)?,
-            stderr: own(self.stderr)?,
-        })
+            stdin: own(self.stdin),
+            stdout: own(self.stdout),
+            stderr: own(self.stderr),
+        };
+        // Kept across `exec` to get here, the pipes are no child's to
+        // inherit from now on.
+        #[cfg(unix)]
+        if let Err(error) = process.keep_across_exec(false) {
+            process.end();
+            return Err(error);
+        }
+        Ok(process)
     }
 }
 
