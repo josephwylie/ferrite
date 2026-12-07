@@ -20,7 +20,7 @@
 #[cfg(windows)]
 use std::io;
 #[cfg(windows)]
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 #[cfg(windows)]
 use std::process::Child;
 
@@ -40,16 +40,14 @@ use windows_sys::Win32::System::JobObjects::{
 /// The job holding one Session's tree: the spawned child and everything it
 /// starts. Killing the Session goes through here, never through the wrapper
 /// alone.
+///
+/// Closing its last handle is itself the kill (`KILL_ON_JOB_CLOSE`): the
+/// backstop when terminate never ran, and the reason a hand-off carries a
+/// handle to the job as well as to the process (`handoff`).
 #[cfg(windows)]
 pub(crate) struct SessionJob {
-    handle: HANDLE,
+    handle: OwnedHandle,
 }
-
-// SAFETY: a job handle is a kernel object handle with no thread affinity; the
-// raw pointer inside HANDLE is what strips the auto trait, not any real
-// constraint. Sessions were Send before this field and must stay so.
-#[cfg(windows)]
-unsafe impl Send for SessionJob {}
 
 #[cfg(windows)]
 impl SessionJob {
@@ -65,12 +63,14 @@ impl SessionJob {
             if handle.is_null() {
                 return Err(io::Error::last_os_error());
             }
-            // From here Drop owns the handle, so an early return leaks nothing.
-            let job = Self { handle };
+            // From here the job owns the handle, so an early return leaks nothing.
+            let job = Self {
+                handle: OwnedHandle::from_raw_handle(handle),
+            };
             let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
             limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
             if SetInformationJobObject(
-                job.handle,
+                job.raw(),
                 JobObjectExtendedLimitInformation,
                 (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
                 std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
@@ -78,7 +78,7 @@ impl SessionJob {
             {
                 return Err(io::Error::last_os_error());
             }
-            if AssignProcessToJobObject(job.handle, child.as_raw_handle()) == 0 {
+            if AssignProcessToJobObject(job.raw(), child.as_raw_handle()) == 0 {
                 return Err(io::Error::last_os_error());
             }
             Ok(job)
@@ -89,8 +89,24 @@ impl SessionJob {
     /// Failure is ignored the way `Child::kill` failure is: the close in
     /// `Drop` is the backstop.
     pub(crate) fn terminate(&self) {
-        // SAFETY: the handle is valid from `assign` until `Drop` closes it.
-        let _ = unsafe { TerminateJobObject(self.handle, 1) };
+        // SAFETY: the handle is owned, so valid for `self`'s life.
+        let _ = unsafe { TerminateJobObject(self.raw(), 1) };
+    }
+
+    /// The job a Session's process was put in by the Server before this
+    /// one: the handle the hand-off carried (`handoff`).
+    pub(crate) fn adopt(handle: OwnedHandle) -> Self {
+        Self { handle }
+    }
+
+    /// For a hand-off to duplicate: another handle keeps the job, and so
+    /// its processes, alive however this one closes.
+    pub(crate) fn handle(&self) -> BorrowedHandle<'_> {
+        self.handle.as_handle()
+    }
+
+    fn raw(&self) -> HANDLE {
+        self.handle.as_raw_handle()
     }
 
     /// `assign`, with the failure path every caller owes: a child that
@@ -132,7 +148,7 @@ impl SessionJob {
                 process_id_list: [0; 64],
             };
             let ok = QueryInformationJobObject(
-                self.handle,
+                self.raw(),
                 JobObjectBasicProcessIdList,
                 (&mut list as *mut PidList).cast(),
                 std::mem::size_of::<PidList>() as u32,
@@ -147,15 +163,6 @@ impl SessionJob {
                 .map(|&pid| pid as u32)
                 .collect()
         }
-    }
-}
-
-#[cfg(windows)]
-impl Drop for SessionJob {
-    fn drop(&mut self) {
-        // KILL_ON_JOB_CLOSE: with the last handle gone the kernel ends
-        // whatever is still in the job — the kill that cannot be skipped.
-        unsafe { CloseHandle(self.handle) };
     }
 }
 
