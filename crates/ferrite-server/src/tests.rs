@@ -437,7 +437,7 @@ fn launch(
     let store = dir.join("threads");
     let address = link::address(base);
     let listener = link::listen(&address).unwrap();
-    let api = ferrite_engine::api::address(base);
+    let api = ferrite_core::link::api_address(base);
     let api_listener = link::listen(&api).unwrap();
     handoff::restart_over(&store);
     let settings_dir = dir.clone();
@@ -2146,7 +2146,7 @@ fn a_boot_keeps_the_roster_order_whatever_order_the_logs_are_read_in() {
 #[test]
 fn a_request_made_during_the_launch_is_answered_about_every_open_thread() {
     let (store, threads) = left_open("launch-wait", 3);
-    let api = ferrite_engine::api::address(&store);
+    let api = ferrite_core::link::api_address(&store);
     let (heard, hear) = mpsc::channel();
     // As `run` does: callers are taken before the launch.
     ferrite_engine::api::accept_all(link::listen(&api).unwrap(), &api, heard.clone()).unwrap();

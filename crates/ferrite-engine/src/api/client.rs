@@ -3,8 +3,8 @@
 //! that restarts hands every Thread to its successor, but for a moment
 //! nothing listens: on Windows until the successor claims the pipe's name
 //! once the Server before it has exited, on Unix across its `exec`. While a
-//! restart is under way, its mark standing ([`super::restart_mark`]), a
-//! call that meets the gap is asked again, for up to [`WINDOW`] from its
+//! restart is under way, its mark standing (`ferrite_core::server::restart`),
+//! a call that meets the gap is asked again, for up to [`WINDOW`] from its
 //! first failure:
 //!
 //! - one whose connection was refused: nothing was sent;
@@ -23,14 +23,13 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use ferrite_core::link::{self, Lines, Stream};
+use ferrite_core::server::restart;
 
 use super::{Method, Request};
 
 /// How long a call keeps asking a Server that does not answer, from its
-/// first failure, and how long a restart's mark stands for one under way:
-/// a restart's gap is a few seconds, so an older mark is a restart that
-/// never finished.
-pub(super) const WINDOW: Duration = Duration::from_secs(15);
+/// first failure: as long as a restart's mark stands.
+pub(super) const WINDOW: Duration = restart::MARK_STANDS;
 /// The pause before asking again, doubling each time up to `LONGEST_PAUSE`.
 const FIRST_PAUSE: Duration = Duration::from_millis(50);
 const LONGEST_PAUSE: Duration = Duration::from_millis(500);
@@ -71,7 +70,7 @@ pub(super) fn ask_within(
             Ok(answer) => return Ok(answer),
             Err(failure) => failure,
         };
-        if !restarting(socket) {
+        if !restart::under_way(socket) {
             // A restart that ended between a refusal and this look took its
             // mark away only once its successor listened: one more asking,
             // at once, tells that from no Server at all.
@@ -106,15 +105,6 @@ fn ask_once(socket: &Path, request: &Request) -> Result<Answer, Unanswered> {
         Ok(None) => Err(Unanswered::Lost(io::ErrorKind::UnexpectedEof.into())),
         Err(error) => Err(Unanswered::Lost(error)),
     }
-}
-
-/// Whether a restart is under way at `socket`: its mark stands, set less
-/// than [`WINDOW`] ago. A mark dated in the future is no restart either,
-/// so a clock set back cannot hold callers.
-fn restarting(socket: &Path) -> bool {
-    std::fs::metadata(super::restart_mark(socket))
-        .and_then(|mark| mark.modified())
-        .is_ok_and(|set| set.elapsed().is_ok_and(|age| age < WINDOW))
 }
 
 /// Whether asking again changes nothing: it reads, or waits on what a read

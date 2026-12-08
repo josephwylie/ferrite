@@ -39,7 +39,7 @@ mod network {
                 link::LAGGED_BYTES,
             )
             .unwrap();
-            let api = ferrite_engine::api::address(&store);
+            let api = ferrite_core::link::api_address(&store);
             ferrite_engine::api::accept_all(link::listen(&api).unwrap(), &api, heard.clone()).unwrap();
             let server_store = store.clone();
             std::thread::spawn(move || {
@@ -70,7 +70,7 @@ mod network {
             let gateway = Gateway {
                 access: Arc::new(Mutex::new(access)),
                 socket: link::address(&store),
-                api_socket: ferrite_engine::api::address(&store),
+                api_socket: ferrite_core::link::api_address(&store),
                 slots: Arc::new(Semaphore::new(32)),
                 // Not the operator's login shell: its startup files take
                 // seconds, longer under load than the waits below.

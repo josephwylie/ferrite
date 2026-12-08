@@ -81,8 +81,8 @@ fn a_restarted_server_hands_its_running_turn_to_its_successor() {
     // reaches the window after the ask.
     let held = window.counted();
     let exited = wait(&mut server, PATIENCE).expect("the old Server exits");
-    let api = ferrite_engine::api::address(&store);
-    let mark = ferrite_engine::api::restart_mark(&api);
+    let api = ferrite_core::link::api_address(&store);
+    let mark = ferrite_core::server::restart::mark(&api);
     println!(
         "old server {old_pid} exited: {exited}; the window held up to {held}; the restart's mark stands: {}",
         mark.exists()

@@ -203,7 +203,7 @@ pub fn run(options: Options) -> i32 {
         }
     };
     // The API is the agents' (ADR 0027): without it they still run.
-    let api_address = ferrite_engine::api::address(&options.store);
+    let api_address = ferrite_core::link::api_address(&options.store);
     let api = match link::listen(&api_address) {
         Ok(listener) => Some(listener),
         Err(error) => {

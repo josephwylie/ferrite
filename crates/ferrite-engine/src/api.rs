@@ -53,21 +53,6 @@ pub const STALL: Duration = Duration::from_secs(5);
 /// `answered {client}` names either.
 const FIRST_CALLER: CallerId = 1 << 32;
 
-/// Where the Server for the Store in `store_dir` takes API connections:
-/// beside the windows' socket.
-pub fn address(store_dir: &Path) -> PathBuf {
-    store_dir.join("api.sock")
-}
-
-/// The mark beside the API socket `socket` that a restart is under way:
-/// set by a Server that restarts before it lets go of the socket, taken
-/// away by the next Server to listen there, or by the same one when it
-/// carries on. A refused connection is a restart's gap only while it stands
-/// (`client`).
-pub fn restart_mark(socket: &Path) -> PathBuf {
-    socket.with_extension("restarting")
-}
-
 /// What every Session's agent is told about where it runs: its own Thread,
 /// and, where the Server takes API connections, the socket and the binary
 /// that speaks to it — the bundle's executable is rarely on `PATH`.

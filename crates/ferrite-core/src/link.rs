@@ -37,6 +37,12 @@ pub fn address(store_dir: &Path) -> PathBuf {
     store_dir.join("server.sock")
 }
 
+/// Where the Server for the Store in `store_dir` takes API connections
+/// (ADR 0027): beside the windows' socket.
+pub fn api_address(store_dir: &Path) -> PathBuf {
+    store_dir.join("api.sock")
+}
+
 // ------------------------------------------------------------- framing
 
 /// Messages, one per line, off a byte stream.

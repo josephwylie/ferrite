@@ -5,12 +5,13 @@
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
+use ferrite_core::link;
 use ferrite_core::ThreadId;
 use serde_json::{json, Value};
 
 use super::client::{self, Unanswered};
 use super::schema::{ToolsCallParams, ToolsListParams};
-use super::{address, Method, Request};
+use super::{Method, Request};
 
 const PROTOCOL_VERSION: &str = "2025-11-25";
 
@@ -19,7 +20,7 @@ pub fn run(store: &Path) -> i32 {
     let socket = std::env::var_os("FERRITE_SOCKET")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| address(store));
+        .unwrap_or_else(|| link::api_address(store));
     let thread = std::env::var("FERRITE_THREAD_ID")
         .ok()
         .and_then(|value| value.parse::<u64>().ok())

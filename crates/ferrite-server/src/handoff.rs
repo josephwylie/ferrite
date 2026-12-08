@@ -656,12 +656,12 @@ pub(super) fn clear(store: &Path) {
 }
 
 /// Mark, beside the API socket of the Store in `store`, that a restart is
-/// under way (`ferrite_engine::api::restart_mark`): set before this Server
+/// under way (`ferrite_core::server::restart::mark`): set before this Server
 /// lets go of the socket, so until a Server listens there again a refused
 /// call is the restart's gap, asked again, and not a Server that is gone.
 /// A mark left by a Server that died mid-restart grows stale by its age.
 fn mark_restart(store: &Path) {
-    let mark = ferrite_engine::api::restart_mark(&ferrite_engine::api::address(store));
+    let mark = ferrite_core::server::restart::mark(&ferrite_core::link::api_address(store));
     if let Err(error) = fs::write(mark, std::process::id().to_string()) {
         ferrite_core::log!("server: the API's callers will not wait through this restart: {error}");
     }
@@ -670,7 +670,7 @@ fn mark_restart(store: &Path) {
 /// No restart's gap stands at the API socket of the Store in `store`: a
 /// Server listens there, or the one that marked it carries on.
 pub(super) fn restart_over(store: &Path) {
-    let mark = ferrite_engine::api::restart_mark(&ferrite_engine::api::address(store));
+    let mark = ferrite_core::server::restart::mark(&ferrite_core::link::api_address(store));
     if let Err(error) = fs::remove_file(mark) {
         if error.kind() != io::ErrorKind::NotFound {
             ferrite_core::log!("server: a restart's mark stays until it is stale: {error}");
