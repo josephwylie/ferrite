@@ -298,6 +298,36 @@ fn an_unconfirmed_send_returns_the_draft_and_names_the_request(cx: &mut TestAppC
     assert!(fake.sent.borrow().is_empty(), "nothing retried on its own");
 }
 
+/// A send a restart held and could not deliver (it failed, or came back
+/// as another boot) goes back to the Composer whole, and the Thread says
+/// it was not sent and why: not that it may have been.
+#[gpui::test]
+fn a_send_a_restart_held_and_gave_back_says_it_was_not_sent(cx: &mut TestAppContext) {
+    let (view, fake, cx) = staged("send-not-sent", None, cx);
+    view.update(cx, |view, cx| {
+        let thread = view.panes[0].thread().unwrap();
+        let draft = view.panes[0]
+            .composer(cx)
+            .update(cx, |composer, cx| composer.take_draft(cx));
+        let why = "Ferrite did not restart: Not back after 30 s; this was not sent";
+        let admission = ferrite_core::prompt_queue::Admission::NotSent(why.into());
+        assert!(!view.settle_send(thread, draft, admission, cx));
+    });
+    tick(cx);
+
+    let (text, files, replies, review, annotations) = held(&view, cx);
+    assert_eq!(text, WORDS);
+    assert_eq!((files, replies, review, annotations), WHOLE);
+    let said = notices(&view, cx);
+    assert!(
+        said.iter().any(|line| line.contains(WORDS)
+            && line.contains("was not sent (Ferrite did not restart")
+            && !line.contains("may or may not")),
+        "the notice says it was not sent, and why: {said:?}"
+    );
+    assert!(fake.sent.borrow().is_empty(), "nothing retried on its own");
+}
+
 /// Two Threads, A (shown) and B. A has no Session: the start its next send
 /// makes waits at a gate, and fails with the words the gate is sent.
 fn gated<'a>(

@@ -65,7 +65,10 @@ fn a_send_and_a_queueing_do_not_wait_and_are_answered() {
     let admission = core.wait_for(sent).expect("the Server answers a send");
     let queued = core.wait_for(queued).expect("the Server answers a queueing");
     assert_eq!(admission, ferrite_core::prompt_queue::Admission::Delivered);
-    assert!(!queued, "an idle Thread queues nothing");
+    assert!(
+        matches!(queued, ferrite_core::prompt_queue::Admission::Refused(_)),
+        "an idle Thread queues nothing: {queued:?}"
+    );
 }
 
 /// ↵ twice in the Composer over a Server: neither waits, and the second

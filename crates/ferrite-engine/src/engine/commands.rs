@@ -68,6 +68,7 @@ impl Engine {
                     Admission::Held => Ok(Some(Done::Held)),
                     Admission::Refused(refusal) => Err(failed(refusal)),
                     Admission::Delivered | Admission::Unconfirmed(_) => Ok(None),
+                    Admission::NotSent(why) => Err(failed(why)),
                 }
             }
             Op::Queue {

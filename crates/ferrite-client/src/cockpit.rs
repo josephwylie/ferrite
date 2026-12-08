@@ -27,7 +27,7 @@ use ferrite_core::checkout::WorkspaceChoice;
 use ferrite_core::header::LoadError;
 use ferrite_core::notifications::{DecisionNoticeId, NoticeId, Notifications};
 use ferrite_core::project::{ProjectId, Projects};
-use ferrite_core::prompt_queue::Admission;
+use ferrite_core::prompt_queue::{mint_prompt_id, Admission};
 use ferrite_core::protocol::{
     Done, ErrorCode, NoticeAction, Op, ProjectAction, ServerMessage, When, WireError,
 };
@@ -199,6 +199,7 @@ fn admission(sent: Executed) -> Admission {
         Ok(Some(Done::Held)) => Admission::Held,
         Ok(_) => Admission::Delivered,
         Err(error) if error.code == ErrorCode::Unconfirmed => Admission::Unconfirmed(error.message),
+        Err(error) if error.code == ErrorCode::Restarting => Admission::NotSent(error.message),
         Err(error) => Admission::Refused(error.message),
     }
 }
@@ -1440,10 +1441,17 @@ impl Cockpit {
         Ok(ThreadKey::new(machine, thread))
     }
 
-    /// Send `text` as `thread`'s next prompt. What became of it is the
-    /// `Ask`'s to say (`Ask::admission`); the window never waits for it.
+    /// Send `text` as `thread`'s next prompt, under an id of its own so a
+    /// restart can send it again without sending it twice (ADR 0054). What
+    /// became of it is the `Ask`'s to say (`Ask::admission`); the window
+    /// never waits for it.
     pub fn send(&mut self, thread: ThreadKey, text: String) -> Ask<Admission> {
-        self.ask_on(thread, |thread| Op::Send { thread, text, prompt_id: None }, |sent| Ok(admission(sent)))
+        let op = |thread| Op::Send {
+            thread,
+            text,
+            prompt_id: Some(mint_prompt_id()),
+        };
+        self.ask_on(thread, op, |sent| Ok(admission(sent)))
     }
 
     /// Go back to before the prompt `prompt` names (`Engine::rewind`):
@@ -2102,10 +2110,16 @@ impl Cockpit {
         )
     }
 
-    /// Hold `text` behind `thread`'s running turn. Whether the queue took
-    /// it is the `Ask`'s to say; the window never waits for it.
-    pub fn queue(&mut self, thread: ThreadKey, text: String) -> Ask<bool> {
-        self.ask_on(thread, |thread| Op::Queue { thread, text, prompt_id: None }, |queued| Ok(queued.is_ok()))
+    /// Hold `text` behind `thread`'s running turn, under an id of its own
+    /// as `send`. Whether the queue took it (`Delivered`), and why not,
+    /// is the `Ask`'s to say; the window never waits for it.
+    pub fn queue(&mut self, thread: ThreadKey, text: String) -> Ask<Admission> {
+        let op = |thread| Op::Queue {
+            thread,
+            text,
+            prompt_id: Some(mint_prompt_id()),
+        };
+        self.ask_on(thread, op, |queued| Ok(admission(queued)))
     }
 
     /// Take `thread`'s held prompt back: the answer is its text, or

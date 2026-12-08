@@ -1676,6 +1676,8 @@ pub enum ErrorCode {
     InvalidAnswer,
     UnknownThread,
     Unsupported,
+    /// Not carried out: the window held it for a restart that did not go
+    /// through (ADR 0054). Never sent by a Server.
     Restarting,
     Failed,
     UnsupportedGeneration,

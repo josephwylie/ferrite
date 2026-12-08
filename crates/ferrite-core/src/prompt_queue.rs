@@ -49,6 +49,9 @@ pub enum Admission {
     /// The Server did not say whether it took the prompt (it never answered
     /// or went away mid-act): sending again may duplicate it.
     Unconfirmed(String),
+    /// Not sent: the window held it through a restart that did not go
+    /// through (ADR 0054). Nothing in the Thread says so: the words do.
+    NotSent(String),
 }
 
 /// A new id for a prompt the window sends (`Op::Send`'s `prompt_id`): a

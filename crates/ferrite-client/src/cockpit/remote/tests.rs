@@ -1148,3 +1148,345 @@ fn a_send_into_a_connection_closed_without_a_word_reads_gone() {
     assert_eq!(remote.restart(), None);
     let _ = std::fs::remove_dir_all(&store);
 }
+
+/// A Server that hands its boot on when asked to restart: it welcomes its
+/// `n`th connection (from 1) on the boot and as the instance `reached`
+/// makes of `n`, saying it takes a prompt by its id (`Capability::PromptIds`)
+/// when `prompt_ids` says so of `n`. It replies to every command but one
+/// that `unanswered` keeps from its first connection, and tells the test
+/// each prompt and answer it takes, with the connection it came on. Asked
+/// to restart, it says so and lets the window go.
+fn server_handing_over(
+    store: &std::path::Path,
+    reached: fn(usize) -> (&'static str, &'static str),
+    prompt_ids: fn(usize) -> bool,
+    unanswered: fn(&Op) -> bool,
+) -> Receiver<(usize, Op)> {
+    std::fs::create_dir_all(store).unwrap();
+    let listener = link::listen(&link::address(store)).unwrap();
+    let (took, taken) = mpsc::channel();
+    std::thread::spawn(move || {
+        let (heard, hear) = mpsc::channel();
+        std::thread::spawn(move || {
+            for id in 1.. {
+                let Ok(stream) = listener.accept() else {
+                    return;
+                };
+                if Connection::serve(id, stream, heard.clone(), ferrite_core::link::LAGGED_BYTES).is_err()
+                {
+                    return;
+                }
+            }
+        });
+        let mut connections = BTreeMap::new();
+        let mut welcomed = BTreeMap::new();
+        for heard in hear {
+            match heard {
+                Heard::Joined(id, connection) => {
+                    connections.insert(id, connection);
+                }
+                Heard::Message(id, ClientMessage::Hello { .. }) => {
+                    let n = welcomed.len() + 1;
+                    welcomed.insert(id, n);
+                    let (boot_id, instance) = reached(n);
+                    let mut welcome = protocol::welcome(
+                        1,
+                        server_info(),
+                        boot_id.into(),
+                        0,
+                        server_id(),
+                        0,
+                        instance.into(),
+                        0,
+                    );
+                    if let ServerMessage::Welcome { capabilities, .. } = &mut welcome {
+                        capabilities.retain(|capability| {
+                            *capability != Capability::PromptIds || prompt_ids(n)
+                        });
+                    }
+                    let connection = &connections[&id];
+                    connection.send(welcome).unwrap();
+                    connection
+                        .send(ServerMessage::Snapshot(one_thread_open(boot_id)))
+                        .unwrap();
+                }
+                Heard::Message(id, ClientMessage::Command(command)) => {
+                    let n = welcomed[&id];
+                    let connection = &connections[&id];
+                    if !(n == 1 && unanswered(&command.op)) {
+                        connection
+                            .send(ServerMessage::Reply {
+                                id: command.id,
+                                ok: None,
+                                error: None,
+                            })
+                            .unwrap();
+                    }
+                    if let Op::Restart { when } = command.op {
+                        connection.send(ServerMessage::Restarting { when }).unwrap();
+                        let connection = connections.remove(&id).unwrap();
+                        connection.finish(Instant::now() + Duration::from_secs(5));
+                    } else if kept(&command.op) && took.send((n, command.op)).is_err() {
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+    taken
+}
+
+/// The Server hands its boot on to instance `i-2` of `b-1`, taking
+/// prompts by their ids on both sides.
+fn handed_on(n: usize) -> (&'static str, &'static str) {
+    ("b-1", ["i-1", "i-2"][n - 1])
+}
+
+fn every_server(_: usize) -> bool {
+    true
+}
+
+fn answers_all(_: &Op) -> bool {
+    false
+}
+
+/// A prompt to Thread 1, under `id`.
+fn prompt(text: &str, id: &str) -> Op {
+    Op::Send {
+        thread: ThreadId::new(1),
+        text: text.into(),
+        prompt_id: Some(id.into()),
+    }
+}
+
+/// An `Answer` whose result goes to the returned receiver.
+fn answered() -> (Answer, Receiver<Result<Option<Done>, WireError>>) {
+    let (answer, answered) = mpsc::channel();
+    (
+        Box::new(move |result| {
+            let _ = answer.send(result);
+        }),
+        answered,
+    )
+}
+
+/// Poll `remote` until the act whose answer goes to `answers` is
+/// answered: a reply is read in `poll`.
+fn answer_of(
+    remote: &mut Remote,
+    answers: &Receiver<Result<Option<Done>, WireError>>,
+) -> Result<Option<Done>, WireError> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(answer) = answers.try_recv() {
+            return answer;
+        }
+        assert!(Instant::now() < deadline, "never answered: {:?}", remote.state());
+        remote.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Restart the Server `remote` is attached to, and poll until it has let
+/// the window go: no attach has begun yet.
+fn restart_away(remote: &mut Remote) {
+    remote.restarting();
+    remote.execute(Op::Restart { when: When::Now }).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while remote.attachment.is_some() {
+        assert!(Instant::now() < deadline, "never let go");
+        remote.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(remote.state(), ServerState::Restarting);
+}
+
+/// The prompts and answers the Server took within a moment, oldest first.
+fn took(taken: &Receiver<(usize, Op)>) -> Vec<(usize, Op)> {
+    std::iter::from_fn(|| taken.recv_timeout(Duration::from_millis(300)).ok()).collect()
+}
+
+/// A prompt sent while the Server is away for a restart is held, looking
+/// sent (no answer yet), and reaches the Server that takes over the boot
+/// once, which answers it as any send.
+#[test]
+fn a_prompt_sent_while_restarting_reaches_the_successor_once() {
+    let store = scratch("hold-while-restarting");
+    let taken = server_handing_over(&store, handed_on, every_server, answers_all);
+    let mut remote = remote(&store);
+    restart_away(&mut remote);
+
+    let (answer, answers) = answered();
+    remote.ask_act(prompt("go", "00000000-0000-4000-8000-000000000001"), answer);
+    assert!(answers.try_recv().is_err(), "held, not answered: it reads sent");
+
+    poll_until(&mut remote, |remote| remote.attachment.is_some());
+    assert_eq!(answer_of(&mut remote, &answers), Ok(None));
+    assert_eq!(
+        took(&taken),
+        vec![(2, prompt("go", "00000000-0000-4000-8000-000000000001"))],
+        "the successor took it, once"
+    );
+    let _ = std::fs::remove_dir_all(&store);
+}
+
+/// A prompt the restart cut off before its reply may have reached the
+/// Server it left: it goes to the successor again under the same id,
+/// which takes a second as the first.
+#[test]
+fn a_prompt_the_restart_cut_off_goes_again_under_its_id() {
+    let store = scratch("hold-cut-off");
+    let taken = server_handing_over(&store, handed_on, every_server, |op| {
+        matches!(op, Op::Send { .. })
+    });
+    let mut remote = remote(&store);
+    let (answer, answers) = answered();
+    remote.ask_act(prompt("go", "00000000-0000-4000-8000-000000000002"), answer);
+
+    restart_away(&mut remote);
+    assert!(answers.try_recv().is_err(), "held, not answered");
+    poll_until(&mut remote, |remote| remote.attachment.is_some());
+    assert_eq!(answer_of(&mut remote, &answers), Ok(None));
+    assert_eq!(
+        took(&taken),
+        vec![
+            (1, prompt("go", "00000000-0000-4000-8000-000000000002")),
+            (2, prompt("go", "00000000-0000-4000-8000-000000000002")),
+        ],
+        "sent again under the id the successor knows it by"
+    );
+    let _ = std::fs::remove_dir_all(&store);
+}
+
+/// A Server that does not take a prompt by its id is never sent again one
+/// it may have taken: it comes back as today, may or may not have arrived.
+#[test]
+fn a_cut_off_prompt_is_not_sent_again_to_a_server_without_prompt_ids() {
+    let store = scratch("hold-cut-off-older");
+    let taken = server_handing_over(&store, handed_on, |_| false, |op| {
+        matches!(op, Op::Send { .. })
+    });
+    let mut remote = remote(&store);
+    let (answer, answers) = answered();
+    remote.ask_act(prompt("go", "00000000-0000-4000-8000-000000000003"), answer);
+
+    restart_away(&mut remote);
+    poll_until(&mut remote, |remote| remote.attachment.is_some());
+    let error = answer_of(&mut remote, &answers).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unconfirmed, "{error:?}");
+    assert_eq!(error.message, "the Ferrite server restarted; this may not have arrived");
+    assert_eq!(took(&taken).len(), 1, "never sent twice");
+    let _ = std::fs::remove_dir_all(&store);
+}
+
+/// What a restart held goes out in the order it was made, before what
+/// the operator makes once the window is back.
+#[test]
+fn held_acts_go_out_in_order_before_what_follows() {
+    let store = scratch("hold-order");
+    let taken = server_handing_over(&store, handed_on, every_server, answers_all);
+    let mut remote = remote(&store);
+    restart_away(&mut remote);
+    let first = prompt("first", "00000000-0000-4000-8000-000000000004");
+    let second = Op::Queue {
+        thread: ThreadId::new(1),
+        text: "second".into(),
+        prompt_id: Some("00000000-0000-4000-8000-000000000005".into()),
+    };
+    let third = prompt("third", "00000000-0000-4000-8000-000000000006");
+    for op in [first.clone(), second.clone()] {
+        remote.ask_act(op, Box::new(|_| {}));
+    }
+
+    poll_until(&mut remote, |remote| remote.attachment.is_some());
+    remote.ask_act(third.clone(), Box::new(|_| {}));
+    assert_eq!(took(&taken), vec![(2, first), (2, second), (2, third)]);
+    let _ = std::fs::remove_dir_all(&store);
+}
+
+/// A Decision answered while the Server restarts is answered on the
+/// Server that takes over.
+#[test]
+fn a_held_answer_answers_the_decision_after_the_restart() {
+    let store = scratch("hold-answer");
+    let taken = server_handing_over(&store, handed_on, every_server, answers_all);
+    let mut remote = remote(&store);
+    restart_away(&mut remote);
+    let allow = Op::Answer {
+        thread: ThreadId::new(1),
+        handle: protocol::WireHandle {
+            generation: 1,
+            serial: 1,
+            request_id: "perm_01".into(),
+        },
+        answer: protocol::WireAnswer::Allow {
+            input: serde_json::json!({}),
+        },
+    };
+    let (answer, answers) = answered();
+    remote.ask_act(allow.clone(), answer);
+
+    poll_until(&mut remote, |remote| remote.attachment.is_some());
+    assert_eq!(answer_of(&mut remote, &answers), Ok(None));
+    assert_eq!(took(&taken), vec![(2, allow)]);
+    let _ = std::fs::remove_dir_all(&store);
+}
+
+/// A restart that comes back as another boot did not carry its agents
+/// over: what it held goes back, not sent, and says so.
+#[test]
+fn a_restart_onto_another_boot_gives_the_held_acts_back() {
+    let store = scratch("hold-new-boot");
+    let taken = server_handing_over(&store, |n| (["b-1", "b-2"][n - 1], ["i-1", "i-2"][n - 1]), every_server, answers_all);
+    let mut remote = remote(&store);
+    restart_away(&mut remote);
+    let (answer, answers) = answered();
+    remote.ask_act(prompt("go", "00000000-0000-4000-8000-000000000007"), answer);
+
+    poll_until(&mut remote, |remote| remote.attachment.is_some());
+    let error = answer_of(&mut remote, &answers).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Restarting, "{error:?}");
+    assert_eq!(error.message, format!("{NEW_BOOT}; this was not sent"));
+    assert!(took(&taken).is_empty(), "nothing went to the new boot");
+    let _ = std::fs::remove_dir_all(&store);
+}
+
+/// A restart back at the same Server did not happen: what it held goes
+/// back, not sent, with why.
+#[test]
+fn a_restart_that_failed_gives_the_held_acts_back() {
+    let store = scratch("hold-failed");
+    let taken = server_handing_over(&store, |_| ("b-1", "i-1"), every_server, answers_all);
+    let mut remote = remote(&store);
+    restart_away(&mut remote);
+    let (answer, answers) = answered();
+    remote.ask_act(prompt("go", "00000000-0000-4000-8000-000000000008"), answer);
+
+    poll_until(&mut remote, |remote| remote.attachment.is_some());
+    let error = answer_of(&mut remote, &answers).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Restarting, "{error:?}");
+    assert_eq!(
+        error.message,
+        "Ferrite did not restart: The same server is still running; this was not sent"
+    );
+    assert!(took(&taken).is_empty());
+    let _ = std::fs::remove_dir_all(&store);
+}
+
+/// A connection that closes with no restart holds nothing: a prompt in
+/// flight may have arrived, says so, and is never sent again.
+#[test]
+fn a_prompt_in_flight_across_a_plain_disconnect_is_not_held() {
+    let store = scratch("hold-plain-disconnect");
+    let _taken = server_answering_nothing(&store, 1);
+    let mut remote = remote(&store);
+    let (answer, answers) = answered();
+    remote.ask_act(prompt("go", "00000000-0000-4000-8000-000000000009"), answer);
+
+    poll_until(&mut remote, |remote| remote.attachment.is_none());
+    let error = answer_of(&mut remote, &answers).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unconfirmed, "{error:?}");
+    assert_eq!(error.message, "the Ferrite server went away; this may not have arrived");
+    let _ = std::fs::remove_dir_all(&store);
+}
