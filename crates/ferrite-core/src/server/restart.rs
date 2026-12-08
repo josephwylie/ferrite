@@ -83,6 +83,24 @@ pub fn mark(socket: &Path) -> PathBuf {
     socket.with_extension("restarting")
 }
 
+/// Set the mark beside `socket` for a restart of `process`, naming it.
+pub fn set_mark(socket: &Path, process: &Process) -> std::io::Result<()> {
+    let instance = process.instance.as_deref().unwrap_or_default();
+    std::fs::write(mark(socket), format!("{}\n{instance}", process.boot_id))
+}
+
+/// The process whose restart the mark beside `socket` stands for: `None`
+/// when there is none, or it names none (one a Server from before marks
+/// named their process set).
+pub fn marked(socket: &Path) -> Option<Process> {
+    let named = std::fs::read_to_string(mark(socket)).ok()?;
+    let (boot_id, instance) = named.split_once('\n')?;
+    Some(Process {
+        boot_id: boot_id.into(),
+        instance: Some(instance.into()),
+    })
+}
+
 /// Whether a restart is under way at the API socket `socket`: its mark
 /// stands, set less than [`MARK_STANDS`] ago. A mark dated in the future
 /// is no restart either, so a clock set back cannot hold anyone.

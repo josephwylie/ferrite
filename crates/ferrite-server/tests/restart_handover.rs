@@ -186,6 +186,39 @@ fn two_restarts_asked_at_once_both_exit_0_on_the_same_boot() {
     assert_ne!(after.instance, before.instance);
 }
 
+/// A request that meets another restart's gap sees that restart through
+/// and asks for none: each restart ends every Thread it cannot freeze.
+#[test]
+fn a_restart_asked_in_another_restarts_gap_asks_nothing_and_exits_0() {
+    let proof = Proof::new("fake-gap");
+    proof.mark_restarting("b-1", "i-1");
+    let fake = Fake::serve(&proof.store, |fake| {
+        fake.refuse();
+        fake.welcome("b-1", Some("i-2"));
+        assert_eq!(fake.restart_asked(), None, "the successor is asked nothing");
+    });
+    let done = proof.restart_within(Duration::from_secs(1), &[]);
+    assert_eq!(done.status.code(), Some(0), "{}", said(&done));
+    fake.join();
+}
+
+/// In the gap, the process the mark names answering again is a restart
+/// that failed: 1.
+#[test]
+fn the_restarting_server_answering_after_its_gap_exits_1() {
+    let proof = Proof::new("fake-gap-failed");
+    proof.mark_restarting("b-1", "i-1");
+    let fake = Fake::serve(&proof.store, |fake| {
+        fake.refuse();
+        fake.welcome("b-1", Some("i-1"));
+        assert_eq!(fake.restart_asked(), None, "it is asked nothing");
+    });
+    let done = proof.restart_within(Duration::from_secs(1), &[]);
+    assert_eq!(done.status.code(), Some(1), "{}", said(&done));
+    assert!(said(&done).contains("The same server is still running"), "{}", said(&done));
+    fake.join();
+}
+
 /// With no Server it fails, and starts none.
 #[test]
 fn ferrited_restart_without_a_server_exits_1_and_starts_none() {
@@ -420,6 +453,16 @@ impl Proof {
         server
     }
 
+    /// The mark a Server sets as it restarts, naming it.
+    fn mark_restarting(&self, boot_id: &str, instance: &str) {
+        let restarting = ferrite_core::server::restart::Process {
+            boot_id: boot_id.into(),
+            instance: Some(instance.into()),
+        };
+        let api = link::api_address(&self.store);
+        ferrite_core::server::restart::set_mark(&api, &restarting).unwrap();
+    }
+
     /// `ferrited restart args…`, run to its end.
     fn restart(&self, args: &[&str]) -> Output {
         self.ferrited(FERRITED).arg("restart").args(args).output().unwrap()
@@ -559,6 +602,12 @@ impl Fake {
         self.say(welcome);
         self.say(serde_json::json!({"type": "snapshot", "boot_id": boot_id, "revision": 0,
             "threads": [], "roster": {"open": [], "parked": []}, "decisions": []}));
+    }
+
+    /// Take the next client and close it unwelcomed, as a Server in the
+    /// middle of its restart does.
+    fn refuse(&mut self) {
+        drop(self.listener.as_ref().expect("listening").accept().unwrap());
     }
 
     /// The id of the `restart` the client asks; `None` when it closes

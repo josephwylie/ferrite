@@ -32,6 +32,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::{Deserialize, Serialize};
 
 use ferrite_core::protocol::{ServerMessage, When, WireHandle, WireSound};
+use ferrite_core::server::restart::Process;
 use ferrite_core::ThreadId;
 use ferrite_engine::connection::Ring;
 use ferrite_engine::engine::{Engine, EngineHandoff, Frozen, Given, Spawner, Unfreezable};
@@ -235,7 +236,13 @@ impl Server {
             }
         };
         ferrite_core::log!("server: restarting ({when:?})");
-        mark_restart(self.engine.browser_store().dir());
+        mark_restart(
+            self.engine.browser_store().dir(),
+            &Process {
+                boot_id: self.engine.boot_id().into(),
+                instance: Some(self.instance.clone()),
+            },
+        );
         // A caller is refused from here, and asks again, the mark standing:
         // this Server would hear it but never answer.
         if let Some(accepting) = &mut self.accepting {
@@ -656,14 +663,15 @@ pub(super) fn clear(store: &Path) {
     }
 }
 
-/// Mark, beside the API socket of the Store in `store`, that a restart is
-/// under way (`ferrite_core::server::restart::mark`): set before this Server
-/// lets go of the socket, so until a Server listens there again a refused
-/// call is the restart's gap, asked again, and not a Server that is gone.
-/// A mark left by a Server that died mid-restart grows stale by its age.
-fn mark_restart(store: &Path) {
-    let mark = ferrite_core::server::restart::mark(&ferrite_core::link::api_address(store));
-    if let Err(error) = fs::write(mark, std::process::id().to_string()) {
+/// Mark, beside the API socket of the Store in `store`, that `process` is
+/// restarting (`ferrite_core::server::restart::mark`): set before this
+/// Server lets go of the socket, so until a Server listens there again a
+/// refused call is the restart's gap, asked again, and not a Server that is
+/// gone. A mark left by a Server that died mid-restart grows stale by its
+/// age.
+fn mark_restart(store: &Path, process: &Process) {
+    let api = ferrite_core::link::api_address(store);
+    if let Err(error) = ferrite_core::server::restart::set_mark(&api, process) {
         ferrite_core::log!("server: the API's callers will not wait through this restart: {error}");
     }
 }

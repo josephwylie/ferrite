@@ -58,15 +58,13 @@ fn usage() -> i32 {
 
 /// Ask the Server for the Store in `store` to restart `when`, and see it
 /// through, `timeout` being [`TIMEOUT`]: the reason when it did not happen.
-/// In another restart's gap, its successor is asked.
+/// In another restart's gap, that restart is seen through instead.
 fn restart(store: &Path, when: When, timeout: Duration) -> Result<(), String> {
     let address = link::address(store);
+    let api = link::api_address(store);
     let (mut client, from) = match attach(&address, WELCOME) {
         Ok(attached) => attached,
-        Err(_) if restart::under_way(&link::api_address(store)) => {
-            seek(&address, Instant::now() + MARK_STANDS)
-                .map_err(|error| format!("no Ferrite server answers after a restart: {error}"))?
-        }
+        Err(_) if restart::under_way(&api) => return restarted(&address, &api),
         Err(error) => {
             return Err(format!(
                 "no Ferrite server answers at {}: {error}",
@@ -110,6 +108,20 @@ fn restart(store: &Path, when: When, timeout: Duration) -> Result<(), String> {
             // The same Server, the restart still asked of it: hear it on.
             Back::NoSign => client = attached,
         }
+    }
+}
+
+/// See through the restart under way at `address`, its mark beside the API
+/// socket `api`, asking for none: a second restart would end again every
+/// Thread the first could not freeze. One whose mark names no process is
+/// seen through by any Server that answers.
+fn restarted(address: &Path, api: &Path) -> Result<(), String> {
+    let from = restart::marked(api);
+    let (_, reached) = seek(address, Instant::now() + MARK_STANDS)
+        .map_err(|error| format!("no Ferrite server answers after a restart: {error}"))?;
+    match from.map_or(Back::Restarted, |from| from.back(&reached, true)) {
+        Back::Restarted => Ok(()),
+        Back::StillRunning | Back::NoSign => Err(STILL_RUNNING.into()),
     }
 }
 

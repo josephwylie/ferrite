@@ -353,8 +353,10 @@ window's rule (`ferrite_core::server::restart::Process::back`):
 With `--when idle` it says on stderr that it waits for the agents, and
 waits as long as they work. A second `ferrited restart` while one is due
 changes nothing: a restart already due stands (`ask_restart`). One that
-meets another restart's gap waits for the successor while the mark
-stands, and restarts that.
+meets another restart's gap asks for no restart, since each one ends
+every Thread it cannot freeze. It sees that restart through instead: 0
+once a Server other than the one the mark names answers, 1 when that
+one answers again.
 
 `ferrited service install` makes it the unit's `ExecReload` (ADR 0026).
 
@@ -404,8 +406,8 @@ again before it takes its mark away.
 
 A Server marks its restart beside the API socket (`api.restarting`,
 `ferrite_core::server::restart::mark`) as the restart begins, before it
-lets go of the
-socket. Every Server takes the mark away once it listens there, and a
+lets go of the socket. The mark names the Server's boot and instance.
+Every Server takes the mark away once it listens there, and a
 Server whose restart failed takes it away as it carries on. A mark older
 than 15 s is a restart that never finished, such as one whose Server died
 in the middle of it.
