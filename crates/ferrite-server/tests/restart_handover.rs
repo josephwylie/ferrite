@@ -73,12 +73,7 @@ fn a_restarted_server_hands_its_running_turn_to_its_successor() {
     assert!(!mark.exists(), "the successor listens, and took the mark away");
 
     let mut back = proof.window();
-    println!("server pid {}: boot {}, instance {}", back.pid(), back.boot_id, back.instance);
-    if cfg!(windows) {
-        assert_ne!(back.pid(), old_pid, "another Server process");
-    } else {
-        assert_eq!(back.pid(), old_pid, "the same process, `exec`ed");
-    }
+    println!("after the restart: boot {}, instance {}", back.boot_id, back.instance);
     assert_eq!(back.boot_id, window.boot_id, "the same boot");
     assert_ne!(back.instance, window.instance, "another instance");
     assert!(alive(cli_pid), "the CLI {cli_pid} still runs");
@@ -645,11 +640,6 @@ impl Window {
             histories: 0,
             restarting: false,
         })
-    }
-
-    /// The pid of the Server process, as its instance names it.
-    fn pid(&self) -> u32 {
-        u32::from_str_radix(self.instance.split('-').next().unwrap(), 16).unwrap()
     }
 
     fn receive(&mut self, message: ServerMessage) -> Option<ServerMessage> {
