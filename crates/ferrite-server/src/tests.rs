@@ -5681,6 +5681,14 @@ fn a_restart_not_back_in_time_reads_failed_until_it_is() {
 
     window.restart_server(here, When::Now).unwrap();
     let restart::Relaunched { taken, .. } = harness.relaunched.recv_timeout(PATIENCE).unwrap();
+    // The Server says it restarts only after its successor took the
+    // hand-off: the window is let go before its clock runs out.
+    pump_until(&mut window, |window| {
+        matches!(
+            window.server(here),
+            Some(ferrite_client::cockpit::ServerState::Restarting)
+        )
+    });
     clock.advance(Duration::from_secs(29));
     window.pump();
     assert_eq!(window.server_restart(here), Some(&ServerRestart::Restarting));
