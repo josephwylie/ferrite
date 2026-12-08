@@ -112,12 +112,18 @@ pub fn spawn_detached<A: AsRef<std::ffi::OsStr>>(
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-        command.creation_flags(
-            DETACHED_PROCESS
-                | CREATE_NEW_PROCESS_GROUP
-                | CREATE_NO_WINDOW
-                | CREATE_BREAKAWAY_FROM_JOB,
-        );
+        const ERROR_ACCESS_DENIED: i32 = 5;
+        let detached = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
+        command.creation_flags(detached | CREATE_BREAKAWAY_FROM_JOB);
+        match command.spawn() {
+            // A job that does not let this process break away refuses: the
+            // Server starts inside it, and lives as long as the job lets it.
+            Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED) => {
+                crate::log!("server: starting inside this process's job, which it cannot leave");
+                command.creation_flags(detached);
+            }
+            spawned => return spawned,
+        }
     }
     command.spawn()
 }
