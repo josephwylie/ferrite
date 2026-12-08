@@ -359,7 +359,8 @@ _Avoid_: boot (a restart keeps it), Session.
 
 **Hand-off**
 What a restarting Server gives the Instance that replaces it: its frozen
-Engine, each Session's running process, and what its windows resume from.
+Engine, each Session's running process, the Subagents it hosts for other
+Machines' Threads, and what its windows resume from.
 A Thread in it is handed over. A Thread left out has its Session ended
 and is reopened, as after a stop. The successor takes a Hand-off whole or
 takes none (ADR 0054).
