@@ -719,7 +719,7 @@ pub(super) fn relaunch(executable: &Path, file: &Path) -> io::Result<Box<dyn Suc
             OsStr::new("--handoff"),
             file.as_os_str(),
         ];
-        let child = ferrite_core::server::agent::spawn_detached(executable, &args)?;
+        let child = ferrite_core::server::agent::spawn_successor(executable, &args)?;
         Ok(Box::new(Spawned {
             child,
             taken: false,
