@@ -40,8 +40,11 @@ The code is `crates/ferrite-server/src/handoff.rs` for the Server,
 
 ### The restart, step by step
 
-1. A window sends `restart {when}`. The Server answers `failed` when its
-   own executable is gone. Otherwise the restart is asked. With
+1. A window or `ferrited restart` sends `restart {when}`. The Server
+   answers `failed` when its executable is gone: the file at the path it
+   started from, as it is on disk now. It reads that path as it starts,
+   because on Linux the running image's own path reads `… (deleted)` once
+   an update replaced the file. Otherwise the restart is asked. With
    `when: idle` it becomes due once the Engine is idle. With `when: now`
    it is due at once.
 2. Once due, the Server holds back new work. It waits, for at most
@@ -168,12 +171,14 @@ that wrote it.
 
 Windows cannot `exec`, so the successor is a second process (`Spawned`).
 
-1. The Server starts `server --after <pid> --handoff <file>` detached. It
-   duplicates every handle into that process with `DuplicateHandle`: each
-   CLI's process, job, stdin, stdout and stderr, and a handle to the
-   Server itself that can wait on it and end it. No handle is made
-   inheritable, because an inheritable handle leaks into any child that
-   starts at the same moment. Then it writes the document.
+1. The Server starts `server --after <pid> --handoff <file>` detached,
+   as ADR 0025 starts a Server, inside its own job when that job does
+   not let it break away. It duplicates every handle into that process
+   with `DuplicateHandle`: each CLI's process, job, stdin, stdout and
+   stderr, and a handle to the Server itself that can wait on it and end
+   it. No handle is made inheritable, because an inheritable handle
+   leaks into any child that starts at the same moment. Then it writes
+   the document.
 2. The successor waits up to `WRITE_WAIT` (30 s) for the file, adopts
    every handle and deletes the file. The deletion is its
    acknowledgement. The Server waits up to `TAKE_WAIT` (10 s) for it.
@@ -305,7 +310,13 @@ These two leave each CLI of the hand-off running with no owner:
   and starts none until the 2 s grace (`RESTART_GRACE`) has passed. A
   Server that the window started would take the Store from the successor.
   A Machine's Server is tried once the grace has passed, because each try
-  starts an ssh.
+  starts an ssh. Its `ferrited bridge` ends with the connection that the
+  Server let go, so the window's ssh run ends and the next try reaches
+  the successor through a new one.
+- Whoever starts a Server when none answers (`agent::ensure_running`:
+  the window, `ferrited bridge`, `ferrited remote`) starts none while a
+  restart's mark stands (see "What agent-side callers do"). It tries the
+  socket until the successor answers or the mark goes stale.
 - The mirrors carry the boot that their `seq` counts in
   (`Mirrors::attached_to`). On the same boot they stay as drawn, and each
   watched Thread resumes after its `seq` from the ring. A resume is built
@@ -319,6 +330,33 @@ These two leave each CLI of the hand-off running with no owner:
   works or a Decision waits, as Stop does ("Restart Ferrite's server?"),
   and the notice says "Your agents stop for a moment; their Threads
   resume."
+
+### `ferrited restart`
+
+`ferrited restart [--when idle|now]` restarts this machine's Server from
+a shell on it (`crates/ferrite-server/src/restart.rs`). `--when` is `now`
+unless given (`DEFAULT_WHEN`). It attaches as a window does, never starts
+a Server, and sends `restart {when}`. It sees the restart through by the
+window's rule (`ferrite_core::server::restart::Process::back`):
+
+- 0 once another Server process answers.
+- 1, with the reason on stderr, when no Server answers, the Server
+  answers `failed`, the notice `Ferrite did not restart` arrives, the
+  same instance answers once it let the command go, or no other process
+  answers within 30 s of being let go. A restart due now that the Server
+  says nothing of within 30 s fails too.
+- 1 for `--when now` against a Server that names no `instance`, before
+  it is asked: that Server ends every Session on a restart. The reason
+  points at `--when idle`, which waits for the agents.
+- 2 for a usage error.
+
+With `--when idle` it says on stderr that it waits for the agents, and
+waits as long as they work. A second `ferrited restart` while one is due
+changes nothing: a restart already due stands (`ask_restart`). One that
+meets another restart's gap waits for the successor while the mark
+stands, and restarts that.
+
+`ferrited service install` makes it the unit's `ExecReload` (ADR 0026).
 
 ### What the operator sends during a restart
 
@@ -365,7 +403,8 @@ it lasts across the `exec`. A restart that falls back takes connections
 again before it takes its mark away.
 
 A Server marks its restart beside the API socket (`api.restarting`,
-`api::restart_mark`) as the restart begins, before it lets go of the
+`ferrite_core::server::restart::mark`) as the restart begins, before it
+lets go of the
 socket. Every Server takes the mark away once it listens there, and a
 Server whose restart failed takes it away as it carries on. A mark older
 than 15 s is a restart that never finished, such as one whose Server died
@@ -530,6 +569,8 @@ order.
   Server of a remote Subagent, the two linked as Machines
   (`crates/ferrite-server/src/tests/remote_handover.rs`).
 - `crates/ferrite-server/tests/restart_handover.rs` restarts a real
-  `ferrited server` in the middle of a turn. `scripts/restart-proof.ps1`
-  runs it. The test runs on Windows only and uses the stand-in CLI, so a
-  restart of a real provider CLI is not proven by a test.
+  `ferrited server` in the middle of a turn, from a window and with
+  `ferrited restart`. `scripts/restart-proof.ps1` runs both on Windows.
+  They use the stand-in CLI, so a restart of a real provider CLI is not
+  proven by a test. The same file proves `ferrited restart`'s exit codes
+  against real Servers and a scripted one, on every platform.
