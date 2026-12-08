@@ -317,9 +317,13 @@ These two leave each CLI of the hand-off running with no owner:
 ### What the operator sends during a restart
 
 A prompt, a queued prompt or a Decision's answer that the operator makes
-while the window reads `Restarting` is held by the window
+while the window is let go for a restart (`ServerState::Restarting`: no
+connection, the successor expected) is held by the window
 (`Remote::held`). So is one whose connection closed for a restart before
-its reply came. It looks as a sent one looks until the Server answers: the
+its reply came. While the old Server still waits for its Threads to
+settle, the window is attached and nothing is held: that Server takes a
+prompt for a running Session as ever, and refuses one that would start a
+Session ("Ferrite is restarting; try again in a moment"). It looks as a sent one looks until the Server answers: the
 draft stays on its way (`Sends`), not back in the Composer. Each holds the
 boot it was made on.
 
