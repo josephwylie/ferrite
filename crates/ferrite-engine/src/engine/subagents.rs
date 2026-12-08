@@ -109,6 +109,8 @@ pub(super) struct ManagedSubagent {
     pub effort: Option<String>,
     pub cwd: Option<PathBuf>,
     pub cap: Option<RuntimeMode>,
+    /// The linked machine it runs on: its Session is then the one the
+    /// Engine was given (`remote_session`), and thaws as given (`Given`).
     pub machine: Option<String>,
     pub title: String,
     #[serde(skip)]

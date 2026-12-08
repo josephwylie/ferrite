@@ -68,7 +68,9 @@ mod windows;
 
 use threads::Threads;
 
-pub use handoff::{BootIdentity, EngineHandoff, Frozen, ThawFailure, ThreadHandoff, Unfreezable};
+pub use handoff::{
+    BootIdentity, EngineHandoff, Frozen, Given, ThawFailure, ThreadHandoff, Unfreezable,
+};
 pub use reopen::{Reopen, Reopened};
 pub use subagents::{ManagedStatus, ManagedSubagentInfo, ManagedSubagentSpec};
 pub use windows::WindowId;
@@ -1298,6 +1300,9 @@ pub struct Engine {
     parked_listing: parked::ParkedListing,
     revision: u64,
     spawner: Box<dyn Spawner>,
+    /// How it thaws a Session it was given rather than started
+    /// (`thaw_given_with`).
+    given: Box<Given>,
     model_discovery: Option<Receiver<(Provider, Vec<ModelInfo>)>>,
     model_cache: crate::providers::model_cache::ModelCache,
     /// The last subscription windows each provider reported — an account
@@ -1390,6 +1395,7 @@ impl Engine {
             parked_listing: parked::ParkedListing::default(),
             revision: 0,
             spawner,
+            given: Box::new(handoff::refuse_given),
             model_discovery,
             model_cache,
             limit_cache,

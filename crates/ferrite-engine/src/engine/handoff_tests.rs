@@ -559,7 +559,9 @@ fn a_thread_continued_by_another_engine_reads_as_one_that_never_stopped() {
 
     let (spawn, gate) = Spawn::new(&processes);
     let store = Store::open(&dir).unwrap();
-    let (engine, failures) = Engine::try_continue(store, Box::new(spawn), handoff).unwrap();
+    let (engine, failures) =
+        Engine::try_continue(store, Box::new(spawn), Box::new(handoff::refuse_given), handoff)
+            .unwrap();
     assert!(failures.is_empty(), "every Session thaws: {failures:?}");
     let mut run = Run {
         engine,
@@ -670,7 +672,13 @@ fn a_thread_still_starting_is_left_out_and_reopened() {
 
     let (spawn, _) = Spawn::new(&processes);
     let (mut engine, failures) =
-        Engine::try_continue(Store::open(&dir).unwrap(), Box::new(spawn), handoff).unwrap();
+        Engine::try_continue(
+            Store::open(&dir).unwrap(),
+            Box::new(spawn),
+            Box::new(handoff::refuse_given),
+            handoff,
+        )
+        .unwrap();
     assert!(failures.is_empty());
     assert!(!engine.threads.contains_key(&thread), "it is not taken over");
     assert_eq!(engine.store.open_threads().unwrap(), vec![thread], "it is still open");
@@ -862,7 +870,13 @@ fn an_idle_thread_with_no_session_keeps_its_seq_and_activity() {
     drop(engine);
     let (spawn, gate) = Spawn::new(&processes);
     let (engine, failures) =
-        Engine::try_continue(Store::open(&dir).unwrap(), Box::new(spawn), handoff).unwrap();
+        Engine::try_continue(
+            Store::open(&dir).unwrap(),
+            Box::new(spawn),
+            Box::new(handoff::refuse_given),
+            handoff,
+        )
+        .unwrap();
     assert!(failures.is_empty());
     let mut run = Run {
         engine,
@@ -1036,7 +1050,13 @@ fn a_thread_not_taken_over_ends_the_process_it_handed_over() {
     fs::write(log_path(&dir, thread), "{\"schema\":999}\n").unwrap();
 
     let (_engine, failures) =
-        Engine::try_continue(Store::open(&dir).unwrap(), Box::new(Rests), handoff).unwrap();
+        Engine::try_continue(
+            Store::open(&dir).unwrap(),
+            Box::new(Rests),
+            Box::new(handoff::refuse_given),
+            handoff,
+        )
+        .unwrap();
 
     assert!(
         matches!(failures[..], [ThawFailure { thread: id, subagent: None, .. }] if id == thread),

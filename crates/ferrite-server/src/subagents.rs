@@ -3,7 +3,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -29,8 +28,10 @@ use ferrite_engine::api::{ApiError, CallerId, Code, Method};
 use ferrite_engine::engine::{
     AgentLaunch, ManagedStatus, ManagedSubagentInfo, ManagedSubagentSpec, SpawnRequest,
 };
+use ferrite_engine::providers::handoff::SessionHandoff;
 use ferrite_engine::providers::Session;
 use ferrite_engine::session::SessionLifecycle;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::delegates;
@@ -40,6 +41,12 @@ use super::Server;
 const HOST_RETENTION: Duration = Duration::from_secs(300);
 const POLL_PIECE_MS: u64 = 30_000;
 const REMOTE_CHANNEL_CAP: usize = 1024;
+/// How long a remote Subagent's host that does not answer is asked again
+/// before the Subagent's turn ends: longer than a restart's gap there, so
+/// a host that restarts is waited for and one that is gone is not.
+const HOST_GAP: Duration = Duration::from_secs(30);
+/// The pause before such a host is asked again.
+const HOST_RETRY: Duration = Duration::from_secs(2);
 const WAKE_SUMMARY_BUDGET: usize = 16_000;
 
 struct PollWaiter {
@@ -86,15 +93,99 @@ impl SubagentRuntime {
     }
 }
 
+/// What a remote Subagent's Session asks its host before its launch there
+/// has answered: its worker asks it once it has.
 enum RemoteControl {
-    Answer { decision: String, answer: WireAnswer },
-    Send { message: String },
+    Answer {
+        decision: String,
+        answer: WireAnswer,
+        call: Call,
+    },
+    Send {
+        message: String,
+        call: Call,
+    },
 }
 
+/// What a remote Subagent's Session shares with the worker that follows
+/// it on its host. A freeze reads it whole, so the worker changes it only
+/// under its lock: an event goes into the Session's events in the same
+/// step that counts it taken.
 #[derive(Default)]
-struct RemoteStopState {
+struct Remote {
+    /// `interrupt` stopped it, or it was dropped running.
     stopped: bool,
+    /// `freeze` stopped it: its worker takes nothing more, and dropping it
+    /// stops nothing, since the Session goes on from its hand-off.
+    frozen: bool,
+    /// It said its last: its worker has ended.
+    finished: bool,
+    /// The host and the Subagent's id there, once its launch answered.
     target: Option<(ServerId, String)>,
+    /// The `seq` of the last event it took from the host.
+    after_seq: u64,
+    /// Calls to the host still out: a follow-up, a Decision answer, a stop.
+    calls: usize,
+}
+
+impl Remote {
+    /// Whether its worker stops.
+    fn halted(&self) -> bool {
+        self.stopped || self.frozen
+    }
+
+    /// Whether a freeze would hand it over now: not while a call to its
+    /// host is out, or its launch there has not answered.
+    fn freezable(&self, machine: &str) -> io::Result<()> {
+        if self.calls > 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                format!("a call to {machine} is still out"),
+            ));
+        }
+        if self.target.is_none() && !self.finished {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                format!("its launch on {machine} has not answered"),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A call to a remote Subagent's host, counted out until it is dropped
+/// (`Remote::calls`).
+struct Call(Arc<Mutex<Remote>>);
+
+impl Call {
+    fn out(remote: &Arc<Mutex<Remote>>) -> Self {
+        if let Ok(mut state) = remote.lock() {
+            state.calls += 1;
+        }
+        Self(Arc::clone(remote))
+    }
+}
+
+impl Drop for Call {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.0.lock() {
+            state.calls = state.calls.saturating_sub(1);
+        }
+    }
+}
+
+/// A remote Subagent's Session, frozen: the host it follows and how far
+/// it took its events. Its first prompt went out with its launch.
+#[derive(Serialize, Deserialize)]
+struct RemoteHandoff {
+    machine: String,
+    /// `None`: its launch failed.
+    target: Option<(ServerId, String)>,
+    /// The `seq` of the last event it took: the Session that thaws asks
+    /// for what came after.
+    after_seq: u64,
+    /// It said its last, so nothing follows it.
+    finished: bool,
 }
 
 struct RemoteSubagentSession {
@@ -102,9 +193,10 @@ struct RemoteSubagentSession {
     events_tx: doorbell::SyncSender<SessionEvent>,
     prompt_tx: Mutex<Option<mpsc::Sender<String>>>,
     control_tx: mpsc::Sender<RemoteControl>,
-    finished: Arc<AtomicBool>,
-    stop_state: Arc<Mutex<RemoteStopState>>,
+    remote: Arc<Mutex<Remote>>,
     peers: Arc<Peers>,
+    provider: Provider,
+    machine: String,
 }
 
 struct RemoteLaunchSpec {
@@ -119,122 +211,191 @@ struct RemoteLaunchSpec {
     mode: Option<RuntimeMode>,
 }
 
+/// What follows a remote Subagent on its host, on a thread of its own.
+struct Follower {
+    peers: Arc<Peers>,
+    machine: String,
+    control: Receiver<RemoteControl>,
+    events: doorbell::SyncSender<SessionEvent>,
+    remote: Arc<Mutex<Remote>>,
+}
+
+/// Thaw each remote Subagent's Session a restart handed over: it follows
+/// its host through `peers` again, after the last event it took.
+pub(super) fn given(peers: Arc<Peers>) -> Box<ferrite_engine::engine::Given> {
+    Box::new(move |handoff| {
+        let SessionHandoff::Processless { provider, state } = handoff else {
+            handoff.end();
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a remote Subagent's Session has no process here",
+            ));
+        };
+        let frozen: RemoteHandoff = serde_json::from_value(state).map_err(io::Error::other)?;
+        let session = RemoteSubagentSession::thaw(Arc::clone(&peers), provider, frozen);
+        Ok(Box::new(session) as Box<dyn Session>)
+    })
+}
+
 impl RemoteSubagentSession {
     fn spawn(peers: Arc<Peers>, spec: RemoteLaunchSpec) -> Self {
-        let (events_tx, events_rx) = doorbell::sync_channel(REMOTE_CHANNEL_CAP);
         let (prompt_tx, prompt_rx) = mpsc::channel::<String>();
-        let (control_tx, control_rx) = mpsc::channel::<RemoteControl>();
-        let finished = Arc::new(AtomicBool::new(false));
-        let stop_state = Arc::new(Mutex::new(RemoteStopState::default()));
-
-        let bg_peers = Arc::clone(&peers);
-        let bg_finished = Arc::clone(&finished);
-        let bg_stop_state = Arc::clone(&stop_state);
-        let bg_events_tx = events_tx.clone();
-
+        let machine = spec.machine.clone();
+        let (session, follower) = Self::around(peers, spec.provider, machine, Remote::default());
+        *session.prompt_tx.lock().expect("a new lock") = Some(prompt_tx);
         let _ = thread::Builder::new()
             .name("ferrite-remote-subagent".into())
             .spawn(move || {
                 ferrite_core::spawn::serve_the_operator();
-                run_remote_subagent(
-                    bg_peers,
-                    spec,
-                    prompt_rx,
-                    control_rx,
-                    bg_events_tx,
-                    bg_finished,
-                    bg_stop_state,
-                );
+                follower.launch(spec, prompt_rx);
             });
+        session
+    }
 
-        Self {
+    /// The Session `frozen` holds, following its host again: its first
+    /// prompt went out with its launch, so what it is sent is a follow-up.
+    fn thaw(peers: Arc<Peers>, provider: Provider, frozen: RemoteHandoff) -> Self {
+        let remote = Remote {
+            finished: frozen.finished,
+            target: frozen.target.clone(),
+            after_seq: frozen.after_seq,
+            ..Remote::default()
+        };
+        let (session, follower) = Self::around(peers, provider, frozen.machine, remote);
+        if let (false, Some((server, host_id))) = (frozen.finished, frozen.target) {
+            let _ = thread::Builder::new()
+                .name("ferrite-remote-subagent".into())
+                .spawn(move || {
+                    ferrite_core::spawn::serve_the_operator();
+                    follower.follow(&server, &host_id);
+                });
+        }
+        session
+    }
+
+    fn around(
+        peers: Arc<Peers>,
+        provider: Provider,
+        machine: String,
+        remote: Remote,
+    ) -> (Self, Follower) {
+        let (events_tx, events_rx) = doorbell::sync_channel(REMOTE_CHANNEL_CAP);
+        let (control_tx, control_rx) = mpsc::channel::<RemoteControl>();
+        let remote = Arc::new(Mutex::new(remote));
+        let follower = Follower {
+            peers: Arc::clone(&peers),
+            machine: machine.clone(),
+            control: control_rx,
+            events: events_tx.clone(),
+            remote: Arc::clone(&remote),
+        };
+        let session = Self {
             events: events_rx,
             events_tx,
-            prompt_tx: Mutex::new(Some(prompt_tx)),
+            prompt_tx: Mutex::new(None),
             control_tx,
-            finished,
-            stop_state,
+            remote,
             peers,
-        }
+            provider,
+            machine,
+        };
+        (session, follower)
+    }
+
+    fn state(&self) -> io::Result<std::sync::MutexGuard<'_, Remote>> {
+        self.remote
+            .lock()
+            .map_err(|_| io::Error::other("remote subagent state lock poisoned"))
+    }
+
+    /// Ask the host `method` off the pump, counted out until it answers;
+    /// `failed` hears why it did not, with the Session's events to tell.
+    fn ask(
+        &self,
+        server: ServerId,
+        method: Method,
+        failed: impl FnOnce(&doorbell::SyncSender<SessionEvent>, String) + Send + 'static,
+    ) {
+        let call = Call::out(&self.remote);
+        let peers = Arc::clone(&self.peers);
+        let machine = self.machine.clone();
+        let events = self.events_tx.clone();
+        let _ = thread::Builder::new()
+            .name("ferrite-remote-subagent-call".into())
+            .spawn(move || {
+                ferrite_core::spawn::serve_the_operator();
+                if let Err(err) = peers.call(&server, method) {
+                    failed(&events, format_peer_failure(&machine, &err));
+                }
+                drop(call);
+            });
     }
 
     fn send_stop_if_started(&self) {
-        if self.finished.load(Ordering::Acquire) {
-            return;
-        }
         let target = {
-            let Ok(mut state) = self.stop_state.lock() else {
+            let Ok(mut state) = self.remote.lock() else {
                 return;
             };
-            if state.stopped {
+            if state.finished || state.halted() {
                 return;
             }
             state.stopped = true;
             state.target.clone()
         };
         if let Some((server, host_id)) = target {
-            let peers = Arc::clone(&self.peers);
-            let _ = thread::Builder::new()
-                .name("ferrite-remote-subagent-stop".into())
-                .spawn(move || {
-                    ferrite_core::spawn::serve_the_operator();
-                    let _ = peers.call(
-                        &server,
-                        Method::SubagentHostStop(SubagentHostParams { subagent: host_id }),
-                    );
-                });
+            self.ask(
+                server,
+                Method::SubagentHostStop(SubagentHostParams { subagent: host_id }),
+                |_, detail| ferrite_core::log!("remote subagent stop failed: {detail}"),
+            );
         }
     }
+
     fn send_followup(&self, message: String) -> io::Result<()> {
-        if self.finished.load(Ordering::Acquire) {
-            return Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "remote subagent session is closed",
-            ));
-        }
-        let target = self
-            .stop_state
-            .lock()
-            .ok()
-            .and_then(|state| state.target.clone());
-        if let Some((server, host_id)) = target {
-            let peers = Arc::clone(&self.peers);
-            let events_tx = self.events_tx.clone();
-            let _ = thread::Builder::new()
-                .name("ferrite-remote-subagent-send".into())
-                .spawn(move || {
-                    ferrite_core::spawn::serve_the_operator();
-                    if let Err(err) = peers.call(
-                        &server,
-                        Method::SubagentHostSend(SubagentHostSendParams {
-                            subagent: host_id,
-                            message,
-                        }),
-                    ) {
-                        let detail = format_peer_failure(server.as_str(), &err);
-                        ferrite_core::log!("remote subagent follow-up send failed: {detail}");
-                        let _ = events_tx.send(SessionEvent::Activity(
-                            ferrite_core::activity::ActivityEvent::MainContent {
-                                id: None,
-                                event: ferrite_core::activity::ExecutionEvent::Notice {
-                                    text: format!(
-                                        "Follow-up message did not reach remote subagent: {detail}"
-                                    ),
-                                },
-                            },
-                        ));
-                        let _ = events_tx.send(SessionEvent::TurnEnded {
-                            outcome: TurnOutcome::Error(detail),
-                            cost_usd: None,
-                        });
-                    }
+        let target = {
+            let state = self.state()?;
+            if state.finished {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "remote subagent session is closed",
+                ));
+            }
+            state.target.clone()
+        };
+        let Some((server, host_id)) = target else {
+            let call = Call::out(&self.remote);
+            return self
+                .control_tx
+                .send(RemoteControl::Send { message, call })
+                .map_err(|_| io::Error::other("remote subagent worker ended"));
+        };
+        self.ask(
+            server,
+            Method::SubagentHostSend(SubagentHostSendParams {
+                subagent: host_id,
+                message,
+            }),
+            |events, detail| {
+                ferrite_core::log!("remote subagent follow-up send failed: {detail}");
+                let _ = events.send(notice(format!(
+                    "Follow-up message did not reach remote subagent: {detail}"
+                )));
+                let _ = events.send(SessionEvent::TurnEnded {
+                    outcome: TurnOutcome::Error(detail),
+                    cost_usd: None,
                 });
-            return Ok(());
-        }
-        self.control_tx
-            .send(RemoteControl::Send { message })
-            .map_err(|_| io::Error::other("remote subagent worker ended"))
+            },
+        );
+        Ok(())
     }
+}
+
+/// A line the Subagent's transcript shows.
+fn notice(text: String) -> SessionEvent {
+    SessionEvent::Activity(ferrite_core::activity::ActivityEvent::MainContent {
+        id: None,
+        event: ferrite_core::activity::ExecutionEvent::Notice { text },
+    })
 }
 
 impl Session for RemoteSubagentSession {
@@ -266,50 +427,58 @@ impl Session for RemoteSubagentSession {
     }
 
     fn respond_to_decision(&mut self, id: &str, answer: DecisionAnswer) -> io::Result<()> {
-        let wire = WireAnswer::from(&answer);
-        let target = self
-            .stop_state
-            .lock()
-            .ok()
-            .and_then(|state| state.target.clone());
-        if let Some((server, host_id)) = target {
-            let peers = Arc::clone(&self.peers);
-            let decision = id.to_string();
-            let events_tx = self.events_tx.clone();
-            let _ = thread::Builder::new()
-                .name("ferrite-remote-subagent-answer".into())
-                .spawn(move || {
-                    ferrite_core::spawn::serve_the_operator();
-                    if let Err(err) = peers.call(
-                        &server,
-                        Method::SubagentHostAnswer(SubagentHostAnswerParams {
-                            subagent: host_id,
-                            decision,
-                            answer: wire,
-                        }),
-                    ) {
-                        let detail = format_peer_failure(server.as_str(), &err);
-                        ferrite_core::log!("remote subagent decision answer failed: {detail}");
-                        let _ = events_tx.send(SessionEvent::Activity(
-                            ferrite_core::activity::ActivityEvent::MainContent {
-                                id: None,
-                                event: ferrite_core::activity::ExecutionEvent::Notice {
-                                    text: format!(
-                                        "Decision answer did not reach remote subagent: {detail}"
-                                    ),
-                                },
-                            },
-                        ));
-                    }
-                });
-            return Ok(());
-        }
-        self.control_tx
-            .send(RemoteControl::Answer {
-                decision: id.to_string(),
-                answer: wire,
-            })
-            .map_err(|_| io::Error::other("remote subagent worker ended"))
+        let answer = WireAnswer::from(&answer);
+        let decision = id.to_string();
+        let target = self.state()?.target.clone();
+        let Some((server, host_id)) = target else {
+            let call = Call::out(&self.remote);
+            return self
+                .control_tx
+                .send(RemoteControl::Answer {
+                    decision,
+                    answer,
+                    call,
+                })
+                .map_err(|_| io::Error::other("remote subagent worker ended"));
+        };
+        self.ask(
+            server,
+            Method::SubagentHostAnswer(SubagentHostAnswerParams {
+                subagent: host_id,
+                decision,
+                answer,
+            }),
+            |events, detail| {
+                ferrite_core::log!("remote subagent decision answer failed: {detail}");
+                let _ = events.send(notice(format!(
+                    "Decision answer did not reach remote subagent: {detail}"
+                )));
+            },
+        );
+        Ok(())
+    }
+
+    fn freezable(&self) -> io::Result<()> {
+        self.state()?.freezable(&self.machine)
+    }
+
+    /// Its worker takes no event past the last it put into `events()`,
+    /// and the Session that thaws asks its host for what came after. The
+    /// Subagent runs on there.
+    fn freeze(&mut self) -> io::Result<SessionHandoff> {
+        let mut state = self.state()?;
+        state.freezable(&self.machine)?;
+        state.frozen = true;
+        let frozen = RemoteHandoff {
+            machine: self.machine.clone(),
+            target: state.target.clone(),
+            after_seq: state.after_seq,
+            finished: state.finished || state.stopped,
+        };
+        Ok(SessionHandoff::Processless {
+            provider: self.provider,
+            state: serde_json::to_value(frozen).map_err(io::Error::other)?,
+        })
     }
 }
 
@@ -319,192 +488,228 @@ impl Drop for RemoteSubagentSession {
     }
 }
 
-fn is_stopped(stop_state: &Mutex<RemoteStopState>) -> bool {
-    stop_state.lock().map_or(true, |state| state.stopped)
-}
-
-fn run_remote_subagent(
-    peers: Arc<Peers>,
-    spec: RemoteLaunchSpec,
-    prompt_rx: Receiver<String>,
-    control_rx: Receiver<RemoteControl>,
-    events_tx: doorbell::SyncSender<SessionEvent>,
-    finished: Arc<AtomicBool>,
-    stop_state: Arc<Mutex<RemoteStopState>>,
-) {
-    let Ok(prompt) = prompt_rx.recv() else {
-        finished.store(true, Ordering::Release);
-        return;
-    };
-    if is_stopped(&stop_state) {
-        finished.store(true, Ordering::Release);
-        return;
-    }
-    let fail = |msg: String| {
-        finished.store(true, Ordering::Release);
-        let _ = events_tx.send(SessionEvent::TurnEnded {
-            outcome: TurnOutcome::Error(msg),
-            cost_usd: None,
-        });
-    };
-
-    let peer = match peers.identify(&spec.machine) {
-        Ok(peer) => peer,
-        Err(err) => return fail(format_peer_failure(&spec.machine, &err)),
-    };
-    if is_stopped(&stop_state) {
-        finished.store(true, Ordering::Release);
-        return;
-    }
-    let cwd = match resolve_remote_cwd(
-        &peers,
-        &peer.server,
-        &spec.machine,
-        spec.checkout.as_deref(),
-        spec.project.as_deref(),
-        spec.repository.as_deref(),
-    ) {
-        Ok(cwd) => cwd,
-        Err(msg) => return fail(msg),
-    };
-    if is_stopped(&stop_state) {
-        finished.store(true, Ordering::Release);
-        return;
-    }
-    let started = match peers.call(
-        &peer.server,
-        Method::SubagentHostStart(SubagentHostStartParams {
-            task: prompt,
-            cwd,
-            provider: Some(spec.provider),
-            model: spec.model,
-            effort: spec.effort,
-            title: spec.title,
-            mode: spec.mode,
-        }),
-    ) {
-        Ok(val) => val,
-        Err(PeerFailure::Refused(ApiError {
-            code: Code::UnknownMethod,
-            ..
-        })) => {
-            return fail(format!(
-                "{} runs an older ferrited that does not support remote subagents yet: update ferrited there.",
-                spec.machine
-            ));
+impl Follower {
+    /// Launch the Subagent on its host with the first prompt the Session
+    /// is sent, then follow it there.
+    fn launch(self, spec: RemoteLaunchSpec, prompt_rx: Receiver<String>) {
+        let Ok(prompt) = prompt_rx.recv() else {
+            self.finish();
+            return;
+        };
+        if self.halted() {
+            self.finish();
+            return;
         }
-        Err(err) => return fail(format_peer_failure(&spec.machine, &err)),
-    };
-
-    let Some(host_id) = started["subagent"].as_str().map(str::to_string) else {
-        return fail(format!("{} returned no remote subagent id.", spec.machine));
-    };
-    let stopped_during_start = match stop_state.lock() {
-        Ok(mut state) => {
-            state.target = Some((peer.server.clone(), host_id.clone()));
-            state.stopped
+        let peer = match self.peers.identify(&spec.machine) {
+            Ok(peer) => peer,
+            Err(err) => return self.fail(format_peer_failure(&spec.machine, &err)),
+        };
+        if self.halted() {
+            self.finish();
+            return;
         }
-        Err(_) => true,
-    };
-    if stopped_during_start {
-        finished.store(true, Ordering::Release);
-        let _ = peers.call(
+        let cwd = match resolve_remote_cwd(
+            &self.peers,
             &peer.server,
-            Method::SubagentHostStop(SubagentHostParams { subagent: host_id }),
-        );
-        return;
+            &spec.machine,
+            spec.checkout.as_deref(),
+            spec.project.as_deref(),
+            spec.repository.as_deref(),
+        ) {
+            Ok(cwd) => cwd,
+            Err(msg) => return self.fail(msg),
+        };
+        if self.halted() {
+            self.finish();
+            return;
+        }
+        let started = match self.peers.call(
+            &peer.server,
+            Method::SubagentHostStart(SubagentHostStartParams {
+                task: prompt,
+                cwd,
+                provider: Some(spec.provider),
+                model: spec.model,
+                effort: spec.effort,
+                title: spec.title,
+                mode: spec.mode,
+            }),
+        ) {
+            Ok(val) => val,
+            Err(PeerFailure::Refused(ApiError {
+                code: Code::UnknownMethod,
+                ..
+            })) => {
+                return self.fail(format!(
+                    "{} runs an older ferrited that does not support remote subagents yet: update ferrited there.",
+                    spec.machine
+                ));
+            }
+            Err(err) => return self.fail(format_peer_failure(&spec.machine, &err)),
+        };
+
+        let Some(host_id) = started["subagent"].as_str().map(str::to_string) else {
+            return self.fail(format!("{} returned no remote subagent id.", spec.machine));
+        };
+        let stopped_during_start = match self.remote.lock() {
+            Ok(mut state) => {
+                state.target = Some((peer.server.clone(), host_id.clone()));
+                state.stopped
+            }
+            Err(_) => true,
+        };
+        if stopped_during_start {
+            self.finish();
+            let _ = self.peers.call(
+                &peer.server,
+                Method::SubagentHostStop(SubagentHostParams { subagent: host_id }),
+            );
+            return;
+        }
+        self.follow(&peer.server, &host_id);
     }
 
-    let mut after_seq = 0u64;
-    let mut consecutive_errors = 0u32;
-
-    while !is_stopped(&stop_state) {
-        while let Ok(ctrl) = control_rx.try_recv() {
-            match ctrl {
-                RemoteControl::Answer { decision, answer } => {
-                    if let Err(err) = peers.call(
-                        &peer.server,
+    /// Follow the Subagent `host_id` on `server` until it ends, its
+    /// Session stops or freezes: ask what its Session asked before its
+    /// launch answered, then poll its events after the last taken. A host
+    /// that does not answer is asked again for [`HOST_GAP`], so one that
+    /// restarts is waited for.
+    fn follow(self, server: &ServerId, host_id: &str) {
+        let mut unanswered_since: Option<Instant> = None;
+        loop {
+            let after_seq = match self.remote.lock() {
+                Ok(state) if !state.halted() => state.after_seq,
+                _ => return,
+            };
+            while let Ok(control) = self.control.try_recv() {
+                let (method, call) = match control {
+                    RemoteControl::Answer {
+                        decision,
+                        answer,
+                        call,
+                    } => (
                         Method::SubagentHostAnswer(SubagentHostAnswerParams {
-                            subagent: host_id.clone(),
+                            subagent: host_id.to_string(),
                             decision,
                             answer,
                         }),
-                    ) {
-                        let detail = format_peer_failure(&spec.machine, &err);
-                        ferrite_core::log!("remote subagent decision answer failed: {detail}");
-                    }
-                }
-                RemoteControl::Send { message } => {
-                    if let Err(err) = peers.call(
-                        &peer.server,
+                        call,
+                    ),
+                    RemoteControl::Send { message, call } => (
                         Method::SubagentHostSend(SubagentHostSendParams {
-                            subagent: host_id.clone(),
+                            subagent: host_id.to_string(),
                             message,
                         }),
-                    ) {
-                        let detail = format_peer_failure(&spec.machine, &err);
-                        ferrite_core::log!("remote subagent follow-up send failed: {detail}");
+                        call,
+                    ),
+                };
+                if let Err(err) = self.peers.call(server, method) {
+                    let detail = format_peer_failure(&self.machine, &err);
+                    ferrite_core::log!("remote subagent call failed: {detail}");
+                }
+                drop(call);
+            }
+
+            let polled = self.peers.call(
+                server,
+                Method::SubagentHostPoll(SubagentHostPollParams {
+                    subagent: host_id.to_string(),
+                    after_seq,
+                    timeout_ms: Some(POLL_PIECE_MS),
+                }),
+            );
+            match polled {
+                Ok(val) => {
+                    unanswered_since = None;
+                    for item in val["events"].as_array().into_iter().flatten() {
+                        let seq = item["seq"].as_u64();
+                        let event = serde_json::from_value::<WireInput>(item["event"].clone())
+                            .ok()
+                            .and_then(|wire| decode_session_event(&wire));
+                        let closed = matches!(event, Some(SessionEvent::Closed { .. }));
+                        let took = self.deliver(event, |state| {
+                            if let Some(seq) = seq {
+                                state.after_seq = state.after_seq.max(seq);
+                            }
+                            state.finished |= closed;
+                        });
+                        if !took || closed {
+                            return;
+                        }
                     }
+                    if val["done"].as_bool() == Some(true) {
+                        let closed = SessionEvent::Closed {
+                            reason: "remote subagent ended".into(),
+                        };
+                        self.deliver(Some(closed), |state| state.finished = true);
+                        return;
+                    }
+                }
+                Err(PeerFailure::Refused(ApiError {
+                    code: Code::UnknownSubagent,
+                    message,
+                    ..
+                })) => return self.fail(message),
+                Err(err) => {
+                    let since = *unanswered_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= HOST_GAP {
+                        return self.fail(format_peer_failure(&self.machine, &err));
+                    }
+                    thread::sleep(HOST_RETRY);
                 }
             }
         }
+    }
 
-        let polled = peers.call(
-            &peer.server,
-            Method::SubagentHostPoll(SubagentHostPollParams {
-                subagent: host_id.clone(),
-                after_seq,
-                timeout_ms: Some(POLL_PIECE_MS),
-            }),
-        );
-        match polled {
-            Ok(val) => {
-                consecutive_errors = 0;
-                if let Some(items) = val["events"].as_array() {
-                    for item in items {
-                        if let Some(seq) = item["seq"].as_u64() {
-                            after_seq = after_seq.max(seq);
-                        }
-                        if let Ok(wire) = serde_json::from_value::<WireInput>(item["event"].clone())
-                        {
-                            if let Some(event) = decode_session_event(&wire) {
-                                let closed = matches!(event, SessionEvent::Closed { .. });
-                                if closed {
-                                    finished.store(true, Ordering::Release);
-                                }
-                                if events_tx.send(event).is_err() {
-                                    finished.store(true, Ordering::Release);
-                                    return;
-                                }
-                                if closed {
-                                    return;
-                                }
-                            }
-                        }
-                    }
+    fn halted(&self) -> bool {
+        self.remote.lock().map_or(true, |state| state.halted())
+    }
+
+    /// Put `event`, if any, into the Session's events and count it taken
+    /// (`took`) in one step, unless the Session froze: what a freeze reads
+    /// is then exactly what its events hold. Answers whether the worker
+    /// goes on.
+    fn deliver(&self, mut event: Option<SessionEvent>, took: impl Fn(&mut Remote)) -> bool {
+        loop {
+            let Ok(mut state) = self.remote.lock() else {
+                return false;
+            };
+            if state.frozen {
+                return false;
+            }
+            let Some(next) = event else {
+                took(&mut state);
+                return true;
+            };
+            match self.events.try_send(next) {
+                Ok(()) => {
+                    took(&mut state);
+                    return true;
                 }
-                if val["done"].as_bool() == Some(true) {
-                    finished.store(true, Ordering::Release);
-                    let _ = events_tx.send(SessionEvent::Closed {
-                        reason: "remote subagent ended".into(),
-                    });
-                    return;
+                Err(mpsc::TrySendError::Full(back)) => event = Some(back),
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    state.finished = true;
+                    return false;
                 }
             }
-            Err(PeerFailure::Refused(ApiError {
-                code: Code::UnknownSubagent,
-                message,
-                ..
-            })) => {
-                return fail(message);
-            }
-            Err(err) => {
-                consecutive_errors += 1;
-                if consecutive_errors >= 5 {
-                    return fail(format_peer_failure(&spec.machine, &err));
-                }
-                thread::sleep(Duration::from_secs(2));
-            }
+            drop(state);
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// End the Subagent's turn with `msg`: its Session says no more.
+    fn fail(&self, msg: String) {
+        let ended = SessionEvent::TurnEnded {
+            outcome: TurnOutcome::Error(msg),
+            cost_usd: None,
+        };
+        self.deliver(Some(ended), |state| state.finished = true);
+    }
+
+    /// Its Session says no more, with nothing to tell.
+    fn finish(&self) {
+        if let Ok(mut state) = self.remote.lock() {
+            state.finished = true;
         }
     }
 }

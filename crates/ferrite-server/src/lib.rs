@@ -228,7 +228,9 @@ pub fn run(options: Options) -> i32 {
         api_tools: Some(tools.clone()),
         ..Spawn::new(defaults.clone(), Some(Arc::new(renderer)))
     };
-    let (mut engine, reopen, carried) = match handoff::start(store, Box::new(spawner), taken) {
+    let given = subagents::given(Arc::clone(&peers));
+    let started = handoff::start(store, Box::new(spawner), given, taken);
+    let (mut engine, reopen, carried) = match started {
         Ok(started) => started,
         Err(error) => {
             ferrite_core::log!("server: cannot open the workspace registry: {error}");

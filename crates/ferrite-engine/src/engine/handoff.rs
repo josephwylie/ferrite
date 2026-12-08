@@ -30,6 +30,21 @@ use ferrite_core::activity::ActivityRuntime;
 /// What a restart that is pending refuses with (`hold_for_restart`).
 pub(super) const RESTARTING: &str = "Ferrite is restarting; try again in a moment";
 
+/// Thaws a Session the Engine was given rather than started: a managed
+/// Subagent's on another machine (`start_managed_subagent`), which only
+/// whoever gave it can reach. Refused, it ends what the hand-off holds.
+pub type Given = dyn FnMut(SessionHandoff) -> io::Result<Box<dyn Session>>;
+
+/// Until whoever gives the Engine Sessions says how to thaw them
+/// (`thaw_given_with`), none it was given can go on.
+pub(super) fn refuse_given(handoff: SessionHandoff) -> io::Result<Box<dyn Session>> {
+    handoff.end();
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "nothing here can take this Session over",
+    ))
+}
+
 /// What makes this boot this boot. The Engine that continues it answers to
 /// the same `boot_id`, so a window keeps its mirrors and resumes each
 /// Thread after the last `seq` it saw.
@@ -253,6 +268,13 @@ impl Engine {
     /// prompts as ever.
     pub fn hold_for_restart(&mut self, pending: bool) {
         self.restarting = pending;
+    }
+
+    /// Thaw each Session this Engine was given rather than started
+    /// through `given`: `start_managed_subagent`'s on another machine,
+    /// after a restart that failed or in the Engine that continues it.
+    pub fn thaw_given_with(&mut self, given: Box<Given>) {
+        self.given = given;
     }
 
     /// `RESTARTING`, while a restart is pending.
@@ -652,9 +674,11 @@ impl Engine {
     /// not read back is reopened as any restart reopens it, its Sessions'
     /// processes ended. Should no Engine open at all, every process the
     /// hand-off holds is ended.
+    /// A Session it was given thaws through `given` (`thaw_given_with`).
     pub fn try_continue(
         store: Store,
         spawner: Box<dyn Spawner>,
+        given: Box<Given>,
         handoff: EngineHandoff,
     ) -> io::Result<(Self, Vec<ThawFailure>)> {
         let mut engine = match Self::try_new(store, spawner) {
@@ -664,6 +688,7 @@ impl Engine {
                 return Err(error);
             }
         };
+        engine.thaw_given_with(given);
         let EngineHandoff {
             boot,
             notifications,
@@ -826,7 +851,8 @@ impl Engine {
 
     /// Put `taken` into the open Thread `id`, each Session thawed around
     /// the process its hand-off holds: built as a start of it would be,
-    /// none started. One that will not thaw ends as a Session whose
+    /// none started; a managed Subagent's on another machine, by whoever
+    /// gave it (`given`). One that will not thaw ends as a Session whose
     /// provider died; one with no Thread or managed Subagent to go to has
     /// its process ended. Held prompts owed go out once its Session runs.
     fn take_back(&mut self, id: ThreadId, taken: Taken) -> Vec<ThawFailure> {
@@ -869,6 +895,17 @@ impl Engine {
                 handoff.end();
                 continue;
             };
+            if managed.machine.is_some() {
+                match (self.given)(handoff) {
+                    Ok(session) => managed.session = Some(SessionLifecycle::ready(session)),
+                    Err(error) => failures.push(ThawFailure {
+                        thread: id,
+                        subagent: Some(sub_id),
+                        error,
+                    }),
+                }
+                continue;
+            }
             let request = SpawnRequest {
                 thread: None,
                 provider: managed.provider,

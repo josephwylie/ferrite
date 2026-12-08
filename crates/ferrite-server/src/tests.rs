@@ -30,6 +30,7 @@ mod drive;
 mod environment;
 mod factory;
 mod file_operations;
+mod remote_handover;
 mod remote_operations;
 mod owned;
 mod restart;
@@ -445,7 +446,9 @@ fn launch(
     let server = std::thread::spawn(move || {
         let id = server_id::open(&store).unwrap();
         let store = Store::open(&store).unwrap();
-        let (engine, reopen, carried) = handoff::start(store, Box::new(spawn), taken).unwrap();
+        let given = crate::subagents::given(Arc::clone(&server_peers));
+        let (engine, reopen, carried) =
+            handoff::start(store, Box::new(spawn), given, taken).unwrap();
         let info = ServerInfo {
             version: "0.9.0".into(),
             executable: "/bin/ferrite".into(),

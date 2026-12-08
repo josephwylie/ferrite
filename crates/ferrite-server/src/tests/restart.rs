@@ -77,13 +77,13 @@ pub(super) fn serve_successor(harness: Harness, taken: Taken, base: &Path) -> Ha
 }
 
 /// Take what arrives until the Server lets this window go.
-fn until_let_go(window: &mut Window) {
+pub(super) fn until_let_go(window: &mut Window) {
     while let Ok(message) = window.client.messages.recv_timeout(PATIENCE) {
         window.receive(message);
     }
 }
 
-fn heard(thread: ThreadId, text: &'static str) -> impl Fn(&Window) -> bool {
+pub(super) fn heard(thread: ThreadId, text: &'static str) -> impl Fn(&Window) -> bool {
     move |window| window.said(thread).iter().any(|said| said.contains(text))
 }
 
@@ -95,7 +95,7 @@ fn turn_ended() -> SessionEvent {
 }
 
 /// The lines of `thread`'s log, in the Store in `dir`, that hold `text`.
-fn logged(dir: &Path, thread: ThreadId, text: &str) -> usize {
+pub(super) fn logged(dir: &Path, thread: ThreadId, text: &str) -> usize {
     let log = dir.join("threads").join(thread.to_string()).join("log.jsonl");
     std::fs::read_to_string(log)
         .unwrap()

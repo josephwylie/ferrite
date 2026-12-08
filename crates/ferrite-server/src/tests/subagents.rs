@@ -13,14 +13,14 @@ use ferrite_core::TurnOutcome;
 
 const RETRY: Duration = Duration::from_millis(20);
 
-struct Link {
-    api: Mutex<PathBuf>,
+pub(super) struct Link {
+    pub(super) api: Mutex<PathBuf>,
     up: AtomicBool,
     sent: Arc<Mutex<Vec<u8>>>,
 }
 
 impl Link {
-    fn to(peer: &Harness) -> Arc<Self> {
+    pub(super) fn to(peer: &Harness) -> Arc<Self> {
         Arc::new(Self {
             api: Mutex::new(peer.api.clone()),
             up: AtomicBool::new(true),
@@ -29,7 +29,7 @@ impl Link {
     }
 }
 
-fn write_settings(dir: &Path, with_pc: bool) {
+pub(super) fn write_settings(dir: &Path, with_pc: bool) {
     let machines = if with_pc {
         r#","machines":[{"name":"pc","target":"me@pc"}]"#
     } else {
@@ -43,19 +43,24 @@ fn write_settings(dir: &Path, with_pc: bool) {
     .unwrap();
 }
 
+/// Every saved machine, reached over `link` while it is up.
+pub(super) fn dial(link: &Arc<Link>) -> crate::peers::DialMachine {
+    let link = Arc::clone(link);
+    Box::new(move |_: &Machine| -> ferrite_core::machine::Dial {
+        if link.up.load(Ordering::SeqCst) {
+            fake_ssh(link.api.lock().unwrap().clone(), Arc::clone(&link.sent))
+        } else {
+            Box::new(|| Err(io::Error::other("no route to host")))
+        }
+    })
+}
+
 fn reaching(link: &Arc<Link>) -> Configure {
     let link = Arc::clone(link);
     Box::new(move |server: &mut Server| {
         let settings = server.settings_dir.clone();
-        let dial = move |_: &Machine| -> ferrite_core::machine::Dial {
-            if link.up.load(Ordering::SeqCst) {
-                fake_ssh(link.api.lock().unwrap().clone(), Arc::clone(&link.sent))
-            } else {
-                Box::new(|| Err(io::Error::other("no route to host")))
-            }
-        };
-        server.delegation =
-            Delegation::with(Arc::new(Peers::with(settings, Box::new(dial), Box::new(Instant::now))), RETRY);
+        let peers = Peers::with(settings, dial(&link), Box::new(Instant::now));
+        server.delegation = Delegation::with(Arc::new(peers), RETRY);
     })
 }
 
@@ -72,7 +77,7 @@ fn two_servers(name: &str) -> (Harness, Harness, Window, ThreadId, doorbell::Sen
     (parent, peer, window, thread, agent)
 }
 
-fn call_as_agent(
+pub(super) fn call_as_agent(
     harness: &Harness,
     caller_thread: ThreadId,
     method: &str,
@@ -94,7 +99,7 @@ fn thread_count(harness: &Harness) -> usize {
     listed["result"]["threads"].as_array().unwrap().len()
 }
 
-fn until(what: &str, done: impl Fn() -> bool) {
+pub(super) fn until(what: &str, done: impl Fn() -> bool) {
     let deadline = Instant::now() + PATIENCE;
     while !done() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");

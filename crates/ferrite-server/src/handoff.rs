@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use ferrite_core::protocol::{ServerMessage, When, WireHandle, WireSound};
 use ferrite_core::ThreadId;
 use ferrite_engine::connection::Ring;
-use ferrite_engine::engine::{Engine, EngineHandoff, Frozen, Spawner, Unfreezable};
+use ferrite_engine::engine::{Engine, EngineHandoff, Frozen, Given, Spawner, Unfreezable};
 use ferrite_engine::factory::Effect;
 use ferrite_engine::providers::handoff::{ProcessHandoff, Transferred};
 use ferrite_engine::store::Store;
@@ -559,11 +559,13 @@ fn adopt(text: &[u8]) -> Taken {
 }
 
 /// The Engine this Server runs on `store`: the boot its predecessor handed
-/// over, continued, or a new one. Answers it with the open Threads still
-/// to reopen and what the predecessor's Server carried.
+/// over, continued, or a new one. Either thaws the Sessions it was given
+/// through `given`. Answers it with the open Threads still to reopen and
+/// what the predecessor's Server carried.
 pub(super) fn start(
     store: Store,
     spawner: Box<dyn Spawner>,
+    given: Box<Given>,
     mut taken: Taken,
 ) -> io::Result<(Engine, Vec<ThreadId>, Option<ServerHandoff>)> {
     let mut reopen = launch_threads(&store);
@@ -573,14 +575,16 @@ pub(super) fn start(
         left,
     }) = taken.adopted.take()
     else {
-        return Ok((Engine::try_new(store, spawner)?, reopen, None));
+        let mut engine = Engine::try_new(store, spawner)?;
+        engine.thaw_given_with(given);
+        return Ok((engine, reopen, None));
     };
     for (thread, why) in &left {
         ferrite_core::log!("thread {thread}: was not handed over, so it is reopened: {why}");
     }
     let handed: BTreeSet<ThreadId> = engine.threads().collect();
     reopen.retain(|thread| !handed.contains(thread));
-    let (engine, failures) = Engine::try_continue(store, spawner, engine)?;
+    let (engine, failures) = Engine::try_continue(store, spawner, given, engine)?;
     for failure in failures {
         ferrite_core::log!(
             "thread {}: {} did not thaw, so it starts again when next used: {}",
