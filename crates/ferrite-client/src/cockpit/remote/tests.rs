@@ -370,6 +370,16 @@ fn remote(store: &std::path::Path) -> Remote {
     remote
 }
 
+/// Poll the window until `done`.
+fn poll_until(remote: &mut Remote, done: impl Fn(&Remote) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !done(remote) {
+        assert!(Instant::now() < deadline, "timed out: {:?}", remote.state());
+        remote.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn scratch(name: &str) -> std::path::PathBuf {
     let store = std::env::temp_dir().join(format!("fr-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&store);
@@ -491,12 +501,8 @@ fn an_answer_in_flight_across_a_disconnect_is_not_resent() {
         Ok(Op::Answer { .. })
     ));
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !matches!(remote.state(), ServerState::Attached { .. }) {
-        assert!(Instant::now() < deadline, "never attached again");
-        remote.poll();
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    poll_until(&mut remote, |remote| remote.attachment.is_none());
+    poll_until(&mut remote, |remote| remote.attachment.is_some());
     remote.poll();
     assert!(
         taken.recv_timeout(Duration::from_millis(300)).is_err(),
@@ -533,13 +539,9 @@ fn whether_the_server_names_fork_owners_is_learned_on_every_attach() {
         thread: ThreadId::new(1),
     });
     assert!(taken.recv_timeout(Duration::from_secs(5)).is_ok());
+    poll_until(&mut remote, |remote| remote.attachment.is_none());
     assert!(!remote.names_fork_owners(), "nor does a window with no Server");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !matches!(remote.state(), ServerState::Attached { .. }) {
-        assert!(Instant::now() < deadline, "never attached again");
-        remote.poll();
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    poll_until(&mut remote, |remote| remote.attachment.is_some());
     assert!(remote.names_fork_owners(), "the newer Server says it");
     let _ = std::fs::remove_dir_all(&store);
 }
@@ -752,12 +754,8 @@ fn a_servers_build_dates_from_its_process_and_its_clock_from_its_boot() {
         thread: ThreadId::new(1),
     });
     assert!(taken.recv_timeout(Duration::from_secs(5)).is_ok());
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !matches!(remote.state(), ServerState::Attached { .. }) {
-        assert!(Instant::now() < deadline, "never attached again");
-        remote.poll();
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    poll_until(&mut remote, |remote| remote.attachment.is_none());
+    poll_until(&mut remote, |remote| remote.attachment.is_some());
     assert!(started(&remote) < Duration::from_secs(30), "its process is a second old");
     assert!(remote.boot().elapsed() >= Duration::from_secs(60), "its boot is a minute old");
     let _ = std::fs::remove_dir_all(&store);
@@ -776,7 +774,7 @@ fn a_servers_clock_is_kept_after_its_link_goes() {
     assert!(reads_today(&remote), "{:?}", remote.clock());
 
     assert!(remote.execute(Op::SettingsChanged).is_err());
-    assert!(!matches!(remote.state(), ServerState::Attached { .. }));
+    poll_until(&mut remote, |remote| remote.attachment.is_none());
     assert!(reads_today(&remote), "{:?}", remote.clock());
     let _ = std::fs::remove_dir_all(&store);
 }
@@ -970,5 +968,183 @@ fn a_restart_the_server_says_did_not_happen_reads_failed_with_its_reason() {
             .any(|asked| matches!(asked, super::super::Asked::Notification { .. })),
         "not said again as a notice"
     );
+    let _ = std::fs::remove_dir_all(&store);
+}
+
+/// A Server that welcomes its `n`th connection (from 1) as instance `i-n`
+/// of boot `b-1`, and lets a window go once it tells it
+/// `Op::SettingsChanged`, saying what `last` makes first: as it does when
+/// it restarts or stops for someone else.
+fn server_ending(store: &std::path::Path, last: fn() -> Option<ServerMessage>) {
+    std::fs::create_dir_all(store).unwrap();
+    let listener = link::listen(&link::address(store)).unwrap();
+    std::thread::spawn(move || {
+        let (heard, hear) = mpsc::channel();
+        std::thread::spawn(move || {
+            for id in 1.. {
+                let Ok(stream) = listener.accept() else {
+                    return;
+                };
+                if Connection::serve(id, stream, heard.clone(), ferrite_core::link::LAGGED_BYTES).is_err()
+                {
+                    return;
+                }
+            }
+        });
+        let mut connections = BTreeMap::new();
+        let mut welcomed = 0;
+        for heard in hear {
+            match heard {
+                Heard::Joined(id, connection) => {
+                    connections.insert(id, connection);
+                }
+                Heard::Message(id, ClientMessage::Hello { .. }) => {
+                    welcomed += 1;
+                    let connection = &connections[&id];
+                    connection
+                        .send(protocol::welcome(
+                            1,
+                            server_info(),
+                            "b-1".into(),
+                            0,
+                            server_id(),
+                            0,
+                            format!("i-{welcomed}"),
+                            0,
+                        ))
+                        .unwrap();
+                    connection
+                        .send(ServerMessage::Snapshot(one_thread_open("b-1")))
+                        .unwrap();
+                }
+                Heard::Message(
+                    id,
+                    ClientMessage::Command(Command {
+                        op: Op::SettingsChanged,
+                        ..
+                    }),
+                ) => {
+                    if let Some(connection) = connections.remove(&id) {
+                        if let Some(message) = last() {
+                            connection.send(message).unwrap();
+                        }
+                        connection.finish(Instant::now() + Duration::from_secs(5));
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+}
+
+/// Wait until the window's connection takes nothing more: its Server has
+/// closed it. What the Server said before stays unread.
+fn until_closed(remote: &mut Remote) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let client = &mut remote.attachment.as_mut().unwrap().client;
+    while client
+        .send(&ClientMessage::Unwatch {
+            thread: ThreadId::new(99),
+        })
+        .is_ok()
+    {
+        assert!(Instant::now() < deadline, "the connection never closed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A window whose send meets a connection its Server closed for a
+/// restart hears the restart first: it reads restarting, never gone, and
+/// sees the restart through on the Server that takes over.
+#[test]
+fn a_send_into_a_restart_reads_restarting_and_sees_it_through() {
+    let store = scratch("send-into-restart");
+    server_ending(&store, || Some(ServerMessage::Restarting { when: When::Now }));
+    let mut remote = remote(&store);
+    remote.tell(Op::SettingsChanged);
+    until_closed(&mut remote);
+
+    remote.tell(Op::SettingsChanged);
+    assert!(
+        !matches!(remote.state(), ServerState::Detached { .. }),
+        "read as gone before the Server's last words: {:?}",
+        remote.state()
+    );
+    poll_until(&mut remote, |remote| remote.attachment.is_none());
+    assert_eq!(remote.state(), ServerState::Restarting);
+    assert_eq!(remote.restart(), Some(&ServerRestart::Restarting));
+
+    poll_until(&mut remote, |remote| remote.attachment.is_some());
+    assert_eq!(
+        remote.restart(),
+        Some(&ServerRestart::Restarted {
+            version: "0.9.0".into()
+        })
+    );
+    let _ = std::fs::remove_dir_all(&store);
+}
+
+/// An act waiting for its reply when its Server closes for a restart
+/// reads the restart, not a connection gone.
+#[test]
+fn an_act_a_restart_cut_off_reads_restarting() {
+    let store = scratch("act-into-restart");
+    server_ending(&store, || Some(ServerMessage::Restarting { when: When::Now }));
+    let mut remote = remote(&store);
+
+    assert!(remote.execute(Op::SettingsChanged).is_err());
+    assert!(
+        !matches!(remote.state(), ServerState::Detached { .. }),
+        "read as gone before the Server's last words: {:?}",
+        remote.state()
+    );
+    poll_until(&mut remote, |remote| remote.attachment.is_none());
+    assert_eq!(remote.state(), ServerState::Restarting);
+    let _ = std::fs::remove_dir_all(&store);
+}
+
+/// A window whose send meets a connection its Server closed as it stopped
+/// reads it stopped.
+#[test]
+fn a_send_into_a_stop_reads_stopped() {
+    let store = scratch("send-into-stop");
+    server_ending(&store, || Some(ServerMessage::Stopping));
+    let mut remote = remote(&store);
+    remote.tell(Op::SettingsChanged);
+    until_closed(&mut remote);
+
+    remote.tell(Op::SettingsChanged);
+    poll_until(&mut remote, |remote| remote.attachment.is_none());
+    assert_eq!(
+        remote.state(),
+        ServerState::Detached {
+            reason: "the Ferrite server stopped".into(),
+            attention: None
+        }
+    );
+    let _ = std::fs::remove_dir_all(&store);
+}
+
+/// A window whose send meets a connection that closed without a word
+/// reads it gone.
+#[test]
+fn a_send_into_a_connection_closed_without_a_word_reads_gone() {
+    let store = scratch("send-into-silence");
+    server_ending(&store, || None);
+    let mut remote = remote(&store);
+    remote.tell(Op::SettingsChanged);
+    until_closed(&mut remote);
+
+    remote.tell(Op::SettingsChanged);
+    poll_until(&mut remote, |remote| remote.attachment.is_none());
+    assert!(
+        matches!(
+            remote.state(),
+            ServerState::Detached { reason, .. } if reason.starts_with("the Ferrite server went away")
+        ),
+        "{:?}",
+        remote.state()
+    );
+    assert_eq!(remote.restart(), None);
     let _ = std::fs::remove_dir_all(&store);
 }

@@ -616,16 +616,12 @@ impl Remote {
             capture,
             png,
         };
-        let sent = {
+        {
             #[cfg(any(test, feature = "test-support"))]
             let _sent = waits::Timing::of(&op, false);
             attachment
                 .client
-                .send_capture(ClientMessage::Command(Command { id, op }))
-        };
-        if let Err(error) = sent {
-            self.detach(&format!("the capture upload could not be queued: {error}"));
-            return Err(error);
+                .send_capture(ClientMessage::Command(Command { id, op }))?;
         }
         let (answer, answered) = ferrite_core::doorbell::channel();
         self.answer(id, answer, |done| match done {
@@ -727,27 +723,27 @@ impl Remote {
     fn send_command(&mut self, op: Op) -> Result<u64, WireError> {
         #[cfg(any(test, feature = "test-support"))]
         let _sent = waits::Timing::of(&op, false);
-        if self.attachment.is_none() {
+        let Some(attachment) = &mut self.attachment else {
             return Err(WireError {
                 code: ErrorCode::Failed,
                 message: self.detached.clone(),
             });
-        }
+        };
         self.next_request += 1;
         let id = self.next_request;
-        self.say(&ClientMessage::Command(Command { id, op }));
-        match self.attachment {
-            Some(_) => Ok(id),
-            None => Err(gone(&self.detached)),
-        }
+        attachment
+            .client
+            .send(&ClientMessage::Command(Command { id, op }))
+            .map(|()| id)
+            .map_err(|error| gone(&format!("the Ferrite server went away: {error}")))
     }
 
+    /// Send `message`, as far as the connection takes it. One it refuses
+    /// does not end the attachment: the Server may have said why it closed,
+    /// and `poll` hears that first.
     pub(super) fn say(&mut self, message: &ClientMessage) {
-        let Some(attachment) = &mut self.attachment else {
-            return;
-        };
-        if let Err(error) = attachment.client.send(message) {
-            self.detach(&format!("the Ferrite server went away: {error}"));
+        if let Some(attachment) = &mut self.attachment {
+            let _ = attachment.client.send(message);
         }
     }
 
@@ -1090,7 +1086,9 @@ impl Remote {
 /// A Server's link: every act a command over its socket.
 impl Link for Remote {
     /// Everything that arrived since the last call, attaching again first
-    /// when the Server is gone and it is time.
+    /// when the Server is gone and it is time. A closed connection ends
+    /// only here, once all the Server said on it is heard: that may say
+    /// why, and one that closed without a word went away.
     fn poll(&mut self) -> Vec<Arrival> {
         self.time_out_restart();
         let mut arrivals = Vec::new();
@@ -1232,8 +1230,7 @@ impl Link for Remote {
                     });
                 }
                 Err(RecvTimeoutError::Disconnected) => {
-                    self.detach("the Ferrite server went away");
-                    return Err(gone(&self.detached));
+                    return Err(gone("the Ferrite server went away"));
                 }
             }
         }
