@@ -76,6 +76,12 @@ pub struct EngineHandoff<H = Held> {
     /// across looks.
     attention: windows::AttentionCount,
     threads: Vec<ThreadHandoff<H>>,
+    /// The Sessions it started outside any Thread for whoever runs it
+    /// (`spawn_ephemeral_session`), frozen by that one and carried here,
+    /// by the id it knows each by, for it to take back
+    /// (`carry_ephemeral`, `take_ephemeral`, `thaw_ephemeral_session`).
+    #[serde(default = "Vec::new")]
+    ephemeral: Vec<(String, SessionHandoff<H>)>,
 }
 
 /// One open Thread, frozen: what its log does not hold, and its Sessions.
@@ -393,6 +399,7 @@ impl Engine {
                 notifications: self.notifications.clone(),
                 attention: self.attention_count.clone(),
                 threads,
+                ephemeral: Vec::new(),
             },
             left,
         }
@@ -694,7 +701,11 @@ impl Engine {
             notifications,
             attention,
             threads,
+            ephemeral,
         } = handoff;
+        // Whoever runs this Engine took its own out (`take_ephemeral`):
+        // one left has no one to go to.
+        ephemeral.into_iter().for_each(|(_, session)| session.end());
         engine.boot = boot.boot;
         engine.boot_id = boot.boot_id;
         engine.revision = boot.revision;
@@ -986,6 +997,17 @@ impl Engine {
         }
     }
 
+    /// The Session `handoff` froze of one started by
+    /// `spawn_ephemeral_session`, around the process it holds: built from
+    /// `request` as that start built it. Refused, the process is ended.
+    pub fn thaw_ephemeral_session(
+        &mut self,
+        request: SpawnRequest,
+        handoff: SessionHandoff,
+    ) -> io::Result<Box<dyn Session>> {
+        self.spawner.thaw(request, handoff)
+    }
+
     fn boot_identity(&self) -> BootIdentity {
         BootIdentity {
             boot_id: self.boot_id.clone(),
@@ -1012,6 +1034,16 @@ impl<H> EngineHandoff<H> {
         self.threads.iter().map(|thread| thread.thread)
     }
 
+    /// Carry `session`, frozen by whoever ran it, under `id`.
+    pub fn carry_ephemeral(&mut self, id: String, session: SessionHandoff<H>) {
+        self.ephemeral.push((id, session));
+    }
+
+    /// Take back every Session `carry_ephemeral` carries.
+    pub fn take_ephemeral(&mut self) -> Vec<(String, SessionHandoff<H>)> {
+        std::mem::take(&mut self.ephemeral)
+    }
+
     /// The same Engine around other handles: `move_session` of each
     /// Session's hand-off.
     fn moved<T>(
@@ -1035,21 +1067,31 @@ impl<H> EngineHandoff<H> {
                 })
             })
             .collect::<io::Result<_>>()?;
+        let ephemeral = self
+            .ephemeral
+            .iter()
+            .map(|(id, session)| Ok((id.clone(), move_session(session)?)))
+            .collect::<io::Result<_>>()?;
         Ok(EngineHandoff {
             boot: self.boot.clone(),
             notifications: self.notifications.clone(),
             attention: self.attention.clone(),
             threads,
+            ephemeral,
         })
     }
 
     fn sessions(&self) -> impl Iterator<Item = &SessionHandoff<H>> {
-        self.threads.iter().flat_map(|thread| {
-            thread
-                .session
-                .iter()
-                .chain(thread.subagents.iter().map(|(_, session)| session))
-        })
+        let ephemeral = self.ephemeral.iter().map(|(_, session)| session);
+        self.threads
+            .iter()
+            .flat_map(|thread| {
+                thread
+                    .session
+                    .iter()
+                    .chain(thread.subagents.iter().map(|(_, session)| session))
+            })
+            .chain(ephemeral)
     }
 }
 
@@ -1095,6 +1137,9 @@ impl EngineHandoff {
                 session.end();
             }
         }
+        for (_, session) in self.ephemeral {
+            session.end();
+        }
     }
 }
 
@@ -1113,6 +1158,7 @@ impl EngineHandoff<Transferred> {
             notifications,
             attention,
             threads,
+            ephemeral,
         } = self;
         let mut failed = None;
         // A Session that fails has ended its own process.
@@ -1140,11 +1186,16 @@ impl EngineHandoff<Transferred> {
                     .collect(),
             })
             .collect();
+        let ephemeral = ephemeral
+            .into_iter()
+            .filter_map(|(id, session)| Some((id, adopt(session)?)))
+            .collect();
         let handoff = EngineHandoff {
             boot,
             notifications,
             attention,
             threads,
+            ephemeral,
         };
         match failed {
             None => Ok(handoff),

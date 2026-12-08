@@ -24,9 +24,10 @@ use ferrite_engine::api::schema::{
     SubagentSendParams, SubagentStartParams, ThreadStartParams, ToolsCallParams, ToolsListParams,
 };
 use ferrite_engine::api::tools::Answer;
-use ferrite_engine::api::{ApiError, CallerId, Code, Method};
+use ferrite_engine::api::{Api, ApiError, CallerId, Code, Method};
 use ferrite_engine::engine::{
-    AgentLaunch, ManagedStatus, ManagedSubagentInfo, ManagedSubagentSpec, SpawnRequest,
+    AgentLaunch, EngineHandoff, ManagedStatus, ManagedSubagentInfo, ManagedSubagentSpec,
+    SpawnRequest,
 };
 use ferrite_engine::providers::handoff::SessionHandoff;
 use ferrite_engine::providers::Session;
@@ -56,7 +57,14 @@ struct PollWaiter {
     deadline: Instant,
 }
 
+/// A Subagent this Server hosts for a Thread on another machine. A
+/// restart carries it, its Session handed over beside it
+/// (`EngineHandoff::carry_ephemeral`); the polls it owes are answered
+/// first (`SubagentRuntime::freeze`), and their callers ask again.
+#[derive(Serialize, Deserialize)]
 struct HostedSubagent {
+    launch: HostedLaunch,
+    #[serde(skip)]
     session: Option<SessionLifecycle>,
     pending_prompts: VecDeque<String>,
     turn_active: bool,
@@ -64,8 +72,81 @@ struct HostedSubagent {
     events: Vec<(u64, WireInput)>,
     next_seq: u64,
     done: bool,
+    #[serde(with = "ferrite_core::clock::carried::option")]
     ended_at: Option<Instant>,
+    #[serde(skip)]
     waiters: Vec<PollWaiter>,
+}
+
+/// What a hosted Subagent's Session was started with: a thawed one is
+/// built as it was.
+#[derive(Serialize, Deserialize)]
+struct HostedLaunch {
+    provider: Provider,
+    model: Option<String>,
+    effort: Option<String>,
+    title: Option<String>,
+    cwd: PathBuf,
+    mode: Option<RuntimeMode>,
+}
+
+impl HostedLaunch {
+    fn request(&self) -> SpawnRequest<'_> {
+        SpawnRequest {
+            thread: None,
+            provider: self.provider,
+            model: self.model.as_deref(),
+            effort: self.effort.as_deref(),
+            resume: None,
+            resume_at: None,
+            permission_mode: None,
+            name: self.title.as_deref(),
+            cwd: Some(&self.cwd),
+            additional_directories: Vec::new(),
+            launch: AgentLaunch::default(),
+            owner: None,
+            cap: self.mode,
+            delegated_from: None,
+        }
+    }
+}
+
+impl HostedSubagent {
+    /// End it as `stop` ends it: its caller's next poll hears it is done.
+    fn end(&mut self) {
+        self.session = None;
+        self.pending_prompts.clear();
+        self.turn_active = false;
+        self.done = true;
+        self.ended_at = Some(Instant::now());
+    }
+
+    /// Freeze its Session into `handoff` as `id`, once what it had sent is
+    /// taken into its events. One that cannot be frozen ends as `stop`
+    /// ends it.
+    fn freeze(&mut self, id: &str, handoff: &mut EngineHandoff) {
+        let Some(lifecycle) = self.session.as_mut() else {
+            return;
+        };
+        let frozen = match lifecycle.session_mut() {
+            Some(session) => session.freeze(),
+            None => Err(io::Error::new(io::ErrorKind::WouldBlock, "still starting")),
+        };
+        let frozen = match frozen {
+            Ok(frozen) => frozen,
+            Err(error) => {
+                ferrite_core::log!("hosted subagent {id}: not handed over, so it ends: {error}");
+                self.end();
+                return;
+            }
+        };
+        take_events(self, Instant::now(), usize::MAX);
+        if self.done {
+            frozen.end();
+        } else {
+            handoff.carry_ephemeral(id.to_string(), frozen);
+        }
+    }
 }
 
 struct PendingToolCall {
@@ -74,10 +155,14 @@ struct PendingToolCall {
     answer: Receiver<Answer>,
 }
 
-#[derive(Default)]
+/// A restart carries the hosted Subagents and the last id given one, so
+/// no id is given twice; a tool call the API owes ends with its
+/// connection.
+#[derive(Default, Serialize, Deserialize)]
 pub(super) struct SubagentRuntime {
     hosted: HashMap<String, HostedSubagent>,
     next_hosted: u64,
+    #[serde(skip)]
     tool_calls: Vec<PendingToolCall>,
 }
 
@@ -90,6 +175,44 @@ impl SubagentRuntime {
     /// Whether a tool call asked through the API still waits for its answer.
     pub(super) fn answering_tool_calls(&self) -> bool {
         !self.tool_calls.is_empty()
+    }
+
+    /// Whether a hosted Subagent's Session cannot be frozen yet, and may
+    /// be once it has waited: one still starting, or one with a reply
+    /// in flight (`Session::freezable`).
+    pub(super) fn hosted_unfreezable(&self) -> bool {
+        self.hosted
+            .values()
+            .filter_map(|hosted| hosted.session.as_ref())
+            .any(|lifecycle| {
+                lifecycle.is_starting()
+                    || lifecycle.session().is_some_and(|session| {
+                        session
+                            .freezable()
+                            .is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
+                    })
+            })
+    }
+
+    /// Freeze each hosted Subagent's Session into `handoff`, and answer
+    /// each poll it owes with what it has: its caller asks again, of the
+    /// Server that follows.
+    pub(super) fn freeze(&mut self, handoff: &mut EngineHandoff, api: &mut Api) {
+        for (id, hosted) in &mut self.hosted {
+            hosted.freeze(id, handoff);
+            for waiter in std::mem::take(&mut hosted.waiters) {
+                let answer = hosted_poll_response(hosted, waiter.after_seq);
+                api.reply(waiter.caller, waiter.request_id, Ok(answer));
+            }
+        }
+    }
+
+    /// What a restart carries of it beside the Sessions: `None` when it
+    /// cannot be written down, and the Subagents it hosts end there.
+    pub(super) fn carry(&self) -> Option<Value> {
+        serde_json::to_value(self)
+            .inspect_err(|error| ferrite_core::log!("hosted subagents not handed over: {error}"))
+            .ok()
     }
 }
 
@@ -965,24 +1088,18 @@ impl Server {
             ));
         }
         let provider = params.provider.unwrap_or(self.default_provider);
+        let model = params.model.clone();
+        let launch = HostedLaunch {
+            provider,
+            model: params.model,
+            effort: params.effort,
+            title: params.title,
+            cwd: params.cwd,
+            mode: params.mode,
+        };
         let mut lifecycle = self
             .engine
-            .spawn_ephemeral_session(SpawnRequest {
-                thread: None,
-                provider,
-                model: params.model.as_deref(),
-                effort: params.effort.as_deref(),
-                resume: None,
-                resume_at: None,
-                permission_mode: None,
-                name: params.title.as_deref(),
-                cwd: Some(&params.cwd),
-                additional_directories: Vec::new(),
-                launch: AgentLaunch::default(),
-                owner: None,
-                cap: params.mode,
-                delegated_from: None,
-            })
+            .spawn_ephemeral_session(launch.request())
             .map_err(|err| ApiError::new(Code::Failed, err.to_string()))?;
 
         let mut pending_prompts = VecDeque::from([params.task]);
@@ -1000,6 +1117,7 @@ impl Server {
         self.subagents.hosted.insert(
             id.clone(),
             HostedSubagent {
+                launch,
                 session: Some(lifecycle),
                 pending_prompts,
                 turn_active,
@@ -1014,8 +1132,37 @@ impl Server {
         Ok(json!({
             "subagent": id,
             "provider": provider,
-            "model": params.model,
+            "model": model,
         }))
+    }
+
+    /// Put back into each hosted Subagent the Session a restart handed
+    /// over, thawed around the process it holds. One that will not thaw,
+    /// or that nothing handed over, ends as one whose provider died: its
+    /// caller hears it close.
+    pub(super) fn thaw_hosted(&mut self, sessions: Vec<(String, SessionHandoff)>) {
+        let mut sessions: HashMap<String, SessionHandoff> = sessions.into_iter().collect();
+        for (id, hosted) in &mut self.subagents.hosted {
+            if hosted.done {
+                continue;
+            }
+            let thawed = match sessions.remove(id) {
+                Some(handoff) => self
+                    .engine
+                    .thaw_ephemeral_session(hosted.launch.request(), handoff),
+                None => Err(io::Error::other("nothing handed it over")),
+            };
+            match thawed {
+                Ok(session) => hosted.session = Some(SessionLifecycle::ready(session)),
+                Err(error) => {
+                    ferrite_core::log!("hosted subagent {id}: did not thaw, so it ends: {error}");
+                    let reason = format!("its agent could not be handed over: {error}");
+                    push_hosted_event(hosted, &SessionEvent::Closed { reason });
+                    hosted.end();
+                }
+            }
+        }
+        sessions.into_values().for_each(SessionHandoff::end);
     }
 
     pub(super) fn api_subagent_host_poll(
@@ -1157,11 +1304,7 @@ impl Server {
                     let _ = session.interrupt();
                 }
             }
-            hosted.session = None;
-            hosted.pending_prompts.clear();
-            hosted.turn_active = false;
-            hosted.done = true;
-            hosted.ended_at = Some(Instant::now());
+            hosted.end();
             let waiters = std::mem::take(&mut hosted.waiters);
             for waiter in waiters {
                 let resp = hosted_poll_response(hosted, waiter.after_seq);
@@ -1396,37 +1539,7 @@ impl Server {
                 }
             }
 
-            let mut drained = Vec::new();
-            if let Some(session) = hosted.session.as_ref().and_then(SessionLifecycle::session) {
-                for _ in 0..256 {
-                    let Ok(event) = session.events().try_recv() else {
-                        break;
-                    };
-                    drained.push(event);
-                }
-            }
-            if !drained.is_empty() {
-                let mut closed = false;
-                for event in drained {
-                    match &event {
-                        SessionEvent::TurnEnded { .. } => {
-                            hosted.turn_active = false;
-                            hosted.ended_at = Some(now);
-                        }
-                        SessionEvent::Closed { .. } => {
-                            closed = true;
-                        }
-                        _ => {}
-                    }
-                    push_hosted_event(hosted, &event);
-                }
-                if closed {
-                    hosted.turn_active = false;
-                    hosted.done = true;
-                    hosted.ended_at = Some(now);
-                    hosted.session = None;
-                }
-            }
+            take_events(hosted, now, 256);
 
             let mut waiting = Vec::new();
             let current_waiters = std::mem::take(&mut hosted.waiters);
@@ -1540,6 +1653,43 @@ impl Server {
             },
             ids,
         ))
+    }
+}
+
+/// Take up to `at_most` of what `hosted`'s Session sent into its events,
+/// for its caller to poll.
+fn take_events(hosted: &mut HostedSubagent, now: Instant, at_most: usize) {
+    let mut drained = Vec::new();
+    if let Some(session) = hosted.session.as_ref().and_then(SessionLifecycle::session) {
+        while drained.len() < at_most {
+            let Ok(event) = session.events().try_recv() else {
+                break;
+            };
+            drained.push(event);
+        }
+    }
+    if drained.is_empty() {
+        return;
+    }
+    let mut closed = false;
+    for event in drained {
+        match &event {
+            SessionEvent::TurnEnded { .. } => {
+                hosted.turn_active = false;
+                hosted.ended_at = Some(now);
+            }
+            SessionEvent::Closed { .. } => {
+                closed = true;
+            }
+            _ => {}
+        }
+        push_hosted_event(hosted, &event);
+    }
+    if closed {
+        hosted.turn_active = false;
+        hosted.done = true;
+        hosted.ended_at = Some(now);
+        hosted.session = None;
     }
 }
 

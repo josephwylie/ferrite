@@ -159,6 +159,7 @@ impl Engine {
     /// registering a Thread in the Store or Roster. Used by both local managed
     /// subagents and remote peer subagent hosting.
     pub fn spawn_ephemeral_session(&mut self, request: SpawnRequest) -> io::Result<SessionLifecycle> {
+        self.refuse_while_restarting()?;
         self.spawner.start(request)
     }
 

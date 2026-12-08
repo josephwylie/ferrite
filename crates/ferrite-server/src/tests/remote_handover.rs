@@ -248,3 +248,173 @@ fn a_caller_whose_restart_fails_follows_its_remote_subagent_on() {
     assert_eq!(caller.server.join().unwrap(), 0);
     logged_once(&caller.dir, thread, &["BEFORE ", "AFTER"], 0);
 }
+
+/// The machine `pc`, its Server built as `configure` says.
+fn host_configured(name: &str, configure: Configure) -> Harness {
+    let host = serve_configured(scratch(name), None, Tuning::default(), configure);
+    write_settings(&host.dir, false);
+    host
+}
+
+/// Ask `host` for its Subagent `id`'s events, as a caller polls them.
+fn hosted(host: &Harness, id: &str) -> serde_json::Value {
+    let params = serde_json::json!({ "subagent": id, "after_seq": 0, "timeout_ms": 0 });
+    call(host).answer("1", "subagent.host_poll", params)
+}
+
+/// Restart `host`, and take what it hands over as `take` says: as a
+/// successor takes it, or not at all. The caller's link reaches the
+/// Server that replaces it from then on; `meanwhile` runs while no Server
+/// is there.
+fn restart_host(
+    host: Harness,
+    link: &Link,
+    take: impl FnOnce(Taken) -> Taken,
+    meanwhile: impl FnOnce(),
+) -> Harness {
+    let mut window = attach(&host.address);
+    let reply = window.command(1, Op::Restart { when: When::Now });
+    assert!(matches!(reply, ServerMessage::Reply { error: None, .. }), "{reply:?}");
+    let Relaunched { taken, .. } = host.relaunched.recv_timeout(PATIENCE).unwrap();
+    until_let_go(&mut window);
+    meanwhile();
+    let next = host.dir.join("next");
+    let successor = serve_successor(host, take(taken), &next);
+    *link.api.lock().unwrap() = successor.api.clone();
+    successor
+}
+
+/// Mid-turn, a restart of the Server that hosts a Subagent for a Thread
+/// on another machine hands the Subagent over: its provider runs on, the
+/// caller asks again through the gap and takes what it said meanwhile
+/// once, a Decision it asks after the restart is answered there, a
+/// follow-up reaches it, the next Subagent hosted is given a new id, and
+/// `stop` still stops it.
+#[test]
+fn a_restart_of_its_host_hands_a_remote_subagent_over_mid_turn() {
+    let pc = host("handover-host");
+    let link = Link::to(&pc);
+    let caller = linked("handover-host-caller", &link, Box::new(|_| {}));
+    let mut window = attach(&caller.address);
+    let (thread, _agent) = open(&mut window, &caller);
+    window.watch(thread, None);
+    let sub_id = spawn_remote(&caller, thread, &pc.dir);
+    let remote = pc.sessions.recv_timeout(PATIENCE).unwrap();
+    until("its task reached the host", || told(&pc, TASK));
+    remote.send(text("BEFORE ")).unwrap();
+    window.until(subagent_said(thread, "BEFORE"));
+
+    let pc = restart_host(pc, &link, |taken| taken, || {
+        remote.send(text("DURING ")).unwrap();
+    });
+    window.until(subagent_said(thread, "DURING"));
+    assert!(pc.sessions.try_recv().is_err(), "its Session was not started again");
+
+    remote.send(decision()).unwrap();
+    let handle = pending_handle(&mut window, thread, None);
+    let answered = window.command(2, allow(thread, &handle));
+    assert!(matches!(answered, ServerMessage::Reply { error: None, .. }), "{answered:?}");
+    until("the answer reached the host's provider", || {
+        pc.answers.lock().unwrap().iter().any(|(id, _)| id == "perm_01")
+    });
+    remote.send(text("AFTER")).unwrap();
+    remote.send(completed()).unwrap();
+    window.until(|window| {
+        subagent(window, thread).is_some_and(|(status, _)| status == AgentStatus::Idle)
+    });
+    let (_, said) = subagent(&window, thread).unwrap();
+    assert_eq!(said.matches("BEFORE").count(), 1, "{said}");
+    assert_eq!(said.matches("DURING").count(), 1, "{said}");
+    let at = |text| said.find(text).unwrap();
+    assert!(at("BEFORE") < at("DURING") && at("DURING") < at("AFTER"), "{said}");
+    follow_up(&caller, thread, &sub_id, "Check again");
+    until("the follow-up reached the host's provider", || told(&pc, "Check again"));
+
+    let second = spawn_remote(&caller, thread, &pc.dir);
+    let _second_remote = pc.sessions.recv_timeout(PATIENCE).unwrap();
+    let first = hosted(&pc, "rsub-1");
+    assert!(first.to_string().contains("BEFORE"), "the first keeps its id: {first}");
+    let next = hosted(&pc, "rsub-2");
+    assert!(next["result"]["events"].is_array(), "the next has a new one: {next}");
+
+    for id in [&sub_id, &second] {
+        let stopped = call_as_agent(
+            &caller,
+            thread,
+            "tools.call",
+            serde_json::json!({
+                "tool": "subagent_stop",
+                "arguments": { "subagentId": id }
+            }),
+        );
+        assert_eq!(stopped["result"]["is_error"], false, "{stopped}");
+    }
+    until("the host stopped its Session", || remote.send(text("UNHEARD")).is_err());
+    window.command(5, Op::Stop { when: When::Now });
+    assert_eq!(caller.server.join().unwrap(), 0);
+    logged_once(&caller.dir, thread, &["BEFORE ", "DURING ", "AFTER"], 2);
+}
+
+/// A host whose restart fails thaws its hosted Subagent in place: the
+/// caller's poll, asked before the restart, is answered when the Subagent
+/// speaks again, and the turn ends with each event once.
+#[test]
+fn a_host_whose_restart_fails_hosts_its_subagent_on() {
+    let pc = host_configured(
+        "handover-host-fails",
+        Box::new(|server| {
+            server.relaunch = Box::new(|_, _| Err(io::Error::other("no successor")));
+        }),
+    );
+    let link = Link::to(&pc);
+    let caller = linked("handover-host-fails-caller", &link, Box::new(|_| {}));
+    let mut window = attach(&caller.address);
+    let (thread, _agent) = open(&mut window, &caller);
+    window.watch(thread, None);
+    let sub_id = spawn_remote(&caller, thread, &pc.dir);
+    let remote = pc.sessions.recv_timeout(PATIENCE).unwrap();
+    until("its task reached the host", || told(&pc, TASK));
+    remote.send(text("BEFORE ")).unwrap();
+    window.until(subagent_said(thread, "BEFORE"));
+
+    let mut at_host = attach(&pc.address);
+    at_host.command(1, Op::Restart { when: When::Now });
+    at_host.until(|window| !window.notices.is_empty());
+    assert_eq!(at_host.notices, vec![ferrite_core::protocol::NOT_RESTARTED.to_string()]);
+    remote.send(text("AFTER")).unwrap();
+    remote.send(completed()).unwrap();
+    window.until(|window| {
+        subagent(window, thread).is_some_and(|(status, _)| status == AgentStatus::Idle)
+    });
+    let (_, said) = subagent(&window, thread).unwrap();
+    assert_eq!(said.matches("BEFORE").count(), 1, "{said}");
+    assert!(said.find("BEFORE").unwrap() < said.find("AFTER").unwrap(), "{said}");
+    follow_up(&caller, thread, &sub_id, "Check again");
+    until("the follow-up reached the host's provider", || told(&pc, "Check again"));
+}
+
+/// A host that restarts without handing its Subagents over, as a
+/// `ferrited` from before this hand-over does, knows the Subagent no
+/// more: the caller's Subagent ends its turn, failed, and does not wait
+/// on it.
+#[test]
+fn a_host_that_restarts_without_handing_over_ends_the_subagents_turn() {
+    let pc = host("handover-host-older");
+    let link = Link::to(&pc);
+    let caller = linked("handover-host-older-caller", &link, Box::new(|_| {}));
+    let mut window = attach(&caller.address);
+    let (thread, _agent) = open(&mut window, &caller);
+    window.watch(thread, None);
+    spawn_remote(&caller, thread, &pc.dir);
+    let remote = pc.sessions.recv_timeout(PATIENCE).unwrap();
+    until("its task reached the host", || told(&pc, TASK));
+    remote.send(text("BEFORE ")).unwrap();
+    window.until(subagent_said(thread, "BEFORE"));
+
+    let _pc = restart_host(pc, &link, |_| Taken::default(), || {});
+    window.until(|window| {
+        subagent(window, thread).is_some_and(|(status, _)| status == AgentStatus::Failed)
+    });
+    let (_, said) = subagent(&window, thread).unwrap();
+    assert!(said.contains("No hosted subagent"), "{said}");
+}
