@@ -1,9 +1,10 @@
 //! Keeping a Server running, from the window's side (ADR 0025): find the
 //! one that answers for a Store, or start one that outlives the window.
 
+use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::restart;
@@ -16,9 +17,9 @@ const POLL: Duration = Duration::from_millis(25);
 
 /// Make sure a Server answers for the Store in `store`: when nothing does,
 /// start `executable server` detached — its own process group, no stdio,
-/// so it lives on when the window goes — and wait for it to listen. In a
-/// restart's gap (ADR 0054) it waits for the successor instead: a Server
-/// started then would take the Store from it.
+/// so it lives on when the window goes, or not at all — and wait for it to
+/// listen. In a restart's gap (ADR 0054) it waits for the successor
+/// instead: a Server started then would take the Store from it.
 pub fn ensure_running(store: &Path, executable: &Path) -> io::Result<()> {
     let address = link::address(store);
     let api = link::api_address(store);
@@ -45,17 +46,25 @@ pub fn ensure_running(store: &Path, executable: &Path) -> io::Result<()> {
 
 /// Wait up to [`START`] for a Server to answer at `address`.
 fn answers(address: &Path) -> io::Result<()> {
-    let deadline = Instant::now() + START;
+    poll_until(Instant::now() + START, |_| link::connect(address).map(drop)).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("the Ferrite server did not start: {error}"),
+        )
+    })
+}
+
+/// Try `attempt`, given the time left, every [`POLL`] until it succeeds
+/// or `deadline` passes: its last result.
+pub fn poll_until<T>(
+    deadline: Instant,
+    mut attempt: impl FnMut(Duration) -> io::Result<T>,
+) -> io::Result<T> {
     loop {
-        match link::connect(address) {
-            Ok(_) => return Ok(()),
-            Err(error) if Instant::now() >= deadline => {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    format!("the Ferrite server did not start: {error}"),
-                ))
-            }
-            Err(_) => std::thread::sleep(POLL),
+        let left = deadline.saturating_duration_since(Instant::now());
+        match attempt(left) {
+            Err(_) if !left.is_zero() => std::thread::sleep(POLL),
+            done => return done,
         }
     }
 }
@@ -68,20 +77,37 @@ fn operators_store(store: &Path) -> bool {
         .is_some_and(|home| Path::new(&home).join(".ferrite").join("threads") == store)
 }
 
-/// Start `executable server …` so it outlives this process.
+/// Start `executable server …` so it outlives this process. A job this
+/// process cannot leave (Windows) refuses it: a Server started inside the
+/// job would end with it.
 pub fn start_detached(executable: &Path, args: &[&str]) -> io::Result<()> {
-    let mut child = spawn_detached(executable, args)?;
+    let mut child = detached(executable, args).spawn()?;
     // Reaped whenever it ends, which is meant to be after this process.
     std::thread::spawn(move || child.wait());
     Ok(())
 }
 
-/// [`start_detached`], its process kept: a restart that hands its boot
-/// to the Server it starts needs a handle to that process.
-pub fn spawn_detached<A: AsRef<std::ffi::OsStr>>(
-    executable: &Path,
-    args: &[A],
-) -> io::Result<std::process::Child> {
+/// This Server's successor (ADR 0054), started as [`start_detached`]
+/// starts a Server, its process kept for the hand-off. A job this process
+/// cannot leave keeps the successor too: this Server lives in it already,
+/// so the successor lives no shorter than this one would have.
+pub fn spawn_successor<A: AsRef<OsStr>>(executable: &Path, args: &[A]) -> io::Result<Child> {
+    let mut command = detached(executable, args);
+    #[cfg(windows)]
+    match command.spawn() {
+        Err(error) if refused_by_job(&error) => {
+            use std::os::windows::process::CommandExt;
+            crate::log!("server: the successor starts inside this process's job");
+            command.creation_flags(DETACHED);
+        }
+        spawned => return spawned,
+    }
+    command.spawn()
+}
+
+/// `executable server args…` detached: no stdio, and its own session on
+/// Unix, out of this process's job on Windows.
+fn detached<A: AsRef<OsStr>>(executable: &Path, args: &[A]) -> Command {
     let mut command = Command::new(executable);
     command
         .arg("server")
@@ -108,24 +134,30 @@ pub fn spawn_detached<A: AsRef<std::ffi::OsStr>>(
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-        const ERROR_ACCESS_DENIED: i32 = 5;
-        let detached = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
-        command.creation_flags(detached | CREATE_BREAKAWAY_FROM_JOB);
-        match command.spawn() {
-            // A job that does not let this process break away refuses: the
-            // Server starts inside it, and lives as long as the job lets it.
-            Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED) => {
-                crate::log!("server: starting inside this process's job, which it cannot leave");
-                command.creation_flags(detached);
-            }
-            spawned => return spawned,
-        }
+        command.creation_flags(DETACHED | CREATE_BREAKAWAY_FROM_JOB);
     }
-    command.spawn()
+    command
+}
+
+/// `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`.
+#[cfg(windows)]
+const DETACHED: u32 = 0x0000_0008 | 0x0000_0200 | 0x0800_0000;
+
+/// Whether `error` is a job's refusal to let this process's child leave
+/// it: access denied while this process is in a job. Any other denial is
+/// denied again without the flag, so it is never hidden.
+#[cfg(windows)]
+fn refused_by_job(error: &io::Error) -> bool {
+    use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    let mut in_job = 0;
+    // SAFETY: the pseudo-handle of this process needs no closing, a null
+    // job asks of any job, and `in_job` outlives the call.
+    error.raw_os_error() == Some(ERROR_ACCESS_DENIED)
+        && unsafe { IsProcessInJob(GetCurrentProcess(), std::ptr::null_mut(), &mut in_job) } != 0
+        && in_job != 0
 }
 
 /// The LaunchAgent's label, and the Run key's value name on Windows.
@@ -686,6 +718,43 @@ mod tests {
             ensure_running(&store, none).is_err(),
             "a Server is started, which fails here"
         );
+    }
+
+    /// In a job that lets nothing leave it, a Server started detached is
+    /// refused rather than started to end with the job. A successor starts
+    /// inside it: its predecessor lives there already.
+    #[cfg(windows)]
+    #[test]
+    fn only_a_successor_starts_inside_a_job_it_cannot_leave() {
+        use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        // The job holds this process for good: a process of its own.
+        const PROBE: &str = "FERRITE_JOB_PROBE";
+        if std::env::var_os(PROBE).is_none() {
+            let status = Command::new(std::env::current_exe().unwrap())
+                .arg("server::agent::tests::only_a_successor_starts_inside_a_job_it_cannot_leave")
+                .args(["--exact", "--nocapture"])
+                .env(PROBE, "1")
+                .status()
+                .unwrap();
+            assert!(status.success(), "the probe in its job failed");
+            return;
+        }
+        // SAFETY: a fresh job with no limits, so none lets a process
+        // leave it; this process's pseudo-handle needs no closing.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            assert!(!job.is_null(), "{}", io::Error::last_os_error());
+            let assigned = AssignProcessToJobObject(job, GetCurrentProcess());
+            assert_ne!(assigned, 0, "{}", io::Error::last_os_error());
+        }
+        let root = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        let program = root.join("System32").join("whoami.exe");
+        let refused = start_detached(&program, &[]).expect_err("refused, not started in the job");
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
+        let mut successor =
+            spawn_successor(&program, &[] as &[&str]).expect("the successor starts");
+        successor.wait().unwrap();
     }
 
     fn spelled(program: &str, args: &[&str]) -> String {

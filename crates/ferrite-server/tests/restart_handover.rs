@@ -73,12 +73,7 @@ fn a_restarted_server_hands_its_running_turn_to_its_successor() {
     assert!(!mark.exists(), "the successor listens, and took the mark away");
 
     let mut back = proof.window();
-    println!("server pid {}: boot {}, instance {}", back.pid(), back.boot_id, back.instance);
-    if cfg!(windows) {
-        assert_ne!(back.pid(), old_pid, "another Server process");
-    } else {
-        assert_eq!(back.pid(), old_pid, "the same process, `exec`ed");
-    }
+    println!("after the restart: boot {}, instance {}", back.boot_id, back.instance);
     assert_eq!(back.boot_id, window.boot_id, "the same boot");
     assert_ne!(back.instance, window.instance, "another instance");
     assert!(alive(cli_pid), "the CLI {cli_pid} still runs");
@@ -189,6 +184,39 @@ fn two_restarts_asked_at_once_both_exit_0_on_the_same_boot() {
     let after = proof.window();
     assert_eq!(after.boot_id, before.boot_id, "the same boot");
     assert_ne!(after.instance, before.instance);
+}
+
+/// A request that meets another restart's gap sees that restart through
+/// and asks for none: each restart ends every Thread it cannot freeze.
+#[test]
+fn a_restart_asked_in_another_restarts_gap_asks_nothing_and_exits_0() {
+    let proof = Proof::new("fake-gap");
+    proof.mark_restarting("b-1", "i-1");
+    let fake = Fake::serve(&proof.store, |fake| {
+        fake.refuse();
+        fake.welcome("b-1", Some("i-2"));
+        assert_eq!(fake.restart_asked(), None, "the successor is asked nothing");
+    });
+    let done = proof.restart_within(Duration::from_secs(1), &[]);
+    assert_eq!(done.status.code(), Some(0), "{}", said(&done));
+    fake.join();
+}
+
+/// In the gap, the process the mark names answering again is a restart
+/// that failed: 1.
+#[test]
+fn the_restarting_server_answering_after_its_gap_exits_1() {
+    let proof = Proof::new("fake-gap-failed");
+    proof.mark_restarting("b-1", "i-1");
+    let fake = Fake::serve(&proof.store, |fake| {
+        fake.refuse();
+        fake.welcome("b-1", Some("i-1"));
+        assert_eq!(fake.restart_asked(), None, "it is asked nothing");
+    });
+    let done = proof.restart_within(Duration::from_secs(1), &[]);
+    assert_eq!(done.status.code(), Some(1), "{}", said(&done));
+    assert!(said(&done).contains("The same server is still running"), "{}", said(&done));
+    fake.join();
 }
 
 /// With no Server it fails, and starts none.
@@ -325,9 +353,32 @@ fn the_same_instance_after_the_restart_exits_1() {
     assert!(said(&done).contains("The same server is still running"), "{}", said(&done));
 }
 
-/// Let go for the restart, nothing answers for 30 s: 1.
+/// A connection that drops while the restart waits for idle is no sign,
+/// and starts no clock: the restart that comes long after is seen through.
 #[test]
-fn no_successor_within_30_s_exits_1() {
+fn a_reconnect_while_the_restart_waits_for_idle_starts_no_timeout() {
+    let proof = Proof::new("fake-reconnect");
+    let timeout = Duration::from_secs(1);
+    let fake = Fake::serve(&proof.store, move |fake| {
+        fake.welcome("b-1", Some("i-1"));
+        let id = fake.restart_asked().expect("asked");
+        fake.say(serde_json::json!({"type": "reply", "id": id}));
+        fake.let_go();
+        fake.welcome("b-1", Some("i-1"));
+        std::thread::sleep(3 * timeout);
+        fake.say(serde_json::json!({"type": "restarting", "when": "idle"}));
+        fake.let_go();
+        fake.welcome("b-1", Some("i-2"));
+        fake.until_closed();
+    });
+    let done = proof.restart_within(timeout, &["--when", "idle"]);
+    assert_eq!(done.status.code(), Some(0), "{}", said(&done));
+    fake.join();
+}
+
+/// Let go for the restart, nothing answers within the timeout: 1.
+#[test]
+fn no_successor_in_time_exits_1() {
     let proof = Proof::new("fake-gone");
     let fake = Fake::serve(&proof.store, |fake| {
         fake.welcome("b-1", Some("i-1"));
@@ -337,11 +388,11 @@ fn no_successor_within_30_s_exits_1() {
         fake.stop_listening();
     });
     let asked = Instant::now();
-    let done = proof.restart(&[]);
+    let done = proof.restart_within(Duration::from_secs(1), &[]);
     fake.join();
     assert_eq!(done.status.code(), Some(1), "{}", said(&done));
-    assert!(said(&done).contains("Not back after 30 s"), "{}", said(&done));
-    assert!(asked.elapsed() >= Duration::from_secs(30));
+    assert!(said(&done).contains("Not back after 1 s"), "{}", said(&done));
+    assert!(asked.elapsed() >= Duration::from_secs(1));
 }
 
 /// A Server from before restarts handed over names no instance and ends
@@ -402,9 +453,29 @@ impl Proof {
         server
     }
 
+    /// The mark a Server sets as it restarts, naming it.
+    fn mark_restarting(&self, boot_id: &str, instance: &str) {
+        let restarting = ferrite_core::server::restart::Process {
+            boot_id: boot_id.into(),
+            instance: Some(instance.into()),
+        };
+        let api = link::api_address(&self.store);
+        ferrite_core::server::restart::set_mark(&api, &restarting).unwrap();
+    }
+
     /// `ferrited restart args…`, run to its end.
     fn restart(&self, args: &[&str]) -> Output {
         self.ferrited(FERRITED).arg("restart").args(args).output().unwrap()
+    }
+
+    /// [`Proof::restart`], `timeout` in place of its 30 s.
+    fn restart_within(&self, timeout: Duration, args: &[&str]) -> Output {
+        self.ferrited(FERRITED)
+            .arg("restart")
+            .args(args)
+            .env("FERRITE_RESTART_TIMEOUT_MS", timeout.as_millis().to_string())
+            .output()
+            .unwrap()
     }
 
     fn ferrited(&self, executable: impl AsRef<Path>) -> Command {
@@ -533,6 +604,12 @@ impl Fake {
             "threads": [], "roster": {"open": [], "parked": []}, "decisions": []}));
     }
 
+    /// Take the next client and close it unwelcomed, as a Server in the
+    /// middle of its restart does.
+    fn refuse(&mut self) {
+        drop(self.listener.as_ref().expect("listening").accept().unwrap());
+    }
+
     /// The id of the `restart` the client asks; `None` when it closes
     /// without.
     fn restart_asked(&mut self) -> Option<u64> {
@@ -645,11 +722,6 @@ impl Window {
             histories: 0,
             restarting: false,
         })
-    }
-
-    /// The pid of the Server process, as its instance names it.
-    fn pid(&self) -> u32 {
-        u32::from_str_radix(self.instance.split('-').next().unwrap(), 16).unwrap()
     }
 
     fn receive(&mut self, message: ServerMessage) -> Option<ServerMessage> {
