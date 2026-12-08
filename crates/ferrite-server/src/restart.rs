@@ -96,7 +96,12 @@ fn restart(store: &Path, when: When, timeout: Duration) -> Result<(), String> {
     let mut let_go = false;
     loop {
         hear(&mut client, back_by.or(asked), &mut let_go, timeout)?;
-        let until = *back_by.get_or_insert_with(|| Instant::now() + timeout);
+        // A connection that dropped before the Server let go is sought as
+        // long, but starts no clock: the restart may still wait for idle.
+        let until = back_by.unwrap_or_else(|| Instant::now() + timeout);
+        if let_go {
+            back_by = Some(until);
+        }
         let (attached, reached) = seek(&address, until)
             .map_err(|error| format!("Not back after {} s ({error})", timeout.as_secs()))?;
         match from.back(&reached, let_go) {

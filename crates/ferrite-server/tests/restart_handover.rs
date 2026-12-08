@@ -320,6 +320,29 @@ fn the_same_instance_after_the_restart_exits_1() {
     assert!(said(&done).contains("The same server is still running"), "{}", said(&done));
 }
 
+/// A connection that drops while the restart waits for idle is no sign,
+/// and starts no clock: the restart that comes long after is seen through.
+#[test]
+fn a_reconnect_while_the_restart_waits_for_idle_starts_no_timeout() {
+    let proof = Proof::new("fake-reconnect");
+    let timeout = Duration::from_secs(1);
+    let fake = Fake::serve(&proof.store, move |fake| {
+        fake.welcome("b-1", Some("i-1"));
+        let id = fake.restart_asked().expect("asked");
+        fake.say(serde_json::json!({"type": "reply", "id": id}));
+        fake.let_go();
+        fake.welcome("b-1", Some("i-1"));
+        std::thread::sleep(3 * timeout);
+        fake.say(serde_json::json!({"type": "restarting", "when": "idle"}));
+        fake.let_go();
+        fake.welcome("b-1", Some("i-2"));
+        fake.until_closed();
+    });
+    let done = proof.restart_within(timeout, &["--when", "idle"]);
+    assert_eq!(done.status.code(), Some(0), "{}", said(&done));
+    fake.join();
+}
+
 /// Let go for the restart, nothing answers within the timeout: 1.
 #[test]
 fn no_successor_in_time_exits_1() {
