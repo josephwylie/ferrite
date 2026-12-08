@@ -4,7 +4,9 @@
 //! date when the act returns. An ask (`Ask`, ADR 0041), a first send and a
 //! file search answer later.
 //! When the Server goes, the window keeps what it drew and attaches again
-//! in the background, resuming each Thread where it left off.
+//! in the background, resuming each Thread where it left off. What the
+//! operator sends while a restart is under way is held and sent once the
+//! window reaches the Server that took over the boot (ADR 0054).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
@@ -52,7 +54,68 @@ pub(super) type Answer = Box<dyn FnOnce(Result<Option<Done>, WireError>) + Send>
 struct Waiting {
     answer: Answer,
     by: Option<Instant>,
+    /// The act itself, when a restart must not lose it (`kept`).
+    act: Option<Act>,
 }
+
+/// An act of the operator's that a restart must not lose: a prompt, a
+/// queued prompt or a Decision's answer (`kept`), the boot it was made
+/// on, and whether the Server it went to takes it a second time as the
+/// first (`once`).
+struct Act {
+    op: Op,
+    boot: String,
+    once: bool,
+}
+
+/// An act held through a restart: sent once the window reaches the Server
+/// that took over its boot, or answered that it was not.
+struct Held {
+    act: Act,
+    answer: Answer,
+    /// It went out on a connection that closed before its reply: the
+    /// Server may have taken it. Sent again only where each side takes a
+    /// second as the first.
+    cut: bool,
+}
+
+impl Held {
+    /// Not sent after all: `why`, and whether it may have arrived.
+    fn give_back(self, why: &str) {
+        let error = if self.cut {
+            gone(why)
+        } else {
+            WireError {
+                code: ErrorCode::Restarting,
+                message: format!("{why}; this was not sent"),
+            }
+        };
+        (self.answer)(Err(error));
+    }
+}
+
+/// Whether a restart holds `op`: what the operator says to an agent.
+fn kept(op: &Op) -> bool {
+    matches!(op, Op::Send { .. } | Op::Queue { .. } | Op::Answer { .. })
+}
+
+/// Whether a Server takes `op` a second time as the first: an answer
+/// always (its Decision's handle answers once; a second reads already
+/// answered, which the window takes as no news), a prompt by its id where
+/// the Server says it does (`Capability::PromptIds`).
+fn once(op: &Op, prompt_ids: bool) -> bool {
+    match op {
+        Op::Answer { .. } => true,
+        Op::Send { prompt_id, .. } | Op::Queue { prompt_id, .. } => {
+            prompt_ids && prompt_id.is_some()
+        }
+        _ => false,
+    }
+}
+
+/// Why acts held through a restart go back when the Server came back on
+/// another boot: its Sessions did not carry on.
+const NEW_BOOT: &str = "the Ferrite server restarted without carrying its agents over";
 
 /// How long an act waits for the Server's reply, and an ask (`ask_in_time`)
 /// before it is answered that the Server did not answer.
@@ -206,6 +269,8 @@ struct Attachment {
     started: Instant,
     /// It welcomed this connection with `Capability::ForkOf`.
     names_fork_owners: bool,
+    /// It welcomed this connection with `Capability::PromptIds`.
+    prompt_ids: bool,
 }
 
 pub(crate) struct Remote {
@@ -244,6 +309,10 @@ pub(crate) struct Remote {
     /// Commands whose reply the window takes later, each with where its
     /// answer goes and by when (`ask`, `ask_in_time`).
     answers: BTreeMap<u64, Waiting>,
+    /// The operator's acts a restart caught, in the order made: sent once
+    /// the window reaches the Server that took over their boot, answered
+    /// otherwise. Kept only while the restart reads `Restarting`.
+    held: VecDeque<Held>,
     /// `review_read`s in flight, by command.
     reviews: BTreeMap<u64, Review>,
     watching: BTreeSet<ThreadId>,
@@ -280,6 +349,7 @@ impl Remote {
             abandoned: Vec::new(),
             searches: BTreeMap::new(),
             answers: BTreeMap::new(),
+            held: VecDeque::new(),
             reviews: BTreeMap::new(),
             watching: BTreeSet::new(),
             rendered: ferrite_core::doorbell::channel(),
@@ -687,6 +757,7 @@ impl Remote {
                     let _ = answer.send(read);
                 }),
                 by: None,
+                act: None,
             },
         );
     }
@@ -832,16 +903,85 @@ impl Remote {
             boot,
             started,
             names_fork_owners: capabilities.contains(&Capability::ForkOf),
+            prompt_ids: capabilities.contains(&Capability::PromptIds),
         });
         self.backoff = RETRY_FIRST;
         self.attention = None;
         self.watching.clear();
         ferrite_core::log!("attached to the Ferrite server, boot {}", snapshot.boot_id);
+        self.release_held();
         Some(Arrival::Attached { snapshot })
     }
 
+    /// Attached again: each act a restart held goes out now, in the order
+    /// made and before anything made after, where this Server carries on
+    /// its boot and the restart did not fail. One the restart cut off goes
+    /// out only where both Servers take a second as the first. Any other
+    /// is answered that it was not sent.
+    fn release_held(&mut self) {
+        let Some(attachment) = &self.attachment else {
+            return;
+        };
+        let (boot, prompt_ids) = (attachment.boot_id.clone(), attachment.prompt_ids);
+        let failed = match self.restart() {
+            Some(ServerRestart::Failed { reason }) => Some(not_restarted(reason)),
+            _ => None,
+        };
+        for held in std::mem::take(&mut self.held) {
+            if let Some(why) = &failed {
+                held.give_back(why);
+            } else if held.act.boot != boot {
+                held.give_back(NEW_BOOT);
+            } else if held.cut && !(held.act.once && once(&held.act.op, prompt_ids)) {
+                held.give_back("the Ferrite server restarted");
+            } else {
+                let Held { act, answer, .. } = held;
+                self.send_kept(act.op, answer);
+            }
+        }
+    }
+
+    /// Send an act a restart must not lose: its reply is waited for, and a
+    /// connection that closes first holds it, as `detach` decides.
+    fn send_kept(&mut self, op: Op, answer: Answer) {
+        let Some(attachment) = &self.attachment else {
+            return;
+        };
+        let act = Act {
+            once: once(&op, attachment.prompt_ids),
+            boot: attachment.boot_id.clone(),
+            op: op.clone(),
+        };
+        match self.send_command(op) {
+            Ok(id) => {
+                self.answers.insert(
+                    id,
+                    Waiting {
+                        answer,
+                        by: Some(ferrite_core::clock::instant() + REPLY_WAIT),
+                        act: Some(act),
+                    },
+                );
+            }
+            Err(_) => self.held.push_back(Held {
+                act,
+                answer,
+                cut: true,
+            }),
+        }
+    }
+
+    /// Answer every held act that it was not sent, for `why`.
+    fn give_back_held(&mut self, why: &str) {
+        for held in std::mem::take(&mut self.held) {
+            held.give_back(why);
+        }
+    }
+
     /// The connection is gone: what was in flight is answered here, since
-    /// the Server will not answer it. Nothing is sent again.
+    /// the Server will not answer it, and nothing is sent again. Only the
+    /// operator's acts a restart caught are held, ahead of any held
+    /// already, until the window reaches the Server that takes over.
     fn detach(&mut self, reason: &str) {
         if self.attachment.take().is_none() {
             return;
@@ -851,7 +991,21 @@ impl Remote {
         self.retry_at = Instant::now();
         self.watching.clear();
         self.searches.clear();
-        self.answers.clear();
+        let cut = std::mem::take(&mut self.answers)
+            .into_values()
+            .filter_map(|waiting| {
+                Some(Held {
+                    act: waiting.act?,
+                    answer: waiting.answer,
+                    cut: true,
+                })
+            })
+            .collect::<VecDeque<_>>();
+        let later = std::mem::replace(&mut self.held, cut);
+        self.held.extend(later);
+        if self.restart() != Some(&ServerRestart::Restarting) {
+            self.give_back_held(reason);
+        }
         self.reviews.clear();
         self.abandon_starting();
     }
@@ -1157,6 +1311,21 @@ impl Link for Remote {
         if gone {
             self.detach("the Ferrite server went away");
         }
+        // A restart that failed or timed out while the window was away
+        // gives back what it held.
+        if self.attachment.is_none() && !self.held.is_empty() {
+            match self.restart() {
+                Some(ServerRestart::Restarting) => {}
+                Some(ServerRestart::Failed { reason }) => {
+                    let why = not_restarted(reason);
+                    self.give_back_held(&why);
+                }
+                _ => {
+                    let why = self.detached.clone();
+                    self.give_back_held(&why);
+                }
+            }
+        }
         arrivals.append(&mut self.abandoned);
         arrivals
     }
@@ -1246,7 +1415,28 @@ impl Link for Remote {
     /// included (ADR 0041): sent now, and answered as it comes or, without
     /// a reply in `REPLY_WAIT`, that the Server did not answer in time. It
     /// never waits: a send that cannot go is answered at once.
+    /// A prompt, a queued prompt or a Decision's answer made while the
+    /// Server is away for a restart is held instead, looking sent, and goes
+    /// out once the window reaches the Server that takes over (ADR 0054).
     fn ask_act(&mut self, op: Op, answer: Answer) {
+        if kept(&op) {
+            if self.attachment.is_some() {
+                return self.send_kept(op, answer);
+            }
+            let boot = self.last.as_ref().map(|last| last.boot_id.clone());
+            if let Some(boot) = boot.filter(|_| self.restart() == Some(&ServerRestart::Restarting)) {
+                self.held.push_back(Held {
+                    act: Act {
+                        op,
+                        boot,
+                        once: false,
+                    },
+                    answer,
+                    cut: false,
+                });
+                return;
+            }
+        }
         match self.send_command(op) {
             Ok(id) => {
                 self.answers.insert(
@@ -1254,6 +1444,7 @@ impl Link for Remote {
                     Waiting {
                         answer,
                         by: Some(ferrite_core::clock::instant() + REPLY_WAIT),
+                        act: None,
                     },
                 );
             }
@@ -1756,6 +1947,11 @@ fn hello(attach: &Attach) -> ClientMessage {
         client: attach.client.clone(),
         capabilities,
     }
+}
+
+/// Why what a failed restart held goes back.
+fn not_restarted(reason: &str) -> String {
+    format!("Ferrite did not restart: {reason}")
 }
 
 /// An act in flight when the connection went: the Server may have taken

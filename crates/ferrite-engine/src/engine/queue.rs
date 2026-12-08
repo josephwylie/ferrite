@@ -106,6 +106,14 @@ impl Queue {
     pub fn pending(&self) -> bool {
         !self.items.is_empty() || !self.admitting.is_empty()
     }
+    /// Whether a prompt went to the provider under client id `id`: queued,
+    /// on its way into the queue, or picked up or sent as a turn.
+    pub fn took(&self, id: &str) -> bool {
+        self.metadata.pending.contains_key(id)
+            || self.admitting.iter().any(|admitting| admitting == id)
+            || self.metadata.consumed.iter().any(|consumed| consumed == id)
+            || self.items.iter().any(|item| item.client_id == id)
+    }
     pub fn prepare(&mut self, id: &str, text: &str) -> io::Result<()> {
         self.admitting.push(id.into());
         self.metadata.pending.insert(id.into(), text.into());

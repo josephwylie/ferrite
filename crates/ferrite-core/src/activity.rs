@@ -2321,6 +2321,13 @@ impl<'a> ActivityView<'a> {
     pub fn canonical_subject(self, subject: &Subject) -> Subject {
         self.activity.resolve_subject(subject)
     }
+    /// Whether a prompt went out under `id` (its `prompt_id`), as far back
+    /// as the Activity still holds.
+    pub fn sent_prompt(self, id: &str) -> bool {
+        self.activity.main.records.iter().rev().any(|record| {
+            matches!(&record.input, Input::PromptObservation { prompt_id: Some(sent), .. } if sent == id)
+        })
+    }
     pub fn main(self) -> SubjectView<'a> {
         SubjectView {
             state: &self.activity.main,

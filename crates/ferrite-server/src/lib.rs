@@ -1422,12 +1422,28 @@ impl Server {
                 Err(error) => Err(failed(error)),
             },
             op => {
+                // A prompt sent again under its id was heard the first time.
+                let again = match op {
+                    Op::Send {
+                        thread,
+                        prompt_id: Some(prompt),
+                        ..
+                    }
+                    | Op::Queue {
+                        thread,
+                        prompt_id: Some(prompt),
+                        ..
+                    } => self.engine.took_prompt(*thread, prompt),
+                    _ => false,
+                };
                 let executed = self.engine.execute(op);
                 match (op, &executed) {
                     (Op::Answer { thread, handle, .. }, Ok(_)) => {
                         self.answered.insert((*thread, handle.clone()), id);
                     }
-                    (Op::Send { thread, text } | Op::Queue { thread, text }, Ok(_)) => {
+                    (Op::Send { thread, text, .. } | Op::Queue { thread, text, .. }, Ok(_))
+                        if !again =>
+                    {
                         self.heard_operator(*thread, text);
                     }
                     _ => {}

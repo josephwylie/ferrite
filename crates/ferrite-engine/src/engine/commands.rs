@@ -58,16 +58,25 @@ impl Engine {
                     .map(|thread| Some(Done::Thread { thread }))
                     .map_err(failed)
             }
-            Op::Send { thread, text } => {
+            Op::Send {
+                thread,
+                text,
+                prompt_id,
+            } => {
                 self.open_thread(thread)?;
-                match self.send(*thread, text.clone()) {
+                match self.send_as(*thread, text.clone(), prompt_id.as_deref()) {
                     Admission::Held => Ok(Some(Done::Held)),
                     Admission::Refused(refusal) => Err(failed(refusal)),
                     Admission::Delivered | Admission::Unconfirmed(_) => Ok(None),
+                    Admission::NotSent(why) => Err(failed(why)),
                 }
             }
-            Op::Queue { thread, text } => {
-                if self.queue(*thread, text.clone()) {
+            Op::Queue {
+                thread,
+                text,
+                prompt_id,
+            } => {
+                if self.queue_as(*thread, text.clone(), prompt_id.as_deref()) {
                     Ok(None)
                 } else {
                     Err(failed("the provider did not take the prompt"))

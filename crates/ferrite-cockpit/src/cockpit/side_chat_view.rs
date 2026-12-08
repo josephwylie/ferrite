@@ -303,7 +303,10 @@ impl CockpitView {
             let queued = self.cockpit.update(cx, |cockpit, _| cockpit.queue(fork, text));
             self.when_answered(
                 queued,
-                move |view, queued, cx| settle(view, queued.unwrap_or(false), cx),
+                move |view, queued, cx| {
+                    let admitted = matches!(queued, Ok(Admission::Delivered | Admission::Held));
+                    settle(view, admitted, cx)
+                },
                 cx,
             );
         } else {

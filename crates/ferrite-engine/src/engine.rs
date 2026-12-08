@@ -1063,10 +1063,22 @@ impl Thread {
     /// Its agent could not start: prompts that waited for it go back to the
     /// Composer; the controls and file search that did are dropped.
     /// Hold `text` until the Session can take it, under the client id it
-    /// will be handed over with.
-    fn hold(&mut self, text: String) {
-        let id = client_id(self.generation);
+    /// will be handed over with: the window's (`id`), else a new one.
+    fn hold(&mut self, text: String, id: Option<&str>) {
+        let id = id.map_or_else(|| client_id(self.generation), str::to_string);
         self.awaiting.prompts.push_back(queue::Held { id, text });
+    }
+
+    /// What became of the prompt the window sent under `id`, when this
+    /// Thread took it: held for its Session, or handed to its provider,
+    /// as a turn or into its queue. A restart hands over each of these
+    /// (ADR 0054), so a successor answers as the Server it replaces.
+    fn took(&self, id: &str) -> Option<Admission> {
+        if self.awaiting.prompts.iter().any(|held| held.id == id) {
+            return Some(Admission::Held);
+        }
+        (self.native_queue.took(id) || self.activity.view().sent_prompt(id))
+            .then_some(Admission::Delivered)
     }
 
     fn give_up_awaiting(&mut self) {
@@ -1958,7 +1970,11 @@ impl Engine {
                 binding.cwd().display()
             )));
         }
-        deliver(state, Said::Operator(pending.prompt.clone()), self.suggestions_enabled)?;
+        let said = Said::Operator {
+            text: pending.prompt.clone(),
+            id: None,
+        };
+        deliver(state, said, self.suggestions_enabled)?;
         Ok(())
     }
 
@@ -2502,6 +2518,19 @@ impl Engine {
     /// afresh on Main; one that ended unseen (ADR 0032) keeps what its
     /// window shows.
     pub fn send(&mut self, thread: ThreadId, text: String) -> Admission {
+        self.send_as(thread, text, None)
+    }
+
+    /// `send`, under the id the window made for the prompt (`Op::Send`'s
+    /// `prompt_id`), which its provider is handed it under. A prompt the
+    /// Thread took under that id already is answered as it was then and
+    /// not sent again: a window sends again what a restart cut off. An id
+    /// that is not UUID-shaped is no id.
+    pub fn send_as(&mut self, thread: ThreadId, text: String, id: Option<&str>) -> Admission {
+        let id = id.filter(|id| ferrite_core::prompt_queue::is_prompt_id(id));
+        if let Some(took) = id.and_then(|id| self.threads.get(&thread)?.took(id)) {
+            return took;
+        }
         if self
             .threads
             .get(&thread)
@@ -2541,10 +2570,11 @@ impl Engine {
         }
         let state = self.threads.get_mut(&thread).expect("checked");
         if state.ready_session().is_none() || !state.awaiting.prompts.is_empty() {
-            state.hold(text);
+            state.hold(text, id);
             return Admission::Held;
         }
-        match deliver(state, Said::Operator(text), self.suggestions_enabled) {
+        let said = Said::Operator { text, id: id.map(str::to_string) };
+        match deliver(state, said, self.suggestions_enabled) {
             Ok(_) => Admission::Delivered,
             Err(error) => {
                 let refusal = format!("send failed: {error}");
@@ -3766,6 +3796,23 @@ impl Engine {
     /// Submit immediately; the provider owns admission and execution.
     /// False leaves the caller's draft intact; no local fallback is installed.
     pub fn queue(&mut self, thread: ThreadId, text: String) -> bool {
+        self.queue_as(thread, text, None)
+    }
+
+    /// Whether `thread` took a prompt the window sent under `id` already
+    /// (`send_as`, `queue_as`).
+    pub fn took_prompt(&self, thread: ThreadId, id: &str) -> bool {
+        self.threads
+            .get(&thread)
+            .is_some_and(|state| state.took(id).is_some())
+    }
+
+    /// `queue`, under the window's id for the prompt, as `send_as`.
+    pub fn queue_as(&mut self, thread: ThreadId, text: String, id: Option<&str>) -> bool {
+        let id = id.filter(|id| ferrite_core::prompt_queue::is_prompt_id(id));
+        if id.is_some_and(|id| self.took_prompt(thread, id)) {
+            return true;
+        }
         if self
             .threads
             .get(&thread)
@@ -3793,11 +3840,11 @@ impl Engine {
             .and_then(SessionLifecycle::session_mut)
             .is_some();
         if !ready || !state.awaiting.prompts.is_empty() {
-            state.hold(text);
+            state.hold(text, id);
             state.invalidate_suggestion();
             return true;
         }
-        let id = client_id(state.generation);
+        let id = id.map_or_else(|| client_id(state.generation), str::to_string);
         match self.enqueue(thread, &id, &text) {
             Enqueued::Taken => true,
             Enqueued::NotYet(error) => {
@@ -3895,7 +3942,11 @@ impl Engine {
                 return released;
             };
             if !state.turn_ahead() {
-                if let Err(error) = deliver(state, Said::Operator(held.text.clone()), self.suggestions_enabled) {
+                let said = Said::Operator {
+                    text: held.text.clone(),
+                    id: Some(held.id),
+                };
+                if let Err(error) = deliver(state, said, self.suggestions_enabled) {
                     state.undelivered(held.text, error);
                 }
                 released = true;
@@ -5787,16 +5838,17 @@ fn vanished_root_refusal(state: &Thread) -> Option<String> {
 /// session-context block when a root is set: the transcript and the log
 /// carry the operator's raw text, displayed ≠ sent. Answers what the
 /// transcript changed.
-/// Who a prompt is from: the operator, or the Server on its own.
+/// Who a prompt is from: the operator, under the id it was held or sent
+/// under if it has one, or the Server on its own.
 enum Said {
-    Operator(String),
+    Operator { text: String, id: Option<String> },
     Server(ferrite_core::wake::Wake),
 }
 
 fn deliver(state: &mut Thread, said: Said, suggestions_enabled: bool) -> io::Result<Update> {
-    let text = match &said {
-        Said::Operator(text) => text.clone(),
-        Said::Server(wake) => wake.text.clone(),
+    let (text, id) = match &said {
+        Said::Operator { text, id } => (text.clone(), id.clone()),
+        Said::Server(wake) => (wake.text.clone(), None),
     };
     if let Some(refusal) = vanished_root_refusal(state) {
         return Err(io::Error::new(io::ErrorKind::NotFound, refusal));
@@ -5833,7 +5885,7 @@ fn deliver(state: &mut Thread, said: Said, suggestions_enabled: bool) -> io::Res
     }
     session.set_suggestions_enabled(suggestions_enabled)?;
     // The id it goes under: what a rewind or a fork names it by.
-    let prompt_id = client_id(state.generation);
+    let prompt_id = id.unwrap_or_else(|| client_id(state.generation));
     session.send_as(&prompt_id, &wire)?;
     state.native_queue.sent(&prompt_id);
     // An in-place resume point is taken by the first prompt after it: the
@@ -5847,12 +5899,12 @@ fn deliver(state: &mut Thread, said: Said, suggestions_enabled: bool) -> io::Res
     state.preface_pending = false;
     // And the Thread's first locks its provider for good (#25, #29), and
     // is what its title is written from.
-    if !state.first_prompt_sent && matches!(said, Said::Operator(_)) {
+    if !state.first_prompt_sent && matches!(said, Said::Operator { .. }) {
         state.titling = titles::Titling::Owed(text.clone());
     }
     state.first_prompt_sent = true;
     let wake = match said {
-        Said::Operator(_) => None,
+        Said::Operator { .. } => None,
         Said::Server(wake) => Some(wake),
     };
     if let Some(wake) = wake {
@@ -5910,7 +5962,11 @@ fn resend_held(state: &mut Thread, suggestions_enabled: bool) -> Option<Update> 
         .map(|item| item.text.as_str())
         .collect::<Vec<_>>()
         .join("\n\n");
-    match deliver(state, Said::Operator(text.clone()), suggestions_enabled) {
+    let said = Said::Operator {
+        text: text.clone(),
+        id: None,
+    };
+    match deliver(state, said, suggestions_enabled) {
         Ok(applied) => Some(applied),
         Err(error) => Some(state.undelivered(text, error)),
     }

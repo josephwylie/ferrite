@@ -743,9 +743,17 @@ impl Server {
             ));
         }
         let op = if view.needs_queue() && !view.starting() {
-            Op::Queue { thread, text }
+            Op::Queue {
+                thread,
+                text,
+                prompt_id: None,
+            }
         } else {
-            Op::Send { thread, text }
+            Op::Send {
+                thread,
+                text,
+                prompt_id: None,
+            }
         };
         self.execute(op).map(|_| ())
     }

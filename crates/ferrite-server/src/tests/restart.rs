@@ -134,12 +134,12 @@ fn a_restart_hands_a_turn_over_and_the_window_resumes_as_if_never_gone() {
     let mut window = attach(&harness.address);
     let (thread, provider) = open(&mut window, &harness);
     window.watch(thread, None);
-    window.command(2, Op::Send { thread, text: "go".into() });
+    window.command(2, Op::Send { thread, text: "go".into(), prompt_id: None });
     told_prompts(&harness, 1);
     provider.send(text("BEFORE-RESTART ")).unwrap();
     provider.send(decision()).unwrap();
     let handle = pending_handle(&mut window, thread, None);
-    let queued = window.command(3, Op::Queue { thread, text: "QUEUED-PROMPT".into() });
+    let queued = window.command(3, Op::Queue { thread, text: "QUEUED-PROMPT".into(), prompt_id: None });
     assert!(matches!(queued, ServerMessage::Reply { error: None, .. }), "{queued:?}");
     let client_id = harness.queued.lock().unwrap()[0].clone();
     window.until(heard(thread, "BEFORE-RESTART"));
@@ -200,6 +200,66 @@ fn a_restart_hands_a_turn_over_and_the_window_resumes_as_if_never_gone() {
     }
 }
 
+/// What a window sends again after a restart cut off its reply is taken
+/// once. A prompt and a queued prompt under the ids the window made: the
+/// successor answers each as sent and hands its provider nothing more,
+/// and the log holds the prompt once. A Decision's answer: the successor
+/// reads it already answered, which the window takes as no news, and the
+/// provider hears one.
+#[test]
+fn what_a_window_sends_again_across_a_restart_is_taken_once() {
+    let dir = scratch("handover-once");
+    let harness = serve_in(dir.clone(), None);
+    let mut window = attach(&harness.address);
+    let (thread, provider) = open(&mut window, &harness);
+    window.watch(thread, None);
+    let send = Op::Send {
+        thread,
+        text: "ONCE-PROMPT".into(),
+        prompt_id: Some("0f8e2c1a-5b7d-4e3f-9a10-2c4b6d8e0f12".into()),
+    };
+    let queue = Op::Queue {
+        thread,
+        text: "ONCE-QUEUED".into(),
+        prompt_id: Some("6a1b3c5d-7e9f-4012-8345-6789abcdef01".into()),
+    };
+    let sent = window.command(2, send.clone());
+    assert!(matches!(sent, ServerMessage::Reply { error: None, .. }), "{sent:?}");
+    told_prompts(&harness, 1);
+    provider.send(decision()).unwrap();
+    let handle = pending_handle(&mut window, thread, None);
+    let answered = window.command(3, allow(thread, &handle));
+    assert!(matches!(answered, ServerMessage::Reply { error: None, .. }), "{answered:?}");
+    let queued = window.command(4, queue.clone());
+    assert!(matches!(queued, ServerMessage::Reply { error: None, .. }), "{queued:?}");
+    assert_eq!(
+        *harness.queued.lock().unwrap(),
+        vec!["6a1b3c5d-7e9f-4012-8345-6789abcdef01".to_string()],
+        "the provider holds it under the window's id"
+    );
+
+    let reply = window.command(5, Op::Restart { when: When::Now });
+    assert!(matches!(reply, ServerMessage::Reply { error: None, .. }), "{reply:?}");
+    let Relaunched { taken, .. } = harness.relaunched.recv_timeout(PATIENCE).unwrap();
+    until_let_go(&mut window);
+    let successor = serve_successor(harness, taken, &dir.join("next"));
+    let mut back = attach(&successor.address);
+
+    let again = back.command(6, send);
+    assert!(matches!(again, ServerMessage::Reply { error: None, .. }), "{again:?}");
+    let again = back.command(7, queue);
+    assert!(matches!(again, ServerMessage::Reply { error: None, .. }), "{again:?}");
+    let again = back.command(8, allow(thread, &handle));
+    assert!(refused_with(&again, ErrorCode::AlreadyAnswered), "{again:?}");
+    assert_eq!(successor.told.lock().unwrap().prompts.len(), 1, "sent once");
+    assert_eq!(successor.queued.lock().unwrap().len(), 1, "queued once");
+    assert_eq!(successor.answers.lock().unwrap().len(), 1, "answered once");
+
+    back.command(9, Op::Stop { when: When::Now });
+    assert_eq!(successor.server.join().unwrap(), 0);
+    assert_eq!(logged(&dir, thread, "ONCE-PROMPT"), 1, "logged once");
+}
+
 /// A restart whose successor cannot be started thaws every Thread here:
 /// the same Server carries on, its windows told it did not restart, its
 /// agents go on as before, and the API takes its callers again, who wait
@@ -217,7 +277,7 @@ fn a_restart_that_cannot_relaunch_carries_on_here() {
     let mut window = attach(&harness.address);
     let (thread, provider) = open(&mut window, &harness);
     window.watch(thread, None);
-    window.command(2, Op::Send { thread, text: "go".into() });
+    window.command(2, Op::Send { thread, text: "go".into(), prompt_id: None });
     told_prompts(&harness, 1);
     provider.send(text("BEFORE ")).unwrap();
     window.until(heard(thread, "BEFORE"));
@@ -234,7 +294,7 @@ fn a_restart_that_cannot_relaunch_carries_on_here() {
     provider.send(text("STILL HERE")).unwrap();
     window.until(heard(thread, "STILL HERE"));
     provider.send(turn_ended()).unwrap();
-    window.command(4, Op::Send { thread, text: "again".into() });
+    window.command(4, Op::Send { thread, text: "again".into(), prompt_id: None });
     assert_eq!(told_prompts(&harness, 2)[1], "again");
     assert!(handoffs(&harness.dir).is_empty(), "no hand-off is left behind");
     window.command(5, Op::Stop { when: When::Now });
@@ -260,8 +320,8 @@ fn a_thread_not_frozen_in_time_ends_while_the_other_carries_on() {
     harness.spawn.parked.busy.lock().unwrap().insert(1);
     window.watch(handed, None);
     window.watch(left, None);
-    window.command(2, Op::Send { thread: handed, text: "go".into() });
-    window.command(3, Op::Send { thread: left, text: "go".into() });
+    window.command(2, Op::Send { thread: handed, text: "go".into(), prompt_id: None });
+    window.command(3, Op::Send { thread: left, text: "go".into(), prompt_id: None });
     told_prompts(&harness, 2);
     handed_provider.send(text("HANDED ")).unwrap();
     left_provider.send(text("LEFT ")).unwrap();
@@ -330,7 +390,7 @@ fn a_session_left_out_ends_heard_to_its_last_word_before_the_hand_over() {
     let (left, provider) = open(&mut window, &harness);
     harness.spawn.parked.busy.lock().unwrap().insert(0);
     window.watch(left, None);
-    window.command(2, Op::Send { thread: left, text: "go".into() });
+    window.command(2, Op::Send { thread: left, text: "go".into(), prompt_id: None });
     told_prompts(&harness, 1);
     provider.send(text("WORKING ")).unwrap();
     window.until(heard(left, "WORKING"));
@@ -433,7 +493,7 @@ fn stop_now_still_ends_every_session() {
     let mut window = attach(&harness.address);
     let (thread, provider) = open(&mut window, &harness);
     window.watch(thread, None);
-    window.command(2, Op::Send { thread, text: "go".into() });
+    window.command(2, Op::Send { thread, text: "go".into(), prompt_id: None });
     told_prompts(&harness, 1);
 
     window.command(3, Op::Stop { when: When::Now });

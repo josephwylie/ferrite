@@ -2466,7 +2466,7 @@ fn native_queue_history_records_consumption_once() {
     let (mut cockpit, fake) = cockpit("native-history");
     let thread = cockpit.open(cockpit.first_machine(), Provider::Claude, main_choice()).unwrap();
     let _ = cockpit.send(thread, "sent".into());
-    assert!(cockpit.queue(thread, "held".into()).now().unwrap());
+    assert_eq!(cockpit.queue(thread, "held".into()).now().unwrap(), ferrite_core::prompt_queue::Admission::Delivered);
     let delivery = |cockpit: &Cockpit| {
         cockpit
             .thread(thread)
@@ -2879,7 +2879,7 @@ fn a_send_with_a_vanished_root_is_refused_naming_the_path_and_the_remedy() {
 fn replacing_a_claude_session_does_not_resubmit_native_pending_work() {
     let (mut cockpit, fake) = cockpit("native-replacement");
     let thread = cockpit.open(cockpit.first_machine(), Provider::Claude, main_choice()).unwrap();
-    assert!(cockpit.queue(thread, "pending text".into()).now().unwrap());
+    assert_eq!(cockpit.queue(thread, "pending text".into()).now().unwrap(), ferrite_core::prompt_queue::Admission::Delivered);
     cockpit.pump();
     cockpit
         .set_session_project_root(thread, Some(existing_root("native-replacement-root")))
@@ -3370,7 +3370,7 @@ fn native_pending_prompts_survive_turn_end_without_client_dispatch() {
     let thread = cockpit.open(cockpit.first_machine(), Provider::Claude, main_choice()).unwrap();
     fake.streams.borrow()[0].send(text("working")).unwrap();
     cockpit.pump();
-    assert!(cockpit.queue(thread, "and then run the tests".into()).now().unwrap());
+    assert_eq!(cockpit.queue(thread, "and then run the tests".into()).now().unwrap(), ferrite_core::prompt_queue::Admission::Delivered);
     cockpit.pump();
     fake.streams.borrow()[0].send(ended()).unwrap();
     cockpit.pump();
@@ -3396,7 +3396,7 @@ fn a_queued_prompt_is_removed_by_its_own_id() {
     let _ = cockpit.send(thread, "start".into());
     cockpit.pump();
     for text in ["first", "second", "third"] {
-        assert!(cockpit.queue(thread, text.into()).now().unwrap());
+        assert_eq!(cockpit.queue(thread, text.into()).now().unwrap(), ferrite_core::prompt_queue::Admission::Delivered);
     }
     cockpit.pump();
     let queue = cockpit.thread(thread).unwrap().queue().to_vec();
@@ -3434,7 +3434,7 @@ fn send_now_steers_a_queued_prompt_into_the_running_turn() {
     fake.streams.borrow()[0].send(text("working")).unwrap();
     cockpit.pump();
     for text in ["first", "second", "third"] {
-        assert!(cockpit.queue(thread, text.into()).now().unwrap());
+        assert_eq!(cockpit.queue(thread, text.into()).now().unwrap(), ferrite_core::prompt_queue::Admission::Delivered);
     }
     cockpit.pump();
     let queue = cockpit.thread(thread).unwrap().queue().to_vec();
@@ -3478,7 +3478,7 @@ fn a_queue_that_folds_says_steering_and_send_now_never_interrupts() {
     let _ = cockpit.send(thread, "start".into());
     fake.streams.borrow()[0].send(text("working")).unwrap();
     cockpit.pump();
-    assert!(cockpit.queue(thread, "also this".into()).now().unwrap());
+    assert_eq!(cockpit.queue(thread, "also this".into()).now().unwrap(), ferrite_core::prompt_queue::Admission::Delivered);
     cockpit.pump();
     let item = cockpit.thread(thread).unwrap().queue()[0].clone();
     assert_eq!(item.delivery, ferrite_core::prompt_queue::Delivery::Folding);
@@ -3500,7 +3500,7 @@ fn send_now_interrupts_a_provider_that_cannot_steer() {
     let _ = cockpit.send(thread, "start".into());
     fake.streams.borrow()[0].send(text("working")).unwrap();
     cockpit.pump();
-    assert!(cockpit.queue(thread, "then this".into()).now().unwrap());
+    assert_eq!(cockpit.queue(thread, "then this".into()).now().unwrap(), ferrite_core::prompt_queue::Admission::Delivered);
     cockpit.pump();
     let id = cockpit.thread(thread).unwrap().queue()[0].id.clone();
 
@@ -3522,8 +3522,8 @@ fn escape_on_codex_resends_the_whole_pile_as_one_prompt() {
     let _ = cockpit.send(thread, "start".into());
     fake.streams.borrow()[0].send(text("working")).unwrap();
     cockpit.pump();
-    assert!(cockpit.queue(thread, "first".into()).now().unwrap());
-    assert!(cockpit.queue(thread, "second".into()).now().unwrap());
+    assert_eq!(cockpit.queue(thread, "first".into()).now().unwrap(), ferrite_core::prompt_queue::Admission::Delivered);
+    assert_eq!(cockpit.queue(thread, "second".into()).now().unwrap(), ferrite_core::prompt_queue::Admission::Delivered);
     cockpit.pump();
     let open = cockpit.thread(thread).unwrap();
     assert_eq!(
@@ -3598,7 +3598,7 @@ fn escape_on_claude_leaves_the_native_queue_to_the_provider() {
     let _ = cockpit.send(thread, "start".into());
     fake.streams.borrow()[0].send(text("working")).unwrap();
     cockpit.pump();
-    assert!(cockpit.queue(thread, "held".into()).now().unwrap());
+    assert_eq!(cockpit.queue(thread, "held".into()).now().unwrap(), ferrite_core::prompt_queue::Admission::Delivered);
     cockpit.pump();
     cockpit.interrupt(thread);
     fake.streams.borrow()[0]
@@ -3624,7 +3624,7 @@ fn escape_on_claude_leaves_the_native_queue_to_the_provider() {
 fn a_native_prompt_is_retrieved_only_after_cancel_receipt() {
     let (mut cockpit, fake) = cockpit("native-unqueue");
     let thread = cockpit.open(cockpit.first_machine(), Provider::Claude, main_choice()).unwrap();
-    assert!(cockpit.queue(thread, "run the tets".into()).now().unwrap());
+    assert_eq!(cockpit.queue(thread, "run the tets".into()).now().unwrap(), ferrite_core::prompt_queue::Admission::Delivered);
     cockpit.pump();
     assert_eq!(cockpit.unqueue(thread).now().unwrap(), None);
     assert_eq!(cockpit.take_retrieved_prompt(thread).and_then(|ask| ask.now().unwrap()), None);

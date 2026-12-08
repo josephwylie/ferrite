@@ -1,8 +1,10 @@
 //! A send keeps the whole draft until its admission is known. The Composer
 //! hands over a `SentDraft`; the Engine says `Delivered`, `Held` for a
 //! Session still starting, `Refused`, or (over a Server link that went
-//! quiet) `Unconfirmed`. Only `Delivered` lets the draft go: a `Refused` or
-//! `Unconfirmed` one goes back to the Composer at once, and a `Held` one
+//! quiet) `Unconfirmed`, or the window says `NotSent` of one it held through
+//! a restart that did not go through (ADR 0054). Only `Delivered` lets the
+//! draft go: a `Refused`, `Unconfirmed` or `NotSent` one goes back to the
+//! Composer at once, and a `Held` one
 //! waits under its Thread for the prompt to come back if the Session never
 //! starts. It belongs to the Thread, not to the Pane that sent it, so
 //! switching or closing the Pane does not lose it.
@@ -167,11 +169,11 @@ impl Sends {
     }
 }
 
-/// What the Server said of a draft on its way.
+/// What the Server said of a draft on its way: sent as a turn, or into
+/// the Thread's queue (`Delivered` when the queue took it).
 enum Answered {
     Sent(Admission),
-    /// Whether the Thread's queue took it.
-    Queued(bool),
+    Queued(Admission),
 }
 
 /// A send's answer as an admission: a link that went before it answered
@@ -244,9 +246,7 @@ impl CockpitView {
             let queued = self.cockpit.update(cx, |cockpit, _| cockpit.queue(thread, text));
             self.when_answered(
                 queued,
-                move |view, queued, cx| {
-                    view.sent(thread, Answered::Queued(queued.unwrap_or(false)), cx)
-                },
+                move |view, queued, cx| view.sent(thread, Answered::Queued(admission(queued)), cx),
                 cx,
             );
         } else {
@@ -286,14 +286,11 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) {
         let admitted = match answered {
-            Answered::Queued(true) => {
+            Answered::Queued(Admission::Delivered | Admission::Held) => {
                 self.hold_queued(thread, draft);
                 true
             }
-            Answered::Queued(false) => {
-                self.return_send(thread, draft, cx);
-                false
-            }
+            Answered::Queued(admission) => self.settle_send(thread, draft, admission, cx),
             Answered::Sent(admission) => {
                 let admitted = self.settle_send(thread, draft, admission, cx);
                 if let Some(index) = self.pane_sending(thread, cx).filter(|_| admitted) {
@@ -320,8 +317,11 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) -> Result<Handoff, String> {
         let handoff = match answered {
-            Answered::Queued(true) | Answered::Sent(Admission::Held) => Ok(Handoff::Queued),
-            Answered::Queued(false) => Err("The agent's queue did not take it.".into()),
+            Answered::Queued(Admission::Delivered | Admission::Held)
+            | Answered::Sent(Admission::Held) => Ok(Handoff::Queued),
+            Answered::Queued(Admission::Refused(_)) => {
+                Err("The agent's queue did not take it.".into())
+            }
             Answered::Sent(Admission::Delivered) => {
                 if let Some(index) = self.pane_sending(thread, cx) {
                     self.scroll_transcript_to_new_prompt(index, cx);
@@ -329,9 +329,13 @@ impl CockpitView {
                 Ok(Handoff::Sent)
             }
             Answered::Sent(Admission::Refused(why)) => Err(why),
-            Answered::Sent(Admission::Unconfirmed(why)) => Err(format!(
+            Answered::Sent(Admission::Unconfirmed(why))
+            | Answered::Queued(Admission::Unconfirmed(why)) => Err(format!(
                 "It may or may not have been sent ({why}). Check the transcript before retrying."
             )),
+            Answered::Sent(Admission::NotSent(why)) | Answered::Queued(Admission::NotSent(why)) => {
+                Err(format!("It was not sent ({why})."))
+            }
         };
         self.facts.acted(self.cockpit.read(cx), thread);
         cx.notify();
@@ -394,6 +398,14 @@ impl CockpitView {
                         "\"{named}\" may or may not have been sent ({reason}). It is back in the composer: check the transcript before sending it again."
                     ),
                 ));
+                self.return_send(thread, draft, cx);
+                false
+            }
+            Admission::NotSent(reason) => {
+                let named = named(draft.line());
+                self.cockpit.update(cx, |cockpit, _| {
+                    cockpit.say(thread, format!("\"{named}\" was not sent ({reason}). It is back in the composer."))
+                });
                 self.return_send(thread, draft, cx);
                 false
             }

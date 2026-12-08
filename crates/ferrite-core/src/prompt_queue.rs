@@ -49,4 +49,35 @@ pub enum Admission {
     /// The Server did not say whether it took the prompt (it never answered
     /// or went away mid-act): sending again may duplicate it.
     Unconfirmed(String),
+    /// Not sent: the window held it through a restart that did not go
+    /// through (ADR 0054). Nothing in the Thread says so: the words do.
+    NotSent(String),
+}
+
+/// A new id for a prompt the window sends (`Op::Send`'s `prompt_id`): a
+/// random UUID, the shape a provider takes a prompt's id in.
+pub fn mint_prompt_id() -> String {
+    let mut bytes: [u8; 16] = rand::random();
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
+}
+
+/// Whether `id` has a UUID's shape: a Server hands a window's prompt id
+/// to a provider only then.
+pub fn is_prompt_id(id: &str) -> bool {
+    let groups: Vec<&str> = id.split('-').collect();
+    groups.len() == 5
+        && groups
+            .iter()
+            .zip([8, 4, 4, 4, 12])
+            .all(|(group, len)| group.len() == len && group.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }

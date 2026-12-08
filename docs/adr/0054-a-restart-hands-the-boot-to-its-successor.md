@@ -314,6 +314,41 @@ These two leave each CLI of the hand-off running with no owner:
   and the notice says "Your agents stop for a moment; their Threads
   resume."
 
+### What the operator sends during a restart
+
+A prompt, a queued prompt or a Decision's answer that the operator makes
+while the window is let go for a restart (`ServerState::Restarting`: no
+connection, the successor expected) is held by the window
+(`Remote::held`). So is one whose connection closed for a restart before
+its reply came. While the old Server still waits for its Threads to
+settle, the window is attached and nothing is held: that Server takes a
+prompt for a running Session as ever, and refuses one that would start a
+Session ("Ferrite is restarting; try again in a moment"). It looks as a sent one looks until the Server answers: the
+draft stays on its way (`Sends`), not back in the Composer. Each holds the
+boot it was made on.
+
+Once the window reaches the successor of that boot, it sends what it held
+in the order made, before anything made after. A restart that fails, times
+out or comes back as another boot gives each back: a prompt to the
+Composer, saying it was not sent and why ("Ferrite did not restart: …",
+"the Ferrite server restarted without carrying its agents over"). A
+connection that closes with no restart holds nothing, as before.
+
+A send the restart cut off may have reached the old Server, so it is sent
+again only where a second is taken as the first:
+
+- A prompt carries an id the window makes (`Op::Send`'s and `Op::Queue`'s
+  `prompt_id`). A Server that says so in its `welcome`
+  (`Capability::PromptIds`) hands the prompt to its provider under that id
+  and answers a second with the same id as it answered the first, sending
+  nothing (`Engine::send_as`, `Engine::queue_as`). The id lives where the
+  hand-off carries it: the prompts held for a Session, the provider's
+  queue, and the prompt's record in the log. A prompt cut off on a Server
+  without the capability, or sent again to one, goes back as before: it
+  may or may not have been sent.
+- A Decision's answer names its handle. A Decision already answered reads
+  `already_answered`, which the window takes as no news.
+
 ### What agent-side callers do
 
 For a moment during a restart nothing listens on the API socket. The
@@ -361,8 +396,9 @@ successor listened.
 - **A Subagent hosted for another Machine.** A Subagent that this Server
   hosts for a Thread on another Machine is not handed over.
   `ServerHandoff` does not carry it.
-- **A prompt sent in the gap.** A prompt sent while no Server answers is
-  not held. It goes back to the Composer.
+- **What else is sent in the gap.** A Draft's first send and every act
+  other than a prompt, a queued prompt and a Decision's answer are not
+  held. They fail as when the Server is gone.
 - **A sign-in under way.** A Machine sign-in (ADR 0051) is stopped.
 - **A Thread's browser pages.** The hand-off does not carry which window
   owns each tab. An owner names a connection, and every Server numbers
@@ -390,7 +426,10 @@ successor listened.
   ADR 0025.
 - `welcome`'s `instance` is an optional generation-1 field with its own
   fixture, `welcome_instance.json`. `instance_uptime_ms` is another, with
-  `welcome_instance_uptime.json`.
+  `welcome_instance_uptime.json`. `send`'s and `queue`'s `prompt_id` are
+  others, with `command_send_prompt_id.json` and
+  `command_queue_prompt_id.json`, and `Capability::PromptIds` has
+  `welcome_prompt_ids.json`.
 - A restart can take up to 10 s longer, and refuses new starts during
   that wait.
 - The Engine's tests continue a frozen Thread in place and in a second
