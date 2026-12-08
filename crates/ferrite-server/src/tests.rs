@@ -1153,6 +1153,7 @@ fn an_answer_to_a_replaced_sessions_decision_is_refused() {
         Op::Send {
             thread,
             text: "again".into(),
+            prompt_id: None,
         },
     );
     let successor = harness
@@ -1469,6 +1470,7 @@ fn a_restart_when_idle_waits_for_the_turn_and_happens_once() {
         Op::Send {
             thread,
             text: "go".into(),
+            prompt_id: None,
         },
     );
     provider.send(text("working")).unwrap();
@@ -1536,6 +1538,7 @@ fn a_restart_when_idle_waits_for_background_work() {
         Op::Send {
             thread,
             text: "go".into(),
+            prompt_id: None,
         },
     );
     provider.send(background(TaskStatus::Working)).unwrap();
@@ -5041,6 +5044,7 @@ fn a_thread_at_work_is_mirrored_though_never_drawn() {
         Op::Send {
             thread,
             text: "go".into(),
+            prompt_id: None,
         },
     );
     provider.send(text("on it\n\n")).unwrap();
@@ -5123,6 +5127,7 @@ fn a_thread_drawn_again_arrives_whole() {
         Op::Send {
             thread,
             text: "go".into(),
+            prompt_id: None,
         },
     );
     let long = "x".repeat(400 * 1024);
@@ -5314,6 +5319,7 @@ fn a_thread_nobody_uses_holds_only_its_digest_until_used() {
         .execute(&Op::Send {
             thread,
             text: "and the docs".into(),
+            prompt_id: None,
         })
         .unwrap();
     engine.pump();

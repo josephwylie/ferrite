@@ -1443,7 +1443,7 @@ impl Cockpit {
     /// Send `text` as `thread`'s next prompt. What became of it is the
     /// `Ask`'s to say (`Ask::admission`); the window never waits for it.
     pub fn send(&mut self, thread: ThreadKey, text: String) -> Ask<Admission> {
-        self.ask_on(thread, |thread| Op::Send { thread, text }, |sent| Ok(admission(sent)))
+        self.ask_on(thread, |thread| Op::Send { thread, text, prompt_id: None }, |sent| Ok(admission(sent)))
     }
 
     /// Go back to before the prompt `prompt` names (`Engine::rewind`):
@@ -2105,7 +2105,7 @@ impl Cockpit {
     /// Hold `text` behind `thread`'s running turn. Whether the queue took
     /// it is the `Ask`'s to say; the window never waits for it.
     pub fn queue(&mut self, thread: ThreadKey, text: String) -> Ask<bool> {
-        self.ask_on(thread, |thread| Op::Queue { thread, text }, |queued| Ok(queued.is_ok()))
+        self.ask_on(thread, |thread| Op::Queue { thread, text, prompt_id: None }, |queued| Ok(queued.is_ok()))
     }
 
     /// Take `thread`'s held prompt back: the answer is its text, or

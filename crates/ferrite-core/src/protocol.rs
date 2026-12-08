@@ -127,6 +127,9 @@ pub enum Capability {
     /// it was made from in `fork_of`; a Server without it sends that
     /// `focus` with no `fork_of`.
     ForkOf,
+    /// This Server takes a `send` or `queue` whose `prompt_id` it has
+    /// taken before as the first, and sends it no second time.
+    PromptIds,
     #[serde(other)]
     Unknown,
 }
@@ -259,13 +262,24 @@ pub enum Op {
     CancelBootstrap {
         request: u64,
     },
+    /// `prompt_id`: the window's id for this prompt
+    /// (`prompt_queue::mint_prompt_id`). A Server that welcomes with
+    /// `Capability::PromptIds` hands the prompt to its provider under it,
+    /// and takes a second `send` or `queue` with an id it has taken as the
+    /// first, sending nothing again: a window resends what a restart cut
+    /// off (ADR 0054). Any other Server ignores it.
     Send {
         thread: ThreadId,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt_id: Option<String>,
     },
+    /// `prompt_id`: as `send`'s.
     Queue {
         thread: ThreadId,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt_id: Option<String>,
     },
     Unqueue {
         thread: ThreadId,
@@ -2693,7 +2707,7 @@ pub fn welcome(
         generation: GENERATION,
         server,
         boot_id,
-        capabilities: vec![Capability::BrowserDispatch, Capability::ForkOf],
+        capabilities: vec![Capability::BrowserDispatch, Capability::ForkOf, Capability::PromptIds],
         error: (generation != GENERATION).then(|| WireError {
             code: ErrorCode::UnsupportedGeneration,
             message: format!("this server speaks generation {GENERATION}, not {generation}"),

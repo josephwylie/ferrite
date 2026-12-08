@@ -403,6 +403,7 @@ fn a_task_is_stopped_resumed_and_deleted_leaving_dirty_work_alone() {
         Op::Send {
             thread: worker,
             text: "Keep the old key as an alias".into(),
+            prompt_id: None,
         },
     );
     let said = task_until(&mut caller, &task, |task| {

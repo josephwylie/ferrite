@@ -68,7 +68,7 @@ fn a_restarted_server_hands_its_running_turn_to_its_successor() {
 
     let thread = window.open(&work);
     window.watch(thread, None);
-    window.command(Op::Send { thread, text: "count".into() });
+    window.command(Op::Send { thread, text: "count".into(), prompt_id: None });
     window.until(|window| window.counted() >= 5);
     let cli_pid: u32 = std::fs::read_to_string(&cli_pid_file).unwrap().trim().parse().unwrap();
     let before = window.counted();
@@ -125,6 +125,7 @@ fn a_restarted_server_hands_its_running_turn_to_its_successor() {
     back.command(Op::Send {
         thread,
         text: "after the restart".into(),
+        prompt_id: None,
     });
     back.until(|back| back.said("echo: after the restart"));
     println!("a prompt sent after the restart was answered by CLI {cli_pid}");

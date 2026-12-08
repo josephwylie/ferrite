@@ -524,6 +524,18 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 Op::Send {
                     thread,
                     text: "go on".into(),
+                    prompt_id: None,
+                },
+            ),
+        ),
+        (
+            "command_send_prompt_id",
+            command(
+                3,
+                Op::Send {
+                    thread,
+                    text: "go on".into(),
+                    prompt_id: Some("0f8e2c1a-5b7d-4e3f-9a10-2c4b6d8e0f12".into()),
                 },
             ),
         ),
@@ -534,6 +546,18 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 Op::Queue {
                     thread,
                     text: "and then the tests".into(),
+                    prompt_id: None,
+                },
+            ),
+        ),
+        (
+            "command_queue_prompt_id",
+            command(
+                4,
+                Op::Queue {
+                    thread,
+                    text: "and then the tests".into(),
+                    prompt_id: Some("6a1b3c5d-7e9f-4012-8345-6789abcdef01".into()),
                 },
             ),
         ),
@@ -2848,6 +2872,28 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 now_ms: Some(1_790_000_000_000),
                 instance: Some("4f2c-18b0a6e1d2c3f400".into()),
                 instance_uptime_ms: None,
+            }),
+        ),
+        (
+            "welcome_prompt_ids",
+            Sample::Server(ServerMessage::Welcome {
+                generation: 1,
+                server: ServerInfo {
+                    version: "0.9.0".into(),
+                    executable: "/Applications/Ferrite.app/Contents/MacOS/ferrite".into(),
+                },
+                boot_id: "b-1".into(),
+                capabilities: vec![
+                    Capability::BrowserDispatch,
+                    Capability::ForkOf,
+                    Capability::PromptIds,
+                ],
+                error: None,
+                uptime_ms: Some(61_000),
+                server_id: Some(ServerId::new("0123456789abcdef0123456789abcdef")),
+                now_ms: Some(1_790_000_000_000),
+                instance: Some("4f2c-18b0a6e1d2c3f400".into()),
+                instance_uptime_ms: Some(1_000),
             }),
         ),
         (
