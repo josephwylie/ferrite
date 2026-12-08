@@ -20,6 +20,7 @@ use base64::Engine as _;
 use super::held::Link;
 
 use ferrite_core::ThreadId;
+use ferrite_core::server::restart::{self, Back, Process};
 use ferrite_core::clock::ServerClock;
 // A Remote's answers ring as the pump routes them (ADR 0041).
 use ferrite_core::checkout::{ListedWorktree, RepoListing};
@@ -174,7 +175,7 @@ pub enum ServerRestart {
     /// `version`.
     Restarted { version: String },
     /// Refused, said not to have happened, back at the same Server
-    /// process, or no successor within `RESTART_TIMEOUT`: why.
+    /// process, or no successor within `restart::TIMEOUT`: why.
     Failed { reason: String },
 }
 
@@ -183,7 +184,7 @@ pub enum ServerRestart {
 /// restarts), and when it was asked for.
 struct Watch {
     state: ServerRestart,
-    from: Option<Reached>,
+    from: Option<Process>,
     asked: Instant,
     /// The Server said it is restarting and let this window go: back at
     /// the same process, the restart did not happen. Until then, a
@@ -197,24 +198,6 @@ impl Watch {
         self.state = ServerRestart::Failed { reason };
     }
 }
-
-/// Why a restart failed when the Server it left answers again and says
-/// nothing of why.
-const STILL_RUNNING: &str = "The same server is still running";
-
-/// A Server process the window attached to: its boot, and the instance a
-/// Server says it is (`None` from one from before restarts handed the boot
-/// on). A restart that hands the boot on keeps `boot_id` and changes
-/// `instance`; any other is a new boot.
-#[derive(Clone, PartialEq, Eq)]
-struct Reached {
-    boot_id: String,
-    instance: Option<String>,
-}
-
-/// How long a restart is given to come back before the window says it
-/// did not.
-const RESTART_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// What a window knows of its Server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -295,7 +278,7 @@ pub(crate) struct Remote {
     /// starting one (`RESTART_GRACE`).
     restart_grace: Option<Instant>,
     /// The Server process the window last attached to.
-    last: Option<Reached>,
+    last: Option<Process>,
     /// The restart being seen through.
     restart: Option<Watch>,
     next_request: u64,
@@ -868,7 +851,7 @@ impl Remote {
         };
         let boot = ago(uptime_ms);
         let started = ago(instance_uptime_ms.or(uptime_ms));
-        let reached = Reached {
+        let reached = Process {
             boot_id: snapshot.boot_id.clone(),
             instance,
         };
@@ -876,20 +859,18 @@ impl Remote {
         // came back after the window said it had not. The same one, named
         // by its instance, carried on in its place.
         if let Some(watch) = &mut self.restart {
-            let from = watch.from.as_ref();
-            if !matches!(watch.state, ServerRestart::Restarted { .. })
-                && from.is_some_and(|from| *from != reached)
-            {
-                watch.state = ServerRestart::Restarted {
-                    version: server.version.clone(),
-                };
-                ferrite_core::log!("the Ferrite server restarted: {}", server.version);
-            } else if watch.state == ServerRestart::Restarting
-                && watch.let_go
-                && reached.instance.is_some()
-                && from == Some(&reached)
-            {
-                watch.fail(STILL_RUNNING.into());
+            let back = watch.from.as_ref().map(|from| from.back(&reached, watch.let_go));
+            match back {
+                Some(Back::Restarted) if !matches!(watch.state, ServerRestart::Restarted { .. }) => {
+                    watch.state = ServerRestart::Restarted {
+                        version: server.version.clone(),
+                    };
+                    ferrite_core::log!("the Ferrite server restarted: {}", server.version);
+                }
+                Some(Back::StillRunning) if watch.state == ServerRestart::Restarting => {
+                    watch.fail(restart::STILL_RUNNING.into());
+                }
+                _ => {}
             }
         }
         self.last = Some(reached);
@@ -1095,7 +1076,7 @@ impl Remote {
                     && self.restart() == Some(&ServerRestart::Restarting) =>
             {
                 if let Some(watch) = &mut self.restart {
-                    watch.fail(body.unwrap_or_else(|| STILL_RUNNING.into()));
+                    watch.fail(body.unwrap_or_else(|| restart::STILL_RUNNING.into()));
                 }
                 Vec::new()
             }
@@ -1140,7 +1121,7 @@ impl Remote {
     pub(crate) fn hands_over(&self) -> bool {
         self.last
             .as_ref()
-            .is_some_and(|reached| reached.instance.is_some())
+            .is_some_and(Process::hands_over)
     }
 
     /// The restart as far as the window has seen it through.
@@ -1148,7 +1129,7 @@ impl Remote {
         self.restart.as_ref().map(|watch| &watch.state)
     }
 
-    /// A restart not back within `RESTART_TIMEOUT` did not happen, as far
+    /// A restart not back within `restart::TIMEOUT` did not happen, as far
     /// as anyone can tell from here.
     fn time_out_restart(&mut self) {
         let detached = &self.detached;
@@ -1157,7 +1138,7 @@ impl Remote {
             return;
         };
         if watch.state != ServerRestart::Restarting
-            || ferrite_core::clock::instant().saturating_duration_since(watch.asked) < RESTART_TIMEOUT
+            || ferrite_core::clock::instant().saturating_duration_since(watch.asked) < restart::TIMEOUT
         {
             return;
         }

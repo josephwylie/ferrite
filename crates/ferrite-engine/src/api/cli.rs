@@ -21,7 +21,7 @@ use serde_json::{json, Map, Value};
 
 use super::client::{self, Unanswered};
 use super::schema::Operation;
-use super::{address, ApiError, Code, Method, Request};
+use super::{ApiError, Code, Method, Request};
 use ferrite_core::link;
 use ferrite_core::machine::{self, Dial, Failure, Machine, Tunnel};
 use ferrite_core::settings::Settings;
@@ -222,7 +222,7 @@ fn command(group: &str, rest: &[&str], to: &To) -> i32 {
         To::Local(store) => {
             let socket = std::env::var_os("FERRITE_SOCKET")
                 .map(PathBuf::from)
-                .unwrap_or_else(|| address(store));
+                .unwrap_or_else(|| link::api_address(store));
             call(&request, &socket, out, err)
         }
         To::Machine(machine, settings_dir) => call_machine(

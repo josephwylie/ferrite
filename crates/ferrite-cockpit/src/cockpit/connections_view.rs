@@ -8,10 +8,11 @@
 
 use super::*;
 use crate::machines::Connection;
-use ferrite_client::cockpit::ServerState;
+use ferrite_client::cockpit::{ServerRestart, ServerState};
 use ferrite_core::machine::{self, remote, Machine};
 use ferrite_settings::connections::{
-    connection_exists, ConnectionsEvent, ConnectionsInputs, ConnectionsView, Listed, Reached, ALREADY_SAVED,
+    connection_exists, ConnectionsEvent, ConnectionsInputs, ConnectionsView, Listed, Reached, Restart,
+    ALREADY_SAVED,
 };
 use gpui::App;
 
@@ -44,6 +45,11 @@ impl CockpitView {
                                     Reached::Detached { reason, attention }
                                 }
                                 _ => Reached::Online,
+                            },
+                            restart: match row.held.and_then(|held| cockpit.server_restart(held)) {
+                                Some(ServerRestart::Restarting) => Restart::Restarting,
+                                Some(ServerRestart::Failed { reason }) => Restart::Failed(reason.clone()),
+                                None | Some(ServerRestart::Restarted { .. }) => Restart::Idle,
                             },
                             machine,
                             unsaved,
@@ -116,6 +122,11 @@ impl CockpitView {
                 view.update(cx, |view, cx| view.answered(saved.err(), cx));
             }
             ConnectionsEvent::SyncAnyway(target) => self.sync_setup_anyway(&target, cx),
+            ConnectionsEvent::Restart { index, window } => {
+                if let Some(machine) = self.machines.as_ref().and_then(|machines| machines.held(index)) {
+                    self.in_window(window, move |root, window, cx| root.restart_server(machine, window, cx), cx);
+                }
+            }
             ConnectionsEvent::Remove { machine, unsaved } => {
                 self.remove_connection(&view, machine, unsaved, cx)
             }

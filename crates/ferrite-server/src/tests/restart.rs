@@ -117,8 +117,8 @@ fn handoffs(dir: &Path) -> Vec<String> {
 /// Whether the Store in `dir` is marked for the API's callers as
 /// restarting.
 fn marked(dir: &Path) -> bool {
-    let api = ferrite_engine::api::address(&dir.join("threads"));
-    ferrite_engine::api::restart_mark(&api).exists()
+    let api = ferrite_core::link::api_address(&dir.join("threads"));
+    ferrite_core::server::restart::mark(&api).exists()
 }
 
 /// Mid-turn, with a Decision pending and a prompt in its provider's queue,

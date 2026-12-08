@@ -1,8 +1,9 @@
 //! The window's Servers (ADR 0025): the band that says a machine's is not
-//! there, one per machine; and this computer's own — the restart onto this
-//! window's newer build, and Settings › Server, its version, uptime and
-//! live Sessions, "Start at login", Restart and Stop. A window on an
-//! Engine of its own (`--demo`, `--load`) has none of it.
+//! there, and how a restart of it goes, one each per machine; and this
+//! computer's own — the restart onto this window's newer build, and
+//! Settings › Server, its version, uptime and live Sessions, "Start at
+//! login", Restart and Stop. A window on an Engine of its own (`--demo`,
+//! `--load`) has none of it.
 
 use super::*;
 use ferrite_client::cockpit::{ServerRestart, ServerState};
@@ -37,7 +38,8 @@ pub(crate) enum Gone {
 /// The offer to restart an older Server.
 struct Updating;
 
-/// A restart, as the window sees it through.
+/// A restart, as the window sees it through: one per machine
+/// (`restart_notice`).
 struct Restarting;
 
 /// Which build a Server runs, as this window can tell it.
@@ -63,12 +65,10 @@ pub(crate) struct ServerBands {
     updating: bool,
     /// The restart onto this build is asked for once per run.
     restart_asked: bool,
-    /// Each machine's Server state, and this computer's restart, as the
-    /// pump last saw them.
-    seen: Vec<(MachineId, Option<ServerState>)>,
-    restart_seen: Option<ServerRestart>,
-    /// The restart the window last said something about.
-    restart: Option<ServerRestart>,
+    /// Each machine's Server state and restart, as the pump last saw them.
+    seen: Vec<(MachineId, Option<ServerState>, Option<ServerRestart>)>,
+    /// Each machine's restart the window last said something about.
+    restarts: std::collections::HashMap<MachineId, ServerRestart>,
 }
 
 #[cfg(test)]
@@ -82,6 +82,11 @@ impl ServerBands {
 /// `machine`'s no-Server band's key among the window's notifications.
 fn band(machine: MachineId) -> gpui::ElementId {
     ("server-band", machine.get() as usize).into()
+}
+
+/// `machine`'s restart notice's key among the window's notifications.
+fn restart_notice(machine: MachineId) -> gpui::ElementId {
+    ("server-restart", machine.get() as usize).into()
 }
 
 impl CockpitView {
@@ -101,22 +106,27 @@ impl CockpitView {
     /// Whether a machine's Server state moved since the pump last looked:
     /// an attach that fails or succeeds streams nothing, and the bands and
     /// the nav's glyph are drawn from the state alone.
+    /// A restart that times out moves no state but its own.
     pub(super) fn server_moved(&mut self, cx: &gpui::App) -> bool {
         let cockpit = self.cockpit.read(cx);
-        let now: Vec<(MachineId, Option<ServerState>)> = cockpit
+        let now: Vec<_> = cockpit
             .machines()
-            .map(|machine| (machine, cockpit.server(machine)))
+            .map(|machine| (machine, cockpit.server(machine), cockpit.server_restart(machine).cloned()))
             .collect();
-        // A restart that times out moves no state but its own.
-        let restart = self
-            .home(cx)
-            .and_then(|home| self.cockpit.read(cx).server_restart(home).cloned());
-        if self.server_bands.seen == now && self.server_bands.restart_seen == restart {
+        if self.server_bands.seen == now {
             return false;
         }
         self.server_bands.seen = now;
-        self.server_bands.restart_seen = restart;
         true
+    }
+
+    /// Whose server `machine` runs, as a notice names it: Ferrite's, on
+    /// this computer, or the machine's by its name.
+    fn server_owner(&self, machine: MachineId, cx: &gpui::App) -> String {
+        match self.cockpit.read(cx).bridge(machine) {
+            Some(bridge) => bridge.name().to_string(),
+            None => "Ferrite".to_string(),
+        }
     }
 
     /// Say, for each machine, when its Server is not there; and offer to
@@ -266,7 +276,7 @@ impl CockpitView {
                         .with_type(NotificationType::Info)
                         .autohide(false)
                         .on_click(move |_, window, cx| {
-                            view.update(cx, |view, cx| view.restart_server(window, cx))
+                            view.update(cx, |view, cx| view.restart_this_computer(window, cx))
                                 .ok();
                         }),
                     cx,
@@ -275,31 +285,54 @@ impl CockpitView {
         }
     }
 
-    /// Say how a restart goes, as the window sees it through: restarting,
-    /// then restarted on the new build, or why not. The offer to restart is
-    /// taken down as soon as one is under way.
+    /// Say how each machine's restart goes, as the window sees it
+    /// through: restarting, then restarted (on the new build, for this
+    /// computer's), or why not. This computer's offer to restart is taken
+    /// down as soon as one is under way. A machine the window let go takes
+    /// its notice with it.
     pub(super) fn present_restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let restart = self
-            .home(cx)
-            .and_then(|home| self.cockpit.read(cx).server_restart(home).cloned());
-        if restart == self.server_bands.restart {
+        let machines: Vec<MachineId> = self.cockpit.read(cx).machines().collect();
+        let gone: Vec<MachineId> = self
+            .server_bands
+            .restarts
+            .keys()
+            .filter(|machine| !machines.contains(machine))
+            .copied()
+            .collect();
+        for machine in gone {
+            self.server_bands.restarts.remove(&machine);
+            window.remove_notification1::<Restarting>(restart_notice(machine), cx);
+        }
+        for machine in machines {
+            self.present_machine_restart(machine, window, cx);
+        }
+    }
+
+    fn present_machine_restart(&mut self, machine: MachineId, window: &mut Window, cx: &mut Context<Self>) {
+        let restart = self.cockpit.read(cx).server_restart(machine).cloned();
+        if restart.as_ref() == self.server_bands.restarts.get(&machine) {
             return;
         }
-        self.server_bands.restart = restart.clone();
-        window.remove_notification::<Restarting>(cx);
+        window.remove_notification1::<Restarting>(restart_notice(machine), cx);
         let Some(restart) = restart else {
+            self.server_bands.restarts.remove(&machine);
             return;
         };
-        if std::mem::take(&mut self.server_bands.updating) {
+        self.server_bands.restarts.insert(machine, restart.clone());
+        let home = self.home(cx) == Some(machine);
+        if home && std::mem::take(&mut self.server_bands.updating) {
             window.remove_notification::<Updating>(cx);
         }
+        // Only this computer's Server runs a build of this window's.
+        let build = if home { self.server_build(cx) } else { None };
+        let owner = self.server_owner(machine, cx);
         // Each: what it is, what it says, whether it stays up, and whether a
         // click restarts (again).
         let (kind, title, message, stays, restarts) = match restart {
             ServerRestart::Restarting => (
                 NotificationType::Info,
-                "Restarting Ferrite’s server…".to_string(),
-                if self.home(cx).is_some_and(|home| self.cockpit.read(cx).server_hands_over(home)) {
+                format!("Restarting {owner}’s server…"),
+                if self.cockpit.read(cx).server_hands_over(machine) {
                     "Your agents keep working."
                 } else {
                     "Your agents stop for a moment; their Threads resume."
@@ -308,17 +341,17 @@ impl CockpitView {
                 true,
                 false,
             ),
-            ServerRestart::Restarted { version } if self.server_build(cx) == Some(Build::Older) => (
+            ServerRestart::Restarted { version } if build == Some(Build::Older) => (
                 NotificationType::Warning,
-                "Ferrite’s server restarted on an older build".to_string(),
+                format!("{owner}’s server restarted on an older build"),
                 format!("It runs {version}, not the installed build. Click to restart again."),
                 true,
                 true,
             ),
             ServerRestart::Restarted { version } => (
                 NotificationType::Success,
-                "Ferrite’s server restarted".to_string(),
-                match self.server_build(cx) {
+                format!("{owner}’s server restarted"),
+                match build {
                     Some(Build::Installed) => format!("It runs {version}, the installed build."),
                     _ => format!("It runs {version}."),
                 },
@@ -327,8 +360,8 @@ impl CockpitView {
             ),
             ServerRestart::Failed { reason } => (
                 NotificationType::Error,
-                "Ferrite’s server did not restart".to_string(),
-                format!("{reason}. Click to try again."),
+                format!("{owner}’s server did not restart"),
+                format!("{}. Click to try again.", sentence(&reason)),
                 true,
                 true,
             ),
@@ -336,7 +369,7 @@ impl CockpitView {
         let view = cx.entity().downgrade();
         window.push_notification(
             Notification::new()
-                .id::<Restarting>()
+                .id1::<Restarting>(restart_notice(machine))
                 .title(title)
                 .message(message)
                 .with_type(kind)
@@ -345,10 +378,14 @@ impl CockpitView {
                     // Down, there is nothing to restart: reach for it again.
                     notice.on_click(move |_, window, cx| {
                         view.update(cx, |view, cx| {
-                            if matches!(view.home_server(cx), Some(ServerState::Attached { .. })) {
-                                view.restart_server(window, cx);
-                            } else if let Some(home) = view.home(cx) {
-                                view.cockpit.update(cx, |cockpit, _| cockpit.retry_server(home));
+                            let attached = matches!(
+                                view.cockpit.read(cx).server(machine),
+                                Some(ServerState::Attached { .. })
+                            );
+                            if attached {
+                                view.restart_server(machine, window, cx);
+                            } else {
+                                view.cockpit.update(cx, |cockpit, _| cockpit.retry_server(machine));
                                 cx.notify();
                             }
                         })
@@ -430,63 +467,70 @@ impl CockpitView {
         })
     }
 
-    /// Restart this computer's Server now. One that hands its agents on is
+    /// Restart this computer's Server now (`restart_server`).
+    pub(super) fn restart_this_computer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(home) = self.home(cx) {
+            self.restart_server(home, window, cx);
+        }
+    }
+
+    /// Restart `machine`'s Server now. One that hands its agents on is
     /// asked nothing first: every agent at work, and every Decision
     /// waiting, carries on in the Server that replaces it. One from before
     /// restarts did cuts their turns off, so it asks first as Stop does.
-    pub(super) fn restart_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(home) = self.home(cx) else {
-            return;
-        };
+    pub(super) fn restart_server(&mut self, machine: MachineId, window: &mut Window, cx: &mut Context<Self>) {
         // A refused restart is the restart's own notice (`present_restart`),
         // not a second line beside it.
-        let restart = |cockpit: &mut Cockpit, home: MachineId| -> std::io::Result<()> {
-            let _ = cockpit.restart_server(home, When::Now);
+        let restart = |cockpit: &mut Cockpit, machine: MachineId| -> std::io::Result<()> {
+            let _ = cockpit.restart_server(machine, When::Now);
             Ok(())
         };
-        if self.cockpit.read(cx).server_hands_over(home) {
-            let _ = self.cockpit.update(cx, |cockpit, _| restart(cockpit, home));
+        if self.cockpit.read(cx).server_hands_over(machine) {
+            let _ = self.cockpit.update(cx, |cockpit, _| restart(cockpit, machine));
             cx.notify();
             return;
         }
-        self.server_act("Restart", window, cx, restart);
+        self.server_act(machine, "Restart", window, cx, restart);
     }
 
     /// Stop this computer's Server, asking first while an agent works or a
     /// Decision waits: the turn is cut off, and reads interrupted after.
     /// Its open Threads resume when a window starts it again.
     pub(super) fn stop_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.server_act("Stop", window, cx, |cockpit, home| {
+        let Some(home) = self.home(cx) else {
+            return;
+        };
+        self.server_act(home, "Stop", window, cx, |cockpit, home| {
             cockpit.stop_server(home, When::Now)
         });
     }
 
-    /// `act` on this computer's Server, asking first while an agent works
-    /// or a Decision waits, since the Server going cuts their turns off.
+    /// `act` on `machine`'s Server, asking first while an agent there
+    /// works or a Decision waits, since the Server going cuts their turns
+    /// off.
     fn server_act(
         &mut self,
+        machine: MachineId,
         verb: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
         act: impl FnOnce(&mut Cockpit, MachineId) -> std::io::Result<()> + 'static,
     ) {
-        let Some(home) = self.home(cx) else {
-            return;
-        };
         let done = move |view: &mut Self, result: std::io::Result<()>| {
             if let Err(error) = result {
                 view.nav_notice.problem(format!("the server did not {verb}: {error}"));
             }
         };
-        let Some(busy) = self.in_flight(|machine| machine == home, cx) else {
-            let result = self.cockpit.update(cx, |cockpit, _| act(cockpit, home));
+        let Some(busy) = self.in_flight(|on| on == machine, cx) else {
+            let result = self.cockpit.update(cx, |cockpit, _| act(cockpit, machine));
             done(self, result);
             cx.notify();
             return;
         };
+        let owner = self.server_owner(machine, cx);
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("{verb} Ferrite's server?"),
+            &format!("{verb} {owner}'s server?"),
             Some(&format!(
                 "{busy}. The server going cuts their turns off; their Threads resume."
             )),
@@ -496,7 +540,7 @@ impl CockpitView {
         cx.spawn_in(window, async move |view, cx| {
             if answer.await == Ok(0) {
                 let _ = view.update(cx, |view, cx| {
-                    let result = view.cockpit.update(cx, |cockpit, _| act(cockpit, home));
+                    let result = view.cockpit.update(cx, |cockpit, _| act(cockpit, machine));
                     done(view, result);
                     cx.notify();
                 });
@@ -581,4 +625,13 @@ mod tests {
         assert_eq!(uptime(Duration::from_secs(3 * 3_600 + 12 * 60)), "3h 12m");
         assert_eq!(uptime(Duration::from_secs(2 * 86_400 + 4 * 3_600)), "2d 4h");
     }
+}
+
+/// `reason` opening a sentence: a Server's errors read lowercase.
+fn sentence(reason: &str) -> String {
+    let mut chars = reason.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }

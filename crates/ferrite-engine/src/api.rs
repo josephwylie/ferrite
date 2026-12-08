@@ -53,21 +53,6 @@ pub const STALL: Duration = Duration::from_secs(5);
 /// `answered {client}` names either.
 const FIRST_CALLER: CallerId = 1 << 32;
 
-/// Where the Server for the Store in `store_dir` takes API connections:
-/// beside the windows' socket.
-pub fn address(store_dir: &Path) -> PathBuf {
-    store_dir.join("api.sock")
-}
-
-/// The mark beside the API socket `socket` that a restart is under way:
-/// set by a Server that restarts before it lets go of the socket, taken
-/// away by the next Server to listen there, or by the same one when it
-/// carries on. A refused connection is a restart's gap only while it stands
-/// (`client`).
-pub fn restart_mark(socket: &Path) -> PathBuf {
-    socket.with_extension("restarting")
-}
-
 /// What every Session's agent is told about where it runs: its own Thread,
 /// and, where the Server takes API connections, the socket and the binary
 /// that speaks to it — the bundle's executable is rarely on `PATH`.
@@ -708,6 +693,13 @@ struct Taking {
     thread: std::thread::JoinHandle<()>,
 }
 
+/// How many of `stop`'s wake connections it holds open: one for each
+/// instance a Windows listener may have waiting, and to spare.
+const WAKES: usize = 4;
+/// How long `stop` gives a wake connection to reach the accept before it
+/// sends another.
+const WAKE_WAIT: Duration = Duration::from_millis(10);
+
 const TAKING: u8 = 0;
 const STOPPING: u8 = 1;
 const GONE: u8 = 2;
@@ -756,17 +748,29 @@ impl Accepting {
             return;
         };
         taking.state.store(STOPPING, Ordering::SeqCst);
-        // A connection of its own wakes the thread from its accept.
-        if let Err(error) = link::connect(&self.address) {
-            let unwoken = taking
-                .state
-                .compare_exchange(STOPPING, TAKING, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok();
-            if unwoken {
-                ferrite_core::log!("api: still taking connections: {error}");
-                self.taking = Some(taking);
-                return;
+        // A connection of its own wakes the thread from its accept, held
+        // open until it has: one closed first is skipped by a Windows
+        // accept. A Windows listener also keeps a spare instance, which a
+        // connection may reach instead of the one the accept waits on; a
+        // second then reaches that one.
+        let mut wakes = Vec::new();
+        while !taking.thread.is_finished() {
+            match link::connect(&self.address) {
+                Ok(wake) if wakes.len() < WAKES => wakes.push(wake),
+                Ok(_) => {}
+                Err(error) => {
+                    let unwoken = taking
+                        .state
+                        .compare_exchange(STOPPING, TAKING, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok();
+                    if unwoken {
+                        ferrite_core::log!("api: still taking connections: {error}");
+                        self.taking = Some(taking);
+                        return;
+                    }
+                }
             }
+            std::thread::sleep(WAKE_WAIT);
         }
         let _ = taking.thread.join();
     }

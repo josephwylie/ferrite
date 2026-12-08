@@ -1,9 +1,9 @@
-# The two-process restart proof (crates/ferrite-server/tests/
-# restart_handover.rs): a real `ferrited server` restarted mid-turn hands
-# the turn to its successor. Builds the proof and the stand-in CLI here,
-# then runs the proof outside any job, as Windows starts a Server's
-# successor breaking away from its own job, which a job that forbids it
-# refuses. Its output goes to -Out, which this prints once it is done.
+# The two-process restart proofs (crates/ferrite-server/tests/
+# restart_handover.rs): a real `ferrited server` restarted mid-turn, by a
+# window and by `ferrited restart`, hands the turn to its successor. Builds
+# them and the stand-in CLI here, then runs them outside any job, as
+# Windows starts a Server's successor breaking away from its own job.
+# Their output goes to -Out, which this prints once they are done.
 #
 #   restart-proof.ps1 [-Out <file>]
 [CmdletBinding()]
@@ -38,7 +38,8 @@ try {
 Remove-Item -Force -ErrorAction SilentlyContinue $Out
 $command = "cmd.exe /d /c set FERRITE_PROOF_STANDIN=$standin&& " +
     "`"$proof`" --ignored --exact --nocapture " +
-    "a_restarted_server_hands_its_running_turn_to_its_successor > `"$Out`" 2>&1"
+    "a_restarted_server_hands_its_running_turn_to_its_successor " +
+    "ferrited_restart_mid_turn_exits_0_once_the_successor_runs_the_turn_on > `"$Out`" 2>&1"
 $started = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
     CommandLine = $command
     CurrentDirectory = $repo
@@ -50,6 +51,6 @@ while (Get-Process -Id $started.ProcessId -ErrorAction SilentlyContinue) {
     Start-Sleep -Milliseconds 200
 }
 Get-Content $Out
-if (-not (Select-String -Quiet -Path $Out -Pattern "test result: ok. 1 passed")) {
+if (-not (Select-String -Quiet -Path $Out -Pattern "test result: ok. 2 passed")) {
     exit 1
 }

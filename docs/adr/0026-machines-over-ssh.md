@@ -44,10 +44,16 @@ as the plan's §1 asks — the LaunchAgent's counterpart (`agent::systemd`):
 - `ferrited service install` writes
   `$XDG_CONFIG_HOME/systemd/user/ferrited.service` (`~/.config` by
   default; rewritten when `ferrited` moved) — `ExecStart` the running
-  `ferrited` with `server`, `Restart=on-failure` as launchd's
+  `ferrited` with `server`, `ExecReload` the same `ferrited` with
+  `restart --when now`, `Restart=on-failure` as launchd's
   `SuccessfulExit = false`, `WantedBy=default.target`, and the default
   `KillMode`, so the agents stop with the Server as on macOS — then runs
-  `systemctl --user daemon-reload` and `enable --now`. When
+  `systemctl --user daemon-reload` and `enable --now`, and says that
+  `systemctl --user reload ferrited` restarts the Server. A reload hands
+  the boot over (ADR 0054): the Server `exec`s its successor, so systemd
+  keeps the same main process and the agents run on. `systemctl --user
+  restart` stops the Server, and the agents with it, and starts it
+  again. When
   `loginctl show-user` reports `Linger=no` it says so: without lingering
   the user manager, and the Server with it, stops at the last logout, so
   the operator runs `loginctl enable-linger`. When a Server already
@@ -55,7 +61,7 @@ as the plan's §1 asks — the LaunchAgent's counterpart (`agent::systemd`):
   detached — the unit's Server finds the Store taken and stops; it says
   that too: the service takes over at the first connection after that
   Server stops. A unit already running keeps the old `ferrited` until
-  its Server next starts, as the LaunchAgent does. The path is the ssh
+  its Server next starts or reloads. The path is the ssh
   shell's `XDG_CONFIG_HOME`, not the user manager's; where the two
   differ, `enable` finds no unit and install fails, saying so.
 - `ferrited service uninstall` removes the unit and its

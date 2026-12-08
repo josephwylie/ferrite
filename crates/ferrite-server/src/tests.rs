@@ -30,6 +30,7 @@ mod drive;
 mod environment;
 mod factory;
 mod file_operations;
+mod machine_restart;
 mod remote_handover;
 mod remote_operations;
 mod owned;
@@ -437,7 +438,7 @@ fn launch(
     let store = dir.join("threads");
     let address = link::address(base);
     let listener = link::listen(&address).unwrap();
-    let api = ferrite_engine::api::address(base);
+    let api = ferrite_core::link::api_address(base);
     let api_listener = link::listen(&api).unwrap();
     handoff::restart_over(&store);
     let settings_dir = dir.clone();
@@ -456,9 +457,10 @@ fn launch(
         let given = crate::subagents::given(Arc::clone(&server_peers));
         let (engine, reopen, carried) =
             handoff::start(store, Box::new(spawn), given, taken).unwrap();
+        // A restart starts the executable the Server started from.
         let info = ServerInfo {
             version: "0.9.0".into(),
-            executable: "/bin/ferrite".into(),
+            executable: std::env::current_exe().unwrap(),
         };
         let (_, renders) = render::remote();
         let defaults = Arc::new(Mutex::new(SessionDefaults::default()));
@@ -1477,7 +1479,8 @@ fn stop_now_ends_the_server_cleanly() {
 
 /// `restart {when: idle}` waits for the agents: not while a turn runs,
 /// and then once — windows told first, the Sessions ended, the successor
-/// started, and this Server done.
+/// started, and this Server done. Asked again meanwhile, as a second
+/// `ferrited restart` asks, it still waits, and still happens once.
 #[test]
 fn a_restart_when_idle_waits_for_the_turn_and_happens_once() {
     let harness = start("restart");
@@ -1501,6 +1504,12 @@ fn a_restart_when_idle_waits_for_the_turn_and_happens_once() {
     });
 
     let reply = window.command(3, Op::Restart { when: When::Idle });
+    assert!(
+        matches!(reply, ServerMessage::Reply { error: None, .. }),
+        "{reply:?}"
+    );
+    let mut again = attach(&harness.address);
+    let reply = again.command(1, Op::Restart { when: When::Idle });
     assert!(
         matches!(reply, ServerMessage::Reply { error: None, .. }),
         "{reply:?}"
@@ -2146,7 +2155,7 @@ fn a_boot_keeps_the_roster_order_whatever_order_the_logs_are_read_in() {
 #[test]
 fn a_request_made_during_the_launch_is_answered_about_every_open_thread() {
     let (store, threads) = left_open("launch-wait", 3);
-    let api = ferrite_engine::api::address(&store);
+    let api = ferrite_core::link::api_address(&store);
     let (heard, hear) = mpsc::channel();
     // As `run` does: callers are taken before the launch.
     ferrite_engine::api::accept_all(link::listen(&api).unwrap(), &api, heard.clone()).unwrap();
