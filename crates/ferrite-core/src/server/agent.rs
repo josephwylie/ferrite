@@ -6,16 +6,28 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use super::restart;
 use crate::link;
 
 /// How long a starting Server has to answer.
 const START: Duration = Duration::from_secs(5);
+/// How often a Server that does not answer yet is tried again.
+const POLL: Duration = Duration::from_millis(25);
 
 /// Make sure a Server answers for the Store in `store`: when nothing does,
 /// start `executable server` detached — its own process group, no stdio,
-/// so it lives on when the window goes — and wait for it to listen.
+/// so it lives on when the window goes — and wait for it to listen. In a
+/// restart's gap (ADR 0054) it waits for the successor instead: a Server
+/// started then would take the Store from it.
 pub fn ensure_running(store: &Path, executable: &Path) -> io::Result<()> {
     let address = link::address(store);
+    let api = link::api_address(store);
+    while restart::under_way(&api) {
+        if link::connect(&address).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(POLL);
+    }
     if link::connect(&address).is_ok() {
         return Ok(());
     }
@@ -43,7 +55,7 @@ fn answers(address: &Path) -> io::Result<()> {
                     format!("the Ferrite server did not start: {error}"),
                 ))
             }
-            Err(_) => std::thread::sleep(Duration::from_millis(25)),
+            Err(_) => std::thread::sleep(POLL),
         }
     }
 }
@@ -100,12 +112,18 @@ pub fn spawn_detached<A: AsRef<std::ffi::OsStr>>(
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-        command.creation_flags(
-            DETACHED_PROCESS
-                | CREATE_NEW_PROCESS_GROUP
-                | CREATE_NO_WINDOW
-                | CREATE_BREAKAWAY_FROM_JOB,
-        );
+        const ERROR_ACCESS_DENIED: i32 = 5;
+        let detached = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
+        command.creation_flags(detached | CREATE_BREAKAWAY_FROM_JOB);
+        match command.spawn() {
+            // A job that does not let this process break away refuses: the
+            // Server starts inside it, and lives as long as the job lets it.
+            Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED) => {
+                crate::log!("server: starting inside this process's job, which it cannot leave");
+                command.creation_flags(detached);
+            }
+            spawned => return spawned,
+        }
     }
     command.spawn()
 }
@@ -188,7 +206,10 @@ mod systemd {
     /// The unit: `ferrited server` at login (or at boot, for a user who
     /// lingers), and again after a crash — not after a clean stop, which
     /// includes a Server that found the Store taken. The default
-    /// `KillMode` stops the agents with the Server, as on macOS.
+    /// `KillMode` stops the agents with the Server, as on macOS. A reload
+    /// is `ferrited restart`: the Server `exec`s its successor, so the
+    /// main process and its agents stay as they are (ADR 0054). A
+    /// `systemctl restart` stops them and starts the Server again.
     pub(super) fn unit(executable: &Path) -> String {
         let executable = executable
             .display()
@@ -203,6 +224,7 @@ Description=Ferrite server
 
 [Service]
 ExecStart=\"{executable}\" server
+ExecReload=\"{executable}\" restart --when now
 Restart=on-failure
 
 [Install]
@@ -426,6 +448,9 @@ mod platform {
             "ferrited: the Server runs as the user service {}",
             systemd::UNIT
         );
+        println!(
+            "ferrited: `systemctl --user reload ferrited` restarts it, its agents running on"
+        );
         for hint in hints {
             println!("ferrited: {hint}");
         }
@@ -497,7 +522,8 @@ mod tests {
     }
 
     /// The unit systemd reads, byte for byte: the executable quoted so a
-    /// space, a quote, `%` (a specifier) or `$` (a variable) stays itself.
+    /// space, a quote, `%` (a specifier) or `$` (a variable) stays itself,
+    /// in what it starts and in what reloads it.
     #[test]
     fn the_systemd_unit_is_as_systemd_reads_it() {
         let written = systemd::unit(Path::new(r#"/home/me/my "tools"/50%/ferrited$"#));
@@ -630,6 +656,36 @@ mod tests {
 
         let mut refused = |_: &str, _: &[&str]| Err(io::Error::other("no user manager"));
         assert!(!systemd::kickstart(&path, &mut refused));
+    }
+
+    /// In a restart's gap nothing answers, and a Server started then would
+    /// take the Store from the successor: the successor is waited for. A
+    /// mark gone stale is a restart that never finished, and one starts.
+    #[test]
+    fn a_restarts_gap_is_waited_out_not_filled() {
+        let none = Path::new("/no/such/ferrited");
+        let store = scratch("gap");
+        std::fs::write(restart::mark(&link::api_address(&store)), "").unwrap();
+        let successor = {
+            let store = store.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                let listener = link::listen(&link::address(&store)).unwrap();
+                std::fs::remove_file(restart::mark(&link::api_address(&store))).unwrap();
+                listener
+            })
+        };
+        ensure_running(&store, none).expect("the successor answers");
+        drop(successor.join().unwrap());
+
+        let store = scratch("stale");
+        let mark = std::fs::File::create(restart::mark(&link::api_address(&store))).unwrap();
+        let set = std::time::SystemTime::now() - restart::MARK_STANDS - Duration::from_secs(1);
+        mark.set_modified(set).unwrap();
+        assert!(
+            ensure_running(&store, none).is_err(),
+            "a Server is started, which fails here"
+        );
     }
 
     fn spelled(program: &str, args: &[&str]) -> String {

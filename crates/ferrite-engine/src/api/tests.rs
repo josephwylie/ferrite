@@ -2246,7 +2246,7 @@ fn gap_socket(name: &str) -> PathBuf {
 
 /// Mark `socket` restarting, as a Server that restarts does, `age` ago.
 fn mark_restarting(socket: &Path, age: Duration) {
-    let mark = std::fs::File::create(restart_mark(socket)).unwrap();
+    let mark = std::fs::File::create(ferrite_core::server::restart::mark(socket)).unwrap();
     mark.set_modified(std::time::SystemTime::now() - age).unwrap();
 }
 

@@ -311,7 +311,7 @@ fn interrogate_a_workflow_read_blocks_the_pump_on_skills_discovery() {
     let store = dir.join("threads");
     let address = link::address(&store);
     let listener = link::listen(&address).unwrap();
-    let api = ferrite_engine::api::address(&store);
+    let api = ferrite_core::link::api_address(&store);
     let api_listener = link::listen(&api).unwrap();
     let (inner, started) = Spawn::new(None);
     let spawn = HungDiscovery {

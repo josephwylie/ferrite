@@ -29,7 +29,7 @@ fn the_api_bridge_carries_a_cli_call_to_the_server() {
     std::fs::create_dir_all(&store).unwrap();
     let mut server = ferrited(&store, "server").spawn().expect("ferrited starts");
     let deadline = Instant::now() + Duration::from_secs(20);
-    while ferrite_core::link::connect(&ferrite_engine::api::address(&store)).is_err() {
+    while ferrite_core::link::connect(&ferrite_core::link::api_address(&store)).is_err() {
         assert!(Instant::now() < deadline, "the API never listened");
         std::thread::sleep(Duration::from_millis(50));
     }

@@ -109,8 +109,10 @@ LaunchAgent is installed and the Store is the operator's own
 Server), otherwise (and always on Windows) start
 `<current_exe> server` detached: a new process group with null stdio on
 Unix, `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW |
-CREATE_BREAKAWAY_FROM_JOB` on Windows. Then it waits up to 5 s for the
-socket. The Store's claim is the single-instance guarantee: a second
+CREATE_BREAKAWAY_FROM_JOB` on Windows. A job that does not let the
+starting process break away refuses that, and the Server then starts
+inside the job, without the flag. A restart's successor starts the same
+way (ADR 0054). Then it waits up to 5 s for the socket. The Store's claim is the single-instance guarantee: a second
 Server that cannot claim it exits 0 before binding (a failure exit would
 have launchd respawn it every 10 s for as long as the first one runs).
 

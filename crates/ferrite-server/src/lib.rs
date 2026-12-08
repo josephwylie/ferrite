@@ -58,6 +58,7 @@ pub mod peers;
 mod pr_watch;
 mod render;
 pub mod remote;
+mod restart;
 mod server_id;
 mod sign_in;
 mod signals;
@@ -123,7 +124,8 @@ impl Options {
 
 /// `ferrited` (ADR 0026): the Server alone, for a machine a window reaches
 /// over ssh — no window, so none of its libraries. `ferrited server` runs
-/// it; `ferrited bridge` is what the window's ssh runs, and `ferrited
+/// it; `ferrited restart` restarts it, its agents running on (ADR 0054);
+/// `ferrited bridge` is what the window's ssh runs, and `ferrited
 /// api-bridge` the CLI's (ADR 0027); on Linux, `ferrited service
 /// install|uninstall` has systemd keep it running.
 pub fn ferrited(args: &[String]) -> i32 {
@@ -134,6 +136,7 @@ pub fn ferrited(args: &[String]) -> i32 {
             0
         }
         Some("server") => run(Options::from_args(args, env!("CARGO_PKG_VERSION"))),
+        Some("restart") => restart::cli(&args[2..], &store_dir()),
         Some("remote") => remote::cli(&args[2..], &store_dir(), &executable),
         Some("--remote-terminal") => ferrite_core::machine::remote::terminal_dispatch(args).unwrap_or(2),
         Some("api-bridge") => bridge::api(&store_dir()),
@@ -143,7 +146,7 @@ pub fn ferrited(args: &[String]) -> i32 {
         Some("service") => ferrite_core::server::agent::service(&executable, args.get(2).map(String::as_str)),
         _ => {
             eprintln!(
-                "usage: ferrited --version | ferrited server | ferrited bridge | ferrited api-bridge{USAGE_SERVICE}"
+                "usage: ferrited --version | ferrited server | ferrited restart [--when idle|now] | ferrited bridge | ferrited api-bridge{USAGE_SERVICE}"
             );
             2
         }
@@ -160,6 +163,9 @@ const USAGE_SERVICE: &str = "";
 /// clean stop, and for a second Server that found the Store taken — a
 /// failure would have launchd (or systemd) start it again and again.
 pub fn run(options: Options) -> i32 {
+    // Read before an update can replace it: on Linux the running image's
+    // path reads `… (deleted)` once it has.
+    let executable = std::env::current_exe().unwrap_or_default();
     ferrite_core::diagnostics::open_server(&options.settings_dir);
     // A successor runs in the environment of the Server it replaces, which
     // adopted it already, and the Store waits unclaimed meanwhile.
@@ -203,7 +209,7 @@ pub fn run(options: Options) -> i32 {
         }
     };
     // The API is the agents' (ADR 0027): without it they still run.
-    let api_address = ferrite_engine::api::address(&options.store);
+    let api_address = ferrite_core::link::api_address(&options.store);
     let api = match link::listen(&api_address) {
         Ok(listener) => Some(listener),
         Err(error) => {
@@ -250,7 +256,7 @@ pub fn run(options: Options) -> i32 {
     signals::watch();
     let info = ServerInfo {
         version: options.version,
-        executable: std::env::current_exe().unwrap_or_default(),
+        executable,
     };
     let mut server = Server::new(engine, info, id, renders, defaults, options.settings_dir, heard);
     server.delegation = delegates::Delegation::new(peers);
@@ -1418,7 +1424,7 @@ impl Server {
                 self.read_off_pump(id, request, move || github::list(&*github, &ask));
                 return;
             }
-            Op::Restart { when } => match handoff::successor() {
+            Op::Restart { when } => match handoff::successor(&self.info.executable) {
                 Ok(_) => {
                     self.ask_restart(*when);
                     Ok(None)

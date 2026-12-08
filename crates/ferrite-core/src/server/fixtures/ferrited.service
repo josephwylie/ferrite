@@ -3,6 +3,7 @@ Description=Ferrite server
 
 [Service]
 ExecStart="/home/me/my \"tools\"/50%%/ferrited$$" server
+ExecReload="/home/me/my \"tools\"/50%%/ferrited$$" restart --when now
 Restart=on-failure
 
 [Install]
