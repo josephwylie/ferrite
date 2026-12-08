@@ -10,16 +10,17 @@ use std::time::{Duration, Instant};
 
 use ferrite_core::link::{self, Client};
 use ferrite_core::protocol::{self, ClientMessage, Command, Op, Peer, ServerMessage, When};
+use ferrite_core::server::agent;
 use ferrite_core::server::restart::{self, Back, Process, MARK_STANDS, STILL_RUNNING, TIMEOUT};
 
 /// When a restart happens unless `--when` says otherwise.
 const DEFAULT_WHEN: When = When::Now;
 
-/// How often a Server that does not answer yet is tried again.
-const POLL: Duration = Duration::from_millis(25);
 /// How long a Server that took the connection has to welcome it.
 const WELCOME: Duration = Duration::from_secs(5);
 const USAGE: &str = "usage: ferrited restart [--when idle|now]";
+/// What sets a test's [`TIMEOUT`] in place of 30 s, in milliseconds.
+const TIMEOUT_ENV: &str = "FERRITE_RESTART_TIMEOUT_MS";
 
 /// `ferrited restart …`, `args` after `restart`: the process's exit code.
 /// 0 once another Server process answers, 1 when the restart did not
@@ -34,7 +35,11 @@ pub fn cli(args: &[String], store: &Path) -> i32 {
         },
         _ => return usage(),
     };
-    match restart(store, when) {
+    let timeout = std::env::var(TIMEOUT_ENV)
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .map_or(TIMEOUT, Duration::from_millis);
+    match restart(store, when, timeout) {
         Ok(()) => {
             println!("ferrited: the Ferrite server restarted");
             0
@@ -52,9 +57,9 @@ fn usage() -> i32 {
 }
 
 /// Ask the Server for the Store in `store` to restart `when`, and see it
-/// through: the reason when it did not happen. In another restart's gap,
-/// its successor is asked.
-fn restart(store: &Path, when: When) -> Result<(), String> {
+/// through, `timeout` being [`TIMEOUT`]: the reason when it did not happen.
+/// In another restart's gap, its successor is asked.
+fn restart(store: &Path, when: When, timeout: Duration) -> Result<(), String> {
     let address = link::address(store);
     let (mut client, from) = match attach(&address, WELCOME) {
         Ok(attached) => attached,
@@ -83,17 +88,17 @@ fn restart(store: &Path, when: When) -> Result<(), String> {
             op: Op::Restart { when },
         }))
         .map_err(|error| format!("the restart could not be asked: {error}"))?;
-    // The Server owes word of a restart due now within `TIMEOUT`; one that
+    // The Server owes word of a restart due now within `timeout`; one that
     // waits for idle may wait as long as the agents work. Once the Server
-    // lets go, its successor has `TIMEOUT` to answer.
-    let asked = (when == When::Now).then(|| Instant::now() + TIMEOUT);
+    // lets go, its successor has `timeout` to answer.
+    let asked = (when == When::Now).then(|| Instant::now() + timeout);
     let mut back_by = None;
     let mut let_go = false;
     loop {
-        hear(&mut client, back_by.or(asked), &mut let_go)?;
-        let until = *back_by.get_or_insert_with(|| Instant::now() + TIMEOUT);
+        hear(&mut client, back_by.or(asked), &mut let_go, timeout)?;
+        let until = *back_by.get_or_insert_with(|| Instant::now() + timeout);
         let (attached, reached) = seek(&address, until)
-            .map_err(|error| format!("Not back after {} s ({error})", TIMEOUT.as_secs()))?;
+            .map_err(|error| format!("Not back after {} s ({error})", timeout.as_secs()))?;
         match from.back(&reached, let_go) {
             Back::Restarted => return Ok(()),
             Back::StillRunning => return Err(STILL_RUNNING.into()),
@@ -104,8 +109,14 @@ fn restart(store: &Path, when: When) -> Result<(), String> {
 }
 
 /// Hear the Server until it lets this client go: an error when it says the
-/// restart did not happen, or says nothing by `deadline`.
-fn hear(client: &mut Client, deadline: Option<Instant>, let_go: &mut bool) -> Result<(), String> {
+/// restart did not happen, or says nothing by `deadline`, `timeout` after
+/// whatever it was waited for.
+fn hear(
+    client: &mut Client,
+    deadline: Option<Instant>,
+    let_go: &mut bool,
+    timeout: Duration,
+) -> Result<(), String> {
     loop {
         let message = match deadline {
             Some(deadline) => client
@@ -133,7 +144,7 @@ fn hear(client: &mut Client, deadline: Option<Instant>, let_go: &mut bool) -> Re
             Err(RecvTimeoutError::Timeout) => {
                 return Err(format!(
                     "Still the same server after {} s",
-                    TIMEOUT.as_secs()
+                    timeout.as_secs()
                 ))
             }
         }
@@ -142,13 +153,7 @@ fn hear(client: &mut Client, deadline: Option<Instant>, let_go: &mut bool) -> Re
 
 /// Attach to whichever Server answers at `address` by `until`.
 fn seek(address: &Path, until: Instant) -> io::Result<(Client, Process)> {
-    loop {
-        let left = until.saturating_duration_since(Instant::now());
-        match attach(address, left.min(WELCOME)) {
-            Err(_) if !left.is_zero() => std::thread::sleep(POLL),
-            attached => return attached,
-        }
-    }
+    agent::poll_until(until, |left| attach(address, left.min(WELCOME)))
 }
 
 /// Attach as a client, and name the Server process that welcomed it.

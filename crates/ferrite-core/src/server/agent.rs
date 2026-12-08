@@ -45,17 +45,25 @@ pub fn ensure_running(store: &Path, executable: &Path) -> io::Result<()> {
 
 /// Wait up to [`START`] for a Server to answer at `address`.
 fn answers(address: &Path) -> io::Result<()> {
-    let deadline = Instant::now() + START;
+    poll_until(Instant::now() + START, |_| link::connect(address).map(drop)).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("the Ferrite server did not start: {error}"),
+        )
+    })
+}
+
+/// Try `attempt`, given the time left, every [`POLL`] until it succeeds
+/// or `deadline` passes: its last result.
+pub fn poll_until<T>(
+    deadline: Instant,
+    mut attempt: impl FnMut(Duration) -> io::Result<T>,
+) -> io::Result<T> {
     loop {
-        match link::connect(address) {
-            Ok(_) => return Ok(()),
-            Err(error) if Instant::now() >= deadline => {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    format!("the Ferrite server did not start: {error}"),
-                ))
-            }
-            Err(_) => std::thread::sleep(POLL),
+        let left = deadline.saturating_duration_since(Instant::now());
+        match attempt(left) {
+            Err(_) if !left.is_zero() => std::thread::sleep(POLL),
+            done => return done,
         }
     }
 }

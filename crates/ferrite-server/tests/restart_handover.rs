@@ -320,9 +320,9 @@ fn the_same_instance_after_the_restart_exits_1() {
     assert!(said(&done).contains("The same server is still running"), "{}", said(&done));
 }
 
-/// Let go for the restart, nothing answers for 30 s: 1.
+/// Let go for the restart, nothing answers within the timeout: 1.
 #[test]
-fn no_successor_within_30_s_exits_1() {
+fn no_successor_in_time_exits_1() {
     let proof = Proof::new("fake-gone");
     let fake = Fake::serve(&proof.store, |fake| {
         fake.welcome("b-1", Some("i-1"));
@@ -332,11 +332,11 @@ fn no_successor_within_30_s_exits_1() {
         fake.stop_listening();
     });
     let asked = Instant::now();
-    let done = proof.restart(&[]);
+    let done = proof.restart_within(Duration::from_secs(1), &[]);
     fake.join();
     assert_eq!(done.status.code(), Some(1), "{}", said(&done));
-    assert!(said(&done).contains("Not back after 30 s"), "{}", said(&done));
-    assert!(asked.elapsed() >= Duration::from_secs(30));
+    assert!(said(&done).contains("Not back after 1 s"), "{}", said(&done));
+    assert!(asked.elapsed() >= Duration::from_secs(1));
 }
 
 /// A Server from before restarts handed over names no instance and ends
@@ -400,6 +400,16 @@ impl Proof {
     /// `ferrited restart args…`, run to its end.
     fn restart(&self, args: &[&str]) -> Output {
         self.ferrited(FERRITED).arg("restart").args(args).output().unwrap()
+    }
+
+    /// [`Proof::restart`], `timeout` in place of its 30 s.
+    fn restart_within(&self, timeout: Duration, args: &[&str]) -> Output {
+        self.ferrited(FERRITED)
+            .arg("restart")
+            .args(args)
+            .env("FERRITE_RESTART_TIMEOUT_MS", timeout.as_millis().to_string())
+            .output()
+            .unwrap()
     }
 
     fn ferrited(&self, executable: impl AsRef<Path>) -> Command {
