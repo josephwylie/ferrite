@@ -206,7 +206,10 @@ mod systemd {
     /// The unit: `ferrited server` at login (or at boot, for a user who
     /// lingers), and again after a crash — not after a clean stop, which
     /// includes a Server that found the Store taken. The default
-    /// `KillMode` stops the agents with the Server, as on macOS.
+    /// `KillMode` stops the agents with the Server, as on macOS. A reload
+    /// is `ferrited restart`: the Server `exec`s its successor, so the
+    /// main process and its agents stay as they are (ADR 0054). A
+    /// `systemctl restart` stops them and starts the Server again.
     pub(super) fn unit(executable: &Path) -> String {
         let executable = executable
             .display()
@@ -221,6 +224,7 @@ Description=Ferrite server
 
 [Service]
 ExecStart=\"{executable}\" server
+ExecReload=\"{executable}\" restart --when now
 Restart=on-failure
 
 [Install]
@@ -444,6 +448,9 @@ mod platform {
             "ferrited: the Server runs as the user service {}",
             systemd::UNIT
         );
+        println!(
+            "ferrited: `systemctl --user reload ferrited` restarts it, its agents running on"
+        );
         for hint in hints {
             println!("ferrited: {hint}");
         }
@@ -515,7 +522,8 @@ mod tests {
     }
 
     /// The unit systemd reads, byte for byte: the executable quoted so a
-    /// space, a quote, `%` (a specifier) or `$` (a variable) stays itself.
+    /// space, a quote, `%` (a specifier) or `$` (a variable) stays itself,
+    /// in what it starts and in what reloads it.
     #[test]
     fn the_systemd_unit_is_as_systemd_reads_it() {
         let written = systemd::unit(Path::new(r#"/home/me/my "tools"/50%/ferrited$"#));
