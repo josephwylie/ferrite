@@ -600,10 +600,13 @@ pub(super) fn row(row: ConnectionRow, window: &Window, cx: &App) -> Div {
     } else {
         format!("{} · {}", row.target, row.status)
     };
+    // Where the sync stands takes only the room left beside how the
+    // environment is reached: its status is the row's to say first.
     let sync_status = row.sync.as_ref().map(|sync| {
         let selector = format!("{}-status", sync.toggle.id);
         div()
             .flex()
+            .flex_1()
             .items_center()
             .gap(px(CH))
             .min_w_0()
