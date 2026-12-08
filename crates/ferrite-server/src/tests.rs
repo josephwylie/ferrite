@@ -72,6 +72,9 @@ pub(super) struct Told {
     pub(super) args: Vec<Vec<String>>,
     pub(super) caps: Vec<Option<ferrite_core::runtime_mode::RuntimeMode>>,
     pub(super) prompts: Vec<String>,
+    /// What reached the providers, in the order it did: each prompt sent
+    /// or queued, by its text, and each Decision answer, by its id.
+    pub(super) heard: Vec<String>,
 }
 
 type Telling = Arc<Mutex<Told>>;
@@ -123,7 +126,9 @@ impl Session for Scripted {
     }
     fn send(&mut self, text: &str) -> io::Result<()> {
         self.live()?;
-        self.told.lock().unwrap().prompts.push(text.into());
+        let mut told = self.told.lock().unwrap();
+        told.prompts.push(text.into());
+        told.heard.push(text.into());
         Ok(())
     }
     fn interrupt(&mut self) -> io::Result<()> {
@@ -132,10 +137,11 @@ impl Session for Scripted {
     fn respond_to_decision(&mut self, id: &str, answer: DecisionAnswer) -> io::Result<()> {
         self.live()?;
         self.answers.lock().unwrap().push((id.into(), answer));
+        self.told.lock().unwrap().heard.push(id.into());
         Ok(())
     }
     /// Takes every prompt once it can queue at all.
-    fn enqueue(&mut self, client_id: &str, _: &str) -> io::Result<()> {
+    fn enqueue(&mut self, client_id: &str, text: &str) -> io::Result<()> {
         self.live()?;
         if self
             .can_queue
@@ -148,6 +154,7 @@ impl Session for Scripted {
             ));
         }
         self.queued.lock().unwrap().push(client_id.into());
+        self.told.lock().unwrap().heard.push(text.into());
         Ok(())
     }
     fn permission_modes(&self) -> Vec<ferrite_core::PermissionModeChoice> {

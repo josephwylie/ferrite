@@ -3,7 +3,7 @@
 //! against scripted Tunnels for what a real one rarely does.
 
 use super::*;
-use crate::peers::{Peer, PeerFailure, Peers, WAIT_PIECE};
+use crate::peers::{CallFailure, Peer, PeerFailure, Peers, WAIT_PIECE};
 use ferrite_engine::api::schema::{AgentWaitParams, Empty, ProjectParams, ThreadParams};
 use ferrite_engine::api::{Code, Method};
 use ferrite_core::machine::{Dial, Failure, Machine, Tunnel};
@@ -105,15 +105,21 @@ fn a_machine_answering_as_another_server_is_never_asked() {
     );
     assert_eq!(
         peers.call(&expected, launch.clone()),
-        Err(PeerFailure::OtherServer {
-            expected: expected.clone(),
-            answered: server_id(&other),
+        Err(CallFailure {
+            failure: PeerFailure::OtherServer {
+                expected: expected.clone(),
+                answered: server_id(&other),
+            },
+            sent: false,
         })
     );
     assert_eq!(methods(&sent), ["identity.get"], "the start was never sent");
     assert!(matches!(
         peers.call(&expected, launch),
-        Err(PeerFailure::Final(_))
+        Err(CallFailure {
+            failure: PeerFailure::Final(_),
+            sent: false
+        })
     ));
 }
 
@@ -133,14 +139,20 @@ fn a_refusal_says_whether_asking_again_can_change_it() {
             thread: ThreadId::new(999),
         }),
     );
-    assert!(matches!(gone, Err(PeerFailure::Final(_))), "{gone:?}");
+    assert!(
+        matches!(gone, Err(CallFailure { failure: PeerFailure::Final(_), sent: true })),
+        "{gone:?}"
+    );
     match peers.call(
         &server,
         Method::ProjectGet(ProjectParams {
             project: "404".into(),
         }),
     ) {
-        Err(PeerFailure::Refused(refusal)) => assert_eq!(refusal.code, Code::ProjectNotFound),
+        Err(CallFailure {
+            failure: PeerFailure::Refused(refusal),
+            sent: true,
+        }) => assert_eq!(refusal.code, Code::ProjectNotFound),
         other => panic!("{other:?}"),
     }
     for name in ["off", "nobody"] {

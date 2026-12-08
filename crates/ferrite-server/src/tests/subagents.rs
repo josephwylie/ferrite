@@ -1,6 +1,6 @@
 //! Server integration tests for local and remote `spawn_subagent` / `spawn_thread`.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::pr_watch::wakes_in;
 use super::*;
@@ -17,6 +17,8 @@ pub(super) struct Link {
     pub(super) api: Mutex<PathBuf>,
     up: AtomicBool,
     sent: Arc<Mutex<Vec<u8>>>,
+    /// How many times a call dialed it.
+    pub(super) dialed: AtomicUsize,
 }
 
 impl Link {
@@ -25,6 +27,7 @@ impl Link {
             api: Mutex::new(peer.api.clone()),
             up: AtomicBool::new(true),
             sent: Arc::default(),
+            dialed: AtomicUsize::new(0),
         })
     }
 }
@@ -47,6 +50,7 @@ pub(super) fn write_settings(dir: &Path, with_pc: bool) {
 pub(super) fn dial(link: &Arc<Link>) -> crate::peers::DialMachine {
     let link = Arc::clone(link);
     Box::new(move |_: &Machine| -> ferrite_core::machine::Dial {
+        link.dialed.fetch_add(1, Ordering::SeqCst);
         if link.up.load(Ordering::SeqCst) {
             fake_ssh(link.api.lock().unwrap().clone(), Arc::clone(&link.sent))
         } else {

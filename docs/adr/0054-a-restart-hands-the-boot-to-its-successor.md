@@ -401,7 +401,9 @@ follow-up, an answer or a stop is a call to the host.
   the pump did not take stays in its channel, and the freeze takes it as
   it takes any Session's (step 2). It answers `WouldBlock` while its
   launch has not answered or a call to the host is under way, so the
-  quiesce waits for each. It sends no stop.
+  quiesce waits for each. A call that waits out the host's gap is under
+  way, so the quiesce waits for it only until `QUIESCE` passes, and the
+  Thread is then left out. It sends no stop.
 - The hand-off is a `SessionHandoff::Processless` whose state is a
   `RemoteHandoff`: the Machine, the host's `ServerId` and its id for the
   Subagent, the last `seq` taken, and whether the Subagent finished.
@@ -435,6 +437,18 @@ or fails is asked again every 2 s (`HOST_RETRY`). Once 30 s
 that answers `UnknownSubagent` ends it at once. A restart keeps the
 host's `ServerId`, since that belongs to its Store, so a new `instance`
 there changes nothing for the caller.
+
+A follow-up, a Decision answer and a stop ride the gap on the same
+schedule (`ask_host`), with one difference: a poll only reads, but these
+change the Subagent, so one is asked again only when it failed before its
+request went out. `Peers::call` says which (`CallFailure::sent`): a
+failure to reach the host or to hear its identity is before, and anything
+after is not asked again, since the host may have carried it out. Such a
+call fails as before: a follow-up ends the turn as an error, and an
+answer that did not arrive is said in the Subagent's transcript. The
+Session's calls go out one at a time, in the order made, on one thread
+(`Follower::send_controls`), so two made during the gap arrive in that
+order.
 
 **Older peers.**
 

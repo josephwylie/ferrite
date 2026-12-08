@@ -182,7 +182,10 @@ pub(super) fn launch(
         project,
         ..start
     };
-    let thread = match peers.call(&peer.server, Method::ThreadStart(start)) {
+    let thread = match peers
+        .call(&peer.server, Method::ThreadStart(start))
+        .map_err(PeerFailure::from)
+    {
         Ok(answer) => serde_json::from_value(answer["thread"]["thread"].clone()).map_err(|error| {
             failed(PeerFailure::Unsupported(format!(
                 "a thread.start answer this Server cannot read: {error}"
@@ -209,7 +212,7 @@ fn placed(
     let machine = &peer.label;
     let listed = peers
         .call(&peer.server, Method::ProjectList(MachineParams::default()))
-        .map_err(|failure| refusal(&failure, machine))?;
+        .map_err(|call| refusal(&call.failure, machine))?;
     let projects = listed["projects"].as_array().cloned().unwrap_or_default();
     let found: Vec<&Value> = projects.iter().filter(|project| wanted(project)).collect();
     let one = match found.as_slice() {

@@ -8,6 +8,8 @@ use super::restart::{heard, logged, serve_successor, until_let_go, Relaunched, T
 use super::subagents::{call_as_agent, dial, until, write_settings, Link};
 use super::*;
 use crate::peers::Peers;
+use std::sync::atomic::Ordering;
+
 use ferrite_core::activity::{AgentStatus, Subject};
 use ferrite_core::TurnOutcome;
 
@@ -353,6 +355,51 @@ fn a_restart_of_its_host_hands_a_remote_subagent_over_mid_turn() {
     window.command(5, Op::Stop { when: When::Now });
     assert_eq!(caller.server.join().unwrap(), 0);
     logged_once(&caller.dir, thread, &["BEFORE ", "DURING ", "AFTER"], 2);
+}
+
+/// A Decision answer and two follow-ups sent to a remote Subagent while
+/// its host is between Servers wait out the gap: each reaches the host's
+/// provider once, in the order they were made, after the successor is up.
+#[test]
+fn what_is_sent_while_its_host_restarts_arrives_once_in_order() {
+    let pc = host("handover-host-gap");
+    let link = Link::to(&pc);
+    let caller = linked("handover-host-gap-caller", &link, Box::new(|_| {}));
+    let mut window = attach(&caller.address);
+    let (thread, _agent) = open(&mut window, &caller);
+    window.watch(thread, None);
+    let sub_id = spawn_remote(&caller, thread, &pc.dir);
+    let remote = pc.sessions.recv_timeout(PATIENCE).unwrap();
+    until("its task reached the host", || told(&pc, TASK));
+    remote.send(decision()).unwrap();
+    let handle = pending_handle(&mut window, thread, None);
+
+    let pc = restart_host(pc, &link, |taken| taken, || {
+        let dialed = link.dialed.load(Ordering::SeqCst);
+        let answered = window.command(2, allow(thread, &handle));
+        assert!(matches!(answered, ServerMessage::Reply { error: None, .. }), "{answered:?}");
+        follow_up(&caller, thread, &sub_id, "Check again");
+        follow_up(&caller, thread, &sub_id, "And once more");
+        // The host is asked, and does not answer, before its successor is up.
+        until("the caller tried the host", || {
+            link.dialed.load(Ordering::SeqCst) >= dialed + 2
+        });
+    });
+
+    until("all three reached the host's provider", || {
+        let heard = &pc.told.lock().unwrap().heard;
+        ["perm_01", "Check again", "And once more"]
+            .iter()
+            .all(|said| heard.iter().any(|heard| heard == said))
+    });
+    let heard = pc.told.lock().unwrap().heard.clone();
+    let at = |said: &str| {
+        let found: Vec<usize> = (0..heard.len()).filter(|&at| heard[at] == said).collect();
+        assert_eq!(found.len(), 1, "{said} once: {heard:?}");
+        found[0]
+    };
+    assert!(at("perm_01") < at("Check again"), "{heard:?}");
+    assert!(at("Check again") < at("And once more"), "{heard:?}");
 }
 
 /// A host whose restart fails thaws its hosted Subagent in place: the
