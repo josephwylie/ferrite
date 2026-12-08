@@ -936,7 +936,7 @@ fn a_restart_back_at_the_same_server_reads_failed_at_once() {
     assert_eq!(
         window.server_restart(window.first_machine()),
         Some(&ServerRestart::Failed {
-            reason: STILL_RUNNING.into()
+            reason: restart::STILL_RUNNING.into()
         })
     );
     let _ = std::fs::remove_dir_all(&store);
