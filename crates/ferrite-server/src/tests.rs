@@ -353,6 +353,9 @@ struct Harness {
     tools: ferrite_engine::api::tools::Tools,
     /// What plays the providers, for the Server a restart hands over to.
     spawn: Spawn,
+    /// How it reaches its linked machines, for the Server a restart hands
+    /// over to.
+    peers: Arc<crate::peers::Peers>,
 }
 
 fn start(name: &str) -> Harness {
@@ -406,16 +409,19 @@ fn serve_configured(
 ) -> Harness {
     let (spawn, sessions) = Spawn::new(gate);
     let base = dir.join("threads");
-    launch(dir, &base, (spawn, sessions), restart::Taken::default(), tuning, configure)
+    let peers = Arc::new(crate::peers::Peers::new(dir.clone()));
+    launch(dir, &base, (spawn, sessions), peers, restart::Taken::default(), tuning, configure)
 }
 
-/// A Server on the Store in `dir`, its Sessions `providers`', listening at
-/// the addresses `base` names, booted as `taken` says: anew, or as the
-/// successor a restart handed its boot to.
+/// A Server on the Store in `dir`, its Sessions `providers`', its linked
+/// machines reached through `peers`, listening at the addresses `base`
+/// names, booted as `taken` says: anew, or as the successor a restart
+/// handed its boot to.
 fn launch(
     dir: PathBuf,
     base: &Path,
     (spawn, sessions): (Spawn, Receiver<doorbell::Sender<SessionEvent>>),
+    peers: Arc<crate::peers::Peers>,
     taken: restart::Taken,
     tuning: Tuning,
     configure: Configure,
@@ -435,6 +441,7 @@ fn launch(
     let server_tools = tools.clone();
     let providers = spawn.clone();
     let api_address = api.clone();
+    let server_peers = Arc::clone(&peers);
     let server = std::thread::spawn(move || {
         let id = server_id::open(&store).unwrap();
         let store = Store::open(&store).unwrap();
@@ -446,6 +453,7 @@ fn launch(
         let (_, renders) = render::remote();
         let defaults = Arc::new(Mutex::new(SessionDefaults::default()));
         let mut server = Server::new(engine, info, id, renders, defaults, settings_dir, heard.clone());
+        server.delegation = crate::delegates::Delegation::new(server_peers);
         server.browser_requests = browser_requests;
         server.tools = server_tools;
         server.boot(carried, reopen);
@@ -478,6 +486,7 @@ fn launch(
         installed: providers.installed.clone(),
         tools,
         spawn: providers,
+        peers,
     }
 }
 

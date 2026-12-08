@@ -69,6 +69,7 @@ pub(super) fn serve_successor(harness: Harness, taken: Taken, base: &Path) -> Ha
         harness.dir,
         base,
         (harness.spawn, harness.sessions),
+        harness.peers,
         taken,
         Tuning::default(),
         Box::new(|_| {}),

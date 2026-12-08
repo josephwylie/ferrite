@@ -111,15 +111,15 @@ struct Launch {
 }
 
 impl Delegation {
-    pub fn new(peers: Peers) -> Self {
+    pub fn new(peers: Arc<Peers>) -> Self {
         Self::with(peers, Duration::from_secs(2))
     }
 
     /// The same, retrying after `first_retry` at first.
-    pub fn with(peers: Peers, first_retry: Duration) -> Self {
+    pub fn with(peers: Arc<Peers>, first_retry: Duration) -> Self {
         let (tell, heard) = ferrite_core::doorbell::channel();
         Self {
-            peers: Arc::new(peers),
+            peers,
             first_retry,
             followers: HashMap::new(),
             stoppers: HashMap::new(),

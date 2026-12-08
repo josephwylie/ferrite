@@ -221,6 +221,7 @@ pub fn run(options: Options) -> i32 {
     let (browser_client, browser_requests) = ferrite_core::browser::channel();
     let (heard, hear) = mpsc::channel();
     let tools = Tools::new(heard.clone());
+    let peers = Arc::new(peers::Peers::new(options.settings_dir.clone()));
     let spawner = Spawn {
         browser: Some(browser_client),
         api: api.is_some().then(|| api_address.clone()),
@@ -250,6 +251,7 @@ pub fn run(options: Options) -> i32 {
         executable: std::env::current_exe().unwrap_or_default(),
     };
     let mut server = Server::new(engine, info, id, renders, defaults, options.settings_dir, heard);
+    server.delegation = delegates::Delegation::new(peers);
     server.browser_requests = browser_requests;
     server.tools = tools;
     server.accepting = accepting;
@@ -694,7 +696,7 @@ impl Server {
             watcher: Default::default(),
             checkouts: Default::default(),
             wakes: Default::default(),
-            delegation: delegates::Delegation::new(peers::Peers::new(settings_dir.clone())),
+            delegation: delegates::Delegation::new(Arc::new(peers::Peers::new(settings_dir.clone()))),
             subagents: Default::default(),
             settings_dir,
             pace: PACE,
