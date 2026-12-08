@@ -279,7 +279,9 @@ fn a_second_press_while_a_machine_restarts_asks_nothing_more(cx: &mut TestAppCon
 /// why under it and offers Restart again, and the notice says it of box.
 #[gpui::test]
 fn a_machines_restart_that_did_not_happen_says_why(cx: &mut TestAppContext) {
-    let reason = "Its agents are mid-turn";
+    // The Server's reason, as its errors read: lowercase. The notice opens
+    // a sentence with it.
+    let reason = "this server's executable is gone";
     let (view, _restarts, cx) = restartable("restart-refused", Some("i"), Answer::NotRestarted(reason), cx);
     press_restart(&view, cx);
     until(cx, |cx| matches!(box_restart(&view, cx), Some(ServerRestart::Failed { .. })));
@@ -292,7 +294,11 @@ fn a_machines_restart_that_did_not_happen_says_why(cx: &mut TestAppContext) {
             true
         )
     );
-    says(cx, "box’s server did not restart", &format!("{reason}. Click to try again."));
+    says(
+        cx,
+        "box’s server did not restart",
+        "This server's executable is gone. Click to try again.",
+    );
 }
 
 /// A restart whose successor box never reaches reads failed after 30 s,

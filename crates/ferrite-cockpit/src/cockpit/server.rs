@@ -361,7 +361,7 @@ impl CockpitView {
             ServerRestart::Failed { reason } => (
                 NotificationType::Error,
                 format!("{owner}’s server did not restart"),
-                format!("{reason}. Click to try again."),
+                format!("{}. Click to try again.", sentence(&reason)),
                 true,
                 true,
             ),
@@ -625,4 +625,13 @@ mod tests {
         assert_eq!(uptime(Duration::from_secs(3 * 3_600 + 12 * 60)), "3h 12m");
         assert_eq!(uptime(Duration::from_secs(2 * 86_400 + 4 * 3_600)), "2d 4h");
     }
+}
+
+/// `reason` opening a sentence: a Server's errors read lowercase.
+fn sentence(reason: &str) -> String {
+    let mut chars = reason.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
