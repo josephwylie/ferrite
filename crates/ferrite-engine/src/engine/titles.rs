@@ -24,14 +24,14 @@ impl Default for Titles {
 }
 
 /// Where a Thread's title from its first prompt is.
-#[derive(Default)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) enum Titling {
     #[default]
     Idle,
     /// The operator's first prompt went out: the titler is to be asked.
     Owed(String),
-    /// The titler is writing it.
-    Writing,
+    /// The titler is writing it from this prompt.
+    Writing(String),
 }
 
 impl Titling {
@@ -48,7 +48,9 @@ impl Engine {
     pub(super) fn title_first_prompts(&mut self) {
         let mut jobs = Vec::new();
         for (id, thread) in self.threads.walk_mut() {
-            if !matches!(thread.titling, Titling::Owed(_)) {
+            // A restart pending starts no titler: the Engine that follows
+            // writes what is owed.
+            if self.restarting || !matches!(thread.titling, Titling::Owed(_)) {
                 continue;
             }
             let Titling::Owed(prompt) = std::mem::take(&mut thread.titling) else {
@@ -56,7 +58,7 @@ impl Engine {
             };
             thread.state_changed = true;
             if self.titles.on && thread.title.is_none() {
-                thread.titling = Titling::Writing;
+                thread.titling = Titling::Writing(prompt.clone());
                 jobs.push((*id, thread.provider, prompt));
             }
         }

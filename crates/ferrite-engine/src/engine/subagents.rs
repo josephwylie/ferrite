@@ -96,18 +96,29 @@ pub struct ManagedSubagentInfo {
     pub elapsed_ms: u64,
 }
 
+/// A restart carries the record, its Session handed over beside it
+/// (`carry`).
+#[derive(Serialize, Deserialize)]
 pub(super) struct ManagedSubagent {
     pub id: String,
     pub key: AgentKey,
     pub provider: Provider,
     pub model: Option<String>,
+    /// What its Session was started with besides: a thawed one is built
+    /// as it was.
+    pub effort: Option<String>,
+    pub cwd: Option<PathBuf>,
+    pub cap: Option<RuntimeMode>,
     pub machine: Option<String>,
     pub title: String,
+    #[serde(skip)]
     pub session: Option<SessionLifecycle>,
     pub pending_prompts: VecDeque<String>,
     pub next_steer_seq: u64,
     pub status: ManagedStatus,
+    #[serde(with = "ferrite_core::clock::carried")]
     pub started_at: Instant,
+    #[serde(with = "ferrite_core::clock::carried::option")]
     pub ended_at: Option<Instant>,
     pub summary: Option<String>,
     pub error: Option<String>,
@@ -160,6 +171,7 @@ impl Engine {
         if !self.threads.contains_key(&parent) {
             return Err(io::Error::new(io::ErrorKind::NotFound, "Thread is not open"));
         }
+        self.refuse_while_restarting()?;
         let project = self.project_id(parent);
         let (
             sub_id,
@@ -318,6 +330,9 @@ impl Engine {
             key,
             provider: spec.provider,
             model: spec.model,
+            effort: spec.effort,
+            cwd,
+            cap: spec.cap,
             machine: spec.machine,
             title: display_title,
             session: Some(lifecycle),
@@ -708,7 +723,7 @@ impl Engine {
     }
 }
 
-fn handle_managed_event(
+pub(super) fn handle_managed_event(
     thread: &mut Thread,
     sub_id: &str,
     event: SessionEvent,

@@ -2,6 +2,7 @@
 //! IDs; ordinary Session requests and child history remain independently routed.
 use std::{collections::HashSet, path::Path};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use ferrite_core::SessionEvent;
@@ -16,6 +17,8 @@ pub(super) struct Update {
     pub request: Option<Value>,
 }
 
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct Catalogs {
     skills_params: Value,
     skills_pending: Option<Value>,

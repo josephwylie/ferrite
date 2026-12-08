@@ -16,15 +16,20 @@
 //! Its tools are never an operator Decision: spawn pre-allows them
 //! (`--allowedTools`), and a permission request for one that comes anyway
 //! is allowed here, before the Decision decoder could see it.
+//!
+//! A freeze carries what the server knows (`State`), and refuses while an
+//! answer worked out off the reader is still owed (`readers::Owing`).
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use ferrite_core::visual::{self, Visuals};
 
 use super::lock;
+use crate::providers::readers::Owing;
 
 /// What the server answers `initialize` with when the CLI names no version.
 const PROTOCOL_VERSION: &str = "2025-11-25";
@@ -37,9 +42,18 @@ pub(super) struct Server {
     browser: Option<ferrite_core::browser::ThreadClient>,
     api_tools: Option<crate::api::tools::ThreadTools>,
     stdin: Arc<Mutex<std::process::ChildStdin>>,
+    /// The answers worked out off the reader and not yet written.
+    owed: Owing,
     /// The `tool_use` ids the stream named a subagent's, so a tool call
     /// from one is known for what it is.
     subagent_calls: Mutex<HashSet<String>>,
+}
+
+/// What the server knows, as a hand-off carries it.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct State {
+    subagent_calls: HashSet<String>,
 }
 
 impl Server {
@@ -50,6 +64,8 @@ impl Server {
         browser: Option<ferrite_core::browser::ThreadClient>,
         api_tools: Option<crate::api::tools::ThreadTools>,
         stdin: Arc<Mutex<std::process::ChildStdin>>,
+        owed: Owing,
+        state: State,
     ) -> Self {
         Self {
             operator_reads,
@@ -57,7 +73,18 @@ impl Server {
             browser,
             api_tools,
             stdin,
-            subagent_calls: Mutex::default(),
+            owed,
+            subagent_calls: Mutex::new(state.subagent_calls),
+        }
+    }
+
+    /// What the server knows, for a hand-off.
+    pub(super) fn into_state(self) -> State {
+        State {
+            subagent_calls: self
+                .subagent_calls
+                .into_inner()
+                .unwrap_or_else(|e| e.into_inner()),
         }
     }
 
@@ -131,6 +158,7 @@ impl Server {
             if method == "tools/call" {
                 let stdin = Arc::clone(&self.stdin);
                 let request_id = request_id.to_owned();
+                let owed = self.owed.owe();
                 let cid = call_id(message);
                 let main = !lock(&self.subagent_calls).remove(cid);
                 tools.call_with_id(
@@ -148,6 +176,7 @@ impl Server {
                                 "isError": answer.is_error,
                             })),
                         );
+                        drop(owed);
                     },
                 );
                 return;
@@ -228,6 +257,7 @@ impl Server {
                 let call = call_id(message).to_owned();
                 let stdin = Arc::clone(&self.stdin);
                 let request_id = request_id.to_owned();
+                let owed = self.owed.owe();
                 let visuals = self.visuals.as_ref().expect("a definition needs visuals");
                 visual::answer(
                     visuals,
@@ -246,6 +276,7 @@ impl Server {
                             id,
                             Ok(json!({"content": content, "isError": answer.is_error})),
                         );
+                        drop(owed);
                     },
                 );
                 return;
@@ -253,6 +284,7 @@ impl Server {
             ("tools/call", _) if message["params"]["name"] == ferrite_core::browser::tools::TOOL => {
                 let stdin = Arc::clone(&self.stdin);
                 let request_id = request_id.to_owned();
+                let owed = self.owed.owe();
                 let respond = move |answer: ferrite_core::browser::tools::Answer| {
                     let mut content = vec![json!({"type": "text", "text": answer.text})];
                     if let Some(png) = answer.png_base64() {
@@ -265,6 +297,7 @@ impl Server {
                         id,
                         Ok(json!({"content": content, "isError": answer.is_error})),
                     );
+                    drop(owed);
                 };
                 match &self.browser {
                     Some(browser) => ferrite_core::browser::tools::answer(

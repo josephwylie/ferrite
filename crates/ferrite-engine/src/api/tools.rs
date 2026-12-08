@@ -20,9 +20,10 @@
 //! The CLI (`ferrite report …`) stays for an agent without them: a Codex
 //! Thread resumed from before they were offered keeps its old tools.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 
@@ -85,12 +86,42 @@ struct PrTool {
 
 /// The Server's end, where every Session's tools are bound.
 #[derive(Debug, Clone)]
-pub struct Tools(Sender<connection::Heard>);
+pub struct Tools {
+    heard: Sender<connection::Heard>,
+    restarting: Restarting,
+}
+
+/// Whether a restart is pending (`Tools::hold_for_restart`), as each wait
+/// a tool call holds reads it.
+#[derive(Debug, Clone, Default)]
+struct Restarting(Arc<AtomicBool>);
+
+impl Restarting {
+    /// How long a wait due at `until` may still hold its answer: no longer
+    /// once a restart is pending.
+    fn left(&self, until: Instant) -> Duration {
+        if self.0.load(Ordering::Relaxed) {
+            return Duration::ZERO;
+        }
+        until.saturating_duration_since(Instant::now())
+    }
+}
 
 impl Tools {
     /// `heard` is the pump's: a call is heard as an API connection's is.
     pub fn new(heard: Sender<connection::Heard>) -> Self {
-        Self(heard)
+        Self {
+            heard,
+            restarting: Restarting::default(),
+        }
+    }
+
+    /// A restart is pending, or no longer is. While it is, each wait a
+    /// tool call holds (`spawn_subagent`'s and `subagent_send`'s, and
+    /// `delegate_task`'s) answers at once with what its timeout answers:
+    /// a Session that owes its agent an answer cannot be handed over.
+    pub fn hold_for_restart(&self, pending: bool) {
+        self.restarting.0.store(pending, Ordering::Relaxed);
     }
 
     /// The tools of `thread`, which `owner` owns, if anyone does; with
@@ -102,7 +133,8 @@ impl Tools {
         delegation: bool,
     ) -> ThreadTools {
         ThreadTools {
-            heard: self.0.clone(),
+            heard: self.heard.clone(),
+            restarting: self.restarting.clone(),
             thread,
             callers: owner.map(|owner| match owner {
                 ThreadOwner::Task(_) => Callers::Worker,
@@ -117,6 +149,7 @@ impl Tools {
 #[derive(Debug, Clone)]
 pub struct ThreadTools {
     heard: Sender<connection::Heard>,
+    restarting: Restarting,
     thread: ThreadId,
     /// An owned Thread's kind; `None` for the operator's own.
     callers: Option<Callers>,
@@ -272,15 +305,16 @@ impl ThreadTools {
                 Ok(arguments) => arguments,
                 Err(refusal) => return respond(refused(refusal)),
             };
-            let (heard, thread, tool, call_id) = (
+            let (heard, restarting, thread, tool, call_id) = (
                 self.heard.clone(),
+                self.restarting.clone(),
                 self.thread,
                 tool.to_string(),
                 call_id.map(str::to_string),
             );
             std::thread::spawn(move || {
                 let ask = |method| ask(&heard, thread, method);
-                respond(spawning::call(&tool, &arguments, thread, call_id.as_deref(), &ask))
+                respond(spawning::call(&tool, &arguments, thread, call_id.as_deref(), &restarting, &ask))
             });
             return;
         }
@@ -293,10 +327,15 @@ impl ThreadTools {
                 Ok(arguments) => arguments,
                 Err(refusal) => return respond(refused(refusal)),
             };
-            let (heard, thread, tool) = (self.heard.clone(), self.thread, tool.to_string());
+            let (heard, restarting, thread, tool) = (
+                self.heard.clone(),
+                self.restarting.clone(),
+                self.thread,
+                tool.to_string(),
+            );
             std::thread::spawn(move || {
                 let ask = |method| ask(&heard, thread, method);
-                respond(delegation::call(&tool, &arguments, thread, &ask))
+                respond(delegation::call(&tool, &arguments, thread, &restarting, &ask))
             });
             return;
         }

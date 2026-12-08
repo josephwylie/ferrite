@@ -34,6 +34,7 @@ mod contract_sessions;
 mod contract_state;
 mod contract_tools;
 mod contract_usage;
+mod handoff;
 mod import;
 mod live_claude;
 mod live_codex;

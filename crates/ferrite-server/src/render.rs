@@ -31,7 +31,8 @@ impl Renderer for Remote {
 pub(super) struct Renders {
     incoming: Receiver<(RenderRequest, Reply)>,
     owed: BTreeMap<u64, (ClientId, Reply)>,
-    next: u64,
+    /// The last request handed out; a restart carries it on (`Numbering`).
+    pub(super) next: u64,
 }
 
 pub(super) fn remote() -> (Remote, Renders) {

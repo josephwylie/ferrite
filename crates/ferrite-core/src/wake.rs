@@ -12,7 +12,7 @@
 use serde::{Deserialize, Serialize};
 
 /// One wake: what the agent is told, and the line a notice shows for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Wake {
     pub text: String,
     pub outcome: Outcome,

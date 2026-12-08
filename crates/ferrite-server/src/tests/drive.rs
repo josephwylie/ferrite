@@ -131,6 +131,43 @@ fn a_driven_window_that_goes_mid_action_leaves_its_caller_refused() {
     assert_eq!(none["error"]["code"], "no_headless_window", "{none}");
 }
 
+/// The window answers on whatever link it holds, so the actions are
+/// numbered on across a restart: an answer to one the old Server handed
+/// out answers none the successor hands out.
+#[test]
+fn an_action_handed_out_before_a_restart_answers_none_after_it() {
+    let dir = scratch("drive-restart");
+    let harness = serve_in(dir.clone(), None);
+    let mut window = attach(&harness.address);
+    let driven = attach_driven(&harness.address);
+    let mut caller = call(&harness);
+    caller.ask("1", "window.shot", json!({ "path": "/tmp/before.png" }));
+    let (before, _) = handed(&driven);
+
+    let reply = window.command(1, Op::Restart { when: When::Now });
+    assert!(matches!(reply, ServerMessage::Reply { error: None, .. }), "{reply:?}");
+    let restart::Relaunched { taken, .. } = harness.relaunched.recv_timeout(PATIENCE).unwrap();
+    let successor = restart::serve_successor(harness, taken, &dir.join("next"));
+    let mut driven = attach_driven(&successor.address);
+    let mut caller = call(&successor);
+    caller.ask("2", "window.shot", json!({ "path": "/tmp/after.png" }));
+    let (after, _) = handed(&driven);
+    assert!(after > before, "{after} follows {before}");
+
+    for (request, error) in [(before, "BEFORE"), (after, "AFTER")] {
+        driven
+            .send(&ClientMessage::Driven {
+                request,
+                ok: None,
+                error: Some(error.into()),
+            })
+            .unwrap();
+    }
+    let answered = caller.next();
+    assert_eq!(answered["id"], "2", "{answered}");
+    assert_eq!(answered["error"]["message"], "AFTER", "{answered}");
+}
+
 #[test]
 fn attachment_paths_reach_the_driven_window_without_server_filesystem_lookup() {
     let harness = start("drive-attach");

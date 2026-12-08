@@ -25,7 +25,7 @@ use super::super::schema::{
     ThreadParams,
 };
 use super::super::Method;
-use super::{Answer, Definition, Refusal};
+use super::{Answer, Definition, Refusal, Restarting};
 use ferrite_core::delegate::{DelegateId, NEXT};
 use ferrite_core::provider::Provider;
 use ferrite_core::runtime_mode::RuntimeMode;
@@ -311,12 +311,13 @@ pub(super) fn call(
     tool: &str,
     arguments: &Value,
     thread: ThreadId,
+    restarting: &Restarting,
     ask: &dyn Fn(Method) -> Result<Value, Refusal>,
 ) -> Answer {
     let ask = |method| ask(method).map_err(said);
     let answered = match tool {
         "orchestrator_capabilities" => capabilities(arguments, thread, &ask),
-        "delegate_task" => delegate(arguments, &ask),
+        "delegate_task" => delegate(arguments, restarting, &ask),
         "task_status" => task_id(arguments, thread).and_then(|delegate| {
             let read = ask(Method::DelegateGet(DelegateParams { thread: None, delegate }))?;
             Ok(as_task(&read["delegate"], false))
@@ -471,7 +472,7 @@ fn model_capability(model: &Value) -> Value {
 
 /// T3's `delegate_task` with a target there: one `delegate.start`, and
 /// with `mode: "wait"` its reads until it ends or the wait is up.
-fn delegate(arguments: &Value, ask: &Ask<'_>) -> Result<Value, Failure> {
+fn delegate(arguments: &Value, restarting: &Restarting, ask: &Ask<'_>) -> Result<Value, Failure> {
     let task = arguments["task"]
         .as_str()
         .map(str::trim)
@@ -534,7 +535,7 @@ fn delegate(arguments: &Value, ask: &Ask<'_>) -> Result<Value, Failure> {
                 .as_str()
                 .and_then(|id| id.parse().ok())
                 .ok_or_else(|| Failure::new("orchestration_error", "The start answered no taskId."))?;
-            waited(delegate, wait, ask)
+            waited(delegate, wait, restarting, ask)
         }
     }
 }
@@ -583,7 +584,12 @@ fn driven(kind: &str, named: Option<&str>, machine: &str, ask: &Ask<'_>) -> Resu
 /// Read the Delegate until it ends or `wait` is up (T3's `awaitTask`). A
 /// read of an ended one by its parent takes its result, so no wake
 /// carries it again; one the wait outlived still wakes the parent.
-fn waited(delegate: DelegateId, wait: Duration, ask: &Ask<'_>) -> Result<Value, Failure> {
+fn waited(
+    delegate: DelegateId,
+    wait: Duration,
+    restarting: &Restarting,
+    ask: &Ask<'_>,
+) -> Result<Value, Failure> {
     let until = Instant::now() + wait;
     loop {
         let read = ask(Method::DelegateGet(DelegateParams { thread: None, delegate }))?;
@@ -591,7 +597,7 @@ fn waited(delegate: DelegateId, wait: Duration, ask: &Ask<'_>) -> Result<Value, 
         if ended(info) {
             return Ok(as_task(info, false));
         }
-        let left = until.saturating_duration_since(Instant::now());
+        let left = restarting.left(until);
         if left.is_zero() {
             return Ok(as_task(info, true));
         }

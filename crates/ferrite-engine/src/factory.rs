@@ -362,8 +362,9 @@ pub struct Seen {
     pub closed: bool,
 }
 
-/// What the Server carries out, in order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What the Server carries out, in order. Written down, a restart hands
+/// what is not carried out yet to the Server that follows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Effect {
     /// Start an owned Thread for `task` on `agent`, in its `worktree`, or
     /// a new one on `branch` when it has none yet, and send it `prompt`.

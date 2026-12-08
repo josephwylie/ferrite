@@ -67,6 +67,26 @@ fn a_second_process_reads_the_store_but_never_writes_it() {
     store.writer(id).unwrap();
 }
 
+/// An open that may wait takes a claim another process lets go within its
+/// wait; one that may not finds it taken.
+#[test]
+fn an_open_that_waits_takes_a_claim_let_go_meanwhile() {
+    let dir = scratch("claim-wait");
+    fs::create_dir_all(&dir).unwrap();
+    let other = claimed_elsewhere(&dir);
+    let store = Store::open_within(&dir, std::time::Duration::ZERO).unwrap();
+    assert!(store.read_only().is_some(), "taken, and no wait");
+    drop(store);
+    let letting_go = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        other.unlock().unwrap();
+        other
+    });
+    let store = Store::open_within(&dir, std::time::Duration::from_secs(10)).unwrap();
+    assert_eq!(store.read_only(), None, "let go within the wait");
+    drop(letting_go.join().unwrap());
+}
+
 /// Within one process every spelling of a store shares one claim, so a
 /// second handle on it (a reader thread, say) is not mistaken
 /// for a second Ferrite.
@@ -567,6 +587,30 @@ fn a_failed_rollback_closes_the_writer_until_reopened() {
     );
 }
 
+/// A log that cannot be written keeps no other log from being written
+/// when the whole Store is flushed, and its failure is the answer.
+#[test]
+fn flushing_the_store_writes_every_log_past_one_that_fails() {
+    use std::sync::atomic::Ordering;
+    let dir = scratch("flush-past-a-failure");
+    let store = Store::open(&dir).unwrap();
+    let (stuck, mut closed) = store.create(Provider::Claude, None, main()).unwrap();
+    let (id, mut open) = store.create(Provider::Claude, None, main()).unwrap();
+    store.faults().fail_commit.store(true, Ordering::SeqCst);
+    store.faults().fail_rollback.store(true, Ordering::SeqCst);
+    assert!(store
+        .set_title(stuck, "stuck".into(), Some(&mut closed))
+        .is_err());
+    store.faults().fail_commit.store(false, Ordering::SeqCst);
+    store.faults().fail_rollback.store(false, Ordering::SeqCst);
+    closed.record_prompt("never written").unwrap();
+    open.record_prompt("buffered").unwrap();
+
+    assert!(store.flush().is_err(), "the closed log's failure");
+    let log = dir.join(id.to_string()).join("log.jsonl");
+    assert!(fs::read_to_string(&log).unwrap().contains("buffered"));
+}
+
 /// Marks are bookkeeping: each restates the facts as the log has them at
 /// that point, and a log with every mark removed reads exactly the same.
 #[test]
@@ -897,6 +941,29 @@ fn a_panic_rescue_writes_what_writers_hold() {
             text: "mid-turn".into()
         })]
     );
+    drop(writer);
+}
+
+/// A restart's flush writes what every writer holds, and the Store goes
+/// on. A writer that writes pokes the worker, so the flush must hold none
+/// of the worker's locks while it asks.
+#[test]
+fn a_flush_writes_what_writers_hold() {
+    let dir = scratch("flush");
+    let store = Store::open(&dir).unwrap();
+    let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
+    let said = SessionEvent::TextDelta {
+        text: "mid-turn".into(),
+    };
+    writer.record_event(&said, None).unwrap();
+    assert!(store.load(id).unwrap().inputs().is_empty(), "only buffered");
+    let flushing = store.clone();
+    let (done, flushed) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(flushing.flush()).unwrap());
+    let flushed = flushed.recv_timeout(std::time::Duration::from_secs(10));
+    flushed.expect("the flush ends").unwrap();
+    assert_eq!(store.load(id).unwrap().inputs(), vec![Input::Event(said)]);
+    writer.record_prompt("again").unwrap();
     drop(writer);
 }
 

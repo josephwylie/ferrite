@@ -18,11 +18,14 @@ mod grok;
 pub mod commands;
 pub mod discover;
 mod elicitation;
+pub mod handoff;
 pub mod limits;
+mod lines;
 pub(crate) mod model_cache;
 pub(crate) mod oneshot;
 mod plugins;
-mod process_tree;
+pub(crate) mod process;
+mod readers;
 mod resume;
 pub mod sign_in;
 pub mod update;
@@ -31,23 +34,9 @@ pub mod update;
 #[cfg(any(windows, test))]
 mod job;
 
-/// Read a provider's next stdout line into `line`, replacing what it held.
-/// Answers the bytes read; 0 at the end of the stream. A buffer a rare
-/// huge line (a large tool result) grew past `LINE_KEEP` is released to a
-/// working size first, so it is not held for the rest of the Session.
-/// Rings the window's bell first: what the last line handed on (an event,
-/// or an ack on a channel of the Session's own) is there to read.
-pub(crate) fn read_line(reader: &mut impl io::BufRead, line: &mut Vec<u8>) -> io::Result<usize> {
-    ferrite_core::doorbell::ring();
-    line.clear();
-    if line.capacity() > LINE_KEEP {
-        line.shrink_to(LINE_START);
-    }
-    reader.read_until(b'\n', line)
-}
-
-/// The most a provider's line buffer keeps between lines, and the size it
-/// returns to once a line has grown it past that.
+/// The most a provider's line buffer keeps between lines (`lines`), and
+/// the size it returns to once a rare huge line (a large tool result) has
+/// grown it past that, so it is not held for the rest of the Session.
 const LINE_KEEP: usize = 1024 * 1024;
 const LINE_START: usize = 64 * 1024;
 
@@ -212,6 +201,39 @@ pub trait Session {
     fn pid(&self) -> Option<u32> {
         None
     }
+
+    /// Stop this Session where it stands, its process running on, for a
+    /// restart to hand to the Server that replaces this one, or to take
+    /// back here (`Spawner::thaw`).
+    ///
+    /// Events: whatever the Session produced before the freeze is still in
+    /// `events()`, in order, and nothing comes after it. The caller drains
+    /// `events()` into the Thread before handing the Thread's state over;
+    /// the hand-off carries no event.
+    ///
+    /// `Ok`: the Session is frozen. It writes nothing more, and dropping it
+    /// ends nothing: its process is the hand-off's. `Unsupported`: this
+    /// kind of Session is never handed over. `WouldBlock`: not now —
+    /// something in flight holds what a hand-off cannot carry (a reply
+    /// someone waits on); the Session runs on untouched, and a later try
+    /// may succeed. Any other error: the Session cannot go on, and the
+    /// caller ends it as it would a Session whose provider died.
+    fn freeze(&mut self) -> io::Result<handoff::SessionHandoff> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this Session cannot be handed over",
+        ))
+    }
+
+    /// Whether `freeze` would hand this Session over now: `Ok`, or what it
+    /// would refuse with. Asked without stopping anything, so a restart
+    /// can wait out a `WouldBlock`.
+    fn freezable(&self) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this Session cannot be handed over",
+        ))
+    }
 }
 
 /// What a rewind asks of a Session (`Session::rewind`).
@@ -366,6 +388,14 @@ impl Session for ClaudeSession {
     fn pid(&self) -> Option<u32> {
         ClaudeSession::pid(self)
     }
+
+    fn freeze(&mut self) -> io::Result<handoff::SessionHandoff> {
+        ClaudeSession::freeze(self).map(handoff::SessionHandoff::Cli)
+    }
+
+    fn freezable(&self) -> io::Result<()> {
+        ClaudeSession::freezable(self)
+    }
 }
 
 impl Session for CodexSession {
@@ -439,6 +469,14 @@ impl Session for CodexSession {
     fn pid(&self) -> Option<u32> {
         CodexSession::pid(self)
     }
+
+    fn freeze(&mut self) -> io::Result<handoff::SessionHandoff> {
+        CodexSession::freeze(self).map(handoff::SessionHandoff::Cli)
+    }
+
+    fn freezable(&self) -> io::Result<()> {
+        CodexSession::freezable(self)
+    }
 }
 
 impl Session for AcpSession {
@@ -481,6 +519,14 @@ impl Session for AcpSession {
     fn pid(&self) -> Option<u32> {
         AcpSession::pid(self)
     }
+
+    fn freeze(&mut self) -> io::Result<handoff::SessionHandoff> {
+        AcpSession::freeze(self).map(handoff::SessionHandoff::Cli)
+    }
+
+    fn freezable(&self) -> io::Result<()> {
+        AcpSession::freezable(self)
+    }
 }
 pub use claude::discovery::list as claude_sessions;
 /// What installs the plugins a setup sync turns on (ADR 0050).
@@ -506,28 +552,3 @@ pub use acp::{AcpConfig, AcpMcpServer, AcpSession, AcpSpawnError};
 pub use antigravity::title as antigravity_title;
 pub use grok::title as grok_title;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// One huge line (a large tool result) must not keep its buffer for
-    /// the rest of the Session's life.
-    #[test]
-    fn a_huge_line_does_not_keep_its_buffer_for_the_lines_after_it() {
-        let huge = "x".repeat(5 * 1024 * 1024);
-        let stream = format!("{huge}\nsmall\nsmaller\n");
-        let mut reader = io::BufReader::new(stream.as_bytes());
-        let mut line = Vec::new();
-        assert_eq!(read_line(&mut reader, &mut line).unwrap(), huge.len() + 1);
-        assert_eq!(read_line(&mut reader, &mut line).unwrap(), 6);
-        assert_eq!(line, b"small\n");
-        assert!(
-            line.capacity() <= 1024 * 1024,
-            "a {} byte buffer kept after the huge line",
-            line.capacity()
-        );
-        assert_eq!(read_line(&mut reader, &mut line).unwrap(), 8);
-        assert_eq!(read_line(&mut reader, &mut line).unwrap(), 0);
-    }
-
-}

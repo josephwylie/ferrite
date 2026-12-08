@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use ferrite_core::activity::{
@@ -35,6 +36,7 @@ impl Update {
     }
 }
 
+#[derive(Serialize, Deserialize)]
 struct Child {
     info: AgentInfo,
     parent: String,
@@ -53,6 +55,7 @@ struct Child {
 /// first, full items) until the cursor runs out, and only then is the
 /// assembled thread judged. The read keeps its slot in `reads` across every
 /// step, re-keyed by the outstanding request id.
+#[derive(Serialize, Deserialize)]
 struct Read {
     child: String,
     revision: u64,
@@ -64,7 +67,8 @@ struct Read {
     pages: usize,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct Router {
     content: wire::Decoder,
     completed_turns: HashSet<(String, String)>,
@@ -80,12 +84,14 @@ pub(super) struct Router {
     revision: u64,
     // A bounded conservative guard: if exhausted, history stops replacing
     // live content rather than forgetting a newer item's authority.
+    #[serde(with = "crate::providers::handoff::pairs")]
     item_revisions: HashMap<(String, String), (u64, bool)>,
     revisions_full: bool,
     requests: HashMap<String, String>,
     unrelated: HashSet<String>,
     conflicts: HashSet<String>,
     usage_totals: HashMap<String, u64>,
+    #[serde(with = "crate::providers::handoff::pairs")]
     usage_baselines: HashMap<(String, String), u64>,
     usage_order: VecDeque<(String, String)>,
 }

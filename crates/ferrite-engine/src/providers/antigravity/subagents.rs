@@ -13,12 +13,13 @@ use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, FixedOffset};
 use ferrite_core::activity::{AgentStatus, ExecutionEvent, TranscriptCoverage};
 use ferrite_core::ToolResult;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::providers::acp::activity::ExternalEvent;
@@ -73,6 +74,8 @@ pub(crate) fn resolve_brain_dir(config: &AcpConfig) -> Option<PathBuf> {
 pub(crate) struct WatcherHandle {
     stop: Arc<AtomicBool>,
     wake: Arc<(Mutex<bool>, Condvar)>,
+    /// The scanning thread, which answers its scanner once stopped.
+    thread: Option<JoinHandle<BrainScanner>>,
 }
 
 impl WatcherHandle {
@@ -83,6 +86,15 @@ impl WatcherHandle {
             cvar.notify_one();
         }
     }
+
+    /// Stop scanning, between polls, and answer the scanner as it stands:
+    /// what a hand-off carries, to scan on from (`spawn_watcher`). `None`
+    /// when the thread panicked.
+    pub(crate) fn park(mut self) -> Option<BrainScanner> {
+        self.stop.store(true, Ordering::Release);
+        self.wake();
+        self.thread.take()?.join().ok()
+    }
 }
 
 impl Drop for WatcherHandle {
@@ -92,19 +104,18 @@ impl Drop for WatcherHandle {
     }
 }
 
+/// Scan with `scanner` on a thread of its own, fresh or as a freeze parked
+/// it, until the handle stops it.
 pub(crate) fn spawn_watcher(
-    brain_dir: PathBuf,
-    root_session_id: String,
-    resuming: bool,
+    mut scanner: BrainScanner,
     on_events: impl Fn(Vec<ExternalEvent>) + Send + 'static,
 ) -> Option<WatcherHandle> {
     let stop = Arc::new(AtomicBool::new(false));
     let wake = Arc::new((Mutex::new(false), Condvar::new()));
     let thread_stop = Arc::clone(&stop);
     let thread_wake = Arc::clone(&wake);
-    let mut scanner = BrainScanner::new(brain_dir, root_session_id, resuming);
 
-    thread::Builder::new()
+    let thread = thread::Builder::new()
         .name("ferrite-agy-subagents".into())
         .spawn(move || {
             let mut first = true;
@@ -131,10 +142,15 @@ pub(crate) fn spawn_watcher(
                     }
                 }
             }
+            scanner
         })
         .ok()?;
 
-    Some(WatcherHandle { stop, wake })
+    Some(WatcherHandle {
+        stop,
+        wake,
+        thread: Some(thread),
+    })
 }
 
 #[derive(Debug, Default)]
@@ -157,7 +173,8 @@ impl FileStamp {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 struct StepTracker {
     thinking_emitted: String,
     content_emitted: String,
@@ -167,7 +184,8 @@ struct StepTracker {
     prompt_emitted: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 struct NestedSpawn {
     call_id: String,
     role: Option<String>,
@@ -175,9 +193,14 @@ struct NestedSpawn {
     bound_to: Option<String>,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 struct TranscriptState {
     settled_offset: u64,
+    /// The file as last read, so an unchanged one is not read again. Not
+    /// carried by a hand-off: the next poll reads on from `settled_offset`,
+    /// and what it reads again was emitted once already (`steps`).
+    #[serde(skip)]
     stamp: Option<FileStamp>,
     steps: HashMap<u64, StepTracker>,
     open_tools: VecDeque<String>,
@@ -191,6 +214,7 @@ struct TranscriptState {
     child_idle_reported_at: HashMap<String, Option<DateTime<FixedOffset>>>,
 }
 
+#[derive(Serialize, Deserialize)]
 struct ChildMeta {
     parent_id: String,
     role: Option<String>,
@@ -201,6 +225,9 @@ struct ChildMeta {
     transcript: TranscriptState,
 }
 
+/// What the watcher has read of the brain tree: a hand-off carries it, so
+/// a thawed Session's watcher reads on where this one stopped.
+#[derive(Serialize, Deserialize)]
 pub(crate) struct BrainScanner {
     brain_dir: PathBuf,
     root_id: String,

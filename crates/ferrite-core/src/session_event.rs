@@ -289,7 +289,7 @@ pub enum ControlKind {
     RewindFiles,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SessionControl {
     RefreshContext,
     RefreshMcp,
@@ -351,7 +351,7 @@ pub enum McpStatus {
 
 /// One rolling subscription limit, normalized to a fraction for the UI while
 /// retaining the provider's reset instant for detail surfaces.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RateLimitWindow {
     pub used_fraction: f32,
     pub resets_at: Option<u64>,
@@ -565,7 +565,7 @@ pub struct Hunk {
 }
 
 /// Provider-normalized delivery, independent of tool names and input schemas.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DecisionDelivery {
     #[default]
     Blocking,
@@ -573,7 +573,7 @@ pub enum DecisionDelivery {
 }
 
 /// The one provider-neutral interaction a Decision asks the operator to make.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum DecisionKind {
     /// Permit or reject an action without collecting extra input.
     #[default]
@@ -619,7 +619,7 @@ impl DecisionKind {
 }
 
 /// Provider-normalized controls for an approval card.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DecisionPolicy {
     pub allow: bool,
     pub deny: bool,
@@ -628,7 +628,7 @@ pub struct DecisionPolicy {
 }
 
 /// One provider-normalized label paired with its opaque reply token.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DecisionChoice {
     pub label: String,
     pub value: serde_json::Value,
@@ -647,7 +647,7 @@ impl Default for DecisionPolicy {
 }
 
 /// One provider-neutral field in an MCP elicitation form.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FormField {
     pub id: String,
     pub label: String,
@@ -657,7 +657,7 @@ pub struct FormField {
 }
 
 /// One rendered label and the wire value it represents.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FormChoice {
     pub value: String,
     pub label: String,
@@ -671,7 +671,7 @@ pub struct PermissionModeChoice {
 }
 
 /// Constraints and defaults for the MCP flat primitive subset.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FormFieldKind {
     String {
         min_length: Option<usize>,
@@ -819,7 +819,7 @@ pub fn validate_form(fields: &[FormField], values: &serde_json::Value) -> Result
 }
 
 /// A provider request for operator input.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Decision {
     pub delivery: DecisionDelivery,
     pub kind: DecisionKind,
@@ -926,7 +926,7 @@ pub enum DecisionAnswer {
 }
 
 /// How a turn ended.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum TurnOutcome {
     Completed,
     Interrupted,
@@ -934,7 +934,7 @@ pub enum TurnOutcome {
 }
 
 /// A provider-owned pending submission. Client identity only correlates metadata.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct QueuedPrompt {
     pub id: String,
     pub client_id: String,

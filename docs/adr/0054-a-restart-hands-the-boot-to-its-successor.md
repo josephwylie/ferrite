@@ -1,0 +1,406 @@
+---
+status: accepted
+date: 2026-12-08
+---
+
+# A restart hands the boot to its successor
+
+## Context
+
+ADR 0025 settled how a Server restarts: "restart when idle and resume,
+never hand over live processes." A restart flushed every writer, ended
+every Session and started the Server again. The new Server began a new
+boot and revived the open Threads with `claude --resume` and
+`thread/resume`.
+
+Every restart cost the operator the same three things:
+
+- Every Session ended. An agent at work stopped, and its provider started
+  again from the conversation it had saved.
+- A turn in flight read interrupted. Every pending Decision closed as
+  `server_restart`, and queued prompts were not kept.
+- Every window saw a new `boot_id`, dropped its mirrors and rebuilt each
+  Thread from `history`.
+
+So Restart asked first while an agent worked, and an update's restart
+waited for every agent to be idle.
+
+## Decision
+
+A restart keeps the boot and changes the process. The Server freezes its
+Engine and hands it to the Server process that replaces it. That process
+continues the same boot: the same `boot_id`, each Thread's `seq` and
+generation, every Decision's handle and every record of its log. The
+provider CLIs run on throughout. This amends "Upgrading the Server" in
+ADR 0025.
+
+The code is `crates/ferrite-server/src/handoff.rs` for the Server,
+`crates/ferrite-engine/src/engine/handoff.rs` for the Engine, and
+`crates/ferrite-engine/src/providers/handoff.rs` for a Session.
+
+### The restart, step by step
+
+1. A window sends `restart {when}`. The Server answers `failed` when its
+   own executable is gone. Otherwise the restart is asked. With
+   `when: idle` it becomes due once the Engine is idle. With `when: now`
+   it is due at once.
+2. Once due, the Server holds back new work. It waits, for at most
+   `QUIESCE` (10 s), for every open Thread to be freezable and for every
+   tool call an agent asked through the API to be answered.
+3. The Server marks the restart for the agents' callers and stops taking
+   API connections (see "What agent-side callers do"). The Engine freezes
+   (`Engine::freeze`). Each Thread it leaves out ends within the freeze.
+   The Server closes those Threads' Decisions (`server_restart`) and
+   broadcasts.
+4. The Server deletes any hand-off of its own pid that a failed restart
+   left, starts its successor and transfers every handle into it.
+5. The Server writes one `Handoff` document for the successor.
+6. On Windows, the Server waits for the successor to take the document.
+7. The Server says `restarting`, lets its clients go and flushes the
+   Store.
+8. The Server becomes its successor, or exits 0 once its successor runs.
+
+### The hold and the quiesce
+
+While a restart is due, the Engine starts nothing that would keep a Thread
+from being frozen (`Engine::hold_for_restart`): a Session, a Handover, a
+model or effort change, a rewind or fork, a new Thread, a managed
+Subagent, or a watchdog's replacement. A new Thread is refused where every
+one starts (`Engine::open_choice`), so a Draft's and the API's
+`thread.start` are refused alike. The Engine refuses each with
+`Ferrite is restarting; try again in a moment`. No snoozed Thread wakes
+and no title is written. A Thread whose Session runs takes its prompts as
+before.
+
+The Factory takes no step while a restart is due (`step_factory`), so it
+starts no Step and stops no Task. What it decides meanwhile, such as a
+Step that falls due, waits. The hand-off carries what the Factory decided
+and has not carried out, and the successor carries it out. A restart that
+falls back carries it out here.
+
+The tool calls that hold a wait (`spawn_subagent`, `subagent_send` and
+`delegate_task`) answer at once with what their timeout answers. This
+holds whether a Session's own tools ask them or an agent asks through the
+API's `tools.call`, as an ACP agent does, since both share the Server's
+`Tools`. A Session that owes its agent an answer cannot be handed over.
+An answer the API still owes would be lost with its connection, so the
+quiesce waits for each `tools.call` until it is answered.
+
+`Unfreezable` names what keeps a Thread from the freeze: `Starting`,
+`Replacing`, `Tuning`, `Rewinding`, `Bootstrapping`, `ReadingHistory`,
+`Asking`, `Store`, `Record` and `Session`. The pump runs on while any of
+them may still clear (`passes`). A Session that is never handed over does
+not hold the restart. `Record` is found only as the freeze writes a Thread
+down, so the restart never waits for it. A path that is not Unicode, such
+as a managed Subagent's cwd, has no JSON. The Thread that holds one is
+left out alone: it ends within the freeze, and the successor reopens it
+as ADR 0025 reopens a Thread.
+
+### The freeze order
+
+`Engine::freeze` goes over the open Threads in five steps:
+
+1. Each Thread that is freezable stops its own Session, then each managed
+   Subagent's Session (`Session::freeze`). Each reader stops at a line
+   boundary. The CLI keeps running.
+2. For each of those Threads, the Engine takes what the stopped Sessions
+   had already sent, the managed Subagents' events first. It takes them
+   as the pump does: into the Activity, the log and the inputs that go to
+   the windows.
+3. The Engine publishes.
+4. For each Thread, the Engine flushes the writer, so the log holds every
+   record, and builds the `ThreadHandoff` from what the log does not
+   hold.
+5. Each Thread left out ends (`end_left_out`). What its Sessions sent
+   since the pump last read is taken as the pump takes it. Then its
+   managed Subagents stop, interrupted, as a park stops them, and its own
+   Session ends. A turn under way reads as interrupted, as ADR 0025's
+   restart reads it once the log is read back (`Input::Revived`). A
+   Draft's first send under way is refused, and its Thread goes, as a
+   park refuses it.
+
+The Engine publishes again, and only then copies the boot into the
+hand-off: the `BootIdentity`, the Notifications and the count of
+Attention changes. The boot that goes on therefore holds each left-out
+Thread's ending, whichever way the restart goes.
+
+A Thread that fails a step takes its Sessions back, thawed in place, and
+is left out with the reason. A Session that refuses with an error other
+than `WouldBlock` or `Unsupported` cannot go on. It ends as a Session
+whose provider died.
+
+The Server then broadcasts, so what the freeze took from the Sessions is
+in the rings that the successor receives.
+
+### The `Handoff` document
+
+The document is one JSON file, `handoff-<pid>.json` in the Store's
+directory, named for the pid of the Server that writes it. The Server
+writes a `.partial` file and renames it. Only a Server started with
+`--handoff <file>` reads a hand-off. Every Server that claims the Store
+deletes any hand-off left there. A Server deletes its own pid's before it
+starts a successor, so a successor never reads one that a failed restart
+of the same process left.
+
+Each running clock the document holds, such as a turn's start or the
+boot's zero, crosses as the wall time it stands for (`clock::carried`).
+Each side reads both its clocks as it converts, so what crosses is the
+clock's age. A pair read earlier would be off by as long as the machine
+has slept since, because the wall clock runs through a sleep and the
+monotonic clock does not.
+
+| Part | Owner | Holds |
+| --- | --- | --- |
+| `Envelope` | `ferrite-server` | `version`, a handle to the predecessor (Windows only), and every process by its handles alone. Every version of the document holds this part, so a successor that cannot take the rest still ends each process. |
+| `left` | `ferrite-server` | The open Threads left out, and why. |
+| `engine` | `ferrite_engine::engine::handoff` | `EngineHandoff`: the `BootIdentity` (`boot_id`, the zero of `at_ms`, `revision`, the next Session generation), the Notifications, the count of Attention changes, and one `ThreadHandoff` per Thread. |
+| `ThreadHandoff` | `ferrite_engine::engine::handoff` | The Thread's generation, what its windows were last told, its Activity's runtime, its live state (`ThreadLive`), and the hand-off of each of its Sessions. |
+| `SessionHandoff` | `ferrite_engine::providers::handoff` | `CliHandoff`: the provider, the `ProcessHandoff` (pid, stdin, stdout and stderr, plus the process and job handles on Windows), the bytes read from stdout and not yet parsed, and the adapter's state, which is private to the provider that froze it. |
+| `server` | `ferrite-server` | `ServerHandoff`: each handed-over Thread's ring, the pending Decisions that the windows were told of, the wakes that wait for their Thread, what the Factory decided and has not carried out, and the last request of each kind handed to a window (`Numbering`). |
+
+A hand-off has two forms. `Held` owns the handles in this process and
+never serializes. `Transferred` holds each handle's value in the process
+that receives it, and is the only form that serializes. A document can
+therefore never carry a value that means something only in the process
+that wrote it.
+
+### Windows: a two-phase transfer
+
+Windows cannot `exec`, so the successor is a second process (`Spawned`).
+
+1. The Server starts `server --after <pid> --handoff <file>` detached. It
+   duplicates every handle into that process with `DuplicateHandle`: each
+   CLI's process, job, stdin, stdout and stderr, and a handle to the
+   Server itself that can wait on it and end it. No handle is made
+   inheritable, because an inheritable handle leaks into any child that
+   starts at the same moment. Then it writes the document.
+2. The successor waits up to `WRITE_WAIT` (30 s) for the file, adopts
+   every handle and deletes the file. The deletion is its
+   acknowledgement. The Server waits up to `TAKE_WAIT` (10 s) for it.
+
+After the acknowledgement the Server finishes step 7 and exits. The
+successor waits for that exit before it claims the Store and the pipe's
+name. It gives the Server `EXIT_WAIT` (30 s), then ends it through the
+handle it was given. Windows may release the Store's lock a moment after
+the exit, so a successor holding a hand-off then waits up to `CLAIM_WAIT`
+(10 s) for the claim (`Store::open_within`).
+
+The Server keeps its own handles until it exits. A job dies with its last
+handle, so the job's handle travels with the process.
+
+### Unix: `exec`
+
+On Unix the successor is the same process (`Exec`). The Server writes the
+document, clears close-on-exec on each CLI's pipes
+(`keep_across_exec`), and `exec`s `server --handoff <file>`. The pid does
+not change, so launchd and systemd see no exit, and the CLIs stay
+children of the Server. `keep_across_exec` runs last before `exec`,
+because until then any child would inherit the pipes. Nothing stops the
+Server's other threads from starting a child in that moment, such as a
+`git` or `gh` they run. Such a child holds the pipes until it exits. The
+successor adopts the descriptors and sets close-on-exec again.
+
+### The successor continues the boot
+
+`Engine::try_continue` opens an Engine on the same Store and takes the
+`BootIdentity`. For each Thread it replays the log with nothing
+invalidated, restores the Activity's runtime, sets the live state, and
+thaws each Session around the process that kept running
+(`Spawner::thaw`). It publishes nothing of this. What it publishes next
+follows the last `seq` that the windows saw.
+
+The Server takes the rings, the Decisions, the wakes, the Factory's
+effects and the numbering (`Server::boot`), then reopens the Threads that
+were left out. A Decision the windows already know is not told again. A
+successor runs in the environment of the Server it replaces, so it does
+not read the login shell's again.
+
+A window answers a `drive`, a `render` or a browser request on whatever
+link it holds when it answers. So the numbering of each belongs to the
+boot, and the successor numbers on from where the Server it replaces
+stopped. An answer to a request handed out before the restart answers
+none handed out after it.
+
+### The fallbacks
+
+A failure the old Server lives through leaves no CLI running with no
+owner. Either the old Server carries on, or the affected Threads restart
+as ADR 0025 restarts them. Two failures do leave CLIs with no owner. They
+are listed last.
+
+- **Before the successor takes the hand-off.** Any failure thaws the
+  Engine in place (`fall_back`, `Engine::thaw`). The Server deletes the
+  file, ends a successor that has not taken over, starts new work again,
+  takes API connections again, takes the restart's mark away, and tells
+  the windows "Ferrite did not restart" with the reason. A Thread left out
+  stays ended, and starts another Session when next used.
+- **After it.** If `exec` returns, or the Windows successor has exited,
+  the Server thaws the same way. The windows were let go by then, and
+  attach to the same Server again.
+- **A Session that does not thaw.** It ends as a Session whose provider
+  died. Its Thread stays open and starts another Session when next used.
+- **A hand-off the successor cannot take.** A document of another
+  `version`, or one whose `Envelope` reads and whose rest does not, is
+  taken as none. The successor ends every process in the `Envelope` and
+  reopens the Threads. Adoption is whole or nothing. If one Session's
+  handles fail, the successor ends every process the hand-off holds.
+- **A Thread whose log does not read back.** The successor ends its
+  processes and reopens it.
+- **A successor that cannot open the Store or an Engine.** It ends every
+  process it took.
+- **A Thread left out of the freeze.** It ends within the freeze, before
+  the boot is copied (see "The freeze order"). What its Session and its
+  managed Subagents' Sessions sent since the pump last read is taken as
+  the pump takes it, into its log and to the windows. Then each Session
+  ends, and a turn under way reads as interrupted. Its Decisions close as
+  `server_restart`, and the successor reopens it.
+
+A dropped hand-off ends its process only on Windows, where the last
+handle to the job closes. On Unix the process would run on. Each path
+above therefore ends the process itself (`SessionHandoff::end`).
+
+These two leave each CLI of the hand-off running with no owner:
+
+- **The old Server dies after it transferred the handles and before it
+  wrote the document** (Windows). The successor finds no document and
+  starts a new boot. Nothing names the handles it was given, so they stay
+  open in it, unread, until that Server exits. The Threads reopen, and a
+  Session started for one runs beside its old CLI.
+- **A document whose `Envelope` does not read.** The successor cannot
+  name the processes, so it ends none and starts a new boot. Their handles
+  on Windows, or their pipes kept across the `exec` on Unix, stay open in
+  it, unread, until that Server exits.
+
+### What the window does
+
+- `welcome` carries an optional `instance` that names the Server process.
+  A restart keeps `boot_id` and changes `instance`. It also carries an
+  optional `instance_uptime_ms`, how long that process has run. The window
+  dates the build a Server runs from its process's start, not its boot's.
+  Dated from the boot, a restart onto a rebuilt executable of the same
+  version would read as an older build for as long as the boot lasts.
+- The window sees a restart through when it reaches another Server
+  process, which is another boot or another `instance` (`Reached`). A
+  Server that sends no `instance` keeps the rule of ADR 0025, a new boot
+  only. The 30 s limit stands.
+- A restart that does not happen reads failed at once. The Server sends
+  the notice `Ferrite did not restart` (`protocol::NOT_RESTARTED`) with
+  the reason, and the window reads it as the failure of the restart it is
+  seeing through, in place of the notice. A window that the Server let go
+  for the restart and that reaches the same `instance` again reads it
+  failed too: "The same server is still running". A connection that
+  drops while a restart waits for idle is no sign either way.
+- While its Server is gone for a restart, the window reads
+  `ServerState::Restarting`, not `Detached`. Connections reads the Server
+  as online, the browser panel keeps its pages, and the no-Server band
+  does not go up. A restart that fails or times out reads as any
+  disconnect.
+- The window tries this computer's Server every 25 ms (`RESTART_POLL`)
+  and starts none until the 2 s grace (`RESTART_GRACE`) has passed. A
+  Server that the window started would take the Store from the successor.
+  A Machine's Server is tried once the grace has passed, because each try
+  starts an ssh.
+- The mirrors carry the boot that their `seq` counts in
+  (`Mirrors::attached_to`). On the same boot they stay as drawn, and each
+  watched Thread resumes after its `seq` from the ring. A resume is built
+  from that boot and `seq` together, so a Server is never asked to resume
+  one boot's `seq` under another boot's id. On a new boot the mirrors
+  start over.
+- Restart no longer asks first of a Server that hands over, one whose
+  `welcome` carries an `instance` (`server_hands_over`). Its restart
+  notice says "Your agents keep working." A Server without one ends every
+  Session on a restart. Against it the window asks first while an agent
+  works or a Decision waits, as Stop does ("Restart Ferrite's server?"),
+  and the notice says "Your agents stop for a moment; their Threads
+  resume."
+
+### What agent-side callers do
+
+For a moment during a restart nothing listens on the API socket. The
+Server stops taking connections once the restart is marked, before it
+freezes, since from then on it would hear a caller and never answer. On
+Windows the gap lasts until the successor claims the pipe's name. On Unix
+it lasts across the `exec`. A restart that falls back takes connections
+again before it takes its mark away.
+
+A Server marks its restart beside the API socket (`api.restarting`,
+`api::restart_mark`) as the restart begins, before it lets go of the
+socket. Every Server takes the mark away once it listens there, and a
+Server whose restart failed takes it away as it carries on. A mark older
+than 15 s is a restart that never finished, such as one whose Server died
+in the middle of it.
+
+`ferrite <group> <verb>` and `ferrite mcp` share one caller's end of this
+computer's API socket (`crates/ferrite-engine/src/api/client.rs`). While
+the mark stands, a call that meets the gap is asked again for up to 15 s
+(`WINDOW`) from its first failure. The pause starts at 50 ms and doubles
+up to 500 ms.
+
+- A refused connection is asked again. Nothing was sent.
+- A connection that ended before its answer is asked again only for an
+  operation that reads or waits (`resendable`). A wait that is asked again
+  gets what is left of its timeout. Any other operation may have been
+  carried out, and fails as before.
+- `events.subscribe` is asked again only before its answer. Its events
+  carry nothing to resume from, so a second subscription would repeat
+  what the first told and miss what changed between the two.
+
+With no mark, a call fails at once, as it did before this ADR. A refused
+call is asked once more first, at once: a restart that ended between the
+refusal and the look at the mark took the mark away only once its
+successor listened.
+
+## Out of scope
+
+- **Every other way a Server ends.** `stop`, a signal, logout, shutdown,
+  a crash and a kill still end every Session. The next Server resumes
+  the Threads, as in ADR 0025.
+- **An update on Windows.** The Windows installer cannot replace a
+  running executable. An update there still sends `stop` and waits for
+  the Server to end (ADR 0023, ADR 0025), so it ends Sessions.
+- **A Subagent hosted for another Machine.** A Subagent that this Server
+  hosts for a Thread on another Machine is not handed over.
+  `ServerHandoff` does not carry it.
+- **A prompt sent in the gap.** A prompt sent while no Server answers is
+  not held. It goes back to the Composer.
+- **A sign-in under way.** A Machine sign-in (ADR 0051) is stopped.
+- **A Thread's browser pages.** The hand-off does not carry which window
+  owns each tab. An owner names a connection, and every Server numbers
+  its connections from 1. The successor restores the tabs from the Store
+  as any Server that starts does, none live. The window keeps its pages
+  drawn through the gap, then each page loads again once the window
+  claims the tab.
+- **A Thread that is not freezable within 10 s.** It ends and is
+  reopened.
+- **A CLI outside a job, on Windows.** It is never handed over
+  (`Unsupported`), because whoever took it could end the process alone
+  and orphan the CLI under a `.cmd` wrapper.
+
+## Consequences
+
+- A Session outlives the Server process that started it. The Session is
+  still disposable. A restart no longer disposes of it.
+- A restart costs a running agent nothing, so the window restarts a
+  Server that hands over without a question.
+- Every provider adapter freezes and thaws its own state. The default
+  `Session::freeze` answers `Unsupported`, so the Threads of an adapter
+  without one end and are reopened on a restart.
+- The document has a `VERSION` (1). A build that changes the document
+  raises it, and a restart across that change is the restart of
+  ADR 0025.
+- `welcome`'s `instance` is an optional generation-1 field with its own
+  fixture, `welcome_instance.json`. `instance_uptime_ms` is another, with
+  `welcome_instance_uptime.json`.
+- A restart can take up to 10 s longer, and refuses new starts during
+  that wait.
+- The Engine's tests continue a frozen Thread in place and in a second
+  Engine with scripted Sessions
+  (`crates/ferrite-engine/src/engine/handoff_tests.rs`). They hand each
+  adapter's Session over with a stand-in CLI
+  (`crates/ferrite-engine/tests/it/handoff`). The Server's tests run a
+  restart with the relaunch injected
+  (`crates/ferrite-server/src/tests/restart.rs`).
+- `crates/ferrite-server/tests/restart_handover.rs` restarts a real
+  `ferrited server` in the middle of a turn. `scripts/restart-proof.ps1`
+  runs it. The test runs on Windows only and uses the stand-in CLI, so a
+  restart of a real provider CLI is not proven by a test.

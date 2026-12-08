@@ -16,7 +16,7 @@ pub fn is_async(tool_name: &str) -> bool {
 }
 
 /// One question the model put to the operator.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Question {
     /// A provider-stable answer key. When present, answers use the native
     /// `{id: {answers: [...]}}` form instead of keying by visible question
@@ -36,7 +36,7 @@ pub struct Question {
 }
 
 /// One option of a [`Question`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Choice {
     /// What the operator sees and what the answer carries back verbatim.
     pub label: String,

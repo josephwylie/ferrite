@@ -23,7 +23,7 @@ use ferrite_core::protocol::Withheld;
 use ferrite_core::provider::Provider;
 
 use crate::providers::clis::Clis;
-use crate::providers::process_tree::{within, ProcessTree, DRAIN};
+use crate::providers::process::{within, Process, DRAIN};
 
 /// How long a CLI has to say where to sign in.
 const PAGE: Duration = Duration::from_secs(60);
@@ -245,7 +245,7 @@ impl Drop for SignIn {
 enum Slot {
     /// The thread is still finding the CLI.
     Unstarted,
-    Running(ProcessTree),
+    Running(Process),
     /// The handle went: nothing may run.
     Stopped,
 }
@@ -340,11 +340,10 @@ impl Run {
     fn spawn(&mut self, program: &Path, tell: Sender<Heard>) -> Result<(), String> {
         let mut command = cli(program, login_args(self.provider));
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut tree = ProcessTree::spawn(command).map_err(|error| match error.kind() {
+        let (tree, (stdin, stdout, stderr)) = Process::tree(command).map_err(|error| match error.kind() {
             io::ErrorKind::NotFound => self.missing(),
             _ => format!("{} could not start: {error}", self.provider.cli_name()),
         })?;
-        let (stdin, stdout, stderr) = tree.pipes();
         self.stdin = stdin;
         let pipes: [Option<Box<dyn Read + Send>>; 2] = [
             stdout.map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
@@ -488,7 +487,7 @@ impl Run {
 
     fn stop(&self) {
         if let Slot::Running(tree) = &mut *lock(&self.tree) {
-            tree.stop();
+            tree.end();
         }
     }
 }

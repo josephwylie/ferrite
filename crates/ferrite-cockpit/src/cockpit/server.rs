@@ -152,14 +152,9 @@ impl CockpitView {
             .map(|bridge| bridge.name().to_string());
         let local = name.is_none();
         match self.cockpit.read(cx).server(machine) {
-            None => {}
-            // Down mid-restart: the restart's own notice says so.
-            Some(ServerState::Detached { .. })
-                if local
-                    && matches!(
-                        self.cockpit.read(cx).server_restart(machine),
-                        Some(ServerRestart::Restarting)
-                    ) => {}
+            // Down for a restart, and expected back: a band only once the
+            // restart reads failed.
+            None | Some(ServerState::Restarting) => {}
             Some(ServerState::Detached { reason, attention }) => {
                 if local {
                     self.server_bands.restart_asked = false;
@@ -304,7 +299,12 @@ impl CockpitView {
             ServerRestart::Restarting => (
                 NotificationType::Info,
                 "Restarting Ferrite’s server…".to_string(),
-                "Your agents stop for a moment; their Threads resume.".to_string(),
+                if self.home(cx).is_some_and(|home| self.cockpit.read(cx).server_hands_over(home)) {
+                    "Your agents keep working."
+                } else {
+                    "Your agents stop for a moment; their Threads resume."
+                }
+                .to_string(),
                 true,
                 false,
             ),
@@ -375,6 +375,8 @@ impl CockpitView {
         }
         match self.cockpit.read(cx).server(home) {
             None => "This window runs without a separate server".to_string(),
+            // Only while the restart above is under way.
+            Some(ServerState::Restarting) => "restarting…".to_string(),
             Some(ServerState::Detached { reason, .. }) => format!("not running \u{b7} {reason}"),
             Some(ServerState::Attached { server, since, .. }) => {
                 let up = format!("{} · up {}", server.version, uptime(since.elapsed()));
@@ -428,26 +430,39 @@ impl CockpitView {
         })
     }
 
-    /// Restart this computer's Server now, asking first while an agent
-    /// works or a Decision waits: the turn is cut off, and reads
-    /// interrupted after.
+    /// Restart this computer's Server now. One that hands its agents on is
+    /// asked nothing first: every agent at work, and every Decision
+    /// waiting, carries on in the Server that replaces it. One from before
+    /// restarts did cuts their turns off, so it asks first as Stop does.
     pub(super) fn restart_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(home) = self.home(cx) else {
+            return;
+        };
         // A refused restart is the restart's own notice (`present_restart`),
         // not a second line beside it.
-        self.server_act("Restart", window, cx, |cockpit, home| {
+        let restart = |cockpit: &mut Cockpit, home: MachineId| -> std::io::Result<()> {
             let _ = cockpit.restart_server(home, When::Now);
             Ok(())
-        });
+        };
+        if self.cockpit.read(cx).server_hands_over(home) {
+            let _ = self.cockpit.update(cx, |cockpit, _| restart(cockpit, home));
+            cx.notify();
+            return;
+        }
+        self.server_act("Restart", window, cx, restart);
     }
 
-    /// Stop this computer's Server, asking first as a restart does. Its
-    /// open Threads resume when a window starts it again.
+    /// Stop this computer's Server, asking first while an agent works or a
+    /// Decision waits: the turn is cut off, and reads interrupted after.
+    /// Its open Threads resume when a window starts it again.
     pub(super) fn stop_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.server_act("Stop", window, cx, |cockpit, home| {
             cockpit.stop_server(home, When::Now)
         });
     }
 
+    /// `act` on this computer's Server, asking first while an agent works
+    /// or a Decision waits, since the Server going cuts their turns off.
     fn server_act(
         &mut self,
         verb: &'static str,

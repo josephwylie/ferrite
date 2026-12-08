@@ -39,6 +39,11 @@ pub use review::*;
 /// The only generation this build speaks.
 pub const GENERATION: u32 = 1;
 
+/// The title of the `notification` a Server sends its windows when a
+/// restart it began does not happen, its `body` the reason (ADR 0054). A
+/// window seeing a restart through reads it as failed.
+pub const NOT_RESTARTED: &str = "Ferrite did not restart";
+
 // ------------------------------------------------------- client → server
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1337,6 +1342,17 @@ pub enum ServerMessage {
         /// measures from it (`clock::ServerClock`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         now_ms: Option<i64>,
+        /// This Server process, unlike every other: a restart that hands
+        /// the boot to its successor keeps `boot_id` and changes this.
+        /// Absent from a Server from before restarts did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
+        /// How long this Server process has run: the executable it runs
+        /// is the one on disk then. A restart that hands the boot on keeps
+        /// `uptime_ms` and starts this again. Absent from a Server from
+        /// before restarts did, whose process runs as long as its boot.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance_uptime_ms: Option<u64>,
     },
     Snapshot(Snapshot),
     /// A watched Thread's log, from its start or after `after`.
@@ -1460,7 +1476,8 @@ pub enum ServerMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fork_of: Option<ThreadId>,
     },
-    /// An API caller's toast (`notification.show`, ADR 0027).
+    /// An API caller's toast (`notification.show`, ADR 0027), or the
+    /// Server's own: [`NOT_RESTARTED`].
     Notification {
         title: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2669,6 +2686,8 @@ pub fn welcome(
     uptime_ms: u64,
     server_id: crate::server::ServerId,
     now_ms: i64,
+    instance: String,
+    instance_uptime_ms: u64,
 ) -> ServerMessage {
     ServerMessage::Welcome {
         generation: GENERATION,
@@ -2682,6 +2701,8 @@ pub fn welcome(
         uptime_ms: Some(uptime_ms),
         server_id: Some(server_id),
         now_ms: Some(now_ms),
+        instance: Some(instance),
+        instance_uptime_ms: Some(instance_uptime_ms),
     }
 }
 

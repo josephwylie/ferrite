@@ -267,6 +267,10 @@ impl Mirror {
 /// The open Threads' mirrors, fed from the Engine's messages.
 #[derive(Default)]
 pub struct Mirrors {
+    /// The boot of the Server every mirror's `seq` counts in; `None` for an
+    /// Engine in this process. A resume names it, so a Server is never
+    /// asked to resume from another boot's `seq`.
+    boot: Option<String>,
     threads: std::collections::BTreeMap<ThreadId, Mirror>,
     /// What changed for each Pane since the window last asked.
     updates: Vec<PaneUpdate>,
@@ -292,8 +296,16 @@ impl Mirrors {
         }
     }
 
-    pub(crate) fn limits(&self) -> ActivityLimits {
-        self.limits
+    /// Attached to a Server on `boot_id`: on the boot the mirrors count in,
+    /// a restart that handed the boot on included, they carry on; on any
+    /// other they start over.
+    pub(crate) fn attached_to(&mut self, boot_id: &str) {
+        if self.boot.as_deref() != Some(boot_id) {
+            *self = Self {
+                boot: Some(boot_id.to_owned()),
+                ..Self::retaining(self.limits)
+            };
+        }
     }
 
     /// Apply one message. `boot` is the Engine's clock zero on this side.
@@ -495,6 +507,15 @@ impl Mirrors {
             .get(&thread)
             .filter(|mirror| mirror.watched && mirror.loaded)
             .map(|mirror| mirror.seq)
+    }
+
+    /// Where a Server's stream of `thread` picks up: after its `seq`, on
+    /// the boot that counts it.
+    pub(crate) fn resume(&self, thread: ThreadId) -> Option<protocol::Resume> {
+        Some(protocol::Resume {
+            boot_id: self.boot.clone()?,
+            after: self.seq(thread)?,
+        })
     }
 
     /// A Server's snapshot: whether it sends digests, and each open

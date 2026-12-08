@@ -17,7 +17,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -35,6 +37,7 @@ use ferrite_core::provider::Provider;
 use ferrite_core::{Attention, ThreadId};
 
 pub mod cli;
+mod client;
 pub mod mcp;
 pub mod schema;
 pub mod tools;
@@ -54,6 +57,15 @@ const FIRST_CALLER: CallerId = 1 << 32;
 /// beside the windows' socket.
 pub fn address(store_dir: &Path) -> PathBuf {
     store_dir.join("api.sock")
+}
+
+/// The mark beside the API socket `socket` that a restart is under way:
+/// set by a Server that restarts before it lets go of the socket, taken
+/// away by the next Server to listen there, or by the same one when it
+/// carries on. A refused connection is a restart's gap only while it stands
+/// (`client`).
+pub fn restart_mark(socket: &Path) -> PathBuf {
+    socket.with_extension("restarting")
 }
 
 /// What every Session's agent is told about where it runs: its own Thread,
@@ -659,27 +671,113 @@ pub enum Heard {
     Hungup(CallerId),
 }
 
-/// Serve every API connection `listener` accepts, for as long as the pump
-/// listens.
-pub fn accept_all(listener: link::Listener, heard: Sender<connection::Heard>) -> io::Result<()> {
-    std::thread::Builder::new()
-        .name("ferrite-api-accept".into())
-        .spawn(move || {
-            for caller in FIRST_CALLER.. {
-                match listener.accept() {
-                    Ok(stream) => {
-                        if let Err(error) = serve(caller, stream, heard.clone()) {
-                            ferrite_core::log!("api: a connection could not be served: {error}");
-                        }
-                    }
+/// Serve every API connection `listener`, listening at `address`, accepts,
+/// for as long as the pump listens or until `Accepting::stop`.
+pub fn accept_all(
+    listener: link::Listener,
+    address: &Path,
+    heard: Sender<connection::Heard>,
+) -> io::Result<Accepting> {
+    let mut accepting = Accepting {
+        address: address.to_owned(),
+        heard,
+        next: Arc::new(AtomicU64::new(FIRST_CALLER)),
+        taking: None,
+    };
+    accepting.take(listener)?;
+    Ok(accepting)
+}
+
+/// The API's connections, taken as they come (`accept_all`), but while a
+/// restart hands over (`stop`): then a caller is refused, as in the gap
+/// before its successor listens, and asks again, rather than being heard by
+/// a Server that will not answer it.
+pub struct Accepting {
+    address: PathBuf,
+    heard: Sender<connection::Heard>,
+    /// The next connection's number, counting on across a `stop`.
+    next: Arc<AtomicU64>,
+    /// The thread that takes them, while it may; `None` once it has gone.
+    taking: Option<Taking>,
+}
+
+struct Taking {
+    /// `TAKING`, `STOPPING` once asked to stop, `GONE` once the thread
+    /// has stopped taking.
+    state: Arc<AtomicU8>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+const TAKING: u8 = 0;
+const STOPPING: u8 = 1;
+const GONE: u8 = 2;
+
+impl Accepting {
+    fn take(&mut self, listener: link::Listener) -> io::Result<()> {
+        let state = Arc::new(AtomicU8::new(TAKING));
+        let (taking, next, heard) = (
+            Arc::clone(&state),
+            Arc::clone(&self.next),
+            self.heard.clone(),
+        );
+        let thread = std::thread::Builder::new()
+            .name("ferrite-api-accept".into())
+            .spawn(move || loop {
+                let stream = match listener.accept() {
+                    Ok(stream) => stream,
                     Err(error) => {
                         ferrite_core::log!("api: stopped accepting: {error}");
+                        taking.store(GONE, Ordering::SeqCst);
                         return;
                     }
+                };
+                // Woken to stop: the listener goes, its connection unserved.
+                if taking
+                    .compare_exchange(STOPPING, GONE, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+                {
+                    return;
                 }
+                let caller = next.fetch_add(1, Ordering::Relaxed);
+                if let Err(error) = serve(caller, stream, heard.clone()) {
+                    ferrite_core::log!("api: a connection could not be served: {error}");
+                }
+            })?;
+        self.taking = Some(Taking { state, thread });
+        Ok(())
+    }
+
+    /// Take no more connections: the listener goes, so a caller is
+    /// refused. Those taken already are served on. A thread that cannot be
+    /// woken from its accept takes connections still, and `resume` finds it
+    /// so.
+    pub fn stop(&mut self) {
+        let Some(taking) = self.taking.take() else {
+            return;
+        };
+        taking.state.store(STOPPING, Ordering::SeqCst);
+        // A connection of its own wakes the thread from its accept.
+        if let Err(error) = link::connect(&self.address) {
+            let unwoken = taking
+                .state
+                .compare_exchange(STOPPING, TAKING, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok();
+            if unwoken {
+                ferrite_core::log!("api: still taking connections: {error}");
+                self.taking = Some(taking);
+                return;
             }
-        })?;
-    Ok(())
+        }
+        let _ = taking.thread.join();
+    }
+
+    /// Take connections again, after `stop`.
+    pub fn resume(&mut self) -> io::Result<()> {
+        if self.taking.is_some() {
+            return Ok(());
+        }
+        self.take(link::listen_again(&self.address)?)
+    }
 }
 
 /// A reader thread that hands each request to the pump (and answers a line

@@ -151,6 +151,8 @@ impl Engine {
 
     /// Start `thread`'s agent if it must, and leave `pending` for the pump.
     fn ask(&mut self, thread: ThreadId, pending: Rewinding) -> Result<(), String> {
+        self.refuse_while_restarting()
+            .map_err(|refusal| refusal.to_string())?;
         if !self.start_or_say(thread, &format!("{} failed", pending.noun())) {
             return Err("its agent could not start".into());
         }

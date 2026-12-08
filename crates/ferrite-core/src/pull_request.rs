@@ -496,7 +496,7 @@ impl WatchFact {
 
 /// Which watch a waiting wake's news is about, so the wake is dropped once
 /// that news is stale (T3's `isStalePullRequestWatchStamp`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stamp {
     pub repository: String,
     pub number: u64,

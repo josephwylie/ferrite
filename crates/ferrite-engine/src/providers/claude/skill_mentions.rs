@@ -17,10 +17,12 @@
 //! and the Skill tool loads every skill. Any other prompt keeps its text
 //! last, with the notes ahead of it: one with no head, or one led by a
 //! built-in or an MCP prompt, which only the CLI can dispatch.
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The CLI's skills, kept current from the lines that announce its menu.
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct Skills {
     names: Vec<String>,
 }

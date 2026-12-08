@@ -5,10 +5,10 @@
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
-use ferrite_core::link;
 use ferrite_core::ThreadId;
 use serde_json::{json, Value};
 
+use super::client::{self, Unanswered};
 use super::schema::{ToolsCallParams, ToolsListParams};
 use super::{address, Method, Request};
 
@@ -141,21 +141,21 @@ fn handle_message(socket: &Path, thread: Option<ThreadId>, message: &Value) -> O
     })
 }
 
+/// Ask the Server at `socket`, through a restart's gap (`client`).
 fn ask_server(socket: &Path, caller: Option<ThreadId>, method: Method) -> Result<Value, String> {
-    let mut stream = link::connect(socket).map_err(|err| format!("Ferrite server unavailable: {err}"))?;
     let request = Request {
         id: "1".into(),
         method,
         caller,
     };
-    link::send(&mut stream, &request).map_err(|err| format!("failed to send request: {err}"))?;
-    let mut lines = link::Lines::new(stream);
-    let line = lines
-        .next_line()
-        .map_err(|err| format!("failed to read answer: {err}"))?
-        .ok_or_else(|| "Ferrite server closed the connection".to_string())?;
-    let value: Value =
-        serde_json::from_slice(&line).map_err(|err| format!("invalid server response: {err}"))?;
+    let answer = client::ask(socket, &request).map_err(|unanswered| match unanswered {
+        Unanswered::Unreached(err) => format!("Ferrite server unavailable: {err}"),
+        Unanswered::Lost(err) => format!(
+            "the connection to Ferrite ended before an answer ({err}); the call may still have been carried out"
+        ),
+    })?;
+    let value: Value = serde_json::from_slice(&answer.line)
+        .map_err(|err| format!("invalid server response: {err}"))?;
     if let Some(error) = value.get("error") {
         let code = error["code"].as_str().unwrap_or("failed");
         let message = error["message"].as_str().unwrap_or("request refused");

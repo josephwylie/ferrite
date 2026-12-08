@@ -22,7 +22,7 @@ use super::super::schema::{
     ThreadStartParams,
 };
 use super::super::Method;
-use super::{Answer, Definition, Refusal};
+use super::{Answer, Definition, Refusal, Restarting};
 
 pub(super) const NAMES: [&str; 5] = [
     "spawn_subagent",
@@ -374,11 +374,12 @@ pub(super) fn call(
     arguments: &Value,
     thread: ThreadId,
     call_id: Option<&str>,
+    restarting: &Restarting,
     ask: &dyn Fn(Method) -> Result<Value, Refusal>,
 ) -> Answer {
     let result = match tool {
-        "spawn_subagent" => spawn_subagent(arguments, call_id, ask),
-        "subagent_send" => subagent_send(arguments, ask),
+        "spawn_subagent" => spawn_subagent(arguments, call_id, restarting, ask),
+        "subagent_send" => subagent_send(arguments, restarting, ask),
         "subagent_status" => subagent_status(arguments, ask),
         "subagent_stop" => subagent_stop(arguments, ask),
         "spawn_thread" => spawn_thread(arguments, thread, ask),
@@ -399,6 +400,7 @@ pub(super) fn call(
 fn spawn_subagent(
     arguments: &Value,
     call_id: Option<&str>,
+    restarting: &Restarting,
     ask: &dyn Fn(Method) -> Result<Value, Refusal>,
 ) -> Result<Value, Refusal> {
     let task = arguments["task"]
@@ -442,12 +444,13 @@ fn spawn_subagent(
         .as_str()
         .ok_or_else(|| Refusal::failed("subagent.start returned no subagent id"))?
         .to_string();
-    wait_subagent(&subagent_id, budget, ask)
+    wait_subagent(&subagent_id, budget, restarting, ask)
 }
 
 fn wait_subagent(
     subagent_id: &str,
     budget: Duration,
+    restarting: &Restarting,
     ask: &dyn Fn(Method) -> Result<Value, Refusal>,
 ) -> Result<Value, Refusal> {
     let deadline = Instant::now() + budget;
@@ -470,7 +473,7 @@ fn wait_subagent(
             let latest = &ack["subagent"];
             return Ok(format_subagent(latest, false));
         }
-        let left = deadline.saturating_duration_since(Instant::now());
+        let left = restarting.left(deadline);
         if left.is_zero() {
             let ack = ask(Method::SubagentGet(SubagentParams {
                 thread: None,
@@ -487,6 +490,7 @@ fn wait_subagent(
 
 fn subagent_send(
     arguments: &Value,
+    restarting: &Restarting,
     ask: &dyn Fn(Method) -> Result<Value, Refusal>,
 ) -> Result<Value, Refusal> {
     let id = opt_str(&arguments["subagentId"])
@@ -514,7 +518,7 @@ fn subagent_send(
     let Some(budget) = wait_budget else {
         return Ok(format_subagent(info, false));
     };
-    wait_subagent(&id, budget, ask)
+    wait_subagent(&id, budget, restarting, ask)
 }
 
 fn subagent_status(
@@ -816,6 +820,7 @@ mod tests {
             }),
             ThreadId::new(7),
             Some("toolu_99"),
+            &Default::default(),
             &ask,
         );
         assert!(!answer.is_error, "{}", answer.text);
@@ -855,6 +860,7 @@ mod tests {
             &json!({ "subagentId": "sub-1", "message": "Also run clippy" }),
             ThreadId::new(7),
             None,
+            &Default::default(),
             &ask_async,
         );
         assert!(!async_ans.is_error, "{}", async_ans.text);
@@ -900,6 +906,7 @@ mod tests {
             &json!({ "subagentId": "sub-1", "message": "Also run clippy", "mode": "wait", "timeoutMs": 500 }),
             ThreadId::new(7),
             None,
+            &Default::default(),
             &ask_wait,
         );
         assert!(!wait_ans.is_error, "{}", wait_ans.text);
@@ -945,6 +952,7 @@ mod tests {
             &json!({ "task": "Edit file", "provider": "claude", "mode": "wait", "timeoutMs": 500 }),
             ThreadId::new(3),
             None,
+            &Default::default(),
             &ask,
         );
         assert!(!answer.is_error, "{}", answer.text);
@@ -992,6 +1000,7 @@ mod tests {
             }),
             ThreadId::new(5),
             None,
+            &Default::default(),
             &ask,
         );
         assert!(!answer.is_error, "{}", answer.text);
@@ -1003,13 +1012,14 @@ mod tests {
     #[test]
     fn spawn_subagent_rejects_unknown_provider_and_blank_task() {
         let ask = |_: Method| -> Result<Value, Refusal> { unreachable!() };
-        let bad_task = call("spawn_subagent", &json!({ "task": "   " }), ThreadId::new(1), None, &ask);
+        let bad_task = call("spawn_subagent", &json!({ "task": "   " }), ThreadId::new(1), None, &Default::default(), &ask);
         assert!(bad_task.is_error);
         let bad_provider = call(
             "spawn_subagent",
             &json!({ "task": "hi", "provider": "bogus" }),
             ThreadId::new(1),
             None,
+            &Default::default(),
             &ask,
         );
         assert!(bad_provider.is_error);

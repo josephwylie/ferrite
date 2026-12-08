@@ -173,6 +173,8 @@ fn a_client_attaches_and_both_sides_hear_each_other() {
                 0,
                 ServerId::new("s-1"),
                 0,
+                "i-1".into(),
+                0,
             ))
             .unwrap();
         connection
@@ -258,6 +260,8 @@ fn a_refused_generation_is_the_attach_error() {
                 "b".into(),
                 0,
                 ServerId::new("s-1"),
+                0,
+                "i-1".into(),
                 0,
             ))
             .unwrap();

@@ -182,6 +182,19 @@ pub fn listen(path: &Path) -> io::Result<Listener> {
     })
 }
 
+/// Listen at `path` again, where this process's `Listener` was dropped.
+/// The connections it took may still hold the pipe's name, which only its
+/// first instance may claim: this is another instance. Only this user can
+/// create one (`instance`'s DACL).
+pub fn listen_again(path: &Path) -> io::Result<Listener> {
+    let name = pipe_name(path)?;
+    let next = instance(&name, false)?;
+    Ok(Listener {
+        name,
+        next: std::sync::Mutex::new(Some(next)),
+    })
+}
+
 impl Listener {
     pub fn accept(&self) -> io::Result<Stream> {
         loop {

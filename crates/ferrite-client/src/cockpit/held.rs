@@ -138,12 +138,10 @@ impl HeldMachine {
         for arrival in arrived {
             match arrival {
                 remote::Arrival::Message(message) => self.message(message, boot, said),
-                remote::Arrival::Attached { snapshot, new_boot } => {
+                remote::Arrival::Attached { snapshot } => {
                     self.told = None;
                     self.seen_told.clear();
-                    if new_boot {
-                        self.mirrors = mirror::Mirrors::retaining(self.mirrors.limits());
-                    }
+                    self.mirrors.attached_to(&snapshot.boot_id);
                     self.shared.attached(&snapshot);
                     self.parked.attached(&snapshot);
                     self.mirrors.retain(&self.shared.open);

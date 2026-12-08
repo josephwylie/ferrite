@@ -2,13 +2,19 @@
 //! and the one a Session makes as it starts to build the CLI's file index.
 use std::io;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use ferrite_core::prompt_files::FileSuggestion;
 use crate::providers::FileSearchReply;
 
-#[derive(Default)]
+/// A hand-off carries the index request; a search waiting on its answer
+/// holds the asker's reply, so a freeze refuses while one does
+/// (`searching`).
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct Requests {
+    #[serde(skip)]
     pending: Option<(String, FileSearchReply)>,
     /// The request that builds the index (`warm`), whose answer nobody reads.
     warming: Option<String>,
@@ -22,6 +28,11 @@ impl Requests {
                 "file search superseded",
             )));
         }
+    }
+
+    /// Whether a search is waiting on its answer.
+    pub fn searching(&self) -> bool {
+        self.pending.is_some()
     }
 
     /// Request `id` only builds the CLI's file index: its answer is dropped.

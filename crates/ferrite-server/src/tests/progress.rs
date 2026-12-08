@@ -87,20 +87,10 @@ fn off_loop() -> (
     mpsc::Receiver<doorbell::Sender<SessionEvent>>,
     Sender<()>,
 ) {
-    let (sessions, providers) = mpsc::channel();
+    let (spawn, providers) = Spawn::new(None);
     let (gate, opens) = mpsc::channel();
     let spawner = OffLoop {
-        spawn: Spawn {
-            launches: Default::default(),
-            told: Default::default(),
-            sessions,
-            answers: Answers::default(),
-            queued: Queued::default(),
-            gate: None,
-            can_queue: None,
-            controls: Controls::default(),
-            installed: Installed::default(),
-        },
+        spawn,
         gate: Arc::new(Mutex::new(opens)),
     };
     (Box::new(spawner), providers, gate)

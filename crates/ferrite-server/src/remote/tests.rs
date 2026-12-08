@@ -39,11 +39,8 @@ mod network {
                 link::LAGGED_BYTES,
             )
             .unwrap();
-            ferrite_engine::api::accept_all(
-                link::listen(&ferrite_engine::api::address(&store)).unwrap(),
-                heard.clone(),
-            )
-            .unwrap();
+            let api = ferrite_engine::api::address(&store);
+            ferrite_engine::api::accept_all(link::listen(&api).unwrap(), &api, heard.clone()).unwrap();
             let server_store = store.clone();
             std::thread::spawn(move || {
                 let engine = ferrite_engine::engine::Engine::try_new(

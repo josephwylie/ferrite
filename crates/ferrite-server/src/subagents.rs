@@ -79,6 +79,11 @@ impl SubagentRuntime {
         self.next_hosted = self.next_hosted.saturating_add(1);
         format!("rsub-{}", self.next_hosted)
     }
+
+    /// Whether a tool call asked through the API still waits for its answer.
+    pub(super) fn answering_tool_calls(&self) -> bool {
+        !self.tool_calls.is_empty()
+    }
 }
 
 enum RemoteControl {
@@ -1092,11 +1097,7 @@ impl Server {
             .thread(thread)
             .and_then(|view| view.owner().cloned());
         let linked = self.takes_delegates().unwrap_or(false);
-        ferrite_engine::api::tools::Tools::new(self.heard.clone()).for_thread(
-            thread,
-            owner.as_ref(),
-            linked,
-        )
+        self.tools.for_thread(thread, owner.as_ref(), linked)
     }
 
     pub(super) fn serve_subagents(&mut self) {

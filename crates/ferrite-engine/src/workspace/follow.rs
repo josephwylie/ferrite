@@ -45,13 +45,14 @@ pub enum Move {
     ToMain,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 enum Watched {
     Creation {
         before: Vec<PathBuf>,
         hint: String,
         /// When the call finished without error — only a listing taken
         /// after this can name what it made.
+        #[serde(with = "ferrite_core::clock::carried::option")]
         completed: Option<Instant>,
         /// For `EnterWorktree`: where Main was, becoming `origin` once the
         /// entry succeeds and not before.
@@ -60,8 +61,9 @@ enum Watched {
     Exit,
 }
 
-/// One Thread's observations, owned by its live state.
-#[derive(Debug, Default)]
+/// One Thread's observations, owned by its live state: a restart carries
+/// them, calls still watched included.
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Follow {
     /// Git's worktree list for the Thread's repo, canonical, as last handed
     /// in — the main checkout included.

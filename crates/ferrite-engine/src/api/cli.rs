@@ -11,16 +11,18 @@
 //! computer's directory means nothing, so a `cwd` is given whole.
 //!
 //! Exit status, as Herdr's: 0 answered, 1 refused by the Server (the error
-//! on stderr, as JSON) or no Server reached, 2 a wrong command line.
+//! on stderr, as JSON) or no Server reached, 2 a wrong command line. This
+//! computer's Server is asked through a restart's gap (`client`).
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
+use super::client::{self, Unanswered};
 use super::schema::Operation;
 use super::{address, ApiError, Code, Method, Request};
-use ferrite_core::link::{self, TryClone};
+use ferrite_core::link;
 use ferrite_core::machine::{self, Dial, Failure, Machine, Tunnel};
 use ferrite_core::settings::Settings;
 
@@ -511,23 +513,24 @@ fn synopsis(op: &Operation) -> String {
     out
 }
 
-/// Ask the Server at `socket`, and print what comes back ([`exchange`]).
+/// Ask the Server at `socket`, through a restart's gap ([`client`]), and
+/// print what comes back ([`answered`]).
 pub fn call(request: &Request, socket: &Path, out: &mut impl Write, err: &mut impl Write) -> i32 {
-    let tunnel = link::connect(socket)
-        .and_then(|stream| {
-            Ok(Tunnel {
-                from: Box::new(stream.try_clone()?),
-                to: Box::new(stream),
-                ended: Box::new(|| None),
-            })
-        })
-        .map_err(|error| {
-            ApiError::new(
+    let (line, mut rest) = match client::ask(socket, request) {
+        Ok(client::Answer { line, rest }) => (line, rest),
+        Err(Unanswered::Unreached(error)) => {
+            let error = ApiError::new(
                 Code::ServerUnavailable,
                 format!("no Ferrite server at {}: {error}", socket.display()),
-            )
-        });
-    exchange(request, tunnel, out, err)
+            );
+            return refuse(err, request, error);
+        }
+        Err(Unanswered::Lost(error)) => return refuse(err, request, lost(error)),
+    };
+    match answered(request, line, &mut rest, out, err) {
+        Ok(status) => status,
+        Err(error) => refuse(err, request, lost(error)),
+    }
 }
 
 /// Ask the machine `name`'s Server through a Tunnel `dial` opens (`ssh …
@@ -548,30 +551,22 @@ pub fn call_machine(
     exchange(request, tunnel, out, err)
 }
 
-/// Ask, and print what comes back, a whole line at a time: the answer to
-/// `out`, or a refusal to `err`, and after a subscription's answer every
-/// event until the Server closes the connection. A Tunnel that breaks
-/// says why, as `server_unavailable`: in its ssh's words when it has some.
-fn exchange<E: Write>(
+/// Ask through a Tunnel, and print what comes back ([`answered`]). A
+/// Tunnel that breaks says why, as `server_unavailable`: in its ssh's
+/// words when it has some.
+fn exchange(
     request: &Request,
     tunnel: Result<Tunnel, ApiError>,
     out: &mut impl Write,
-    err: &mut E,
+    err: &mut impl Write,
 ) -> i32 {
-    let refused = |err: &mut E, error: ApiError| {
-        print(
-            err,
-            &json!({ "id": request.id, "error": error }).to_string(),
-        );
-        1
-    };
     let Tunnel {
         from,
         mut to,
         ended,
     } = match tunnel {
         Ok(tunnel) => tunnel,
-        Err(error) => return refused(err, error),
+        Err(error) => return refuse(err, request, error),
     };
     // `to` stays open until the answer: a bridge takes its closing as the
     // caller gone.
@@ -579,27 +574,13 @@ fn exchange<E: Write>(
         Err(error) => error,
         Ok(()) => {
             let mut lines = link::Lines::new(from);
-            let streams = matches!(request.method, Method::EventsSubscribe(_));
-            let mut answered = false;
-            loop {
-                match lines.next_line() {
-                    Ok(Some(line)) => {
-                        let line = String::from_utf8_lossy(&line);
-                        let answer: Value = serde_json::from_str(&line).unwrap_or_default();
-                        if answer.get("error").is_some() {
-                            print(err, &line);
-                            return 1;
-                        }
-                        print(out, &line);
-                        if !streams {
-                            return 0;
-                        }
-                        answered = true;
-                    }
-                    Ok(None) if answered => return 0,
-                    Ok(None) => break io::ErrorKind::UnexpectedEof.into(),
-                    Err(error) => break error,
-                }
+            match lines.next_line() {
+                Ok(Some(line)) => match answered(request, line, &mut lines, out, err) {
+                    Ok(status) => return status,
+                    Err(error) => error,
+                },
+                Ok(None) => io::ErrorKind::UnexpectedEof.into(),
+                Err(error) => error,
             }
         }
     };
@@ -609,7 +590,46 @@ fn exchange<E: Write>(
         Some(failure) => unreachable(&failure),
         None => lost(broke),
     };
-    refused(err, error)
+    refuse(err, request, error)
+}
+
+/// Print what came back, a whole line at a time: the answer `line` to
+/// `out`, or a refusal to `err`, and after a subscription's answer every
+/// event `rest` reads until the Server closes the connection. The exit
+/// status, or what broke the connection first.
+fn answered<R: io::Read>(
+    request: &Request,
+    mut line: Vec<u8>,
+    rest: &mut link::Lines<R>,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> io::Result<i32> {
+    let streams = matches!(request.method, Method::EventsSubscribe(_));
+    loop {
+        let text = String::from_utf8_lossy(&line);
+        let answer: Value = serde_json::from_str(&text).unwrap_or_default();
+        if answer.get("error").is_some() {
+            print(err, &text);
+            return Ok(1);
+        }
+        print(out, &text);
+        if !streams {
+            return Ok(0);
+        }
+        match rest.next_line()? {
+            Some(next) => line = next,
+            None => return Ok(0),
+        }
+    }
+}
+
+/// `error` as the request's refusal, on `err`: exit status 1.
+fn refuse(err: &mut impl Write, request: &Request, error: ApiError) -> i32 {
+    print(
+        err,
+        &json!({ "id": request.id, "error": error }).to_string(),
+    );
+    1
 }
 
 /// Why a machine's Server did not answer, and what the operator can do.

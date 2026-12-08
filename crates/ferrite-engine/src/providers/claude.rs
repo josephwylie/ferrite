@@ -5,6 +5,10 @@
 //! channel. Backpressure is stated and simple: when the channel is full the
 //! reader thread blocks, the pipe fills, and the CLI stalls — nothing is
 //! dropped.
+//!
+//! A restart hands the Session to the Server that replaces this one, the
+//! CLI running on (`freeze`, `thaw`): the readers stop at a line boundary,
+//! and what they and the Session hold travels as `Carried`.
 
 mod activity;
 pub(super) mod discovery;
@@ -21,17 +25,24 @@ pub(super) mod wire;
 
 use ferrite_core::spawn::{AgentEnvironment, NoConsoleWindow};
 use std::collections::HashMap;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
+
 use ferrite_core::activity::AgentKey;
+use ferrite_core::provider::Provider;
 use ferrite_core::{ControlKind, DecisionAnswer, PermissionModeChoice, SessionControl, SessionEvent};
 
+use super::handoff::{self, CliHandoff, Held};
+use super::lines::{Lines, Next};
+use super::process::{self, Process};
+use super::readers::{self, send, settled_stderr, Gone, Owing, Readers, Reading, Stderr, StderrTail};
 use super::{FileSearchReply, ForkAck, ForkRequest, RewindAck, RewindRequest, SettingAck};
 
 /// Minimum `claude` CLI version for stable stream-json + stdio control
@@ -53,10 +64,6 @@ const TESTED_BELOW_DISPLAY: &str = "3.0.0";
 /// One frame of UI drains far less than this; the depth exists so a stalled
 /// frame throttles the CLI instead of losing its output.
 const EVENT_CHANNEL_CAPACITY: usize = 1024;
-
-/// Enough stderr to explain a crash, bounded so a chatty CLI cannot grow
-/// memory for the life of a Session.
-const STDERR_TAIL_LINES: usize = 20;
 
 /// How long spawn waits for the initialize control response. Measured against
 /// `claude` 2.1.243, which answers in well under a second from a cold start;
@@ -226,7 +233,8 @@ impl std::error::Error for ClaudeSpawnError {}
 /// Note what is *not* here: the `interrupt_receipt_v1` family of capability
 /// tokens is announced on the `system:init` line at the head of a turn, not in
 /// this handshake, so it cannot be known before the first prompt.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ClaudeCapabilities {
     /// The permission mode the CLI started in. `"bypassPermissions"` means no
     /// Decision will ever arrive; every other mode means they can.
@@ -251,28 +259,93 @@ type ControlReplies = Arc<Mutex<HashMap<String, SessionControl>>>;
 
 /// A live Claude Session: one CLI process serving one Thread.
 pub struct ClaudeSession {
-    child: Arc<Mutex<Child>>,
-    /// The Session's whole process tree. An npm `.cmd` install makes `child`
-    /// cmd.exe with the real CLI beneath it; the job is how kill reaches the
-    /// CLI and how the watchdog learns which pid to meter.
-    #[cfg(windows)]
-    job: super::job::SessionJob,
-    /// Held open for the life of the Session: closing it ends the Session,
-    /// so multi-turn depends on this staying alive.
-    stdin: Arc<Mutex<ChildStdin>>,
+    shared: Shared,
     cwd: Option<PathBuf>,
     events: Receiver<SessionEvent>,
     capabilities: ClaudeCapabilities,
+    next_request_id: u64,
+    /// The threads reading the CLI's output, until a freeze joins them.
+    readers: Option<Readers<Reader>>,
+    /// Given up to a hand-off (`freeze`): it writes nothing, and dropping
+    /// it ends nothing.
+    frozen: bool,
+}
+
+/// What the Session shares with the thread reading the CLI's stdout.
+#[derive(Clone)]
+struct Shared {
+    /// An npm `.cmd` install makes this cmd.exe with the real CLI beneath
+    /// it; its job is how kill reaches the CLI and how the watchdog learns
+    /// which pid to meter.
+    process: Arc<Mutex<Process>>,
+    /// Held open for the life of the Session: closing it ends the Session,
+    /// so multi-turn depends on this staying alive.
+    stdin: Arc<Mutex<ChildStdin>>,
+    stderr_tail: Arc<Mutex<StderrTail>>,
     setting_reply: SettingReply,
     control_replies: ControlReplies,
     decoder: Arc<Mutex<activity::Decoder>>,
     requests: Arc<Mutex<wire::Requests>>,
     queue: Arc<Mutex<queue::Queue>>,
-    next_request_id: u64,
     suggestions: Arc<Mutex<suggestions::Inbox>>,
     skills: Arc<Mutex<skill_mentions::Skills>>,
     file_search: Arc<Mutex<file_search::Requests>>,
     rewinds: Arc<Mutex<rewind::Rewinds>>,
+    /// Answers the in-band MCP server still owes the CLI (`mcp::Server`).
+    owed: Owing,
+}
+
+impl Shared {
+    /// Refuses (`WouldBlock`) while an answer is outstanding that only this
+    /// process can deliver: one a channel here waits on, or one the CLI
+    /// waits on from a thread here.
+    fn carriable(&self) -> io::Result<()> {
+        let outstanding = if lock(&self.setting_reply).is_some() {
+            "a setting change"
+        } else if lock(&self.file_search).searching() {
+            "a file search"
+        } else if lock(&self.rewinds).pending() {
+            "a rewind"
+        } else if self.owed.any() {
+            "a tool's answer"
+        } else {
+            return Ok(());
+        };
+        Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            format!("{outstanding} is still in flight"),
+        ))
+    }
+}
+
+/// What a frozen Session carries beside its process: the state a turn in
+/// flight depends on, the Session's own and its reader's. What only a
+/// channel can deliver is never here: a freeze refuses while any is
+/// outstanding (`carriable`). Every struct in it fills a field it lacks
+/// with its default, so a hand-off an older Server wrote still thaws once
+/// a field is added.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Carried {
+    cwd: Option<PathBuf>,
+    capabilities: ClaudeCapabilities,
+    next_request_id: u64,
+    control_replies: HashMap<String, SessionControl>,
+    decoder: activity::Decoder,
+    requests: wire::Requests,
+    queue: queue::Queue,
+    suggestions: suggestions::Inbox,
+    skills: skill_mentions::Skills,
+    file_search: file_search::Requests,
+    stderr: StderrTail,
+    /// Stderr read and not yet a line of the tail.
+    stderr_unread: Vec<u8>,
+    /// The initialize answer has not arrived: the reader still announces
+    /// it when it does.
+    handshaking: bool,
+    menu: menu::McpMenu,
+    shells: shell_output::ShellOutputs,
+    mcp: mcp::State,
 }
 
 impl ClaudeSession {
@@ -395,70 +468,35 @@ impl ClaudeSession {
         let job =
             super::job::SessionJob::assign_or_reap(&mut child).map_err(ClaudeSpawnError::Io)?;
 
-        let stdin = Arc::new(Mutex::new(child.stdin.take().expect("stdin was piped")));
+        let stdin = child.stdin.take().expect("stdin was piped");
         let stdout = child.stdout.take().expect("stdout was piped");
         let stderr = child.stderr.take().expect("stderr was piped");
+        #[cfg(windows)]
+        let process = Process::spawned(child, job);
+        #[cfg(unix)]
+        let process = Process::spawned(child);
 
-        let stderr_tail = Arc::new(Mutex::new(StderrTail::default()));
-        drain_stderr(stderr, Arc::clone(&stderr_tail));
-
-        let (sender, events) = ferrite_core::doorbell::sync_channel(EVENT_CHANNEL_CAPACITY);
-        let child = Arc::new(Mutex::new(child));
-        let setting_reply = Arc::new(Mutex::new(None));
-        let control_replies = Arc::new(Mutex::new(HashMap::new()));
-        let decoder = Arc::new(Mutex::new(activity::Decoder::default()));
-        let requests = Arc::new(Mutex::new(wire::Requests::default()));
-        let queue = Arc::new(Mutex::new(queue::Queue::default()));
-        let mut inbox = suggestions::Inbox::default();
-        inbox.configure(config.prompt_suggestions);
-        let suggestions = Arc::new(Mutex::new(inbox));
-        let skills = Arc::new(Mutex::new(skill_mentions::Skills::default()));
-        let file_search = Arc::new(Mutex::new(file_search::Requests::default()));
-        let rewinds = Arc::new(Mutex::new(rewind::Rewinds::default()));
-        let server = mcp::Server::new(
-            config.operator_reads,
-            config.visuals.clone(),
-            config.browser.clone(),
-            config.api_tools.clone(),
-            Arc::clone(&stdin),
-        );
-        let capabilities = read_stdout(
-            stdout,
-            sender,
-            Arc::clone(&child),
-            Arc::clone(&stderr_tail),
-            setting_reply.clone(),
-            control_replies.clone(),
-            Arc::clone(&stdin),
-            decoder.clone(),
-            requests.clone(),
-            queue.clone(),
-            suggestions.clone(),
-            skills.clone(),
-            file_search.clone(),
-            rewinds.clone(),
-            server,
-        );
-
-        let mut session = Self {
-            child,
-            #[cfg(windows)]
-            job,
-            stdin,
+        let mut suggestions = suggestions::Inbox::default();
+        suggestions.configure(config.prompt_suggestions);
+        let fresh = Carried {
             cwd: config.cwd.clone(),
-            events,
-            capabilities: ClaudeCapabilities::default(),
-            setting_reply,
-            control_replies,
-            decoder,
-            requests,
-            queue,
             next_request_id: 1,
             suggestions,
-            skills,
-            file_search,
-            rewinds,
+            handshaking: true,
+            ..Carried::default()
         };
+        let instructions = config.instructions.clone();
+        let handshake_timeout = config.handshake_timeout;
+        let (handshake, capabilities) = sync_channel(1);
+        let mut session = Self::run(
+            process,
+            (stdin, stdout, stderr),
+            Vec::new(),
+            fresh,
+            config,
+            Some(handshake),
+        )
+        .map_err(ClaudeSpawnError::Io)?;
         // Before the operator is offered anything: ask the CLI what it can do.
         // A write failure here is a CLI that died on startup, which the reader
         // thread is already turning into a Closed event — spawn still hands
@@ -484,7 +522,7 @@ impl ClaudeSession {
         // `.cmd` shim, which an npm install of the CLI is, with a line break
         // in an argument ("batch file arguments are invalid"). Verified by
         // capture on 2.1.329.
-        if let Some(instructions) = &config.instructions {
+        if let Some(instructions) = &instructions {
             initialize["appendSystemPrompt"] = instructions.as_str().into();
         }
         let _ = session.write_line(&serde_json::json!({
@@ -495,15 +533,178 @@ impl ClaudeSession {
         // A CLI that closes its output before answering exited at start
         // ("Session ID … is already in use"): the start fails with what it
         // said. One that is only slow is not dead, and starts unknowing.
-        session.capabilities = match capabilities.recv_timeout(config.handshake_timeout) {
+        session.capabilities = match capabilities.recv_timeout(handshake_timeout) {
             Ok(capabilities) => capabilities,
             Err(RecvTimeoutError::Timeout) => ClaudeCapabilities::default(),
             Err(RecvTimeoutError::Disconnected) => {
                 let error = io::Error::other("the CLI closed before its handshake");
-                return Err(exited_at_start(&session.child, &stderr_tail, error));
+                let shared = &session.shared;
+                return Err(exited_at_start(&shared.process, &shared.stderr_tail, error));
             }
         };
         Ok(session)
+    }
+
+    /// A Session around the process a frozen one gave up (`freeze`), in
+    /// this Server or the one before it: no version check, no spawn, no
+    /// handshake, no new job. Its readers start where the frozen ones
+    /// stopped, and its shell followers where theirs had read to. Of
+    /// `config` only what is this Server's own is read: who reads the
+    /// replies, the visuals, the browser and the Thread's tools. A thaw
+    /// that fails ends the process.
+    pub fn thaw(config: ClaudeConfig, handoff: CliHandoff) -> io::Result<Self> {
+        let (process, stdin, stdout, stderr) = Process::adopt(handoff.process);
+        if handoff.provider != Provider::Claude {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("a {} hand-off is not Claude's", handoff.provider),
+            ));
+        }
+        let carried: Carried = serde_json::from_value(handoff.adapter)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let pipes = (stdin.into(), stdout.into(), stderr.into());
+        Self::run(process, pipes, handoff.unread, carried, config, None)
+    }
+
+    /// The Session around `process`, its readers started: from a fresh
+    /// `Carried` at spawn, a frozen Session's at thaw. Of `config` only who
+    /// reads the replies, the visuals, the browser and the Thread's tools
+    /// are read. Should this fail, dropping `process` ends it.
+    fn run(
+        process: Process,
+        (stdin, stdout, stderr): (ChildStdin, ChildStdout, ChildStderr),
+        unread: Vec<u8>,
+        carried: Carried,
+        config: ClaudeConfig,
+        waiter: Option<SyncSender<ClaudeCapabilities>>,
+    ) -> io::Result<Self> {
+        let process = Arc::new(Mutex::new(process));
+        let stdout = Lines::new(stdout, unread)?;
+        let stderr_tail = Arc::new(Mutex::new(carried.stderr));
+        let stderr = Stderr::new(stderr, carried.stderr_unread, Arc::clone(&stderr_tail))?;
+        let shared = Shared {
+            process,
+            stdin: Arc::new(Mutex::new(stdin)),
+            stderr_tail,
+            setting_reply: Arc::default(),
+            control_replies: Arc::new(Mutex::new(carried.control_replies)),
+            decoder: Arc::new(Mutex::new(carried.decoder)),
+            requests: Arc::new(Mutex::new(carried.requests)),
+            queue: Arc::new(Mutex::new(carried.queue)),
+            suggestions: Arc::new(Mutex::new(carried.suggestions)),
+            skills: Arc::new(Mutex::new(carried.skills)),
+            file_search: Arc::new(Mutex::new(carried.file_search)),
+            rewinds: Arc::default(),
+            owed: Owing::default(),
+        };
+        let (sender, events) = ferrite_core::doorbell::sync_channel(EVENT_CHANNEL_CAPACITY);
+        let server = mcp::Server::new(
+            config.operator_reads,
+            config.visuals,
+            config.browser,
+            config.api_tools,
+            Arc::clone(&shared.stdin),
+            shared.owed.clone(),
+            carried.mcp,
+        );
+        let reader = Reader {
+            lines: stdout,
+            line: Vec::new(),
+            sender,
+            shared: shared.clone(),
+            handshaking: carried.handshaking,
+            waiter,
+            menu: carried.menu,
+            shells: carried.shells,
+            server,
+        };
+        Ok(Self {
+            readers: Some(Readers {
+                stdout: reader.start(),
+                stderr: stderr.start("ferrite-claude-err"),
+            }),
+            shared,
+            cwd: carried.cwd,
+            events,
+            capabilities: carried.capabilities,
+            next_request_id: carried.next_request_id,
+            frozen: false,
+        })
+    }
+
+    /// Whether `freeze` would hand this Session over now
+    /// (`Session::freezable`).
+    pub fn freezable(&self) -> io::Result<()> {
+        self.shared.carriable()
+    }
+
+    /// Stop at a line boundary and give the process up, running, with all
+    /// a turn in flight depends on (`Session::freeze`, which states what
+    /// becomes of the events and of a refusal).
+    pub fn freeze(&mut self) -> io::Result<CliHandoff> {
+        if self.frozen {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "this Session was handed over already",
+            ));
+        }
+        let (reader, stderr) = readers::stop(
+            &mut self.readers,
+            &mut self.events,
+            EVENT_CHANNEL_CAPACITY,
+            || self.shared.carriable(),
+            |mut reader, stderr, sender| {
+                reader.sender = sender;
+                Readers {
+                    stdout: reader.start(),
+                    stderr: stderr.start("ferrite-claude-err"),
+                }
+            },
+        )?;
+        let handoff = self.hand_over(reader, stderr)?;
+        self.frozen = true;
+        Ok(handoff)
+    }
+
+    /// Everything the parked readers and the Session hold, and the process
+    /// given up. The Session's state is taken: a failure from here leaves
+    /// a Session to end.
+    fn hand_over(&mut self, reader: Reader, stderr: Stderr) -> io::Result<CliHandoff> {
+        let shared = &self.shared;
+        let (stderr, stderr_unread) = stderr.hand_over();
+        let carried = Carried {
+            cwd: self.cwd.clone(),
+            capabilities: self.capabilities.clone(),
+            next_request_id: self.next_request_id,
+            control_replies: std::mem::take(&mut *lock(&shared.control_replies)),
+            decoder: std::mem::take(&mut *lock(&shared.decoder)),
+            requests: std::mem::take(&mut *lock(&shared.requests)),
+            queue: std::mem::take(&mut *lock(&shared.queue)),
+            suggestions: std::mem::take(&mut *lock(&shared.suggestions)),
+            skills: std::mem::take(&mut *lock(&shared.skills)),
+            file_search: std::mem::take(&mut *lock(&shared.file_search)),
+            stderr: std::mem::take(&mut *lock(&shared.stderr_tail)),
+            stderr_unread,
+            handshaking: reader.handshaking,
+            mcp: reader.server.into_state(),
+            menu: reader.menu,
+            shells: reader.shells,
+        };
+        let adapter = serde_json::to_value(&carried)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let unread = reader.lines.unread(&reader.line);
+        let stdin = handoff::duplicate(&*lock(&shared.stdin))?;
+        let process = lock(&shared.process).release(
+            stdin,
+            Held::from(reader.lines.into_pipe()),
+            Held::from(stderr),
+        )?;
+        Ok(CliHandoff {
+            provider: Provider::Claude,
+            process,
+            unread,
+            adapter,
+        })
     }
 
     /// A later effort, as T3 Code changes one: the SDK's applyFlagSettings
@@ -595,7 +796,7 @@ impl ClaudeSession {
             ),
         };
         let id = self.take_request_id();
-        let mut replies = lock(&self.control_replies);
+        let mut replies = lock(&self.shared.control_replies);
         if replies.len() >= 128 {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -609,7 +810,7 @@ impl ClaudeSession {
             "request_id": id.clone(),
             "request": request,
         })) {
-            lock(&self.control_replies).remove(&id);
+            lock(&self.shared.control_replies).remove(&id);
             return Err(error);
         }
         Ok(())
@@ -621,13 +822,13 @@ impl ClaudeSession {
     fn set_setting(&mut self, request: serde_json::Value) -> io::Result<SettingAck> {
         let request_id = self.take_request_id();
         let (tx, rx) = sync_channel(1);
-        *lock(&self.setting_reply) = Some((request_id.clone(), tx));
+        *lock(&self.shared.setting_reply) = Some((request_id.clone(), tx));
         if let Err(error) = self.write_line(&serde_json::json!({
             "type": "control_request",
             "request_id": request_id,
             "request": request,
         })) {
-            *lock(&self.setting_reply) = None;
+            *lock(&self.shared.setting_reply) = None;
             return Err(error);
         }
         Ok(rx)
@@ -647,7 +848,7 @@ impl ClaudeSession {
     /// Visibility changes immediately. The CLI's generation opt-in is
     /// spawn-time only; reopening the Session applies the new setting.
     pub fn set_suggestions_enabled(&mut self, enabled: bool) -> io::Result<()> {
-        let mut inbox = lock(&self.suggestions);
+        let mut inbox = lock(&self.shared.suggestions);
         if inbox.enabled != enabled {
             inbox.configure(enabled);
         }
@@ -655,20 +856,20 @@ impl ClaudeSession {
     }
 
     pub fn take_suggestion(&mut self) -> Option<String> {
-        lock(&self.suggestions).take()
+        lock(&self.shared.suggestions).take()
     }
 
     /// Ask the live CLI for ranked paths. A newer query cancels the previous
     /// receiver locally; the control response is consumed by the reader.
     pub fn search_files(&mut self, query: &str, reply: FileSearchReply) -> io::Result<()> {
         let id = self.take_request_id();
-        lock(&self.file_search).begin(id.clone(), reply);
+        lock(&self.shared.file_search).begin(id.clone(), reply);
         if let Err(error) = self.write_line(&serde_json::json!({
             "type": "control_request",
             "request_id": id.clone(),
             "request": {"subtype": "file_suggestions", "query": query},
         })) {
-            lock(&self.file_search).discard(&id);
+            lock(&self.shared.file_search).discard(&id);
             return Err(error);
         }
         Ok(())
@@ -682,7 +883,7 @@ impl ClaudeSession {
     /// reports. Its own request id leaves the numbered ones as they were.
     pub fn warm_file_index(&mut self) {
         let id = FILE_INDEX_REQUEST_ID.to_string();
-        lock(&self.file_search).warm(id.clone());
+        lock(&self.shared.file_search).warm(id.clone());
         let _ = self.write_line(&serde_json::json!({
             "type": "control_request",
             "request_id": id,
@@ -693,7 +894,7 @@ impl ClaudeSession {
     /// Send one user prompt; the CLI starts (or queues) a turn.
     pub fn enqueue(&mut self, client_id: &str, text: &str) -> io::Result<()> {
         {
-            let mut queue = lock(&self.queue);
+            let mut queue = lock(&self.shared.queue);
             if !queue.supported {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
@@ -702,16 +903,16 @@ impl ClaudeSession {
             }
             queue.submitted.insert(client_id.into(), text.into());
         }
-        lock(&self.suggestions).sent();
+        lock(&self.shared.suggestions).sent();
         self.write_line(&serde_json::json!({
             "type":"user", "uuid":client_id, "isAsync":true,
-            "message":{"role":"user","content":wire::input_content(text,&lock(&self.skills),self.cwd.as_deref())}
+            "message":{"role":"user","content":wire::input_content(text,&lock(&self.shared.skills),self.cwd.as_deref())}
         }))
     }
 
     pub fn cancel_queued(&mut self, id: &str) -> io::Result<()> {
         let request_id = self.take_request_id();
-        lock(&self.queue)
+        lock(&self.shared.queue)
             .cancellations
             .insert(request_id.clone(), id.into());
         self.write_line(&serde_json::json!({
@@ -721,12 +922,12 @@ impl ClaudeSession {
     }
 
     pub fn send(&mut self, text: &str) -> io::Result<()> {
-        lock(&self.suggestions).sent();
+        lock(&self.shared.suggestions).sent();
         self.write_line(&serde_json::json!({
             "type": "user",
             "message": {
                 "role": "user",
-                "content": wire::input_content(text, &lock(&self.skills), self.cwd.as_deref()),
+                "content": wire::input_content(text, &lock(&self.shared.skills), self.cwd.as_deref()),
             },
         }))
     }
@@ -734,13 +935,13 @@ impl ClaudeSession {
     /// Send one prompt under `uuid`, which the CLI keeps as its message's
     /// own: what a rewind or a fork names the prompt by.
     pub fn send_as(&mut self, uuid: &str, text: &str) -> io::Result<()> {
-        lock(&self.suggestions).sent();
+        lock(&self.shared.suggestions).sent();
         self.write_line(&serde_json::json!({
             "type": "user",
             "uuid": uuid,
             "message": {
                 "role": "user",
-                "content": wire::input_content(text, &lock(&self.skills), self.cwd.as_deref()),
+                "content": wire::input_content(text, &lock(&self.shared.skills), self.cwd.as_deref()),
             },
         }))
     }
@@ -750,7 +951,7 @@ impl ClaudeSession {
     pub fn rewind(&mut self, request: RewindRequest) -> io::Result<RewindAck> {
         let request_id = self.take_request_id();
         let (reply, ack) = sync_channel(1);
-        let line = lock(&self.rewinds).begin(request_id, request, reply);
+        let line = lock(&self.shared.rewinds).begin(request_id, request, reply);
         self.write_line(&line)?;
         Ok(ack)
     }
@@ -766,7 +967,7 @@ impl ClaudeSession {
 
     /// Stop one Subagent and nothing else: `stop_task` with its task id.
     pub fn stop_subagent(&mut self, key: &AgentKey) -> io::Result<()> {
-        let id = lock(&self.decoder).task_of(key).ok_or_else(|| {
+        let id = lock(&self.shared.decoder).task_of(key).ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "this subagent has no task to stop")
         })?;
         self.control(SessionControl::StopTask { id })
@@ -797,12 +998,12 @@ impl ClaudeSession {
     /// on. Unlike `interrupt`, the request id is the CLI's, not Ferrite's —
     /// this is a response to its question, so it must not be renumbered.
     pub fn respond_to_decision(&mut self, id: &str, answer: DecisionAnswer) -> io::Result<()> {
-        let body = lock(&self.requests).response(id, &answer).ok_or_else(|| {
+        let body = lock(&self.shared.requests).response(id, &answer).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "Decision is not pending")
         })??;
         // Serialize response bookkeeping with stdout decoding: a progress or
         // cancellation frame can arrive as soon as this write reaches the CLI.
-        let decoder = self.decoder.clone();
+        let decoder = self.shared.decoder.clone();
         let mut decoder = lock(&decoder);
         self.write_line(&serde_json::json!({
             "type": "control_response",
@@ -812,24 +1013,16 @@ impl ClaudeSession {
                 "response": body,
             },
         }))?;
-        lock(&self.requests).resolved(id);
+        lock(&self.shared.requests).resolved(id);
         decoder.decision_resolved(id);
         Ok(())
-    }
-
-    /// The process this Session runs, for a watchdog counting its memory.
-    #[cfg(not(windows))]
-    pub fn pid(&self) -> Option<u32> {
-        self.child.lock().ok().map(|child| child.id())
     }
 
     /// The process the watchdog should meter. Under an npm `.cmd` shim the
     /// child is a ~5MB cmd.exe and the CLI leaks beneath it, so the job
     /// answers with the wrapper's child instead.
-    #[cfg(windows)]
     pub fn pid(&self) -> Option<u32> {
-        let wrapper = self.child.lock().ok().map(|child| child.id())?;
-        Some(self.job.watchdog_pid(wrapper))
+        Some(lock(&self.shared.process).watchdog_pid())
     }
 
     /// The bounded event stream. Poll with `try_recv`/`try_iter`; the UI
@@ -847,252 +1040,281 @@ impl ClaudeSession {
     }
 
     fn write_line(&mut self, value: &serde_json::Value) -> io::Result<()> {
-        write_stdin_line(&self.stdin, value)
+        if self.frozen {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "this Session was handed over",
+            ));
+        }
+        write_stdin_line(&self.shared.stdin, value)
     }
 }
 
 impl Drop for ClaudeSession {
     fn drop(&mut self) {
-        // A `.cmd` shim's Session is a tree; killing only the wrapper would
-        // orphan the CLI. The job takes all of it down, wrapper included.
-        #[cfg(windows)]
-        self.job.terminate();
-        let mut child = lock(&self.child);
-        let _ = child.kill();
-        let _ = child.wait();
+        // The reader holds the process too, until the CLI's output ends:
+        // ended here, or it never would. A frozen Session's is the
+        // hand-off's.
+        if !self.frozen {
+            lock(&self.shared.process).end();
+        }
     }
 }
 
-/// Returns the channel the initialize answer will arrive on. It is a channel
-/// rather than a return value because only this thread ever reads stdout:
-/// letting spawn read it directly would race the reader for lines.
-fn read_stdout(
-    stdout: ChildStdout,
+/// The thread reading the CLI's stdout, and all it keeps between lines:
+/// what a freeze stops and carries. Only it reads stdout, so spawn learns
+/// the initialize answer from it, on `waiter`.
+struct Reader {
+    lines: Lines<ChildStdout>,
+    /// The part of a line read when a freeze stopped it.
+    line: Vec<u8>,
     sender: ferrite_core::doorbell::SyncSender<SessionEvent>,
-    child: Arc<Mutex<Child>>,
-    stderr_tail: Arc<Mutex<StderrTail>>,
-    setting_reply: SettingReply,
-    control_replies: ControlReplies,
-    stdin: Arc<Mutex<ChildStdin>>,
-    decoder: Arc<Mutex<activity::Decoder>>,
-    requests: Arc<Mutex<wire::Requests>>,
-    queue: Arc<Mutex<queue::Queue>>,
-    suggestions: Arc<Mutex<suggestions::Inbox>>,
-    skills: Arc<Mutex<skill_mentions::Skills>>,
-    file_search: Arc<Mutex<file_search::Requests>>,
-    rewinds: Arc<Mutex<rewind::Rewinds>>,
+    shared: Shared,
+    /// Whether the initialize answer is still to come.
+    handshaking: bool,
+    /// Spawn, waiting on that answer. A thawed reader has none: its spawn
+    /// returned in the Server before.
+    waiter: Option<SyncSender<ClaudeCapabilities>>,
+    menu: menu::McpMenu,
+    shells: shell_output::ShellOutputs,
     server: mcp::Server,
-) -> Receiver<ClaudeCapabilities> {
-    let (handshake, capabilities) = sync_channel(1);
-    thread::spawn(move || {
-        let mut reader = BufReader::new(stdout);
-        let mut line = Vec::new();
-        let mut handshake = Some(handshake);
-        let mut menu = menu::McpMenu::default();
-        let mut shells = shell_output::ShellOutputs::default();
+}
+
+impl Reader {
+    /// Read on a thread of its own, once what a freeze stopped beside it
+    /// runs again.
+    fn start(mut self) -> Reading<Option<Reader>> {
+        self.shells.resume(&self.sender);
+        self.menu.resume(&self.shared.stdin);
+        Reading::start("ferrite-claude", self.lines.parking(), move || self.run())
+    }
+
+    /// Read until the CLI's output ends (`None`: the Session has closed,
+    /// or is gone) or a freeze stops it (the reader, its helpers stopped).
+    fn run(mut self) -> Option<Self> {
+        let mut line = std::mem::take(&mut self.line);
         loop {
-            match super::read_line(&mut reader, &mut line) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
+            match self.lines.next(&mut line) {
+                Next::Line => {}
+                Next::End => break,
+                Next::Parked => {
+                    self.menu.park();
+                    self.shells.park();
+                    self.line = line;
+                    return Some(self);
+                }
             }
             // Lossy rather than strict: a byte the CLI mangles must not end a
             // Session.
             let text = String::from_utf8_lossy(&line);
-            let text = text.trim_end();
-            if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
-                // Read before the line is handed on.
-                server.note_subagent_calls(&value);
-                shells.observe(&value, &sender);
-                if lock(&file_search).observe(&value) {
-                    continue;
-                }
-                if lock(&rewinds).observe(&value, &stdin) {
-                    continue;
-                }
-                if server.observe(&value) {
-                    continue;
-                }
-                if let Some(refusal) = wire::refusal(&value) {
-                    // A failed write means the CLI is gone, which EOF reports.
-                    let _ = write_stdin_line(&stdin, &refusal);
-                    continue;
-                }
-                let queue_events = lock(&queue).observe(&value);
-                for event in queue_events {
-                    if sender.send(event).is_err() {
-                        return;
-                    }
-                }
-                lock(&suggestions).observe(&value);
-                lock(&skills).observe(&value);
-                lock(&requests).observe(&value);
-                let response = &value["response"];
-                // Released before any event is sent: `set_setting` takes this
-                // lock on the UI thread, the thread that drains the channel,
-                // so holding it while parked on a full channel would wait
-                // out a frame that can never come.
-                let setting = if value["type"] == "control_response" {
-                    let mut pending = lock(&setting_reply);
-                    let answers = pending.as_ref().is_some_and(|(id, _)| {
-                        response["request_id"].as_str() == Some(id.as_str())
-                    });
-                    answers.then(|| pending.take().expect("matched above").1)
-                } else {
-                    None
-                };
-                if let Some(reply) = setting {
-                    let result = if response["subtype"] == "success" {
-                        Ok(())
-                    } else {
-                        Err(io::Error::other(
-                            response["error"]
-                                .as_str()
-                                .unwrap_or("setting change refused"),
-                        ))
-                    };
-                    let _ = reply.send(result);
-                    continue;
-                }
-                if value["type"] == "system" && value["subtype"] == "init" {
-                    menu.init_line(&value, &stdin);
-                }
-                if value["type"] == "control_response" {
-                    if let Some(step) =
-                        menu.take(response["request_id"].as_str().unwrap_or_default())
-                    {
-                        if let Some(event) = menu.answered(step, text, &value, &stdin) {
-                            if sender.send(event).is_err() {
-                                return;
-                            }
-                        }
-                        continue;
-                    }
-                }
-                let control = lock(&control_replies)
-                    .remove(response["request_id"].as_str().unwrap_or_default());
-                if let Some(action) = control {
-                    if response["subtype"] != "success" {
-                        let message = response["error"].as_str().unwrap_or("control refused");
-                        let refused = [
-                            SessionEvent::ControlRefused {
-                                control: action,
-                                message: message.to_owned(),
-                            },
-                            SessionEvent::Activity(ferrite_core::activity::ActivityEvent::MainContent {
-                                id: None,
-                                event: ferrite_core::activity::ExecutionEvent::Notice {
-                                    text: format!("control failed: {message}"),
-                                },
-                            }),
-                        ];
-                        if refused.into_iter().any(|event| sender.send(event).is_err()) {
-                            return;
-                        }
-                        continue;
-                    }
-                    if matches!(action, SessionControl::ReconnectMcp { .. }) {
-                        let id = format!(
-                            "{}_mcp",
-                            response["request_id"].as_str().unwrap_or("req_unknown")
-                        );
-                        lock(&control_replies).insert(id.clone(), SessionControl::RefreshMcp);
-                        let request = serde_json::json!({
-                            "type": "control_request",
-                            "request_id": id,
-                            "request": {"subtype": "mcp_status"},
-                        });
-                        if let Err(error) = write_stdin_line(&stdin, &request) {
-                            lock(&control_replies)
-                                .remove(request["request_id"].as_str().unwrap_or_default());
-                            let _ = sender.send(SessionEvent::Activity(
-                                ferrite_core::activity::ActivityEvent::MainContent {
-                                    id: None,
-                                    event: ferrite_core::activity::ExecutionEvent::Notice {
-                                        text: format!("control failed: {error}"),
-                                    },
-                                },
-                            ));
-                        }
-                    }
-                    for event in control_events(&action, &response["response"]) {
-                        if sender.send(event).is_err() {
-                            return;
-                        }
-                    }
-                    continue;
-                }
-            }
-            if handshake.is_some() {
-                if let Some(capabilities) = wire::parse_capabilities(text, HANDSHAKE_REQUEST_ID) {
-                    // The MCP prompts are not in this menu yet; the settle
-                    // that fetches them starts now, before spawn returns.
-                    menu.begin(&capabilities.commands, &stdin);
-                    // The command menu rides the same handshake line; announce
-                    // it on the event stream so the cockpit can fold it (#23).
-                    // An install that lists none announces nothing.
-                    if !capabilities.commands.is_empty() {
-                        let announced = SessionEvent::Commands {
-                            commands: capabilities.commands.clone(),
-                        };
-                        if sender.send(announced).is_err() {
-                            return;
-                        }
-                    }
-                    // So does the permission mode — the meta row's chip.
-                    // Display-only; a CLI that named none shows none.
-                    if !capabilities.permission_mode.is_empty() {
-                        let announced = SessionEvent::PermissionMode {
-                            mode: capabilities.permission_mode.clone(),
-                        };
-                        if sender.send(announced).is_err() {
-                            return;
-                        }
-                    }
-                    // And the model menu — the provider picker's rows (#25).
-                    // An install that lists none announces nothing.
-                    if !capabilities.models.is_empty() {
-                        let announced = SessionEvent::Models {
-                            models: capabilities.models.clone(),
-                        };
-                        if sender.send(announced).is_err() {
-                            return;
-                        }
-                    }
-                    // And the plan, for the usage popover's head.
-                    if let Some(name) = capabilities.plan.clone() {
-                        if sender.send(SessionEvent::AccountPlan { name }).is_err() {
-                            return;
-                        }
-                    }
-                    // Unblocks spawn. Dropping the sender afterwards is what
-                    // stops a second control response being mistaken for it.
-                    let _ = handshake.take().expect("just checked").send(capabilities);
-                    continue;
-                }
-            }
-            // The token count a line carries goes first, so the context
-            // ring has moved by the time the line's own event lands — and
-            // the result's count is in before the turn is over.
-            let events = lock(&decoder).decode(text);
-            for event in events {
-                if let SessionEvent::Commands { commands } = &event {
-                    menu.announced(commands);
-                }
-                // A full channel parks this thread, the OS pipe fills, and the
-                // CLI blocks on its own write. Backpressure, never loss.
-                if sender.send(event).is_err() {
-                    return;
-                }
+            if self.take(text.trim_end()).is_err() {
+                return None;
             }
         }
-        shells.stop_all();
-        lock(&file_search).disconnect();
-        lock(&control_replies).clear();
+        let shared = &self.shared;
+        self.shells.stop_all();
+        lock(&shared.file_search).disconnect();
+        lock(&shared.control_replies).clear();
         // A setting still waiting on its answer learns the CLI is gone.
-        lock(&setting_reply).take();
-        let _ = sender.send(closed_event(&child, &stderr_tail));
-    });
-    capabilities
+        lock(&shared.setting_reply).take();
+        let _ = self
+            .sender
+            .send(closed_event(&shared.process, &shared.stderr_tail));
+        None
+    }
+
+    /// Take in one line of the CLI's output.
+    fn take(&mut self, text: &str) -> Result<(), Gone> {
+        let Self {
+            sender,
+            shared,
+            handshaking,
+            waiter,
+            menu,
+            shells,
+            server,
+            ..
+        } = self;
+        let stdin = &shared.stdin;
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
+            // Read before the line is handed on.
+            server.note_subagent_calls(&value);
+            shells.observe(&value, sender);
+            if lock(&shared.file_search).observe(&value) {
+                return Ok(());
+            }
+            if lock(&shared.rewinds).observe(&value, stdin) {
+                return Ok(());
+            }
+            if server.observe(&value) {
+                return Ok(());
+            }
+            if let Some(refusal) = wire::refusal(&value) {
+                // A failed write means the CLI is gone, which EOF reports.
+                let _ = write_stdin_line(stdin, &refusal);
+                return Ok(());
+            }
+            let queue_events = lock(&shared.queue).observe(&value);
+            for event in queue_events {
+                send(sender, event)?;
+            }
+            lock(&shared.suggestions).observe(&value);
+            lock(&shared.skills).observe(&value);
+            lock(&shared.requests).observe(&value);
+            let response = &value["response"];
+            // Released before any event is sent: `set_setting` takes this
+            // lock on the UI thread, the thread that drains the channel,
+            // so holding it while parked on a full channel would wait
+            // out a frame that can never come.
+            let setting = if value["type"] == "control_response" {
+                let mut pending = lock(&shared.setting_reply);
+                let answers = pending.as_ref().is_some_and(|(id, _)| {
+                    response["request_id"].as_str() == Some(id.as_str())
+                });
+                answers.then(|| pending.take().expect("matched above").1)
+            } else {
+                None
+            };
+            if let Some(reply) = setting {
+                let result = if response["subtype"] == "success" {
+                    Ok(())
+                } else {
+                    Err(io::Error::other(
+                        response["error"]
+                            .as_str()
+                            .unwrap_or("setting change refused"),
+                    ))
+                };
+                let _ = reply.send(result);
+                return Ok(());
+            }
+            if value["type"] == "system" && value["subtype"] == "init" {
+                menu.init_line(&value, stdin);
+            }
+            if value["type"] == "control_response" {
+                if let Some(step) = menu.take(response["request_id"].as_str().unwrap_or_default())
+                {
+                    if let Some(event) = menu.answered(step, text, &value, stdin) {
+                        send(sender, event)?;
+                    }
+                    return Ok(());
+                }
+            }
+            let control = lock(&shared.control_replies)
+                .remove(response["request_id"].as_str().unwrap_or_default());
+            if let Some(action) = control {
+                if response["subtype"] != "success" {
+                    let message = response["error"].as_str().unwrap_or("control refused");
+                    send(
+                        sender,
+                        SessionEvent::ControlRefused {
+                            control: action,
+                            message: message.to_owned(),
+                        },
+                    )?;
+                    send(
+                        sender,
+                        SessionEvent::Activity(ferrite_core::activity::ActivityEvent::MainContent {
+                            id: None,
+                            event: ferrite_core::activity::ExecutionEvent::Notice {
+                                text: format!("control failed: {message}"),
+                            },
+                        }),
+                    )?;
+                    return Ok(());
+                }
+                if matches!(action, SessionControl::ReconnectMcp { .. }) {
+                    let id = format!(
+                        "{}_mcp",
+                        response["request_id"].as_str().unwrap_or("req_unknown")
+                    );
+                    lock(&shared.control_replies).insert(id.clone(), SessionControl::RefreshMcp);
+                    let request = serde_json::json!({
+                        "type": "control_request",
+                        "request_id": id,
+                        "request": {"subtype": "mcp_status"},
+                    });
+                    if let Err(error) = write_stdin_line(stdin, &request) {
+                        lock(&shared.control_replies)
+                            .remove(request["request_id"].as_str().unwrap_or_default());
+                        let _ = sender.send(SessionEvent::Activity(
+                            ferrite_core::activity::ActivityEvent::MainContent {
+                                id: None,
+                                event: ferrite_core::activity::ExecutionEvent::Notice {
+                                    text: format!("control failed: {error}"),
+                                },
+                            },
+                        ));
+                    }
+                }
+                for event in control_events(&action, &response["response"]) {
+                    send(sender, event)?;
+                }
+                return Ok(());
+            }
+        }
+        if *handshaking {
+            if let Some(capabilities) = wire::parse_capabilities(text, HANDSHAKE_REQUEST_ID) {
+                // The MCP prompts are not in this menu yet; the settle
+                // that fetches them starts now, before spawn returns.
+                menu.begin(&capabilities.commands, stdin);
+                // The command menu rides the same handshake line; announce
+                // it on the event stream so the cockpit can fold it (#23).
+                // An install that lists none announces nothing.
+                if !capabilities.commands.is_empty() {
+                    send(
+                        sender,
+                        SessionEvent::Commands {
+                            commands: capabilities.commands.clone(),
+                        },
+                    )?;
+                }
+                // So does the permission mode — the meta row's chip.
+                // Display-only; a CLI that named none shows none.
+                if !capabilities.permission_mode.is_empty() {
+                    send(
+                        sender,
+                        SessionEvent::PermissionMode {
+                            mode: capabilities.permission_mode.clone(),
+                        },
+                    )?;
+                }
+                // And the model menu — the provider picker's rows (#25).
+                // An install that lists none announces nothing.
+                if !capabilities.models.is_empty() {
+                    send(
+                        sender,
+                        SessionEvent::Models {
+                            models: capabilities.models.clone(),
+                        },
+                    )?;
+                }
+                // And the plan, for the usage popover's head.
+                if let Some(name) = capabilities.plan.clone() {
+                    send(sender, SessionEvent::AccountPlan { name })?;
+                }
+                // A second control response is not mistaken for it.
+                *handshaking = false;
+                if let Some(waiter) = waiter.take() {
+                    let _ = waiter.send(capabilities);
+                }
+                return Ok(());
+            }
+        }
+        // The token count a line carries goes first, so the context
+        // ring has moved by the time the line's own event lands — and
+        // the result's count is in before the turn is over.
+        let events = lock(&shared.decoder).decode(text);
+        for event in events {
+            if let SessionEvent::Commands { commands } = &event {
+                menu.announced(commands);
+            }
+            // A full channel parks this thread, the OS pipe fills, and the
+            // CLI blocks on its own write. Backpressure, never loss.
+            send(sender, event)?;
+        }
+        Ok(())
+    }
 }
 
 /// The items `get_context_usage` lists behind a category (`mcpTools`,
@@ -1185,27 +1407,7 @@ fn write_stdin_line(stdin: &Mutex<ChildStdin>, value: &serde_json::Value) -> io:
     stdin.flush()
 }
 
-/// The last of the CLI's stderr, and whether there is any more coming.
-#[derive(Default)]
-struct StderrTail {
-    lines: Vec<String>,
-    finished: bool,
-}
-
-fn drain_stderr(stderr: ChildStderr, tail: Arc<Mutex<StderrTail>>) {
-    thread::spawn(move || {
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            let mut tail = lock(&tail);
-            if tail.lines.len() == STDERR_TAIL_LINES {
-                tail.lines.remove(0);
-            }
-            tail.lines.push(line);
-        }
-        lock(&tail).finished = true;
-    });
-}
-
-fn closed_event(child: &Mutex<Child>, stderr_tail: &Mutex<StderrTail>) -> SessionEvent {
+fn closed_event(child: &Mutex<Process>, stderr_tail: &Mutex<StderrTail>) -> SessionEvent {
     SessionEvent::Closed {
         reason: exit_reason(child, stderr_tail),
     }
@@ -1214,7 +1416,7 @@ fn closed_event(child: &Mutex<Child>, stderr_tail: &Mutex<StderrTail>) -> Sessio
 /// A CLI that exited while starting says why on stderr: that, rather than
 /// the broken pipe or the silence its exit left behind.
 fn exited_at_start(
-    child: &Mutex<Child>,
+    child: &Mutex<Process>,
     stderr_tail: &Mutex<StderrTail>,
     error: io::Error,
 ) -> ClaudeSpawnError {
@@ -1230,8 +1432,8 @@ fn exited_at_start(
     ClaudeSpawnError::Io(error)
 }
 
-fn exit_reason(child: &Mutex<Child>, stderr_tail: &Mutex<StderrTail>) -> String {
-    let status = reap(child);
+fn exit_reason(child: &Mutex<Process>, stderr_tail: &Mutex<StderrTail>) -> String {
+    let status = process::reap(child);
     let mut reason = match &status {
         Ok(status) => format!("claude CLI exited: {status}"),
         Err(e) => format!("claude CLI exit status unknown: {e}"),
@@ -1244,32 +1446,6 @@ fn exit_reason(child: &Mutex<Child>, stderr_tail: &Mutex<StderrTail>) -> String 
         }
     }
     reason
-}
-
-/// The drain thread reaches EOF just after the child exits; wait for it rather
-/// than explaining a crash with the reason cut off. Bounded, because a
-/// surviving grandchild can hold the inherited stderr open indefinitely.
-fn settled_stderr(stderr_tail: &Mutex<StderrTail>) -> Vec<String> {
-    let deadline = Instant::now() + Duration::from_millis(250);
-    loop {
-        let tail = lock(stderr_tail);
-        if tail.finished || Instant::now() >= deadline {
-            return tail.lines.clone();
-        }
-        drop(tail);
-        thread::sleep(Duration::from_millis(5));
-    }
-}
-
-/// Polled, never blocking, so `Drop` can always take this lock and kill a CLI
-/// that closed stdout without exiting.
-fn reap(child: &Mutex<Child>) -> io::Result<ExitStatus> {
-    loop {
-        if let Some(status) = lock(child).try_wait()? {
-            return Ok(status);
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
 }
 
 /// A panicking thread must not take the Session down with it: the data behind

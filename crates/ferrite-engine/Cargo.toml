@@ -18,7 +18,7 @@ ferrite-reviewr = { path = "../ferrite-reviewr" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 base64 = "0.22"
-chrono = "0.4.45"
+chrono = { version = "0.4.45", features = ["serde"] }
 ureq = { version = "3", features = ["platform-verifier"] }
 # The API's JSON Schema, generated from its one declaration of each
 # operation (`api::schema`).
@@ -28,18 +28,21 @@ schemars = "1"
 dunce = "1"
 
 # A plugin installer setup sync stops is stopped with its process group
-# (`providers::plugins`).
+# (`providers::plugins`); a provider's process and pipes, reaped and
+# polled, and kept across a restart's `exec` (`providers::handoff`).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 # An npm-installed provider CLI on Windows is a `.cmd` shim: the Session's
 # child is cmd.exe with the real CLI beneath it, and only a Job Object can
-# kill or meter that whole tree (`providers::job`).
+# kill or meter that whole tree (`providers::job`). A read of its output is
+# stopped by cancelling it (`providers::lines`).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
     "Win32_System_JobObjects",
     "Win32_System_Threading",
 ] }

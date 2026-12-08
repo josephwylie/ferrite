@@ -66,6 +66,12 @@ pub fn listen(path: &Path) -> io::Result<Listener> {
     })
 }
 
+/// Listen at `path` again, where this process's `Listener` was dropped:
+/// its socket went with it, so this is `listen`.
+pub fn listen_again(path: &Path) -> io::Result<Listener> {
+    listen(path)
+}
+
 impl Listener {
     /// The next connection from this user. Anyone else is hung up on.
     pub fn accept(&self) -> io::Result<Stream> {

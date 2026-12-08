@@ -1,14 +1,14 @@
 use std::io;
 use std::process::Command;
-use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 
+use ferrite_core::doorbell::SyncSender;
 use ferrite_core::spawn::{AgentEnvironment, NoConsoleWindow};
 use ferrite_core::{ModelInfo, RateLimitWindow, SessionEvent};
 use serde_json::{json, Value};
 
 use super::acp::activity::Router;
-use super::acp::{AcpConfig, Dialect, SubagentWatcher};
+use super::acp::{AcpConfig, Dialect, SubagentWatcher, WatchFrom};
 
 pub(crate) mod subagents;
 
@@ -16,32 +16,37 @@ impl SubagentWatcher for subagents::WatcherHandle {
     fn wake(&self) {
         subagents::WatcherHandle::wake(self);
     }
+
+    fn park(self: Box<Self>) -> Option<Value> {
+        serde_json::to_value((*self).park()?).ok()
+    }
 }
 
 fn start_subagent_watcher(
-    config: &AcpConfig,
-    session_id: &str,
+    from: WatchFrom<'_>,
     router: Arc<Mutex<Router>>,
     events: SyncSender<SessionEvent>,
 ) -> Option<Box<dyn SubagentWatcher>> {
-    let brain_dir = subagents::resolve_brain_dir(config)?;
-    let resuming = config.resume.is_some();
-    let handle = subagents::spawn_watcher(brain_dir, session_id.to_string(), resuming, move |ext| {
+    let scanner = match from {
+        WatchFrom::Start { config, session_id } => subagents::BrainScanner::new(
+            subagents::resolve_brain_dir(config)?,
+            session_id.to_string(),
+            config.resume.is_some(),
+        ),
+        WatchFrom::Parked(state) => serde_json::from_value(state).ok()?,
+    };
+    let handle = subagents::spawn_watcher(scanner, move |ext| {
         let translated: Vec<SessionEvent> = {
             let mut router = router.lock().unwrap_or_else(|p| p.into_inner());
             ext.into_iter()
                 .flat_map(|item| router.reconcile_external(item))
                 .collect()
         };
-        if translated.is_empty() {
-            return;
-        }
         for event in translated {
             if events.send(event).is_err() {
                 return;
             }
         }
-        ferrite_core::doorbell::ring();
     })?;
     Some(Box::new(handle))
 }

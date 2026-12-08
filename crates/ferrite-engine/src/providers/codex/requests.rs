@@ -2,6 +2,7 @@
 //! Decisions, history reads and catalog requests keep their own correlation.
 use std::{collections::HashMap, io};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use ferrite_core::{
@@ -11,13 +12,15 @@ use ferrite_core::{
 
 const MAX_PENDING: usize = 128;
 
+#[derive(Serialize, Deserialize)]
 enum Purpose {
     Start { settled: bool },
     Interrupt,
     Rename,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct Requests {
     pending: HashMap<u64, Purpose>,
     starting: Option<u64>,

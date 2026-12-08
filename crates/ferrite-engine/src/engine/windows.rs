@@ -3,6 +3,8 @@
 //! at, the Composers holding unsent text — and how often each Thread's
 //! Attention changed.
 
+use serde::{Deserialize, Serialize};
+
 use super::*;
 use ferrite_core::protocol::Op;
 use ferrite_core::Attention;
@@ -24,7 +26,7 @@ pub(super) struct Windows {
 /// happened between two looks. One count for the whole boot, never reset:
 /// a Thread closing is a change, so one revived after its park counts on
 /// past every number it carried before.
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct AttentionCount {
     /// The changes counted this boot, every Thread's.
     seq: u64,
@@ -32,7 +34,7 @@ pub(super) struct AttentionCount {
 }
 
 /// One Thread's count.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub(super) struct Counted {
     attention: Attention,
     seq: u64,

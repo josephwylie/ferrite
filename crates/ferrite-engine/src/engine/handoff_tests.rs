@@ -1,0 +1,1219 @@
+//! A restart that keeps every open Thread running (`handoff`): an Engine
+//! frozen mid-turn and continued, by another Engine on its Store or by
+//! itself, reads to its windows and in its log as one that never stopped.
+
+use std::fs;
+use std::sync::atomic::AtomicUsize;
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+
+use serde_json::{json, Value};
+
+use super::*;
+use crate::providers::handoff::{CliHandoff, Held, SessionHandoff, Transferred};
+use ferrite_core::activity::{AgentInfo, AgentKey, AgentStatus, ExecutionEvent, TranscriptCoverage};
+use ferrite_core::clock::ThreadFixture;
+use ferrite_core::progress::{ProgressEvent, TaskStatus};
+use ferrite_core::activity::DecisionHandle;
+use ferrite_core::TurnOutcome;
+
+/// A provider's process, as the test plays it: the pipe its events go
+/// down, and what it was told. It outlives the Sessions built around it,
+/// as a CLI outlives the Server that restarts around it.
+#[derive(Default)]
+struct Process {
+    /// What it said that no Session has read: here while it is frozen.
+    pipe: Option<mpsc::Receiver<SessionEvent>>,
+    prompts: Vec<String>,
+    queued: Vec<String>,
+    answers: Vec<(String, DecisionAnswer)>,
+}
+
+/// Every process the test started, by the order they started in.
+#[derive(Clone, Default)]
+struct Processes {
+    all: Arc<Mutex<Vec<Process>>>,
+    /// The provider's end of each one's pipe.
+    said: Arc<Mutex<Vec<mpsc::Sender<SessionEvent>>>>,
+    /// How many more prompts the providers take into their queues: none,
+    /// and the next cannot be queued yet.
+    room: Arc<AtomicUsize>,
+}
+
+impl Processes {
+    fn say(&self, process: usize, event: SessionEvent) {
+        self.said.lock().unwrap()[process].send(event).unwrap();
+    }
+
+    fn told(&self, process: usize) -> (Vec<String>, Vec<String>, Vec<(String, DecisionAnswer)>) {
+        let all = self.all.lock().unwrap();
+        let told = &all[process];
+        (told.prompts.clone(), told.queued.clone(), told.answers.clone())
+    }
+}
+
+/// A Session around one scripted process, with no process of its own: a
+/// freeze leaves the process its pipe, and a thaw takes it back.
+struct Scripted {
+    process: usize,
+    events: mpsc::Receiver<SessionEvent>,
+    processes: Processes,
+    frozen: bool,
+}
+
+impl Scripted {
+    /// Its process, to tell something: a frozen Session writes nothing.
+    fn process(&self) -> io::Result<std::sync::MutexGuard<'_, Vec<Process>>> {
+        if self.frozen {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "the Session is frozen"));
+        }
+        Ok(self.processes.all.lock().unwrap())
+    }
+}
+
+impl Session for Scripted {
+    fn events(&self) -> &Receiver<SessionEvent> {
+        &self.events
+    }
+    fn send(&mut self, text: &str) -> io::Result<()> {
+        let process = self.process;
+        self.process()?[process].prompts.push(text.into());
+        Ok(())
+    }
+    fn interrupt(&mut self) -> io::Result<()> {
+        self.process().map(drop)
+    }
+    fn respond_to_decision(&mut self, id: &str, answer: DecisionAnswer) -> io::Result<()> {
+        let process = self.process;
+        self.process()?[process].answers.push((id.into(), answer));
+        Ok(())
+    }
+    fn enqueue(&mut self, client_id: &str, _: &str) -> io::Result<()> {
+        let process = self.process;
+        let mut all = self.process()?;
+        let room = &self.processes.room;
+        if room
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |room| room.checked_sub(1))
+            .is_err()
+        {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "the provider cannot queue yet"));
+        }
+        all[process].queued.push(client_id.into());
+        Ok(())
+    }
+    fn freezable(&self) -> io::Result<()> {
+        Ok(())
+    }
+    /// What it read before the freeze stays in `events()`; what its process
+    /// says after waits in the pipe for the Session that thaws.
+    fn freeze(&mut self) -> io::Result<SessionHandoff> {
+        let (read, events) = mpsc::channel();
+        let pipe = std::mem::replace(&mut self.events, events);
+        for event in pipe.try_iter() {
+            read.send(event).unwrap();
+        }
+        self.processes.all.lock().unwrap()[self.process].pipe = Some(pipe);
+        self.frozen = true;
+        Ok(SessionHandoff::Processless {
+            provider: Provider::Codex,
+            state: json!({ "process": self.process }),
+        })
+    }
+}
+
+/// Starts a scripted process for each Session, and thaws a frozen one
+/// around its process.
+struct Spawn {
+    processes: Processes,
+    /// The next start waits until the test lets it through.
+    gate: Arc<Mutex<Option<mpsc::Receiver<()>>>>,
+}
+
+impl Spawn {
+    fn new(processes: &Processes) -> (Self, Arc<Mutex<Option<mpsc::Receiver<()>>>>) {
+        let gate = Arc::new(Mutex::new(None));
+        let spawn = Spawn {
+            processes: processes.clone(),
+            gate: gate.clone(),
+        };
+        (spawn, gate)
+    }
+
+    fn started(&self) -> Scripted {
+        let (said, events) = mpsc::channel();
+        let mut all = self.processes.all.lock().unwrap();
+        all.push(Process::default());
+        self.processes.said.lock().unwrap().push(said);
+        Scripted {
+            process: all.len() - 1,
+            events,
+            processes: self.processes.clone(),
+            frozen: false,
+        }
+    }
+}
+
+impl Spawner for Spawn {
+    fn spawn(&mut self, _: SpawnRequest) -> io::Result<Box<dyn Session>> {
+        Ok(Box::new(self.started()))
+    }
+    fn start(&mut self, request: SpawnRequest) -> io::Result<SessionLifecycle> {
+        let Some(gate) = self.gate.lock().unwrap().take() else {
+            return self.spawn(request).map(SessionLifecycle::ready);
+        };
+        let session = self.started();
+        SessionLifecycle::background(move || {
+            let _ = gate.recv();
+            Ok(Box::new(session) as Box<dyn Session + Send>)
+        })
+    }
+    fn thaw(&mut self, _: SpawnRequest, handoff: SessionHandoff) -> io::Result<Box<dyn Session>> {
+        let SessionHandoff::Processless { state, .. } = handoff else {
+            return Err(io::Error::other("not a scripted Session"));
+        };
+        let process = state["process"].as_u64().expect("a process") as usize;
+        let pipe = self.processes.all.lock().unwrap()[process]
+            .pipe
+            .take()
+            .ok_or_else(|| io::Error::other("its pipe is another Session's"))?;
+        Ok(Box::new(Scripted {
+            process,
+            events: pipe,
+            processes: self.processes.clone(),
+            frozen: false,
+        }))
+    }
+}
+
+/// A window's mirror of one Thread, fed what its Engine publishes, as a
+/// window's is (`protocol::incoming`).
+struct Mirror {
+    thread: ThreadId,
+    activity: Activity,
+    limits: ActivityLimits,
+    generation: u64,
+    seq: u64,
+    /// Every input it was sent, with its `seq`.
+    inputs: Vec<(u64, Value)>,
+    /// How many times it was told to start over.
+    resets: usize,
+}
+
+impl Mirror {
+    fn new(thread: ThreadId, limits: ActivityLimits) -> Self {
+        Self {
+            thread,
+            activity: Activity::new(limits),
+            limits,
+            generation: 0,
+            seq: 0,
+            inputs: Vec::new(),
+            resets: 0,
+        }
+    }
+
+    fn apply(&mut self, input: &protocol::WireInput, at: Instant) {
+        if let Some(input) = protocol::incoming(input, self.generation, at) {
+            if let ActivityInput::Connect { generation } = input {
+                self.generation = generation;
+            }
+            self.activity.apply(input);
+        }
+    }
+
+    fn hear(&mut self, messages: &[ServerMessage], boot: Instant) {
+        for message in messages {
+            match message {
+                ServerMessage::History {
+                    thread,
+                    after,
+                    inputs,
+                } if *thread == self.thread => {
+                    if *after == 0 {
+                        self.activity = Activity::new(self.limits);
+                        self.generation = 0;
+                        self.resets += 1;
+                    }
+                    for input in inputs {
+                        self.apply(input, boot);
+                    }
+                }
+                ServerMessage::HistoryEnd { thread, seq, live } if *thread == self.thread => {
+                    self.seq = *seq;
+                    for input in live {
+                        self.apply(input, boot);
+                    }
+                }
+                ServerMessage::Input {
+                    thread,
+                    seq,
+                    at_ms,
+                    input,
+                } if *thread == self.thread => {
+                    assert_eq!(*seq, self.seq + 1, "inputs follow one another");
+                    self.seq = *seq;
+                    self.inputs.push((*seq, normal(json!({ "at_ms": at_ms, "input": input }))));
+                    self.apply(input, protocol::instant_at(*at_ms, boot));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// One Engine's run of the script, and a window watching it.
+struct Run {
+    engine: Engine,
+    processes: Processes,
+    gate: Arc<Mutex<Option<mpsc::Receiver<()>>>>,
+    dir: PathBuf,
+    thread: ThreadId,
+    mirror: Mirror,
+    clock: ThreadFixture,
+}
+
+impl Run {
+    /// An Engine on `dir`, a copy of `origin`, with its Thread open.
+    fn open(origin: &Path, dir: PathBuf, thread: ThreadId, at: chrono::DateTime<chrono::Local>) -> Self {
+        copy_dir(origin, &dir);
+        let clock = ThreadFixture::install(at);
+        let processes = Processes::default();
+        let (spawn, gate) = Spawn::new(&processes);
+        let mut engine = Engine::try_new(Store::open(&dir).unwrap(), Box::new(spawn)).unwrap();
+        engine.revive(thread).unwrap();
+        let mirror = Mirror::new(thread, engine.store.activity_limits());
+        let mut run = Run {
+            engine,
+            processes,
+            gate,
+            dir,
+            thread,
+            mirror,
+            clock,
+        };
+        run.hear();
+        run
+    }
+
+    fn hear(&mut self) {
+        let messages = self.engine.take_messages();
+        let boot = self.engine.boot;
+        self.mirror.hear(&messages, boot);
+    }
+
+    fn pump(&mut self) {
+        self.engine.pump();
+        self.hear();
+    }
+
+    /// A second of the run passes, and the Engine takes what it was told.
+    fn tick(&mut self) {
+        self.clock.advance(Duration::from_secs(1));
+        self.pump();
+    }
+
+    /// Pump until the Thread's Session has started.
+    fn started(&mut self) {
+        for _ in 0..2_000 {
+            self.pump();
+            let starting = self.engine.threads[&self.thread]
+                .session
+                .as_ref()
+                .is_some_and(SessionLifecycle::is_starting);
+            if !starting {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("the Session never started");
+    }
+
+    fn say(&self, process: usize, event: SessionEvent) {
+        self.processes.say(process, event);
+    }
+
+    /// The Main Decision waiting on the operator.
+    fn decision(&self) -> DecisionHandle {
+        let view = self.engine.threads[&self.thread].activity.view();
+        view.decisions()[0].handle.clone()
+    }
+
+    /// What a window, the log and the Engine hold of the Thread, its
+    /// generations and client ids made alike (`normal`).
+    fn seen(&mut self) -> Value {
+        let engine = &mut self.engine;
+        engine.threads.get_mut(&self.thread).unwrap().writer.flush().unwrap();
+        let published = &engine.published[&self.thread];
+        json!({
+            "state": normal(serde_json::to_value(engine.thread_state(self.thread)).unwrap()),
+            "digest": normal(serde_json::to_value(&published.digest).unwrap()),
+            "activity": dump(&engine.threads[&self.thread].activity.activity),
+            "mirror": dump(&self.mirror.activity),
+            "log": log(&self.dir, self.thread),
+        })
+    }
+}
+
+/// The script's first half: a Codex Thread mid-turn with its text
+/// streaming, a tool and a background task running, a Subagent of its
+/// own and a managed one working, a Decision waiting on the operator, a
+/// prompt in its provider's queue and one Ferrite holds; and, last, what
+/// its provider says that the Engine has not taken yet.
+fn before(run: &mut Run) {
+    let thread = run.thread;
+    // The first start waits: what is said meanwhile waits for it.
+    let (open, gate) = mpsc::channel();
+    *run.gate.lock().unwrap() = Some(gate);
+    assert_eq!(run.engine.send(thread, "build it".into()), Admission::Held);
+    assert!(run.engine.queue(thread, "then test it".into()));
+    open.send(()).unwrap();
+    run.started();
+    run.tick();
+    run.say(0, SessionEvent::Init {
+        session_id: "conversation-1".into(),
+        model: "gpt-test".into(),
+    });
+    run.say(0, SessionEvent::TextDelta {
+        text: "Building ".into(),
+    });
+    run.say(0, SessionEvent::ToolStarted {
+        id: "call-1".into(),
+        name: "shell".into(),
+        input: json!({ "command": "cargo build" }),
+    });
+    run.say(0, SessionEvent::Progress {
+        event: ProgressEvent::Background {
+            id: "task-1".into(),
+            label: "dev server".into(),
+            status: TaskStatus::Working,
+            detail: String::new(),
+        },
+    });
+    let explorer = AgentKey::new(Provider::Codex, "conversation-1", "explorer");
+    run.say(0, SessionEvent::Activity(ActivityEvent::Discovered(AgentInfo {
+        key: explorer.clone(),
+        parent: Some(Subject::Main),
+        name: Some("explorer".into()),
+        description: None,
+        kind: None,
+        coverage: TranscriptCoverage::Live,
+    })));
+    run.say(0, SessionEvent::Activity(ActivityEvent::Status {
+        key: explorer.clone(),
+        state: AgentStatus::Working,
+    }));
+    run.say(0, SessionEvent::Activity(ActivityEvent::Content {
+        key: explorer,
+        id: None,
+        event: ExecutionEvent::TextDelta {
+            text: "Reading the crate".into(),
+        },
+    }));
+    run.say(0, SessionEvent::DecisionRequested {
+        decision: Decision {
+            delivery: Default::default(),
+            kind: Default::default(),
+            policy: Default::default(),
+            id: "perm-1".into(),
+            tool_use_id: "call-2".into(),
+            tool_name: "shell".into(),
+            description: "rm -rf target".into(),
+            input: json!({ "command": "rm -rf target" }),
+            suggestions: vec![],
+        },
+    });
+    run.tick();
+    // One more prompt fits the provider's queue: the one held goes there,
+    // and the next is held behind it.
+    run.processes.room.store(1, Ordering::SeqCst);
+    assert!(run.engine.queue(thread, "and lint it".into()));
+    run.tick();
+    let spec = ManagedSubagentSpec {
+        provider: Provider::Codex,
+        model: None,
+        effort: None,
+        title: Some("checker".into()),
+        role: None,
+        task: "check the build".into(),
+        cwd: None,
+        cap: None,
+        call_id: None,
+        machine: None,
+        notify_on_complete: false,
+    };
+    run.engine.start_managed_subagent(thread, spec, None).unwrap();
+    run.tick();
+    run.say(1, SessionEvent::Init {
+        session_id: "checker-1".into(),
+        model: "gpt-test".into(),
+    });
+    run.say(1, SessionEvent::TextDelta {
+        text: "Checking".into(),
+    });
+    run.tick();
+    let main = run.engine.threads[&thread].activity.view();
+    assert!(main.main().busy(), "Main is mid-turn");
+    assert_eq!(main.decisions().len(), 1, "a Decision waits");
+    assert_eq!(run.engine.threads[&thread].awaiting.prompts.len(), 1, "a prompt is held");
+    assert_eq!(run.processes.told(0).1.len(), 1, "a prompt is in its provider's queue");
+    // Said, and not yet taken.
+    run.clock.advance(Duration::from_secs(1));
+    run.say(0, SessionEvent::TextDelta {
+        text: "the crate".into(),
+    });
+    run.say(1, SessionEvent::TextDelta {
+        text: " the build".into(),
+    });
+}
+
+/// The script's second half: the Decision answered, the work finished,
+/// the turn ended.
+fn after(run: &mut Run, decision: &DecisionHandle) {
+    let thread = run.thread;
+    run.tick();
+    let answer = DecisionAnswer::Allow { input: json!({}) };
+    assert!(run.engine.respond_decision(thread, decision, answer).unwrap());
+    let explorer = AgentKey::new(Provider::Codex, "conversation-1", "explorer");
+    run.say(0, SessionEvent::ToolCompleted {
+        id: "call-1".into(),
+        output: "built".into(),
+        is_error: false,
+        result: Default::default(),
+    });
+    run.say(0, SessionEvent::Progress {
+        event: ProgressEvent::Background {
+            id: "task-1".into(),
+            label: "dev server".into(),
+            status: TaskStatus::Completed,
+            detail: String::new(),
+        },
+    });
+    run.say(0, SessionEvent::Activity(ActivityEvent::Status {
+        key: explorer,
+        state: AgentStatus::Idle,
+    }));
+    run.say(1, SessionEvent::TextDelta {
+        text: " is green".into(),
+    });
+    run.say(1, SessionEvent::TurnEnded {
+        outcome: TurnOutcome::Completed,
+        cost_usd: None,
+    });
+    run.tick();
+    run.say(0, SessionEvent::TextDelta {
+        text: " done.".into(),
+    });
+    run.say(0, SessionEvent::TurnEnded {
+        outcome: TurnOutcome::Completed,
+        cost_usd: None,
+    });
+    run.tick();
+    run.tick();
+}
+
+/// The script run whole on one Engine that never stops.
+fn uninterrupted(origin: &Path, name: &str, thread: ThreadId, at: chrono::DateTime<chrono::Local>) -> (Value, Vec<(u64, Value)>, Process) {
+    let mut run = Run::open(origin, scratch(name), thread, at);
+    before(&mut run);
+    // Where the other freezes, this one takes what was said.
+    run.pump();
+    let decision = run.decision();
+    after(&mut run, &decision);
+    let seen = run.seen();
+    let told = run.processes.all.lock().unwrap().remove(0);
+    (seen, run.mirror.inputs.clone(), told)
+}
+
+/// A Thread frozen mid-turn, written down, and continued by another
+/// Engine on the same Store reads as one that never stopped: to a window
+/// that kept its mirror, in its own state and digest, and in its log. The
+/// successor publishes nothing of the hand-over; what it publishes next
+/// follows the last `seq` its window saw. The Decision asked before the
+/// restart is answered after it, and the answer reaches the provider.
+#[test]
+fn a_thread_continued_by_another_engine_reads_as_one_that_never_stopped() {
+    let at = chrono::Local::now();
+    let (origin, thread) = parked_thread("successor");
+    let (expected, expected_inputs, expected_told) =
+        uninterrupted(&origin, "successor-uninterrupted", thread, at);
+
+    let mut run = Run::open(&origin, scratch("successor-restarted"), thread, at);
+    before(&mut run);
+    let decision = run.decision();
+    let Frozen { handoff, left } = run.engine.freeze();
+    assert!(left.is_empty(), "every Thread freezes: {left:?}");
+    assert_eq!(handoff.threads().collect::<Vec<_>>(), vec![thread]);
+    run.hear();
+    let carried = run.mirror.seq;
+    let logged = fs::read(log_path(&run.dir, thread)).unwrap();
+    let handoff = through_json(handoff);
+    let Run {
+        engine,
+        processes,
+        dir,
+        mirror,
+        clock,
+        ..
+    } = run;
+    drop(engine);
+
+    let (spawn, gate) = Spawn::new(&processes);
+    let store = Store::open(&dir).unwrap();
+    let (engine, failures) = Engine::try_continue(store, Box::new(spawn), handoff).unwrap();
+    assert!(failures.is_empty(), "every Session thaws: {failures:?}");
+    let mut run = Run {
+        engine,
+        processes,
+        gate,
+        dir,
+        thread,
+        mirror,
+        clock,
+    };
+    run.hear();
+    assert_eq!(run.mirror.seq, carried, "the successor publishes nothing of the hand-over");
+    assert_eq!(run.mirror.resets, 1, "nor starts its windows over");
+    assert_eq!(
+        fs::read(log_path(&run.dir, thread)).unwrap(),
+        logged,
+        "nor writes its log"
+    );
+    after(&mut run, &decision);
+
+    assert!(
+        run.mirror.inputs.iter().any(|(seq, _)| *seq == carried + 1),
+        "what it publishes next follows the last seq its window saw"
+    );
+    same("inputs", &json!(run.mirror.inputs), &json!(expected_inputs));
+    same("seen", &run.seen(), &expected);
+    let told = run.processes.all.lock().unwrap().remove(0);
+    assert_eq!(told.answers, expected_told.answers, "the answer reached the provider");
+    assert_eq!(told.prompts, expected_told.prompts);
+    assert_eq!(told.answers.len(), 1);
+}
+
+/// A restart that fails continues here: the Engine thaws what it froze,
+/// and its Thread reads as one that never stopped.
+#[test]
+fn a_thread_continued_by_its_own_engine_reads_as_one_that_never_stopped() {
+    let at = chrono::Local::now();
+    let (origin, thread) = parked_thread("here");
+    let (expected, expected_inputs, expected_told) =
+        uninterrupted(&origin, "here-uninterrupted", thread, at);
+
+    let mut run = Run::open(&origin, scratch("here-restarted"), thread, at);
+    before(&mut run);
+    let decision = run.decision();
+    let Frozen { handoff, left } = run.engine.freeze();
+    assert!(left.is_empty(), "every Thread freezes: {left:?}");
+    let failures = run.engine.thaw(handoff);
+    assert!(failures.is_empty(), "every Session thaws: {failures:?}");
+    after(&mut run, &decision);
+
+    assert_eq!(run.mirror.resets, 1, "its window never started over");
+    same("inputs", &json!(run.mirror.inputs), &json!(expected_inputs));
+    same("seen", &run.seen(), &expected);
+    let told = run.processes.all.lock().unwrap().remove(0);
+    assert_eq!(told.answers, expected_told.answers, "the answer reached the provider");
+    assert_eq!(told.prompts, expected_told.prompts);
+}
+
+/// A Thread whose Session is still starting cannot be frozen: it is left
+/// out, says why, and the Engine that follows reopens it as any restart
+/// does. Nothing new starts while the restart is pending.
+#[test]
+fn a_thread_still_starting_is_left_out_and_reopened() {
+    let at = chrono::Local::now();
+    let (origin, thread) = parked_thread("starting");
+    let mut run = Run::open(&origin, scratch("starting-restarted"), thread, at);
+    let (_open, gate) = mpsc::channel::<()>();
+    *run.gate.lock().unwrap() = Some(gate);
+    assert_eq!(run.engine.send(thread, "build it".into()), Admission::Held);
+    run.pump();
+
+    let unfreezable = run.engine.unfreezable();
+    assert!(
+        matches!(unfreezable[..], [(id, Unfreezable::Starting)] if id == thread),
+        "{unfreezable:?}"
+    );
+    assert!(unfreezable[0].1.passes(), "a start passes");
+    run.engine.hold_for_restart(true);
+    let refused = run.engine.start_managed_subagent(
+        thread,
+        ManagedSubagentSpec {
+            provider: Provider::Codex,
+            model: None,
+            effort: None,
+            title: None,
+            role: None,
+            task: "check".into(),
+            cwd: None,
+            cap: None,
+            call_id: None,
+            machine: None,
+            notify_on_complete: false,
+        },
+        None,
+    );
+    assert_eq!(refused.unwrap_err().to_string(), handoff::RESTARTING);
+    let checkout = scratch("starting-another");
+    let opened = run.engine.open(Provider::Claude, WorkspaceChoice::Main { checkout });
+    assert_eq!(opened.unwrap_err().to_string(), handoff::RESTARTING);
+
+    let Frozen { handoff, left } = run.engine.freeze();
+    assert!(matches!(left[..], [(id, Unfreezable::Starting)] if id == thread));
+    assert_eq!(handoff.threads().count(), 0);
+    let handoff = through_json(handoff);
+    run.engine.halt_sessions();
+    let Run { engine, processes, dir, .. } = run;
+    drop(engine);
+
+    let (spawn, _) = Spawn::new(&processes);
+    let (mut engine, failures) =
+        Engine::try_continue(Store::open(&dir).unwrap(), Box::new(spawn), handoff).unwrap();
+    assert!(failures.is_empty());
+    assert!(!engine.threads.contains_key(&thread), "it is not taken over");
+    assert_eq!(engine.store.open_threads().unwrap(), vec![thread], "it is still open");
+    engine.revive(thread).unwrap();
+    assert!(engine.threads[&thread].session.is_none(), "it reopens with nothing running");
+}
+
+/// A Thread holding a path that is not Unicode, a managed Subagent's cwd
+/// or a checkout it follows, has no JSON for it: the freeze leaves it out
+/// and says why. Only it: the Thread beside it is handed over, and the
+/// hand-off is written down whole.
+#[test]
+fn a_thread_whose_record_cannot_be_written_down_is_left_out_alone() {
+    let at = chrono::Local::now();
+    let (origin, thread) = parked_thread("unwritable");
+    let mut run = Run::open(&origin, scratch("unwritable-restarted"), thread, at);
+    let sent = run.engine.send(thread, "build it".into());
+    assert!(matches!(sent, Admission::Delivered | Admission::Held), "{sent:?}");
+    run.started();
+    let spec = ManagedSubagentSpec {
+        provider: Provider::Codex,
+        model: None,
+        effort: None,
+        title: Some("checker".into()),
+        role: None,
+        task: "check the build".into(),
+        cwd: None,
+        cap: None,
+        call_id: None,
+        machine: None,
+        notify_on_complete: false,
+    };
+    run.engine.start_managed_subagent(thread, spec, None).unwrap();
+    for _ in 0..2_000 {
+        if run.engine.unfreezable().is_empty() {
+            break;
+        }
+        run.pump();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(run.engine.unfreezable().is_empty(), "{:?}", run.engine.unfreezable());
+    let checkout = scratch("unwritable-beside");
+    let beside = run.engine.open(Provider::Codex, WorkspaceChoice::Main { checkout }).unwrap();
+
+    let state = run.engine.threads.get_mut(&thread).unwrap();
+    let listed = vec![scratch("unwritable-follow").join(not_unicode())];
+    state.follow.observe_listing(listed, Instant::now(), None);
+    left_out_alone(&mut run, thread, beside);
+
+    let state = run.engine.threads.get_mut(&thread).unwrap();
+    state.follow.observe_listing(Vec::new(), Instant::now(), None);
+    let managed = state.managed_subagents.values_mut().next().unwrap();
+    managed.cwd = Some(not_unicode());
+    left_out_alone(&mut run, thread, beside);
+    run.engine.halt_sessions();
+}
+
+/// A Thread left out of the hand-off ends within the freeze, before the
+/// boot is copied: what its Session and its managed Subagent said last is
+/// taken into its log and its window, then each hears its Session close.
+/// Nothing the boot holds changes once copied, and a restart that then
+/// fails leaves the Thread ended, not working with no Session.
+#[test]
+fn a_thread_left_out_ends_within_the_freeze_heard_to_its_last_word() {
+    let at = chrono::Local::now();
+    let (origin, thread) = parked_thread("left-out");
+    let mut run = Run::open(&origin, scratch("left-out-restarted"), thread, at);
+    before(&mut run);
+    let state = run.engine.threads.get_mut(&thread).unwrap();
+    let listed = vec![scratch("left-out-follow").join(not_unicode())];
+    state.follow.observe_listing(listed, Instant::now(), None);
+
+    let Frozen { handoff, left } = run.engine.freeze();
+    assert!(
+        matches!(left[..], [(id, Unfreezable::Record(_))] if id == thread),
+        "{left:?}"
+    );
+    let copied = boot(&run.engine);
+    run.hear();
+    assert_eq!(boot(&run.engine), copied, "nothing the boot holds changes once copied");
+    let state = &run.engine.threads[&thread];
+    assert!(state.session.is_none(), "its Session ended");
+    assert!(
+        state
+            .managed_subagents
+            .values()
+            .all(|managed| managed.session.is_none() && managed.status.is_terminal()),
+        "and its managed Subagent's"
+    );
+    let heard = dump(&state.activity.activity);
+    assert!(heard["main"].to_string().contains("the crate"), "{heard}");
+    assert!(heard["children"].to_string().contains("the build"), "{heard}");
+    assert!(!state.activity.view().main().busy(), "it heard its Session close");
+    assert!(!run.mirror.activity.view().main().busy(), "and so did its window");
+    let told = dump(&run.mirror.activity);
+    assert!(told["main"].to_string().contains("the crate"), "{told}");
+
+    assert!(run.engine.thaw(handoff).is_empty());
+    run.tick();
+    let state = &run.engine.threads[&thread];
+    assert!(
+        state.session.is_some() || !state.activity.view().main().busy(),
+        "not working with no Session"
+    );
+    run.engine.halt_sessions();
+    let Run { engine, processes, dir, .. } = run;
+    drop(engine);
+
+    let (spawn, _) = Spawn::new(&processes);
+    let mut engine = Engine::try_new(Store::open(&dir).unwrap(), Box::new(spawn)).unwrap();
+    engine.revive(thread).unwrap();
+    let logged = dump(&engine.threads[&thread].activity.activity);
+    assert!(logged["main"].to_string().contains("the crate"), "its log holds it: {logged}");
+    assert!(logged["children"].to_string().contains("the build"), "{logged}");
+}
+
+/// What the boot holds beyond its Threads, as a hand-off copies it.
+fn boot(engine: &Engine) -> Value {
+    json!({
+        "revision": engine.revision,
+        "notifications": serde_json::to_value(&engine.notifications).unwrap(),
+        "attention": serde_json::to_value(&engine.attention_count).unwrap(),
+    })
+}
+
+/// Freeze `run`: `thread` alone is left out, what it holds having no JSON,
+/// and `beside` is handed over, written down whole. Then thaw it.
+fn left_out_alone(run: &mut Run, thread: ThreadId, beside: ThreadId) {
+    let Frozen { handoff, left } = run.engine.freeze();
+    assert!(
+        matches!(left[..], [(id, Unfreezable::Record(_))] if id == thread),
+        "{left:?}"
+    );
+    let handoff = through_json(handoff);
+    assert_eq!(handoff.threads().collect::<Vec<_>>(), vec![beside]);
+    assert!(run.engine.thaw(handoff).is_empty(), "it thaws");
+}
+
+#[cfg(windows)]
+fn not_unicode() -> PathBuf {
+    use std::os::windows::ffi::OsStringExt;
+    std::ffi::OsString::from_wide(&[0xD800]).into()
+}
+
+#[cfg(unix)]
+fn not_unicode() -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::OsStr::from_bytes(b"\xff").into()
+}
+
+/// An idle Thread whose Session has ended is handed over too: its window's
+/// `seq` and its Activity go on, and its next Session starts as ever.
+#[test]
+fn an_idle_thread_with_no_session_keeps_its_seq_and_activity() {
+    let at = chrono::Local::now();
+    let (origin, thread) = parked_thread("idle");
+    let mut run = Run::open(&origin, scratch("idle-restarted"), thread, at);
+    assert_eq!(run.engine.send(thread, "say hi".into()), Admission::Delivered);
+    run.tick();
+    run.say(0, SessionEvent::Init {
+        session_id: "conversation-1".into(),
+        model: "gpt-test".into(),
+    });
+    run.say(0, SessionEvent::TextDelta { text: "Hi".into() });
+    run.say(0, SessionEvent::TurnEnded {
+        outcome: TurnOutcome::Completed,
+        cost_usd: None,
+    });
+    run.say(0, SessionEvent::Closed {
+        reason: "exited".into(),
+    });
+    run.tick();
+    assert!(run.engine.threads[&thread].session.is_none());
+    let before = dump(&run.engine.threads[&thread].activity.activity);
+
+    let Frozen { handoff, left } = run.engine.freeze();
+    assert!(left.is_empty());
+    run.hear();
+    let carried = run.mirror.seq;
+    let handoff = through_json(handoff);
+    let Run {
+        engine,
+        processes,
+        dir,
+        mirror,
+        clock,
+        ..
+    } = run;
+    drop(engine);
+    let (spawn, gate) = Spawn::new(&processes);
+    let (engine, failures) =
+        Engine::try_continue(Store::open(&dir).unwrap(), Box::new(spawn), handoff).unwrap();
+    assert!(failures.is_empty());
+    let mut run = Run {
+        engine,
+        processes,
+        gate,
+        dir,
+        thread,
+        mirror,
+        clock,
+    };
+    run.hear();
+    assert_eq!(run.mirror.seq, carried);
+    assert_eq!(dump(&run.engine.threads[&thread].activity.activity), before);
+
+    assert_eq!(run.engine.send(thread, "again".into()), Admission::Delivered);
+    run.tick();
+    assert!(
+        run.mirror.inputs.iter().any(|(seq, _)| *seq == carried + 1),
+        "what it publishes next follows the last seq its window saw"
+    );
+    assert_eq!(run.mirror.resets, 1);
+    assert_eq!(run.processes.told(1).0, vec!["again".to_string()], "a new Session took it");
+}
+
+/// `actual` is `expected`; where it is not, the first place they part.
+fn same(path: &str, actual: &Value, expected: &Value) {
+    match (actual, expected) {
+        (Value::Object(actual), Value::Object(expected)) => {
+            for key in expected.keys().chain(actual.keys()) {
+                let missing = Value::String("<missing>".into());
+                let at = format!("{path}.{key}");
+                same(&at, actual.get(key).unwrap_or(&missing), expected.get(key).unwrap_or(&missing));
+            }
+        }
+        (Value::Array(actual), Value::Array(expected)) => {
+            for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+                same(&format!("{path}[{index}]"), actual, expected);
+            }
+            assert_eq!(actual.len(), expected.len(), "{path}: as many");
+        }
+        _ => assert_eq!(actual, expected, "{path}"),
+    }
+}
+
+/// The hand-off as a successor reads it: transferred, written down, read
+/// and adopted.
+fn through_json(handoff: EngineHandoff) -> EngineHandoff {
+    #[cfg(windows)]
+    let transferred = {
+        use std::os::windows::io::BorrowedHandle;
+        // SAFETY: the pseudo-handle of this process is valid for its life.
+        let this = unsafe {
+            BorrowedHandle::borrow_raw(windows_sys::Win32::System::Threading::GetCurrentProcess())
+        };
+        handoff.transfer(this).unwrap()
+    };
+    #[cfg(unix)]
+    let transferred = {
+        let transferred = handoff.transfer();
+        // The same descriptors, which `exec` would have left open.
+        std::mem::forget(handoff);
+        transferred
+    };
+    let written = serde_json::to_string(&transferred).unwrap();
+    let read: EngineHandoff<Transferred> = serde_json::from_str(&written).unwrap();
+    // SAFETY: every handle it names was transferred into this process for
+    // it, and nothing else here owns one.
+    unsafe { read.adopt() }.unwrap()
+}
+
+/// A Session around a real process that rests until it is ended, as a CLI
+/// between turns does: its freeze hands the process over, running.
+struct Resting {
+    process: crate::providers::process::Process,
+    pipes: Option<(Held, Held, Held)>,
+    events: Receiver<SessionEvent>,
+    /// Held, so its events never read as ended.
+    _said: mpsc::Sender<SessionEvent>,
+}
+
+impl Resting {
+    fn start() -> Self {
+        let mut command = if cfg!(windows) {
+            let mut command = std::process::Command::new("cmd");
+            command.args(["/C", "ping -n 120 127.0.0.1 >NUL"]);
+            command
+        } else {
+            let mut command = std::process::Command::new("sh");
+            command.args(["-c", "sleep 120"]);
+            command
+        };
+        command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let (process, (stdin, stdout, stderr)) =
+            crate::providers::process::Process::tree(command).unwrap();
+        let (said, events) = mpsc::channel();
+        Resting {
+            process,
+            pipes: Some((stdin.unwrap().into(), stdout.unwrap().into(), stderr.unwrap().into())),
+            events,
+            _said: said,
+        }
+    }
+}
+
+impl Session for Resting {
+    fn events(&self) -> &Receiver<SessionEvent> {
+        &self.events
+    }
+    fn send(&mut self, _: &str) -> io::Result<()> {
+        Ok(())
+    }
+    fn interrupt(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    fn respond_to_decision(&mut self, _: &str, _: DecisionAnswer) -> io::Result<()> {
+        Ok(())
+    }
+    fn pid(&self) -> Option<u32> {
+        Some(self.process.id())
+    }
+    fn freezable(&self) -> io::Result<()> {
+        Ok(())
+    }
+    fn freeze(&mut self) -> io::Result<SessionHandoff> {
+        let (stdin, stdout, stderr) = self.pipes.take().expect("frozen once");
+        Ok(SessionHandoff::Cli(CliHandoff {
+            provider: Provider::Codex,
+            process: self.process.release(stdin, stdout, stderr)?,
+            unread: Vec::new(),
+            adapter: Value::Null,
+        }))
+    }
+}
+
+/// Starts a resting process for each Session, and thaws none.
+struct Rests;
+
+impl Spawner for Rests {
+    fn spawn(&mut self, _: SpawnRequest) -> io::Result<Box<dyn Session>> {
+        Ok(Box::new(Resting::start()))
+    }
+}
+
+/// A Thread the Engine that follows cannot take over is reopened as any
+/// restart reopens it, and the process its Session handed over, running,
+/// is ended: on Unix as on Windows, where only the last handle to its job
+/// closing would have ended it.
+#[test]
+fn a_thread_not_taken_over_ends_the_process_it_handed_over() {
+    let (origin, thread) = parked_thread("refused");
+    let dir = scratch("refused-restarted");
+    copy_dir(&origin, &dir);
+    let mut engine = Engine::try_new(Store::open(&dir).unwrap(), Box::new(Rests)).unwrap();
+    engine.revive(thread).unwrap();
+    assert_eq!(engine.send(thread, "rest".into()), Admission::Delivered);
+    let pid = engine.threads[&thread]
+        .session
+        .as_ref()
+        .and_then(SessionLifecycle::session)
+        .and_then(|session| session.pid())
+        .expect("its process");
+    let Frozen { handoff, left } = engine.freeze();
+    assert!(left.is_empty(), "{left:?}");
+    let handoff = through_json(handoff);
+    drop(engine);
+    assert!(!ended_within(pid, Duration::from_millis(200)), "its process runs on, handed over");
+    // The successor finds its log written by a later Ferrite.
+    fs::write(log_path(&dir, thread), "{\"schema\":999}\n").unwrap();
+
+    let (_engine, failures) =
+        Engine::try_continue(Store::open(&dir).unwrap(), Box::new(Rests), handoff).unwrap();
+
+    assert!(
+        matches!(failures[..], [ThawFailure { thread: id, subagent: None, .. }] if id == thread),
+        "{failures:?}"
+    );
+    assert!(ended_within(pid, Duration::from_secs(10)), "the process it handed over is ended");
+}
+
+/// Whether process `pid` has ended, waiting up to `within`.
+#[cfg(windows)]
+fn ended_within(pid: u32, within: Duration) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+    // SAFETY: plain calls on a handle opened here and closed before return.
+    unsafe {
+        let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if process.is_null() {
+            return true;
+        }
+        let ended = WaitForSingleObject(process, within.as_millis() as u32) == WAIT_OBJECT_0;
+        CloseHandle(process);
+        ended
+    }
+}
+
+/// Whether process `pid` has ended, waiting up to `within`: ended, it was
+/// reaped, so its pid names no process.
+#[cfg(unix)]
+fn ended_within(pid: u32, within: Duration) -> bool {
+    let deadline = Instant::now() + within;
+    loop {
+        // SAFETY: signal 0 only asks whether the pid names a process.
+        if unsafe { libc::kill(pid as libc::pid_t, 0) } != 0 {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A Store holding one parked Codex Thread, working in a checkout of its
+/// own: each run copies it, so every Engine reads the same Thread.
+fn parked_thread(name: &str) -> (PathBuf, ThreadId) {
+    let root = scratch(name);
+    let checkout = root.join("checkout");
+    fs::create_dir_all(&checkout).unwrap();
+    let origin = root.join("origin");
+    let store = Store::open(&origin).unwrap();
+    let binding = WorkspaceBinding::Main { checkout };
+    let (thread, _) = store.create(Provider::Codex, None, binding).unwrap();
+    store.quit(Duration::from_secs(5));
+    drop(store);
+    (origin, thread)
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("ferrite-handoff-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+fn log_path(dir: &Path, thread: ThreadId) -> PathBuf {
+    dir.join(thread.to_string()).join("log.jsonl")
+}
+
+/// Every record of the Thread's log, in order.
+fn log(dir: &Path, thread: ThreadId) -> Value {
+    let log = fs::read_to_string(log_path(dir, thread)).unwrap();
+    let records = log.lines().map(|line| normal(serde_json::from_str(line).unwrap()));
+    Value::Array(records.collect())
+}
+
+/// What an Activity holds, as a window would read it.
+fn dump(activity: &Activity) -> Value {
+    let view = activity.view();
+    let blocks = |transcript: &Transcript| -> Vec<String> {
+        transcript
+            .blocks()
+            .iter()
+            .map(|block| normal_text(&format!("{:?} {:?}", block.id, block.body)))
+            .collect()
+    };
+    let children: Vec<Value> = view
+        .children()
+        .iter()
+        .map(|child| {
+            json!({
+                "key": child.key().as_str(),
+                "status": format!("{:?}", child.status()),
+                "blocks": blocks(child.transcript()),
+            })
+        })
+        .collect();
+    json!({
+        "main": blocks(view.main().transcript()),
+        "status": format!("{:?}", view.main().status()),
+        "children": children,
+        "runtime": normal(serde_json::to_value(activity.runtime()).unwrap()),
+    })
+}
+
+/// `value` with what counts a process-wide or a wall clock made alike: a
+/// Session's generation, a client id, a file's modification time.
+fn normal(value: Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(key, value)| match key.as_str() {
+                    "generation" => (key, json!("G")),
+                    "written_ms" => (key, Value::Null),
+                    _ => (key, normal(value)),
+                })
+                .collect(),
+        ),
+        Value::Array(values) => Value::Array(values.into_iter().map(normal).collect()),
+        Value::String(text) => Value::String(normal_text(&text)),
+        value => value,
+    }
+}
+
+/// `text` with every client id, and every generation it names, made alike.
+fn normal_text(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(next) = rest.chars().next() {
+        if let Some(length) = client_id_at(rest) {
+            out.push_str("<id>");
+            rest = &rest[length..];
+        } else if let Some(tail) = rest.strip_prefix("generation") {
+            let separated = tail.trim_start_matches([':', ' ', '=', '"']);
+            let after = separated.trim_start_matches(|c: char| c.is_ascii_digit());
+            out.push_str("generation");
+            out.push_str(&tail[..tail.len() - separated.len()]);
+            if after.len() < separated.len() {
+                out.push('G');
+            }
+            rest = after;
+        } else {
+            out.push(next);
+            rest = &rest[next.len_utf8()..];
+        }
+    }
+    out
+}
+
+/// The length of the client id `text` starts with (`client_id`), if it
+/// starts with one.
+fn client_id_at(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    for (index, run) in [8, 4, 4, 4, 12].into_iter().enumerate() {
+        if index > 0 {
+            if bytes.get(at) != Some(&b'-') {
+                return None;
+            }
+            at += 1;
+        }
+        if !bytes.get(at..at + run)?.iter().all(u8::is_ascii_hexdigit) {
+            return None;
+        }
+        at += run;
+    }
+    Some(at)
+}

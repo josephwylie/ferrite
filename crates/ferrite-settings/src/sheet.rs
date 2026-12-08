@@ -842,7 +842,7 @@ impl SettingsView {
             settings::action(
                 "settings-server-restart",
                 "Restart",
-                "Restart the server and resume every open Thread",
+                "Restart the server; its agents keep working",
                 SharedString::default(),
                 Some("Restart".into()),
                 Self::in_window(cx, SettingsEvent::RestartServer),

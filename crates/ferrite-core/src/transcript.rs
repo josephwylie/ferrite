@@ -486,7 +486,7 @@ pub struct ToolOutput {
     pub text: String,
     pub omitted_bytes: usize,
 }
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TurnDiff {
     pub turn_id: String,
     pub diff: String,
@@ -858,7 +858,7 @@ impl Highlighter for Unhighlighted {
 /// ThinkingTokens`) standing in for thinking it does not stream, snapped
 /// up to the provider's usage whenever that reports more. It never goes
 /// backwards within a turn. Only a count for the line: never usage or cost.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct LiveOutput {
     /// Characters of answer text and tool input streamed this turn.
     chars: u64,
@@ -992,7 +992,7 @@ pub struct Todos {
 }
 
 /// Latest provider-reported context occupancy and the model's window limit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Usage {
     pub total_tokens: u64,
     pub context_window: Option<u64>,
@@ -1001,14 +1001,14 @@ pub struct Usage {
 /// Latest live account windows. These are deliberately not restored from the
 /// transcript log: a persisted percentage becomes misleading as soon as its
 /// rolling window resets.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RateLimits {
     pub five_hour: Option<RateLimitWindow>,
     pub weekly: Option<RateLimitWindow>,
 }
 
 /// What the Session is doing, as the transcript last saw it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Status {
     #[default]
     Idle,
@@ -1122,7 +1122,7 @@ pub struct Transcript {
 /// - jest/vitest: per-test `✓`/`✕` lines; `Tests: … N total` at the end.
 /// - `go test -v`: each `=== RUN` announces one, each `--- PASS|FAIL|SKIP`
 ///   settles one.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct TestCounter {
     partial: String,
     done: u32,
@@ -1283,7 +1283,7 @@ pub fn test_result_line(line: &str) -> Option<(&str, &str)> {
 
 /// Keep the latest output line even after the disclosed prefix reaches its
 /// byte limit. A line can span native chunks; carriage returns replace it.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 struct OutputTail {
     line: String,
     last: String,
@@ -1332,7 +1332,7 @@ fn tail_of(text: &str, bytes: usize) -> &str {
 
 /// Runtime observations travel separately from replayable content. Activity
 /// preserves these while rebuilding an item or loading older child history.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Runtime {
     progress: Progress,
     output_tails: std::collections::BTreeMap<String, OutputTail>,
@@ -1343,6 +1343,7 @@ pub(crate) struct Runtime {
     last_cost: Option<f64>,
     turn_outcome: Option<TurnOutcome>,
     usage: Option<Usage>,
+    #[serde(with = "crate::clock::carried::option")]
     turn_started: Option<std::time::Instant>,
     turn_output_tokens: u64,
     last_report: u64,

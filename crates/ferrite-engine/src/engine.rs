@@ -48,6 +48,10 @@ mod announced;
 mod commands;
 #[cfg(test)]
 mod delete_tests;
+mod events;
+mod handoff;
+#[cfg(test)]
+mod handoff_tests;
 mod history;
 #[cfg(any(test, feature = "test-support"))]
 mod probe;
@@ -64,6 +68,7 @@ mod windows;
 
 use threads::Threads;
 
+pub use handoff::{BootIdentity, EngineHandoff, Frozen, ThawFailure, ThreadHandoff, Unfreezable};
 pub use reopen::{Reopen, Reopened};
 pub use subagents::{ManagedStatus, ManagedSubagentInfo, ManagedSubagentSpec};
 pub use windows::WindowId;
@@ -234,6 +239,22 @@ pub trait Spawner {
 
     fn spawn(&mut self, request: SpawnRequest) -> io::Result<Box<dyn Session>>;
 
+    /// The Session `handoff` froze (`Session::freeze`), running on: built
+    /// from `request` as `spawn` builds it, but around the process the
+    /// hand-off holds, so no CLI is started and none is initialized.
+    /// Refused, the process is ended.
+    fn thaw(
+        &mut self,
+        _request: SpawnRequest,
+        handoff: crate::providers::handoff::SessionHandoff,
+    ) -> io::Result<Box<dyn Session>> {
+        handoff.end();
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this adapter cannot take a Session over",
+        ))
+    }
+
     /// The operator's effort for `provider`, as it stands now: what a live
     /// Session is set to when its Thread's choice is cleared. `None` is the
     /// provider's own.
@@ -307,6 +328,9 @@ pub enum ProvisionError {
     Tune(io::Error),
     /// The durable header rewrite failed.
     Store(LoadError),
+    /// A restart is pending (`Engine::hold_for_restart`): the change would
+    /// keep the Thread from going on in the Server that follows.
+    Restarting,
 }
 
 impl std::fmt::Display for ProvisionError {
@@ -323,6 +347,7 @@ impl std::fmt::Display for ProvisionError {
             ProvisionError::Spawn(e) => write!(f, "{e}"),
             ProvisionError::Tune(e) => write!(f, "{e}"),
             ProvisionError::Store(e) => write!(f, "{e}"),
+            ProvisionError::Restarting => write!(f, "{}", handoff::RESTARTING),
         }
     }
 }
@@ -652,6 +677,35 @@ impl Thread {
         launch_args::for_provider(self.agent_args.as_ref(), provider)
     }
 
+    /// What a Session of Thread `id` starts from: its Provider, choices and
+    /// conversation, working in `cwd` (its `effective_cwd`) beside
+    /// `additional_directories`. Every start reads them here, and so does a
+    /// thaw, which builds the Session a start would around a running CLI.
+    fn spawn_request<'a>(
+        &'a self,
+        id: ThreadId,
+        cwd: Option<&'a Path>,
+        additional_directories: Vec<PathBuf>,
+        launch: AgentLaunch<'a>,
+    ) -> SpawnRequest<'a> {
+        SpawnRequest {
+            thread: Some(id),
+            provider: self.provider,
+            model: self.model.as_deref(),
+            effort: self.effort.as_deref(),
+            resume: self.resume.as_deref(),
+            resume_at: self.resume_at.as_ref(),
+            permission_mode: self.announced.permission_mode(),
+            cwd,
+            name: self.title.as_deref(),
+            additional_directories,
+            launch,
+            owner: self.owner.as_ref(),
+            cap: self.cap,
+            delegated_from: self.delegated_from.as_ref(),
+        }
+    }
+
     /// The model it runs: its own choice, which its launch arguments may
     /// have made, else what its Session announced, the provider's default.
     /// A window names it as its Composer's footer does
@@ -794,8 +848,9 @@ fn changed<T: Clone + PartialEq>(published: &mut Option<T>, now: T) -> Option<T>
     Some(now)
 }
 
-/// What a Thread's clients were last told.
-#[derive(Default)]
+/// What a Thread's clients were last told. A restart carries it: the
+/// Server that follows tells them only what is new to them.
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 struct Published {
     /// The Thread's last input this boot, counted across every reset and
     /// reopen, so a `seq` names one moment of one Activity.
@@ -804,6 +859,7 @@ struct Published {
     digest: Option<Digest>,
     /// When the digest last refolded: a stream refolds it once per
     /// `DIGEST_REFOLD`.
+    #[serde(skip)]
     digest_at: Option<Instant>,
     /// Inputs applied since the digest last refolded.
     digest_owed: bool,
@@ -1274,6 +1330,9 @@ pub struct Engine {
     /// and this Engine's feed into it.
     turn_agents: Vec<ferrite_reviewr::ferrite::Agent>,
     turns: ferrite_reviewr::ferrite::TurnSource,
+    /// A restart is pending (`hold_for_restart`): nothing starts that
+    /// would keep a Thread from being frozen.
+    restarting: bool,
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) refuse_park: std::collections::HashSet<ThreadId>,
     /// How many Thread states `publish` has built (`states_built`).
@@ -1341,6 +1400,7 @@ impl Engine {
             attention_count: Default::default(),
             turn_agents: Vec::new(),
             turns: Default::default(),
+            restarting: false,
             #[cfg(any(test, feature = "test-support"))]
             refuse_park: std::collections::HashSet::new(),
             #[cfg(any(test, feature = "test-support"))]
@@ -1435,7 +1495,7 @@ impl Engine {
     /// Replace any Session that has grown past the limit. The Thread keeps its
     /// transcript and its log; only the process is new, and the Pane says so.
     pub fn sweep(&mut self) -> Vec<Restart> {
-        let Some(sampler) = &mut self.sampler else {
+        let Some(sampler) = self.sampler.as_mut().filter(|_| !self.restarting) else {
             return Vec::new();
         };
         let over: Vec<(ThreadId, u64)> = self
@@ -1473,7 +1533,6 @@ impl Engine {
         self.visible_subjects.remove(&id);
         let project = self.project_id(id);
         let thread = self.threads.get_mut(&id)?;
-        let resume = thread.resume.clone();
         let cwd = checkout::effective_cwd(
             thread.session_project_root.as_deref(),
             thread.workspace.as_ref(),
@@ -1491,26 +1550,12 @@ impl Engine {
                 thread.workspace.as_ref(),
                 id,
             ),
-            SpawnRequest {
-                thread: Some(id),
-                provider: thread.provider,
-                model: thread.model.as_deref(),
-                effort: thread.effort.as_deref(),
-                resume: resume.as_deref(),
-                resume_at: thread.resume_at.as_ref(),
-                permission_mode: thread.announced.permission_mode(),
-                cwd: cwd.as_deref(),
-                name: thread.title.as_deref(),
-                additional_directories: project_additional_directories(
-                    &self.registry,
-                    project,
-                    cwd.as_deref(),
-                ),
-                launch: thread.agent_launch(thread.provider),
-                owner: thread.owner.as_ref(),
-                cap: thread.cap,
-                delegated_from: thread.delegated_from.as_ref(),
-            },
+            thread.spawn_request(
+                id,
+                cwd.as_deref(),
+                project_additional_directories(&self.registry, project, cwd.as_deref()),
+                thread.agent_launch(thread.provider),
+            ),
         );
         Some(spawned.map(|session| thread.begin_session(session)))
     }
@@ -1604,6 +1649,8 @@ impl Engine {
     /// A Factory Step's Worker and a Coordinator open this way (ADR 0037).
     /// `make` says whether the branch switch or worktree the choice asks
     /// for is made before this answers or by the first start (ADR 0018).
+    /// Every new Thread starts here, so here a pending restart refuses it
+    /// (`hold_for_restart`).
     pub fn open_choice(
         &mut self,
         choice: ProviderChoice,
@@ -1612,6 +1659,7 @@ impl Engine {
         launch: Launch,
         make: MakeCheckout,
     ) -> io::Result<ThreadId> {
+        self.refuse_while_restarting()?;
         let ProviderChoice { provider, model } = choice;
         let mut first_args = launch_args::LaunchArgs::of(provider, &launch);
         // What the launch names wins, as on the CLI's command line, where
@@ -2073,6 +2121,9 @@ impl Engine {
         effort: Option<String>,
         kind: ReplacementKind,
     ) -> Result<(), ProvisionError> {
+        if self.restarting {
+            return Err(ProvisionError::Restarting);
+        }
         let project = self.project_id(thread);
         let state = self.threads.get(&thread).expect("checked by caller");
         if state.tuning.is_some() {
@@ -2543,6 +2594,9 @@ impl Engine {
         if state.session.is_some() || state.replacement.is_some() {
             return Ok(());
         }
+        if self.restarting {
+            return Err(io::Error::other(handoff::RESTARTING));
+        }
         if let Some(refusal) = vanished_root_refusal(state) {
             return Err(io::Error::new(io::ErrorKind::NotFound, refusal));
         }
@@ -2570,27 +2624,13 @@ impl Engine {
             state.workspace.as_ref(),
             thread,
         );
+        let launch = match first {
+            Some(args) => launch_args::for_provider(Some(args), state.provider),
+            None => state.agent_launch(state.provider),
+        };
         let session = self.spawner.start_after(
             place,
-            SpawnRequest {
-                thread: Some(thread),
-                provider: state.provider,
-                model: state.model.as_deref(),
-                effort: state.effort.as_deref(),
-                resume: state.resume.as_deref(),
-                resume_at: state.resume_at.as_ref(),
-                permission_mode: state.announced.permission_mode(),
-                cwd: cwd.as_deref(),
-                name: state.title.as_deref(),
-                additional_directories,
-                launch: match first {
-                    Some(args) => launch_args::for_provider(Some(args), state.provider),
-                    None => state.agent_launch(state.provider),
-                },
-                owner: state.owner.as_ref(),
-                cap: state.cap,
-                delegated_from: state.delegated_from.as_ref(),
-            },
+            state.spawn_request(thread, cwd.as_deref(), additional_directories, launch),
         )?;
         state.begin_session(session);
         state.woken = true;
@@ -3015,8 +3055,13 @@ impl Engine {
         }
         // reviewr's private index copies leave each checkout's git dir.
         ferrite_reviewr::git::end_sessions();
-        // Every record accepted is written before Ferrite goes (E1); only
-        // the final syncs are bounded.
+        self.quit();
+    }
+
+    /// The process is quitting, its Sessions ended (`halt_sessions`) or
+    /// handed over (`freeze`): every record accepted is written before
+    /// Ferrite goes (E1); only the final syncs are bounded.
+    pub fn quit(&mut self) {
         self.store.quit(QUIT_SYNC_DEADLINE);
     }
 
@@ -3261,6 +3306,10 @@ impl Engine {
     }
 
     fn wake_snoozed(&mut self) {
+        // A restart pending wakes none: the Engine that follows does.
+        if self.restarting {
+            return;
+        }
         let wake: Vec<_> = self
             .threads
             .iter()
@@ -3563,9 +3612,16 @@ impl Engine {
                 }
                 continue;
             }
-            let mut closed = false;
-            let mut settled = false;
-            let mut turn_ended = false;
+            let mut heard = events::Heard::default();
+            let mut hearing = events::Hearing {
+                store: &self.store,
+                limit_cache: &mut self.limit_cache,
+                allowance_thresholds: &self.allowance_thresholds,
+                allowance_warnings: &mut self.allowance_warnings,
+                model_cache: &mut self.model_cache,
+                models_changed: &mut self.models_changed,
+                history_reloads: &mut history_reloads,
+            };
             for _ in 0..256 {
                 if thread.store_error.is_some() || thread.history_backpressure() {
                     break;
@@ -3578,230 +3634,17 @@ impl Engine {
                 else {
                     break;
                 };
-                thread.state_changed = true;
-                if let SessionEvent::Queue(event) = event {
-                    let change = thread.native_queue.observe(event);
-                    if let Some(text) = change.prompt {
-                        if let Err(error) = thread.writer.record_prompt(&text) {
-                            thread.report_store_error(error);
-                        }
-                        thread.prompt_history.append(text.clone());
-                        if change.historical {
-                            update.absorb(
-                                thread
-                                    .activity
-                                    .apply(ActivityInput::Replay(Input::Prompt(text))),
-                                true,
-                            );
-                        } else {
-                            thread.invalidate_suggestion();
-                            let sent_at = ferrite_core::clock::now_stamp();
-                            let prompt_id = change.client_id.clone();
-                            if let Err(error) = thread
-                                .writer
-                                .record_prompt_observation(&sent_at, prompt_id.as_deref())
-                            {
-                                thread.report_store_error(error);
-                            }
-                            let applied = thread.apply(Input::Prompt(text));
-                            update.dirty.extend(applied.dirty);
-                            let stamped =
-                                thread.apply(Input::PromptObservation { sent_at, prompt_id });
-                            update.dirty.extend(stamped.dirty);
-                        }
-                    }
-                    if let Some(notice) = change.notice {
-                        update
-                            .dirty
-                            .extend(thread.apply(Input::Notice(notice)).dirty);
-                    }
-                    // Taken back to be sent now: it waits at the front of
-                    // what Ferrite holds, handed over on this frame's
-                    // release, as a turn or into the running one.
-                    for text in std::mem::take(&mut thread.native_queue.resend) {
-                        let id = client_id(thread.generation);
-                        thread.awaiting.prompts.push_front(queue::Held { id, text });
-                    }
-                    update.activity_changed = true;
-                    continue;
-                }
-                if let SessionEvent::RateLimits { five_hour, weekly } = &event {
-                    let before = self.limit_cache.get(thread.provider);
-                    let changed = self.limit_cache.remember(
-                        thread.provider,
-                        ferrite_core::transcript::RateLimits {
-                            five_hour: *five_hour,
-                            weekly: *weekly,
-                        },
-                    );
-                    if changed {
-                        self.allowance_warnings
-                            .extend(crate::providers::limits::warnings(
-                                thread.provider,
-                                before,
-                                self.limit_cache.get(thread.provider),
-                                &self.allowance_thresholds,
-                            ));
-                    }
-                }
-                if let SessionEvent::Models { models } = &event {
-                    self.model_cache.remember(thread.provider, models);
-                    // Refresh this Session's effort menu even when its catalog
-                    // matches the saved provider menu. Child Activity payloads
-                    // cannot announce models or alter Main's provider metadata.
-                    self.models_changed |= !models.is_empty();
-                }
-                let alias_needs_reload = match &event {
-                    SessionEvent::Activity(ActivityEvent::Alias { from, to }) => {
-                        let view = thread.activity.view();
-                        [from, to].iter().any(|key| {
-                            let subject = Subject::Subagent((*key).clone());
-                            view.subject(&subject)
-                                .is_some_and(|subject| subject.alias_needs_history())
-                                || thread.history.keys().any(|pending| {
-                                    view.canonical_subject(&Subject::Subagent(pending.clone()))
-                                        == view.canonical_subject(&subject)
-                                })
-                        })
-                    }
-                    _ => false,
-                };
-                let completion = completion_observation(thread, &event);
-                fold(thread, &event);
-                if let Some(moved) = follow_move(thread, &event) {
-                    if apply_move(&self.store, *id, thread, moved) {
-                        update.activity_changed = true;
-                    }
-                }
-                let content_changed = event_changes_content(&event);
-                if content_changed && !matches!(&event, SessionEvent::Activity(_)) {
-                    observe_clock(thread);
-                }
-                let applied = match &event {
-                    SessionEvent::Activity(event) => {
-                        thread.activity.apply(ActivityInput::Observe {
-                            generation: thread.generation,
-                            event: event.clone(),
-                            at: ferrite_core::clock::instant(),
-                        })
-                    }
-                    _ => thread.activity.apply(ActivityInput::Main {
-                        input: Input::Event(event.clone()),
-                        at: ferrite_core::clock::instant(),
-                    }),
-                };
-                turn_ended |= applied.main_turn_ended;
-                settled |= applied.main_settled;
-                if matches!(&event, SessionEvent::Activity(_)) {
-                    for accepted in &applied.accepted {
-                        if !matches!(accepted, ActivityEvent::Status { .. })
-                            || !applied.blocks.is_empty()
-                        {
-                            thread.buffer_history(accepted, applied.completed_tool_duration);
-                        }
-                        let event = SessionEvent::Activity(accepted.clone());
-                        let duration = applied.completed_tool_duration;
-                        if let Err(error) = thread.writer.record_event(&event, duration) {
-                            thread.report_store_error(error);
-                        }
-                    }
-                } else {
-                    let duration = applied.completed_tool_duration;
-                    if let Err(error) = thread.writer.record_event(&event, duration) {
-                        thread.report_store_error(error);
-                    }
-                }
-                // An agent blocked on the operator may wait for hours:
-                // everything it did before it asked is on disk meanwhile.
-                if changes_decisions(&event) {
-                    if let Err(error) = thread.writer.flush() {
-                        thread.report_store_error(error);
-                    }
-                }
-                let completion_accepted = match &event {
-                    SessionEvent::Activity(event) => {
-                        applied.accepted.iter().any(|accepted| accepted == event)
-                    }
-                    _ => applied.main_turn_ended,
-                };
-                if completion_accepted {
-                    if let Some((subject, observed_facts)) = completion {
-                        let observation = ActivityEvent::CompletionObservation {
-                            subject: subject.clone(),
-                            elapsed_ms: observed_facts.elapsed_ms,
-                            completed_at: observed_facts.completed_at.clone(),
-                            input_tokens: observed_facts.input_tokens,
-                            output_tokens: observed_facts.output_tokens,
-                        };
-                        if matches!(&subject, Subject::Subagent(_)) {
-                            thread.buffer_history(&observation, None);
-                        }
-                        let observed = match subject {
-                            Subject::Main => thread.activity.apply(ActivityInput::Main {
-                                input: Input::CompletionObservation {
-                                    elapsed_ms: observed_facts.elapsed_ms,
-                                    completed_at: observed_facts.completed_at.clone(),
-                                    input_tokens: observed_facts.input_tokens,
-                                    output_tokens: observed_facts.output_tokens,
-                                },
-                                at: ferrite_core::clock::instant(),
-                            }),
-                            Subject::Subagent(_) => thread.activity.apply(ActivityInput::Observe {
-                                generation: thread.generation,
-                                event: observation,
-                                at: ferrite_core::clock::instant(),
-                            }),
-                        };
-                        if let Err(error) =
-                            thread.writer.record_completion(&subject, &observed_facts)
-                        {
-                            thread.report_store_error(error);
-                        }
-                        update.absorb(observed, true);
-                    }
-                }
-                if alias_needs_reload {
-                    for (_, canonical) in &applied.redirects {
-                        let subject = Subject::Subagent(canonical.clone());
-                        let view = thread.activity.view();
-                        thread.history.retain(|key, _| {
-                            view.canonical_subject(&Subject::Subagent(key.clone())) != subject
-                        });
-                        thread.history_errors.remove(canonical);
-                        update.absorb(
-                            thread.activity.apply(ActivityInput::Evict(subject.clone())),
-                            true,
-                        );
-                        history_reloads.push((*id, subject));
-                    }
-                }
-                if let SessionEvent::Closed { reason } = &event {
-                    ferrite_core::log!("thread {id}: session ended: {reason}");
-                    closed = true;
-                }
-                update.absorb(applied, content_changed);
+                hearing.take(*id, thread, event, &mut update, &mut heard);
             }
-            if turn_ended && std::mem::take(&mut thread.resend_held_on_turn_end) {
+            if heard.turn_ended && std::mem::take(&mut thread.resend_held_on_turn_end) {
                 if let Some(applied) = resend_held(thread, self.suggestions_enabled) {
                     update.dirty.extend(applied.dirty);
                     update.activity_changed = true;
                 }
             }
-            if closed {
-                thread.resend_held_on_turn_end = false;
-                if let Some(notice) = thread
-                    .native_queue
-                    .disconnect(thread.provider == Provider::Codex)
-                {
-                    update
-                        .dirty
-                        .extend(thread.apply(Input::Notice(notice)).dirty);
-                }
-                thread.end_session();
-                thread.history.clear();
-                thread.activity.apply(ActivityInput::Disconnect);
+            if heard.closed {
+                thread.session_closed(&mut update);
                 self.visible_subjects.remove(id);
-                update.activity_changed = true;
             }
             // Every frame, every Thread it holds: the deferral's grace is a
             // clock only the pump ticks.
@@ -3810,7 +3653,7 @@ impl Engine {
                     *id,
                     Frame {
                         activity: thread.activity.view(),
-                        settled,
+                        settled: heard.settled,
                         resumed: thread.native_queue.pending(),
                         delegated: thread.delegates.holding(),
                     },
@@ -3818,7 +3661,7 @@ impl Engine {
                 );
                 update.activity_changed |= born.is_some();
             }
-            if turn_ended && thread.provider == Provider::Claude {
+            if heard.turn_ended && thread.provider == Provider::Claude {
                 thread.invalidate_suggestion();
             }
             if let Some(session) = thread
@@ -3838,7 +3681,7 @@ impl Engine {
                     }
                 }
             }
-            if turn_ended {
+            if heard.turn_ended {
                 ended.push(*id);
                 thread
                     .writer
@@ -4633,6 +4476,9 @@ impl Engine {
         thread: ThreadId,
         change: impl FnOnce(&mut Self) -> Result<(), ProvisionError>,
     ) -> Result<(), ProvisionError> {
+        if self.restarting && self.threads.contains_key(&thread) {
+            return Err(ProvisionError::Restarting);
+        }
         let dropped = self
             .threads
             .get_mut(&thread)
@@ -6227,19 +6073,6 @@ fn branch_name(thread: ThreadId) -> String {
     format!("ferrite/thread-{thread}")
 }
 
-/// A Decision asked, answered or withdrawn: a point the log is flushed at.
-fn changes_decisions(event: &SessionEvent) -> bool {
-    matches!(
-        event,
-        SessionEvent::DecisionRequested { .. }
-            | SessionEvent::Activity(
-                ActivityEvent::Decision { .. }
-                    | ActivityEvent::DecisionReply { .. }
-                    | ActivityEvent::DecisionCancelled { .. }
-            )
-    )
-}
-
 /// Run `action` on `session`, if it offers it.
 fn run_control(session: &mut dyn Session, action: ferrite_core::SessionControl) -> io::Result<()> {
     if !session.supports_control(control_kind(&action)) {
@@ -6265,98 +6098,6 @@ fn control_kind(action: &ferrite_core::SessionControl) -> ferrite_core::ControlK
         ferrite_core::SessionControl::StopTask { .. } => ferrite_core::ControlKind::StopTask,
         ferrite_core::SessionControl::BackgroundTasks => ferrite_core::ControlKind::BackgroundTasks,
         ferrite_core::SessionControl::SetPermissionMode { .. } => ferrite_core::ControlKind::SetPermissionMode,
-    }
-}
-
-/// Record and apply the wall clock's minute when it has moved since the
-/// Thread's last observation, so the block the next event starts is
-/// stamped with it (`Block::at`) on replay as it is live.
-fn observe_clock(thread: &mut Thread) {
-    let at = ferrite_core::clock::minute_stamp();
-    if thread.transcript().clock() == Some(at.as_str()) {
-        return;
-    }
-    if let Err(error) = thread.writer.record_clock(&at) {
-        thread.report_store_error(error);
-    }
-    thread.apply(Input::ClockObservation { at });
-}
-
-fn completion_observation(
-    thread: &Thread,
-    event: &SessionEvent,
-) -> Option<(Subject, crate::store::CompletionFacts)> {
-    use ferrite_core::activity::ExecutionEvent;
-    let view = thread.activity.view();
-    // Every outcome is timed: a completed turn's stamp, and the elapsed an
-    // interrupted or failed turn's row reports. A subagent's turn may end by
-    // its status alone: a background agent's only end is its notification.
-    let subject = match event {
-        SessionEvent::TurnEnded { .. } => Subject::Main,
-        SessionEvent::Activity(ActivityEvent::Content {
-            key,
-            event: ExecutionEvent::TurnEnded { .. },
-            ..
-        }) => Subject::Subagent(key.clone()),
-        SessionEvent::Activity(ActivityEvent::Status { key, state })
-            if state.turn_outcome().is_some()
-                && view
-                    .subject(&Subject::Subagent(key.clone()))
-                    .is_some_and(|agent| agent.status() != *state) =>
-        {
-            Subject::Subagent(key.clone())
-        }
-        SessionEvent::Activity(ActivityEvent::MainContent {
-            event: ExecutionEvent::TurnEnded { .. },
-            ..
-        }) => Subject::Main,
-        SessionEvent::Activity(ActivityEvent::BackgroundTurnEnded { .. }) => Subject::Main,
-        _ => return None,
-    };
-    let transcript = view.subject(&subject)?.transcript();
-    let elapsed = transcript.turn_elapsed()?;
-    // The turn's token counts, as its usage reports summed them; a turn
-    // that reported none keeps none rather than a guessed zero.
-    let (input, output) = (
-        transcript.turn_input_tokens(),
-        transcript.turn_output_tokens(),
-    );
-    let reported = input > 0 || output > 0;
-    let completed_at = match subject {
-        Subject::Main => ferrite_core::clock::now_stamp(),
-        Subject::Subagent(_) => ferrite_core::clock::now_stamp_ms(),
-    };
-    Some((
-        subject,
-        crate::store::CompletionFacts {
-            elapsed_ms: elapsed.as_millis().min(u64::MAX as u128) as u64,
-            completed_at,
-            input_tokens: reported.then_some(input),
-            output_tokens: reported.then_some(output),
-        },
-    ))
-}
-
-/// Main's tool calls, as `follow` wants to see them: a start with its
-/// input, or a finish with its verdict. Subagents never move the Thread —
-/// they may well be working somewhere else on purpose.
-fn follow_move(state: &mut Thread, event: &SessionEvent) -> Option<Move> {
-    use ferrite_core::activity::ExecutionEvent;
-    let binding = state.workspace.as_ref()?;
-    let current = checkout::effective_cwd(state.session_project_root.as_deref(), Some(binding))?
-        .to_path_buf();
-    match event {
-        SessionEvent::ToolStarted { id, name, input }
-        | SessionEvent::Activity(ActivityEvent::MainContent {
-            event: ExecutionEvent::ToolStarted { id, name, input },
-            ..
-        }) => state.follow.observe_started(id, name, input, &current),
-        SessionEvent::ToolCompleted { id, is_error, .. }
-        | SessionEvent::Activity(ActivityEvent::MainContent {
-            event: ExecutionEvent::ToolCompleted { id, is_error, .. },
-            ..
-        }) => state.follow.observe_completed(id, *is_error),
-        _ => None,
     }
 }
 
@@ -6395,33 +6136,6 @@ fn apply_move(store: &Store, id: ThreadId, state: &mut Thread, moved: Move) -> b
     state.workspace = Some(next);
     state.follow.reset();
     true
-}
-
-/// Only Session-level metadata belongs here; execution state lives in Activity.
-fn fold(state: &mut Thread, event: &SessionEvent) {
-    match event {
-        SessionEvent::Commands { .. }
-        | SessionEvent::Models { .. }
-        | SessionEvent::PermissionMode { .. }
-        | SessionEvent::McpServers { .. } => state.announced.hear(event),
-        SessionEvent::Init { session_id, .. } => {
-            state.resume = Some(session_id.clone());
-            // A fork's resume point is taken by the conversation it made.
-            if state.resume_at.as_ref().is_some_and(|point| point.fork) {
-                state.resume_at = None;
-            }
-        }
-        SessionEvent::ScheduledWork { pending } => state.scheduled_work = *pending,
-        SessionEvent::ConversationReset { session_id } => {
-            state.resume = Some(session_id.clone());
-            state.history.clear();
-            state.history_errors.clear();
-            state.carry = None;
-            state.prompt_history = PromptHistory::new(Vec::new());
-            state.invalidate_suggestion();
-        }
-        _ => {}
-    }
 }
 
 /// The Threads `store` holds that are not `open`, in creation order.

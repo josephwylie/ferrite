@@ -1,8 +1,10 @@
 //! Native suggestions belong to one live Claude connection. The reader and
 //! sender share this small inbox; sending or changing settings invalidates it.
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct Inbox {
     pub enabled: bool,
     eligible: bool,

@@ -15,7 +15,8 @@ use ferrite_core::protocol::ServerMessage;
 #[derive(Default)]
 pub(super) struct Drives {
     owed: BTreeMap<u64, Owed>,
-    next: u64,
+    /// The last request handed out; a restart carries it on (`Numbering`).
+    pub(super) next: u64,
 }
 
 struct Owed {

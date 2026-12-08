@@ -66,8 +66,9 @@ pub enum Connection {
 impl Connection {
     fn of(state: Option<&ServerState>) -> Self {
         match state {
-            // An Engine in this process is always there.
-            None | Some(ServerState::Attached { .. }) => Self::Online,
+            // An Engine in this process is always there; a Server gone for
+            // a restart is back in a moment.
+            None | Some(ServerState::Attached { .. } | ServerState::Restarting) => Self::Online,
             Some(ServerState::Detached {
                 attention: Some(_), ..
             }) => Self::Attention,

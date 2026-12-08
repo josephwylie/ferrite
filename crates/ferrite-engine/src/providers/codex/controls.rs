@@ -2,6 +2,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use ferrite_core::{McpServer, McpStatus, SessionControl, SessionEvent};
@@ -11,6 +12,7 @@ use super::requests::notice;
 const MAX_PENDING: usize = 128;
 const MAX_PAGES: usize = 256;
 
+#[derive(Serialize, Deserialize)]
 enum Purpose {
     Status,
     Login {
@@ -27,7 +29,8 @@ enum Purpose {
     },
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 struct Listing {
     rows: BTreeMap<String, McpServer>,
     /// Notifications observed during a read are newer than its snapshot.
@@ -36,7 +39,8 @@ struct Listing {
     pages: usize,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct Controls {
     pending: HashMap<String, Purpose>,
     listing: Option<Listing>,

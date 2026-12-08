@@ -5,6 +5,11 @@
 //! turns what the CLI writes into session events ([`update`]). Dropping
 //! the Session stops the process.
 //!
+//! A restart hands the Session to the Server that replaces this one, the
+//! CLI running on (`freeze`, `thaw`): the readers stop at a line boundary,
+//! the subagent watcher between scans, and what they and the Session hold
+//! travels as `Carried`.
+//!
 //! What differs between the CLIs is one [`Dialect`] row each, in `grok`
 //! and `antigravity`.
 
@@ -12,9 +17,9 @@ pub(crate) mod activity;
 pub mod update;
 
 use std::collections::{HashMap, VecDeque};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -22,15 +27,20 @@ use std::thread;
 use std::time::Duration;
 
 use ferrite_core::activity::{ActivityEvent, ExecutionEvent};
+use ferrite_core::doorbell;
 use ferrite_core::provider::Provider;
 use ferrite_core::spawn::{AgentEnvironment, NoConsoleWindow};
 use ferrite_core::{
     ControlKind, DecisionAnswer, ModelInfo, PermissionModeChoice, QueueEvent, QueuedPrompt,
     RateLimitWindow, RunState, SessionControl, SessionEvent, TurnOutcome,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::process_tree::ProcessTree;
+use super::handoff::{CliHandoff, Held};
+use super::lines::{Lines, Next};
+use super::process::Process;
+use super::readers::{self, Readers, Reading, Stderr};
 use super::{antigravity, grok, SettingAck};
 
 /// How many events a stalled frame may hold before the CLI blocks on its stdout.
@@ -42,7 +52,25 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
 /// transcripts live out-of-band on disk (such as Antigravity's brain tree).
 pub(crate) trait SubagentWatcher: Send {
     fn wake(&self);
+    /// Stop it between scans, for a freeze: what it has read, written down
+    /// to watch on from (`WatchFrom::Parked`). `None` when that cannot be
+    /// had: the Session goes on without it.
+    fn park(self: Box<Self>) -> Option<Value>;
 }
+
+/// Where a subagent watcher starts.
+pub(crate) enum WatchFrom<'a> {
+    /// A session's start, once the handshake has named it.
+    Start {
+        config: &'a AcpConfig,
+        session_id: &'a str,
+    },
+    /// Where a freeze parked one (`SubagentWatcher::park`).
+    Parked(Value),
+}
+
+/// The Session's subagent watcher, which the reader wakes and parks.
+type Watcher = Arc<Mutex<Option<Box<dyn SubagentWatcher>>>>;
 
 /// How one CLI speaks ACP, where CLIs differ.
 pub(crate) struct Dialect {
@@ -68,9 +96,14 @@ pub(crate) struct Dialect {
     /// Whether a completed subagent-spawn tool call only launches an async
     /// child whose completion comes from `start_subagent_watcher`.
     pub deferred_subagent_watcher: bool,
-    /// Optional out-of-band subagent observer started once `session_id` is known.
+    /// Optional out-of-band subagent observer, started once `session_id` is
+    /// known, or again where a freeze parked it.
     pub start_subagent_watcher: Option<
-        fn(&AcpConfig, &str, Arc<Mutex<activity::Router>>, SyncSender<SessionEvent>) -> Option<Box<dyn SubagentWatcher>>,
+        fn(
+            WatchFrom<'_>,
+            Arc<Mutex<activity::Router>>,
+            doorbell::SyncSender<SessionEvent>,
+        ) -> Option<Box<dyn SubagentWatcher>>,
     >,
     /// Native tool names that wake `start_subagent_watcher` immediately.
     pub watcher_trigger_tools: &'static [&'static str],
@@ -185,10 +218,22 @@ impl std::fmt::Display for AcpSpawnError {
 
 impl std::error::Error for AcpSpawnError {}
 
+/// The JSON-RPC conversation with the CLI. A hand-off carries it but for
+/// what lives only in this process: the pipe, which the hand-off holds
+/// instead, and the answers someone here waits on, which refuse a freeze
+/// while any is outstanding (`carriable`).
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 struct Wire {
-    stdin: std::process::ChildStdin,
+    /// `None` once handed over: a write then fails.
+    #[serde(skip)]
+    stdin: Option<ChildStdin>,
     next_id: u64,
+    #[serde(skip)]
     pending: HashMap<u64, SyncSender<Result<Value, String>>>,
+    /// `session/set_mode` ids still waiting for their result, and the mode
+    /// each asks for: the reader announces the answer.
+    modes: HashMap<u64, String>,
     /// `session/prompt` ids still waiting for their result, oldest first.
     prompts: VecDeque<u64>,
     /// Prompts queued while a turn is running, oldest first.
@@ -213,20 +258,54 @@ impl Wire {
             _ => reported.clone(),
         }
     }
+
+    fn take_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
 }
 
 pub struct AcpSession {
     provider: Provider,
     dialect: &'static Dialect,
+    /// The CLI with all it starts: dropped, it ends them, unless a freeze
+    /// gave it up.
+    process: Process,
     wire: Arc<Mutex<Wire>>,
-    tree: Mutex<Option<ProcessTree>>,
-    watcher: Arc<Mutex<Option<Box<dyn SubagentWatcher>>>>,
-    events_tx: SyncSender<SessionEvent>,
+    router: Arc<Mutex<activity::Router>>,
+    watcher: Watcher,
+    /// What the Session sends its own events on: `None` once it is handed
+    /// over.
+    events_tx: Option<doorbell::SyncSender<SessionEvent>>,
     events: Receiver<SessionEvent>,
     /// The modes `session/set_mode` takes, as the session listed them.
     live_modes: Vec<String>,
     /// The mode the session started in when only a flag sets it.
     fixed_mode: Option<String>,
+    /// The CLI's usage poll, whose answer a freeze waits for.
+    limits: Option<LimitsPoll>,
+    /// The threads reading the CLI's output, until a freeze joins them.
+    readers: Option<Readers<Reader>>,
+}
+
+/// What a frozen Session carries beside its process: the conversation, the
+/// router, the modes, and where the watcher stopped. Every struct in it
+/// fills a field it lacks with its default, so a hand-off an older Server
+/// wrote still thaws once a field is added.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Carried {
+    wire: Wire,
+    /// `None` at spawn, and from a hand-off that lacks it: a fresh one is
+    /// made, the router having no default of its own.
+    router: Option<activity::Router>,
+    live_modes: Vec<String>,
+    fixed_mode: Option<String>,
+    /// The subagent watcher, as a freeze parked it.
+    watcher: Option<Value>,
+    /// Stderr read and not yet a line.
+    stderr_unread: Vec<u8>,
 }
 
 impl AcpSession {
@@ -241,96 +320,208 @@ impl AcpSession {
             command.current_dir(cwd);
         }
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut tree =
-            ProcessTree::spawn(command).map_err(|error| spawn_error(provider, &program, error))?;
-        let (stdin, stdout, stderr) = tree.pipes();
+        let (process, (stdin, stdout, stderr)) =
+            Process::tree(command).map_err(|error| spawn_error(provider, &program, error))?;
         let (Some(stdin), Some(stdout), Some(stderr)) = (stdin, stdout, stderr) else {
             return Err(AcpSpawnError::Io(io::Error::other("the CLI's pipes were not opened")));
         };
-        let wire = Arc::new(Mutex::new(Wire {
-            stdin,
-            next_id: 1,
-            pending: HashMap::new(),
-            prompts: VecDeque::new(),
-            queued: VecDeque::new(),
-            permissions: HashMap::new(),
-            session_id: String::new(),
-            loading: None,
-            refused: None,
-        }));
-        let (events_tx, events) = sync_channel(EVENT_CHANNEL_CAPACITY);
-        let dialect = dialect(provider);
-        let router = Arc::new(Mutex::new(activity::Router::new(
-            provider,
-            dialect.deferred_subagent_watcher,
-        )));
-        let watcher: Arc<Mutex<Option<Box<dyn SubagentWatcher>>>> = Arc::new(Mutex::new(None));
-        let limits = dialect.fetch_limits.map(|fetch| LimitsPoll {
-            program: config.program.clone(),
-            fetch,
-            in_flight: Arc::new(AtomicBool::new(false)),
-        });
-        let reader_wire = Arc::clone(&wire);
-        let reader_router = Arc::clone(&router);
-        let reader_watcher = Arc::clone(&watcher);
-        let reader_tx = events_tx.clone();
-        let reader_limits = limits.clone();
-        let trigger_tools = dialect.watcher_trigger_tools;
-        let offered_mcp_tools = config
-            .mcp_server
-            .as_ref()
-            .map(|server| server.offered_tools.clone())
-            .unwrap_or_default();
-        thread::Builder::new()
-            .name("ferrite-acp".into())
-            .spawn(move || {
-                read_stdout(
-                    stdout,
-                    reader_wire,
-                    reader_router,
-                    reader_watcher,
-                    trigger_tools,
-                    offered_mcp_tools,
-                    reader_tx,
-                    reader_limits,
-                )
-            })
+        let fresh = Carried {
+            wire: Wire {
+                next_id: 1,
+                ..Wire::default()
+            },
+            ..Carried::default()
+        };
+        let mut session = Self::run(process, (stdin, stdout, stderr), Vec::new(), fresh, &config)
             .map_err(AcpSpawnError::Io)?;
-        thread::Builder::new()
-            .name("ferrite-acp-err".into())
-            .spawn(move || {
-                let mut reader = BufReader::new(stderr);
-                let mut line = String::new();
-                while reader.read_line(&mut line).unwrap_or(0) > 0 {
-                    line.clear();
-                }
-            })
-            .map_err(AcpSpawnError::Io)?;
+        let events = session.sender().map_err(AcpSpawnError::Io)?.clone();
         let Handshake {
             session_id,
             live_modes,
-        } = handshake(&wire, &router, &config, &version, &events_tx)?;
-        if let Some(start) = dialect.start_subagent_watcher {
-            if let Some(handle) = start(&config, &session_id, Arc::clone(&router), events_tx.clone())
-            {
-                *lock(&watcher) = Some(handle);
-            }
+        } = handshake(&session.wire, &session.router, &config, &version, &events)?;
+        if let Some(start) = session.dialect.start_subagent_watcher {
+            let from = WatchFrom::Start {
+                config: &config,
+                session_id: &session_id,
+            };
+            *lock(&session.watcher) = start(from, Arc::clone(&session.router), events.clone());
         }
-        if let Some(limits) = limits {
-            limits.spawn(events_tx.clone());
+        if let Some(limits) = &session.limits {
+            limits.spawn(events);
         }
-        let fixed_mode = config.permission_mode.filter(|mode| !live_modes.contains(mode));
+        session.fixed_mode = config.permission_mode.filter(|mode| !live_modes.contains(mode));
+        session.live_modes = live_modes;
+        Ok(session)
+    }
+
+    /// A Session around the process a frozen one gave up (`freeze`), in
+    /// this Server or the one before it: no version check, no spawn, no
+    /// `initialize` or `session/new`, no new process group or job. Its
+    /// reader starts where the frozen one stopped, and its watcher where
+    /// that one had read to. Of `config` only what is this Server's own is
+    /// read: the program the usage poll runs and the tools Ferrite's MCP
+    /// server offers. A thaw that fails ends the process.
+    pub fn thaw(config: AcpConfig, handoff: CliHandoff) -> io::Result<Self> {
+        let (process, stdin, stdout, stderr) = Process::adopt(handoff.process);
+        if handoff.provider != config.provider {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("a {} hand-off is not {}'s", handoff.provider, config.provider),
+            ));
+        }
+        let carried: Carried = serde_json::from_value(handoff.adapter)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let pipes = (stdin.into(), stdout.into(), stderr.into());
+        Self::run(process, pipes, handoff.unread, carried, &config)
+    }
+
+    /// The Session around `process`, its readers started: from a fresh
+    /// `Carried` at spawn, before the handshake, or a frozen Session's at
+    /// thaw. Of `config` only the provider, the program the usage poll runs
+    /// and the tools Ferrite's MCP server offers are read. Should this
+    /// fail, dropping `process` ends it.
+    fn run(
+        process: Process,
+        (stdin, stdout, stderr): (ChildStdin, ChildStdout, ChildStderr),
+        unread: Vec<u8>,
+        carried: Carried,
+        config: &AcpConfig,
+    ) -> io::Result<Self> {
+        let provider = config.provider;
+        let dialect = dialect(provider);
+        let stdout = Lines::new(stdout, unread)?;
+        // Drained so the CLI never blocks on it; nothing reads the tail.
+        let stderr = Stderr::new(stderr, carried.stderr_unread, Arc::default())?;
+        let wire = Arc::new(Mutex::new(Wire {
+            stdin: Some(stdin),
+            ..carried.wire
+        }));
+        let router = carried
+            .router
+            .unwrap_or_else(|| activity::Router::new(provider, dialect.deferred_subagent_watcher));
+        let router = Arc::new(Mutex::new(router));
+        let watcher = Watcher::default();
+        let limits = dialect.fetch_limits.map(|fetch| LimitsPoll {
+            program: config.program.clone(),
+            fetch,
+            in_flight: Arc::default(),
+        });
+        let (sender, events) = doorbell::sync_channel(EVENT_CHANNEL_CAPACITY);
+        let reader = Reader {
+            lines: stdout,
+            line: Vec::new(),
+            sender: sender.clone(),
+            wire: Arc::clone(&wire),
+            router: Arc::clone(&router),
+            watcher: Arc::clone(&watcher),
+            parked_watcher: carried.watcher,
+            dialect,
+            offered_mcp_tools: config
+                .mcp_server
+                .as_ref()
+                .map(|server| server.offered_tools.clone())
+                .unwrap_or_default(),
+            limits: limits.clone(),
+        };
         Ok(Self {
+            readers: Some(Readers {
+                stdout: reader.start(),
+                stderr: stderr.start("ferrite-acp-err"),
+            }),
             provider,
             dialect,
+            process,
             wire,
-            tree: Mutex::new(Some(tree)),
+            router,
             watcher,
-            events_tx,
+            events_tx: Some(sender),
             events,
-            live_modes,
-            fixed_mode,
+            live_modes: carried.live_modes,
+            fixed_mode: carried.fixed_mode,
+            limits,
         })
+    }
+
+    /// Whether `freeze` would hand this Session over now
+    /// (`Session::freezable`).
+    pub fn freezable(&self) -> io::Result<()> {
+        self.process.transferable()?;
+        carriable(&self.wire, self.limits.as_ref())
+    }
+
+    /// Stop at a line boundary and give the process up, running, with all
+    /// a turn in flight depends on (`Session::freeze`, which states what
+    /// becomes of the events and of a refusal). On Windows a CLI outside a
+    /// job is never handed over (`Unsupported`).
+    pub fn freeze(&mut self) -> io::Result<CliHandoff> {
+        if self.events_tx.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "this Session was handed over already",
+            ));
+        }
+        self.process.transferable()?;
+        let (reader, stderr) = readers::stop(
+            &mut self.readers,
+            &mut self.events,
+            EVENT_CHANNEL_CAPACITY,
+            || carriable(&self.wire, self.limits.as_ref()),
+            |mut reader, stderr, sender| {
+                self.events_tx = Some(sender.clone());
+                reader.sender = sender;
+                Readers {
+                    stdout: reader.start(),
+                    stderr: stderr.start("ferrite-acp-err"),
+                }
+            },
+        )?;
+        let handoff = self.hand_over(reader, stderr)?;
+        self.events_tx = None;
+        Ok(handoff)
+    }
+
+    /// Everything the parked readers and the Session hold, and the process
+    /// given up. The Session's state is taken: a failure from here leaves
+    /// a Session to end.
+    fn hand_over(&mut self, reader: Reader, stderr: Stderr) -> io::Result<CliHandoff> {
+        let (stderr, stderr_unread) = stderr.hand_over();
+        let (stdin, wire) = {
+            let mut wire = lock(&self.wire);
+            let stdin = wire.stdin.take().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::BrokenPipe, "the CLI's stdin is gone")
+            })?;
+            (stdin, std::mem::take(&mut *wire))
+        };
+        let fresh = activity::Router::new(self.provider, self.dialect.deferred_subagent_watcher);
+        let carried = Carried {
+            wire,
+            router: Some(std::mem::replace(&mut *lock(&self.router), fresh)),
+            live_modes: self.live_modes.clone(),
+            fixed_mode: self.fixed_mode.clone(),
+            watcher: reader.parked_watcher,
+            stderr_unread,
+        };
+        let adapter = serde_json::to_value(&carried)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let unread = reader.lines.unread(&reader.line);
+        let process = self.process.release(
+            Held::from(stdin),
+            Held::from(reader.lines.into_pipe()),
+            Held::from(stderr),
+        )?;
+        Ok(CliHandoff {
+            provider: self.provider,
+            process,
+            unread,
+            adapter,
+        })
+    }
+
+    /// What the Session sends its own events on, until it is handed over.
+    fn sender(&self) -> io::Result<&doorbell::SyncSender<SessionEvent>> {
+        self.events_tx
+            .as_ref()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "this Session was handed over"))
     }
 
     pub fn events(&self) -> &Receiver<SessionEvent> {
@@ -404,26 +595,13 @@ impl AcpSession {
             SessionControl::SetPermissionMode { mode } if self.dialect.set_mode => {
                 let live = self.live_modes.contains(&mode);
                 if let Some(fixed) = self.fixed_mode.as_ref().or((!live).then_some(&mode)).cloned() {
-                    let _ = self.events_tx.send(SessionEvent::ControlRefused {
+                    let _ = self.sender()?.send(SessionEvent::ControlRefused {
                         control: SessionControl::SetPermissionMode { mode },
                         message: format!("{} takes `{fixed}` only when a session starts", self.provider.cli_name()),
                     });
                     return Ok(());
                 }
-                let session_id = lock(&self.wire).session_id.clone();
-                let answer = self.call("session/set_mode", json!({"sessionId": session_id, "modeId": mode}))?;
-                let events = self.events_tx.clone();
-                thread::Builder::new().name("ferrite-acp-mode".into()).spawn(move || {
-                    let _ = events.send(match answer.recv() {
-                        Ok(Ok(_)) => SessionEvent::PermissionMode { mode },
-                        Ok(Err(message)) => SessionEvent::ControlRefused {
-                            control: SessionControl::SetPermissionMode { mode },
-                            message,
-                        },
-                        Err(_) => return,
-                    });
-                })?;
-                Ok(())
+                set_mode(&self.wire, mode)
             }
             _ => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -433,7 +611,7 @@ impl AcpSession {
     }
 
     pub fn send(&mut self, text: &str) -> io::Result<()> {
-        send_prompt(&self.wire, &self.events_tx, text, None)
+        send_prompt(&self.wire, self.sender()?, text, None)
     }
 
     pub fn steers(&self) -> bool {
@@ -441,8 +619,9 @@ impl AcpSession {
     }
 
     pub fn enqueue(&mut self, client_id: &str, text: &str) -> io::Result<()> {
+        let events = self.sender()?;
         if self.dialect.steers {
-            return send_prompt(&self.wire, &self.events_tx, text, Some(client_id));
+            return send_prompt(&self.wire, events, text, Some(client_id));
         }
         let queued = {
             let mut wire = lock(&self.wire);
@@ -459,15 +638,14 @@ impl AcpSession {
             }
         };
         if let Some(item) = queued {
-            let _ = self
-                .events_tx
-                .send(SessionEvent::Queue(QueueEvent::Accepted(item)));
+            let _ = events.send(SessionEvent::Queue(QueueEvent::Accepted(item)));
             return Ok(());
         }
-        send_prompt(&self.wire, &self.events_tx, text, Some(client_id))
+        send_prompt(&self.wire, events, text, Some(client_id))
     }
 
     pub fn cancel_queued(&mut self, id: &str) -> io::Result<()> {
+        let events = self.sender()?;
         let cancelled = {
             let mut wire = lock(&self.wire);
             wire.queued
@@ -476,13 +654,11 @@ impl AcpSession {
                 .map(|at| wire.queued.remove(at))
                 .is_some()
         };
-        let _ = self
-            .events_tx
-            .send(SessionEvent::Queue(QueueEvent::Cancelled {
-                id: id.into(),
-                cancelled,
-                error: None,
-            }));
+        let _ = events.send(SessionEvent::Queue(QueueEvent::Cancelled {
+            id: id.into(),
+            cancelled,
+            error: None,
+        }));
         Ok(())
     }
 
@@ -511,15 +687,11 @@ impl AcpSession {
     }
 
     pub fn pid(&self) -> Option<u32> {
-        lock(&self.tree).as_ref().map(ProcessTree::pid)
-    }
-
-    fn call(&self, method: &str, params: Value) -> io::Result<Receiver<Result<Value, String>>> {
-        call(&self.wire, method, params)
+        Some(self.process.id())
     }
 
     fn ack(&self, method: &str, params: Value) -> io::Result<SettingAck> {
-        let rx = self.call(method, params)?;
+        let rx = call(&self.wire, method, params)?;
         let (tx, ack) = sync_channel(1);
         thread::Builder::new()
             .name("ferrite-acp-ack".into())
@@ -535,9 +707,10 @@ impl AcpSession {
 }
 
 impl Drop for AcpSession {
+    /// The watcher stops first; then `process`, dropped, ends the CLI with
+    /// all it started, unless a freeze gave it up.
     fn drop(&mut self) {
         lock(&self.watcher).take();
-        lock(&self.tree).take();
     }
 }
 
@@ -551,7 +724,7 @@ fn handshake(
     router: &Arc<Mutex<activity::Router>>,
     config: &AcpConfig,
     version: &str,
-    events: &SyncSender<SessionEvent>,
+    events: &doorbell::SyncSender<SessionEvent>,
 ) -> Result<Handshake, AcpSpawnError> {
     let provider = config.provider;
     let dialect = dialect(provider);
@@ -695,8 +868,7 @@ fn call(wire: &Mutex<Wire>, method: &str, params: Value) -> io::Result<Receiver<
     let (tx, rx) = sync_channel(1);
     let id = {
         let mut wire = lock(wire);
-        let id = wire.next_id;
-        wire.next_id += 1;
+        let id = wire.take_id();
         wire.pending.insert(id, tx);
         if method == "session/load" {
             wire.loading = Some(id);
@@ -713,15 +885,53 @@ fn call(wire: &Mutex<Wire>, method: &str, params: Value) -> io::Result<Receiver<
     Ok(rx)
 }
 
+/// Ask the running session for `mode`: the reader announces the answer, as
+/// the mode taken or the control refused.
+fn set_mode(wire: &Mutex<Wire>, mode: String) -> io::Result<()> {
+    let (id, request) = {
+        let mut wire = lock(wire);
+        let id = wire.take_id();
+        let params = json!({"sessionId": wire.session_id, "modeId": mode});
+        wire.modes.insert(id, mode);
+        (
+            id,
+            json!({"jsonrpc": "2.0", "id": id, "method": "session/set_mode", "params": params}),
+        )
+    };
+    if let Err(error) = write_msg(wire, &request) {
+        lock(wire).modes.remove(&id);
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Refuses (`WouldBlock`) while something only this process can deliver
+/// is outstanding: an answer someone here waits on (a setting's), or the
+/// usage poll's.
+fn carriable(wire: &Mutex<Wire>, limits: Option<&LimitsPoll>) -> io::Result<()> {
+    let outstanding = if !lock(wire).pending.is_empty() {
+        "a setting change"
+    } else if limits.is_some_and(LimitsPoll::running) {
+        "a usage poll"
+    } else {
+        return Ok(());
+    };
+    Err(io::Error::new(
+        io::ErrorKind::WouldBlock,
+        format!("{outstanding} is still in flight"),
+    ))
+}
+
 #[derive(Clone)]
 struct LimitsPoll {
     program: String,
     fetch: fn(&str) -> Option<(Option<RateLimitWindow>, Option<RateLimitWindow>)>,
+    /// Until its answer is sent.
     in_flight: Arc<AtomicBool>,
 }
 
 impl LimitsPoll {
-    fn spawn(&self, events: SyncSender<SessionEvent>) {
+    fn spawn(&self, events: doorbell::SyncSender<SessionEvent>) {
         if self
             .in_flight
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -732,29 +942,34 @@ impl LimitsPoll {
         let program = self.program.clone();
         let fetch = self.fetch;
         let in_flight = Arc::clone(&self.in_flight);
-        let _ = thread::Builder::new()
+        let spawned = thread::Builder::new()
             .name("ferrite-acp-limits".into())
             .spawn(move || {
-                let result = fetch(&program);
-                in_flight.store(false, Ordering::Release);
-                if let Some((five_hour, weekly)) = result {
+                if let Some((five_hour, weekly)) = fetch(&program) {
                     let _ = events.send(SessionEvent::RateLimits { five_hour, weekly });
                 }
+                in_flight.store(false, Ordering::Release);
             });
+        if spawned.is_err() {
+            self.in_flight.store(false, Ordering::Release);
+        }
+    }
+
+    fn running(&self) -> bool {
+        self.in_flight.load(Ordering::Acquire)
     }
 }
 
 fn send_prompt(
     wire: &Mutex<Wire>,
-    events: &SyncSender<SessionEvent>,
+    events: &doorbell::SyncSender<SessionEvent>,
     text: &str,
     queued_client_id: Option<&str>,
 ) -> io::Result<()> {
     let prompt = json!([{"type": "text", "text": text}]);
     let (id, message) = {
         let mut wire = lock(wire);
-        let id = wire.next_id;
-        wire.next_id += 1;
+        let id = wire.take_id();
         wire.prompts.push_back(id);
         let session_id = wire.session_id.clone();
         (
@@ -784,7 +999,11 @@ fn send_prompt(
     Ok(())
 }
 
-fn drain_queued(wire: &Mutex<Wire>, events: &SyncSender<SessionEvent>, outcome: &TurnOutcome) {
+fn drain_queued(
+    wire: &Mutex<Wire>,
+    events: &doorbell::SyncSender<SessionEvent>,
+    outcome: &TurnOutcome,
+) {
     if !matches!(outcome, TurnOutcome::Completed | TurnOutcome::Interrupted) {
         return;
     }
@@ -806,175 +1025,211 @@ fn drain_queued(wire: &Mutex<Wire>, events: &SyncSender<SessionEvent>, outcome: 
     }
 }
 
-fn read_stdout(
-    stdout: impl Read,
+/// The thread reading the CLI's stdout, and all it keeps between lines:
+/// what a freeze stops and carries.
+struct Reader {
+    lines: Lines<ChildStdout>,
+    /// The part of a line read when a freeze stopped it.
+    line: Vec<u8>,
+    sender: doorbell::SyncSender<SessionEvent>,
     wire: Arc<Mutex<Wire>>,
     router: Arc<Mutex<activity::Router>>,
-    watcher: Arc<Mutex<Option<Box<dyn SubagentWatcher>>>>,
-    trigger_tools: &'static [&'static str],
+    watcher: Watcher,
+    /// The watcher as a freeze parked it, to watch on from.
+    parked_watcher: Option<Value>,
+    dialect: &'static Dialect,
+    /// Tool names served by Ferrite's MCP server: their permission
+    /// requests are approved without asking.
     offered_mcp_tools: Vec<String>,
-    events: SyncSender<SessionEvent>,
     limits: Option<LimitsPoll>,
-) {
-    let mut reader = BufReader::new(stdout);
-    let mut line = Vec::new();
-    while let Ok(1..) = super::read_line(&mut reader, &mut line) {
-        if let Ok(value) = serde_json::from_slice::<Value>(&line) {
-            dispatch(
-                &value,
-                &wire,
-                &router,
-                &watcher,
-                trigger_tools,
-                &offered_mcp_tools,
-                &events,
-                limits.as_ref(),
-            );
-        }
-    }
 }
 
-fn dispatch(
-    value: &Value,
-    wire: &Mutex<Wire>,
-    router: &Mutex<activity::Router>,
-    watcher: &Mutex<Option<Box<dyn SubagentWatcher>>>,
-    trigger_tools: &'static [&'static str],
-    offered_mcp_tools: &[String],
-    events: &SyncSender<SessionEvent>,
-    limits: Option<&LimitsPoll>,
-) {
-    let method = value.get("method").and_then(Value::as_str);
-    // agy 1.5.23 numbers its own requests with strings ("1").
-    let id = value.get("id").filter(|id| id.is_u64() || id.is_string());
-    match (method, id) {
-        (Some("session/request_permission"), Some(rpc_id)) => {
-            let key = rpc_id.as_str().map_or_else(|| rpc_id.to_string(), str::to_string);
-            let params = value.get("params").unwrap_or(&Value::Null);
-            let options = params.get("options").and_then(Value::as_array).cloned().unwrap_or_default();
-            let call = params.get("toolCall").unwrap_or(&Value::Null);
-            if update::is_offered_ferrite_mcp_tool(call, offered_mcp_tools) {
+impl Reader {
+    /// Read on a thread of its own, once the watcher a freeze parked
+    /// watches again.
+    fn start(mut self) -> Reading<Option<Reader>> {
+        if let (Some(parked), Some(start)) =
+            (self.parked_watcher.take(), self.dialect.start_subagent_watcher)
+        {
+            let from = WatchFrom::Parked(parked);
+            *lock(&self.watcher) = start(from, Arc::clone(&self.router), self.sender.clone());
+        }
+        Reading::start("ferrite-acp", self.lines.parking(), move || self.run())
+    }
+
+    /// Read until the CLI's output ends (`None`) or a freeze stops it (the
+    /// reader, its watcher parked).
+    fn run(mut self) -> Option<Self> {
+        let mut line = std::mem::take(&mut self.line);
+        loop {
+            match self.lines.next(&mut line) {
+                Next::Line => {}
+                Next::End => return None,
+                Next::Parked => {
+                    let watcher = lock(&self.watcher).take();
+                    self.parked_watcher = watcher.and_then(|watcher| watcher.park());
+                    self.line = line;
+                    return Some(self);
+                }
+            }
+            if let Ok(value) = serde_json::from_slice::<Value>(&line) {
+                self.take(&value);
+            }
+        }
+    }
+
+    /// Take in one message from the CLI.
+    fn take(&self, value: &Value) {
+        let Self {
+            sender: events,
+            wire,
+            router,
+            watcher,
+            offered_mcp_tools,
+            limits,
+            ..
+        } = self;
+        let method = value.get("method").and_then(Value::as_str);
+        // agy 1.5.23 numbers its own requests with strings ("1").
+        let id = value.get("id").filter(|id| id.is_u64() || id.is_string());
+        match (method, id) {
+            (Some("session/request_permission"), Some(rpc_id)) => {
+                let key = rpc_id.as_str().map_or_else(|| rpc_id.to_string(), str::to_string);
+                let params = value.get("params").unwrap_or(&Value::Null);
+                let options = params.get("options").and_then(Value::as_array).cloned().unwrap_or_default();
+                let call = params.get("toolCall").unwrap_or(&Value::Null);
+                if update::is_offered_ferrite_mcp_tool(call, offered_mcp_tools) {
+                    let _ = write_msg(
+                        wire,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": rpc_id,
+                            "result": update::permission_result(
+                                &options,
+                                &DecisionAnswer::Allow { input: Value::Null },
+                            ),
+                        }),
+                    );
+                    return;
+                }
+                let gated = call.get("toolCallId").and_then(Value::as_str).unwrap_or("").to_string();
+                lock(wire).permissions.insert(key.clone(), (rpc_id.clone(), options, gated));
+                let event = lock(router).observe_permission(&key, params);
+                let _ = events.send(event);
+            }
+            (Some(method), Some(id)) => {
                 let _ = write_msg(
                     wire,
                     &json!({
                         "jsonrpc": "2.0",
-                        "id": rpc_id,
-                        "result": update::permission_result(
-                            &options,
-                            &DecisionAnswer::Allow { input: Value::Null },
-                        ),
+                        "id": id,
+                        "error": {"code": -32601, "message": format!("Ferrite does not implement {method}")},
                     }),
                 );
-                return;
             }
-            let gated = call.get("toolCallId").and_then(Value::as_str).unwrap_or("").to_string();
-            lock(wire).permissions.insert(key.clone(), (rpc_id.clone(), options, gated));
-            let event = lock(router).observe_permission(&key, params);
-            let _ = events.send(event);
-        }
-        (Some(method), Some(id)) => {
-            let _ = write_msg(
-                wire,
-                &json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "error": {"code": -32601, "message": format!("Ferrite does not implement {method}")},
-                }),
-            );
-        }
-        (Some(_), None) => {
-            let loading = lock(wire).loading.is_some();
-            let decoded = lock(router).observe_notification(value);
-            let wake_watcher = decoded.iter().any(|event| {
-                matches!(
-                    event,
-                    SessionEvent::Activity(_) | SessionEvent::TurnEnded { .. }
-                )
-            }) || value
-                .pointer("/params/update/name")
-                .and_then(Value::as_str)
-                .is_some_and(|name| trigger_tools.contains(&name));
-            for mut event in decoded {
-                if loading && !matches!(event, SessionEvent::Commands { .. }) {
-                    continue;
-                }
-                let ended = match &mut event {
-                    SessionEvent::TurnEnded { outcome, .. } => {
-                        let mut wire = lock(wire);
-                        if wire.prompts.pop_front().is_none() || !wire.prompts.is_empty() {
-                            continue;
+            (Some(_), None) => {
+                let loading = lock(wire).loading.is_some();
+                let decoded = lock(router).observe_notification(value);
+                let wake_watcher = decoded.iter().any(|event| {
+                    matches!(
+                        event,
+                        SessionEvent::Activity(_) | SessionEvent::TurnEnded { .. }
+                    )
+                }) || value
+                    .pointer("/params/update/name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| self.dialect.watcher_trigger_tools.contains(&name));
+                for mut event in decoded {
+                    if loading && !matches!(event, SessionEvent::Commands { .. }) {
+                        continue;
+                    }
+                    let ended = match &mut event {
+                        SessionEvent::TurnEnded { outcome, .. } => {
+                            let mut wire = lock(wire);
+                            if wire.prompts.pop_front().is_none() || !wire.prompts.is_empty() {
+                                continue;
+                            }
+                            *outcome = wire.turn_outcome(outcome);
+                            Some(outcome.clone())
                         }
-                        *outcome = wire.turn_outcome(outcome);
-                        Some(outcome.clone())
+                        SessionEvent::TextDelta { .. } => {
+                            lock(wire).refused = None;
+                            None
+                        }
+                        SessionEvent::ToolCompleted { id, is_error: false, .. } => {
+                            lock(wire).refused.take_if(|refused| refused != id);
+                            None
+                        }
+                        _ => None,
+                    };
+                    let _ = events.send(event);
+                    if let Some(outcome) = ended {
+                        if let Some(limits) = limits {
+                            limits.spawn(events.clone());
+                        }
+                        drain_queued(wire, events, &outcome);
                     }
-                    SessionEvent::TextDelta { .. } => {
-                        lock(wire).refused = None;
-                        None
-                    }
-                    SessionEvent::ToolCompleted { id, is_error: false, .. } => {
-                        lock(wire).refused.take_if(|refused| refused != id);
-                        None
-                    }
-                    _ => None,
-                };
-                let _ = events.send(event);
-                if let Some(outcome) = ended {
-                    if let Some(limits) = limits {
-                        limits.spawn(events.clone());
-                    }
-                    drain_queued(wire, events, &outcome);
                 }
-            }
-            if wake_watcher {
-                if let Some(watcher) = lock(watcher).as_ref() {
-                    watcher.wake();
-                }
-            }
-        }
-        (None, Some(id)) => {
-            let Some(id) = id.as_u64() else {
-                return;
-            };
-            let (prompt, still_running) = {
-                let mut wire = lock(wire);
-                if wire.loading == Some(id) {
-                    wire.loading = None;
-                }
-                let at = wire.prompts.iter().position(|prompt| *prompt == id);
-                let removed = at.map(|at| wire.prompts.remove(at)).is_some();
-                (removed, !wire.prompts.is_empty())
-            };
-            if prompt {
-                if !still_running {
-                    let outcome = lock(wire).turn_outcome(&update::response_outcome(value));
-                    let _ = events.send(SessionEvent::TurnEnded {
-                        outcome: outcome.clone(),
-                        cost_usd: None,
-                    });
+                if wake_watcher {
                     if let Some(watcher) = lock(watcher).as_ref() {
                         watcher.wake();
                     }
-                    if let Some(limits) = limits {
-                        limits.spawn(events.clone());
-                    }
-                    drain_queued(wire, events, &outcome);
-                } else if let Some(error) = value.get("error") {
-                    let _ = events.send(SessionEvent::Activity(ActivityEvent::MainContent {
-                        id: None,
-                        event: ExecutionEvent::Notice {
-                            text: update::rpc_error_message(error),
-                        },
-                    }));
                 }
             }
-            if let Some(waiter) = lock(wire).pending.remove(&id) {
-                let _ = waiter.send(match value.get("error") {
-                    Some(error) => Err(update::rpc_error_message(error)),
-                    None => Ok(value.get("result").cloned().unwrap_or(Value::Null)),
-                });
+            (None, Some(id)) => {
+                let Some(id) = id.as_u64() else {
+                    return;
+                };
+                let (prompt, still_running, mode) = {
+                    let mut wire = lock(wire);
+                    if wire.loading == Some(id) {
+                        wire.loading = None;
+                    }
+                    let at = wire.prompts.iter().position(|prompt| *prompt == id);
+                    let removed = at.map(|at| wire.prompts.remove(at)).is_some();
+                    (removed, !wire.prompts.is_empty(), wire.modes.remove(&id))
+                };
+                if let Some(mode) = mode {
+                    let _ = events.send(match value.get("error") {
+                        None => SessionEvent::PermissionMode { mode },
+                        Some(error) => SessionEvent::ControlRefused {
+                            control: SessionControl::SetPermissionMode { mode },
+                            message: update::rpc_error_message(error),
+                        },
+                    });
+                }
+                if prompt {
+                    if !still_running {
+                        let outcome = lock(wire).turn_outcome(&update::response_outcome(value));
+                        let _ = events.send(SessionEvent::TurnEnded {
+                            outcome: outcome.clone(),
+                            cost_usd: None,
+                        });
+                        if let Some(watcher) = lock(watcher).as_ref() {
+                            watcher.wake();
+                        }
+                        if let Some(limits) = limits {
+                            limits.spawn(events.clone());
+                        }
+                        drain_queued(wire, events, &outcome);
+                    } else if let Some(error) = value.get("error") {
+                        let _ = events.send(SessionEvent::Activity(ActivityEvent::MainContent {
+                            id: None,
+                            event: ExecutionEvent::Notice {
+                                text: update::rpc_error_message(error),
+                            },
+                        }));
+                    }
+                }
+                if let Some(waiter) = lock(wire).pending.remove(&id) {
+                    let _ = waiter.send(match value.get("error") {
+                        Some(error) => Err(update::rpc_error_message(error)),
+                        None => Ok(value.get("result").cloned().unwrap_or(Value::Null)),
+                    });
+                }
             }
+            (None, None) => {}
         }
-        (None, None) => {}
     }
 }
 
@@ -982,8 +1237,12 @@ fn write_msg(wire: &Mutex<Wire>, value: &Value) -> io::Result<()> {
     let mut line = serde_json::to_vec(value).map_err(io::Error::other)?;
     line.push(b'\n');
     let mut wire = lock(wire);
-    wire.stdin.write_all(&line)?;
-    wire.stdin.flush()
+    let stdin = wire
+        .stdin
+        .as_mut()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "this Session was handed over"))?;
+    stdin.write_all(&line)?;
+    stdin.flush()
 }
 
 fn check_version(provider: Provider, program: &str) -> Result<String, AcpSpawnError> {

@@ -733,17 +733,20 @@ impl CockpitView {
     pub(super) fn pump_browsers(&mut self, cx: &mut Context<Self>) {
         self.pump_browser_annotations(cx);
         // A Browser of a machine whose Server went: its answers went with
-        // the link.
+        // the link. One gone for a restart shows its pages as they were
+        // until the Server it comes back to says how they stand.
         let cockpit = self.cockpit.read(cx);
-        let lost = self.browsers.threads.iter_mut().filter(|(thread, _)| {
-            matches!(
-                cockpit.server(thread.machine()),
-                Some(ferrite_client::cockpit::ServerState::Detached { .. })
-            )
-        });
-        for (_, browser) in lost {
+        for (thread, browser) in &mut self.browsers.threads {
+            let restarting = match cockpit.server(thread.machine()) {
+                Some(ferrite_client::cockpit::ServerState::Restarting) => true,
+                Some(ferrite_client::cockpit::ServerState::Detached { .. }) => false,
+                _ => continue,
+            };
             browser.attaching = None;
             browser.waiting.clear();
+            if restarting {
+                continue;
+            }
             browser.pages.clear();
             browser.owner = None;
             browser.state.owner = None;

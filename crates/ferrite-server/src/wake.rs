@@ -5,6 +5,8 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 use ferrite_engine::engine::WakeTaken;
 use ferrite_engine::pr_watch;
 use ferrite_core::pull_request::Stamp;
@@ -14,12 +16,14 @@ use ferrite_core::ThreadId;
 use super::Server;
 
 /// One part of a waiting PR wake: its news, and the watch it is about.
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Section {
     pub stamp: Stamp,
     pub wake: Wake,
 }
 
 /// A Thread's waiting wake.
+#[derive(Clone, Serialize, Deserialize)]
 enum Waiting {
     /// A watched PR's news, as it was when committed.
     Pr(Vec<Section>),
@@ -30,8 +34,9 @@ enum Waiting {
     Subagents,
 }
 
-/// Each Thread's waiting wake.
-#[derive(Default)]
+/// Each Thread's waiting wake: carried to the Server a restart hands the
+/// boot to, since a PR's news is saved before its wake is held.
+#[derive(Default, Clone, Serialize, Deserialize)]
 pub(super) struct Wakes(BTreeMap<ThreadId, Waiting>);
 
 impl Wakes {

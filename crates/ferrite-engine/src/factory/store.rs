@@ -745,6 +745,25 @@ impl Factory {
         }
     }
 
+    /// What it decided and has not handed out: what a restart hands to the
+    /// Factory that follows (`take_up`).
+    pub fn pending(&self) -> &[Effect] {
+        &self.pending
+    }
+
+    /// Take up what the Factory of the Server this one replaces decided and
+    /// never handed out, ahead of its own: the next step hands it out. A
+    /// Task whose Worker it starts is not one the restart caught before its
+    /// start (`recovery::unstarted`): the start was put off, not lost.
+    pub fn take_up(&mut self, effects: Vec<Effect>) {
+        for effect in &effects {
+            if let Effect::StartWorker { task, .. } = effect {
+                self.unstarted.remove(task);
+            }
+        }
+        self.pending.splice(0..0, effects);
+    }
+
     /// One pass: what to do now, given the time and what each Worker's
     /// Thread is doing. A Worker the Server says nothing of is left as it
     /// is.

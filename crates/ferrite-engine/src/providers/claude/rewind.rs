@@ -41,6 +41,10 @@ enum Stage {
 }
 
 impl Rewinds {
+    pub(super) fn pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
     /// Start `request` under control request `request_id`: the line to
     /// write. A newer rewind takes the place of one still unanswered, whose
     /// ack then reads as never answered.

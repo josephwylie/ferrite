@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Phase {
     Working,
     Thinking,
@@ -38,14 +38,14 @@ pub fn decision_wait(phase: Phase, detail: &str) -> bool {
     phase == Phase::Waiting && (detail == APPROVAL_NEEDED || detail == ANSWER_NEEDED)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum StepStatus {
     Pending,
     InProgress,
     Completed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PlanStep {
     pub text: String,
     pub status: StepStatus,
@@ -59,7 +59,7 @@ pub struct PlanTask {
     pub status: StepStatus,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TaskStatus {
     Working,
     Completed,
@@ -166,13 +166,13 @@ impl Steps {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ToolProgress {
     pub message: String,
     pub elapsed_ms: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BackgroundTask {
     pub id: String,
     pub label: String,
@@ -184,7 +184,7 @@ pub struct BackgroundTask {
 const MAX_ENTRIES: usize = 128;
 const MAX_TEXT: usize = 512;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Progress {
     pub phase: Option<Phase>,
     pub detail: String,
