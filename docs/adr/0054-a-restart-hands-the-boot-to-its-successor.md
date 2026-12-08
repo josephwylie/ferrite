@@ -245,7 +245,7 @@ are listed last.
   reopens the Threads. Adoption is whole or nothing. If one Session's
   handles fail, the successor ends every process the hand-off holds.
 - **A Thread whose log does not read back.** The successor ends its
-  processes and reopens it.
+  processes, stops its remote Subagents on their hosts, and reopens it.
 - **A successor that cannot open the Store or an Engine.** It ends every
   process it took.
 - **A Thread left out of the freeze.** It ends within the freeze, before
@@ -258,6 +258,12 @@ are listed last.
 A dropped hand-off ends its process only on Windows, where the last
 handle to the job closes. On Unix the process would run on. Each path
 above therefore ends the process itself (`SessionHandoff::end`).
+
+The Engine ends each hand-off it does not thaw through the Server's
+`Given`, so a remote Subagent's is stopped on its host (see "A remote
+Subagent"). A successor that ends a hand-off before it has an Engine (one
+that does not adopt whole, or a Store or Engine that does not open) stops
+none: each remote Subagent runs on at its host until it ends there.
 
 These two leave each CLI of the hand-off running with no owner:
 
@@ -413,6 +419,10 @@ follow-up, an answer or a stop is a call to the host.
   `Given` thaws a `RemoteSubagentSession` that polls on after that `seq`.
   A fall back thaws it the same way. The Server builds its `Peers` before
   its Engine for this.
+- The Engine ends every hand-off it does not thaw through the same
+  `Given`, such as one whose Thread it does not take over. The Server's
+  stops a remote Subagent that had not finished on its host, across the
+  host's gap, and ends any other hand-off's process.
 
 **The host restarts.** The Server writes down its `SubagentRuntime` in
 `ServerHandoff.subagents`: each hosted Subagent's launch, its kept events

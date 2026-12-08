@@ -596,7 +596,7 @@ fn adopt(text: &[u8]) -> Taken {
 pub(super) fn start(
     store: Store,
     spawner: Box<dyn Spawner>,
-    given: Box<Given>,
+    given: Box<dyn Given>,
     mut taken: Taken,
 ) -> io::Result<(Engine, Vec<ThreadId>, Option<Carried>)> {
     let mut reopen = launch_threads(&store);

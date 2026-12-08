@@ -560,7 +560,7 @@ fn a_thread_continued_by_another_engine_reads_as_one_that_never_stopped() {
     let (spawn, gate) = Spawn::new(&processes);
     let store = Store::open(&dir).unwrap();
     let (engine, failures) =
-        Engine::try_continue(store, Box::new(spawn), Box::new(handoff::refuse_given), handoff)
+        Engine::try_continue(store, Box::new(spawn), Box::new(handoff::RefuseGiven), handoff)
             .unwrap();
     assert!(failures.is_empty(), "every Session thaws: {failures:?}");
     let mut run = Run {
@@ -675,7 +675,7 @@ fn a_thread_still_starting_is_left_out_and_reopened() {
         Engine::try_continue(
             Store::open(&dir).unwrap(),
             Box::new(spawn),
-            Box::new(handoff::refuse_given),
+            Box::new(handoff::RefuseGiven),
             handoff,
         )
         .unwrap();
@@ -873,7 +873,7 @@ fn an_idle_thread_with_no_session_keeps_its_seq_and_activity() {
         Engine::try_continue(
             Store::open(&dir).unwrap(),
             Box::new(spawn),
-            Box::new(handoff::refuse_given),
+            Box::new(handoff::RefuseGiven),
             handoff,
         )
         .unwrap();
@@ -1053,7 +1053,7 @@ fn a_thread_not_taken_over_ends_the_process_it_handed_over() {
         Engine::try_continue(
             Store::open(&dir).unwrap(),
             Box::new(Rests),
-            Box::new(handoff::refuse_given),
+            Box::new(handoff::RefuseGiven),
             handoff,
         )
         .unwrap();

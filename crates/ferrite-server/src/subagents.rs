@@ -26,7 +26,7 @@ use ferrite_engine::api::schema::{
 use ferrite_engine::api::tools::Answer;
 use ferrite_engine::api::{Api, ApiError, CallerId, Code, Method};
 use ferrite_engine::engine::{
-    AgentLaunch, EngineHandoff, ManagedStatus, ManagedSubagentInfo, ManagedSubagentSpec,
+    AgentLaunch, EngineHandoff, Given, ManagedStatus, ManagedSubagentInfo, ManagedSubagentSpec,
     SpawnRequest,
 };
 use ferrite_engine::providers::handoff::SessionHandoff;
@@ -413,10 +413,19 @@ struct Follower {
     remote: Arc<Mutex<Remote>>,
 }
 
-/// Thaw each remote Subagent's Session a restart handed over: it follows
-/// its host through `peers` again, after the last event it took.
-pub(super) fn given(peers: Arc<Peers>) -> Box<ferrite_engine::engine::Given> {
-    Box::new(move |handoff| {
+/// The remote Subagents' Sessions a restart handed over, reached through
+/// `peers`: each thawed follows its host again, after the last event it
+/// took; each that nothing thaws is stopped there.
+pub(super) fn given(peers: Arc<Peers>) -> Box<dyn Given> {
+    Box::new(Remotes { peers })
+}
+
+struct Remotes {
+    peers: Arc<Peers>,
+}
+
+impl Given for Remotes {
+    fn thaw(&mut self, handoff: SessionHandoff) -> io::Result<Box<dyn Session>> {
         let SessionHandoff::Processless { provider, state } = handoff else {
             handoff.end();
             return Err(io::Error::new(
@@ -425,9 +434,35 @@ pub(super) fn given(peers: Arc<Peers>) -> Box<ferrite_engine::engine::Given> {
             ));
         };
         let frozen: RemoteHandoff = serde_json::from_value(state).map_err(io::Error::other)?;
-        let session = RemoteSubagentSession::thaw(Arc::clone(&peers), provider, frozen);
-        Ok(Box::new(session) as Box<dyn Session>)
-    })
+        let session = RemoteSubagentSession::thaw(Arc::clone(&self.peers), provider, frozen);
+        Ok(Box::new(session))
+    }
+
+    /// A remote Subagent still running is stopped on its host, off the
+    /// pump, across the host's gap; any other hand-off ends its process.
+    fn end(&mut self, handoff: SessionHandoff) {
+        let SessionHandoff::Processless { state, .. } = handoff else {
+            return handoff.end();
+        };
+        let Ok(frozen) = serde_json::from_value::<RemoteHandoff>(state) else {
+            return;
+        };
+        let (false, Some((server, host_id))) = (frozen.finished, frozen.target) else {
+            return;
+        };
+        let peers = Arc::clone(&self.peers);
+        let machine = frozen.machine;
+        let _ = thread::Builder::new()
+            .name("ferrite-remote-subagent-stop".into())
+            .spawn(move || {
+                ferrite_core::spawn::serve_the_operator();
+                let stop = Method::SubagentHostStop(SubagentHostParams { subagent: host_id });
+                if let Err(failure) = ask_host(&peers, &server, &stop) {
+                    let detail = format_peer_failure(&machine, &failure);
+                    ferrite_core::log!("remote subagent stop failed: {detail}");
+                }
+            });
+    }
 }
 
 impl RemoteSubagentSession {

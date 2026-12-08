@@ -251,6 +251,35 @@ fn a_caller_whose_restart_fails_follows_its_remote_subagent_on() {
     logged_once(&caller.dir, thread, &["BEFORE ", "AFTER"], 0);
 }
 
+/// A remote Subagent whose Thread the caller's successor cannot take over
+/// is not left running with no owner on its host: it is stopped there.
+#[test]
+fn a_remote_subagent_not_taken_over_is_stopped_on_its_host() {
+    let pc = host("handover-untaken-host");
+    let link = Link::to(&pc);
+    let caller = linked("handover-untaken", &link, Box::new(|_| {}));
+    let dir = caller.dir.clone();
+    let mut window = attach(&caller.address);
+    let (thread, _agent) = open(&mut window, &caller);
+    window.watch(thread, None);
+    spawn_remote(&caller, thread, &pc.dir);
+    let remote = pc.sessions.recv_timeout(PATIENCE).unwrap();
+    until("its task reached the host", || told(&pc, TASK));
+
+    let reply = window.command(2, Op::Restart { when: When::Now });
+    assert!(matches!(reply, ServerMessage::Reply { error: None, .. }), "{reply:?}");
+    let Relaunched { taken, .. } = caller.relaunched.recv_timeout(PATIENCE).unwrap();
+    until_let_go(&mut window);
+    until("the caller went", || caller.server.is_finished());
+    assert!(remote.send(text("HANDED OVER")).is_ok(), "it runs on, handed over");
+    // The successor finds the Thread's log written by a later Ferrite.
+    let log = dir.join("threads").join(thread.to_string()).join("log.jsonl");
+    std::fs::write(log, "{\"schema\":999}\n").unwrap();
+
+    let _successor = serve_successor(caller, taken, &dir.join("next"));
+    until("the host stopped its Session", || remote.send(text("UNHEARD")).is_err());
+}
+
 /// The machine `pc`, its Server built as `configure` says.
 fn host_configured(name: &str, configure: Configure) -> Harness {
     let host = serve_configured(scratch(name), None, Tuning::default(), configure);

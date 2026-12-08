@@ -1300,9 +1300,10 @@ pub struct Engine {
     parked_listing: parked::ParkedListing,
     revision: u64,
     spawner: Box<dyn Spawner>,
-    /// How it thaws a Session it was given rather than started
+    /// Whoever gave it Sessions it did not start: it thaws those through
+    /// them, and ends through them each hand-off it does not thaw
     /// (`thaw_given_with`).
-    given: Box<Given>,
+    given: Box<dyn Given>,
     model_discovery: Option<Receiver<(Provider, Vec<ModelInfo>)>>,
     model_cache: crate::providers::model_cache::ModelCache,
     /// The last subscription windows each provider reported — an account
@@ -1395,7 +1396,7 @@ impl Engine {
             parked_listing: parked::ParkedListing::default(),
             revision: 0,
             spawner,
-            given: Box::new(handoff::refuse_given),
+            given: Box::new(handoff::RefuseGiven),
             model_discovery,
             model_cache,
             limit_cache,

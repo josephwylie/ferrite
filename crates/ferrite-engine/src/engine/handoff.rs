@@ -30,19 +30,36 @@ use ferrite_core::activity::ActivityRuntime;
 /// What a restart that is pending refuses with (`hold_for_restart`).
 pub(super) const RESTARTING: &str = "Ferrite is restarting; try again in a moment";
 
-/// Thaws a Session the Engine was given rather than started: a managed
+/// Whoever gave the Engine Sessions it did not start: a managed
 /// Subagent's on another machine (`start_managed_subagent`), which only
-/// whoever gave it can reach. Refused, it ends what the hand-off holds.
-pub type Given = dyn FnMut(SessionHandoff) -> io::Result<Box<dyn Session>>;
+/// they can reach. They thaw each such Session's hand-off, and end every
+/// hand-off the Engine does not thaw, theirs or not.
+pub trait Given {
+    /// The Session `handoff` froze, going on. Refused, what the hand-off
+    /// holds is ended.
+    fn thaw(&mut self, handoff: SessionHandoff) -> io::Result<Box<dyn Session>>;
+
+    /// End what `handoff` holds: nothing will thaw it.
+    fn end(&mut self, handoff: SessionHandoff);
+}
 
 /// Until whoever gives the Engine Sessions says how to thaw them
-/// (`thaw_given_with`), none it was given can go on.
-pub(super) fn refuse_given(handoff: SessionHandoff) -> io::Result<Box<dyn Session>> {
-    handoff.end();
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "nothing here can take this Session over",
-    ))
+/// (`thaw_given_with`), none it was given can go on, and a hand-off ends
+/// its process alone.
+pub(super) struct RefuseGiven;
+
+impl Given for RefuseGiven {
+    fn thaw(&mut self, handoff: SessionHandoff) -> io::Result<Box<dyn Session>> {
+        handoff.end();
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "nothing here can take this Session over",
+        ))
+    }
+
+    fn end(&mut self, handoff: SessionHandoff) {
+        handoff.end();
+    }
 }
 
 /// What makes this boot this boot. The Engine that continues it answers to
@@ -238,12 +255,15 @@ struct Taken {
 }
 
 impl Taken {
-    /// End every process it holds: Sessions nothing will thaw. A hand-off
-    /// dropped ends its process only on Windows, as the last handle to its
-    /// job closes; on Unix it would run on, owned by nothing.
-    fn end(self) {
+    /// End every Session it holds, through `given`: nothing will thaw
+    /// them. A hand-off dropped ends its process only on Windows, as the
+    /// last handle to its job closes; on Unix it would run on, owned by
+    /// nothing.
+    fn end(self, given: &mut dyn Given) {
         let subagents = self.subagents.into_iter().map(|(_, session)| session);
-        self.main.into_iter().chain(subagents).for_each(SessionHandoff::end);
+        for session in self.main.into_iter().chain(subagents) {
+            given.end(session);
+        }
     }
 }
 
@@ -279,7 +299,8 @@ impl Engine {
     /// Thaw each Session this Engine was given rather than started
     /// through `given`: `start_managed_subagent`'s on another machine,
     /// after a restart that failed or in the Engine that continues it.
-    pub fn thaw_given_with(&mut self, given: Box<Given>) {
+    /// Each hand-off it does not thaw ends through `given` too.
+    pub fn thaw_given_with(&mut self, given: Box<dyn Given>) {
         self.given = given;
     }
 
@@ -529,7 +550,7 @@ impl Engine {
             });
         taken.subagents = running;
         for (_, session) in ended {
-            session.end();
+            self.given.end(session);
         }
         if heard.turn_ended && std::mem::take(&mut thread.resend_held_on_turn_end) {
             taken.resend = true;
@@ -537,7 +558,7 @@ impl Engine {
         if heard.closed {
             thread.session_closed(&mut update);
             if let Some(main) = taken.main.take() {
-                main.end();
+                self.given.end(main);
             }
         }
         if thread.held {
@@ -685,7 +706,7 @@ impl Engine {
     pub fn try_continue(
         store: Store,
         spawner: Box<dyn Spawner>,
-        given: Box<Given>,
+        given: Box<dyn Given>,
         handoff: EngineHandoff,
     ) -> io::Result<(Self, Vec<ThawFailure>)> {
         let mut engine = match Self::try_new(store, spawner) {
@@ -705,7 +726,9 @@ impl Engine {
         } = handoff;
         // Whoever runs this Engine took its own out (`take_ephemeral`):
         // one left has no one to go to.
-        ephemeral.into_iter().for_each(|(_, session)| session.end());
+        for (_, session) in ephemeral {
+            engine.given.end(session);
+        }
         engine.boot = boot.boot;
         engine.boot_id = boot.boot_id;
         engine.revision = boot.revision;
@@ -758,7 +781,7 @@ impl Engine {
         } = match serde_json::from_value(carried) {
             Ok(carried) => carried,
             Err(error) => {
-                taken.end();
+                taken.end(&mut *self.given);
                 return Err(LoadError::Io(io::Error::other(error)));
             }
         };
@@ -769,7 +792,7 @@ impl Engine {
         let (managed_subagents, mut revival) = match read {
             Ok(read) => read,
             Err(error) => {
-                taken.end();
+                taken.end(&mut *self.given);
                 return Err(error);
             }
         };
@@ -869,7 +892,7 @@ impl Engine {
     fn take_back(&mut self, id: ThreadId, taken: Taken) -> Vec<ThawFailure> {
         let project = self.project_id(id);
         let Some(thread) = self.threads.get_mut(&id) else {
-            taken.end();
+            taken.end(&mut *self.given);
             return Vec::new();
         };
         let Taken {
@@ -903,11 +926,11 @@ impl Engine {
         }
         for (sub_id, handoff) in subagents {
             let Some(managed) = thread.managed_subagents.get_mut(&sub_id) else {
-                handoff.end();
+                self.given.end(handoff);
                 continue;
             };
             if managed.machine.is_some() {
-                match (self.given)(handoff) {
+                match self.given.thaw(handoff) {
                     Ok(session) => managed.session = Some(SessionLifecycle::ready(session)),
                     Err(error) => failures.push(ThawFailure {
                         thread: id,
