@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex};
 mod environments;
 mod everywhere;
 mod on_its_machine;
+mod restart;
 
 /// A bridge whose every tunnel ends as ssh does after `failure`.
 fn failing(machine: &Machine, settings_dir: &std::path::Path, failure: Failure) -> Bridge {

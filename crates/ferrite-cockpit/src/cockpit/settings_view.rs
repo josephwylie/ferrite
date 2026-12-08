@@ -76,7 +76,9 @@ impl CockpitView {
                 }
             }
             SettingsEvent::CopyDiagnostics => self.copy_diagnostics(cx),
-            SettingsEvent::RestartServer(window) => self.in_window(window, Self::restart_server, cx),
+            SettingsEvent::RestartServer(window) => {
+                self.in_window(window, Self::restart_this_computer, cx)
+            }
             SettingsEvent::StopServer(window) => self.in_window(window, Self::stop_server, cx),
             SettingsEvent::UpdateFerrite(window) => {
                 self.in_window(window, Self::press_ferrite_update, cx)
@@ -86,10 +88,10 @@ impl CockpitView {
 
     /// `act` with `window`, once the press that asked it has ended: a
     /// prompt it puts up needs the window.
-    fn in_window(
+    pub(super) fn in_window(
         &mut self,
         window: AnyWindowHandle,
-        act: fn(&mut Self, &mut Window, &mut Context<Self>),
+        act: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
         let root = cx.entity();

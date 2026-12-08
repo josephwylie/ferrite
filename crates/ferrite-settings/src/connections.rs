@@ -57,6 +57,9 @@ pub enum ConnectionsEvent {
     SyncAnyway(String),
     /// Remove a saved environment, as confirmed.
     Remove { machine: Machine, unsaved: bool },
+    /// Restart the server of the environment at this index of the machines
+    /// list; a question it asks first goes up in `window`.
+    Restart { index: usize, window: gpui::AnyWindowHandle },
     /// Copy Projects into this folder on the saved environment `target`.
     ProjectsDir { target: String, dir: String },
     /// A setup or pairing finished: save `machine` in place of the
@@ -122,6 +125,20 @@ pub struct Listed {
     pub editing: bool,
     /// Where its setup sync stands; `None` when the window syncs none.
     pub sync: Option<Sync>,
+    /// Where a restart of its server stands.
+    pub restart: Restart,
+}
+
+/// A restart of an environment's server, as its row says it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Restart {
+    /// None under way, and the last one, if any, came back.
+    #[default]
+    Idle,
+    /// Asked for, or its server said it is restarting: not back yet.
+    Restarting,
+    /// It did not restart: why.
+    Failed(String),
 }
 
 /// Where an environment's setup sync stands, as its row says it.
@@ -1194,6 +1211,7 @@ impl ConnectionsView {
             unsaved,
             editing,
             sync,
+            restart,
         } in listed
         {
             let target = machine.target.clone();
@@ -1235,6 +1253,16 @@ impl ConnectionsView {
                     }),
                 });
             }
+            // Its server, while it is reached: a restart under way is not
+            // asked again.
+            actions.push(settings::ConnectionAction {
+                id: format!("connection-restart-{index}").into(),
+                label: "Restart".into(),
+                enabled: reached == Reached::Online && restart != Restart::Restarting,
+                act: action(cx, move |_, window, cx| {
+                    cx.emit(ConnectionsEvent::Restart { index, window: window.window_handle() })
+                }),
+            });
             let toggled = target.clone();
             let reconnect = machine.clone();
             if unsaved {
@@ -1301,14 +1329,21 @@ impl ConnectionsView {
                 });
                 (confirm, cancel)
             });
-            let (status, mark, detail) = match reached {
-                Reached::Off => ("Disconnected", None, None),
-                Reached::Online => ("Connected", Some(Mark::Dot(theme::OK)), None),
-                Reached::Detached { reason, attention: Some(_) } => {
-                    ("Needs attention", Some(Mark::Dot(theme::DANGER)), Some(reason.into()))
+            // A restart's failure is said in place of why it is not
+            // reached, unless the operator must act first.
+            let failed = match &restart {
+                Restart::Failed(reason) => Some(format!("Did not restart: {reason}")),
+                _ => None,
+            };
+            let (status, mark, detail) = match (reached, restart) {
+                (Reached::Off, _) => ("Disconnected", None, None),
+                (Reached::Online, Restart::Restarting) => ("Restarting…", Some(Mark::Working), None),
+                (Reached::Online, _) => ("Connected", Some(Mark::Dot(theme::OK)), failed),
+                (Reached::Detached { reason, attention: Some(_) }, _) => {
+                    ("Needs attention", Some(Mark::Dot(theme::DANGER)), Some(reason))
                 }
-                Reached::Detached { reason, attention: None } => {
-                    ("Connecting…", Some(Mark::Working), Some(reason.into()))
+                (Reached::Detached { reason, attention: None }, _) => {
+                    ("Connecting…", Some(Mark::Working), Some(failed.unwrap_or(reason)))
                 }
             };
             let sync = sync.map(|status| {
@@ -1358,7 +1393,7 @@ impl ConnectionsView {
                 status: status.into(),
                 mark,
                 enabled: machine.enabled,
-                detail,
+                detail: detail.map(Into::into),
                 actions,
                 removal,
                 sync,
@@ -1607,6 +1642,7 @@ mod tests {
             unsaved: false,
             editing: false,
             sync: None,
+            restart: Restart::Idle,
         }
     }
 
@@ -1890,6 +1926,45 @@ mod tests {
             cx.notify();
         });
         assert!(!verb(&page, "connection-open-1", cx).enabled, "Settings is about it already");
+    }
+
+    /// Each row says where a restart of its environment's server stands.
+    /// Restart is offered while the environment is reached and no restart
+    /// is under way. One under way reads Restarting… on the working ring;
+    /// one that failed says why under the row, unless the operator must
+    /// act first, and Restart is there to press again once it is reached.
+    /// A press asks the window, naming the window it was made in.
+    #[gpui::test]
+    fn each_row_says_where_its_servers_restart_stands(cx: &mut TestAppContext) {
+        let failed = || Restart::Failed("The same server is still running".into());
+        let said = Some("Did not restart: The same server is still running");
+        let away = || Reached::Detached { reason: "no route".into(), attention: None };
+        let refused = Reached::Detached { reason: "no session".into(), attention: Some(machine::Failure::Revoked) };
+        let cases = [
+            (Reached::Online, Restart::Idle, "Connected", Some(Mark::Dot(theme::OK)), None, true),
+            (Reached::Online, Restart::Restarting, "Restarting…", Some(Mark::Working), None, false),
+            (Reached::Online, failed(), "Connected", Some(Mark::Dot(theme::OK)), said, true),
+            (away(), failed(), "Connecting…", Some(Mark::Working), said, false),
+            (away(), Restart::Idle, "Connecting…", Some(Mark::Working), Some("no route"), false),
+            (refused, failed(), "Needs attention", Some(Mark::Dot(theme::DANGER)), Some("no session"), false),
+            (Reached::Off, Restart::Idle, "Disconnected", None, None, false),
+        ];
+        for (reached, restart, status, mark, detail, offered) in cases {
+            let case = format!("{reached:?} {restart:?}");
+            let (page, _kept, cx) = open(with(vec![Listed { restart, ..listed(reached) }]), cx);
+            let row = rows(&page, cx).pop().expect("box's row");
+            assert_eq!(row.status.as_ref(), status, "{case}");
+            assert_eq!(row.mark, mark, "{case}");
+            assert_eq!(row.detail.as_deref(), detail, "{case}");
+            let restart = verb(&page, "connection-restart-1", cx);
+            assert_eq!(restart.label.as_ref(), "Restart", "{case}");
+            assert_eq!(restart.enabled, offered, "{case}");
+        }
+        let (page, _kept, cx) = open(with(vec![listed(Reached::Online)]), cx);
+        let heard = record(cx, &page, ConnectionsEvent::clone);
+        press_verb(&page, "connection-restart-1", cx);
+        let here = cx.update(|window, _| window.window_handle());
+        assert_eq!(heard.take(), [ConnectionsEvent::Restart { index: 1, window: here }]);
     }
 
     /// Disconnect is asked of the window, and closes the editor; this
