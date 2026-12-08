@@ -109,6 +109,8 @@ pub(super) struct ManagedSubagent {
     pub effort: Option<String>,
     pub cwd: Option<PathBuf>,
     pub cap: Option<RuntimeMode>,
+    /// The linked machine it runs on: its Session is then the one the
+    /// Engine was given (`remote_session`), and thaws as given (`Given`).
     pub machine: Option<String>,
     pub title: String,
     #[serde(skip)]
@@ -157,6 +159,7 @@ impl Engine {
     /// registering a Thread in the Store or Roster. Used by both local managed
     /// subagents and remote peer subagent hosting.
     pub fn spawn_ephemeral_session(&mut self, request: SpawnRequest) -> io::Result<SessionLifecycle> {
+        self.refuse_while_restarting()?;
         self.spawner.start(request)
     }
 

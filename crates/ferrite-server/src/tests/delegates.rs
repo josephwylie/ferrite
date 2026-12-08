@@ -73,7 +73,7 @@ fn reaching(link: &Arc<Link>) -> Configure {
             }
         };
         server.delegation =
-            Delegation::with(Peers::with(settings, Box::new(dial), Box::new(Instant::now)), RETRY);
+            Delegation::with(Arc::new(Peers::with(settings, Box::new(dial), Box::new(Instant::now))), RETRY);
     })
 }
 

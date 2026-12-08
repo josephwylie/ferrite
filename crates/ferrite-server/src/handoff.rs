@@ -34,9 +34,9 @@ use serde::{Deserialize, Serialize};
 use ferrite_core::protocol::{ServerMessage, When, WireHandle, WireSound};
 use ferrite_core::ThreadId;
 use ferrite_engine::connection::Ring;
-use ferrite_engine::engine::{Engine, EngineHandoff, Frozen, Spawner, Unfreezable};
+use ferrite_engine::engine::{Engine, EngineHandoff, Frozen, Given, Spawner, Unfreezable};
 use ferrite_engine::factory::Effect;
-use ferrite_engine::providers::handoff::{ProcessHandoff, Transferred};
+use ferrite_engine::providers::handoff::{ProcessHandoff, SessionHandoff, Transferred};
 use ferrite_engine::store::Store;
 
 use self::predecessor::Predecessor;
@@ -118,6 +118,18 @@ pub(super) struct ServerHandoff {
     /// Where the requests handed to the windows are numbered up to.
     #[serde(default)]
     numbering: Numbering,
+    /// The Subagents it hosted for Threads on other machines, written
+    /// down (`SubagentRuntime::carry`): their Sessions are the Engine's
+    /// hand-off's to carry.
+    #[serde(default)]
+    subagents: Option<serde_json::Value>,
+}
+
+/// What the Server this one replaces carried: its own hand-off, and the
+/// Sessions of the Subagents it hosted, taken out of the Engine's.
+pub(super) struct Carried {
+    server: ServerHandoff,
+    hosted: Vec<(String, SessionHandoff)>,
 }
 
 /// The last request of each kind handed to a window. A window answers on
@@ -200,7 +212,8 @@ impl Server {
         // A tool call an agent asks through the API is answered on a
         // connection the restart drops: the hold hurries one that waits.
         let waiting = self.engine.unfreezable().iter().any(|(_, why)| why.passes())
-            || self.subagents.answering_tool_calls();
+            || self.subagents.answering_tool_calls()
+            || self.subagents.hosted_unfreezable();
         if waiting && Instant::now() < until {
             return None;
         }
@@ -227,7 +240,8 @@ impl Server {
         if let Some(accepting) = &mut self.accepting {
             accepting.stop();
         }
-        let Frozen { handoff, left } = self.engine.freeze();
+        let Frozen { mut handoff, left } = self.engine.freeze();
+        self.subagents.freeze(&mut handoff, &mut self.api);
         for (thread, why) in &left {
             ferrite_core::log!("thread {thread}: not handed over, so it ended: {why}");
         }
@@ -331,19 +345,22 @@ impl Server {
                 renders: self.renders.next,
                 browser: self.browser_next,
             },
+            subagents: self.subagents.carry(),
         }
     }
 
     /// The restart failed before the successor took the hand-off, or
     /// `exec` returned: every handed-over Thread thaws here, its processes
     /// having run on, and this Server carries on.
-    fn fall_back(&mut self, file: &Path, handoff: EngineHandoff, error: &io::Error) {
+    fn fall_back(&mut self, file: &Path, mut handoff: EngineHandoff, error: &io::Error) {
         ferrite_core::log!("server: could not restart, carrying on: {error}");
         if let Err(error) = fs::remove_file(file) {
             if error.kind() != io::ErrorKind::NotFound {
                 ferrite_core::log!("server: the hand-off {} stays: {error}", file.display());
             }
         }
+        let hosted = handoff.take_ephemeral();
+        self.thaw_hosted(hosted);
         for failure in self.engine.thaw(handoff) {
             ferrite_core::log!(
                 "thread {}: did not thaw, so it ends: {}",
@@ -382,13 +399,18 @@ impl Server {
 
     /// Take up what the Server this one replaces carried, then reopen the
     /// Threads it did not hand over.
-    pub(super) fn boot(&mut self, carried: Option<ServerHandoff>, reopen: Vec<ThreadId>) {
-        if let Some(ServerHandoff {
-            rings,
-            decisions,
-            wakes,
-            factory,
-            numbering,
+    pub(super) fn boot(&mut self, carried: Option<Carried>, reopen: Vec<ThreadId>) {
+        if let Some(Carried {
+            server:
+                ServerHandoff {
+                    rings,
+                    decisions,
+                    wakes,
+                    factory,
+                    numbering,
+                    subagents,
+                },
+            hosted,
         }) = carried
         {
             self.rings.extend(rings);
@@ -398,6 +420,15 @@ impl Server {
             self.drives.next = numbering.drives;
             self.renders.next = numbering.renders;
             self.browser_next = numbering.browser;
+            self.subagents = subagents
+                .map(serde_json::from_value)
+                .transpose()
+                .unwrap_or_else(|error| {
+                    ferrite_core::log!("server: the hosted subagents do not read back: {error}");
+                    None
+                })
+                .unwrap_or_default();
+            self.thaw_hosted(hosted);
             // What a thaw that failed published goes into its ring before
             // the reopening below lets the rest go untold.
             self.broadcast();
@@ -559,28 +590,39 @@ fn adopt(text: &[u8]) -> Taken {
 }
 
 /// The Engine this Server runs on `store`: the boot its predecessor handed
-/// over, continued, or a new one. Answers it with the open Threads still
-/// to reopen and what the predecessor's Server carried.
+/// over, continued, or a new one. Either thaws the Sessions it was given
+/// through `given`. Answers it with the open Threads still to reopen and
+/// what the predecessor's Server carried.
 pub(super) fn start(
     store: Store,
     spawner: Box<dyn Spawner>,
+    given: Box<dyn Given>,
     mut taken: Taken,
-) -> io::Result<(Engine, Vec<ThreadId>, Option<ServerHandoff>)> {
+) -> io::Result<(Engine, Vec<ThreadId>, Option<Carried>)> {
     let mut reopen = launch_threads(&store);
     let Some(Adopted {
-        engine,
+        mut engine,
         server,
         left,
     }) = taken.adopted.take()
     else {
-        return Ok((Engine::try_new(store, spawner)?, reopen, None));
+        let mut engine = Engine::try_new(store, spawner)?;
+        engine.thaw_given_with(given);
+        return Ok((engine, reopen, None));
     };
     for (thread, why) in &left {
         ferrite_core::log!("thread {thread}: was not handed over, so it is reopened: {why}");
     }
     let handed: BTreeSet<ThreadId> = engine.threads().collect();
     reopen.retain(|thread| !handed.contains(thread));
-    let (engine, failures) = Engine::try_continue(store, spawner, engine)?;
+    let hosted = engine.take_ephemeral();
+    let (engine, failures) = match Engine::try_continue(store, spawner, given, engine) {
+        Ok(continued) => continued,
+        Err(error) => {
+            hosted.into_iter().for_each(|(_, session)| session.end());
+            return Err(error);
+        }
+    };
     for failure in failures {
         ferrite_core::log!(
             "thread {}: {} did not thaw, so it starts again when next used: {}",
@@ -594,7 +636,7 @@ pub(super) fn start(
         engine.boot_id(),
         handed.len()
     );
-    Ok((engine, reopen, Some(server)))
+    Ok((engine, reopen, Some(Carried { server, hosted })))
 }
 
 /// Delete every hand-off left in the Store's directory `store`: called

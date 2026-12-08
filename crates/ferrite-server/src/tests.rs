@@ -30,6 +30,7 @@ mod drive;
 mod environment;
 mod factory;
 mod file_operations;
+mod remote_handover;
 mod remote_operations;
 mod owned;
 mod restart;
@@ -71,6 +72,9 @@ pub(super) struct Told {
     pub(super) args: Vec<Vec<String>>,
     pub(super) caps: Vec<Option<ferrite_core::runtime_mode::RuntimeMode>>,
     pub(super) prompts: Vec<String>,
+    /// What reached the providers, in the order it did: each prompt sent
+    /// or queued, by its text, and each Decision answer, by its id.
+    pub(super) heard: Vec<String>,
 }
 
 type Telling = Arc<Mutex<Told>>;
@@ -122,7 +126,9 @@ impl Session for Scripted {
     }
     fn send(&mut self, text: &str) -> io::Result<()> {
         self.live()?;
-        self.told.lock().unwrap().prompts.push(text.into());
+        let mut told = self.told.lock().unwrap();
+        told.prompts.push(text.into());
+        told.heard.push(text.into());
         Ok(())
     }
     fn interrupt(&mut self) -> io::Result<()> {
@@ -131,10 +137,11 @@ impl Session for Scripted {
     fn respond_to_decision(&mut self, id: &str, answer: DecisionAnswer) -> io::Result<()> {
         self.live()?;
         self.answers.lock().unwrap().push((id.into(), answer));
+        self.told.lock().unwrap().heard.push(id.into());
         Ok(())
     }
     /// Takes every prompt once it can queue at all.
-    fn enqueue(&mut self, client_id: &str, _: &str) -> io::Result<()> {
+    fn enqueue(&mut self, client_id: &str, text: &str) -> io::Result<()> {
         self.live()?;
         if self
             .can_queue
@@ -147,6 +154,7 @@ impl Session for Scripted {
             ));
         }
         self.queued.lock().unwrap().push(client_id.into());
+        self.told.lock().unwrap().heard.push(text.into());
         Ok(())
     }
     fn permission_modes(&self) -> Vec<ferrite_core::PermissionModeChoice> {
@@ -353,6 +361,9 @@ struct Harness {
     tools: ferrite_engine::api::tools::Tools,
     /// What plays the providers, for the Server a restart hands over to.
     spawn: Spawn,
+    /// How it reaches its linked machines, for the Server a restart hands
+    /// over to.
+    peers: Arc<crate::peers::Peers>,
 }
 
 fn start(name: &str) -> Harness {
@@ -406,16 +417,19 @@ fn serve_configured(
 ) -> Harness {
     let (spawn, sessions) = Spawn::new(gate);
     let base = dir.join("threads");
-    launch(dir, &base, (spawn, sessions), restart::Taken::default(), tuning, configure)
+    let peers = Arc::new(crate::peers::Peers::new(dir.clone()));
+    launch(dir, &base, (spawn, sessions), peers, restart::Taken::default(), tuning, configure)
 }
 
-/// A Server on the Store in `dir`, its Sessions `providers`', listening at
-/// the addresses `base` names, booted as `taken` says: anew, or as the
-/// successor a restart handed its boot to.
+/// A Server on the Store in `dir`, its Sessions `providers`', its linked
+/// machines reached through `peers`, listening at the addresses `base`
+/// names, booted as `taken` says: anew, or as the successor a restart
+/// handed its boot to.
 fn launch(
     dir: PathBuf,
     base: &Path,
     (spawn, sessions): (Spawn, Receiver<doorbell::Sender<SessionEvent>>),
+    peers: Arc<crate::peers::Peers>,
     taken: restart::Taken,
     tuning: Tuning,
     configure: Configure,
@@ -435,10 +449,13 @@ fn launch(
     let server_tools = tools.clone();
     let providers = spawn.clone();
     let api_address = api.clone();
+    let server_peers = Arc::clone(&peers);
     let server = std::thread::spawn(move || {
         let id = server_id::open(&store).unwrap();
         let store = Store::open(&store).unwrap();
-        let (engine, reopen, carried) = handoff::start(store, Box::new(spawn), taken).unwrap();
+        let given = crate::subagents::given(Arc::clone(&server_peers));
+        let (engine, reopen, carried) =
+            handoff::start(store, Box::new(spawn), given, taken).unwrap();
         let info = ServerInfo {
             version: "0.9.0".into(),
             executable: "/bin/ferrite".into(),
@@ -446,6 +463,7 @@ fn launch(
         let (_, renders) = render::remote();
         let defaults = Arc::new(Mutex::new(SessionDefaults::default()));
         let mut server = Server::new(engine, info, id, renders, defaults, settings_dir, heard.clone());
+        server.delegation = crate::delegates::Delegation::new(server_peers);
         server.browser_requests = browser_requests;
         server.tools = server_tools;
         server.boot(carried, reopen);
@@ -478,6 +496,7 @@ fn launch(
         installed: providers.installed.clone(),
         tools,
         spawn: providers,
+        peers,
     }
 }
 
@@ -5669,6 +5688,14 @@ fn a_restart_not_back_in_time_reads_failed_until_it_is() {
 
     window.restart_server(here, When::Now).unwrap();
     let restart::Relaunched { taken, .. } = harness.relaunched.recv_timeout(PATIENCE).unwrap();
+    // The Server says it restarts only after its successor took the
+    // hand-off: the window is let go before its clock runs out.
+    pump_until(&mut window, |window| {
+        matches!(
+            window.server(here),
+            Some(ferrite_client::cockpit::ServerState::Restarting)
+        )
+    });
     clock.advance(Duration::from_secs(29));
     window.pump();
     assert_eq!(window.server_restart(here), Some(&ServerRestart::Restarting));

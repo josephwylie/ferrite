@@ -245,7 +245,7 @@ are listed last.
   reopens the Threads. Adoption is whole or nothing. If one Session's
   handles fail, the successor ends every process the hand-off holds.
 - **A Thread whose log does not read back.** The successor ends its
-  processes and reopens it.
+  processes, stops its remote Subagents on their hosts, and reopens it.
 - **A successor that cannot open the Store or an Engine.** It ends every
   process it took.
 - **A Thread left out of the freeze.** It ends within the freeze, before
@@ -258,6 +258,12 @@ are listed last.
 A dropped hand-off ends its process only on Windows, where the last
 handle to the job closes. On Unix the process would run on. Each path
 above therefore ends the process itself (`SessionHandoff::end`).
+
+The Engine ends each hand-off it does not thaw through the Server's
+`Given`, so a remote Subagent's is stopped on its host (see "A remote
+Subagent"). A successor that ends a hand-off before it has an Engine (one
+that does not adopt whole, or a Store or Engine that does not open) stops
+none: each remote Subagent runs on at its host until it ends there.
 
 These two leave each CLI of the hand-off running with no owner:
 
@@ -385,6 +391,91 @@ call is asked once more first, at once: a restart that ended between the
 refusal and the look at the mark took the mark away only once its
 successor listened.
 
+### A remote Subagent
+
+A Thread's managed Subagent can run on another Machine. Two Servers then
+share it: the caller, whose Thread follows it, and the host, which runs
+its provider. A restart of either hands it over. No `subagent.host_*`
+method or field changes.
+
+**The caller restarts.** The Subagent's Session here is a
+`RemoteSubagentSession`. It holds no process: a worker long-polls the
+host (`subagent.host_poll`) after the last `seq` it took, and a
+follow-up, an answer or a stop is a call to the host.
+
+- `freeze` stops the worker at an event boundary. What it delivered and
+  the pump did not take stays in its channel, and the freeze takes it as
+  it takes any Session's (step 2). It answers `WouldBlock` while its
+  launch has not answered or a call to the host is under way, so the
+  quiesce waits for each. A call that waits out the host's gap is under
+  way, so the quiesce waits for it only until `QUIESCE` passes, and the
+  Thread is then left out. It sends no stop.
+- The hand-off is a `SessionHandoff::Processless` whose state is a
+  `RemoteHandoff`: the Machine, the host's `ServerId` and its id for the
+  Subagent, the last `seq` taken, and whether the Subagent finished.
+- The Engine thaws a Subagent that runs on a Machine through the `Given`
+  the Server gave it (`Engine::thaw_given_with`, `Engine::try_continue`),
+  not through its Spawner, so it knows nothing of peers. The Server's
+  `Given` thaws a `RemoteSubagentSession` that polls on after that `seq`.
+  A fall back thaws it the same way. The Server builds its `Peers` before
+  its Engine for this.
+- The Engine ends every hand-off it does not thaw through the same
+  `Given`, such as one whose Thread it does not take over. The Server's
+  stops a remote Subagent that had not finished on its host, across the
+  host's gap, and ends any other hand-off's process.
+
+**The host restarts.** The Server writes down its `SubagentRuntime` in
+`ServerHandoff.subagents`: each hosted Subagent's launch, its kept events
+and `next_seq`, its pending prompts, its turn state, `done`, and its
+retention clock (`clock::carried`), and the next id, so an id is never
+given twice. Each hosted Session freezes into `EngineHandoff.ephemeral`
+under that id, so its handles are transferred, adopted and ended as a
+Thread's are.
+
+- The quiesce waits for a hosted Session that is starting or that owes
+  a reply. A hosted start is refused while a restart is due.
+- The freeze takes what each hosted Session sent into its events, then
+  answers each poll it owes with what it has. Its caller asks again, of
+  the Server that follows.
+- The successor and a fall back thaw each Session from its launch. One
+  that cannot be frozen or thawed ends as `stop` ends it, and its caller
+  hears that it ended.
+
+**The caller through the host's gap.** A poll that is refused, dropped
+or fails is asked again every 2 s (`HOST_RETRY`). Once 30 s
+(`HOST_GAP`) pass with no answer, the Subagent's turn ends failed. A host
+that answers `UnknownSubagent` ends it at once. A restart keeps the
+host's `ServerId`, since that belongs to its Store, so a new `instance`
+there changes nothing for the caller.
+
+A follow-up, a Decision answer and a stop ride the gap on the same
+schedule (`ask_host`), with one difference: a poll only reads, but these
+change the Subagent, so one is asked again only when it failed before its
+request went out. `Peers::call` says which (`CallFailure::sent`): a
+failure to reach the host or to hear its identity is before, and anything
+after is not asked again, since the host may have carried it out. Such a
+call fails as before: a follow-up ends the turn as an error, and an
+answer that did not arrive is said in the Subagent's transcript. The
+Session's calls go out one at a time, in the order made, on one thread
+(`Follower::send_controls`), so two made during the gap arrive in that
+order.
+
+**Older peers.**
+
+- The caller's restart needs only the caller to carry this change. It
+  works against a host of any version that answers `subagent.host_*`.
+- The host's restart needs the host to carry it. An older caller asks a
+  host that does not answer 5 times, 2 s apart, so it rides a restart
+  whose gap is shorter than that and fails a longer one.
+- A host without it ends its hosted Subagents on a restart. Its successor
+  answers `UnknownSubagent`, and the caller's Subagent ends its turn
+  failed, as before.
+- A successor without it ends the caller's remote Subagent at its thaw
+  (its Spawner refuses a `Processless` hand-off), and the host runs that
+  Subagent on until it ends there. A host's successor without it does not
+  read `ephemeral`, so each hosted CLI runs on with no owner until that
+  Server exits.
+
 ## Out of scope
 
 - **Every other way a Server ends.** `stop`, a signal, logout, shutdown,
@@ -393,9 +484,6 @@ successor listened.
 - **An update on Windows.** The Windows installer cannot replace a
   running executable. An update there still sends `stop` and waits for
   the Server to end (ADR 0023, ADR 0025), so it ends Sessions.
-- **A Subagent hosted for another Machine.** A Subagent that this Server
-  hosts for a Thread on another Machine is not handed over.
-  `ServerHandoff` does not carry it.
 - **What else is sent in the gap.** A Draft's first send and every act
   other than a prompt, a queued prompt and a Decision's answer are not
   held. They fail as when the Server is gone.
@@ -438,7 +526,9 @@ successor listened.
   adapter's Session over with a stand-in CLI
   (`crates/ferrite-engine/tests/it/handoff`). The Server's tests run a
   restart with the relaunch injected
-  (`crates/ferrite-server/src/tests/restart.rs`).
+  (`crates/ferrite-server/src/tests/restart.rs`), and restart either
+  Server of a remote Subagent, the two linked as Machines
+  (`crates/ferrite-server/src/tests/remote_handover.rs`).
 - `crates/ferrite-server/tests/restart_handover.rs` restarts a real
   `ferrited server` in the middle of a turn. `scripts/restart-proof.ps1`
   runs it. The test runs on Windows only and uses the stand-in CLI, so a

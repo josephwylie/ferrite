@@ -9,8 +9,9 @@
 //! the operator may edit or point elsewhere. Each call asks `identity.get`
 //! first and sends its request only to the Server it expects, as T3 gives a
 //! link's token only to an address that answers as the linked environment.
-//! How a call failed is typed ([`PeerFailure`]) for a caller to decide
-//! whether to ask again; Peers itself retries nothing.
+//! How a call failed is typed ([`PeerFailure`]), and whether its request
+//! went out ([`CallFailure`]), for a caller to decide whether to ask again;
+//! Peers itself retries nothing.
 
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
@@ -70,6 +71,22 @@ pub enum PeerFailure {
     },
     /// The peer heard the request and refused it, in its own code and words.
     Refused(ApiError),
+}
+
+/// Why [`Peers::call`] has no answer, and whether its request went out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CallFailure {
+    pub failure: PeerFailure,
+    /// The request went out, so the peer may have carried it out. One that
+    /// failed before it, as the peer was reached or named itself, may be
+    /// asked again as if never asked.
+    pub sent: bool,
+}
+
+impl From<CallFailure> for PeerFailure {
+    fn from(call: CallFailure) -> Self {
+        call.failure
+    }
 }
 
 /// Opens a Tunnel to a saved machine's API.
@@ -158,7 +175,19 @@ impl Peers {
     }
 
     /// Ask the Server `server` one request: its answer's `result`.
-    pub fn call(&self, server: &ServerId, method: Method) -> Result<Value, PeerFailure> {
+    pub fn call(&self, server: &ServerId, method: Method) -> Result<Value, CallFailure> {
+        let mut connection = self.reach(server).map_err(|failure| CallFailure {
+            failure,
+            sent: false,
+        })?;
+        connection.ask(method).map_err(|failure| CallFailure {
+            failure,
+            sent: true,
+        })
+    }
+
+    /// A connection to the Server `server`, once it has answered as it.
+    fn reach(&self, server: &ServerId) -> Result<Connection, PeerFailure> {
         let machine = self.machine(server)?;
         let mut connection = self.connect(&machine)?;
         let answered = connection.server_id()?;
@@ -169,7 +198,7 @@ impl Peers {
                 answered,
             });
         }
-        connection.ask(method)
+        Ok(connection)
     }
 
     /// `agent.wait` on the Server `server`, in calls of at most
@@ -187,7 +216,7 @@ impl Peers {
                 timeout_ms: Some(piece.as_millis() as u64),
                 ..params.clone()
             };
-            match self.call(server, Method::AgentWait(asked)) {
+            match self.call(server, Method::AgentWait(asked)).map_err(PeerFailure::from) {
                 Err(PeerFailure::Refused(refusal))
                     if refusal.code == Code::Timeout && left.is_none_or(|left| left > piece) => {}
                 answer => return answer,

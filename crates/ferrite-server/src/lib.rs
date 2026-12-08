@@ -221,13 +221,16 @@ pub fn run(options: Options) -> i32 {
     let (browser_client, browser_requests) = ferrite_core::browser::channel();
     let (heard, hear) = mpsc::channel();
     let tools = Tools::new(heard.clone());
+    let peers = Arc::new(peers::Peers::new(options.settings_dir.clone()));
     let spawner = Spawn {
         browser: Some(browser_client),
         api: api.is_some().then(|| api_address.clone()),
         api_tools: Some(tools.clone()),
         ..Spawn::new(defaults.clone(), Some(Arc::new(renderer)))
     };
-    let (mut engine, reopen, carried) = match handoff::start(store, Box::new(spawner), taken) {
+    let given = subagents::given(Arc::clone(&peers));
+    let started = handoff::start(store, Box::new(spawner), given, taken);
+    let (mut engine, reopen, carried) = match started {
         Ok(started) => started,
         Err(error) => {
             ferrite_core::log!("server: cannot open the workspace registry: {error}");
@@ -250,6 +253,7 @@ pub fn run(options: Options) -> i32 {
         executable: std::env::current_exe().unwrap_or_default(),
     };
     let mut server = Server::new(engine, info, id, renders, defaults, options.settings_dir, heard);
+    server.delegation = delegates::Delegation::new(peers);
     server.browser_requests = browser_requests;
     server.tools = tools;
     server.accepting = accepting;
@@ -694,7 +698,7 @@ impl Server {
             watcher: Default::default(),
             checkouts: Default::default(),
             wakes: Default::default(),
-            delegation: delegates::Delegation::new(peers::Peers::new(settings_dir.clone())),
+            delegation: delegates::Delegation::new(Arc::new(peers::Peers::new(settings_dir.clone()))),
             subagents: Default::default(),
             settings_dir,
             pace: PACE,

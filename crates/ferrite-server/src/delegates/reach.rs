@@ -66,7 +66,7 @@ impl Server {
         self.off_pump(caller, id, move || {
             let failed = |failure: PeerFailure| refusal(&failure, &machine);
             let peer = peers.identify(&machine).map_err(failed)?;
-            peers.call(&peer.server, own).map_err(failed)
+            peers.call(&peer.server, own).map_err(|call| failed(call.failure))
         });
         None
     }

@@ -111,15 +111,15 @@ struct Launch {
 }
 
 impl Delegation {
-    pub fn new(peers: Peers) -> Self {
+    pub fn new(peers: Arc<Peers>) -> Self {
         Self::with(peers, Duration::from_secs(2))
     }
 
     /// The same, retrying after `first_retry` at first.
-    pub fn with(peers: Peers, first_retry: Duration) -> Self {
+    pub fn with(peers: Arc<Peers>, first_retry: Duration) -> Self {
         let (tell, heard) = ferrite_core::doorbell::channel();
         Self {
-            peers: Arc::new(peers),
+            peers,
             first_retry,
             followers: HashMap::new(),
             stoppers: HashMap::new(),
@@ -705,7 +705,9 @@ fn follow_one(
 fn hear(peers: &Peers, delegate: &Delegate, ask: Ask) -> Heard {
     let (server, thread) = (&delegate.server, delegate.thread);
     let answer = match ask {
-        Ask::Look => peers.call(server, Method::ThreadGet(ThreadParams { thread })),
+        Ask::Look => peers
+            .call(server, Method::ThreadGet(ThreadParams { thread }))
+            .map_err(PeerFailure::from),
         Ask::Wait => peers.wait(
             server,
             AgentWaitParams {
@@ -715,7 +717,9 @@ fn hear(peers: &Peers, delegate: &Delegate, ask: Ask) -> Heard {
                 timeout_ms: Some(WAIT_PIECE.as_millis() as u64),
             },
         ),
-        Ask::Result => peers.call(server, Method::AgentResult(ThreadParams { thread })),
+        Ask::Result => peers
+            .call(server, Method::AgentResult(ThreadParams { thread }))
+            .map_err(PeerFailure::from),
     };
     let answer = match answer {
         Ok(answer) => answer,
@@ -771,7 +775,10 @@ fn stop_one(
     let mut failures = 0;
     while !cancelled.load(Ordering::Relaxed) {
         let thread = delegate.thread;
-        match peers.call(&delegate.server, Method::ThreadStop(ThreadParams { thread })) {
+        match peers
+            .call(&delegate.server, Method::ThreadStop(ThreadParams { thread }))
+            .map_err(PeerFailure::from)
+        {
             // Gone there, refused there, or no way left to reach it: no
             // retry changes that (T3 logs a refused stop and goes on).
             Ok(_)
