@@ -30,6 +30,7 @@ mod drive;
 mod environment;
 mod factory;
 mod file_operations;
+mod machine_restart;
 mod remote_handover;
 mod remote_operations;
 mod owned;
