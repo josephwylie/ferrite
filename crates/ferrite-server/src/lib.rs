@@ -58,6 +58,7 @@ pub mod peers;
 mod pr_watch;
 mod render;
 pub mod remote;
+mod restart;
 mod server_id;
 mod sign_in;
 mod signals;
@@ -123,7 +124,8 @@ impl Options {
 
 /// `ferrited` (ADR 0026): the Server alone, for a machine a window reaches
 /// over ssh — no window, so none of its libraries. `ferrited server` runs
-/// it; `ferrited bridge` is what the window's ssh runs, and `ferrited
+/// it; `ferrited restart` restarts it, its agents running on (ADR 0054);
+/// `ferrited bridge` is what the window's ssh runs, and `ferrited
 /// api-bridge` the CLI's (ADR 0027); on Linux, `ferrited service
 /// install|uninstall` has systemd keep it running.
 pub fn ferrited(args: &[String]) -> i32 {
@@ -134,6 +136,7 @@ pub fn ferrited(args: &[String]) -> i32 {
             0
         }
         Some("server") => run(Options::from_args(args, env!("CARGO_PKG_VERSION"))),
+        Some("restart") => restart::cli(&args[2..], &store_dir()),
         Some("remote") => remote::cli(&args[2..], &store_dir(), &executable),
         Some("--remote-terminal") => ferrite_core::machine::remote::terminal_dispatch(args).unwrap_or(2),
         Some("api-bridge") => bridge::api(&store_dir()),
@@ -143,7 +146,7 @@ pub fn ferrited(args: &[String]) -> i32 {
         Some("service") => ferrite_core::server::agent::service(&executable, args.get(2).map(String::as_str)),
         _ => {
             eprintln!(
-                "usage: ferrited --version | ferrited server | ferrited bridge | ferrited api-bridge{USAGE_SERVICE}"
+                "usage: ferrited --version | ferrited server | ferrited restart [--when idle|now] | ferrited bridge | ferrited api-bridge{USAGE_SERVICE}"
             );
             2
         }

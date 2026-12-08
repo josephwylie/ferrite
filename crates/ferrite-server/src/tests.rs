@@ -1478,7 +1478,8 @@ fn stop_now_ends_the_server_cleanly() {
 
 /// `restart {when: idle}` waits for the agents: not while a turn runs,
 /// and then once — windows told first, the Sessions ended, the successor
-/// started, and this Server done.
+/// started, and this Server done. Asked again meanwhile, as a second
+/// `ferrited restart` asks, it still waits, and still happens once.
 #[test]
 fn a_restart_when_idle_waits_for_the_turn_and_happens_once() {
     let harness = start("restart");
@@ -1502,6 +1503,12 @@ fn a_restart_when_idle_waits_for_the_turn_and_happens_once() {
     });
 
     let reply = window.command(3, Op::Restart { when: When::Idle });
+    assert!(
+        matches!(reply, ServerMessage::Reply { error: None, .. }),
+        "{reply:?}"
+    );
+    let mut again = attach(&harness.address);
+    let reply = again.command(1, Op::Restart { when: When::Idle });
     assert!(
         matches!(reply, ServerMessage::Reply { error: None, .. }),
         "{reply:?}"
