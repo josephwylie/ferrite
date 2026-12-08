@@ -456,9 +456,10 @@ fn launch(
         let given = crate::subagents::given(Arc::clone(&server_peers));
         let (engine, reopen, carried) =
             handoff::start(store, Box::new(spawn), given, taken).unwrap();
+        // A restart starts the executable the Server started from.
         let info = ServerInfo {
             version: "0.9.0".into(),
-            executable: "/bin/ferrite".into(),
+            executable: std::env::current_exe().unwrap(),
         };
         let (_, renders) = render::remote();
         let defaults = Arc::new(Mutex::new(SessionDefaults::default()));

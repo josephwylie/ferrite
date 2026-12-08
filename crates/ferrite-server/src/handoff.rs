@@ -165,13 +165,14 @@ pub(super) trait Successor {
     fn replace(&mut self, handoff: &EngineHandoff) -> io::Result<()>;
 }
 
-/// What a restart starts: this executable, as it is on disk now. An update
-/// may have replaced it — that is the point — but one that is gone would
-/// leave no Server at all.
-pub(super) fn successor() -> io::Result<PathBuf> {
-    let executable = std::env::current_exe()?;
+/// What a restart starts: the executable at the path this Server started
+/// from, `executable`, as it is on disk now. An update may have replaced it
+/// — that is the point — but one that is gone would leave no Server at all.
+/// Not the running image's own path: on Linux, once an update replaced the
+/// file, that reads `… (deleted)`.
+pub(super) fn successor(executable: &Path) -> io::Result<PathBuf> {
     if executable.exists() {
-        Ok(executable)
+        Ok(executable.to_path_buf())
     } else {
         Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -226,7 +227,7 @@ impl Server {
     /// reopens them; they stay ended should the restart fail. `None` when
     /// the restart failed and this Server carries on.
     fn restart(&mut self, when: When) -> Option<i32> {
-        let executable = match successor() {
+        let executable = match successor(&self.info.executable) {
             Ok(executable) => executable,
             Err(error) => {
                 self.not_restarted(&error);

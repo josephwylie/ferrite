@@ -160,6 +160,9 @@ const USAGE_SERVICE: &str = "";
 /// clean stop, and for a second Server that found the Store taken — a
 /// failure would have launchd (or systemd) start it again and again.
 pub fn run(options: Options) -> i32 {
+    // Read before an update can replace it: on Linux the running image's
+    // path reads `… (deleted)` once it has.
+    let executable = std::env::current_exe().unwrap_or_default();
     ferrite_core::diagnostics::open_server(&options.settings_dir);
     // A successor runs in the environment of the Server it replaces, which
     // adopted it already, and the Store waits unclaimed meanwhile.
@@ -250,7 +253,7 @@ pub fn run(options: Options) -> i32 {
     signals::watch();
     let info = ServerInfo {
         version: options.version,
-        executable: std::env::current_exe().unwrap_or_default(),
+        executable,
     };
     let mut server = Server::new(engine, info, id, renders, defaults, options.settings_dir, heard);
     server.delegation = delegates::Delegation::new(peers);
@@ -1418,7 +1421,7 @@ impl Server {
                 self.read_off_pump(id, request, move || github::list(&*github, &ask));
                 return;
             }
-            Op::Restart { when } => match handoff::successor() {
+            Op::Restart { when } => match handoff::successor(&self.info.executable) {
                 Ok(_) => {
                     self.ask_restart(*when);
                     Ok(None)
