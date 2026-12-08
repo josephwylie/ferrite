@@ -693,6 +693,13 @@ struct Taking {
     thread: std::thread::JoinHandle<()>,
 }
 
+/// How many of `stop`'s wake connections it holds open: one for each
+/// instance a Windows listener may have waiting, and to spare.
+const WAKES: usize = 4;
+/// How long `stop` gives a wake connection to reach the accept before it
+/// sends another.
+const WAKE_WAIT: Duration = Duration::from_millis(10);
+
 const TAKING: u8 = 0;
 const STOPPING: u8 = 1;
 const GONE: u8 = 2;
@@ -741,17 +748,29 @@ impl Accepting {
             return;
         };
         taking.state.store(STOPPING, Ordering::SeqCst);
-        // A connection of its own wakes the thread from its accept.
-        if let Err(error) = link::connect(&self.address) {
-            let unwoken = taking
-                .state
-                .compare_exchange(STOPPING, TAKING, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok();
-            if unwoken {
-                ferrite_core::log!("api: still taking connections: {error}");
-                self.taking = Some(taking);
-                return;
+        // A connection of its own wakes the thread from its accept, held
+        // open until it has: one closed first is skipped by a Windows
+        // accept. A Windows listener also keeps a spare instance, which a
+        // connection may reach instead of the one the accept waits on; a
+        // second then reaches that one.
+        let mut wakes = Vec::new();
+        while !taking.thread.is_finished() {
+            match link::connect(&self.address) {
+                Ok(wake) if wakes.len() < WAKES => wakes.push(wake),
+                Ok(_) => {}
+                Err(error) => {
+                    let unwoken = taking
+                        .state
+                        .compare_exchange(STOPPING, TAKING, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok();
+                    if unwoken {
+                        ferrite_core::log!("api: still taking connections: {error}");
+                        self.taking = Some(taking);
+                        return;
+                    }
+                }
             }
+            std::thread::sleep(WAKE_WAIT);
         }
         let _ = taking.thread.join();
     }

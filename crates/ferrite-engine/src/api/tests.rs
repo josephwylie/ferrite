@@ -2303,6 +2303,29 @@ fn a_stop_that_cannot_wake_its_listener_leaves_it_taking() {
     assert!(accepting.taking.is_none(), "woken, it has gone");
 }
 
+/// A stop wakes the listener whenever it comes: just after a caller was
+/// taken too, when a Windows accept has yet to wait on its instance and
+/// keeps a spare beside it. A stop that missed it would wait for ever.
+#[test]
+fn a_stop_just_after_a_caller_still_wakes_the_listener() {
+    let (stopped, stops) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for round in 0..200 {
+            let socket = gap_socket(&format!("woken-{round}"));
+            let (heard, hear) = std::sync::mpsc::channel();
+            let mut accepting = accept_all(link::listen(&socket).unwrap(), &socket, heard).unwrap();
+            let _caller = link::connect(&socket).unwrap();
+            hear.recv_timeout(Duration::from_secs(10)).unwrap();
+            accepting.stop();
+            assert!(accepting.taking.is_none(), "round {round}: woken, it has gone");
+        }
+        let _ = stopped.send(());
+    });
+    stops
+        .recv_timeout(Duration::from_secs(60))
+        .expect("every stop woke its listener");
+}
+
 fn asked(method: &str, params: Value) -> Request {
     serde_json::from_value(json!({ "id": "1", "method": method, "params": params })).unwrap()
 }
