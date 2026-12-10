@@ -383,6 +383,13 @@ impl CockpitView {
         }
     }
 
+    /// What the Servers warned of an account since the last frame: an
+    /// allowance past a threshold, a token near its end.
+    pub(super) fn present_account_warnings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.present_allowance_warnings(window, cx);
+        self.present_account_expiries(window, cx);
+    }
+
     /// A provider's 5-hour or weekly window rising past one of the
     /// operator's thresholds: one toast per crossing, left up — the
     /// allowance is the account's, and every Thread on it draws it down.
@@ -390,7 +397,7 @@ impl CockpitView {
     /// The prototype drew none: it is a request card's words in the
     /// card's frame (`decision::notice`), which allowance in its `WARN`
     /// eyebrow, how much is used as its title.
-    pub(super) fn present_allowance_warnings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn present_allowance_warnings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use ferrite_core::allowance::LimitWindow;
         use ferrite_ui::theme::{FLOAT, HAIRLINE_W, LINE_2, R_CARD, S5};
         use gpui::component::notification::Notification;
@@ -426,7 +433,7 @@ impl CockpitView {
     /// A held account's token nearing its expiry on a machine (ADR 0055):
     /// one toast per warning, in the allowance warning's frame and words,
     /// naming the account and the machine.
-    pub(super) fn present_account_expiries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn present_account_expiries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use ferrite_ui::theme::{FLOAT, HAIRLINE_W, LINE_2, R_CARD, S5};
         use gpui::component::notification::Notification;
         use gpui::component::WindowExt as _;
