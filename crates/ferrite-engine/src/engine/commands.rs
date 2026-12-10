@@ -170,6 +170,13 @@ impl Engine {
                 .set_effort(*thread, effort.clone())
                 .map(|()| None)
                 .map_err(failed),
+            Op::PinAccount { thread, account } => {
+                let pin = account
+                    .as_ref()
+                    .map(|account| account.try_into().map_err(|_| unknown()))
+                    .transpose()?;
+                self.pin_account(*thread, pin).map(|()| None).map_err(failed)
+            }
             Op::SetProvider {
                 thread,
                 provider,

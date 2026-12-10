@@ -141,6 +141,7 @@ fn a_delegated_thread_heads_its_lineage_with_whose_it_is(cx: &mut TestAppContext
         label: "mac".into(),
         thread: ThreadId::new(3),
         title: "Ship it".into(),
+        account: None,
     };
     view.update(cx, |view, cx| {
         view.cockpit

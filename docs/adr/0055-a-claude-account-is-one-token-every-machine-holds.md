@@ -213,6 +213,71 @@ Server reckons it from when the token was made.
 runs, so an agent's shell can read the token, as it can read the CLI's
 own credentials file today.
 
+## The active account and a Thread's pin
+
+Amended 2026-12-10, as built.
+
+- **The active account** of each provider is each Machine's Server's own
+  (`ferrite_core::account::ActiveAccounts`), kept beside the held
+  accounts in `<settings>/accounts/accounts.json`. A provider it does not
+  name is on `Cli`. No setup sync moves it: ADR 0050's table does not name
+  the file. Removing the held account that is active puts its provider
+  back on `Cli` there.
+- **A Thread's pin** is a fact of its log (`Facts.pin`), appended as a
+  model change is; the newest wins. None follows the active account. A
+  provider switch clears it, as a pin is an account of its provider.
+- **The account a Thread runs on** is never chosen by itself: its pin,
+  else its provider's active account on its Machine
+  (`Thread::next_account`). It is read as each turn starts, a prompt's or
+  a wake's (`Engine::follow_account`): a Session at rest on another
+  account is ended, as an unused one is (ADR 0032), and the start that
+  follows resumes the same conversation on the new credential. A Session
+  at work keeps its account, and so does a prompt it takes before it
+  rests. With no Session, `ThreadState.account` is the account its next
+  turn runs on.
+- **One press on every Machine.** The window is the hub, as for setup
+  sync (`ferrite_client::cockpit::Cockpit::activate_everywhere`). For each
+  connected Machine: if it lacks a held account, `take` it from one that
+  has it, this computer first, and `put` it; then `activate`. A Machine
+  that does not answer is left. Every step is idempotent, so a second
+  press puts nothing again. This computer's Server is the truth: when a
+  Machine connects, or its pushed active account differs from this
+  computer's, the window brings it into line the same way. Nothing is
+  queued: a Machine that failed is tried again when it connects again or
+  when this computer's account changes. Activating `Cli` sends a Machine
+  back to its own sign-in.
+- **Children.** A Thread Ferrite starts for a parent, a Delegate or a
+  Subagent hosted on another Machine, on the parent's provider, runs on
+  the account the parent runs on; another provider's follows its own
+  active account (`delegates::Runs::child`, the rule that hands it the
+  parent's model and effort). Across Machines only a held account travels,
+  as its id: `DelegatedFrom.account` on a delegated `thread.start`, and
+  `account` on `subagent.host_start`. A CLI sign-in is its Machine's own and
+  travels nowhere, so a child of a Thread on `Cli` follows the active
+  account there. A Machine that does not hold the account refuses the
+  start, naming the account and the Machine, before any log is made. An
+  ordinary `thread.start` takes no account. A Subagent the provider runs
+  inside the Session is on its account already, and one Ferrite runs
+  inside the parent's Activity on another provider takes that provider's
+  active account.
+- **With no Thread shown,** the nav foot's ring and a Draft's ring read
+  the provider's active account on that Machine.
+
+The protocol gains, each degrading as a new field does:
+
+- `accounts {step: activate {provider, account}}`: make it active there.
+  Replied `changed`: whether it was not already. A held account the
+  Machine lacks, or another provider's, is refused by name. A Server
+  before it answers `unsupported`.
+- `held_accounts` and the `held_accounts` reply carry `active`: each
+  provider whose active account is not `cli`. A Server before it sends
+  none, which reads as every provider on `cli`.
+- `pin_account {thread, account?}`: pin a Thread from its next turn, or
+  with no account let it follow. A Server before it reads an op it does
+  not know and answers `unsupported`.
+- `ThreadState.pin`: the account a Thread is pinned to. Absent: it
+  follows.
+
 ## The cache and the log
 
 The limits cache keeps `<store>/rate-limits/{provider}.json` at schema 3:
@@ -248,3 +313,15 @@ its `account`. A log before it names none, and its turns read as `Cli`.
   read as missing there until put again.
 - A held account has no name until the operator gives one: `setup-token`
   reports no email.
+- That `claude --resume` on another account's token finds the
+  conversation. Both accounts share one config folder, where the CLI keeps
+  its conversations, so it should. The engine's test proves only that the
+  Session is ended and started again with the same conversation's id on
+  the new account; no live CLI resumed across accounts.
+- A Subagent hosted on another Machine on its parent's account is proven
+  only as far as the rule that gives it the account. Its start there is
+  the same refusal as a Delegate's, but no test runs one across two
+  Servers.
+- What a Session that was at rest when the account changed does with work
+  it said it would start itself (`ScheduledWork`): such a Session counts
+  as at work, so it keeps its account until that ends.

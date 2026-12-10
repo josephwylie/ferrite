@@ -245,6 +245,8 @@ impl Engine {
         state.owner = snapshot.owner().cloned();
         state.delegated_from = snapshot.delegated_from().cloned();
         state.cap = snapshot.cap();
+        state.pin = snapshot.pin().cloned();
+        state.follow(&self.active_accounts);
         state.pr_watch = snapshot.pr_watch().clone();
         state.delegates = snapshot.delegates().clone();
         state.project = snapshot.project_id();

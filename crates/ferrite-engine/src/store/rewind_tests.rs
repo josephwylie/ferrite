@@ -212,12 +212,14 @@ fn a_fork_drops_who_delegated_its_source_and_its_start_key() {
         label: "mac".into(),
         thread: ThreadId::new(12),
         title: "Release checklist".into(),
+        account: None,
     };
     let origin = Origin {
         owner: Some(ferrite_core::ThreadOwner::Task("t-1".into())),
         delegated_from: Some(delegated_from.clone()),
         request: Some("delegate:s-mac:12:k-1".into()),
         cap: Some(ferrite_core::runtime_mode::RuntimeMode::ApprovalRequired),
+        pin: None,
     };
     let (id, mut writer) = store
         .create_owned(Provider::Claude, None, None, main(), origin)

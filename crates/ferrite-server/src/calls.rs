@@ -608,6 +608,16 @@ impl Server {
             }
         };
         let workspace = workspace_choice(checkout, params.worktree, params.branch, params.base)?;
+        // A Delegate runs on the held account its parent ran on (ADR
+        // 0055), and does not start where it is not held.
+        let pin = params
+            .delegated_from
+            .as_ref()
+            .and_then(|from| from.account.clone());
+        if let Some(refusal) = pin.as_ref().and_then(|id| self.held.lacks(id)) {
+            return Err(ApiError::new(Code::Failed, refusal));
+        }
+        let pin = pin.map(ferrite_core::account::Account::Held);
         let launch = Launch {
             launch_provider: params.provider,
             args: params.args,
@@ -618,6 +628,7 @@ impl Server {
             request: params.request,
             cap: params.mode,
             permission_mode: None,
+            pin,
         };
         let thread = self
             .engine

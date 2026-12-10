@@ -901,7 +901,7 @@ fn an_idle_thread_with_no_session_keeps_its_seq_and_activity() {
     assert_eq!(run.processes.told(1).0, vec!["again".to_string()], "a new Session took it");
 }
 
-/// A Thread set on a held account is on it still in the Engine that
+/// A Thread pinned to a held account is on it still in the Engine that
 /// continues it: its next Session starts there, not on the CLI's sign-in.
 #[test]
 fn a_thread_keeps_its_account_across_a_restart() {
@@ -910,7 +910,7 @@ fn a_thread_keeps_its_account_across_a_restart() {
     let (origin, thread) = parked_thread("account");
     let mut run = Run::open(&origin, scratch("account-restarted"), thread, at);
     let work = Account::Held(AccountId::new("work"));
-    assert!(run.engine.set_account(thread, work.clone()));
+    run.engine.pin_account(thread, Some(work.clone())).unwrap();
     let Frozen { handoff, left } = run.engine.freeze();
     assert!(left.is_empty());
     let handoff = through_json(handoff);

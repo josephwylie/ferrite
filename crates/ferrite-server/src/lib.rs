@@ -728,6 +728,7 @@ impl Server {
 
     fn serve(mut self, hear: Receiver<Heard>) -> i32 {
         ferrite_core::spawn::serve_the_operator();
+        self.engine.set_active_accounts(self.held.active());
         let mut bell = Bell::new(self.heard.clone());
         let mut wait = self.pace.busy;
         loop {
@@ -881,8 +882,8 @@ impl Server {
                         .collect();
                     snapshot.factory = Some(self.factory.board());
                     self.send(id, ServerMessage::Snapshot(snapshot));
-                    let accounts = self.held.list((self.clock)());
-                    self.send(id, ServerMessage::HeldAccounts { accounts });
+                    let (accounts, active) = self.held_now();
+                    self.send(id, ServerMessage::HeldAccounts { accounts, active });
                 }
             }
             return;

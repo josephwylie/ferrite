@@ -46,6 +46,7 @@ pub use remote::{Attach, Endpoint, ServerRestart, ServerState};
 #[cfg(any(test, feature = "test-support"))]
 pub use remote::waits;
 
+mod activation;
 mod ask;
 mod held;
 #[cfg(any(test, feature = "test-support"))]
@@ -94,6 +95,8 @@ pub struct Cockpit {
     /// The Threads whose Composer in this window holds unsent text, as the
     /// window says (`set_composing`).
     composing: BTreeSet<ThreadKey>,
+    /// The machines being given this computer's active accounts.
+    activation: activation::Activation,
 }
 
 /// What the model does of its own once an act is answered (ADR 0041): the
@@ -238,6 +241,7 @@ impl Cockpit {
             visible_subjects: BTreeMap::new(),
             window_active: true,
             composing: BTreeSet::new(),
+            activation: Default::default(),
         }
     }
 
@@ -954,6 +958,7 @@ impl Cockpit {
             machine.link.pump();
         }
         self.receive();
+        self.converge_accounts();
         // What is on screen while the window has focus is seen. Here
         // rather than only at the focus doors, so a Thread that finishes in
         // view, or a focus moved by a close, reads the same.
@@ -2319,7 +2324,11 @@ impl Cockpit {
             .machines()
             .flat_map(|machine| self.accounts(machine))
             .collect();
-        format!("{limits:?} {accounts:?}")
+        let active: Vec<_> = self
+            .machines()
+            .map(|machine| self.shared(machine).active_accounts())
+            .collect();
+        format!("{limits:?} {accounts:?} {active:?}")
     }
 
     /// Whether a Server said anything since the last ask: a message, a
@@ -2471,6 +2480,13 @@ impl Cockpit {
 
     pub fn set_effort(&mut self, thread: ThreadKey, effort: Option<String>) -> Ask<()> {
         self.ask_on(thread, |thread| Op::SetEffort { thread, effort }, done)
+    }
+
+    /// Pin `thread` to `pin` from its next turn, or with `None` let it
+    /// follow its provider's active account on its machine (ADR 0055).
+    pub fn pin_account(&mut self, thread: ThreadKey, pin: Option<ferrite_core::account::Account>) -> Ask<()> {
+        let account = pin.as_ref().map(Into::into);
+        self.ask_on(thread, |thread| Op::PinAccount { thread, account }, done)
     }
 
     pub fn next_blocked(&self, from: Option<ThreadKey>) -> Option<ThreadKey> {

@@ -366,6 +366,13 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<String>,
     },
+    /// Pin a Thread to `account` from its next turn (ADR 0055); none
+    /// clears the pin, and it follows its provider's active account again.
+    PinAccount {
+        thread: ThreadId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<WireAccount>,
+    },
     SetProvider {
         thread: ThreadId,
         provider: Provider,
@@ -687,6 +694,7 @@ impl Op {
             | Op::Control { thread, .. }
             | Op::SetModel { thread, .. }
             | Op::SetEffort { thread, .. }
+            | Op::PinAccount { thread, .. }
             | Op::SetProvider { thread, .. }
             | Op::StartFresh { thread, .. }
             | Op::Snooze { thread, .. }
@@ -1206,12 +1214,28 @@ pub enum AccountsStep {
         token: Withheld,
     },
     /// Forget the account there, and end its Sessions there. Replied
-    /// `changed`: whether it was held.
+    /// `changed`: whether it was held. Was it `provider`'s active account
+    /// there, `cli` is from now on.
     Remove {
         id: crate::account::AccountId,
     },
+    /// Make `account` `provider`'s active one there: what each Thread
+    /// that pins none runs on from its next turn. `cli` is the machine's
+    /// own sign-in. A held account it does not hold is refused, by name.
+    /// Replied `changed`: whether it was not already.
+    Activate {
+        provider: Provider,
+        account: WireAccount,
+    },
     #[serde(other)]
     Unknown,
+}
+
+/// A provider's active account on a machine, when it is not `cli`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireActiveAccount {
+    pub provider: Provider,
+    pub account: WireAccount,
 }
 
 /// An account a machine holds, as a window shows it: never its token.
@@ -1549,10 +1573,15 @@ pub enum ServerMessage {
         threshold: u8,
         used_fraction: f32,
     },
-    /// The accounts this machine holds (ADR 0055): sent as a window
-    /// connects and whenever they change.
+    /// The accounts this machine holds (ADR 0055), and each provider's
+    /// active account there: sent as a window connects and whenever they
+    /// change.
     HeldAccounts {
         accounts: Vec<WireHeldAccount>,
+        /// Each provider whose active account is not `cli`. A Server
+        /// before it sends none: every provider is on `cli` there.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        active: Vec<WireActiveAccount>,
     },
     /// A held account's token expires within `days`: said once per
     /// threshold, the Server remembering it across restarts.
@@ -2009,9 +2038,12 @@ pub enum Done {
         provider: Provider,
         said: String,
     },
-    /// An `accounts` list: the accounts the machine holds.
+    /// An `accounts` list: the accounts the machine holds, and each
+    /// provider's active account there that is not `cli`.
     HeldAccounts {
         accounts: Vec<WireHeldAccount>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        active: Vec<WireActiveAccount>,
     },
     /// An `accounts` finish: the account it made and now holds.
     AccountAdded {
@@ -2260,10 +2292,15 @@ pub struct ThreadState {
     /// The Server's titler is writing its title from its first prompt.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub titling: bool,
-    /// The account its Session runs on. Absent from a Server before
-    /// accounts, whose Sessions all ran on the CLI's own sign-in.
+    /// The account its Session runs on, or with none, the one its next
+    /// turn runs on. Absent from a Server before accounts, whose Sessions
+    /// all ran on the CLI's own sign-in.
     #[serde(default, skip_serializing_if = "WireAccount::is_cli")]
     pub account: WireAccount,
+    /// The account it is pinned to (`pin_account`). Absent: it follows its
+    /// provider's active account on its machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<WireAccount>,
 }
 
 impl ThreadState {
@@ -3965,6 +4002,32 @@ impl From<&crate::account::Account> for WireAccount {
             crate::account::Account::Cli => Self::Cli,
             crate::account::Account::Held(id) => Self::Held { id: id.clone() },
         }
+    }
+}
+
+impl From<&crate::account::ActiveAccounts> for Vec<WireActiveAccount> {
+    fn from(active: &crate::account::ActiveAccounts) -> Self {
+        active
+            .iter()
+            .map(|(provider, account)| WireActiveAccount {
+                provider,
+                account: account.into(),
+            })
+            .collect()
+    }
+}
+
+/// The active accounts a machine sent; one of a kind this build does not
+/// know reads as none, so its provider reads as on `cli`.
+impl From<&[WireActiveAccount]> for crate::account::ActiveAccounts {
+    fn from(wire: &[WireActiveAccount]) -> Self {
+        let mut active = Self::default();
+        for each in wire {
+            if let Ok(account) = (&each.account).try_into() {
+                active.set(each.provider, account);
+            }
+        }
+        active
     }
 }
 

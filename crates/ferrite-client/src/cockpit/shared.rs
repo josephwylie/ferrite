@@ -5,7 +5,7 @@
 
 use ferrite_core::notifications::Notifications;
 use ferrite_core::project::Projects;
-use ferrite_core::account::Account;
+use ferrite_core::account::{Account, ActiveAccounts};
 use ferrite_core::protocol::{ProviderState, ServerMessage, Snapshot, WireAccountState, WireHeldAccount};
 use ferrite_core::provider::Provider;
 use ferrite_core::transcript::RateLimits;
@@ -25,6 +25,11 @@ pub(crate) struct Shared {
     factory_changed: bool,
     /// The accounts the machine holds (ADR 0055), as its Server last said.
     held: Vec<WireHeldAccount>,
+    /// Each provider's active account there, as its Server last said.
+    active: ActiveAccounts,
+    /// Its Server said them since the window attached: one before
+    /// accounts never does.
+    told_accounts: bool,
 }
 
 impl Shared {
@@ -39,6 +44,8 @@ impl Shared {
             factory: Default::default(),
             factory_changed: false,
             held: Vec::new(),
+            active: ActiveAccounts::default(),
+            told_accounts: false,
         }
     }
 
@@ -90,7 +97,11 @@ impl Shared {
                 self.models_changed |= models(&self.providers) != models(providers);
                 self.providers = providers.clone();
             }
-            ServerMessage::HeldAccounts { accounts } => self.held = accounts.clone(),
+            ServerMessage::HeldAccounts { accounts, active } => {
+                self.held = accounts.clone();
+                self.active = active.as_slice().into();
+                self.told_accounts = true;
+            }
             _ => {}
         }
     }
@@ -134,6 +145,12 @@ impl Shared {
 
     pub(crate) fn held_accounts(&self) -> &[WireHeldAccount] {
         &self.held
+    }
+
+    /// Each provider's active account there; `None` until its Server
+    /// says, and from one before accounts.
+    pub(crate) fn active_accounts(&self) -> Option<&ActiveAccounts> {
+        self.told_accounts.then_some(&self.active)
     }
 
     pub(crate) fn take_models_changed(&mut self) -> bool {

@@ -841,6 +841,7 @@ impl Engine {
         state.owner = snapshot.owner().cloned();
         state.delegated_from = snapshot.delegated_from().cloned();
         state.cap = snapshot.cap();
+        state.pin = snapshot.pin().cloned();
         state.pr_watch = snapshot.pr_watch().clone();
         state.delegates = snapshot.delegates().clone();
         state.project = snapshot.project_id();
@@ -934,7 +935,7 @@ impl Engine {
             let account = thread
                 .managed_subagents
                 .get(&sub_id)
-                .map(|managed| thread.account_for(managed.provider));
+                .map(|managed| thread.account_for(managed.provider, &self.active_accounts));
             let (Some(account), Some(managed)) =
                 (account, thread.managed_subagents.get_mut(&sub_id))
             else {

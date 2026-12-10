@@ -51,6 +51,9 @@ struct Facts {
     provider: Provider,
     /// `None` for an account of a kind this window does not know.
     account: Option<ferrite_core::account::Account>,
+    /// The account it is pinned to; `None` follows the active one, as
+    /// does a pin of a kind this window does not know.
+    pin: Option<ferrite_core::account::Account>,
     project: Option<ferrite_core::project::ProjectId>,
     model: Option<String>,
     effort: Option<String>,
@@ -103,6 +106,7 @@ impl From<ThreadState> for Facts {
             generation: state.generation,
             provider: state.provider,
             account: (&state.account).try_into().ok(),
+            pin: state.pin.as_ref().and_then(|pin| pin.try_into().ok()),
             project: state.project,
             model: state.model,
             effort: state.effort,
@@ -692,6 +696,12 @@ impl<'a> ThreadView<'a> {
     /// kind this window does not know.
     pub fn account(&self) -> Option<&'a ferrite_core::account::Account> {
         self.facts.account.as_ref()
+    }
+
+    /// The account it is pinned to; `None` while it follows its
+    /// provider's active account on its machine (ADR 0055).
+    pub fn pin(&self) -> Option<&'a ferrite_core::account::Account> {
+        self.facts.pin.as_ref()
     }
 
     pub fn project_id(&self) -> Option<ferrite_core::project::ProjectId> {

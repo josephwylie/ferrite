@@ -295,6 +295,7 @@ fn state() -> ThreadState {
         history_errors: vec![],
         titling: false,
         account: WireAccount::Cli,
+        pin: None,
     }
 }
 
@@ -1711,6 +1712,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 id: 250,
                 ok: Some(Done::HeldAccounts {
                     accounts: vec![held_wire_account()],
+                    active: vec![],
                 }),
                 error: None,
             }),
@@ -1740,7 +1742,56 @@ fn samples() -> Vec<(&'static str, Sample)> {
             "held_accounts",
             Sample::Server(ServerMessage::HeldAccounts {
                 accounts: vec![held_wire_account()],
+                active: vec![],
             }),
+        ),
+        (
+            "held_accounts_active",
+            Sample::Server(ServerMessage::HeldAccounts {
+                accounts: vec![held_wire_account()],
+                active: vec![WireActiveAccount {
+                    provider: Provider::Claude,
+                    account: held_account(),
+                }],
+            }),
+        ),
+        (
+            "command_accounts_activate",
+            command(
+                257,
+                Op::Accounts {
+                    step: AccountsStep::Activate {
+                        provider: Provider::Claude,
+                        account: held_account(),
+                    },
+                },
+            ),
+        ),
+        (
+            "command_accounts_activate_cli",
+            command(
+                258,
+                Op::Accounts {
+                    step: AccountsStep::Activate {
+                        provider: Provider::Claude,
+                        account: WireAccount::Cli,
+                    },
+                },
+            ),
+        ),
+        (
+            "command_pin_account",
+            command(
+                259,
+                Op::PinAccount {
+                    thread,
+                    account: Some(held_account()),
+                },
+            ),
+        ),
+        (
+            "command_pin_account_cleared",
+            command(260, Op::PinAccount { thread, account: None }),
         ),
         (
             "account_expiring",
@@ -2598,6 +2649,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                         label: "mac".into(),
                         thread: ThreadId::new(3),
                         title: "Ship it".into(),
+                        account: None,
                     }),
                     ..digest()
                 },
@@ -2646,6 +2698,17 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 revision: 18,
                 state: ThreadState {
                     account: held_account(),
+                    ..state()
+                },
+            }),
+        ),
+        (
+            "thread_pinned_account",
+            Sample::Server(ServerMessage::Thread {
+                revision: 19,
+                state: ThreadState {
+                    account: held_account(),
+                    pin: Some(held_account()),
                     ..state()
                 },
             }),
@@ -3701,6 +3764,66 @@ fn an_accounts_op_reads_as_unknown_to_a_server_before_it() {
                 step: AccountsStep::Unknown
             },
         })
+    );
+}
+
+/// A Server from before the active account reads `activate` as a step it
+/// does not know, and `pin_account` as an op it does not know: both are
+/// answered `unsupported`. A window before them reads the active accounts
+/// and a Thread's pin as nothing.
+#[test]
+fn activating_and_pinning_read_as_unknown_to_a_server_before_them() {
+    #[derive(Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    enum OlderStep {
+        List,
+        Remove {},
+        #[serde(other)]
+        Unknown,
+    }
+    let activate = AccountsStep::Activate {
+        provider: Provider::Claude,
+        account: held_account(),
+    };
+    let line = serde_json::to_string(&activate).unwrap();
+    assert!(matches!(serde_json::from_str::<OlderStep>(&line).unwrap(), OlderStep::Unknown));
+
+    #[derive(Deserialize)]
+    #[serde(tag = "op", rename_all = "snake_case")]
+    enum OlderOp {
+        SetModel {},
+        #[serde(other)]
+        Unknown,
+    }
+    let pin = Op::PinAccount {
+        thread: ThreadId::new(4),
+        account: Some(held_account()),
+    };
+    let line = serde_json::to_string(&pin).unwrap();
+    assert!(matches!(serde_json::from_str::<OlderOp>(&line).unwrap(), OlderOp::Unknown));
+
+    #[derive(Deserialize)]
+    struct OlderHeld {
+        accounts: Vec<WireHeldAccount>,
+    }
+    let held = ServerMessage::HeldAccounts {
+        accounts: vec![held_wire_account()],
+        active: vec![WireActiveAccount {
+            provider: Provider::Claude,
+            account: held_account(),
+        }],
+    };
+    let older: OlderHeld = serde_json::from_value(serde_json::to_value(&held).unwrap()).unwrap();
+    assert_eq!(older.accounts, vec![held_wire_account()]);
+    let before: ServerMessage =
+        serde_json::from_str(r#"{"type":"held_accounts","accounts":[]}"#).unwrap();
+    assert_eq!(
+        before,
+        ServerMessage::HeldAccounts {
+            accounts: vec![],
+            active: vec![]
+        },
+        "a Server before it: every provider on its CLI"
     );
 }
 

@@ -1,12 +1,14 @@
-//! The accounts this machine holds a credential for (ADR 0055), and a
-//! window's `accounts` (`Op::Accounts`), a step at a time.
+//! The accounts this machine holds a credential for (ADR 0055), each
+//! provider's active account here, and a window's `accounts`
+//! (`Op::Accounts`), a step at a time.
 //!
 //! A held account is a record and a token. The records are kept in
 //! `<settings>/accounts/accounts.json`. Each token is kept in the system's
 //! credential store, under `app.ferrite.accounts` and the account's id; a
 //! machine with no store it can write (a headless Linux `ferrited`) keeps
 //! it in a private file beside the records, as a remote link's own files
-//! are kept. No log line, error or `Debug` holds a token, and only the
+//! are kept. The active accounts are kept with the records: this machine's
+//! own, which no setup sync moves. No log line, error or `Debug` holds a token, and only the
 //! window's protocol carries one: `take` answers it as `Withheld`.
 
 use std::collections::BTreeSet;
@@ -14,10 +16,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use ferrite_core::account::{Account, AccountId, AccountLabel};
+use ferrite_core::account::{Account, AccountId, AccountLabel, ActiveAccounts};
 use ferrite_core::machine::remote::{random_secret, write_private};
 use ferrite_core::protocol::{
-    AccountsStep, Done, ErrorCode, ServerMessage, WireError, WireHeldAccount, WireHeldStatus, Withheld,
+    AccountsStep, Done, ErrorCode, ServerMessage, WireActiveAccount, WireError, WireHeldAccount, WireHeldStatus,
+    Withheld,
 };
 use ferrite_core::provider::Provider;
 use ferrite_engine::connection::Heard;
@@ -86,6 +89,10 @@ impl Record {
 struct Records {
     #[serde(default)]
     accounts: Vec<Record>,
+    /// Each provider's active account here; a file before it has none,
+    /// and every provider is on its CLI's sign-in.
+    #[serde(default)]
+    active: ActiveAccounts,
 }
 
 /// Where a token is kept.
@@ -107,6 +114,8 @@ pub(crate) struct Accounts {
     /// What this machine is called, for a start that fails here.
     machine: String,
     records: Mutex<Vec<Record>>,
+    /// Locked after `records`, when both are.
+    active: Mutex<ActiveAccounts>,
 }
 
 impl Accounts {
@@ -128,6 +137,7 @@ impl Accounts {
             vault,
             machine: super::delegates::this_computer(),
             records: Mutex::new(records.accounts),
+            active: Mutex::new(records.active),
         }
     }
 
@@ -135,11 +145,42 @@ impl Accounts {
         self.records.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn active_mut(&self) -> MutexGuard<'_, ActiveAccounts> {
+        self.active.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Each provider's active account here.
+    pub(super) fn active(&self) -> ActiveAccounts {
+        self.active_mut().clone()
+    }
+
     fn save(&self, records: &[Record]) -> io::Result<()> {
         let bytes = serde_json::to_vec_pretty(&Records {
             accounts: records.to_vec(),
+            active: self.active(),
         })?;
         write_private(&self.dir.join("accounts.json"), &bytes)
+    }
+
+    /// Make `account` `provider`'s active one here: whether it was not
+    /// already. A held account this machine lacks, or another provider's,
+    /// is refused in words that name it and the machine.
+    fn activate(&self, provider: Provider, account: Account) -> Result<bool, String> {
+        let records = self.records();
+        if let Account::Held(id) = &account {
+            match records.iter().find(|record| record.id == *id) {
+                None => return Err(format!("{} does not hold the account {}", self.machine, id.as_str())),
+                Some(record) if record.provider != provider => {
+                    return Err(format!("{} is a {} account, not a {provider} one", record.called(), record.provider))
+                }
+                Some(_) => {}
+            }
+        }
+        let changed = self.active_mut().set(provider, account);
+        if changed {
+            self.save(&records).map_err(|error| error.to_string())?;
+        }
+        Ok(changed)
     }
 
     pub(super) fn list(&self, now_ms: i64) -> Vec<WireHeldAccount> {
@@ -181,14 +222,20 @@ impl Accounts {
         })
     }
 
-    /// Forget `id` here: whether it was held.
+    /// Forget `id` here: whether it was held. Was it its provider's
+    /// active account here, the CLI's sign-in is from now on.
     fn remove(&self, id: &AccountId) -> io::Result<bool> {
         let mut records = self.records();
-        let before = records.len();
-        records.retain(|record| record.id != *id);
-        if records.len() == before {
+        let Some(at) = records.iter().position(|record| record.id == *id) else {
             return Ok(false);
+        };
+        let provider = records.remove(at).provider;
+        let held = Account::Held(id.clone());
+        let mut active = self.active_mut();
+        if active.of(provider) == held {
+            active.set(provider, Account::Cli);
         }
+        drop(active);
         self.save(&records)?;
         self.forget(id);
         Ok(true)
@@ -266,16 +313,27 @@ impl Accounts {
     }
 }
 
-impl Credentials for Accounts {
-    fn token(&self, id: &AccountId) -> Result<Withheld, String> {
-        if !self.records().iter().any(|record| record.id == *id) {
-            return Err(format!(
+impl Accounts {
+    /// Why nothing starts here on the account `id`, when this machine
+    /// does not hold it: in words that name it and the machine.
+    pub(super) fn lacks(&self, id: &AccountId) -> Option<String> {
+        let held = self.records().iter().any(|record| record.id == *id);
+        (!held).then(|| {
+            format!(
                 "This Thread runs on the Claude account {}, which {} does not hold, so it did not start: it never runs on another account in its place.",
                 id.as_str(),
                 self.machine
-            ));
+            )
+        })
+    }
+}
+
+impl Credentials for Accounts {
+    fn token(&self, id: &AccountId) -> Result<Withheld, String> {
+        match self.lacks(id) {
+            Some(refusal) => Err(refusal),
+            None => self.take(id),
         }
-        self.take(id)
     }
 }
 
@@ -294,7 +352,6 @@ pub(super) struct Adding {
 
 impl Server {
     pub(super) fn accounts(&mut self, client: ClientId, request: u64, step: &AccountsStep) {
-        let now_ms = (self.clock)();
         let answer = {
             let heard = self.heard.clone();
             move |answer| {
@@ -302,9 +359,10 @@ impl Server {
             }
         };
         let replied = match step {
-            AccountsStep::List => Ok(Some(Done::HeldAccounts {
-                accounts: self.held.list(now_ms),
-            })),
+            AccountsStep::List => {
+                let (accounts, active) = self.held_now();
+                Ok(Some(Done::HeldAccounts { accounts, active }))
+            }
             AccountsStep::Start => {
                 self.adding = None;
                 let sign_in = SignIn::token(Arc::clone(&self.clis), move |page| {
@@ -390,12 +448,29 @@ impl Server {
                 let removed = self.held.remove(id);
                 if let Ok(true) = removed {
                     self.engine.end_account_sessions(&Account::Held(id.clone()));
+                    self.engine.set_active_accounts(self.held.active());
                     self.tell_held_accounts();
                 }
                 removed
                     .map(|changed| Some(Done::Changed { changed }))
                     .map_err(|error| failed(error.to_string()))
             }
+            AccountsStep::Activate { provider, account } => match Account::try_from(account) {
+                Ok(account) => {
+                    let activated = self.held.activate(*provider, account);
+                    if let Ok(true) = activated {
+                        self.engine.set_active_accounts(self.held.active());
+                        self.tell_held_accounts();
+                    }
+                    activated
+                        .map(|changed| Some(Done::Changed { changed }))
+                        .map_err(failed)
+                }
+                Err(_) => Err(WireError {
+                    code: ErrorCode::Unsupported,
+                    message: "this server does not know that kind of account".into(),
+                }),
+            },
             AccountsStep::Unknown => Err(WireError {
                 code: ErrorCode::Unsupported,
                 message: "this server does not know that accounts step".into(),
@@ -404,10 +479,16 @@ impl Server {
         self.reply(client, request, replied);
     }
 
+    /// The accounts held here, and each provider's active one that is not
+    /// its CLI's sign-in, as a window is told them.
+    pub(super) fn held_now(&self) -> (Vec<WireHeldAccount>, Vec<WireActiveAccount>) {
+        (self.held.list((self.clock)()), (&self.held.active()).into())
+    }
+
     /// Tell every window the accounts held here, as they are now.
     pub(super) fn tell_held_accounts(&mut self) {
-        let accounts = self.held.list((self.clock)());
-        self.say(ServerMessage::HeldAccounts { accounts });
+        let (accounts, active) = self.held_now();
+        self.say(ServerMessage::HeldAccounts { accounts, active });
     }
 
     /// Tell every window of each held account that came within a warning

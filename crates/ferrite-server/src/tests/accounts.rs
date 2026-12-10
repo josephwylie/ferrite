@@ -111,7 +111,7 @@ fn step(window: &mut ferrite_client::cockpit::Cockpit, step: AccountsStep) -> io
 
 fn listed(window: &mut ferrite_client::cockpit::Cockpit) -> Vec<AccountId> {
     match step(window, AccountsStep::List).unwrap() {
-        Done::HeldAccounts { accounts } => accounts.into_iter().map(|account| account.id).collect(),
+        Done::HeldAccounts { accounts, .. } => accounts.into_iter().map(|account| account.id).collect(),
         other => panic!("a list answers with the accounts: {other:?}"),
     }
 }
@@ -248,4 +248,126 @@ fn a_step_the_server_does_not_know_is_unsupported() {
     let mut window = cockpit(&harness);
     let error = step(&mut window, AccountsStep::Unknown).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+}
+
+/// Hold `machine`'s Server beside the rest, as the machine "box", and
+/// wait until it is connected and has said its accounts.
+fn hold_box(window: &mut ferrite_client::cockpit::Cockpit, machine: &Harness) -> ferrite_core::MachineId {
+    let id = window.hold(ferrite_client::cockpit::Attach {
+        store: machine.dir.join("desktop"),
+        server: ferrite_client::cockpit::Endpoint::Machine(bridge(machine, &Arc::default())),
+        saved_as: ferrite_core::MachineKey(Some("box".into())),
+        client: peer(),
+        renderer: None,
+        browser: false,
+        driven: false,
+    });
+    pump_until(window, |window| {
+        matches!(window.server(id), Some(ferrite_client::cockpit::ServerState::Attached { .. }))
+    });
+    answered(window, |window| window.account_step(id, AccountsStep::List)).unwrap();
+    id
+}
+
+fn on(window: &mut ferrite_client::cockpit::Cockpit, machine: ferrite_core::MachineId, step: AccountsStep) -> io::Result<Done> {
+    answered(window, |window| window.account_step(machine, step))
+}
+
+fn put_work(token: &str) -> AccountsStep {
+    AccountsStep::Put {
+        id: AccountId::new("work"),
+        provider: Provider::Claude,
+        label: AccountLabel {
+            name: Some("work@example.com".into()),
+            plan: None,
+        },
+        made_ms: ferrite_core::clock::now().timestamp_millis(),
+        token: Withheld::new(token),
+    }
+}
+
+fn activate(account: ferrite_core::account::Account) -> AccountsStep {
+    AccountsStep::Activate {
+        provider: Provider::Claude,
+        account: (&account).into(),
+    }
+}
+
+fn work() -> ferrite_core::account::Account {
+    ferrite_core::account::Account::Held(AccountId::new("work"))
+}
+
+fn token_on(window: &mut ferrite_client::cockpit::Cockpit, machine: ferrite_core::MachineId) -> String {
+    match on(window, machine, AccountsStep::Take { id: AccountId::new("work") }).unwrap() {
+        Done::AccountToken { token, .. } => token.reveal().to_string(),
+        other => panic!("a take answers with the token: {other:?}"),
+    }
+}
+
+/// One press makes an account active on every machine: one that lacks it
+/// is given it from one that holds it first. Pressed again, nothing is
+/// put again, so a token renewed there since stays.
+#[test]
+fn activating_everywhere_puts_a_missing_account_and_twice_changes_nothing() {
+    let (here, _) = accounts_world("active-everywhere");
+    let (elsewhere, _) = accounts_world("active-everywhere-box");
+    let mut window = cockpit(&here);
+    let this = window.first_machine();
+    let other = hold_box(&mut window, &elsewhere);
+    on(&mut window, this, put_work("not-a-real-token")).unwrap();
+    pump_until(&mut window, |window| window.held_accounts(this).len() == 1);
+
+    window.activate_everywhere(Provider::Claude, work());
+    pump_until(&mut window, |window| {
+        !window.activating() && [this, other].iter().all(|machine| window.active_account(*machine, Provider::Claude) == work())
+    });
+    assert_eq!(token_on(&mut window, other), "not-a-real-token", "put there from here");
+    assert_eq!(window.activation_failure(other), None);
+
+    on(&mut window, other, put_work("renewed-there")).unwrap();
+    window.activate_everywhere(Provider::Claude, work());
+    pump_until(&mut window, |window| !window.activating());
+    assert_eq!(token_on(&mut window, other), "renewed-there", "held there already: nothing put again");
+    assert_eq!(on(&mut window, other, activate(work())).unwrap(), Done::Changed { changed: false });
+    assert_eq!(window.active_account(other, Provider::Codex), ferrite_core::account::Account::Cli);
+}
+
+/// A machine that connects after the press is brought into line with
+/// this computer, and so is one whose active account moves away from it.
+#[test]
+fn a_machine_that_connects_later_is_brought_into_line() {
+    let (here, _) = accounts_world("active-later");
+    let (elsewhere, _) = accounts_world("active-later-box");
+    let mut window = cockpit(&here);
+    let this = window.first_machine();
+    on(&mut window, this, put_work("not-a-real-token")).unwrap();
+    on(&mut window, this, activate(work())).unwrap();
+
+    let other = hold_box(&mut window, &elsewhere);
+    pump_until(&mut window, |window| window.active_account(other, Provider::Claude) == work());
+    assert_eq!(token_on(&mut window, other), "not-a-real-token");
+
+    on(&mut window, other, activate(ferrite_core::account::Account::Cli)).unwrap();
+    pump_until(&mut window, |window| {
+        !window.activating() && window.active_account(other, Provider::Claude) == work()
+    });
+}
+
+/// A machine refuses to make active an account it does not hold, naming
+/// it; one it holds and forgets leaves its provider on the CLI's sign-in.
+#[test]
+fn a_machine_refuses_an_account_it_lacks_and_forgets_one_it_removes() {
+    let (harness, _) = accounts_world("active-lacks");
+    let mut window = cockpit(&harness);
+    let this = window.first_machine();
+    let refused = on(&mut window, this, activate(work())).unwrap_err().to_string();
+    assert!(refused.contains("work") && refused.contains("does not hold"), "{refused}");
+
+    on(&mut window, this, put_work("not-a-real-token")).unwrap();
+    assert_eq!(on(&mut window, this, activate(work())).unwrap(), Done::Changed { changed: true });
+    pump_until(&mut window, |window| window.active_account(this, Provider::Claude) == work());
+    on(&mut window, this, AccountsStep::Remove { id: AccountId::new("work") }).unwrap();
+    pump_until(&mut window, |window| {
+        window.active_account(this, Provider::Claude) == ferrite_core::account::Account::Cli
+    });
 }

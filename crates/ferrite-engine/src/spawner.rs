@@ -705,6 +705,7 @@ mod tests {
             label: "mac".into(),
             thread: ThreadId::new(3),
             title: "Release checklist".into(),
+            account: None,
         };
         let reads = |thread, owner, delegated_from| {
             let request = SpawnRequest {
