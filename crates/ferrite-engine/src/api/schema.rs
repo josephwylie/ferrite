@@ -540,14 +540,14 @@ pub struct ThreadStartParams {
     /// (`provider_session`), rather than a new one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<String>,
-    /// Set in the agent's environment, under Ferrite's own, for every
-    /// Session of that provider the Thread has, revived ones too.
+    /// Retired (ADR 0027, amended 2026-12-10): read, so a request that
+    /// sends it still decodes, and ignored. Not offered by the CLI.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(skip)]
     pub env: BTreeMap<String, String>,
-    /// A program the provider's CLI is run through, and its arguments, for
-    /// every Session of that provider: `bwrap --ro-bind <tree> <tree> --`
-    /// runs it where `<tree>` cannot be written.
+    /// Retired with `env`, and ignored.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(skip)]
     pub launcher: Vec<String>,
     /// Whose the Thread is, when not the operator's: `{"task": "<id>"}`
     /// for a Worker, `{"factory": "<project>"}` for a Project's
@@ -571,9 +571,8 @@ pub struct ThreadStartParams {
     /// is refused `widens_cap`. Under it the Server alone sets how far the
     /// agent goes: a start whose `args` set or widen it
     /// (`--dangerously-skip-permissions`, `--allowedTools`, `--yolo`,
-    /// `-c sandbox_mode=…`, …), or that carries an `env` or a `launcher`,
-    /// is refused `widens_cap`, naming it; so is such a revive, and a
-    /// `decision.answer` that remembers a choice.
+    /// `-c sandbox_mode=…`, …) is refused `widens_cap`, naming it; so is
+    /// such a revive, and a `decision.answer` that remembers a choice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<RuntimeMode>,
     /// The Thread on another machine whose agent starts this one to do a
@@ -613,11 +612,13 @@ pub struct ThreadReviveParams {
     /// As `thread.start`'s.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<String>,
-    /// As `thread.start`'s.
+    /// Retired, as `thread.start`'s: read and ignored.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(skip)]
     pub env: BTreeMap<String, String>,
-    /// As `thread.start`'s.
+    /// Retired, as `thread.start`'s: read and ignored.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(skip)]
     pub launcher: Vec<String>,
     /// As `thread.start`'s.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

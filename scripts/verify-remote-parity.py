@@ -291,8 +291,7 @@ def thread_id(result):
 def local_collision(ui):
     project = Path(ui.state["root"]) / "local-project"
     result = BASE.command(ui.output, [ui.state["binary"], "thread", "start", "--cwd", project,
-                            "--provider", "codex", "--title", "LOCAL COLLISION", "--ready",
-                            "--launcher", Path(ui.state["root"]) / "bin/codex"],
+                            "--provider", "codex", "--title", "LOCAL COLLISION", "--ready"],
                  env=BASE.environment(ui.state), cwd=project)
     ui.state["local_collision_thread"] = thread_id(result)
     ui.check("local-collision-thread-created", thread=ui.state["local_collision_thread"])
@@ -366,14 +365,13 @@ def workspace_flow(ui, protocol, screenshot):
     opened = remote_cli(ui, "project", "open", "--cwd", str(project))
     assert "remote-project" in opened.stdout
     started = remote_cli(ui, "thread", "start", "--cwd", str(project), "--provider", "codex",
-                         "--title", "Remote parity " + protocol, "--ready", "--focus",
-                         "--launcher", str(root / "bin/codex"))
+                         "--title", "Remote parity " + protocol, "--ready", "--focus")
     thread = thread_id(started)
     if protocol == "ssh":
         assert thread == ui.state["local_collision_thread"], "Local and remote thread IDs did not collide"
     until(lambda: any(row.get("store") == ui.state["remote_store"] and row.get("cwd") == str(project)
                       and row.get("request", {}).get("method") == "thread/start"
-                      for row in rows(ui.output, "provider-fixture")), "Remote fixture launcher was not proven")
+                      for row in rows(ui.output, "provider-fixture")), "Remote Codex fixture was not proven")
     ui.shot(protocol + "-remote-thread")
     attachment_turn(ui, protocol + "-existing-thread", screenshot, thread)
     attachment_turn(ui, protocol + "-new-thread", screenshot, thread, new=True)

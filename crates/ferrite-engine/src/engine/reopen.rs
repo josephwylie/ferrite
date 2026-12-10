@@ -54,7 +54,7 @@ impl Reopen {
         let snapshot = revival.snapshot();
         let provider = snapshot.provider();
         // The board may still remember the Provider from before a handover.
-        // Its flags, launcher and resume id belong to that Provider alone;
+        // Its flags and resume id belong to that Provider alone;
         // keep the Thread's current conversation and saved launch instead.
         let launch = launch.filter(|launch| {
             launch

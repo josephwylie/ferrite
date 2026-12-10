@@ -179,8 +179,7 @@ pub enum Code {
     LinkedMachinesOff,
     /// A capped Thread (`thread.start`'s `mode`) was asked to carry or
     /// take what would widen how far its agent goes without asking: an
-    /// argument, an `env`, a `launcher`, or an answer that remembers a
-    /// choice. The refusal names it; nothing was started or answered.
+    /// argument, or an answer that remembers a choice. The refusal names it; nothing was started or answered.
     WidensCap,
     /// The Thread started no Delegate with that id (T3's
     /// `task_not_found`).

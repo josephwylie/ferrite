@@ -44,7 +44,7 @@ fn the_composer_box_stands_inside_the_card(cx: &mut TestAppContext) {
 
 /// Solo has no Pane head: the view head in the head row names the Thread
 /// (SPEC §5.2), as the nav's row does. A plan draws no meter in the
-/// chrome (its plan card carries it); the PR/CI chip is not chrome (F-11).
+/// chrome; the PR/CI chip is not chrome (F-11).
 #[gpui::test]
 fn the_solo_thread_is_named_by_the_view_head_and_meters_no_plan(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("head-one-row", 1);
@@ -83,7 +83,7 @@ fn the_solo_thread_is_named_by_the_view_head_and_meters_no_plan(cx: &mut TestApp
         head.bottom() <= px(ferrite_ui::theme::HEAD),
         "in the head row"
     );
-    // The plan reads in its plan card alone, and Main wears no strip.
+    // A plan draws no meter, and Main wears no strip.
     assert!(cx.debug_bounds("tasks-meter-1").is_none(), "no plan meter");
     assert!(cx.debug_bounds("pane-subagent-1").is_none(), "no strip");
     assert!(

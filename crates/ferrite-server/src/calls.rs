@@ -584,9 +584,8 @@ impl Server {
             }
         }
         let provider = params.provider.unwrap_or(self.default_provider);
-        let env: Vec<(String, String)> = params.env.into_iter().collect();
         if params.mode.is_some() {
-            refuse_widening(provider, &params.args, &env, &params.launcher)?;
+            refuse_widening(provider, &params.args)?;
         }
         let (checkout, project) = match &params.project {
             Some(project) => {
@@ -612,8 +611,6 @@ impl Server {
         let launch = Launch {
             launch_provider: params.provider,
             args: params.args,
-            env,
-            launcher: params.launcher,
             resume: params.resume,
             project,
             owner,
@@ -669,14 +666,12 @@ impl Server {
         let launch = Launch {
             launch_provider: params.launch_provider,
             args: params.args,
-            env: params.env.into_iter().collect(),
-            launcher: params.launcher,
             resume: params.resume,
             ..Launch::default()
         };
         // A revive runs the Thread's own Provider (`Engine::reopen`).
         if let Some((provider, _)) = self.engine.cap(thread) {
-            refuse_widening(provider, &launch.args, &launch.env, &launch.launcher)?;
+            refuse_widening(provider, &launch.args)?;
         }
         self.engine
             .revive_with(thread, launch)
@@ -883,13 +878,8 @@ impl Server {
 /// Refused `widens_cap`, naming it, when a capped launch on `provider`
 /// carries what would set or widen how far its agent goes: under a cap
 /// the Server alone sets that.
-pub(super) fn refuse_widening(
-    provider: Provider,
-    args: &[String],
-    env: &[(String, String)],
-    launcher: &[String],
-) -> Result<(), ApiError> {
-    match ferrite_core::runtime_mode::widening(provider, args, env, launcher) {
+pub(super) fn refuse_widening(provider: Provider, args: &[String]) -> Result<(), ApiError> {
+    match ferrite_core::runtime_mode::widening(provider, args) {
         Some(widening) => Err(ApiError::new(Code::WidensCap, widening.to_string())),
         None => Ok(()),
     }

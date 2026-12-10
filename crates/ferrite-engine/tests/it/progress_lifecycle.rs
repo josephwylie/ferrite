@@ -215,7 +215,7 @@ fn scoped_native_progress_roundtrips_without_leaking_to_main_or_restarting_clock
         child.transcript().progress().caption().as_deref(),
         Some("Checking child scope")
     );
-    assert_eq!(child.transcript().current_task(), Some("Check child"));
+    assert_eq!(child.transcript().progress().current_step(), Some("Check child"));
     assert_eq!(
         child
             .transcript()
@@ -250,7 +250,7 @@ fn scoped_native_progress_roundtrips_without_leaking_to_main_or_restarting_clock
     let child = restored.view().subject(&Subject::Subagent(key)).unwrap();
     assert!(child.transcript().progress().caption().is_none());
     assert!(child.transcript().turn_elapsed().is_none());
-    assert_eq!(child.transcript().current_task(), Some("Check child"));
+    assert_eq!(child.transcript().progress().current_step(), Some("Check child"));
     assert_eq!(Instruments::of(child.transcript()).running, 0);
     assert_eq!(child.transcript().blocks().iter().filter(|block| matches!(&block.body, Body::Thinking(text) if text == "**Checking child scope**")).count(), 1);
     assert!(restored.view().main().transcript().blocks().is_empty());

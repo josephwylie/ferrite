@@ -1,7 +1,10 @@
-//! A Thread's launch arguments (`thread.start --args --env --launcher`,
-//! ADR 0030, ADR 0031), saved beside its log as its queue is: a revive,
-//! and so a Server's restart, starts the Thread with them again, as the
-//! safety and profile arguments Projects launches with must.
+//! A Thread's launch arguments (`thread.start --args`, ADR 0030), saved
+//! beside its log as its queue is: a revive, and so a Server's restart,
+//! starts the Thread with them again.
+//!
+//! An `args.json` an earlier Ferrite saved may also hold `env` and
+//! `launcher`, retired with `thread.start`'s (ADR 0027): read, they are
+//! ignored, and the next save drops them.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -12,16 +15,11 @@ use super::AgentLaunch;
 use ferrite_core::provider::Provider;
 use ferrite_core::ThreadId;
 
-/// The arguments, environment and launcher, and the Provider they were
-/// written for.
+/// The arguments, and the Provider they were written for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct LaunchArgs {
     pub provider: Provider,
     pub args: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub env: Vec<(String, String)>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub launcher: Vec<String>,
 }
 
 impl LaunchArgs {
@@ -31,8 +29,6 @@ impl LaunchArgs {
         Self {
             provider,
             args: launch.args.clone(),
-            env: launch.env.clone(),
-            launcher: launch.launcher.clone(),
         }
         .adding()
     }
@@ -105,7 +101,7 @@ impl LaunchArgs {
 
     /// These, when they add anything to Ferrite's own.
     fn adding(self) -> Option<Self> {
-        (!self.args.is_empty() || !self.env.is_empty() || !self.launcher.is_empty()).then_some(self)
+        (!self.args.is_empty()).then_some(self)
     }
 }
 
@@ -138,11 +134,7 @@ fn toml_string(value: &str) -> String {
 /// Provider only.
 pub(super) fn for_provider(saved: Option<&LaunchArgs>, provider: Provider) -> AgentLaunch<'_> {
     match saved {
-        Some(saved) if saved.provider == provider => AgentLaunch {
-            args: &saved.args,
-            env: &saved.env,
-            launcher: &saved.launcher,
-        },
+        Some(saved) if saved.provider == provider => AgentLaunch { args: &saved.args },
         _ => AgentLaunch::default(),
     }
 }
@@ -184,8 +176,6 @@ mod tests {
         LaunchArgs {
             provider,
             args: args.iter().map(|arg| arg.to_string()).collect(),
-            env: Vec::new(),
-            launcher: Vec::new(),
         }
     }
 
@@ -264,6 +254,30 @@ mod tests {
         .unwrap();
         let loaded = load(&path).unwrap().unwrap();
         assert_eq!(loaded.args, ["--dangerously-skip-permissions"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// args.json from before `env` and `launcher` were retired: it still
+    /// loads, its arguments kept and the rest ignored; one with nothing
+    /// else is nothing to start with.
+    #[test]
+    fn a_saved_env_and_launcher_are_ignored() {
+        let dir = std::env::temp_dir().join(format!("ferrite-launch-retired-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("args.json");
+        std::fs::write(
+            &path,
+            r#"{"provider":"codex","args":["--no-daemon"],"env":[["TOOL_DATA_DIR","/data"]],"launcher":["bwrap","--"]}"#,
+        )
+        .unwrap();
+        let loaded = load(&path).unwrap().unwrap();
+        assert_eq!(loaded, launch(Provider::Codex, &["--no-daemon"]));
+        std::fs::write(
+            &path,
+            r#"{"provider":"codex","args":[],"env":[["TOOL_DATA_DIR","/data"]],"launcher":["bwrap","--"]}"#,
+        )
+        .unwrap();
+        assert_eq!(load(&path), Ok(None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

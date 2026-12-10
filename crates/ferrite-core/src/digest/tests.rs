@@ -6,7 +6,7 @@ use crate::activity::{
 };
 use crate::protocol::{WireOutcome, WireStatus, WireSubject};
 use crate::provider::Provider;
-use crate::transcript::{Input, Todos};
+use crate::transcript::Input;
 use crate::{SessionEvent, ThreadId, ToolResult};
 
 /// A Thread's Activity with a live Session, the operator's prompt out.
@@ -309,7 +309,14 @@ fn the_wall_card_folds_progress_result_and_context_lines() {
             },
         }));
     }
-    assert_eq!(transcript.todos(), Some(Todos { done: 3, total: 4 }));
+    let plan = &transcript.progress().plan;
+    assert_eq!(plan.len(), 4);
+    assert_eq!(
+        plan.iter()
+            .filter(|step| step.status == crate::progress::StepStatus::Completed)
+            .count(),
+        3
+    );
     let card = WallCard::of(&transcript, None);
     assert_eq!(card.working.as_str(), "Working");
 

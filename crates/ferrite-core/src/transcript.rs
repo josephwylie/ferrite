@@ -7,7 +7,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::progress::{Phase, Progress, ProgressEvent, StepStatus};
+use crate::progress::{Phase, Progress, ProgressEvent};
 use crate::{Hunk, RateLimitWindow, SessionEvent, ToolResult, TurnOutcome};
 
 mod highlight;
@@ -981,16 +981,6 @@ pub struct Update {
     pub boundary: Option<Boundary>,
 }
 
-/// A Thread's own plan, as it works it. Counted off the tool calls the
-/// provider already makes — `claude` 2.1.243 plans with TaskCreate and marks
-/// work done with TaskUpdate, which is what the committed `todo` capture
-/// shows. A provider that plans some other way simply has none of this.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Todos {
-    pub done: usize,
-    pub total: usize,
-}
-
 /// Latest provider-reported context occupancy and the model's window limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Usage {
@@ -1785,33 +1775,6 @@ impl Transcript {
     /// The Thread's plan, once it has made one.
     pub fn progress(&self) -> &Progress {
         &self.progress
-    }
-
-    pub fn todos(&self) -> Option<Todos> {
-        if self.progress.has_plan {
-            return Some(Todos {
-                done: self
-                    .progress
-                    .plan
-                    .iter()
-                    .filter(|step| step.status == StepStatus::Completed)
-                    .count(),
-                total: self.progress.plan.len(),
-            });
-        }
-        None
-    }
-
-    /// The step the Thread works now, by the tasks strip's reading: the
-    /// first not-yet-finished subject in creation order. The same
-    /// compromise `todos()` documents — completions cannot be matched to
-    /// their steps, so order stands in — and a step created without a
-    /// subject names nothing.
-    pub fn current_task(&self) -> Option<&str> {
-        if self.progress.has_plan {
-            return self.progress.current_step();
-        }
-        None
     }
 
     /// #11: whether this Thread still offers adopting a CLI session — no
@@ -5118,27 +5081,37 @@ mod tests {
         })
     }
 
+    /// The plan's done and total steps.
+    fn counted(transcript: &Transcript) -> (usize, usize) {
+        let plan = &transcript.progress().plan;
+        let done = plan
+            .iter()
+            .filter(|step| step.status == crate::progress::StepStatus::Completed)
+            .count();
+        (done, plan.len())
+    }
+
     #[test]
     fn a_planned_todo_list_is_counted_as_it_is_worked() {
         use crate::progress::StepStatus::*;
         let mut transcript = Transcript::default();
-        assert_eq!(transcript.todos(), None);
+        assert!(!transcript.progress().has_plan);
         for (id, subject) in [("1", "init git"), ("2", "add docs"), ("3", "make dirs")] {
             transcript.apply(native_task(id, subject, Pending));
         }
         transcript.apply(native_task("1", "", Completed));
-        assert_eq!(transcript.todos(), Some(Todos { done: 1, total: 3 }));
+        assert_eq!(counted(&transcript), (1, 3));
         transcript.apply(native_task("2", "", InProgress));
-        assert_eq!(transcript.todos(), Some(Todos { done: 1, total: 3 }));
+        assert_eq!(counted(&transcript), (1, 3));
         transcript.apply(native_task("1", "", Completed));
-        assert_eq!(transcript.todos(), Some(Todos { done: 1, total: 3 }));
+        assert_eq!(counted(&transcript), (1, 3));
     }
 
     #[test]
-    fn the_current_task_is_the_first_unfinished_subject() {
+    fn the_current_step_is_the_first_unfinished_subject() {
         use crate::progress::StepStatus::*;
         let mut transcript = Transcript::default();
-        assert_eq!(transcript.current_task(), None);
+        assert_eq!(transcript.progress().current_step(), None);
         for (id, subject) in [
             ("1", "read the recipe"),
             ("2", "run the suite"),
@@ -5146,13 +5119,13 @@ mod tests {
         ] {
             transcript.apply(native_task(id, subject, Pending));
         }
-        assert_eq!(transcript.current_task(), Some("read the recipe"));
+        assert_eq!(transcript.progress().current_step(), Some("read the recipe"));
         transcript.apply(native_task("1", "", Completed));
-        assert_eq!(transcript.current_task(), Some("run the suite"));
+        assert_eq!(transcript.progress().current_step(), Some("run the suite"));
         for id in ["2", "3"] {
             transcript.apply(native_task(id, "", Completed));
         }
-        assert_eq!(transcript.current_task(), None);
+        assert_eq!(transcript.progress().current_step(), None);
     }
 
     #[test]
@@ -5163,7 +5136,7 @@ mod tests {
         for id in ["1", "2", "3"] {
             transcript.apply(native_task(id, "", Completed));
         }
-        assert_eq!(transcript.todos(), Some(Todos { done: 1, total: 1 }));
+        assert_eq!(counted(&transcript), (1, 1));
     }
 
     #[test]

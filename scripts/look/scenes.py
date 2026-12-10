@@ -22,7 +22,7 @@ Seeding, with no model and no network:
   prompt from fixtures/turns.json: streamed text, thinking, tool steps with
   diffs, subagents, permission and question Decisions, elicitations,
   Ferrite's own next_steps tool, a TodoWrite plan, rate limits. A Thread started
-  with LOOK_SCENE=<name> in its env gets that scene's version of a prompt.
+  with `--look-scene <name>` in its CLI args gets that scene's version of a prompt.
   A turn can hold mid-step until scenes.py touches a signal file. A stand-in
   `codex` (fixtures/bin/codex) only answers --version: it outranks the
   installed Codex, so the model picker shows Ferrite's own Codex list. Both
@@ -299,7 +299,7 @@ class Look:
         if focus:
             args.append("--focus")
         if scene:
-            args += ["--env", json.dumps({"LOOK_SCENE": scene})]
+            args += ["--args=--look-scene", f"--args={scene}"]
         tid = self.run.cli(*args)["thread"]["thread"]
         self.threads[title] = tid
         if prompt:
@@ -1374,13 +1374,6 @@ def palette(look, command):
     time.sleep(0.5)
 
 
-@state("plan-card", "The plan card of a Thread that made a plan (palette: Show plan).", panel=False)
-def s_plan_card(look):
-    side_thread(look, "Plan the corner sizes", "Plan the corner sizes, then fold them.")
-    palette(look, "Show plan")
-    look.run.wait("plan-card")
-
-
 def side_thread(look, title, prompt, until="done", project="Ferrite"):
     """A Thread of its own for one state, shown."""
     look.sidebar()
@@ -1796,7 +1789,7 @@ def prepare(look, sid, panel):
     for _ in range(3):
         up = [s for s in ("context-menu", "palette", "settings-card", "lightbox", "find-bar", "mode-menu",
                           "model-picker", "plan-usage-card", "choice-menu", "answer-menu", "decision-allow-menu",
-                          "composer-menu-drawer", "shortcuts-sheet", "project-editor-card", "plan-card",
+                          "composer-menu-drawer", "shortcuts-sheet", "project-editor-card",
                           "session-controls-card", "background-dialog", "rename-field", "cite-comment-field",
                           "selection-reply", "review-comment-field", "review-base-picker", "review", "new-task-card",
                           "task-panel", "factory-board", "prs-board") if run.find(s)]

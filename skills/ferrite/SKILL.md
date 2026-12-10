@@ -253,9 +253,9 @@ Thread stops them too; an interrupt does not.
 and its background commands, its queued prompts going back to its Composer.
 `thread close` parks a Thread: its agent stops, its history stays.
 `"$F" thread revive 14 --resume <provider_session>` starts a parked
-Thread's agent again in place, keeping its id (`--args`, `--env` and
-`--launcher` as `thread start` takes them; without `--resume` it starts a
-new conversation under the Thread's history).
+Thread's agent again in place, keeping its id (`--args` as `thread start`
+takes them; without `--resume` it starts a new conversation under the
+Thread's history).
 `worktree remove` removes a worktree by its directory (a Thread's
 `worktree`), parking the Threads in it; its branch stays. It is never
 forced: a worktree with modified or untracked files is refused

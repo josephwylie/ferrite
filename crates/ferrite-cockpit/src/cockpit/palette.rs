@@ -663,7 +663,6 @@ impl CockpitView {
         let pr = facts.and_then(|facts| facts.pr.reading.as_ref());
         let checks = pr.is_some_and(|pr| pr.checks.is_some());
         let watch = focused.and_then(|thread| self.pr_watch_target(thread, cx));
-        let plan = open.is_some_and(|open| open.transcript().todos().is_some());
         let size = self.prefs.settings.reading_size;
         let mut rows: Vec<PaletteRow> = Vec::new();
         let mut add =
@@ -983,7 +982,6 @@ impl CockpitView {
             None,
             Command::UnwatchPr,
         );
-        add(plan, "Show plan".into(), "", None, Command::ShowPlan);
         add(
             !self.cli_updates.ready().is_empty(),
             "Update CLIs".into(),
@@ -1207,7 +1205,6 @@ impl CockpitView {
                     self.watch_pr(thread, url, command == Command::WatchPr, cx);
                 }
             }
-            Command::ShowPlan => self.open_plan(window, cx),
             Command::UpdateClis => self.install_cli_updates(cx),
             Command::ImportSession => {
                 let into = self.import_target(cx);

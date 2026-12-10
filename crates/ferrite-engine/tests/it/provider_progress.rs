@@ -183,8 +183,8 @@ mod tests {
             ],
         ));
         assert!(
-            t.todos().is_some(),
-            "Provider plan absent from progress instruments"
+            t.progress().has_plan,
+            "Provider plan absent from progress"
         );
     }
     #[test]
@@ -379,10 +379,14 @@ mod tests {
                 receipt(json!({"success":true,"taskId":"42","statusChange":{"to":"completed"}})),
             ],
         ));
-        assert_eq!(t.current_task(), Some("Verify UI"));
+        assert_eq!(t.progress().current_step(), Some("Verify UI"));
+        let plan = &t.progress().plan;
+        assert_eq!(plan.len(), 2);
         assert_eq!(
-            t.todos(),
-            Some(ferrite_core::transcript::Todos { done: 1, total: 2 })
+            plan.iter()
+                .filter(|step| step.status == ferrite_core::progress::StepStatus::Completed)
+                .count(),
+            1
         );
         for id in ["42", "93"] {
             t.apply(Input::Event(SessionEvent::Progress {
@@ -394,8 +398,9 @@ mod tests {
                 },
             }));
         }
-        assert_eq!(t.current_task(), None);
-        assert_eq!(t.todos().unwrap().total, 0);
+        assert_eq!(t.progress().current_step(), None);
+        assert!(t.progress().has_plan);
+        assert!(t.progress().plan.is_empty());
     }
 
     #[test]

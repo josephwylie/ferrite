@@ -159,7 +159,6 @@ pub(crate) enum Command {
     /// `Watch for changes` and `Stop watching`.
     WatchPr,
     UnwatchPr,
-    ShowPlan,
     UpdateClis,
     UpdateFerrite,
     DiscardDraft,

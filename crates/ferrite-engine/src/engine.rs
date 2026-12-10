@@ -86,12 +86,6 @@ pub struct Launch {
     /// Extra arguments for the provider's CLI, after Ferrite's own, for
     /// every Session of that provider while the Thread is open.
     pub args: Vec<String>,
-    /// Set in the agent's environment, under Ferrite's own, for every
-    /// Session of that provider.
-    pub env: Vec<(String, String)>,
-    /// A program the provider's CLI is run through, and its arguments
-    /// (`bwrap … --`): the CLI and its arguments follow them.
-    pub launcher: Vec<String>,
     /// The provider's own id of a conversation to carry on.
     pub resume: Option<String>,
     /// The Project the Thread joins when its checkout is a directory inside
@@ -168,17 +162,13 @@ pub struct SpawnRequest<'a> {
     pub delegated_from: Option<&'a ferrite_core::DelegatedFrom>,
 }
 
-/// What a Session starts with beyond Ferrite's own (`thread.start --args
-/// --env --launcher`, ADR 0030, ADR 0031).
+/// What a Session starts with beyond Ferrite's own (`thread.start --args`,
+/// ADR 0030).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AgentLaunch<'a> {
     /// Extra arguments for the provider's CLI, after Ferrite's own: what
     /// the operator's safety settings add, a model flag.
     pub args: &'a [String],
-    /// Set in the agent's environment, under Ferrite's own.
-    pub env: &'a [(String, String)],
-    /// The program the CLI is run through, and its arguments.
-    pub launcher: &'a [String],
 }
 
 fn project_additional_directories(
@@ -651,8 +641,7 @@ struct Thread {
     /// replacement Session drops it, since its answer would be the old
     /// Session's.
     tuning: Option<Tuning>,
-    /// The extra CLI arguments, environment and launcher the Thread was
-    /// started with, and the Provider they were written for
+    /// The extra CLI arguments the Thread was started with, and the Provider they were written for
     /// (`thread.start`). Every Session of that Provider starts with them;
     /// saved, so a revive does too (`launch_args`).
     agent_args: Option<launch_args::LaunchArgs>,
@@ -2494,7 +2483,7 @@ impl Engine {
     }
 
     /// Reopen a parked Thread as `launch` says (`thread.revive`, ADR 0031):
-    /// its arguments, environment and launcher replace the saved ones, and
+    /// its arguments replace the saved ones, and
     /// its Session carries on `launch.resume`'s conversation, or starts a
     /// new one under the Thread's history when there is none. The Thread
     /// keeps its id, as a Herdr pane does when its agent is started again.

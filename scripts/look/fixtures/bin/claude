@@ -79,7 +79,7 @@ class Session:
         with open(os.path.join(FIXTURES, "turns.json")) as f:
             script = json.loads(f.read().replace("{cwd}", self.cwd.replace("\\", "/")))
         self.turns, self.blocks = script["turns"], script.get("blocks", {})
-        self.scene = os.environ.get("LOOK_SCENE", "")
+        self.scene = flag(argv, "--look-scene", "")
         self.signals = os.environ.get("LOOK_SIGNALS", "")
         with open(os.path.join(FIXTURES, "initialize.json")) as f:
             self.initialize = json.load(f)
@@ -193,7 +193,7 @@ class Session:
 
     def pick(self, prompt):
         """The turn whose `match` is the longest found in the prompt, a turn
-        for this Thread's LOOK_SCENE first."""
+        for this Thread's --look-scene first."""
         best, rank = None, (-1, -1)
         for turn in self.turns:
             if turn.get("scene") not in (None, self.scene):

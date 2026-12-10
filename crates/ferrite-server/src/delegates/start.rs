@@ -298,7 +298,7 @@ mod tests {
         let codex = parent(Provider::Codex, Some("gpt-5.5"), Some("xhigh")).args();
         assert_eq!(codex, ["-m", "gpt-5.5", "-c", "model_reasoning_effort=xhigh"]);
         for (provider, args) in [(Provider::Claude, claude), (Provider::Codex, codex)] {
-            assert!(ferrite_core::runtime_mode::widening(provider, &args, &[], &[]).is_none());
+            assert!(ferrite_core::runtime_mode::widening(provider, &args).is_none());
         }
         assert!(parent(Provider::Codex, None, None).args().is_empty());
     }
