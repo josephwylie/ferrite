@@ -1,4 +1,4 @@
-   Compiling ferrite-core v0.4.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/crates/ferrite-core)
+   Compiling ferrite-core v0.4.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/crates/ferrite-core)
 warning: variable does not need to be mutable
    --> crates/ferrite-core/src/server/tests/drive.rs:121:13
     |

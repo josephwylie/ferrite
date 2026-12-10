@@ -216,11 +216,11 @@ mod tests {
     use super::*;
 
     fn windows() -> Spelling {
-        Spelling::new(r"C:\Users\josep", true)
+        Spelling::new(r"C:\Users\operator", true)
     }
 
     fn linux() -> Spelling {
-        Spelling::new("/home/josep", false)
+        Spelling::new("/home/operator", false)
     }
 
     const PLUGINS: &str = r#"{
@@ -229,13 +229,13 @@ mod tests {
     "pstack@cursor-plugins": [
       {
         "scope": "user",
-        "installPath": "C:\\Users\\josep\\.claude\\plugins\\cache\\cursor-plugins\\pstack\\0.15.47",
+        "installPath": "C:\\Users\\operator\\.claude\\plugins\\cache\\cursor-plugins\\pstack\\0.15.47",
         "version": "0.15.47",
-        "note": "C:\\Users\\joseph\\elsewhere"
+        "note": "C:\\Users\\operatorh\\elsewhere"
       }
     ]
   },
-  "C:\\Users\\josep\\as-a-key": "C:\\Users\\josep"
+  "C:\\Users\\operator\\as-a-key": "C:\\Users\\operator"
 }"#;
 
     #[test]
@@ -243,12 +243,12 @@ mod tests {
         let carried = portable(PLUGINS.as_bytes(), &windows());
         let text = String::from_utf8(carried.clone()).unwrap();
         assert!(text.contains(r#""installPath": "<home>/.claude/plugins/cache/cursor-plugins/pstack/0.15.47""#), "{text}");
-        assert!(text.contains(r#""note": "C:\\Users\\joseph\\elsewhere""#), "a longer name is not the home");
-        assert!(text.contains(r#""C:\\Users\\josep\\as-a-key": "<home>""#), "a key is kept, its value is not");
+        assert!(text.contains(r#""note": "C:\\Users\\operatorh\\elsewhere""#), "a longer name is not the home");
+        assert!(text.contains(r#""C:\\Users\\operator\\as-a-key": "<home>""#), "a key is kept, its value is not");
 
         let on_linux = expand(&carried, &linux());
         let text = String::from_utf8(on_linux.clone()).unwrap();
-        assert!(text.contains(r#""installPath": "/home/josep/.claude/plugins/cache/cursor-plugins/pstack/0.15.47""#), "{text}");
+        assert!(text.contains(r#""installPath": "/home/operator/.claude/plugins/cache/cursor-plugins/pstack/0.15.47""#), "{text}");
         assert_eq!(portable(&on_linux, &linux()), carried, "Linux reads it as the same file");
 
         let back = expand(&portable(&on_linux, &linux()), &windows());
@@ -257,58 +257,58 @@ mod tests {
 
     #[test]
     fn windows_reads_its_home_in_any_case_and_either_separator() {
-        let json = br#"["c:\\users\\JOSEP\\a", "C:/Users/josep/b", "C:\\Users\\josep"]"#;
+        let json = br#"["c:\\users\\OPERATOR\\a", "C:/Users/operator/b", "C:\\Users\\operator"]"#;
         assert_eq!(portable(json, &windows()), br#"["<home>/a", "<home>/b", "<home>"]"#.to_vec());
     }
 
     #[test]
     fn only_where_a_path_starts_is_the_home_rewritten() {
-        let json = br#"{"a": "/home/josep", "b": "/home/josep/x y", "c": "/home/josepine", "d": "x /home/josep", "e": ["/home/josep/l"], "f": 3, "g": "say \"hi\" /home/josep", "h": "~/bin/status", "i": "/mnt/home/josep/x", "j": "--config=/home/josep/c"}"#;
+        let json = br#"{"a": "/home/operator", "b": "/home/operator/x y", "c": "/home/operatorine", "d": "x /home/operator", "e": ["/home/operator/l"], "f": 3, "g": "say \"hi\" /home/operator", "h": "~/bin/status", "i": "/mnt/home/operator/x", "j": "--config=/home/operator/c"}"#;
         let carried = String::from_utf8(portable(json, &linux())).unwrap();
         assert_eq!(
             carried,
-            r#"{"a": "<home>", "b": "<home>/x y", "c": "/home/josepine", "d": "x <home>", "e": ["<home>/l"], "f": 3, "g": "say \"hi\" <home>", "h": "~/bin/status", "i": "/mnt/home/josep/x", "j": "--config=<home>/c"}"#
+            r#"{"a": "<home>", "b": "<home>/x y", "c": "/home/operatorine", "d": "x <home>", "e": ["<home>/l"], "f": 3, "g": "say \"hi\" <home>", "h": "~/bin/status", "i": "/mnt/home/operator/x", "j": "--config=<home>/c"}"#
         );
         let on_windows = String::from_utf8(expand(carried.as_bytes(), &windows())).unwrap();
         assert!(on_windows.contains(r#""h": "~/bin/status""#), "a ~ the operator wrote is theirs: {on_windows}");
-        assert!(on_windows.contains(r#""j": "--config=C:\\Users\\josep\\c""#), "{on_windows}");
+        assert!(on_windows.contains(r#""j": "--config=C:\\Users\\operator\\c""#), "{on_windows}");
     }
 
     #[test]
     fn a_hook_command_finds_the_home_anywhere_in_it_in_either_spelling() {
         let hooks = [
-            r#"{"command": "node \"C:\\Users\\josep\\.claude\\hooks\\a.js\" --x"}"#,
-            r#"{"command": "node \"C:/Users/josep/.claude/hooks/a.js\" --x"}"#,
-            r#"{"command": "node \"C:\\\\Users\\\\josep\\\\.claude\\\\hooks\\\\a.js\" --x"}"#,
+            r#"{"command": "node \"C:\\Users\\operator\\.claude\\hooks\\a.js\" --x"}"#,
+            r#"{"command": "node \"C:/Users/operator/.claude/hooks/a.js\" --x"}"#,
+            r#"{"command": "node \"C:\\\\Users\\\\operator\\\\.claude\\\\hooks\\\\a.js\" --x"}"#,
         ];
         for hook in hooks {
             let carried = String::from_utf8(portable(hook.as_bytes(), &windows())).unwrap();
             assert_eq!(carried, r#"{"command": "node \"<home>/.claude/hooks/a.js\" --x"}"#, "{hook}");
             let on_linux = String::from_utf8(expand(carried.as_bytes(), &linux())).unwrap();
-            assert_eq!(on_linux, r#"{"command": "node \"/home/josep/.claude/hooks/a.js\" --x"}"#);
+            assert_eq!(on_linux, r#"{"command": "node \"/home/operator/.claude/hooks/a.js\" --x"}"#);
         }
         let back = String::from_utf8(expand(&portable(hooks[0].as_bytes(), &windows()), &windows())).unwrap();
         assert_eq!(back, hooks[0], "a Windows hook comes back as it was");
-        let two = br#"{"command": "C:\\Users\\josep\\bin\\run.exe C:\\Users\\josep\\a C:\\Users\\josephine\\b"}"#;
+        let two = br#"{"command": "C:\\Users\\operator\\bin\\run.exe C:\\Users\\operator\\a C:\\Users\\operatorhine\\b"}"#;
         let carried = String::from_utf8(portable(two, &windows())).unwrap();
-        assert_eq!(carried, r#"{"command": "<home>/bin/run.exe <home>/a C:\\Users\\josephine\\b"}"#);
+        assert_eq!(carried, r#"{"command": "<home>/bin/run.exe <home>/a C:\\Users\\operatorhine\\b"}"#);
     }
 
     /// Only the entry of a list that starts at the home is rewritten, its
     /// separators with it; the entries around it are left as written.
     #[test]
     fn a_list_rewrites_only_the_entry_at_the_home() {
-        let unix = br#"{"PATH": "/usr/bin:/home/josep/bin:/opt/x", "one": "/home/josep/bin:/home/josep/b c"}"#;
+        let unix = br#"{"PATH": "/usr/bin:/home/operator/bin:/opt/x", "one": "/home/operator/bin:/home/operator/b c"}"#;
         let carried = String::from_utf8(portable(unix, &linux())).unwrap();
         assert_eq!(carried, r#"{"PATH": "/usr/bin:<home>/bin:/opt/x", "one": "<home>/bin:<home>/b c"}"#);
         let on_windows = String::from_utf8(expand(carried.as_bytes(), &windows())).unwrap();
         assert_eq!(
             on_windows,
-            r#"{"PATH": "/usr/bin:C:\\Users\\josep\\bin:/opt/x", "one": "C:\\Users\\josep\\bin:C:\\Users\\josep\\b c"}"#
+            r#"{"PATH": "/usr/bin:C:\\Users\\operator\\bin:/opt/x", "one": "C:\\Users\\operator\\bin:C:\\Users\\operator\\b c"}"#
         );
         assert_eq!(String::from_utf8(portable(on_windows.as_bytes(), &windows())).unwrap(), carried, "the same file on both");
 
-        let windows_path = br#"{"Path": "C:\\Windows;C:\\Users\\josep\\bin;D:\\x"}"#;
+        let windows_path = br#"{"Path": "C:\\Windows;C:\\Users\\operator\\bin;D:\\x"}"#;
         let carried = String::from_utf8(portable(windows_path, &windows())).unwrap();
         assert_eq!(carried, r#"{"Path": "C:\\Windows;<home>/bin;D:\\x"}"#);
     }
@@ -327,7 +327,7 @@ mod tests {
 
     #[test]
     fn what_is_not_json_comes_back_as_it_was() {
-        let torn = br#"{"a": "/home/josep/x", "b": "/home/jo"#;
+        let torn = br#"{"a": "/home/operator/x", "b": "/home/jo"#;
         assert_eq!(portable(torn, &linux()), br#"{"a": "<home>/x", "b": "/home/jo"#.to_vec());
     }
 }

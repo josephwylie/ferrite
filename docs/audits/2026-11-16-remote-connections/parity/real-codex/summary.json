@@ -16,7 +16,7 @@
       "thread": "1",
       "remote_image": "/private/tmp/ferrite-remote-fovutuc4/remote/threads/attachments/c8030238493fd7fa97c7d4cd50ff47798da898051f537faffde35341163dc4c6/real-codex-before-prompt-1470x923.png",
       "image_sha256": "c8030238493fd7fa97c7d4cd50ff47798da898051f537faffde35341163dc4c6",
-      "provider_executable": "/Users/josephwylie/.nvm/versions/node/v25.9.0/bin/codex",
+      "provider_executable": "/Users/operator/.nvm/versions/node/v25.9.0/bin/codex",
       "launcher_wrapper": "/private/tmp/ferrite-remote-fovutuc4/bin/real-codex",
       "remote_store": "/private/tmp/ferrite-remote-fovutuc4/remote/threads",
       "completed": {
@@ -56,7 +56,7 @@
     {
       "time": 1794837354.858721,
       "kind": "screenshot",
-      "path": "/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/docs/audits/2026-11-16-remote-connections/parity/real-codex/real-codex-before-prompt-1470x923.png",
+      "path": "/Users/operator/Desktop/Projects/ferrite-remote-connections/docs/audits/2026-11-16-remote-connections/parity/real-codex/real-codex-before-prompt-1470x923.png",
       "sha256": "c8030238493fd7fa97c7d4cd50ff47798da898051f537faffde35341163dc4c6",
       "logical_viewport": [
         1470,
@@ -82,7 +82,7 @@
     {
       "time": 1794837356.558218,
       "kind": "screenshot",
-      "path": "/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/docs/audits/2026-11-16-remote-connections/parity/real-codex/real-codex-attachment-ready-1470x923.png",
+      "path": "/Users/operator/Desktop/Projects/ferrite-remote-connections/docs/audits/2026-11-16-remote-connections/parity/real-codex/real-codex-attachment-ready-1470x923.png",
       "sha256": "8d5d12a4406df18912407eae0fbec46d18fb4cbdcf2767a7ebbe61927b3e1160",
       "logical_viewport": [
         1470,
@@ -108,7 +108,7 @@
     {
       "time": 1794837359.370068,
       "kind": "screenshot",
-      "path": "/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/docs/audits/2026-11-16-remote-connections/parity/real-codex/real-codex-running-1470x923.png",
+      "path": "/Users/operator/Desktop/Projects/ferrite-remote-connections/docs/audits/2026-11-16-remote-connections/parity/real-codex/real-codex-running-1470x923.png",
       "sha256": "08d955387daf92797390eb1f71d773aa53a80c0984431d56be1c865a48f45152",
       "logical_viewport": [
         1470,
@@ -134,7 +134,7 @@
     {
       "time": 1794837368.561704,
       "kind": "screenshot",
-      "path": "/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/docs/audits/2026-11-16-remote-connections/parity/real-codex/real-codex-completed-1470x923.png",
+      "path": "/Users/operator/Desktop/Projects/ferrite-remote-connections/docs/audits/2026-11-16-remote-connections/parity/real-codex/real-codex-completed-1470x923.png",
       "sha256": "c9b258e5fe059f15596ea7e52d78fe19fad75998dcca0d87ba1a6596fb27a41a",
       "logical_viewport": [
         1470,

@@ -157,8 +157,8 @@
    Compiling notify v9.0.0-rc.5
    Compiling fff-notify-debouncer-full v0.9.4
    Compiling fff-search v0.11.0
-   Compiling ferrite-reviewr v0.46.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/crates/ferrite-reviewr)
-   Compiling ferrite-core v0.4.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/crates/ferrite-core)
+   Compiling ferrite-reviewr v0.46.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/crates/ferrite-reviewr)
+   Compiling ferrite-core v0.4.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/crates/ferrite-core)
 warning: unused import: `Write`
  --> crates/ferrite-core/src/machine/remote.rs:3:27
   |

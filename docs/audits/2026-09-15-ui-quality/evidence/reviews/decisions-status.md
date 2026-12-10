@@ -1,6 +1,6 @@
 # Ferrite UI quality — native Group, Question, status fixtures
 
-Current source: `/Users/josephwylie/Desktop/Projects/ferrite/.worktrees/ux-audit-2026-09-14`. Only a disposable copy changed at `/tmp/ferrite-ui-decisions-fpg0q4yc`. No product source changes, real provider requests, user store reads, or live GUI control.
+Current source: `/Users/operator/Desktop/Projects/ferrite/.worktrees/ux-audit-2026-09-14`. Only a disposable copy changed at `/tmp/ferrite-ui-decisions-fpg0q4yc`. No product source changes, real provider requests, user store reads, or live GUI control.
 
 ## Native captures and reproduction
 
@@ -20,7 +20,7 @@ PNGs are native 2× framebuffer captures. `manifest.json` records pixel dimensio
 Exact final command, run in `/tmp/ferrite-ui-decisions-fpg0q4yc`:
 
 ```sh
-CARGO_TARGET_DIR=/Users/josephwylie/Desktop/Projects/ferrite/target cargo run -p ferrite --features visual-reference -- --visual-reference /tmp/ferrite-ui-fixtures 2>&1 | tee /tmp/ferrite-ui-capture-final.log
+CARGO_TARGET_DIR=/Users/operator/Desktop/Projects/ferrite/target cargo run -p ferrite --features visual-reference -- --visual-reference /tmp/ferrite-ui-fixtures 2>&1 | tee /tmp/ferrite-ui-capture-final.log
 ```
 
 Result: compilation succeeded in 4.63 seconds, six `CAPTURE` lines, all six PNGs inspected or handed to the owning audit agent. Initial build/capture succeeded in 10.11 seconds. Full logs: `/tmp/ferrite-ui-capture.log`, `/tmp/ferrite-ui-capture-final.log`. Complete disposable harness diff: `/tmp/ferrite-ui-capture.patch`. No new test suite was created for this extension.

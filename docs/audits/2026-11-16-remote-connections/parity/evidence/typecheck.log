@@ -5,7 +5,7 @@
     Checking subtle v2.6.1
     Checking ring v0.17.14
     Checking httpdate v1.0.3
-    Checking taffy v0.13.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/vendor/taffy)
+    Checking taffy v0.13.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/vendor/taffy)
     Checking sha1 v0.10.7
     Checking data-encoding v2.11.1
     Checking rand_core v0.6.4
@@ -18,8 +18,8 @@
     Checking rand v0.8.7
     Checking glob v0.3.4
     Checking shlex v1.3.0
-   Compiling ferrite-cockpit v0.4.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/crates/ferrite-cockpit)
-   Compiling ferrite v0.4.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/crates/ferrite)
+   Compiling ferrite-cockpit v0.4.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/crates/ferrite-cockpit)
+   Compiling ferrite v0.4.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/crates/ferrite)
     Checking rustls-webpki v0.103.15
     Checking bitflags v2.13.1
     Checking erased-serde v0.4.10
@@ -95,7 +95,7 @@
     Checking objc2-core-video v0.3.2
     Checking gpui-pre-media v0.3.3
     Checking async-signal v0.2.14
-    Checking gpui-pre v0.3.3 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/vendor/gpui-pre)
+    Checking gpui-pre v0.3.3 (/Users/operator/Desktop/Projects/ferrite-remote-connections/vendor/gpui-pre)
     Checking rustls-platform-verifier v0.7.0
     Checking tower v0.5.3
     Checking objc2-core-services v0.3.2
@@ -145,7 +145,7 @@
     Checking keyring v3.6.3
     Checking rustix-openpty v0.2.0
     Checking vte v0.15.0
-    Checking ferrite-focus-notify v0.8.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/crates/ferrite-focus-notify)
+    Checking ferrite-focus-notify v0.8.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/crates/ferrite-focus-notify)
     Checking axum v0.8.9
     Checking portable-pty v0.9.0
     Checking alacritty_terminal v0.26.0
@@ -159,21 +159,21 @@
     Checking objc2-user-notifications v0.3.2
     Checking gpui-pre-reqwest v0.12.15
     Checking tokio-tungstenite v0.28.0
-    Checking ferrite-reviewr v0.46.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/crates/ferrite-reviewr)
+    Checking ferrite-reviewr v0.46.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/crates/ferrite-reviewr)
     Checking objc2-app-kit v0.3.2
     Checking gpui-pre-reqwest-client v0.3.3
-    Checking ferrite-core v0.4.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/crates/ferrite-core)
+    Checking ferrite-core v0.4.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/crates/ferrite-core)
     Checking gpui-pre-apple v0.3.3
     Checking gpui-kit-assets v0.6.0
-    Checking gpui-pre-macos v0.3.3 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/vendor/gpui-pre-macos)
+    Checking gpui-pre-macos v0.3.3 (/Users/operator/Desktop/Projects/ferrite-remote-connections/vendor/gpui-pre-macos)
     Checking gpui-pre-platform v0.3.3
-    Checking gpui-base v0.6.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/vendor/gpui-base)
-    Checking gpui-component v0.6.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/vendor/gpui-component)
+    Checking gpui-base v0.6.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/vendor/gpui-base)
+    Checking gpui-component v0.6.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/vendor/gpui-component)
     Checking gpui-kit v0.6.0
-    Checking ferrite-ui v0.4.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/crates/ferrite-ui)
-    Checking ferrite-terminal v0.4.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/crates/ferrite-terminal)
-    Checking ferrite-pane v0.4.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/crates/ferrite-pane)
-    Checking ferrite-frame v0.4.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/crates/ferrite-frame)
+    Checking ferrite-ui v0.4.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/crates/ferrite-ui)
+    Checking ferrite-terminal v0.4.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/crates/ferrite-terminal)
+    Checking ferrite-pane v0.4.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/crates/ferrite-pane)
+    Checking ferrite-frame v0.4.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/crates/ferrite-frame)
 warning: unreachable pattern
    --> crates/ferrite-pane/src/link_target.rs:165:40
     |

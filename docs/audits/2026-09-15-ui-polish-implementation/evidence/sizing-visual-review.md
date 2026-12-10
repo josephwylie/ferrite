@@ -33,7 +33,7 @@ These are native-renderer captures of synthetic state, with native input dispatc
 
 ## Disposable capture fixture
 
-Worktree: /Users/josephwylie/Desktop/Projects/ferrite/.worktrees/polish-sizing-qa-2026-09-18
+Worktree: /Users/operator/Desktop/Projects/ferrite/.worktrees/polish-sizing-qa-2026-09-18
 Only modified file: crates/ferrite/src/visual_reference.rs.
 Fixture backup: /tmp/ferrite-sizing-native-fixture-2026-09-18.rs.
 Reproduction patch based on 051ed18: /tmp/ferrite-sizing-native-fixture-2026-09-18.patch.
@@ -44,13 +44,13 @@ The harness uses synthetic Session behavior, no external CLI spawner, disabled a
 Build/capture from the disposable worktree, after acquiring root's exclusive shared-target build slot:
 
 ```sh
-CARGO_TARGET_DIR=/Users/josephwylie/Desktop/Projects/ferrite/target cargo run -p ferrite --locked --features visual-reference -- --visual-reference /tmp/ferrite-sizing-after-2026-09-18
+CARGO_TARGET_DIR=/Users/operator/Desktop/Projects/ferrite/target cargo run -p ferrite --locked --features visual-reference -- --visual-reference /tmp/ferrite-sizing-after-2026-09-18
 ```
 
 After compilation, real native hold mode:
 
 ```sh
-FERRITE_POLISH_HOLD=settings-narrow /Users/josephwylie/Desktop/Projects/ferrite/target/debug/ferrite --visual-reference /tmp/ferrite-sizing-live
+FERRITE_POLISH_HOLD=settings-narrow /Users/operator/Desktop/Projects/ferrite/target/debug/ferrite --visual-reference /tmp/ferrite-sizing-live
 ```
 
 Other hold modes include project-many, question-expanded, rail-overflow, draft-grow, lists-large, lists-table-narrow, and code-narrow. FERRITE_POLISH_FILTER chooses a scenario substring; FERRITE_POLISH_SCROLL=x,y,dy and FERRITE_POLISH_CLICK=x,y dispatch native input after the initial layout settles.
@@ -58,11 +58,11 @@ Other hold modes include project-many, question-expanded, rail-overflow, draft-g
 Exact interaction reproduction commands, also from the disposable worktree:
 
 ```sh
-FERRITE_POLISH_FILTER=rail-overflow FERRITE_POLISH_SCROLL=38,275,-2400 /Users/josephwylie/Desktop/Projects/ferrite/target/debug/ferrite --visual-reference /tmp/ferrite-sizing-interaction-2026-09-18/rail-scrolled
-FERRITE_POLISH_FILTER=project-many FERRITE_POLISH_SCROLL=300,300,-2400 /Users/josephwylie/Desktop/Projects/ferrite/target/debug/ferrite --visual-reference /tmp/ferrite-sizing-interaction-2026-09-18/project-scrolled
-FERRITE_POLISH_FILTER=settings-narrow FERRITE_POLISH_CLICK=369,387 /Users/josephwylie/Desktop/Projects/ferrite/target/debug/ferrite --visual-reference /tmp/ferrite-sizing-interaction-2026-09-18/effort-menu
-FERRITE_POLISH_FILTER=draft-grow FERRITE_POLISH_SCROLL=420,200,-1200 /Users/josephwylie/Desktop/Projects/ferrite/target/debug/ferrite --visual-reference /tmp/ferrite-sizing-interaction-2026-09-18/queue-scrolled
-FERRITE_POLISH_FILTER=question-expanded FERRITE_POLISH_SCROLL=550,250,-1200 /Users/josephwylie/Desktop/Projects/ferrite/target/debug/ferrite --visual-reference /tmp/ferrite-sizing-interaction-2026-09-18/question-scrolled
+FERRITE_POLISH_FILTER=rail-overflow FERRITE_POLISH_SCROLL=38,275,-2400 /Users/operator/Desktop/Projects/ferrite/target/debug/ferrite --visual-reference /tmp/ferrite-sizing-interaction-2026-09-18/rail-scrolled
+FERRITE_POLISH_FILTER=project-many FERRITE_POLISH_SCROLL=300,300,-2400 /Users/operator/Desktop/Projects/ferrite/target/debug/ferrite --visual-reference /tmp/ferrite-sizing-interaction-2026-09-18/project-scrolled
+FERRITE_POLISH_FILTER=settings-narrow FERRITE_POLISH_CLICK=369,387 /Users/operator/Desktop/Projects/ferrite/target/debug/ferrite --visual-reference /tmp/ferrite-sizing-interaction-2026-09-18/effort-menu
+FERRITE_POLISH_FILTER=draft-grow FERRITE_POLISH_SCROLL=420,200,-1200 /Users/operator/Desktop/Projects/ferrite/target/debug/ferrite --visual-reference /tmp/ferrite-sizing-interaction-2026-09-18/queue-scrolled
+FERRITE_POLISH_FILTER=question-expanded FERRITE_POLISH_SCROLL=550,250,-1200 /Users/operator/Desktop/Projects/ferrite/target/debug/ferrite --visual-reference /tmp/ferrite-sizing-interaction-2026-09-18/question-scrolled
 ```
 
 All 25 final native captures completed successfully. Re-inspection confirmed one current compact caption, complete elapsed time, preserved prior tool history, and intact queue/editor/actions. All five interaction frames passed their geometry/reachability checks. No unresolved sizing or layout issue was found in the reviewed final states. Cargo slot released; no QA build or capture process remains running.

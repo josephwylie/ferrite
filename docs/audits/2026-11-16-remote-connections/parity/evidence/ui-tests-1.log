@@ -35,7 +35,7 @@
    Compiling core-video v0.5.2
    Compiling tiny-skia v0.11.4
    Compiling gpui-pre-http-client v0.3.3
-   Compiling gpui-pre v0.3.3 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/vendor/gpui-pre)
+   Compiling gpui-pre v0.3.3 (/Users/operator/Desktop/Projects/ferrite-remote-connections/vendor/gpui-pre)
    Compiling pathfinder_geometry v0.5.1
    Compiling tokio v1.53.1
    Compiling polling v3.11.0
@@ -50,7 +50,7 @@
    Compiling tokio-rustls v0.26.4
    Compiling h2 v0.4.19
    Compiling gpui-pre-sum-tree v0.3.3
-   Compiling taffy v0.13.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/vendor/taffy)
+   Compiling taffy v0.13.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/vendor/taffy)
    Compiling string_cache v0.8.9
    Compiling syntect v5.3.0
    Compiling objc2-foundation v0.2.2
@@ -121,15 +121,15 @@
    Compiling tokio-socks v0.5.3
    Compiling gpui-pre-apple v0.3.3
    Compiling ureq-proto v0.6.4
-   Compiling gpui-pre-macos v0.3.3 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/vendor/gpui-pre-macos)
+   Compiling gpui-pre-macos v0.3.3 (/Users/operator/Desktop/Projects/ferrite-remote-connections/vendor/gpui-pre-macos)
    Compiling filedescriptor v0.8.3
    Compiling markup5ever_rcdom v0.3.0
    Compiling serde_path_to_error v0.1.20
-   Compiling gpui-component v0.6.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/vendor/gpui-component)
+   Compiling gpui-component v0.6.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/vendor/gpui-component)
    Compiling portable-pty v0.9.0
-   Compiling ferrite-reviewr v0.46.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/crates/ferrite-reviewr)
+   Compiling ferrite-reviewr v0.46.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/crates/ferrite-reviewr)
    Compiling gpui-pre-platform v0.3.3
-   Compiling gpui-base v0.6.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/vendor/gpui-base)
+   Compiling gpui-base v0.6.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/vendor/gpui-base)
    Compiling notify v7.0.0
    Compiling gpui-kit-assets v0.6.0
    Compiling tokio-tungstenite v0.28.0
@@ -141,13 +141,13 @@
    Compiling vte v0.15.0
    Compiling axum v0.8.9
    Compiling rustix-openpty v0.2.0
-   Compiling ferrite-cockpit v0.4.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/crates/ferrite-cockpit)
+   Compiling ferrite-cockpit v0.4.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/crates/ferrite-cockpit)
    Compiling alacritty_terminal v0.26.0
-   Compiling ferrite-focus-notify v0.8.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/crates/ferrite-focus-notify)
+   Compiling ferrite-focus-notify v0.8.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/crates/ferrite-focus-notify)
    Compiling gpui-pre-reqwest v0.12.15
    Compiling ureq v3.4.2
    Compiling gpui-pre-reqwest-client v0.3.3
-   Compiling ferrite-core v0.4.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/crates/ferrite-core)
+   Compiling ferrite-core v0.4.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/crates/ferrite-core)
 warning: variable does not need to be mutable
    --> crates/ferrite-core/src/server/tests/drive.rs:121:13
     |
@@ -159,8 +159,8 @@ warning: variable does not need to be mutable
     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
 
    Compiling gpui-kit v0.6.0
-   Compiling ferrite-ui v0.4.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/crates/ferrite-ui)
-   Compiling ferrite-pane v0.4.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/crates/ferrite-pane)
+   Compiling ferrite-ui v0.4.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/crates/ferrite-ui)
+   Compiling ferrite-pane v0.4.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/crates/ferrite-pane)
 warning: unreachable pattern
    --> crates/ferrite-pane/src/link_target.rs:165:40
     |
@@ -172,8 +172,8 @@ warning: unreachable pattern
     |
     = note: `#[warn(unreachable_patterns)]` (part of `#[warn(unused)]`) on by default
 
-   Compiling ferrite-terminal v0.4.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/crates/ferrite-terminal)
-   Compiling ferrite-frame v0.4.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/crates/ferrite-frame)
+   Compiling ferrite-terminal v0.4.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/crates/ferrite-terminal)
+   Compiling ferrite-frame v0.4.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/crates/ferrite-frame)
 error[E0308]: mismatched types
    --> crates/ferrite-frame/src/settings/connections.rs:585:5
     |
@@ -191,4 +191,4 @@ error: could not compile `ferrite-frame` (lib) due to 1 previous error
 warning: build failed, waiting for other jobs to finish...
 warning: `ferrite-pane` (lib) generated 1 warning
 warning: `ferrite-core` (lib test) generated 1 warning (run `cargo fix --lib -p ferrite-core --tests` to apply 1 suggestion)
-error: command `/Users/josephwylie/.rustup/toolchains/beta-aarch64-apple-darwin/bin/cargo '--color=auto' test --no-run '--message-format=json-render-diagnostics' '--package=ferrite-core' '--package=ferrite-pane' '--package=ferrite-cockpit' '--package=ferrite-frame' --lib '--features=ferrite-core/test-support'` exited with code 101
+error: command `/Users/operator/.rustup/toolchains/beta-aarch64-apple-darwin/bin/cargo '--color=auto' test --no-run '--message-format=json-render-diagnostics' '--package=ferrite-core' '--package=ferrite-pane' '--package=ferrite-cockpit' '--package=ferrite-frame' --lib '--features=ferrite-core/test-support'` exited with code 101

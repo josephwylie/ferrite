@@ -1267,7 +1267,7 @@
   ],
   "principle_application": {
     "name": "Prove It Works",
-    "source": "/Users/josephwylie/.codex/pstack/skills/principle-prove-it-works/SKILL.md",
+    "source": "/Users/operator/.codex/pstack/skills/principle-prove-it-works/SKILL.md",
     "choice": "Only the parent-observed completion is marked verified. Menu visibility, source presence, endpoint screenshots, and static data cannot establish execution, interpolation, or freshness."
   },
   "collected_at_local_date": "2026-11-14",

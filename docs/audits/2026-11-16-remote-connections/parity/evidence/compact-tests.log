@@ -20,7 +20,7 @@ warning: unreachable pattern
     |
     = note: `#[warn(unreachable_patterns)]` (part of `#[warn(unused)]`) on by default
 
-   Compiling ferrite-frame v0.4.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/crates/ferrite-frame)
+   Compiling ferrite-frame v0.4.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/crates/ferrite-frame)
 warning: `ferrite-pane` (lib) generated 1 warning
 warning: `ferrite-pane` (lib test) generated 1 warning (1 duplicate)
 error[E0277]: the trait bound `SharedString: From<impl Fn(&mut Window, &mut App) -> AnyView>` is not satisfied
@@ -50,7 +50,7 @@ note: required by a bound in `gpui_kit::gpui_component::button::Button::tooltip`
 ...
 360 |     pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
     |                                            ^^^^^^^^^^^^^^^^^^ required by this bound in `Button::tooltip`
-    = note: the full name for the type has been written to '/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/target/debug/build/ferrite-frame/4c8b32d81f66c95a/out/ferrite_frame-4c8b32d81f66c95a.long-type-1390893677853203490.txt'
+    = note: the full name for the type has been written to '/Users/operator/Desktop/Projects/ferrite-remote-connections/target/debug/build/ferrite-frame/4c8b32d81f66c95a/out/ferrite_frame-4c8b32d81f66c95a.long-type-1390893677853203490.txt'
     = note: consider using `--verbose` to print the full type name to the console
 
 error[E0277]: the trait bound `SharedString: From<impl Fn(&mut Window, &mut App) -> AnyView>` is not satisfied
@@ -80,11 +80,11 @@ note: required by a bound in `gpui_kit::gpui_component::button::Button::tooltip`
 ...
 360 |     pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
     |                                            ^^^^^^^^^^^^^^^^^^ required by this bound in `Button::tooltip`
-    = note: the full name for the type has been written to '/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/target/debug/build/ferrite-frame/ac536dc96b2529af/out/ferrite_frame-ac536dc96b2529af.long-type-9178737850930879709.txt'
+    = note: the full name for the type has been written to '/Users/operator/Desktop/Projects/ferrite-remote-connections/target/debug/build/ferrite-frame/ac536dc96b2529af/out/ferrite_frame-ac536dc96b2529af.long-type-9178737850930879709.txt'
     = note: consider using `--verbose` to print the full type name to the console
 
 For more information about this error, try `rustc --explain E0277`.
 error: could not compile `ferrite-frame` (lib) due to 1 previous error
 warning: build failed, waiting for other jobs to finish...
 error: could not compile `ferrite-frame` (lib test) due to 1 previous error
-error: command `/Users/josephwylie/.rustup/toolchains/beta-aarch64-apple-darwin/bin/cargo '--color=auto' test --no-run '--message-format=json-render-diagnostics' '--package=ferrite-core' '--package=ferrite-pane' '--package=ferrite-cockpit' '--package=ferrite-frame' --lib '--features=ferrite-core/test-support'` exited with code 101
+error: command `/Users/operator/.rustup/toolchains/beta-aarch64-apple-darwin/bin/cargo '--color=auto' test --no-run '--message-format=json-render-diagnostics' '--package=ferrite-core' '--package=ferrite-pane' '--package=ferrite-cockpit' '--package=ferrite-frame' --lib '--features=ferrite-core/test-support'` exited with code 101
