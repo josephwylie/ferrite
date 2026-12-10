@@ -807,8 +807,8 @@ mod tests {
     #[test]
     fn an_expiry_names_its_account_and_machine() {
         assert_eq!(
-            expiry_note("work@example.com", "josephpc"),
-            "work@example.com on josephpc. Add it again before then, or its Threads stop."
+            expiry_note("work@example.com", "studio-pc"),
+            "work@example.com on studio-pc. Add it again before then, or its Threads stop."
         );
     }
 

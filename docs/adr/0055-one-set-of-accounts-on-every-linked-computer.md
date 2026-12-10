@@ -194,7 +194,7 @@ each step answered once. No API method reaches it.
 - `account_expiring {id, provider, name, expires_ms, days}`: sent once per
   threshold, 14 and 3 days before the expiry. The window toasts it in the
   allowance warning's frame: "Expires within 14 days. work@example.com on
-  josephpc. Add it again before then, or its Threads stop."
+  studio-pc. Add it again before then, or its Threads stop."
 
 A Server from before it reads `accounts` as an op it does not know and
 answers `unsupported`.

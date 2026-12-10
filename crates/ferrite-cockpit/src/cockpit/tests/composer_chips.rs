@@ -178,7 +178,7 @@ fn three_accounts(machine: MachineId) -> AccountsInputs {
             reachable: true,
             held: Vec::new(),
             accounts: vec![
-                (Provider::Claude, work(), label("joseph@work.example", "Max 20x"), read(0.22, 0.71)),
+                (Provider::Claude, work(), label("alex@work.example", "Max 20x"), read(0.22, 0.71)),
                 (Provider::Claude, studio(), label("studio@work.example", "Max 5x"), read(0.08, 0.93)),
                 (Provider::Claude, Account::Cli, label("personal@home.example", "Pro"), unread),
                 (Provider::Codex, Account::Cli, AccountLabel::default(), read(0.35, 0.62)),

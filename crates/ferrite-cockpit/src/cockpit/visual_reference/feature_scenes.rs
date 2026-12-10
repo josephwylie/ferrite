@@ -312,12 +312,12 @@ fn commits() -> Vec<CommitRow> {
         (
             "9f3c2e1",
             "Nav: reserve the status line for open Threads",
-            "Joseph",
+            "Alex",
         ),
         (
             "4b7a910",
             "Nav: rows keep their height while streaming",
-            "Joseph",
+            "Alex",
         ),
         (
             "e21d4c8",
@@ -329,7 +329,7 @@ fn commits() -> Vec<CommitRow> {
             "Facts: refresh summaries on the turn's end",
             "Claude",
         ),
-        ("0d5e3f2", "Release version 0.4.0", "Joseph"),
+        ("0d5e3f2", "Release version 0.4.0", "Alex"),
     ]
     .into_iter()
     .map(|(sha, subject, author)| CommitRow {
@@ -408,7 +408,7 @@ fn pull_request() -> ReviewPullRequest {
                     replies: vec![WireReply {
                         id: None,
                         author_is_bot: false,
-                        author: "joseph".into(),
+                        author: "alex".into(),
                         body: "No: the next commit keeps it to open Threads.".into(),
                         created_at: "2026-10-15T09:20:00Z".into(),
                     }],
