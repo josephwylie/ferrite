@@ -450,6 +450,7 @@ mod tests {
             label: "mac".into(),
             thread: ThreadId::new(3),
             title: "Ship it".into(),
+            account: None,
         };
         let lineage = |delegator| main_lineage(vec![], Some(delegator), false).delegated_from.unwrap();
         let reached = lineage(Delegator::of(&from, Some(pc()), Some("Ship it today")));

@@ -63,11 +63,13 @@ longer serves Gemini).
 Whose credential a Session runs on, for one Provider: an account Ferrite
 holds a credential for, known by the same id on every Machine, or the
 Machine's own CLI sign-in. It is named by the email or name and the plan
-its CLI reports, when the CLI reports them. Each Provider has one
-active account, set on every Machine at once. A Thread follows it at its
-next turn unless the Thread pins one, and its Subagents and Delegates run
-on its account. Usage windows and their warnings are an account's, not a
-Thread's (ADR 0055).
+its CLI reports, when the CLI reports them. The held accounts and each
+Provider's active account are one set, the same on every linked computer
+and mastered by none: an account added, renewed, removed or made active
+on one reaches them all. A Thread follows its Provider's active account
+at its next turn unless the Thread pins one, and its Subagents and
+Delegates on its Provider run on its account. Usage windows and their
+warnings are an account's, not a Thread's (ADR 0055).
 _Avoid_: login, profile, user; sign-in (how a CLI keeps its credential).
 
 **Pane**

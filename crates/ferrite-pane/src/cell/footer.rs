@@ -169,16 +169,18 @@ pub(super) fn toolbar(
     let (head, model_chip, mode, ring, waits) = match kind {
         Kind::Draft(draft) => {
             // A draft has no Session to ask: its mode is the one a new
-            // Thread starts in (Settings), and its ring the provider's
-            // account limits, as the Thread it becomes will read them.
+            // Thread starts in (Settings), and its ring the limits of its
+            // provider's active account on its machine, as the Thread it
+            // becomes will read them.
             let ring = pane.read(cx).draft().and_then(|binding| {
+                let (machine, provider) = (binding.binding.project().machine(), binding.binding.provider().provider);
+                let limits = {
+                    let model = model.read(cx);
+                    model.account_limits(machine, provider, &model.active_account(machine, provider))
+                };
                 pane::plan_usage_ring(
                     ("draft-usage-ring", index),
-                    model.read(cx).account_limits(
-                        binding.binding.project().machine(),
-                        binding.binding.provider().provider,
-                        &ferrite_core::account::Account::Cli,
-                    ),
+                    limits,
                     None,
                     controls.usage_popover_held,
                     cx,

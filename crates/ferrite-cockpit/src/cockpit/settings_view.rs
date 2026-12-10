@@ -3,9 +3,17 @@
 //! once it has gone (ADR 0042). It reads what it draws through a `Source`
 //! the root makes over itself (`settings_inputs`); what the operator asks
 //! of the window it says as a `SettingsEvent`, which the root answers here.
+//! Settings › Accounts (ADR 0055) reads the set and what every machine says
+//! of it (`accounts_inputs`); what it asks goes to the whole set, on this
+//! computer's Server, from which the window carries it to the rest.
 
 use super::*;
+use ferrite_client::cockpit::{Ask, ServerState};
+use ferrite_core::account::{Account, AccountId};
+use ferrite_core::protocol::SignInStep;
+use ferrite_settings::accounts::{AccountsEvent, AccountsInputs, AccountsView, MachineFacts};
 use ferrite_settings::sheet::{ProviderInputs, SettingsEvent, SettingsInputs, SettingsView};
+use ferrite_settings::sign_in::{SignInEvent, SignInView};
 use ferrite_ui::source::Source;
 use gpui::{AnyWindowHandle, App};
 
@@ -33,7 +41,7 @@ impl CockpitView {
                     machine.map_or(0, |machine| cockpit.live_sessions(machine, provider)),
                     &place,
                 ),
-                signed_out: self.cli_signed_out(provider),
+                signed_out: self.cli_signed_out(machine, provider, cx),
             })
             .collect();
         SettingsInputs {
@@ -53,6 +61,107 @@ impl CockpitView {
             dev: crate::DEV,
             place,
         }
+    }
+
+    /// The set as the window merges it, and what every machine it holds
+    /// says of it: this computer first, then in the order Settings lists
+    /// them.
+    pub(super) fn accounts_inputs(&self, cx: &App) -> AccountsInputs {
+        let cockpit = self.cockpit.read(cx);
+        let here = cockpit.this_computer();
+        let listed = |machine| self.machines.as_ref().and_then(|machines| machines.listed_as(machine));
+        let mut machines: Vec<MachineId> = cockpit.machines().collect();
+        machines.sort_by_key(|machine| (Some(*machine) != here, listed(*machine)));
+        let machines = machines
+            .into_iter()
+            .map(|machine| MachineFacts {
+                key: machine,
+                name: if Some(machine) == here {
+                    "This computer".into()
+                } else {
+                    self.place_of(machine, cx)
+                },
+                here: Some(machine) == here,
+                reachable: !matches!(cockpit.server(machine), Some(ServerState::Detached { .. })),
+                held: cockpit.held_accounts(machine).to_vec(),
+                accounts: cockpit
+                    .accounts(machine)
+                    .filter_map(|(provider, state)| {
+                        let account = Account::try_from(&state.account).ok()?;
+                        Some((provider, account, state.label.clone(), state.limits))
+                    })
+                    .collect(),
+                sign_ins: Provider::ALL
+                    .into_iter()
+                    .filter_map(|provider| Some((provider, self.sign_ins().of(machine, provider)?)))
+                    .collect(),
+                failure: cockpit.account_sync_failure(machine).map(|failure| failure.to_string().into()),
+            })
+            .collect();
+        AccountsInputs {
+            set: cockpit.account_set(),
+            machines,
+        }
+    }
+
+    /// Carry out what Settings › Accounts asks, on the whole set.
+    pub(super) fn on_accounts_event(
+        &mut self,
+        _: Entity<AccountsView>,
+        event: &AccountsEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let asked = match event.clone() {
+            AccountsEvent::Add => return self.account_sheet(None, cx),
+            AccountsEvent::Renew(id, name) => return self.account_sheet(Some((id, name)), cx),
+            AccountsEvent::SignIn(machine, provider) => return self.sign_in_cli(machine, provider, cx),
+            AccountsEvent::Activate(provider, account) => self
+                .cockpit
+                .update(cx, |cockpit, _| cockpit.activate_account(provider, account)),
+            AccountsEvent::Remove(id) => self.cockpit.update(cx, |cockpit, _| cockpit.remove_account(id)),
+        };
+        let failed = |view: &mut Self, error: std::io::Error, cx: &mut Context<Self>| {
+            view.nav_notice.problem(format!("Accounts: {error}"));
+            cx.notify();
+        };
+        match asked {
+            Ok(answer) => self.when_answered(
+                Ask::of(answer),
+                move |view, answered, cx| {
+                    if let Err(error) = answered {
+                        failed(view, error, cx);
+                    }
+                },
+                cx,
+            ),
+            Err(error) => failed(self, error, cx),
+        }
+    }
+
+    /// Put up the sign-in sheet for a new Claude account, or a new token
+    /// for `renewing`, made on this computer: its page and its code.
+    fn account_sheet(&mut self, renewing: Option<(AccountId, SharedString)>, cx: &mut Context<Self>) {
+        let model = self.cockpit.clone();
+        let (renew, name) = renewing.unzip();
+        let ask: ferrite_settings::sign_in::Ask = std::rc::Rc::new(move |step, cx| {
+            model.update(cx, |cockpit, _| match step {
+                SignInStep::Start => match &renew {
+                    Some(id) => cockpit.renew_account(id.clone()),
+                    None => cockpit.add_account(),
+                },
+                SignInStep::Finish { code: Some(code) } => cockpit.finish_account(code),
+                SignInStep::Cancel => cockpit.cancel_account(),
+                _ => Err(std::io::Error::other("an account takes the code its page shows")),
+            })
+        });
+        let sheet = cx.new(|cx| SignInView::account(Provider::Claude, name, ask, cx));
+        cx.subscribe(&sheet, |root, _, event: &SignInEvent, cx| {
+            if *event == SignInEvent::Close {
+                root.hide_sheet(cx);
+            }
+        })
+        .detach();
+        self.show_sheet(sheets::Sheet::SignIn(sheet), cx);
     }
 
     pub(super) fn on_settings_event(
@@ -118,16 +227,20 @@ impl CockpitView {
         let inputs = Source::of(&cx.entity(), |root: &Self, _: &(), cx| Some(root.settings_inputs(cx)));
         let connections = Source::of(&cx.entity(), |root: &Self, _: &(), cx| Some(root.connections_inputs(cx)));
         let projects = Source::of(&cx.entity(), |root: &Self, _: &(), cx| Some(root.projects_inputs(cx)));
-        let view = cx.new(|cx| SettingsView::new(inputs, connections, projects, cx));
+        let accounts = Source::of(&cx.entity(), |root: &Self, _: &(), cx| Some(root.accounts_inputs(cx)));
+        let view = cx.new(|cx| SettingsView::new(inputs, accounts, connections, projects, cx));
         cx.subscribe(&view, Self::on_settings_event).detach();
         let connections = view.read(cx).connections().clone();
         cx.subscribe(&connections, Self::on_connections_event).detach();
         let projects = view.read(cx).projects().clone();
         cx.subscribe(&projects, Self::on_projects_event).detach();
+        let accounts = view.read(cx).accounts().clone();
+        cx.subscribe(&accounts, Self::on_accounts_event).detach();
         self.show_sheet(sheets::Sheet::Settings(view.clone()), cx);
         if self.environment.cli_versions.is_none() {
             self.probe_cli_versions(cx);
         }
+        self.probe_sign_ins(cx);
         self.ask_server_defaults(cx);
         view
     }

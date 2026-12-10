@@ -73,6 +73,8 @@ type Installed = Arc<Mutex<Option<Vec<String>>>>;
 pub(super) struct Told {
     pub(super) args: Vec<Vec<String>>,
     pub(super) caps: Vec<Option<ferrite_core::runtime_mode::RuntimeMode>>,
+    /// The account each Session was started on.
+    pub(super) accounts: Vec<ferrite_core::account::Account>,
     pub(super) prompts: Vec<String>,
     /// What reached the providers, in the order it did: each prompt sent
     /// or queued, by its text, and each Decision answer, by its id.
@@ -264,6 +266,7 @@ impl Spawn {
         let mut told = self.told.lock().unwrap();
         told.args.push(request.launch.args.to_vec());
         told.caps.push(request.cap);
+        told.accounts.push(request.account.clone());
     }
 
     fn scripted(&self) -> Scripted {

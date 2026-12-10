@@ -1,9 +1,9 @@
 //! What a Delegate's Thread there is, before it starts (T3 Code's
 //! `delegate_task` with a target, `peer/RemoteDelegation.ts` at 0fd48228):
 //! where it works, found by its parent's repository as T3 finds a linked
-//! environment's project; the model and effort it runs, inherited from its
-//! parent on the same provider; and how far it goes without asking, never
-//! past its parent.
+//! environment's project; the model, effort and account it runs on,
+//! inherited from its parent on the same provider; and how far it goes
+//! without asking, never past its parent.
 //!
 //! Each refusal is T3's, naming a parameter by its API name in backticks
 //! and a mode by its API word, which the agent tools say in their own
@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use ferrite_engine::api::schema::{MachineParams, ThreadStartParams};
 use ferrite_engine::api::{ApiError, Code, Method};
+use ferrite_core::account::Account;
 use ferrite_core::provider::Provider;
 use ferrite_core::runtime_mode::RuntimeMode;
 use ferrite_core::ThreadId;
@@ -78,49 +79,61 @@ fn word(mode: RuntimeMode) -> String {
 }
 
 /// What a Thread runs on: its provider, model and effort (`None`: the
-/// provider's default).
+/// provider's default), and its account (`None`: its provider's active
+/// account on its machine).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Runs {
     pub provider: Provider,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub account: Option<Account>,
 }
 
 /// What the Delegate runs: what was asked, the rest inherited from its
-/// `parent` as T3 does. On the parent's provider it inherits the model,
-/// and on its model the effort too; another provider inherits neither, so
-/// it names its model. An effort asked as `None` is none: the provider's
-/// default there.
+/// `parent` (`Runs::child`). Another provider names its model.
 pub(super) fn runs(
     parent: &Runs,
     provider: Option<Provider>,
     model: Option<String>,
     effort: Option<Option<String>>,
 ) -> Result<Runs, ApiError> {
-    let provider = provider.unwrap_or(parent.provider);
-    let same = provider == parent.provider;
-    let model = match model {
-        Some(model) => Some(model),
-        None if same => parent.model.clone(),
-        None => {
-            return Err(ApiError::new(
-                Code::TargetRequired,
-                "Pass `model` from `provider.list` with this `machine`.",
-            ))
-        }
-    };
-    let effort = match effort {
-        Some(effort) => effort,
-        None => (same && model == parent.model).then(|| parent.effort.clone()).flatten(),
-    };
-    Ok(Runs {
-        provider,
-        model,
-        effort,
-    })
+    if model.is_none() && provider.is_some_and(|provider| provider != parent.provider) {
+        return Err(ApiError::new(
+            Code::TargetRequired,
+            "Pass `model` from `provider.list` with this `machine`.",
+        ));
+    }
+    Ok(parent.child(provider, model, effort))
 }
 
 impl Runs {
+    /// What a child this Thread starts runs on (a Delegate, a Subagent):
+    /// what was asked, the rest inherited as T3 does. On this Thread's
+    /// provider it inherits the model, on its model the effort too, and
+    /// its account (ADR 0055); another provider inherits none of them, and
+    /// follows its own active account. An effort asked as `None` is none:
+    /// the provider's default there.
+    pub fn child(&self, provider: Option<Provider>, model: Option<String>, effort: Option<Option<String>>) -> Runs {
+        let provider = provider.unwrap_or(self.provider);
+        let same = provider == self.provider;
+        let model = model.or_else(|| same.then(|| self.model.clone()).flatten());
+        let effort = effort.unwrap_or_else(|| (same && model == self.model).then(|| self.effort.clone()).flatten());
+        Runs {
+            provider,
+            model,
+            effort,
+            account: same.then(|| self.account.clone()).flatten(),
+        }
+    }
+
+    /// The held account a start on another machine carries: a CLI's
+    /// sign-in is that machine's own, and travels nowhere.
+    pub fn held(&self) -> Option<ferrite_core::account::AccountId> {
+        match &self.account {
+            Some(Account::Held(id)) => Some(id.clone()),
+            _ => None,
+        }
+    }
     /// The provider CLI's own arguments for the model and effort, as a
     /// capped start takes them (`runtime_mode::widening` passes both).
     pub fn args(&self) -> Vec<String> {
@@ -251,6 +264,7 @@ mod tests {
             provider,
             model: model.map(str::to_string),
             effort: effort.map(str::to_string),
+            account: None,
         }
     }
 
@@ -288,6 +302,27 @@ mod tests {
         let refused = runs(Some(Provider::Codex), None, None).unwrap_err();
         assert_eq!(refused.code, Code::TargetRequired);
         assert_eq!(refused.message, "Pass `model` from `provider.list` with this `machine`.");
+    }
+
+    /// A child on its parent's provider runs on its parent's account;
+    /// another provider's follows its own active account. Only a held
+    /// account travels to another machine.
+    #[test]
+    fn a_child_on_its_parents_provider_runs_on_its_parents_account() {
+        use ferrite_core::account::AccountId;
+        let work = Account::Held(AccountId::new("work"));
+        let claude = Runs {
+            account: Some(work.clone()),
+            ..parent(Provider::Claude, Some("opus"), None)
+        };
+        let same = claude.child(None, Some("haiku".into()), None);
+        assert_eq!((same.account, claude.held()), (Some(work), Some(AccountId::new("work"))));
+        assert_eq!(claude.child(Some(Provider::Codex), None, None).account, None);
+        let on_cli = Runs {
+            account: Some(Account::Cli),
+            ..parent(Provider::Claude, None, None)
+        };
+        assert_eq!(on_cli.held(), None, "a CLI's sign-in is its machine's own");
     }
 
     /// Each provider's own spelling, which a capped start takes.

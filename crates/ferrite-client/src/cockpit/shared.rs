@@ -5,7 +5,7 @@
 
 use ferrite_core::notifications::Notifications;
 use ferrite_core::project::Projects;
-use ferrite_core::account::Account;
+use ferrite_core::account::{Account, AccountSet};
 use ferrite_core::protocol::{ProviderState, ServerMessage, Snapshot, WireAccountState, WireHeldAccount};
 use ferrite_core::provider::Provider;
 use ferrite_core::transcript::RateLimits;
@@ -23,8 +23,12 @@ pub(crate) struct Shared {
     /// the window last asked.
     pub(crate) factory: ferrite_core::factory_board::Board,
     factory_changed: bool,
-    /// The accounts the machine holds (ADR 0055), as its Server last said.
+    /// The accounts the machine holds (ADR 0055), each with how its token
+    /// stands there, as its Server last said.
     held: Vec<WireHeldAccount>,
+    /// Its copy of the set every machine holds, as its Server last said;
+    /// `None` until it says, and from a Server that does not share one.
+    set: Option<AccountSet>,
 }
 
 impl Shared {
@@ -39,6 +43,7 @@ impl Shared {
             factory: Default::default(),
             factory_changed: false,
             held: Vec::new(),
+            set: None,
         }
     }
 
@@ -90,7 +95,14 @@ impl Shared {
                 self.models_changed |= models(&self.providers) != models(providers);
                 self.providers = providers.clone();
             }
-            ServerMessage::HeldAccounts { accounts } => self.held = accounts.clone(),
+            ServerMessage::HeldAccounts {
+                accounts,
+                active,
+                removed,
+            } => {
+                self.held = accounts.clone();
+                self.set = AccountSet::from_wire(accounts, removed.as_deref(), active);
+            }
             _ => {}
         }
     }
@@ -128,12 +140,20 @@ impl Shared {
 
     /// Each account the Server reported, with its label and readings, for
     /// every provider.
-    pub(crate) fn accounts(&self) -> impl Iterator<Item = &WireAccountState> {
-        self.providers.iter().flat_map(|state| &state.accounts)
+    pub(crate) fn accounts(&self) -> impl Iterator<Item = (Provider, &WireAccountState)> {
+        self.providers
+            .iter()
+            .flat_map(|state| state.accounts.iter().map(|account| (state.provider, account)))
     }
 
     pub(crate) fn held_accounts(&self) -> &[WireHeldAccount] {
         &self.held
+    }
+
+    /// Its copy of the set every machine holds; `None` until its Server
+    /// says, and from one that does not share it.
+    pub(crate) fn account_set(&self) -> Option<&AccountSet> {
+        self.set.as_ref()
     }
 
     pub(crate) fn take_models_changed(&mut self) -> bool {

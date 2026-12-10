@@ -147,6 +147,10 @@ pub struct Header {
     /// The Threads it started on other machines (ADR 0047). Absent means none.
     #[serde(default, skip_serializing_if = "crate::delegate::Delegates::is_empty")]
     pub delegates: crate::delegate::Delegates,
+    /// The account it is pinned to (ADR 0055). Absent: it follows its
+    /// provider's active account on its Machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<crate::account::Account>,
 }
 
 impl Header {
@@ -166,6 +170,7 @@ impl Header {
             cap: self.cap,
             pr_watch: self.pr_watch.clone(),
             delegates: self.delegates.clone(),
+            pin: self.pin.clone(),
         }
     }
 
@@ -186,6 +191,7 @@ impl Header {
             cap: facts.cap,
             pr_watch: facts.pr_watch,
             delegates: facts.delegates,
+            pin: facts.pin,
         }
     }
 }
@@ -222,6 +228,8 @@ pub struct Facts {
     pub pr_watch: crate::pull_request::WatchFact,
     #[serde(default, skip_serializing_if = "crate::delegate::Delegates::is_empty")]
     pub delegates: crate::delegate::Delegates,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<crate::account::Account>,
 }
 
 impl Facts {
