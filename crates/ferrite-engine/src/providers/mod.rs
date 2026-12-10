@@ -40,21 +40,6 @@ mod job;
 const LINE_KEEP: usize = 1024 * 1024;
 const LINE_START: usize = 64 * 1024;
 
-/// The command that runs `program` through `launcher` (`bwrap … --`,
-/// `thread.start --launcher`): the launcher's words, then the program;
-/// the program itself without one. Its arguments follow. An agent's
-/// child (`spawn::agent`), whichever runs first.
-pub(crate) fn launched(launcher: &[String], program: &str) -> std::process::Command {
-    match launcher.split_first() {
-        Some((first, rest)) => {
-            let mut command = ferrite_core::spawn::agent(first);
-            command.args(rest).arg(program);
-            command
-        }
-        None => ferrite_core::spawn::agent(program),
-    }
-}
-
 /// A setting change's answer: `Ok` once the change holds for the next
 /// turn. A Session that keeps the setting itself has answered by the time
 /// it hands this back; one whose provider must accept it answers when the

@@ -1967,25 +1967,9 @@ fn the_launch_options_read_as_their_parameters() {
             label: "billing".into(),
         }))
     );
-    match parse(
-        "thread.start",
-        &[
-            "--env",
-            r#"{"TOOL_DATA_DIR":"/data"}"#,
-            "--launcher",
-            "bwrap",
-            "--launcher",
-            "--ro-bind",
-            "--launcher",
-            "--",
-        ],
-    ) {
-        Ok(Method::ThreadStart(params)) => {
-            assert_eq!(params.env["TOOL_DATA_DIR"], "/data");
-            assert_eq!(params.launcher, ["bwrap", "--ro-bind", "--"]);
-        }
-        other => panic!("{other:?}"),
-    }
+    // Retired: the CLI offers neither.
+    assert!(parse("thread.start", &["--env", r#"{"TOOL_DATA_DIR":"/data"}"#]).is_err());
+    assert!(parse("thread.start", &["--launcher", "bwrap"]).is_err());
     assert_eq!(
         parse("thread.revive", &["12", "--resume", "4f2a", "--ready"]),
         Ok(Method::ThreadRevive(ThreadReviveParams {

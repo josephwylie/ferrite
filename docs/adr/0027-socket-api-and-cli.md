@@ -302,3 +302,19 @@ non-delivery; never resend blindly; don't prompt your own Thread.
   `Unsupported` (an older `ferrited`), `Final` (no saved machine is that
   Server, it is turned off, or the Thread is gone there), `OtherServer`,
   and `Refused`, the peer's own refusal. Peers retries nothing itself.
+
+## Amendment (2026-12-10): a Thread starts with `args` alone
+
+`thread.start` and `thread.revive` no longer take `env` or `launcher`,
+and the CLI no longer offers `--env` or `--launcher`. Their last callers
+were gone: the vendored Projects that ran agents through `bwrap` (ADR
+0031) left on 2026-11-03, and the Factory, Delegates and Subagents
+passed neither. A Thread's own launch is its `args`; the Server still
+sets its own environment for every Session (`api::caller_environment`).
+
+They are retired as generation 1 retires a field: still read, so the
+frozen `thread_start_launch` and `thread_revive` requests and an older
+caller's start still decode, and ignored, so under a cap neither is
+refused any longer. A cap's `widens_cap` now names only an argument of
+the provider's table. An `args.json` saved with either loads with its
+arguments alone, and the next save drops the rest.

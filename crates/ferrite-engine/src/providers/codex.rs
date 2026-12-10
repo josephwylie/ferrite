@@ -146,12 +146,8 @@ pub struct CodexConfig {
     /// thread's developer instructions: never a message in its transcript.
     pub instructions: Option<String>,
     /// Ferrite's caller context for the agent (`api::caller_environment`):
-    /// set over whatever the CLI inherited, after the Thread's own
-    /// (`thread.start --env`).
+    /// set over whatever the CLI inherited.
     pub env: Vec<(String, std::ffi::OsString)>,
-    /// The program the CLI is run through, and its arguments
-    /// (`thread.start --launcher`); empty runs it directly.
-    pub launcher: Vec<String>,
     /// Extra arguments to `codex app-server`: what `launch::from_tui_args`
     /// leaves of a Thread's launch arguments, a `-c key=value` override,
     /// say.
@@ -177,7 +173,6 @@ impl Default for CodexConfig {
             api_tools: None,
             instructions: None,
             env: Vec::new(),
-            launcher: Vec::new(),
             args: Vec::new(),
             handshake_timeout: HANDSHAKE_TIMEOUT,
         }
@@ -395,7 +390,7 @@ impl CodexSession {
     }
 
     fn spawn_once(program: &str, config: &CodexConfig) -> Result<Self, CodexSpawnError> {
-        let mut command = super::launched(&config.launcher, program);
+        let mut command = ferrite_core::spawn::agent(program);
         command
             .arg("app-server")
             .args(&config.args)

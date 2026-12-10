@@ -1424,12 +1424,7 @@ impl Server {
                 Err(err) => return Some(Err(err)),
             }
             let provider = params.provider.unwrap_or(self.default_provider);
-            let env: Vec<(String, String)> = params
-                .env
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            if let Err(err) = super::calls::refuse_widening(provider, &params.args, &env, &params.launcher) {
+            if let Err(err) = super::calls::refuse_widening(provider, &params.args) {
                 return Some(Err(err));
             }
         }

@@ -155,8 +155,6 @@ pub struct AcpConfig {
     pub instructions: Option<String>,
     pub mcp_server: Option<AcpMcpServer>,
     pub env: Vec<(String, std::ffi::OsString)>,
-    /// The program the CLI is run through (`thread.start --launcher`).
-    pub launcher: Vec<String>,
     /// Extra arguments after Ferrite's own.
     pub args: Vec<String>,
 }
@@ -175,7 +173,6 @@ impl AcpConfig {
             instructions: None,
             mcp_server: None,
             env: Vec::new(),
-            launcher: Vec::new(),
             args: Vec::new(),
         }
     }
@@ -313,7 +310,7 @@ impl AcpSession {
         let provider = config.provider;
         let program = ferrite_core::spawn::spawnable_program(&config.program);
         let version = check_version(provider, &program)?;
-        let mut command = super::launched(&config.launcher, &program);
+        let mut command = ferrite_core::spawn::agent(&program);
         command.args(config.args());
         command.envs(config.env.iter().cloned());
         if let Some(cwd) = &config.cwd {

@@ -297,21 +297,12 @@ impl Spawn {
         let name = request.name.map(|name| name.to_string());
         let additional_directories = request.additional_directories;
         let args = request.launch.args.to_vec();
-        let launcher = request.launch.launcher.to_vec();
-        // The Thread's own environment, then Ferrite's over it.
         let env: Vec<(String, std::ffi::OsString)> = request
-            .launch
-            .env
-            .iter()
-            .map(|(name, value)| (name.clone(), value.into()))
-            .chain(
-                request
-                    .thread
-                    .map(|thread| crate::api::caller_environment(thread, self.api.as_deref()))
-                    .into_iter()
-                    .flatten()
-                    .map(|(name, value)| (name.to_string(), value)),
-            )
+            .thread
+            .map(|thread| crate::api::caller_environment(thread, self.api.as_deref()))
+            .into_iter()
+            .flatten()
+            .map(|(name, value)| (name.to_string(), value))
             .collect();
         let defaults = self
             .defaults
@@ -373,7 +364,6 @@ impl Spawn {
                 operator_reads: request.thread.is_some() && request.delegated_from.is_none(),
                 instructions,
                 env,
-                launcher,
                 args,
                 ..ClaudeConfig::default()
             }),
@@ -410,7 +400,6 @@ impl Spawn {
                     api_tools,
                     instructions,
                     env,
-                    launcher,
                     args: launch.args,
                     ..CodexConfig::default()
                 })
@@ -463,7 +452,6 @@ impl Spawn {
                     instructions: acp_instructions,
                     mcp_server,
                     env,
-                    launcher,
                     args,
                     ..AcpConfig::new(provider)
                 })
@@ -752,50 +740,6 @@ mod tests {
             panic!("a Claude request makes a Claude config");
         };
         assert_eq!(claude.env, [("FERRITE_THREAD_ID".to_string(), "12".into())]);
-    }
-
-    /// A Thread's own environment goes under Ferrite's, and its launcher
-    /// to the CLI's command (`thread.start --env --launcher`, ADR 0031).
-    #[test]
-    fn a_threads_env_and_launcher_reach_its_cli() {
-        let env = [
-            ("TOOL_DATA_DIR".to_string(), "/data".to_string()),
-            ("FERRITE_THREAD_ID".to_string(), "99".to_string()),
-        ];
-        let launcher = ["bwrap".to_string(), "--".to_string()];
-        let request = SpawnRequest {
-            thread: Some(ThreadId::new(12)),
-            provider: Provider::Claude,
-            model: None,
-            effort: None,
-            resume: None,
-            resume_at: None,
-            permission_mode: None,
-            name: None,
-            cwd: None,
-            additional_directories: Vec::new(),
-            launch: crate::engine::AgentLaunch {
-                args: &[],
-                env: &env,
-                launcher: &launcher,
-            },
-            owner: None,
-            cap: None,
-            delegated_from: None,
-        };
-        let SessionConfig::Claude(claude) = Spawn::new(Arc::default(), None).config(request) else {
-            panic!("a Claude request makes a Claude config");
-        };
-        assert_eq!(
-            claude.env,
-            [
-                ("TOOL_DATA_DIR".to_string(), "/data".into()),
-                ("FERRITE_THREAD_ID".to_string(), "99".into()),
-                ("FERRITE_THREAD_ID".to_string(), "12".into()),
-            ],
-            "Ferrite's own is set last, over the Thread's"
-        );
-        assert_eq!(claude.launcher, launcher);
     }
 
     /// A capped Thread's every Session starts within its cap, however

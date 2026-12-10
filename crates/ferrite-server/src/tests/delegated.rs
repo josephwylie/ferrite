@@ -350,9 +350,8 @@ const WIDENING: &[(&str, &[&str], &str)] = &[
 ];
 
 /// A capped start refuses, naming it, each argument that sets or widens
-/// how far its agent goes, and an `env` or `launcher`, either of which can
-/// point the CLI at other settings or run another program; it opens
-/// nothing. The cap is the Server's to set.
+/// how far its agent goes; it opens nothing. The cap is the Server's to
+/// set.
 #[test]
 fn a_capped_start_refuses_each_argument_that_sets_or_widens_its_permissions() {
     let harness = start("delegated-widening");
@@ -373,24 +372,6 @@ fn a_capped_start_refuses_each_argument_that_sets_or_widens_its_permissions() {
             named,
         );
     }
-    for provider in ["claude", "codex"] {
-        refused(
-            "env",
-            serde_json::json!({
-                "cwd": harness.dir, "provider": provider, "mode": "auto",
-                "env": { "CLAUDE_CONFIG_DIR": "/tmp/other" },
-            }),
-            "CLAUDE_CONFIG_DIR",
-        );
-        refused(
-            "launcher",
-            serde_json::json!({
-                "cwd": harness.dir, "provider": provider, "mode": "auto",
-                "launcher": ["sh", "-c"],
-            }),
-            "launcher",
-        );
-    }
     let listed = caller.answer("list", "thread.list", serde_json::json!({}));
     assert_eq!(
         listed["result"]["threads"],
@@ -399,6 +380,25 @@ fn a_capped_start_refuses_each_argument_that_sets_or_widens_its_permissions() {
     );
     caller.quiet();
     assert!(harness.sessions.try_recv().is_err(), "a Session started");
+}
+
+/// `env` and `launcher` are retired: an older caller's start that still
+/// sends them is read, and they are ignored, under a cap too.
+#[test]
+fn a_retired_env_and_launcher_are_ignored() {
+    let harness = start("delegated-retired-launch");
+    let mut caller = call(&harness);
+    started(&caller.answer(
+        "1",
+        "thread.start",
+        serde_json::json!({
+            "cwd": harness.dir, "mode": "auto",
+            "env": { "CLAUDE_CONFIG_DIR": "/tmp/other" },
+            "launcher": ["sh", "-c"],
+        }),
+    ));
+    harness.sessions.recv_timeout(PATIENCE).unwrap();
+    assert!(harness.told.lock().unwrap().args.last().unwrap().is_empty());
 }
 
 /// The two starts #446's verifier got past the cap with: Claude's skip

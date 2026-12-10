@@ -618,3 +618,10 @@ before it ships, record the new commit, and run the crates' tests
   seconds, and where no task was ever made only sees that a keeper
   runs. So a keeper runs on every machine with a Server, as on every
   machine with the plugin, idle while there are no tasks.
+
+## Amendment (2026-12-10): `env` and `launcher` retired
+
+The `env` and `launcher` this ADR added to `thread.start` and
+`thread.revive` for `agent start` and `pane run` are retired (ADR 0027's
+2026-12-10 amendment): read and ignored, no longer saved with a Thread's
+`args`, and no longer passed to a provider's CLI.

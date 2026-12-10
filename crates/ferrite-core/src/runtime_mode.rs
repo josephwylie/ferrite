@@ -9,8 +9,8 @@
 //! cap, or at a mode of its own held under it, never at this machine's
 //! default ([`RuntimeMode::hold_claude`], [`RuntimeMode::hold_codex`]).
 //! Under a cap the Server alone sets how far the agent goes: a capped
-//! launch carries no argument, environment or launcher of its own that
-//! could set or widen it ([`widening`]).
+//! launch carries no argument of its own that could set or widen it
+//! ([`widening`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -356,18 +356,10 @@ impl std::fmt::Display for Widening {
     }
 }
 
-/// The first thing in a capped launch on `provider` that would set or
-/// widen how far its agent goes: an argument of the provider's table, any
-/// `env` (a variable can point the CLI at other settings, as
-/// `CLAUDE_CONFIG_DIR` and `CODEX_HOME` do, or at another program, as
-/// `PATH` does), or any `launcher` (a program the CLI is run through can
-/// change its arguments).
-pub fn widening(
-    provider: Provider,
-    args: &[String],
-    env: &[(String, String)],
-    launcher: &[String],
-) -> Option<Widening> {
+/// The first argument in a capped launch on `provider` that would set or
+/// widen how far its agent goes: a flag of the provider's table, or a
+/// Codex `-c` setting of one.
+pub fn widening(provider: Provider, args: &[String]) -> Option<Widening> {
     let flags = match provider {
         Provider::Claude => CLAUDE,
         Provider::Codex => CODEX,
@@ -389,19 +381,6 @@ pub fn widening(
                  setting (its `mode` sets it)"
             )));
         }
-    }
-    if let Some((name, _)) = env.first() {
-        return Some(Widening(format!(
-            "`env` `{name}`: a capped start takes no environment of its own, which can point the \
-             CLI at other settings or another program"
-        )));
-    }
-    if !launcher.is_empty() {
-        return Some(Widening(
-            "`launcher`: a capped start runs its CLI through no other program, which could change \
-             its arguments"
-                .into(),
-        ));
     }
     None
 }
@@ -564,7 +543,7 @@ mod tests {
 
     #[test]
     fn what_sets_no_permission_is_no_widening() {
-        let none = |provider, args: &[&str]| widening(provider, &words(args), &[], &[]);
+        let none = |provider, args: &[&str]| widening(provider, &words(args));
         assert_eq!(
             none(Provider::Claude, &["--model", "haiku", "--effort", "high"]),
             None
@@ -597,7 +576,7 @@ mod tests {
     #[test]
     fn a_widening_names_what_widens() {
         let named = |provider, args: &[&str]| {
-            widening(provider, &words(args), &[], &[]).map(|widening| widening.0)
+            widening(provider, &words(args)).map(|widening| widening.0)
         };
         assert!(named(Provider::Claude, &["--agents", "{}"])
             .is_some_and(|message| message.starts_with("`--agents`")));

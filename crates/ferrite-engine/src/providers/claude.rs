@@ -136,12 +136,8 @@ pub struct ClaudeConfig {
     /// rides the handshake, so it may hold any text.
     pub instructions: Option<String>,
     /// Ferrite's caller context for the agent (`api::caller_environment`):
-    /// set over whatever the CLI inherited, after the Thread's own
-    /// (`thread.start --env`).
+    /// set over whatever the CLI inherited.
     pub env: Vec<(String, std::ffi::OsString)>,
-    /// The program the CLI is run through, and its arguments
-    /// (`thread.start --launcher`); empty runs it directly.
-    pub launcher: Vec<String>,
     /// Extra arguments, after Ferrite's own (`thread.start --args`).
     pub args: Vec<String>,
     /// How long spawn waits for the initialize answer: five seconds,
@@ -170,7 +166,6 @@ impl Default for ClaudeConfig {
             api_tools: None,
             instructions: None,
             env: Vec::new(),
-            launcher: Vec::new(),
             args: Vec::new(),
             handshake_timeout: HANDSHAKE_TIMEOUT,
         }
@@ -356,12 +351,11 @@ impl ClaudeSession {
         let program = ferrite_core::spawn::spawnable_program(&config.program);
         check_version(&program)?;
 
-        let mut command = super::launched(&config.launcher, &program);
+        let mut command = ferrite_core::spawn::agent(&program);
         // Print mode emits these only when asked; the SDK sets them for its
-        // hosts. Set first so a
-        // Thread's own env can override them.
+        // hosts.
         // The CLI's own checklist tools stay as the CLI decides (off for
-        // current models in print mode unless the Thread's env sets
+        // current models in print mode unless the Server's environment sets
         // `CLAUDE_CODE_ENABLE_TODO_TOOLS`, verified on 2.1.318).
         command.envs([
             ("CLAUDE_CODE_EMIT_TOOL_USE_SUMMARIES", "1"),

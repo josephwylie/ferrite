@@ -189,8 +189,6 @@ struct Fake {
     resumed: Rc<RefCell<Vec<Option<String>>>>,
     /// The extra CLI arguments each spawn was handed.
     args: Rc<RefCell<Vec<Vec<String>>>>,
-    /// The environment and launcher each spawn was handed.
-    launched: Rc<RefCell<Vec<Launched>>>,
     cwds: Rc<RefCell<Vec<Option<std::path::PathBuf>>>>,
     additional_directories: Rc<RefCell<Vec<Vec<std::path::PathBuf>>>>,
     /// The title each spawn was handed.
@@ -265,10 +263,6 @@ impl Spawner for Fake {
             .borrow_mut()
             .push(request.resume.map(|target| target.to_string()));
         self.args.borrow_mut().push(request.launch.args.to_vec());
-        self.launched.borrow_mut().push((
-            request.launch.env.to_vec(),
-            request.launch.launcher.to_vec(),
-        ));
         self.cwds
             .borrow_mut()
             .push(request.cwd.map(|path| path.to_path_buf()));
@@ -5039,8 +5033,6 @@ fn a_thread_started_with_args_is_revived_with_them() {
     assert_eq!(*fake.args.borrow(), [args.clone(), args]);
 }
 
-type Launched = (Vec<(String, String)>, Vec<String>);
-
 /// A board restart can still name the provider from before a handover.
 /// Its flags and conversation id must never be applied to the new one.
 #[test]
@@ -5095,8 +5087,6 @@ fn stale_board_launch_after_handover_resumes_the_current_provider() {
                     launch_provider: Some(from),
                     args: args.into_iter().map(String::from).collect(),
                     resume: Some("old-conversation".into()),
-                    env: vec![("OLD_PROVIDER".into(), "1".into())],
-                    launcher: vec!["old-provider-launcher".into()],
                     ..Default::default()
                 },
             )
@@ -5112,10 +5102,6 @@ fn stale_board_launch_after_handover_resumes_the_current_provider() {
         assert_eq!(
             fake.resumed.borrow().last().unwrap().as_deref(),
             Some("current-conversation")
-        );
-        assert_eq!(
-            fake.launched.borrow().last().unwrap(),
-            &(Vec::new(), Vec::new())
         );
         core.park(thread).now().unwrap();
         core.revive(thread).now().unwrap();
@@ -5195,31 +5181,6 @@ fn reopening_an_open_thread_lands_on_it_without_starting_it_again() {
         "the Engine refuses to revive an open Thread"
     );
     assert_eq!(fake.args.borrow().len(), 1, "still one Session");
-}
-
-/// `thread.start --env --launcher` (ADR 0031): saved with the arguments,
-/// so a revive starts its agent the same way.
-#[test]
-fn a_thread_started_with_env_and_a_launcher_is_revived_with_them() {
-    let (mut core, fake) = cockpit("launch-env");
-    let env = vec![("TOOL_DATA_DIR".to_string(), "/data".to_string())];
-    let launcher: Vec<String> = ["bwrap", "--ro-bind", "/r", "/r", "--"]
-        .map(String::from)
-        .into();
-    let launch = ferrite_engine::engine::Launch {
-        env: env.clone(),
-        launcher: launcher.clone(),
-        ..Default::default()
-    };
-    let thread = core
-        .engine_mut()
-        .open_with(Provider::Claude, main_choice(), launch)
-        .unwrap();
-    let thread = core.key(thread);
-    core.park(thread).now().unwrap();
-    revive_awake(&mut core, thread);
-    let launched = (env, launcher);
-    assert_eq!(*fake.launched.borrow(), [launched.clone(), launched]);
 }
 
 /// `thread.revive` (ADR 0031): a parked Thread starts again in place, its
