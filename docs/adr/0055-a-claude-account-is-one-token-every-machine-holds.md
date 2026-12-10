@@ -1,0 +1,136 @@
+---
+status: accepted
+date: 2026-12-10
+---
+
+# A Claude account is one token every Machine holds
+
+The operator has more than one account with some providers, such as two
+Claude Max subscriptions. Today a Machine runs on whatever its CLI is
+signed in as. To move every Machine to the other account, the operator
+signs in again on each one, by hand or through the sheet of ADR 0051.
+Settings › Accounts lists every account Ferrite holds for each provider,
+and one press makes an account active on every linked Machine.
+
+## Decision
+
+An **Account** is whose credential a Session runs on. It has two cases
+(`ferrite_core::account::Account`):
+
+- `Held(AccountId)`: an account Ferrite holds a credential for. Its
+  `AccountId` is Ferrite's own, the same on every Machine.
+- `Cli`: the Machine's own CLI sign-in, whatever that is.
+
+Every Session so far ran on `Cli`.
+
+A Claude account is one long-lived token made by `claude setup-token`.
+That token does not renew. The operator signs in once, on this computer.
+Ferrite hands the same token to each linked Machine's `ferrited`, which
+keeps it and passes it to a Session as `CLAUDE_CODE_OAUTH_TOKEN`. All
+Claude accounts share one config folder, so the operator's settings,
+skills, plugins and history are the same whichever account runs.
+
+Each provider has one active account, set on every linked Machine in one
+press. A Thread follows it at its next turn: its Session is resumed with
+that account's credential. A turn already running finishes on its old
+account. A Thread can pin an account, and then it does not follow. A
+Subagent and a Delegate run on their parent Thread's account.
+
+Codex, Grok and Gemini have no held credential yet. Their account is
+`Cli`: whatever that Machine's CLI is signed in as, shown with its status
+and usage, and switched by signing in again. The device-code sign-in of
+ADR 0051 stays, as the fallback for every provider.
+
+## What an account carries
+
+- **A label.** Its name (the email or account name the CLI reports) and
+  its plan, both optional (`AccountLabel`). A Session reports them as it
+  starts (`SessionEvent::AccountLabel`).
+- **Readings.** The 5-hour and weekly windows are an account's. The limits
+  cache keeps them by provider and account, each window with the time it
+  was taken. A window shows the readings of the account its Thread runs
+  on.
+- **Warnings.** A window rising past the operator's threshold names its
+  account when the account has a name: "Every Thread on
+  you@example.com draws on it."
+- **Turns.** Each turn's completion record in the Thread's log names the
+  account it ran on.
+
+## What each CLI says of its account
+
+Read on a Windows computer, 2026-12-10, without reading any credential
+file's contents.
+
+| CLI | What it reports |
+| --- | --- |
+| `claude` 2.1.341 | `claude auth status --json` gives `email`, `orgName`, `subscriptionType` (`max`) and `authMethod`. A Session's `initialize` response gives `account.email` and `account.subscriptionType`. Ferrite reads both from the Session. |
+| `codex` 0.171.0 | `codex login status` says only "Logged in using ChatGPT". The app server answers `account/read` with `account: null` and `getAuthStatus` with `authMethod: chatgpt`. The email and plan are in `~/.codex/auth.json`, inside the sign-in itself, which Ferrite does not read. |
+| `agy` 1.5.26 | No status command. `agy usage` lists each quota and its reset, and no account. The ACP `initialize` response lists sign-in methods and no account. |
+| `grok` | Not installed on that computer. Not surveyed. |
+
+So a Claude account has a name and a plan. Every other account has
+neither, and the window names its provider instead.
+
+## Why one token on every Machine
+
+ADR 0050 keeps each computer's sign-in its own, because a sign-in renews
+itself and a renewal retires every other copy. A setup token does not
+renew, so a copy on each Machine retires nothing. One sign-in then serves
+every Machine, and switching accounts moves no credential at the moment
+of the switch: each Machine already holds every account's token.
+
+Two other shapes were weighed:
+
+- **A sign-in on each Machine for each account.** With two accounts and
+  three Machines, that is six sign-ins, and each new Machine needs one
+  per account. A switch must reach every Machine's CLI.
+- **A config folder for each account** (`CLAUDE_CONFIG_DIR`). It splits
+  the operator's settings, plugins and history by account, and Setup sync
+  would have to keep each folder the same.
+
+## What this amends
+
+- **ADR 0050**, Sign-ins: "A sign-in never moves" still holds for every
+  CLI's own sign-in. A Claude setup token is not one: Ferrite holds it
+  and hands it to each Machine. Setup sync still moves no credential.
+- **ADR 0051**: a Machine's own CLI sign-in is now the `Cli` account. For
+  Claude it is the fallback when Ferrite holds no account.
+
+## Protocol
+
+A window and a Server of different versions degrade as the protocol does
+for a new field:
+
+- `ProviderState.accounts` lists each account's label and readings. A
+  Server before it sends only `limits`, which a window reads as the `Cli`
+  account's. A Server after it sends `limits` too, the `Cli` account's,
+  for a window before it.
+- `WireRateWindow.saved_at` is when a reading was taken. A Server before
+  it sends none.
+- `ThreadState.account` is the account a Thread's Session runs on.
+  Absent, it is `Cli`.
+- `ServerMessage::AllowanceWarning` carries `account` and `name`. A
+  window before them reads the warning without them.
+- An account of a kind a window does not know reads as `Unknown` and is
+  shown nowhere.
+
+## The cache and the log
+
+The limits cache keeps `<store>/rate-limits/{provider}.json` at schema 3:
+a list of accounts, each with its label and windows. A schema 2 file holds
+one provider's windows, which every Session took on the CLI sign-in. It is
+read as the `Cli` account's readings, and the next change writes schema 3.
+
+The log is schema 20: a Main turn's `completion_observation` record names
+its `account`. A log before it names none, and its turns read as `Cli`.
+
+## What is not proven
+
+- Whether a Session on a setup token reports usage windows. Claude
+  reports them in `rate_limit_event`. A token without a subscription
+  session may not.
+- Whether a Session on a setup token reports the account's email in its
+  `initialize` response. Without it, a held account is named only by what
+  the operator gave it.
+- Whether Anthropic can revoke one setup token, or only all of an
+  account's. A Machine that is lost holds every account's token.

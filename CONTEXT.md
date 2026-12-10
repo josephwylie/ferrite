@@ -59,6 +59,17 @@ session (ADR 0053).
 _Avoid_: model (a provider selects models; it is not one); Gemini CLI (it no
 longer serves Gemini).
 
+**Account**
+Whose credential a Session runs on, for one Provider: an account Ferrite
+holds a credential for, known by the same id on every Machine, or the
+Machine's own CLI sign-in. It is named by the email or name and the plan
+its CLI reports, when the CLI reports them. Each Provider has one
+active account, set on every Machine at once. A Thread follows it at its
+next turn unless the Thread pins one, and its Subagents and Delegates run
+on its account. Usage windows and their warnings are an account's, not a
+Thread's (ADR 0055).
+_Avoid_: login, profile, user; sign-in (how a CLI keeps its credential).
+
 **Pane**
 The board's one plane, showing one Thread: its transcript and its Composer,
 at any size. A view, never an identity.
@@ -453,8 +464,10 @@ off. A file both sides changed goes to the newer, and the other copy is
 kept; a key goes to this computer's at the first sync and to the newer
 after, and the toast says what it was. Text that differs only in line ends
 is the same. A folder on one side where the other has a link stays as each
-has it unless it holds only what the link leads to. A sign-in never moves:
-each computer keeps its own agent sign-ins. A sync that would
+has it unless it holds only what the link leads to. A sync never moves a
+credential: each computer keeps its own agent sign-ins, and a Claude
+Account Ferrite holds reaches a Machine from Ferrite, not by sync
+(ADR 0055). A sync that would
 remove most of an item, or all of one, waits for "Sync anyway". What a sync
 removes or writes over on either side is kept in that side's trash for 14
 days. One sync of a home runs at a time, whichever computer drives it: a
