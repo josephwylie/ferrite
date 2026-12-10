@@ -303,7 +303,7 @@ error: failed to get `convert_case` as a dependency of package `derive_more-impl
     ... which satisfies dependency `derive_more-impl = "=2.1.1"` of package `derive_more v2.1.1`
     ... which satisfies dependency `derive_more = "^2.1.1"` of package `gpui-pre-http-client v0.3.3`
     ... which satisfies dependency `http_client = "=0.3.3"` of package `gpui-pre-reqwest-client v0.3.3`
-    ... which satisfies dependency `reqwest_client = "=0.3.3"` of package `ferrite v0.4.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/crates/ferrite)`
+    ... which satisfies dependency `reqwest_client = "=0.3.3"` of package `ferrite v0.4.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/crates/ferrite)`
 
 Caused by:
   failed to load source for dependency `convert_case`
@@ -316,4 +316,4 @@ Caused by:
 
 Caused by:
   transfer too slow: failed to transfer more than 10 bytes in 30s (transferred 0 bytes)
-error: command `/Users/josephwylie/.rustup/toolchains/beta-aarch64-apple-darwin/bin/cargo '--color=auto' metadata '--format-version=1' --all-features '--filter-platform=aarch64-apple-darwin'` failed with exit status: 101
+error: command `/Users/operator/.rustup/toolchains/beta-aarch64-apple-darwin/bin/cargo '--color=auto' metadata '--format-version=1' --all-features '--filter-platform=aarch64-apple-darwin'` failed with exit status: 101

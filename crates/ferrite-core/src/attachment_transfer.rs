@@ -830,12 +830,12 @@ mod tests {
         std::fs::write(&source, &bytes).unwrap();
 
         let win_path = PathBuf::from(format!(
-            r"C:\Users\josep\.ferrite\threads\attachments\{digest}\CleanShot 2026-12-06 at 1.37.19 PM.png"
+            r"C:\Users\operator\.ferrite\threads\attachments\{digest}\CleanShot 2026-12-06 at 1.37.19 PM.png"
         ));
         assert!(is_retained_path(&win_path), "drive-letter Windows path");
         assert!(
             is_retained_path(Path::new(&format!(
-                r"\\?\C:\Users\josep\.ferrite\threads\attachments\{digest}\shot.png"
+                r"\\?\C:\Users\operator\.ferrite\threads\attachments\{digest}\shot.png"
             ))),
             "verbatim Windows path"
         );

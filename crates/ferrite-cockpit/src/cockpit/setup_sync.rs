@@ -1370,19 +1370,19 @@ mod tests {
     fn a_skill_that_is_a_folder_on_one_side_and_a_link_on_the_other_says_so() {
         let on = |path: &str, folder: Side| {
             let synced = Synced { held: BTreeMap::from([(path.to_string(), Hold::FolderAndLink(folder))]), ..Synced::default() };
-            Status::InSync(held(&synced).collect()).line("josephpc")
+            Status::InSync(held(&synced).collect()).line("operator-pc")
         };
         assert_eq!(
             on(".claude/skills/reui", Side::There),
-            "In sync except the skill reui is a folder on josephpc and a link here: left as each has it"
+            "In sync except the skill reui is a folder on operator-pc and a link here: left as each has it"
         );
         assert_eq!(
             on(".claude/skills/reui", Side::Here),
-            "In sync except the skill reui is a folder here and a link on josephpc: left as each has it"
+            "In sync except the skill reui is a folder here and a link on operator-pc: left as each has it"
         );
         assert_eq!(
             on(".claude/commands/team", Side::There),
-            "In sync except ~/.claude/commands/team is a folder on josephpc and a link here: left as each has it"
+            "In sync except ~/.claude/commands/team is a folder on operator-pc and a link here: left as each has it"
         );
     }
 

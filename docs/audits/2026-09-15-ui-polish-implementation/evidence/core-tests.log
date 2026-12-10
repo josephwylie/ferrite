@@ -8,9 +8,9 @@
    Compiling chrono v0.4.45
    Compiling syn v3.0.4
    Compiling serde_derive v1.0.229
-   Compiling ferrite-core v0.3.0 (/Users/josephwylie/Desktop/Projects/ferrite/.worktrees/ui-polish-2026-09-15/crates/ferrite-core)
+   Compiling ferrite-core v0.3.0 (/Users/operator/Desktop/Projects/ferrite/.worktrees/ui-polish-2026-09-15/crates/ferrite-core)
     Finished `test` profile [unoptimized + debuginfo] target(s) in 53.48s
-     Running unittests src/lib.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/ferrite_core-6b2955a1a1eee4a3)
+     Running unittests src/lib.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/ferrite_core-6b2955a1a1eee4a3)
 
 running 517 tests
 test cockpit::lifecycle_tests::delayed_draft_success_delivers_once_and_preserves_unrelated_roster_actions ... ok
@@ -533,7 +533,7 @@ test titler::tests::with_stub_programs::the_stub_receives_the_forms_arguments ..
 
 test result: ok. 513 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 8.78s
 
-     Running tests/activity.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/activity-6b70fb0a8af883f7)
+     Running tests/activity.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/activity-6b70fb0a8af883f7)
 
 running 22 tests
 test background_completion_settles_autonomous_work_but_preserves_operator_turn ... ok
@@ -561,7 +561,7 @@ test oversized_render_content_is_bounded_and_marks_partial_coverage ... ok
 
 test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running tests/claude_session.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/claude_session-338c39be22059346)
+     Running tests/claude_session.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/claude_session-338c39be22059346)
 
 running 30 tests
 test a_missing_cli_is_named_in_the_error ... ok
@@ -597,7 +597,7 @@ test the_session_speaks_the_pinned_command_line_and_protocol ... ok
 
 test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.31s
 
-     Running tests/claude_subagents.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/claude_subagents-5e5b96e4a46d82e3)
+     Running tests/claude_subagents.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/claude_subagents-5e5b96e4a46d82e3)
 
 running 3 tests
 test simultaneous_child_decisions_reply_through_the_original_host_handles ... ok
@@ -606,14 +606,14 @@ test forwarding_is_enabled_only_through_the_scoped_reader ... ok
 
 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.32s
 
-     Running tests/codex_decision_ids.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/codex_decision_ids-daac27e1203ddac0)
+     Running tests/codex_decision_ids.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/codex_decision_ids-daac27e1203ddac0)
 
 running 1 test
 test simultaneous_numeric_and_string_decisions_reply_with_their_original_ids ... ok
 
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.45s
 
-     Running tests/codex_session.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/codex_session-8d6524e3a8a28d3a)
+     Running tests/codex_session.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/codex_session-8d6524e3a8a28d3a)
 
 running 43 tests
 test a_line_of_invalid_utf8_does_not_end_the_session ... ok
@@ -662,7 +662,7 @@ test the_session_speaks_the_pinned_command_line_and_protocol ... ok
 
 test result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.64s
 
-     Running tests/codex_subagent_interrupt.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/codex_subagent_interrupt-dc04fc72875bd4b1)
+     Running tests/codex_subagent_interrupt.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/codex_subagent_interrupt-dc04fc72875bd4b1)
 
 running 3 tests
 test handshake_selects_main_from_interleaved_early_turns ... ok
@@ -671,7 +671,7 @@ test overflowing_early_candidates_never_falls_back_to_a_child ... ok
 
 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.36s
 
-     Running tests/codex_subagents.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/codex_subagents-c5fb4b3d9791be4f)
+     Running tests/codex_subagents.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/codex_subagents-c5fb4b3d9791be4f)
 
 running 2 tests
 test descendants_read_history_on_parent_connection_and_answer_the_exact_child_requests ... ok
@@ -679,7 +679,7 @@ test a_large_resumed_tree_does_not_block_session_handshake ... ok
 
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.90s
 
-     Running tests/codex_writer_conflict.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/codex_writer_conflict-12154e540a2e2fd8)
+     Running tests/codex_writer_conflict.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/codex_writer_conflict-12154e540a2e2fd8)
 
 running 2 tests
 test any_other_refusal_fails_at_once ... ok
@@ -687,7 +687,7 @@ test a_resume_waits_out_the_previous_writer ... ok
 
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.75s
 
-     Running tests/contract_catalogs.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/contract_catalogs-2947182c56de8270)
+     Running tests/contract_catalogs.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/contract_catalogs-2947182c56de8270)
 
 running 2 tests
 test live_model_catalog_paginates_before_publishing ... ok
@@ -695,7 +695,7 @@ test skill_invalidation_during_initial_read_reloads_and_clears_stale_commands ..
 
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.87s
 
-     Running tests/contract_codex_controls.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/contract_codex_controls-62f60e96cb871d69)
+     Running tests/contract_codex_controls.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/contract_codex_controls-62f60e96cb871d69)
 
 running 3 tests
 test codex_native_permission_policy_and_reload_controls_are_distinct ... ok
@@ -704,7 +704,7 @@ test codex_mcp_login_provides_a_shared_url_without_opening_it ... ok
 
 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.48s
 
-     Running tests/contract_controls.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/contract_controls-2995be9fef994043)
+     Running tests/contract_controls.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/contract_controls-2995be9fef994043)
 
 running 3 tests
 test shared_cockpit_routes_capability_controls_without_replacing_or_finishing_session ... ok
@@ -713,7 +713,7 @@ test native_model_control_updates_the_header_without_replacing_the_session ... o
 
 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
 
-     Running tests/contract_decisions.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/contract_decisions-c9570237ec824e12)
+     Running tests/contract_decisions.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/contract_decisions-c9570237ec824e12)
 
 running 9 tests
 test claude_suppressed_standing_approval_is_not_offered ... ok
@@ -728,7 +728,7 @@ test codex_mcp_approval_never_invents_or_implicitly_selects_persistence ... ok
 
 test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.85s
 
-     Running tests/contract_diffs.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/contract_diffs-cd6e305ee511d9fd)
+     Running tests/contract_diffs.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/contract_diffs-cd6e305ee511d9fd)
 
 running 4 tests
 test native_turn_diff_is_a_replacement_snapshot_not_an_invented_tool ... ok
@@ -738,7 +738,7 @@ test native_diff_updates_survive_store_replay ... ok
 
 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.63s
 
-     Running tests/contract_fidelity.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/contract_fidelity-81fe9dc117dc015a)
+     Running tests/contract_fidelity.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/contract_fidelity-81fe9dc117dc015a)
 
 running 18 tests
 test claude_refusal_fallback_retracts_top_level_native_message_uuids ... ok
@@ -762,14 +762,14 @@ test conversation_reset_never_reuses_a_live_decision_handle ... ok
 
 test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.43s
 
-     Running tests/contract_file_search.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/contract_file_search-5f352a63ee78bd1c)
+     Running tests/contract_file_search.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/contract_file_search-5f352a63ee78bd1c)
 
 running 1 test
 test native_file_search_preserves_ranking_paths_and_directory_identity ... ok
 
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.95s
 
-     Running tests/contract_forms.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/contract_forms-4b6096abff624ce6)
+     Running tests/contract_forms.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/contract_forms-4b6096abff624ce6)
 
 running 12 tests
 test legacy_enum_labels_are_preserved_in_the_shared_form ... ok
@@ -787,7 +787,7 @@ test titled_mcp_enum_choices_preserve_distinct_values_and_labels ... ok
 
 test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.51s
 
-     Running tests/contract_media_inputs.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/contract_media_inputs-5603296332a4b7ec)
+     Running tests/contract_media_inputs.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/contract_media_inputs-5603296332a4b7ec)
 
 running 2 tests
 test oversized_and_empty_pdf_remain_references_without_inline_payloads ... ok
@@ -795,7 +795,7 @@ test attachments_use_native_pdf_and_audio_only_where_supported ... ok
 
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.70s
 
-     Running tests/contract_native_controls.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/contract_native_controls-00022603fc242522)
+     Running tests/contract_native_controls.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/contract_native_controls-00022603fc242522)
 
 running 5 tests
 test reconnect_never_displays_previous_sessions_live_mcp_status ... ok
@@ -806,7 +806,7 @@ test adapters_supply_permission_choices_for_the_shared_ui ... ok
 
 test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.14s
 
-     Running tests/contract_plans.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/contract_plans-91bb35ed1d45e3c2)
+     Running tests/contract_plans.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/contract_plans-91bb35ed1d45e3c2)
 
 running 4 tests
 test authoritative_native_task_lists_replace_the_plan_and_keep_task_ids ... ok
@@ -816,7 +816,7 @@ test native_task_get_status_is_not_mistaken_for_pending_creation ... ok
 
 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.75s
 
-     Running tests/contract_rpc.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/contract_rpc-a808da527d21d0d4)
+     Running tests/contract_rpc.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/contract_rpc-a808da527d21d0d4)
 
 running 2 tests
 test codex_interrupt_uses_the_acknowledged_turn_when_notification_is_late ... ok
@@ -824,7 +824,7 @@ test rejected_codex_start_settles_the_optimistic_turn_with_native_error ... ok
 
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.98s
 
-     Running tests/contract_session_discovery.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/contract_session_discovery-3f5e8a4b7baeb40a)
+     Running tests/contract_session_discovery.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/contract_session_discovery-3f5e8a4b7baeb40a)
 
 running 2 tests
 test claude_store_discovery_uses_native_titles_and_excludes_subagents ... ok
@@ -832,7 +832,7 @@ test native_session_discovery_paginates_without_creating_conversations ... ok
 
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.55s
 
-     Running tests/contract_sessions.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/contract_sessions-9bad33e84ea96e51)
+     Running tests/contract_sessions.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/contract_sessions-9bad33e84ea96e51)
 
 running 3 tests
 test codex_model_change_applies_to_the_next_turn_on_the_same_thread ... ok
@@ -841,7 +841,7 @@ test claude_model_change_waits_for_native_acceptance_and_reports_rejection ... o
 
 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.35s
 
-     Running tests/contract_state.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/contract_state-7d78bb119d270e2c)
+     Running tests/contract_state.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/contract_state-7d78bb119d270e2c)
 
 running 13 tests
 test claude_native_context_report_does_not_require_api_usage ... ok
@@ -860,7 +860,7 @@ test native_diagnostics_are_visible_without_ending_a_turn ... ok
 
 test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.00s
 
-     Running tests/contract_tools.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/contract_tools-df9e27fd9da053d7)
+     Running tests/contract_tools.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/contract_tools-df9e27fd9da053d7)
 
 running 7 tests
 test failed_mcp_tools_keep_the_native_error_and_duration ... ok
@@ -873,7 +873,7 @@ test codex_mcp_and_dynamic_tools_preserve_native_timing_and_structured_payload .
 
 test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.98s
 
-     Running tests/contract_usage.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/contract_usage-71c1424d9da367f9)
+     Running tests/contract_usage.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/contract_usage-71c1424d9da367f9)
 
 running 6 tests
 test context_only_refresh_cannot_reset_output_accounting ... ok
@@ -885,7 +885,7 @@ test native_accounting_details_keep_scope_and_all_counters ... ok
 
 test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.80s
 
-     Running tests/import.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/import-896bfea4a00e1a6d)
+     Running tests/import.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/import-896bfea4a00e1a6d)
 
 running 21 tests
 test a_missing_file_is_an_io_error_with_the_os_reason ... ok
@@ -912,7 +912,7 @@ test arbitrary_junk_never_panics_the_importer ... ok
 
 test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
 
-     Running tests/live_claude.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/live_claude-af7ef8354f159cac)
+     Running tests/live_claude.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/live_claude-af7ef8354f159cac)
 
 running 6 tests
 test a_parked_thread_resumes_across_processes ... ignored, spawns the real claude CLI
@@ -924,7 +924,7 @@ test the_real_cli_answers_the_capability_handshake ... ignored, spawns the real 
 
 test result: ok. 0 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running tests/live_codex.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/live_codex-8c4eaab3945c6497)
+     Running tests/live_codex.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/live_codex-8c4eaab3945c6497)
 
 running 8 tests
 test a_parked_thread_resumes_across_processes ... ignored, spawns the real codex CLI
@@ -938,7 +938,7 @@ test the_real_server_lists_models_without_a_session ... ignored, queries the ins
 
 test result: ok. 0 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running tests/live_import.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/live_import-99bce7d3e9955ce4)
+     Running tests/live_import.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/live_import-99bce7d3e9955ce4)
 
 running 2 tests
 test an_imported_claude_session_continues_on_the_next_prompt ... ignored, spawns the real claude CLI
@@ -946,7 +946,7 @@ test an_imported_codex_session_continues_on_the_next_prompt ... ignored, spawns 
 
 test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running tests/live_progress.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/live_progress-c55287d1724510e9)
+     Running tests/live_progress.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/live_progress-c55287d1724510e9)
 
 running 2 tests
 test native_claude_progress ... ignored, uses the installed Claude CLI and its authenticated account
@@ -954,7 +954,7 @@ test native_codex_progress ... ignored, uses the installed Codex app-server and 
 
 test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running tests/notifications.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/notifications-fea7f15fa542908d)
+     Running tests/notifications.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/notifications-fea7f15fa542908d)
 
 running 16 tests
 test contract_only_the_visible_subjects_requests_are_acknowledged ... ok
@@ -976,7 +976,7 @@ test the_codex_nested_capture_finishes_once ... ok
 
 test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.89s
 
-     Running tests/progress_lifecycle.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/progress_lifecycle-7194cfff403ef519)
+     Running tests/progress_lifecycle.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/progress_lifecycle-7194cfff403ef519)
 
 running 7 tests
 test unavailable_latest_test_run_clears_the_previous_verdict ... ok
@@ -989,7 +989,7 @@ test scoped_native_progress_roundtrips_without_leaking_to_main_or_restarting_clo
 
 test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
 
-     Running tests/provider_progress.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/provider_progress-ccfc89297ef1fb23)
+     Running tests/provider_progress.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/provider_progress-ccfc89297ef1fb23)
 
 running 25 tests
 test tests::claude_progress_ticks_change_visible_state ... ok
@@ -1020,14 +1020,14 @@ test tests::native_codex_children_share_progress_and_do_not_revive_from_stale_tu
 
 test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.52s
 
-     Running tests/store.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/store-55838c859db62e11)
+     Running tests/store.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/store-55838c859db62e11)
 
 running 1 test
 test a_restart_restores_the_thread_and_the_next_prompt_continues_the_session ... ok
 
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s
 
-     Running tests/subagent_cockpit.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/subagent_cockpit-87bfbd7c41220a39)
+     Running tests/subagent_cockpit.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/subagent_cockpit-87bfbd7c41220a39)
 
 running 17 tests
 test cancellation_retires_only_its_request_and_clears_waiting_after_the_last_one ... ok
@@ -1050,7 +1050,7 @@ test aliasing_evicted_history_into_a_retained_child_recovers_both_prefixes_and_l
 
 test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.75s
 
-     Running tests/windows_session_tree.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/windows_session_tree-97ede35a4f0d1800)
+     Running tests/windows_session_tree.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/windows_session_tree-97ede35a4f0d1800)
 
 running 0 tests
 

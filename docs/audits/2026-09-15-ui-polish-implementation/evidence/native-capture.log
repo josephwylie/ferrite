@@ -1,4 +1,4 @@
-   Compiling ferrite v0.3.0 (/Users/josephwylie/Desktop/Projects/ferrite/.worktrees/ui-polish-qa-2026-09-15/crates/ferrite)
+   Compiling ferrite v0.3.0 (/Users/operator/Desktop/Projects/ferrite/.worktrees/ui-polish-qa-2026-09-15/crates/ferrite)
 warning: method `ordered_solos` is never used
    --> crates/ferrite/src/nav.rs:193:12
     |
@@ -20,7 +20,7 @@ warning: `ferrite` (bin "ferrite") generated 2 warnings
     Finished `dev` profile [unoptimized + debuginfo] target(s) in 9.81s
 warning: the following packages contain code that will be rejected by a future version of Rust: block v0.1.6
 note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
-     Running `/Users/josephwylie/Desktop/Projects/ferrite/target/debug/ferrite --visual-reference /tmp/ferrite-polish-confirmed`
+     Running `/Users/operator/Desktop/Projects/ferrite/target/debug/ferrite --visual-reference /tmp/ferrite-polish-confirmed`
 CAPTURE /tmp/ferrite-polish-confirmed/group-l1-1200x800.png
 CAPTURE /tmp/ferrite-polish-confirmed/group-l2-860x500.png
 CAPTURE /tmp/ferrite-polish-confirmed/question-group-1200x800.png

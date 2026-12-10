@@ -22,7 +22,7 @@ warning: unreachable pattern
 
 warning: `ferrite-pane` (lib) generated 1 warning
 warning: `ferrite-pane` (lib test) generated 1 warning (1 duplicate)
-   Compiling ferrite-cockpit v0.4.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/crates/ferrite-cockpit)
+   Compiling ferrite-cockpit v0.4.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/crates/ferrite-cockpit)
 warning: unused variable: `open`
      --> crates/ferrite-cockpit/src/cockpit.rs:11567:13
       |

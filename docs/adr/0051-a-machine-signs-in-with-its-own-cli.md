@@ -8,7 +8,7 @@ date: 2026-11-26
 A Thread on another Machine fails when that Machine's Claude or Codex is
 not signed in, and until now the operator had to reach the Machine in a
 terminal and run the CLI's login there. Now the window offers it in one
-press: `Sign in to Claude on josephpc`.
+press: `Sign in to Claude on operator-pc`.
 
 ## Decision
 
