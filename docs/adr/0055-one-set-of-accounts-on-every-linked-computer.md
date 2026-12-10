@@ -3,14 +3,17 @@ status: accepted
 date: 2026-12-10
 ---
 
-# A Claude account is one token every Machine holds
+# One set of accounts on every linked computer
 
 The operator has more than one account with some providers, such as two
 Claude Max subscriptions. Today a Machine runs on whatever its CLI is
 signed in as. To move every Machine to the other account, the operator
 signs in again on each one, by hand or through the sheet of ADR 0051.
-Settings › Accounts lists every account Ferrite holds for each provider,
-and one press makes an account active on every linked Machine.
+Settings › Accounts is one page for all the operator's computers: every
+computer and remote on it holds the same accounts and runs each provider
+on the same active account. The accounts belong to the operator, and the
+computers linked together are where they live. There is no Ferrite
+account service: the linked computers are the account.
 
 ## Decision
 
@@ -30,8 +33,11 @@ keeps it and passes it to a Session as `CLAUDE_CODE_OAUTH_TOKEN`. All
 Claude accounts share one config folder, so the operator's settings,
 skills, plugins and history are the same whichever account runs.
 
-Each provider has one active account, set on every linked Machine in one
-press. A Thread follows it at its next turn: its Session is resumed with
+The held accounts and each provider's active account are one state, the
+same on every linked computer, with no computer its master (below). Each
+operator action is on the whole set: add an account, renew its token,
+remove it, make it active. A Thread follows the active account at its
+next turn: its Session is resumed with
 that account's credential. A turn already running finishes on its old
 account. A Thread can pin an account, and then it does not follow. A
 Subagent and a Delegate run on their parent Thread's account.
@@ -71,7 +77,7 @@ file's contents.
 So a Claude account has a name and a plan. Every other account has
 neither, and the window names its provider instead.
 
-## Why one token on every Machine
+## Why one token on every computer
 
 ADR 0050 keeps each computer's sign-in its own, because a sign-in renews
 itself and a renewal retires every other copy. A setup token does not
@@ -95,6 +101,64 @@ Two other shapes were weighed:
   and hands it to each Machine. Setup sync still moves no credential.
 - **ADR 0051**: a Machine's own CLI sign-in is now the `Cli` account. For
   Claude it is the fallback when Ferrite holds no account.
+
+## One set, replicated
+
+Each computer's Server holds a copy of the set
+(`ferrite_core::account::AccountSet`):
+
+- **A record per account**, by its id: who it is, its provider, when its
+  token was made, and when the record last changed (`changed_ms`). A
+  removed account keeps its record as a marker, with no token, label or
+  provider, so the removal travels. Its token is deleted from the
+  credential store the moment the record is marked.
+- **Each provider's active account**, and when it was set (`set_ms`).
+
+Two copies merge with no I/O and no clock (`AccountSet::merge`): per
+account the record that changed later wins, a removal winning a tie, and
+per provider the setting made later wins. A tie that remains is broken by
+comparing the records themselves, which both sides see alike. The merge is
+commutative, associative and idempotent, which its tests check over many
+states and every order of four copies. A Server takes a change only if it
+wins this way, so a change repeated, late or crossing another changes
+nothing.
+
+The window carries the set both ways
+(`ferrite_client::cockpit::account_sync`). It merges the copies of every
+connected Machine whose Server shares one, this computer's included, and
+gives each Machine the first thing its copy lacks: a held account, by
+taking its token from a Machine whose copy has that very record (this
+computer first) and putting it there; a removal; a later active account.
+Accounts go before active accounts, so an account is there before it is
+made active. Each Machine has one step under way at a time. It runs every
+pump, so a Machine that connects, or whose copy changes, is caught up.
+When every copy is the merge it asks nothing, and a step a Machine
+refused is not asked again until its copy or the set moves. A Machine
+that is not connected is skipped and catches up when it connects; nothing
+is queued. Two computers that are each other's Machine each carry the
+other's changes, and settle on the same set.
+
+A marker is forgotten once it is older than a token's life, one year,
+when no computer can still hold the token it removed. One an active
+account names is kept, so that setting still reads as removed.
+
+What stays each computer's own:
+
+- **The `Cli` account**, its own CLI sign-in. Making `Cli` active for a
+  provider is a setting of the set like any other: every computer then
+  runs that provider on its own sign-in.
+- **Its status for a held account**: whether it holds it, and how its
+  token stands there (`active`, `expiring`, `expired`), in its
+  `held_accounts`. Whether a Machine is reachable is the window's.
+- **The expiry warnings it has given.**
+
+A Thread whose active or pinned account has not reached its computer yet
+fails its start by name, and never runs on another account in its place.
+A held account that is removed reads as `Cli` wherever it was active.
+
+This is not setup sync. It rides the window's accounts protocol, not ADR
+0050's table, and no credential enters a sync manifest, a base or the sync
+trash.
 
 ## Protocol
 
@@ -126,10 +190,7 @@ each step answered once. No API method reaches it.
   new account, under an id the Server makes, or `code_refused`.
 - `take {id}`: its token (`account_token`), as `Withheld`, for the window
   to put on another Machine.
-- `put {id, provider, label, made_ms, token}`: keep it. The same id again
-  replaces it, which is how a token is renewed.
-- `remove {id}`: forget it there alone, and end its Sessions there as a
-  sign-in ends stale ones.
+- `put {id, provider, label, made_ms, token}`: keep it.
 - `account_expiring {id, provider, name, expires_ms, days}`: sent once per
   threshold, 14 and 3 days before the expiry. The window toasts it in the
   allowance warning's frame: "Expires within 14 days. work@example.com on
@@ -169,9 +230,11 @@ refusal a token run answers holds a line with `sk-ant-` in it.
 
 ## Where a token is kept
 
-Each Machine's Server owns its held accounts. The records are
-`<settings>/accounts/accounts.json`: id, provider, label, when made, and
-the expiry warnings given. Each token is kept in the system credential
+Each Machine's Server keeps its copy of the set in
+`<settings>/accounts/accounts.json`: each held account's id, provider,
+label, when made, when changed and the expiry warnings given; each
+removal's id and when; each provider's active account and when set. No
+setup sync moves the file: ADR 0050's table does not name it. Each token is kept in the system credential
 store with the `keyring` crate, under service `app.ferrite.accounts` and
 the account's id: the Credential Manager on Windows, the Keychain on
 macOS, the Secret Service on Linux. The remote link's secret
@@ -215,14 +278,8 @@ own credentials file today.
 
 ## The active account and a Thread's pin
 
-Amended 2026-12-10, as built.
-
-- **The active account** of each provider is each Machine's Server's own
-  (`ferrite_core::account::ActiveAccounts`), kept beside the held
-  accounts in `<settings>/accounts/accounts.json`. A provider it does not
-  name is on `Cli`. No setup sync moves it: ADR 0050's table does not name
-  the file. Removing the held account that is active puts its provider
-  back on `Cli` there.
+- **The active account** of each provider is part of the set. A provider
+  never set is on `Cli`.
 - **A Thread's pin** is a fact of its log (`Facts.pin`), appended as a
   model change is; the newest wins. None follows the active account. A
   provider switch clears it, as a pin is an account of its provider.
@@ -235,17 +292,6 @@ Amended 2026-12-10, as built.
   at work keeps its account, and so does a prompt it takes before it
   rests. With no Session, `ThreadState.account` is the account its next
   turn runs on.
-- **One press on every Machine.** The window is the hub, as for setup
-  sync (`ferrite_client::cockpit::Cockpit::activate_everywhere`). For each
-  connected Machine: if it lacks a held account, `take` it from one that
-  has it, this computer first, and `put` it; then `activate`. A Machine
-  that does not answer is left. Every step is idempotent, so a second
-  press puts nothing again. This computer's Server is the truth: when a
-  Machine connects, or its pushed active account differs from this
-  computer's, the window brings it into line the same way. Nothing is
-  queued: a Machine that failed is tried again when it connects again or
-  when this computer's account changes. Activating `Cli` sends a Machine
-  back to its own sign-in.
 - **Children.** A Thread Ferrite starts for a parent, a Delegate or a
   Subagent hosted on another Machine, on the parent's provider, runs on
   the account the parent runs on; another provider's follows its own
@@ -263,20 +309,59 @@ Amended 2026-12-10, as built.
 - **With no Thread shown,** the nav foot's ring and a Draft's ring read
   the provider's active account on that Machine.
 
+## The window's calls
+
+Settings › Accounts uses these, none of which takes a Machine. Each acts
+on this computer's Server, and the merge carries it to the rest
+(`ferrite_client::cockpit::Cockpit`):
+
+- `add_account()`, then `finish_account(code)`, or `cancel_account()`.
+- `renew_account(id)`, then `finish_account(code)`: a new token in its
+  place, on every Machine.
+- `remove_account(id)`.
+- `activate_account(provider, account)`.
+- `account_set()` reads the merged set, `held_accounts(machine)` each
+  Machine's status, `active_account(machine, provider)` what a Thread there
+  runs on next, and `account_sync_failure(machine)` why a Machine could not
+  be caught up.
+
 The protocol gains, each degrading as a new field does:
 
-- `accounts {step: activate {provider, account}}`: make it active there.
-  Replied `changed`: whether it was not already. A held account the
-  Machine lacks, or another provider's, is refused by name. A Server
-  before it answers `unsupported`.
-- `held_accounts` and the `held_accounts` reply carry `active`: each
-  provider whose active account is not `cli`. A Server before it sends
-  none, which reads as every provider on `cli`.
+- `held_accounts` carries `removed`, the markers, and each account's
+  `changed_ms`. A Server that sends `removed`, empty or not, shares its
+  copy; one before it sends none, and the window leaves it to its own.
+  Its `active` lists each provider that was set, `cli` included, with its
+  `set_ms`. A Server before it sends none, which reads as every provider
+  on `cli`.
+- `put`, `remove` and `activate` take `changed_ms` or `set_ms`, which the
+  window sends as it carries a change from another Machine; each is taken
+  only if it wins there, and answered `changed`. Without one it is a change
+  made there, now: `remove` then removes only an account held there, and
+  `activate` refuses, by name, a held account that is not there or is
+  another provider's.
+- `renew {id}`: start `setup-token` for a new token of an account held
+  there, which `finish` keeps in its place. A Server before it answers
+  `unsupported`.
+- `activate {provider, account}`: a Server before it answers
+  `unsupported`.
 - `pin_account {thread, account?}`: pin a Thread from its next turn, or
   with no account let it follow. A Server before it reads an op it does
   not know and answers `unsupported`.
 - `ThreadState.pin`: the account a Thread is pinned to. Absent: it
   follows.
+
+## Tradeoffs
+
+- **"Later" is each computer's wall clock.** Two computers whose clocks
+  disagree can pick the wrong winner of two changes made close together,
+  as setup sync trusts a file's modification time (ADR 0050). Both still
+  pick the same one, so they never disagree with each other.
+- **No master.** A change made on any computer, by its own window or
+  another's, is the set's. An operator who renews a token on one computer
+  and removes the account on another sees the later of the two win.
+- **A computer away for over a year** may still hold an account whose
+  removal every other computer has forgotten. Its token has expired by
+  then, and it comes back to the others as expired, to be removed again.
 
 ## The cache and the log
 
@@ -310,7 +395,8 @@ its `account`. A log before it names none, and its turns read as `Cli`.
   does not read.
 - The Keychain asking again once `ferrited` is replaced by an update. A
   `ferrited` running as a service cannot answer, so its accounts would
-  read as missing there until put again.
+  read as unreadable there: its copy still lists them, so the window does
+  not put them again, and a take from it fails by name.
 - A held account has no name until the operator gives one: `setup-token`
   reports no email.
 - That `claude --resume` on another account's token finds the

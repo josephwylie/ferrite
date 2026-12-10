@@ -118,7 +118,7 @@ impl World {
 
     fn activate(&mut self, account: &Account) {
         let mut active = ActiveAccounts::default();
-        active.set(Provider::Claude, account.clone());
+        active.set(Provider::Claude, account.clone(), 0);
         self.engine.set_active_accounts(active);
     }
 

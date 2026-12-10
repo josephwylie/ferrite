@@ -5,7 +5,7 @@
 
 use ferrite_core::notifications::Notifications;
 use ferrite_core::project::Projects;
-use ferrite_core::account::{Account, ActiveAccounts};
+use ferrite_core::account::{Account, AccountSet};
 use ferrite_core::protocol::{ProviderState, ServerMessage, Snapshot, WireAccountState, WireHeldAccount};
 use ferrite_core::provider::Provider;
 use ferrite_core::transcript::RateLimits;
@@ -23,13 +23,12 @@ pub(crate) struct Shared {
     /// the window last asked.
     pub(crate) factory: ferrite_core::factory_board::Board,
     factory_changed: bool,
-    /// The accounts the machine holds (ADR 0055), as its Server last said.
+    /// The accounts the machine holds (ADR 0055), each with how its token
+    /// stands there, as its Server last said.
     held: Vec<WireHeldAccount>,
-    /// Each provider's active account there, as its Server last said.
-    active: ActiveAccounts,
-    /// Its Server said them since the window attached: one before
-    /// accounts never does.
-    told_accounts: bool,
+    /// Its copy of the set every machine holds, as its Server last said;
+    /// `None` until it says, and from a Server that does not share one.
+    set: Option<AccountSet>,
 }
 
 impl Shared {
@@ -44,8 +43,7 @@ impl Shared {
             factory: Default::default(),
             factory_changed: false,
             held: Vec::new(),
-            active: ActiveAccounts::default(),
-            told_accounts: false,
+            set: None,
         }
     }
 
@@ -97,10 +95,13 @@ impl Shared {
                 self.models_changed |= models(&self.providers) != models(providers);
                 self.providers = providers.clone();
             }
-            ServerMessage::HeldAccounts { accounts, active } => {
+            ServerMessage::HeldAccounts {
+                accounts,
+                active,
+                removed,
+            } => {
                 self.held = accounts.clone();
-                self.active = active.as_slice().into();
-                self.told_accounts = true;
+                self.set = AccountSet::from_wire(accounts, removed.as_deref(), active);
             }
             _ => {}
         }
@@ -147,10 +148,10 @@ impl Shared {
         &self.held
     }
 
-    /// Each provider's active account there; `None` until its Server
-    /// says, and from one before accounts.
-    pub(crate) fn active_accounts(&self) -> Option<&ActiveAccounts> {
-        self.told_accounts.then_some(&self.active)
+    /// Its copy of the set every machine holds; `None` until its Server
+    /// says, and from one that does not share it.
+    pub(crate) fn account_set(&self) -> Option<&AccountSet> {
+        self.set.as_ref()
     }
 
     pub(crate) fn take_models_changed(&mut self) -> bool {

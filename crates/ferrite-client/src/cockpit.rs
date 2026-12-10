@@ -46,7 +46,7 @@ pub use remote::{Attach, Endpoint, ServerRestart, ServerState};
 #[cfg(any(test, feature = "test-support"))]
 pub use remote::waits;
 
-mod activation;
+mod account_sync;
 mod ask;
 mod held;
 #[cfg(any(test, feature = "test-support"))]
@@ -95,8 +95,8 @@ pub struct Cockpit {
     /// The Threads whose Composer in this window holds unsent text, as the
     /// window says (`set_composing`).
     composing: BTreeSet<ThreadKey>,
-    /// The machines being given this computer's active accounts.
-    activation: activation::Activation,
+    /// The changes to the accounts being carried between machines.
+    account_sync: account_sync::AccountSync,
 }
 
 /// What the model does of its own once an act is answered (ADR 0041): the
@@ -241,7 +241,7 @@ impl Cockpit {
             visible_subjects: BTreeMap::new(),
             window_active: true,
             composing: BTreeSet::new(),
-            activation: Default::default(),
+            account_sync: Default::default(),
         }
     }
 
@@ -958,7 +958,7 @@ impl Cockpit {
             machine.link.pump();
         }
         self.receive();
-        self.converge_accounts();
+        self.sync_accounts();
         // What is on screen while the window has focus is seen. Here
         // rather than only at the focus doors, so a Thread that finishes in
         // view, or a focus moved by a close, reads the same.
@@ -2326,7 +2326,7 @@ impl Cockpit {
             .collect();
         let active: Vec<_> = self
             .machines()
-            .map(|machine| self.shared(machine).active_accounts())
+            .map(|machine| self.shared(machine).account_set())
             .collect();
         format!("{limits:?} {accounts:?} {active:?}")
     }

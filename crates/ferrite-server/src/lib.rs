@@ -882,8 +882,8 @@ impl Server {
                         .collect();
                     snapshot.factory = Some(self.factory.board());
                     self.send(id, ServerMessage::Snapshot(snapshot));
-                    let (accounts, active) = self.held_now();
-                    self.send(id, ServerMessage::HeldAccounts { accounts, active });
+                    let held = self.held_now();
+                    self.send(id, held);
                 }
             }
             return;

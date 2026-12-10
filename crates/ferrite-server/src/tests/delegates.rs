@@ -831,6 +831,7 @@ fn a_delegate_on_its_parents_provider_runs_on_its_parents_account() {
         label: Default::default(),
         made_ms: ferrite_core::clock::now().timestamp_millis(),
         token: Withheld::new("not-a-real-token"),
+        changed_ms: None,
     };
     accounts(&parent, put());
     accounts(&peer, put());
@@ -839,6 +840,7 @@ fn a_delegate_on_its_parents_provider_runs_on_its_parents_account() {
         AccountsStep::Activate {
             provider: Provider::Claude,
             account: (&Account::Held(work.clone())).into(),
+            set_ms: None,
         },
     );
     let mut window = attach(&parent.address);
@@ -868,7 +870,7 @@ fn a_delegate_on_its_parents_provider_runs_on_its_parents_account() {
         "the Claude Delegate on its parent's account; the Codex one on Codex's active one there"
     );
 
-    accounts(&world.peer, AccountsStep::Remove { id: work });
+    accounts(&world.peer, AccountsStep::Remove { id: work, changed_ms: None });
     let refused = world.as_agent(
         "delegate.start",
         serde_json::json!({ "machine": "pc", "task": "x", "checkout": world.peer.dir, "request": "k-3" }),
