@@ -520,6 +520,8 @@ pub fn run_width(text: &str) -> f32 {
 }
 
 /// Tabular figures, so a ticking count or a column of numbers never shifts.
+/// Only on the numbers: Inter's `tnum` gives the hyphen, colon, period and
+/// space figure width too, so a word like `5-hour` under it opens gaps.
 pub fn tabular<E: Styled>(mut element: E) -> E {
     element.text_style().font_features =
         Some(FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])));

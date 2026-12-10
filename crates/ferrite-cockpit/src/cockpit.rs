@@ -1876,7 +1876,8 @@ impl CockpitView {
 
         // The window over its titlebar's drag strip: the sidebar and the
         // content card (`window_row`), then what floats over them. Chrome
-        // inherits `FONT_UI` with tabular figures.
+        // inherits `FONT_UI`; tabular figures only where numbers ask
+        // (`components::tabular` says why).
         let panel = self.panel_element(window, cx);
         let review = self.review_column(cx);
         let card = self.content_card(self.view_head(cx), grid, review, panel, over_art);
@@ -1886,7 +1887,6 @@ impl CockpitView {
             .relative()
             .size_full()
             .font_family(ferrite_ui::theme::FONT_UI)
-            .map(ferrite_ui::components::tabular)
             .track_focus(&self.focus)
             // A popup joins the context; the keymap's rows stand down for
             // it.
