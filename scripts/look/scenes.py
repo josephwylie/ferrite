@@ -1374,13 +1374,6 @@ def palette(look, command):
     time.sleep(0.5)
 
 
-@state("plan-card", "The plan card of a Thread that made a plan (palette: Show plan).", panel=False)
-def s_plan_card(look):
-    side_thread(look, "Plan the corner sizes", "Plan the corner sizes, then fold them.")
-    palette(look, "Show plan")
-    look.run.wait("plan-card")
-
-
 def side_thread(look, title, prompt, until="done", project="Ferrite"):
     """A Thread of its own for one state, shown."""
     look.sidebar()
@@ -1796,7 +1789,7 @@ def prepare(look, sid, panel):
     for _ in range(3):
         up = [s for s in ("context-menu", "palette", "settings-card", "lightbox", "find-bar", "mode-menu",
                           "model-picker", "plan-usage-card", "choice-menu", "answer-menu", "decision-allow-menu",
-                          "composer-menu-drawer", "shortcuts-sheet", "project-editor-card", "plan-card",
+                          "composer-menu-drawer", "shortcuts-sheet", "project-editor-card",
                           "session-controls-card", "background-dialog", "rename-field", "cite-comment-field",
                           "selection-reply", "review-comment-field", "review-base-picker", "review", "new-task-card",
                           "task-panel", "factory-board", "prs-board") if run.find(s)]

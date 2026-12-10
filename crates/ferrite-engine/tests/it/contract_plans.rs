@@ -11,7 +11,7 @@ fn proposed_tool_input_does_not_create_or_complete_a_native_plan() {
             json!({"type":"assistant","uuid":"create","message":{"id":"msg","content":[{"type":"tool_use","id":"tool","name":"TaskCreate","input":{"subject":"Not accepted"}}]}}),
         ],
     );
-    assert!(fold(r.drain()).view().main().transcript().todos().is_none());
+    assert!(!fold(r.drain()).view().main().transcript().progress().has_plan);
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn plan(steps: &[(&str, StepStatus)]) -> Vec<(String, StepStatus)> {
 
 /// Real `codex` 0.166.0 on a multi-step task, its own `update_plan`
 /// enabled (`tools.update_plan.enabled`): `turn/plan/updated` moves the
-/// plan card's steps as it works.
+/// plan's steps as it works.
 #[test]
 fn codex_plans_with_its_own_update_plan_and_the_steps_move_as_it_works() {
     use StepStatus::*;

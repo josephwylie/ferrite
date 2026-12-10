@@ -4,7 +4,7 @@
 //! A cell's size is the whole input, so resizing the grid re-renders every
 //! Pane at the altitude its cell can carry.
 
-use crate::transcript::{Body, Todos, ToolBlock, ToolState, Transcript};
+use crate::transcript::{Body, ToolBlock, ToolState, Transcript};
 
 /// What L2 shows: the Thread's work, without reading the Thread.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -19,8 +19,6 @@ pub struct Instruments {
     pub tests: Option<Tests>,
     /// Tool calls still in flight — what the Thread is doing right now.
     pub running: usize,
-    /// The Thread's own plan, where it made one.
-    pub todos: Option<Todos>,
     /// What is running right now, named — the newest in-flight tool, as one
     /// trimmed line for L2's `◐` activity row. L3 never pays for this
     /// (`Instruments::of` walks every Block); the wall shows status words.
@@ -124,7 +122,6 @@ impl Instruments {
         if instruments.activity.is_none() {
             instruments.activity = transcript.progress().caption();
         }
-        instruments.todos = transcript.todos();
         instruments
     }
 
@@ -268,25 +265,6 @@ mod tests {
             ]
         );
         assert_eq!(instruments.tests, Some(Tests::Failed { count: None }));
-        assert_eq!(instruments.todos, None, "this Thread never planned");
-    }
-
-    #[test]
-    fn a_threads_plan_reaches_the_instruments() {
-        let mut transcript = Transcript::default();
-        transcript.apply(Input::Event(SessionEvent::Progress {
-            event: crate::progress::ProgressEvent::Task {
-                id: "native-task-1".into(),
-                subject: "tidy".into(),
-                status: Some(crate::progress::StepStatus::Pending),
-                deleted: false,
-            },
-        }));
-
-        assert_eq!(
-            Instruments::of(&transcript).todos,
-            Some(Todos { done: 0, total: 1 })
-        );
     }
 
     /// Editing a file under tests/ is not a test result. The instrument reads

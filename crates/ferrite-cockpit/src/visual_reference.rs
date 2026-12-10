@@ -1516,7 +1516,7 @@ fn legacy(state: &str) -> (Scene, Setup) {
                 snapshot: true,
                 text: "Checking the supplied spacing and tool results".into(),
             });
-            // The plan the turn works to: the head's plan card reads it.
+            // The plan the turn works to.
             {
                 use ferrite_core::progress::{PlanStep, ProgressEvent, StepStatus};
                 let step = |text: &str, status| PlanStep {

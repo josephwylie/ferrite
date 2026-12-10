@@ -1,16 +1,14 @@
-//! The popups: the context menu, the permission mode menu, the plan card,
-//! the checks card and the session controls card. One is up at a time,
+//! The popups: the context menu, the permission mode menu, the checks card
+//! and the session controls card. One is up at a time,
 //! Escape and a press outside close it, and it never stops a turn.
 #[allow(unused_imports)]
 use super::*;
 use crate::cockpit::context_menu::MenuTarget;
-use ferrite_core::progress::{PlanStep, ProgressEvent, StepStatus};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
     Menu,
     Mode,
-    Plan,
     Checks,
     Session,
     Picker,
@@ -19,10 +17,9 @@ enum Kind {
 }
 
 /// Every popup a Thread's window can open.
-const KINDS: [Kind; 7] = [
+const KINDS: [Kind; 6] = [
     Kind::Menu,
     Kind::Mode,
-    Kind::Plan,
     Kind::Checks,
     Kind::Session,
     Kind::Picker,
@@ -34,7 +31,6 @@ impl Kind {
         match self {
             Kind::Menu => "context-menu",
             Kind::Mode => "mode-menu",
-            Kind::Plan => "plan-card",
             Kind::Checks => "context-checks-card",
             Kind::Session => "session-controls-card",
             Kind::Picker => "model-picker",
@@ -51,7 +47,6 @@ fn up(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> Vec<Kind>
             .map(|popup| match popup {
                 Popup::ContextMenu(_) => Kind::Menu,
                 Popup::Mode(_) => Kind::Mode,
-                Popup::Plan(_) => Kind::Plan,
                 Popup::Checks(_) => Kind::Checks,
                 Popup::Session { .. } => Kind::Session,
                 Popup::ModelPicker(_) => Kind::Picker,
@@ -103,7 +98,6 @@ fn open(view: &Entity<CockpitView>, kind: Kind, cx: &mut gpui::VisualTestContext
                 let generation = view.cockpit.read(cx).thread(thread).unwrap().generation();
                 view.toggle_mode_menu(thread, generation, cx);
             }
-            Kind::Plan => view.open_plan(window, cx),
             Kind::Checks => view.open_checks(window, cx),
             Kind::Session => view.run_command(crate::palette::Command::BackgroundTasks, window, cx),
             Kind::Picker | Kind::Attach | Kind::Band => unreachable!(),
@@ -114,7 +108,7 @@ fn open(view: &Entity<CockpitView>, kind: Kind, cx: &mut gpui::VisualTestContext
     assert!(cx.debug_bounds(kind.selector()).is_some(), "{kind:?} is drawn");
 }
 
-/// A window whose Threads have a plan, a PR with checks and a Session
+/// A window whose Threads have a PR with checks and a Session
 /// with native controls, the first in a turn: every popup can open on it.
 fn window<'a>(
     cx: &'a mut TestAppContext,
@@ -132,23 +126,6 @@ fn window<'a>(
         stream
             .send(SessionEvent::PermissionMode {
                 mode: "default".into(),
-            })
-            .unwrap();
-        stream
-            .send(SessionEvent::Progress {
-                event: ProgressEvent::Plan {
-                    steps: vec![
-                        PlanStep {
-                            text: "Read the config".into(),
-                            status: StepStatus::Completed,
-                        },
-                        PlanStep {
-                            text: "Rebuild the index".into(),
-                            status: StepStatus::Pending,
-                        },
-                    ],
-                    explanation: String::new(),
-                },
             })
             .unwrap();
     }
@@ -183,18 +160,16 @@ fn escape_closes_a_menu_or_card_and_stops_no_turn(cx: &mut TestAppContext) {
     }
 }
 
-/// Escape with the permission mode menu or the plan card up closed
-/// neither: it stopped the turn.
+/// Escape with the permission mode menu up closed nothing: it stopped
+/// the turn.
 #[gpui::test]
-fn escape_closes_the_mode_menu_and_the_plan_card_and_stops_no_turn(cx: &mut TestAppContext) {
+fn escape_closes_the_mode_menu_and_stops_no_turn(cx: &mut TestAppContext) {
     let (view, fake, cx) = window(cx, "popups-escape-mode", 1);
-    for kind in [Kind::Mode, Kind::Plan] {
-        open(&view, kind, cx);
-        cx.simulate_keystrokes("escape");
-        tick(cx);
-        assert_eq!(*fake.interrupts.borrow(), 0, "escape on {kind:?} stops no turn");
-        assert_eq!(up(&view, cx), [], "escape closes {kind:?}");
-    }
+    open(&view, Kind::Mode, cx);
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+    assert_eq!(*fake.interrupts.borrow(), 0, "escape on the mode menu stops no turn");
+    assert_eq!(up(&view, cx), [], "escape closes the mode menu");
 }
 
 /// With a Decision waiting and the Composer empty, Escape on the mode
@@ -229,12 +204,12 @@ fn opening_a_popup_over_another_leaves_one_up(cx: &mut TestAppContext) {
     }
 }
 
-/// The plan card is its Thread's: another Thread taking focus closes it,
-/// and coming back does not bring it back.
+/// The checks card is its Thread's: another Thread taking focus closes
+/// it, and coming back does not bring it back.
 #[gpui::test]
-fn the_plan_card_closes_when_another_thread_takes_focus(cx: &mut TestAppContext) {
-    let (view, _fake, cx) = window(cx, "popups-plan-focus", 2);
-    open(&view, Kind::Plan, cx);
+fn the_checks_card_closes_when_another_thread_takes_focus(cx: &mut TestAppContext) {
+    let (view, _fake, cx) = window(cx, "popups-checks-focus", 2);
+    open(&view, Kind::Checks, cx);
     view.update(cx, |view, cx| {
         view.focus_pane(1, cx);
         cx.notify();
@@ -247,7 +222,10 @@ fn the_plan_card_closes_when_another_thread_takes_focus(cx: &mut TestAppContext)
     });
     tick(cx);
     assert_eq!(up(&view, cx), []);
-    assert!(cx.debug_bounds("plan-card").is_none(), "the card does not come back");
+    assert!(
+        cx.debug_bounds(Kind::Checks.selector()).is_none(),
+        "the card does not come back"
+    );
 }
 
 /// A sheet opening closes whatever popup is up.
@@ -474,7 +452,7 @@ fn a_card_takes_the_keyboard_and_gives_it_back(cx: &mut TestAppContext) {
     let composer = view.read_with(cx, |view, cx| view.panes[0].read(cx).composer.focus_handle(cx));
     cx.update(|window, cx| window.focus(&composer, cx));
     tick(cx);
-    for kind in [Kind::Plan, Kind::Checks, Kind::Session] {
+    for kind in [Kind::Checks, Kind::Session] {
         open(&view, kind, cx);
         cx.simulate_keystrokes("x");
         tick(cx);
@@ -499,17 +477,10 @@ fn a_head_card_hangs_under_the_details_card(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("cmd-shift-b");
     tick(cx);
     let details = cx.debug_bounds("details-card").expect("the details card");
-    for kind in [Kind::Plan, Kind::Checks] {
-        open(&view, kind, cx);
-        let card = cx.debug_bounds(kind.selector()).unwrap();
-        assert!(
-            !card.intersects(&details),
-            "{kind:?} at {card:?} covers the details card at {details:?}"
-        );
-        assert_eq!(card.right(), details.right(), "{kind:?} keeps the details card's right edge");
-        cx.simulate_keystrokes("escape");
-        tick(cx);
-    }
+    open(&view, Kind::Checks, cx);
+    let card = cx.debug_bounds(Kind::Checks.selector()).unwrap();
+    assert!(!card.intersects(&details), "the checks card at {card:?} covers the details card at {details:?}");
+    assert_eq!(card.right(), details.right(), "the checks card keeps the details card's right edge");
 }
 
 /// The pointer resting on a control, long past a tooltip's delay.

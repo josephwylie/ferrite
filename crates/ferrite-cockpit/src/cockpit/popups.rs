@@ -20,7 +20,6 @@ pub(super) enum Popup {
     ContextMenu(ContextMenu),
     /// The permission mode menu.
     Mode(ModeMenu),
-    Plan(ThreadKey),
     Checks(ThreadKey),
     Session { thread: ThreadKey, generation: u64 },
     /// The model picker, with the mode menu its footer opens inside it.
@@ -81,9 +80,7 @@ impl Popup {
                 menu.sub.is_some() && hit(context_menu::SUBMENU)
                     || menu.from_door && hit(&menu_button::Door::key(menu.target))
             }
-            Popup::Plan(_) | Popup::Checks(_) | Popup::Session { .. } | Popup::Attach { .. } => {
-                false
-            }
+            Popup::Checks(_) | Popup::Session { .. } | Popup::Attach { .. } => false,
         }
     }
 }
@@ -379,8 +376,7 @@ impl CockpitView {
     /// keyboard with nothing drawn, or come back later: a Thread's or a
     /// Pane's popup with it no longer focused or under a sheet, a
     /// Session's with that Session gone, the checks card with no checks,
-    /// the plan card with no plan, a draft's band menu or picker with the
-    /// draft gone. A page's dialog taking the keyboard closes any.
+    /// a draft's band menu or picker with the draft gone. A page's dialog taking the keyboard closes any.
     pub(super) fn close_popup_with_nothing_to_draw(
         &mut self,
         dialog_took_focus: bool,
@@ -425,14 +421,6 @@ impl CockpitView {
                 };
                 self.pane_shown_alone(pane, cx) && lives
             }
-            Some(Popup::Plan(thread)) => {
-                on(*thread, None)
-                    && self
-                        .cockpit
-                        .read(cx)
-                        .thread(*thread)
-                        .is_some_and(|open| open.transcript().todos().is_some())
-            }
             Some(Popup::Checks(thread)) => {
                 on(*thread, None) && self.facts.pr(*thread).is_some_and(|pr| pr.checks.is_some())
             }
@@ -465,7 +453,6 @@ impl CockpitView {
         let element = match popup {
             Popup::ContextMenu(menu) => self.context_menu_element(menu, face, window, cx),
             Popup::Mode(menu) => self.mode_menu_element(menu, face, window, cx),
-            Popup::Plan(thread) => self.plan_card_element(*thread, face, window, cx),
             Popup::Checks(thread) => self.context_checks_element(*thread, face, window, cx),
             Popup::Session { thread, generation } => {
                 self.session_controls_element(*thread, *generation, face, window, cx)
@@ -669,57 +656,6 @@ impl CockpitView {
             return;
         }
         self.show_popup(Popup::Checks(thread), cx);
-    }
-
-    /// The palette's `plan` command (F-11): the focused Thread's plan as a
-    /// card — its steps in order, the done ones checked, the one being
-    /// worked marked — hung from its Pane's top edge. Nothing without a plan.
-    pub(crate) fn open_plan(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let Some(thread) = self.focused_thread(cx) else {
-            return;
-        };
-        if self
-            .cockpit
-            .read(cx)
-            .thread(thread)
-            .and_then(|open| open.transcript().todos())
-            .is_none()
-        {
-            return;
-        }
-        self.show_popup(Popup::Plan(thread), cx);
-    }
-
-    /// The plan card (`open_plan`), hung under the Pane head
-    /// (`head_cards::PlanCard`).
-    pub(super) fn plan_card_element(
-        &self,
-        thread: ThreadKey,
-        face: popups::Face,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let card = head_cards::PlanCard::of(self.cockpit.read(cx).thread(thread)?.transcript())?;
-        let at = self.card_corner(
-            format!("plan-{}", thread.thread().get()),
-            CardFrom::Head(PaneIdentity::Thread(thread)),
-            window,
-            cx,
-        )?;
-        Some(
-            anchored()
-                .anchor(gpui::Anchor::TopRight)
-                .position(at)
-                .snap_to_window_with_margin(px(ferrite_ui::theme::WINDOW_PAD))
-                .child(self.popup_face(
-                    face,
-                    "plan-card-in",
-                    card.render(),
-                    ferrite_ui::motion::Opens::Down,
-                    cx,
-                ))
-                .into_any_element(),
-        )
     }
 
     /// The checks card (`head_cards::checks_card`), hung under the Pane

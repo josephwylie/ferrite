@@ -570,8 +570,8 @@ fn prose(steps: &mut Vec<Step>, text: &str) {
     }
 }
 
-/// One planned step, made with the provider's own tool so `todos()` and
-/// the tasks strip count it. Every call settles — a planning call left
+/// One planned step, made with the provider's own tool so the tasks strip
+/// counts it. Every call settles — a planning call left
 /// running would wear the ◐ activity line forever.
 fn task(steps: &mut Vec<Step>, at: usize, subject: &str) {
     steps.push(Step::new(
