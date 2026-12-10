@@ -807,9 +807,9 @@ mod tests {
             {"status": "active", "comments": [
                 {"commentType": "text", "content": "Looks good overall.",
                  "publishedDate": "2026-02-18T05:00:00Z",
-                 "author": {"displayName": "Mark Wilkie"}},
+                 "author": {"displayName": "Avery Example"}},
                 {"commentType": "text", "content": "Agreed.",
-                 "author": {"displayName": "Michael Stuckey"}},
+                 "author": {"displayName": "Blake Example"}},
             ]},
             // A file-position thread is a finding with the thread's resolved status.
             {"status": "fixed",
@@ -825,7 +825,7 @@ mod tests {
         assert!(!truncated);
         assert_eq!(rows.len(), 2, "the system thread drops");
         let pr = json!({"reviewers": [
-            {"displayName": "Mark Wilkie", "vote": 10},
+            {"displayName": "Avery Example", "vote": 10},
             {"displayName": "Waiting Reviewer", "vote": -5},
             {"displayName": "Quiet Reviewer", "vote": 0},
             {"displayName": "Leads", "vote": 10, "isContainer": true},
@@ -837,7 +837,7 @@ mod tests {
         assert!(finding.author_is_bot, "a build-service identity is a bot");
         assert!(finding.snippet.is_none(), "a thread carries no code context");
         let comment = comments.iter().find(|c| c.kind == CommentKind::Comment).unwrap();
-        assert_eq!(comment.author, "Mark Wilkie");
+        assert_eq!(comment.author, "Avery Example");
         assert_eq!(comment.replies.len(), 1);
         assert_eq!(comment.replies[0].body, "Agreed.");
         let votes: Vec<&Comment> =
