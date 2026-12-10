@@ -156,7 +156,7 @@ fn many() -> AccountsInputs {
         (
             Provider::Claude,
             work,
-            named("joseph@work.example", "Max 20x"),
+            named("alex@work.example", "Max 20x"),
             WireRateLimits {
                 five_hour: window(0.22, 2 * 3_600, 120),
                 weekly: window(0.41, 4 * 86_400, 120),
@@ -219,7 +219,7 @@ fn one() -> AccountsInputs {
     here.accounts = vec![(
         Provider::Claude,
         work,
-        named("joseph@work.example", "Max 20x"),
+        named("alex@work.example", "Max 20x"),
         WireRateLimits {
             five_hour: window(0.18, 4 * 3_600, 300),
             weekly: window(0.36, 3 * 86_400, 300),
@@ -266,7 +266,7 @@ fn usage(state: &str) -> (Scene, Setup) {
     (scene, setup)
 }
 
-/// Three Claude accounts on this computer: two held, `joseph@work.example`
+/// Three Claude accounts on this computer: two held, `alex@work.example`
 /// active and `studio@work.example` past 80% of its week, and the CLI
 /// signed in as `personal@home.example`, with no reading; Codex's CLI.
 fn three() -> AccountsInputs {
@@ -288,7 +288,7 @@ fn three() -> AccountsInputs {
         (
             Provider::Claude,
             work,
-            named("joseph@work.example", "Max 20x"),
+            named("alex@work.example", "Max 20x"),
             WireRateLimits {
                 five_hour: window(0.22, 2 * 3_600, 120),
                 weekly: window(0.71, 4 * 86_400, 120),

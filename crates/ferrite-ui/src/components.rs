@@ -1775,7 +1775,7 @@ pub struct MenuItem {
     /// `.mi.t3`.
     pub hint: bool,
     /// Who the label means, after it and a `·` in `TEXT_3`, cut with it
-    /// (`Follow active · joseph@work.example`).
+    /// (`Follow active · alex@work.example`).
     pub aside: Option<SharedString>,
     /// A figure at the right edge, before the check, `T_XS` tabular in its
     /// own ink (an account's weekly use, `93%`).
